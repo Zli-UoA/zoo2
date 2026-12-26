@@ -2052,6 +2052,28 @@ class AndroidSamplesTest {
     }
 
     @Test
+    fun capturesPendingAndUnconfirmedAudioControls() {
+        var dark by mutableStateOf(false)
+        var pending by mutableStateOf(true)
+        ui.setContent {
+            CallPage(AndroidScreen.Call("はる", incoming = false, hasUser = true, minimize = true,
+                mutePending = pending, speakerPending = pending, muteUnconfirmed = !pending, speakerFailed = !pending),
+                AndroidColors(dark), motion = false, remoteAudioLevel = { 0f }, dispatch = {})
+        }
+        for (night in listOf(false, true)) {
+            ui.runOnIdle { dark = night; pending = true }
+            ui.onNodeWithText("ミュート").assertIsOff().assertIsNotEnabled()
+            ui.onNodeWithText("スピーカー").assertIsOff().assertIsNotEnabled()
+            capture("call-audio-pending-${if (night) "dark" else "light"}")
+            ui.runOnIdle { pending = false }
+            ui.onNodeWithText("ミュート").assert(SemanticsMatcher.keyNotDefined(SemanticsProperties.ToggleableState))
+            ui.onNodeWithText("ミュートの状態を確認できません").assertIsDisplayed()
+            ui.onNodeWithText("音声の出力先を切り替えられませんでした").assertIsDisplayed()
+            capture("call-audio-unconfirmed-${if (night) "dark" else "light"}")
+        }
+    }
+
+    @Test
     @Config(qualifiers = "ja-rJP-w320dp-h640dp-xhdpi")
     fun outgoingCallControlsFitNarrowWidthWithLargeText() = checkOutgoingCallControls(320, 1.8f, dark = true)
 

@@ -46,6 +46,15 @@ const emit = (event: string, payload?: unknown) =>
 // WebView には保存先がないので、音声処理の設定は Kotlin から rtc.start と audio.processing で受け取る。
 let audioProcessing = parseCallAudioProcessing(null);
 let muted = false;
+function reportMuteState() {
+  const meshTrack = media?.micTrack();
+  const sfuTrack = sfu?.micTrack();
+  const track = sfuTrack ?? meshTrack;
+  if (!track || track.readyState !== "live") throw new Error("Microphone unavailable");
+  if (sfuTrack && meshTrack?.readyState === "live" && meshTrack.enabled !== sfuTrack.enabled)
+    throw new Error("Microphone mute state differs across routes");
+  emit("mute_state", { muted: !track.enabled });
+}
 // 送信中のマイクを取得したときの設定。取得待ちのあいだに変わったら、取得後に取り直す。
 let usedProcessing: CallAudioProcessing | null = null;
 async function acquireWith(processing: CallAudioProcessing) {
@@ -370,6 +379,7 @@ window.ZooPhone = {
         usedProcessing = null;
         await next.start();
         next.mute(muted);
+        if (media === next) reportMuteState();
         // マイクが取れた（Kotlin の call_connect の media_ms）
         if (media === next) emit("media_ready", {});
         if (media === next) emitDenoiseStatus();
@@ -389,6 +399,9 @@ window.ZooPhone = {
         muted = value.muted === true;
         media?.mute(muted);
         sfu?.mute(muted);
+        reportMuteState();
+      } else if (method === "mute.status") {
+        reportMuteState();
       } else if (method === "audio.processing") {
         audioProcessing = parseCallAudioProcessing(value);
         await reacquireMicrophone();

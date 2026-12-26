@@ -845,6 +845,8 @@ internal fun ConnectedScreens(
             },
             videoFullscreen = phone.videoFullscreen,
             connectedAt = call.connectedAt,
+            mutePending = call.muteRequested != null, muteUnconfirmed = call.muteUnconfirmed, muteFailed = call.muteFailed,
+            speakerPending = call.speakerRequested != null, speakerFailed = call.speakerFailed,
         )
     }
     val showFullCall = callScreen != null && (!minimized || callScreen.incoming || phone.error)

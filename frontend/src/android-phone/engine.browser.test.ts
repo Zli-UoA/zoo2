@@ -32,6 +32,7 @@ it("applies the latest outgoing mute choice to the first microphone track", asyn
     });
     await vi.waitFor(() => expect(acquisitions).toHaveLength(1));
     window.ZooPhone.execute(11, "token", "mute", { muted: true });
+    expect(messages.some((message) => message.event === "mute_state")).toBe(false);
     acquisitions[0]!.resolve(microphone);
     await vi.waitFor(() =>
       expect(messages).toContainEqual({
@@ -41,6 +42,15 @@ it("applies the latest outgoing mute choice to the first microphone track", asyn
       }),
     );
     expect(microphone.getAudioTracks()[0]!.enabled).toBe(false);
+    const afterStart = messages.length;
+    window.ZooPhone.execute(13, "token", "mute.status", {});
+    await vi.waitFor(() =>
+      expect(messages.slice(afterStart)).toContainEqual({
+        token: "token",
+        event: "mute_state",
+        payload: { muted: true },
+      }),
+    );
   } finally {
     window.ZooPhone.execute(12, "token", "close", {});
     await context.close();

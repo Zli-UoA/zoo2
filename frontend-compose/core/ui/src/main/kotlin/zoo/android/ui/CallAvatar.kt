@@ -19,6 +19,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
@@ -118,11 +120,13 @@ private fun CallToggle(
     label: String, icon: UiIcon, active: Boolean, colors: AndroidColors, enabled: Boolean = true,
     /** 読み上げの名前。ラベルだけでは操作が分からないとき（カメラのオン・オフなど）に渡す。 */
     description: String? = null,
+    unknown: Boolean = false,
     toggle: () -> Unit,
 ) {
     Column(
         Modifier.widthIn(min = CallDesign.dockItemWidth).heightIn(min = AndroidControlSize.target)
-            .toggleable(active, enabled = enabled, role = Role.Switch) { toggle() }
+            .then(if (unknown) Modifier.clickable(enabled = enabled, role = Role.Button, onClick = toggle)
+                else Modifier.toggleable(active, enabled = enabled, role = Role.Switch) { toggle() })
             .then(if (description != null) Modifier.semantics { contentDescription = description } else Modifier)
             .alpha(if (enabled) 1f else .45f),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -381,7 +385,7 @@ private fun CallControls(call: AndroidScreen.Call, colors: AndroidColors, dispat
             gap = CallDesign.dockGap,
         ) {
             // 並びは左から スピーカー・カメラ・ミュート（ミュートは右端）。前面・背面の切り替えは、自分の映像の右上に置く
-            CallToggle(androidLabel("call.speakerLabel", "スピーカー"), if (call.speaker) UiIcon.Speaker else UiIcon.SpeakerOff, call.speaker, colors) {
+            CallToggle(androidLabel("call.speakerLabel", "スピーカー"), if (call.speaker) UiIcon.Speaker else UiIcon.SpeakerOff, call.speaker, colors, enabled = !call.speakerPending) {
                 dispatch(AndroidUiAction.SpeakerCall)
             }
             call.camera?.let { camera ->
@@ -392,9 +396,22 @@ private fun CallControls(call: AndroidScreen.Call, colors: AndroidColors, dispat
                     dispatch(AndroidUiAction.ToggleCamera)
                 }
             }
-            CallToggle(androidLabel("call.mute", "ミュート"), if (call.muted) UiIcon.MicOff else UiIcon.Mic, call.muted, colors) {
+            val muteOn = call.muted && !call.muteUnconfirmed
+            CallToggle(androidLabel("call.mute", "ミュート"), if (muteOn) UiIcon.MicOff else UiIcon.Mic,
+                muteOn, colors, enabled = !call.mutePending, unknown = call.muteUnconfirmed) {
                 dispatch(AndroidUiAction.MuteCall)
             }
+        }
+        if (call.mutePending || call.muteUnconfirmed || call.muteFailed) {
+            CallControlNotice(when {
+                call.muteUnconfirmed -> androidLabel("call.muteUnconfirmed", "ミュートの状態を確認できません")
+                call.mutePending -> androidLabel("call.mutePending", "ミュートを切り替えています…")
+                else -> androidLabel("call.muteFailed", "ミュートを切り替えられませんでした")
+            }, colors)
+        }
+        if (call.speakerPending || call.speakerFailed) {
+            CallControlNotice(if (call.speakerPending) androidLabel("call.speakerPending", "音声の出力先を切り替えています…")
+                else androidLabel("call.speakerFailed", "音声の出力先を切り替えられませんでした"), colors)
         }
         call.camera?.let { camera ->
             val message = when {
@@ -409,6 +426,12 @@ private fun CallControls(call: AndroidScreen.Call, colors: AndroidColors, dispat
             }
         }
     }
+}
+
+@Composable
+private fun CallControlNotice(message: String, colors: AndroidColors) {
+    Text(message, Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite },
+        color = colors.secondary, fontSize = CallDesign.incomingLabelSize, textAlign = TextAlign.Center)
 }
 
 /**

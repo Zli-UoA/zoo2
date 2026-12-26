@@ -421,7 +421,9 @@ sealed interface AndroidScreen {
         val video: (@Composable () -> Unit)? = null,
         /** 映像タイルを横向きの全画面で出している（エンジンの WebView のタイルのボタンで開く）。[video] があるときだけ効く。 */
         val videoFullscreen: Boolean = false,
-        val connectedAt: kotlin.time.TimeMark? = null) : AndroidScreen
+        val connectedAt: kotlin.time.TimeMark? = null,
+        val mutePending: Boolean = false, val muteUnconfirmed: Boolean = false, val muteFailed: Boolean = false,
+        val speakerPending: Boolean = false, val speakerFailed: Boolean = false) : AndroidScreen
 }
 
 sealed interface AndroidUiAction {

@@ -25,6 +25,11 @@ data class PhoneCall(
     val peerUserId: String? = null,
     val channelLabel: String = "",
     val connectedAt: TimeMark? = null,
+    val muteRequested: Boolean? = null,
+    val muteUnconfirmed: Boolean = false,
+    val muteFailed: Boolean = false,
+    val speakerRequested: Boolean? = null,
+    val speakerFailed: Boolean = false,
 ) {
     val presentationLabel: String
         get() = if (status == "incoming" && channelLabel.isNotBlank()) "$label · #$channelLabel" else label
@@ -215,7 +220,7 @@ class PhoneController(
     private var sip: PhoneMedia? = null
     private var dm: PhoneMedia? = null
     private var muteLock = Mutex()
-    private var appliedMute = false
+    private var muteMediaReady = false
     private var sipRevision = ""
     private var sipJob: Job? = null
     private var callJob: Job? = null
@@ -298,6 +303,7 @@ class PhoneController(
                         "incoming" -> incomingSip(id)
                         "ending" -> { registration = SipRegistration(id, "connecting") }
                         "connected" -> if (call?.kind == "sip") markActive()
+                        "mute_state" -> if (call?.kind == "sip") confirmMute(payload)
                         "remote_audio_level" -> updateRemoteAudio("sip", payload)
                         "denoise_status" -> if (call?.kind == "sip") denoiseStatus(payload)
                         "audio_processing_failed" -> if (call?.kind == "sip") audioProcessingFailedNow()
@@ -434,9 +440,10 @@ class PhoneController(
                 answeringInvite = pendingId
                 val accepted = api("/api/call-invites/${pending.text("id").encodeURLPathPart()}/accept", "POST").jsonObject
                 if (!accepted.flag("ok") || accepted.text("channel_id") != next.target) error("Invalid invitation")
-                if (epoch == callEpoch) {
+                val latest = call?.takeIf { it.id == next.id }
+                if (epoch == callEpoch && latest != null) {
                     inviteExpiry?.cancel(); inviteDeadline = null; invite = null; answeringInvite = null
-                    val room = next.copy(
+                    val room = latest.copy(
                         status = "connecting",
                         label = next.channelLabel.ifBlank { next.label },
                     )
@@ -475,6 +482,7 @@ class PhoneController(
                         val presenceStarted = heartbeatClock.markNow()
                         val engine = media(next.kind) { type, payload ->
                             if (epoch == callEpoch) when (type) {
+                                "mute_state" -> confirmMute(payload)
                                 "connected" -> { setupExpiry?.cancel(); markActive() }
                                 "remote_audio_level" -> updateRemoteAudio(next.kind, payload)
                                 "denoise_status" -> denoiseStatus(payload)
@@ -853,8 +861,6 @@ class PhoneController(
     fun exitVideoFullscreen() {
         if (!videoFullscreen) return
         videoFullscreen = false
-        muteLock = Mutex()
-        appliedMute = false
         val engine = dm ?: return
         scope.launch {
             try { engine.command("video.fullscreen", obj("on" to false)) }
@@ -987,6 +993,7 @@ class PhoneController(
         videoQuality = "auto"
         videoAvailable = false; sfuRoom = false; cameraOn = false; cameraFacing = "user"; cameraSwitchable = true; cameraBusy = false; cameraError = false; remoteVideoTiles = 0
         videoFullscreen = false
+        muteLock = Mutex(); muteMediaReady = false
         dm?.close(); dm = null; sessionId = null; call = null; busy = false; audioProcessingFailed = false; audioProcessingUnconfirmed = false
         if (previous != null) telecom.ended(previous.id)
     }
@@ -995,22 +1002,37 @@ class PhoneController(
         call = current.copy(status = "active", connectedAt = heartbeatClock.markNow())
     }
 
-    private fun initialMute(): Boolean {
-        appliedMute = call?.muted == true
-        return appliedMute
+    private fun initialMute(): Boolean = call?.muteRequested == true
+
+    private fun confirmMute(payload: Row) {
+        val current = call ?: return
+        val muted = payload.flag("muted")
+        val firstTrack = !muteMediaReady
+        muteMediaReady = true
+        call = current.copy(muted = muted, muteUnconfirmed = false,
+            muteRequested = current.muteRequested.takeUnless { firstTrack && it == muted })
+        if (!firstTrack && current.kind != "sip" && (current.muted != muted || current.muteUnconfirmed)) {
+            sessionId?.let { updateMutePresence(current.target, it, callEpoch) }
+        }
+        if (firstTrack) call?.muteRequested?.let(::sendMute)
     }
 
-    fun mute(value: Boolean = !(call?.muted ?: false)) {
+    fun mute(value: Boolean = call?.let { it.muteUnconfirmed || !(it.muteRequested ?: it.muted) } ?: true) {
         val current = call ?: return
-        if (current.muted == value) return
-        call = current.copy(muted = value)
+        if (current.muteRequested == value || (current.muteRequested == null && !current.muteUnconfirmed && current.muted == value)) return
+        call = current.copy(muteRequested = value, muteFailed = false)
+        if (muteMediaReady) sendMute(value)
+    }
+
+    private fun sendMute(value: Boolean) {
+        val current = call ?: return
+        val engine = (if (current.kind == "sip") sip else dm) ?: return
         val epoch = callEpoch
-        val engine = (if (current.kind == "sip") sip else dm) ?: return // rtc.start receives the latest choice
         val lock = muteLock
         scope.launch {
             lock.withLock {
-                if (epoch != callEpoch || call?.muted != value) return@withLock
-                val applied = try {
+                if (epoch != callEpoch || call?.muteRequested != value) return@withLock
+                val acknowledged = try {
                     engine.command("mute", obj("muted" to value))
                     true
                 } catch (cancel: CancellationException) {
@@ -1020,13 +1042,17 @@ class PhoneController(
                     false
                 }
                 if (epoch != callEpoch) return@withLock
-                if (applied) appliedMute = value
-                if (call?.muted != value) return@withLock
-                if (!applied) {
-                    call = call?.copy(muted = appliedMute)
-                    error = true
+                if (!acknowledged) {
+                    call = call?.copy(muteUnconfirmed = true)
+                    try { engine.command("mute.status") }
+                    catch (cancel: CancellationException) { if (cancel !is TimeoutCancellationException) throw cancel }
+                    catch (_: Exception) { }
                 }
-                if (current.kind != "sip") sessionId?.let { updateMutePresence(current.target, it, epoch) }
+                if (epoch != callEpoch) return@withLock
+                val latest = call ?: return@withLock
+                if (latest.muteRequested == value) {
+                    call = latest.copy(muteRequested = null, muteFailed = !latest.muteUnconfirmed && latest.muted != value)
+                }
             }
         }
     }
@@ -1096,8 +1122,17 @@ class PhoneController(
     }
     /** エンジンが反映に失敗したと知らせた（結果は分かっている）。 */
     private fun audioProcessingFailedNow() { audioProcessingFailed = true; audioProcessingUnconfirmed = false }
-    fun speaker() { val current = call ?: return; telecom.speaker(current.id, !current.speaker) }
-    fun audioRoute(speaker: Boolean) { call = call?.copy(speaker = speaker) }
+    fun speaker() {
+        val current = call?.takeIf { it.speakerRequested == null } ?: return
+        call = current.copy(speakerRequested = !current.speaker, speakerFailed = false)
+        telecom.speaker(current.id, !current.speaker)
+    }
+    fun audioRoute(speaker: Boolean) {
+        val current = call ?: return
+        call = current.copy(speaker = speaker, speakerRequested = current.speakerRequested.takeUnless { it == speaker },
+            speakerFailed = current.speakerFailed && current.speaker == speaker)
+    }
+    fun speakerRequestFailed() { call = call?.copy(speakerRequested = null, speakerFailed = true) }
     fun dtmf(tone: String) { if (call?.kind != "sip" || call?.status != "active" || !Regex("[0-9*#]").matches(tone)) return; operation(callEpoch, fatal = false) { sip?.command("phone.dtmf", obj("tone" to tone)) } }
     fun clearError() { error = false; roomFull = false }
     private fun finishFailedCall() {

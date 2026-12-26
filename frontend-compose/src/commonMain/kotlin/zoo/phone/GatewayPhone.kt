@@ -107,7 +107,7 @@ internal class GatewayPhone(
                 "signal" -> signal(attempt, payload)
                 "connected" -> { attempt.connected = true; active(attempt) }
                 "remote_audio_level" -> if (attempt.notified) events(event, payload)
-                "denoise_status", "audio_processing_failed" -> events(event, payload)
+                "denoise_status", "audio_processing_failed", "mute_state" -> events(event, payload)
                 "failed" -> events("failed", obj())
             }
         }
@@ -158,7 +158,7 @@ internal class GatewayPhone(
                 catch (timeout: TimeoutCancellationException) { if (!closed) events("failed", obj()); throw timeout }
             }
             "phone.dtmf" -> enqueue { post(obj("action" to "dtmf", "tone" to payload.text("tone"))) }.join()
-            "mute" -> current?.engine?.command("mute", payload)
+            "mute", "mute.status" -> checkNotNull(current?.engine).command(method, payload)
             "audio.processing" -> current?.engine?.command("audio.processing", payload)
             else -> error("Unknown phone operation")
         }
