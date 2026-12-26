@@ -17,11 +17,14 @@ fn https(value: &str) -> bool {
 pub(super) fn avatar(value: &Value) -> Option<Value> {
     let image = first_image(value)?;
     let url = image["url"].as_str()?;
-    let image_id = openssl::sha::sha256(url.as_bytes())
+    let image_id = image_id(url.as_bytes());
+    Some(json!({"url":url,"image_id":image_id}))
+}
+fn image_id(input: &[u8]) -> String {
+    openssl::sha::sha256(input)
         .iter()
         .map(|b| format!("{b:02x}"))
-        .collect::<String>();
-    Some(json!({"url":url,"image_id":image_id}))
+        .collect()
 }
 fn first_image(value: &Value) -> Option<&Value> {
     let values = value
@@ -623,7 +626,8 @@ pub(super) async fn received_reaction(
 
 testable! {
 fn as_tag(value: &Value) -> Value {
-    json!({"id":value["id"],"type":"Emoji","name":value["name"],"icon":{"type":"Image","url":value["url"],"width":value["width"],"height":value["height"]}})
+    let url = value["url"].as_str().map(|url| url.strip_suffix("#misskey-local").unwrap_or(url));
+    json!({"id":value["id"],"type":"Emoji","name":value["name"],"icon":{"type":"Image","url":url,"width":value["width"],"height":value["height"]}})
 }
 }
 #[derive(Deserialize)]
@@ -787,7 +791,10 @@ pub async fn serve_image(
     emoji_cache::get(
         &format!("{}:{id}", if media { "media" } else { "emoji" }),
         peer,
-        || load_image(state.ports, url, media),
+        || {
+            let misskey_local = !media && id == misskey_image_id(&url);
+            load_image(state.ports, url, media, misskey_local)
+        },
     )
     .await
 }
@@ -795,27 +802,32 @@ async fn load_image(
     ports: &dyn Ports,
     url: reqwest::Url,
     media: bool,
+    misskey_local: bool,
 ) -> Result<emoji_cache::Image, AppError> {
     let (mime, bytes) = if ports.bridge_enabled() {
         let response = ports
             .bridge_call(BridgeCommand::Image {
                 url: url.to_string(),
                 media,
+                misskey_local,
             })
             .await?;
         read_image_bytes(response, media).await?
     } else {
-        download_image(ports, url, media).await?
+        download_image(ports, url, media, misskey_local).await?
     };
     decode_image(ports, mime, bytes, media, false).await
 }
 
-// Keep a usable public image URL for outbound Emoji tags. The fragment
-// identifies deferred lookups in the registry and is never sent over HTTP.
-pub(super) fn misskey_image(origin: &reqwest::Url, name: &str) -> Option<reqwest::Url> {
-    origin
-        .join(&format!("/emoji/{name}.webp#misskey-local"))
-        .ok()
+// Ordinary external images are hashed from a URL alone. The NUL separator
+// cannot occur in a serialized URL, even if an actor supplies the same path.
+fn misskey_image_id(url: &reqwest::Url) -> String {
+    image_id(format!("misskey-local\0{url}").as_bytes())
+}
+
+pub(super) fn misskey_image(origin: &reqwest::Url, name: &str) -> Option<Value> {
+    let url = origin.join(&format!("/emoji/{name}.webp")).ok()?;
+    Some(json!({"name":format!(":{name}:"), "url":url.as_str(), "image_id":misskey_image_id(&url)}))
 }
 
 fn misskey_image_url(name: &str, metadata: &Value) -> Option<reqwest::Url> {
@@ -855,8 +867,9 @@ pub async fn download_image(
     ports: &dyn Network,
     url: reqwest::Url,
     media: bool,
+    misskey_local: bool,
 ) -> Result<(String, Vec<u8>), AppError> {
-    let url = if !media && url.fragment() == Some("misskey-local") {
+    let url = if !media && misskey_local {
         resolve_misskey_image(ports, &url).await?
     } else {
         url
@@ -877,13 +890,15 @@ async fn load_worker_image(
     url: reqwest::Url,
 ) -> Result<emoji_cache::Image, emoji_cache::FetchError> {
     use emoji_cache::FetchError;
-    let (mime, bytes) =
-        tokio::time::timeout(Duration::from_secs(5), download_image(ports, url, true))
-            .await
-            .map_err(|_| {
-                FetchError::Uncached(AppError::BadGateway("Emoji image request timed out".into()))
-            })?
-            .map_err(FetchError::Cacheable)?;
+    let (mime, bytes) = tokio::time::timeout(
+        Duration::from_secs(5),
+        download_image(ports, url, true, false),
+    )
+    .await
+    .map_err(|_| {
+        FetchError::Uncached(AppError::BadGateway("Emoji image request timed out".into()))
+    })?
+    .map_err(FetchError::Cacheable)?;
     decode_image(ports, mime, bytes, true, true)
         .await
         .map_err(|error| {
@@ -1060,6 +1075,24 @@ fn plain_content(raw: &str) -> String {
 #[cfg(test)]
 mod image_tests {
     use super::*;
+    #[test]
+    fn external_images_cannot_opt_into_misskey_resolution() {
+        let origin = reqwest::Url::parse("https://peer.example/notes/abc").unwrap();
+        let local = misskey_image(&origin, "cat").unwrap();
+        let public = "https://peer.example/emoji/cat.webp";
+        assert_eq!(as_tag(&local)["icon"]["url"], public);
+        for raw in [public.to_owned(), format!("{public}#misskey-local")] {
+            let avatar = avatar(&json!({"url":raw})).unwrap();
+            let tag = tags(&json!({"type":"Emoji","name":":cat:","icon":{"url":raw}}))
+                .pop()
+                .unwrap();
+            let url = reqwest::Url::parse(&raw).unwrap();
+            for external in [avatar, tag] {
+                assert_ne!(external["image_id"], misskey_image_id(&url));
+            }
+        }
+    }
+
     #[tokio::test]
     async fn misskey_proxy_checks_the_resolved_image_host_before_downloading() {
         use wiremock::{
@@ -1095,9 +1128,10 @@ mod image_tests {
             .mount(&server)
             .await;
         let network = TestNetwork(reqwest::Url::parse(&server.uri()).unwrap());
-        let url = misskey_image(&network.0, "cat+1").unwrap();
+        let descriptor = misskey_image(&network.0, "cat+1").unwrap();
+        let url = reqwest::Url::parse(descriptor["url"].as_str().unwrap()).unwrap();
         assert!(matches!(
-            download_image(&network, url, false).await,
+            download_image(&network, url, false, true).await,
             Err(AppError::Forbidden(_))
         ));
     }

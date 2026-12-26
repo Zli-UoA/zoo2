@@ -376,8 +376,8 @@ fn misskey_reaction_emoji(origin: &reqwest::Url, note: &Value, reaction: &str) -
     // Misskey omits its own emoji from reactionEmojis. Only the verified
     // note origin can supply a missing image, never a host from a shortcode.
     let url = match advertised {
-        Some(url) => url.to_owned(),
-        None => emoji::misskey_image(origin, local_name?)?.to_string(),
+        Some(url) => url,
+        None => return emoji::misskey_image(origin, local_name?),
     };
     emoji::tags(&json!({"type":"Emoji","name":format!(":{name}:"),"icon":{"url":url}})).pop()
 }
@@ -746,7 +746,7 @@ mod tests {
         assert_eq!(groups[0]["reaction"], ":cat@peer.example:");
         assert_eq!(
             groups[0]["emoji"]["url"],
-            "https://peer.example/emoji/cat.webp#misskey-local"
+            "https://peer.example/emoji/cat.webp"
         );
         assert_eq!(groups[0]["emoji"]["image_id"].as_str().unwrap().len(), 64);
         assert_eq!(groups[1]["reaction"], ":cat@other.example:");

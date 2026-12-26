@@ -1416,8 +1416,7 @@ async fn advertised_reaction_emoji_is_reusable_without_the_origin_counts_cache()
     // Simulate the observation already committed by a different Home worker.
     let image_id = "a".repeat(64);
     let name = ":party@remote.example:";
-    let emojis =
-        json!([{"name":name,"url":"https://cdn.remote.example/party.png","image_id":image_id}]);
+    let emojis = json!([{"name":name,"url":"https://remote.example/emoji/party.webp#misskey-local","image_id":image_id}]);
     toasty::sql::statement(
         "INSERT INTO apub_post_reaction_emojis(post_id,emojis) VALUES($1,$2::jsonb)",
     )
@@ -1447,7 +1446,10 @@ async fn advertised_reaction_emoji_is_reusable_without_the_origin_counts_cache()
         &[&image_id],
     )
     .await?;
-    assert_eq!(proxied, "https://cdn.remote.example/party.png");
+    assert_eq!(
+        proxied,
+        "https://remote.example/emoji/party.webp#misskey-local"
+    );
     let selection = json!({"post_id":post,"reaction":name,"emoji_id":image_id});
     assert_eq!(
         request(
@@ -1472,6 +1474,11 @@ async fn advertised_reaction_emoji_is_reusable_without_the_origin_counts_cache()
     let expected_wire_name = format!(":zoo_remote_{image_id}:");
     assert_eq!(delivered[0]["_misskey_reaction"], expected_wire_name);
     assert_eq!(delivered[0]["tag"][0]["name"], expected_wire_name);
+    assert_eq!(
+        delivered[0]["tag"][0]["icon"]["url"],
+        "https://remote.example/emoji/party.webp"
+    );
+    assert!(!delivered[0].to_string().contains("#misskey-local"));
     finish_protocol(&mut f).await
 }
 

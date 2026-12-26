@@ -153,9 +153,13 @@ async fn execute(db: &toasty::Db, command: Command) -> Result<Response, AppError
                 transport::bridge_document(&worker_context(db), user.as_deref(), &url).await?;
             document(upstream).await?
         }
-        Command::Image { url, media } => {
+        Command::Image {
+            url,
+            media,
+            misskey_local,
+        } => {
             let url = reqwest::Url::parse(&url).map_err(|_| unavailable())?;
-            match emoji::download_image(&WORKER, url, media).await {
+            match emoji::download_image(&WORKER, url, media, misskey_local).await {
                 Ok((mime, bytes)) => ([(header::CONTENT_TYPE, mime)], bytes).into_response(),
                 Err(citadel_federation::Error::UnsupportedImage(_)) => {
                     StatusCode::UNSUPPORTED_MEDIA_TYPE.into_response()
