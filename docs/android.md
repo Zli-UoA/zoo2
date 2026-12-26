@@ -22,11 +22,13 @@ Linux x86_64 の Android 開発シェルには端末テスト用のエミュレ�
 ```sh
 cd frontend-compose
 ./gradlew -Pzoo.android=true :androidApp:assembleDebug
-./gradlew -Pzoo.android=true :androidApp:testDebugUnitTest testDebugUnitTest :androidApp:lintDebug
+./gradlew -Pzoo.android=true -Pzoo.uiPreview=true testDebugUnitTest :core:ui:lintDebug :androidApp:lintDebug
 adb install -r androidApp/build/outputs/apk/debug/androidApp-debug.apk
 ```
 
 Android ターゲットは `zoo.android=true` で明示的に有効にします。
+`:androidApp` と撮影テスト用の `:ui-preview`（`zoo.uiPreview=true` で追加）は、`:core:ui` がコンパイルした Compose の画面と部品を使います。
+`:core:ui` はルートプロジェクト（`:`）の共有 Kotlin 層に依存します。Activity、通知、共有先への送信など、端末との連携は `:androidApp` が担当します。
 JVM の単体テストだけを実行する場合、暗号ライブラリは開発機向けにだけビルドします。
 APK・AAR を作るときは、cargo-ndk と `ANDROID_NDK_HOME` で指定した NDK を使って
 arm64-v8a、armeabi-v7a、x86_64 向けにもビルドします。
