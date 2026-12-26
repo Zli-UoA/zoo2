@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.Activity
 import android.app.Notification
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color
@@ -21,6 +22,9 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.annotation.Implementation
+import org.robolectric.annotation.Implements
+import org.robolectric.shadows.ShadowNotificationManager
 import zoo.*
 import zoo.android.phone.INCOMING_NOTIFICATION
 import zoo.android.phone.dmNotificationTag
@@ -33,7 +37,7 @@ class AndroidNotificationsTest {
     private class Fixture(
         scope: CoroutineScope, avatarDispatcher: CoroutineDispatcher = Dispatchers.Default,
         channels: List<Row> = emptyList(),
-        initialNotifications: List<Row> = emptyList(),
+        initialNotifications: List<Row>? = emptyList(),
     ) {
         val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
         val manager = activity.getSystemService(NotificationManager::class.java)
@@ -265,6 +269,33 @@ class AndroidNotificationsTest {
             }
             assertEquals(listOf("Alice: Post", "Alice: Post"),
                 f.summary().notification.extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)?.map { it.toString() })
+        } finally { f.close() }
+    }
+
+    @Implements(NotificationManager::class)
+    class DismissDuringSnapshot : ShadowNotificationManager() {
+        @Implementation
+        override fun getActiveNotifications() = super.getActiveNotifications().also {
+            cancel(notificationTag("me", "dismissed"), 0)
+        }
+    }
+
+    @Config(shadows = [DismissDuringSnapshot::class])
+    @Test fun hidingRetainedMediaKeepsDeleteIntentAndDoesNotRestoreDismissedNotifications() = runTest {
+        val f = Fixture(backgroundScope, channels = listOf(obj("id" to "general", "is_nsfw" to true)),
+            initialNotifications = null)
+        try {
+            val delete = PendingIntent.getBroadcast(f.activity, 0, Intent("dismiss"), PendingIntent.FLAG_IMMUTABLE)
+            val notification = Notification.Builder(f.activity, "zoo.mentions")
+                .setSmallIcon(works.zli.zoo.R.drawable.ic_notification)
+                .setDeleteIntent(delete).build()
+            for (id in listOf("kept", "dismissed")) f.manager.notify(notificationTag("me", id), 0, notification)
+
+            f.notifications.update(listOf(row("kept"), row("dismissed")))
+
+            val kept = f.rows().single()
+            assertEquals(notificationTag("me", "kept"), kept.tag)
+            assertEquals(delete, kept.notification.deleteIntent)
         } finally { f.close() }
     }
 

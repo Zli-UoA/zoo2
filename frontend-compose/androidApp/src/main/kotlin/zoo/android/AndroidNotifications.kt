@@ -148,6 +148,8 @@ internal class AndroidNotifications(
                     if (newlySensitive != null) post(row, refreshSummary = false)
                 } else if (isSensitive(row) && !notice.notification.extras.getBoolean(MEDIA_HIDDEN)) {
                     val hidden = hideRetainedMedia(row, notice.notification)
+                    // 通知の組み立て中にユーザーが消した場合は再表示しない。
+                    if (manager.activeNotifications.none { it.id == 0 && it.tag == tag }) continue
                     try { manager.notify(tag, 0, hidden) }
                     catch (_: SecurityException) { manager.cancel(tag, 0) }
                 }
@@ -492,6 +494,7 @@ internal class AndroidNotifications(
         val body = extras.getCharSequence(Notification.EXTRA_TEXT)
         return zooNotification(activity, notification.channelId)
             .setSmallIcon(notification.smallIcon)
+            .setDeleteIntent(notification.deleteIntent)
             .setContentTitle(extras.getCharSequence(Notification.EXTRA_TITLE))
             .setContentText(body)
             .setStyle(Notification.BigTextStyle().bigText(body))
