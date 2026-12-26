@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -29,6 +28,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -38,6 +38,7 @@ import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Popup
@@ -143,8 +144,7 @@ private fun ChannelPanel(
                 if (details.archived) Text(androidLabel("moderation.archived", "アーカイブ済み"),
                     color = colors.secondary, fontSize = ChannelPanelDesign.summarySize)
                 if (details.canAddMember || screen.canCall) {
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(SettingsDesign.actionGap),
-                        verticalArrangement = Arrangement.spacedBy(SettingsDesign.actionGap)) {
+                    ChannelPanelActions {
                         if (details.canAddMember) TextAction(androidLabel("members.addLabel", "メンバーを追加"), colors,
                             style = TextActionStyle.Outlined, icon = UiIcon.UserAdd) { open(ChannelDestination.AddMember) }
                         if (screen.canCall) TextAction(callLabel, colors, style = TextActionStyle.Outlined,
@@ -167,6 +167,26 @@ private fun ChannelPanel(
             }
             PanelRow(androidLabel("android.channel.settingsAndDetails", "設定と詳細"), null, UiIcon.Settings, colors) {
                 open(ChannelDestination.Settings)
+            }
+        }
+    }
+}
+
+/** どちらのラベルも一行に収まるときは等幅の二列、それ以外は全幅の一列にする。 */
+@Composable
+private fun ChannelPanelActions(content: @Composable () -> Unit) {
+    Layout(content, Modifier.fillMaxWidth()) { actions, constraints ->
+        val width = constraints.maxWidth
+        val gap = SettingsDesign.actionGap.roundToPx()
+        val half = (width - gap) / 2
+        val paired = actions.size == 2 && actions.all { it.maxIntrinsicWidth(Constraints.Infinity) <= half }
+        val buttons = actions.map { it.measure(Constraints.fixedWidth(if (paired) half else width)) }
+        val height = if (paired) buttons.maxOf { it.height } else buttons.sumOf { it.height } + gap * (buttons.size - 1)
+        layout(width, height) {
+            var top = 0
+            buttons.forEachIndexed { index, button ->
+                button.placeRelative(if (paired && index == 1) width - half else 0, top)
+                if (!paired) top += button.height + gap
             }
         }
     }

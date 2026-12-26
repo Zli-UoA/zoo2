@@ -55,6 +55,21 @@ class ChannelSettingsCaptureTest {
     private fun header() = ui.onNode(hasText("試作展示室") and hasClickAction())
     private fun panelAction(text: String) = ui.onNode(hasText(text) and hasAnyAncestor(panel))
 
+    private fun assertPanelActionsAligned(stacked: Boolean) {
+        val add = panelAction("メンバーを追加").getUnclippedBoundsInRoot()
+        val call = panelAction("通話を開始").getUnclippedBoundsInRoot()
+        val panelBounds = ui.onNode(panel).getUnclippedBoundsInRoot()
+        assertEquals(add.right - add.left, call.right - call.left)
+        assertEquals(add.left - panelBounds.left, panelBounds.right - call.right)
+        if (stacked) {
+            assertEquals(add.left, call.left)
+            assertTrue(add.bottom < call.top)
+        } else {
+            assertEquals(add.top, call.top)
+            assertTrue(add.right < call.left)
+        }
+    }
+
     @Test fun oneTapOpensPanelAndBackAndOutsideTapDismissIt() = withChannel { fixture ->
         for (dark in listOf(false, true)) {
             ui.runOnIdle { fixture.dark = dark }
@@ -63,6 +78,7 @@ class ChannelSettingsCaptureTest {
             ui.onNode(panel).assert(SemanticsMatcher.expectValue(SemanticsProperties.PaneTitle, "チャンネルメニュー"))
             assertEquals("チャンネルメニューを閉じる", header().fetchSemanticsNode().config[SemanticsActions.OnClick].label)
             panelAction("メンバーを追加").assertIsDisplayed()
+            assertPanelActionsAligned(stacked = false)
             panelAction("メンション").assertIsDisplayed()
             capture(fixture.activity, "channel-quick-panel-${theme(dark)}", popup())
 
@@ -164,6 +180,7 @@ class ChannelSettingsCaptureTest {
         assertEquals(1.8f, fixture.activity.resources.configuration.fontScale)
         ui.runOnIdle { fixture.dark = true }
         header().performClick()
+        assertPanelActionsAligned(stacked = true)
         val settings = panelAction("設定と詳細")
         settings.performScrollTo().assertIsDisplayed()
         val bounds = settings.getUnclippedBoundsInRoot()
@@ -178,6 +195,7 @@ class ChannelSettingsCaptureTest {
     @Config(qualifiers = "ja-rJP-w600dp-h960dp-xhdpi")
     fun panelAndSettingsFit600Dp() = withChannel { fixture ->
         header().performClick()
+        assertPanelActionsAligned(stacked = false)
         val settings = panelAction("設定と詳細")
         settings.assertIsDisplayed()
         val bounds = ui.onNode(panel).getUnclippedBoundsInRoot()

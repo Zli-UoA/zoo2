@@ -62,6 +62,7 @@ fun TextAction(
     val target = if (compact) Modifier else Modifier.heightIn(min = AndroidControlSize.target)
     val horizontalInset = when {
         compact -> AndroidControlSize.compactTextInset
+        style == TextActionStyle.Outlined -> SettingsDesign.gap
         icon != null -> 16.dp
         else -> AndroidControlSize.textInset
     }
