@@ -516,7 +516,9 @@ internal fun ConnectedScreens(
             entry(row, decrypted)
         }
     }
-    val messages = messageEntries.map { state.withLinkCard(it) }
+    val messages by remember(state, messageEntries) {
+        derivedStateOf(structuralEqualityPolicy()) { messageEntries.map(state::withOperationStatus) }
+    }
     val rowsById = remember(displayedRows) { displayedRows.associateBy { it.text("id") } }
     val recipientNotices by (encryption?.recipients ?: remember { kotlinx.coroutines.flow.MutableStateFlow(emptyMap()) }).collectAsState()
     // ユーザー一覧にない参加者を表示するときだけ、表示中の投稿から名前を補う。
@@ -1454,8 +1456,6 @@ internal fun ConnectedScreens(
     }
     val previewLinks = when (screen) {
         is AndroidScreen.Home -> screen.posts
-        is AndroidScreen.Conversation -> screen.entries.takeLast(20)
-        is AndroidScreen.Thread -> listOf(screen.root) + screen.replies.takeLast(20)
         is AndroidScreen.Post -> listOf(screen.root) + screen.replies
         is AndroidScreen.Profile -> screen.posts
         else -> emptyList()
@@ -1569,6 +1569,12 @@ internal fun ConnectedScreens(
                     LocalForwardedMessage provides forwardedMessage,
                     LocalPostPreviews provides linkedPosts,
                     LocalSavedLinkPreviews provides cachedLinkPreviews,
+                    LocalCachedLinkPreview provides remember(session) { session.previews::cached },
+                    LocalLoadConversationLinkPreview provides remember(session, activePreviewService, env.visible, documentCovering, zapCovering) {
+                        if (!env.visible || documentCovering || zapCovering) null else {
+                            { url: String -> session.previews.load(activePreviewService, url); Unit }
+                        }
+                    },
                     LocalRestoreLinkPreview provides remember(session, activePreviewService) {
                         { url: String -> session.previews.restore(activePreviewService, url); Unit }
                     },

@@ -21,21 +21,27 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.ProvideTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.flow.collectLatest
 
 data class EntryCardField(
     val title: String, val value: String, val code: Boolean = false, val url: String? = null, val short: Boolean = false,
@@ -282,10 +288,47 @@ fun summalyCard(url: String, preview: zoo.PreviewData, attachedImages: Set<Strin
 val LocalRestoreLinkPreview =
     androidx.compose.runtime.staticCompositionLocalOf<(suspend (String) -> Unit)?> { null }
 
+val LocalCachedLinkPreview =
+    androidx.compose.runtime.staticCompositionLocalOf<(String) -> zoo.PreviewData?> { { null } }
+
+val LocalLoadConversationLinkPreview =
+    androidx.compose.runtime.staticCompositionLocalOf<(suspend (String) -> Unit)?> { null }
+
 @Composable
-internal fun RestoreLinkPreview(url: String?) {
-    val restore = LocalRestoreLinkPreview.current
-    if (url != null && restore != null) {
-        androidx.compose.runtime.LaunchedEffect(url, restore) { restore(url) }
+internal fun EntryLinkPreview(
+    entry: TimelineItem, colors: AndroidColors, conversationScroll: LazyListState?, open: (String) -> Unit,
+) {
+    val url = entry.link
+    if (url == null) {
+        entry.linkCard?.let { TimelineLinkPreview(null, it, colors, open) }
+        return
     }
+    if (conversationScroll == null) {
+        val restore = LocalRestoreLinkPreview.current
+        if (restore != null) LaunchedEffect(url, restore) { restore(url) }
+    } else {
+        val load = LocalLoadConversationLinkPreview.current
+        if (load != null && LocalPageActive.current) {
+            // LazyColumn は画面外も先に合成する。最初の位置が確定し、実際に見えた行だけを取得する。
+            LaunchedEffect(conversationScroll, entry.entryKey, url, load) {
+                snapshotFlow {
+                    val layout = conversationScroll.layoutInfo
+                    layout.visibleItemsInfo.any { item ->
+                        item.key == entry.entryKey && item.offset < layout.viewportEndOffset &&
+                            item.offset + item.size > layout.viewportStartOffset
+                    }
+                }.collectLatest { visible -> if (visible) load(url) }
+            }
+        }
+    }
+    val cached = LocalCachedLinkPreview.current
+    val saved = LocalSavedLinkPreviews.current
+    // キャッシュ更新をリンクカードで観測し、別の行や画面のモデルを組み立て直さない。
+    val preview by remember(url, cached, saved) {
+        derivedStateOf(structuralEqualityPolicy()) { cached(url) ?: saved[url] }
+    }
+    val card = entry.linkCard ?: remember(url, preview, entry.attachedImageUrls) {
+        preview?.let { summalyCard(url, it, entry.attachedImageUrls) }
+    }
+    TimelineLinkPreview(url, card, colors, open)
 }

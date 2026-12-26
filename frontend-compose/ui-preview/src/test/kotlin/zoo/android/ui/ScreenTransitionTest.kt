@@ -19,6 +19,7 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.test.*
 import zoo.GlobalSearchType
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import java.util.concurrent.CopyOnWriteArraySet
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -175,6 +176,51 @@ class ScreenTransitionTest {
         } finally {
             ui.mainClock.autoAdvance = true
         }
+    }
+
+    @Test
+    fun conversationLoadsOnlyVisibleLinkPreviewsAndCancelsWhenCovered() {
+        val visibleUrl = "https://example.org/current"
+        val olderUrl = "https://example.org/older"
+        val entries = (1..35).map { index ->
+            val link = when (index) {
+                20 -> olderUrl
+                35 -> visibleUrl
+                else -> null
+            }
+            TimelineItem("message-$index", "Alice", "Message $index", "12:00", link = link)
+        }
+        val conversation = AndroidScreen.Conversation("team", "Team", "", entries, InputState())
+        val thread = AndroidScreen.Thread("Team", entries.last().copy(link = null), emptyList(), InputState())
+        var screen by mutableStateOf<AndroidScreen>(conversation)
+        val loading = CopyOnWriteArraySet<String>()
+        val seen = CopyOnWriteArraySet<String>()
+        val load: suspend (String) -> Unit = { url ->
+            seen += url
+            loading += url
+            try {
+                kotlinx.coroutines.awaitCancellation()
+            } finally {
+                loading -= url
+            }
+        }
+        ui.setContent {
+            CompositionLocalProvider(LocalLoadConversationLinkPreview provides load) {
+                AndroidScreens(screen, false, true, {}) { _, _ -> }
+            }
+        }
+        ui.waitUntil(5_000) { visibleUrl in loading }
+        ui.runOnIdle {
+            assertEquals(setOf(visibleUrl), seen)
+            androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot { screen = thread }
+        }
+        ui.onNodeWithText("# Team").assertIsDisplayed()
+        ui.waitUntil(5_000) { loading.isEmpty() }
+        ui.runOnIdle {
+            androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot { screen = conversation }
+        }
+        ui.onNodeWithTag("conversation-timeline").performScrollToNode(hasText("Message 20"))
+        ui.waitUntil(5_000) { olderUrl in loading }
     }
 
     @Test

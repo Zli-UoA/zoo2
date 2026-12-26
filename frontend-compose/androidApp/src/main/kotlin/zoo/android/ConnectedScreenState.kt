@@ -1032,7 +1032,7 @@ internal class ConnectedScreenState(
         val entry = mapper.entry(row, users, attachments, reactions, writable, allowPreview, app.t("sync.user"), parentDisplay = ::knownParentDisplay)
         app.noteUnknownEmojis(row.nested("display_data").nested("emojis").keys)
         if (entry.postHeader == null) searchPreviewLinks.remember(row, entry.link.takeUnless { row.present("deleted_at") })
-        return withLinkCard(entry)
+        return withOperationStatus(entry)
     }
 
     fun postDetailEntries(users: Map<String, Row>): List<TimelineItem> = postDetail.map { row ->
@@ -1074,14 +1074,12 @@ internal class ConnectedScreenState(
         }
     }
 
-    fun withLinkCard(entry: TimelineItem): TimelineItem {
+    fun withOperationStatus(entry: TimelineItem): TimelineItem {
         val parent = entry.replyTo?.post
         val reply = if (parent == null) entry.replyTo else ReplyParent(parent.copy(
             operationStatus = operationStatuses(parent.id),
         ))
-        return entry.copy(replyTo = reply, operationStatus = operationStatuses(entry.id), linkCard = entry.link?.let {
-            summalyCard(it, entry.attachedImageUrls)
-        })
+        return entry.copy(replyTo = reply, operationStatus = operationStatuses(entry.id))
     }
 
     private fun changeEntry(action: AndroidUiAction.ActOnEntry, change: suspend () -> Unit): Job? {
