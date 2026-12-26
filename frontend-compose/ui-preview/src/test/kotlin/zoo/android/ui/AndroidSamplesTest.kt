@@ -2028,10 +2028,10 @@ class AndroidSamplesTest {
     }
 }
 
-internal fun sampleAvatar() = Bitmap.createBitmap(128, 128, Bitmap.Config.ARGB_8888).apply {
-    eraseColor(0xffd6e9df.toInt())
+internal fun sampleAvatar(background: Int = 0xffd6e9df.toInt(), foreground: Int = 0xff38594b.toInt()) = Bitmap.createBitmap(128, 128, Bitmap.Config.ARGB_8888).apply {
+    eraseColor(background)
     val canvas = Canvas(this)
-    val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xff38594b.toInt() }
+    val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = foreground }
     canvas.drawCircle(64f, 48f, 24f, paint)
     canvas.drawOval(22f, 77f, 106f, 160f, paint)
 }.asImageBitmap()

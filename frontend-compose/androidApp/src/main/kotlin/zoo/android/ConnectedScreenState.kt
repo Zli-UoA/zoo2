@@ -1017,7 +1017,7 @@ internal class ConnectedScreenState(
             app.config.apiBaseUrl, app.config.userId, platform::time, platform::day, workspaceEmojiIndex, instanceColors,
             mediaName,
         )
-        val entry = mapper.entry(row, users, attachments, reactions, writable, allowPreview, app.t("sync.user"))
+        val entry = mapper.entry(row, users, attachments, reactions, writable, allowPreview, app.t("sync.user"), parentDisplay = ::knownParentDisplay)
         app.noteUnknownEmojis(row.nested("display_data").nested("emojis").keys)
         if (entry.postHeader == null) searchPreviewLinks.remember(row, entry.link.takeUnless { row.present("deleted_at") })
         return withLinkCard(entry)
@@ -1042,13 +1042,32 @@ internal class ConnectedScreenState(
 
     fun operationStatus(action: AndroidUiAction.ActOnEntry) = operationStates[action.item.id to action.operation]
 
-    fun withLinkCard(entry: TimelineItem): TimelineItem {
-        val status = buildMap {
-            for (operation in listOf(EntryOperation.React, EntryOperation.Repost, EntryOperation.Delete)) {
-                operationStates[entry.id to operation]?.let { put(operation, it) }
-            }
+    // 一覧の行ごとに全投稿を探索しない。表示中の投稿に次いで、開いた詳細のキャッシュを使う。
+    private val postDisplays by derivedStateOf {
+        postInteractionIndex(home.posts, profileTimeline?.posts.orEmpty(), postDetail)
+    }
+
+    private fun knownParentDisplay(id: String): Row? {
+        val cached = app.cachedHomeDetail("post:$id").firstNotNullOfOrNull { row ->
+            val post = row.nested("post").ifEmpty { row }
+            if (post.text("id") == id) row.nested("display").ifEmpty { post } else null
         }
-        return entry.copy(operationStatus = status, linkCard = entry.link?.let {
+        val current = postDisplays[id] ?: return cached
+        return if (cached == null) current else JsonObject(cached + current)
+    }
+
+    private fun operationStatuses(id: String) = buildMap {
+        for (operation in listOf(EntryOperation.React, EntryOperation.Repost, EntryOperation.Delete)) {
+            operationStates[id to operation]?.let { put(operation, it) }
+        }
+    }
+
+    fun withLinkCard(entry: TimelineItem): TimelineItem {
+        val parent = entry.replyTo?.post
+        val reply = if (parent == null) entry.replyTo else ReplyParent(parent.copy(
+            operationStatus = operationStatuses(parent.id),
+        ))
+        return entry.copy(replyTo = reply, operationStatus = operationStatuses(entry.id), linkCard = entry.link?.let {
             summalyCard(it, entry.attachedImageUrls)
         })
     }
@@ -1101,7 +1120,55 @@ internal class ConnectedScreenState(
             if (remove) app.api.request("$path?emoji=${action.value.encodeURLParameter()}", "DELETE")
             else app.api.request(path, "POST", obj("emoji" to action.value))
         }
-        if (post) refreshPost()
+        if (post) {
+            updatePostDisplay(action.item.id) { display ->
+                updatedReactionDisplay(display, action, remove)
+            }
+            refreshPost()
+        }
+    }
+
+    // 書き込み応答には件数がない。通常の再同期まで、同じ投稿の一覧・詳細の既知状態を揃える。
+    private fun updatePostDisplay(id: String, change: (Row) -> Row) {
+        fun update(row: Row): Row {
+            val post = row.nested("post").ifEmpty { row }
+            if (post.text("id") != id) return row
+            val field = when {
+                row.present("display") -> "display"
+                row.present("post") -> "post"
+                else -> null
+            }
+            val display = field?.let { row.nested(it) } ?: row
+            val updated = JsonObject(display + change(display))
+            return if (field == null) updated else JsonObject(row + (field to updated))
+        }
+        home.updatePostDisplay(::update)
+        profileTimeline?.updatePostDisplay(::update)
+        postDetail = postDetail.map(::update)
+        val cached = app.cachedHomeDetail("post:$id")
+        if (cached.isNotEmpty()) app.cacheHomeDetail("post:$id", cached.map(::update))
+    }
+
+    private fun updatedReactionDisplay(display: Row, action: AndroidUiAction.ActOnEntry, remove: Boolean): Row {
+        val reactions = display.array("reactions").rows()
+        var matched = false
+        val next = reactions.mapNotNull { badge ->
+            val same = badge.text("reaction") == action.value && (action.reactionImageId == null ||
+                badge.nested("emoji").text("image_id") == action.reactionImageId)
+            if (same) matched = true
+            // チャンネル連携では複数の絵文字を選択できる。通常の APub 投稿は一人一つ。
+            val selected = if (same) !remove else badge.flag("selected") && (remove || action.item.postHeader?.channel != null)
+            if (selected == badge.flag("selected")) return@mapNotNull badge
+            val count = (badge.text("count").toLongOrNull() ?: 0) + if (selected) 1 else -1
+            if (count <= 0) null else JsonObject(badge + obj("count" to count, "selected" to selected))
+        }.toMutableList()
+        if (!matched && !remove) next.add(obj("reaction" to action.value, "count" to 1, "selected" to true,
+            "emoji" to action.reactionImageId?.let { obj("image_id" to it) }))
+        // リモートの合計には、絵文字別の内訳を取得できないいいねも含まれる。
+        val before = reactions.sumOf { it.text("count").toLongOrNull() ?: 0L }
+        val delta = next.sumOf { it.text("count").toLongOrNull() ?: 0L } - before
+        val likes = display.text("likes").toLongOrNull() ?: before
+        return obj("reactions" to JsonArray(next), "likes" to (likes + delta).coerceAtLeast(0L))
     }
 
     suspend fun replayReaction(reaction: StartupAction.Reaction) {
@@ -1179,6 +1246,16 @@ internal class ConnectedScreenState(
         app.toast = app.t("common.writeError")
     }
 
+    private fun showPostForInteraction(id: String) {
+        val alreadyOpen = overlay == "post" && openedPostId == id
+        if (!alreadyOpen) openPost(id)
+        when {
+            !platform.env.online -> app.showToast(app.t("offline.bannerTitle"))
+            alreadyOpen && postPending && !postLoadFailed -> app.showToast(app.t("common.loading"))
+            alreadyOpen -> app.toast = app.t("common.errors.network")
+        }
+    }
+
     private fun runEntryAction(action: AndroidUiAction.ActOnEntry, post: Boolean, encrypted: Boolean) {
         if (overlay == "post" && quoteDetailReadOnly && action.item.id == openedPostId &&
             action.operation in setOf(EntryOperation.React, EntryOperation.Repost, EntryOperation.QuoteRenote)
@@ -1199,7 +1276,8 @@ internal class ConnectedScreenState(
             }
             EntryOperation.Delete -> if (action.item.editable) confirmingEntry = action
             EntryOperation.React -> if (action.item.canReact) {
-                if (action.value.isBlank()) {
+                if (post && !action.item.reactionsKnown) showPostForInteraction(action.item.id)
+                else if (action.value.isBlank()) {
                     confirmingEntry = action
                 } else changeReaction(action, post)
             }
@@ -1208,10 +1286,18 @@ internal class ConnectedScreenState(
                 postVisibility = visibilityForDraft(postVisibility)
                 overlay = "new-post"
             }
-            EntryOperation.Repost -> if (post && action.item.canRepost) changeEntry(action) {
-                app.api.request("/api/activitypub/reposts", if (action.item.reposted) "DELETE" else "POST",
-                    obj("post_id" to action.item.id))
-                refreshPost()
+            EntryOperation.Repost -> if (post && action.item.canRepost) {
+                val reposted = action.item.reposted
+                if (reposted == null) showPostForInteraction(action.item.id)
+                else changeEntry(action) {
+                    app.api.request("/api/activitypub/reposts", if (reposted) "DELETE" else "POST",
+                        obj("post_id" to action.item.id))
+                    updatePostDisplay(action.item.id) { display ->
+                        val count = (display.text("reposts").toLongOrNull() ?: 0) + if (reposted) -1 else 1
+                        obj("reposted" to !reposted, "reposts" to count.coerceAtLeast(0))
+                    }
+                    refreshPost()
+                }
             }
             EntryOperation.Attachment -> attachmentAction = action
             EntryOperation.AttachmentPreview -> openAttachment(action, preview = true)
@@ -3227,7 +3313,10 @@ internal class ConnectedScreenState(
         }
         val known = sequenceOf(postDetail, profileTimeline?.posts.orEmpty(), home.posts).flatten()
             .map { it.nested("post").ifEmpty { it } }
-            .flatMap { sequenceOf(it, it.nested("parent"), it.nested("quote").nested("post")) }
+            .flatMap { post ->
+                val parent = post.nested("parent")
+                sequenceOf(post, parent, post.nested("quote").nested("post"), parent.nested("quote").nested("post"))
+            }
             .firstOrNull { it.text("id") == id }
         rememberFeedOrigin(source)
         setProfileTimeline(null)
