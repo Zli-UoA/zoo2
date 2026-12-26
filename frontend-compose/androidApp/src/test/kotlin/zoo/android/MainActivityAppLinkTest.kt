@@ -51,12 +51,6 @@ class MainActivityAppLinkTest {
             assertEquals(parent, state.navigation.thread)
             assertEquals("{$reply}", focusMessageId(state.navigation.current.path))
             assertNull(activity.takeContentLink(server))
-
-            platform.action("toggleHomeVisible")
-            controller.newIntent(view("$server/home/posts/43"))
-            state.openContentLink(assertNotNull(activity.takeContentLink(server)))
-            assertNull(state.overlay)
-            assertEquals(parent, state.navigation.thread)
         } finally {
             state.close()
             phone.close()
@@ -66,7 +60,7 @@ class MainActivityAppLinkTest {
     }
 
     @Test
-    fun browserActionsAndChannelNotesTargetAnotherPackage() = runTest {
+    fun browserFallbackPreservesTheUrlWithoutChangingWorkspaceOrReplaying() = runTest {
         val controller = Robolectric.buildActivity(MainActivity::class.java).create()
         val activity = controller.get()
         val browser = ComponentName("example.browser", "example.browser.Main")
@@ -88,19 +82,25 @@ class MainActivityAppLinkTest {
             assertEquals("https://$host/home/posts/42", opened.dataString)
 
             val note = "https://$host/channels/general?notes=active&note=n-42"
-            controller.newIntent(view(note))
-            assertNull(activity.takeContentLink("https://other.example"))
-            assertNull(shadowOf(activity).nextStartedActivity)
-
             val session = Session(Repository(config, platform, http, backgroundScope, synchronize = false), backgroundScope, platform.env)
             val phone = AndroidPhoneHost(activity, session, http) {}
             val state = ConnectedScreenState(session, platform, phone.controller)
             try {
-                controller.newIntent(view(note))
-                state.openContentLink(assertNotNull(activity.takeContentLink(config.apiBaseUrl)))
-                val external = assertNotNull(shadowOf(activity).nextStartedActivity)
-                assertEquals(browser.packageName, external.`package`)
-                assertEquals(note, external.dataString)
+                fun assertBrowser(url: String) {
+                    controller.newIntent(view(url))
+                    state.openContentLink(assertNotNull(activity.takeContentLink(config.apiBaseUrl)))
+                    val external = assertNotNull(shadowOf(activity).nextStartedActivity)
+                    assertEquals(browser.packageName, external.`package`)
+                    assertEquals(url, external.dataString)
+                    assertNull(activity.takeContentLink(server))
+                    assertNull(state.overlay)
+                    assertNull(state.navigation.channelId)
+                }
+                assertBrowser(note)
+                assertBrowser("$server/channels/general?utm_source=x")
+                assertBrowser("https://$host:8443/home/posts/42")
+                platform.action("toggleHomeVisible")
+                assertBrowser("https://$host/home/posts/43?utm_source=x")
             } finally {
                 state.close()
                 phone.close()
@@ -109,15 +109,5 @@ class MainActivityAppLinkTest {
             http.close()
             controller.destroy()
         }
-    }
-
-    @Test
-    fun dropsAnotherWorkspaceWithoutRelaunchingOrReplayingAfterAccountSwitch() {
-        val controller = Robolectric.buildActivity(MainActivity::class.java, view("$server/channels/general")).create()
-        val activity = controller.get()
-        assertNull(activity.takeContentLink("https://other.example"))
-        assertNull(activity.takeContentLink(server))
-        assertNull(shadowOf(activity).nextStartedActivity)
-        controller.destroy()
     }
 }

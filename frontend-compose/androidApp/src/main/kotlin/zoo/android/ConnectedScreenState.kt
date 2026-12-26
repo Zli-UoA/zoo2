@@ -389,12 +389,17 @@ internal class ConnectedScreenState(
             previewSource = value
         }
     fun openContentLink(link: ContentAppLink) {
-        if (link is ContentAppLink.Post && !platform.env.homeVisible) return
-        closePreviews()
         when (link) {
-            is ContentAppLink.Channel -> openChannelLink(link.target, null)
-            is ContentAppLink.Notes -> platform.openInBrowser(android.net.Uri.parse(link.url))
-            is ContentAppLink.Post -> openPost(link.id)
+            is ContentAppLink.Browser -> return platform.openInBrowser(android.net.Uri.parse(link.url))
+            is ContentAppLink.Post -> {
+                if (!platform.env.homeVisible) return platform.openInBrowser(android.net.Uri.parse(link.url))
+                closePreviews()
+                openPost(link.id)
+            }
+            is ContentAppLink.Channel -> {
+                closePreviews()
+                openChannelLink(link.target, null)
+            }
         }
     }
 

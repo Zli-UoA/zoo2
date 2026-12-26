@@ -12,18 +12,18 @@ class ContentAppLinkTest {
     @Test
     fun acceptsWorkspaceLinksAndKeepsFederatedPostIdsIntact() {
         assertEquals(ContentAppLink.Channel(ChannelLinkTarget("general")),
-            parseContentAppLink("$server/channels/general", server))
+            parseContentAppLink("$server/channels/general?utm_source=x&utm_source=y", server))
         assertEquals(ContentAppLink.Channel(ChannelLinkTarget("general", threadId = parent)),
             parseContentAppLink("$server/channels/general?thread=$parent", server))
-        assertEquals(ContentAppLink.Post("https://remote.example/notes/42"),
-            parseContentAppLink("$server/home/posts/https%3A%2F%2Fremote.example%2Fnotes%2F42", server))
+        val post = "$server/home/posts/https%3A%2F%2Fremote.example%2Fnotes%2F42"
+        assertEquals(ContentAppLink.Post("https://remote.example/notes/42", post), parseContentAppLink(post, server))
     }
 
     @Test
-    fun rejectsOriginChangesAndAmbiguousDestinations() {
+    fun rejectsMalformedAndAmbiguousDestinations() {
         for (url in listOf(
-            "https://zoo.example/channels/general",
-            "https://zoo.example.evil:8443/home/posts/42",
+            "https://other.example/channels/%2e%2e",
+            "$server/channels/general?%6Dessage=../x",
             "https://other@zoo.example:8443/channels/general",
             "http://zoo.example:8443/channels/general",
             "$server/channels/%2e%2e", "$server/home/posts/..%2Fsecret",

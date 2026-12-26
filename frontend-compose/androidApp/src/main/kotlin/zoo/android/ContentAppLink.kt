@@ -5,11 +5,12 @@ import zoo.ChannelLinkTarget
 import zoo.isMessageId
 import zoo.localPostLink
 import zoo.parseChannelLink
+import zoo.publicUrl
 
 internal sealed interface ContentAppLink {
     data class Channel(val target: ChannelLinkTarget) : ContentAppLink
-    data class Notes(val url: String) : ContentAppLink
-    data class Post(val id: String) : ContentAppLink
+    data class Browser(val url: String) : ContentAppLink
+    data class Post(val id: String, val url: String) : ContentAppLink
 }
 
 private val localId = Regex("[A-Za-z0-9_-]+")
@@ -22,7 +23,9 @@ internal fun parseContentAppLink(url: String, server: String): ContentAppLink? {
         uri.rawAuthority.endsWith(':') || uri.rawFragment != null
     ) return null
     if (uri.rawPath.startsWith("/home/posts/")) {
-        val id = localPostLink(url, server) ?: return null
+        val local = localPostLink(url, server)
+        // 別の接続先でも、ブラウザーへ渡す前に同じ経路・ID の検証を通す。
+        val id = local ?: localPostLink(url, url) ?: return null
         // 連合先の投稿は URL 全体を 1 セグメントにエンコードして共有する。
         if (!localId.matches(id)) {
             val remote = runCatching { URI(id) }.getOrNull() ?: return null
@@ -30,25 +33,25 @@ internal fun parseContentAppLink(url: String, server: String): ContentAppLink? {
                 remote.path.split('/').any { it == "." || it == ".." }
             ) return null
         }
-        return ContentAppLink.Post(id)
+        return if (local != null) ContentAppLink.Post(id, url) else ContentAppLink.Browser(url)
     }
     if (!uri.rawPath.startsWith("/channels/")) return null
-    val target = parseChannelLink(url, server) ?: return null
+    val local = parseChannelLink(url, server)
+    val target = local ?: parseChannelLink(url, url) ?: return null
     if (!localId.matches(target.channelId)) return null
-    val seen = mutableSetOf<String>()
-    for (parameter in uri.rawQuery?.split('&').orEmpty()) {
-        val name = parameter.substringBefore('=')
-        if (!seen.add(name)) return null
+    // Web と同様に遷移に関係するキーだけを読む。エンコードしたキーも同じ名前として扱う。
+    val query = publicUrl(url)?.parameters ?: return null
+    for (name in listOf("thread", "message", "notes", "note")) {
+        val values = query.getAll(name) ?: continue
+        val value = values.singleOrNull() ?: return null
         when (name) {
             "thread" -> if (!isMessageId(target.threadId.orEmpty())) return null
             "message" -> if (!isMessageId(target.messageId.orEmpty())) return null
-            "notes" -> if (parameter != "notes=active" && parameter != "notes=deleted") return null
-            "note" -> if (!localId.matches(parameter.substringAfter('=', ""))) return null
-            else -> return null
+            "notes" -> if (value != "active" && value != "deleted") return null
+            "note" -> if (!localId.matches(value)) return null
         }
     }
-    // Web は旧 notes=deleted もノート一覧として扱う。
-    if ("notes" in seen) return ContentAppLink.Notes(url)
-    if ("note" in seen) return null
+    if ("note" in query && "notes" !in query) return null
+    if (local == null || "notes" in query) return ContentAppLink.Browser(url)
     return ContentAppLink.Channel(target)
 }
