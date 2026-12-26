@@ -6,6 +6,7 @@ struct RemoteAccount: Decodable, Sendable {
     let display_name: String
     let summary: String
     let emojis: [HomeEmoji]?
+    var avatar: HomeAvatar? = nil
 }
 
 /// ホーム（ActivityPub）のタイムラインの取得。Web・Android と同じ `/api/home` を使う。

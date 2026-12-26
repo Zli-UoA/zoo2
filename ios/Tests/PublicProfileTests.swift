@@ -54,11 +54,15 @@ struct PublicProfileTests {
             #expect(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems == [URLQueryItem(name: "actor", value: actor)])
             let body: [String: Any] = [
                 "id": actor, "user_name": "alice", "display_name": "Alice :cat:", "summary": ":cat: @bob",
+                "avatar": ["image_id": imageID, "url": "https://cdn.example/avatar.png"],
                 "emojis": [["name": ":cat:", "image_id": imageID, "url": "https://cdn.example/cat.png"]],
             ]
             return (200, [:], try JSONSerialization.data(withJSONObject: body))
         }
         let account = try await harness.client.remoteAccount(actor: actor)
+        #expect(account.avatar?.proxyURL(server: "https://zoo.example")?.absoluteString ==
+                "https://zoo.example/api/activitypub/emoji-images/" + imageID)
+        #expect(HomeAvatar(image_id: "invalid").proxyURL(server: "https://zoo.example") == nil)
         #expect(account.display_name == "Alice :cat:")
         #expect(account.summary == ":cat: @bob")
         #expect(account.emojis?.first?.path == "/api/activitypub/emoji-images/" + imageID)

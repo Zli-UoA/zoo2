@@ -189,8 +189,9 @@ private struct RemoteProfileSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: AppDesign.spacing) {
                     if let account = profile.account {
-                        HomeDisplayName(name: account.display_name.isEmpty ? account.user_name : account.display_name,
-                                        emojis: account.emojis, server: workspace.client.serverURL)
+                        let name = account.display_name.isEmpty ? account.user_name : account.display_name
+                        AvatarView(name: name, url: account.avatar?.proxyURL(server: workspace.client.serverURL), dimension: 56)
+                        HomeDisplayName(name: name, emojis: account.emojis, server: workspace.client.serverURL)
                             .font(.headline)
                         Text("@\(account.user_name)@\(post.remoteHost ?? "")").foregroundStyle(.secondary)
                             .accessibilityIdentifier("remote-profile-handle")
@@ -450,8 +451,7 @@ private struct HomeQuoteCard: View {
 
     private func avatarURL(_ post: HomeQuotedPost) -> URL? {
         if post.remote == true {
-            guard let id = post.avatar?.image_id, HomePost.isImageID(id) else { return nil }
-            return DisplayEmoji.assetURL("/api/activitypub/emoji-images/\(id)", relativeTo: workspace.client.serverURL)
+            return post.avatar?.proxyURL(server: workspace.client.serverURL)
         }
         return DisplayEmoji.assetURL(post.avatar_url, relativeTo: workspace.client.serverURL)
     }

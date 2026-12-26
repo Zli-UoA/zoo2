@@ -32,6 +32,11 @@ struct HomeEmoji: Codable, Hashable, Sendable {
 
 struct HomeAvatar: Codable, Hashable, Sendable {
     let image_id: String
+
+    func proxyURL(server: String) -> URL? {
+        guard HomePost.isImageID(image_id) else { return nil }
+        return DisplayEmoji.assetURL("/api/activitypub/emoji-images/\(image_id)", relativeTo: server)
+    }
 }
 
 /// 連合の投稿の画像と、ホームに投稿した画像（`/api/home/images/{id}`）。
@@ -223,8 +228,7 @@ struct HomePost: Codable, Hashable, Identifiable, Sendable {
     /// アバター。ローカルの投稿者は同期済みの利用者の画像を優先し、連合の投稿者は取り込んだ画像だけを使う（Web と同じ）。
     func avatarURL(server: String, localAvatar: URL?) -> URL? {
         if isRemote {
-            guard let id = avatar?.image_id, Self.isImageID(id) else { return nil }
-            return DisplayEmoji.assetURL("/api/activitypub/emoji-images/\(id)", relativeTo: server)
+            return avatar?.proxyURL(server: server)
         }
         if let localAvatar { return localAvatar }
         return DisplayEmoji.assetURL(avatar_url, relativeTo: server)
