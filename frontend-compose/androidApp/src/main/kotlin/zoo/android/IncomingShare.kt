@@ -42,6 +42,7 @@ import zoo.android.ui.ChannelThreadItem
 
 internal class IncomingShare(
     val text: String, val files: List<Uri>, val target: ConversationTarget? = null, val imagesOnly: Boolean = true,
+    val directRequested: Boolean = target != null,
 ) {
     private var pending: kotlinx.coroutines.Job? = null
     private var cancelled = false
@@ -87,7 +88,8 @@ internal fun Context.incomingShare(intent: Intent): IncomingShare? {
             checkUriPermission(uri, Process.myPid(), Process.myUid(), Intent.FLAG_GRANT_READ_URI_PERMISSION) != PackageManager.PERMISSION_GRANTED
     }) return null
     val text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString().orEmpty()
-    return IncomingShare(text, files, shareTarget(intent), intent.type?.startsWith("image/") == true)
+    return IncomingShare(text, files, shareTarget(intent), intent.type?.startsWith("image/") == true,
+        directRequested = intent.hasExtra(ShortcutManagerCompat.EXTRA_SHORTCUT_ID))
         .takeIf { text.isNotBlank() || files.isNotEmpty() }
 }
 
@@ -204,7 +206,7 @@ internal fun HandleIncomingShare(
     session: Session, state: ConnectedScreenState, incoming: IncomingShare, destinations: List<ChannelSection>,
     language: String?, dark: Boolean, shareList: ShareDestinationListState,
     pendingDestination: PendingShareDestination?, consumeDestination: () -> Unit,
-    finishShare: () -> Unit, zap: ZapPresentation, unreadVisit: UnreadVisit,
+    receivedWithoutSession: Boolean, finishShare: () -> Unit, zap: ZapPresentation, unreadVisit: UnreadVisit,
 ) {
     val currentVisit by rememberUpdatedState(unreadVisit)
     val context = LocalContext.current.applicationContext
@@ -217,7 +219,7 @@ internal fun HandleIncomingShare(
     suspend fun openDraft(destination: String?, target: ConversationTarget? = null) {
         try {
             val validate = target?.let { selected -> { selected.available(context, account) } }
-            error = state.receiveShare(incoming, destination, validate)
+            error = state.receiveShare(incoming, destination, validate, receivedWithoutSession = receivedWithoutSession)
             if (error == null) {
                 currentVisit.showSharedDraft(zap)
                 finishShare()

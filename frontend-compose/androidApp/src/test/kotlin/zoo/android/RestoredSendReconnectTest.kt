@@ -266,10 +266,17 @@ class RestoredSendReconnectTest {
         }
     }
 
+    @Test fun signedInPickerSavesTextWithoutWaitingForAConnection() = runTest {
+        withState(recordingEngine(mutableListOf())) { platform, state ->
+            assertNull(state.receiveShare(IncomingShare("オフライン", emptyList()), "room"))
+            assertEquals("オフライン", platform.readDraft("room"))
+        }
+    }
+
     @Test fun retryAfterDirectShareTimeoutRequiresCurrentMembership() = runTest {
         val rooms = kotlinx.coroutines.flow.MutableStateFlow<List<Row>?>(listOf(room))
         val members = kotlinx.coroutines.flow.MutableStateFlow<List<Row>?>(null)
-        val share = IncomingShare("共有", emptyList())
+        val share = IncomingShare("共有", emptyList(), directRequested = true)
         withState(recordingEngine(mutableListOf())) { _, state ->
             assertNotNull(state.receiveShare(share, "room", { true }, rooms, members))
             members.value = emptyList()

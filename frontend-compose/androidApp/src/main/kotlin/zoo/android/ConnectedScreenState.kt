@@ -167,10 +167,14 @@ internal class ConnectedScreenState(
     suspend fun receiveShare(
         share: IncomingShare, channelId: String?,
         directValid: (() -> Boolean)? = null,
-        rooms: kotlinx.coroutines.flow.StateFlow<List<Row>?> = app.repo.channels.connectionRows,
-        membership: kotlinx.coroutines.flow.StateFlow<List<Row>?> = app.repo.members.connectionRows,
+        rooms: kotlinx.coroutines.flow.StateFlow<List<Row>?> = if (share.directRequested) app.repo.channels.connectionRows else app.repo.channels.synchronizedRows,
+        membership: kotlinx.coroutines.flow.StateFlow<List<Row>?> = if (share.directRequested) app.repo.members.connectionRows else app.repo.members.synchronizedRows,
+        receivedWithoutSession: Boolean = false,
     ): String? {
-        if (channelId == null) return receiveShare(share, channelId, confirmed = null)
+        // The signed-in picker already lists joined, writable channels, including offline drafts.
+        if (channelId == null || (!share.directRequested && !receivedWithoutSession)) {
+            return receiveShare(share, channelId, confirmed = null)
+        }
         // A Direct Share shortcut can outlive the previous connection and its membership snapshot.
         val (channels, members) = withTimeoutOrNull(10_000) {
             combine(rooms, membership, ::Pair).first { (channels, members) -> channels != null && members != null }

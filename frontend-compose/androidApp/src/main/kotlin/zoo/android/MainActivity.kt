@@ -710,6 +710,7 @@ class MainActivity : ConversationHostActivity() {
                 homeScroll = homeScroll,
                 incoming = incoming,
                 shareList = shareList,
+                shareReceivedWithoutSession = shareReceivedWithoutSession,
                 cachedShareDestinations = cachedDestinations,
                 pendingDestination = pendingDestination?.takeIf { it.share === incoming },
                 consumeDestination = {

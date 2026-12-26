@@ -77,6 +77,7 @@ internal fun ConnectedScreens(
     incoming: IncomingShare? = null,
     finishShare: () -> Unit = {},
     shareList: ShareDestinationListState,
+    shareReceivedWithoutSession: Boolean = false,
     cachedShareDestinations: List<ChannelSection> = emptyList(),
     pendingDestination: PendingShareDestination? = null,
     consumeDestination: () -> Unit = {},
@@ -234,7 +235,7 @@ internal fun ConnectedScreens(
         val destinations = if (showingCachedDestinations) cachedShareDestinations
             else state.channelSections(channels.filter { it.allowsPosting(session.config.userId, session.config.isAdmin) }, usersById, memberships)
         HandleIncomingShare(session, state, incoming, destinations, env.locale, env.dark, shareList,
-            pendingDestination, consumeDestination, finishShare, zap, unreadVisit)
+            pendingDestination, consumeDestination, shareReceivedWithoutSession, finishShare, zap, unreadVisit)
     }
 
     fun openUnreadWindow() {
