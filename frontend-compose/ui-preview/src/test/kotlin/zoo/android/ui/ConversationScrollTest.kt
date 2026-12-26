@@ -261,9 +261,12 @@ class ConversationScrollTest {
             entries = entries.take(20),
             unreadPositionPending = unreadPositionPending(true, positioned, latestPageReady = false, awaitingReadPosition = true),
             showPendingHistory = true,
-            onUnreadPositioned = { positioned = true },
             onReadThrough = { id -> if (id != null) reported.add(id) },
         ))
+        screen = screen.copy(onUnreadPositioned = {
+            positioned = true
+            screen = screen.copy(onUnreadPositioned = null)
+        })
         ui.setContent { AndroidScreens(screen, false, true, dispatch = {}) { _, _ -> } }
         ui.onNodeWithTag("timeline-entry-e20").assertIsDisplayed()
         ui.runOnIdle {
