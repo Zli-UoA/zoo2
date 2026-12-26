@@ -166,7 +166,7 @@ internal fun EmojiPicker(
         handleModifier = Modifier.testTag("emoji-sheet-handle")) {
         Column(Modifier.fillMaxWidth().fillMaxHeight().imePadding().padding(horizontal = 16.dp)) {
             PrimaryTabRow(
-                selectedTabIndex = tab.ordinal, containerColor = colors.background, contentColor = colors.foreground,
+                selectedTabIndex = tab.ordinal, containerColor = colors.sheetSurface, contentColor = colors.foreground,
                 indicator = {
                     TabRowDefaults.PrimaryIndicator(Modifier.tabIndicatorOffset(tab.ordinal, matchContentSize = true),
                         color = colors.accent)
