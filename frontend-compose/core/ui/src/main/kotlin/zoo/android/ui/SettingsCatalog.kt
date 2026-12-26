@@ -28,23 +28,28 @@ fun settingsParent(id: String?): String? = when (id) {
 }
 
 fun settingsIndex(admin: Boolean, encryption: Boolean, hidden: SettingsGroup, t: (String) -> String): List<SettingsGroup> {
-    fun link(id: String, key: String) = SettingsEntry.Destination(id, t(key))
+    fun link(id: String, key: String, icon: UiIcon, vararg summary: String) =
+        SettingsEntry.Destination(id, t(key), summary.joinToString(" · ") { t(it) }, icon)
     return buildList {
         add(SettingsGroup(t("settings.personal"), buildList {
-            add(link("account", "settings.account"))
-            add(link("display", "settings.display"))
-            add(link("notifications", "notifications.title"))
-            add(link("call", "call.settingsTab"))
-            if (encryption) add(link("encryption", "settings.security"))
+            add(link("account", "settings.account", UiIcon.Person, "activitypubSettings.editProfile", "auth.logout"))
+            add(link("display", "settings.display", UiIcon.Display, "theme.title", "language.title", "androidTabs.title"))
+            add(link("notifications", "notifications.title", UiIcon.Bell, "android.settings.appNotifications"))
+            add(link("call", "call.settingsTab", UiIcon.Phone, "call.audioProcessingTitle", "sip.title"))
+            if (encryption) add(link("encryption", "settings.security", UiIcon.Lock, "e2ee.title"))
         }))
-        add(SettingsGroup(t("settings.services"), listOf(link("device", "settings.device"), link("labs", "labs.tab"))))
+        add(SettingsGroup(t("settings.services"), listOf(
+            link("device", "settings.device", UiIcon.Smartphone, "androidAttachmentCache.title", "androidUpdate.title"),
+            link("labs", "labs.tab", UiIcon.Science, "labs.features.messageTranslation.name"),
+        )))
         if (hidden.entries.isNotEmpty()) add(hidden)
-        if (admin) add(SettingsGroup(t("settings.scopeWorkspace"), listOf(link("admin", "settings.administration"))))
+        if (admin) add(SettingsGroup(t("settings.scopeWorkspace"), listOf(
+            link("admin", "settings.administration", UiIcon.Groups, "settings.roles", "integrationStatus.title"),
+        )))
     }
 }
 
-fun adminIndex(homeVisible: Boolean, t: (String) -> String) = AndroidScreen.SettingsDetail(
+fun adminIndex(t: (String) -> String) = AndroidScreen.SettingsDetail(
     t("settings.administration"), listOf(SettingsGroup(t("settings.scopeWorkspace"), AdminPage.entries
-        .filter { homeVisible || it != AdminPage.Timeline }
         .map { SettingsEntry.Destination(it.id, it.title(t)) })), settingsId = "admin",
 )

@@ -843,6 +843,7 @@ function HomeScreenContent({
                         </Link>
                         {post.parent ? (
                           <HomePostContent
+                            remoteActor={post.parent.remote ? post.parent.user_id : undefined}
                             content={post.parent.content}
                             emojis={post.parent.emojis}
                             attachments={post.parent.attachments}
@@ -1020,6 +1021,7 @@ function HomeScreenContent({
                         ) : (
                           <HomePostContent
                             quote={post.quote}
+                            remoteActor={post.remote ? post.user_id : undefined}
                             content={post.content}
                             emojis={post.emojis}
                             attachments={post.attachments}

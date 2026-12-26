@@ -120,11 +120,6 @@ class QuoteNavigationTest {
             state.closePost()
             assertNull(state.overlay)
 
-            open("A")
-            state.openHashtag("dev")
-            state.closeHomeScreens()
-            state.backInHistory()
-            assertNull(state.overlay)
         } finally {
             state.close()
             phone.close()

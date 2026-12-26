@@ -94,6 +94,24 @@ object SettingsDesign {
     val inset = 16.dp
     val gap = 12.dp
     val actionGap = 8.dp
+    val sectionGap = 24.dp
+    val labelGap = 8.dp
+    val segmentGap = 2.dp
+    val rowHeight = 56.dp
+    val categoryHeight = 64.dp
+    val iconBadge = 40.dp
+    val maxWidth = 680.dp
+    internal val reorderScrollStep = 12.dp
+    internal const val disabledContentAlpha = 0.38f
+
+    private val outerCorner = 24.dp
+    private val innerCorner = 4.dp
+
+    fun segmentShape(first: Boolean, last: Boolean): RoundedCornerShape {
+        val top = if (first) outerCorner else innerCorner
+        val bottom = if (last) outerCorner else innerCorner
+        return RoundedCornerShape(topStart = top, topEnd = top, bottomStart = bottom, bottomEnd = bottom)
+    }
 }
 
 internal object SettingsSwitchDesign {

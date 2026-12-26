@@ -174,6 +174,7 @@ class SlowComposerTest {
             assertEquals(listOf("一件目", "二件目"), pending.map { it.body })
             assertEquals("11/21 12:05", pending.first().quote?.dateTime)
             assertEquals("@nagi@actor.example", pending.first().quote?.handle)
+            assertEquals("actor.example", pending.first().quote?.remoteHost)
             assertTrue(pending.all {
                 it.delivery == EntryDelivery.Sending && it.authorId == "me" && it.time.isNotBlank() && it.postHeader != null
             })

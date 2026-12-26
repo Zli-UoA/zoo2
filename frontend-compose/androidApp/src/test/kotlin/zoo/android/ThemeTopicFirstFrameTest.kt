@@ -51,11 +51,11 @@ class ThemeTopicFirstFrameTest {
                 encodeJoinedThreads(listOf(JoinedThread("thread", "c", "", 17))))
             val startup = StartupChannels(activity, account)
             val tabs = NavigationTabs(hidden = (TopPage.entries - TopPage.Settings).toSet())
-            var page by mutableStateOf(tabs.initial(false))
+            var page by mutableStateOf(tabs.initial())
             val scroll = HomeScrollState()
             val navigation = NavigationHistory("/")
             activity.setContent {
-                CompositionLocalProvider(LocalNavigationTabs provides tabs, LocalHomeVisible provides false) {
+                CompositionLocalProvider(LocalNavigationTabs provides tabs) {
                     SignInRoute(false, "ja", false, null, page, { page = it }, navigation.channelId,
                         { action ->
                             when (action) {
@@ -68,7 +68,6 @@ class ThemeTopicFirstFrameTest {
                         "", scroll, startup, null, {}, "", { _, _ -> }, threadId = navigation.thread)
                 }
             }
-            ui.onNodeWithText("ホーム").assertDoesNotExist()
             ui.onNodeWithText("チャンネル").performClick()
             ui.onNodeWithText("offline_team").assertIsDisplayed()
             ui.onNodeWithText("offline_read").assertIsDisplayed()

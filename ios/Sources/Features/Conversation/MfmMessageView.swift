@@ -5,6 +5,7 @@ struct MfmMessageView: View {
     let workspace: WorkspaceStore
     let isVisible: Bool
     let state: MfmNativeState
+    var remoteHost: String? = nil
     var onClickEvent: ((String) -> Void)? = nil
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.colorScheme) private var colorScheme
@@ -41,7 +42,7 @@ struct MfmMessageView: View {
                                emojis: imageKeys, mentions: mentions, channels: channels,
                                restrictedMentions: message.e2eeMentions != nil || message.ciphertext != nil,
                                revealed: state.revealed, locale: locale.identifier, timeZone: TimeZone.current.identifier, displayScale: displayScale,
-                               linkLabels: workspace.linkLabels(in: state.document))
+                               linkLabels: workspace.linkLabels(in: state.document), remoteHost: remoteHost)
         let blocks = state.prepare(key: key, images: images)
         let paused = reducedMotion || !isVisible || scenePhase != .active || !state.document.animated
         TimelineView(.animation(minimumInterval: 1.0 / 30, paused: paused)) { timeline in

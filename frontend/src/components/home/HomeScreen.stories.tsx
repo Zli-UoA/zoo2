@@ -1033,9 +1033,10 @@ export const UserProfile: Story = {
           HttpResponse.json({
             id: avatarPost.user_id,
             user_name: "alice",
-            display_name: avatarPost.display_name,
+            display_name: "Remote Alice :blobcat:",
             avatar: avatarPost.avatar,
-            summary: "リモートユーザーの自己紹介です",
+            emojis: [blobcat],
+            summary: "リモートユーザーの自己紹介です :blobcat: @bob",
             remote: true,
             url: avatarPost.user_id,
             following: profileFollowing,
@@ -1050,7 +1051,10 @@ export const UserProfile: Story = {
   },
   play: playForImplementation(async ({ canvasElement }) => {
     const canvas = within(canvasElement);
-    await expect(await canvas.findByText("リモートユーザーの自己紹介です")).toBeVisible();
+    await expect(await canvas.findByRole("link", { name: "@bob" })).toHaveAttribute(
+      "href",
+      "https://misskey.example/@bob",
+    );
     await userEvent.click(canvas.getByRole("button", { name: "フォロー" }));
     await expect(await canvas.findByText("承認待ち", { exact: true })).toBeVisible();
   }),
