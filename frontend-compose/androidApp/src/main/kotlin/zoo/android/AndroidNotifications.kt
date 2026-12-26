@@ -339,10 +339,10 @@ internal class AndroidNotifications(
         }
     }
 
-    fun open(intent: Intent) {
+    fun open(intent: Intent, navigate: (String) -> Unit = app::navigate) {
         if (intent.getStringExtra("session") != token) return
         val row = shown[intent.getStringExtra("notification")] ?: return
-        app.navigate("/channels/${row.text("channel_id")}?message=${row.text("message_id")}")
+        navigate("/channels/${row.text("channel_id")}?message=${row.text("message_id")}")
         dismiss(row.text("id"))
     }
 

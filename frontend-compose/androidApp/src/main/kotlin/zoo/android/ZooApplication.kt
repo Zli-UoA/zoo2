@@ -95,7 +95,7 @@ internal class AndroidSessions(private val app: Application) {
         return startupChannels
     }
 
-    suspend fun restore(navigation: NavigationHistory): Pair<RestoreProgress, Deferred<RunningSession?>> {
+    suspend fun restore(): Pair<RestoreProgress, Deferred<RunningSession?>> {
         logoutJob?.join()
         return sessions.acquire { attempt ->
             val saved = withContext(Dispatchers.IO) { loginStore.load() }
@@ -106,7 +106,7 @@ internal class AndroidSessions(private val app: Application) {
                 saved == null -> { binding.forgetAll(); null }
                 connectivity.activeInternetNetwork() == null -> { attempt.offline = true; null }
                 else -> try {
-                    openSession(attempt, saved.connection, saved, navigation, { attempt.stages.add(it) }, bitmaps)
+                    openSession(attempt, saved.connection, saved, { attempt.stages.add(it) }, bitmaps)
                 } catch (failure: Exception) {
                     // A rejected refresh or account mismatch can remove the saved login before publication.
                     if (failure !is CancellationException && !loginStore.hasSession) channelsFor(null)
@@ -119,7 +119,6 @@ internal class AndroidSessions(private val app: Application) {
     suspend fun login(
         expectedGeneration: Long,
         connection: LoginConnection,
-        navigation: NavigationHistory,
         stage: (LoginStage) -> Unit,
         authorize: suspend (HttpClient, OidcNetworkRoutes) -> BrowserAuthorization,
     ): RunningSession {
@@ -130,7 +129,7 @@ internal class AndroidSessions(private val app: Application) {
             imagesFor(null)
         }) { attempt ->
             channelsFor(null)
-            openSession(attempt, connection, null, navigation, stage, null, authorize)
+            openSession(attempt, connection, null, stage, null, authorize)
         }
         try {
             return checkNotNull(result.await())
@@ -186,7 +185,6 @@ internal class AndroidSessions(private val app: Application) {
         attempt: RestoreProgress,
         connection: LoginConnection,
         saved: SavedLogin?,
-        navigation: NavigationHistory,
         stage: (LoginStage) -> Unit,
         restoredImages: DecodedImageCache?,
         authorize: (suspend (HttpClient, OidcNetworkRoutes) -> BrowserAuthorization)? = null,
@@ -248,7 +246,7 @@ internal class AndroidSessions(private val app: Application) {
             attempt.channels.complete(initial)
             val lifetime = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
             val platform = AndroidPlatform(
-                app, http, auth, connection.base, userId, { logout(auth) }, screens, navigation,
+                app, http, auth, connection.base, userId, { logout(auth) }, screens,
                 folders = initial.folders, startupPins = initial.saved.pins,
             )
             platform.visible(screens.visible)
@@ -262,7 +260,6 @@ internal class AndroidSessions(private val app: Application) {
             lifetime.launch {
                 if (!platform.enforceAttachmentCacheSize()) session.toast = session.t("offline.deleteFailed")
             }
-            platform.onNavigation = { session.update(it) }
             // ログインしたら、E2EE の端末を登録する（#359）。失敗は表示せず、裏で試し直す。
             val shapeReconnects = MutableStateFlow(0L)
             val e2eeApi = zoo.crypto.ZooE2eeApi(ZooApi(config, platform, http))

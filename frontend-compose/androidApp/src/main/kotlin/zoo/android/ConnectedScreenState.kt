@@ -67,7 +67,10 @@ internal class ConnectedScreenState(
     private val currentJoinedChannels: () -> Set<String>? = {
         syncedJoinedChannels(app.repo.members.connectionRows.value, app.config.userId)
     },
+    val navigation: NavigationHistory = NavigationHistory(),
+    searchScope: kotlinx.coroutines.CoroutineScope = app.scope,
 ) {
+    val globalSearch = GlobalSearchController(app, searchScope)
     val home = HomeTimeline(app, app.scope, startupHome = startupHome, deferNewNotes = true)
     private var homeNeedsLiveRefresh = false
 
@@ -183,9 +186,9 @@ internal class ConnectedScreenState(
             val old = draft(channelId)
             val text = append(old.text)
             putDraft(channelId, old.copy(text = text, selection = TextRange(text.length)))
-            app.thread = null
+            navigation.thread = null
             overlay = null
-            platform.navigate("/channels/${channelId.encodeURLParameter()}")
+            navigation.navigate("/channels/${channelId.encodeURLParameter()}")
         }
         return null
     }
@@ -305,7 +308,7 @@ internal class ConnectedScreenState(
     /** DM を作る（あれば返る）か開く。一覧に届くまでの間も、同じ宛先なら同じ DM を使う。 */
     private suspend fun openDm(selection: DmSelection) {
         // 作成を待つ間に別の画面へ移っていたら、DM の登録だけして移動しない（あとから選んだ画面を優先する）。
-        val startedAt = app.env.path
+        val startedAt = navigation.current.path
         val startedOverlay = overlay
         clearSyncedDms(app.repo.channels.rows.value, app.repo.members.rows.value)
         val cached = if (selection.members.size == 1 && !selection.encrypted) {
@@ -323,9 +326,9 @@ internal class ConnectedScreenState(
                 pendingDms[selection] = it
             }
         }
-        if (app.env.path != startedAt || overlay != startedOverlay) return
+        if (navigation.current.path != startedAt || overlay != startedOverlay) return
         overlay = null
-        platform.navigate("/channels/${channel.text("id").encodeURLParameter()}")
+        navigation.navigate("/channels/${channel.text("id").encodeURLParameter()}")
     }
 
     /** サイドバーの「自分（メモ）」から、自分自身との DM を作って開く。 */
@@ -447,7 +450,7 @@ internal class ConnectedScreenState(
         get() = federatePost && app.activityPubAvailable == null
     var query by mutableStateOf("")
     /** The `/search` field; the controller searches it after typing pauses. */
-    var searchText by mutableStateOf(app.globalSearch.query)
+    var searchText by mutableStateOf(globalSearch.query)
     var postSelection by mutableStateOf<TextRange?>(null)
     var quoteDraft by mutableStateOf<TimelineItem?>(null)
     var postDraft by mutableStateOf("")
@@ -1098,7 +1101,7 @@ internal class ConnectedScreenState(
 
     fun confirmDelete(post: Boolean) {
         val action = confirmingEntry?.takeIf { it.operation == EntryOperation.Delete && it.item.editable } ?: return
-        val deletedChannelId = app.channelId
+        val deletedChannelId = navigation.channelId
         changeEntry(action) {
             val endpoint = if (post) "home" else "messages"
             app.api.request("/api/$endpoint/${action.item.id.encodeURLParameter()}", "DELETE")
@@ -1106,7 +1109,7 @@ internal class ConnectedScreenState(
             if (!post) {
                 forwardedMessages.invalidate(action.item.id)
                 searchPreviewLinks.removeMessage(action.item.id)
-                deletedChannelId?.let { app.globalSearch.removeDeletedMessage(it, action.item.id) }
+                deletedChannelId?.let { globalSearch.removeDeletedMessage(it, action.item.id) }
             }
             if (post) {
                 val deletedId = action.item.id
@@ -1115,7 +1118,7 @@ internal class ConnectedScreenState(
                     if (overlay == "post") closePost() else clearPost()
                 }
                 refreshPost()
-            } else if (app.thread == action.item.id) app.thread = null
+            } else if (navigation.thread == action.item.id) navigation.thread = null
         }
     }
 
@@ -1423,7 +1426,7 @@ internal class ConnectedScreenState(
         val path = "/api/threads/${id.encodeURLParameter()}"
         val result = if (operation == null) app.api.request(path)
             else app.api.request("$path/$operation", "POST")
-        if (app.thread == id) threadDetails = result.jsonObject.nested("data")
+        if (navigation.thread == id) threadDetails = result.jsonObject.nested("data")
         if (operation != null && refreshList) joinedThreads.refresh()
     }
 
@@ -1464,7 +1467,7 @@ internal class ConnectedScreenState(
         rows.forEach { row ->
             if (row.present("deleted_at") || row.present("ciphertext")) {
                 searchPreviewLinks.remove(row.text("channel_id"), row.text("id"))
-                if (row.present("deleted_at")) app.globalSearch.removeDeletedMessage(row.text("channel_id"), row.text("id"))
+                if (row.present("deleted_at")) globalSearch.removeDeletedMessage(row.text("channel_id"), row.text("id"))
             }
         }
     }
@@ -1472,7 +1475,7 @@ internal class ConnectedScreenState(
     fun searchScreen(
         users: Map<String, Row>, channels: List<Row>, members: List<Row>,
     ): AndroidScreen.Search {
-        val search = app.globalSearch
+        val search = globalSearch
         val channelsById = channels.associateBy { it.text("id") }
         val memberChannels = searchMemberChannels(members)
         val guest = isSearchGuest(users[app.config.userId])
@@ -1552,7 +1555,7 @@ internal class ConnectedScreenState(
         val target = selection.searchTarget ?: return
         val parent = message.row
         if (parent is LinkedRow.Missing || (parent is LinkedRow.Found && parent.row.present("deleted_at"))) {
-            target.messageId?.let { app.globalSearch.removeDeletedMessage(target.channelId, it) }
+            target.messageId?.let { globalSearch.removeDeletedMessage(target.channelId, it) }
         }
         mediaPreview = null
     }
@@ -1565,7 +1568,7 @@ internal class ConnectedScreenState(
         }
 
     private fun openSearchMedia(action: AndroidUiAction.OpenSearchMedia) {
-        val search = app.globalSearch
+        val search = globalSearch
         val row = search.items.firstOrNull {
             isGlobalSearchFile(it, search.type) && globalSearchKey(it, search.type) == action.key
         } ?: return
@@ -1583,7 +1586,7 @@ internal class ConnectedScreenState(
 
     /** Web's picker choices: the user first, then names in order; channels that search can reach (no DMs or encrypted ones). */
     private fun searchFilters(users: Map<String, Row>, channels: List<Row>): SearchFilterState {
-        val filters = app.globalSearch.filters
+        val filters = globalSearch.filters
         val me = app.config.userId
         val people = users.values
             .sortedWith(compareBy<Row>({ it.text("id") != me }, { author(it).lowercase() }))
@@ -1854,9 +1857,9 @@ internal class ConnectedScreenState(
     /** 下部のナビゲーションやレールのタブへ移る（設定の子画面のレールからも使う）。 */
     fun navigateTab(page: TopPage) {
         overlay = null
-        if (page == TopPage.Search) searchText = app.globalSearch.query
+        if (page == TopPage.Search) searchText = globalSearch.query
         // The search tab reopens the last words and kind; returning keeps the loaded results.
-        platform.navigate(page.path(app.globalSearch))
+        navigation.navigate(page.path(globalSearch))
     }
 
     /** 設定で「ホームを表示」をオフにしたとき、開いていたホーム・ActivityPub の画面を閉じる。 */
@@ -1877,7 +1880,7 @@ internal class ConnectedScreenState(
                 else -> false
             }) return
         val channelId = channel?.text("id").orEmpty()
-        val draftKey = channelId + (app.thread?.let { ":$it" } ?: "")
+        val draftKey = channelId + (navigation.thread?.let { ":$it" } ?: "")
         when (action) {
             is AndroidUiAction.ActOnEntry -> runEntryAction(action,
                 screen is AndroidScreen.Home || screen is AndroidScreen.Post || screen is AndroidScreen.Profile,
@@ -1885,15 +1888,15 @@ internal class ConnectedScreenState(
             is AndroidUiAction.Navigate -> navigateTab(action.page)
             is AndroidUiAction.OpenChannel -> if (action.id == SelfDmPendingId) openSelfDm() else {
                 overlay = null
-                platform.navigate("/channels/${action.id.encodeURLParameter()}")
+                navigation.navigate("/channels/${action.id.encodeURLParameter()}")
                 // 分割表示で開いているスレッドの親を選んだときは、パスが変わらないのでスレッドを明示的に閉じる。
-                if (action.id == channelId) app.thread = null
+                if (action.id == channelId) navigation.thread = null
             }
             is AndroidUiAction.OpenChannelSettings -> if (action.id == channelId) overlay = "channel-settings"
-            is AndroidUiAction.OpenThread -> if (channel != null) app.thread = action.id
+            is AndroidUiAction.OpenThread -> if (channel != null) navigation.thread = action.id
             is AndroidUiAction.OpenNotification -> {
                 if (action.path.startsWith("post:")) openPost(action.path.removePrefix("post:"))
-                else platform.navigate(action.path)
+                else navigation.navigate(action.path)
             }
             is AndroidUiAction.RespondFollow -> if (followResponses[action.activity].canRespond) request {
                 if (!followResponses[action.activity].canRespond) return@request
@@ -1929,8 +1932,8 @@ internal class ConnectedScreenState(
                 overlay = null
                 // スレッドだけを指定する（`message` を付けると、親の投稿日時までチャンネルの履歴をさかのぼって取得する）。
                 // 親と返信は、スレッドの表示の取得に任せる。
-                if (app.channelId == action.channelId) app.thread = action.threadId
-                app.navigate(channelLinkDestination(ChannelLinkTarget(action.channelId), action.threadId,
+                if (navigation.channelId == action.channelId) navigation.thread = action.threadId
+                navigation.navigate(channelLinkDestination(ChannelLinkTarget(action.channelId), action.threadId,
                     kotlin.time.Clock.System.now().toEpochMilliseconds()))
             }
             AndroidUiAction.LoadMoreThreads -> app.scope.launch { joinedThreads.loadMore() }
@@ -1981,12 +1984,12 @@ internal class ConnectedScreenState(
             is AndroidUiAction.SearchMessages -> searchText = action.text
             AndroidUiAction.SubmitSearch -> {
                 // The IME search key: search the typed words now, or the same words again for new messages.
-                val search = app.globalSearch
+                val search = globalSearch
                 if (searchText.trim() == search.query) search.refresh() else search.search(searchText)
             }
-            is AndroidUiAction.SelectSearchType -> app.globalSearch.search(searchText, action.type)
+            is AndroidUiAction.SelectSearchType -> globalSearch.search(searchText, action.type)
             is AndroidUiAction.SelectSearchFilter -> {
-                val search = app.globalSearch
+                val search = globalSearch
                 search.search(searchText, filter = when (action.field) {
                     SearchFilterField.From -> search.filters.copy(from = action.ids)
                     SearchFilterField.In -> search.filters.copy(channels = action.ids)
@@ -1994,31 +1997,31 @@ internal class ConnectedScreenState(
                 })
             }
             is AndroidUiAction.SelectSearchPeriod -> {
-                val search = app.globalSearch
+                val search = globalSearch
                 search.search(searchText, filter = search.filters.copy(after = action.after, before = action.before))
             }
-            AndroidUiAction.ResetSearchFilters -> app.globalSearch.search(searchText, filter = GlobalSearchFilters())
+            AndroidUiAction.ResetSearchFilters -> globalSearch.search(searchText, filter = GlobalSearchFilters())
             is AndroidUiAction.ToggleSearchFilter -> {
-                val search = app.globalSearch
+                val search = globalSearch
                 search.search(searchText, filter = when (action.flag) {
                     SearchFilterFlag.Mine -> search.filters.copy(mine = !search.filters.mine)
                     SearchFilterFlag.NoBots -> search.filters.copy(noBots = !search.filters.noBots)
                 })
             }
             is AndroidUiAction.OpenSearchResult -> {
-                val search = app.globalSearch
+                val search = globalSearch
                 search.items.firstOrNull { globalSearchKey(it, search.type) == action.key }
                     // `open` makes each tap a new request: the conversation keeps the last opened target and
                     // would otherwise stay where it was scrolled when the same result is opened again.
-                    ?.let { platform.navigate(globalSearchDestination(it, search.type) + "&open=${kotlin.time.Clock.System.now().toEpochMilliseconds()}") }
+                    ?.let { navigation.navigate(globalSearchDestination(it, search.type) + "&open=${kotlin.time.Clock.System.now().toEpochMilliseconds()}") }
             }
             is AndroidUiAction.OpenSearchMedia -> openSearchMedia(action)
-            AndroidUiAction.LoadOlderResults -> app.globalSearch.loadOlder()
-            AndroidUiAction.RetrySearch -> app.globalSearch.retry()
+            AndroidUiAction.LoadOlderResults -> globalSearch.loadOlder()
+            AndroidUiAction.RetrySearch -> globalSearch.retry()
             is AndroidUiAction.SelectResult -> when (overlay) {
                 "people" -> people.firstOrNull { it.text("id") == action.id }?.let(::openProfile)
                 "add-member" -> if (channel != null) addMember(channel, action.id)
-                "browse" -> { overlay = null; platform.navigate("/channels/${action.id.encodeURLParameter()}") }
+                "browse" -> { overlay = null; navigation.navigate("/channels/${action.id.encodeURLParameter()}") }
                 "dm" -> {
                     // 自分自身との DM（メモ用）は、ほかの人と組み合わせず、単独でだけ選べる。
                     if (action.id in dmTargets) dmTargets -= action.id
@@ -2060,8 +2063,8 @@ internal class ConnectedScreenState(
                     overlay = action.id
                 }
                 action.id == "leave" && channel != null -> leaveTarget = channelId to null
-                action.id == "thread-leave" && channel != null && app.thread != null -> leaveTarget = channelId to app.thread
-                action.id == "thread-reopen-and-join" -> app.thread?.let { id ->
+                action.id == "thread-leave" && channel != null && navigation.thread != null -> leaveTarget = channelId to navigation.thread
+                action.id == "thread-reopen-and-join" -> navigation.thread?.let { id ->
                     request {
                         // 再Openと参加を続けて行い、一覧の読み直しは 1 回にまとめる。再Openだけ成功して参加が失敗しても、
                         // 再Openの結果（threadDetails）は反映済みで、一覧も読み直す。
@@ -2074,7 +2077,7 @@ internal class ConnectedScreenState(
                     }
                 }
                 action.id in setOf("thread-join", "thread-unarchive") ->
-                    app.thread?.let { id -> request { loadThread(id, action.id.removePrefix("thread-")) } }
+                    navigation.thread?.let { id -> request { loadThread(id, action.id.removePrefix("thread-")) } }
                 action.id in setOf("pin", "unpin") && channel != null -> setChannelPinned(channelId, action.id == "pin")
                 action.id.startsWith("notification:") && channel != null -> {
                     val level = action.id.substringAfter(':')
@@ -2219,7 +2222,7 @@ internal class ConnectedScreenState(
                 }
             }
             AndroidUiAction.LoadOlderMessages -> if (channelId.isNotBlank()) app.scope.launch {
-                app.repo.messages(channelId).loadOlder(app.thread?.let(PageScope::Replies) ?: PageScope.Main)
+                app.repo.messages(channelId).loadOlder(navigation.thread?.let(PageScope::Replies) ?: PageScope.Main)
             }
             is AndroidUiAction.SelectPostVisibility -> if (postSettingsReady &&
                 (quoteDraft?.postHeader?.audience != PostAudience.Unlisted || action.id !in setOf("public", "local"))) {
@@ -2260,7 +2263,7 @@ internal class ConnectedScreenState(
             if (thread == null) {
                 app.api.request("/api/channels/${target.first.encodeURLParameter()}/leave", "POST")
                 overlay = null
-                platform.navigate("/")
+                navigation.navigate("/")
             } else {
                 loadThread(thread, "leave")
             }
@@ -2276,7 +2279,7 @@ internal class ConnectedScreenState(
     }
 
     fun insertText(screen: AndroidScreen, channelId: String, value: String) {
-        val key = channelId + (app.thread?.let { ":$it" } ?: "")
+        val key = channelId + (navigation.thread?.let { ":$it" } ?: "")
         val draft = when (screen) {
             is AndroidScreen.EditEntry -> InputState(editDraft, selection = editSelection)
             is AndroidScreen.NewPost -> InputState(postDraft, selection = postSelection)
@@ -2470,7 +2473,7 @@ internal class ConnectedScreenState(
         if (files?.canSend(text) == false || (text.isBlank() && files?.items.isNullOrEmpty())) return null
         val sent = files?.items.orEmpty().toList()
         val uploaded = sent.map { requireNotNull(it.uploaded) }
-        val parent = app.thread.takeIf { restoredSend == null }
+        val parent = navigation.thread.takeIf { restoredSend == null }
         val quoted = quoteDraft.takeIf { homePost }
         val visibility = postVisibility
         val federationPreference = federatePost
@@ -2632,6 +2635,7 @@ internal class ConnectedScreenState(
                         writeHomePreference(app, postSettingsKey, saved.toString())
                         home.refresh(retain = true)
                     } else check(app.send(channelId, text, parent,
+                        onParentResolved = { from, to -> if (navigation.thread == from) navigation.thread = to },
                         attachmentIds = uploaded.filter { it["encrypted"] == null }.map { it.text("id") },
                         sensitiveAttachmentIds = sent.zip(uploaded).filter { (draft, upload) -> draft.sensitive && upload["encrypted"] == null }
                             .map { (_, upload) -> upload.text("id") },
@@ -2850,7 +2854,9 @@ internal class ConnectedScreenState(
     /** 本文のリンクと埋め込みカードから、アプリ内でチャンネル・メッセージへ移動する。 */
     fun openChannelLink(target: ChannelLinkTarget, parentId: String?) {
         overlay = null
-        app.openChannelLink(target, parentId)
+        val next = parentId ?: target.threadId
+        if (navigation.channelId == target.channelId) navigation.thread = next
+        navigation.navigate(channelLinkDestination(target, next, kotlin.time.Clock.System.now().toEpochMilliseconds()))
     }
 
     fun replyOptions(id: String): HomeReplyOptions? {

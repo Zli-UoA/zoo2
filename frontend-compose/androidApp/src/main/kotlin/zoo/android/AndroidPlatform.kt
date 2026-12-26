@@ -133,7 +133,6 @@ internal class AndroidPlatform(
     private val userId: String,
     val logout: () -> Unit,
     private val screens: SessionScreens<ActivityActions>,
-    private val history: NavigationHistory = NavigationHistory(),
     val folders: AccountFolders = AccountFolders(context, ShareAccount(base, userId)),
     val startupPins: ChannelPinState? = null,
 ) : Platform {
@@ -172,7 +171,7 @@ internal class AndroidPlatform(
         context.contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f,
     ) == 0f
 
-    var env by mutableStateOf(Environment(path = history.current.path, historyState = history.current.state, touch = true, oidc = true,
+    var env by mutableStateOf(Environment(path = "/home", touch = true, oidc = true,
         theme = savedTheme,
         locale = androidLanguage(prefs, deviceLanguageTags(context)),
         dark = androidDark(savedTheme, (context.resources.configuration.uiMode and 48) == 32),
@@ -183,12 +182,6 @@ internal class AndroidPlatform(
     ))
         private set
 
-    var onNavigation: ((Environment) -> Unit)? = null
-    /** 画面を移した回数。通知を開いたときに移動が起きたかを比べる。 */
-    var navigations = 0
-        private set
-
-    val navigationRevision: Long get() = history.revision
     private val files = java.util.concurrent.ConcurrentHashMap<String, Uri>()
     private val cacheDirectory = accountCacheDirectory(context, base, userId)
     private val cache = AccountCache(cacheDirectory)
@@ -487,7 +480,6 @@ internal class AndroidPlatform(
     override suspend fun removeCache(key: String) = withContext(Dispatchers.IO) { cache.delete(key) }
 
     fun close() {
-        onNavigation = null
         images.close()
     }
 
@@ -514,31 +506,11 @@ internal class AndroidPlatform(
 
     override fun now() = Instant.now().toString()
 
-    override fun navigate(path: String) {
-        applyNavigation(history.navigate(path))
-    }
+    override fun navigate(path: String) { screen.navigation.navigate(path) }
 
-    override fun navigate(path: String, state: Row) {
-        applyNavigation(history.navigate(path, state))
-    }
+    override fun navigate(path: String, state: Row) { screen.navigation.navigate(path, state) }
 
-    fun applyCurrentNavigation() = applyNavigation(history.current)
-
-    private fun applyNavigation(entry: NavigationHistory.Entry) {
-        navigations++
-        env = env.copy(path = entry.path, historyState = entry.state)
-        onNavigation?.invoke(env)
-    }
-
-    override fun replace(path: String) {
-        applyNavigation(history.replace(path))
-    }
-
-    fun back(): Boolean {
-        val entry = history.back() ?: return false
-        applyNavigation(entry)
-        return true
-    }
+    override fun replace(path: String) { screen.navigation.replace(path) }
 
     fun online(value: Boolean) {
         env = env.copy(online = value)
@@ -579,7 +551,7 @@ internal class AndroidPlatform(
 
     override fun action(name: String) {
         when {
-            name == "back" -> back()
+            name == "back" -> screen.navigation.back()
             name == "haptic:longPress" && env.operationHaptics ->
                 screen.activity.window.decorView.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
             name == "haptic:threshold" && env.operationHaptics ->
@@ -591,8 +563,6 @@ internal class AndroidPlatform(
             }
             name == "toggleHomeVisible" -> {
                 updateInteraction(HOME_VISIBLE_PREFERENCE, !env.homeVisible)
-                // 隠したら、戻る操作でホームに戻らないよう履歴からも外す。
-                if (!env.homeVisible && history.withoutHome()) applyNavigation(history.current)
             }
             name.startsWith("open:") -> open(name.removePrefix("open:"))
             name.startsWith("theme:") -> {

@@ -312,6 +312,7 @@ class MainActivity : ComponentActivity() {
         val navigation = rememberSaveable(saver = remember { NavigationHistory.saver(launchHomeVisible) }) {
             NavigationHistory(if (launchHomeVisible) "/home" else "/")
         }
+        SideEffect { screen.navigation = navigation }
         BackHandler(active == null && navigation.canGoBack) { navigation.back() }
         val systemDark = isSystemInDarkTheme()
         val prefs = remember { getSharedPreferences("preferences", MODE_PRIVATE) }
@@ -405,19 +406,12 @@ class MainActivity : ComponentActivity() {
         }
         var callPresentation by remember(current) { mutableIntStateOf(0) }
         var zapLaunch by remember(current) { mutableStateOf<ZapLaunchLink?>(null) }
-        var notificationNavigation by remember(current) { mutableIntStateOf(0) }
         LaunchedEffect(current) {
             if (current != null && android.os.Build.VERSION.SDK_INT >= 33 &&
                 !current.notifications.allowed() &&
                 !getSharedPreferences("notification-permission", MODE_PRIVATE).getBoolean("requested", false)) {
                 enableNotifications()
             }
-        }
-        // 着信の通知で「応答」したときは、通話がつながってから会話へ移る。そのときも通知から移ったものとして扱う。
-        LaunchedEffect(current) {
-            val navigations = current?.phone?.notificationNavigations ?: return@LaunchedEffect
-            var seen = navigations.value
-            navigations.collect { if (it != seen) { seen = it; notificationNavigation++ } }
         }
         LaunchedEffect(current, notificationIntent) {
             if (current != null) {
@@ -440,14 +434,11 @@ class MainActivity : ComponentActivity() {
                             return@let
                         }
                     }
-                    val before = current.platform.navigations
-                    if (!current.phone.open(intent) { callPresentation++ } &&
-                        !current.push.open(intent, current.notifications::dismissTag)
+                    if (!current.phone.open(intent, navigation::openNotification) { callPresentation++ } &&
+                        !current.push.open(intent, current.notifications::dismissTag, navigation::openNotification)
                     ) {
-                        current.notifications.open(intent)
+                        current.notifications.open(intent, navigation::openNotification)
                     }
-                    // 通知から別の画面へ移ったら、開いていた PDF を閉じる（ふつうの復帰では閉じない）。
-                    if (current.platform.navigations != before) notificationNavigation++
                 }
                 notificationIntent = null
             }
@@ -455,6 +446,7 @@ class MainActivity : ComponentActivity() {
         DisposableEffect(sessions) {
             sessions.attach(screen, calls = true)
             val unbind = networkLifecycle.bind(networkLifecycle.reconnectRevision) { visible, returning, resumed ->
+                navigation.visible = visible
                 sessions.update(screen, visible, returning, resumed)
                 if (resumed) notificationSettingsVersion++
             }
@@ -499,7 +491,6 @@ class MainActivity : ComponentActivity() {
             screen.passkey = runCatching { io.ktor.http.Url(connection.issuer) }.getOrNull()
                 ?.takeIf { it.protocol == io.ktor.http.URLProtocol.HTTPS && it.host.isNotBlank() }
                 ?.let { zoo.crypto.UnlockMethod.Passkey(AndroidPasskeys(this), it.host) }
-            running.platform.applyCurrentNavigation()
             active = running
         }
 
@@ -521,7 +512,7 @@ class MainActivity : ComponentActivity() {
             var stages: List<LoginStage> = listOf(LoginStage.SavedSession)
             val connectivity = getSystemService(android.net.ConnectivityManager::class.java)
             try {
-                val (attempt, result) = sessions.restore(navigation)
+                val (attempt, result) = sessions.restore()
                 stages = attempt.stages
                 val channels = attempt.channels.await()
                 val account = channels?.folders?.account
@@ -720,7 +711,7 @@ class MainActivity : ComponentActivity() {
                     homeScroll.clear()
                     pendingDestination = null
                     canRestore = false
-                    connected(sessions.login(loginGeneration, connection, navigation, stage) { http, routes ->
+                    connected(sessions.login(loginGeneration, connection, stage) { http, routes ->
                         val browser = AndroidReauth(this@MainActivity, http, connection, ::launchAuthTab, routes::discover)
                         screen.reauth = browser
                         try { browser.signIn(stage) } finally { if (screen.reauth === browser) screen.reauth = null }
@@ -773,7 +764,7 @@ class MainActivity : ComponentActivity() {
                 enableNotifications = ::enableNotifications,
                 background = { moveTaskToBack(true) },
                 callPresentation = callPresentation,
-                notificationNavigation = notificationNavigation,
+                navigation = navigation,
                 openIncomingSettings = if (android.os.Build.VERSION.SDK_INT >= 34) ::openIncomingSettings else null,
                 callVideoView = { current.phone.videoView },
                 openPictureInPicture = if (packageManager.hasSystemFeature(

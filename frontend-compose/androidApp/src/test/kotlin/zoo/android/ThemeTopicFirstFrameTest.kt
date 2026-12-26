@@ -57,7 +57,7 @@ class ThemeTopicFirstFrameTest {
         })
         val platform = AndroidPlatform(activity, http, DeviceAuth(http), account.server, account.userId,
             {}, SessionScreens<ActivityActions>().apply { attach(testActivityActions(activity), calls = true) },
-            NavigationHistory("/"), folders = startup.folders, startupPins = startup.saved.pins)
+            folders = startup.folders, startupPins = startup.saved.pins)
         val transport = object : Platform by platform {
             override suspend fun headers() = emptyMap<String, String>()
         }
@@ -87,7 +87,7 @@ class ThemeTopicFirstFrameTest {
                     if (connected) {
                         SideEffect { renderedConnected = true }
                         ConnectedScreens(session, platform, phone.controller, registry, {}, {},
-                            homeScroll = homeScroll, shareList = shareList)
+                            navigation = remember { NavigationHistory("/") }, homeScroll = homeScroll, shareList = shareList)
                     } else {
                         SignInRoute(false, "ja", restoring, null, TopPage.Channels, {}, null, {},
                             InputState(), emptyList(), "", GlobalSearchType.entries.first(), emptyMap(), {},

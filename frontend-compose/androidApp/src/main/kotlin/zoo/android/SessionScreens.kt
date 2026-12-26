@@ -14,6 +14,7 @@ internal class ActivityActions(
     val preparePhone: suspend () -> Unit,
     val prepareCamera: suspend () -> Unit,
 ) {
+    var navigation = NavigationHistory()
     var reauth: AndroidReauth? = null
     var passkey: zoo.crypto.UnlockMethod.Passkey? = null
 
