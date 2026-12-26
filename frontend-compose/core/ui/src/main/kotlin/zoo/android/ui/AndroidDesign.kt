@@ -50,6 +50,8 @@ object ConversationBubbleDesign {
 }
 
 object BackMotion {
+    const val openMillis = 240
+    const val closeMillis = 210
     const val cancelMillis = 120
     const val travelFraction = 0.32f
     const val previewScrim = 0.24f

@@ -112,6 +112,48 @@ class ScreenTransitionTest {
     }
 
     @Test
+    fun chatSlidesOverAStationaryParentEvenWhenMessagesArrive() {
+        val channels = AndroidScreen.Channels(listOf(ChannelSection("参加中", listOf(ChannelItem("team", "一覧の行")))))
+        val message = TimelineItem("root", "Alice", "Hello", "12:00")
+        val conversation = AndroidScreen.Conversation("team", "Team", "", listOf(message), InputState())
+        val thread = AndroidScreen.Thread("Team", message, emptyList(), InputState())
+        var screen by mutableStateOf<AndroidScreen>(channels)
+        ui.setContent { AndroidScreens(screen, false, true, {}) { _, _ -> } }
+        fun left(text: String) = ui.onNodeWithText(text).fetchSemanticsNode().boundsInRoot.left
+        fun change(target: AndroidScreen) {
+            ui.runOnIdle { androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot { screen = target } }
+            ui.mainClock.advanceTimeBy(64)
+        }
+        val listLeft = left("一覧の行")
+        ui.mainClock.autoAdvance = false
+        try {
+            change(conversation.copy(entries = emptyList()))
+            val early = left("Team")
+            change(conversation)
+            val middle = left("Team")
+            assertEquals(listLeft, left("一覧の行"))
+            ui.mainClock.advanceTimeBy(400)
+            val resting = left("Team")
+            assertTrue("$early → $middle → $resting", early > middle && middle > resting)
+            change(thread)
+            assertEquals(resting, left("Team"))
+            val entering = left("# Team")
+            ui.mainClock.advanceTimeBy(400)
+            val threadLeft = left("# Team")
+            assertTrue(entering > threadLeft)
+            change(conversation)
+            assertEquals(resting, left("Team"))
+            assertTrue(left("# Team") > threadLeft)
+            ui.mainClock.advanceTimeBy(400)
+            change(channels)
+            assertEquals(listLeft, left("一覧の行"))
+            assertTrue(left("Team") > resting)
+        } finally {
+            ui.mainClock.autoAdvance = true
+        }
+    }
+
+    @Test
     fun tabsAndDetailsCoverTheWindowThroughoutTheTransition() {
         val settings = AndroidScreen.Settings(emptyList())
         var screen by mutableStateOf<AndroidScreen>(AndroidScreen.Channels(emptyList()))

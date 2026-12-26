@@ -151,7 +151,17 @@ class PredictiveBackTest {
         assertEquals(origin, left())
         assertEquals("root", navigation.thread)
         swipe(0.6f)
-        ui.runOnIdle { dispatcher.onBackPressed() }
+        val released = left()
+        ui.mainClock.autoAdvance = false
+        try {
+            ui.runOnIdle { dispatcher.onBackPressed() }
+            ui.mainClock.advanceTimeByFrame()
+            assertEquals(released, left(), 1f)
+            ui.mainClock.advanceTimeBy(48)
+            assertTrue(left() > released)
+        } finally {
+            ui.mainClock.autoAdvance = true
+        }
         ui.onNodeWithText("# Team").assertDoesNotExist()
         ui.onNodeWithText("Team", substring = true).assertIsDisplayed()
         ui.runOnIdle { assertFalse(dispatcher.hasEnabledCallbacks()) }
