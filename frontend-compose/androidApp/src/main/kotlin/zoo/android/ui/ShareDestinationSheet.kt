@@ -41,7 +41,7 @@ internal fun ShareDestinationSheet(
     text: String, imageCount: Int, sections: List<ChannelSection>, colors: AndroidColors, busy: Boolean, error: String?,
     cancel: () -> Unit, preview: @Composable () -> Unit = {}, allowCancelWhileBusy: Boolean = false,
     state: ShareDestinationListState = remember { ShareDestinationListState() }, allowSelection: Boolean = true,
-    forwarding: Boolean = false,
+    forwarding: Boolean = false, allowHome: Boolean = true,
     select: (String?) -> Unit,
 ) {
     val query = state.query
@@ -52,7 +52,7 @@ internal fun ShareDestinationSheet(
     val scope = if (hasBothTypes) state.scope else ShareScope.All
     val homeLabel = androidLabel("home.navTitle", "ホーム")
     // 設定でホームを隠しているときは、共有先にホームを出さない。
-    val showHome = LocalHomeVisible.current && !forwarding && allowSelection && scope == ShareScope.All && homeLabel.contains(term, ignoreCase = true)
+    val showHome = allowHome && LocalHomeVisible.current && !forwarding && allowSelection && scope == ShareScope.All && homeLabel.contains(term, ignoreCase = true)
     val matches = remember(sections, term, scope) {
         sections.map { section -> section.copy(channels = section.channels.filter {
             (scope == ShareScope.All || it.direct == (scope == ShareScope.Direct)) &&

@@ -41,6 +41,16 @@ class IncomingShareTest {
         assertFalse(unread.pending)
     }
 
+    @Test @Config(sdk = [35])
+    fun homeAcceptsTextAndPhotosButNotAPdfInAMixedShare() {
+        val share = Intent(Intent.ACTION_SEND_MULTIPLE).setType("*/*")
+            .putParcelableArrayListExtra(Intent.EXTRA_STREAM, arrayListOf(readable, second))
+        val incoming = assertNotNull(recipient.incomingShare(share))
+        assertFalse(incoming.canShareToHome { if (it == second) "application/pdf" else "image/png" })
+        assertTrue(incoming.canShareToHome { "image/jpeg" })
+        assertTrue(IncomingShare("本文", emptyList()).canShareToHome { null })
+    }
+
     @Test fun acceptsTextAndKeepsClipOrderWithoutRepeatingImages() {
         val text = Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_TEXT, "集合は北口です")
         val incoming = assertNotNull(recipient.incomingShare(text))

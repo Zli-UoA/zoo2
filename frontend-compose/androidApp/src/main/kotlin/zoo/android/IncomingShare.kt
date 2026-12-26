@@ -44,6 +44,11 @@ internal class IncomingShare(
     val text: String, val files: List<Uri>, val target: ConversationTarget? = null, val imagesOnly: Boolean = true,
     val directRequested: Boolean = target != null,
 ) {
+    fun canShareToHome(typeOf: (Uri) -> String?): Boolean = files.all { uri ->
+        val type = typeOf(uri)
+        if (type == null) imagesOnly else type in imageTypes
+    }
+
     private var pending: kotlinx.coroutines.Job? = null
     var waitingForDirect = target != null
         private set
@@ -273,6 +278,13 @@ internal fun IncomingShareSheet(
 ) {
     val colors = AndroidColors(dark)
     val resolver = LocalContext.current.contentResolver
+    val allowHome by produceState(incoming.files.isEmpty(), incoming, resolver) {
+        value = withContext(Dispatchers.IO) {
+            incoming.canShareToHome { uri ->
+                try { resolver.getType(uri) } catch (_: SecurityException) { "" }
+            }
+        }
+    }
     ShareDestinationSheet(language, incoming.text, if (incoming.imagesOnly) incoming.files.size else 0, destinations, colors, busy, error, cancel, preview = {
         if (incoming.files.isNotEmpty()) LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             itemsIndexed(incoming.files, key = { _, uri -> uri.toString() }) { index, uri ->
@@ -292,5 +304,5 @@ internal fun IncomingShareSheet(
                 }
             }
         }
-    }, allowCancelWhileBusy = allowCancelWhileBusy, state = state, allowSelection = allowSelection, select = select)
+    }, allowCancelWhileBusy = allowCancelWhileBusy, state = state, allowSelection = allowSelection, allowHome = allowHome, select = select)
 }
