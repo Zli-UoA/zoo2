@@ -24,9 +24,11 @@ final class RemoteImageState {
     @ObservationIgnored fileprivate var digest: Data?
     @ObservationIgnored fileprivate var hasValidators = false
     @ObservationIgnored fileprivate var refreshAfter: TimeInterval = 0
+    @ObservationIgnored fileprivate var emojiFailures = 0
     fileprivate var retryAfter: TimeInterval?
     @ObservationIgnored fileprivate var inlineThumbnail: (height: CGFloat, image: UIImage)?
 
+    fileprivate var stoppedRetrying: Bool { emojiFailures >= 3 }
     var lastLoadFailed: Bool { retryAfter != nil }
 
     func inlineImage(height: CGFloat) -> UIImage? {
@@ -175,11 +177,14 @@ final class RemoteImageStore {
         guard active, !Task.isCancelled else { return }
         // body が監視した状態を表示中は保持し、退避後も同じ状態に取得結果を届ける。
         defer { withExtendedLifetime(displayed) {} }
+        for state in displayed.values where state.stoppedRetrying && (state.retryAfter ?? 0) <= uptime() {
+            state.emojiFailures = 0
+        }
         while active, !Task.isCancelled {
             await withTaskGroup(of: Void.self) { group in
-                for url in displayed.keys { group.addTask { await self.load(url, policy: policy, redirects: redirects) } }
+                for (url, state) in displayed where !state.stoppedRetrying { group.addTask { await self.load(url, policy: policy, redirects: redirects) } }
             }
-            if policy == .cachedOnly { return }
+            if policy == .cachedOnly || displayed.values.allSatisfy({ $0.stoppedRetrying }) { return }
             do { try await sleep(nextLoadDelay(for: displayed, policy: policy)) }
             catch { return }
         }
@@ -188,7 +193,7 @@ final class RemoteImageStore {
     func nextLoadDelay(for displayed: [URL: RemoteImageState], policy: RemoteImagePolicy) -> TimeInterval {
         var delay = Self.refreshInterval
         let time = uptime()
-        for state in displayed.values {
+        for state in displayed.values where !state.stoppedRetrying {
             guard policy == .refreshing || state.image == nil else { continue }
             let deadline: TimeInterval
             if let retryAfter = state.retryAfter { deadline = retryAfter }
@@ -232,7 +237,11 @@ final class RemoteImageStore {
             try? await disk.store(RemoteImageData(bytes: bytes, checkedAt: checkedAt, validators: validators,
                                                  bodyDigest: state.digest), for: url, namespace: namespace)
         } catch {
-            if active, !Task.isCancelled { state.retryAfter = uptime() + 30 }
+            guard active, !Task.isCancelled else { return }
+            if url.path.contains("/api/activitypub/emoji-images/") {
+                state.emojiFailures = error is MissingEmoji ? 3 : state.emojiFailures + 1
+            }
+            state.retryAfter = uptime() + (state.stoppedRetrying ? 300 : 30)
         }
     }
 
@@ -245,6 +254,7 @@ final class RemoteImageStore {
         }
         state.hasValidators = validators != nil
         state.refreshAfter = refreshAfter
+        state.emojiFailures = 0
         state.retryAfter = nil
         cache(state, for: url)
     }
@@ -283,6 +293,8 @@ final class RemoteImageStore {
         return Decoded(image: UIImage(cgImage: image), digest: Data(SHA256.hash(data: bytes)))
     }
 
+    private struct MissingEmoji: Error {}
+
     @concurrent private static func download(_ url: URL, session: URLSession,
                                             validators: RemoteImageValidators?,
                                             redirects: RemoteImageRedirects = .follow) async throws -> (Data?, RemoteImageValidators?) {
@@ -305,6 +317,7 @@ final class RemoteImageStore {
                 current = next
                 continue
             }
+            if [404, 405, 410, 415, 501].contains(response.statusCode) { throw MissingEmoji() }
             if response.statusCode == 304, let conditional { return (nil, conditional) }
             guard (200..<300).contains(response.statusCode), response.expectedContentLength <= maximumImageBytes else {
                 throw ZooError.invalidResponse

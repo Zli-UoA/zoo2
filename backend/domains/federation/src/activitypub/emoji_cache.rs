@@ -65,7 +65,11 @@ impl Cache {
     }
     }
     fn insert(&mut self, id: String, value: Result<Image, Failure>, now: Instant) {
-        let ttl = if value.is_ok() { 300 } else { 30 };
+        let ttl = if matches!(value, Ok(_) | Err(Failure::NotFound)) {
+            300
+        } else {
+            30
+        };
         self.images.insert(
             id,
             Entry {
@@ -189,6 +193,16 @@ mod tests {
     fn cache_expiry_negative_entries_capacity_and_client_budget() {
         let mut cache = Cache::default();
         let now = Instant::now();
+        cache.insert("missing".into(), Err(Failure::NotFound), now);
+        assert!(matches!(
+            cache.cached("missing", now + Duration::from_secs(299)),
+            Some(Err(Failure::NotFound))
+        ));
+        assert!(
+            cache
+                .cached("missing", now + Duration::from_secs(300))
+                .is_none()
+        );
         cache.insert("failure".into(), Err(Failure::Upstream), now);
         assert!(
             cache

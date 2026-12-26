@@ -161,6 +161,9 @@ async fn execute(db: &toasty::Db, command: Command) -> Result<Response, AppError
             let url = reqwest::Url::parse(&url).map_err(|_| unavailable())?;
             match emoji::download_image(&WORKER, url, media, misskey_local).await {
                 Ok((mime, bytes)) => ([(header::CONTENT_TYPE, mime)], bytes).into_response(),
+                Err(citadel_federation::Error::NotFound(_)) if misskey_local => {
+                    StatusCode::NOT_FOUND.into_response()
+                }
                 Err(citadel_federation::Error::UnsupportedImage(_)) => {
                     StatusCode::UNSUPPORTED_MEDIA_TYPE.into_response()
                 }

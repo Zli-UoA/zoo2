@@ -812,6 +812,9 @@ async fn load_image(
                 misskey_local,
             })
             .await?;
+        if misskey_local && response.status() == reqwest::StatusCode::NOT_FOUND {
+            return Err(AppError::NotFound("Misskey emoji unavailable".into()));
+        }
         read_image_bytes(response, media).await?
     } else {
         download_image(ports, url, media, misskey_local).await?
@@ -859,8 +862,15 @@ async fn resolve_misskey_image(
         .send()
         .await
         .map_err(|_| unavailable())?;
+    let missing = || AppError::NotFound("Misskey emoji unavailable".into());
+    if matches!(
+        response.status().as_u16(),
+        400 | 404 | 405 | 410 | 415 | 501
+    ) {
+        return Err(missing());
+    }
     let metadata = transport::read_json(response, 16 * 1024).await?;
-    misskey_image_url(name, &metadata).ok_or_else(unavailable)
+    misskey_image_url(name, &metadata).ok_or_else(missing)
 }
 
 pub async fn download_image(
@@ -882,7 +892,12 @@ pub async fn download_image(
         .send()
         .await
         .map_err(|_| AppError::BadGateway("Emoji image request failed".into()))?;
-    read_image_bytes(response, media).await
+    match read_image_bytes(response, media).await {
+        Err(AppError::UnsupportedImage(_)) if misskey_local => {
+            Err(AppError::NotFound("Misskey emoji unavailable".into()))
+        }
+        result => result,
+    }
 }
 
 async fn load_worker_image(
@@ -1127,7 +1142,19 @@ mod image_tests {
             .expect(1)
             .mount(&server)
             .await;
+        Mock::given(method("GET"))
+            .and(path("/api/emoji"))
+            .and(query_param("name", "missing"))
+            .respond_with(ResponseTemplate::new(410))
+            .expect(1)
+            .mount(&server)
+            .await;
         let network = TestNetwork(reqwest::Url::parse(&server.uri()).unwrap());
+        let missing = network.0.join("/emoji/missing.webp").unwrap();
+        assert!(matches!(
+            download_image(&network, missing, false, true).await,
+            Err(AppError::NotFound(_))
+        ));
         let descriptor = misskey_image(&network.0, "cat+1").unwrap();
         let url = reqwest::Url::parse(descriptor["url"].as_str().unwrap()).unwrap();
         assert!(matches!(

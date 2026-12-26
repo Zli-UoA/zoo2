@@ -268,6 +268,37 @@ struct RemoteImageTests {
         #expect(state.image === image)
     }
 
+    @Test("連合絵文字がないときは名前表示のまま待機を止め、一時障害も3回までにする", arguments: [404, 410, 502])
+    func stopsWatchingUnavailableEmoji(status: Int) async throws {
+        let folder = try folder()
+        defer { withExtendedLifetime(folder) {} }
+        let harness = try ChatHarness()
+        defer { harness.close() }
+        let clock = Clock()
+        let requests = Mutex(0)
+        let emoji = url.deletingLastPathComponent().appending(path: "api/activitypub/emoji-images/" + String(repeating: "a", count: 64))
+        var waits: [TimeInterval] = []
+        let store = RemoteImageStore(namespace: "利用者", disk: RemoteImageDiskCache(directory: folder.url),
+                                     session: harness.api.transport.session, now: { clock.value }, uptime: { clock.uptime }, sleep: { delay in
+                                         waits.append(delay)
+                                         if waits.count >= 3 { throw CancellationError() }
+                                         clock.advance(delay)
+                                     })
+        defer { store.close() }
+        harness.stub { _ in
+            requests.withLock { $0 += 1 }
+            return (status, [:], Data())
+        }
+        let state = store.state(for: emoji)
+        await store.watch([emoji: state], policy: .stored)
+        #expect(state.image == nil)
+        #expect(state.lastLoadFailed)
+        #expect(waits == (status == 502 ? [30, 30] : []))
+        clock.advance(31)
+        await store.load(emoji, policy: .stored)
+        #expect(requests.withLock { $0 } == (status == 502 ? 3 : 1))
+    }
+
     @Test("別の画像の取得中に再試行期限を過ぎた場合は、追加で待機しない")
     func includesExpiredRetryAmongImages() async throws {
         let folder = try folder()
