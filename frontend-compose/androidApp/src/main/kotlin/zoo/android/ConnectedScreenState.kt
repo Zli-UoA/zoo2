@@ -2073,12 +2073,12 @@ internal class ConnectedScreenState(
             }),
             SettingsGroup(app.t("android.channel.membershipAndArchive"), buildList {
                 if (!dm && !archived && member) {
-                    add(SettingsEntry.Action("leave", app.t("members.leave")))
+                    add(SettingsEntry.Confirmation("leave", app.t("members.leave")))
                 }
                 if (manages) {
-                    add(SettingsEntry.Action(if (archived) "unarchive" else "archive",
+                    add(SettingsEntry.Confirmation(if (archived) "unarchive" else "archive",
                         if (archived) app.t("android.channel.unarchive") else app.t("moderation.archive"),
-                        UiIcon.Archive, destructive = !archived))
+                        if (archived) UiIcon.Refresh else UiIcon.Archive, destructive = !archived))
                 }
             }),
         ).filter { it.entries.isNotEmpty() }

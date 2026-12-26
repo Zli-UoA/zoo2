@@ -39,7 +39,9 @@ sealed interface SettingsEntry {
     val id: String
     val title: String
 
-    data class Action(
+    data class Action(override val id: String, override val title: String, val icon: UiIcon) : SettingsEntry
+    /** 行全体で確認ダイアログを開く。確定はダイアログ内で行う。 */
+    data class Confirmation(
         override val id: String,
         override val title: String,
         val icon: UiIcon = UiIcon.Close,
@@ -193,18 +195,29 @@ private fun SettingsRow(
     toggle: (String, Boolean) -> Unit,
 ) {
     if (entry is SettingsEntry.Action) {
-        Box(Modifier.fillMaxWidth().then(segment).padding(SettingsDesign.actionGap),
-            contentAlignment = Alignment.Center) {
-            TextAction(entry.title, colors,
-                style = if (entry.destructive) TextActionStyle.Destructive else TextActionStyle.Outlined,
-                icon = entry.icon) { open(entry.id) }
+        var confirming by rememberSaveable { mutableStateOf(false) }
+        SettingsActionRow(entry.title, entry.icon, colors, segment, destructive = true) { confirming = true }
+        if (confirming && LocalPageInteractive.current) {
+            ZooDialog(
+                colors,
+                onDismissRequest = { confirming = false },
+                title = { Text(entry.title) },
+                destructive = true,
+                dismissButton = { DialogAction(androidLabel("common.cancel", "キャンセル"), UiIcon.Close) { confirming = false } },
+                confirmButton = {
+                    DialogAction(entry.title, entry.icon) {
+                        confirming = false
+                        open(entry.id)
+                    }
+                },
+            )
         }
         return
     }
     val action = when (entry) {
         is SettingsEntry.Action, is SettingsEntry.Information -> Modifier
         is SettingsEntry.Choice -> Modifier.selectable(entry.selected, role = Role.RadioButton) { open(entry.id) }
-        is SettingsEntry.Destination -> Modifier.clickable(role = Role.Button) { open(entry.id) }
+        is SettingsEntry.Confirmation, is SettingsEntry.Destination -> Modifier.clickable(role = Role.Button) { open(entry.id) }
         is SettingsEntry.Toggle -> Modifier.toggleable(entry.enabled, role = Role.Switch) { toggle(entry.id, it) }
     }
     val detail = when (entry) {
@@ -214,21 +227,26 @@ private fun SettingsRow(
         is SettingsEntry.Information -> entry.detail
         else -> null
     }
-    val icon = (entry as? SettingsEntry.Destination)?.categoryIcon
+    val icon = when (entry) {
+        is SettingsEntry.Confirmation -> entry.icon
+        is SettingsEntry.Destination -> entry.categoryIcon
+        else -> null
+    }
+    val ink = if (entry is SettingsEntry.Confirmation && entry.destructive) colors.destructive else colors.foreground
     val rowHeight = if (icon == null) SettingsDesign.rowHeight else SettingsDesign.categoryHeight
     Column(Modifier.fillMaxWidth().then(segment)) {
         LabeledRow(entry.title, detail, colors, action.heightIn(min = rowHeight),
-            titleWeight = AndroidWeights.label,
+            titleWeight = AndroidWeights.label, titleColor = ink,
             leading = icon?.let { glyph ->
                 {
                     Box(Modifier.size(SettingsDesign.iconBadge).background(colors.settingsIconSurface, CircleShape),
-                        contentAlignment = Alignment.Center) { UiGlyph(glyph, colors.foreground) }
+                        contentAlignment = Alignment.Center) { UiGlyph(glyph, ink) }
                 }
             },
             detailMaxLines = if (icon == null) Int.MAX_VALUE else 1,
         ) {
             when (entry) {
-                is SettingsEntry.Information, is SettingsEntry.Action -> Unit
+                is SettingsEntry.Information, is SettingsEntry.Action, is SettingsEntry.Confirmation -> Unit
                 is SettingsEntry.Choice -> if (entry.selected) UiGlyph(UiIcon.Check, colors.foreground, iconSize = AndroidControlSize.inlineIcon)
                 is SettingsEntry.Destination -> UiGlyph(UiIcon.Next, colors.secondary, iconSize = AndroidControlSize.inlineIcon)
                 is SettingsEntry.Toggle -> SettingsSwitch(checked = entry.enabled, onCheckedChange = null)

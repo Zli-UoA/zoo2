@@ -118,11 +118,39 @@ class ChannelSettingsCaptureTest {
                 assertEquals(access == Access.Manager, "archive" in entries)
                 assertEquals(access == Access.Archived, "unarchive" in entries)
                 if (access == Access.Manager) {
-                    assertTrue(assertIs<SettingsEntry.Action>(entries["archive"]).destructive)
+                    assertTrue(assertIs<SettingsEntry.Confirmation>(entries["archive"]).destructive)
                     ui.onNodeWithText("アーカイブ").performScrollTo().assertIsDisplayed()
                     capture(fixture.activity, "channel-settings-manager-actions-${theme(dark)}")
                 }
-                if (access == Access.Archived) assertFalse(assertIs<SettingsEntry.Action>(entries["unarchive"]).destructive)
+                if (access == Access.Member) {
+                    ui.onNodeWithText("退出").performScrollTo()
+                    capture(fixture.activity, "channel-settings-member-actions-${theme(dark)}")
+                }
+                if (access == Access.Archived) assertFalse(assertIs<SettingsEntry.Confirmation>(entries["unarchive"]).destructive)
+                val reference = ui.onNodeWithText("メンバー一覧").getUnclippedBoundsInRoot()
+                fun checkRow(label: String) {
+                    val row = ui.onNodeWithText(label).assertHasClickAction()
+                    val bounds = row.getUnclippedBoundsInRoot()
+                    assertEquals(reference.left, bounds.left)
+                    assertEquals(reference.right, bounds.right)
+                    assertTrue(bounds.bottom - bounds.top >= 48.dp)
+                    row.performScrollTo().performTouchInput { click(centerRight - androidx.compose.ui.geometry.Offset(8f, 0f)) }
+                }
+                if (access != Access.Archived) {
+                    checkRow("退出")
+                    ui.runOnIdle {
+                        assertEquals(fixture.channel.text("id") to null, fixture.state.leaveTarget)
+                        fixture.state.leaveTarget = null
+                    }
+                }
+                if (access != Access.Member) {
+                    val archived = access == Access.Archived
+                    checkRow(if (archived) "アーカイブを解除" else "アーカイブ")
+                    ui.runOnIdle {
+                        assertEquals(if (archived) "unarchive" else "archive", fixture.state.overlay)
+                        fixture.state.overlay = "channel-settings"
+                    }
+                }
                 ui.onNodeWithContentDescription("戻る").performClick()
                 header().assertIsDisplayed()
                 ui.onNode(panel).assertDoesNotExist()
@@ -216,7 +244,7 @@ class ChannelSettingsCaptureTest {
             activity.setContent {
                 SessionTranslation(session) {
                     val screen = when (state.overlay) {
-                        "channel-settings", "channel-notifications" -> fixture.settings()
+                        "channel-settings", "channel-notifications", "archive", "unarchive" -> fixture.settings()
                         "members" -> AndroidScreen.Directory("メンバー", "", emptyList())
                         else -> fixture.conversation()
                     }

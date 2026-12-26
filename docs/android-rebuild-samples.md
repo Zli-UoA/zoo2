@@ -43,6 +43,7 @@
 | 設定・管理可能 | [ライト](images/android-design/channel-settings/channel-settings-manager-light.png) | [ダーク](images/android-design/channel-settings/channel-settings-manager-dark.png) |
 | 設定・管理操作と退出 | [ライト](images/android-design/channel-settings/channel-settings-manager-actions-light.png) | [ダーク](images/android-design/channel-settings/channel-settings-manager-actions-dark.png) |
 | 設定・一般メンバー | [ライト](images/android-design/channel-settings/channel-settings-member-light.png) | [ダーク](images/android-design/channel-settings/channel-settings-member-dark.png) |
+| 設定・一般メンバーの退出 | [ライト](images/android-design/channel-settings/channel-settings-member-actions-light.png) | [ダーク](images/android-design/channel-settings/channel-settings-member-actions-dark.png) |
 | 設定・アーカイブ済み | [ライト](images/android-design/channel-settings/channel-settings-archived-light.png) | [ダーク](images/android-design/channel-settings/channel-settings-archived-dark.png) |
 
 `frontend-compose` で次を実行すると、`androidApp/build/reports/ui/` に上記の PNG と、320dp・文字倍率180%および600dpの確認用 PNG が生成される。
