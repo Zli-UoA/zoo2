@@ -650,17 +650,18 @@ fun AndroidScreens(
         }
       ChatPanes(screen, sidebar, dark, language, dispatch, interaction.reducedMotion,
           backGesture, destination, previewLayer) { pageScreen, detailColors ->
-        val render: @Composable (AndroidScreen) -> Unit = { visibleScreen ->
+        val render: @Composable (AndroidScreen, Boolean) -> Unit = { visibleScreen, interactive ->
             val id = visibleScreen.routeKey()
             val active = id == currentRoute
+            val acceptInput by rememberUpdatedState(active && interactive)
             pageState.SaveableStateProvider(id) {
                 CompositionLocalProvider(
-                    LocalPageInteractive provides active,
+                    LocalPageInteractive provides (active && interactive),
                     LocalConversationPreview provides conversationPreview,
                 ) {
-                    Box(if (active) Modifier else inactivePage) {
+                    Box(if (active && interactive) Modifier else inactivePage) {
                         RenderAndroidScreen(visibleScreen, dark, foreground && active,
-                            { action -> if (id == currentRoute) dispatch(action) },
+                            { action -> if (acceptInput && id == currentRoute) dispatch(action) },
                             language, interaction, remoteAudioLevel, loadNotificationAvatar, loadNotificationReactions,
                             showLoadingDetail && id == waitingRoute, homeScroll, homeHeader, photo, detailColors)
                     }
@@ -668,7 +669,7 @@ fun AndroidScreens(
             }
         }
         if (interaction.reducedMotion) {
-            render(pageScreen)
+            render(pageScreen, true)
             return@ChatPanes
         }
         // 読み込み完了や新着で画面データが変わっても、同じ経路の移動は中断しない。
@@ -688,6 +689,9 @@ fun AndroidScreens(
         val from = transition.segment.initialState.value
         val to = transition.segment.targetState.value
         val chat = from.isChatStep(to)
+        // 右端から戻ると、退出中の画面より先に親の送信ボタンが露出する。
+        val returning = chat && from.chatDepth() > to.chatDepth() &&
+            (transition.isRunning || transition.currentState != transition.targetState)
         // 指を離した位置と向きは、履歴の更新後もこの遷移が終わるまで保つ。
         val released = remember(from.routeKey(), to.routeKey()) { backGesture?.releaseFor(to) ?: 0f }
         if (pageScreen.routeKey() == currentRoute) SideEffect {
@@ -764,7 +768,7 @@ fun AndroidScreens(
                         }
                     }
                 }
-                Box(motion) { key(page.routeKey()) { render(page) } }
+                Box(motion) { key(page.routeKey()) { render(page, !returning) } }
             }
         }
       }

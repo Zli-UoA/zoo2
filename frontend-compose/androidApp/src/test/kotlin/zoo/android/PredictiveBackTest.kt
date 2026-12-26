@@ -173,7 +173,7 @@ class PredictiveBackTest {
     }
 
     @Test fun exitingThreadCannotSendTheParentDraft() {
-        val navigation = NavigationHistory("/channels/team").apply { thread = "root" }
+        val navigation = NavigationHistory("/channels/team")
         val root = TimelineItem("root", "Alice", "Hello", "12:00")
         val parent = AndroidScreen.Conversation("team", "Team", "", listOf(root), InputState("親の下書き"))
         val thread = AndroidScreen.Thread("Team", root, emptyList(), InputState("返信の下書き"))
@@ -184,6 +184,9 @@ class PredictiveBackTest {
                 if (it == AndroidUiAction.UseInputTool(InputTool.Send)) sent.add(navigation.thread)
             }, backGesture = gesture, backPreview = { parent }) { _, _ -> }
         }
+        val exposedSend = ui.onNodeWithContentDescription("送信").fetchSemanticsNode().boundsInRoot.center
+        ui.runOnIdle { navigation.thread = "root" }
+        ui.onNodeWithText("# Team").assertIsDisplayed()
         ui.runOnIdle {
             dispatcher.dispatchOnBackStarted(BackEventCompat(720f, 0f, 0f, BackEventCompat.EDGE_RIGHT))
             dispatcher.dispatchOnBackProgressed(BackEventCompat(500f, 0f, 0.6f, BackEventCompat.EDGE_RIGHT))
@@ -195,6 +198,7 @@ class PredictiveBackTest {
             ui.mainClock.advanceTimeByFrame()
             assertNull(navigation.thread)
             ui.onRoot().performTouchInput { click(button) }
+            ui.onRoot().performTouchInput { click(exposedSend) }
             ui.onNodeWithText("返信の下書き").assertDoesNotExist()
             assertTrue(sent.isEmpty())
         } finally {
