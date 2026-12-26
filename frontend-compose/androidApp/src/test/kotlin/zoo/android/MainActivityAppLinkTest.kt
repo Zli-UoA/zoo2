@@ -22,6 +22,8 @@ import org.robolectric.annotation.Config
 import zoo.Repository
 import zoo.Session
 import zoo.android.phone.AndroidPhoneHost
+import zoo.android.ui.NavigationTabs
+import zoo.android.ui.TopPage
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
@@ -81,7 +83,11 @@ class MainActivityAppLinkTest {
         val platform = testAndroidPlatform(activity, http, config)
         val session = Session(Repository(config, platform, http, backgroundScope, synchronize = false), backgroundScope, platform.env)
         val phone = AndroidPhoneHost(activity, session, http) {}
-        val state = ConnectedScreenState(session, platform, phone.controller)
+        platform.saveTabs(NavigationTabs(start = TopPage.Bubble, hidden = setOf(TopPage.Home, TopPage.Channels)))
+        val saved = activity.getSharedPreferences("preferences", 0).navigationTabs()
+        assertEquals(platform.tabs, saved)
+        val navigation = NavigationHistory(saved.initial(true).path())
+        val state = ConnectedScreenState(session, platform, phone.controller, navigation = navigation)
         try {
             val zap = ZapPresentation()
             zap.open()
