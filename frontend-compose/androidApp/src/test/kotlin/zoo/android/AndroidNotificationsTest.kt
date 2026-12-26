@@ -4,8 +4,10 @@ import android.Manifest
 import android.app.Activity
 import android.app.Notification
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
 import java.io.ByteArrayOutputStream
@@ -20,14 +22,23 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.annotation.Implementation
+import org.robolectric.annotation.Implements
+import org.robolectric.shadows.ShadowNotificationManager
 import zoo.*
+import zoo.android.phone.INCOMING_NOTIFICATION
+import zoo.android.phone.dmNotificationTag
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [26, 35])
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class AndroidNotificationsTest {
-    private class Fixture(scope: CoroutineScope, avatarDispatcher: CoroutineDispatcher = Dispatchers.Default) {
+    private class Fixture(
+        scope: CoroutineScope, avatarDispatcher: CoroutineDispatcher = Dispatchers.Default,
+        channels: List<Row> = emptyList(),
+        initialNotifications: List<Row>? = emptyList(),
+    ) {
         val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
         val manager = activity.getSystemService(NotificationManager::class.java)
         val requested = mutableListOf<String>()
@@ -55,13 +66,13 @@ class AndroidNotificationsTest {
         var apiCalls = 0
         val http = HttpClient(MockEngine { apiCalls++; error("Network unavailable") })
         val app = Session(Repository(zoo.Config("https://zoo.test", "/api/shapes", "me", false),
-            platform, http, scope, synchronize = false), scope, Environment(visible = false))
+            platform, http, scope, synchronize = false, initialChannels = channels), scope, Environment(visible = false))
         val notifications: AndroidNotifications
 
         init {
             shadowOf(activity.application).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
             notifications = AndroidNotifications(activity, app, avatarDispatcher)
-            notifications.update(emptyList())
+            notifications.update(initialNotifications)
         }
 
         fun rows() = manager.activeNotifications.toList()
@@ -76,6 +87,21 @@ class AndroidNotificationsTest {
             "avatar_url" to if (avatar) "https://media.test/alice.png" else ""),
             "channel" to obj("channel_name" to channel), "message" to obj("content" to "body-$id")),
     )
+
+    @Test fun readCleanupLeavesTheIncomingCallRinging() = runTest {
+        val f = Fixture(backgroundScope)
+        try {
+            val call = dmNotificationTag("me", "invite")
+            val notice = Notification.Builder(f.activity, "zoo.mentions")
+                .setSmallIcon(works.zli.zoo.R.drawable.ic_notification).build()
+            f.manager.notify(call, INCOMING_NOTIFICATION, notice)
+            f.manager.notify(notificationTag("me", "read"), 0, notice)
+
+            f.notifications.update(emptyList())
+
+            assertEquals(call to INCOMING_NOTIFICATION, f.rows().single().let { it.tag to it.id })
+        } finally { f.close() }
+    }
 
     @Test fun visibleSessionUsesADurableAccountBoundNotificationDestination() = runTest {
         val f = Fixture(backgroundScope)
@@ -187,13 +213,13 @@ class AndroidNotificationsTest {
         } finally { f.close() }
     }
 
-    @Test fun wideCustomReactionKeepsItsAspectRatioFromTheSessionCache() = runTest {
+    private suspend fun TestScope.cachedReactionIcon(width: Int, height: Int): Bitmap {
         val f = Fixture(backgroundScope)
         try {
             val base = f.app.config.apiBaseUrl
             val imageId = "a".repeat(64)
             val key = "apub:$imageId::party:"
-            f.image.complete(png(width = 512, height = 192))
+            f.image.complete(png(width, height))
             f.app.imageBitmap("$base/api/activitypub/emoji-images/$imageId")
             val tag = notificationTag("me", "wide")
             f.manager.notify(tag, 0, Notification.Builder(f.activity, "zoo.reactions")
@@ -204,8 +230,137 @@ class AndroidNotificationsTest {
             applyCachedReaction(f.activity, base, "me", tag, key, f.app)
 
             val icon = assertNotNull(f.rows().single().notification.getLargeIcon())
-            val bitmap = (icon.loadDrawable(f.activity) as android.graphics.drawable.BitmapDrawable).bitmap
-            assertEquals(128 to 48, bitmap.width to bitmap.height)
+            return (icon.loadDrawable(f.activity) as android.graphics.drawable.BitmapDrawable).bitmap
+        } finally { f.close() }
+    }
+
+    @Test fun wideCustomReactionKeepsItsAspectRatioFromTheSessionCache() = runTest {
+        val bitmap = cachedReactionIcon(512, 192)
+        assertEquals(128 to 128, bitmap.width to bitmap.height)
+        assertEquals(Color.TRANSPARENT, bitmap.getPixel(64, 39))
+        assertEquals(Color.GREEN, bitmap.getPixel(0, 40))
+        assertEquals(Color.GREEN, bitmap.getPixel(127, 87))
+        assertEquals(Color.TRANSPARENT, bitmap.getPixel(64, 88))
+    }
+
+    @Test fun thinCustomReactionsKeepOneVisiblePixelAcrossTheShortEdge() = runTest {
+        val tall = cachedReactionIcon(8, 2048)
+        val wide = cachedReactionIcon(2048, 8)
+        assertEquals(1, (63..64).count { tall.getPixel(it, 64) == Color.GREEN })
+        assertEquals(1, (63..64).count { wide.getPixel(64, it) == Color.GREEN })
+    }
+
+    @Test fun sensitiveChannelHidesMediaEvenWhenTheNotificationOmitsTheFlag() = runTest {
+        val f = Fixture(backgroundScope, channels = listOf(obj("id" to "general", "is_nsfw" to true)))
+        fun reaction(id: String, key: String) = obj(
+            "id" to id, "channel_id" to "general", "notification_type" to "reaction", "reaction" to key,
+            "display_data" to obj("actor" to obj("display_name" to "Alice"), "message" to obj("content" to "Post")),
+        )
+        try {
+            f.notifications.update(listOf(row("mention", avatar = true), reaction("one", ":party:"), reaction("two", "🎉")))
+            runCurrent()
+
+            assertTrue(f.requested.isEmpty())
+            for (id in listOf("one", "two")) {
+                val notice = f.rows().single { it.tag == notificationTag("me", id) }.notification
+                assertNull(notice.getLargeIcon())
+                assertEquals("Alice", notice.extras.getCharSequence(Notification.EXTRA_TITLE).toString())
+                assertEquals("", notice.extras.getString(REACTION_LABEL))
+            }
+            assertEquals(listOf("Alice: Post", "Alice: Post"),
+                f.summary().notification.extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)?.map { it.toString() })
+        } finally { f.close() }
+    }
+
+    @Implements(NotificationManager::class)
+    class DismissDuringSnapshot : ShadowNotificationManager() {
+        @Implementation
+        override fun getActiveNotifications() = super.getActiveNotifications().also {
+            cancel(notificationTag("me", "dismissed"), 0)
+        }
+    }
+
+    @Config(shadows = [DismissDuringSnapshot::class])
+    @Test fun hidingRetainedMediaKeepsDeleteIntentAndDoesNotRestoreDismissedNotifications() = runTest {
+        val f = Fixture(backgroundScope, channels = listOf(obj("id" to "general", "is_nsfw" to true)),
+            initialNotifications = null)
+        try {
+            val delete = PendingIntent.getBroadcast(f.activity, 0, Intent("dismiss"), PendingIntent.FLAG_IMMUTABLE)
+            val notification = Notification.Builder(f.activity, "zoo.mentions")
+                .setSmallIcon(works.zli.zoo.R.drawable.ic_notification)
+                .setDeleteIntent(delete).build()
+            for (id in listOf("kept", "dismissed")) f.manager.notify(notificationTag("me", id), 0, notification)
+
+            f.notifications.update(listOf(row("kept"), row("dismissed")))
+
+            val kept = f.rows().single()
+            assertEquals(notificationTag("me", "kept"), kept.tag)
+            assertEquals(delete, kept.notification.deleteIntent)
+        } finally { f.close() }
+    }
+
+    @Test fun recreatedActivityHidesRetainedMediaWhetherChannelSettingsArriveBeforeOrAfterSync() = runTest {
+        fun uuid() = java.util.UUID.randomUUID().toString()
+        val earlyChannel = uuid()
+        val lateChannel = uuid()
+        val early = obj("id" to uuid(), "channel_id" to earlyChannel, "message_id" to uuid(),
+            "notification_type" to "mention", "display_data" to obj(
+                "actor" to obj("display_name" to "Alice", "avatar_url" to "https://media.test/alice.png"),
+                "message" to obj("content" to "Post")))
+        fun reaction() = obj("id" to uuid(), "channel_id" to lateChannel, "message_id" to uuid(),
+            "notification_type" to "reaction", "reaction" to "🎉")
+        val late = reaction()
+        val dismissed = reaction()
+        val rows = listOf(early, late, dismissed)
+        val original = Fixture(backgroundScope, StandardTestDispatcher(testScheduler))
+        val store = PushBinding(original.activity)
+        val binding = store.bind("https://zoo.test", "me")
+        fun tag(row: Row) = notificationTag("me", row.text("id"))
+        try {
+            original.image.complete(png())
+            original.notifications.update(rows)
+            runCurrent()
+            original.notifications.close(preserveNotifications = true)
+            original.activity.finish()
+            original.manager.cancel(tag(dismissed), 0)
+            assertEquals(2, original.rows().count { it.notification.getLargeIcon() != null })
+
+            val next = Fixture(backgroundScope, channels = listOf(obj("id" to earlyChannel, "is_nsfw" to true)),
+                initialNotifications = rows)
+            try {
+                fun notice(row: Row) = next.rows().single { it.tag == tag(row) }.notification
+                assertNull(notice(early).getLargeIcon())
+                assertFalse(notice(early).extras.containsKey(Notification.EXTRA_MESSAGES))
+                assertEquals("Post", notice(early).extras.getCharSequence(Notification.EXTRA_TEXT).toString())
+                assertNotNull(notice(late).getLargeIcon())
+                val change = backgroundScope.launch {
+                    next.app.repo.channels.write(next.app.api, "/channels/$lateChannel", "PATCH",
+                        row = obj("id" to lateChannel, "is_nsfw" to true), beforeSend = { awaitCancellation() })
+                }
+                runCurrent()
+                assertEquals(setOf(tag(early), tag(late)), next.rows().map { it.tag }.toSet())
+                assertNull(notice(late).getLargeIcon())
+                assertEquals("", notice(late).extras.getString(REACTION_LABEL))
+                assertEquals(binding, shadowOf(notice(late).contentIntent).savedIntent.getStringExtra("binding"))
+                change.cancelAndJoin()
+            } finally { next.close() }
+        } finally { store.clear(binding); original.close() }
+    }
+
+    @Test fun enablingSensitiveModeRemovesAnAlreadyVisibleReaction() = runTest {
+        val f = Fixture(backgroundScope)
+        try {
+            f.notifications.update(listOf(obj("id" to "one", "channel_id" to "general",
+                "notification_type" to "reaction", "reaction" to "🎉")))
+            assertNotNull(f.rows().single().notification.getLargeIcon())
+
+            val change = backgroundScope.launch {
+                f.app.repo.channels.write(f.app.api, "/channels/general", "PATCH",
+                    row = obj("id" to "general", "is_nsfw" to true), beforeSend = { awaitCancellation() })
+            }
+            runCurrent()
+            assertNull(f.rows().single().notification.getLargeIcon())
+            change.cancelAndJoin()
         } finally { f.close() }
     }
 
@@ -255,6 +410,10 @@ class AndroidNotificationsTest {
             push(hidden, "👏")
             assertNull(child(hidden).getLargeIcon())
             assertEquals("Alice · #general", child(hidden).extras.getCharSequence(Notification.EXTRA_TITLE).toString())
+
+            f.notifications.update(listOf(reaction(hidden, "🙂")))
+            assertEquals("🙂", child(hidden).extras.getString(REACTION_LABEL))
+            assertNotNull(child(hidden).getLargeIcon())
         } finally { store.clear(binding); f.close() }
     }
 
@@ -323,6 +482,7 @@ class AndroidNotificationsTest {
     private fun png(width: Int = 512, height: Int = 512): ByteArray = ByteArrayOutputStream().use { output ->
         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         try {
+            bitmap.eraseColor(Color.GREEN)
             assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, output))
             output.toByteArray()
         } finally { bitmap.recycle() }
