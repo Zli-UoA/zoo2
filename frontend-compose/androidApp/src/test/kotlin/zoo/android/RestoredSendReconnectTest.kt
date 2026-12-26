@@ -409,6 +409,48 @@ class RestoredSendReconnectTest {
         }
     }
 
+    @Test fun recreatedWindowCanRecoverASendThatFailsAfterRestore() = runTest {
+        val finish = kotlinx.coroutines.CompletableDeferred<Unit>()
+        var resolves = 0
+        lateinit var id: String
+        val engine = MockEngine(MockEngineConfig().apply {
+            dispatcher = StandardTestDispatcher(testScheduler)
+            addHandler { request ->
+                val json = headersOf(HttpHeaders.ContentType, "application/json")
+                when (request.url.encodedPath) {
+                    "/api/messages" -> {
+                        finish.await()
+                        respond("{}", HttpStatusCode.ServiceUnavailable, json)
+                    }
+                    "/api/messages/forwards/resolve" -> {
+                        resolves++
+                        respond("""{"data":{"items":{"$id":{"status":"unavailable"}}}}""", headers = json)
+                    }
+                    else -> respond("[]", headers = json)
+                }
+            }
+        })
+        lateinit var recreated: ConnectedScreenState
+        withState(engine, joinedNow = { setOf("room") }, secondWindow = { recreated = it }) { platform, original ->
+            send(original, "送信待ち")
+            runCurrent()
+            id = platform.readPendingSends().keys.single()
+            original.close()
+            recreated.restorePendingSends(setOf("room"), membershipSynced = true)
+            runCurrent()
+            assertEquals(0, resolves)
+            assertTrue(recreated.withOutgoing("room", emptyList()).isEmpty())
+            finish.complete(Unit)
+            runCurrent()
+            assertEquals(1, resolves)
+            val failed = recreated.withOutgoing("room", emptyList()).single()
+            assertEquals(EntryDelivery.Failed, failed.delivery)
+            assertNotNull(failed.recoverDraft).invoke()
+            assertEquals("送信待ち", recreated.draftText("room"))
+            assertTrue(platform.readPendingSends().isEmpty())
+        }
+    }
+
     private fun send(state: ConnectedScreenState, text: String) {
         state.dispatch(AndroidUiAction.TextChanged(text), conversation, room, emptyList(), null, null) {}
         state.dispatch(AndroidUiAction.UseInputTool(InputTool.Send), conversation, room, emptyList(), null, null) {}
@@ -2035,7 +2077,7 @@ class RestoredSendReconnectTest {
             syncedChannelRows = syncedChannels ?: session.repo.channels.synchronizedRows)
         confirmed?.let(state::confirmDraftChannels)
         val other = secondWindow?.let { init ->
-            ConnectedScreenState(session, platform, phone.controller).also {
+            ConnectedScreenState(session, platform, phone.controller, currentJoinedChannels = joinedNow).also {
                 confirmed?.let(it::confirmDraftChannels)
                 init(it)
             }

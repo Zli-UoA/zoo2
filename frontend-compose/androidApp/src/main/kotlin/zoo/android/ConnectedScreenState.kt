@@ -9,6 +9,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
@@ -2376,6 +2377,7 @@ internal class ConnectedScreenState(
      * 再送（「下書きに戻す」）はさせない。受け付けていれば消し、届いていなければ失敗した送信として戻す。
      */
     private var pendingSendsRestored = false
+    private var waitingForSends: Job? = null
     private val unconfirmedSends = mutableMapOf<String, UnconfirmedSend>()
 
     /** 前回のアプリから引き継いだ、届いたかをまだ決めていない送信。`command` は登録済みスラッシュコマンドとして送ったもの。 */
@@ -2406,20 +2408,41 @@ internal class ConnectedScreenState(
         }
         if (!pendingSendsRestored) {
             pendingSendsRestored = true
-            val authorId = app.config.userId
+            val skipped = mutableSetOf<String>()
             platform.readPendingSends().forEach { (id, saved) ->
-                val key = saved.text("key")
-                val text = saved.text("text")
-                if (key.isBlank() || text.isBlank() || memoryOnlyDraft(key)) { platform.removePendingSend(id); return@forEach }
-                // このセッションで送っている最中のもの（復元中に送った本文の記録など）は、送信の処理が扱う。
-                if (id in platform.sendingIds || outgoing.any { it.entry.id == id }) return@forEach
-                val row = obj("id" to id, "user_id" to authorId, "content" to text, "created_at" to saved.text("created_at"))
-                val entry = entry(row, mapOf(authorId to obj("display_name" to app.t("members.you"))), emptyList(), allowPreview = false)
-                unconfirmedSends[id] = UnconfirmedSend(key, text, command = saved.flag("command"), recovered = RecoveredSend.of(id, saved))
-                outgoing.add(Outgoing(key, entry.copy(delivery = EntryDelivery.Sending, editable = false, canReact = false, canRepost = false)))
+                if (outgoing.any { it.entry.id == id }) return@forEach
+                if (id in platform.sendingIds.value) skipped += id else restorePendingSend(id, saved)
+            }
+            // A recreated window cannot observe the original window's outgoing list.
+            // Wait only for the sends skipped above and re-read records still on disk.
+            if (skipped.isNotEmpty()) waitingForSends = app.scope.launch {
+                while (skipped.isNotEmpty()) {
+                    val active = platform.sendingIds.first { ids -> skipped.any { it !in ids } }
+                    val completed = skipped - active
+                    skipped.removeAll(completed)
+                    for (id in completed) {
+                        val saved = platform.readPendingSend(id) ?: continue
+                        if (outgoing.none { it.entry.id == id }) restorePendingSend(id, saved)
+                    }
+                    if (confirmingSends) reconfirmSends = true else confirmPendingSends()
+                }
             }
         }
         confirmPendingSends()
+    }
+
+    private fun restorePendingSend(id: String, saved: JsonObject) {
+        val key = saved.text("key")
+        val text = saved.text("text")
+        if (key.isBlank() || text.isBlank() || memoryOnlyDraft(key)) {
+            platform.removePendingSend(id)
+            return
+        }
+        val authorId = app.config.userId
+        val row = obj("id" to id, "user_id" to authorId, "content" to text, "created_at" to saved.text("created_at"))
+        val entry = entry(row, mapOf(authorId to obj("display_name" to app.t("members.you"))), emptyList(), allowPreview = false)
+        unconfirmedSends[id] = UnconfirmedSend(key, text, command = saved.flag("command"), recovered = RecoveredSend.of(id, saved))
+        outgoing.add(Outgoing(key, entry.copy(delivery = EntryDelivery.Sending, editable = false, canReact = false, canRepost = false)))
     }
 
     /** 元の ID でサーバーに届いたかを確かめる（`POST /api/messages/forwards/resolve`。100 件ずつ）。 */
@@ -2640,7 +2663,7 @@ internal class ConnectedScreenState(
             }
         }
         val lock = sendLocks.getOrPut(destination) { Mutex() }
-        platform.sendingIds.add(id)
+        platform.sendingIds.update { it + id }
         return app.scope.launch {
             var serverAccepted = false
             // 登録済みスラッシュコマンドの API を呼んだあと（404 で通常の投稿へ切り替えるまで）。ここで失敗すると、実行されたかが分からない。
@@ -2809,7 +2832,7 @@ internal class ConnectedScreenState(
                 releaseSubmission?.invoke()
                 if (outgoing.none { it.destination == destination && it.entry.delivery == EntryDelivery.Sending }) sendLocks.remove(destination)
             }
-        }.also { job -> job.invokeOnCompletion { platform.sendingIds.remove(id) } }
+        }.also { job -> job.invokeOnCompletion { platform.sendingIds.update { it - id } } }
     }
 
     private fun inputTool(tool: InputTool, screen: AndroidScreen, channel: Row?, key: String, rows: List<Row>) {
@@ -3031,6 +3054,7 @@ internal class ConnectedScreenState(
     }
 
     fun close() {
+        waitingForSends?.cancel()
         flushRetry.cancel()
         home.close()
         profileTimeline?.close()

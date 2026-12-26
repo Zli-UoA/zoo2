@@ -231,7 +231,7 @@ internal class AndroidPlatform(
     }
 
     // Shared by all windows in this login. Editing back to identical text still creates a new draft.
-    val sendingIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    val sendingIds = kotlinx.coroutines.flow.MutableStateFlow(emptySet<String>())
     private val draftVersions = androidx.compose.runtime.mutableStateMapOf<String, Long>()
     fun draftVersion(key: String) = draftVersions[key] ?: 0L
     private fun draftChanged(key: String) { draftVersions[key] = draftVersion(key) + 1 }
@@ -449,6 +449,8 @@ internal class AndroidPlatform(
             if (value == null) remove(RecoveredSendPrefix + draftKey) else putString(RecoveredSendPrefix + draftKey, value.toString())
         }.apply()
     }
+
+    fun readPendingSend(id: String): JsonObject? = pendingSend(accountInput.getString(PendingSendPrefix + id, null))
 
     fun readPendingSends(): Map<String, JsonObject> = accountInput.all.mapNotNull { (key, value) ->
         if (!key.startsWith(PendingSendPrefix)) null else pendingSend(value)?.let { key.removePrefix(PendingSendPrefix) to it }
