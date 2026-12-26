@@ -24,6 +24,7 @@ internal const val REPLY_TARGET = "zoo.push.replyTarget"
 internal const val PUSH_REPLIED = "zoo.push.replied"
 // The synchronized renderer takes over actions, but never the push image loader's render token.
 internal const val PUSH_ACTION_RENDER = "zoo.push.actionRender"
+private const val UNSENT_MESSAGE = "zoo.push.unsentMessage"
 private const val ACTION_ERROR = "zoo.push.actionError"
 
 internal fun Notification.Builder.pushActions(
@@ -179,6 +180,7 @@ internal suspend fun receivePushAction(
                 "parent_id" to parent, "content" to reply))
             sent = true
             errorKey = "notifications.readError"
+            manager.cancelUnsentReply(user, messageId)
         }
         if (readIds.size > 1) {
             request("/api/notifications/read", HttpMethod.Post, obj("ids" to JsonArray(readIds.map(::JsonPrimitive))))
@@ -192,6 +194,7 @@ internal suspend fun receivePushAction(
             .setContentTitle(context.appText(key)).setContentText(reply)
             .setStyle(Notification.BigTextStyle().bigText(reply))
             .setVisibility(Notification.VISIBILITY_PRIVATE).setPublicVersion(notice.publicVersion)
+            .addExtras(Bundle().apply { putString(UNSENT_MESSAGE, pushReplyId(render, reply)) })
             .setContentIntent(open).setAutoCancel(!expired).build()
         try { manager.notify("zoo:$user:unsent:$render", 0, failure) } catch (_: SecurityException) { }
     }
@@ -232,21 +235,15 @@ internal suspend fun receivePushAction(
             return
         }
         if (push.identity() != account) return
-        if (success == null && reply != null && !sent) {
-            // Leave the draft with the OS even if the refresh outlives this receiver.
-            showUnsentReply(errorKey)
-            return
-        }
         if (success == true) {
             // Remove just the accepted IDs, even if a newer post now owns the bubble.
             cancelReadNotifications(context, user, binding, mapOf("notificationIds" to readIds.joinToString(",")))
             return
         }
         val active = current()
-        if (active == null) {
-            showUnsentReply(errorKey)
-            return
-        }
+        // Preserve the draft on timeout, then repost the original to end RemoteInput's spinner.
+        if (success == null || active == null) showUnsentReply(errorKey)
+        if (active == null) return
         if (active.extras.getString(PUSH_ACTION_RENDER) == render &&
             AndroidNotifications.active?.pushFailed(account, id, sent, errorKey) == true) return
         val error = context.appText(errorKey)
@@ -303,6 +300,15 @@ private suspend fun withPushLogin(
     }
 }
 
+// The POST confirms delivery even if the subsequent read receipt fails.
+// A different reply from the same notification must not discard the saved draft.
+internal fun NotificationManager.cancelUnsentReply(user: String, messageId: String) {
+    val draft = activeNotifications.firstOrNull {
+        it.id == 0 && it.tag?.startsWith("zoo:$user:unsent:") == true &&
+            it.notification.extras.getString(UNSENT_MESSAGE) == messageId
+    } ?: return
+    cancel(draft.tag, draft.id)
+}
 
 // The render token survives replacement by the synchronized renderer. Never persist reply text.
 internal fun pushReplyId(render: String, text: String): String =

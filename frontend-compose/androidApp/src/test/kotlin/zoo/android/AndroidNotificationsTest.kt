@@ -218,6 +218,52 @@ class AndroidNotificationsTest {
         } finally { restored.close(); f.close() }
     }
 
+    @Test fun timedOutPushReplyRefreshesTheActionAndSuccessfulRetryClearsTheDraft() = runTest {
+        fun uuid() = java.util.UUID.randomUUID().toString()
+        val id = uuid()
+        val channel = uuid()
+        val message = uuid()
+        val f = Fixture(backgroundScope)
+        val base = f.app.config.apiBaseUrl
+        val binding = PushBinding(f.activity).bind(base, "me")
+        val store = savedPushLogin(f.activity, "me", base)
+        val slow = HttpClient(MockEngine(MockEngineConfig().apply {
+            dispatcher = StandardTestDispatcher(testScheduler)
+            addHandler { awaitCancellation() }
+        }))
+        val requests = mutableListOf<String>()
+        val retry = HttpClient(MockEngine { request ->
+            val path = request.url.encodedPath
+            requests += path
+            if (path == "/api/channels/$channel") respond("""{"id":"$channel","encrypted":false}""")
+            else respond("{}")
+        })
+        try {
+            val auth = DeviceAuth(slow)
+            auth.acceptBrowserLogin(LoginConnection(base, "https://id.test", "client", "$base/api"),
+                BrowserAuthorization("https://id.test/token", obj("access_token" to "valid", "expires_in" to 3600)))
+            showPushNotification(f.activity, mapOf("binding" to binding, "userId" to "me",
+                "tag" to "zoo-$id", "notificationType" to "mention", "channelId" to channel,
+                "canReply" to "true", "isRoot" to "true", "url" to "/channels/$channel?message=$message"))
+            fun original() = f.rows().single { it.tag == notificationTag("me", id) }.notification
+            suspend fun reply(http: HttpClient) {
+                val action = original().actions.single { it.remoteInputs != null }
+                val intent = Intent(shadowOf(action.actionIntent).savedIntent)
+                android.app.RemoteInput.addResultsToIntent(action.remoteInputs, intent,
+                    Bundle().apply { putCharSequence("reply", "draft") })
+                receivePushAction(f.activity, intent, store, existing = { PushActionSession(f.app, http, auth) })
+            }
+            reply(slow)
+            assertEquals(8_000L, currentTime)
+            assertEquals("draft", f.rows().single { it.tag.startsWith("zoo:me:unsent:") }
+                .notification.extras.getCharSequence(Notification.EXTRA_TEXT))
+            assertEquals(f.activity.appText("common.writeError"), original().extras.getCharSequence(Notification.EXTRA_TEXT))
+            runBlocking { reply(retry) }
+            assertEquals(listOf("/api/channels/$channel", "/api/messages", "/api/notifications/$id/read"), requests)
+            assertTrue(f.rows().isEmpty())
+        } finally { slow.close(); retry.close(); f.close() }
+    }
+
     @Test fun synchronizedReplacementDuringPostStillMarksReadAndKeepsReplyStateOnFailure() = runTest {
         val f = Fixture(backgroundScope)
         val binding = PushBinding(f.activity).bind("https://zoo.test", "me")

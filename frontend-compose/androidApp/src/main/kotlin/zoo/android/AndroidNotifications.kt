@@ -106,6 +106,7 @@ internal class AndroidNotifications(
         pushRender = { id ->
             manager.messageExtras(app.config.userId, id)?.getString(PUSH_ACTION_RENDER)
         },
+        replySent = { manager.cancelUnsentReply(app.config.userId, it) },
         canReply = ::canReply,
         requirePlaintext = app::requirePlaintextChannel,
         replyParent = ::replyParent,
