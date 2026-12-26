@@ -41,7 +41,7 @@ beforeEach(() => {
 function panel() {
   render(
     <LocaleProvider>
-      <WorkspaceMembers />
+      <WorkspaceMembers manageRoles />
     </LocaleProvider>,
   );
 }

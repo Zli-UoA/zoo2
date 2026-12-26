@@ -4,7 +4,7 @@ use std::{
     collections::HashMap,
     future::Future,
     net::IpAddr,
-    sync::{LazyLock, Mutex},
+    sync::{Arc, LazyLock, Mutex, Weak},
     time::Instant,
 };
 #[derive(Clone)]
@@ -12,6 +12,7 @@ pub struct Image {
     pub mime: String,
     pub bytes: Vec<u8>,
     pub blurhash: Option<String>,
+    pub resolved_url: Option<String>,
 }
 #[derive(Clone, Copy)]
 enum Failure {
@@ -31,6 +32,7 @@ testable! {
 #[derive(Default)]
 struct Cache {
     images: HashMap<String, Entry>,
+    pending: HashMap<String, Weak<tokio::sync::Mutex<()>>>,
     clients: HashMap<Option<IpAddr>, (Instant, u32)>,
     global: Option<(Instant, u32)>,
 }
@@ -64,7 +66,11 @@ impl Cache {
     }
     }
     fn insert(&mut self, id: String, value: Result<Image, Failure>, now: Instant) {
-        let ttl = if value.is_ok() { 300 } else { 30 };
+        let ttl = if matches!(value, Ok(_) | Err(Failure::NotFound)) {
+            300
+        } else {
+            30
+        };
         self.images.insert(
             id,
             Entry {
@@ -130,6 +136,26 @@ where
     F: FnOnce() -> Fut,
     Fut: Future<Output = Result<Image, FetchError>>,
 {
+    // Serialize misses per cache key before reserving an upstream slot.
+    // Cancellation drops the guard and lets the next waiter try again.
+    let deadline = tokio::time::Instant::now() + wait;
+    let gate = {
+        let mut cache = CACHE.lock().unwrap();
+        if let Some(value) = cache.cached(id, Instant::now()) {
+            return result(value);
+        }
+        if let Some(gate) = cache.pending.get(id).and_then(Weak::upgrade) {
+            gate
+        } else {
+            cache.pending.retain(|_, gate| gate.strong_count() > 0);
+            let gate = Arc::new(tokio::sync::Mutex::new(()));
+            cache.pending.insert(id.to_owned(), Arc::downgrade(&gate));
+            gate
+        }
+    };
+    let _guard = tokio::time::timeout_at(deadline, gate.lock())
+        .await
+        .map_err(|_| AppError::RateLimited)?;
     {
         let mut cache = CACHE.lock().unwrap();
         if let Some(value) = cache.cached(id, Instant::now()) {
@@ -139,13 +165,10 @@ where
             return Err(AppError::RateLimited);
         }
     }
-    let _permit = tokio::time::timeout(wait, FETCHES.acquire())
+    let _permit = tokio::time::timeout_at(deadline, FETCHES.acquire())
         .await
         .map_err(|_| AppError::RateLimited)?
         .map_err(|_| AppError::RateLimited)?;
-    if let Some(value) = CACHE.lock().unwrap().cached(id, Instant::now()) {
-        return result(value);
-    }
     let fetched = match fetch().await {
         Err(FetchError::Uncached(error)) => return Err(error),
         Err(FetchError::Cacheable(error)) => Err(error),
@@ -171,6 +194,16 @@ mod tests {
     fn cache_expiry_negative_entries_capacity_and_client_budget() {
         let mut cache = Cache::default();
         let now = Instant::now();
+        cache.insert("missing".into(), Err(Failure::NotFound), now);
+        assert!(matches!(
+            cache.cached("missing", now + Duration::from_secs(299)),
+            Some(Err(Failure::NotFound))
+        ));
+        assert!(
+            cache
+                .cached("missing", now + Duration::from_secs(300))
+                .is_none()
+        );
         cache.insert("failure".into(), Err(Failure::Upstream), now);
         assert!(
             cache
@@ -189,6 +222,7 @@ mod tests {
                 mime: "image/png".into(),
                 bytes: vec![0],
                 blurhash: None,
+                resolved_url: None,
             }),
             now,
         );
@@ -232,6 +266,7 @@ mod tests {
                     mime: "image/png".into(),
                     bytes: vec![0; 2 * 1024 * 1024],
                     blurhash: None,
+                    resolved_url: None,
                 }),
                 now,
             );
@@ -246,6 +281,27 @@ mod tests {
         );
     }
     #[tokio::test]
+    async fn concurrent_misses_share_one_slow_fetch() {
+        let id = uuid::Uuid::new_v4().to_string();
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let responses = futures_util::future::join_all((0..8).map(|_| {
+            get(&id, None, || async {
+                calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                tokio::task::yield_now().await;
+                Ok(Image {
+                    mime: "image/png".into(),
+                    bytes: vec![7],
+                    blurhash: None,
+                    resolved_url: None,
+                })
+            })
+        }))
+        .await;
+        assert_eq!(calls.into_inner(), 1);
+        assert!(responses.into_iter().all(|r| r.unwrap().bytes == [7]));
+    }
+
+    #[tokio::test]
     async fn repeated_requests_reuse_success_and_failure() {
         for failure in [false, true] {
             let id = uuid::Uuid::new_v4().to_string();
@@ -257,6 +313,7 @@ mod tests {
                         mime: "image/png".into(),
                         bytes: vec![7],
                         blurhash: None,
+                        resolved_url: None,
                     })
                 }
             })
@@ -284,6 +341,7 @@ mod tests {
                 mime: "image/png".into(),
                 bytes: vec![7],
                 blurhash: None,
+                resolved_url: None,
             })
         })
         .await

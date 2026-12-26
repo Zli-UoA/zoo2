@@ -298,6 +298,8 @@
     "invalidState": "而家嘅狀態做唔到呢個操作。"
   },
   "settings": {
+    "audio": "音訊同裝置",
+    "appAdmin": "應用程式發文設定同審批",
     "personal": "個人設定",
     "services": "服務同裝置",
     "account": "帳戶同個人資料",
@@ -322,11 +324,11 @@
     "member": "成員",
     "makeAdmin": "設為管理員",
     "removeAdmin": "移除管理員",
+    "findMember": "搜尋成員",
     "membersDescription": "查看 Zoo 成員。管理員可以改權限。",
     "roleConfirm": "將 {{name}} 嘅權限改成「{{role}}」。",
     "lastAdmin": "唔可以移除最後一位管理員或者開發用固定管理員。",
     "membersLoadError": "載入唔到管理員資料。",
-    "general": "一般",
     "channelTitle": "頻道設定",
     "zooTitle": "Zoo 設定",
     "notifications": "通知同安裝"
@@ -1676,7 +1678,6 @@
       "revocationDescription": "登出會刪除留喺呢部裝置嘅撤銷進度。你要喺其他裝置重新解鎖 SSSS，再重新撤銷。",
       "revocationConfirm": "登出"
     },
-    "tab": "加密",
     "title": "端對端加密",
     "description": "加密頻道同私訊入面嘅訊息，淨係可以喺你嘅裝置度睇。",
     "loading": "載入緊加密狀態…",
@@ -1882,7 +1883,7 @@
       "unlockDescription": "開始前，請用通行金鑰或復原金鑰重新解鎖 SSSS。",
       "unlockResume": "要繼續未完成的撤銷，請用通行金鑰或復原金鑰重新解鎖 SSSS。若完整撤銷已產生新的復原金鑰，請使用新的那一把。",
       "newRecoveryKey": "呢個係新嘅復原金鑰。請抄低先再執行。撤銷之後，舊嘅復原金鑰同通行金鑰會解鎖唔到。",
-      "passkeyDescription": "讓此裝置的通行金鑰可以解鎖（其他通行金鑰請之後在「加密」中新增）。",
+      "passkeyDescription": "讓此裝置的通行金鑰可以解鎖（其他通行金鑰請之後在「{{section}}」中新增）。",
       "fullWarning": "喺頻道其他成員重新驗證你之前，佢哋唔會將金鑰發畀你嘅新裝置。",
       "notesTitle": "不會重新簽署的使用者",
       "notesDescription": "呢部裝置冇呢啲用戶嘅確認紀錄。撤銷之後，喺你重新驗證之前唔會發金鑰畀佢哋。",
@@ -1940,7 +1941,7 @@
       },
       "reverify": "重新驗證",
       "confirmTitle": "要信任 {{name}} 而家嘅金鑰嗎？",
-      "confirmDescription": "請喺頻道以外（當面或者其他聯絡方法），將下面嘅指紋同 {{name}} 嘅畫面（設定「加密」入面嘅「你嘅金鑰指紋」）對一對，一樣先信任。儲存之前要重新登入確認身分。",
+      "confirmDescription": "請喺頻道以外（當面或者其他聯絡方法），將下面嘅指紋同 {{name}} 嘅畫面（設定「{{section}}」入面嘅「你嘅金鑰指紋」）對一對，一樣先信任。儲存之前要重新登入確認身分。",
       "currentFingerprint": "而家金鑰嘅指紋",
       "previousFingerprint": "之前信任嘅金鑰指紋",
       "keyChanged": "同之前信任嘅金鑰唔同。請確認對方真係重新產生咗金鑰。",
@@ -2051,7 +2052,7 @@
         "unknownMethod": "對方嘅裝置唔支援呢個方式，驗證已經中止。",
         "other": "驗證已經中止。"
       },
-      "needsUnlock": "呢部裝置未解鎖，驗證唔到。請喺設定嘅「加密」度解鎖。",
+      "needsUnlock": "呢部裝置未解鎖，驗證唔到。請喺設定嘅「{{section}}」度解鎖。",
       "sendFailed": "傳送唔到俾對方。請檢查網絡再試。",
       "receiveFailed": "處理唔到對方嘅回應。會自動再試，請檢查網絡。",
       "failed": "驗證繼續唔到。",
@@ -2228,7 +2229,7 @@
     },
     "settings": {
       "title": "調整個人設定",
-      "description": "而家係一般設定。用框住嘅分頁調整顯示同操作。之後可以撳指南針掣重睇導覽。"
+      "description": "而家係顯示同操作。用框住嘅分頁調整顯示同操作。之後可以撳指南針掣重睇導覽。"
     },
     "slack": {
       "title": "連結 Slack",
@@ -2240,7 +2241,7 @@
   },
   "sip": {
     "title": "電話（SIP）",
-    "description": "管理個人同社團共用嘅線路及電話機。連接揀咗嘅一條線路打出或接聽電話。接聽來電需要瀏覽器保持開啟同連線。",
+    "description": "登記個人線路，再連接個人或者獲准用嘅共用線路打電話。要接電話就要保持呢個瀏覽器連線。",
     "refresh": "重新整理",
     "addLine": "新增線路",
     "loading": "載入中…",
@@ -2745,13 +2746,13 @@
   },
   "labs": {
     "tab": "Labs",
-    "description": "喺呢部裝置同帳戶度搶先試用實驗功能。實驗功能嘅運作可能會改變，亦可能冇預告咁取消。",
+    "description": "喺呢部裝置度搶先試用實驗功能。實驗功能嘅運作可能會改變，亦可能冇預告咁取消。",
     "experimentalNote": "實驗功能嘅運作可能會改變，亦可能冇預告咁取消。",
     "empty": "而家冇功能可以試用。",
     "features": {
       "messageTranslation": {
         "name": "訊息翻譯",
-        "description": "用 PLaMo 3 Translate 翻譯訊息同未傳送嘅草稿。內文會傳去 Zoo 伺服器做翻譯。加密頻道用唔到。"
+        "description": "預設係關閉嘅。翻譯嗰陣會將內文或者草稿傳去連緊嘅 Zoo 伺服器，用 PLaMo 3 Translate 翻譯。內容唔會傳出叢集。加密對話用唔到。"
       }
     }
   },

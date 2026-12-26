@@ -16,6 +16,7 @@ const adminIdentity = http.get("*/api/users/me", () =>
 const meta = {
   title: "Features/Workspace/Members",
   component: WorkspaceMembers,
+  args: { manageRoles: true },
   parameters: { a11y: { test: "error" } },
   decorators: [
     (Story) => (
@@ -28,6 +29,7 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 export const ReadOnly: Story = {
+  args: { manageRoles: false },
   play: playForImplementation(async () => {
     await screen.findByText("@admin");
     await screen.findByText("管理者");

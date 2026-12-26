@@ -124,7 +124,12 @@ export const storybookApiHandlers = [
     }),
   ),
   http.get("*/api/activitypub/profile", () =>
-    HttpResponse.json({ display_name: "", default_display_name: "Alice", summary: "" }),
+    HttpResponse.json({
+      display_name: "",
+      default_display_name: "Alice",
+      summary: "",
+      federation_enabled: true,
+    }),
   ),
   http.get("*/api/activitypub/follows", () => HttpResponse.json([])),
   http.get("*/api/home/settings", () =>

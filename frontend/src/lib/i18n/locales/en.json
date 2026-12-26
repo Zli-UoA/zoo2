@@ -298,6 +298,8 @@
     "invalidState": "This action cannot be performed in the current state."
   },
   "settings": {
+    "audio": "Audio and devices",
+    "appAdmin": "App posting and approval",
     "personal": "Personal settings",
     "services": "Services and device",
     "account": "Account and profile",
@@ -322,11 +324,11 @@
     "member": "Member",
     "makeAdmin": "Make administrator",
     "removeAdmin": "Remove administrator",
+    "findMember": "Search members",
     "membersDescription": "View Zoo members. Administrators can change roles.",
     "roleConfirm": "Change {{name}} to {{role}}.",
     "lastAdmin": "The last administrator or fixed development administrator cannot be removed.",
     "membersLoadError": "Could not load administrator information.",
-    "general": "General",
     "channelTitle": "Channel settings",
     "zooTitle": "Zoo settings",
     "notifications": "Notifications and installation"
@@ -1676,7 +1678,6 @@
       "revocationDescription": "Logging out deletes the revocation progress kept on this device. You will need to unlock Secret Storage on another device and start the revocation over.",
       "revocationConfirm": "Log out"
     },
-    "tab": "Encryption",
     "title": "End-to-end encryption",
     "description": "Messages in encrypted channels and DMs can only be read on your devices.",
     "loading": "Loading encryption status…",
@@ -1882,7 +1883,7 @@
       "unlockDescription": "Before you start, unlock Secret Storage again with a passkey or your recovery key.",
       "unlockResume": "To continue the unfinished revocation, unlock Secret Storage again with a passkey or your recovery key. If a full revocation already created a new recovery key, use the new one.",
       "newRecoveryKey": "This is your new recovery key. Save it before you continue. After the revocation, your old recovery key and passkeys will no longer unlock.",
-      "passkeyDescription": "Let this device's passkey unlock (add other passkeys later from the Encryption tab).",
+      "passkeyDescription": "Let this device's passkey unlock (add other passkeys later from the “{{section}}” tab).",
       "fullWarning": "Other members of your channels will not send keys to your new devices until they verify you again.",
       "notesTitle": "People who will not be re-signed",
       "notesDescription": "This device has no confirmed record of these people. After the revocation, they receive no keys until you verify them again.",
@@ -1940,7 +1941,7 @@
       },
       "reverify": "Verify again",
       "confirmTitle": "Trust {{name}}'s current key?",
-      "confirmDescription": "Compare the fingerprint below with the one on {{name}}'s screen (Encryption settings, “Your key fingerprint”) outside the channel (in person or another way), and trust it only if they match. You will sign in again to confirm it is you before saving.",
+      "confirmDescription": "Compare the fingerprint below with the one on {{name}}'s screen (Settings → {{section}}, “Your key fingerprint”) outside the channel (in person or another way), and trust it only if they match. You will sign in again to confirm it is you before saving.",
       "currentFingerprint": "Current key fingerprint",
       "previousFingerprint": "Previously trusted key fingerprint",
       "keyChanged": "This key differs from the one you trusted before. Make sure they really replaced their keys.",
@@ -2051,7 +2052,7 @@
         "unknownMethod": "Their device doesn't support this method, so the verification was stopped.",
         "other": "The verification was stopped."
       },
-      "needsUnlock": "This device isn't unlocked, so it can't verify. Unlock it under Settings → Encryption.",
+      "needsUnlock": "This device isn't unlocked, so it can't verify. Unlock it under Settings → {{section}}.",
       "sendFailed": "We couldn't reach them. Check your connection and try again.",
       "receiveFailed": "We couldn't process their reply. We'll try again automatically; check your connection.",
       "failed": "The verification couldn't continue.",
@@ -2228,7 +2229,7 @@
     },
     "settings": {
       "title": "Make Zoo your own",
-      "description": "This is General settings. Use the highlighted tabs to adjust display and behavior. You can restart the tour with the compass button."
+      "description": "You’re in Display and controls. Use the highlighted tabs to adjust display and behavior. You can restart the tour with the compass button."
     },
     "slack": {
       "title": "Connect Slack",
@@ -2240,7 +2241,7 @@
   },
   "sip": {
     "title": "Phone (SIP)",
-    "description": "Manage personal and circle-shared lines and phones. Connect one selected line to make and receive calls. Incoming calls require this browser to remain open and connected.",
+    "description": "Register a personal line and connect to it or an assigned shared line. Keep this browser connected to receive calls.",
     "refresh": "Refresh",
     "addLine": "Add line",
     "loading": "Loading…",
@@ -2745,13 +2746,13 @@
   },
   "labs": {
     "tab": "Labs",
-    "description": "Try experimental features early on this device and account. Experimental features may change or disappear without notice.",
+    "description": "Try experimental features early on this device. Experimental features may change or disappear without notice.",
     "experimentalNote": "Experimental features may change or disappear without notice.",
     "empty": "No features to try right now.",
     "features": {
       "messageTranslation": {
         "name": "Message translation",
-        "description": "Translate messages and drafts with PLaMo 3 Translate. The text is sent to the Zoo server for translation. Not available in encrypted channels."
+        "description": "Off by default. Translation sends the message or draft to your Zoo server for PLaMo 3 Translate. It stays inside the cluster. Unavailable in encrypted conversations."
       }
     }
   },

@@ -187,6 +187,7 @@ function StepContent({
           title={t("e2ee.notSetUpTitle")}
           description={t("e2ee.notSetUpDescription")}
         >
+          <p className="text-xs text-muted-foreground">{t("settings.scopeAccount")}</p>
           <Button disabled={state.busy} onClick={handlers.onStart}>
             {t("e2ee.start")}
           </Button>
@@ -204,6 +205,7 @@ function StepContent({
           title={t("e2ee.continueTitle")}
           description={t("e2ee.continueDescription")}
         >
+          <p className="text-xs text-muted-foreground">{t("settings.scopeAccount")}</p>
           <ErrorMessage code={state.error} />
           {state.busy ? (
             <Busy label={t("e2ee.saving")} />
@@ -254,6 +256,7 @@ function RecoveryKeyStep({
         title={t("e2ee.recoveryKeyTitle")}
         description={t("e2ee.recoveryKeyDescription")}
       >
+        <p className="text-xs text-muted-foreground">{t("settings.scopeAccount")}</p>
         <p
           aria-label={t("e2ee.recoveryKeyTitle")}
           className="select-all break-words rounded-md bg-muted p-3 font-mono text-sm tracking-wide"
@@ -283,6 +286,7 @@ function RecoveryKeyStep({
         </label>
       </SettingsSection>
       <SettingsSection title={t("e2ee.passkeyTitle")} description={t("e2ee.passkeyDescription")}>
+        <p className="text-xs text-muted-foreground">{t("settings.scopeAccount")}</p>
         {!state.passkeyAvailable ? (
           <p className="text-sm text-muted-foreground">{t("e2ee.passkeyUnavailable")}</p>
         ) : state.passkeyAdded ? (
@@ -306,6 +310,7 @@ function RecoveryKeyStep({
           title={t("e2ee.resetDevicesTitle")}
           description={t("e2ee.resetDevicesDescription")}
         >
+          <p className="text-xs text-muted-foreground">{t("settings.scopeAccount")}</p>
           {state.resetDevices.length > 0 ? (
             <ul className="divide-y rounded-md border">
               {state.resetDevices.map((device) => (
@@ -385,6 +390,7 @@ function LockedStep({
   return (
     <div className="space-y-4">
       <SettingsSection title={t("e2ee.lockedTitle")} description={description}>
+        <p className="text-xs text-muted-foreground">{t("settings.scopeDevice")}</p>
         <ErrorMessage code={state.error} />
         {state.passkeyAvailable && state.hasPasskeySlots ? (
           <Button disabled={busy} onClick={handlers.onUnlockWithPasskey}>
@@ -451,6 +457,7 @@ function UnlockedStep({
         <p className="text-xs text-muted-foreground">{t("e2ee.unlockedDescription")}</p>
       </SettingsSection>
       <SettingsSection title={t("e2ee.slotsTitle")} description={t("e2ee.slotsDescription")}>
+        <p className="text-xs text-muted-foreground">{t("settings.scopeAccount")}</p>
         <ErrorMessage code={state.error} />
         <ul className="divide-y rounded-md border">
           {state.slots.map((slot) => {
@@ -584,6 +591,7 @@ function NewRecoveryKeyStep({
       title={t("e2ee.recovery.newTitle")}
       description={t("e2ee.recovery.newDescription")}
     >
+      <p className="text-xs text-muted-foreground">{t("settings.scopeAccount")}</p>
       <p
         aria-label={t("e2ee.recoveryKeyTitle")}
         className="select-all break-words rounded-md bg-muted p-3 font-mono text-sm tracking-wide"
@@ -627,6 +635,7 @@ function ResetSection({ onReset, disabled }: { onReset: () => void; disabled: bo
   const [confirming, setConfirming] = useState(false);
   return (
     <SettingsSection title={t("e2ee.resetTitle")} description={t("e2ee.resetDescription")}>
+      <p className="text-xs text-muted-foreground">{t("settings.scopeAccount")}</p>
       <Button variant="destructive" disabled={disabled} onClick={() => setConfirming(true)}>
         {t("e2ee.reset")}
       </Button>
