@@ -17,6 +17,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalDensity
@@ -1245,6 +1246,19 @@ class AndroidSamplesTest {
     }
 
     @Test
+    fun sheetControlOutlineContrastsWithBothSidesInEachTheme() {
+        for (dark in listOf(false, true)) {
+            val colors = AndroidColors(dark)
+            val edge = colors.sheetControlBoundary.luminance()
+            for (surface in listOf(colors.sheetSurface, colors.inputSurface, colors.quietSurface, colors.background)) {
+                val fill = surface.luminance()
+                val contrast = (maxOf(edge, fill) + 0.05f) / (minOf(edge, fill) + 0.05f)
+                check(contrast >= 3f) { "dark=$dark surface=$surface contrast=$contrast" }
+            }
+        }
+    }
+
+    @Test
     fun retryingForwardEncryptionKeepsTheDestinationAndComment() {
         var dark by mutableStateOf(false)
         val channel = ChannelItem("dev", "開発")
@@ -1274,6 +1288,8 @@ class AndroidSamplesTest {
         ui.onNodeWithText("開発").assertExists()
         ui.onNodeWithText("#お知らせ").assertExists()
         capture("forward-confirmation-dark", bottomDialog = true)
+        ui.runOnIdle { dark = false }
+        capture("forward-confirmation-light", bottomDialog = true)
         ui.onNodeWithText("転送する").assertIsEnabled().performClick()
         ui.runOnIdle { assertEquals("確認をお願いします", submitted) }
     }

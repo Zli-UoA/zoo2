@@ -16,7 +16,6 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -356,7 +355,8 @@ private fun KitchenSelector(
         Row(
             Modifier.fillMaxWidth().heightIn(min = AndroidControlSize.target)
                 .background(colors.inputSurface, RoundedCornerShape(14.dp))
-                .border(if (active) 2.dp else 0.dp, if (active) colors.accent else Color.Transparent, RoundedCornerShape(14.dp))
+                .then(if (active) Modifier.border(2.dp, colors.accent, RoundedCornerShape(14.dp))
+                    else Modifier.sheetControlBorder(RoundedCornerShape(14.dp)))
                 .clickable(enabled = enabled, role = Role.Button, onClick = click)
                 .semantics { contentDescription = label + (choice?.let { "：" + it.name } ?: "") }
                 .padding(horizontal = 12.dp),

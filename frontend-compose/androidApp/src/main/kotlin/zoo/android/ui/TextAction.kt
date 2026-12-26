@@ -53,7 +53,11 @@ internal fun TextAction(
         else -> colors.foreground
     }
     val shape = if (compact) RoundedCornerShape(AndroidControlSize.compactTextCorner) else CircleShape
-    val outline = if (compact) Modifier.border(1.dp, colors.inputBoundary, shape) else Modifier
+    val outline = when {
+        compact -> Modifier.border(1.dp, colors.inputBoundary, shape)
+        style == TextActionStyle.Neutral -> Modifier.sheetControlBorder(shape)
+        else -> Modifier
+    }
     val target = if (compact) Modifier else Modifier.heightIn(min = AndroidControlSize.target)
     val horizontalInset = when {
         compact -> AndroidControlSize.compactTextInset
