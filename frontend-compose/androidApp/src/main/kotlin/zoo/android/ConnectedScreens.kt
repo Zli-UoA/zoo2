@@ -233,7 +233,7 @@ internal fun ConnectedScreens(
     if (incoming != null) key(incoming, session) {
         val showingCachedDestinations = (channelsLoading || membershipsLoading) && cachedShareDestinations.any { it.channels.isNotEmpty() }
         val destinations = if (showingCachedDestinations) cachedShareDestinations
-            else state.channelSections(channels.filter { it.allowsPosting(session.config.userId, session.config.isAdmin) }, usersById, memberships)
+            else state.channelSections(channels, usersById, memberships) { it.allowsPosting(session.config.userId, session.config.isAdmin) }
         HandleIncomingShare(session, state, incoming, destinations, env.locale, env.dark, shareList,
             pendingDestination, consumeDestination, shareReceivedWithoutSession, finishShare, zap, unreadVisit)
     }
@@ -920,7 +920,7 @@ internal fun ConnectedScreens(
         if (channel != null && (currentThread != null || overlay != null)) {
             if (!canPreviewLiveConversation(focusWindow?.scope, unreadVisit.id != null)) return null
             return AndroidScreen.Conversation(channelId.orEmpty(), conversationTitle, channel.text("description"),
-                conversationMessages, InputState(), lockedTitle = channel.flag("is_dm") && encrypted)
+                conversationMessages, InputState(), lockedTitle = channel.isDmChannel() && encrypted)
         }
         if (viewingUnreadWindow) return null
         val path = if (overlay != null) env.path else navigation.previous?.path ?: return null
@@ -963,7 +963,11 @@ internal fun ConnectedScreens(
             users.filter {
                 // 自分自身（メモ用の DM）は、単独でだけ選べる。ほかの人を選んでいる間は候補にしない。
                 (it.text("id") != session.config.userId || state.dmTargets.all { id -> id == session.config.userId }) &&
-                    it.dmUserName()?.contains(state.query, ignoreCase = true) == true
+                    (session.config.userId !in state.dmTargets || it.text("id") == session.config.userId) &&
+                    !it.flag("is_deactivated") && it.dmUserName() != null &&
+                    (!it.flag("is_bot") || (!state.encryptedDm && it.flag("bot_dm_enabled"))) &&
+                    (it.dmUserName()?.contains(state.query, ignoreCase = true) == true ||
+                        it.text("user_name").contains(state.query.removePrefix("@"), ignoreCase = true))
             }.map {
                 val self = it.text("id") == session.config.userId
                 val name = it.dmUserName().orEmpty()
@@ -971,7 +975,9 @@ internal fun ConnectedScreens(
                     if (self) session.t("dms.selfName", "name" to name) else name,
                     it.text("user_name"), isUserName = true, selected = it.text("id") in state.dmTargets)
             },
-            session.t("android.dm.start"), env.online && !state.saving && state.dmTargets.isNotEmpty(), state.encryptedDm)
+            session.t("android.dm.start"), env.online && !state.saving && state.dmTargets.isNotEmpty(),
+            state.encryptedDm.takeUnless { state.dmTargets.any { usersById[it]?.flag("is_bot") == true } },
+            encryptedDmId = state.selectedEncryptedDmId(channels))
         state.overlay == "thread-settings" && currentThread != null ->
             AndroidScreen.SettingsDetail(session.t("android.thread.settingsTitle"), state.threadSettings(currentThread, threadCanReopen, member), parent = TopPage.Channels)
         state.overlay == "thread-members" -> AndroidScreen.Directory(session.t("android.thread.participantsTitle"), state.query,
@@ -1107,7 +1113,7 @@ internal fun ConnectedScreens(
                 sensitiveChannel = channel.flag("is_nsfw"), notices = recipientLines, typing = typingLine), threadFocus,
             focusRequest = focusRequest.takeIf { threadFocus != null },
             historicalWindow = viewingHistory != null,
-            lockedTitle = channel.flag("is_dm") && encrypted,
+            lockedTitle = channel.isDmChannel() && encrypted,
             loadEarlierHistory = loadEarlierHistory,
             loadLaterHistory = loadLaterHistory,
             headerAction = threadHeaderAction,
@@ -1122,9 +1128,9 @@ internal fun ConnectedScreens(
             conversationMessages, if (viewingUnreadWindow) InputState() else state.input(channelId.orEmpty(), canPost,
                 rememberMentionCandidates(users, channelMembers),
                 sensitiveChannel = channel.flag("is_nsfw"), notices = recipientLines, typing = typingLine),
-            lockedTitle = channel.flag("is_dm") && encrypted,
+            lockedTitle = channel.isDmChannel() && encrypted,
             canCall = navigation.conversation == null && !channel.present("archive_at") && env.online && call == null && !encrypted &&
-                (!channel.flag("is_dm") || member),
+                (!channel.isDmChannel() || member),
             focusMessage = if (viewingUnreadWindow) unreadWindow?.targetId else focusMessage,
             focusRequest = if (viewingUnreadWindow) unreadWindow?.targetId?.let { "unread:${unreadVisit.id}" } else focusRequest,
             historicalWindow = viewingHistory != null || viewingUnreadWindow,
@@ -1643,7 +1649,11 @@ internal fun ConnectedScreens(
             dismissButton = { DialogAction(session.t("common.cancel"), UiIcon.Close) { state.leaveTarget = null } },
         )
     }
-    if (state.confirmingEncryptDm != null) {
+    val confirmation = state.confirmingEncryptDm
+    if (confirmation is ConnectedScreenState.DmConfirmation.Existing &&
+        (confirmation.id != channelId || !member || encrypted || channel?.present("archive_at") != false)) {
+        LaunchedEffect(confirmation) { state.confirmingEncryptDm = null }
+    } else if (confirmation != null) {
         EncryptDmConfirmDialog(
             colors = AndroidColors(env.dark),
             title = session.t("e2ee.convert.titleDm"),

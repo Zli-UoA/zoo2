@@ -332,6 +332,7 @@ internal sealed interface AndroidScreen {
         val title: String, val query: String, val results: List<SelectionItem>,
         val submit: String? = null, val canSubmit: Boolean = false, val encryption: Boolean? = null,
         val scopeId: String? = null,
+        val encryptedDmId: String? = null,
         /** レールで選択中にするタブ。ホームの「ユーザーを検索」や Bubble の参加者のように、開いた元のタブを渡す。 */
         val parent: TopPage = TopPage.Channels,
     ) : AndroidScreen
@@ -787,7 +788,7 @@ private fun RenderAndroidScreen(
             is AndroidScreen.Directory -> DirectoryPage(
                 screen.title, screen.query, screen.results, colors, back,
                 { dispatch(AndroidUiAction.Search(it)) }, { dispatch(AndroidUiAction.SelectResult(it)) },
-                screen.submit, screen.canSubmit, screen.encryption,
+                screen.submit, screen.canSubmit, screen.encryption, screen.encryptedDmId != null,
                 { dispatch(AndroidUiAction.OpenSetting("submit-dm")) },
                 { dispatch(AndroidUiAction.OpenSetting("encrypted-dm")) },
             )
