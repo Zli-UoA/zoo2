@@ -273,6 +273,9 @@ class AdminSettingsTest {
                     create.performScrollTo().performClick()
                     archive.assertIsOn()
                     ui.onNodeWithText("new-team").assertExists()
+                    if (night) ui.runOnUiThread { activity.onBackPressedDispatcher.onBackPressed() }
+                    else ui.onNodeWithContentDescription(app.t("home.back")).performClick()
+                    ui.onNodeWithText(app.t("slackImport.history")).assertIsDisplayed()
                 }
             }
         }

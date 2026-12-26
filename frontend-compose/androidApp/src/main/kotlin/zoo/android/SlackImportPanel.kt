@@ -33,11 +33,9 @@ internal fun SlackImportPanel(model: AdminSettings, colors: AndroidColors, platf
         }
     }
     val jobs = model.data?.jsonObject?.array("imports")?.rows().orEmpty()
-    var selected by remember { mutableStateOf<String?>(null) }
-    val export = jobs.find { it.text("id") == selected && it.text("status") == "ready" }
+    val export = model.mapping
     if (export != null) {
-        androidx.activity.compose.BackHandler { selected = null }
-        key(selected) { MappingEditor(model, colors, export, channels) { selected = null } }
+        key(model.selectedImport) { MappingEditor(model, colors, export, channels) { model.selectedImport = null } }
         return
     }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(SettingsDesign.inset),
@@ -66,7 +64,7 @@ internal fun SlackImportPanel(model: AdminSettings, colors: AndroidColors, platf
             }
             if (status == "failed") Text(job.text("error"), color = colors.destructive)
             if (status == "ready" && source) {
-                TextAction(app.t("slackImport.title"), colors, !model.busy, icon = UiIcon.Download) { selected = job.text("id") }
+                TextAction(app.t("slackImport.title"), colors, !model.busy, icon = UiIcon.Download) { model.selectedImport = job.text("id") }
             }
             if (status == "completed" && listOf("pending_files", "failed_files", "skipped_files").any { (job.text(it).toLongOrNull() ?: 0) > 0 }) {
                 TextAction(app.t("slackImport.fetchFiles"), colors, !model.busy, icon = UiIcon.Download) {

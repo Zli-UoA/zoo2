@@ -51,6 +51,11 @@ internal class AdminSettings(
     }
     var data by mutableStateOf<JsonElement?>(null)
         private set
+    var selectedImport by mutableStateOf<String?>(null)
+    val mapping get() = data?.jsonObject?.array("imports")?.rows()?.find {
+        it.text("id") == selectedImport && it.text("status") == "ready"
+    }
+
     var loading by mutableStateOf(false)
         private set
     var writing by mutableStateOf(false)
