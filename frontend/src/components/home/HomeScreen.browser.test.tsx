@@ -241,7 +241,15 @@ it("stays on the timeline when dismissing a post media preview", async () => {
   await waitFor(() => expect(router.state.location.pathname).toBe("/home/posts/p-0"));
 });
 
-it("renders actor emoji in both name and bio and resolves unqualified mentions at the actor host", async () => {
+it("renders actor emoji in both name and bio and resolves unqualified mentions at the actor host", async ({
+  onTestFinished,
+}) => {
+  onTestFinished(() => {
+    vi.unstubAllGlobals();
+  });
+  // Safari 17 and older Chromium versions do not implement URL.parse.
+  vi.stubGlobal("URL", class extends URL {});
+  Object.defineProperty(URL, "parse", { value: undefined });
   await router.navigate({
     to: "/home/users/$actorId",
     params: { actorId: "https://remote.example/users/alice" },

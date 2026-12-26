@@ -84,6 +84,16 @@ export function ActivityPubEmoji({
     </span>
   );
 }
+function remoteActorHost(actor?: string) {
+  if (!actor) return undefined;
+  try {
+    const url = new URL(actor);
+    return url.protocol === "https:" ? url.host : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** Same MFM parser and rendering as channels, retaining remote emoji proxy/fallbacks. */
 export function ActivityPubContent({
   text,
@@ -94,11 +104,10 @@ export function ActivityPubContent({
   emojis?: CustomEmoji[];
   remoteActor?: string;
 }) {
-  const actor = remoteActor ? URL.parse(remoteActor) : null;
   return (
     <MfmContent
       content={text}
-      remoteHost={actor?.protocol === "https:" ? actor.host : undefined}
+      remoteHost={remoteActorHost(remoteActor)}
       emojis={
         emojis === undefined
           ? undefined
