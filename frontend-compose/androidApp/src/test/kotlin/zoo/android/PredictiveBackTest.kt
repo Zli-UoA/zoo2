@@ -7,6 +7,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.material3.Text
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -14,6 +15,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performFirstLinkClick
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performScrollTo
@@ -197,19 +199,24 @@ class PredictiveBackTest {
         val position = SearchPosition()
         var showingSettings by mutableStateOf(false)
         val search = AndroidScreen.Search(SearchScreenState("report", "report", GlobalSearchType.All,
-            results = (1..24).map { SearchResultItem("m$it", "Alice", "report $it", "12:00", "Team") }, loaded = true))
+            results = (1..24).map { SearchResultItem("m$it", "Alice", "report $it #Team", "12:00", "Team") }, loaded = true))
         val conversation = AndroidScreen.Conversation("team", "Team", "", emptyList(), InputState())
         activity.setContent {
             val gesture = ScreenBackHandler(navigation, null, false, false, false) { navigation.back() }
             if (showingSettings) Text("SIP")
-            else AndroidScreens(if (navigation.canGoBack) conversation else search, dark = false, foreground = true,
-                searchPosition = position,
-                dispatch = {}, backGesture = gesture, backPreview = { search }) { _, _ -> }
+            else CompositionLocalProvider(LocalChannelHashtags provides ChannelHashtags(mapOf("Team" to "team")) {
+                navigation.openHashtag(it, null)
+            }) {
+                AndroidScreens(if (navigation.canGoBack) conversation else search, dark = false, foreground = true,
+                    searchPosition = position,
+                    dispatch = {}, backGesture = gesture, backPreview = { search }) { _, _ -> }
+            }
         }
-        ui.onNodeWithTag("global-search-results").performScrollToNode(hasText("report 20"))
-        fun resultTop() = ui.onNodeWithText("report 20").fetchSemanticsNode().boundsInRoot.top
+        ui.onNodeWithTag("global-search-results").performScrollToNode(hasText("report 20 #Team"))
+        fun resultTop() = ui.onNodeWithText("report 20 #Team").fetchSemanticsNode().boundsInRoot.top
         val top = resultTop()
-        ui.runOnIdle { navigation.navigate("/channels/team") }
+        ui.onNodeWithText("report 20 #Team", useUnmergedTree = true).performFirstLinkClick()
+        ui.runOnIdle { assertEquals("team", navigation.channelId) }
         ui.waitForIdle()
         swipe(0.7f)
         ui.runOnIdle { dispatcher.onBackPressed() }
