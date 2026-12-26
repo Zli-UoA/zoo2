@@ -225,6 +225,7 @@ class AndroidPushTest {
         val binding = PushBinding(context).bind("https://zoo.example", user)
         val store = savedPushLogin(context, user)
         for (reply in listOf(false, true)) {
+            if (reply) PushBinding(context).syncConversations(binding, mapOf(channel to ConversationKind.Direct))
             val root = UUID.randomUUID().toString()
             val requests = mutableListOf<String>()
             val noticeId = UUID.randomUUID().toString()
@@ -277,6 +278,42 @@ class AndroidPushTest {
             assertEquals("rotated", store.load()?.refreshToken)
             assertTrue(manager.activeNotifications.isEmpty())
         }
+    }
+
+    @Test fun coldBubbleReadOnlyClearsThePostsVisibleWhenTapped() = runBlocking<Unit> {
+        val push = PushBinding(context)
+        val binding = push.bind("https://zoo.example", user)
+        push.syncConversations(binding, mapOf(channel to ConversationKind.Direct))
+        fun deliver(id: String, time: Long) {
+            showPushNotification(context, data(binding) + mapOf("tag" to "zoo-$id",
+                "channelId" to channel, "canReply" to "true", "messageAt" to time.toString()))
+        }
+        val second = UUID.randomUUID().toString()
+        val later = UUID.randomUUID().toString()
+        deliver(id, 1000)
+        deliver(second, 2000)
+        val notice = manager.activeNotifications.single().notification
+        assertNotNull(notice.bubbleMetadata)
+        assertNotNull(notice.actions.single { it.remoteInputs != null })
+        val read = shadowOf(notice.actions.single { it.remoteInputs == null }.actionIntent).savedIntent
+        receivePushAction(context, read, savedPushLogin(context, user)) {
+            MockEngine { request ->
+                when (val path = request.url.encodedPath) {
+                    "/.well-known/openid-configuration" -> respond("""{"issuer":"https://id.example","token_endpoint":"https://id.example/token"}""")
+                    "/token" -> respond("""{"access_token":"access","refresh_token":"rotated","expires_in":3600}""")
+                    "/api/users/me" -> respond("""{"id":"$user"}""")
+                    "/api/notifications/read" -> {
+                        assertEquals("""{"ids":["$id","$second"]}""", request.body.toByteArray().decodeToString())
+                        deliver(later, 3000)
+                        respond("{}")
+                    }
+                    else -> fail(path)
+                }
+            }
+        }
+        val remaining = manager.activeNotifications.single().notification
+        assertEquals(listOf(later), remaining.conversationMessages().map { it.noticeId })
+        assertNotNull(remaining.actions.single { it.remoteInputs != null })
     }
 
     @Test fun encryptionAfterDeliveryStopsTheReplyBeforePosting() = runBlocking {

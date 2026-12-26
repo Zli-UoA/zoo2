@@ -138,7 +138,7 @@ private fun notificationKindText(kind: String, actor: String, translate: (String
 }
 
 /** Native styles let Android handle expansion, accessibility and conversation layout. */
-internal fun notificationStyle(row: Row, body: String, self: String, avatar: Bitmap?): Notification.Style {
+internal fun notificationStyle(row: Row, body: String, self: String, avatar: Bitmap?, groupDm: Boolean = false): Notification.Style {
     if (row.text("notification_type") == "reaction") return Notification.BigTextStyle().bigText(body)
     val conversation = conversationName(row)
     val style = if (Build.VERSION.SDK_INT >= 28)
@@ -148,7 +148,7 @@ internal fun notificationStyle(row: Row, body: String, self: String, avatar: Bit
     if (conversation != null) style.setConversationTitle(conversation)
     val time = timestampMillis(row.text("created_at")) ?: 0L
     if (Build.VERSION.SDK_INT >= 28) {
-        style.setGroupConversation(conversation != null)
+        style.setGroupConversation(groupDm || conversation != null)
         val person = Person.Builder().setName(notificationActor(row))
             .setKey(row.text("actor_id"))
             .apply { avatar?.let { setIcon(Icon.createWithBitmap(it)) } }.build()

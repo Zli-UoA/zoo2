@@ -75,7 +75,7 @@ internal suspend fun receivePushAction(
     val base = account.server ?: return
     if (!push.matches(binding, user)) return
     val manager = context.getSystemService(NotificationManager::class.java)
-    val tag = notificationTag(user, id)
+    val tag = manager.messageTag(user, id)
     fun current(): Notification? = manager.activeNotifications.firstOrNull { it.id == 0 && it.tag == tag }
         ?.notification?.takeIf { push.identity() == account && (it.extras.getString(PUSH_RENDER) == render ||
             it.extras.getString(PUSH_ACTION_RENDER) == render) }
@@ -98,6 +98,11 @@ internal suspend fun receivePushAction(
         }
         else -> return
     }
+    val readIds = if (reply == null) notice.conversationMessages().map { it.noticeId }
+        .filter(::isCanonicalUuid).ifEmpty { listOf(id) } else listOf(id)
+    // A newer arrival can take over the tag while authentication is in flight.
+    fun stillVisible() = reply != null || current() != null ||
+        manager.messageExtras(user, id)?.getString(PUSH_ACTION_RENDER) == render
     var sent = false
     var errorKey = if (reply == null) "notifications.readError" else "common.writeError"
     suspend fun perform(http: HttpClient, auth: DeviceAuth, session: Session?) {
@@ -111,7 +116,7 @@ internal suspend fun receivePushAction(
                 }
                 errorKey = "common.writeError"
             }
-            check(push.identity() == account && (reply != null || current() != null))
+            check(push.identity() == account && stillVisible())
             val result = http.request(endpoint(base, path)) {
                 method = verb
                 headers { credentials.forEach { (k, v) -> append(k, v) } }
@@ -165,7 +170,9 @@ internal suspend fun receivePushAction(
             sent = true
             errorKey = "notifications.readError"
         }
-        request("/api/notifications/$id/read", HttpMethod.Patch, obj())
+        if (readIds.size > 1) {
+            request("/api/notifications/read", HttpMethod.Post, obj("ids" to JsonArray(readIds.map(::JsonPrimitive))))
+        } else request("/api/notifications/$id/read", HttpMethod.Patch, obj())
     }
     fun showUnsentReply(key: String, expired: Boolean = false) {
         if (reply == null || sent) return
@@ -186,7 +193,7 @@ internal suspend fun receivePushAction(
     val success = try {
         withTimeoutOrNull(8_000) {
             actionLock.withLock {
-                check(push.identity() == account && (reply != null || current() != null))
+                check(push.identity() == account && stillVisible())
                 try {
                     val running = existing()
                     if (running != null) {
@@ -205,7 +212,7 @@ internal suspend fun receivePushAction(
                     throw failure
                 }
                 withContext(Dispatchers.IO) {
-                    check(push.identity() == account && (reply != null || current() != null))
+                    check(push.identity() == account && stillVisible())
                     withPushLogin(store, base, user, engine, expired = {
                         synchronized(PushBinding.lock) {
                             if (push.identity() == account) {
@@ -222,30 +229,32 @@ internal suspend fun receivePushAction(
     finally { if (reply != null) pendingPushReplies.remove(pending) }
     synchronized(PushBinding.lock) {
         if (push.identity() != account) return
-        val active = current()
-        if (active == null) {
-            // A read receipt can remove the original during authentication. Keep an unsent
-            // draft separate from the original tag so later receipts cannot erase it.
-            if (!success) showUnsentReply(errorKey)
+        if (success) {
+            // Remove just the accepted IDs, even if a newer post now owns the bubble.
+            cancelReadNotifications(context, user, binding, mapOf("notificationIds" to readIds.joinToString(",")))
             return
         }
-        if (success) {
-            cancelReadNotifications(context, user, binding, mapOf("notificationIds" to id))
-        } else {
-            if (active.extras.getString(PUSH_ACTION_RENDER) == render &&
-                AndroidNotifications.active?.pushFailed(account, id, sent, errorKey) == true) return
-            val error = context.appText(errorKey)
-            val updated = Notification.Builder.recoverBuilder(context, active)
-                .setContentText(error).setStyle(Notification.BigTextStyle().bigText(error))
-                .setOnlyAlertOnce(true).build()
-            updated.extras.putBoolean(ACTION_ERROR, true)
-            if (sent) updated.extras.putBoolean(PUSH_REPLIED, true)
-            if (sent || errorKey == "e2ee.sendUnavailable") {
-                updated.extras.remove(REPLY_TARGET)
-                updated.actions = updated.actions.filter { it.remoteInputs.isNullOrEmpty() }.toTypedArray()
-            }
-            try { manager.notify(tag, 0, updated) } catch (_: SecurityException) { }
+        val active = current()
+        if (active == null) {
+            showUnsentReply(errorKey)
+            return
         }
+        if (active.extras.getString(PUSH_ACTION_RENDER) == render &&
+            AndroidNotifications.active?.pushFailed(account, id, sent, errorKey) == true) return
+        val error = context.appText(errorKey)
+        val updated = Notification.Builder.recoverBuilder(context, active)
+            .setContentText(error).apply {
+                if (active.extras.containsKey(CONVERSATION_NOTICE)) setSubText(error)
+                else setStyle(Notification.BigTextStyle().bigText(error))
+            }
+            .setOnlyAlertOnce(true).build()
+        updated.extras.putBoolean(ACTION_ERROR, true)
+        if (sent) updated.extras.putBoolean(PUSH_REPLIED, true)
+        if (sent || errorKey == "e2ee.sendUnavailable") {
+            updated.extras.remove(REPLY_TARGET)
+            updated.actions = updated.actions.filter { it.remoteInputs.isNullOrEmpty() }.toTypedArray()
+        }
+        try { manager.notify(tag, 0, updated) } catch (_: SecurityException) { }
     }
 }
 

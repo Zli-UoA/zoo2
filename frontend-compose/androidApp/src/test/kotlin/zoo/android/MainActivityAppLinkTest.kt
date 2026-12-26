@@ -1,0 +1,120 @@
+package zoo.android
+
+import android.content.ComponentName
+import android.content.IntentFilter
+import android.content.Intent
+import android.net.Uri
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.mock.MockEngine
+import kotlin.test.Test
+import kotlin.test.assertFalse
+import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.test.runTest
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import zoo.Repository
+import zoo.Session
+import zoo.android.phone.AndroidPhoneHost
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
+class MainActivityAppLinkTest {
+    private val server = "https://zoo.example"
+    private fun view(url: String) = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+
+    @Test
+    fun coldStartWaitsForLoginAndNewIntentOpensReplyOverThePreviousPost() = runTest {
+        val controller = Robolectric.buildActivity(MainActivity::class.java, view("$server/home/posts/42")).create()
+        val activity = controller.get()
+        assertNull(activity.takeContentLink(null))
+        val http = HttpClient(MockEngine { awaitCancellation() })
+        val config = zoo.Config(server, "/api/shapes", "me", false)
+        val platform = testAndroidPlatform(activity, http, config)
+        val session = Session(Repository(config, platform, http, backgroundScope, synchronize = false), backgroundScope, platform.env)
+        val phone = AndroidPhoneHost(activity, session, http) {}
+        val state = ConnectedScreenState(session, platform, phone.controller)
+        try {
+            val zap = ZapPresentation()
+            zap.open()
+            state.openContentLink(assertNotNull(activity.takeContentLink(server)), zap)
+            assertFalse(zap.visible)
+            assertEquals("post", state.overlay)
+            assertEquals("42", state.openedPostId)
+            val parent = "019503a2-2290-701b-bf20-1a3338885566"
+            val reply = "019503a2-2290-701b-bf20-1a3338885577"
+            controller.newIntent(view("$server/channels/general?thread=$parent&message=%7B$reply%7D"))
+            zap.open(ZapLaunchLink("019503a2-2290-701b-bf20-1a3338885511", null))
+            state.openContentLink(assertNotNull(activity.takeContentLink(server)), zap)
+            assertFalse(zap.visible)
+            assertNull(zap.launch)
+            assertNull(state.overlay)
+            assertEquals("general", state.navigation.channelId)
+            assertEquals(parent, state.navigation.thread)
+            assertEquals("{$reply}", focusMessageId(state.navigation.current.path))
+            assertNull(activity.takeContentLink(server))
+        } finally {
+            state.close()
+            phone.close()
+            http.close()
+            controller.destroy()
+        }
+    }
+
+    @Test
+    fun browserFallbackPreservesTheUrlWithoutChangingWorkspaceOrReplaying() = runTest {
+        val controller = Robolectric.buildActivity(MainActivity::class.java).create()
+        val activity = controller.get()
+        val browser = ComponentName("example.browser", "example.browser.Main")
+        val packages = shadowOf(activity.packageManager)
+        packages.addActivityIfNotPresent(browser)
+        packages.addIntentFilterForActivity(browser, IntentFilter(Intent.ACTION_VIEW).apply {
+            addCategory(Intent.CATEGORY_BROWSABLE)
+            addCategory(Intent.CATEGORY_DEFAULT)
+            addDataScheme("https")
+        })
+        val host = works.zli.zoo.BuildConfig.REAUTH_HOST
+        val http = HttpClient(MockEngine { awaitCancellation() })
+        try {
+            val config = zoo.Config("https://$host", "/api/shapes", "me", false)
+            val platform = testAndroidPlatform(activity, http, config)
+            platform.action("open:/home/posts/42")
+            val opened = assertNotNull(shadowOf(activity).nextStartedActivity)
+            assertEquals(browser.packageName, opened.`package`)
+            assertEquals("https://$host/home/posts/42", opened.dataString)
+
+            val note = "https://$host/channels/general?notes=active&note=n-42"
+            val session = Session(Repository(config, platform, http, backgroundScope, synchronize = false), backgroundScope, platform.env)
+            val phone = AndroidPhoneHost(activity, session, http) {}
+            val state = ConnectedScreenState(session, platform, phone.controller)
+            try {
+                fun assertBrowser(url: String) {
+                    controller.newIntent(view(url))
+                    state.openContentLink(assertNotNull(activity.takeContentLink(config.apiBaseUrl)), ZapPresentation())
+                    val external = assertNotNull(shadowOf(activity).nextStartedActivity)
+                    assertEquals(browser.packageName, external.`package`)
+                    assertEquals(url, external.dataString)
+                    assertNull(activity.takeContentLink(server))
+                    assertNull(state.overlay)
+                    assertNull(state.navigation.channelId)
+                }
+                assertBrowser(note)
+                assertBrowser("$server/channels/general?utm_source=x")
+                assertBrowser("https://$host:8443/home/posts/42")
+                platform.action("toggleHomeVisible")
+                assertBrowser("https://$host/home/posts/43?utm_source=x")
+            } finally {
+                state.close()
+                phone.close()
+            }
+        } finally {
+            http.close()
+            controller.destroy()
+        }
+    }
+}

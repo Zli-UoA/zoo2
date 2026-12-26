@@ -1419,8 +1419,12 @@ class RepositoryTest {
         try {
             val latest = table.rows.first { it.isNotEmpty() }
             val target = obj("id" to "m100", "created_at" to timestamp, "parent_id" to "root")
-            val window = assertNotNull(table.openMessageHistory(target))
-            assertEquals("m100", window.targetId)
+            val bubble = SyncedTable.HistoryReader()
+            val detach = table.attachHistory(bubble)
+            assertNotNull(table.openMessageHistory(target))
+            val other = obj("id" to "m080", "created_at" to timestamp, "parent_id" to "root")
+            val window = assertNotNull(table.openMessageHistory(other, bubble))
+            assertEquals("m080", window.targetId)
             assertTrue(window.hasOlder && window.hasNewer)
 
             val reopened = assertNotNull(table.openMessageHistory(target))
@@ -1432,16 +1436,18 @@ class RepositoryTest {
             table.loadMessageHistoryPage(reopened, newer = true)
             val expanded = assertNotNull(table.messageHistory.value)
             assertEquals((23..126).map { "m" + it.toString().padStart(3, '0') }, expanded.rows.map { it.text("id") })
+            assertSame(window, bubble.window.value)
+            detach()
             assertFalse(expanded.hasOlder || expanded.hasNewer)
             assertEquals(latest, table.rows.value)
 
             requests.close()
             val captured = buildList { for (request in requests) add(request) }
-            assertEquals(listOf("25", "25", "25", "25", "50", "50", "50"), captured.map { it["subset__limit"] })
-            assertEquals(listOf("m100", "m100", "m100", "m100", "m075", "m025", "m124"), captured.map {
+            assertEquals(listOf("25", "25", "25", "25", "25", "25", "50", "50", "50"), captured.map { it["subset__limit"] })
+            assertEquals(listOf("m100", "m100", "m080", "m080", "m100", "m100", "m075", "m025", "m124"), captured.map {
                 json.parseToJsonElement(it.getValue("subset__params")).jsonObject.text("3")
             })
-            captured.take(4).chunked(2).forEach { pair ->
+            captured.take(6).chunked(2).forEach { pair ->
                 val clauses = pair.map { it.getValue("subset__where") }
                 assertEquals(1, clauses.count { "id < " in it })
                 assertEquals(1, clauses.count { "id >= " in it })

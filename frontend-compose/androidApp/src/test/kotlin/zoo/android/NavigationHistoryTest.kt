@@ -6,6 +6,18 @@ import zoo.text
 
 class NavigationHistoryTest {
     @Test
+    fun conversationWindowKeepsItsRootWhenFollowingLinks() {
+        val history = NavigationHistory("/channels/one", conversation = "one")
+        history.navigate("/channels/one?message=first")
+        history.navigate("/channels/two")
+        history.replace("/settings")
+        history.reset()
+        assertEquals("/channels/one?message=first", history.current.path)
+        assertEquals("/channels/one", history.back()?.path)
+        assertFalse(history.canGoBack)
+    }
+
+    @Test
     fun backRestoresThePreviousEntryState() {
         val history = NavigationHistory()
         history.navigate("/channels/one", obj("source" to "channel"))

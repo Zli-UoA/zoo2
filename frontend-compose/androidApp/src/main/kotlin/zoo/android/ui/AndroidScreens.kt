@@ -689,7 +689,7 @@ private fun RenderAndroidScreen(
             screen is AndroidScreen.OpeningConversation
     }
     AndroidShell(top, dark, { dispatch(AndroidUiAction.Navigate(it)) }, language, section = section,
-        allowRail = screen !is AndroidScreen.Call && screen !is AndroidScreen.SignIn,
+        allowRail = !LocalConversationWindow.current && screen !is AndroidScreen.Call && screen !is AndroidScreen.SignIn,
         tintedHeader = screen !is AndroidScreen.Profile && screen !is AndroidScreen.Call,
         homeHeader = homeHeader.takeIf { screen is AndroidScreen.Home }) { colors ->
       ListDetail(list, screen is AndroidScreen.Channels, colors, dispatch) {
@@ -1042,6 +1042,7 @@ private fun FeedLoadError(message: String, colors: AndroidColors, retry: () -> U
     }
 }
 
+internal val LocalConversationWindow = staticCompositionLocalOf { false }
 private val LocalChannelListState = staticCompositionLocalOf<LazyListState?> { null }
 private val LocalCollapsedChannelSections = staticCompositionLocalOf<MutableState<ArrayList<String>>?> { null }
 internal val LocalThemeTopicFolderState = staticCompositionLocalOf<ThemeTopicFolderState?> { null }
