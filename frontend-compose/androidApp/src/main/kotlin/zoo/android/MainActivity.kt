@@ -32,6 +32,7 @@ import zoo.android.ui.ZooDialog
 import zoo.android.ui.LocalAndroidTranslation
 import zoo.android.ui.LocalEmbedPolicy
 import zoo.android.ui.rememberEmbedPolicy
+import zoo.android.ui.LocalNavigationTabs
 import zoo.android.ui.LocalHomeVisible
 import zoo.android.ui.ComposerFormatToolbarState
 import zoo.android.ui.LocalComposerFormatToolbar
@@ -256,9 +257,10 @@ class MainActivity : ConversationHostActivity() {
     private fun AndroidApp() {
         var active by remember { mutableStateOf<RunningSession?>(null) }
         // 「ホームを表示」がオフなら、チャンネル一覧から始め、復元した履歴にもホームを残さない。
+        val launchTabs = remember { getSharedPreferences("preferences", MODE_PRIVATE).navigationTabs() }
         val launchHomeVisible = remember { homeVisible(this@MainActivity) }
         val navigation = rememberSaveable(saver = remember { NavigationHistory.saver(launchHomeVisible) }) {
-            NavigationHistory(if (launchHomeVisible) "/home" else "/")
+            NavigationHistory(launchTabs.initial(launchHomeVisible).path())
         }
         SideEffect { screen.navigation = navigation }
         BackHandler(active == null && navigation.canGoBack) { navigation.back() }
@@ -569,6 +571,7 @@ class MainActivity : ConversationHostActivity() {
         val startupHomeVisible = remember(current) { homeVisible(this@MainActivity) }
         val homeVisibleNow = current?.platform?.env?.homeVisible ?: startupHomeVisible
         CompositionLocalProvider(
+            LocalNavigationTabs provides (current?.platform?.tabs ?: launchTabs),
             LocalHomeVisible provides homeVisibleNow,
             LocalEmbedPolicy provides rememberEmbedPolicy(current?.session?.previews?.embedPolicy, startupAccount?.server),
         ) {

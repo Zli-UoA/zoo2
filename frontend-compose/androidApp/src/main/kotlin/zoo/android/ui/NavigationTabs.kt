@@ -1,0 +1,50 @@
+package zoo.android.ui
+
+import androidx.compose.runtime.staticCompositionLocalOf
+
+internal val LocalNavigationTabs = staticCompositionLocalOf { NavigationTabs() }
+
+/** 表示設定は遷移を制限しない。ホーム機能の無効化だけは別に扱う。 */
+internal data class NavigationTabs(
+    val order: List<TopPage> = TopPage.entries - TopPage.Settings,
+    val hidden: Set<TopPage> = emptySet(),
+    val start: TopPage = TopPage.Home,
+) {
+    fun editable(homeVisible: Boolean) = order.filter { homeVisible || it != TopPage.Home }
+
+    fun visible(homeVisible: Boolean) = editable(homeVisible).filterNot { it in hidden } + TopPage.Settings
+
+    fun initial(homeVisible: Boolean): TopPage {
+        val pages = visible(homeVisible)
+        return start.takeIf { it in pages } ?: pages.first()
+    }
+
+    fun move(page: TopPage, offset: Int, homeVisible: Boolean): NavigationTabs {
+        val pages = editable(homeVisible)
+        if (page !in pages) return this
+        val other = pages.getOrNull(pages.indexOf(page) + offset) ?: return this
+        return copy(order = order.map { when (it) {
+            page -> other
+            other -> page
+            else -> it
+        } })
+    }
+
+    fun toggle(page: TopPage, homeVisible: Boolean): NavigationTabs {
+        if (page !in editable(homeVisible)) return this
+        val updated = copy(hidden = if (page in hidden) hidden - page else hidden + page)
+        return updated.copy(start = updated.initial(homeVisible))
+    }
+
+    companion object {
+        fun restore(order: String?, hidden: Set<String>, start: String?): NavigationTabs {
+            val movable = TopPage.entries - TopPage.Settings
+            val byName = movable.associateBy { it.name }
+            return NavigationTabs(
+                order = (order.orEmpty().split(',').mapNotNull(byName::get) + movable).distinct(),
+                hidden = hidden.mapNotNull(byName::get).toSet(),
+                start = TopPage.entries.find { it.name == start } ?: TopPage.Home,
+            )
+        }
+    }
+}

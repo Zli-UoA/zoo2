@@ -68,7 +68,7 @@ internal val LocalHomeVisible = staticCompositionLocalOf { true }
 /** ナビゲーションに出すタブ。「ホームを表示」がオフならホームを外す。 */
 @Composable
 internal fun navigationPages(): List<TopPage> =
-    if (LocalHomeVisible.current) TopPage.entries else TopPage.entries.filterNot { it == TopPage.Home }
+    LocalNavigationTabs.current.visible(LocalHomeVisible.current)
 
 internal class AndroidColors(internal val dark: Boolean) {
     val background = if (dark) Color.Black else Color.White

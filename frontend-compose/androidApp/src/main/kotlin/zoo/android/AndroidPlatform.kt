@@ -1,5 +1,7 @@
 package zoo.android
 
+import zoo.android.ui.NavigationTabs
+
 import android.content.ActivityNotFoundException
 import android.content.pm.PackageManager
 import android.content.Context
@@ -118,6 +120,12 @@ internal const val HOME_VISIBLE_PREFERENCE = "zoo.home.visible"
 internal fun homeVisible(context: android.content.Context): Boolean =
     context.getSharedPreferences("preferences", android.content.Context.MODE_PRIVATE).getBoolean(HOME_VISIBLE_PREFERENCE, true)
 
+internal fun android.content.SharedPreferences.navigationTabs() = NavigationTabs.restore(
+    getString("navigation-order", null),
+    getStringSet("navigation-hidden", null).orEmpty(),
+    getString("navigation-start", null),
+)
+
 private fun readInstanceColors(context: android.content.Context, account: ShareAccount): Map<String, Int> {
     val cache = AccountCache(accountCacheDirectory(context, account.server, account.userId))
     val saved = cache.read(instanceColorsCacheKey) ?: return emptyMap()
@@ -174,6 +182,18 @@ internal class AndroidPlatform(
 
     private val prefs = context.getSharedPreferences("preferences", 0)
     private fun accountPreferenceKey(key: String) = "$base:$userId:$key"
+
+    var tabs by mutableStateOf(prefs.navigationTabs())
+        private set
+
+    fun saveTabs(value: NavigationTabs) {
+        tabs = value
+        prefs.edit()
+            .putString("navigation-order", value.order.joinToString(",") { it.name })
+            .putStringSet("navigation-hidden", value.hidden.map { it.name }.toSet())
+            .putString("navigation-start", value.start.name)
+            .apply()
+    }
 
     var navigationCacheLimit by mutableIntStateOf(prefs.getInt("navigation-cache-limit", 8).takeIf {
         it in navigationCacheLimits
@@ -634,6 +654,7 @@ internal class AndroidPlatform(
     }
 
     private fun updateInteraction(key: String, enabled: Boolean) {
+        if (key == HOME_VISIBLE_PREFERENCE && !enabled) saveTabs(tabs.copy(start = tabs.initial(false)))
         prefs.edit().putBoolean(key, enabled).apply()
         env = when (key) {
             "swipe-reply" -> env.copy(swipeReply = enabled)
