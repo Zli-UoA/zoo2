@@ -1567,7 +1567,7 @@ export function MessagePane({
               readOnly={readOnly || !threadRoot}
               rootDeleted={!threadRoot}
               isArchived={threadIsArchived}
-              isMember={!readOnly && isMember}
+              isMember={isMember}
               isOffline={!isOnline}
               typingUsers={threadTyping.users}
               onTyping={threadTyping.onTyping}
