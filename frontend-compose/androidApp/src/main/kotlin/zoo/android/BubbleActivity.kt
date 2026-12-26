@@ -9,7 +9,21 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.combine
 import zoo.android.ui.*
+import zoo.Row
 import zoo.text
+
+private const val HASHTAG_CHANNEL = "zoo.android.hashtagChannel"
+
+internal fun ConversationTarget.canOpenBubble(
+    channels: List<Row>,
+    members: List<Row>,
+    userId: String,
+    fromHashtag: Boolean,
+): Boolean {
+    val row = channels.firstOrNull { it.text("id") == channel } ?: return false
+    val joined = members.any { it.text("channel_id") == channel && it.text("user_id") == userId }
+    return if (fromHashtag) row.canOpenHashtag(joined) else joined
+}
 
 /** The OS can recreate a bubble after process death, independently of MainActivity. */
 class BubbleActivity : ConversationHostActivity() {
@@ -17,11 +31,13 @@ class BubbleActivity : ConversationHostActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val target = ConversationTarget.from(this, intent)
-        if (Build.VERSION.SDK_INT < 30 || target == null) {
+        val source = ConversationTarget.from(this, intent)
+        val linked = intent.getStringExtra(HASHTAG_CHANNEL)
+        if (Build.VERSION.SDK_INT < 30 || source == null || (linked != null && !isCanonicalUuid(linked))) {
             finish()
             return
         }
+        val target = if (linked == null) source else source.copy(channel = linked)
         enableEdgeToEdge()
         val sessions = (application as ZooApplication).sessions
         val navigation = target.navigation()
@@ -47,21 +63,19 @@ class BubbleActivity : ConversationHostActivity() {
             LaunchedEffect(target) {
                 observeBubbleSession(::finish) {
                     val running = sessions.restore().second.await() ?: return@observeBubbleSession finish()
-                    if (ConversationTarget.from(this@BubbleActivity, intent) != target) return@observeBubbleSession finish()
+                    if (ConversationTarget.from(this@BubbleActivity, intent) != source) return@observeBubbleSession finish()
                     val repo = running.session.repo
                     combine(repo.channels.connectionRows, repo.members.connectionRows, sessions.active) { channels, members, active ->
                         when {
                             active !== running -> false
                             channels == null || members == null -> null
-                            else -> channels.any { it.text("id") == target.channel } && members.any {
-                                it.text("channel_id") == target.channel && it.text("user_id") == running.session.config.userId
-                            }
+                            else -> target.canOpenBubble(channels, members, running.session.config.userId, linked != null)
                         }
-                    }.collect { joined ->
-                        if (joined == false) {
+                    }.collect { allowed ->
+                        if (allowed == false) {
                             ready = null
                             finish()
-                        } else if (joined == true) ready = running
+                        } else if (allowed == true) ready = running
                     }
                 }
             }
@@ -91,8 +105,8 @@ class BubbleActivity : ConversationHostActivity() {
             ) {
                 ConnectedScreens(session, current.platform, current.phone.controller, current.registry,
                     enableNotifications = {}, background = ::finish, navigation = navigation,
-                    // 元のバブルを別の会話に付け替えず、同じログインの会話として参加を再確認する。
-                    openBubbleChannel = { id -> startActivity(target.copy(channel = id).intent(this@BubbleActivity)) },
+                    // 通知のバブルは元の会話に固定し、リンク先の閲覧可否は新しい画面で確認する。
+                    openBubbleChannel = { id -> startActivity(source.intent(this@BubbleActivity).putExtra(HASHTAG_CHANNEL, id)) },
                     homeScroll = remember { HomeScrollState() }, shareList = remember { ShareDestinationListState() })
             }
         }

@@ -31,6 +31,18 @@ class ConversationBubblesTest {
         binding = store.bind("https://zoo.test", user)
     }
 
+    @Test fun onlyHashtagWindowsAllowUnjoinedPublicChannels() {
+        val target = ConversationTarget(binding, "dev")
+        fun allowed(privateChannel: Boolean, dm: Boolean, fromHashtag: Boolean) = target.canOpenBubble(
+            listOf(obj("id" to "dev", "is_private" to privateChannel, "is_dm" to dm)),
+            emptyList(), user, fromHashtag,
+        )
+        assertTrue(allowed(false, false, fromHashtag = true))
+        assertFalse(allowed(false, false, fromHashtag = false))
+        assertFalse(allowed(true, false, fromHashtag = true))
+        assertFalse(allowed(false, true, fromHashtag = true))
+    }
+
     private fun send(name: String, hidden: String? = null): ConversationTarget {
         val channel = UUID.randomUUID().toString()
         val row = obj("id" to channel, "channel_name" to name,
