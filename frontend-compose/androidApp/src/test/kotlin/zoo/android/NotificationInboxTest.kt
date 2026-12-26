@@ -17,6 +17,17 @@ class NotificationInboxTest {
             messageNoticeIds(rows, listOf(mirror), "me", "c"))
     }
 
+    @Test fun homeReadsUsePostIdsAndOnlyMatchingLocalMirrors() {
+        fun notice(id: String, kind: String, post: String = "root", read: Boolean = false) =
+            obj("id" to id, "actor_id" to "local:a", "kind" to kind, "post_id" to post, "is_read" to read)
+        fun reaction(actor: String) = obj("id" to actor, "user_id" to "me", "actor_id" to actor,
+            "message_id" to "root", "notification_type" to "reaction")
+        val items = listOf(notice("like", "like", read = true), notice("boost", "repost"),
+            notice("child", "reply", "reply-id"), notice("call", "missed_call"), notice("follow", "follow_request"))
+        assertEquals(mapOf("root" to setOf("a", "boost"), "reply-id" to setOf("child")),
+            postNoticeIds(listOf(reaction("a"), reaction("b")), items, "me"))
+    }
+
     @Test fun countsOnlyUnreadMentionNotificationsForEachChannel() {
         fun notice(channel: String, type: String = "mention", read: Boolean = false) =
             obj("channel_id" to channel, "notification_type" to type, "is_read" to read)

@@ -76,6 +76,39 @@ private fun RecordConversationShortcut(
 }
 
 @Composable
+private fun rememberPostNoticeReads(
+    session: Session, state: ConnectedScreenState, env: Environment, route: String, covered: Boolean,
+    notifications: State<List<Row>>,
+): MessageNoticeReads? {
+    return if (env.online && env.visible && env.focused && !covered &&
+        androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused &&
+        state.mediaPreview == null && state.forwardingId == null && state.confirmingEntry == null && state.inputMenu == null &&
+        when (state.overlay) {
+            "post" -> !state.postPending && !state.postLoadFailed
+            "profile" -> state.profileTimeline?.let { !it.loading && !it.error } == true
+            null -> route == "/home" && !state.home.loading && !state.home.error
+            else -> false
+        }) {
+        val rows = notifications.value
+        val federated = session.activityPubNotifications.items
+        remember(session, rows, federated) {
+            MessageNoticeReads(postNoticeIds(rows, federated, session.config.userId), session.notificationInbox::viewedIds)
+        }
+    } else null
+}
+
+private fun postScreen(
+    state: ConnectedScreenState, usersById: Map<String, Row>, env: Environment, postParent: TopPage,
+    postReads: MessageNoticeReads?,
+): AndroidScreen.Post {
+    val entries = state.postDetailEntries(usersById)
+    val root = entries.firstOrNull { it.id == state.openedPostId } ?: entries.first()
+    return AndroidScreen.Post(root, entries.filter { it.id != root.id }, InputState(state.replyDraft, canSend = env.online && !state.saving && state.replyOptions(root.id) != null,
+        characterLimit = 1000, selection = state.replySelection, focusRequest = state.replyFocusRequest, lastSend = state.replyLastSend),
+        noticeReads = postReads, loadFailed = state.postLoadFailed, online = env.online, loading = state.postPending, parent = postParent)
+}
+
+@Composable
 private fun rememberMessageNoticeReads(
     session: Session, state: ConnectedScreenState, env: Environment, channelId: String?,
     ready: Boolean, showFullCall: Boolean,
@@ -936,8 +969,9 @@ internal fun ConnectedScreens(
         }
     }
     RecordConversationShortcut(context, session, channelId, channel, member, conversationTitle, encrypted)
-    fun homeScreen() = AndroidScreen.Home(state.withOutgoing("/home", posts, newestFirst = true), state.home.timeline, state.home.canLoadOlder,
-            newNoteCount = state.home.newNoteCount, loadingNewNotes = state.home.loadingNewNotes,
+    val postReads = rememberPostNoticeReads(session, state, env, route, showFullCall || zapCovering, notifications)
+    fun homeScreen(reads: MessageNoticeReads? = null) = AndroidScreen.Home(state.withOutgoing("/home", posts, newestFirst = true), state.home.timeline, state.home.canLoadOlder,
+            noticeReads = reads, newNoteCount = state.home.newNoteCount, loadingNewNotes = state.home.loadingNewNotes,
             newNotesError = state.home.newNotesError, loadFailed = state.home.error || state.home.olderError, online = env.online, openZap = { zap.open() })
     // 戻り先を現在の表示データから組み立てられるときだけ、操作を伴わないプレビューを出す。
     fun backPreview(): AndroidScreen? {
@@ -979,7 +1013,7 @@ internal fun ConnectedScreens(
             loadOlder = env.online && env.visible && state.profileTimeline?.canLoadOlder == true,
             loadingOlder = state.profileTimeline?.loadingOlder == true,
             olderError = state.profileTimeline?.olderError == true,
-            accountLoadFailed = state.profileAccountLoadFailed, followBusy = state.followBusy,
+            noticeReads = postReads, accountLoadFailed = state.profileAccountLoadFailed, followBusy = state.followBusy,
             parent = postParent,
         )
         state.overlay == "bubble-participants" -> AndroidScreen.Directory(session.t("bubbleChat.participants"), state.query,
@@ -1088,17 +1122,11 @@ internal fun ConnectedScreens(
                 selection = state.editSelection, characterLimit = 40_000), original = state.editing?.item?.body,
             // 投稿の編集は、開いた下の画面のタブ（チャンネルの投稿の詳細からならチャンネル）を選択中にする。
             parent = if (state.editingPost) postParent else TopPage.Channels)
-        state.overlay == "post" && state.postDetail.isNotEmpty() -> {
-            val entries = state.postDetailEntries(usersById)
-            val root = entries.firstOrNull { it.id == state.openedPostId } ?: entries.first()
-            AndroidScreen.Post(root, entries.filter { it.id != root.id }, InputState(state.replyDraft, canSend = env.online && !state.saving && state.replyOptions(root.id) != null,
-                characterLimit = 1000, selection = state.replySelection, focusRequest = state.replyFocusRequest, lastSend = state.replyLastSend),
-                loadFailed = state.postLoadFailed, online = env.online, loading = state.postPending, parent = postParent)
-        }
+        state.overlay == "post" && state.postDetail.isNotEmpty() -> postScreen(state, usersById, env, postParent, postReads)
         state.overlay == "post" -> AndroidScreen.PostLoading(env.online, state.postLoadFailed, postParent)
         state.overlay in setOf("theme", "language", "navigation-tabs", "notifications", "search-engine", "navigation-cache", "attachment-cache", "call-audio") -> state.settingsDetail(env, notificationOptions)
         searching -> state.searchScreen(usersById, channels, memberships)
-        route == "/home" -> homeScreen()
+        route == "/home" -> homeScreen(postReads)
         route == "/notifications" -> state.inbox.screen(notifications.value, state.followResponses)
         route == "/bubble" -> AndroidScreen.Bubble(bubbles.map { state.entry(it, usersById) }, InputState(bubbleDraft, live = true, characterLimit = 1000), bubbleParticipants.map { it.title })
         route == "/settings" -> AndroidScreen.Settings(state.settings(env, fullScreenAllowed))

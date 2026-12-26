@@ -235,6 +235,7 @@ sealed interface AndroidScreen {
         val loadFailed: Boolean = false, val online: Boolean = true, val newNoteCount: Int = 0,
         val loadingNewNotes: Boolean = false, val newNotesError: Boolean = false,
         val openZap: (() -> Unit)? = null,
+        val noticeReads: MessageNoticeReads? = null,
     ) : AndroidScreen
     data class Channels(
         val sections: List<ChannelSection>, val moreThreads: Boolean = false,
@@ -312,6 +313,7 @@ sealed interface AndroidScreen {
         val root: TimelineItem, val replies: List<TimelineItem>, val input: InputState,
         val loadFailed: Boolean = false, val online: Boolean = true, val loading: Boolean = false,
         val parent: TopPage = TopPage.Home,
+        val noticeReads: MessageNoticeReads? = null,
     ) : AndroidScreen
     data class ChannelSettings(val channel: String, val groups: List<SettingsGroup>, val id: String = channel) : AndroidScreen
     /** [parent] はレールで選択中にするタブ（スレッド設定はチャンネルから開く）。 */
@@ -367,6 +369,7 @@ sealed interface AndroidScreen {
         /** レールで選択中にするタブ（重ねて開いた下の画面のタブ。チャンネルの投稿の詳細から開いたらチャンネル）。 */
         val parent: TopPage = TopPage.Home,
         val nameEmojis: Map<String, TimelineMedia> = emptyMap(),
+        val noticeReads: MessageNoticeReads? = null,
     ) : AndroidScreen
     data class NewPost(val input: InputState, val recent: List<RecentPhoto>, val showPhotos: Boolean,
         val visibility: String? = null, val attached: List<RecentPhoto> = emptyList(), val federate: Boolean? = null, val quoting: TimelineItem? = null,
@@ -712,7 +715,7 @@ private fun RenderAndroidScreen(
         homeHeader = homeHeader.takeIf { screen is AndroidScreen.Home }) { colors ->
       ListDetail(list, screen is AndroidScreen.Channels, colors, dispatch) {
         when (screen) {
-            is AndroidScreen.Home -> HomePage(screen, colors, dispatch, scroll = homeScroll?.takeIf { it.first == screen.timeline }?.second ?: rememberLazyListState(), headerState = homeHeader)
+            is AndroidScreen.Home -> HomePage(if (foreground) screen else screen.copy(noticeReads = null), colors, dispatch, scroll = homeScroll?.takeIf { it.first == screen.timeline }?.second ?: rememberLazyListState(), headerState = homeHeader)
             is AndroidScreen.Channels -> ChannelPage(screen, colors, dispatch)
             is AndroidScreen.Notifications -> NotificationPage(screen.items, foreground, colors,
                 nextCursor = screen.nextCursor, loadAvatar = loadNotificationAvatar, loadReactions = loadNotificationReactions,
@@ -784,7 +787,7 @@ private fun RenderAndroidScreen(
                 }
                 ProgressStrip(screen.loading && screen.online && !screen.loadFailed, colors.accent)
                 TimelineWithInput(listOf(screen.root) + screen.replies, screen.input, colors, dispatch,
-                    posts = true, canResize = false, hideComposer = screen.root.readOnlyPost)
+                    noticeReads = screen.noticeReads.takeIf { foreground }, posts = true, canResize = false, hideComposer = screen.root.readOnlyPost)
             }
             is AndroidScreen.EditEntry -> {
                 PageHeader(androidLabel("messages.edit", "編集"), colors, onBack = back)
@@ -821,6 +824,7 @@ private fun RenderAndroidScreen(
                 }
                 Timeline(screen.posts, colors, Modifier.weight(1f), dispatch, posts = true, showReplyContext = true,
                     loadOlder = if (screen.loadOlder) { { dispatch(AndroidUiAction.LoadOlderPosts) } } else null,
+                    noticeReads = screen.noticeReads.takeIf { foreground },
                     onViewport = { ids, atTop -> dispatch(AndroidUiAction.ProfileViewport(ids, atTop)) },
                     footer = if (screen.loadingOlder || screen.olderError && screen.online) {
                         {
@@ -974,6 +978,7 @@ fun HomePage(
         Box(Modifier.fillMaxSize().nestedScroll(newerScroll)) {
             Timeline(
                 screen.posts, colors, Modifier.fillMaxSize(), dispatch, posts = true, showReplyContext = true,
+                noticeReads = screen.noticeReads.takeIf { screen.newNoteCount == 0 },
                 topContentPadding = headerHeight,
                 headerOverlayHeight = if (headerVisible) headerHeight else 0.dp,
                 loadOlder = if (screen.loadOlder) { { dispatch(AndroidUiAction.LoadOlderPosts) } } else null,
@@ -2038,7 +2043,7 @@ private fun Timeline(
         // The return-to-latest button overlays the bottom of unread history.
         val bottom = layout.viewportEndOffset - layout.afterContentPadding
         for (item in visibleItems) {
-            val entry = entries.getOrNull(item.index) ?: continue
+            val entry = entries.getOrNull(item.index - (if (header == null) 0 else 1)) ?: continue
             if (entry.entryKey != item.key || entry.notice != null || entry.delivery != null || item.size <= 0 ||
                 bottom <= top || minOf(bottom, item.offset + item.size) - maxOf(top, item.offset) < minOf(item.size, bottom - top)) continue
             for (id in noticeReads.byMessage[entry.id].orEmpty()) key(entry.id, id) {
