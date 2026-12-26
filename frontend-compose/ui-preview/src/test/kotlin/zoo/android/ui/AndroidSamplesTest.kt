@@ -308,13 +308,14 @@ class AndroidSamplesTest {
             Canvas(this).drawText("★", 24f, 38f, paint)
         }.asImageBitmap()
         val illustratedPost = homePosts.first().copy(
-            repostedBy = "みずき", reposterAvatar = "fixture-avatar",
+            repostedBy = "みずき", reposterAvatar = "fixture-avatar", canQuoteRenote = true,
             postAuthor = zoo.obj("id" to "haru"),
-            quote = TimelineQuote("https://example.test/notes/42", null, "なぎ", "チケットは当日も受付で購入できます。", emptyList(), handle = "@nagi@example.test",
-                postAuthor = zoo.obj("id" to "nagi")),
+            quote = TimelineQuote("https://example.test/notes/42", "https://example.test/notes/42", "なぎ", "チケットは当日も受付で購入できます。", emptyList(), handle = "@nagi@example.test",
+                postAuthor = zoo.obj("id" to "nagi"), dateTime = "11/21 11:45"),
             media = listOf(TimelineMedia("post-image", "投稿画像", TimelineMediaKind.Image, imageAspectRatio = 16f / 9f),
                 TimelineMedia("post-video", "投稿動画", TimelineMediaKind.Video, sensitive = true)),
         )
+        val embeddedPost = illustratedPost.copy(media = emptyList(), body = "会場からのお知らせです。")
         val illustratedMessage = posts.first().copy(media = listOf(
             TimelineMedia("channel-image", "添付画像", TimelineMediaKind.Image, attachmentId = "channel-image"),
             TimelineMedia("channel-video", "添付動画", TimelineMediaKind.Video, attachmentId = "channel-video"),
@@ -366,7 +367,9 @@ class AndroidSamplesTest {
         val gallery = galleryMap()
         val cases = listOf(
             "quote-renote" to AndroidScreen.NewPost(InputState("当日が楽しみです。"), emptyList(), false, "unlisted",
-                quoting = illustratedPost),
+                quoting = illustratedPost.copy(postHeader = illustratedPost.postHeader?.copy(audience = PostAudience.Unlisted))),
+            "quote-sensitive" to AndroidScreen.NewPost(InputState(), emptyList(), false, "public",
+                quoting = illustratedPost.copy(body = "", media = illustratedPost.media.filter { it.sensitive })),
             "sending-home" to AndroidScreen.Home(listOf(homePosts.first().copy(
                 id = "pending", entryKey = "pending", body = "次の展示も楽しみです。", delivery = EntryDelivery.Sending,
                 canReact = false, canRepost = false,
@@ -384,7 +387,7 @@ class AndroidSamplesTest {
                 operationStatus = mapOf(EntryOperation.React to EntryOperationStatus.Offline)))),
             "repost-pending" to AndroidScreen.Home(listOf(illustratedPost.copy(media = emptyList(), quote = null,
                 operationStatus = mapOf(EntryOperation.Repost to EntryOperationStatus.Sending)))),
-            "embedded-post" to AndroidScreen.Home(listOf(illustratedPost.copy(media = emptyList(), body = "会場からのお知らせです。"))),
+            "embedded-post" to AndroidScreen.Home(listOf(embeddedPost)),
             "shared-post-link" to conversation.copy(entries = listOf(posts.first().copy(body = "昨日のお知らせです。", postLinks = listOf("https://zli.chat/home/posts/42" to "42")))),
             "article-preview" to conversation.copy(entries = listOf(posts.first().copy(body = "当日の行き方はこちらです。",
                 link = "https://gallery.example/access", linkCard = EntryCard("展示会場へのアクセスと開場時間",
@@ -394,6 +397,9 @@ class AndroidSamplesTest {
             "channel-rich" to conversation.copy(entries = listOf(richMessage), input = InputState()),
             "home" to AndroidScreen.Home(homePosts),
             "home-media" to AndroidScreen.Home(listOf(illustratedPost)),
+            "quote-unavailable" to AndroidScreen.Home(homePosts.take(2).mapIndexed { index, post ->
+                post.copy(quote = TimelineQuote("https://example.test/notes/$index", null, "", "", emptyList(), local = index == 0))
+            }),
             "channel-media" to conversation.copy(entries = listOf(illustratedMessage), input = InputState()),
             "channels" to channels,
             "notifications" to inbox,
@@ -536,10 +542,19 @@ class AndroidSamplesTest {
             for (night in listOf(false, true)) {
                 ui.runOnIdle { screen = example; dark = night }
                 ui.waitForIdle()
+                if (name == "quote-sensitive") {
+                    ui.onNodeWithText("センシティブな内容を含む").assertIsDisplayed()
+                    ui.onNodeWithContentDescription("引用元を外す").performClick()
+                    ui.runOnIdle { assertEquals(AndroidUiAction.RemoveQuote, actions.last()) }
+                }
                 if (name == "quote-renote") {
                     val quote = ui.onNodeWithTag("composer-quote").getUnclippedBoundsInRoot()
                     val toolbar = ui.onNodeWithTag("post-actions").getUnclippedBoundsInRoot()
                     assertEquals(12.dp, toolbar.top - quote.bottom)
+                    ui.onNodeWithContentDescription("公開範囲：ホーム").performClick()
+                    ui.onNodeWithText("パブリック").assertDoesNotExist()
+                    ui.onNodeWithText("フォロワー").performClick()
+                    ui.runOnIdle { assertEquals(AndroidUiAction.SelectPostVisibility("followers"), actions.last()) }
                 }
                 if (name == "post-attachment-retry" || name == "chat-attachment-retry") {
                     fun target(label: String) = ui.onNodeWithContentDescription("展示.png" + label)
@@ -614,11 +629,22 @@ class AndroidSamplesTest {
                     ui.onNodeWithText("みずき ほか1人").assertIsDisplayed()
                     ui.onAllNodesWithContentDescription("未読", useUnmergedTree = true).assertCountEquals(2)
                 }
+                if (name == "quote-unavailable") {
+                    ui.onAllNodesWithText("引用元の投稿を表示できません").assertCountEquals(2)
+                    ui.onNodeWithText("引用元を開く").performClick()
+                    ui.runOnIdle {
+                        val action = actions.last() as AndroidUiAction.ActOnEntry
+                        assertEquals(EntryOperation.Quote, action.operation)
+                        assertEquals(homePosts[1].id, action.item.id)
+                    }
+                }
                 if (name == "home-media") {
                     val repost = ui.onNodeWithText("みずきさんがリノート", useUnmergedTree = true)
                         .assertIsDisplayed().getUnclippedBoundsInRoot()
                     val author = ui.onNodeWithText("@haru", useUnmergedTree = true).getUnclippedBoundsInRoot()
                     check(repost.left < author.left && repost.bottom <= author.top)
+                    ui.onNodeWithText("11/21 11:45").performClick()
+                    ui.runOnIdle { assertEquals(AndroidUiAction.ActOnEntry(illustratedPost, EntryOperation.Quote), actions.last()) }
                     ui.onNodeWithText("なぎ").assertIsDisplayed().performClick()
                     ui.onNodeWithContentDescription("投稿画像").assertIsDisplayed()
                 }
@@ -745,6 +771,14 @@ class AndroidSamplesTest {
                     ui.onNodeWithTag("call-avatar").assertWidthIsEqualTo(88.dp).assertHeightIsEqualTo(88.dp)
                 }
                 capture("$name-${if (night) "dark" else "light"}")
+                if (name == "embedded-post") {
+                    ui.onNodeWithContentDescription("リノート").assertIsDisplayed().performClick()
+                    ui.onNodeWithText("引用リノート").assertIsDisplayed()
+                    capture("renote-menu-${if (night) "dark" else "light"}", withSheet = true)
+                    val operation = if (night) EntryOperation.Repost else EntryOperation.QuoteRenote
+                    ui.onNodeWithText(if (night) "リノート" else "引用リノート").performClick()
+                    ui.runOnIdle { assertEquals(AndroidUiAction.ActOnEntry(embeddedPost, operation), actions.last()) }
+                }
             }
         }
         for (night in listOf(false, true)) {
