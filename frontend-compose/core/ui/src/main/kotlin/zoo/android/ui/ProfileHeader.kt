@@ -36,7 +36,11 @@ internal fun ProfileHeader(profile: AndroidScreen.Profile, colors: AndroidColors
                 Text(handle, color = colors.secondary, fontSize = 14.sp)
             }
             if (profile.bio.isNotBlank()) {
-                Box(Modifier.padding(top = 10.dp)) {
+                if (profile.remoteHost == null) {
+                    val bio = rememberFormattedText(profile.bio, colors.link)
+                    Text(rememberEntryCodeHighlighting(bio, colors), Modifier.padding(top = 10.dp).entryTextSemantics(bio),
+                        color = colors.foreground, fontSize = 15.sp, lineHeight = 22.sp)
+                } else Box(Modifier.padding(top = 10.dp)) {
                     EntryBody(profile.bio, colors.foreground, 15.sp, profile.nameEmojis, lineHeight = 22.sp,
                         mentionColors = colors, remoteHost = profile.remoteHost, appLinks = false)
                 }

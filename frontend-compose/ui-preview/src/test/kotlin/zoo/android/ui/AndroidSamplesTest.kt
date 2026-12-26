@@ -476,7 +476,7 @@ class AndroidSamplesTest {
                 attached = listOf(RecentPhoto("poster", "展示.png", true))),
             "chat-attachment-retry" to conversation.copy(input = InputState("写真を共有します",
                 files = listOf("poster" to "展示.png"), thumbnails = mapOf("poster" to gallery), failedFiles = setOf("poster"))),
-            "profile-follow-pending" to AndroidScreen.Profile("はる", "", emptyList(), FollowState.Follow, followBusy = true),
+            "profile-follow-pending" to AndroidScreen.Profile("はる", "@mizuki", emptyList(), FollowState.Follow, followBusy = true),
 
             "bubble" to AndroidScreen.Bubble(posts.take(2), InputState(live = true), listOf("はる", "ゆい")),
             "settings" to AndroidScreen.Settings(settings),
@@ -793,6 +793,9 @@ class AndroidSamplesTest {
                 if (name == "search-prompt") {
                     ui.onNodeWithText("メッセージとファイルを検索").assertIsDisplayed()
                     ui.onAllNodesWithText("さらに古い結果を検索").assertCountEquals(0)
+                }
+                if (name == "profile-follow-pending") {
+                    ui.onNodeWithText("@mizuki", useUnmergedTree = true).assertIsDisplayed()
                 }
                 if (name == "profile") {
                     ui.onNodeWithText("@haru@social.example").assertIsDisplayed()
