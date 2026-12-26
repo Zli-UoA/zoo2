@@ -266,6 +266,21 @@ class RestoredSendReconnectTest {
         }
     }
 
+    @Test fun retryAfterDirectShareTimeoutRequiresCurrentMembership() = runTest {
+        val rooms = kotlinx.coroutines.flow.MutableStateFlow<List<Row>?>(listOf(room))
+        val members = kotlinx.coroutines.flow.MutableStateFlow<List<Row>?>(null)
+        val share = IncomingShare("共有", emptyList())
+        withState(recordingEngine(mutableListOf())) { _, state ->
+            assertNotNull(state.receiveShare(share, "room", { true }, rooms, members))
+            members.value = emptyList()
+            assertNotNull(state.receiveShare(share, "room", rooms = rooms, membership = members))
+            assertEquals("", state.draftText("room"))
+            members.value = listOf(obj("channel_id" to "room", "user_id" to "me"))
+            assertNull(state.receiveShare(share, "room", rooms = rooms, membership = members))
+            assertEquals("共有", state.draftText("room"))
+        }
+    }
+
     @Test fun revokedDirectShareDoesNotChangeTheDraftOrNavigate() = runTest {
         withState(recordingEngine(mutableListOf())) { _, state ->
             val share = IncomingShare("共有した本文", emptyList())

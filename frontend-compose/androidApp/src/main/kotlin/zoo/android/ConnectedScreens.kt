@@ -77,7 +77,6 @@ internal fun ConnectedScreens(
     incoming: IncomingShare? = null,
     finishShare: () -> Unit = {},
     shareList: ShareDestinationListState,
-    shareReceivedWithoutSession: Boolean = false,
     cachedShareDestinations: List<ChannelSection> = emptyList(),
     pendingDestination: PendingShareDestination? = null,
     consumeDestination: () -> Unit = {},
@@ -201,7 +200,7 @@ internal fun ConnectedScreens(
         val destinations = if (showingCachedDestinations) cachedShareDestinations
             else state.channelSections(channels, usersById, memberships)
         HandleIncomingShare(session, state, incoming, destinations, env.locale, env.dark, shareList,
-            pendingDestination, consumeDestination, shareReceivedWithoutSession, finishShare)
+            pendingDestination, consumeDestination, finishShare)
     }
 
     val mentionProfiles = remember(session.accountProfiles) {

@@ -165,13 +165,13 @@ internal class ConnectedScreenState(
     private val encryptedFileKeys = mutableSetOf<String>()
 
     suspend fun receiveShare(
-        share: IncomingShare, channelId: String?, verifyDestination: Boolean,
+        share: IncomingShare, channelId: String?,
         directValid: (() -> Boolean)? = null,
+        rooms: kotlinx.coroutines.flow.StateFlow<List<Row>?> = app.repo.channels.connectionRows,
+        membership: kotlinx.coroutines.flow.StateFlow<List<Row>?> = app.repo.members.connectionRows,
     ): String? {
-        if (!verifyDestination || channelId == null) return receiveShare(share, channelId, confirmed = null)
+        if (channelId == null) return receiveShare(share, channelId, confirmed = null)
         // A Direct Share shortcut can outlive the previous connection and its membership snapshot.
-        val rooms = if (directValid == null) app.repo.channels.synchronizedRows else app.repo.channels.connectionRows
-        val membership = if (directValid == null) app.repo.members.synchronizedRows else app.repo.members.connectionRows
         val (channels, members) = withTimeoutOrNull(10_000) {
             combine(rooms, membership, ::Pair).first { (channels, members) -> channels != null && members != null }
         } ?: return app.t("android.share.destinationUnverified")
@@ -180,9 +180,9 @@ internal class ConnectedScreenState(
             return app.t("android.share.destinationUnavailable")
         }
         return receiveShare(share, channelId, channel) {
-            directValid == null || (directValid() &&
+            directValid?.invoke() != false &&
                 rooms.value?.firstOrNull { it.text("id") == channelId } == channel &&
-                shareChannelAvailable(channel, membership.value.orEmpty(), app.config.userId))
+                shareChannelAvailable(channel, membership.value.orEmpty(), app.config.userId)
         }
     }
 

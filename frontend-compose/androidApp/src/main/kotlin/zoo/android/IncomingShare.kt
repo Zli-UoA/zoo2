@@ -174,7 +174,7 @@ internal fun HandleIncomingShare(
     session: Session, state: ConnectedScreenState, incoming: IncomingShare, destinations: List<ChannelSection>,
     language: String?, dark: Boolean, shareList: ShareDestinationListState,
     pendingDestination: PendingShareDestination?, consumeDestination: () -> Unit,
-    shareReceivedWithoutSession: Boolean, finishShare: () -> Unit,
+    finishShare: () -> Unit,
 ) {
     val context = LocalContext.current.applicationContext
     val scope = rememberCoroutineScope()
@@ -183,10 +183,10 @@ internal fun HandleIncomingShare(
     var openingDirect by remember { mutableStateOf(direct != null) }
     var busy by remember { mutableStateOf(pendingDestination != null || openingDirect) }
     var error by remember { mutableStateOf<String?>(null) }
-    suspend fun openDraft(destination: String?, verify: Boolean, target: ConversationTarget? = null) {
+    suspend fun openDraft(destination: String?, target: ConversationTarget? = null) {
         try {
             val validate = target?.let { selected -> { selected.available(context, account) } }
-            error = state.receiveShare(incoming, destination, verify, validate)
+            error = state.receiveShare(incoming, destination, validate)
             if (error == null) finishShare()
         } catch (e: CancellationException) {
             throw e
@@ -198,12 +198,12 @@ internal fun HandleIncomingShare(
     }
     LaunchedEffect(Unit) {
         if (direct != null) {
-            openDraft(direct.channel, verify = true, target = direct)
+            openDraft(direct.channel, target = direct)
             openingDirect = false
         } else if (pendingDestination != null) {
             consumeDestination()
             if (pendingDestination.account == account) {
-                openDraft(pendingDestination.channelId, verify = true)
+                openDraft(pendingDestination.channelId)
             } else {
                 busy = false
             }
@@ -215,7 +215,7 @@ internal fun HandleIncomingShare(
                 busy = true
                 // Cache hydration clears loading before the first server snapshots arrive.
                 scope.launch {
-                    openDraft(destination, verify = shareReceivedWithoutSession || incoming.target != null)
+                    openDraft(destination)
                 }
             }
         }
