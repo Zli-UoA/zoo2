@@ -2,7 +2,7 @@ import Foundation
 import UIKit
 
 @MainActor
-protocol ChatClient: InboxClient, CallClient, TypingClient, GlobalSearchClient, AppInvokeClient {
+protocol ChatClient: InboxClient, HomeClient, CallClient, TypingClient, GlobalSearchClient, AppInvokeClient {
     var accountProfileURL: URL? { get }
     func publicProfile() async throws -> PublicProfile
     func updatePublicProfile(name: String, summary: String) async throws -> PublicProfile
@@ -23,6 +23,8 @@ protocol ChatClient: InboxClient, CallClient, TypingClient, GlobalSearchClient, 
     func channelPins(allowOfflineFallback: Bool) async throws -> ChannelPins
     func observeChannelPinChanges(receive: @MainActor () -> Void) async throws
     func setChannelPinned(id: String, pinned: Bool, expectedVersion: Int64) async throws -> ChannelPins
+    /// テーマトピック（チャンネルのカテゴリ）。オフラインのときは保存済みの一覧を返す。
+    func themeTopics() async throws -> ThemeTopicRegistry
     func members(channelID: String) async throws -> [ChannelMembership]
     func channelNotificationSettings(id: String) async throws -> ChannelNotificationSettings
     func setChannelNotificationSettings(id: String, level: ChannelNotificationLevel) async throws -> Envelope<ChannelNotificationSettings>
@@ -45,6 +47,8 @@ protocol ChatClient: InboxClient, CallClient, TypingClient, GlobalSearchClient, 
     func observeMessageFeed(channelID: String, request: MessageFeedRequest, receive: @MainActor (MessageFeedSnapshot) -> Void) async throws
     func cachedWorkspace() async throws -> CachedWorkspace?
     func cachedPeople() async throws -> [Person]?
+    /// 保存済みのテーマトピック。チャンネル一覧など他の控えがなくても読む。
+    func cachedThemeTopics() async throws -> ThemeTopicRegistry?
     func observeAttachments(channelID: String, receive: @MainActor ([MessageAttachment]?) -> Void) async throws
     func observeReactions(channelID: String, receive: @MainActor ([MessageReaction]?) -> Void) async throws
     func addReaction(messageID: String, emoji: String) async throws -> MessageReaction
@@ -81,6 +85,7 @@ struct CachedWorkspace: Sendable {
     let people: [Person]
     let readStates: [ChannelReadState]
     var pins: ChannelPins? = nil
+    var themeTopics: ThemeTopicRegistry? = nil
 }
 
 extension ChatClient {
@@ -120,6 +125,7 @@ extension ChatClient {
     func cachedDirectory() async throws -> [Person]? { nil }
     func cachedWorkspace() async throws -> CachedWorkspace? { nil }
     func cachedPeople() async throws -> [Person]? { nil }
+    func cachedThemeTopics() async throws -> ThemeTopicRegistry? { nil }
     func attachmentFile(_ attachment: MessageAttachment, channelID: String?) async throws -> AttachmentFile {
         try await AttachmentFile.write(attachmentData(attachment, channelID: channelID, reload: false),
                                        pathExtension: attachment.temporaryPathExtension)

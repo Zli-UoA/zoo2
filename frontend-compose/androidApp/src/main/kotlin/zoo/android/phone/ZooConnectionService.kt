@@ -38,6 +38,8 @@ internal interface ConnectionActions {
 
 internal class ZooConnection(private val actions: ConnectionActions, val id: String, incoming: Boolean) : Connection() {
     private var nativeMuted = false
+    var supportedAudioRoutes: Int = 0
+        private set
     init {
         connectionProperties = PROPERTY_SELF_MANAGED
         connectionCapabilities = CAPABILITY_MUTE
@@ -55,6 +57,7 @@ internal class ZooConnection(private val actions: ConnectionActions, val id: Str
     @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
     override fun onCallAudioStateChanged(state: CallAudioState) {
         if (actions.valid(id)) {
+            supportedAudioRoutes = state.supportedRouteMask
             val changed = state.isMuted.takeIf { it != nativeMuted }
             nativeMuted = state.isMuted
             actions.audio(id, state.route == CallAudioState.ROUTE_SPEAKER, changed)

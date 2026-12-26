@@ -20,10 +20,12 @@ export function ActivityPubProfileDetails({
   account,
   avatar,
   headingLevel = 2,
+  showHost = account.remote,
 }: {
   account: ProfileDetails;
   avatar: ReactNode;
   headingLevel?: 1 | 2;
+  showHost?: boolean;
 }) {
   const Heading = headingLevel === 1 ? "h1" : "h2";
   return (
@@ -37,16 +39,16 @@ export function ActivityPubProfileDetails({
               emojis={account.emojis}
             />
           </Heading>
-          <FederatedAccount
-            userName={account.user_name}
-            actorId={account.id}
-            remote={account.remote}
-          />
+          <FederatedAccount userName={account.user_name} actorId={account.id} remote={showHost} />
         </div>
       </div>
       {account.summary ? (
         <div className="mfm-body whitespace-pre-wrap break-words text-sm leading-relaxed [overflow-wrap:anywhere]">
-          <ActivityPubContent text={account.summary} emojis={account.emojis} />
+          <ActivityPubContent
+            text={account.summary}
+            remoteActor={account.remote ? account.id : undefined}
+            emojis={account.emojis}
+          />
         </div>
       ) : null}
     </>

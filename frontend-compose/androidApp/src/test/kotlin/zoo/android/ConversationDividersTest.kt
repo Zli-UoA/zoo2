@@ -8,11 +8,29 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import zoo.android.ui.EntryDelivery
 import zoo.android.ui.TimelineItem
+import zoo.android.ui.unreadPositionPending
 import zoo.ChannelReadPosition
 import zoo.PageState
 import zoo.timestampMillis
 
 class ConversationDividersTest {
+    @Test
+    fun readStateArrivingBeforeTheLatestPageDoesNotSettleTheVisit() {
+        assertTrue(unreadPositionPending(online = true, positioned = false,
+            latestPageReady = false, awaitingReadPosition = false))
+        assertFalse(unreadPositionPending(online = false, positioned = false,
+            latestPageReady = false, awaitingReadPosition = false))
+    }
+
+    @Test
+    fun theNewReadBoundaryFindsTheFirstUnreadRow() {
+        val position = ChannelReadPosition(checkNotNull(timestampMillis("2026-11-01T15:00:00Z")), true)
+        assertEquals("unread", firstUnreadRow(sequenceOf(
+            zoo.obj("id" to "read", "user_id" to "peer", "created_at" to "2026-11-01T15:00:00Z"),
+            zoo.obj("id" to "unread", "user_id" to "peer", "created_at" to "2026-11-01T15:01:00Z"),
+        ), position, "me"))
+    }
+
     @Test
     fun unreadStartRequiresCoverageOfTheReadBoundaryOrTheBeginningOfHistory() {
         val timestamp = "2026-11-01T15:00:00Z"

@@ -23,7 +23,7 @@ internal class AndroidLoginStore(
         AndroidLoginKeys::delete,
     )
 
-    // All instances belong to the main app process. A new Activity/login supersedes
+    // All instances belong to the main app process. A new login supersedes
     // the old writer, including a refresh finishing in a NonCancellable context.
     private companion object {
         val lock = Any()

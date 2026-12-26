@@ -10,9 +10,9 @@ import android.graphics.drawable.Icon
 import android.net.Uri
 import android.os.Build
 import java.util.UUID
-import works.zli.zoo.R
 import zoo.android.MainActivity
 import zoo.android.PushBinding
+import zoo.android.zooNotification
 import zoo.android.notificationsAllowed
 
 internal const val DM_PUSH_OPEN_ACTION = "zoo.phone.PUSH_OPEN"
@@ -85,15 +85,13 @@ private fun showBoundDmCallPush(context: Context, store: PushBinding, user: Stri
         phoneLabel(context, "sip.answer", "Answer"), pending).build()
     val dismissAction = Notification.Action.Builder(null as Icon?,
         phoneLabel(context, "common.close", "Close"), dismiss).build()
-    val builder = Notification.Builder(context, INCOMING_CHANNEL)
-        .setSmallIcon(R.drawable.ic_notification)
+    val builder = zooNotification(context, INCOMING_CHANNEL)
         .setContentTitle(label)
         .setContentIntent(open)
         .setCategory(Notification.CATEGORY_CALL)
         .setTimeoutAfter(timeout).setOnlyAlertOnce(true)
         .setVisibility(Notification.VISIBILITY_PRIVATE)
-        .setPublicVersion(Notification.Builder(context, INCOMING_CHANNEL)
-            .setSmallIcon(R.drawable.ic_notification).setContentTitle("Zoo")
+        .setPublicVersion(zooNotification(context, INCOMING_CHANNEL).setContentTitle("Zoo")
             .setContentText(phoneLabel(context, "sip.status.incoming", "Incoming call")).build())
     incomingPresentation(context, builder, tag, id, pending, dismiss, dismissAction.title.toString(), timeout,
         callerName = label)

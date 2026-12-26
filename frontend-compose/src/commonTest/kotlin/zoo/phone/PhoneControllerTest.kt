@@ -23,6 +23,9 @@ class PhoneControllerTest {
         val heartbeatSentAt = mutableListOf<Long>()
         val requests = mutableListOf<String>()
         val commands = mutableListOf<String>()
+        var muteGate: CompletableDeferred<Unit>? = null
+        var muteTimeout = false
+        var muteStatusGate: CompletableDeferred<Unit>? = null
         val failingCommands = mutableSetOf<String>()
         /** 応答しないまま残るコマンド（待ち時間を過ぎる）。 */
         val hangingCommands = mutableSetOf<String>()
@@ -103,6 +106,7 @@ class PhoneControllerTest {
         }, stream = { _, _, callback -> streamEvent = callback; if (streamTimeout) withTimeout(1) { awaitCancellation() } else awaitCancellation() }, phoneStream = { _, callback -> phoneEvent = callback; callback("registered", obj()); if (phoneStreamTimeout) withTimeout(1) { awaitCancellation() } else awaitCancellation() }, media = { kind, callback ->
             events[kind] = callback
             object : PhoneMedia {
+                private var muted = false
                 override suspend fun command(method: String, payload: Row) {
                     commands.add(method); payloads.add(payload)
                     if (method in failingCommands) error("$method failed")
@@ -111,6 +115,14 @@ class PhoneControllerTest {
                     if (method == "video.camera" && payload.flag("on")) cameraStartGate?.let { it.await(); if (!cameraStartLateSuccess) error("camera request cancelled") }
                     if (method == "video.camera" && !payload.flag("on")) cameraStopGate?.await()
                     if (method == "video.camera" && !payload.flag("on") && cameraStopFails) error("camera stop failed")
+                    if (method == "mute") {
+                        muteGate?.await()
+                        muted = payload.flag("muted")
+                        if (muteTimeout) withTimeout(15_000) { awaitCancellation() }
+                    }
+                    if (method == "mute.status") muteStatusGate?.await()
+                    if (method == "rtc.start") muted = payload.flag("muted")
+                    if (method in listOf("rtc.start", "mute", "mute.status")) callback("mute_state", obj("muted" to muted))
                     if (kind == "sip" && method == "rtc.start" && payload["room_state"]?.jsonObject?.text("offerer_session_id") == payload.text("session_id")) callback("signal", obj("signal" to obj("type" to "offer", "sdp" to "v=0")))
                     if (kind == "sip" && method == "rtc.event" && payload["data"]?.jsonObject?.get("signal")?.jsonObject?.text("type") == "offer") callback("signal", obj("signal" to obj("type" to "answer", "sdp" to "v=0")))
                 }
@@ -760,11 +772,14 @@ class PhoneControllerTest {
         assertEquals("incoming:channel", f.native.last())
         assertEquals("Bob · #General", f.controller.call?.presentationLabel)
         assertNull(f.streamEvent)
-        f.pendingAccept = CompletableDeferred(obj("ok" to true, "channel_id" to "general"))
+        f.pendingAccept = CompletableDeferred()
         f.controller.answer()
         runCurrent()
         assertTrue("POST /api/call-invites/invite/accept" in f.requests)
-        assertNotNull(f.streamEvent)
+        f.controller.mute(true)
+        f.pendingAccept!!.complete(obj("ok" to true, "channel_id" to "general")); runCurrent()
+        f.streamEvent!!("room_state", roomWith("id-2")); runCurrent()
+        assertEquals(true, f.controller.call?.muted)
         assertEquals("General", f.controller.call?.label)
         f.controller.close()
     }
@@ -838,11 +853,12 @@ class PhoneControllerTest {
         f.permission = true
         f.pendingAccept = CompletableDeferred(); f.controller.answer(); runCurrent()
         f.controller.invites(emptyList(), "alice", 1893456000100)
+        f.controller.mute(true)
         assertNotNull(f.controller.call)
         f.pendingAccept!!.complete(obj("ok" to true, "channel_id" to "dm")); runCurrent()
         assertEquals("connecting", f.controller.call?.status); assertNotNull(f.streamEvent)
         f.streamEvent!!("room_state", obj("ice_servers" to JsonArray(emptyList()))); runCurrent()
-        assertTrue("rtc.start" in f.commands)
+        assertTrue(f.payloads[f.commands.indexOf("rtc.start")].flag("muted"))
         f.events.getValue("dm")("connected", obj()); assertEquals("active", f.controller.call?.status)
         f.controller.close(); runCurrent(); assertNull(f.controller.call); assertTrue("dm" in f.closed)
     }
@@ -939,6 +955,88 @@ class PhoneControllerTest {
             assertFalse(f.requests.any { it.endsWith("/accept") })
             f.controller.close()
         }
+    }
+
+    @Test fun outgoingDmKeepsAudioControlsFromBeforeMediaStartsThroughConnect() = runTest {
+        val f = Fixture(backgroundScope)
+        f.pendingAudio = CompletableDeferred()
+        f.controller.callDm("dm", "Bob"); runCurrent()
+        assertEquals("dialing", f.controller.call?.status)
+        f.controller.mute()
+        f.controller.speaker()
+        assertEquals("speaker:true", f.native.last())
+        f.controller.audioRoute(true) // Telecom confirms the new route.
+        f.pendingAudio!!.complete(Unit); runCurrent()
+        f.streamEvent!!("room_state", roomWith("id-2", "bob")); runCurrent()
+        assertTrue(f.payloads[f.commands.indexOf("rtc.start")].flag("muted"))
+        assertEquals(true, f.bodies["/api/channels/dm/call/state"]?.flag("is_muted"))
+        f.events.getValue("dm")("connected", obj())
+        val call = assertNotNull(f.controller.call)
+        assertEquals("active", call.status)
+        assertTrue(call.muted)
+        assertTrue(call.speaker)
+        assertNotNull(call.connectedAt)
+        f.controller.close()
+    }
+
+    @Test fun outgoingSipChangesMuteOnTheMediaBeforeTheCalleeAnswers() = runTest {
+        val f = Fixture(backgroundScope)
+        f.controller.refresh(); runCurrent()
+        f.controller.connectSip("home"); runCurrent()
+        val ringing = CompletableDeferred<Unit>()
+        f.pendingPhoneCall = ringing
+        f.controller.dialSip("123"); runCurrent()
+        assertEquals("dialing", f.controller.call?.status)
+        f.controller.mute(); runCurrent()
+        assertTrue(f.payloads[f.commands.lastIndexOf("mute")].flag("muted"))
+        f.events.getValue("sip")("connected", obj())
+        assertEquals("dialing", f.controller.call?.status)
+        ringing.complete(Unit); runCurrent()
+        assertEquals("active", f.controller.call?.status)
+        assertEquals(true, f.controller.call?.muted)
+        f.controller.close()
+    }
+
+    @Test fun delayedMuteStaysPendingAndTimeoutQueriesTheActualTrack() = runTest {
+        val f = Fixture(backgroundScope)
+        f.controller.callDm("dm", "Bob"); runCurrent()
+        f.streamEvent!!("room_state", roomWith("id-2", "bob")); runCurrent()
+        val apply = CompletableDeferred<Unit>()
+        val query = CompletableDeferred<Unit>()
+        f.muteGate = apply
+        f.muteStatusGate = query
+        f.muteTimeout = true
+        f.controller.mute(true); runCurrent()
+        assertEquals(true, f.controller.call?.muteRequested)
+        assertEquals(false, f.controller.call?.muted)
+        apply.complete(Unit); runCurrent()
+        advanceTimeBy(15_001); runCurrent()
+        assertEquals("mute.status", f.commands.last())
+        assertEquals(true, f.controller.call?.muteUnconfirmed)
+        query.complete(Unit); runCurrent()
+        assertEquals(true, f.controller.call?.muted)
+        assertNull(f.controller.call?.muteRequested)
+        assertEquals(false, f.controller.call?.muteUnconfirmed)
+        f.controller.close()
+    }
+
+    @Test fun failedUnmuteAfterLeavingFullscreenKeepsTheConfirmedMute() = runTest {
+        val f = Fixture(backgroundScope)
+        f.controller.callDm("dm", "Bob"); runCurrent()
+        f.streamEvent!!("room_state", roomWith("id-2", "bob")); runCurrent()
+        f.controller.mute(true); runCurrent()
+        f.events.getValue("dm")("video_fullscreen", obj("on" to true))
+        f.controller.exitVideoFullscreen(); runCurrent()
+        f.failingCommands += "mute"
+        f.controller.mute(false); runCurrent()
+        assertFalse(f.controller.videoFullscreen)
+        assertEquals(true, f.controller.call?.muted)
+        assertEquals(true, f.controller.call?.muteFailed)
+        f.controller.hangup(); runCurrent()
+        f.controller.callDm("dm", "Bob"); runCurrent()
+        assertEquals(false, f.controller.call?.muted)
+        assertNull(f.controller.call?.muteRequested)
+        f.controller.close()
     }
 
     @Test fun waitingForVideoQualityDoesNotBlockMute() = runTest {

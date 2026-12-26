@@ -1,9 +1,9 @@
 package zoo.android
 
+import android.graphics.BitmapFactory
 import android.widget.MediaController
 import android.widget.VideoView
 import androidx.compose.foundation.layout.*
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -14,6 +14,8 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.compose.LifecycleResumeEffect
+import zoo.isPublicPreviewAddress
 import java.io.File
 import java.io.IOException
 import java.net.InetAddress
@@ -38,9 +40,6 @@ import zoo.DecodedImageCache
 import zoo.endpoint
 import zoo.Session
 import zoo.android.ui.*
-
-internal suspend fun timelineMediaUrl(session: Session, media: TimelineMedia): String =
-    media.url ?: session.attachmentLinks.get(requireNotNull(media.attachmentId))
 
 internal fun cachedTimelineImage(session: Session, media: TimelineMedia): ImageBitmap? {
     val thumbnail = media.thumbnailUrl.takeIf { media.useThumbnail }
@@ -204,6 +203,47 @@ internal suspend fun timelineImage(
     }
 }
 
+internal fun requestTimelineImageExport(
+    session: Session, attachments: AndroidPlatform.Attachments, item: TimelineMedia, action: ImageExport, allowed: () -> Boolean,
+) {
+    session.run("image-export:$action:${item.key}") {
+        exportTimelineImage(session, attachments, item, action, allowed)
+    }
+}
+
+// 表示と同じキャッシュキーで画像本体を取り出す。署名付き URL を共有先に渡さない。
+internal suspend fun exportTimelineImage(
+    session: Session, attachments: AndroidPlatform.Attachments, item: TimelineMedia, action: ImageExport, allowed: () -> Boolean,
+) {
+    try {
+        val id = item.attachmentId
+        fun canExport() = allowed() && id?.let(session.attachmentLinks::isDenied) != true
+        check(canExport())
+        val url = item.previewUrl ?: item.url
+        val bytes = if (url != null) session.image(url) else {
+            val link = session.attachmentLinks.get(requireNotNull(id), force = true)
+            session.image(link, signedAttachment = true, cacheKey = "$id:original")
+        }
+        val type = withContext(Dispatchers.IO) {
+            val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+            require(options.outWidth > 0 && options.outHeight > 0)
+            requireNotNull(options.outMimeType).also { require(it.startsWith("image/")) }
+        }
+        val extension = android.webkit.MimeTypeMap.getSingleton().getExtensionFromMimeType(type)
+        val name = item.name.substringBeforeLast('.').ifBlank { "image" } + (extension?.let { ".$it" } ?: "")
+        check(canExport())
+        when (action) {
+            ImageExport.Save -> attachments.saveToDownloads(bytes, name, type)
+            ImageExport.Share -> attachments.shareFile(bytes, name, type)
+        }
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        attachments.toast(session.t("attachments.downloadError"))
+    }
+}
+
 private fun Exception.isTemporaryImageFailure(): Boolean = when (this) {
     is ApiException -> status == 429 || status in 500..599
     is ImageHttpFailure -> status == 429 || status in 500..599
@@ -211,28 +251,106 @@ private fun Exception.isTemporaryImageFailure(): Boolean = when (this) {
     else -> false
 }
 
+// Activity の再作成では表示中の動画を消さず、プロセスの初回だけ前回の残りを回収する。
+internal class VideoPreviewFiles {
+    private var initialized = false
+
+    @Synchronized
+    fun directory(cacheDir: File): File {
+        if (!initialized) {
+            clear(cacheDir)
+            initialized = true
+        }
+        return File(cacheDir, "video-preview").apply { mkdirs() }
+    }
+
+    @Synchronized
+    fun clear(cacheDir: File) {
+        File(cacheDir, "video-preview").listFiles()?.forEach { it.delete() }
+        // 旧版でキャッシュ直下に作った動画も対象にする。
+        cacheDir.listFiles()?.forEach {
+            if (it.name.startsWith("zoo-preview-") && it.name.endsWith(".video") && it.isFile) it.delete()
+        }
+    }
+}
+
+internal val videoPreviewFiles = VideoPreviewFiles()
+
+/** ファイルは閲覧中だけ所有する。VideoView は復帰ごとに作り直す。 */
+internal class PreviewPlayback {
+    private var file: File? = null
+    private var player: VideoView? = null
+    private var position = 0
+    private var play = true
+
+    suspend fun open(resolve: suspend () -> String, download: suspend (String) -> File): File {
+        // ファイルが手元にあっても、添付の閲覧権限を確かめるまで再生に渡さない。
+        val url = try {
+            resolve()
+        } catch (failure: ApiException) {
+            if (failure.status in setOf(401, 403, 404, 410)) close()
+            throw failure
+        }
+        return file?.takeIf { it.isFile } ?: download(url).also { file = it }
+    }
+
+    fun prepared(view: VideoView) {
+        player = view
+        if (position > 0) view.seekTo(position)
+        if (play) view.start()
+    }
+
+    fun pause() {
+        val view = player ?: return
+        position = view.currentPosition
+        play = view.isPlaying
+        view.pause()
+        player = null
+    }
+
+    fun close() {
+        player?.stopPlayback()
+        player = null
+        file?.delete()
+        file = null
+    }
+}
+
 @Composable
 internal fun TimelineVideoPreview(
     session: Session, media: TimelineMedia, colors: AndroidColors, dismiss: () -> Unit, openOriginal: () -> Unit,
 ) {
-    val context = LocalContext.current
-    var video by remember(media) { mutableStateOf<File?>(null) }
-    var failed by remember(session, media) { mutableStateOf(false) }
-    val cacheDir = context.cacheDir
-    DisposableEffect(media) { onDispose { video?.delete() } }
-    LaunchedEffect(session, media) {
+    val cacheDir = LocalContext.current.cacheDir
+    val playback = remember(session, media) { PreviewPlayback() }
+    DisposableEffect(playback) { onDispose { playback.close() } }
+    var foreground by remember(playback) { mutableStateOf<Any?>(null) }
+    LifecycleResumeEffect(playback) {
+        foreground = Any()
+        onPauseOrDispose {
+            // ON_STOP の再構成を待つと、Surface が先に破棄されて再生位置を読めなくなる。
+            foreground = null
+            playback.pause()
+        }
+    }
+    val visit = foreground ?: return
+    if (!session.env.visible) return
+    var video by remember(visit) { mutableStateOf<File?>(null) }
+    var failed by remember(visit) { mutableStateOf(false) }
+    LaunchedEffect(visit) {
         try {
-            video = downloadPreviewFile(timelineMediaUrl(session, media), cacheDir, ".video", MaxVideoBytes, ::supportedVideoContainer)
+            video = playback.open(resolve = {
+                media.attachmentId?.let { session.attachmentLinks.getAfterResume(it) } ?: requireNotNull(media.url)
+            }) { url -> downloadPreviewFile(url, videoPreviewFiles.directory(cacheDir), ".video", MaxVideoBytes, ::supportedVideoContainer) }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
             failed = true
         }
     }
-    AlertDialog(
+    ZooDialog(
+        colors,
         onDismissRequest = dismiss,
         title = { Text(media.name, color = colors.foreground) },
-        containerColor = colors.background,
         text = {
             Box(Modifier.fillMaxWidth().heightIn(min = 80.dp, max = 340.dp), contentAlignment = Alignment.Center) {
                 val file = video
@@ -245,12 +363,17 @@ internal fun TimelineVideoPreview(
                                 controls.setAnchorView(this)
                                 setMediaController(controls)
                                 setOnErrorListener { _, _, _ -> failed = true; true }
-                                setOnPreparedListener { start() }
+                                setOnPreparedListener {
+                                    if (foreground === visit && session.env.visible) playback.prepared(this)
+                                }
                                 setVideoPath(file.absolutePath)
                             }
                         },
                         modifier = Modifier.fillMaxWidth().height(220.dp),
-                        onRelease = { it.stopPlayback() },
+                        onRelease = {
+                            it.setOnPreparedListener(null)
+                            it.stopPlayback()
+                        },
                     )
                     else -> CircularProgressIndicator(color = colors.accent)
                 }
@@ -279,7 +402,7 @@ private val previewVideoClient = OkHttpClient.Builder()
     .dns(object : Dns {
         override fun lookup(hostname: String): List<InetAddress> {
             val addresses = Dns.SYSTEM.lookup(hostname)
-            if (addresses.isEmpty() || !addresses.all(::isPublicVideoAddress)) {
+            if (addresses.isEmpty() || !addresses.all(::isPublicPreviewAddress)) {
                 throw NonPublicPreviewDestination("Video host must resolve to public addresses")
             }
             return addresses
@@ -294,16 +417,6 @@ internal class NonPublicPreviewDestination(message: String) : UnknownHostExcepti
 
 internal fun Throwable.isNonPublicPreviewDestination(): Boolean =
     generateSequence(this) { it.cause }.any { it is NonPublicPreviewDestination }
-
-private fun isPublicVideoAddress(address: InetAddress): Boolean {
-    if (address.isAnyLocalAddress || address.isLoopbackAddress || address.isLinkLocalAddress ||
-        address.isSiteLocalAddress || address.isMulticastAddress) return false
-    val bytes = address.address
-    val first = bytes[0].toInt() and 255
-    val second = bytes[1].toInt() and 255
-    return if (bytes.size == 4) first != 0 && first < 224 && (first != 100 || second !in 64..127)
-    else first in 0x20..0x3f
-}
 
 /**
  * Download to an app-private bounded file so the platform player (or PDF renderer) never follows a remote redirect.

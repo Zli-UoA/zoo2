@@ -7,7 +7,7 @@ import { useSip } from "./SipProvider";
 import { SipPanelView } from "./SipPanelView";
 import { SipControls } from "./SipControls";
 
-export function SipPanel() {
+export function SipPanel({ sharedOnly = false }: { sharedOnly?: boolean }) {
   const sip = useSip();
   const { isAdmin, currentUserId } = useCurrentUser();
   const { data: users } = useAllUsers();
@@ -17,11 +17,12 @@ export function SipPanel() {
   useEffect(() => {
     if (!loaded) void refresh?.();
   }, [refresh, loaded, resetCount]);
-  if (!sip) return null;
+  if (!sip || (sharedOnly && !isAdmin)) return null;
   const c = sip.controller;
   return (
     <SipPanelView
       key={currentUserId}
+      sharedOnly={sharedOnly}
       directory={sip.directory}
       state={sip.state}
       loading={sip.loading}

@@ -9,6 +9,7 @@ struct WorkspaceView: View {
     @Binding var pendingZapURL: URL?
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @AppStorage(HomeVisibilityPreference.key) private var homeVisible = true
     @State private var zapLink: ZapLink?
     @State private var selectedPhotos: [PhotosPickerItem] = []
     @State private var messageActionSheet: MessageActionSheet?
@@ -30,10 +31,27 @@ struct WorkspaceView: View {
     var body: some View {
         Group {
             if horizontalSizeClass == .regular {
-                TabletWorkspaceView(workspace: workspace, session: session)
+                TabletWorkspaceView(workspace: workspace, session: session, homeCovered: zapLink != nil)
             } else {
                 compactTabs
             }
+        }
+        // 設定でホームを隠したら、開いていたホームから既定のタブへ移る。
+        .onChange(of: horizontalSizeClass, initial: true) { _, sizeClass in
+            workspace.compactNavigation = sizeClass != .regular
+        }
+        .onChange(of: homeVisible, initial: true) { _, visible in
+            if !visible, workspace.profileTab == .home {
+                // 設定の「ホームを表示」を切った画面のまま、チャンネルのタブへ移す。
+                let settings = workspace.profileSettingsShown
+                // チャンネルのタブに会話が積まれていると、一覧に重ねるプロフィールを出せないので一覧へ戻す。
+                workspace.channelPath = []
+                workspace.selectedTab = .channels
+                workspace.profileTab = .channels
+                workspace.profileSettingsShown = settings
+            }
+            if !visible, workspace.selectedTab == .home { workspace.selectedTab = .channels }
+            workspace.inbox.setFederationEnabled(visible)
         }
         .onChange(of: pendingZapURL, initial: true) { _, incoming in
             guard let url = incoming else { return }
@@ -158,6 +176,9 @@ struct WorkspaceView: View {
             if scenePhase == .active { await workspace.runPins() }
         }
         .task(id: scenePhase) {
+            if scenePhase == .active { await workspace.loadThemeTopics() }
+        }
+        .task(id: scenePhase) {
             if scenePhase == .active { await workspace.channelNotifications.run() }
         }
         .task(id: scenePhase) {
@@ -169,42 +190,86 @@ struct WorkspaceView: View {
         }
     }
 
+    /// iPhone のタブ。Android と同じく ホーム・チャンネル（DM を含む）・検索・通知 の順に並べ、
+    /// プロフィールは各タブの右上のアイコンから、そのタブの画面に重ねて開く。
     private var compactTabs: some View {
         TabView(selection: $workspace.selectedTab) {
-            Tab("チャンネル", systemImage: "number", value: WorkspaceTab.channels) {
-                chatStack(path: $workspace.channelPath, directMessages: false)
+            if homeVisible {
+                Tab("ホーム", systemImage: "house.fill", value: WorkspaceTab.home) {
+                    NavigationStack {
+                        HomeView(store: workspace.home, workspace: workspace,
+                                 // プロフィールを重ねている間は、裏のホームの購読と取得を止める。
+                                 isActive: workspace.selectedTab == .home && workspace.profileTab != .home && scenePhase == .active,
+                                 noticesCovered: zapLink != nil)
+                            .modifier(profileEntry(.home))
+                            .safeAreaInset(edge: .top, spacing: 0) { CallBanner(workspace: workspace) }
+                    }
+                }
             }
-            Tab("DM", systemImage: "bubble.left.and.bubble.right.fill", value: WorkspaceTab.directMessages) {
-                chatStack(path: $workspace.dmPath, directMessages: true)
+            Tab("チャンネル", systemImage: "number", value: WorkspaceTab.channels) {
+                NavigationStack(path: $workspace.channelPath) {
+                    ConversationDirectory(workspace: workspace, directMessages: false, includesDirectMessages: true)
+                        .modifier(profileEntry(.channels))
+                        .safeAreaInset(edge: .top, spacing: 0) { CallBanner(workspace: workspace) }
+                        .navigationDestination(for: ChatRoute.self) { route in
+                            ConversationDestination(workspace: workspace, route: route)
+                        }
+                }
+            }
+            Tab("検索", systemImage: "magnifyingglass", value: WorkspaceTab.search) {
+                NavigationStack {
+                    GlobalSearchContent(workspace: workspace, search: workspace.search) { item in
+                        Task { _ = await workspace.openSearchResultInTab(item.destination) }
+                    }
+                    .navigationTitle("検索")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .modifier(profileEntry(.search))
+                    .safeAreaInset(edge: .top, spacing: 0) { CallBanner(workspace: workspace) }
+                }
             }
             Tab("通知", systemImage: "bell.fill", value: WorkspaceTab.notifications) {
                 NavigationStack {
                     InboxView(store: workspace.inbox, workspace: workspace,
-                              isActive: workspace.selectedTab == .notifications && scenePhase == .active,
+                              isActive: workspace.selectedTab == .notifications && workspace.profileTab != .notifications
+                                  && scenePhase == .active,
                               openChat: workspace.openInboxMessage)
+                        .modifier(profileEntry(.notifications))
                         .safeAreaInset(edge: .top, spacing: 0) { CallBanner(workspace: workspace) }
                 }
             }
             .badge(workspace.inbox.unreadCount)
-            Tab("検索", systemImage: "magnifyingglass", value: WorkspaceTab.search) {
-                GlobalSearchScreen(workspace: workspace)
-            }
-            Tab("プロフィール", systemImage: "person.crop.circle.fill", value: WorkspaceTab.profile) {
-                NavigationStack(path: $workspace.profilePath) {
-                    ProfileView(workspace: workspace, session: session)
-                        .safeAreaInset(edge: .top, spacing: 0) { CallBanner(workspace: workspace) }
-                }
-            }
         }
     }
 
-    private func chatStack(path: Binding<[ChatRoute]>, directMessages: Bool) -> some View {
-        NavigationStack(path: path) {
-            ConversationDirectory(workspace: workspace, directMessages: directMessages)
-                .safeAreaInset(edge: .top, spacing: 0) { CallBanner(workspace: workspace) }
-                .navigationDestination(for: ChatRoute.self) { route in
-                    ConversationDestination(workspace: workspace, route: route)
+    private func profileEntry(_ tab: WorkspaceTab) -> CompactProfileEntry {
+        CompactProfileEntry(workspace: workspace, session: session, tab: tab)
+    }
+}
+
+/// iPhone で、各タブの右上に置くプロフィールの入口。押すと、そのタブの画面にプロフィールを重ねる。
+private struct CompactProfileEntry: ViewModifier {
+    let workspace: WorkspaceStore
+    let session: AppSession
+    let tab: WorkspaceTab
+
+    private var me: Person { workspace.people[workspace.user.id] ?? workspace.user }
+
+    func body(content: Content) -> some View {
+        content
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { workspace.profileTab = tab } label: {
+                        AvatarView(name: me.name, url: me.avatarURL, dimension: 30)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("プロフィール")
+                    .accessibilityIdentifier("workspace-profile")
                 }
-        }
+            }
+            .navigationDestination(isPresented: Binding(get: { workspace.profileTab == tab },
+                                                        set: { if !$0, workspace.profileTab == tab { workspace.profileTab = nil } })) {
+                ProfileView(workspace: workspace, session: session, owner: tab)
+                    .safeAreaInset(edge: .top, spacing: 0) { CallBanner(workspace: workspace) }
+            }
     }
 }

@@ -24,7 +24,7 @@ Web の PR の実行は `pr-ci.yaml`（`name: CI`）が `ci-frontend.yaml` を�
 
 差分も比較対象外の画像もなく、まだコメントがない PR には、何もしません。前に貼った PR で差分がなくなったら、その部分を「差分はありません」に更新します。
 
-単独ビューアだけの変更で Android の撮影を省いた場合、既存の Android 欄に撮影を省いたことを表示し、前の実行の Android 画像を取り除きます。
+単独ビューア専用ファイルや Web 専用翻訳キーだけの変更で Android の撮影を省いた場合、既存の Android 欄に省略を表示し、前の実行の Android 画像を取り除きます。辞書検査だけのレポートは `zoo-android-dictionary-test-reports` に保存します。画像を収録していない main の成果物は比較元から外し、条件を満たす直近の撮影済み実行と比較します。
 
 `ci-pr-images` ブランチは、main と共通の履歴を持たない（orphan）ブランチです。画像は `https://github.com/<owner>/<repo>/blob/ci-pr-images/<path>?raw=true` で直接参照します。パスは実行ごとに変わるので、古い画像のキャッシュは表示されません。
 

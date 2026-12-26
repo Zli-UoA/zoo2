@@ -1,41 +1,40 @@
 package zoo.android
 
-import android.content.ActivityNotFoundException
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.net.Uri
 import android.net.Network
 import android.os.Bundle
-import androidx.activity.ComponentActivity
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.compose.setContent
 import androidx.activity.compose.BackHandler
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.browser.auth.AuthTabIntent
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.material3.*
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.lifecycle.Lifecycle
-import io.ktor.client.*
-import io.ktor.client.plugins.*
 import io.ktor.http.*
 import kotlinx.coroutines.*
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.update
 import zoo.*
-import zoo.android.phone.AndroidPhoneHost
 import zoo.android.phone.PhonePermissionRequest
 import zoo.android.phone.PhonePictureInPictureActivity
+import zoo.android.ui.AndroidColors
 import zoo.android.ui.AndroidUiAction
 import zoo.android.ui.InputState
 import zoo.android.ui.InputTool
 import zoo.android.ui.TopPage
+import zoo.android.ui.ChannelListFilter
 import zoo.android.ui.ChannelSection
 import zoo.android.ui.ShareDestinationListState
-import zoo.android.ui.DialogAction
+import zoo.android.ui.ZooDialog
 import zoo.android.ui.LocalAndroidTranslation
+import zoo.android.ui.LocalEmbedPolicy
+import zoo.android.ui.rememberEmbedPolicy
+import zoo.android.ui.LocalNavigationTabs
+import zoo.android.ui.LocalUnreadNotificationCount
 import zoo.android.ui.ComposerFormatToolbarState
 import zoo.android.ui.LocalComposerFormatToolbar
 import zoo.android.ui.UiIcon
@@ -45,21 +44,30 @@ import zoo.android.update.UpdateScheduler
 /** 鍵バックアップに送れていない鍵があるときの、ログアウトの確認（#359）。 */
 private class UnbackedKeysPrompt(val count: Int, val answer: CompletableDeferred<Boolean>)
 
-internal class ZapIntentHistory {
-    private var consumedZapUrl: String? = null
+internal class ViewIntentHistory {
+    private var shareConsumed = false
+    private var consumedViewUrl: String? = null
 
     // Only Activity restoration can replay a consumed link. A new Intent always starts fresh.
     fun receive(intent: Intent, savedState: Bundle? = null): Boolean {
-        consumedZapUrl = savedState?.getString("consumedZapUrl")
-        return intent.action != Intent.ACTION_VIEW || consumedZapUrl == null || consumedZapUrl != intent.dataString
+        if (savedState != null) shareConsumed = savedState.getBoolean("shareConsumed")
+        consumedViewUrl = savedState?.getString("consumedViewUrl")
+        if (intent.action == Intent.ACTION_SEND || intent.action == Intent.ACTION_SEND_MULTIPLE) {
+            if (savedState == null) shareConsumed = false
+            return !shareConsumed
+        }
+        return intent.action != Intent.ACTION_VIEW || consumedViewUrl == null || consumedViewUrl != intent.dataString
     }
 
     fun save(outState: Bundle) {
-        outState.putString("consumedZapUrl", consumedZapUrl)
+        outState.putBoolean("shareConsumed", shareConsumed)
+        outState.putString("consumedViewUrl", consumedViewUrl)
     }
 
+    fun consumeShare() { shareConsumed = true }
+
     fun consume(intent: Intent) {
-        consumedZapUrl = intent.dataString
+        consumedViewUrl = intent.dataString
     }
 
     fun openGuide(intent: Intent, guide: Uri, open: (Uri) -> Boolean): Boolean {
@@ -69,7 +77,7 @@ internal class ZapIntentHistory {
     }
 }
 
-class MainActivity : ComponentActivity() {
+class MainActivity : ConversationHostActivity() {
     private val networkLifecycle = NetworkLifecycleObserver()
     private var unbackedKeysPrompt by mutableStateOf<UnbackedKeysPrompt?>(null)
 
@@ -84,28 +92,11 @@ class MainActivity : ComponentActivity() {
     }
 
     private var notificationSettingsVersion by mutableIntStateOf(0)
-    private var shared by mutableStateOf<IncomingShare?>(null)
-    private val zapIntents = ZapIntentHistory()
-    private var notificationIntent by mutableStateOf<Intent?>(null)
+    internal var shared by mutableStateOf<IncomingShare?>(null)
+        private set
+    private val viewIntents = ViewIntentHistory()
+    private var launchIntent by mutableStateOf<Intent?>(null)
 
-    private fun openZapWebGuide(url: Uri): Boolean {
-        // Resolve a generic browser first. An implicit intent for this specific
-        // URL would hit Zoo's own App Link again.
-        val probe = Intent(Intent.ACTION_VIEW, Uri.parse("https://example.invalid/"))
-            .addCategory(Intent.CATEGORY_BROWSABLE)
-        val browsers = packageManager.queryIntentActivities(probe, PackageManager.MATCH_DEFAULT_ONLY)
-            .map { it.activityInfo.packageName }.distinct().filterNot { it == packageName }
-        val preferred = probe.resolveActivity(packageManager)?.packageName?.takeIf { it in browsers }
-        val ordered = if (preferred == null) browsers else listOf(preferred) + (browsers - preferred)
-        return ordered.any { browser ->
-            try {
-                startActivity(Intent(Intent.ACTION_VIEW, url).addCategory(Intent.CATEGORY_BROWSABLE).setPackage(browser))
-                true
-            } catch (_: ActivityNotFoundException) {
-                false
-            }
-        }
-    }
     private val notificationPermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) {
             notificationSettingsVersion++
@@ -153,74 +144,10 @@ class MainActivity : ComponentActivity() {
         withContext(Dispatchers.Main) { cameraPermissionRequest.await { cameraPermission.launch(android.Manifest.permission.CAMERA) } }
     }
 
-    private val recentPhotos by lazy { RecentPhotos(this) }
-    private var photoPermissionResult: CompletableDeferred<Unit>? = null
-    private val photoPermissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
-        photoPermissionResult?.complete(Unit)
-        photoPermissionResult = null
-    }
-
-    private suspend fun requestRecentPhotos() {
-        if (photoPermissionResult != null || recentPhotos.permissions().isEmpty()) return
-        val result = CompletableDeferred<Unit>()
-        photoPermissionResult = result
-        try {
-            photoPermissions.launch(recentPhotos.permissions())
-            result.await()
-        } finally {
-            if (photoPermissionResult === result) photoPermissionResult = null
-        }
-    }
-
-    private var saveResult: CompletableDeferred<Uri?>? = null
-    private val savePicker = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
-        saveResult?.complete(it.data?.data.takeIf { _ -> it.resultCode == RESULT_OK })
-        saveResult = null
-    }
-    private suspend fun saveFile(bytes: ByteArray, name: String, type: String) {
-        check(saveResult == null)
-        val answer = CompletableDeferred<Uri?>()
-        saveResult = answer
-        val destination = try {
-            savePicker.launch(Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
-                .setType(type.ifBlank { "application/octet-stream" }).putExtra(Intent.EXTRA_TITLE, name))
-            answer.await()
-        } finally { if (saveResult === answer) saveResult = null }
-        if (destination != null) withContext(Dispatchers.IO) {
-            checkNotNull(contentResolver.openOutputStream(destination, "wt")).use { it.write(bytes) }
-        }
-    }
-
-    private var fileResult: CompletableDeferred<List<Uri>>? = null
-    private val picker =
-        registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) {
-            fileResult?.complete(it)
-            fileResult = null
-        }
-
-    private val photoPicker =
-        registerForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(10)) {
-            fileResult?.complete(it)
-            fileResult = null
-        }
-
-    private suspend fun chooseFiles(photos: Boolean): List<Uri> {
-        check(fileResult == null) { "ファイル選択中です" }
-        val result = CompletableDeferred<List<Uri>>()
-        fileResult = result
-        return try {
-            if (photos) photoPicker.launch(
-                androidx.activity.result.PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
-            ) else picker.launch(arrayOf("*/*"))
-            result.await()
-        } finally {
-            if (fileResult === result) fileResult = null
-        }
-    }
-
     /** 今のログインの E2EE の再認証（#360）。App Links で戻ったリダイレクトを渡す。 */
-    @Volatile
-    private var reauth: AndroidReauth? = null
+    private val screen by lazy {
+        ActivityActions(this, ::chooseFiles, ::requestRecentPhotos, ::confirmUnbackedKeys, ::saveFile, ::preparePhone, ::prepareCamera)
+    }
 
     private var authTabResult: ((AuthTabIntent.AuthResult) -> Unit)? = null
     private val authTab = AuthTabIntent.registerActivityResultLauncher(this) { result ->
@@ -248,9 +175,10 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         lifecycle.addObserver(networkLifecycle)
         enableEdgeToEdge()
-        if (zapIntents.receive(intent, savedInstanceState)) receiveLaunchIntent(intent)
+        if (viewIntents.receive(intent, savedInstanceState)) receiveLaunchIntent(intent)
         // 前回のプロセスが PDF の表示中に終わったときの一時ファイル（復号した内容を含みうる）を消す。
         DocumentPreviewFiles.directory(cacheDir)
+        videoPreviewFiles.directory(cacheDir)
         val translator = AppTranslator(this)
         // ログイン前の画面や設定画面でも、表示言語の辞書で翻訳する。ログイン後は Session の翻訳に置き換える。
         val preferences = getSharedPreferences("preferences", MODE_PRIVATE)
@@ -278,7 +206,8 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun finishShare() {
+    internal fun finishShare() {
+        viewIntents.consumeShare()
         shared = null
         if (intent.action == Intent.ACTION_SEND || intent.action == Intent.ACTION_SEND_MULTIPLE) {
             setIntent(Intent(Intent.ACTION_MAIN))
@@ -289,35 +218,57 @@ class MainActivity : ComponentActivity() {
         if (intent.action == Intent.ACTION_SEND || intent.action == Intent.ACTION_SEND_MULTIPLE) {
             shared = incomingShare(intent)
             if (shared == null) android.widget.Toast.makeText(this, appText("android.share.openFailed"), android.widget.Toast.LENGTH_SHORT).show()
-        } else notificationIntent = intent
+        } else {
+            if (shared?.waitingForDirect == true && (intent.action == Intent.ACTION_VIEW ||
+                    intent.action == AndroidPushRegistration.OPEN_ACTION || intent.action == "zoo.notification.OPEN")) {
+                shared?.cancelDirect()
+                finishShare()
+            }
+            launchIntent = intent
+        }
+    }
+
+    // 認証が終わるまで保留し、別サーバーのリンクは一度だけ外部ブラウザーに渡す。
+    internal fun takeContentLink(server: String?): ContentAppLink? {
+        val pending = launchIntent ?: return null
+        if (server == null || pending.action != Intent.ACTION_VIEW) return null
+        launchIntent = null
+        val url = pending.dataString ?: return null
+        if (url.length > 4096) return null
+        viewIntents.consume(pending)
+        return parseContentAppLink(url, server)
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
-        zapIntents.save(outState)
+        viewIntents.save(outState)
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        zapIntents.receive(intent)
+        viewIntents.receive(intent)
         setIntent(intent)
         // 初回ログインと再認証で同じ App Link を使い、待機中の state と合うものだけを受け取る。
         if (intent.action == ReauthCallbackActivity.ACTION_REAUTH_CALLBACK) {
-            intent.dataString?.let { reauth?.deliver(it) }
+            intent.dataString?.let { screen.reauth?.deliver(it) }
         } else receiveLaunchIntent(intent)
     }
 
     @Composable
     private fun AndroidApp() {
         var active by remember { mutableStateOf<RunningSession?>(null) }
-        val navigation = rememberSaveable(saver = NavigationHistory.Saver) { NavigationHistory() }
+        // 通常起動時だけ保存したタブを使う。
+        val preferences = remember { getSharedPreferences("preferences", MODE_PRIVATE) }
+        val navigation = rememberSaveable(saver = NavigationHistory.Saver) {
+            NavigationHistory(preferences.navigationTabs().initial().path())
+        }
+        SideEffect { screen.navigation = navigation }
         BackHandler(active == null && navigation.canGoBack) { navigation.back() }
-        var loggingOut by remember { mutableStateOf(false) }
         val systemDark = isSystemInDarkTheme()
         val prefs = remember { getSharedPreferences("preferences", MODE_PRIVATE) }
         val dark = androidDark(androidTheme(prefs), systemDark)
         val language = androidLanguage(prefs, deviceLanguageTags(this))
-        val loginStore = remember { AndroidLoginStore(this) }
+        val sessions = (application as ZooApplication).sessions
         val scope = rememberCoroutineScope()
         var restoring by remember { mutableStateOf(true) }
         var restoreAttempt by remember { mutableIntStateOf(0) }
@@ -328,7 +279,8 @@ class MainActivity : ComponentActivity() {
         var restoreError by remember { mutableStateOf("") }
         var restoreDiagnostics by remember { mutableStateOf("") }
         var savedHomeDisplay by remember { mutableStateOf<SavedHomeDisplay?>(null) }
-        var startupAccount by remember { mutableStateOf<ShareAccount?>(null) }
+        var startupChannels by remember { mutableStateOf<StartupChannels?>(null) }
+        val startupAccount by remember { derivedStateOf { startupChannels?.folders?.account } }
         val startupActions = remember(startupAccount) { mutableStateListOf<StartupAction>() }
         val cachedLinkPreviews = remember(startupAccount) { mutableStateMapOf<String, PreviewData?>() }
         val restoreLinkPreview = remember(startupAccount) {
@@ -370,43 +322,59 @@ class MainActivity : ComponentActivity() {
             startupAccount?.let { readSavedDraft(this@MainActivity, it, channelId) }.orEmpty()
         fun startupDraft(channelId: String): InputState =
             startupChannelDrafts[channelId] ?: InputState(text = savedStartupDraft(channelId))
-        fun updateStartupDraft(update: (InputState) -> InputState) {
-            if (startupChannelId != null) {
-                val previous = startupDraft(startupChannelId)
+        fun updateStartupDraft(channelId: String? = startupChannelId, update: (InputState) -> InputState) {
+            if (channelId != null) {
+                val previous = startupDraft(channelId)
                 val draft = update(previous)
-                startupRecoveredSends.edited(startupChannelId, previous.text, draft.text)
+                startupRecoveredSends.edited(channelId, previous.text, draft.text)
                 // 保存した下書きを空にした・送ったときは、空の編集として残す（接続後に保存値を消す）。
-                if (draft.text.isEmpty() && savedStartupDraft(startupChannelId).isEmpty()) startupChannelDrafts.remove(startupChannelId)
-                else startupChannelDrafts[startupChannelId] = draft
+                if (draft.text.isEmpty() && savedStartupDraft(channelId).isEmpty()) startupChannelDrafts.remove(channelId)
+                else startupChannelDrafts[channelId] = draft
             } else if (startupPage == TopPage.Bubble) startupBubbleDraft = update(startupBubbleDraft)
         }
         var restoredImages by remember { mutableStateOf<DecodedImageCache?>(null) }
-        val imageCache = restoredImages
-        DisposableEffect(imageCache) { onDispose { imageCache?.close() } }
         val homeScroll = rememberSaveable(saver = HomeScrollState.Saver) { HomeScrollState() }
         var pendingDestination by remember { mutableStateOf<PendingShareDestination?>(null) }
         val incoming = shared
         val current = active
-        val shareReceivedWithoutSession = remember(incoming) { incoming != null && current == null }
-        val cachedAccount = startupAccount.takeIf { restoring || current != null }
+        val channelListAccount = current?.session?.config?.let { ShareAccount(it.apiBaseUrl, it.userId) } ?: startupAccount
+        val channelListFilterState = key(channelListAccount) {
+            rememberSaveable { mutableStateOf(ChannelListFilter.All) }
+        }
+        val collapsedThreadSections = key(channelListAccount) {
+            rememberSaveable { mutableStateOf(arrayListOf<String>()) }
+        }
+        val offlinePicker = current == null && !restoring && restoreOnReconnect && canRestore &&
+            incoming?.offlineText == true
+        val cachedAccount = startupAccount.takeIf { restoring || current != null || offlinePicker }
         val shareAccount = current?.let { ShareAccount(it.session.config.apiBaseUrl, it.session.config.userId) }
             ?: cachedAccount
+        val sameShareLogin = remember(incoming, current, shareAccount) {
+            incoming != null && shareAccount != null && incoming.sameLogin(this@MainActivity, shareAccount)
+        }
         val shareList = remember(incoming, shareAccount) { ShareDestinationListState() }
-        val cachedDestinations = if (shareReceivedWithoutSession && cachedAccount != null && cachedAccount == shareAccount) {
-            val sections by produceState(emptyList<ChannelSection>(), cachedAccount, language) {
-                value = withContext(Dispatchers.IO) { cachedShareDestinations(cachedAccount, language) }
+        val showOfflinePicker = offlinePicker && sameShareLogin
+        val shareListSource = startupChannels?.saved
+        val cachedDestinations = if (incoming != null && cachedAccount != null && cachedAccount == shareAccount &&
+            shareListSource != null && (current == null || !sameShareLogin)) {
+            val sections by produceState(emptyList<ChannelSection>(), shareListSource, cachedAccount, language) {
+                value = withContext(Dispatchers.IO) { cachedShareDestinations(cachedAccount, language, shareListSource) }
             }
             sections
         } else emptyList()
-        val lightIconsBackground = !(current?.platform?.env?.dark ?: dark)
+        val windowDark = current?.platform?.env?.dark ?: dark
+        DisposableEffect(windowDark) {
+            window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(AndroidColors(windowDark).background.toArgb()))
+            onDispose {}
+        }
         SideEffect {
             val controller = androidx.core.view.WindowCompat.getInsetsController(window, window.decorView)
-            controller.isAppearanceLightStatusBars = lightIconsBackground
-            controller.isAppearanceLightNavigationBars = lightIconsBackground
+            controller.isAppearanceLightStatusBars = !windowDark
+            controller.isAppearanceLightNavigationBars = !windowDark
         }
         var callPresentation by remember(current) { mutableIntStateOf(0) }
-        var zapLaunch by remember(current) { mutableStateOf<ZapLaunchLink?>(null) }
-        var notificationNavigation by remember(current) { mutableIntStateOf(0) }
+        var contentLink by remember(current) { mutableStateOf<ContentAppLink?>(null) }
+        val zap = remember(current) { ZapPresentation() }
         LaunchedEffect(current) {
             if (current != null && android.os.Build.VERSION.SDK_INT >= 33 &&
                 !current.notifications.allowed() &&
@@ -414,46 +382,71 @@ class MainActivity : ComponentActivity() {
                 enableNotifications()
             }
         }
-        // 着信の通知で「応答」したときは、通話がつながってから会話へ移る。そのときも通知から移ったものとして扱う。
-        LaunchedEffect(current) {
-            val navigations = current?.phone?.notificationNavigations ?: return@LaunchedEffect
-            var seen = navigations.value
-            navigations.collect { if (it != seen) { seen = it; notificationNavigation++ } }
-        }
-        LaunchedEffect(current, notificationIntent) {
+        LaunchedEffect(current, launchIntent) {
             if (current != null) {
-                notificationIntent?.let { intent ->
+                launchIntent?.let { intent ->
                     if (intent.action == Intent.ACTION_VIEW) {
                         val workspace = Uri.parse(current.session.config.apiBaseUrl)
                         val launch = intent.data?.let { ZapLaunchLink.parse(it, workspace) }
                         if (launch != null) {
-                            zapIntents.consume(intent)
-                            zapLaunch = launch
+                            viewIntents.consume(intent)
+                            contentLink = null
+                            zap.open(launch)
                             return@let
                         }
                         val guide = intent.data?.let {
                             ZapLaunchLink.webGuide(it, works.zli.zoo.BuildConfig.REAUTH_HOST)
                         }
                         if (guide != null) {
-                            if (!zapIntents.openGuide(intent, guide, ::openZapWebGuide)) {
+                            if (!viewIntents.openGuide(intent, guide, ::openExternalBrowser)) {
                                 current.session.toast = current.session.t("android.login.reauth.browserUnavailable")
                             }
                             return@let
                         }
+                        contentLink = takeContentLink(current.session.config.apiBaseUrl)
+                        return@let
                     }
-                    val before = current.platform.navigations
-                    if (!current.phone.open(intent) { callPresentation++ } &&
-                        !current.push.open(intent, current.notifications::dismissTag)
+                    if (!current.phone.open(intent, navigation::openNotification) { callPresentation++ } &&
+                        !current.push.open(intent, current.notifications::dismissTag, navigation::openNotification)
                     ) {
-                        current.notifications.open(intent)
+                        current.notifications.open(intent, navigation::openNotification)
                     }
-                    // 通知から別の画面へ移ったら、開いていた PDF を閉じる（ふつうの復帰では閉じない）。
-                    if (current.platform.navigations != before) notificationNavigation++
                 }
-                notificationIntent = null
+                launchIntent = null
             }
         }
-        DisposableEffect(Unit) { onDispose { active?.close() } }
+        DisposableEffect(sessions) {
+            sessions.attach(screen, calls = true)
+            val unbind = networkLifecycle.bind(networkLifecycle.reconnectRevision) { visible, returning, resumed ->
+                navigation.visible = visible
+                sessions.update(screen, visible, returning, resumed)
+                if (resumed) notificationSettingsVersion++
+            }
+            onDispose {
+                unbind()
+                unbackedKeysPrompt?.answer?.complete(false)
+                phonePermissionRequest.complete(false)
+                cameraPermissionRequest.complete(false)
+                cancelFileRequests()
+                sessions.detach(screen)
+            }
+        }
+
+        LaunchedEffect(current) {
+            if (current == null) return@LaunchedEffect
+            val end = current.ended.await()
+            screen.reauth = null
+            screen.passkey = null
+            savedHomeDisplay = null
+            startupChannels = null
+            restoredImages = null
+            navigation.reset(topPage(navigation.current.path).path())
+            homeScroll.clear()
+            active = null
+            canRestore = false
+            restoreError = if (end.expired) this@MainActivity.appText("android.login.sessionExpired")
+                else end.failure?.display(this@MainActivity.loginText()).orEmpty()
+        }
 
         suspend fun restoreSavedHome(account: ShareAccount?) {
             if (account == null || savedHomeDisplay?.home != null) return
@@ -461,72 +454,23 @@ class MainActivity : ComponentActivity() {
             if (startupAccount == account) savedHomeDisplay = cached
         }
 
-        suspend fun connect(connection: LoginConnection, saved: SavedLogin?, stage: (LoginStage) -> Unit) = coroutineScope {
-            val account = startupAccount
-            val bitmaps = restoredImages
-            val readHome = launch { restoreSavedHome(account) }
-            val running = try {
-                openSession(
-                    connection, loginStore, systemDark, saved, navigation, stage, bitmaps,
-                    onExpired = { expiredAuth ->
-                        scope.launch {
-                            val running = active
-                            if (running == null && !loginStore.hasSession) PushBinding(this@MainActivity).forgetAll()
-                            if (running != null && running.auth === expiredAuth) {
-                                savedHomeDisplay = null
-                                startupAccount = null
-                                restoredImages = null
-                                navigation.reset(topPage(navigation.current.path).path())
-                                homeScroll.clear()
-                                active = null
-                                canRestore = false
-                                restoreError = this@MainActivity.appText("android.login.sessionExpired")
-                                running.notifications.close()
-                                running.push.forget()
-                                running.close(preserveNotifications = false)
-                            }
-                        }
-                    },
-                    logout = {
-                        if (!loggingOut) {
-                            loggingOut = true
-                            scope.launch {
-                                val running = active
-                                try {
-                                    running?.logout()
-                                    restoreError = ""
-                                } catch (failure: LoginFailure) {
-                                    restoreError = failure.display(this@MainActivity.loginText())
-                                } finally {
-                                    savedHomeDisplay = null
-                                    startupAccount = null
-                                    restoredImages = null
-                                    navigation.reset(topPage(navigation.current.path).path())
-                                    homeScroll.clear()
-                                    active = null
-                                    canRestore = false
-                                    loggingOut = false
-                                }
-                            }
-                        }
-                    },
-                )
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (failure: Exception) {
-                readHome.join()
-                throw failure
-            }
-            try {
-                readHome.join()
-                if (saved != null && topPage(navigation.current.path) == TopPage.Search) {
-                    startupSearchRoute?.let(navigation::replace)
-                }
-                running.platform.applyCurrentNavigation()
-                active = running
-            } catch (failure: Throwable) {
-                running.close()
-                throw failure
+        fun connected(running: RunningSession) {
+            if (running.ended.isCompleted) return
+            val connection = running.connection
+            screen.reauth = AndroidReauth(this, running.http, connection, ::launchAuthTab)
+            screen.passkey = runCatching { io.ktor.http.Url(connection.issuer) }.getOrNull()
+                ?.takeIf { it.protocol == io.ktor.http.URLProtocol.HTTPS && it.host.isNotBlank() }
+                ?.let { zoo.crypto.UnlockMethod.Passkey(AndroidPasskeys(this), it.host) }
+            active = running
+        }
+
+        // A different window can sign in while this one is showing a login form or an offline cache.
+        val sharedSession by sessions.active.collectAsState()
+        val loginGeneration = sessions.generation
+        LaunchedEffect(sharedSession, current, restoring) {
+            if (sharedSession != null && current == null && !restoring) {
+                restoring = true
+                restoreAttempt++ // Join the published session through the usual account/cache checks.
             }
         }
 
@@ -535,26 +479,27 @@ class MainActivity : ComponentActivity() {
             restoreOnReconnect = false
             restoreError = ""
             restoreDiagnostics = ""
-            val stages = mutableListOf(LoginStage.SavedSession)
+            var stages: List<LoginStage> = listOf(LoginStage.SavedSession)
             val connectivity = getSystemService(android.net.ConnectivityManager::class.java)
             try {
-                val saved = withContext(Dispatchers.IO) { loginStore.load() }
-                val account = saved?.let { login -> login.userId.takeIf(String::isNotBlank)?.let { ShareAccount(login.connection.base, it) } }
+                val (attempt, result) = sessions.restore()
+                stages = attempt.stages
+                val channels = attempt.channels.await()
+                val account = channels?.folders?.account
                 if (startupAccount != account) {
-                    restoredImages = account?.let { DecodedImageCache(scope) }
+                    restoredImages = sessions.imagesFor(account)
                     savedHomeDisplay = null
                     if (startupAccount != null) navigation.reset(topPage(navigation.current.path).path())
                 }
-                startupAccount = account
-                when {
-                    saved == null -> PushBinding(this@MainActivity).forgetAll()
-                    connectivity.activeInternetNetwork() == null -> {
-                        // Keep the saved login and the account-scoped screens while offline.
-                        failedRestoreNetwork = null
-                        restoreOnReconnect = true
-                        restoreSavedHome(account)
-                    }
-                    else -> connect(saved.connection, saved) { stages.add(it) }
+                startupChannels = channels
+                restoreSavedHome(account)
+                val running = result.await()
+                if (running != null) {
+                    if (topPage(navigation.current.path) == TopPage.Search) startupSearchRoute?.let(navigation::replace)
+                    connected(running)
+                } else if (attempt.offline) {
+                    failedRestoreNetwork = null
+                    restoreOnReconnect = true
                 }
             } catch (failure: CancellationException) {
                 throw failure
@@ -569,16 +514,17 @@ class MainActivity : ComponentActivity() {
                 restoreOnReconnect = failedRestoreNetwork == null ||
                     (networkIssue != null && networkIssue != LoginNetworkIssue.Certificate)
             } finally {
-                canRestore = loginStore.hasSession
+                canRestore = sessions.canRestore
                 if (!canRestore) {
                     notifyCurrentUnsentMessages()
                     savedHomeDisplay = null
-                    startupAccount = null
+                    startupChannels = null
                     restoredImages = null
                     navigation.reset(topPage(navigation.current.path).path())
                     homeScroll.clear()
                 }
-                if (active == null) pendingDestination = null
+                if (active == null && (!canRestore || !restoreOnReconnect || shared?.offlineText != true ||
+                    pendingDestination?.channelId == null)) pendingDestination = null
                 restoring = false
             }
         }
@@ -615,22 +561,46 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 }
-                val callback = DefaultNetworkCallback { unblockedNetwork ->
+                val stopRetry = sessions.watchRetry { unblockedNetwork ->
                     runOnUiThread {
                         resumeRestore(allowSameNetwork = unblockedNetwork != null &&
                             unblockedNetwork == connectivity.activeInternetNetwork())
                     }
                 }
-                connectivity.registerDefaultNetworkCallback(callback)
                 onDispose {
                     retryJob?.cancel()
                     unbind()
-                    connectivity.unregisterNetworkCallback(callback)
+                    stopRetry()
                 }
             }
         }
+        val startupTabs = remember(current) { preferences.navigationTabs() }
+        CompositionLocalProvider(
+            LocalNavigationTabs provides (current?.platform?.tabs ?: startupTabs),
+            LocalEmbedPolicy provides rememberEmbedPolicy(current?.session?.previews?.embedPolicy, startupAccount?.server),
+        ) {
         if (current == null) {
-            if (restoring && incoming != null) {
+            if (showOfflinePicker && incoming != null && cachedAccount != null && cachedDestinations.isNotEmpty()) {
+                val selected = pendingDestination?.takeIf { it.share === incoming }
+                LaunchedEffect(selected, cachedDestinations) {
+                    val channelId = selected?.channelId ?: return@LaunchedEffect
+                    val channels = startupChannels ?: return@LaunchedEffect
+                    val channel = channels.saved.channels.firstOrNull { it.text("id") == channelId } ?: return@LaunchedEffect
+                    val append = withContext(Dispatchers.IO) { channels.cache.prepareOfflineShare(channel, incoming) }
+                    if (pendingDestination !== selected) return@LaunchedEffect
+                    pendingDestination = null
+                    if (shared !== incoming || selected.account != cachedAccount || channels !== startupChannels ||
+                        !incoming.sameLogin(this@MainActivity, cachedAccount) ||
+                        cachedDestinations.none { section -> section.channels.any { it.id == channelId } }) return@LaunchedEffect
+                    updateStartupDraft(channelId) { old ->
+                        val text = append(old.text)
+                        old.copy(text = text, selection = androidx.compose.ui.text.TextRange(text.length))
+                    }
+                    navigation.navigate("/channels/${channelId.encodeURLParameter()}")
+                    finishShare()
+                }
+            }
+            if ((restoring || showOfflinePicker) && incoming != null && incoming.target == null) {
                 key(incoming) {
                     // ログインの復元中は Session がないので、表示言語の辞書を直接渡す。
                     CompositionLocalProvider(LocalAndroidTranslation provides { key, args -> this@MainActivity.appText(key, *args) }) {
@@ -646,6 +616,7 @@ class MainActivity : ComponentActivity() {
                             allowCancelWhileBusy = true,
                             state = shareList,
                             allowSelection = cachedAccount != null,
+                            channelsOnly = showOfflinePicker,
                         ) { channelId ->
                             if (cachedAccount != null && shared === incoming && pendingDestination?.share !== incoming) {
                                 pendingDestination = PendingShareDestination(incoming, cachedAccount, channelId)
@@ -663,6 +634,7 @@ class MainActivity : ComponentActivity() {
                     when (action) {
                         is AndroidUiAction.Navigate -> navigation.navigate(action.page.path())
                         is AndroidUiAction.OpenChannel -> navigation.navigate("/channels/${action.id.encodeURLParameter()}")
+                        is AndroidUiAction.OpenChannelThread -> navigation.openChannelThread(action.channelId, action.threadId)
                         AndroidUiAction.Back -> navigation.back()
                         is AndroidUiAction.TextChanged -> {
                             updateStartupDraft { it.copy(text = action.text) }
@@ -711,7 +683,8 @@ class MainActivity : ComponentActivity() {
                 restoreLinkPreview = restoreLinkPreview,
                 error = restoreError,
                 homeScroll = homeScroll,
-                startupAccount = startupAccount,
+                startupChannels = startupChannels,
+                channelListFilterState = channelListFilterState, collapsedThreadSections = collapsedThreadSections, threadId = navigation.thread,
                 restoredImages = restoredImages,
                 retry = if (canRestore && !restoring) ({
                     if (!restoring) {
@@ -722,78 +695,40 @@ class MainActivity : ComponentActivity() {
                 }) else null,
                 restoreDiagnostics = restoreDiagnostics,
                 connect = { connection, stage ->
-                    if (restoring || active != null) throw CancellationException()
+                    if (restoring || active != null || sharedSession != null) throw CancellationException()
                     restoreOnReconnect = false
                     restoreDiagnostics = ""
                     notifyUnsentStartupMessages()
                     savedHomeDisplay = null
-                    startupAccount = null
+                    startupChannels = null
                     restoredImages = null
                     navigation.reset(topPage(navigation.current.path).path())
                     homeScroll.clear()
                     pendingDestination = null
                     canRestore = false
-                    loginStore.clear()
-                    PushBinding(this@MainActivity).forgetAll()
-                    connect(connection, null, stage)
+                    connected(sessions.login(loginGeneration, connection, stage) { http ->
+                        val browser = AndroidReauth(this@MainActivity, http, connection, ::launchAuthTab)
+                        screen.reauth = browser
+                        try { browser.signIn(stage) } finally { if (screen.reauth === browser) screen.reauth = null }
+                    })
                 },
             )
-        } else CompositionLocalProvider(LocalAndroidTranslation provides { key, args -> current.session.t(key, *args) }) {
+        } else CompositionLocalProvider(
+            LocalActivityActions provides screen,
+            LocalUnreadNotificationCount provides { notificationBadgeCount(current.session) },
+            LocalAndroidTranslation provides { key, args -> current.session.t(key, *args) },
+        ) {
             val platform = current.platform
             LaunchedEffect(platform.env, systemDark) {
                 platform.systemDark(systemDark)
                 current.session.update(platform.env)
             }
-            DisposableEffect(current) {
-                var disposed = false
-                val connectivity = getSystemService(android.net.ConnectivityManager::class.java)
-                var network = connectivity.activeInternetNetwork()
-                fun updateNetworkStatus(returning: Boolean = false, unblockedNetwork: android.net.Network? = null) {
-                    val nextNetwork = connectivity.activeInternetNetwork()
-                    val networkChanged = nextNetwork != null && network != nextNetwork
-                    val reconnect = returning || networkChanged || (unblockedNetwork != null && unblockedNetwork == nextNetwork)
-                    val wasOnline = platform.env.online
-                    network = nextNetwork
-                    if (reconnect) current.transport.reconnect()
-                    platform.online(nextNetwork != null)
-                    current.session.update(platform.env, reconnect = reconnect)
-                    if (nextNetwork != null && (reconnect || !wasOnline)) {
-                        current.shapeReconnects.update { it + 1 }
-                        current.phone.refreshInvites()
-                    }
-                }
-                val unbindLifecycle = networkLifecycle.bind(current.networkRevisionAtStart) { visible, returning, resumed ->
-                    platform.visible(visible)
-                    // バックグラウンドではカメラを止める（docs/calls.md「止まる条件」）。復帰しても自動では再開しない
-                    if (!visible) current.phone.controller.stopCameraInBackground()
-                    updateNetworkStatus(returning)
-                    if (resumed) {
-                        notificationSettingsVersion++
-                        current.push.refresh()
-                    }
-                }
-                val callback = DefaultNetworkCallback { unblockedNetwork ->
-                    runOnUiThread {
-                        if (!disposed) updateNetworkStatus(unblockedNetwork = unblockedNetwork)
-                    }
-                }
-                connectivity.registerDefaultNetworkCallback(callback)
-                val offlineNetworkCheck = scope.launch {
-                    recheckDefaultNetworkWhileOffline(snapshotFlow { platform.env.visible && !platform.env.online }) {
-                        updateNetworkStatus()
-                    }
-                }
-                onDispose {
-                    disposed = true
-                    offlineNetworkCheck.cancel()
-                    unbindLifecycle()
-                    connectivity.unregisterNetworkCallback(callback)
-                }
-            }
             ConnectedScreens(current.session, platform, current.phone.controller,
-                zapLaunch = zapLaunch,
-                consumeZapLaunch = { zapLaunch = null },
-                reconnects = current.shapeReconnects,
+                contentLink = contentLink,
+                consumeContentLink = { contentLink = null },
+                zap = zap,
+                channelListFilterState = channelListFilterState, collapsedThreadSections = collapsedThreadSections,
+                registry = current.registry,
                 settingsVersion = notificationSettingsVersion,
                 savedHomeDisplay = savedHomeDisplay,
                 cachedLinkPreviews = cachedLinkPreviews,
@@ -815,7 +750,7 @@ class MainActivity : ComponentActivity() {
                 homeScroll = homeScroll,
                 incoming = incoming,
                 shareList = shareList,
-                shareReceivedWithoutSession = shareReceivedWithoutSession,
+                shareReceivedWithoutSession = !sameShareLogin,
                 cachedShareDestinations = cachedDestinations,
                 pendingDestination = pendingDestination?.takeIf { it.share === incoming },
                 consumeDestination = {
@@ -830,7 +765,7 @@ class MainActivity : ComponentActivity() {
                 enableNotifications = ::enableNotifications,
                 background = { moveTaskToBack(true) },
                 callPresentation = callPresentation,
-                notificationNavigation = notificationNavigation,
+                navigation = navigation,
                 openIncomingSettings = if (android.os.Build.VERSION.SDK_INT >= 34) ::openIncomingSettings else null,
                 callVideoView = { current.phone.videoView },
                 openPictureInPicture = if (packageManager.hasSystemFeature(
@@ -845,7 +780,9 @@ class MainActivity : ComponentActivity() {
                     prompt.count == 1 -> current.session.t("e2ee.logout.unbackedDescription_one", args)
                     else -> current.session.t("e2ee.logout.unbackedDescription_other", args)
                 }
-                AlertDialog(
+                ZooDialog(
+                    AndroidColors(current.platform.env.dark),
+                    destructive = true,
                     onDismissRequest = { prompt.answer.complete(false) },
                     title = { Text(current.session.t(if (prompt.count == REVOCATION_PENDING_PROMPT) "e2ee.logout.revocationTitle" else "e2ee.logout.unbackedTitle")) },
                     text = { Text(detail) },
@@ -862,187 +799,9 @@ class MainActivity : ComponentActivity() {
                 )
             }
         }
-    }
-
-    private suspend fun openSession(
-        connection: LoginConnection,
-        loginStore: AndroidLoginStore,
-        systemDark: Boolean,
-        saved: SavedLogin?,
-        navigation: NavigationHistory,
-        stage: (LoginStage) -> Unit,
-        restoredImages: DecodedImageCache?,
-        onExpired: (DeviceAuth) -> Unit,
-        logout: () -> Unit,
-    ): RunningSession {
-        connection.validate()
-        val owner = withContext(Dispatchers.IO) { loginStore.beginSession(saved) }
-        val oidcRoutes = OidcNetworkRoutes()
-        val transport = SessionHttpEngine {
-            // Refresh tokens are single-use: never replay a request inside OkHttp.
-            retryOnConnectionFailure(false)
-            dns(oidcRoutes)
-            followRedirects(false)
-            followSslRedirects(false)
-        }
-        val http = HttpClient(transport) {
-            followRedirects = false
-            install(HttpTimeout) {
-                requestTimeoutMillis = 120_000
-                socketTimeoutMillis = 90_000
-            }
-        }
-        // Bind future rotations to the account confirmed by Zoo. During restoration
-        // the previous binding is checked again before handing off a share.
-        var userId = saved?.userId.orEmpty()
-        val auth = DeviceAuth(
-            http,
-            persistRefresh = { refresh ->
-                if (refresh == null) loginStore.clear(owner)
-                else loginStore.save(SavedLogin(connection, refresh, userId), owner)
-            },
-            consumeRefresh = { loginStore.consume(owner) },
-            onExpired = onExpired,
-            readDiscovery = oidcRoutes::discover,
-        )
-        val reauthenticator = AndroidReauth(this, http, connection, ::launchAuthTab, oidcRoutes::discover)
-        reauth = reauthenticator
-        try {
-            if (saved == null) {
-                auth.acceptBrowserLogin(connection, reauthenticator.signIn(stage))
-            } else {
-                auth.restore(connection.issuer, connection.client, connection.resource, saved.refreshToken, stage)
-            }
-            stage(LoginStage.ZooApi)
-            val authHeaders = auth.headers()
-            val me = fetchZooLoginUser(http, connection.base, authHeaders, auth::forget)
-            val actualUserId = me.text("id")
-            if (userId.isNotBlank() && userId != actualUserId) {
-                withContext(Dispatchers.IO) { auth.forget() }
-                throw LoginFailure("保存したアカウントと一致しません。ログインし直してください。", requiresLogin = true) {
-                    it.t("android.login.accountMismatch")
-                }
-            }
-            if (userId.isBlank()) {
-                userId = actualUserId
-                withContext(Dispatchers.IO) { loginStore.bindAccount(userId, owner) }
-            }
-            currentCoroutineContext().ensureActive()
-            stage(LoginStage.Session)
-            val lifetime = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-            val platform = AndroidPlatform(
-                this, http, auth, connection.base, me.text("id"), logout, ::chooseFiles, recentPhotos, ::requestRecentPhotos, ::confirmUnbackedKeys, ::saveFile, navigation,
-            )
-            platform.systemDark(systemDark)
-            platform.visible(lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
-            val config = Config(
-                connection.base, "/api/shapes", me.text("id"), me.flag("is_admin"),
-                assetsBaseUrl = connection.base,
-            )
-            val networkRevisionAtStart = networkLifecycle.reconnectRevision
-            val session = Session(Repository(config, platform, http, lifetime), lifetime, platform.env,
-                restoredImages)
-            session.setNavigationCacheLimit(platform.navigationCacheLimit)
-            lifetime.launch {
-                if (!platform.enforceAttachmentCacheSize()) session.toast = session.t("offline.deleteFailed")
-            }
-            platform.onNavigation = { session.update(it) }
-            // ログインしたら、E2EE の端末を登録する（#359）。失敗は表示せず、裏で試し直す。
-            val shapeReconnects = MutableStateFlow(0L)
-            val e2eeApi = zoo.crypto.ZooE2eeApi(ZooApi(config, platform, http))
-            val e2ee = zoo.crypto.E2eeDeviceManager(
-                api = e2eeApi,
-                server = connection.base,
-                userId = me.text("id"),
-                displayName = e2eeDisplayName(),
-                files = zoo.crypto.CryptoStoreFiles.android(this, connection.base, me.text("id")),
-                pending = zoo.crypto.PendingDeviceDeletions.android(this),
-                toDevice = { deviceId -> zoo.crypto.toDeviceShape(config, platform, http, deviceId, shapeReconnects) },
-                scope = lifetime,
-                onError = { failure ->
-                    android.util.Log.w("ZooE2ee", "E2EE の端末の処理に失敗しました: ${failure::class.simpleName}: ${failure.message}")
-                },
-                // 初回設定と解錠（#360）。解錠済みの端末は、起動時の確認と鍵バックアップへの送信も行う。
-                setupApi = e2eeApi,
-                // 他のユーザーの検証（#368）。to-device で届いた検証のメッセージを受け取る。
-                sasApi = e2eeApi,
-            )
-            platform.e2ee = e2ee
-            platform.reauthenticate = reauthenticator::reauthenticate
-            platform.issuer = connection.issuer
-            runCatching { io.ktor.http.Url(connection.issuer) }.getOrNull()
-                ?.takeIf { it.protocol == io.ktor.http.URLProtocol.HTTPS && it.host.isNotBlank() }
-                ?.let { platform.passkey = zoo.crypto.UnlockMethod.Passkey(AndroidPasskeys(this), it.host) }
-            platform.messageEncryption = zoo.crypto.AndroidMessageEncryption(e2ee, session.api, lifetime)
-            val logoutApi = ZooApi(config, object : Platform by platform {
-                override suspend fun headers() = auth.headersWithoutRefresh()
-            }, http)
-            val phone = AndroidPhoneHost(applicationContext, session, http, ::preparePhone)
-            phone.prepareCamera = ::prepareCamera
-            val push = AndroidPushRegistration(this, session, logoutApi, phone.telecomAvailable)
-            return RunningSession(session, platform, lifetime, http, transport, networkRevisionAtStart, shapeReconnects, auth, e2ee, AndroidNotifications(this, session), push, phone).also {
-                try {
-                    session.start()
-                    e2ee.start()
-                    currentCoroutineContext().ensureActive()
-                } catch (failure: Throwable) {
-                    it.close()
-                    throw failure
-                }
-            }
-        } catch (failure: Throwable) {
-            if (reauth === reauthenticator) reauth = null
-            auth.close()
-            http.close()
-            transport.close()
-            throw failure
         }
     }
 
 }
-
-private class RunningSession(
-    val session: Session,
-    val platform: AndroidPlatform,
-    val scope: CoroutineScope,
-    private val http: HttpClient,
-    val transport: SessionHttpEngine,
-    val networkRevisionAtStart: Long,
-    val shapeReconnects: MutableStateFlow<Long>,
-    val auth: DeviceAuth,
-    private val e2ee: zoo.crypto.E2eeDeviceManager,
-    val notifications: AndroidNotifications,
-    val push: AndroidPushRegistration,
-    val phone: AndroidPhoneHost,
-) {
-    suspend fun logout() {
-        notifications.close()
-        try { push.logout() } finally {
-            try {
-                platform.clearImageCache()
-                auth.forget()
-            } finally {
-                close(preserveNotifications = false)
-            }
-        }
-    }
-
-    fun close(preserveNotifications: Boolean = true) {
-        phone.close()
-        e2ee.stop()
-        push.close()
-        notifications.close(preserveNotifications = preserveNotifications)
-        auth.close()
-        session.close()
-        scope.cancel()
-        platform.close()
-        http.close()
-        transport.close()
-    }
-}
-
-/** 端末名（`display_name`）。本人の端末一覧（#362）にだけ出る。例：`Zoo Android（Pixel 8）`。 */
-private fun e2eeDisplayName(): String =
-    "Zoo Android（${android.os.Build.MODEL.orEmpty().ifBlank { "Android" }.take(100)}）"
 
 private const val ComposerFormatToolbarPreference = "composer-format-toolbar-open"

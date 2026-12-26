@@ -12,6 +12,7 @@ import kotlinx.serialization.json.*
 @OptIn(ExperimentalCoroutinesApi::class)
 class ParityTransportTest {
     private class Browser : Platform {
+        override var messageTranslationEnabled = false
         override var messageEncryption: MessageEncryption? = null
         var channelCache: String? = null
         val cache = mutableMapOf<String, String>()
@@ -58,6 +59,191 @@ class ParityTransportTest {
             if (name == "bubbleExit") exits += json.parseToJsonElement(payload).jsonObject
             return "{}"
         }
+    }
+
+    @Test
+    fun translationTargetsFollowTheInterfaceLocale() {
+        assertEquals(listOf("ja", "en", "zh-hans", "zh-hant", "zh-hant", "ko", "ko"),
+            listOf("ja", "en", "zh-Hans", "zh-Hant", "yue", "ko-KR", "ko-KP").map(::translationTarget))
+    }
+
+    @Test
+    fun translationsShareMessageRequestsAndKeepDraftsOutOfTheCache() = runTest {
+        val requests = mutableListOf<Row>()
+        val errors = mutableListOf<String>()
+        val gate = CompletableDeferred<Unit>()
+        val http = HttpClient(MockEngine) {
+            engine {
+                dispatcher = StandardTestDispatcher(testScheduler)
+                addHandler { request ->
+                    assertEquals(HttpMethod.Post, request.method)
+                    assertEquals("/api/translate", request.url.encodedPath)
+                    requests += json.parseToJsonElement((request.body as TextContent).text).jsonObject
+                    gate.await()
+                    respond("""{"data":{"translated_text":"Hello","target_lang":"en"},"txid":null}""")
+                }
+            }
+        }
+        val api = ZooApi(Config("https://zoo.test", "/shapes", "alice", false), Browser(), http)
+        fun client() = TranslationClient(api, backgroundScope, { true }, {}, errors::add)
+        val translations = client()
+        val row = obj("id" to "m", "channel_id" to "c", "content" to "こんにちは")
+        val first = async { translations.message(row, "en") }
+        val second = async { translations.message(row, "en") }
+        runCurrent()
+        assertEquals(listOf(obj("message_id" to "m", "target_lang" to "en")), requests)
+        first.cancelAndJoin()
+        gate.complete(Unit)
+        assertEquals("Hello", second.await())
+        assertEquals("Hello", translations.message(row, "en"))
+        assertEquals(1, requests.size)
+        translations.message(JsonObject(row + ("updated_at" to JsonPrimitive("edited"))), "en")
+        translations.message(row, "ko")
+        client().message(row, "en")
+        assertEquals(4, requests.size)
+        requests.clear()
+        translations.draft("c", "Hi", DraftTarget.Polite)
+        translations.draft("c", "Hi", DraftTarget.Plain)
+        assertEquals(listOf(
+            obj("channel_id" to "c", "text" to "Hi", "target_lang" to "ja", "form" to "polite"),
+            obj("channel_id" to "c", "text" to "Hi", "target_lang" to "ja", "form" to "plain"),
+        ), requests)
+        val limit = "🐾".repeat(4000)
+        translations.draft("c", limit, DraftTarget.English)
+        assertEquals(obj("channel_id" to "c", "text" to limit, "target_lang" to "en"), requests.last())
+        assertNull(translations.draft("c", limit + "!", DraftTarget.English))
+        assertEquals(3, requests.size)
+        assertEquals(listOf("translation.errors.tooLong"), errors)
+        http.close()
+    }
+
+    private suspend fun TestScope.withTranslationSession(
+        test: suspend (Browser, Session, Row, List<String>) -> Unit,
+    ) {
+        val platform = Browser()
+        val requests = mutableListOf<String>()
+        val http = HttpClient(MockEngine) {
+            engine {
+                dispatcher = StandardTestDispatcher(testScheduler)
+                addHandler { request ->
+                    if (request.url.encodedPath == "/api/shapes/channels" && request.url.parameters["offset"] == "-1") {
+                        respond("""[
+                            {"key":"c","value":{"id":"c","encrypted":false},"headers":{"operation":"insert"}},
+                            {"key":"e","value":{"id":"e","encrypted":true},"headers":{"operation":"insert"}},
+                            {"headers":{"control":"up-to-date"}}]""",
+                            headers = headersOf("electric-handle" to listOf("rooms"), "electric-offset" to listOf("1_0"),
+                                "electric-cursor" to listOf("1"), "electric-schema" to listOf("{}"),
+                                "content-type" to listOf("application/json")))
+                    } else if (request.url.encodedPath == "/api/shapes/messages") {
+                        val params = request.url.parameters
+                        val where = params["subset__where"]
+                        val headers = headersOf("electric-handle" to listOf("messages"), "electric-offset" to listOf("1_0"),
+                            "electric-schema" to listOf("{}"), "content-type" to listOf("application/json"))
+                        when {
+                            where != null -> {
+                                val data = if ("id >=" in where)
+                                    """{"key":"m","value":{"id":"m","created_at":"2026-01-01T00:00:00Z","ciphertext":"encrypted"},"headers":{"operation":"insert"}}"""
+                                else ""
+                                respond("""{"metadata":{"xmin":"1","xmax":"1","xip_list":[],"snapshot_mark":1,"database_lsn":"1"},"data":[$data]}""",
+                                    headers = headers)
+                            }
+                            params["offset"] == "now" -> respond("""[{"headers":{"control":"up-to-date"}}]""", headers = headers)
+                            else -> awaitCancellation()
+                        }
+                    } else if (request.url.encodedPath == "/api/translate") {
+                        requests += (request.body as TextContent).text
+                        respond("""{"code":"E2EE_TRANSLATION_UNAVAILABLE"}""", HttpStatusCode.BadRequest)
+                    } else awaitCancellation()
+                }
+            }
+        }
+        val app = Session(Repository(Config("https://zoo.test", "/api/shapes", "alice", false), platform, http,
+            backgroundScope), backgroundScope, Environment())
+        val row = obj("id" to "m", "content" to "secret", "channel_id" to "c")
+        try {
+            runCurrent()
+            test(platform, app, row, requests)
+        } finally {
+            app.close()
+        }
+    }
+
+    @Test
+    fun historyCiphertextSeenWithLabsOffStillBlocksTranslationAfterLeavingThePage() = runTest {
+        withTranslationSession { platform, app, row, requests ->
+            app.requirePlaintextChannel("c")
+            val table = app.repo.messages("c")
+            val reader = SyncedTable.HistoryReader()
+            val detach = table.attachHistory(reader)
+            val window = assertNotNull(table.openMessageHistory(obj("id" to "m", "created_at" to "2026-01-01T00:00:00Z"), reader))
+            assertTrue(window.rows.single().present("ciphertext"))
+            detach()
+            assertTrue(table.rows.value.isEmpty())
+            assertEquals("""["c"]""", platform.cache[encryptedChannelHistoryKey(app.config)])
+            platform.messageTranslationEnabled = true
+            assertFalse(app.translations.available("c"))
+            assertNull(app.translations.message(row, "ja"))
+            assertNull(app.translations.draft("c", "secret", DraftTarget.English))
+            assertTrue(requests.isEmpty())
+        }
+    }
+
+    @Test
+    fun encryptedTranslationResponseBlocksBothPathsBeforeTheShapeCatchesUp() = runTest {
+        withTranslationSession { platform, app, row, requests ->
+            platform.messageTranslationEnabled = true
+            app.requirePlaintextChannel("c")
+            val client = app.translations
+            assertTrue(client.available("c"))
+            assertNull(client.message(row, "ja"))
+            assertTrue(app.isEncryptedChannel("c"))
+            assertFalse(client.available("c"))
+            assertNull(client.draft("c", "secret", DraftTarget.English))
+            assertNull(client.message(row, "en"))
+            assertEquals(1, requests.size)
+            assertEquals("""["c"]""", platform.cache[encryptedChannelHistoryKey(app.config)])
+        }
+    }
+
+    @Test
+    fun translationIsBlockedUntilVerifiedAndRecheckedAfterAuthentication() = runTest {
+        withTranslationSession { platform, app, row, requests ->
+            val client = app.translations
+            assertNull(client.message(row, "ja"))
+            app.requirePlaintextChannel("c")
+            assertNull(client.draft("c", "secret", DraftTarget.English))
+            platform.messageTranslationEnabled = true
+            assertTrue(client.available("c"))
+            assertFalse(client.available("e"))
+            assertNull(client.draft("e", "secret", DraftTarget.English))
+            assertNull(client.message(JsonObject(row + ("channel_id" to JsonPrimitive("e"))), "ja"))
+            assertNull(client.message(JsonObject(row + ("ciphertext" to JsonPrimitive("ciphertext"))), "ja"))
+            app.env = app.env.copy(visible = false)
+            assertNull(client.message(row, "en"))
+            app.env = app.env.copy(visible = true)
+            platform.onHeaders = { app.rememberEncryptedChannel("c") }
+            assertNull(client.draft("c", "secret", DraftTarget.English))
+            assertNull(client.message(row, "en"))
+            assertFalse(client.available("c"))
+            assertTrue(requests.isEmpty())
+        }
+    }
+
+    @Test
+    fun translationFailuresGiveActionableErrorsAndAllowRetry() = runTest {
+        val failures = ArrayDeque(listOf(429, 503, 502, 502))
+        val errors = mutableListOf<String>()
+        val http = HttpClient(MockEngine {
+            respond("""{"code":"${if (failures.size <= 2) "TRANSLATION_INCOMPLETE" else ""}"}""",
+                HttpStatusCode.fromValue(failures.removeFirst()))
+        })
+        val client = TranslationClient(ZooApi(Config("https://zoo.test", "/shapes", "alice", false), Browser(), http),
+            backgroundScope, { true }, {}, errors::add)
+        repeat(3) { client.message(obj("channel_id" to "c", "id" to "m", "content" to "hi"), "ja") }
+        client.draft("c", "hi", DraftTarget.Plain)
+        assertEquals(listOf("translation.errors.busy", "translation.errors.unavailable",
+            "translation.errors.messageIncomplete", "translation.errors.incomplete"), errors)
+        http.close()
     }
 
     @Test
@@ -130,6 +316,100 @@ class ParityTransportTest {
         assertEquals("unified-dm", dm.text("id"))
         assertTrue(session.isEncryptedChannel("unified-dm"))
         session.close()
+    }
+
+    @Test
+    fun anEncryptedSelectionRejectsAnotherIdOrMissingEncryptionWithoutProtectingAnUnrelatedPlainDm() = runTest {
+        val platform = Browser()
+        var row = obj("id" to "other", "encrypted" to false)
+        val client = HttpClient(MockEngine { request ->
+            assertEquals("/api/dms", request.url.encodedPath)
+            respond(obj("data" to row).toString())
+        })
+        val config = Config("https://zoo.test", "/shapes", "alice", false, txidMode = "none")
+        val session = Session(Repository(config, platform, client, backgroundScope, synchronize = false), backgroundScope, Environment())
+        assertFailsWith<IllegalStateException> { session.createDm(setOf("bob"), false, "known") }
+        assertFalse(session.isEncryptedChannel("other"))
+        row = obj("id" to "known", "encrypted" to false)
+        assertFailsWith<IllegalStateException> { session.createDm(setOf("bob"), false, "known") }
+        assertTrue(session.isEncryptedChannel("known"))
+        row = obj("id" to "missing", "channel_name" to "edm:alice:carol")
+        assertFailsWith<IllegalStateException> { session.createDm(setOf("carol"), false) }
+        assertTrue(session.isEncryptedChannel("missing"))
+        session.close()
+    }
+
+    @Test
+    fun explicitRejectionOnlyReleasesThisConversionAndServerFailureStaysProtected() = runTest {
+        val platform = Browser()
+        val config = Config("https://zoo.test", "/shapes", "alice", false, txidMode = "none")
+        var status = HttpStatusCode.Conflict
+        fun session(): Session {
+            val client = HttpClient(MockEngine { respond("{}", status) })
+            return Session(Repository(config, platform, client, backgroundScope, synchronize = false), backgroundScope, Environment())
+        }
+        val first = session()
+        first.rememberEncryptedChannel("known")
+        assertFailsWith<ApiException> { first.encryptDm("known") }
+        assertFailsWith<ApiException> { first.encryptDm("blocked") }
+        first.requirePlaintextChannel("blocked")
+        status = HttpStatusCode.ServiceUnavailable
+        assertFailsWith<ApiException> { first.encryptDm("uncertain") }
+        status = HttpStatusCode.Forbidden
+        assertFailsWith<ApiException> { first.encryptDm("uncertain") }
+        assertFailsWith<ApiException> { first.encryptDm("disabled") }
+        assertFalse(first.isEncryptedChannel("disabled"))
+        first.close()
+        val reopened = session()
+        reopened.requirePlaintextChannel("blocked")
+        reopened.requirePlaintextChannel("disabled")
+        assertFailsWith<IllegalStateException> { reopened.requirePlaintextChannel("known") }
+        assertFailsWith<IllegalStateException> { reopened.requirePlaintextChannel("uncertain") }
+        reopened.close()
+    }
+
+    @Test
+    fun losingConversionResponseNeverReopensPlaintextEvenAfterRestart() = runTest {
+        val platform = Browser().apply { channelCache = """[{"id":"dm1","encrypted":false}]""" }
+        val paths = mutableListOf<String>()
+        val config = Config("https://zoo.test", "/shapes", "alice", false, txidMode = "none")
+        fun session(): Session {
+            val client = HttpClient(MockEngine { request ->
+                paths += request.url.encodedPath
+                error("response lost")
+            })
+            return Session(Repository(config, platform, client, backgroundScope, synchronize = false), backgroundScope, Environment())
+        }
+        val first = session()
+        assertFailsWith<IllegalStateException> { first.encryptDm("dm1") }
+        assertTrue(first.isEncryptedChannel("dm1"))
+        first.close()
+        val reopened = session()
+        assertFalse(reopened.send("dm1", "private", null))
+        assertTrue(reopened.isEncryptedChannel("dm1"))
+        assertEquals(listOf("/api/channels/dm1/encrypt"), paths)
+        reopened.close()
+    }
+
+    @Test
+    fun conversionProtectsOnlyTheConfirmedDmBeforeSyncAndAfterRestart() = runTest {
+        val platform = Browser()
+        val paths = mutableListOf<String>()
+        val client = HttpClient(MockEngine { request ->
+            paths += request.url.encodedPath
+            respond(obj("data" to obj("id" to "dm1", "encrypted" to true)).toString())
+        })
+        val config = Config("https://zoo.test", "/shapes", "alice", false, txidMode = "none")
+        fun session() = Session(Repository(config, platform, client, backgroundScope, synchronize = false), backgroundScope, Environment())
+        val first = session()
+        first.encryptDm("dm1")
+        assertTrue(first.isEncryptedChannel("dm1"))
+        assertFalse(first.isEncryptedChannel("dm2"))
+        first.close()
+        val reopened = session()
+        assertFalse(reopened.send("dm1", "private", null))
+        assertEquals(listOf("/api/channels/dm1/encrypt"), paths)
+        reopened.close()
     }
 
     @Test

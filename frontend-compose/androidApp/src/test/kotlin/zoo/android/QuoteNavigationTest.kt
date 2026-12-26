@@ -4,6 +4,11 @@ import android.app.Activity
 import android.content.Intent
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.MockEngineConfig
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.runCurrent
+import zoo.android.ui.InputTool
 import io.ktor.client.engine.mock.respond
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
@@ -32,16 +37,193 @@ import zoo.android.phone.AndroidPhoneHost
 import zoo.android.ui.AndroidScreen
 import zoo.android.ui.AndroidUiAction
 import zoo.android.ui.EntryOperation
+import zoo.android.ui.EntryOperationStatus
 import zoo.android.ui.InputState
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class QuoteNavigationTest {
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
+    fun replyCompletedInAChannelIsNotRestoredAsADraft() = runTest {
+        val sent = CompletableDeferred<Unit>()
+        val http = HttpClient(MockEngine(MockEngineConfig().apply {
+            dispatcher = StandardTestDispatcher(testScheduler)
+            addHandler { request ->
+                if (request.url.encodedPath != "/api/home" || request.method.value != "POST") awaitCancellation()
+                sent.await()
+                respond("{}", headers = headersOf(HttpHeaders.ContentType, "application/json"))
+            }
+        }))
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        val config = zoo.Config("https://zoo.test", "/api/shapes", "me", false)
+        val platform = testAndroidPlatform(activity, http, config)
+        val transport = object : Platform by platform {
+            override suspend fun headers() = emptyMap<String, String>()
+        }
+        val session = Session(Repository(config, transport, http, backgroundScope, synchronize = false), backgroundScope, platform.env)
+        val phone = AndroidPhoneHost(activity, session, http) {}
+        val state = ConnectedScreenState(session, platform, phone.controller)
+        try {
+            state.restorePostSettings()
+            session.cacheHomeDetail("post:A", listOf(obj("id" to "A", "visibility" to "local", "content" to "#dev")))
+            state.dispatch(AndroidUiAction.OpenPost("A"), AndroidScreen.Home(emptyList()), null, emptyList(), null, null) {}
+            state.replyDraft = "reply A"
+            val screen = AndroidScreen.Post(state.postDetailEntries(emptyMap()).single(), emptyList(), InputState())
+            state.dispatch(AndroidUiAction.UseInputTool(InputTool.Send), screen, null, emptyList(), null, null) {}
+            runCurrent()
+            assertTrue(state.saving)
+            state.openHashtag("dev")
+            sent.complete(Unit)
+            runCurrent()
+            assertFalse(state.saving)
+            state.navigation.backFromContent(null, state::backInHistory) { error("Expected post A") }
+            assertEquals("A", state.openedPostId)
+            assertEquals("", state.replyDraft)
+            assertNotNull(state.replyLastSend)
+        } finally {
+            state.close()
+            phone.close()
+            session.close()
+            http.close()
+            activity.finish()
+        }
+    }
+
+    @Test
+    fun returningThroughAChannelRestoresTheFirstPostAndItsReply() = runTest {
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        val http = HttpClient(MockEngine { awaitCancellation() })
+        val config = zoo.Config("https://zoo.test", "/api/shapes", "me", false)
+        val platform = testAndroidPlatform(activity, http, config)
+        val session = Session(Repository(config, platform, http, backgroundScope, synchronize = false), backgroundScope, platform.env)
+        val phone = AndroidPhoneHost(activity, session, http) {}
+        val state = ConnectedScreenState(session, platform, phone.controller)
+        try {
+            fun open(id: String) {
+                session.cacheHomeDetail("post:$id", listOf(obj("id" to id, "content" to "body $id")))
+                state.dispatch(AndroidUiAction.OpenPost(id), AndroidScreen.Home(emptyList()), null, emptyList(), null, null) {}
+            }
+            open("A")
+            state.replyDraft = "reply A"
+            state.openHashtag("dev")
+            open("B")
+            state.replyDraft = "reply B"
+            state.closePost()
+            assertNull(state.overlay)
+            assertEquals("dev", state.navigation.channelId)
+            state.backInHistory()
+            assertEquals("post", state.overlay)
+            assertEquals("A", state.openedPostId)
+            assertEquals("body A", state.postDetail.single().text("content"))
+            assertEquals("reply A", state.replyDraft)
+            state.closePost()
+            assertNull(state.overlay)
+
+        } finally {
+            state.close()
+            phone.close()
+            session.close()
+            http.close()
+            activity.finish()
+        }
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
+    fun parentActionsUseKnownStateAndUpdateItOnlyAfterSuccess() = runTest {
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        val methods = mutableListOf<String>()
+        val finish = CompletableDeferred<Unit>()
+        val http = HttpClient(MockEngine(MockEngineConfig().apply {
+            dispatcher = StandardTestDispatcher(testScheduler)
+            addHandler { request ->
+                if (request.url.encodedPath !in listOf("/api/activitypub/reposts", "/api/activitypub/reactions")) awaitCancellation()
+                methods += request.method.value
+                finish.await()
+                respond("{}", if (methods.size == 1) HttpStatusCode.BadRequest else HttpStatusCode.OK)
+            }
+        }))
+        val config = zoo.Config("https://zoo.test", "/api/shapes", "me", false)
+        val platform = testAndroidPlatform(activity, http, config)
+        val transport = object : Platform by platform {
+            override suspend fun headers() = emptyMap<String, String>()
+        }
+        val session = Session(Repository(config, transport, http, backgroundScope, synchronize = false), backgroundScope, platform.env)
+        val phone = AndroidPhoneHost(activity, session, http) {}
+        val parent = obj("id" to "root", "remote" to true, "visibility" to "public", "content" to "Parent")
+        val reply = obj("id" to "reply", "visibility" to "public", "parent_id" to "root", "parent" to parent)
+        val state = ConnectedScreenState(session, platform, phone.controller, startupHome = zoo.SavedHome("home", listOf(reply)))
+        try {
+            fun child() = state.entry(reply, emptyMap())
+            fun root() = assertNotNull(child().replyTo?.post)
+            fun renote() = state.dispatch(AndroidUiAction.ActOnEntry(root(), EntryOperation.Repost),
+                AndroidScreen.Home(listOf(child())), null, emptyList(), null, null) {}
+            renote()
+            runCurrent()
+            assertEquals("root", state.openedPostId)
+            assertTrue(methods.isEmpty())
+            renote()
+            assertEquals(session.t("common.loading"), session.toast)
+            platform.online(false)
+            renote()
+            assertEquals(session.t("offline.bannerTitle"), session.toast)
+            platform.online(true)
+            state.closePost()
+            fun react(emoji: String = "👍") = state.dispatch(AndroidUiAction.ActOnEntry(root(), EntryOperation.React, emoji),
+                AndroidScreen.Home(listOf(child())), null, emptyList(), null, null) {}
+            react()
+            runCurrent()
+            assertEquals("root", state.openedPostId)
+            assertTrue(methods.isEmpty())
+            state.closePost()
+            session.cacheHomeDetail("post:root", listOf(obj("id" to "root", "reposted" to true, "reposts" to 2,
+                "likes" to 101, "reactions" to kotlinx.serialization.json.JsonArray(listOf(
+                    obj("reaction" to "👍", "selected" to true, "count" to 1))))))
+            assertTrue(root().reactions.single().selected)
+            assertEquals(101L, root().reactionCount)
+            assertEquals(true, root().reposted)
+            renote()
+            runCurrent()
+            assertEquals(listOf("DELETE"), methods)
+            assertEquals(EntryOperationStatus.Sending, root().operationStatus[EntryOperation.Repost])
+            assertTrue(child().operationStatus.isEmpty())
+            finish.complete(Unit)
+            runCurrent()
+            assertEquals(EntryOperationStatus.Failed, root().operationStatus[EntryOperation.Repost])
+            assertEquals(true, root().reposted)
+            renote()
+            runCurrent()
+            assertEquals(false, root().reposted)
+            assertEquals(1L, root().repostCount)
+            react()
+            runCurrent()
+            assertTrue(root().reactions.isEmpty())
+            assertEquals(100L, root().reactionCount)
+            react()
+            runCurrent()
+            assertTrue(root().reactions.single().selected)
+            assertEquals(101L, root().reactionCount)
+            react("🎉")
+            runCurrent()
+            assertEquals("🎉", root().reactions.single().value)
+            assertEquals(101L, root().reactionCount)
+            assertEquals(listOf("DELETE", "DELETE", "DELETE", "POST", "POST"), methods)
+        } finally {
+            state.close()
+            phone.close()
+            session.close()
+            http.close()
+            activity.finish()
+        }
+    }
+
     @Test
     fun quoteOnlyOriginalStaysOpenWhenTheSourceStillGrantsAccess() = runTest {
         val originalId = "https://social.example/notes/original"
-        val original = obj("id" to originalId, "remote" to true, "visibility" to "public", "content" to "Original")
-        val source = obj("id" to "source", "visibility" to "public",
+        val original = obj("id" to originalId, "remote" to true, "apub" to true, "visibility" to "public", "content" to "Original")
+        val comment = "手書きのリンク\n\n<$originalId>"
+        val source = obj("id" to "source", "visibility" to "public", "user_id" to "me", "content" to comment,
             "quote" to obj("uri" to originalId, "post" to original))
         val requests = mutableListOf<String>()
         var threadAvailable = false
@@ -62,19 +244,21 @@ class QuoteNavigationTest {
         })
         val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
         val config = zoo.Config("https://zoo.test", "/api/shapes", "me", false)
-        val platform = AndroidPlatform(activity, http, DeviceAuth(http), config.apiBaseUrl, "me",
-            {}, { emptyList() }, RecentPhotos(activity), {}, { true }, { _, _, _ -> })
+        val platform = testAndroidPlatform(activity, http, config)
         val transport = object : Platform by platform {
             override suspend fun headers() = emptyMap<String, String>()
         }
         val session = Session(Repository(config, transport, http, backgroundScope, synchronize = false), backgroundScope, platform.env)
         val phone = AndroidPhoneHost(activity, session, http) {}
-        val state = ConnectedScreenState(session, platform, phone.controller)
+        val reply = obj("id" to "reply", "visibility" to "public", "parent_id" to "source", "parent" to source)
+        val state = ConnectedScreenState(session, platform, phone.controller, startupHome = zoo.SavedHome("home", listOf(reply)))
         try {
             state.restorePostSettings()
-            val entry = TimelineEntryMapper(config.apiBaseUrl, "me", { "" }, { "" }, mediaName = testMediaName).entry(source, emptyMap())
+            val child = state.entry(reply, emptyMap())
+            val entry = assertNotNull(child.replyTo?.post)
             state.dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.Quote),
-                AndroidScreen.Home(listOf(entry)), null, emptyList(), null, null) {}
+                AndroidScreen.Home(listOf(child)), null, emptyList(), null, null) {}
+            assertEquals("Original", state.postDetailEntries(emptyMap()).single().body)
             assertEquals("post", state.overlay)
             assertEquals(originalId, state.openedPostId)
 
@@ -145,8 +329,12 @@ class QuoteNavigationTest {
             state.dispatch(AndroidUiAction.OpenPost("source"),
                 AndroidScreen.Home(listOf(entry)), null, emptyList(), null, null) {}
             val localPost = state.postDetailEntries(emptyMap()).single()
-            state.dispatch(AndroidUiAction.OpenPostOriginal,
-                AndroidScreen.Post(localPost, emptyList(), InputState()), null, emptyList(), null, null) {}
+            val localScreen = AndroidScreen.Post(localPost, emptyList(), InputState())
+            state.dispatch(AndroidUiAction.ActOnEntry(localPost, EntryOperation.Edit),
+                localScreen, null, emptyList(), null, null) {}
+            assertEquals(comment, state.editDraft)
+            state.finishEditing()
+            state.dispatch(AndroidUiAction.OpenPostOriginal, localScreen, null, emptyList(), null, null) {}
             val localIntent = assertNotNull(shadowOf(activity).nextStartedActivity)
             assertEquals(Intent.ACTION_VIEW, localIntent.action)
             assertEquals("https://zoo.test/home/posts/source", localIntent.dataString)

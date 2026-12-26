@@ -22,6 +22,75 @@ import zoo.android.ui.*
 @Config(sdk = [35])
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class SlowComposerTest {
+    @Test fun translationDoesNotReplaceADraftEditedBackToTheSameText() = runTest {
+        val held = CompletableDeferred<Unit>()
+        var requests = 0
+        val http = HttpClient(MockEngine) {
+            engine {
+                dispatcher = StandardTestDispatcher(testScheduler)
+                addHandler { request ->
+                    when {
+                        request.url.encodedPath == "/api/shapes/channels" && request.url.parameters["offset"] == "-1" ->
+                            respond("""[{"key":"c","value":{"id":"c","encrypted":false},"headers":{"operation":"insert"}},
+                                {"headers":{"control":"up-to-date"}}]""", headers = headersOf(
+                                "electric-handle" to listOf("rooms"), "electric-offset" to listOf("1_0"),
+                                "electric-cursor" to listOf("1"), "electric-schema" to listOf("{}"),
+                                "content-type" to listOf("application/json")))
+                        request.url.encodedPath == "/api/translate" -> {
+                            requests++
+                            held.await()
+                            respond("""{"data":{"translated_text":"Hello","target_lang":"en"},"txid":null}""")
+                        }
+                        else -> kotlinx.coroutines.awaitCancellation()
+                    }
+                }
+            }
+        }
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        val config = zoo.Config("https://zoo.test", "/api/shapes", "me", false)
+        val platform = testAndroidPlatform(activity, http, config)
+        val transport = object : Platform by platform {
+            override suspend fun headers() = emptyMap<String, String>()
+            override suspend fun readEncryptionHistory(key: String): String? = null
+            override suspend fun readCache(key: String): String? = null
+            override suspend fun writeCache(key: String, value: String) {}
+        }
+        val session = Session(Repository(config, transport, http, backgroundScope), backgroundScope, Environment())
+        val phone = AndroidPhoneHost(activity, session, http) {}
+        val state = ConnectedScreenState(session, platform, phone.controller)
+        try {
+            state.navigation.navigate("/channels/c")
+            val channel = obj("id" to "c")
+            val input = state.input("c", true, canTranslate = true)
+            val screen = AndroidScreen.Conversation("c", "dev", "", emptyList(), input)
+            fun dispatch(action: AndroidUiAction) = state.dispatch(action, screen, channel, emptyList(), null, null) {}
+            assertFalse(platform.messageTranslationEnabled)
+            dispatch(AndroidUiAction.Toggle("messageTranslation", true))
+            assertTrue(testAndroidPlatform(activity, http, config).messageTranslationEnabled)
+            assertFalse(testAndroidPlatform(activity, http, config.copy(userId = "bob")).messageTranslationEnabled)
+            session.requirePlaintextChannel("c")
+            runCurrent()
+            dispatch(AndroidUiAction.TextChanged("こんにちは"))
+            val job = launch { assertNull(input.current().translation!!.translate(DraftTarget.English)) }
+            runCurrent()
+            assertEquals(1, requests)
+            dispatch(AndroidUiAction.TextChanged("別の文"))
+            dispatch(AndroidUiAction.TextChanged("こんにちは"))
+            held.complete(Unit)
+            job.join()
+            assertEquals("こんにちは", input.current().text)
+            input.current().translation!!.translate(DraftTarget.English)
+            assertEquals("Hello", input.current().text)
+            input.current().translation!!.restore("こんにちは")
+            assertEquals("こんにちは", input.current().text)
+        } finally {
+            state.close()
+            phone.close()
+            session.close()
+            http.close()
+        }
+    }
+
     @Test fun subsequentHomeDraftsAreIndependentOfHeldAcknowledgements() = runTest {
         val held = CompletableDeferred<Unit>()
         val writes = mutableListOf<JsonObject>()
@@ -39,8 +108,7 @@ class SlowComposerTest {
         val http = HttpClient(engine)
         val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
         val config = zoo.Config("https://zoo.test", "/api/shapes", "me", false)
-        val platform = AndroidPlatform(activity, http, DeviceAuth(http), config.apiBaseUrl, "me",
-            {}, { emptyList() }, RecentPhotos(activity), {}, { true }, { _, _, _ -> })
+        val platform = testAndroidPlatform(activity, http, config)
         val transport = object : Platform by platform {
             override suspend fun headers() = emptyMap<String, String>()
         }
@@ -82,6 +150,16 @@ class SlowComposerTest {
                 federationOnly.close()
             }
             state.dispatch(AndroidUiAction.SelectPostChannel(null), screen, null, emptyList(), null, null) {}
+            val original = obj("id" to "https://social.example/notes/1", "visibility" to "unlisted",
+                "user_id" to "https://actor.example/users/nagi", "user_name" to "nagi",
+                "apub" to true, "remote" to true, "content" to "展示のお知らせ")
+            val entry = TimelineEntryMapper(config.apiBaseUrl, "me", { "12:05" }, { "2026/11/21" }, mediaName = testMediaName)
+                .entry(original, emptyMap())
+            state.dispatch(AndroidUiAction.SelectPostVisibility("public"), screen, null, emptyList(), null, null) {}
+            state.dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.QuoteRenote),
+                AndroidScreen.Home(listOf(entry)), null, emptyList(), null, null) {}
+            assertEquals("new-post", state.overlay)
+            assertEquals("unlisted", state.postVisibility)
             for ((text, audience) in listOf("一件目" to "public", "二件目" to "followers")) {
                 state.postDraft = text
                 state.dispatch(AndroidUiAction.SelectPostVisibility(audience), screen, null, emptyList(), null, null) {}
@@ -94,13 +172,18 @@ class SlowComposerTest {
             assertEquals(saved, readHomePreference(session, settingsKey))
             val pending = state.withOutgoing("/home", emptyList())
             assertEquals(listOf("一件目", "二件目"), pending.map { it.body })
+            assertEquals("11/21 12:05", pending.first().quote?.dateTime)
+            assertEquals("@nagi@actor.example", pending.first().quote?.handle)
+            assertEquals("actor.example", pending.first().quote?.remoteHost)
             assertTrue(pending.all {
                 it.delivery == EntryDelivery.Sending && it.authorId == "me" && it.time.isNotBlank() && it.postHeader != null
             })
             held.complete(Unit)
             runCurrent()
             assertEquals(listOf("一件目", "二件目"), writes.map { it.text("content") })
-            assertEquals(listOf("public", "followers"), writes.map { it.text("visibility") })
+            assertEquals(entry.id, writes.first().text("quote_post_id"))
+            assertFalse(writes.last().present("quote_post_id"))
+            assertEquals(listOf("unlisted", "followers"), writes.map { it.text("visibility") })
             val reopened = ConnectedScreenState(session, platform, phone.controller)
             try {
                 reopened.restorePostSettings()

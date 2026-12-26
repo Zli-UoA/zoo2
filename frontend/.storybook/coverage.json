@@ -264,6 +264,7 @@
     {
       "file": "src/components/chat/NotificationsScreen.stories.tsx",
       "states": [
+        "HomeHidden",
         "UnifiedTimeline",
         "UnifiedTimelineMobile",
         "UnifiedAutoRead",
@@ -509,6 +510,7 @@
     {
       "file": "src/components/layout/AppShell.stories.tsx",
       "states": [
+        "HomeHidden",
         "Startup",
         "MobileStartup",
         "StartupSnapshot",
@@ -562,6 +564,15 @@
     {
       "file": "src/components/layout/ZooSettings.stories.tsx",
       "states": [
+        "HomeHidden",
+        "ToggleHomeVisibility",
+        "Notifications",
+        "Device",
+        "MemberLink",
+        "SharedSip",
+        "AdminDenied",
+        "GeneralWithLogout",
+        "HomeHiddenActivityPubLink",
         "Call",
         "Encryption",
         "EncryptionMobile",
@@ -573,6 +584,7 @@
         "GeneralMobile",
         "ChannelRule",
         "ActivityPub",
+        "FederationDisabled",
         "SlackImport",
         "Integrations",
         "IntegrationsError",

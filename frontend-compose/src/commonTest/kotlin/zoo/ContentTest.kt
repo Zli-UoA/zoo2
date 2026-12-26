@@ -5,6 +5,30 @@ import kotlinx.serialization.json.*
 
 class ContentTest {
     @Test
+    fun mentionAfterJapaneseSentenceFollowingUrl() {
+        val tokens = parseInline("詳しくはhttps://example.com/です。@alice")
+        assertEquals("https://example.com/", tokens.single { it.kind == "link" }.url)
+        assertEquals(listOf("@alice"), tokens.filter { it.kind == "mention" }.map { it.value })
+    }
+
+    @Test
+    fun hashtagAfterJapaneseTextFollowingUrl() {
+        val tokens = parseInline("https://example.com/を見て#雑談")
+        assertEquals("https://example.com/", tokens.single { it.kind == "link" }.url)
+        assertEquals(listOf("#雑談"), tokens.filter { it.kind == "hashtag" }.map { it.value })
+    }
+
+    @Test
+    fun inlineReferencesRespectJapaneseDelimitersAndLiteralRegions() {
+        val tokens = parseInline(
+            "文中@alice、（@bob.k）「@HERE」 !@bad user@example.com #123 abc#foo 文中#雑談、（#dev_2-a）。" +
+                " #dev/#ops https://example.com/#foo https://example.com/@user `@alice #foo`\n```\n@alice #foo\n```"
+        )
+        assertEquals(listOf("@bob.k", "@HERE", "#雑談", "#dev_2-a", "#dev", "#ops"),
+            tokens.filter { it.kind == "mention" || it.kind == "hashtag" }.map { it.value })
+    }
+
+    @Test
     fun authzAvatarShortcodesAreDistinctFromMentionsAndPreserveCode() {
         val tokens = parseInline(":@alice: @alice `:@alice: @alice` <plain>:@alice:</plain>")
         assertEquals(1, tokens.count { it.kind == "accountEmoji" })

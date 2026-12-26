@@ -1,5 +1,6 @@
 //! Native Android delivery. Provider credentials and registration tokens are never logged.
 use super::NotificationPayload;
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use jsonwebtoken::{Algorithm, EncodingKey, Header};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -173,6 +174,24 @@ fn set_deadline(body: &mut Value, (ttl, expires): (u32, Option<u64>)) {
     }
 }
 
+pub(super) fn read_message(endpoint: &str, user: &str, read: &Value) -> anyhow::Result<Value> {
+    let (token, binding) =
+        registration(endpoint).ok_or_else(|| anyhow::anyhow!("Invalid Android registration"))?;
+    let mut data = json!({"binding":binding,"userId":user,"notificationType":"notification_read"});
+    for field in ["notificationIds", "channelId", "messageId", "readThrough"] {
+        if let Some(value) = read[field].as_str() {
+            data[field] = json!(value);
+        }
+    }
+    let body =
+        json!({"message":{"token":token,"android":{"priority":"NORMAL","ttl":"300s"},"data":data}});
+    anyhow::ensure!(
+        data_len(&body)? <= MAX_FCM_DATA_BYTES,
+        "Oversized read receipt"
+    );
+    Ok(body)
+}
+
 pub(super) fn prepare_message(
     endpoint: &str,
     user: &str,
@@ -206,8 +225,23 @@ fn fitting_message(
     ttl: u32,
 ) -> anyhow::Result<Value> {
     let mut body = message(token, binding, user, payload, ttl);
+    if data_len(&body)? > MAX_FCM_DATA_BYTES
+        && let Some(data) = body["message"]["data"].as_object_mut()
+    {
+        for key in ["senderId", "channelId", "canReply"] {
+            data.remove(key);
+        }
+    }
     if payload.e2ee.is_some() && data_len(&body)? > MAX_FCM_DATA_BYTES {
-        body = message(token, binding, user, &payload.without_ciphertext(), ttl);
+        body["message"]["data"]
+            .as_object_mut()
+            .unwrap()
+            .remove("e2ee");
+    }
+    if data_len(&body)? > MAX_FCM_DATA_BYTES
+        && let Some(data) = body["message"]["data"].as_object_mut()
+    {
+        data.remove("reaction");
     }
     anyhow::ensure!(
         data_len(&body)? <= MAX_FCM_DATA_BYTES,
@@ -295,6 +329,34 @@ fn message(
         data["e2ee"] = json!(serde_json::to_string(e2ee).unwrap_or_default());
     }
     if let Some(preview) = &payload.android_preview {
+        if payload.e2ee.is_none()
+            && let Some((actor, channel)) = &preview.sender
+            && !actor.is_empty()
+            && !channel.is_empty()
+        {
+            // Scope the opaque Person key to this installation and conversation.
+            let key = Sha256::digest(format!("{binding}/{channel}/{actor}"));
+            data["senderId"] = json!(URL_SAFE_NO_PAD.encode(key));
+            data["channelId"] = json!(channel);
+            if matches!(
+                payload.notification_type.as_str(),
+                "dm" | "mention" | "reply" | "channel_message"
+            ) {
+                data["canReply"] = json!("true");
+            }
+        }
+        if payload.notification_type == "reaction"
+            && payload.e2ee.is_none()
+            && let Some(key) = &preview.reaction
+        {
+            data["reaction"] = json!(key);
+        }
+        if let Some(at) = preview.message_at {
+            data["messageAt"] = json!(at.to_string());
+            if preview.is_root {
+                data["isRoot"] = json!("true");
+            }
+        }
         data["actor"] = json!(preview.actor);
         data["channelName"] = json!(preview.channel);
         if let Some(avatar) = &preview.avatar_url {
@@ -442,6 +504,32 @@ mod tests {
     }
 
     #[test]
+    fn reaction_key_preserves_the_post_and_is_omitted_for_encrypted_content() {
+        let mut payload = encrypted_payload(100);
+        payload.notification_type = "reaction".into();
+        payload.android_preview = Some(super::super::AndroidPreview {
+            sender: Some(("actor-id".into(), "channel".into())),
+            is_root: false,
+            message_at: None,
+            actor: "Alice".into(),
+            channel: "General".into(),
+            avatar_url: None,
+            image_id: None,
+            reaction: Some("🎉".into()),
+        });
+        let send = |p: &NotificationPayload| {
+            message("token", "binding", "user", p, 300)["message"]["data"].clone()
+        };
+        assert!(send(&payload).get("reaction").is_none());
+        assert!(send(&payload).get("senderId").is_none());
+        payload.e2ee = None;
+        payload.body = "Post".into();
+        assert_eq!(send(&payload)["reaction"], "🎉");
+        assert_eq!(send(&payload)["body"], "Post");
+        assert!(send(&payload).get("canReply").is_none());
+    }
+
+    #[test]
     fn high_priority_data_carries_account_binding_without_browser_payload() {
         let payload = NotificationPayload {
             title: "Actor".into(),
@@ -452,6 +540,10 @@ mod tests {
             e2ee: None,
             invite_id: None,
             android_preview: Some(super::super::AndroidPreview {
+                sender: Some(("actor-id".into(), "channel".into())),
+                reaction: None,
+                is_root: true,
+                message_at: Some(1234),
                 actor: "Actor".into(),
                 channel: "General".into(),
                 avatar_url: Some("https://zoo.example/avatar.png".into()),
@@ -464,7 +556,20 @@ mod tests {
         assert_eq!(body["message"]["data"]["userId"], "user");
         assert!(body["message"].get("notification").is_none());
         assert!(body["message"]["data"].get("e2ee").is_none());
+        let data = &body["message"]["data"];
+        assert_eq!(data["channelId"], "channel");
+        assert_eq!(data["canReply"], "true");
+        assert!(data["senderId"].is_string());
+        assert_ne!(data["senderId"], "actor-id");
+        let mut renamed = payload.clone();
+        renamed.android_preview.as_mut().unwrap().actor = "New name".into();
+        assert_eq!(
+            message("token", "binding", "user", &renamed, 300)["message"]["data"]["senderId"],
+            data["senderId"]
+        );
         assert_eq!(body["message"]["data"]["actor"], "Actor");
+        assert_eq!(body["message"]["data"]["messageAt"], "1234");
+        assert_eq!(body["message"]["data"]["isRoot"], "true");
         assert_eq!(body["message"]["data"]["imageId"], "attachment-id");
         assert!(
             serde_json::to_value(&payload)

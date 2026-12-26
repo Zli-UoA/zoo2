@@ -96,12 +96,26 @@ pub async fn events(
     tx: &mut toasty::Transaction<'_>,
     events: &[Notification],
 ) -> Result<(), Error> {
+    events_with_reaction(tx, events, None).await
+}
+
+pub async fn events_with_reaction(
+    tx: &mut toasty::Transaction<'_>,
+    events: &[Notification],
+    reaction: Option<&str>,
+) -> Result<(), Error> {
     if dedicated() && !events.is_empty() {
         insert(
             tx,
             events
                 .iter()
-                .map(|n| json!({"kind":"event","id":n.id,"recipient":n.user_id}))
+                .map(|n| {
+                    let mut job = json!({"kind":"event","id":n.id,"recipient":n.user_id});
+                    if let Some(key) = reaction {
+                        job["reaction"] = json!(key);
+                    }
+                    job
+                })
                 .collect(),
         )
         .await?;
@@ -137,6 +151,7 @@ const INSERT:&str="INSERT INTO notify_jobs(id,job)
    FROM push_subscriptions p
    WHERE p.user_id=j->>'recipient' AND j->>'kind'<>'test'
      AND CASE
+       WHEN j->>'kind'='read' THEN p.endpoint LIKE 'fcm:%'
        WHEN p.endpoint NOT LIKE 'fcm:%' THEN j->>'kind'<>'end' OR (p.p256dh IS NOT NULL AND p.auth_secret IS NOT NULL)
        WHEN j->>'kind'='event' THEN (SELECT n.notification_type<>'missed_call'
            FROM notification_events n WHERE n.id=j->>'id' AND n.user_id=p.user_id)
@@ -148,7 +163,7 @@ const INSERT:&str="INSERT INTO notify_jobs(id,job)
    SELECT a.id,a.environment,CASE WHEN j->>'kind'='test' THEN encode(sha256(convert_to(a.revocation_hash,'UTF8')),'hex')
      ELSE encode(sha256(convert_to(jsonb_build_array(a.revocation_hash,extract(epoch FROM a.created_at))::text,'UTF8')),'hex') END
    FROM apns_subscriptions a
-   WHERE a.user_id=j->>'recipient' AND j->>'kind'<>'end'
+   WHERE a.user_id=j->>'recipient' AND j->>'kind' NOT IN ('end','read')
      AND (j->>'kind'<>'test' OR a.id=j->>'device')
      AND (a.id=encode(sha256(('voip:'||a.environment||':'||a.device_token)::bytea),'hex'))=(j->>'kind'='start')
  ) d
@@ -156,7 +171,10 @@ const INSERT:&str="INSERT INTO notify_jobs(id,job)
    SELECT 1 FROM user_event_settings WHERE user_id=j->>'recipient' AND dnd_until>statement_timestamp()
  ) ON CONFLICT DO NOTHING";
 
-async fn insert(tx: &mut toasty::Transaction<'_>, rows: Vec<Value>) -> anyhow::Result<()> {
+pub(super) async fn insert(
+    tx: &mut toasty::Transaction<'_>,
+    rows: Vec<Value>,
+) -> anyhow::Result<()> {
     toasty::sql::statement(INSERT)
         .bind(serde_json::to_string(&rows)?)
         .exec(tx)
@@ -366,6 +384,16 @@ fn browser_payload(job: &Value, data: &Value) -> anyhow::Result<super::Notificat
         })
     };
     let android_preview = n.message_id.as_ref().map(|_| super::AndroidPreview {
+        // The delivery view returns content only for plaintext, even when ciphertext is absent.
+        sender: data["content"]
+            .is_string()
+            .then(|| (n.actor_id.clone(), n.channel_id.clone())),
+        is_root: data["is_root"] == true,
+        message_at: data["message_at"].as_i64(),
+        reaction: job["reaction"]
+            .as_str()
+            .filter(|_| data["reaction_allowed"] == true)
+            .map(str::to_owned),
         actor,
         channel: if dm { String::new() } else { channel_name },
         avatar_url: data["avatar_url"]
@@ -435,15 +463,26 @@ async fn prepare(
             )?)))
         }
         "fcm" => {
-            let payload = browser_payload(job, data)?;
-            if (job["kind"] == "start" && data["dm"] != true)
-                || !fcm::accepts_notification(text(data, "endpoint"), &payload.notification_type)
-            {
-                return Ok(None);
-            }
+            let body = if job["kind"] == "read" {
+                fcm::read_message(
+                    text(data, "read_endpoint"),
+                    text(data, "user"),
+                    &job["read"],
+                )?
+            } else {
+                let payload = browser_payload(job, data)?;
+                if (job["kind"] == "start" && data["dm"] != true)
+                    || !fcm::accepts_notification(
+                        text(data, "endpoint"),
+                        &payload.notification_type,
+                    )
+                {
+                    return Ok(None);
+                }
+                fcm::prepare_message(text(data, "endpoint"), text(data, "user"), &payload)?
+            };
             let config =
                 fcm::FcmConfig::from_env()?.ok_or_else(|| anyhow::anyhow!("FCM disabled"))?;
-            let body = fcm::prepare_message(text(data, "endpoint"), text(data, "user"), &payload)?;
             let access = config.access_token(client).await?;
             Ok(Some(Prepared::Android(config, access, body)))
         }
@@ -783,6 +822,54 @@ async fn claim_loop(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn queued_event_requires_plaintext_even_when_ciphertext_is_missing() {
+        let job = json!({"kind":"event","id":"n"});
+        let mut data = json!({"type":"dm","actor_id":"a","channel_id":"c","message_id":"m"});
+        let send = |data: &Value| {
+            let payload = browser_payload(&job, data).unwrap();
+            let endpoint = "fcm:token:00000000-0000-4000-8000-000000000001";
+            fcm::prepare_message(endpoint, "user", &payload).unwrap()["message"]["data"].clone()
+        };
+        let hidden = send(&data);
+        assert!(hidden.get("senderId").is_none() && hidden.get("canReply").is_none());
+        data["content"] = json!("Post");
+        data["avatar_url"] = Value::Null;
+        let plain = send(&data);
+        assert!(plain["senderId"].is_string());
+        assert_eq!(plain["canReply"], "true");
+        assert!(plain.get("avatarUrl").is_none());
+    }
+
+    #[test]
+    fn queued_reaction_is_only_in_android_data_and_old_jobs_still_work() {
+        let mut job = json!({"kind":"event","id":"n"});
+        let mut data = json!({"type":"reaction","reaction_allowed":true,"message_id":"m","content":"Post","actor":"Alice","channel":"general"});
+        let payload = browser_payload(&job, &data).unwrap();
+        assert!(payload.android_preview.unwrap().reaction.is_none());
+        job["reaction"] = json!(":party:");
+        let payload = browser_payload(&job, &data).unwrap();
+        assert_eq!(
+            payload
+                .android_preview
+                .as_ref()
+                .unwrap()
+                .reaction
+                .as_deref(),
+            Some(":party:")
+        );
+        assert!(!serde_json::to_string(&payload).unwrap().contains(":party:"));
+        data["reaction_allowed"] = json!(false);
+        assert!(
+            browser_payload(&job, &data)
+                .unwrap()
+                .android_preview
+                .unwrap()
+                .reaction
+                .is_none()
+        );
+    }
 
     #[tokio::test]
     #[ignore = "Dedicated empty PostgreSQL with sql/notify-grants.sql"]

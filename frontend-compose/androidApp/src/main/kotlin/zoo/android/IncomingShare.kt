@@ -9,6 +9,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Process
 import androidx.core.content.IntentCompat
+import androidx.core.content.pm.ShortcutManagerCompat
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
@@ -25,6 +26,9 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.job
 import zoo.android.ui.AndroidColors
 import zoo.android.ui.ShareDestinationSheet
 import zoo.android.ui.ShareDestinationListState
@@ -36,10 +40,63 @@ import zoo.android.ui.ChannelSectionKind
 import zoo.android.ui.androidLabel
 import zoo.android.ui.ChannelThreadItem
 
-internal class IncomingShare(val text: String, val images: List<Uri>)
+internal class IncomingShare(
+    val text: String, val files: List<Uri>, val target: ConversationTarget? = null, val imagesOnly: Boolean = true,
+    val directRequested: Boolean = target != null,
+    private val receivedLogin: PushBinding.Identity? = null,
+) {
+    // The receiving Activity may not have attached to the application's login yet.
+    fun sameLogin(context: Context, account: ShareAccount): Boolean {
+        val binding = receivedLogin?.binding ?: return false
+        return receivedLogin == PushBinding.Identity(account.server, account.userId, binding) &&
+            PushBinding(context).identity() == receivedLogin
+    }
+
+    val offlineText get() = !directRequested && files.isEmpty()
+
+    fun appendTo(original: String) = listOf(original, text).filter { it.isNotBlank() }.joinToString("\n")
+
+    fun canShareToHome(typeOf: (Uri) -> String?): Boolean = files.all { uri ->
+        val type = typeOf(uri)
+        if (type == null) imagesOnly else type in imageTypes
+    }
+
+    private var pending: kotlinx.coroutines.Job? = null
+    var waitingForDirect = target != null
+        private set
+
+    suspend fun openDirect(block: suspend () -> Unit) {
+        if (!waitingForDirect) return
+        pending = currentCoroutineContext().job
+        try { block() } finally {
+            pending = null
+            waitingForDirect = false
+        }
+    }
+
+    fun cancelDirect() {
+        waitingForDirect = false
+        pending?.cancel()
+    }
+}
+
+private fun Context.shareTarget(intent: Intent): ConversationTarget? {
+    if (android.os.Build.VERSION.SDK_INT < 30) return null
+    val id = intent.getStringExtra(ShortcutManagerCompat.EXTRA_SHORTCUT_ID) ?: return null
+    val store = PushBinding(this)
+    val binding = store.identity().binding ?: return null
+    val target = ConversationTarget(binding, id.substringAfterLast(':'))
+    return target.takeIf { it.id == id && isCanonicalUuid(it.channel) && store.canShare(it) }
+}
+
+internal fun ConversationTarget.available(context: Context, account: ShareAccount): Boolean {
+    val store = PushBinding(context)
+    return store.identity() == PushBinding.Identity(account.server, account.userId, binding) &&
+        store.canShare(this)
+}
 
 internal fun Context.incomingShare(intent: Intent): IncomingShare? {
-    val images = when (intent.action) {
+    val files = when (intent.action) {
         Intent.ACTION_SEND -> listOfNotNull(IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java))
         Intent.ACTION_SEND_MULTIPLE -> IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java).orEmpty()
         else -> return null
@@ -47,12 +104,15 @@ internal fun Context.incomingShare(intent: Intent): IncomingShare? {
         val clip = intent.clipData
         (0 until (clip?.itemCount ?: 0)).mapNotNull { clip?.getItemAt(it)?.uri }
     }.distinct()
-    if (images.size > 10 || images.any { uri ->
+    if (files.size > MAX_ATTACHMENTS || files.any { uri ->
         uri.scheme != "content" || uri.authority.orEmpty().substringAfterLast('@').startsWith("$packageName.") ||
             checkUriPermission(uri, Process.myPid(), Process.myUid(), Intent.FLAG_GRANT_READ_URI_PERMISSION) != PackageManager.PERMISSION_GRANTED
     }) return null
     val text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString().orEmpty()
-    return IncomingShare(text, images).takeIf { text.isNotBlank() || images.isNotEmpty() }
+    return IncomingShare(text, files, shareTarget(intent), intent.type?.startsWith("image/") == true,
+        directRequested = intent.hasExtra(ShortcutManagerCompat.EXTRA_SHORTCUT_ID),
+        receivedLogin = PushBinding(this).identity())
+        .takeIf { text.isNotBlank() || files.isNotEmpty() }
 }
 
 internal fun ContentResolver.shareThumbnail(uri: Uri): Bitmap? {
@@ -73,27 +133,19 @@ internal data class ShareAccount(val server: String, val userId: String)
 
 internal data class PendingShareDestination(val share: IncomingShare, val account: ShareAccount, val channelId: String?)
 
-internal fun Context.cachedShareDestinations(account: ShareAccount, locale: String): List<ChannelSection> =
-    AndroidChannelCache(this, account).channels().sections(account, locale, localeText(locale))
+internal fun Context.cachedShareDestinations(
+    account: ShareAccount, locale: String, saved: CachedChannelList = AndroidChannelCache(this, account).channels(),
+): List<ChannelSection> {
+    // Without a live session we cannot assume administrator privileges.
+    return channelSections(saved.channels, saved.users, saved.memberships, account.userId, locale, account.server,
+        pins = saved.pins?.ids.orEmpty(), translate = localeText(locale), encryptedIds = saved.encryptedIds,
+        eligible = { it.allowsPosting(account.userId, isAdmin = false) })
+}
 
 /** 指定した表示言語の辞書で翻訳する（読めなければキーのまま）。 */
 internal fun Context.localeText(locale: String): (String) -> String {
     val dictionary = runCatching { readAndroidDictionary(this, locale) }.getOrDefault(zoo.obj())
     return { key -> translateDictionary(dictionary, locale, key, emptyMap()) }
-}
-
-private const val GroupDmPrefix = "dm:group:"
-private val directDmName = Regex("e?dm:([^:]+):([^:]+)")
-
-private fun directDmPeerId(channelName: String, userId: String): String? {
-    val (first, second) = directDmName.matchEntire(channelName)?.destructured ?: return null
-    return when {
-        // 自分自身との DM（メモ用）。相手は自分。
-        first == userId && second == userId -> userId
-        first == userId && second != userId -> second
-        second == userId && first != userId -> first
-        else -> null
-    }
 }
 
 internal fun channelSections(
@@ -103,12 +155,21 @@ internal fun channelSections(
     threads: (String) -> List<ChannelThreadItem> = { emptyList() },
     /** 見出しの翻訳（表示言語の辞書）。 */
     translate: (String) -> String,
-    /** 自分自身との平文の DM がなければ、作成用の行を DM に足す（サイドバー用。共有先の一覧では足さない）。 */
+    /** 自分自身との DM がなければ、作成用の行を DM に足す（サイドバー用。共有先の一覧では足さない）。 */
     includeSelfDmRow: Boolean = false,
+    mentions: Map<String, Int> = emptyMap(),
+    encryptedIds: Set<String> = emptySet(),
+    eligible: (Row) -> Boolean = { true },
 ): List<ChannelSection> {
     val joined = members.filter { it.text("user_id") == userId }.map { it.text("channel_id") }.toSet()
-    val active = channels.filter {
+    val joinedChannels = channels.filter {
         it.text("id") in joined && !it.present("deleted_at") && !it.present("archive_at")
+    }
+    fun encrypted(row: Row) = row.indicatesEncryption() || row.text("id") in encryptedIds
+    // 共有・転送の可否を判定する前に解決する。暗号化先が対象外でも旧 DM で代替しない。
+    val encryptedPeers = encryptedDmsByPeer(channels, userId, encryptedIds)
+    val active = joinedChannels.filter {
+        eligible(it) && !it.supersededDm(userId, encryptedPeers)
     }.sortedWith { left, right ->
         compareLocaleText(left.text("channel_name"), right.text("channel_name"), locale)
     }
@@ -116,57 +177,143 @@ internal fun channelSections(
     fun item(row: Row): ChannelItem {
         val id = row.text("id")
         val channelName = row.text("channel_name")
-        val direct = row.flag("is_dm")
-        val groupDm = direct && channelName.startsWith(GroupDmPrefix)
-        val peer = if (direct && !groupDm) directDmPeerId(channelName, userId)?.let(users::get) else null
-        val userName = peer?.let(::author)?.takeIf { it.isNotBlank() }
-        val selfDm = direct && (channelName == "dm:$userId:$userId" || channelName == "edm:$userId:$userId")
-        val title = when {
-            selfDm -> userName?.let { translate("dms.selfName").replace("{{name}}", it) } ?: translate("dms.selfNotes")
-            groupDm -> peersByChannel[id].orEmpty().mapNotNull { users[it.text("user_id")]?.let(::author) }
-                .filter { it.isNotBlank() }.sortedWith { left, right -> compareLocaleText(left, right, locale) }
-                .joinToString(", ").ifBlank { translate("dms.untitled") }
-            direct -> userName ?: translate("dms.untitled")
-            else -> channelName
-        }
-        return ChannelItem(id, title, hasUnread(id), userName != null, threads = threads(id),
+        val direct = row.isDmChannel()
+        val dm = if (direct) dmDisplay(channelName, userId, users, locale, translate) {
+            peersByChannel[id].orEmpty().map { it.text("user_id") }
+        } else null
+        val peer = dm?.peer
+        val title = dm?.title ?: channelName
+        return ChannelItem(id, title, hasUnread(id), peer?.dmUserName() != null, threads = threads(id),
             direct = direct, handle = peer?.text("user_name")?.takeIf { it.isNotBlank() }?.let { "@" + it.removePrefix("@") },
-            avatar = peer?.let { timelineAvatarUrl(apiBaseUrl, it) }, groupDm = groupDm,
-            isPrivate = row.flag("is_private"), encrypted = row.flag("encrypted"))
+            avatar = peer?.let { timelineAvatarUrl(apiBaseUrl, it) }, groupDm = dm?.group == true,
+            isPrivate = row.flag("is_private"), encrypted = encrypted(row), unreadMentions = mentions[id] ?: 0)
     }
     val activeById = active.associateBy { it.text("id") }
     val unpinned = active.filterNot { it.text("id") in pins }
     val hasSelfDm = active.any {
-        it.flag("is_dm") && (it.text("channel_name") == "dm:$userId:$userId" || it.text("channel_name") == "edm:$userId:$userId")
+        it.isDmChannel() && (it.text("channel_name") == "dm:$userId:$userId" || it.text("channel_name") == "edm:$userId:$userId")
     }
     val selfDmRow = if (includeSelfDmRow && !hasSelfDm) {
         val me = users[userId]
-        val name = me?.let(::author)?.takeIf { it.isNotBlank() }
+        val name = me?.dmUserName()
         listOf(ChannelItem(SelfDmPendingId, name?.let { translate("dms.selfName").replace("{{name}}", it) } ?: translate("dms.selfNotes"),
             direct = true, isUserName = name != null, handle = me?.text("user_name")?.takeIf { it.isNotBlank() }?.let { "@" + it.removePrefix("@") },
             avatar = me?.let { timelineAvatarUrl(apiBaseUrl, it) }, isPrivate = true))
     } else emptyList()
     return listOf(
         ChannelSection(translate("channelPins.title"), pins.mapNotNull(activeById::get).map(::item), ChannelSectionKind.Pinned),
-        ChannelSection(translate("members.joined"), unpinned.filterNot { it.flag("is_dm") }.map(::item)),
-        ChannelSection(translate("dms.title"), selfDmRow + unpinned.filter { it.flag("is_dm") }.map(::item), ChannelSectionKind.DirectMessages),
+        ChannelSection(translate("members.joined"), unpinned.filterNot { it.isDmChannel() }.map(::item)),
+        ChannelSection(translate("dms.title"), selfDmRow + unpinned.filter { it.isDmChannel() }.map(::item), ChannelSectionKind.DirectMessages),
     )
 }
+
+internal fun Row.allowsPosting(userId: String, isAdmin: Boolean) =
+    text("posting_policy") != "managers" || canManage(this, userId, isAdmin)
 
 internal fun shareChannelAvailable(channel: Row, members: List<Row>, userId: String): Boolean =
     !channel.present("deleted_at") && !channel.present("archive_at") &&
         members.any { it.text("channel_id") == channel.text("id") && it.text("user_id") == userId }
 
-/**
- * 指定した相手（自分自身を含む）との既存の暗号化 1 対 1 DM がローカル一覧にあるか。
- * 退出済みの平文 DM や初回同期前は一覧に現れないため、暗号化済みと確認できる場合だけ確認を省略する。
- */
-internal fun hasExistingEncryptedOneToOneDm(channels: List<Row>, userId: String, targetId: String): Boolean {
-    val (a, b) = if (userId < targetId) userId to targetId else targetId to userId
-    val encName = "edm:$a:$b"
-    return channels.any { channel ->
-        channel.flag("is_dm") && !channel.present("deleted_at") &&
-            channel.flag("encrypted") && channel.text("channel_name") == encName
+/** 同期途中は参加行や encrypted より先に edm: が届く。旧 ID の履歴もある場合は edm: を優先する。 */
+internal fun encryptedDmsByPeer(channels: List<Row>, userId: String, encryptedIds: Set<String> = emptySet()): Map<String, String> =
+    buildMap {
+        for (row in channels) {
+            val id = row.text("id")
+            if (id.isBlank() || row.present("deleted_at") || (!row.indicatesEncryption() && id !in encryptedIds)) continue
+            val name = row.text("channel_name")
+            val peer = name.directDmPeer(userId) ?: continue
+            if (peer !in this || name.startsWith("edm:", ignoreCase = true)) put(peer, id)
+        }
+    }
+
+internal fun Row.supersededDm(userId: String, encryptedDms: Map<String, String>): Boolean {
+    val peer = text("channel_name").directDmPeer(userId) ?: return false
+    val encryptedId = encryptedDms[peer] ?: return false
+    return text("id") != encryptedId
+}
+
+internal class UnreadVisit(latest: MutableState<String?> = mutableStateOf(null)) {
+    var id by mutableStateOf<String?>(null)
+    var pending by mutableStateOf(false)
+
+    var latestRequest by latest
+        private set
+
+    // 「最新のメッセージへ」を押した後も URL には元の投稿 ID が残っている。
+    fun liveFocus(path: String, linkedMessage: String?): Pair<String?, String?> {
+        latestRequest?.let { return null to it }
+        return linkedMessage to linkedMessage?.let { path.substringAfter('?') }
+    }
+
+    fun returnToLatest() {
+        latestRequest = "latest:$id"
+        id = null
+    }
+
+    fun showSharedDraft(zap: ZapPresentation) {
+        zap.close()
+        id = null
+        pending = false
+    }
+}
+
+@Composable
+internal fun HandleIncomingShare(
+    session: Session, state: ConnectedScreenState, incoming: IncomingShare, destinations: List<ChannelSection>,
+    language: String?, dark: Boolean, shareList: ShareDestinationListState,
+    pendingDestination: PendingShareDestination?, consumeDestination: () -> Unit,
+    receivedWithoutSession: Boolean, finishShare: () -> Unit, zap: ZapPresentation, unreadVisit: UnreadVisit,
+) {
+    val currentVisit by rememberUpdatedState(unreadVisit)
+    val context = LocalContext.current.applicationContext
+    val scope = rememberCoroutineScope()
+    val account = ShareAccount(session.config.apiBaseUrl, session.config.userId)
+    val direct = remember {
+        incoming.target?.takeIf { incoming.waitingForDirect && it.available(context, account) }
+    }
+    var openingDirect by remember { mutableStateOf(direct != null) }
+    var busy by remember { mutableStateOf(pendingDestination != null || openingDirect) }
+    var error by remember { mutableStateOf<String?>(null) }
+    suspend fun openDraft(destination: String?, target: ConversationTarget? = null) {
+        try {
+            val validate = target?.let { selected -> { selected.available(context, account) } }
+            error = state.receiveShare(incoming, destination, validate, receivedWithoutSession = receivedWithoutSession)
+            if (error == null) {
+                currentVisit.showSharedDraft(zap)
+                finishShare()
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            error = session.t("android.share.openFailed")
+        } finally {
+            busy = false
+        }
+    }
+    LaunchedEffect(Unit) {
+        if (direct == null) incoming.cancelDirect()
+        if (direct != null) {
+            incoming.openDirect { openDraft(direct.channel, target = direct) }
+            openingDirect = false
+        } else if (pendingDestination != null) {
+            consumeDestination()
+            if (pendingDestination.account == account) {
+                openDraft(pendingDestination.channelId)
+            } else {
+                busy = false
+            }
+        }
+    }
+    if (!openingDirect) SessionTranslation(session) {
+        IncomingShareSheet(language, incoming, destinations, dark, busy, error, finishShare, state = shareList) { destination ->
+            if (!busy) {
+                busy = true
+                // Cache hydration clears loading before the first server snapshots arrive.
+                scope.launch {
+                    openDraft(destination)
+                }
+            }
+        }
     }
 }
 
@@ -174,13 +321,20 @@ internal fun hasExistingEncryptedOneToOneDm(channels: List<Row>, userId: String,
 internal fun IncomingShareSheet(
     language: String?, incoming: IncomingShare, destinations: List<ChannelSection>, dark: Boolean, busy: Boolean,
     error: String?, cancel: () -> Unit, allowCancelWhileBusy: Boolean = false,
-    state: ShareDestinationListState, allowSelection: Boolean = true, select: (String?) -> Unit,
+    state: ShareDestinationListState, allowSelection: Boolean = true, channelsOnly: Boolean = false, select: (String?) -> Unit,
 ) {
     val colors = AndroidColors(dark)
     val resolver = LocalContext.current.contentResolver
-    ShareDestinationSheet(language, incoming.text, incoming.images.size, destinations, colors, busy, error, cancel, preview = {
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            itemsIndexed(incoming.images, key = { _, uri -> uri.toString() }) { index, uri ->
+    val allowHome by produceState(incoming.files.isEmpty(), incoming, resolver) {
+        value = withContext(Dispatchers.IO) {
+            incoming.canShareToHome { uri ->
+                try { resolver.getType(uri) } catch (_: SecurityException) { "" }
+            }
+        }
+    }
+    ShareDestinationSheet(language, incoming.text, if (incoming.imagesOnly) incoming.files.size else 0, destinations, colors, busy, error, cancel, preview = {
+        if (incoming.files.isNotEmpty()) LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            itemsIndexed(incoming.files, key = { _, uri -> uri.toString() }) { index, uri ->
                 val thumbnail by produceState<ImageBitmap?>(null, uri) {
                     value = withContext(Dispatchers.IO) {
                         try { resolver.shareThumbnail(uri)?.asImageBitmap() }
@@ -188,7 +342,8 @@ internal fun IncomingShareSheet(
                         catch (_: Exception) { null }
                     }
                 }
-                val label = androidLabel("android.share.imageNumber", "画像 ${index + 1}", "number" to (index + 1).toString())
+                val label = if (!incoming.imagesOnly) androidLabel("android.attachments.file", "添付ファイル") + " " + (index + 1)
+                    else androidLabel("android.share.imageNumber", "画像 ${index + 1}", "number" to (index + 1).toString())
                 Box(Modifier.size(64.dp), contentAlignment = Alignment.Center) {
                     val bitmap = thumbnail
                     if (bitmap == null) Text(label, color = colors.secondary)
@@ -196,5 +351,5 @@ internal fun IncomingShareSheet(
                 }
             }
         }
-    }, allowCancelWhileBusy = allowCancelWhileBusy, state = state, allowSelection = allowSelection, select = select)
+    }, allowCancelWhileBusy = allowCancelWhileBusy, state = state, allowSelection = allowSelection, allowHome = allowHome && !channelsOnly, select = select)
 }

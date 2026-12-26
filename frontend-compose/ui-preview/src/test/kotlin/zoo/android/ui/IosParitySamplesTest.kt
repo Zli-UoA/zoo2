@@ -44,6 +44,147 @@ class IosParitySamplesTest {
     )
 
     @Test
+    fun homeOpensParentQuoteAndReplySeparatelyAtLargeText() {
+        val actions = mutableListOf<AndroidUiAction>()
+        var dark by mutableStateOf(false)
+        var scale by mutableStateOf(1f)
+        val avatars = mapOf(
+            "mizuki" to sampleAvatar(),
+            "nagi" to sampleAvatar(0xffdbeafe.toInt(), 0xff345887.toInt()),
+            "sora" to sampleAvatar(0xffffe5cf.toInt(), 0xff934922.toInt()),
+        )
+        val parent = messages.first().copy(
+            avatar = "mizuki", canReact = true, canRepost = true,
+            dateDivider = null, postHeader = PostHeaderData("@mizuki", "11:02", null, null, null),
+            quote = TimelineQuote("https://example.org/posts/q", "q", "はる", "新機能の紹介をお願いします。", emptyList(),
+                handle = "@haru", dateTime = "10:50"),
+        )
+        val posts = listOf(
+            messages.last().copy(avatar = "nagi", canReact = true, canRepost = true,
+                replyTo = ReplyParent(parent), postHeader = PostHeaderData("@nagi", "11:05", null, null, null)),
+            TimelineItem("m3", "そら", "ありがとうございます！", "11:10", avatar = "sora", canReact = true, canRepost = true,
+                replyTo = ReplyParent(null),
+                postHeader = PostHeaderData("@sora", "11:10", null, null, null)),
+        )
+        ui.setContent {
+            CompositionLocalProvider(
+                LocalDensity provides Density(LocalDensity.current.density, scale),
+                LocalTimelineImage provides { avatars[it.key] },
+            ) {
+                AndroidScreens(AndroidScreen.Home(posts, "home"), dark, true,
+                    dispatch = { actions += it }, language = "ja") { _, _ -> }
+            }
+        }
+        ui.onNodeWithText("投稿を表示できません").assertIsDisplayed().assertHasNoClickAction().performTouchInput { click() }
+        ui.onNodeWithTag("timeline-entry-m2").assert(
+            SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "みずきさんに返信"))
+        capture("home-reply-context-light")
+        ui.runOnIdle { dark = true }
+        capture("home-reply-context-dark")
+        ui.runOnIdle { scale = 2f }
+        ui.onNodeWithText(parent.body, useUnmergedTree = true).performScrollTo().performTouchInput { click() }
+        ui.onNodeWithText(parent.quote!!.body, useUnmergedTree = true).performScrollTo().performTouchInput { click() }
+        ui.onNodeWithText(posts.first().body, useUnmergedTree = true).performScrollTo().performTouchInput { click() }
+        ui.runOnIdle {
+            assertEquals(listOf(AndroidUiAction.OpenPost("m1"), AndroidUiAction.OpenPost("m2")),
+                actions.filterIsInstance<AndroidUiAction.OpenPost>())
+            assertEquals(AndroidUiAction.ActOnEntry(parent, EntryOperation.Quote), actions.filterIsInstance<AndroidUiAction.ActOnEntry>().single())
+        }
+    }
+
+    @Test
+    fun profileOpensTheAttachmentOnTheParent() {
+        val actions = mutableListOf<AndroidUiAction>()
+        val parent = messages.first().copy(body = "", dateDivider = null, attachments = listOf("notes" to "release-notes.pdf"))
+        val reply = messages.last().copy(replyTo = ReplyParent(parent))
+        var dark by mutableStateOf(false)
+        ui.setContent {
+            AndroidScreens(AndroidScreen.Profile("なぎ", "", listOf(reply)), dark, true,
+                dispatch = { actions += it }, language = "ja") { _, _ -> }
+        }
+        val file = ui.onNodeWithText("release-notes.pdf")
+        file.assertIsDisplayed()
+        capture("profile-reply-attachments-light")
+        ui.runOnIdle { dark = true }
+        capture("profile-reply-attachments-dark")
+        file.performTouchInput { click() }
+        ui.runOnIdle { assertEquals(AndroidUiAction.ActOnEntry(parent, EntryOperation.AttachmentPreview, "notes"), actions.filterIsInstance<AndroidUiAction.ActOnEntry>().single()) }
+    }
+
+    @Test
+    fun replyCountOpensTheParentThread() {
+        val actions = mutableListOf<AndroidUiAction>()
+        var dark by mutableStateOf(false)
+        var scale by mutableStateOf(1f)
+        val avatar = sampleAvatar()
+        val participants = listOf(
+            ReplyParticipant("なぎ", "fixture-avatar"), ReplyParticipant("そら", null), ReplyParticipant("はる", null),
+        )
+        val entries = listOf(messages.first().copy(replyCount = 3, replyParticipants = participants),
+            messages.last().copy(replyCount = 2))
+        ui.setContent {
+            CompositionLocalProvider(
+                LocalDensity provides Density(LocalDensity.current.density, scale),
+                LocalCachedTimelineImage provides { if (it.url == "fixture-avatar") avatar else null },
+                LocalTimelineImage provides { error("返信者の画像はキャッシュだけを使う") },
+            ) {
+                AndroidScreens(AndroidScreen.Conversation("dev", "開発", "", entries, InputState()),
+                    dark, true, dispatch = { actions += it }, language = "ja") { _, _ -> }
+            }
+        }
+        val button = ui.onNodeWithContentDescription("3 件の返信（スレッドを開く）")
+        button.assertHeightIsAtLeast(48.dp)
+        // 返信が未同期の行には親投稿者のアバターやその余白を置かない。
+        val unsynced = ui.onNodeWithContentDescription("2 件の返信（スレッドを開く）")
+        val count = ui.onNodeWithText("2 件の返信", useUnmergedTree = true)
+        assertEquals(AndroidControlSize.compactTextInset,
+            count.getUnclippedBoundsInRoot().left - unsynced.getUnclippedBoundsInRoot().left)
+        capture("conversation-replies-light")
+        ui.runOnIdle { dark = true }
+        capture("conversation-replies-dark")
+        ui.runOnIdle { scale = 2f }
+        val layouts = mutableListOf<TextLayoutResult>()
+        ui.onNodeWithText("3 件の返信", useUnmergedTree = true)
+            .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        val layout = layouts.single()
+        assertEquals(1, layout.lineCount)
+        assertEquals(layout.layoutInput.text.length, layout.getLineEnd(0, visibleEnd = true))
+        assertEquals(false, layout.didOverflowHeight)
+        button.assertIsDisplayed().performTouchInput { click(percentOffset(0.95f, 0.05f)) }
+        ui.runOnIdle { assertEquals(listOf(AndroidUiAction.OpenThread("m1")), actions.filterIsInstance<AndroidUiAction.OpenThread>()) }
+    }
+
+    @Test
+    fun longPressOnReplyBarOpensMessageMenuWithoutOpeningThread() {
+        val actions = mutableListOf<AndroidUiAction>()
+        val entries = listOf(messages.first().copy(replyCount = 3), messages.last())
+        ui.setContent {
+            AndroidScreens(AndroidScreen.Conversation("dev", "開発", "", entries, InputState()),
+                false, true, dispatch = { actions += it }, language = "ja") { _, _ -> }
+        }
+        ui.onNodeWithContentDescription("3 件の返信（スレッドを開く）")
+            .performTouchInput { longClick(percentOffset(0.95f, 0.5f)) }
+        ui.onNodeWithText("スレッドを開く").assertIsDisplayed()
+        ui.runOnIdle { assertEquals(emptyList<AndroidUiAction.OpenThread>(), actions.filterIsInstance<AndroidUiAction.OpenThread>()) }
+        ui.onNodeWithText("スレッドを開く").performClick()
+        ui.runOnIdle { assertEquals(listOf(AndroidUiAction.OpenThread("m1")), actions.filterIsInstance<AndroidUiAction.OpenThread>()) }
+    }
+
+    @Test
+    fun replyTapAreaStartsImmediatelyAfterLastAttachment() {
+        val entry = messages.first().copy(replyCount = 3, attachments = listOf("a" to "a.pdf", "b" to "b.pdf"))
+        ui.setContent {
+            AndroidScreens(AndroidScreen.Conversation("dev", "開発", "", listOf(entry), InputState()),
+                false, true, dispatch = {}, language = "ja") { _, _ -> }
+        }
+        val first = ui.onNodeWithText("a.pdf").getUnclippedBoundsInRoot()
+        val last = ui.onNodeWithText("b.pdf").assertHeightIsAtLeast(48.dp).getUnclippedBoundsInRoot()
+        val replies = ui.onNodeWithContentDescription("3 件の返信（スレッドを開く）")
+        assertEquals(8.dp, last.top - first.bottom)
+        assertEquals(last.bottom, replies.assertHeightIsAtLeast(48.dp).getUnclippedBoundsInRoot().top)
+    }
+
+    @Test
     fun conversationShowsWhoIsTypingAndSensitiveAttachments() {
         val actions = mutableListOf<AndroidUiAction>()
         var dark by mutableStateOf(false)
@@ -90,10 +231,14 @@ class IosParitySamplesTest {
         val preferences = ui.activity.getSharedPreferences("preferences", Context.MODE_PRIVATE)
         val primaryKey = "https://zoo.example:alice:theme-topic-folders:v1"
         var folderState by mutableStateOf(ThemeTopicFolderState(preferences, primaryKey))
+        var selected by mutableStateOf<String?>(null)
         var folderName by mutableStateOf("開発部")
         val screen = AndroidScreen.Channels(listOf(
             ChannelSection("参加中", listOf(
-                ChannelItem("dev", "開発-api", unread = true, threads = listOf(ChannelThreadItem("t1", "リリース手順", 2))),
+                ChannelItem("dev", "開発-api", unread = true, threads = listOf(
+                    ChannelThreadItem("t1", "リリース手順", 2),
+                    ChannelThreadItem("t3", "次回のリリースに向けた動作確認と日程の相談", 123),
+                )),
                 ChannelItem("design", "開発-design", threads = listOf(ChannelThreadItem("t2", "コンポーネントの整理", 1))),
                 ChannelItem("random", "雑談"),
             )),
@@ -103,7 +248,7 @@ class IosParitySamplesTest {
             val inputModeManager = LocalInputModeManager.current
             requestKeyboardMode = { inputModeManager.requestInputMode(InputMode.Keyboard) }
             CompositionLocalProvider(LocalDensity provides Density(density.density, fontScale)) {
-                AndroidScreens(screen.copy(themeTopics = listOf(ThemeTopic("開発-", folderName))), dark, true,
+                AndroidScreens(screen.copy(selected = selected, themeTopics = listOf(ThemeTopic("開発-", folderName))), dark, true,
                     dispatch = { actions += it }, language = "ja", themeTopicFolderState = folderState) { _, _ -> }
             }
         }
@@ -124,7 +269,13 @@ class IosParitySamplesTest {
         )
         assertFolderRowSize()
         if (captureSamples) capture("channels-theme-topics-light")
+        ui.runOnIdle { selected = "t1" }
+        ui.onNodeWithText("リリース手順").assertIsSelected().assertHeightIsAtLeast(48.dp)
+        ui.onNodeWithText("開発-api").assertIsNotSelected()
+        if (captureSamples) capture("channels-thread-selected-light")
         ui.runOnIdle { dark = true }
+        if (captureSamples) capture("channels-thread-selected-dark")
+        ui.runOnIdle { selected = null }
         ui.runOnIdle { requestKeyboardMode() }
         folder().performSemanticsAction(SemanticsActions.RequestFocus)
         folder().assertIsFocused().performKeyInput { pressKey(Key.Enter) }

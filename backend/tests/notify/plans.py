@@ -46,23 +46,37 @@ def cases(i,digest):
     voip = (ROOT / "domains/notify/src/apns/call_payload.sql").read_text().strip()
     # Projection and registration predicates mirror the Toasty models.
     reg = " FROM push_subscriptions WHERE id=$1 AND user_id=$2 AND endpoint=$3 AND created_at=$4 AND p256dh IS NULL AND auth_secret IS NULL"
+    cursor = (ROOT/"src/routes/read_states.rs").read_text().split('let sql = "INSERT INTO channel_read_states',1)[1].split('"',1)[0]
+    yield "cursor", "INSERT INTO channel_read_states"+cursor, f"'{i}','{i}','2026-02-01'", 1
+    yield "subscriptions", "SELECT * FROM push_subscriptions WHERE user_id=$1", "'1'", 1
+    for user, unread, devices in ((i+2,240,4), (i+10,80,1)):
+        ids = [str(uuid.UUID(hashlib.md5(f"{user}:{n}".encode()).hexdigest())) for n in range(1,unread+1)]
+        for action, selected in (("selected",ids[:41]), ("all",ids)):
+            scope = json.dumps(selected) if action=="selected" else "null"
+            key = f"{action}_{unread}u_{devices}d"
+            yield "mark_"+key, sql("notifications.rs","UPDATE notification_events SET is_read=true"), f"'{user}','{scope}','',''", unread
+            jobs = [{"kind":"read", "recipient":str(user), "id":str(uuid.uuid4()),
+                     "read":{"notificationIds":",".join(selected[n:n+80])}} for n in range(0,len(selected),80)]
+            yield "insert_read_"+key, sql("push/worker.rs","INSERT INTO notify_jobs(id,job)"), "'"+json.dumps(jobs)+"'", len(jobs)*(devices+1)
+    yield "read_target", state("target"), f"'read{i}','mine'", 2
+    yield "preview", sql("push.rs", "SELECT json_build_object(\n          'actor'"), "'1','3','dm'", 1
     yield "event", "SELECT * FROM channel_notifications WHERE id=$1", "'1'", 1
     yield "test_device", "SELECT * FROM apns_subscriptions WHERE id=$1", "'1'", 1
-    yield "current", "SELECT *"+reg, f"'{i}','{i}','{i}','2026-01-01'", 1
-    yield "revoke", "DELETE"+reg, f"'{i}','{i}','{i}','2026-01-01'", 1
+    yield "current", "SELECT *"+reg, f"'{i+40}','{i+40}','{i+40}','2026-01-01'", 1
+    yield "revoke", "DELETE"+reg, f"'{i+40}','{i+40}','{i+40}','2026-01-01'", 1
     def registration(n):
         return f",'{n}','{n}','2026-01-01','',''"
     for n in (1, 2):
         yield f"event_{n}", auth, f"'{n}','{n}','3','{n}','{n}','event'"+registration(n), 2
         yield f"invite_{n}", auth, f"'{n}','{n}','3',md5('{n}'),'','start'"+registration(n), 2
-        yield f"apns_{n}", apns, f"'{n}','test','{n}','{n}','{n}','dm','3'", 2
+        yield f"apns_{n}", apns, f"'{n}','test','{n}','{n}','{n}','dm','3','{n}'", 2
         yield f"voip_{n}", voip, f"md5('{n}'),'{n}','test',true", 2
     yield "end_call", auth, "'1','1','3',md5('1'),'','end'"+registration(1), 2
     yield "deleted_web_end", auth, "'90','90','3',md5('90'),'','end','90','90','2026-01-01','key','auth'", 2
-    yield "test", apns, "'1','test','1',NULL,NULL,'',NULL", 2
+    yield "test", apns, "'1','test','1',NULL,NULL,'',NULL,''", 2
     yield "absent", auth, "'1','1','3','absent','1','event'"+registration(1), 2
     for p in (1, 32):
-        rows = [{"id": f"new{i}-{n}", "kind":"event", "recipient":str(n+1)} for n in range(p)]
+        rows = [{"id": f"new{i}-{n}", "kind":"event", "recipient":str(n+40)} for n in range(p)]
         yield f"insert_{p}", sql("push/worker.rs","INSERT INTO notify_jobs(id,job)"), "'"+json.dumps(rows)+"'", 2*p
     for kind in ("event", "start", "end"):
         recipients = [str(101 + (i-1)*32 + n) for n in range(32)]
@@ -91,17 +105,17 @@ def cases(i,digest):
         yield key, state(name), args, 8 if key.startswith("claim") else 3 if key in ("start","expired") else 1
 
 
-def inspect(node, counts, limit, fcm_batch=False):
+def inspect(node, counts, limit, fcm_batch=False, inbox=False):
     work = (node["Actual Rows"] + node.get("Rows Removed by Filter",0)
             + node.get("Rows Removed by Index Recheck",0)
             + node.get("Rows Removed by Join Filter",0)) * node["Actual Loops"]
     name = node.get("Relation Name")
     if name and node["Node Type"] != "ModifyTable":
         counts[name] = counts.get(name,0)+work
-        assert counts[name] <= (32 if fcm_batch and name in ("notification_events","channels","call_invites") else 2 if name=="users" else limit if name in ("notify_jobs","push_subscriptions","apns_subscriptions","user_event_settings") else 1), counts
+        assert counts[name] <= (32 if fcm_batch and name in ("notification_events","channels","call_invites") else limit if inbox and name=="notification_events" else 2 if name=="users" else limit if name in ("notify_jobs","push_subscriptions","apns_subscriptions","user_event_settings") else 1), counts
     assert work <= limit and node["Node Type"] != "Recursive Union" and node.get("Sort Space Type") != "Disk", node
     for child in node.get("Plans",[]):
-        inspect(child, counts, limit, fcm_batch)
+        inspect(child, counts, limit, fcm_batch, inbox)
 
 
 def ms(t):
@@ -142,7 +156,7 @@ def run(total, mode, workers, barrier, i):
             barrier.wait(60)
             # Repeated rollback of the preceding case leaves dead index entries.
             # Keep every sample including the first, but isolate distinct workloads.
-            if key in ("invalidate","delivery","android","invalidate_web","lag_ready","lag","status","start","expired","prepare_failed","skip","finish","cleanup","empty","claim","claim_call","claim_end"):
+            if key.startswith("insert_") or key in ("invalidate","delivery","android","invalidate_web","lag_ready","lag","status","start","expired","prepare_failed","skip","finish","cleanup","empty","claim","claim_call","claim_end"):
                 if i==1:
                     request("VACUUM (INDEX_CLEANUP ON) notify_jobs")
                 barrier.wait(60)
@@ -171,13 +185,25 @@ def run(total, mode, workers, barrier, i):
                 raw = request(f"EXPLAIN (ANALYZE,BUFFERS,FORMAT JSON) EXECUTE q{params}")
                 elapsed = ms(t)
                 request("ROLLBACK")
+                # Let all transactions release their snapshots before the next round.
+                # Otherwise slower sessions keep rolled-back queue entries visible to VACUUM.
+                if key.startswith(("claim", "insert_")):
+                    barrier.wait(60)
                 plan = json.loads(raw)[0]
                 root = plan["Plan"]
                 counts = {}
-                inspect(root,counts,limit,key.startswith("insert_fcm_"))
+                inspect(root,counts,limit,key.startswith("insert_fcm_"),key.startswith("mark_"))
+                if key.startswith("mark_"):
+                    changed = 41 if key.startswith("mark_selected") else limit
+                    assert root["Actual Rows"] == changed
+                    assert {t["Trigger Name"]:t["Calls"] for t in plan["Triggers"]} == {
+                        "notification_events_sync_inbox":changed}, plan["Triggers"]
+                if key.startswith("insert_read_"):
+                    devices = 4 if key.endswith("4d") else 1
+                    assert root["Tuples Inserted"] == devices * (limit // (devices+1)), key
                 if key.startswith("insert_fcm_"):
                     assert root["Tuples Inserted"] == 32, key
-                if key in ("delivery","android","deleted_web_end"):
+                if key in ("delivery","android","deleted_web_end","read_target","preview","subscriptions"):
                     assert root["Actual Rows"] == 1, key
                 if key.endswith(("_1","_2")) and not key.startswith("insert"):
                     assert root["Actual Rows"] == int(key.endswith("_1") or key in ("invite_2","voip_2")), key
@@ -191,6 +217,7 @@ def run(total, mode, workers, barrier, i):
             request("DEALLOCATE q")
         return results
     except BaseException:
+        print("failed case",locals().get("key"),flush=True)
         barrier.abort()
         raise
     finally:

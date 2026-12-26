@@ -234,7 +234,7 @@ test('a viewer-only run replaces the previous Android images and keeps the iOS s
   pr.head.sha = 'b'.repeat(40);
   await publish({github, context: context(runPayload({id: 101, run_attempt: 2, head_sha: pr.head.sha})), core: core(), config});
   assert.equal(state.comments.length, 1);
-  assert.match(state.comments[0].body, /撮影を省略しました/);
+  assert.match(state.comments[0].body, /変更内容に応じて Android の画面撮影を省略しました/);
   assert.match(state.comments[0].body, /iOS images/);
   assert.doesNotMatch(state.comments[0].body, /home\.png/);
   assert.deepEqual([...state.branch.files.keys()], ['README.md']);
@@ -284,8 +284,10 @@ test('the baseline comes from the latest successful main run with captures acros
   }));
   const {github, state} = fakeGitHub({
     baselineRuns,
-    artifacts: {100: [artifact(1)], 890: [{...artifact(2), expired: true}], 889: [artifact(3)], 888: [artifact(4)]},
-    zips: {1: androidZip({'home.png': 'new'}), 3: androidZip({'home.png': 'old'}), 4: androidZip({'home.png': 'older'})},
+    artifacts: {100: [artifact(1)], 900: [artifact(5, 'zoo-android-dictionary-test-reports')],
+      891: [artifact(6)], 890: [{...artifact(2), expired: true}], 889: [artifact(3)], 888: [artifact(4)]},
+    zips: {1: androidZip({'home.png': 'new'}), 3: androidZip({'home.png': 'old'}), 4: androidZip({'home.png': 'older'}),
+      6: zip([{name: 'androidApp/build/reports/tests/index.html', data: Buffer.from('translation tests')}])},
   });
   await publish({github, context: context(runPayload()), core: core(), config});
   assert.match(state.comments[0].body, /\/actions\/runs\/889/);

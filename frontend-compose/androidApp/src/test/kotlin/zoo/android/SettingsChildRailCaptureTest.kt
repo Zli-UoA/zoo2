@@ -9,12 +9,15 @@ import android.view.ViewGroup
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.ViewRootForTest
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getAllSemanticsNodes
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.unit.Density
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.*
 import io.ktor.http.*
@@ -83,8 +86,7 @@ class SettingsChildRailCaptureTest {
         val scope = CoroutineScope(SupervisorJob())
         val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
         val config = zoo.Config("https://zoo.test", "/api/shapes", "me", false)
-        val platform = AndroidPlatform(activity, http, DeviceAuth(http), config.apiBaseUrl, "me",
-            {}, { emptyList() }, RecentPhotos(activity), {}, { true }, { _, _, _ -> })
+        val platform = testAndroidPlatform(activity, http, config)
         platform.online(false)
         val transport = object : Platform by platform {
             override suspend fun headers() = emptyMap<String, String>()
@@ -113,8 +115,7 @@ class SettingsChildRailCaptureTest {
         val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
         activity.getSharedPreferences("preferences", Activity.MODE_PRIVATE).edit().putString("locale", "en").commit()
         val config = zoo.Config("https://zoo.test", "/api/shapes", "me", false)
-        val platform = AndroidPlatform(activity, http, DeviceAuth(http), config.apiBaseUrl, "me",
-            {}, { emptyList() }, RecentPhotos(activity), {}, { true }, { _, _, _ -> })
+        val platform = testAndroidPlatform(activity, http, config)
         platform.online(false)
         assertEquals("en", platform.env.locale)
         val transport = object : Platform by platform {
@@ -158,8 +159,7 @@ class SettingsChildRailCaptureTest {
         val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
         activity.getSharedPreferences("preferences", Activity.MODE_PRIVATE).edit().putString("locale", "en").commit()
         val config = zoo.Config("https://zoo.test", "/api/shapes", "me", false)
-        val platform = AndroidPlatform(activity, http, DeviceAuth(http), config.apiBaseUrl, "me",
-            {}, { emptyList() }, RecentPhotos(activity), {}, { true }, { _, _, _ -> })
+        val platform = testAndroidPlatform(activity, http, config)
         platform.online(false)
         platform.issuer = "https://account.zoo.test/api/auth"
         val transport = object : Platform by platform {
@@ -169,10 +169,10 @@ class SettingsChildRailCaptureTest {
         val phone = AndroidPhoneHost(activity, session, http) {}
         val state = ConnectedScreenState(session, platform, phone.controller)
         try {
-            val groups = state.settings(platform.env, null)
+            val groups = state.category("account", platform.env, null)!!.groups
             val profile = groups.first().entries.map { it.title }
-            assertEquals("Profile", groups.first().title)
-            assertEquals(listOf("Edit profile", "Edit name and icon", "View public page"), profile)
+            assertEquals("Account", groups.first().title)
+            assertEquals(listOf("Edit name and icon", "Edit profile", "View public page"), profile)
             val nodes = render("settings-profile-rows-en-light") {
                 SessionTranslation(session) {
                     zoo.android.ui.AndroidScreens(zoo.android.ui.AndroidScreen.Settings(groups), false, true,
@@ -182,7 +182,7 @@ class SettingsChildRailCaptureTest {
             assertTrue(nodes.none { node -> node.config.getOrNull(SemanticsProperties.Text)?.any {
                 it.text == "名前・アイコンを編集" || it.text == "公開ページを見る" || it.text == "プロフィール" } == true })
             // グループの見出しも表示言語にする。
-            assertTrue(nodes.any { node -> node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == "Profile" } == true })
+            assertTrue(nodes.any { node -> node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == "Account" } == true })
             val editor = render("public-profile-edit-en-light") {
                 SessionTranslation(session) {
                     zoo.android.ui.AndroidScreens(zoo.android.ui.AndroidScreen.EditChannel(session.t("activitypubSettings.editProfile"),
@@ -214,8 +214,7 @@ class SettingsChildRailCaptureTest {
         val prefs = activity.getSharedPreferences("preferences", Activity.MODE_PRIVATE)
         prefs.edit().remove("locale").commit()
         val config = zoo.Config("https://zoo.test", "/api/shapes", "me", false)
-        val platform = AndroidPlatform(activity, http, DeviceAuth(http), config.apiBaseUrl, "me",
-            {}, { emptyList() }, RecentPhotos(activity), {}, { true }, { _, _, _ -> })
+        val platform = testAndroidPlatform(activity, http, config)
         platform.online(false)
         val transport = object : Platform by platform {
             override suspend fun headers() = emptyMap<String, String>()
@@ -235,7 +234,7 @@ class SettingsChildRailCaptureTest {
             assertEquals(session.t("language.system"), system.title)
             assertEquals(deviceName, system.description)
             assertEquals(listOf("locale:system"), selected())
-            assertEquals(session.t("language.system"), state.settings(platform.env, null)
+            assertEquals(session.t("language.system"), state.category("display", platform.env, null)!!.groups
                 .flatMap { it.entries }.filterIsInstance<zoo.android.ui.SettingsEntry.Destination>().single { it.id == "language" }.value)
             val nodes = render(capture) {
                 SessionTranslation(session) {
@@ -285,8 +284,7 @@ class SettingsChildRailCaptureTest {
         val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
         activity.getSharedPreferences("preferences", Activity.MODE_PRIVATE).edit().putString("locale", locale).remove("theme").commit()
         val config = zoo.Config("https://zoo.test", "/api/shapes", "me", false)
-        val platform = AndroidPlatform(activity, http, DeviceAuth(http), config.apiBaseUrl, "me",
-            {}, { emptyList() }, RecentPhotos(activity), {}, { true }, { _, _, _ -> })
+        val platform = testAndroidPlatform(activity, http, config)
         platform.online(false)
         val transport = object : Platform by platform {
             override suspend fun headers() = emptyMap<String, String>()
@@ -294,7 +292,7 @@ class SettingsChildRailCaptureTest {
         val session = Session(Repository(config, transport, http, scope, synchronize = false), scope, platform.env)
         val phone = AndroidPhoneHost(activity, session, http) {}
         val state = ConnectedScreenState(session, platform, phone.controller)
-        fun themeValue() = state.settings(platform.env, null).flatMap { it.entries }
+        fun themeValue() = state.category("display", platform.env, null)!!.groups.flatMap { it.entries }
             .filterIsInstance<zoo.android.ui.SettingsEntry.Destination>().single { it.id == "theme" }.value
         fun pickerTitle(theme: String): String {
             state.overlay = "theme"
@@ -316,13 +314,49 @@ class SettingsChildRailCaptureTest {
             state.overlay = null
             val nodes = render(capture) {
                 SessionTranslation(session) {
-                    zoo.android.ui.AndroidScreens(zoo.android.ui.AndroidScreen.Settings(state.settings(platform.env, null)), true, true,
-                        dispatch = {}, language = locale) { _, _ -> }
+                    CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 1.8f)) {
+                        zoo.android.ui.AndroidScreens(checkNotNull(state.category("display", platform.env, null)), true, true,
+                            dispatch = {}, language = locale) { _, _ -> }
+                    }
                 }
             }
             val texts = nodes.flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty().map { text -> text.text } }
             assertTrue(texts.any { session.t("theme.dark") in it }, texts.toString())
             assertTrue(texts.none { it == "dark" || it == "system" }, texts.toString())
+            assertEquals(1, texts.count { session.t("settings.scopeDevice") in it })
+            assertEquals(1, texts.count { it == session.t("settings.scopeAccount") })
+            platform.systemDark(false)
+            assertTrue(platform.env.dark)
+            platform.action("theme:system")
+            assertEquals("system", platform.env.theme)
+            assertFalse(platform.env.dark)
+            state.overlay = "theme"
+            val themeScreen = state.settingsDetail(platform.env, emptyList())
+            for ((night, label) in listOf(false to "light", true to "dark")) {
+                platform.systemDark(night)
+                assertEquals(night, platform.env.dark)
+                val themeNodes = render("settings-theme-system-$locale-$label") {
+                    SessionTranslation(session) {
+                        CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, if (night) 1.8f else 1f)) {
+                            zoo.android.ui.AndroidScreens(themeScreen, platform.env.dark, true, dispatch = {}, language = locale) { _, _ -> }
+                        }
+                    }
+                }
+                val scope = session.t("settings.scopeDevice")
+                assertEquals(1, themeNodes.count { node ->
+                    node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == scope } == true
+                })
+                val choices = themeNodes.filter { it.config.getOrNull(SemanticsProperties.Role) == androidx.compose.ui.semantics.Role.RadioButton }
+                    .associate {
+                        checkNotNull(it.config.getOrNull(SemanticsProperties.Text)).single().text to
+                            checkNotNull(it.config.getOrNull(SemanticsProperties.Selected))
+                    }
+                assertEquals(mapOf(
+                    session.t("android.settings.themeSystem") to true,
+                    session.t("theme.light") to false,
+                    session.t("theme.dark") to false,
+                ), choices)
+            }
         } finally {
             state.close()
             phone.close()
@@ -332,11 +366,11 @@ class SettingsChildRailCaptureTest {
     }
 
     @Test
-    @Config(qualifiers = "ja-rJP-w360dp-h760dp-xhdpi")
+    @Config(qualifiers = "ja-rJP-w360dp-h760dp-notnight-xhdpi")
     fun settingsTopShowsTheThemeNameInJapanese() = assertThemeLabels("ja", "settings-top-theme-dark-ja")
 
     @Test
-    @Config(qualifiers = "en-rUS-w360dp-h760dp-xhdpi")
+    @Config(qualifiers = "en-rUS-w360dp-h760dp-notnight-xhdpi")
     fun settingsTopShowsTheThemeNameInEnglish() = assertThemeLabels("en", "settings-top-theme-dark-en")
 
     @Test fun appUpdateKeepsTheRailWithSettingsSelected() {

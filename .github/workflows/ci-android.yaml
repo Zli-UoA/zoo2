@@ -6,6 +6,7 @@ on:
     paths:
       - "proto/**"
       - "frontend-compose/**"
+      - "client-types/fixtures/translation-detect-corpus.json"
       - "ios/Sources/Resources/zap-bridge.js"
       - "frontend/src/android-phone/**"
       - "frontend/src/lib/call/**"
@@ -79,6 +80,7 @@ on:
     paths:
       - "proto/**"
       - "frontend-compose/**"
+      - "client-types/fixtures/translation-detect-corpus.json"
       - "ios/Sources/Resources/zap-bridge.js"
       - "frontend/src/android-phone/**"
       - "frontend/src/lib/call/**"
@@ -165,10 +167,10 @@ jobs:
         with:
           persist-credentials: false
       - name: Record that Android captures were skipped
-        if: github.event_name == 'pull_request' && !fromJSON(needs.test-selection.outputs.plan).androidBuild
-        run: echo standalone-viewer-only > "$RUNNER_TEMP/android-captures-skipped"
+        if: github.event_name == 'pull_request' && (!fromJSON(needs.test-selection.outputs.plan).androidBuild || fromJSON(needs.test-selection.outputs.plan).androidTranslationAssetsOnly)
+        run: echo captures-skipped > "$RUNNER_TEMP/android-captures-skipped"
       - name: Notify PR images that Android captures were skipped
-        if: github.event_name == 'pull_request' && !fromJSON(needs.test-selection.outputs.plan).androidBuild
+        if: github.event_name == 'pull_request' && (!fromJSON(needs.test-selection.outputs.plan).androidBuild || fromJSON(needs.test-selection.outputs.plan).androidTranslationAssetsOnly)
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: zoo-android-captures-skipped-${{ github.run_attempt }}
@@ -261,22 +263,42 @@ jobs:
         if: fromJSON(needs.test-selection.outputs.plan).androidPhone
         run: pnpm --dir frontend exec vp check vite.android-phone.test.config.ts src/android-phone
       - name: Build, test and lint Android
-        if: fromJSON(needs.test-selection.outputs.plan).androidBuild
+        if: fromJSON(needs.test-selection.outputs.plan).androidBuild && !fromJSON(needs.test-selection.outputs.plan).androidTranslationAssetsOnly
         working-directory: frontend-compose
         run: |
-          tasks=(:testDebugUnitTest :androidApp:testDebugUnitTest :androidApp:assembleDebug :androidApp:lintDebug :ui-preview:testDebugUnitTest)
+          tasks=(
+            :testDebugUnitTest :core:ui:testDebugUnitTest :core:ui:lintDebug
+            :androidApp:testDebugUnitTest :androidApp:assembleDebug :androidApp:lintDebug
+            :ui-preview:testDebugUnitTest
+          )
           # The shared module has a runner for future instrumented tests.
           # Build its test APK only when a tracked instrumented source set exists.
           if [[ -n "$(git ls-files -- ':(glob)src/androidTest*/**' ':(glob)src/androidInstrumentedTest*/**')" ]]; then
             tasks+=(:assembleDebugAndroidTest)
           fi
           ./gradlew --no-daemon -Pzoo.android=true -Pzoo.uiPreview=true "${tasks[@]}"
-      - name: Verify the packaged WebView phone engine
+      - name: Build Android APK and check the shared dictionary
+        if: fromJSON(needs.test-selection.outputs.plan).androidTranslationAssetsOnly
+        working-directory: frontend-compose
+        run: |
+          ./gradlew --no-daemon -Pzoo.android=true :androidApp:testDebugUnitTest --tests zoo.android.TranslationKeysTest :androidApp:assembleDebug
+      - name: Verify packaged libraries, phone assets and UI captures
         if: fromJSON(needs.test-selection.outputs.plan).androidBuild
         working-directory: frontend-compose
         run: |
           unzip -Z1 androidApp/build/outputs/apk/debug/androidApp-debug.apk > "$RUNNER_TEMP/android-apk-entries"
+          for abi in arm64-v8a armeabi-v7a x86_64; do
+            grep -Fx "lib/$abi/libzoo_crypto_ffi.so" "$RUNNER_TEMP/android-apk-entries"
+          done
+          if [[ "${{ fromJSON(needs.test-selection.outputs.plan).androidTranslationAssetsOnly || false }}" != true ]]; then
+            for directory in androidApp/build/reports/ui ui-preview/build/reports/android-ui; do
+              test -n "$(find "$directory" -name '*.png' -size +0c -print -quit)"
+            done
+          fi
           grep -Fx 'assets/phone/engine.js' "$RUNNER_TEMP/android-apk-entries"
+          for dictionary in ../frontend/src/lib/i18n/locales/*.json; do
+            cmp "$dictionary" <(unzip -p androidApp/build/outputs/apk/debug/androidApp-debug.apk "assets/locales/${dictionary##*/}")
+          done
           if grep -q '/libjingle_peerconnection_so.so$' "$RUNNER_TEMP/android-apk-entries"; then
             echo "Unexpected native WebRTC library" >&2
             exit 1
@@ -300,9 +322,10 @@ jobs:
         if: always() && fromJSON(needs.test-selection.outputs.plan).androidBuild
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: zoo-android-test-reports
+          name: ${{ fromJSON(needs.test-selection.outputs.plan).androidTranslationAssetsOnly && 'zoo-android-dictionary-test-reports' || 'zoo-android-test-reports' }}
           path: |
             frontend-compose/build/reports/tests/
+            frontend-compose/core/ui/build/reports/tests/
             frontend-compose/ui-preview/build/reports/tests/
             frontend-compose/ui-preview/build/reports/android-ui/
             frontend-compose/androidApp/build/reports/tests/
@@ -439,14 +462,23 @@ jobs:
           PY
           version_code=$(git rev-list --first-parent --count HEAD)
           version_name="main.${version_code}-${GITHUB_SHA:0:7}"
-          ./gradlew --no-daemon -Pzoo.android=true -Pzoo.android.abiSplits=true -Pzoo.android.versionCode="$version_code" -Pzoo.android.versionName="$version_name" :androidApp:assembleRelease :androidApp:testReleaseUnitTest :androidApp:lintRelease
+          ./gradlew --no-daemon -Pzoo.android=true -Pzoo.android.abiSplits=true -Pzoo.android.versionCode="$version_code" -Pzoo.android.versionName="$version_name" :androidApp:assembleRelease :androidApp:testReleaseUnitTest :androidApp:lintRelease :core:ui:lintRelease
           release_tag=$(printf 'android-main-v%010d' "$version_code")
-          for abi in universal arm64-v8a armeabi-v7a x86_64; do
+          abis=(arm64-v8a armeabi-v7a x86_64)
+          for abi in universal "${abis[@]}"; do
             suffix="-$abi"
-            if [ "$abi" = universal ]; then suffix=; fi
+            required=("$abi")
+            if [ "$abi" = universal ]; then
+              suffix=
+              required=("${abis[@]}")
+            fi
             apk="$RUNNER_TEMP/zoo-$release_tag$suffix.apk"
             cp "androidApp/build/outputs/apk/release/androidApp-$abi-release.apk" "$apk"
             "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify "$apk"
+            unzip -Z1 "$apk" > "$RUNNER_TEMP/android-apk-entries"
+            for target in "${required[@]}"; do
+              grep -Fx "lib/$target/libzoo_crypto_ffi.so" "$RUNNER_TEMP/android-apk-entries"
+            done
           done
       - name: Publish the main update channel
         if: steps.release-eligibility.outputs.eligible == 'true'

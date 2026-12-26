@@ -62,7 +62,7 @@ class VerificationCaptureTest {
         val colors = AndroidColors(dark)
         activity.setContent {
             Column(Modifier.fillMaxSize().background(colors.quietSurface)) {
-                VerificationContent(entry, "Bob", colors, t, null, rememberCoroutineScope(), null)
+                VerificationContent(entry, "Bob", colors, t, null, rememberCoroutineScope())
             }
         }
         shadowOf(Looper.getMainLooper()).idle()

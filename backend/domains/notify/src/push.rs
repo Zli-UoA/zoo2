@@ -1,4 +1,6 @@
 //! RFC 8291 encrypted notification payloads with RFC 8292 VAPID authentication.
+mod read;
+pub use read::ReadPush;
 mod subscriptions;
 pub use subscriptions::{SubscriptionRequest, save_subscription, unsubscribe};
 pub mod fcm;
@@ -178,6 +180,11 @@ pub struct NotificationPayload {
 
 #[derive(Clone)]
 struct AndroidPreview {
+    // Only for plaintext previews. The direct path rechecks media_allowed before sending.
+    sender: Option<(String, String)>,
+    message_at: Option<i64>,
+    is_root: bool,
+    reaction: Option<String>,
     actor: String,
     channel: String,
     avatar_url: Option<String>,
@@ -333,6 +340,7 @@ async fn encrypted_push(
 
 /// 通知から、Web Push で送る内容を作る。メッセージが消えていれば `None`。
 async fn build_payload(
+    android: bool,
     db: &mut toasty::Db,
     notification: &Notification,
 ) -> anyhow::Result<Option<NotificationPayload>> {
@@ -380,6 +388,19 @@ async fn build_payload(
     if channel.encrypted {
         payload.e2ee = encrypted_push(db, notification, &message).await?;
     }
+    if android {
+        match android_preview(db, notification).await {
+            Ok(mut preview) => {
+                if channel.encrypted
+                    && let Some(p) = preview.as_mut()
+                {
+                    p.sender = None;
+                }
+                payload.android_preview = preview;
+            }
+            Err(_) => tracing::warn!("Android push preview unavailable"),
+        }
+    }
     Ok(Some(payload))
 }
 
@@ -389,7 +410,7 @@ pub async fn payload_json(
     db: &mut toasty::Db,
     notification: &Notification,
 ) -> anyhow::Result<Option<serde_json::Value>> {
-    build_payload(db, notification)
+    build_payload(false, db, notification)
         .await?
         .map(serde_json::to_value)
         .transpose()
@@ -398,6 +419,14 @@ pub async fn payload_json(
 
 /// Run only after commit. Delivery errors must never roll back a message or expose endpoint URLs.
 pub async fn dispatch_db(db: toasty::Db, notifications: Vec<Notification>) {
+    dispatch_with_reaction(db, notifications, None).await;
+}
+
+pub async fn dispatch_with_reaction(
+    db: toasty::Db,
+    notifications: Vec<Notification>,
+    reaction: Option<String>,
+) {
     if notifications.is_empty() {
         return;
     }
@@ -406,13 +435,17 @@ pub async fn dispatch_db(db: toasty::Db, notifications: Vec<Notification>) {
     }
     crate::apns::dispatch(db.clone(), notifications.clone());
     tokio::spawn(async move {
-        if deliver(db, notifications).await.is_err() {
+        if deliver(db, notifications, reaction).await.is_err() {
             tracing::warn!("Web Push delivery failed");
         }
     });
 }
 
-async fn deliver(mut db: toasty::Db, notifications: Vec<Notification>) -> anyhow::Result<()> {
+async fn deliver(
+    mut db: toasty::Db,
+    notifications: Vec<Notification>,
+    reaction: Option<String>,
+) -> anyhow::Result<()> {
     let config = PushConfig::from_env()?;
     let android = fcm::FcmConfig::from_env()?;
     if config.is_none() && android.is_none() {
@@ -420,14 +453,12 @@ async fn deliver(mut db: toasty::Db, notifications: Vec<Notification>) -> anyhow
     }
     let client = push_client()?;
     for notification in notifications {
-        let Some(mut payload) = build_payload(&mut db, &notification).await? else {
+        let Some(mut payload) = build_payload(android.is_some(), &mut db, &notification).await?
+        else {
             continue;
         };
-        if android.is_some() && notification.message_id.is_some() {
-            match android_preview(&mut db, &notification).await {
-                Ok(preview) => payload.android_preview = preview,
-                Err(_) => tracing::warn!("Android push preview unavailable"),
-            }
+        if let Some(p) = payload.android_preview.as_mut() {
+            p.reaction.clone_from(&reaction);
         }
         push_to_user(
             &client,
@@ -452,7 +483,9 @@ async fn android_preview(
         SELECT json_build_object(
           'actor', COALESCE(NULLIF(u.display_name::text, ''), u.user_name),
           'channel', CASE WHEN c.is_dm THEN '' ELSE c.channel_name END,
-          'avatar_url', CASE WHEN NOT c.encrypted THEN u.avatar_url END,
+          'is_root', m.parent_id IS NULL,
+          'message_at', CASE WHEN $3 <> 'reaction' THEN (extract(epoch FROM m.created_at)*1000)::bigint END,
+          'avatar_url', CASE WHEN NOT c.encrypted AND NOT c.is_nsfw THEN u.avatar_url END,
           'image_id', CASE WHEN NOT c.encrypted AND NOT c.is_private AND NOT c.is_dm AND NOT c.is_nsfw
             AND $3 <> 'reaction' THEN (
               SELECT a.id FROM attachments a
@@ -469,6 +502,10 @@ async fn android_preview(
         &[notice.message_id.as_deref().unwrap_or_default(), &notice.actor_id, &notice.notification_type],
     ).await?.into_iter().next();
     Ok(row.map(|row| AndroidPreview {
+        sender: Some((notice.actor_id.clone(), notice.channel_id.clone())),
+        is_root: row["is_root"] == true,
+        message_at: row["message_at"].as_i64(),
+        reaction: None,
         actor: row["actor"]
             .as_str()
             .unwrap_or_default()
@@ -586,16 +623,35 @@ enum Source<'a> {
     Call(&'a CallInvitePush, bool),
 }
 
+// Reply eligibility depends on plaintext availability, independently of media visibility.
+fn filter_android_media(body: &mut serde_json::Value, row: Option<&serde_json::Value>) {
+    let Some(data) = body["message"]["data"].as_object_mut() else {
+        return;
+    };
+    if !row.is_some_and(|r| r["reaction_allowed"] == true) {
+        data.remove("reaction");
+    }
+    if !row.is_some_and(|r| r["media_allowed"] == true) {
+        data.remove("avatarUrl");
+        data.remove("senderId");
+        data.remove("imageId");
+    }
+}
+
 impl Source<'_> {
     async fn ttl(
         &self,
         db: &mut toasty::Db,
         sub: &PushSubscription,
         delivery: &Delivery,
+        android: Option<&mut serde_json::Value>,
     ) -> anyhow::Result<(u32, Option<u64>)> {
         let mut tx = db.transaction().await?;
         let row = self.allowed_in(&mut tx, sub).await?;
         let timer = std::time::Instant::now();
+        if let Some(body) = android {
+            filter_android_media(body, row.as_ref());
+        }
         Ok(match row {
             None => (0, None),
             Some(value) => (
@@ -640,6 +696,8 @@ impl Source<'_> {
         ]);
         let rows=apps::query(tx,"
             SELECT json_build_object('expires',CASE WHEN $6='start' THEN floor(extract(epoch FROM i.expires_at)) END,
+                'media_allowed',NOT c.encrypted AND NOT c.is_nsfw,
+                'reaction_allowed',n.notification_type='reaction' AND NOT c.encrypted AND NOT c.is_dm AND NOT c.is_nsfw,
                 'remaining',CASE WHEN $6='start' THEN extract(epoch FROM i.expires_at-clock_timestamp())
                     WHEN $6='event' THEN extract(epoch FROM n.created_at)+300-extract(epoch FROM clock_timestamp()) END)::text
             FROM users u JOIN channels c ON c.id=$2
@@ -657,7 +715,10 @@ impl Source<'_> {
                 SELECT 1 FROM channel_user WHERE user_id=u.id AND channel_id=c.id))
             AND ($6='end' OR NOT EXISTS(SELECT 1 FROM user_event_settings WHERE user_id=u.id AND dnd_until>now()))
             AND CASE WHEN $6='event' THEN (n.created_at+interval '5 minutes'>clock_timestamp() AT TIME ZONE 'UTC'
-                  AND NOT n.message_deleted
+                  AND NOT n.message_deleted AND NOT n.is_read
+                  AND (p.endpoint NOT LIKE 'fcm:%' OR n.notification_type='reaction' OR m.parent_id IS NOT NULL OR NOT EXISTS (
+                      SELECT 1 FROM channel_read_states r
+                      WHERE r.user_id=u.id AND r.channel_id=c.id AND r.last_read_at>=m.created_at))
                   AND n.actor_id=$3 AND n.message_id IS NOT DISTINCT FROM NULLIF($5,'')
                   AND CASE WHEN n.notification_type IN ('mention','missed_call') THEN true
                            WHEN n.notification_type='channel_message' THEN s.notification_level='all'
@@ -707,7 +768,7 @@ async fn push_to_user(
             if let Some(android) = android.filter(|_| {
                 fcm::accepts_notification(&subscription.endpoint, &payload.notification_type)
             }) {
-                let Ok(body) = fcm::prepare_message(&subscription.endpoint, user_id, payload)
+                let Ok(mut body) = fcm::prepare_message(&subscription.endpoint, user_id, payload)
                 else {
                     worker::record(false, false);
                     tracing::warn!("Android push preparation failed");
@@ -717,7 +778,11 @@ async fn push_to_user(
                     worker::record(false, false);
                     continue;
                 };
-                let (ttl, expires) = delivery_window(source.ttl(db, &subscription, delivery).await);
+                let (ttl, expires) = delivery_window(
+                    source
+                        .ttl(db, &subscription, delivery, Some(&mut body))
+                        .await,
+                );
                 if ttl == 0 {
                     continue;
                 }
@@ -761,7 +826,7 @@ async fn push_to_user(
             _ => None,
         };
         let request = web_request(client, config, endpoint, body, delivery)?;
-        let (ttl, _) = delivery_window(source.ttl(db, &subscription, delivery).await);
+        let (ttl, _) = delivery_window(source.ttl(db, &subscription, delivery, None).await);
         if ttl == 0 {
             continue;
         }
@@ -1041,6 +1106,18 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn sensitive_plaintext_keeps_reply_routing_without_media() {
+        let mut body = serde_json::json!({"message":{"data":{
+            "avatarUrl":"avatar", "imageId":"image", "canReply":"true", "channelId":"c"
+        }}});
+        filter_android_media(&mut body, Some(&serde_json::json!({"media_allowed":false})));
+        assert_eq!(
+            body["message"]["data"],
+            serde_json::json!({"canReply":"true","channelId":"c"})
+        );
+    }
     #[test]
     fn endpoint_validation_prevents_ssrf() {
         for endpoint in [

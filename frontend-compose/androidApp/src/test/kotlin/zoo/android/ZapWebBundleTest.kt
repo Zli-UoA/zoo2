@@ -173,19 +173,19 @@ class ZapWebBundleTest {
         val url = Uri.parse("https://web.zoo.test/zap/$app?page=probe.html%3Fa%3D1&preview=$app")
         val intent = Intent(Intent.ACTION_VIEW, url)
         val guide = assertNotNull(ZapLaunchLink.webGuide(url, "web.zoo.test"))
-        val history = ZapIntentHistory()
+        val history = ViewIntentHistory()
         assertTrue(history.receive(intent))
         assertFalse(history.openGuide(intent, guide) { false })
         val failed = Bundle().also(history::save)
-        assertTrue(ZapIntentHistory().receive(intent, failed))
+        assertTrue(ViewIntentHistory().receive(intent, failed))
 
         assertTrue(history.openGuide(intent, guide) { it == url })
         val saved = Bundle().also(history::save)
-        val restored = ZapIntentHistory()
+        val restored = ViewIntentHistory()
         assertFalse(restored.receive(Intent(intent), saved))
-        assertFalse(ZapIntentHistory().receive(intent, Bundle().also(restored::save)))
+        assertFalse(ViewIntentHistory().receive(intent, Bundle().also(restored::save)))
         assertTrue(restored.receive(Intent(intent)))
-        assertTrue(ZapIntentHistory().receive(intent, Bundle().also(restored::save)))
+        assertTrue(ViewIntentHistory().receive(intent, Bundle().also(restored::save)))
     }
 
     @Test

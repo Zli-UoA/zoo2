@@ -14,6 +14,7 @@ android {
     compileSdk = 36
     testOptions.unitTests.isIncludeAndroidResources = true
     defaultConfig {
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         applicationId = "works.zli.zoo"
         minSdk = 26
         targetSdk = 35
@@ -89,19 +90,20 @@ android {
 
 dependencies {
     implementation(project(":"))
-    implementation("io.github.huarangmeng:latex-renderer:1.6.3")
-    implementation("dev.snipme:highlights:1.2.0")
-    runtimeOnly("io.github.huarangmeng:latex-fonts-katex:1.6.3")
+    implementation(project(":core:ui"))
+    implementation("org.jsoup:jsoup:1.22.1")
     implementation("dev.rikka.shizuku:api:13.1.5")
     implementation("dev.rikka.shizuku:provider:13.1.5")
     implementation("androidx.work:work-runtime-ktx:2.10.1")
     implementation("com.google.firebase:firebase-messaging:24.1.1")
     implementation("com.caverock:androidsvg-aar:1.4")
+    implementation("androidx.core:core:1.16.0")
     implementation("androidx.activity:activity-compose:1.10.1")
     implementation("androidx.exifinterface:exifinterface:1.4.1")
     implementation("org.jetbrains.compose.material3:material3:1.9.0")
     implementation("io.ktor:ktor-client-okhttp:3.1.3")
-    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation("com.squareup.okhttp3:okhttp:5.3.2")
+    implementation("com.squareup.okhttp3:okhttp-sse:5.3.2")
     implementation("com.connectrpc:connect-kotlin-okhttp:0.7.0")
     implementation("com.connectrpc:connect-kotlin-google-javalite-ext:0.7.0")
     implementation("com.google.protobuf:protobuf-javalite:4.37.1")
@@ -147,11 +149,12 @@ tasks.named("preBuild") { dependsOn(translations, emojiCatalogs, zapBridge) }
 
 dependencies {
     testImplementation(kotlin("test-junit"))
+    androidTestImplementation("androidx.test:runner:1.7.0")
     testImplementation("androidx.compose.ui:ui-test-junit4:1.9.0")
     testImplementation(project(":electric4k"))
     testImplementation("org.robolectric:robolectric:4.16.1")
-    testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
-    testImplementation("com.squareup.okhttp3:okhttp-tls:4.12.0")
+    testImplementation("com.squareup.okhttp3:mockwebserver:5.3.2")
+    testImplementation("com.squareup.okhttp3:okhttp-tls:5.3.2")
     testImplementation("io.ktor:ktor-client-mock:3.1.3")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2")
 }
@@ -162,6 +165,7 @@ val prepareRobolectricSdks by tasks.registering(Sync::class) {
     val sdkVersions = listOf(
         "8.0.0_r4-robolectric-r1-i7", // API 26
         "9-robolectric-4913185-2-i7", // API 28
+        "11-robolectric-6757853-i7", // API 30
         "13-robolectric-9030017-i7", // API 33
         "15-robolectric-13954326-i7", // API 35
     )
@@ -175,8 +179,10 @@ val prepareRobolectricSdks by tasks.registering(Sync::class) {
 }
 
 tasks.withType<Test>().configureEach {
-    // Capture tests write PNGs outside Gradle's standard test outputs.
+    // Missing captures must invalidate the local up-to-date check as well.
+    if (name == "testDebugUnitTest") outputs.dir(layout.buildDirectory.dir("reports/ui"))
     outputs.doNotCacheIf("CI uploads UI captures written by the tests") { true }
+    inputs.file("../../client-types/fixtures/translation-detect-corpus.json").withPathSensitivity(PathSensitivity.RELATIVE)
     dependsOn(prepareRobolectricSdks)
     inputs.dir(robolectricSdkDirectory).withPathSensitivity(PathSensitivity.RELATIVE)
     systemProperty("robolectric.offline", "true")
@@ -210,16 +216,28 @@ val phoneEngine = layout.buildDirectory.dir("generated/phone-engine")
 val buildAndroidPhone by tasks.registering(Exec::class) {
     val frontend = rootDir.resolve("../frontend")
     inputs.files(
-        fileTree(frontend.resolve("src/android-phone")),
-        fileTree(frontend.resolve("src/lib/call")),
+        fileTree(frontend) { include("src/android-phone/**", "src/lib/call/**") },
         frontend.resolve("vite.android-phone.config.ts"),
         frontend.resolve("scripts/android-phone-smoke.mjs"),
         frontend.resolve("package.json"),
         frontend.resolve("pnpm-lock.yaml"),
         frontend.resolve("pnpm-workspace.yaml"),
         frontend.resolve("tsconfig.json"),
-    )
+    ).withPathSensitivity(PathSensitivity.RELATIVE)
+    for (tool in listOf("node", "pnpm")) {
+        inputs.property(tool, providers.exec {
+            workingDir(frontend)
+            commandLine(tool, "--version")
+        }.standardOutput.asText)
+    }
+    inputs.property("os", System.getProperty("os.name"))
+    inputs.property("arch", System.getProperty("os.arch"))
     outputs.dir(phoneEngine)
+    outputs.cacheIf { true }
+    // Only pass the environment needed to find the package manager and its tools.
+    setEnvironment(listOf("HOME", "PATH", "VOLTA_HOME", "PNPM_HOME", "COREPACK_HOME").mapNotNull { key ->
+        providers.environmentVariable(key).orNull?.let { key to it }
+    }.toMap())
     workingDir(frontend)
     commandLine("pnpm", "build:android-phone")
 }

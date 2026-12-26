@@ -2,6 +2,8 @@ package zoo.android
 
 import kotlinx.coroutines.*
 import zoo.*
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonPrimitive
 
 /** Session-owned action state; errors only update notifications which are still shown. */
 internal class NotificationActions(
@@ -9,6 +11,8 @@ internal class NotificationActions(
     /** 最後の引数は、認証ヘッダーを得たあと HTTP の要求を始める直前に呼ぶ（[ZooApi.request] の `beforeSend`）。 */
     private val request: suspend (String, String, Row, (suspend () -> Unit)?) -> Unit,
     private val uuid: () -> String,
+    private val pushRender: (String) -> String? = { null },
+    private val replySent: (String) -> Unit = {},
     private val canReply: (Row) -> Boolean,
     /** 端末に保存した暗号化の記録を読んでから、平文で送ってよいチャンネルかを確かめる。読めない・暗号化なら投げる。 */
     private val requirePlaintext: suspend (String) -> Unit,
@@ -24,8 +28,31 @@ internal class NotificationActions(
 
     fun hasReplied(id: String): Boolean = id in replied
 
+    fun pushFailed(id: String, sent: Boolean, key: String) {
+        if (sent) replied += id
+        error(id, key)
+    }
+
     private fun error(id: String, key: String) {
         shown[id]?.let { showError(it, key) }
+    }
+
+    suspend fun readConversation(id: String, ids: List<String>, onSuccess: () -> Unit) {
+        if (id !in shown || ids.any { it in busy }) return
+        busy.addAll(ids)
+        try {
+            val done = withTimeoutOrNull(9_000) {
+                request("/api/notifications/read", "POST", obj("ids" to JsonArray(ids.map(::JsonPrimitive))), null)
+                true
+            }
+            if (done == true) onSuccess() else error(id, "notifications.readError")
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            error(id, "notifications.readError")
+        } finally {
+            busy.removeAll(ids.toSet())
+        }
     }
 
     suspend fun receive(id: String, action: String, reply: String?, timeoutMillis: Long = 9_000) {
@@ -55,8 +82,9 @@ internal class NotificationActions(
                     val parent = replyParent(row) ?: run { error(id, errorKey); return }
                     // 認証ヘッダーを得たあと送る直前に、保存した暗号化の記録を読み込んでから確かめる。
                     // 暗号化と分かったときも、記録を読めないときも、平文の本文を送らない。
+                    val messageId = replyIds.getOrPut(id to text) { pushRender(id)?.let { pushReplyId(it, text) } ?: uuid() }
                     request("/api/messages", "POST", obj(
-                        "id" to replyIds.getOrPut(id to text, uuid),
+                        "id" to messageId,
                         "channel_id" to row.text("channel_id"),
                         "parent_id" to parent,
                         "content" to text,
@@ -68,6 +96,7 @@ internal class NotificationActions(
                     }
                     replied += id
                     errorKey = "notifications.readError"
+                    replySent(messageId)
                 }
                 "read" -> Unit
                 else -> return
@@ -83,3 +112,13 @@ internal class NotificationActions(
 
 /** 返信の要求の直前に、返信できなくなった（暗号化と分かったなど）ことを示す。要求は送っていない。 */
 private class ReplyUnavailable : Exception()
+
+// A single-use token rotation may outlive cancellation. Bound the receiver's wait
+// independently, leaving the owner of the rotation responsible for persistence.
+internal suspend fun finishNotificationBroadcast(action: Job, finish: () -> Unit) {
+    try {
+        withTimeoutOrNull(9_000) { action.join() }
+    } finally {
+        finish()
+    }
+}

@@ -8,53 +8,52 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
 
 internal class NotificationReadQueue(private val app: Session) {
-    private val pendingChannel = linkedSetOf<String>()
-    private val pendingFederated = linkedSetOf<String>()
-    private var writingChannel: Set<String> = emptySet()
-    private var writingFederated: Set<String> = emptySet()
+    private val pending = linkedSetOf<String>()
+    private var writing: Set<String> = emptySet()
     private var worker: Job? = null
 
     fun viewed(entry: UnifiedNotificationEntry) {
-        for (row in entry.channel.orEmpty()) {
+        for (row in entry.channel.orEmpty() + listOfNotNull(entry.item) + entry.mirrors.map { it.item }) {
             val id = row.text("id")
-            if (id.isNotEmpty() && !row.flag("is_read") && id !in writingChannel) pendingChannel += id
+            if (id.isNotEmpty() && !row.flag("is_read") && id !in writing) pending += id
         }
-        for (row in listOfNotNull(entry.item) + entry.mirrors.map { it.item }) {
-            val id = row.text("id")
-            if (id.isNotEmpty() && !row.flag("is_read") && id !in writingFederated) pendingFederated += id
-        }
+        schedule()
+    }
+
+    fun viewedIds(ids: Collection<String>) {
+        pending.addAll(ids.filterNot(writing::contains))
+        schedule()
+    }
+
+    private fun schedule() {
         if (worker?.isActive == true) return
         worker = app.scope.launch {
-            while (pendingChannel.isNotEmpty() || pendingFederated.isNotEmpty()) {
+            while (pending.isNotEmpty()) {
                 delay(100)
-                writingChannel = pendingChannel.toSet()
-                writingFederated = pendingFederated.toSet()
-                pendingChannel.clear()
-                pendingFederated.clear()
+                writing = pending.toSet()
+                pending.clear()
                 try {
-                    write(writingChannel, writingFederated)
+                    write(writing)
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (_: Exception) {
                     app.toast = app.t("notifications.readError")
                 } finally {
-                    writingChannel = emptySet()
-                    writingFederated = emptySet()
+                    writing = emptySet()
                 }
             }
         }
     }
 
-    private suspend fun write(serverIds: Set<String>, federatedIds: Set<String>) {
+    private suspend fun write(serverIds: Set<String>) {
         for (ids in serverIds.chunked(500)) {
             app.api.request("/api/notifications/read", "POST", obj("ids" to JsonArray(ids.map(::JsonPrimitive))))
+            app.activityPubNotifications.acknowledge(ids.toSet())
         }
-        if (federatedIds.isNotEmpty()) app.activityPubNotifications.markRead(federatedIds.toList())
     }
 
     fun close() {
         worker?.cancel()
-        pendingChannel.clear()
-        pendingFederated.clear()
+        pending.clear()
     }
 }

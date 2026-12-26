@@ -6,6 +6,14 @@ import Testing
 @MainActor
 @Suite("アプリ内通知", .timeLimit(.minutes(1)))
 struct InboxTests {
+    @Test("返信抜粋ではサイレントリンクと通常リンクをラベルにしてから文字数を制限する")
+    func replyPreviewShowsLinkLabels() {
+        let path = String(repeating: "a", count: 300)
+        let reply = "?[@alice](https://zoo.example/public/users/42) [記事](https://example.org/\(path)) を読みました"
+        #expect(inboxPreviewText(reply) == "@alice 記事 を読みました")
+        #expect(inboxPreviewText("参照 https://example.org/") == "参照 https://example.org/")
+    }
+
     @Test("表示した投稿の既読保存に失敗したら、まだ見えているときだけ再試行する", arguments: [true, false])
     func viewedMessagesUpdateBadges(stillVisible: Bool) async throws {
         let harness = try ChatHarness()
@@ -54,6 +62,45 @@ struct InboxTests {
         #expect(inbox.unreadCount == expectedCount && inbox.iconBadgeCount == expectedCount)
         #expect(inbox.unreadNoticeIDs(channelID: "c", visibleMessages: visible) == (stillVisible ? [] : selected))
         #expect(writes.withLock { $0 } == (stillVisible ? [selected, selected] : [selected]))
+    }
+
+    @Test("「ホームを表示」（ActivityPub）をオフにすると、連合の通知を件数から外し、取得もしない")
+    func federationOffHidesAndStopsFetching() async throws {
+        let harness = try ChatHarness()
+        defer { harness.close() }
+        let federationRequests = Mutex(0)
+        harness.stub { request in
+            switch request.url?.path {
+            case "/api/shapes/notifications":
+                let events: [[String: Any]] = [
+                    ["key": "n1", "headers": ["operation": "insert"],
+                     "value": ["id": "n1", "user_id": "u", "actor_id": "a", "channel_id": "c", "message_id": "m1",
+                               "notification_type": "mention", "created_at": "2026-11-18T10:00:00Z", "is_read": false]],
+                ]
+                return (200, ["electric-handle": "notices", "electric-offset": "1_0", "electric-up-to-date": "true"],
+                        try JSONSerialization.data(withJSONObject: events))
+            default:
+                #expect(request.url?.path == "/api/activitypub/notifications")
+                federationRequests.withLock { $0 += 1 }
+                return (200, [:], Data(#"{"items":[],"unread_count":2,"next_cursor":null}"#.utf8))
+            }
+        }
+        let inbox = InboxStore(client: harness.client, userID: "u")
+        defer { inbox.shutdown() }
+        await inbox.refresh()
+        #expect(inbox.unreadCount == 3)
+        let fetched = federationRequests.withLock { $0 }
+
+        inbox.setFederationEnabled(false)
+        #expect(inbox.unreadCount == 1)
+        #expect(!inbox.loading)
+        await inbox.refresh()
+        #expect(inbox.unreadCount == 1 && inbox.iconBadgeCount == 1)
+        #expect(federationRequests.withLock { $0 } == fetched)
+
+        inbox.setFederationEnabled(true)
+        await inbox.refresh()
+        #expect(inbox.unreadCount == 3)
     }
 
     @Test("同じ通知は保存結果を共有し、別の通知は待たずに既読にする", arguments: [403, 503])
@@ -126,6 +173,41 @@ struct InboxTests {
         #expect(visible(height: 40, top: -400))
         #expect(!visible(height: 900, top: -440))
         #expect(visible(height: 900, top: 80))
+    }
+
+    @Test("添付の保存中に投稿の表示が途切れたら、閉じてから既読を計り直す")
+    func interruptedHomeRead() async throws {
+        let harness = try ChatHarness()
+        defer { harness.close() }
+        let writes = Mutex([[String]]())
+        harness.stub { request in
+            #expect(request.url?.path == "/api/notifications/read")
+            let body = try JSONDecoder().decode([String: [String]].self, from: StubProtocol.body(request))
+            writes.withLock { $0.append(body["ids"] ?? []) }
+            return (200, [:], Data("{}".utf8))
+        }
+        let inbox = InboxStore(client: harness.client, userID: "u")
+        defer { inbox.shutdown() }
+        let reader = ViewedNoticeReader()
+        let interrupted = try #require(reader.display(["like"], in: inbox))
+        reader.display([], in: inbox)
+        await interrupted.value
+        #expect(writes.withLock { $0.isEmpty })
+        let resumed = try #require(reader.display(["like", "boost"], in: inbox))
+        await resumed.value
+        #expect(writes.withLock { $0.map { Set($0) } } == [Set(["like", "boost"])])
+    }
+
+    @Test("返信先が画面を埋めている間と新着ボタンが返信に重なる間は、返信を既読にしない")
+    func homeReplyVisibility() {
+        let reply = CGSize(width: 300, height: 80)
+        func visible(_ replyTop: CGFloat) -> Bool {
+            isMessageContentVisible(size: reply, viewport: CGRect(x: 0, y: -replyTop, width: 320, height: 500),
+                                    coveredTop: 60)
+        }
+        #expect(!visible(510))
+        #expect(!visible(30))
+        #expect(visible(80))
     }
 
     @Test("端末へのバッジ反映中に件数が変わったら、最後の件数を反映する")
@@ -545,7 +627,22 @@ struct InboxTests {
         #expect(Set(group.unreadIDs) == ["first", "next", "f"])
         #expect(feed.unreadByMessage["c"]?["m"] == ["first", "next", "f"])
         #expect(feed.unreadByMessage["c"]?["other"] == ["old"])
+        #expect(feed.unreadByPost == ["m": ["first", "f"]])
         #expect(feed.unreadCount == 4)
+    }
+
+    @Test("ホームの既読候補は返信自体の ID で分け、フォローと既読の通知を除く")
+    func homePostReads() {
+        func notice(_ id: String, _ kind: String, _ post: String, read: Bool = false) -> FederatedNotice {
+            FederatedNotice(id: id, actor_id: "remote", display_name: "花", avatar: nil, kind: kind,
+                            activity_id: id, post_id: post, content: nil, created_at: "2026-11-18T12:00:00Z",
+                            is_read: read, pending: false, reaction: nil)
+        }
+        let items = [notice("boost", "repost", "parent"), notice("response", "reply", "child"),
+                     notice("follow", "follow_accepted", "parent"), notice("old", "like", "parent", read: true)]
+        let feed = InboxFeed(channels: [], federated: items, federatedUnread: 3, more: false,
+                             acknowledged: [], server: "https://ui.test.invalid")
+        #expect(feed.unreadByPost == ["parent": ["boost"], "child": ["response"]])
     }
 
     @Test("連合通知の次ページを読み、選択既読と全件既読をサーバーに保存する")

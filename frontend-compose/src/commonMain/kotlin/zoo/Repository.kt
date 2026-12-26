@@ -6,17 +6,23 @@ import io.ktor.client.request.*
 import io.ktor.client.statement.*
 import io.ktor.http.*
 import io.ktor.client.plugins.timeout
+import io.ktor.utils.io.readRemaining
 import io.ktor.utils.io.readUTF8Line
+import kotlinx.io.readByteArray
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.*
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TimeMark
 import kotlin.time.TimeSource
 
 class ApiException(val status: Int, val body: JsonObject? = null) : Exception("HTTP $status")
+
+internal fun Throwable.deniesChannelShapeAccess(): Boolean =
+    this is ShapeHttpException && status in setOf(403, 404, 410)
 
 private const val THREAD_JOIN_REQUIRED_CODE = "THREAD_JOIN_REQUIRED"
 private const val THREAD_JOIN_REQUIRED_MESSAGE = "Join the thread before replying"
@@ -55,6 +61,7 @@ class ZooApi(val config: Config, val platform: Platform, private val http: HttpC
         beforeSend: (suspend () -> Unit)? = null,
         /** 条件付きGET。`If-None-Match` を送り、304 は失敗にせず `JsonNull` で返す。 */
         ifNoneMatch: String? = null,
+        onNoStore: (() -> Unit)? = null,
         /** 応答のステータスと ETag を受け取る。 */
         onResponse: ((status: Int, etag: String?) -> Unit)? = null,
     ): JsonElement {
@@ -81,6 +88,9 @@ class ZooApi(val config: Config, val platform: Platform, private val http: HttpC
                 if (failure is Exception) throw failure
                 throw IllegalStateException("HTTP transport failed", failure)
             }
+        if (onNoStore != null && response.headers.getAll(HttpHeaders.CacheControl).orEmpty().any { line ->
+                line.split(',').any { it.substringBefore('=').trim().equals("no-store", ignoreCase = true) }
+            }) onNoStore()
         onResponse?.invoke(response.status.value, response.headers["ETag"])
         if (response.status.value == 304 && ifNoneMatch != null) return JsonNull
         if (response.status.value !in 200..299)
@@ -146,6 +156,16 @@ class ZooApi(val config: Config, val platform: Platform, private val http: HttpC
             }
         if (response.status.value !in 200..299) throw ApiException(response.status.value)
     }
+
+    /** Content-Length がない場合も、プレビューの上限を超えた時点で読み込みを止める。 */
+    suspend fun getBytes(url: String, maxBytes: Long): ByteArray =
+        http.prepareGet(url).execute { response ->
+            if (response.status.value !in 200..299) throw ApiException(response.status.value)
+            require((response.contentLength() ?: 0) <= maxBytes)
+            response.bodyAsChannel().readRemaining(maxBytes + 1).readByteArray().also {
+                require(it.size <= maxBytes)
+            }
+        }
 
     /** 署名付きの URL（S3 の presign）から取得する。認証ヘッダーは付けない。 */
     suspend fun getBytes(url: String): ByteArray {
@@ -309,7 +329,8 @@ internal data class CachedFeed(val rows: List<Row>, val page: PageState? = null)
     }
 }
 
-fun decodeCachedMessageRows(raw: String): List<Row> = CachedFeed.decode(json.parseToJsonElement(raw)).rows
+fun decodeCachedMessagePage(raw: String): Pair<List<Row>, PageState?> =
+    CachedFeed.decode(json.parseToJsonElement(raw)).let { it.rows to it.page }
 
 internal fun cacheFeed(rows: List<Row>, page: PageState): CachedFeed {
     val window = feedCacheRows(rows, MESSAGE_PAGE_SIZE + 1)
@@ -348,6 +369,8 @@ class SyncedTable(
     initialRows: List<Row> = emptyList(),
     initialCachedPage: PageState? = null,
     private val cacheClock: TimeSource = TimeSource.Monotonic,
+    private val onCiphertext: (() -> Unit)? = null,
+    private val onAccessDenied: (suspend () -> Unit)? = null,
 ) {
     private val tableScope =
         CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext[Job]))
@@ -368,16 +391,26 @@ class SyncedTable(
     val synchronizedRows: StateFlow<List<Row>?> = successfulSnapshot.asStateFlow()
     private val optimistic = MutableStateFlow<Map<String, Row?>>(emptyMap())
     val optimisticChanges = optimistic.asStateFlow()
-    val rows =
-        combine(serverRows, optimistic) { rows, pending ->
-                val merged = rows.associateBy(::rowKey).toMutableMap()
-                pending.forEach { (key, row) ->
-                    if (row == null) merged.remove(key) else merged[key] = row
-                }
-                merged.values.toList()
+    private fun withOptimisticChanges(source: StateFlow<List<Row>>) =
+        MutableStateFlow(source.value).also { output ->
+            tableScope.launch {
+                combine(source, optimistic) { rows, pending ->
+                    val merged = rows.associateBy(::rowKey).toMutableMap()
+                    pending.forEach { (key, row) ->
+                        if (row == null) merged.remove(key) else merged[key] = row
+                    }
+                    merged.values.toList()
+                }.collect { output.value = it }
             }
-            .stateIn(tableScope, SharingStarted.Eagerly, initialRows)
-    val loading = MutableStateFlow(true)
+        }
+    private val visibleRows = withOptimisticChanges(serverRows)
+    val rows = visibleRows.asStateFlow()
+    // 409 で同期用の行を消しても、一覧と本文の参照表示には直前の名簿を使う。
+    private val listSnapshot = if (!onDemand && (name == "channels" || name == "channel_users" || name == "users"))
+        MutableStateFlow(initialRows) else null
+    /** 表示専用。今の接続での参加確認には connectionRows を使う。 */
+    val displayRows = listSnapshot?.let { withOptimisticChanges(it).asStateFlow() } ?: rows
+    val loading = MutableStateFlow(onDemand || initialRows.isEmpty())
     val error = MutableStateFlow<Throwable?>(null)
     private val initialSyncCompleted = MutableStateFlow(false)
     val initialSyncReady: StateFlow<Boolean> = initialSyncCompleted.asStateFlow()
@@ -445,8 +478,39 @@ class SyncedTable(
     /** on-demand に移す前の、全件入りの控え（添付・リアクションの別 Shape の分も）。読まずに消す。 */
     private val legacyCacheKeys =
         listOf(name, "attachments", "message_reactions").map { shapeCacheKey(config, it, params) }
-    private val history = MutableStateFlow<MessageHistoryWindow?>(null)
-    val messageHistory: StateFlow<MessageHistoryWindow?> = history.asStateFlow()
+    // Pages belong to a reader. All readers still receive changes from this table's single subscription.
+    class HistoryReader {
+        internal val history = MutableStateFlow<MessageHistoryWindow?>(null)
+        val window = history.asStateFlow()
+    }
+    private val defaultReader = HistoryReader()
+    private val readers = MutableStateFlow(setOf(defaultReader))
+    val messageHistory = defaultReader.window
+
+    fun attachHistory(reader: HistoryReader): () -> Unit {
+        readers.update { it + reader }
+        return { readers.update { it - reader } }
+    }
+
+    // Labs や表示中のページに関係なく、暗号文が履歴から外れる前に記録する。
+    private var observedCiphertext = false
+    private fun observeMessage(row: Row) {
+        if (onCiphertext != null && !observedCiphertext && (row.present("ciphertext") || row.present("epoch"))) {
+            observedCiphertext = true
+            onCiphertext.invoke()
+        }
+    }
+
+    init {
+        if (onCiphertext != null) initialRows.forEach(::observeMessage)
+    }
+
+    private fun observeSnapshot(snapshot: SubsetSnapshot) {
+        if (onCiphertext != null && !observedCiphertext) snapshot.data.forEach {
+            (it.jsonObject["value"] as? JsonObject)?.let(::observeMessage)
+        }
+    }
+
     private val historyPage = Mutex()
 
     private var worker = startSync(readCache = true)
@@ -488,7 +552,13 @@ class SyncedTable(
 
     private suspend fun fetchSubset(subset: SubsetParams, idleTimeoutMillis: Long? = null): SubsetSnapshot {
         val source = streamReady.await()
-        val snapshot = subsetRequests.request { source.requestSnapshot(subset, idleTimeoutMillis) }
+        val snapshot = try {
+            subsetRequests.request { source.requestSnapshot(subset, idleTimeoutMillis) }
+        } catch (failure: ShapeHttpException) {
+            if (failure.deniesChannelShapeAccess()) onAccessDenied?.invoke()
+            throw failure
+        }
+        observeSnapshot(snapshot)
         snapshotMetas.update { (it + snapshot.metadata).takeLast(32) }
         // 行は snapshot の配信の中で Shape に入っている。最初のメインのページが届いたら、画面へ反映する。
         if (accepting.value) acceptNow()
@@ -576,7 +646,7 @@ class SyncedTable(
     }
 
     /** Unread uses the server's verified cursor, then the same history window as a message link. */
-    suspend fun unreadWindow(cursor: String?, readerId: String): UnreadWindowResult? {
+    suspend fun unreadWindow(cursor: String?, readerId: String, reader: HistoryReader = defaultReader): UnreadWindowResult? {
         if (!onDemand || !synchronize) return null
         val epoch = refetchEpoch
         val channel = params.getValue("channel_id").encodeURLPathPart()
@@ -588,13 +658,13 @@ class SyncedTable(
             is JsonObject -> boundary
             else -> return null
         }
-        return openHistory(target, PageScope.Main, cursor, readerId)
+        return openHistory(target, PageScope.Main, reader, cursor, readerId)
     }
 
-    suspend fun openMessageHistory(target: Row): MessageHistoryWindow? {
+    suspend fun openMessageHistory(target: Row, reader: HistoryReader = defaultReader): MessageHistoryWindow? {
         if (!onDemand || !synchronize || target.present("deleted_at")) return null
         val scope = target.text("parent_id").takeIf { it.isNotEmpty() }?.let(PageScope::Replies) ?: PageScope.Main
-        return openHistory(target, scope)
+        return openHistory(target, scope, reader)
     }
 
     private data class HistoryPage(val records: Map<String, Row>, val next: Pair<String, String>?, val metadata: SnapshotMetadata) {
@@ -620,7 +690,10 @@ class SyncedTable(
         }, {})
         try {
             // 未読境界の前後など、複数の範囲は並べて取る（応答の順は subsets の順のまま）。
-            val snapshots = coroutineScope { subsets.map { async { source.fetchSnapshot(it) } }.awaitAll() }
+            // 片側の応答が遅い場合も、先に届いた側の暗号文をすぐ記録する。
+            val snapshots = coroutineScope {
+                subsets.map { async { source.fetchSnapshot(it).also(::observeSnapshot) } }.awaitAll()
+            }
             if (epoch != refetchEpoch) return null
             val changes = pending.value ?: return null
             return snapshots.zip(subsets).map { (snapshot, subset) ->
@@ -642,6 +715,7 @@ class SyncedTable(
     private suspend fun openHistory(
         target: Row,
         scope: PageScope,
+        reader: HistoryReader,
         cursor: String? = null,
         readerId: String? = null,
     ): MessageHistoryWindow? {
@@ -660,14 +734,16 @@ class SyncedTable(
                 older.snapshots + newer.snapshots,
             )
             if (window.targetId == null || window.rows.none { it.text("id") == window.targetId }) return null
-            history.value = window
-            return history.value
+            reader.history.value = window
+            // StateFlow can retain the previous equal window. Paging checks its anchor by identity.
+            return reader.history.value
         } finally {
             historyPage.unlock()
         }
     }
 
-    suspend fun loadMessageHistoryPage(window: MessageHistoryWindow, newer: Boolean) {
+    suspend fun loadMessageHistoryPage(window: MessageHistoryWindow, newer: Boolean, reader: HistoryReader = defaultReader) {
+        val history = reader.history
         val cursor = (if (newer) window.newerCursor else window.olderCursor) ?: return
         if (!synchronize) return
         historyPage.lock()
@@ -693,7 +769,7 @@ class SyncedTable(
     }
 
     private fun startSync(readCache: Boolean): Job {
-        history.value = null
+        readers.value.forEach { it.history.value = null }
         initialSyncCompleted.value = false
         connectionSnapshot.value = null
         // 新しい接続は、最初に追いついたときに確定する（前の接続の再接続の印は使わない）。
@@ -716,6 +792,7 @@ class SyncedTable(
                 loading.value = false
                 return@launch
             }
+            val epoch = if (onDemand && persist) platform.channelGeneration(params.getValue("channel_id")) else 0L
             if (onDemand && persist && readCache) {
                 try {
                     legacyCacheKeys.forEach { platform.removeCache(it) }
@@ -728,10 +805,12 @@ class SyncedTable(
                     val value = json.parseToJsonElement(raw)
                     if (onDemand) {
                         val cache = CachedFeed.decode(value)
+                        cache.rows.forEach(::observeMessage)
                         serverRows.value = cache.rows
                         cachedPage.value = cache.page
                     } else {
                         serverRows.value = value.jsonArray.map { it.jsonObject }
+                        listSnapshot?.value = serverRows.value
                     }
                     loading.value = false
                 }
@@ -802,7 +881,8 @@ class SyncedTable(
                     try {
                         if (persist) {
                             val encoded = if (onDemand) snapshot.encode() else JsonArray(snapshot.rows).toString()
-                            platform.writeCache(cacheKey, encoded)
+                            if (onDemand) platform.saveChannel(cacheKey, encoded, epoch)
+                            else platform.writeCache(cacheKey, encoded)
                             if (onDemand) {
                                 navigationCache.value = snapshot.takeIf { encoded.length <= 2 * 1024 * 1024 }
                                 val newestOtherMessageAt = snapshot.rows.asSequence()
@@ -827,6 +907,7 @@ class SyncedTable(
             fun acceptSnapshot(rows: List<Row>) {
                 if (onDemand) cachedPage.value = null
                 serverRows.value = rows
+                listSnapshot?.value = rows
                 error.value = null
                 loading.value = false
                 if (onDemand) {
@@ -852,7 +933,7 @@ class SyncedTable(
                         val changed =
                             batch.any { it.jsonObject["headers"]?.jsonObject?.containsKey("operation") == true }
                         if (batch.any { control(it) == "must-refetch" }) {
-                            history.value = null
+                            readers.value.forEach { it.history.value = null }
                             pendingTxids.clear()
                             refetchEpoch++
                             refetchPending = true
@@ -885,7 +966,10 @@ class SyncedTable(
                             }
                         pendingTxids.addAll(txids)
                         if (onDemand) {
-                            if (changed) history.update { it?.applyChanges(batch) }
+                            if (changed && !observedCiphertext && onCiphertext != null) batch.forEach {
+                                (it.jsonObject["value"] as? JsonObject)?.let(::observeMessage)
+                            }
+                            if (changed) readers.value.forEach { reader -> reader.history.update { it?.applyChanges(batch) } }
                             if (accepting.value && (changed || upToDate)) acceptSnapshot(materialized.currentRows)
                             if (upToDate || (accepting.value && changed)) acceptTxids()
                         } else if (materialized.isUpToDate) {
@@ -894,7 +978,7 @@ class SyncedTable(
                         }
                     },
                     {
-                        error.value = it
+                        reportShapeError(it)
                         loading.value = false
                         connectionSnapshot.value = null
                     },
@@ -902,7 +986,7 @@ class SyncedTable(
             materialized.subscribe { change ->
                 val failure = materialized.error
                 if (failure != null) {
-                    error.value = failure
+                    reportShapeError(failure)
                     loading.value = false
                 } else if (!onDemand && materialized.isUpToDate) {
                     acceptSnapshot(change.rows)
@@ -1001,7 +1085,7 @@ class SyncedTable(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                error.value = e
+                reportShapeError(e)
                 loading.value = false
             } finally {
                 ready.completeExceptionally(IllegalStateException("Shape stream closed"))
@@ -1089,6 +1173,24 @@ class SyncedTable(
         tableScope.cancel()
     }
 
+    private fun reportShapeError(failure: Throwable) {
+        error.value = failure
+        if (failure.deniesChannelShapeAccess()) tableScope.launch { onAccessDenied?.invoke() }
+    }
+
+    internal fun discardMessageDisplay() {
+        close()
+        accepting.value = false
+        serverRows.value = emptyList()
+        visibleRows.value = emptyList()
+        optimistic.value = emptyMap()
+        navigationCache.value = null
+        cachedPage.value = null
+        savedMessagePage.value = null
+        pages.value = emptyMap()
+        readers.value.forEach { it.history.value = null }
+    }
+
     internal suspend fun awaitClosed() {
         tableScope.coroutineContext.job.join()
     }
@@ -1137,7 +1239,7 @@ class SyncedTable(
             } catch (e: Exception) {
                 // Visibility may pause the stream between the check and the refresh call.
                 if (!source.isPaused() || source.error != null) {
-                    error.value = e
+                    reportShapeError(e)
                     loading.value = false
                 }
             }
@@ -1151,17 +1253,42 @@ class Repository(
     private val http: HttpClient,
     private val scope: CoroutineScope,
     private val synchronize: Boolean = true,
+    initialChannels: List<Row> = emptyList(),
+    initialUsers: List<Row> = emptyList(),
+    initialMembers: List<Row> = emptyList(),
+    private val restoreChannelAccess: suspend (Set<String>, List<Row>, List<Row>) -> Unit = { _, _, _ -> },
 ) {
+    internal val encryptedChannels by lazy { EncryptedChannelHistory(platform, config) }
+
+    /** 保存を待つ前に全画面の平文経路を閉じる。要求や履歴画面が消えても保存は続ける。 */
+    internal fun observeEncryption(id: String) {
+        if (encryptedChannels.contains(id)) return
+        encryptedChannels.observe(id)
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                encryptedChannels.remember()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // メモリの記録は残し、次の remember（送信直前など）で保存を再試行する。
+            }
+        }
+    }
+
     val api = ZooApi(config, platform, http)
-    val channels = SyncedTable("channels", config, platform, http, scope, synchronize = synchronize)
-    val users = SyncedTable("users", config, platform, http, scope, synchronize = synchronize)
-    val members = SyncedTable("channel_users", config, platform, http, scope, synchronize = synchronize)
+    val channels = SyncedTable("channels", config, platform, http, scope, synchronize = synchronize, initialRows = initialChannels)
+    val users = SyncedTable("users", config, platform, http, scope, synchronize = synchronize, initialRows = initialUsers)
+    val members = SyncedTable("channel_users", config, platform, http, scope, synchronize = synchronize, initialRows = initialMembers)
     val notificationSettings = SyncedTable("channel_notification_settings", config, platform, http, scope, synchronize = synchronize)
     val notifications = SyncedTable("notifications", config, platform, http, scope, synchronize = synchronize)
     private val dynamic = mutableMapOf<Pair<String, String>, SyncedTable>()
     private val recentMessages = linkedMapOf<String, CachedFeed>()
     /** ディスクに保存した最新ページ。メモリから本文を追い出しても先読みの判定に使う。 */
     private val savedMessagePages = mutableMapOf<String, SavedMessagePage>()
+    val channelsWithoutAccess: StateFlow<Set<String>> get() = linkedMessages.deniedChannels
+    private val accessStore = Mutex()
+    private val confirmedChannels = mutableSetOf<String>()
+    private var recheckDeniedAccess = emptySet<String>()
     internal var clock: TimeSource = TimeSource.Monotonic
     var navigationCacheLimit: Int = 8
         set(value) {
@@ -1183,11 +1310,65 @@ class Repository(
         LinkedMessages(
             scope,
             openRows = { channelId -> dynamic["messages" to channelId]?.replicatedRows },
-            openSource = { channelId -> LinkedChannelTable(channelId, config, platform, http, scope) },
+            openSource = { channelId -> LinkedChannelTable(channelId, config, platform, http, scope,
+                onAccessDenied = { invalidateChannel(channelId) }) },
         )
     }
     /** 本文のリンクが指すメッセージ（開いていないチャンネルの 1 件を取る）。 */
     val linkedMessages: LinkedMessages get() = linked.value
+
+    init {
+        scope.launch {
+            fun joinedByMe(rows: List<Row>): Set<String> = rows.asSequence()
+                .filter { it.text("user_id") == config.userId }.map { it.text("channel_id") }.toSet()
+            // 起動時の控えは前回の状態。今の接続で確認できた一覧と照合してから閲覧不可にする。
+            var lastChannels = initialChannels
+            var knownJoined = joinedByMe(initialMembers)
+            var previouslyAccessible = emptySet<String>()
+            var lostMembership = emptySet<String>()
+            var refusedByDirectory = emptySet<String>()
+            combine(channels.connectionRows, members.connectionRows, ::Pair).collect { (current, memberships) ->
+                // 再同期中は直前の確定行を使う。起動時の控えは、今の接続の応答と照合するために使う。
+                val listed = current ?: lastChannels
+                val joined = memberships?.let(::joinedByMe)
+                val departures = if (joined == null) emptySet() else knownJoined - joined
+                if (memberships != null && joined != null) {
+                    accessStore.withLock { confirmSidebarMemberships(memberships, joined - knownJoined) }
+                    lostMembership = (lostMembership + (knownJoined - joined)) - joined
+                    knownJoined = joined
+                }
+                val deleted = listed.filter { it.present("deleted_at") }.mapTo(mutableSetOf()) { it.text("id") }
+                val present = listed.mapTo(mutableSetOf()) { it.text("id") } - deleted
+                val privateChannels = listed.filter { it.isDmChannel() || it.text("is_private") !in setOf("false", "0", "f") }
+                    .mapTo(mutableSetOf()) { it.text("id") }
+                val left = privateChannels.intersect(lostMembership)
+                val removed = if (current == null) emptySet() else lastChannels.map { it.text("id") }.toSet() - present
+                val refused = removed + left + deleted.takeIf { current != null }.orEmpty()
+                invalidateChannels(refused)
+                val publicDepartures = departures - refused
+                if (publicDepartures.isNotEmpty()) {
+                    for (id in publicDepartures) if (id !in departedMemberships) departedMemberships[id] = null
+                    onSidebarChannelsChanged(publicDepartures)
+                    withContext(NonCancellable) { accessStore.withLock { platform.forgetChannelMemberships(publicDepartures) } }
+                }
+                refusedByDirectory += refused
+                if (current != null) lastChannels = current
+                if (current != null && memberships != null && joined != null) {
+                    val accessible = present - (privateChannels - joined)
+                    // 一覧と参加がそろってから保存先の失効を解除する。
+                    val restored = (refusedByDirectory + recheckDeniedAccess + (accessible - previouslyAccessible))
+                        .intersect(accessible)
+                    val awaitingConfirmation = channelsWithoutAccess.value - restored
+                    confirmChannels(accessible - awaitingConfirmation) { granted ->
+                        restoreChannelAccess(granted, current, memberships)
+                    }
+                    recheckDeniedAccess -= restored
+                    refusedByDirectory -= restored
+                    previouslyAccessible = accessible
+                }
+            }
+        }
+    }
 
     /** リンク、開いている会話、画面遷移用のキャッシュを、購読を始めずに調べる。 */
     fun hasLoadedCiphertext(channelId: String): Boolean =
@@ -1211,21 +1392,114 @@ class Repository(
                         http,
                         scope,
                         mapOf("channel_id" to channelId),
-                        synchronize = synchronize,
+                        synchronize = synchronize && channelId !in channelsWithoutAccess.value,
+                        persist = channelId !in channelsWithoutAccess.value,
                         onDemand = true,
                         initialRows = cached?.rows.orEmpty(),
                         initialCachedPage = cached?.page,
                         cacheClock = clock,
+                        onCiphertext = { observeEncryption(channelId) },
+                        onAccessDenied = { invalidateChannel(channelId) },
                     )
                 }
             else -> error("Unknown Shape resource")
         }
 
+    var onSidebarChannelsChanged: (Set<String>) -> Unit = {}
+    private val departedMemberships = mutableMapOf<String, String?>()
+
+    fun sidebarChannelExcluded(id: String): Boolean =
+        id in channelsWithoutAccess.value || id in departedMemberships
+
+    fun membershipJoinedAt(id: String): String? =
+        (members.connectionRows.value ?: members.replicatedRows.value).firstOrNull {
+            it.text("user_id") == config.userId && it.text("channel_id") == id
+        }?.text("joined_at")?.ifBlank { null }
+
+    suspend fun forgetChannelMembership(id: String, priorJoinedAt: String?) {
+        withContext(NonCancellable) {
+            accessStore.withLock {
+                departedMemberships[id] = priorJoinedAt
+                onSidebarChannelsChanged(setOf(id))
+                platform.forgetChannelMemberships(setOf(id))
+                // The new membership may have reached the Shape while the leave request was in flight.
+                confirmSidebarMemberships(members.connectionRows.value.orEmpty(), emptySet())
+            }
+        }
+    }
+
+    private fun confirmSidebarMemberships(memberships: List<Row>, newlyJoined: Set<String>) {
+        var restored = false
+        for (row in memberships) {
+            if (row.text("user_id") != config.userId) continue
+            val id = row.text("channel_id")
+            if (id !in departedMemberships) continue
+            val joinedAt = row.text("joined_at")
+            val previous = departedMemberships[id]
+            if (id in newlyJoined || (previous != null && joinedAt.isNotBlank() && joinedAt != previous)) {
+                departedMemberships.remove(id)
+                restored = true
+            }
+        }
+        if (restored) onSidebarChannelsChanged(emptySet())
+    }
+
+    /** A server denial also removes the previous confirmation, even if membership did not change. */
+    suspend fun confirmChannels(current: Set<String>, restore: suspend (Set<String>) -> Unit = {}): Set<String> {
+        confirmedChannels.retainAll(current)
+        val granted = current - confirmedChannels
+        confirmedChannels.addAll(granted)
+        if (granted.isNotEmpty()) {
+            accessStore.withLock { restore(granted intersect confirmedChannels) }
+            val stillConfirmed = granted intersect confirmedChannels
+            val hadDenied = stillConfirmed.any { it in channelsWithoutAccess.value }
+            if (linked.isInitialized()) linkedMessages.allow(stillConfirmed)
+            if (hadDenied) onSidebarChannelsChanged(emptySet())
+        }
+        return granted
+    }
+
+    suspend fun invalidateChannel(channelId: String) = invalidateChannels(setOf(channelId))
+
+    suspend fun invalidateChannels(ids: Set<String>) {
+        if (ids.isEmpty()) return
+        val newlyDenied = ids - channelsWithoutAccess.value
+        if (newlyDenied.isEmpty()) return
+        confirmedChannels.removeAll(newlyDenied)
+        onSidebarChannelsChanged(newlyDenied)
+        linkedMessages.invalidate(newlyDenied)
+        for (id in newlyDenied) {
+            dynamic.remove("messages" to id)?.discardMessageDisplay()
+            recentMessages.remove(id)
+            savedMessagePages.remove(id)
+        }
+        withContext(NonCancellable) { accessStore.withLock { platform.revokeChannels(newlyDenied) } }
+    }
+
+    private val channelReaders = mutableMapOf<String, Int>()
+
+    /** 表示中の画面ごとに購読を保持し、最後の画面が離れたときだけ関連テーブルを閉じる。 */
+    fun retainChannel(channelId: String): () -> Unit {
+        if (channelId !in channelReaders) scope.launch { platform.showChannel(channelId, true) }
+        channelReaders[channelId] = (channelReaders[channelId] ?: 0) + 1
+        var released = false
+        return release@{
+            if (released) return@release
+            released = true
+            val remaining = channelReaders.getValue(channelId) - 1
+            if (remaining == 0) {
+                channelReaders.remove(channelId)
+                scope.launch { platform.showChannel(channelId, false) }
+                closeChannel(channelId)
+            } else channelReaders[channelId] = remaining
+        }
+    }
+
     /**
      * チャンネルの購読を閉じる。`keepInMemory` が偽なら、最新ページをメモリの控え（[recentMessages]）に残さない
      * （ディスクの控えは書き込み済みのまま残り、次に開いたときに読む）。
      */
-    fun releaseChannel(channelId: String, keepInMemory: Boolean = true) {
+    private fun closeChannel(channelId: String, keepInMemory: Boolean = true) {
         dynamic.keys
             .filter { it.second == channelId }
             .toList()
@@ -1255,6 +1529,7 @@ class Repository(
      * 控えが [PREFETCH_STALE_AFTER] より古いときだけ取り直す（既読状態 API は最新メッセージの時刻を返さないので、時間で補う）。
      */
     internal fun canPrefetchChannel(channelId: String, unreadSince: Long? = null): Boolean {
+        if (channelId in channelsWithoutAccess.value) return false
         if (!synchronize || navigationCacheLimit <= 0 || ("messages" to channelId) in dynamic) return false
         val cached = savedMessagePages[channelId] ?: return true
         if (unreadSince == null) return false
@@ -1281,14 +1556,15 @@ class Repository(
             } != null
             if (loaded) withTimeoutOrNull(PREFETCH_PAGE_TIMEOUT_MILLIS) { table.awaitSavedMessagePage() }
         } finally {
-            if (activeChannel() != channelId) {
-                if (dynamic[key] === table) releaseChannel(channelId, keepInMemory)
+            if (activeChannel() != channelId && channelId !in channelReaders) {
+                if (dynamic[key] === table) closeChannel(channelId, keepInMemory)
                 withContext(NonCancellable) { table.awaitClosed() }
             }
         }
     }
 
     fun refresh(reconnect: Boolean = false, activeChannelId: String? = null) {
+        if (reconnect) recheckDeniedAccess = channelsWithoutAccess.value
         val active = activeChannelId?.let { dynamic["messages" to it] }
         active?.refresh(reconnect)
         (listOf(channels, users, members, notificationSettings, notifications) + dynamic.values)

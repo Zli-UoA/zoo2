@@ -5,11 +5,11 @@ import android.graphics.Canvas
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.junit4.createEmptyComposeRule
-import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.onNodeWithText
+import kotlinx.coroutines.test.StandardTestDispatcher
 import org.junit.Rule
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.*
@@ -28,19 +28,25 @@ import zoo.*
 @Config(sdk = [35], qualifiers = "ja-rJP-w390dp-h844dp-xhdpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class ZapDialogCaptureTest {
-    @get:Rule val ui = createEmptyComposeRule()
+    // Compose がアイドル状態を判定するときに、モックの応答も同じ時計で進める。
+    private val testDispatcher = StandardTestDispatcher()
+    @get:Rule val ui = createEmptyComposeRule(effectContext = testDispatcher)
+
+    private fun catalogClient(handler: MockRequestHandler) = HttpClient(MockEngine) {
+        engine {
+            dispatcher = testDispatcher
+            addHandler(handler)
+        }
+    }
 
     @Test fun captureZapCatalog() {
-        val http = HttpClient(MockEngine {
+        val http = catalogClient {
             respond(
                 """{"items":[{"id":"board","name":"予定ボード","description":"みんなの予定を確認します"}]}""",
                 headers = headersOf(HttpHeaders.ContentType, "application/json"),
             )
-        })
+        }
         withCatalog(http) {
-            ui.waitUntil(timeoutMillis = 10_000) {
-                ui.onAllNodesWithText("予定ボード").fetchSemanticsNodes().isNotEmpty()
-            }
             ui.onNodeWithText("予定ボード").assertIsDisplayed()
             ui.runOnIdle {
                 val root = checkNotNull(ShadowDialog.getLatestDialog()?.window).decorView
@@ -55,9 +61,9 @@ class ZapDialogCaptureTest {
     }
 
     @Test fun retryAndConsentUpdateTheNextCatalogLaunch() {
-        val runs = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val runs = mutableListOf<String>()
         val headers = headersOf(HttpHeaders.ContentType, "application/json")
-        val http = HttpClient(MockEngine { request ->
+        val http = catalogClient { request ->
             when (request.url.encodedPath) {
                 "/api/zap" -> respond(
                     """{"items":[{"id":"board","name":"予定ボード","version":"old","consented":true}]}""",
@@ -75,23 +81,15 @@ class ZapDialogCaptureTest {
                 }
                 else -> error("Unexpected request: ${request.url}")
             }
-        })
+        }
         withCatalog(http) {
-            fun waitFor(label: String) {
-                ui.waitUntil(timeoutMillis = 10_000) {
-                    ui.onAllNodesWithText(label).fetchSemanticsNodes().isNotEmpty()
-                }
-            }
-            waitFor("予定ボード")
             ui.onNodeWithText("予定ボード").performClick()
-            waitFor("再試行")
             ui.onNodeWithText("再試行").performClick()
-            waitFor("許可する")
             ui.onNodeWithText("許可する").performClick()
-            waitFor("再試行")
+            ui.onNodeWithText("再試行").assertIsDisplayed()
             ui.onNodeWithContentDescription("閉じる").performClick()
             ui.onNodeWithText("予定ボード").performClick()
-            waitFor("再試行")
+            ui.onNodeWithText("再試行").assertIsDisplayed()
             assertEquals(listOf("old", "new", "new"), runs.map { json.parseToJsonElement(it).objectOrEmpty().text("version") })
         }
     }
@@ -102,8 +100,7 @@ class ZapDialogCaptureTest {
             controller.get().setTheme(android.R.style.Theme_Material_Light_NoActionBar)
             val activity = controller.setup().get()
             val config = zoo.Config("https://zoo.test", "/api/shapes", "me", false)
-            val platform = AndroidPlatform(activity, http, DeviceAuth(http), config.apiBaseUrl, "me",
-                {}, { emptyList() }, RecentPhotos(activity), {}, { true }, { _, _, _ -> })
+            val platform = testAndroidPlatform(activity, http, config)
             platform.online(false)
             val transport = object : Platform by platform {
                 override suspend fun headers() = emptyMap<String, String>()

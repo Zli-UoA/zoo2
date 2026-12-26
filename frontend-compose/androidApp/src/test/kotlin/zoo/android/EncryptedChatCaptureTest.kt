@@ -44,6 +44,7 @@ class EncryptedChatCaptureTest {
             "次の人は新しいメッセージを読めません",
             "Carol さんは暗号化を設定していません",
         )),
+        lockedTitle = true,
     )
 
     private fun capture(dark: Boolean) {
@@ -87,6 +88,7 @@ class EncryptedChatCaptureTest {
         activity.setContent {
             AndroidScreens(dmScreen, dark = false, foreground = true, dispatch = {}, photo = { _, _ -> })
             EncryptDmConfirmDialog(
+                colors = zoo.android.ui.AndroidColors(false),
                 title = t("e2ee.convert.titleDm"),
                 description = t("e2ee.convert.description"),
                 points = listOf(

@@ -1,7 +1,46 @@
 package zoo.android
 
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
 import zoo.*
 import zoo.android.ui.*
+
+private val interactionFields = setOf("reactions", "likes", "reposts", "reposted")
+
+internal fun postInteractionIndex(vararg feeds: List<Row>): Map<String, Row> = buildMap {
+    for (rows in feeds) for (row in rows) {
+        val post = row.nested("post").ifEmpty { row }
+        val display = row.nested("display").ifEmpty { post }
+        if (display.present("reposted") || display.present("reactions")) {
+            val id = post.text("id")
+            put(id, JsonObject(get(id).orEmpty() + display.filterKeys { it in interactionFields }))
+        }
+    }
+}
+
+/** 削除済みを除いた時系列の行から、親ごとに最初に返信した順で重複なく拾う。件数は親の display_data を使う。 */
+internal fun conversationEntries(
+    displayed: List<Row>, synced: List<Row>, users: Map<String, Row>, base: String, entry: (Row) -> TimelineItem,
+): List<TimelineItem> {
+    val byParent = mutableMapOf<String, MutableMap<String, ReplyParticipant>>()
+    for (row in synced) {
+        val parent = row.text("parent_id")
+        if (parent.isEmpty()) continue
+        val id = row.text("user_id")
+        val participants = byParent.getOrPut(parent) { linkedMapOf() }
+        if (id.isBlank() || id in participants || participants.size >= ReplyDesign.maxParticipants) continue
+        val author = row.nested("display_data").nested("author")
+        val user = users[id]
+        val name = user?.dmUserName() ?: author.dmUserName() ?: continue
+        participants[id] = ReplyParticipant(name, timelineAvatarUrl(base, author, user))
+    }
+    return displayed.map { row ->
+        val item = entry(row)
+        val participants = byParent[item.id]
+        if (item.replyCount > 0 && !participants.isNullOrEmpty()) item.copy(replyParticipants = participants.values.toList())
+        else item
+    }
+}
 
 internal class TimelineEntryMapper(
     private val base: String,
@@ -13,10 +52,14 @@ internal class TimelineEntryMapper(
     /** 名前のない添付・メディアの表示名（表示言語の「画像」「動画」。`translatedTimelineMediaName`）。 */
     private val mediaName: (TimelineMediaKind) -> String,
 ) {
+    private fun dateTime(createdAt: String, time: String = timeLabel(createdAt)): String =
+        listOf(dayLabel(createdAt).substringAfter('/'), time).filter { it.isNotBlank() }.joinToString(" ")
+
     fun entry(
         row: Row, users: Map<String, Row>, attachments: List<Row> = emptyList(),
         reactions: List<Row> = emptyList(), writable: Boolean = false,
-        allowPreview: Boolean = true,
+        allowPreview: Boolean = true, unknownAuthor: String = "Zoo", embeddedParent: Boolean = false,
+        parentDisplay: (String) -> Row? = { null },
     ): TimelineItem {
         val post = row.nested("post")
         val data = post.takeIf { it.isNotEmpty() } ?: row
@@ -24,7 +67,9 @@ internal class TimelineEntryMapper(
         val isPost = post.isNotEmpty() || data.present("visibility")
         val id = data.text("id").ifBlank { data.text("user_id") }
         val name = data.text("display_name").ifBlank {
-            users[data.text("user_id")]?.let(::author) ?: data.text("user_name").ifBlank { data.text("user_id") }
+            users[data.text("user_id")]?.dmUserName()
+                ?: data.nested("display_data").nested("author").dmUserName()
+                ?: data.text("user_name").ifBlank { unknownAuthor }
         }
         val quoteRow = data.nested("quote")
         val original = quoteRow.nested("post")
@@ -36,16 +81,16 @@ internal class TimelineEntryMapper(
                 original.text("content"), distinctTimelineMedia(original.array("media").rows().mapNotNull(::postMedia)),
                 displayEmoji(original, original, original.text("content"), isPost = true),
                 avatar = timelineAvatarUrl(base, original, users[original.text("user_id")]),
-                postAuthor = postAuthor(original),
+                remoteHost = remoteHost(original),
                 authorEmojis = timelineActorEmojis(base, original.array("actor_emojis").rows()),
                 local = quoteRow.flag("local"),
+                dateTime = original.text("created_at").takeIf { it.isNotBlank() }?.let { dateTime(it) }.orEmpty(),
                 handle = quoteHandle(original.text("user_name"), if (original.flag("remote")) original.text("user_id") else uri),
             )
         }
         val body = data.text("content").let { content ->
-            val rawQuoteUrl = quoteRow.text("uri")
-            if (quote == null || !data.flag("remote")) content
-            else content.trimEnd().removeSuffix("\n\nRE: <$rawQuoteUrl>").removeSuffix("<$rawQuoteUrl>").removeSuffix(rawQuoteUrl).trimEnd()
+            // Local bodies also populate the editor. Only received posts have a federation fallback.
+            if (quote != null && data.flag("remote")) homeQuoteComment(content, quoteRow.text("uri")) else content
         }
         val richContent = if (!isPost && !data.present("ciphertext")) messageRichContent(data) else EntryRichContent()
         val metadata = display.ifEmpty { data }
@@ -108,7 +153,8 @@ internal class TimelineEntryMapper(
         val mediaUrls = timelineImageIdentities(postMedia + quote?.media.orEmpty())
         // このアプリのリンクは自分のデータから埋め込み、外へ送らないので、暗号化チャンネルでも出す。
         // 外部の URL のカードだけを Summaly で取得する。添付として出す画像の URL は、カードにしない。
-        val links = if (!richContent.hidesBody) messageLinks(body, base, quoteUri, mediaUrls)
+        // 埋め込みの親は本文のリンクだけを有効にし、カードの取得・購読を増やさない。
+        val links = if (!embeddedParent && !richContent.hidesBody) messageLinks(body, base, quoteUri, mediaUrls)
             else MessageLinks(emptyList(), null)
         val url = links.external.takeIf { allowPreview && !data.present("ciphertext") }
 
@@ -117,12 +163,10 @@ internal class TimelineEntryMapper(
         val postHeader = if (isPost) {
             val username = data.text("user_name").ifBlank { users[data.text("user_id")]?.text("user_name").orEmpty() }
             val handle = username.trimStart('@').substringBefore('@').takeIf { it.isNotBlank() }?.let { "@$it" }
-            val channelName = data.text("channel_name").trimStart('#').ifBlank { null }
+            val channelName = data.text("channel_name").trimStart('#').takeUnless { it.isBlank() || it.isDmName() }
             val remote = data.flag("remote")
-            val server = if (remote) {
-                publicUrl(data.text("user_id"))?.host ?: publicUrl(data.text("url"))?.host
-            } else publicUrl(base)?.host
-            PostHeaderData(handle, listOf(dayLabel(createdAt).substringAfter('/'), time).filter { it.isNotBlank() }.joinToString(" "),
+            val server = if (remote) remoteHost(data) else publicUrl(base)?.host
+            PostHeaderData(handle, dateTime(createdAt, time),
                 PostAudience.fromApi(data.text("visibility")), channelName, server,
                 remoteServer = remote, serverRgb = if (remote && server != null) instanceColors[server] else null,
                 authorEmojis = timelineActorEmojis(base, data.array("actor_emojis").rows()))
@@ -133,9 +177,12 @@ internal class TimelineEntryMapper(
             },
             editable = (writable || isPost) && data.text("user_id") == userId && !data.flag("remote"),
             canReact = writable || isPost,
-            canQuoteRenote = isPost && (data.flag("apub") || data.flag("remote")) && data.text("visibility") in setOf("public", "unlisted"),
+            reactionsKnown = !isPost || metadata["reactions"] is JsonArray,
+            canQuoteRenote = isPost && canQuoteHomePost(data),
             canRepost = isPost && data.text("visibility") in setOf("public", "local", "unlisted"),
-            reposted = metadata.flag("reposted"),
+            reposted = if (isPost) metadata.text("reposted").toBooleanStrictOrNull() else false,
+            replyCount = if (isPost) 0 else data.nested("display_data").text("reply_count").toIntOrNull() ?: 0,
+            replyTo = if (isPost && !embeddedParent) replyParent(data, users, allowPreview, unknownAuthor, parentDisplay) else null,
             repostCount = metadata.text("reposts").toLongOrNull()?.takeIf { it > 0 },
             reactionCount = metadata.text("likes").toLongOrNull()?.takeIf { it > 0 },
             reactions = badges, attachments = files, pdfAttachments = pdfFiles, link = url,
@@ -159,6 +206,24 @@ internal class TimelineEntryMapper(
             repostedBy = data.text("reposted_by").ifBlank { data.text("reposter_actor") }.ifBlank { null },
             authorId = data.text("user_id"), createdAt = createdAt, edited = !isPost && data.present("updated_at"),
         )
+    }
+
+    private fun remoteHost(post: Row): String? = if (post.flag("remote")) {
+        publicUrl(post.text("user_id"))?.host ?: publicUrl(post.text("url"))?.host
+    } else null
+
+    private fun replyParent(post: Row, users: Map<String, Row>, allowPreview: Boolean, unknownAuthor: String,
+        parentDisplay: (String) -> Row?): ReplyParent? {
+        val id = post.text("parent_id").takeIf { it.isNotBlank() } ?: return null
+        val parent = post.nested("parent")
+        if (parent.text("id") != id || parent.text("original_visible") == "false" || parent.present("deleted_at") ||
+            parent.present("ciphertext") || parent.present("epoch")) {
+            return ReplyParent(null)
+        }
+        // 親自身も返信の場合がある。タイムラインでは直近の一段だけを展開する。
+        val known = parentDisplay(id)?.filterKeys { it in interactionFields }.orEmpty()
+        return ReplyParent(entry(obj("post" to JsonObject(parent + known)), users, allowPreview = allowPreview,
+            unknownAuthor = unknownAuthor, embeddedParent = true))
     }
 
     private fun postAuthor(post: Row, name: String = post.text("display_name")): Row? =

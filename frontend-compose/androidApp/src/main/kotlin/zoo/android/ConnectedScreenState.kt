@@ -9,7 +9,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
@@ -22,11 +22,30 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import zoo.*
 import zoo.android.ui.*
 import zoo.phone.CallAudioProcessing
 import zoo.phone.DeepFilterStatus
 import zoo.phone.PhoneController
+
+/** ホームからの起動と App Link からの起動を、同じダイアログで扱う。 */
+internal class ZapPresentation {
+    var visible by mutableStateOf(false)
+        private set
+    var launch by mutableStateOf<ZapLaunchLink?>(null)
+        private set
+
+    fun open(link: ZapLaunchLink? = null) {
+        launch = link
+        visible = true
+    }
+
+    fun close() {
+        visible = false
+        launch = null
+    }
+}
 
 internal fun TopPage.path(search: GlobalSearchController? = null): String = when (this) {
     TopPage.Home -> "/home"
@@ -58,7 +77,6 @@ internal class ConnectedScreenState(
     private val phone: PhoneController,
     startupHome: SavedHome? = null,
     startupInstanceColors: Map<String, Int> = emptyMap(),
-    startupThemeTopics: List<ThemeTopic> = emptyList(),
     startupChannelDrafts: Map<String, InputState> = emptyMap(),
     startupSends: List<StartupAction.Send> = emptyList(),
     /** 起動画面で扱った、入力欄に戻した送信（null は使わない印）。 */
@@ -69,13 +87,20 @@ internal class ConnectedScreenState(
     private val currentJoinedChannels: () -> Set<String>? = {
         syncedJoinedChannels(app.repo.members.connectionRows.value, app.config.userId)
     },
+    val navigation: NavigationHistory = NavigationHistory(),
+    searchScope: kotlinx.coroutines.CoroutineScope = app.scope,
+    val attachments: AndroidPlatform.Attachments = platform.attachments(),
 ) {
+    val globalSearch = GlobalSearchController(app, searchScope)
     val home = HomeTimeline(app, app.scope, startupHome = startupHome, deferNewNotes = true)
     private var homeNeedsLiveRefresh = false
 
-    fun homeInvalidated() {
+    fun homeInvalidated(reason: HomeLive.Refresh) {
         if (overlay == "profile") {
             homeNeedsLiveRefresh = true
+            // 復帰時は ProfileEffects がアカウントと投稿を取得する。
+            if (reason == HomeLive.Refresh.Resume) return
+            profileAccountRevision++
             refreshActiveProfile()
         } else {
             homeNeedsLiveRefresh = false
@@ -122,7 +147,7 @@ internal class ConnectedScreenState(
         }
     }
 
-    val interaction = InteractionSettingsBinding(app)
+    val interaction = InteractionSettingsBinding(platform)
     val photoBytes = mutableStateMapOf<String, ByteArray>()
     val postFiles = AttachmentDrafts(app, "", app.scope) { file ->
         attachmentPayload(app.api.request("/api/home/images", "POST", obj(
@@ -143,51 +168,75 @@ internal class ConnectedScreenState(
     /** 暗号化した添付として上げる下書き（[channelFiles] のキー）。 */
     private val encryptedFileKeys = mutableSetOf<String>()
 
-    suspend fun receiveShare(share: IncomingShare, channelId: String?, verifyDestination: Boolean): String? {
-        if (verifyDestination && channelId != null) {
-            val (channels, members) = withTimeoutOrNull(10_000) {
-                combine(app.repo.channels.synchronizedRows, app.repo.members.synchronizedRows, ::Pair)
-                    .first { (channels, members) -> channels != null && members != null }
-            } ?: return app.t("android.share.destinationUnverified")
-            val channel = channels.orEmpty().firstOrNull { it.text("id") == channelId }
-            if (channel == null || !shareChannelAvailable(channel, members.orEmpty(), app.config.userId)) {
-                return app.t("android.share.destinationUnavailable")
-            }
-            return receiveShare(share, channelId, channel)
+    suspend fun receiveShare(
+        share: IncomingShare, channelId: String?,
+        directValid: (() -> Boolean)? = null,
+        rooms: kotlinx.coroutines.flow.StateFlow<List<Row>?> = if (share.directRequested) app.repo.channels.connectionRows else app.repo.channels.synchronizedRows,
+        membership: kotlinx.coroutines.flow.StateFlow<List<Row>?> = if (share.directRequested) app.repo.members.connectionRows else app.repo.members.synchronizedRows,
+        receivedWithoutSession: Boolean = false,
+    ): String? {
+        // The signed-in picker already lists joined, writable channels, including offline drafts.
+        if (channelId == null || (!share.directRequested && !receivedWithoutSession)) {
+            return receiveShare(share, channelId, confirmed = null)
         }
-        return receiveShare(share, channelId, confirmed = null)
+        // A Direct Share shortcut can outlive the previous connection and its membership snapshot.
+        val (channels, members) = withTimeoutOrNull(10_000) {
+            combine(rooms, membership, ::Pair).first { (channels, members) -> channels != null && members != null }
+        } ?: return app.t("android.share.destinationUnverified")
+        fun available(rows: List<Row>?, memberships: List<Row>?): Row? {
+            val channel = rows?.firstOrNull { it.text("id") == channelId } ?: return null
+            val user = app.config.userId
+            if (!channel.allowsPosting(user, app.canAdminister) ||
+                !shareChannelAvailable(channel, memberships.orEmpty(), user)) return null
+            val known = rows + pendingDms.values
+            val encrypted = encryptedDmsByPeer(known, user, app.encryptedChannelIds(known))
+            return channel.takeUnless { it.supersededDm(user, encrypted) }
+        }
+        val channel = available(channels, members)
+        if (channel == null) {
+            return app.t("android.share.destinationUnavailable")
+        }
+        return receiveShare(share, channelId, channel) {
+            directValid?.invoke() != false && available(rooms.value, membership.value) == channel
+        }
     }
 
     /** [confirmed] は、同期し終えた一覧で確かめた共有先の行（確かめていなければ null）。 */
-    internal suspend fun receiveShare(share: IncomingShare, channelId: String?, confirmed: Row?): String? {
+    internal suspend fun receiveShare(
+        share: IncomingShare, channelId: String?, confirmed: Row?, stillValid: () -> Boolean = { true },
+    ): String? {
         if (channelId != null && confirmed != null) {
             // 確かめた共有先が DM・暗号化チャンネルなら、一覧の反映を待たずに、共有した本文を最初からメモリにだけ持つ。
             purgeEncryptedDrafts(listOf(confirmed))
-            if (share.images.isNotEmpty()) {
+            if (share.files.isNotEmpty()) {
                 val records = app.encryptionRecords().first { it != EncryptionRecords.Loading }
                 if (records != EncryptionRecords.Loaded) return app.t("common.writeError")
-                if (confirmed.flag("encrypted")) app.rememberEncryptedChannel(channelId)
+                if (confirmed.indicatesEncryption()) app.rememberEncryptedChannel(channelId)
             }
         }
-        val files = if (share.images.isEmpty()) null else platform.registerFiles(share.images)
+        val files = if (share.files.isEmpty()) null else platform.registerFiles(share.files)
+        // Reading provider metadata may suspend across logout or a membership change.
+        if (!stillValid()) {
+            files?.let { json.parseToJsonElement(it).jsonObject.array("files").rows() }
+                ?.forEach { platform.action("fileRelease:${it.text("id")}") }
+            return app.t("android.share.destinationUnavailable")
+        }
         if (files != null) {
             val attachments = if (channelId == null) postFiles else attachmentDrafts(channelId, channelId)
             attachments.addShare(files)?.let { return it }
         }
-        fun append(original: String) = listOf(original, share.text).filter { it.isNotBlank() }.joinToString("\n")
-        // 共有先の下書きを開く。開いていた PDF は閉じる（前面に戻ったときに下書きを覆わないように。取得中なら取り消す）。
-        documentPreview = null
+        closePreviews()
         if (channelId == null) {
-            postDraft = append(postDraft)
+            postDraft = share.appendTo(postDraft)
             postSelection = TextRange(postDraft.length)
             overlay = "new-post"
         } else {
             val old = draft(channelId)
-            val text = append(old.text)
+            val text = share.appendTo(old.text)
             putDraft(channelId, old.copy(text = text, selection = TextRange(text.length)))
-            app.thread = null
+            navigation.thread = null
             overlay = null
-            platform.navigate("/channels/${channelId.encodeURLParameter()}")
+            navigation.navigate("/channels/${channelId.encodeURLParameter()}")
         }
         return null
     }
@@ -226,7 +275,7 @@ internal class ConnectedScreenState(
     }
 
     /**
-     * 暗号化した添付を取得して復号し、開くか保存する。[preview] で PDF ならアプリ内のビューアー、それ以外は Android の対応ビューアーで開く（ハッシュが合わなければ開かない）。平文の添付ならサーバーが
+     * 暗号化した添付を取得して復号し、開くか保存する。[preview] で PDF・HTML ならアプリ内のビューアー、それ以外は Android の対応ビューアーで開く（ハッシュが合わなければ開かない）。平文の添付ならサーバーが
      * 拒否する種類は、取得も保存もしない（Web の `receivedAttachmentView`）。
      */
     /** 開いた暗号化添付の平文（メモリだけ。この画面の状態といっしょに、ログアウト・アカウント切替で捨てる。#945）。 */
@@ -242,12 +291,25 @@ internal class ConnectedScreenState(
             return
         }
         val name = view.name.ifBlank { "attachment" }
-        // PDF は押した時点で読み込み中のビューアーを開く。閉じたり別の添付を開いたりしたら取得を取り消し、移動先の画面を覆わない。
+        // PDF・HTML は押した時点で読み込み中のビューアーを開く。閉じたり別の添付を開いたりしたら取得を取り消し、移動先の画面を覆わない。
+        val html = info.text("mimetype").takeIf { preview && isHtmlAttachment(name, it) }
+        if (html != null && info.text("size").toLong() > MaxHtmlBytes) {
+            app.toast = app.t("attachments.previewLimit")
+            return
+        }
         val pdf = preview && (isPdfAttachment(view.name) || view.mimetype == "application/pdf")
-        val pending = if (pdf) DocumentSource.Decrypting(name).also { documentPreview = it } else null
+        val pending = if (pdf || html != null) DocumentSource.Decrypting(name, html).also { documentPreview = it } else null
         val job = app.scope.launch {
             val bytes = try {
-                fetchEncryptedAttachment(app.api, encryption.attachmentCipher, info, decryptedAttachments)
+                if (html == null) fetchEncryptedAttachment(app.api, encryption.attachmentCipher, info, decryptedAttachments)
+                else kotlinx.coroutines.withTimeoutOrNull(15_000) {
+                    fetchEncryptedAttachment(app.api, encryption.attachmentCipher, info, decryptedAttachments, MaxHtmlBytes)
+                } ?: run {
+                    if (pending != null && documentPreview === pending) {
+                        pending.retry = { openEncryptedAttachment(raw, preview = true) }
+                    }
+                    return@launch
+                }
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) {
                 // 取得や照合の失敗。ハッシュが合わない場合も含むので、中身が変わったおそれを伝える。
@@ -257,14 +319,13 @@ internal class ConnectedScreenState(
             }
             try {
                 when {
-                    // PDF はアプリ内で開く（iOS と同じ）。保存はプレビューの保存ボタンから行う。
                     // 置き換えで自分の取得を取り消さないよう、先に job を外す。
                     pending != null -> if (documentPreview === pending) {
                         pending.job = null
-                        documentPreview = DocumentSource.Decrypted(bytes, name)
+                        documentPreview = DocumentSource.Decrypted(bytes, name, pending.htmlType)
                     }
-                    preview -> platform.previewFile(bytes, name, attachmentViewerType(view.name, view.mimetype))
-                    else -> platform.saveFile(bytes, name, view.mimetype)
+                    preview -> attachments.previewFile(bytes, name, attachmentViewerType(view.name, view.mimetype))
+                    else -> attachments.saveFile(bytes, name, view.mimetype)
                 }
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) { app.toast = app.t("attachments.downloadError") }
@@ -280,17 +341,17 @@ internal class ConnectedScreenState(
         set(value) {
             if (currentOverlay != value) {
                 feedScreenRevision++
-                if (value != "dm") confirmingEncryptDm = null
+                confirmingEncryptDm = null
             }
             currentOverlay = value
         }
     var inputMenu by mutableStateOf<InputTool?>(null)
     var memberToRemove by mutableStateOf<SelectionItem?>(null)
     /** サーバーで確定したピン留め。起動直後は端末の控えを入れ、取得・書き込みの応答で上書きする。 */
-    private var confirmedPins by mutableStateOf(ChannelPinState(emptyList(), 0))
+    private var confirmedPins by mutableStateOf(platform.startupPins ?: ChannelPinState(emptyList(), 0))
     /** 控えでなく、サーバーの応答を採用したか。採用前は、控えより古い版の応答でも採用する。 */
     private var pinsFromServer = false
-    private var pinCacheRead = false
+    private var pinCacheRead = platform.startupPins != null
     /** 応答待ちのピン留め・解除。応答を待たずに一覧へ反映する。 */
     private var pendingPins by mutableStateOf<List<PendingPin>>(emptyList())
     private var pinOperationSeq = 0L
@@ -299,15 +360,15 @@ internal class ConnectedScreenState(
     /** 控えの保存を直列にする。古い版の保存が、新しい版の保存を追い越して上書きしないようにする。 */
     private val pinCacheLock = Mutex()
     /** 端末の控えに保存できた最後の状態。保存に失敗した状態は入れない（次の採用で保存し直す）。 */
-    private var persistedPins: ChannelPinState? = null
+    private var persistedPins: ChannelPinState? = platform.startupPins
     private val pins: List<String> get() = pinsWithPending(confirmedPins.ids, pendingPins)
     private data class DmSelection(val members: Set<String>, val encrypted: Boolean)
     private val pendingDms = mutableStateMapOf<DmSelection, Row>()
 
     /** DM を作る（あれば返る）か開く。一覧に届くまでの間も、同じ宛先なら同じ DM を使う。 */
-    private suspend fun openDm(selection: DmSelection) {
+    private suspend fun openDm(selection: DmSelection, expectedEncryptedId: String? = null) {
         // 作成を待つ間に別の画面へ移っていたら、DM の登録だけして移動しない（あとから選んだ画面を優先する）。
-        val startedAt = app.env.path
+        val startedAt = navigation.current.path
         val startedOverlay = overlay
         clearSyncedDms(app.repo.channels.rows.value, app.repo.members.rows.value)
         val cached = if (selection.members.size == 1 && !selection.encrypted) {
@@ -315,19 +376,20 @@ internal class ConnectedScreenState(
         } else {
             pendingDms[selection]
         }
-        val channel = cached ?: app.createDm(selection.members, selection.encrypted).also {
-            // 一覧に届く前に開いた DM でも、下書きを端末に保存しない（開く前に登録する）。
-            it.text("id").takeIf(String::isNotBlank)?.let(memoryOnlyDraftChannels::add)
-            if (selection.members.size == 1 && it.flag("encrypted")) {
-                pendingDms.remove(DmSelection(selection.members, false))
-                pendingDms[DmSelection(selection.members, true)] = it
-            } else {
-                pendingDms[selection] = it
+        val channel = cached?.takeIf { expectedEncryptedId == null || it.text("id") == expectedEncryptedId && it.flag("encrypted") }
+            ?: app.createDm(selection.members, selection.encrypted, expectedEncryptedId).also {
+                // 一覧に届く前に開いた DM でも、下書きを端末に保存しない（開く前に登録する）。
+                it.text("id").takeIf(String::isNotBlank)?.let(memoryOnlyDraftChannels::add)
+                if (selection.members.size == 1 && it.flag("encrypted")) {
+                    pendingDms.remove(DmSelection(selection.members, false))
+                    pendingDms[DmSelection(selection.members, true)] = it
+                } else {
+                    pendingDms[selection] = it
+                }
             }
-        }
-        if (app.env.path != startedAt || overlay != startedOverlay) return
+        if (navigation.current.path != startedAt || overlay != startedOverlay) return
         overlay = null
-        platform.navigate("/channels/${channel.text("id").encodeURLParameter()}")
+        navigation.navigate("/channels/${channel.text("id").encodeURLParameter()}")
     }
 
     /** サイドバーの「自分（メモ）」から、自分自身との DM を作って開く。 */
@@ -354,11 +416,32 @@ internal class ConnectedScreenState(
     var dmTargets by mutableStateOf<Set<String>>(emptySet())
         private set
     var encryptedDm by mutableStateOf(false)
-    var confirmingEncryptDm by mutableStateOf<Set<String>?>(null)
+    sealed interface DmConfirmation {
+        data class Create(val targets: Set<String>) : DmConfirmation
+        data class Existing(val id: String) : DmConfirmation
+    }
+    var confirmingEncryptDm by mutableStateOf<DmConfirmation?>(null)
 
-    /** 既存の平文 1 対 1 DM を暗号化に切り替える確認のあとに DM を開く。 */
+    fun dmEncryptionOption(users: Map<String, Row>): Boolean? =
+        encryptedDm.takeIf { dmTargets.all { id -> id == app.config.userId || users[id]?.flag("is_bot") == false } }
+
+    fun canEncryptDm(channel: Row, members: List<Row>, users: Map<String, Row>): Boolean {
+        if (!channel.isDmChannel() || channel.indicatesEncryption() || channel.present("archive_at")) return false
+        val me = app.config.userId
+        val peer = channel.text("channel_name").directDmPeer(me)
+        if (peer != null) return peer == me || users[peer]?.flag("is_bot") == false
+        val others = members.map { it.text("user_id") }.filterNot { it == me }
+        return others.isNotEmpty() && others.all { users[it]?.flag("is_bot") == false }
+    }
+
+    fun selectedEncryptedDmId(channels: List<Row>): String? = dmTargets.singleOrNull()?.let {
+        // 履歴だけの保留は平文送信を止めるが、作成画面から同じ DM を開き直すことは許す。
+        encryptedDmsByPeer(channels + pendingDms.values, app.config.userId)[it]
+    }
+
+    /** 作成は選択した相手、会話設定からの切り替えは確認時の ID に固定する。 */
     fun confirmEncryptDm() {
-        val targets = confirmingEncryptDm ?: return
+        val confirmation = confirmingEncryptDm ?: return
         if (saving) return
         if (!platform.env.online) {
             app.toast = app.t("common.errors.network")
@@ -368,7 +451,30 @@ internal class ConnectedScreenState(
         request {
             saving = true
             try {
-                openDm(DmSelection(targets, true))
+                when (confirmation) {
+                    is DmConfirmation.Create -> openDm(DmSelection(confirmation.targets, true))
+                    is DmConfirmation.Existing -> {
+                        if (overlay != "channel-settings" || navigation.channelId != confirmation.id) return@request
+                        try {
+                            app.encryptDm(confirmation.id)
+                        } catch (failure: ApiException) {
+                            val blocker = failure.body?.array("blockers")?.firstOrNull()?.jsonPrimitive?.content
+                            app.toast = when {
+                                failure.body?.text("code") == "E2EE_DISABLED" -> app.t("e2ee.errors.disabled")
+                                blocker in setOf("apps", "webhooks", "encrypted_dm") -> app.t("e2ee.convert.blockers.$blocker")
+                                blocker == "channel_notes" -> app.t("notes.tab") + " — " + app.t("common.errors.conflict")
+                                failure.status == 409 -> app.t("common.errors.conflict")
+                                failure.status == 403 -> app.t("common.errors.forbidden")
+                                else -> throw failure
+                            }
+                            return@request
+                        }
+                        if (overlay == "channel-settings" && navigation.channelId == confirmation.id) {
+                            overlay = null
+                            app.toast = app.t("e2ee.convert.success")
+                        }
+                    }
+                }
             } finally { saving = false }
         }
     }
@@ -378,30 +484,73 @@ internal class ConnectedScreenState(
     var editing by mutableStateOf<AndroidUiAction.ActOnEntry?>(null)
         private set
     var mediaPreview by mutableStateOf<TimelineMediaSelection?>(null)
-    /** アプリ内で開いている PDF。 */
+    /** アプリ内で開いている PDF・HTML。 */
     private var previewSource by mutableStateOf<DocumentSource?>(null)
-    /** 開いている PDF。復号中のものを閉じる・置き換えるときは、その取得を取り消す。 */
+    /** 開いている PDF・HTML。復号中のものを閉じる・置き換えるときは、その取得を取り消す。 */
     var documentPreview: DocumentSource?
         get() = previewSource
         set(value) {
             (previewSource as? DocumentSource.Decrypting)?.takeIf { it !== value }?.job?.cancel()
             previewSource = value
         }
-    /** 通知から別の画面へ移ったとき。開いていた PDF は移動先を覆わないよう閉じる（復号中なら取得も取り消す）。 */
+    fun openContentLink(link: ContentAppLink, zap: ZapPresentation) {
+        fun dismissOverlays() {
+            zap.close()
+            closePreviews()
+        }
+        when (link) {
+            is ContentAppLink.Browser -> return platform.openInBrowser(android.net.Uri.parse(link.url))
+            is ContentAppLink.Post -> {
+                dismissOverlays()
+                openPost(link.id)
+            }
+            is ContentAppLink.Channel -> {
+                dismissOverlays()
+                openChannelLink(link.target, null)
+            }
+        }
+    }
+
     fun openedFromNotification() {
+        if (overlay == "navigation-tabs") overlay = null
+        closePreviews()
+    }
+
+    /** 通知や共有先の画面を覆わないように、動画の再開と PDF の復号を止める。 */
+    private fun closePreviews() {
+        mediaPreview = null
         documentPreview = null
+    }
+
+    fun closeDeniedConversation() {
+        closePreviews()
+        forwardingId = null
+        confirmingEntry = null
+        attachmentAction = null
+        memberToRemove = null
+        leaveTarget = null
+        confirmingEncryptDm = null
+        inputMenu = null
+        if (editing != null) finishEditing()
+        overlay = null
     }
     var confirmingEntry by mutableStateOf<AndroidUiAction.ActOnEntry?>(null)
     var editingPost = false
         private set
     private var returnOverlay: String? = null
-    private sealed interface FeedOrigin {
+    sealed interface FeedOrigin {
         data class Surface(val overlay: String?) : FeedOrigin
         data class Post(val id: String, val draft: String, val selection: TextRange?,
             val focusRequest: Int, val lastSend: String?, val quoteSourceId: String?) : FeedOrigin
         data class Profile(val account: Row) : FeedOrigin
     }
     private val feedBackStack = ArrayDeque<FeedOrigin>()
+    val returnsToBaseScreen: Boolean
+        get() = when (val origin = feedBackStack.lastOrNull()) {
+            null -> true
+            is FeedOrigin.Surface -> origin.overlay == null
+            else -> false
+        }
     var postRevision by mutableIntStateOf(0)
         private set
     private var postDetailRevision by mutableIntStateOf(-1)
@@ -431,6 +580,7 @@ internal class ConnectedScreenState(
         private set
     var profileAccountLoadFailed by mutableStateOf(false)
         private set
+    private var profileAccountRevision by mutableIntStateOf(0)
     var profileAccountRetry by mutableIntStateOf(0)
         private set
     var profileReloadRequest by mutableIntStateOf(0)
@@ -449,13 +599,50 @@ internal class ConnectedScreenState(
         get() = federatePost && app.activityPubAvailable == null
     var query by mutableStateOf("")
     /** The `/search` field; the controller searches it after typing pauses. */
-    var searchText by mutableStateOf(app.globalSearch.query)
+    var searchText by mutableStateOf(globalSearch.query)
+    var searchDirectory by mutableStateOf<SearchDirectory?>(null)
+        private set
+    private var recentSearches by mutableStateOf<List<RecentSearch>>(emptyList())
+    private var searchScopeReveal by mutableIntStateOf(0)
+    private var returningFromSearchCandidate = false
+
+    fun restoreSearchInput(routeQuery: String, startupInput: String?) {
+        if (searchDirectory == null && !returningFromSearchCandidate) {
+            searchText = startupInput?.takeIf { it.trim() == routeQuery.trim() } ?: routeQuery
+        }
+        returningFromSearchCandidate = false
+    }
+
+    fun followSearchRoute(route: GlobalSearchRoute, startupInput: String?) {
+        globalSearch.followRoute(route)?.let { query ->
+            searchDirectory = null
+            searchText = startupInput?.takeIf { it.trim() == query.trim() } ?: query
+        }
+    }
+
+    private fun rememberSearch() {
+        val text = searchText.trim()
+        if (text.isEmpty() || searchQueryProblem(text) != null) return
+        val directory = searchDirectory
+        val recent = RecentSearch(text, if (directory == null) globalSearch.type else GlobalSearchType.All,
+            directory, if (directory == null) globalSearch.filters else GlobalSearchFilters())
+        recentSearches = (listOf(recent) + recentSearches.filterNot { it.text == text }).take(6)
+    }
+
+    private fun submitSearch(type: GlobalSearchType = globalSearch.type, filters: GlobalSearchFilters = globalSearch.filters) {
+        if (searchDirectory == null) {
+            // Keep the existing IME action: search immediately, or refresh the same query.
+            if (searchText.trim() == globalSearch.query && type == globalSearch.type && filters == globalSearch.filters) globalSearch.refresh()
+            else globalSearch.search(searchText, type, filters)
+        }
+        rememberSearch()
+    }
     var postSelection by mutableStateOf<TextRange?>(null)
     var quoteDraft by mutableStateOf<TimelineItem?>(null)
     var postDraft by mutableStateOf("")
     var replyDraft by mutableStateOf("")
     val bubble = BubbleController(app)
-    val joinedThreads = JoinedThreads { path -> app.api.request(path) }
+    val joinedThreads get() = app.joinedThreads
     val typing = TypingPresence({ path, method, body -> app.api.request(path, method, body) }, platform.uuid())
 
     /** [typing] に渡す、会話・スレッドの下書きの本文（スナップショットの読み取り）。 */
@@ -524,11 +711,14 @@ internal class ConnectedScreenState(
     val postSettingsReady get() = savedPostSettings != null
     private val postSettingsKey = homePreferenceKey(app, "zoo-home-post-settings:v1:")
 
+    private fun visibilityForDraft(value: String): String =
+        PostAudience.optionsForQuote(quoteDraft?.postHeader?.audience)
+            .firstOrNull { it.apiValue == value }?.apiValue ?: PostAudience.Unlisted.apiValue
+
     suspend fun restorePostSettings() {
         if (postSettingsReady) return
         val saved = parseHomePostSettings(readHomePreference(app, postSettingsKey), defaultApub = false)
-        postVisibility = if (quoteDraft?.postHeader?.audience == PostAudience.Unlisted &&
-            saved.text("visibility") == "public") "unlisted" else saved.text("visibility")
+        postVisibility = visibilityForDraft(saved.text("visibility"))
         federatePost = saved.flag("apub")
         postChannelId = saved.text("channel_id").takeIf(String::isNotEmpty)
         savedPostSettings = saved
@@ -558,8 +748,28 @@ internal class ConnectedScreenState(
      * 暗号化チャンネル・DM の下書きは平文で端末に残さず、メモリにだけ持つ（docs/e2ee.md の「平文を残さない」）。
      * DM は平文でも作れる（`createDm` の `encrypted` が false）ので、暗号化の有無によらずメモリだけにする。
      */
-    private fun draft(key: String): InputState =
-        drafts[key] ?: InputState(text = loadedDrafts.getOrPut(key) { platform.readDraft(key) })
+    private val draftVersions = mutableMapOf<String, Long>()
+    // snapshotFlow also reads drafts. Invalidate the plain cache without writing Compose state during a read.
+    // 送信後の打ち直しや A→B→A の編集も、翻訳を始めたときとは別の下書きとして扱う。
+    private val draftRevisions = mutableMapOf<String, Long>()
+    private fun advanceDraft(key: String) {
+        draftRevisions[key] = (draftRevisions[key] ?: 0L) + 1
+    }
+
+    private val invalidatedDrafts = mutableSetOf<String>()
+    private fun draft(key: String): InputState {
+        val version = platform.draftVersion(key)
+        if (draftVersions.put(key, version)?.let { it != version } == true && !memoryOnlyDraft(key)) {
+            loadedDrafts.remove(key)
+            recoveredSends.remove(key)
+            draftSources.remove(key)
+            invalidatedDrafts.add(key)
+            advanceDraft(key)
+        }
+        val local = drafts[key]
+        if (local != null && key !in invalidatedDrafts) return local
+        return InputState(text = loadedDrafts.getOrPut(key) { platform.readDraft(key) })
+    }
 
     /**
      * 端末から読み込んだ下書き（まだ入力していない会話の分）。読み込んだ本文は、暗号化と分かって端末の保存値を消したあとも
@@ -581,6 +791,8 @@ internal class ConnectedScreenState(
     /** `persist = false` は、端末への保存を呼び出し側が送信待ちの本文と一緒に書くとき。 */
     private fun putDraft(key: String, value: InputState, persist: Boolean = true) {
         val previous = draft(key).text
+        invalidatedDrafts.remove(key)
+        if (value.text != previous) advanceDraft(key)
         drafts[key] = value
         // 本文を変えたら（全部消したときも）、戻した送信の元の ID は使わない（後で同じ文面を別件として送ったときに、古い ID を
         // 使わない）。戻したときは、本文を入れたあとに元の ID を付け直す（[recoverPendingSend]）。
@@ -589,7 +801,10 @@ internal class ConnectedScreenState(
         if (value.text.isEmpty() && previous.isNotEmpty()) draftSources.remove(key)
         val channel = key.substringBefore(':')
         if (memoryOnlyDraft(key)) { if (purgedDraftChannels.add(channel)) purgeChannelDrafts(setOf(channel)) }
-        else if (persist && persistable(key) && value.text != previous) platform.writeDraft(key, value.text)
+        else if (persist && persistable(key) && value.text != previous) {
+            platform.writeDraft(key, value.text)
+            draftVersions[key] = platform.draftVersion(key)
+        }
     }
 
     /** 送信待ちの本文を入力欄へ戻す。端末の記録は 1 回の書き込みで移す。 */
@@ -601,6 +816,7 @@ internal class ConnectedScreenState(
             recoveredSends[key] = recovered
             draftSources.remove(key)
             platform.movePendingSendToDraft(id, key, text, recovered.json())
+            draftVersions[key] = platform.draftVersion(key)
         } else if (persisted && !memoryOnlyDraft(key)) {
             // まだ平文と確認していない。本文はメモリに戻し、端末の送信待ちは確認できるまで残す。
             putDraft(key, InputState(text))
@@ -630,7 +846,7 @@ internal class ConnectedScreenState(
         channels.forEach { row ->
             val id = row.text("id")
             if (id.isBlank()) return@forEach
-            if (id in encrypted || row.flag("is_dm")) memoryOnlyDraftChannels.add(id)
+            if (id in encrypted || row.isDmChannel()) memoryOnlyDraftChannels.add(id)
             if (id in memoryOnlyDraftChannels && purgedDraftChannels.add(id)) purge += id
         }
         // 端末の保存値は、消すチャンネルをまとめて 1 回だけ走査する。
@@ -656,7 +872,7 @@ internal class ConnectedScreenState(
         synced.forEach { row ->
             val id = row.text("id")
             if (id.isBlank()) return@forEach
-            if (id in encrypted || row.flag("is_dm")) {
+            if (id in encrypted || row.isDmChannel()) {
                 // 平文と確認したあとに暗号化されたチャンネルも、以後は端末に書かない。
                 confirmedPlainChannels.remove(id)
                 memoryOnlyDraftChannels.add(id)
@@ -678,7 +894,7 @@ internal class ConnectedScreenState(
         // 下書きと送信待ちの両方にも残らない）。
         val draftWrites = mutableMapOf<String, String>()
         drafts.forEach { (key, value) ->
-            if (channelOf(key) in plain && value.text != platform.readDraft(key)) draftWrites[key] = value.text
+            if (key !in invalidatedDrafts && channelOf(key) in plain && value.text != platform.readDraft(key)) draftWrites[key] = value.text
         }
         // 戻した送信の記録も、メモリの状態（使った・消したものは null）に合わせる。
         val recoveredWrites = recoveredSends.filterKeys { channelOf(it) in plain }.mapValues { (_, recovered) -> recovered?.json() }
@@ -696,7 +912,10 @@ internal class ConnectedScreenState(
             channelOf(deferred.key) in plain && !deferred.written && persistable(deferred.key)
         }.mapValues { (_, deferred) -> deferred.record }
         // 以後の要求は、ここで書く送信待ちに頼る。要求の前に、端末へ書き終えたかを確かめる（[AndroidPlatform.flushInput]）。
-        platform.writeConfirmed(draftWrites, recoveredWrites, pendingWrites, pendingRemovals)
+        fun unchanged(key: String) = draftVersions[key]?.let { it == platform.draftVersion(key) } ?: true
+        val owned = draftWrites.filterKeys(::unchanged)
+        platform.writeConfirmed(owned, recoveredWrites.filterKeys(::unchanged), pendingWrites, pendingRemovals)
+        owned.keys.forEach { draftVersions[it] = platform.draftVersion(it) }
         heldPendingSends.keys.removeAll(held.keys)
         pendingWrites.keys.forEach { deferredPendingSends[it]?.written = true }
         // 送れなかった送信待ちは、このあと要求を始めないので、ここで端末へ書き終えたかを確かめる（IO のスレッドで待つ）。
@@ -804,8 +1023,14 @@ internal class ConnectedScreenState(
     private fun memoryOnlyDraft(key: String): Boolean =
         key.substringBefore(':').let { it in memoryOnlyDraftChannels || pendingDm(it) != null || app.isEncryptedChannel(it) }
 
+    private fun inputKey(channelId: String?, threadId: String?) =
+        channelId?.let { it + (threadId?.let { ":$it" } ?: "") }
+
+    fun expandedInput(channelId: String?, threadId: String?): Boolean =
+        inputKey(channelId, threadId)?.let { draft(it).expanded } == true
+
     fun collapseInput(channelId: String?, threadId: String?): Boolean {
-        val key = channelId?.let { it + (threadId?.let { ":$it" } ?: "") } ?: return false
+        val key = inputKey(channelId, threadId) ?: return false
         val draft = draft(key).takeIf { it.expanded } ?: return false
         putDraft(key, draft.copy(expanded = false))
         return true
@@ -841,10 +1066,10 @@ internal class ConnectedScreenState(
             app.config.apiBaseUrl, app.config.userId, platform::time, platform::day, workspaceEmojiIndex, instanceColors,
             mediaName,
         )
-        val entry = mapper.entry(row, users, attachments, reactions, writable, allowPreview)
+        val entry = mapper.entry(row, users, attachments, reactions, writable, allowPreview, app.t("sync.user"), parentDisplay = ::knownParentDisplay)
         app.noteUnknownEmojis(row.nested("display_data").nested("emojis").keys)
         if (entry.postHeader == null) searchPreviewLinks.remember(row, entry.link.takeUnless { row.present("deleted_at") })
-        return withLinkCard(entry)
+        return withOperationStatus(entry)
     }
 
     fun postDetailEntries(users: Map<String, Row>): List<TimelineItem> = postDetail.map { row ->
@@ -866,15 +1091,32 @@ internal class ConnectedScreenState(
 
     fun operationStatus(action: AndroidUiAction.ActOnEntry) = operationStates[action.item.id to action.operation]
 
-    fun withLinkCard(entry: TimelineItem): TimelineItem {
-        val status = buildMap {
-            for (operation in listOf(EntryOperation.React, EntryOperation.Repost, EntryOperation.Delete)) {
-                operationStates[entry.id to operation]?.let { put(operation, it) }
-            }
+    // 一覧の行ごとに全投稿を探索しない。表示中の投稿に次いで、開いた詳細のキャッシュを使う。
+    private val postDisplays by derivedStateOf {
+        postInteractionIndex(home.posts, profileTimeline?.posts.orEmpty(), postDetail)
+    }
+
+    private fun knownParentDisplay(id: String): Row? {
+        val cached = app.cachedHomeDetail("post:$id").firstNotNullOfOrNull { row ->
+            val post = row.nested("post").ifEmpty { row }
+            if (post.text("id") == id) row.nested("display").ifEmpty { post } else null
         }
-        return entry.copy(operationStatus = status, linkCard = entry.link?.let {
-            summalyCard(it, entry.attachedImageUrls)
-        })
+        val current = postDisplays[id] ?: return cached
+        return if (cached == null) current else JsonObject(cached + current)
+    }
+
+    private fun operationStatuses(id: String) = buildMap {
+        for (operation in listOf(EntryOperation.React, EntryOperation.Repost, EntryOperation.Delete)) {
+            operationStates[id to operation]?.let { put(operation, it) }
+        }
+    }
+
+    fun withOperationStatus(entry: TimelineItem): TimelineItem {
+        val parent = entry.replyTo?.post
+        val reply = if (parent == null) entry.replyTo else ReplyParent(parent.copy(
+            operationStatus = operationStatuses(parent.id),
+        ))
+        return entry.copy(replyTo = reply, operationStatus = operationStatuses(entry.id))
     }
 
     private fun changeEntry(action: AndroidUiAction.ActOnEntry, change: suspend () -> Unit): Job? {
@@ -925,7 +1167,55 @@ internal class ConnectedScreenState(
             if (remove) app.api.request("$path?emoji=${action.value.encodeURLParameter()}", "DELETE")
             else app.api.request(path, "POST", obj("emoji" to action.value))
         }
-        if (post) refreshPost()
+        if (post) {
+            updatePostDisplay(action.item.id) { display ->
+                updatedReactionDisplay(display, action, remove)
+            }
+            refreshPost()
+        }
+    }
+
+    // 書き込み応答には件数がない。通常の再同期まで、同じ投稿の一覧・詳細の既知状態を揃える。
+    private fun updatePostDisplay(id: String, change: (Row) -> Row) {
+        fun update(row: Row): Row {
+            val post = row.nested("post").ifEmpty { row }
+            if (post.text("id") != id) return row
+            val field = when {
+                row.present("display") -> "display"
+                row.present("post") -> "post"
+                else -> null
+            }
+            val display = field?.let { row.nested(it) } ?: row
+            val updated = JsonObject(display + change(display))
+            return if (field == null) updated else JsonObject(row + (field to updated))
+        }
+        home.updatePostDisplay(::update)
+        profileTimeline?.updatePostDisplay(::update)
+        postDetail = postDetail.map(::update)
+        val cached = app.cachedHomeDetail("post:$id")
+        if (cached.isNotEmpty()) app.cacheHomeDetail("post:$id", cached.map(::update))
+    }
+
+    private fun updatedReactionDisplay(display: Row, action: AndroidUiAction.ActOnEntry, remove: Boolean): Row {
+        val reactions = display.array("reactions").rows()
+        var matched = false
+        val next = reactions.mapNotNull { badge ->
+            val same = badge.text("reaction") == action.value && (action.reactionImageId == null ||
+                badge.nested("emoji").text("image_id") == action.reactionImageId)
+            if (same) matched = true
+            // チャンネル連携では複数の絵文字を選択できる。通常の APub 投稿は一人一つ。
+            val selected = if (same) !remove else badge.flag("selected") && (remove || action.item.postHeader?.channel != null)
+            if (selected == badge.flag("selected")) return@mapNotNull badge
+            val count = (badge.text("count").toLongOrNull() ?: 0) + if (selected) 1 else -1
+            if (count <= 0) null else JsonObject(badge + obj("count" to count, "selected" to selected))
+        }.toMutableList()
+        if (!matched && !remove) next.add(obj("reaction" to action.value, "count" to 1, "selected" to true,
+            "emoji" to action.reactionImageId?.let { obj("image_id" to it) }))
+        // リモートの合計には、絵文字別の内訳を取得できないいいねも含まれる。
+        val before = reactions.sumOf { it.text("count").toLongOrNull() ?: 0L }
+        val delta = next.sumOf { it.text("count").toLongOrNull() ?: 0L } - before
+        val likes = display.text("likes").toLongOrNull() ?: before
+        return obj("reactions" to JsonArray(next), "likes" to (likes + delta).coerceAtLeast(0L))
     }
 
     suspend fun replayReaction(reaction: StartupAction.Reaction) {
@@ -970,7 +1260,7 @@ internal class ConnectedScreenState(
 
     /** 同期済みの一覧で確かめた送信先へ、起動中に送った本文を送る。 */
     internal suspend fun sendRestored(send: StartupAction.Send, channel: Row) {
-        if (channel.flag("encrypted")) app.rememberEncryptedChannel(send.channelId)
+        if (channel.indicatesEncryption()) app.rememberEncryptedChannel(send.channelId)
         val job = queueSend(false, send.channelId, send.channelId, channel.flag("is_nsfw"), restoredSend = send)
         if (job == null) restoreUnsentMessage(send) else job.join()
     }
@@ -991,6 +1281,7 @@ internal class ConnectedScreenState(
             putDraft(key, draft.copy(text = text, selection = null), persist = false)
             recoveredSends[key] = recovered
             platform.movePendingSendToDraft(send.id, key, text, recovered?.json())
+            draftVersions[key] = platform.draftVersion(key)
         } else {
             putDraft(key, draft.copy(text = text, selection = null))
             if (recovered != null) {
@@ -1000,6 +1291,16 @@ internal class ConnectedScreenState(
             if (pending) platform.removePendingSend(send.id)
         }
         app.toast = app.t("common.writeError")
+    }
+
+    private fun showPostForInteraction(id: String) {
+        val alreadyOpen = overlay == "post" && openedPostId == id
+        if (!alreadyOpen) openPost(id)
+        when {
+            !platform.env.online -> app.showToast(app.t("offline.bannerTitle"))
+            alreadyOpen && postPending && !postLoadFailed -> app.showToast(app.t("common.loading"))
+            alreadyOpen -> app.toast = app.t("common.errors.network")
+        }
     }
 
     private fun runEntryAction(action: AndroidUiAction.ActOnEntry, post: Boolean, encrypted: Boolean) {
@@ -1022,19 +1323,28 @@ internal class ConnectedScreenState(
             }
             EntryOperation.Delete -> if (action.item.editable) confirmingEntry = action
             EntryOperation.React -> if (action.item.canReact) {
-                if (action.value.isBlank()) {
+                if (post && !action.item.reactionsKnown) showPostForInteraction(action.item.id)
+                else if (action.value.isBlank()) {
                     confirmingEntry = action
                 } else changeReaction(action, post)
             }
             EntryOperation.QuoteRenote -> if (post && action.item.canQuoteRenote) {
                 quoteDraft = action.item
-                if (action.item.postHeader?.audience == PostAudience.Unlisted && postVisibility in setOf("public", "local")) postVisibility = "unlisted"
+                postVisibility = visibilityForDraft(postVisibility)
                 overlay = "new-post"
             }
-            EntryOperation.Repost -> if (post && action.item.canRepost) changeEntry(action) {
-                app.api.request("/api/activitypub/reposts", if (action.item.reposted) "DELETE" else "POST",
-                    obj("post_id" to action.item.id))
-                refreshPost()
+            EntryOperation.Repost -> if (post && action.item.canRepost) {
+                val reposted = action.item.reposted
+                if (reposted == null) showPostForInteraction(action.item.id)
+                else changeEntry(action) {
+                    app.api.request("/api/activitypub/reposts", if (reposted) "DELETE" else "POST",
+                        obj("post_id" to action.item.id))
+                    updatePostDisplay(action.item.id) { display ->
+                        val count = (display.text("reposts").toLongOrNull() ?: 0) + if (reposted) -1 else 1
+                        obj("reposted" to !reposted, "reposts" to count.coerceAtLeast(0))
+                    }
+                    refreshPost()
+                }
             }
             EntryOperation.Attachment -> attachmentAction = action
             EntryOperation.AttachmentPreview -> openAttachment(action, preview = true)
@@ -1064,12 +1374,20 @@ internal class ConnectedScreenState(
     private fun openAttachment(action: AndroidUiAction.ActOnEntry, preview: Boolean) {
         action.item.encryptedFiles[action.value]?.let { openEncryptedAttachment(it, preview); return }
         val name = action.item.attachments.firstOrNull { it.first == action.value }?.second ?: return
-        // PDF はアプリ内のビューアーで開く（iOS と同じ。名前か content_type で判定する）。ほかは Android の対応ビューアーに渡す。
+        val type = action.item.attachmentTypes[action.value].orEmpty()
+        if (preview && isHtmlAttachment(name, type)) {
+            if ((action.item.attachmentSizes[action.value]?.toLongOrNull() ?: 0) > MaxHtmlBytes) {
+                app.toast = app.t("attachments.previewLimit")
+            } else {
+                documentPreview = DocumentSource.Signed(action.value, name, type)
+            }
+            return
+        }
         if (preview && (isPdfAttachment(name) || action.value in action.item.pdfAttachments)) {
             documentPreview = DocumentSource.Signed(action.value, name)
             return
         }
-        fetchAttachment(action.value, name, action.item.attachmentTypes[action.value].orEmpty(), preview)
+        fetchAttachment(action.value, name, type, preview)
     }
 
     /**
@@ -1086,9 +1404,9 @@ internal class ConnectedScreenState(
             try {
                 val bytes = app.api.getBytes(app.attachmentLinks.get(id))
                 if (preview) {
-                    platform.previewFile(bytes, name, attachmentViewerType(name, declared))
+                    attachments.previewFile(bytes, name, attachmentViewerType(name, declared))
                 } else {
-                    platform.saveFile(bytes, name, attachmentType(name, declared) ?: "application/octet-stream")
+                    attachments.saveFile(bytes, name, attachmentType(name, declared) ?: "application/octet-stream")
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -1100,7 +1418,7 @@ internal class ConnectedScreenState(
 
     fun confirmDelete(post: Boolean) {
         val action = confirmingEntry?.takeIf { it.operation == EntryOperation.Delete && it.item.editable } ?: return
-        val deletedChannelId = app.channelId
+        val deletedChannelId = navigation.channelId
         changeEntry(action) {
             val endpoint = if (post) "home" else "messages"
             app.api.request("/api/$endpoint/${action.item.id.encodeURLParameter()}", "DELETE")
@@ -1108,7 +1426,7 @@ internal class ConnectedScreenState(
             if (!post) {
                 forwardedMessages.invalidate(action.item.id)
                 searchPreviewLinks.removeMessage(action.item.id)
-                deletedChannelId?.let { app.globalSearch.removeDeletedMessage(it, action.item.id) }
+                deletedChannelId?.let { globalSearch.removeDeletedMessage(it, action.item.id) }
             }
             if (post) {
                 val deletedId = action.item.id
@@ -1117,7 +1435,7 @@ internal class ConnectedScreenState(
                     if (overlay == "post") closePost() else clearPost()
                 }
                 refreshPost()
-            } else if (app.thread == action.item.id) app.thread = null
+            } else if (navigation.thread == action.item.id) navigation.thread = null
         }
     }
 
@@ -1125,7 +1443,7 @@ internal class ConnectedScreenState(
         postRevision++
         mediaPreview = null
         home.remove(id)
-        feedBackStack.removeAll { it is FeedOrigin.Post && it.id == id }
+        updateFeedHistory { item -> item.takeUnless { it is FeedOrigin.Post && it.id == id } }
         profileTimeline?.remove(id)
         postDetail = postDetail.mapNotNull { it.withoutUnavailableHomePost(id) }
     }
@@ -1250,7 +1568,18 @@ internal class ConnectedScreenState(
         feedScreenRevision++
     }
 
-    suspend fun reloadProfileAccount() {
+    suspend fun observeProfileAccount() {
+        if (overlay != "profile") return
+        val initial = profileAccountRevision
+        // 初回取得中の通知も取りこぼさず、応答を反映してから最新の通知を一度だけ処理する。
+        snapshotFlow { profileAccountRevision }.collect { revision ->
+            reloadProfileAccount()
+            // 初回の直後はすぐに追従し、以降のライブ更新は Web と同じく 30 秒単位にまとめる。
+            if (revision != initial) delay(30_000)
+        }
+    }
+
+    private suspend fun reloadProfileAccount() {
         if (overlay != "profile") return
         val person = profile
         val id = person.text("id")
@@ -1264,7 +1593,7 @@ internal class ConnectedScreenState(
         catch (failure: Exception) {
             if (failure is ApiException && failure.status in setOf(403, 404)) {
                 followStates.remove(id)
-                feedBackStack.removeAll { it is FeedOrigin.Profile && it.account.text("id") == id }
+                updateFeedHistory { item -> item.takeUnless { it is FeedOrigin.Profile && it.account.text("id") == id } }
                 if (isCurrent()) {
                     profile = obj()
                     profileTimeline?.discardWindow()
@@ -1327,12 +1656,48 @@ internal class ConnectedScreenState(
         }
     }
 
-    fun input(key: String, canPost: Boolean, people: List<Row> = emptyList(), sensitiveChannel: Boolean = false): InputState {
+    private fun draftTranslation(key: String, original: String): DraftTranslation {
+        val version = draftRevisions[key] ?: 0L
+        val channel = key.substringBefore(':')
+        val thread = key.substringAfter(':', "").ifBlank { null }
+        fun current() = navigation.visible && navigation.channelId == channel && navigation.thread == thread &&
+            draft(key).text == original && (draftRevisions[key] ?: 0L) == version && app.translations.available(channel)
+        fun replace(text: String) = putDraft(key, draft(key).copy(text = text, selection = TextRange(text.length)))
+        return DraftTranslation(key, version, translate = { target ->
+            val result = if (current()) app.translations.draft(channel, original, target) else null
+            when {
+                result == null -> null
+                !current() -> {
+                    app.toast = app.t("translation.errors.draftChanged")
+                    null
+                }
+                result == original -> null
+                else -> {
+                    replace(result)
+                    draftRevisions[key]
+                }
+            }
+        }, restore = { if (current()) replace(it) })
+    }
+
+    fun input(
+        key: String, canPost: Boolean, candidates: MentionCandidates? = null, sensitiveChannel: Boolean = false,
+        notices: List<String> = emptyList(), typing: String? = null, canTranslate: Boolean = false,
+    ): TimelineInput = object : TimelineInput {
+        override val expanded by derivedStateOf { draft(key).expanded }
+        override val lastSend by derivedStateOf { draft(key).lastSend }
+
+        override fun current() = composerState(key, canPost, sensitiveChannel).copy(
+            mentionCandidates = candidates, notices = notices, typing = typing,
+            draftKey = key,
+            translation = if (canTranslate) draftTranslation(key, draft(key).text) else null,
+        )
+    }
+
+    private fun composerState(key: String, canPost: Boolean, sensitiveChannel: Boolean): InputState {
         val draft = draft(key)
         val files = channelFiles[key]
-        val mention = mentionRange(draft)
         return draft.copy(
-            mentions = zoo.completionOptions(mention, people, people.map { it.text("id") }.toSet()),
             canSend = canPost && !saving && (files == null || files.canSend(draft.text)),
             hasAttachments = files?.items?.isNotEmpty() == true,
             thumbnails = files?.items.orEmpty().mapNotNull { item -> item.bitmap?.let { item.file.text("id") to it } }.toMap(),
@@ -1347,12 +1712,6 @@ internal class ConnectedScreenState(
             },
             sensitiveLocked = sensitiveChannel && key !in encryptedFileKeys,
         )
-    }
-
-    private fun mentionRange(draft: InputState): zoo.CompletionRange? {
-        val selection = draft.selection
-        if (selection != null && !selection.collapsed) return null
-        return zoo.completionAt(draft.text, selection?.end ?: draft.text.length)?.takeIf { it.kind == "mention" }
     }
 
     private val pinCacheKey get() = channelPinCacheKey(app.config.apiBaseUrl, app.config.userId)
@@ -1420,65 +1779,18 @@ internal class ConnectedScreenState(
         }
     }
 
-    var themeTopics by mutableStateOf(startupThemeTopics)
-        private set
-
-    /** サーバーの応答を採用したか。採用後は、遅れて読み終えた控えで上書きしない。 */
-    private var themeTopicsFromServer = false
-    private var themeTopicCacheWrite: Job? = null
-    private val themeTopicCacheKey get() = themeTopicCacheKey(app.config.apiBaseUrl, app.config.userId)
-
-    /** 前回取得したテーマトピックを、取得を待たずに出す（Web の控えと同じ）。オフラインの起動でもフォルダに分ける。 */
-    suspend fun loadCachedThemeTopics() {
-        val cached = try {
-            platform.readCache(themeTopicCacheKey)
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            null
-        } ?: return
-        val topics = try { themeTopicsFrom(json.parseToJsonElement(cached)) } catch (_: Exception) { null } ?: return
-        if (!themeTopicsFromServer) themeTopics = topics
-    }
-
-    suspend fun observeThemeTopics(reconnects: StateFlow<Long>) {
-        reconnects.collectLatest { refreshThemeTopics() }
-    }
-
-    private suspend fun refreshThemeTopics() {
-        val topics = try {
-            themeTopicsFrom(app.api.request("/api/workspace/theme-topics")) ?: return
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            // A failed registry refresh must not hide joined channels or their last known folders.
-            return
-        }
-        val changed = !themeTopicsFromServer || topics != themeTopics
-        themeTopicsFromServer = true
-        themeTopics = topics
-        if (!changed) return
-        // 控えの書き込みは取得と切り離し、再接続による次の取得を待たせない。書き込みは届いた順に行う。
-        val previous = themeTopicCacheWrite
-        themeTopicCacheWrite = app.scope.launch {
-            previous?.join()
-            try {
-                platform.writeCache(themeTopicCacheKey, encodeThemeTopics(topics))
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                // Keep the registry for this session if the disk cache is unavailable.
-            }
-        }
-    }
-
     /** `refreshList` が false のときは、参加中スレッドの一覧を読み直さない（続く操作のあとに 1 回だけ読み直す）。 */
     suspend fun loadThread(id: String, operation: String? = null, refreshList: Boolean = true) {
         val path = "/api/threads/${id.encodeURLParameter()}"
-        val result = if (operation == null) app.api.request(path)
-            else app.api.request("$path/$operation", "POST")
-        if (app.thread == id) threadDetails = result.jsonObject.nested("data")
-        if (operation != null && refreshList) joinedThreads.refresh()
+        val result = try {
+            if (operation == null) app.api.request(path) else app.api.request("$path/$operation", "POST")
+        } catch (failure: ApiException) {
+            if (operation == null && failure.status in setOf(403, 404, 410)) joinedThreads.removeThread(id)
+            throw failure
+        }
+        if (navigation.thread == id) threadDetails = result.jsonObject.nested("data")
+        if (operation == "leave") joinedThreads.removeThread(id)
+        if (operation != null && refreshList) app.refreshJoinedThreads()
     }
 
     fun threadSettings(threadId: String, canManage: Boolean, member: Boolean): List<SettingsGroup> {
@@ -1499,16 +1811,15 @@ internal class ConnectedScreenState(
     /** [includeSelfDmRow] は、サイドバーの一覧だけで true にする（共有先では、作る前のセルフ DM を選べない）。 */
     fun channelSections(
         channels: List<Row>, users: Map<String, Row>, members: List<Row>, includeSelfDmRow: Boolean = false,
+        mentions: Map<String, Int> = emptyMap(),
+        eligible: (Row) -> Boolean = { true },
     ): List<ChannelSection> {
         val threads = joinedThreads.byChannel()
         return channelSections(channels, users, members, app.config.userId, app.env.locale, app.config.apiBaseUrl, pins,
             hasUnread = { app.channelReadPositions[it]?.hasUnread == true },
-            includeSelfDmRow = includeSelfDmRow,
+            includeSelfDmRow = includeSelfDmRow, mentions = mentions, encryptedIds = app.encryptedChannelIds(channels), eligible = eligible,
             threads = { id ->
-                threads[id].orEmpty().map {
-                    ChannelThreadItem(it.id, it.content.lineSequence().firstOrNull { line -> line.isNotBlank() }?.trim()
-                        ?: app.t("threads.untitled"), it.replies)
-                }
+                threads[id].orEmpty().map { it.channelItem { key -> app.t(key) } }
             }, translate = { app.t(it) })
     }
 
@@ -1518,28 +1829,32 @@ internal class ConnectedScreenState(
         rows.forEach { row ->
             if (row.present("deleted_at") || row.present("ciphertext")) {
                 searchPreviewLinks.remove(row.text("channel_id"), row.text("id"))
-                if (row.present("deleted_at")) app.globalSearch.removeDeletedMessage(row.text("channel_id"), row.text("id"))
+                if (row.present("deleted_at")) globalSearch.removeDeletedMessage(row.text("channel_id"), row.text("id"))
             }
         }
     }
 
     fun searchScreen(
-        users: Map<String, Row>, channels: List<Row>, members: List<Row>,
+        users: Map<String, Row>, channels: List<Row>, members: List<Row>, deniedChannels: Set<String>,
     ): AndroidScreen.Search {
-        val search = app.globalSearch
-        val channelsById = channels.associateBy { it.text("id") }
+        val search = globalSearch
         val memberChannels = searchMemberChannels(members)
         val guest = isSearchGuest(users[app.config.userId])
+        // 候補と本文の結果で、同じ名簿と暗号化 ID を使う。
+        val encryptedChannels = app.encryptedChannelIds(channels)
+        val accessibleChannels = channels.filter { channel ->
+            val id = channel.text("id")
+            id !in deniedChannels && searchChannelVisible(channel, id in memberChannels, guest, id in encryptedChannels)
+        }
+        val channelsById = accessibleChannels.associateBy { it.text("id") }
         val messagesByChannel = mutableMapOf<String, Map<String, Row>>()
         val year = platform.day(platform.now()).substringBefore('/')
         return AndroidScreen.Search(SearchScreenState(
             searchText, search.query, search.type,
-            search.items.mapNotNull { row ->
-                val channelId = row.text("channel_id")
-                val channel = channelsById[channelId]?.takeIf {
-                    canViewSearchChannel(it, channelId in memberChannels, guest)
-                } ?: return@mapNotNull null
+            if (searchDirectory != null || searchText.trim() != search.query) emptyList() else search.items.mapNotNull { row ->
+                val channel = channelsById[row.text("channel_id")] ?: return@mapNotNull null
                 val file = isGlobalSearchFile(row, search.type)
+                val dm = channel.isDmChannel() || row.isDmChannel()
                 val searchAuthor = row.nested("author")
                 val user = users[row.text("user_id")] ?: searchAuthor
                 val link = if (file || row.text("kind") == "note") null else {
@@ -1550,16 +1865,16 @@ internal class ConnectedScreenState(
                 }
                 val createdAt = row.text("created_at")
                 val day = platform.day(createdAt).let { if (it.substringBefore('/') == year) it.substringAfter('/') else it }
-                // Like Web, keep the first hit within the three lines of a narrow screen.
-                val body = if (file) row.text("file_name") else focusSnippet(row.text("snippet"), searchTerms(search.query))
+                // コードの開始記号を失わないよう、検索結果は MFM の描画後に短縮する。
+                val body = if (file) row.text("file_name") else row.text("snippet")
                 val emoji = if (file) emptyMap() else displayEmoji(row, row, body, isPost = false)
                 SearchResultItem(
                     key = globalSearchKey(row, search.type),
-                    author = author(user).ifBlank { row.text("user_id") },
+                    author = user.dmUserName() ?: searchAuthor.dmUserName() ?: app.t("sync.user"),
                     body = body,
                     time = listOf(day, platform.time(createdAt)).filter { it.isNotBlank() }.joinToString(" "),
-                    destination = searchDestination(row, channel, users, members),
-                    dm = isDm(row, channel),
+                    destination = if (dm) dmTitle(channel, users, members) else row.text("channel_name"),
+                    dm = dm,
                     inThread = row.text("parent_id").isNotEmpty(),
                     file = file,
                     fileSize = if (file) attachmentSize(row.text("file_size")) else null,
@@ -1573,8 +1888,64 @@ internal class ConnectedScreenState(
             loading = search.loading, loadingOlder = search.loadingOlder, error = search.error, loaded = search.loaded,
             canLoadOlder = search.nextCursor != null, searchedUntil = search.searchedUntil,
             problem = searchQueryProblem(search.query),
-            filters = searchFilters(users, channels),
+            filters = if (searchDirectory == null) searchFilters(users, accessibleChannels) else SearchFilterState(),
+            directory = searchDirectory,
+            candidates = searchCandidates(users.values, accessibleChannels),
+            recent = recentSearches,
+            scopeReveal = searchScopeReveal,
         ))
+    }
+
+    private fun searchCandidates(users: Collection<Row>, channels: List<Row>): List<SearchCandidate> {
+        val text = searchText.trim()
+        val search = globalSearch
+        val directory = searchDirectory
+        if (text.isEmpty() || (directory == null && search.type != GlobalSearchType.All)) return emptyList()
+        val limit = if (directory == null) 3 else 20
+        return buildList {
+            val channelTerm = text.removePrefix("#")
+            if (directory != SearchDirectory.Users && !text.startsWith('@') && channelTerm.isNotBlank()) {
+                channels.asSequence()
+                    .filter { !it.isDmChannel() && it.text("channel_name").contains(channelTerm, ignoreCase = true) }
+                    .sortedWith(compareBy<Row>(
+                        { !it.text("channel_name").equals(channelTerm, ignoreCase = true) },
+                        { it.text("channel_name").lowercase() },
+                    )).take(limit).forEach {
+                        add(SearchCandidate(it.text("id"), SearchDirectory.Channels, it.text("channel_name"),
+                            privateChannel = it.flag("is_private")))
+                    }
+            }
+            val userTerm = text.removePrefix("@")
+            if (directory != SearchDirectory.Channels && !text.startsWith('#') && userTerm.isNotBlank()) {
+                users.asSequence().filter(::isSearchUser)
+                    .filter { author(it).contains(userTerm, ignoreCase = true) || it.text("user_name").contains(userTerm, ignoreCase = true) }
+                    .sortedWith(compareBy<Row>(
+                        { !it.text("user_name").equals(userTerm, ignoreCase = true) && !author(it).equals(userTerm, ignoreCase = true) },
+                        { author(it).lowercase() },
+                    )).take(limit).forEach {
+                        add(SearchCandidate(it.text("id"), SearchDirectory.Users, author(it),
+                            it.text("user_name").takeIf(String::isNotBlank)?.let { name -> "@$name" }))
+                    }
+            }
+        }
+    }
+
+    private fun openSearchCandidate(action: AndroidUiAction.OpenSearchCandidate) {
+        when (action.directory) {
+            SearchDirectory.Channels -> {
+                val channel = currentSearchChannel(action.id)?.takeUnless { it.isDmChannel() } ?: return
+                rememberSearch()
+                returningFromSearchCandidate = true
+                navigation.navigate("/channels/${channel.text("id").encodeURLParameter()}")
+            }
+            SearchDirectory.Users -> {
+                val user = app.repo.users.displayRows.value.firstOrNull {
+                    it.text("id") == action.id && isSearchUser(it)
+                } ?: return
+                rememberSearch()
+                openProfile(user)
+            }
+        }
     }
 
     private fun searchMemberChannels(members: List<Row>): Set<String> =
@@ -1583,14 +1954,21 @@ internal class ConnectedScreenState(
 
     private fun isSearchGuest(user: Row?): Boolean = user == null || user.flag("is_guest")
 
-    private fun canViewSearchChannel(channel: Row, member: Boolean, guest: Boolean): Boolean =
-        searchChannelVisible(channel, member, guest, app.isEncryptedChannel(channel.text("id")))
+    private fun isSearchUser(user: Row): Boolean =
+        !user.flag("is_deactivated") && user.dmUserName() != null
 
     private fun currentSearchChannel(id: String): Row? {
+        if (id in app.repo.channelsWithoutAccess.value) return null
         val members = searchMemberChannels(app.repo.members.rows.value)
-        val guest = isSearchGuest(app.repo.users.rows.value.firstOrNull { it.text("id") == app.config.userId })
+        val guest = isSearchGuest(app.repo.users.displayRows.value.firstOrNull { it.text("id") == app.config.userId })
         return app.repo.channels.rows.value.firstOrNull { it.text("id") == id }
-            ?.takeIf { canViewSearchChannel(it, id in members, guest) }
+            ?.takeIf { searchChannelVisible(it, id in members, guest, app.isEncryptedChannel(id)) }
+    }
+
+    fun dismissDeniedVideo(selection: TimelineMediaSelection) {
+        if (mediaPreview !== selection) return
+        mediaPreview = null
+        platform.toast(app.t("android.media.video") + " — " + app.t("android.media.previewFailed"))
     }
 
     fun canKeepMediaPreview(selection: TimelineMediaSelection): Boolean {
@@ -1606,7 +1984,7 @@ internal class ConnectedScreenState(
         val target = selection.searchTarget ?: return
         val parent = message.row
         if (parent is LinkedRow.Missing || (parent is LinkedRow.Found && parent.row.present("deleted_at"))) {
-            target.messageId?.let { app.globalSearch.removeDeletedMessage(target.channelId, it) }
+            target.messageId?.let { globalSearch.removeDeletedMessage(target.channelId, it) }
         }
         mediaPreview = null
     }
@@ -1619,7 +1997,7 @@ internal class ConnectedScreenState(
         }
 
     private fun openSearchMedia(action: AndroidUiAction.OpenSearchMedia) {
-        val search = app.globalSearch
+        val search = globalSearch
         val row = search.items.firstOrNull {
             isGlobalSearchFile(it, search.type) && globalSearchKey(it, search.type) == action.key
         } ?: return
@@ -1628,7 +2006,10 @@ internal class ConnectedScreenState(
         val media = currentSearchChannel(id)?.let { searchImage(row, it) } ?: return
         if (media.sensitive && !action.revealedSensitive) return
         val selection = TimelineMediaSelection(listOf(media), 0, ChannelLinkTarget(id, parent))
-        if (canKeepMediaPreview(selection)) mediaPreview = selection
+        if (canKeepMediaPreview(selection)) {
+            rememberSearch()
+            mediaPreview = selection
+        }
     }
 
     private fun searchImage(row: Row, channel: Row): TimelineMedia? =
@@ -1637,7 +2018,7 @@ internal class ConnectedScreenState(
 
     /** Web's picker choices: the user first, then names in order; channels that search can reach (no DMs or encrypted ones). */
     private fun searchFilters(users: Map<String, Row>, channels: List<Row>): SearchFilterState {
-        val filters = app.globalSearch.filters
+        val filters = globalSearch.filters
         val me = app.config.userId
         val people = users.values
             .sortedWith(compareBy<Row>({ it.text("id") != me }, { author(it).lowercase() }))
@@ -1650,7 +2031,7 @@ internal class ConnectedScreenState(
                 )
             }
         val reachable = visibleChannels(channels)
-            .filter { !it.flag("is_dm") && !it.flag("encrypted") }
+            .filterNot { it.isDmChannel() }
             .map {
                 SearchFilterOption(it.text("id"), it.text("channel_name"),
                     mark = if (it.flag("is_private")) SearchFilterMark.PrivateChannel else SearchFilterMark.Channel)
@@ -1660,19 +2041,17 @@ internal class ConnectedScreenState(
             searchPeriodOf(filters, today), filters.after, filters.before?.let { shiftSearchDay(it, -1) }, today)
     }
 
-    private fun isDm(row: Row, channel: Row?) = row.flag("is_dm") || channel?.flag("is_dm") == true
-
-    /** The channel name (the row shows `#` as an icon); for DMs the other members, as in the channel list. */
-    private fun searchDestination(row: Row, channel: Row?, users: Map<String, Row>, members: List<Row>): String {
-        if (!isDm(row, channel)) return row.text("channel_name")
-        val id = row.text("channel_id")
-        val peers = members.filter { it.text("channel_id") == id && it.text("user_id") != app.config.userId }
-            .mapNotNull { users[it.text("user_id")]?.let(::author)?.ifBlank { null } }
-        return peers.joinToString(", ").ifBlank { channel?.text("channel_name") ?: row.text("channel_name") }
+    fun dmTitle(channel: Row, users: Map<String, Row>, members: List<Row>): String {
+        val name = channel.text("channel_name")
+        val id = channel.text("id")
+        return dmDisplay(name, app.config.userId, users, app.env.locale, { app.t(it) }) {
+            pendingDms.entries.firstOrNull { it.value.text("id") == id }?.key?.members
+                ?: members.filter { it.text("channel_id") == id }.map { it.text("user_id") }
+        }.title
     }
 
     fun canEditMembers(channel: Row): Boolean = !channel.flag("is_dm") &&
-        !channel.present("archive_at") && canManage(channel, app.config.userId, app.config.isAdmin)
+        !channel.present("archive_at") && canManage(channel, app.config.userId, app.canAdminister)
 
     fun addMember(channel: Row, userId: String) {
         if (!canEditMembers(channel)) return
@@ -1691,22 +2070,27 @@ internal class ConnectedScreenState(
         }
     }
 
-    fun channelSettings(channel: Row, member: Boolean, encrypted: Boolean, notificationLevel: String?): List<SettingsGroup> {
+    fun channelSettings(channel: Row, member: Boolean, encrypted: Boolean, notificationLevel: String?,
+        members: List<Row>, users: Map<String, Row>): List<SettingsGroup> {
         val archived = channel.present("archive_at")
         val entries = buildList {
             if (channel.text("description").isNotBlank()) add(SettingsEntry.Information("description", channel.text("description")))
             if (encrypted) add(SettingsEntry.Information("encrypted", app.t("channelLink.encryptedChannel")))
+            // 送信前に保存した履歴は平文を防ぐ。応答を失ったときは同じ ID で再試行できる。
+            if (member && canEncryptDm(channel, members, users)) {
+                add(SettingsEntry.Destination("encrypt-dm", app.t("e2ee.convert.actionDm")))
+            }
             add(SettingsEntry.Destination("members", app.t("members.title")))
             if (member && !archived) {
                 val pinned = channel.text("id") in pins
                 add(SettingsEntry.Destination(if (pinned) "unpin" else "pin", if (pinned) app.t("channelPins.unpin") else app.t("channelPins.pin")))
             }
             if (canEditMembers(channel)) add(SettingsEntry.Destination("add-member", app.t("members.addLabel")))
-            if (canManage(channel, app.config.userId, app.config.isAdmin) && !channel.flag("is_dm")) {
+            if (canManage(channel, app.config.userId, app.canAdminister) && !channel.flag("is_dm")) {
                 add(SettingsEntry.Destination(if (archived) "unarchive" else "archive",
                     if (archived) app.t("android.channel.unarchive") else app.t("moderation.archive")))
             }
-            if (canManage(channel, app.config.userId, app.config.isAdmin) &&
+            if (canManage(channel, app.config.userId, app.canAdminister) &&
                 !archived && !channel.flag("is_dm")) {
                 add(SettingsEntry.Destination("rename", app.t("android.channel.editNameDescription")))
             }
@@ -1738,35 +2122,49 @@ internal class ConnectedScreenState(
         return groups
     }
 
-    fun settings(env: Environment, fullScreenAllowed: Boolean?): List<SettingsGroup> = listOf(
-        // 自分のプロフィール（iOS のプロフィールタブ）。名前とアイコンは認証基盤の設定で変える。
-        SettingsGroup(app.t("android.settings.profile"), buildList {
-            add(SettingsEntry.Destination("public-profile", app.t("activitypubSettings.editProfile")))
-            if (platform.issuer != null) add(SettingsEntry.Destination("account-profile", app.t("android.settings.editNameIcon")))
-            add(SettingsEntry.Destination("public-page", app.t("android.settings.viewPublicPage")))
-        }),
-        SettingsGroup(app.t("settings.appearance"), listOf(SettingsEntry.Destination("theme", app.t("theme.title"),
-            themeChoices().firstOrNull { it.first == env.theme }?.second ?: env.theme),
-            SettingsEntry.Destination("language", app.t("language.title"),
-                if (platform.savedLocale == null) app.t("language.system") else appLanguageNames[env.locale] ?: env.locale))),
-        SettingsGroup(app.t("settings.interaction"), listOf(SettingsEntry.Toggle("swipe", app.t("settings.swipeReply"), env.swipeReply),
-            SettingsEntry.Toggle("haptics", app.t("settings.operationHaptics"), env.operationHaptics))),
-        SettingsGroup("Zoo", listOf(SettingsEntry.Destination("search-engine", app.t("search.engine"), app.searchEngine),
-            SettingsEntry.Destination("notifications", app.t("notifications.title")),
-            SettingsEntry.Destination("navigation-cache", app.t("androidNavigationCache.title"), cacheLimitLabel(platform.navigationCacheLimit)),
-            SettingsEntry.Destination("attachment-cache", app.t("androidAttachmentCache.title"),
-                attachmentCacheSizeLabel(platform.attachmentCacheSizeMiB)),
-            SettingsEntry.Destination("app-update", app.t("androidUpdate.title")),
-            SettingsEntry.Destination("encryption", app.t("e2ee.title")),
-            SettingsEntry.Destination("logout", app.t("auth.logout")))),
-        SettingsGroup(app.t("call.settingsTab"), buildList {
-            add(SettingsEntry.Destination("call-audio", app.t("call.audioProcessingTitle"), denoiseLabel(phone.audioProcessing.denoise)))
-            add(SettingsEntry.Destination("sip", app.t("sip.title")))
-            if (fullScreenAllowed != null) {
-                add(SettingsEntry.Destination("incoming-screen", app.t("androidPhone.incomingScreenSettings"), if (fullScreenAllowed) app.t("android.settings.allowed") else app.t("android.settings.permissionNeeded")))
-            }
-        }),
-    )
+    fun settingsIndex() = settingsIndex(app.canAdminister, platform.e2ee != null,
+        platform.tabs.hiddenGroup { app.t(it) }) { app.t(it) }
+
+    fun category(id: String?, env: Environment, fullScreenAllowed: Boolean?): AndroidScreen.SettingsDetail? {
+        val device = app.t("settings.scopeDevice")
+        val account = app.t("settings.scopeAccount")
+        fun page(title: String, vararg groups: SettingsGroup, scopeNote: String? = null) =
+            AndroidScreen.SettingsDetail(app.t(title), groups.filter { it.entries.isNotEmpty() }, settingsId = id, scopeNote = scopeNote)
+        return when (id) {
+            "account" -> page("settings.account",
+                SettingsGroup(account, buildList {
+                    if (platform.issuer != null) add(SettingsEntry.Destination("account-profile", app.t("android.settings.editNameIcon")))
+                    add(SettingsEntry.Destination("public-profile", app.t("activitypubSettings.editProfile"), app.t("settings.audience")))
+                    add(SettingsEntry.Destination("public-page", app.t("android.settings.viewPublicPage")))
+                }),
+                SettingsGroup(device, listOf(SettingsEntry.Action("logout", app.t("auth.logout"), UiIcon.Logout))))
+            "display" -> page("settings.display",
+                SettingsGroup(device, listOf(
+                    SettingsEntry.Destination("theme", app.t("theme.title"), themeChoices().firstOrNull { it.first == env.theme }?.second ?: env.theme),
+                    SettingsEntry.Destination("language", app.t("language.title"),
+                        if (platform.savedLocale == null) app.t("language.system") else appLanguageNames[env.locale] ?: env.locale),
+                    SettingsEntry.Destination("navigation-tabs", app.t("androidTabs.title")),
+                    SettingsEntry.Toggle("swipe", app.t("settings.swipeReply"), env.swipeReply),
+                    SettingsEntry.Toggle("haptics", app.t("settings.operationHaptics"), env.operationHaptics))),
+                SettingsGroup(account, listOf(SettingsEntry.Destination("search-engine", app.t("search.engine"), searchEngines[app.searchEngine]))))
+            "call" -> page("call.settingsTab",
+                SettingsGroup(device, buildList {
+                    add(SettingsEntry.Destination("call-audio", app.t("call.audioProcessingTitle"), denoiseLabel(phone.audioProcessing.denoise)))
+                    if (fullScreenAllowed != null) add(SettingsEntry.Destination("incoming-screen", app.t("androidPhone.incomingScreenSettings"),
+                        if (fullScreenAllowed) app.t("android.settings.allowed") else app.t("android.settings.permissionNeeded")))
+                }), SettingsGroup(account, listOf(SettingsEntry.Destination("sip", app.t("sip.title")))))
+            "device" -> page("settings.device", SettingsGroup("", listOf(
+                SettingsEntry.Destination("navigation-cache", app.t("androidNavigationCache.title"), cacheLimitLabel(platform.navigationCacheLimit)),
+                SettingsEntry.Destination("attachment-cache", app.t("androidAttachmentCache.title"), attachmentCacheSizeLabel(platform.attachmentCacheSizeMiB)),
+                SettingsEntry.Destination("app-update", app.t("androidUpdate.title")))), scopeNote = device)
+            "labs" -> page("labs.tab", SettingsGroup("", listOf(
+                SettingsEntry.Toggle("messageTranslation", app.t("labs.features.messageTranslation.name"),
+                    platform.messageTranslationEnabled, app.t("labs.features.messageTranslation.description"))),
+                description = app.t("labs.experimentalNote")), scopeNote = device)
+            "admin" -> if (app.canAdminister) adminIndex { app.t(it) } else null
+            else -> null
+        }
+    }
 
     private fun denoiseLabel(mode: String) = when (mode) {
         "rnnoise" -> app.t("call.denoiseRnnoise")
@@ -1832,8 +2230,7 @@ internal class ConnectedScreenState(
                 SettingsEntry.Toggle(CALL_NOISE_SUPPRESSION, app.t("call.noiseSuppressionLabel"), current.noiseSuppression),
                 SettingsEntry.Toggle(CALL_ECHO_CANCELLATION, app.t("call.echoCancellationLabel"), current.echoCancellation),
                 SettingsEntry.Toggle(CALL_AUTO_GAIN_CONTROL, app.t("call.autoGainControlLabel"), current.autoGainControl),
-                SettingsEntry.Information("call-audio-hint", app.t("call.audioProcessingHint")),
-            )),
+            ), description = app.t("call.audioProcessingHint")),
         )
     }
 
@@ -1863,13 +2260,16 @@ internal class ConnectedScreenState(
         }
 
     fun settingsDetail(env: Environment, notificationOptions: List<SettingsEntry>): AndroidScreen {
+        if (overlay == "navigation-tabs") return AndroidScreen.SettingsDetail(
+            app.t("androidTabs.title"), emptyList(), editTabs = true, settingsId = overlay, scopeNote = app.t("settings.scopeDevice"),
+        )
         if (overlay == "call-audio") return AndroidScreen.SettingsDetail(
-            app.t("call.audioProcessingTitle"), callAudioGroups(),
-            prepareMicTest = if (phone.call == null) phone::prepareMicTest else null,
+            app.t("call.audioProcessingTitle"), callAudioGroups(), scopeNote = app.t("settings.scopeDevice"),
+            settingsId = overlay, microphoneTest = if (phone.call == null) { colors -> MicrophoneTest(colors, phone::prepareMicTest) } else null,
         )
         val (title, entries) = when (overlay) {
             "theme" -> app.t("theme.title") to themeChoices()
-                .map { SettingsEntry.Destination("theme:${it.first}", it.second, if (env.theme == it.first) app.t("dms.selected") else null) }
+                .map { SettingsEntry.Choice("theme:${it.first}", it.second, env.theme == it.first) }
             // 先頭の「端末の言語に従う」は、言語を選んでいないときに選択中にし、端末の言語から決めた言語を添える。
             // 言語を選んだら、その言語だけを選択中にする（自動で決めた言語と、選んだ言語を区別する）。
             "language" -> app.t("language.title") to buildList<SettingsEntry> {
@@ -1879,56 +2279,64 @@ internal class ConnectedScreenState(
                 appLanguageNames.forEach { (locale, name) -> add(SettingsEntry.Choice("locale:$locale", name, saved == locale)) }
             }
             "navigation-cache" -> app.t("androidNavigationCache.title") to buildList<SettingsEntry> {
-                add(SettingsEntry.Information("navigation-cache-info", app.t("androidNavigationCache.description") + " " + app.t("android.navigationCache.reloadHint")))
-                add(SettingsEntry.Destination("clear-navigation-cache", app.t("android.navigationCache.clear"), app.t("android.navigationCache.clearDetail")))
                 navigationCacheLimits.forEach { limit ->
                     add(SettingsEntry.Choice("navigation-cache:$limit", cacheLimitLabel(limit),
                         platform.navigationCacheLimit == limit))
                 }
             }
             "attachment-cache" -> app.t("androidAttachmentCache.title") to buildList<SettingsEntry> {
-                add(SettingsEntry.Information("attachment-cache-info", app.t("androidAttachmentCache.description")))
                 attachmentCacheSizesMiB.forEach { sizeMiB ->
                     add(SettingsEntry.Choice("attachment-cache:$sizeMiB", attachmentCacheSizeLabel(sizeMiB),
                         platform.attachmentCacheSizeMiB == sizeMiB))
                 }
             }
             "search-engine" -> app.t("search.engine") to searchEngines.map {
-                SettingsEntry.Destination("engine:${it.key}", it.value, if (app.searchEngine == it.key) app.t("dms.selected") else null)
+                SettingsEntry.Choice("engine:${it.key}", it.value, app.searchEngine == it.key)
             }
             else -> app.t("notifications.title") to notificationOptions
         }
-        val groupTitle = if (overlay in setOf("navigation-cache", "attachment-cache")) "" else title
-        return AndroidScreen.SettingsDetail(title, listOf(SettingsGroup(groupTitle, entries)))
+        val groupTitle = app.t(if (overlay == "search-engine") "settings.scopeAccount" else "settings.scopeDevice")
+        val description = when (overlay) {
+            "navigation-cache" -> app.t("androidNavigationCache.description") + " " + app.t("android.navigationCache.reloadHint")
+            "attachment-cache" -> app.t("androidAttachmentCache.description")
+            "notifications" -> app.t("notifications.settingsHint")
+            else -> null
+        }
+        return AndroidScreen.SettingsDetail(title, buildList {
+            add(SettingsGroup("", entries, description))
+            if (overlay == "navigation-cache") add(SettingsGroup(app.t("android.navigationCache.clearDetail"),
+                listOf(SettingsEntry.Action("clear-navigation-cache", app.t("android.navigationCache.clear"), UiIcon.Delete))))
+        }, settingsId = overlay, scopeNote = groupTitle)
     }
 
     /** 下部のナビゲーションやレールのタブへ移る（設定の子画面のレールからも使う）。 */
     fun navigateTab(page: TopPage) {
         overlay = null
-        if (page == TopPage.Search) searchText = app.globalSearch.query
+        if (page == TopPage.Search && searchDirectory == null && !returningFromSearchCandidate) searchText = globalSearch.query
         // The search tab reopens the last words and kind; returning keeps the loaded results.
-        platform.navigate(page.path(app.globalSearch))
+        navigation.navigate(page.path(globalSearch))
     }
 
     fun dispatch(action: AndroidUiAction, screen: AndroidScreen, channel: Row?, rows: List<Row>, callPeerId: String?, callPeerName: String?, enableNotifications: () -> Unit) {
         val channelId = channel?.text("id").orEmpty()
-        val draftKey = channelId + (app.thread?.let { ":$it" } ?: "")
+        val draftKey = channelId + (navigation.thread?.let { ":$it" } ?: "")
         when (action) {
             is AndroidUiAction.ActOnEntry -> runEntryAction(action,
                 screen is AndroidScreen.Home || screen is AndroidScreen.Post || screen is AndroidScreen.Profile,
                 channelId.isNotBlank() && app.isEncryptedChannel(channelId))
+            is AndroidUiAction.SaveTabs -> platform.saveTabs(action.tabs)
             is AndroidUiAction.Navigate -> navigateTab(action.page)
             is AndroidUiAction.OpenChannel -> if (action.id == SelfDmPendingId) openSelfDm() else {
                 overlay = null
-                platform.navigate("/channels/${action.id.encodeURLParameter()}")
+                navigation.navigate("/channels/${action.id.encodeURLParameter()}")
                 // 分割表示で開いているスレッドの親を選んだときは、パスが変わらないのでスレッドを明示的に閉じる。
-                if (action.id == channelId) app.thread = null
+                if (action.id == channelId) navigation.thread = null
             }
             is AndroidUiAction.OpenChannelSettings -> if (action.id == channelId) overlay = "channel-settings"
-            is AndroidUiAction.OpenThread -> if (channel != null) app.thread = action.id
+            is AndroidUiAction.OpenThread -> if (channel != null) navigation.thread = action.id
             is AndroidUiAction.OpenNotification -> {
                 if (action.path.startsWith("post:")) openPost(action.path.removePrefix("post:"))
-                else platform.navigate(action.path)
+                else navigation.navigate(action.path)
             }
             is AndroidUiAction.RespondFollow -> if (followResponses[action.activity].canRespond) request {
                 if (!followResponses[action.activity].canRespond) return@request
@@ -1964,9 +2372,7 @@ internal class ConnectedScreenState(
                 overlay = null
                 // スレッドだけを指定する（`message` を付けると、親の投稿日時までチャンネルの履歴をさかのぼって取得する）。
                 // 親と返信は、スレッドの表示の取得に任せる。
-                if (app.channelId == action.channelId) app.thread = action.threadId
-                app.navigate(channelLinkDestination(ChannelLinkTarget(action.channelId), action.threadId,
-                    kotlin.time.Clock.System.now().toEpochMilliseconds()))
+                navigation.openChannelThread(action.channelId, action.threadId)
             }
             AndroidUiAction.LoadMoreThreads -> app.scope.launch { joinedThreads.loadMore() }
             AndroidUiAction.RetryThreads -> app.scope.launch { joinedThreads.retry() }
@@ -1977,17 +2383,11 @@ internal class ConnectedScreenState(
             is AndroidUiAction.ToggleFileSensitive -> if (draftKey !in encryptedFileKeys) {
                 channelFiles[draftKey]?.items?.firstOrNull { it.file.text("id") == action.id }?.let { it.sensitive = !it.sensitive }
             }
-            is AndroidUiAction.Mention -> {
-                val draft = draft(draftKey)
-                mentionRange(draft)?.let { range ->
-                    val (text, caret) = zoo.insertCompletion(draft.text, range, action.name)
-                    putDraft(draftKey, draft.copy(text = text, selection = TextRange(caret)))
-                }
-            }
             AndroidUiAction.RetryNotifications -> app.activityPubNotifications.refresh()
             AndroidUiAction.LoadMoreNotifications -> app.activityPubNotifications.loadMore()
             is AndroidUiAction.ViewedNotification -> inbox.dispatch(action)
-            is AndroidUiAction.Toggle -> if (!toggleCallAudio(action)) interaction.dispatch(action)
+            is AndroidUiAction.Toggle -> if (action.id == "messageTranslation") platform.enableMessageTranslation(action.value)
+                else if (!toggleCallAudio(action)) interaction.dispatch(action)
             is AndroidUiAction.TextChanged -> when (screen) {
                 is AndroidScreen.EditEntry -> editDraft = action.text
                 is AndroidScreen.NewPost -> postDraft = action.text
@@ -2014,14 +2414,26 @@ internal class ConnectedScreenState(
             }
             is AndroidUiAction.Search -> query = action.query
             is AndroidUiAction.SearchMessages -> searchText = action.text
-            AndroidUiAction.SubmitSearch -> {
-                // The IME search key: search the typed words now, or the same words again for new messages.
-                val search = app.globalSearch
-                if (searchText.trim() == search.query) search.refresh() else search.search(searchText)
+            AndroidUiAction.SubmitSearch -> submitSearch()
+            is AndroidUiAction.SelectSearchType -> {
+                searchDirectory = null
+                globalSearch.search(searchText, action.type)
             }
-            is AndroidUiAction.SelectSearchType -> app.globalSearch.search(searchText, action.type)
+            is AndroidUiAction.SelectSearchDirectory -> {
+                searchDirectory = action.directory
+            }
+            AndroidUiAction.ClearRecentSearches -> recentSearches = emptyList()
+            is AndroidUiAction.RepeatSearch -> with(action.recent) {
+                if (this in recentSearches) {
+                    searchText = text
+                    searchDirectory = directory
+                    searchScopeReveal++
+                    submitSearch(type, filters)
+                }
+            }
+            is AndroidUiAction.OpenSearchCandidate -> openSearchCandidate(action)
             is AndroidUiAction.SelectSearchFilter -> {
-                val search = app.globalSearch
+                val search = globalSearch
                 search.search(searchText, filter = when (action.field) {
                     SearchFilterField.From -> search.filters.copy(from = action.ids)
                     SearchFilterField.In -> search.filters.copy(channels = action.ids)
@@ -2029,31 +2441,35 @@ internal class ConnectedScreenState(
                 })
             }
             is AndroidUiAction.SelectSearchPeriod -> {
-                val search = app.globalSearch
+                val search = globalSearch
                 search.search(searchText, filter = search.filters.copy(after = action.after, before = action.before))
             }
-            AndroidUiAction.ResetSearchFilters -> app.globalSearch.search(searchText, filter = GlobalSearchFilters())
+            AndroidUiAction.ResetSearchFilters -> globalSearch.search(searchText, filter = GlobalSearchFilters())
             is AndroidUiAction.ToggleSearchFilter -> {
-                val search = app.globalSearch
+                val search = globalSearch
                 search.search(searchText, filter = when (action.flag) {
                     SearchFilterFlag.Mine -> search.filters.copy(mine = !search.filters.mine)
                     SearchFilterFlag.NoBots -> search.filters.copy(noBots = !search.filters.noBots)
                 })
             }
             is AndroidUiAction.OpenSearchResult -> {
-                val search = app.globalSearch
+                val search = globalSearch
                 search.items.firstOrNull { globalSearchKey(it, search.type) == action.key }
+                    ?.takeIf { currentSearchChannel(it.text("channel_id")) != null }
                     // `open` makes each tap a new request: the conversation keeps the last opened target and
                     // would otherwise stay where it was scrolled when the same result is opened again.
-                    ?.let { platform.navigate(globalSearchDestination(it, search.type) + "&open=${kotlin.time.Clock.System.now().toEpochMilliseconds()}") }
+                    ?.let {
+                        rememberSearch()
+                        navigation.navigate(globalSearchDestination(it, search.type) + "&open=${kotlin.time.Clock.System.now().toEpochMilliseconds()}")
+                    }
             }
             is AndroidUiAction.OpenSearchMedia -> openSearchMedia(action)
-            AndroidUiAction.LoadOlderResults -> app.globalSearch.loadOlder()
-            AndroidUiAction.RetrySearch -> app.globalSearch.retry()
+            AndroidUiAction.LoadOlderResults -> globalSearch.loadOlder()
+            AndroidUiAction.RetrySearch -> globalSearch.retry()
             is AndroidUiAction.SelectResult -> when (overlay) {
                 "people" -> people.firstOrNull { it.text("id") == action.id }?.let(::openProfile)
                 "add-member" -> if (channel != null) addMember(channel, action.id)
-                "browse" -> { overlay = null; platform.navigate("/channels/${action.id.encodeURLParameter()}") }
+                "browse" -> { overlay = null; navigation.navigate("/channels/${action.id.encodeURLParameter()}") }
                 "dm" -> {
                     // 自分自身との DM（メモ用）は、ほかの人と組み合わせず、単独でだけ選べる。
                     if (action.id in dmTargets) dmTargets -= action.id
@@ -2063,23 +2479,28 @@ internal class ConnectedScreenState(
                 else -> Unit
             }
             is AndroidUiAction.OpenSetting -> when {
+                action.id.startsWith("admin") && !app.canAdminister -> Unit
+                action.id.startsWith("open-tab:") -> platform.tabs.shortcut(action.id)?.let(::navigateTab)
                 action.id == "toggle-federation" -> if (postSettingsReady && (federationAvailable || federationPending)) federatePost = !federatePost else Unit
                 action.id == "profile-original" -> {
                     val url = profile.text("url")
                     if (publicUrl(url) != null) platform.action("open:$url")
                 }
                 action.id == "profile-follow" -> toggleProfileFollow()
+                action.id == "encrypt-dm" && overlay == "channel-settings" && channel?.isDmChannel() == true &&
+                    !channel.present("archive_at") && !channel.indicatesEncryption() && !saving -> {
+                    confirmingEncryptDm = DmConfirmation.Existing(channelId)
+                }
                 action.id == "submit-dm" && dmTargets.isNotEmpty() && !saving -> {
-                    val knownChannels = app.repo.channels.rows.value + pendingDms.values
-                    if (encryptedDm && dmTargets.size == 1 &&
-                        !hasExistingEncryptedOneToOneDm(knownChannels, app.config.userId, dmTargets.single())) {
-                        confirmingEncryptDm = dmTargets
+                    val expectedId = (screen as? AndroidScreen.Directory)?.encryptedDmId
+                        ?: selectedEncryptedDmId(app.repo.channels.rows.value)
+                    val selection = DmSelection(dmTargets, encryptedDm && expectedId == null)
+                    if (selection.encrypted && selection.members.size == 1) {
+                        confirmingEncryptDm = DmConfirmation.Create(selection.members)
                     } else {
                         request {
                             saving = true
-                            try {
-                                openDm(DmSelection(dmTargets, encryptedDm))
-                            } finally { saving = false }
+                            try { openDm(selection, expectedId) } finally { saving = false }
                         }
                     }
                 }
@@ -2095,8 +2516,8 @@ internal class ConnectedScreenState(
                     overlay = action.id
                 }
                 action.id == "leave" && channel != null -> leaveTarget = channelId to null
-                action.id == "thread-leave" && channel != null && app.thread != null -> leaveTarget = channelId to app.thread
-                action.id == "thread-reopen-and-join" -> app.thread?.let { id ->
+                action.id == "thread-leave" && channel != null && navigation.thread != null -> leaveTarget = channelId to navigation.thread
+                action.id == "thread-reopen-and-join" -> navigation.thread?.let { id ->
                     request {
                         // 再Openと参加を続けて行い、一覧の読み直しは 1 回にまとめる。再Openだけ成功して参加が失敗しても、
                         // 再Openの結果（threadDetails）は反映済みで、一覧も読み直す。
@@ -2104,12 +2525,12 @@ internal class ConnectedScreenState(
                             loadThread(id, "unarchive", refreshList = false)
                             loadThread(id, "join", refreshList = false)
                         } finally {
-                            joinedThreads.refresh()
+                            app.refreshJoinedThreads()
                         }
                     }
                 }
                 action.id in setOf("thread-join", "thread-unarchive") ->
-                    app.thread?.let { id -> request { loadThread(id, action.id.removePrefix("thread-")) } }
+                    navigation.thread?.let { id -> request { loadThread(id, action.id.removePrefix("thread-")) } }
                 action.id in setOf("pin", "unpin") && channel != null -> setChannelPinned(channelId, action.id == "pin")
                 action.id.startsWith("notification:") && channel != null -> {
                     val level = action.id.substringAfter(':')
@@ -2169,7 +2590,7 @@ internal class ConnectedScreenState(
                 action.id.startsWith("call-denoise:") -> action.id.substringAfter(':')
                     .takeIf { it in CallAudioProcessing.DENOISE_MODES }
                     ?.let { phone.updateAudioProcessing(phone.audioProcessing.copy(denoise = it)) }
-                action.id == "rename" && channel != null -> {
+                action.id == "rename" && channel != null && !channel.isDmChannel() -> {
                     channelSaveError = null
                     channelName = channel.text("channel_name")
                     channelDescription = channel.text("description")
@@ -2254,10 +2675,10 @@ internal class ConnectedScreenState(
                 }
             }
             AndroidUiAction.LoadOlderMessages -> if (channelId.isNotBlank()) app.scope.launch {
-                app.repo.messages(channelId).loadOlder(app.thread?.let(PageScope::Replies) ?: PageScope.Main)
+                app.repo.messages(channelId).loadOlder(navigation.thread?.let(PageScope::Replies) ?: PageScope.Main)
             }
             is AndroidUiAction.SelectPostVisibility -> if (postSettingsReady &&
-                (quoteDraft?.postHeader?.audience != PostAudience.Unlisted || action.id !in setOf("public", "local"))) {
+                visibilityForDraft(action.id) == action.id) {
                 postVisibility = action.id
                 if (postVisibility == "followers") postChannelId = null
             }
@@ -2279,7 +2700,7 @@ internal class ConnectedScreenState(
             is AndroidUiAction.CancelCallInvite -> phone.cancelChannelInvite(action.id)
             AndroidUiAction.StartCall -> if (channel != null && !channel.present("archive_at") && app.env.online) {
                 val name = channel.text("channel_name")
-                if (channel.flag("is_dm")) phone.callDm(channelId, callPeerName.orEmpty().ifBlank { name }, callPeerId)
+                if (channel.isDmChannel()) phone.callDm(channelId, callPeerName.orEmpty().ifBlank { app.t("dms.untitled") }, callPeerId)
                 else phone.callChannel(channelId, name)
             }
             AndroidUiAction.SignIn, AndroidUiAction.Back -> Unit
@@ -2293,9 +2714,13 @@ internal class ConnectedScreenState(
         request {
             val thread = target.second
             if (thread == null) {
+                val joinedAt = app.repo.membershipJoinedAt(target.first)
                 app.api.request("/api/channels/${target.first.encodeURLParameter()}/leave", "POST")
+                val room = app.repo.channels.replicatedRows.value.firstOrNull { it.text("id") == target.first }
+                if (room?.readableAfterLeave() == true) app.repo.forgetChannelMembership(target.first, joinedAt)
+                else app.repo.invalidateChannel(target.first)
                 overlay = null
-                platform.navigate("/")
+                navigation.navigate("/")
             } else {
                 loadThread(thread, "leave")
             }
@@ -2303,7 +2728,7 @@ internal class ConnectedScreenState(
     }
 
     fun archiveChannel(channel: Row, operation: String) {
-        if (channel.flag("is_dm") || !canManage(channel, app.config.userId, app.config.isAdmin)) return
+        if (channel.flag("is_dm") || !canManage(channel, app.config.userId, app.canAdminister)) return
         request {
             app.api.request("/api/channels/${channel.text("id").encodeURLParameter()}/$operation", "POST")
             overlay = "channel-settings"
@@ -2311,7 +2736,7 @@ internal class ConnectedScreenState(
     }
 
     fun insertText(screen: AndroidScreen, channelId: String, value: String) {
-        val key = channelId + (app.thread?.let { ":$it" } ?: "")
+        val key = channelId + (navigation.thread?.let { ":$it" } ?: "")
         val draft = when (screen) {
             is AndroidScreen.EditEntry -> InputState(editDraft, selection = editSelection)
             is AndroidScreen.NewPost -> InputState(postDraft, selection = postSelection)
@@ -2362,6 +2787,7 @@ internal class ConnectedScreenState(
      * 再送（「下書きに戻す」）はさせない。受け付けていれば消し、届いていなければ失敗した送信として戻す。
      */
     private var pendingSendsRestored = false
+    private var waitingForSends: Job? = null
     private val unconfirmedSends = mutableMapOf<String, UnconfirmedSend>()
 
     /** 前回のアプリから引き継いだ、届いたかをまだ決めていない送信。`command` は登録済みスラッシュコマンドとして送ったもの。 */
@@ -2392,20 +2818,41 @@ internal class ConnectedScreenState(
         }
         if (!pendingSendsRestored) {
             pendingSendsRestored = true
-            val authorId = app.config.userId
+            val skipped = mutableSetOf<String>()
             platform.readPendingSends().forEach { (id, saved) ->
-                val key = saved.text("key")
-                val text = saved.text("text")
-                if (key.isBlank() || text.isBlank() || memoryOnlyDraft(key)) { platform.removePendingSend(id); return@forEach }
-                // このセッションで送っている最中のもの（復元中に送った本文の記録など）は、送信の処理が扱う。
                 if (outgoing.any { it.entry.id == id }) return@forEach
-                val row = obj("id" to id, "user_id" to authorId, "content" to text, "created_at" to saved.text("created_at"))
-                val entry = entry(row, mapOf(authorId to obj("display_name" to app.t("members.you"))), emptyList(), allowPreview = false)
-                unconfirmedSends[id] = UnconfirmedSend(key, text, command = saved.flag("command"), recovered = RecoveredSend.of(id, saved))
-                outgoing.add(Outgoing(key, entry.copy(delivery = EntryDelivery.Sending, editable = false, canReact = false, canRepost = false)))
+                if (id in platform.sendingIds.value) skipped += id else restorePendingSend(id, saved)
+            }
+            // A recreated window cannot observe the original window's outgoing list.
+            // Wait only for the sends skipped above and re-read records still on disk.
+            if (skipped.isNotEmpty()) waitingForSends = app.scope.launch {
+                while (skipped.isNotEmpty()) {
+                    val active = platform.sendingIds.first { ids -> skipped.any { it !in ids } }
+                    val completed = skipped - active
+                    skipped.removeAll(completed)
+                    for (id in completed) {
+                        val saved = platform.readPendingSend(id) ?: continue
+                        if (outgoing.none { it.entry.id == id }) restorePendingSend(id, saved)
+                    }
+                    if (confirmingSends) reconfirmSends = true else confirmPendingSends()
+                }
             }
         }
         confirmPendingSends()
+    }
+
+    private fun restorePendingSend(id: String, saved: JsonObject) {
+        val key = saved.text("key")
+        val text = saved.text("text")
+        if (key.isBlank() || text.isBlank() || memoryOnlyDraft(key)) {
+            platform.removePendingSend(id)
+            return
+        }
+        val authorId = app.config.userId
+        val row = obj("id" to id, "user_id" to authorId, "content" to text, "created_at" to saved.text("created_at"))
+        val entry = entry(row, mapOf(authorId to obj("display_name" to app.t("members.you"))), emptyList(), allowPreview = false)
+        unconfirmedSends[id] = UnconfirmedSend(key, text, command = saved.flag("command"), recovered = RecoveredSend.of(id, saved))
+        outgoing.add(Outgoing(key, entry.copy(delivery = EntryDelivery.Sending, editable = false, canReact = false, canRepost = false)))
     }
 
     /** 元の ID でサーバーに届いたかを確かめる（`POST /api/messages/forwards/resolve`。100 件ずつ）。 */
@@ -2499,13 +2946,17 @@ internal class ConnectedScreenState(
         homePost: Boolean, channelId: String, key: String, sensitiveChannel: Boolean, restoredSend: StartupAction.Send? = null,
     ): Job? {
         if (!platform.env.online) return null
+        if (!homePost && restoredSend == null && draftVersions[key]?.let { it != platform.draftVersion(key) } == true) {
+            draft(key)
+            return null
+        }
         val destination = if (homePost) "/home" else key
         val files = if (restoredSend != null) null else if (homePost) postFiles else channelFiles[key]
         val text = restoredSend?.text ?: if (homePost) postDraft else draft(key).text
         if (files?.canSend(text) == false || (text.isBlank() && files?.items.isNullOrEmpty())) return null
         val sent = files?.items.orEmpty().toList()
         val uploaded = sent.map { requireNotNull(it.uploaded) }
-        val parent = app.thread.takeIf { restoredSend == null }
+        val parent = navigation.thread.takeIf { restoredSend == null }
         val quoted = quoteDraft.takeIf { homePost }
         val visibility = postVisibility
         val federationPreference = federatePost
@@ -2517,7 +2968,7 @@ internal class ConnectedScreenState(
             val channelRows = syncedChannels ?: app.repo.channels.rows.value
             val channels = homePostChannels(
                 channelRows, syncedMembers ?: app.repo.members.rows.value,
-                app.config.userId, app.config.isAdmin,
+                app.config.userId, app.canAdminister,
             )
             if (postChannelPending(channels, syncedChannels != null && syncedMembers != null)) return null
             postChannelId?.takeIf { selected -> visibility != "followers" && channels.any { it.id == selected } }
@@ -2563,9 +3014,14 @@ internal class ConnectedScreenState(
         val entry = preview.copy(
             delivery = EntryDelivery.Sending, editable = false, canReact = false, canRepost = false,
             media = preview.media.map { it.copy(localImage = localImages[it.key]) },
-            quote = quoted?.let {
-                TimelineQuote("", it.id, it.author, it.body, it.media, it.emoji, avatar = it.avatar,
-                    local = true, handle = it.postHeader?.handle, authorEmojis = it.postHeader?.authorEmojis.orEmpty())
+            quote = quoted?.let { original ->
+                val header = original.postHeader
+                val username = original.postAuthor?.text("user_name").orEmpty().ifBlank { header?.handle.orEmpty() }
+                val authority = if (header?.remoteServer == true) original.authorId else app.config.apiBaseUrl
+                TimelineQuote("", original.id, original.author, original.body, original.media, original.emoji,
+                    avatar = original.avatar, local = true, handle = quoteHandle(username, authority),
+                    authorEmojis = header?.authorEmojis.orEmpty(), dateTime = header?.dateTime.orEmpty(),
+                    remoteHost = header?.server?.takeIf { header.remoteServer })
             },
         )
         val releaseSubmission = files?.takeIf { sent.isNotEmpty() }?.retainForSubmission()
@@ -2582,7 +3038,9 @@ internal class ConnectedScreenState(
         } else null
         // 確認前に入力欄から送るときは、端末に残る下書きを引き継ぐ（ほかに頼っている送信が無ければ。[diskDraftSends]）。
         val reliesOnDiskDraft = deferred != null && restoredSend == null
+        val sentVersion = draftVersions[key]
         val takesDiskDraft = reliesOnDiskDraft && diskDraftSends[key].isNullOrEmpty()
+        fun ownsDiskDraft() = takesDiskDraft && sentVersion == platform.draftVersion(key)
         if (reliesOnDiskDraft) diskDraftSends.getOrPut(key) { mutableSetOf() }.add(id)
         // 起動中に送った本文は、起動画面での送信 ID で数えている。
         val diskDraftId = restoredSend?.id ?: id
@@ -2608,17 +3066,19 @@ internal class ConnectedScreenState(
             // 下書きを消すのと送信待ちの本文を残すのは 1 回で書く（途中で終了しても本文を失わず、両方にも残らない）。
             putDraft(key, InputState(lastSend = id), persist = false)
             // 送信の順番を待つ間は、まだ何も送っていないので、通常の送信待ちとして残す（終了しても下書きに戻せる）。
-            platform.moveDraftToPendingSend(key, id, pendingRecord)
+            platform.moveDraftToPendingSend(key, id, pendingRecord, sentVersion)
+            draftVersions[key] = platform.draftVersion(key)
         } else {
             putDraft(key, InputState(lastSend = id))
             // 確認前は本文を端末に書かないが、端末に残る下書きと同じ本文を送るなら、その下書きに送信 ID を付けておく（応答の前に
             // 終了しても、再起動後に変えずに送り直せば同じ ID で送るので、届いていても二重にならない）。新しい本文は書かない。
-            if (takesDiskDraft && attachmentIds.isEmpty() && platform.readDraft(key) == text) {
+            if (ownsDiskDraft() && attachmentIds.isEmpty() && platform.readDraft(key) == text) {
                 platform.writeRecoveredSend(key, RecoveredSend(id, text, emptyList(), emptySet()).json())
                 wroteRecoveredId = true
             }
         }
         val lock = sendLocks.getOrPut(destination) { Mutex() }
+        platform.sendingIds.update { it + id }
         return app.scope.launch {
             var serverAccepted = false
             // 登録済みスラッシュコマンドの API を呼んだあと（404 で通常の投稿へ切り替えるまで）。ここで失敗すると、実行されたかが分からない。
@@ -2667,6 +3127,7 @@ internal class ConnectedScreenState(
                         writeHomePreference(app, postSettingsKey, saved.toString())
                         home.refresh(retain = true)
                     } else check(app.send(channelId, text, parent,
+                        onParentResolved = { from, to -> if (navigation.thread == from) navigation.thread = to },
                         attachmentIds = uploaded.filter { it["encrypted"] == null }.map { it.text("id") },
                         sensitiveAttachmentIds = sent.zip(uploaded).filter { (draft, upload) -> draft.sensitive && upload["encrypted"] == null }
                             .map { (_, upload) -> upload.text("id") },
@@ -2685,7 +3146,7 @@ internal class ConnectedScreenState(
                             // ほかの送信待ち（送り直して失敗した別の投稿など）は消さない。
                             if (deferred != null && !deferred.written) {
                                 val held = setOfNotNull(heldSource(key, source))
-                                val (removed, durable) = platform.clearDraftDurably(key, held, draft = takesDiskDraft)
+                                val (removed, durable) = platform.clearDraftDurably(key, held, draft = ownsDiskDraft())
                                 if (!durable) {
                                     // 書けなかった。メモリ上の値を戻す（あとの書き込みで、消したつもりの状態を端末に書かない）。待つ間に
                                     // DM・暗号化と分かって消したチャンネルには、平文を書き戻さない。平文と確認した（確認の書き込みが
@@ -2723,7 +3184,7 @@ internal class ConnectedScreenState(
                 if (deferred != null && !deferred.written && restoredSend == null) {
                     val consumed = setOfNotNull(heldSource(key, source))
                     heldPendingSends.keys.removeAll(consumed)
-                    platform.clearSentDraft(key, consumed, draft = takesDiskDraft)
+                    platform.clearSentDraft(key, consumed, draft = ownsDiskDraft())
                 }
                 forgetDeferred()
                 releaseDiskDraft(key, diskDraftId)
@@ -2737,7 +3198,7 @@ internal class ConnectedScreenState(
                         try { loadThread(parent) }
                         catch (cancelled: CancellationException) { throw cancelled }
                         catch (_: Exception) { }
-                        joinedThreads.refresh()
+                        app.refreshJoinedThreads()
                     }
                 }
             } catch (cancelled: CancellationException) { throw cancelled }
@@ -2786,7 +3247,7 @@ internal class ConnectedScreenState(
                 releaseSubmission?.invoke()
                 if (outgoing.none { it.destination == destination && it.entry.delivery == EntryDelivery.Sending }) sendLocks.remove(destination)
             }
-        }
+        }.also { job -> job.invokeOnCompletion { platform.sendingIds.update { it - id } } }
     }
 
     private fun inputTool(tool: InputTool, screen: AndroidScreen, channel: Row?, key: String, rows: List<Row>) {
@@ -2885,7 +3346,9 @@ internal class ConnectedScreenState(
     /** 本文のリンクと埋め込みカードから、アプリ内でチャンネル・メッセージへ移動する。 */
     fun openChannelLink(target: ChannelLinkTarget, parentId: String?) {
         overlay = null
-        app.openChannelLink(target, parentId)
+        val next = parentId ?: target.threadId
+        if (navigation.channelId == target.channelId) navigation.thread = next
+        navigation.navigate(channelLinkDestination(target, next, kotlin.time.Clock.System.now().toEpochMilliseconds()))
     }
 
     fun replyOptions(id: String): HomeReplyOptions? {
@@ -2897,9 +3360,34 @@ internal class ConnectedScreenState(
     }
 
     private fun updateSavedPost(id: String, update: (FeedOrigin.Post) -> FeedOrigin.Post) {
-        for (index in feedBackStack.indices) {
-            val saved = feedBackStack[index]
-            if (saved is FeedOrigin.Post && saved.id == id) feedBackStack[index] = update(saved)
+        updateFeedHistory { saved ->
+            if (saved is FeedOrigin.Post && saved.id == id) update(saved) else saved
+        }
+    }
+
+    private fun updateFeedHistory(transform: (FeedOrigin) -> FeedOrigin?) {
+        val updated = feedBackStack.mapNotNull(transform)
+        feedBackStack.clear()
+        feedBackStack.addAll(updated)
+        navigation.updateSavedFeeds(transform)
+    }
+
+    fun openHashtag(id: String) {
+        // リンク先で別の投稿を開くと、その画面の履歴が始まる。元の投稿とその前の履歴を一緒に退避する。
+        val feed = if (overlay == "post" || overlay == "profile") {
+            rememberFeedOrigin(overlay)
+            feedBackStack.toList().also { feedBackStack.clear() }
+        } else emptyList()
+        navigation.openHashtag(id, overlay, feed)
+        overlay = null
+    }
+
+    fun backInHistory() = navigation.back { origin ->
+        if (origin.feed.isEmpty()) overlay = origin.overlay
+        else {
+            feedBackStack.clear()
+            feedBackStack.addAll(origin.feed)
+            restoreFeedOrigin()
         }
     }
 
@@ -2951,7 +3439,10 @@ internal class ConnectedScreenState(
         }
         val known = sequenceOf(postDetail, profileTimeline?.posts.orEmpty(), home.posts).flatten()
             .map { it.nested("post").ifEmpty { it } }
-            .flatMap { sequenceOf(it, it.nested("parent"), it.nested("quote").nested("post")) }
+            .flatMap { post ->
+                val parent = post.nested("parent")
+                sequenceOf(post, parent, post.nested("quote").nested("post"), parent.nested("quote").nested("post"))
+            }
             .firstOrNull { it.text("id") == id }
         rememberFeedOrigin(source)
         setProfileTimeline(null)
@@ -3006,6 +3497,7 @@ internal class ConnectedScreenState(
     }
 
     fun close() {
+        waitingForSends?.cancel()
         flushRetry.cancel()
         home.close()
         profileTimeline?.close()
@@ -3063,9 +3555,9 @@ internal fun homePostChannels(
     val joined = memberships.filter { it.text("user_id") == userId }.mapTo(mutableSetOf()) { it.text("channel_id") }
     return channels.asSequence()
         .filter {
-            it.text("id") in joined && !it.flag("is_private") && !it.flag("is_dm") &&
+            it.text("id") in joined && !it.flag("is_private") && !it.isDmChannel() &&
                 !it.present("archive_at") && !it.present("deleted_at") &&
-                (it.text("posting_policy") != "managers" || canManage(it, userId, isAdmin))
+                it.allowsPosting(userId, isAdmin)
         }
         .map { SelectionItem(it.text("id"), it.text("channel_name")) }
         .sortedBy { it.title }

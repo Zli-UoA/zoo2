@@ -42,7 +42,7 @@ async fn run() -> anyhow::Result<()> {
         .unwrap_or_else(|_| "8084".into())
         .parse::<std::num::NonZeroU16>()?;
     let listener = tokio::net::TcpListener::bind((host.as_str(), port.get())).await?;
-    let db = backend::db::init_db(&url).await?;
+    let db = backend::db::init_worker_db(&url, "zoo-notify-worker").await?;
     #[cfg(unix)]
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     #[cfg(unix)]

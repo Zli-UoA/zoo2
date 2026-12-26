@@ -1,5 +1,6 @@
 package zoo.android
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -18,7 +19,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -54,22 +54,29 @@ internal fun cancelledKey(code: String, byUs: Boolean): String = when (code) {
  * 終わった検証は、閉じるまで結果を出す。
  */
 @Composable
-internal fun VerificationHost(session: Session, platform: AndroidPlatform) {
+internal fun VerificationHost(session: Session, platform: AndroidPlatform, entry: SasEntry) {
     val controller = platform.e2ee?.sas ?: return
-    val entries by controller.entries.collectAsState()
-    val entry = entries.firstOrNull() ?: return
     val scope = rememberCoroutineScope()
     val users by session.repo.users.rows.collectAsState()
     val name = users.firstOrNull { it.text("id") == entry.view.theirUserId }?.let(::author)?.ifBlank { null }
         ?: entry.view.theirUserId
     AndroidShellColors(platform) { colors ->
-        Dialog(
-            onDismissRequest = {},
-            properties = DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false, usePlatformDefaultWidth = false),
-        ) {
-            VerificationContent(entry, name, colors, session::t, controller, scope, platform)
+        VerificationDialog(colors) {
+            VerificationContent(entry, name, colors, session::t, controller, scope)
         }
     }
+}
+
+@Composable
+internal fun VerificationDialog(colors: AndroidColors, content: @Composable () -> Unit) {
+    // ダイアログの表示中は、Activity に届いた戻る操作でも背後の画面を閉じない。
+    BackHandler {}
+    ZooDialogSurface(
+        colors,
+        onDismissRequest = {},
+        properties = DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false, usePlatformDefaultWidth = false),
+        content = content,
+    )
 }
 
 @Composable
@@ -85,11 +92,10 @@ internal fun VerificationContent(
     t: (String, Array<out Pair<String, String>>) -> String,
     controller: SasController?,
     scope: CoroutineScope,
-    platform: AndroidPlatform?,
 ) {
     val view = entry.view
     val txn = view.transactionId
-    fun tr(key: String) = t(key, arrayOf("name" to name))
+    fun tr(key: String) = t(key, arrayOf("name" to name, "section" to t("settings.security", emptyArray())))
     fun run(block: suspend SasController.() -> Unit) {
         val target = controller ?: return
         scope.launch {
@@ -99,15 +105,16 @@ internal fun VerificationContent(
     /** 押したときに再認証を始める（Web と同じく、押した操作の中でログインの画面を開く）。 */
     // 再認証の取り消しや時間切れは値（null）にする。例外のまま返すと、親のスコープまで取り消され、ダイアログの
     // ボタンが効かなくなるため。
+    val authenticator = LocalActivityActions.current?.reauth
     fun reauth() = scope.async {
-        try { platform?.reauthenticate?.invoke() } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { null }
+        try { authenticator?.reauthenticate() } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { null }
     }
     var scanning by remember(txn) { mutableStateOf(false) }
     var camera by remember(txn) { mutableStateOf<CameraState?>(null) }
     var otherCode by remember(txn) { mutableStateOf(false) }
     val enabled = !entry.busy
     Column(
-        Modifier.fillMaxWidth().padding(16.dp).background(colors.background).padding(20.dp)
+        Modifier.fillMaxWidth().padding(PopupDesign.inset)
             .verticalScroll(rememberScrollState()).testTag("verification-$txn"),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {

@@ -1,0 +1,212 @@
+package zoo.android
+
+import android.content.ComponentName
+import android.content.IntentFilter
+import android.content.Intent
+import android.net.Uri
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.mock.MockEngine
+import kotlin.test.Test
+import kotlin.test.assertFalse
+import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.runTest
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import zoo.Repository
+import zoo.Session
+import zoo.android.phone.AndroidPhoneHost
+import zoo.android.ui.NavigationTabs
+import zoo.android.ui.TopPage
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
+class MainActivityAppLinkTest {
+    private val server = "https://zoo.example"
+    private fun view(url: String) = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+
+    @Test fun migratingDisabledHomeKeepsTheTabOrderAndAllowsShowingHomeAgain() {
+        val controller = Robolectric.buildActivity(android.app.Activity::class.java).setup()
+        val activity = controller.get()
+        val prefs = activity.getSharedPreferences("preferences", 0)
+        val http = HttpClient(MockEngine { awaitCancellation() })
+        try {
+            prefs.edit()
+                .putBoolean("zoo.home.visible", false)
+                .putString("navigation-order", "Search,Home,Channels")
+                .putStringSet("navigation-hidden", setOf("Search"))
+                .putString("navigation-start", "Home")
+                .commit()
+            val platform = testAndroidPlatform(activity, http, zoo.Config(server, "/api/shapes", "me", false))
+            val migrated = prefs.navigationTabs()
+            assertEquals(listOf(TopPage.Search, TopPage.Home, TopPage.Channels), migrated.order.take(3))
+            assertEquals(setOf(TopPage.Search, TopPage.Home), migrated.hidden)
+            assertEquals(TopPage.Channels, migrated.start)
+            assertEquals(TopPage.Home, migrated.shortcut("open-tab:Home"))
+            assertTrue(platform.env.homeVisible)
+            assertFalse(prefs.contains("zoo.home.visible"))
+
+            platform.saveTabs(migrated.toggle(TopPage.Home))
+            val restored = prefs.navigationTabs()
+            assertEquals(migrated.order, restored.order)
+            assertEquals(setOf(TopPage.Search), restored.hidden)
+            assertEquals(TopPage.Channels, restored.initial())
+        } finally {
+            http.close()
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test fun invalidPreferenceTypesDoNotDiscardValidTabOrder() {
+        val prefs = org.robolectric.RuntimeEnvironment.getApplication().getSharedPreferences("preferences", 0)
+        prefs.edit().putString("navigation-order", "Search,Channels,Home")
+            .putString("navigation-hidden", "Bubble").putString("navigation-start", "Removed").commit()
+        assertEquals(TopPage.Search, prefs.navigationTabs().initial())
+        prefs.edit().remove("navigation-start").commit()
+        assertEquals(TopPage.Home, prefs.navigationTabs().initial())
+        prefs.edit().putInt("navigation-order", 1).putBoolean("navigation-start", true)
+            .putStringSet("navigation-hidden", setOf("Home")).commit()
+        assertEquals(TopPage.Channels, prefs.navigationTabs().initial())
+    }
+
+    @Test fun newerNavigationCancelsTheWaitingDirectShare() = runTest {
+        val controller = Robolectric.buildActivity(MainActivity::class.java).create()
+        val activity = controller.get()
+        val store = PushBinding(activity)
+        val binding = store.bind(server, "me")
+        val target = ConversationTarget(binding, java.util.UUID.randomUUID().toString())
+        store.syncConversations(binding, mapOf(target.channel to ConversationKind.Channel))
+        for (next in listOf(view("$server/home/posts/42"), Intent("zoo.notification.OPEN"), Intent(AndroidPushRegistration.OPEN_ACTION))) {
+            controller.newIntent(Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_TEXT, "共有")
+                .putExtra(Intent.EXTRA_SHORTCUT_ID, target.id))
+            val share = assertNotNull(activity.shared)
+            val waiting = launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                share.openDirect { awaitCancellation() }
+            }
+            controller.newIntent(next)
+            assertNull(activity.shared)
+            kotlin.test.assertTrue(waiting.isCancelled)
+
+            controller.newIntent(Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_TEXT, "選び直す")
+                .putExtra(Intent.EXTRA_SHORTCUT_ID, target.id))
+            val retry = assertNotNull(activity.shared)
+            retry.openDirect { /* Verification ended without consuming the share. */ }
+            controller.newIntent(next)
+            assertEquals(retry, activity.shared)
+        }
+        controller.destroy()
+    }
+
+    @Test fun restorationSkipsConsumedSharesButAcceptsANewShareWithTheSameText() {
+        val send = Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_TEXT, "共有")
+        val first = Robolectric.buildActivity(MainActivity::class.java, Intent(send)).create()
+        assertNotNull(first.get().shared)
+        first.get().finishShare()
+        val saved = android.os.Bundle()
+        first.saveInstanceState(saved).destroy()
+        val restored = Robolectric.buildActivity(MainActivity::class.java, Intent(send)).create(saved)
+        assertNull(restored.get().shared)
+        restored.newIntent(Intent(send))
+        assertEquals("共有", restored.get().shared?.text)
+        restored.destroy()
+    }
+
+    @Test
+    fun coldStartWaitsForLoginAndNewIntentOpensReplyOverThePreviousPost() = runTest {
+        val controller = Robolectric.buildActivity(MainActivity::class.java, view("$server/home/posts/42")).create()
+        val activity = controller.get()
+        assertNull(activity.takeContentLink(null))
+        val http = HttpClient(MockEngine { awaitCancellation() })
+        val config = zoo.Config(server, "/api/shapes", "me", false)
+        val platform = testAndroidPlatform(activity, http, config)
+        val session = Session(Repository(config, platform, http, backgroundScope, synchronize = false), backgroundScope, platform.env)
+        val phone = AndroidPhoneHost(activity, session, http) {}
+        platform.saveTabs(NavigationTabs(start = TopPage.Bubble, hidden = setOf(TopPage.Home, TopPage.Channels)))
+        val saved = activity.getSharedPreferences("preferences", 0).navigationTabs()
+        assertEquals(platform.tabs, saved)
+        val navigation = NavigationHistory(saved.initial().path())
+        val state = ConnectedScreenState(session, platform, phone.controller, navigation = navigation)
+        try {
+            val zap = ZapPresentation()
+            zap.open()
+            state.openContentLink(assertNotNull(activity.takeContentLink(server)), zap)
+            assertFalse(zap.visible)
+            assertEquals("post", state.overlay)
+            assertEquals("42", state.openedPostId)
+            val parent = "019503a2-2290-701b-bf20-1a3338885566"
+            val reply = "019503a2-2290-701b-bf20-1a3338885577"
+            controller.newIntent(view("$server/channels/general?thread=$parent&message=%7B$reply%7D"))
+            zap.open(ZapLaunchLink("019503a2-2290-701b-bf20-1a3338885511", null))
+            state.openContentLink(assertNotNull(activity.takeContentLink(server)), zap)
+            assertFalse(zap.visible)
+            assertNull(zap.launch)
+            assertNull(state.overlay)
+            assertEquals("general", state.navigation.channelId)
+            assertEquals(parent, state.navigation.thread)
+            assertEquals("{$reply}", focusMessageId(state.navigation.current.path))
+            assertNull(activity.takeContentLink(server))
+        } finally {
+            state.close()
+            phone.close()
+            http.close()
+            controller.destroy()
+        }
+    }
+
+    @Test
+    fun browserFallbackPreservesTheUrlWithoutChangingWorkspaceOrReplaying() = runTest {
+        val controller = Robolectric.buildActivity(MainActivity::class.java).create()
+        val activity = controller.get()
+        val browser = ComponentName("example.browser", "example.browser.Main")
+        val packages = shadowOf(activity.packageManager)
+        packages.addActivityIfNotPresent(browser)
+        packages.addIntentFilterForActivity(browser, IntentFilter(Intent.ACTION_VIEW).apply {
+            addCategory(Intent.CATEGORY_BROWSABLE)
+            addCategory(Intent.CATEGORY_DEFAULT)
+            addDataScheme("https")
+        })
+        val host = works.zli.zoo.BuildConfig.REAUTH_HOST
+        val http = HttpClient(MockEngine { awaitCancellation() })
+        try {
+            val config = zoo.Config("https://$host", "/api/shapes", "me", false)
+            val platform = testAndroidPlatform(activity, http, config)
+            platform.action("open:/home/posts/42")
+            val opened = assertNotNull(shadowOf(activity).nextStartedActivity)
+            assertEquals(browser.packageName, opened.`package`)
+            assertEquals("https://$host/home/posts/42", opened.dataString)
+
+            val note = "https://$host/channels/general?notes=active&note=n-42"
+            val session = Session(Repository(config, platform, http, backgroundScope, synchronize = false), backgroundScope, platform.env)
+            val phone = AndroidPhoneHost(activity, session, http) {}
+            val state = ConnectedScreenState(session, platform, phone.controller)
+            try {
+                fun assertBrowser(url: String) {
+                    controller.newIntent(view(url))
+                    state.openContentLink(assertNotNull(activity.takeContentLink(config.apiBaseUrl)), ZapPresentation())
+                    val external = assertNotNull(shadowOf(activity).nextStartedActivity)
+                    assertEquals(browser.packageName, external.`package`)
+                    assertEquals(url, external.dataString)
+                    assertNull(activity.takeContentLink(server))
+                    assertNull(state.overlay)
+                    assertNull(state.navigation.channelId)
+                }
+                assertBrowser(note)
+                assertBrowser("$server/channels/general?utm_source=x")
+                assertBrowser("https://$host:8443/home/posts/42")
+            } finally {
+                state.close()
+                phone.close()
+            }
+        } finally {
+            http.close()
+            controller.destroy()
+        }
+    }
+}

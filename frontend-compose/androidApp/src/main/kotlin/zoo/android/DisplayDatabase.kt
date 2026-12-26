@@ -1,0 +1,248 @@
+package zoo.android
+
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteOpenHelper
+import java.io.File
+import java.util.UUID
+
+internal const val DISPLAY_BUDGET = 64L * 1024 * 1024
+
+/** One handle per login. Never let an old writer acquire the replacement handle. */
+internal class DisplayDatabase private constructor(
+    context: Context,
+    internal val file: File,
+    private val legacy: File,
+    private val budget: Long,
+    private val trace: ((String, Array<out Any?>) -> Unit)?,
+) {
+    companion object {
+        private val active = mutableMapOf<File, DisplayDatabase>()
+
+        @Synchronized fun open(
+            context: Context, account: ShareAccount, workspace: String = "/api/workspace",
+            budget: Long = DISPLAY_BUDGET,
+            trace: ((String, Array<out Any?>) -> Unit)? = null,
+        ): DisplayDatabase {
+            val key = listOf(account.server, workspace, account.userId).joinToString("") { "${it.length}:$it" }
+            val path = context.noBackupFilesDir.resolve("display/${AttachmentImageDiskCache.digest(key)}.db")
+            return active.getOrPut(path) {
+                DisplayDatabase(context.applicationContext, path,
+                    accountCacheDirectory(context, account.server, account.userId), budget, trace)
+            }
+        }
+    }
+
+    val viewing = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val login = UUID.randomUUID().toString()
+    private val pending = File("$file.purge")
+    @Volatile private var closed = false
+    private val helper = object : SQLiteOpenHelper(context, file.absolutePath, null, 1) {
+        override fun onConfigure(db: SQLiteDatabase) {
+            db.setForeignKeyConstraintsEnabled(true)
+        }
+
+        override fun onCreate(db: SQLiteDatabase) {
+            db.execSQL("CREATE TABLE kv_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+            db.execSQL("INSERT INTO kv_meta VALUES ('schema_version',1),('bytes',0),('committed_version',0),('clock',0)")
+            db.execSQL("CREATE TABLE invalidation_marks (target TEXT PRIMARY KEY, target_generation INTEGER NOT NULL, blocked INTEGER NOT NULL)")
+            db.execSQL("CREATE INDEX blocked_targets ON invalidation_marks(blocked,target)")
+            db.execSQL("""CREATE TABLE windows (
+                id TEXT PRIMARY KEY, scope TEXT NOT NULL, parent TEXT,
+                first_created_at TEXT, first_id TEXT, last_created_at TEXT, last_id TEXT,
+                has_older INTEGER, has_newer INTEGER, anchor_id TEXT, anchor_px INTEGER, follow_tail INTEGER,
+                committed_version INTEGER NOT NULL, bytes INTEGER NOT NULL, accessed INTEGER NOT NULL, protected INTEGER NOT NULL)""")
+            db.execSQL("CREATE INDEX lru ON windows(protected, accessed, id)")
+            db.execSQL("""CREATE TABLE entities (
+                id TEXT REFERENCES windows(id) ON DELETE CASCADE, part INTEGER, type TEXT NOT NULL,
+                body BLOB NOT NULL, bytes INTEGER NOT NULL, updated INTEGER NOT NULL, accessed INTEGER NOT NULL,
+                login_generation TEXT NOT NULL, target_generation INTEGER NOT NULL, PRIMARY KEY(id,part))""")
+            db.execSQL("""CREATE TABLE window_members (
+                window_id TEXT REFERENCES windows(id) ON DELETE CASCADE, position INTEGER,
+                entity_id TEXT NOT NULL, PRIMARY KEY(window_id,position))""")
+            db.execSQL("CREATE INDEX reverse_members ON window_members(entity_id,window_id)")
+            db.execSQL("""CREATE TABLE dependencies (
+                window_id TEXT REFERENCES windows(id) ON DELETE CASCADE, target TEXT,
+                PRIMARY KEY(window_id,target))""")
+            db.execSQL("CREATE INDEX reverse_targets ON dependencies(target,window_id)")
+        }
+
+        override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+            error("Unsupported display schema $oldVersion")
+        }
+
+        override fun onOpen(db: SQLiteDatabase) {
+            db.execSQL("INSERT OR REPLACE INTO kv_meta VALUES ('login_generation',?)", arrayOf<Any?>(login))
+            // A viewer pin belongs only to the previous process.
+            db.execSQL("UPDATE windows SET protected=0 WHERE protected=2")
+        }
+    }
+
+    private fun purge(): Boolean {
+        val legacyRemoved = !legacy.exists() || legacy.deleteRecursively()
+        SQLiteDatabase.deleteDatabase(file)
+        val dbRemoved = listOf("", "-shm", "-wal", "-journal").none { File("$file$it").exists() }
+        return legacyRemoved && dbRemoved && (!pending.exists() || pending.delete())
+    }
+
+    fun stopWrites() { closed = true }
+
+    fun close(erase: Boolean) = synchronized(Companion) {
+        if (active[file] !== this) return@synchronized
+        closed = true
+        synchronized(this) {
+            active.remove(file)
+            helper.close()
+            if (erase) {
+                file.parentFile!!.mkdirs()
+                runCatching { pending.createNewFile() }
+                purge() // The marker gates all subsequent opens until deletion succeeds.
+            }
+        }
+    }
+
+    @Synchronized fun <T> transaction(block: Tx.() -> T): T? {
+        if (closed) return null
+        file.parentFile!!.mkdirs()
+        if (pending.exists() && !purge()) return null
+        val db = helper.writableDatabase
+        db.beginTransaction()
+        try {
+            val tx = Tx(db)
+            if (tx.meta("login_generation") != login) return null
+            val result = tx.block()
+            if (closed || !tx.trim()) return null
+            db.setTransactionSuccessful()
+            return result
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    inner class Tx(private val db: SQLiteDatabase) {
+        private fun execute(sql: String, args: Array<out Any?>) {
+            trace?.invoke(sql, args)
+            db.execSQL(sql, args)
+        }
+
+        private fun query(sql: String, args: Array<out String>): android.database.Cursor {
+            trace?.invoke(sql, args)
+            return db.rawQuery(sql, args)
+        }
+
+        private fun scalar(sql: String, vararg args: String): String? =
+            query(sql, args).use { if (it.moveToFirst()) it.getString(0) else null }
+
+        fun meta(key: String) = scalar("SELECT value FROM kv_meta WHERE key=?", key)
+        fun set(key: String, value: String) =
+            execute("INSERT OR REPLACE INTO kv_meta VALUES (?,?)", arrayOf(key, value))
+
+        private fun mark(key: String) = set("m:$key", "1")
+        private fun increment(key: String, delta: Long = 1): Long {
+            execute("UPDATE kv_meta SET value=value+? WHERE key=?", arrayOf<Any?>(delta, key))
+            return meta(key)!!.toLong()
+        }
+
+        private fun references(sql: String, arg: String) = buildSet {
+            query(sql, arrayOf(arg)).use { while (it.moveToNext()) add(it.getString(0)) }
+        }
+
+        fun referringTo(id: String) = references(
+            "SELECT window_id FROM window_members WHERE entity_id=?", id)
+
+        fun blockedTargets(ids: Collection<String>): Set<String> = buildSet {
+            // Stay within the parameter limit on API 26 and avoid enumerating past revocations.
+            ids.distinct().chunked(400).forEach { batch ->
+                val placeholders = batch.joinToString(",") { "?" }
+                val sql = "SELECT target FROM invalidation_marks WHERE blocked=1 AND target IN ($placeholders)"
+                query(sql, batch.toTypedArray()).use {
+                    while (it.moveToNext()) add(it.getString(0))
+                }
+            }
+        }
+
+        fun generation(target: String) = scalar(
+            "SELECT target_generation FROM invalidation_marks WHERE target=?", target)?.toLong() ?: 0L
+        fun blocked(target: String) = scalar("SELECT blocked FROM invalidation_marks WHERE target=?", target) == "1"
+
+        fun invalidate(target: String, block: Boolean = true) {
+            execute("INSERT OR REPLACE INTO invalidation_marks VALUES (?,?,?)",
+                arrayOf<Any?>(target, generation(target) + 1, if (block) 1 else 0))
+            references("SELECT window_id FROM dependencies WHERE target=?", target).forEach(::delete)
+            increment("committed_version")
+        }
+
+        fun delete(id: String) {
+            mark(id)
+            val size = scalar("SELECT bytes FROM windows WHERE id=?", id)?.toLong() ?: return
+            execute("DELETE FROM windows WHERE id=?", arrayOf<Any?>(id))
+            increment("bytes", -size)
+        }
+
+        fun protectStartup(id: String) {
+            execute("UPDATE windows SET protected=1 WHERE id=? AND protected<>1", arrayOf(id))
+        }
+
+        fun pin(id: String, visible: Boolean) {
+            execute("UPDATE windows SET protected=? WHERE id=? AND protected<>1", arrayOf<Any?>(if (visible) 2 else 0, id))
+        }
+
+        fun read(id: String): String? {
+            val size = scalar("SELECT bytes FROM windows WHERE id=?", id)?.toInt() ?: return null
+            require(size.toLong() in 0..budget)
+            val body = ByteArray(size)
+            var offset = 0
+            query("SELECT body FROM entities WHERE id=? ORDER BY part", arrayOf(id)).use {
+                while (it.moveToNext()) {
+                    val chunk = it.getBlob(0)
+                    chunk.copyInto(body, offset)
+                    offset += chunk.size
+                }
+            }
+            if (offset != size) {
+                delete(id)
+                return null
+            }
+            execute("UPDATE windows SET accessed=? WHERE id=?", arrayOf<Any?>(increment("clock"), id))
+            execute("UPDATE entities SET accessed=? WHERE id=?", arrayOf<Any?>(System.currentTimeMillis(), id))
+            return body.decodeToString()
+        }
+
+        private val version by lazy { increment("committed_version") }
+
+        fun put(window: DisplayWindow) = with(window) {
+            require(blockedTargets(targets).isEmpty())
+            val data = json.toByteArray()
+            require(data.size <= budget)
+            val pinned = scalar("SELECT protected FROM windows WHERE id=?", id) == "2"
+            delete(id)
+            execute("INSERT INTO windows VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", arrayOf<Any?>(
+                id, scope, parent, first?.first, first?.second, last?.first, last?.second,
+                hasOlder, hasNewer, anchor, pixels, followTail, version, data.size, increment("clock"),
+                if (startup) 1 else if (visible || pinned) 2 else 0))
+            val now = System.currentTimeMillis()
+            val epoch = targets.singleOrNull()?.let(::generation) ?: version
+            // Keep each CursorWindow row below the platform limit even for large Shape snapshots.
+            val chunkSize = 256 * 1024
+            for (start in data.indices step chunkSize) {
+                val chunk = data.copyOfRange(start, minOf(start + chunkSize, data.size))
+                execute("INSERT INTO entities VALUES (?,?,?,?,?,?,?,?,?)",
+                    arrayOf<Any?>(id, start / chunkSize, scope, chunk, chunk.size, now, now, login, epoch))
+            }
+            members.forEachIndexed { index, member ->
+                execute("INSERT INTO window_members VALUES (?,?,?)", arrayOf<Any?>(id, index, member))
+            }
+            targets.forEach { execute("INSERT INTO dependencies VALUES (?,?)", arrayOf<Any?>(id, it)) }
+            increment("bytes", data.size.toLong())
+            Unit
+        }
+
+        fun trim(): Boolean {
+            while (meta("bytes")!!.toLong() > budget) {
+                val victim = scalar("SELECT id FROM windows WHERE protected=0 ORDER BY accessed,id LIMIT 1") ?: return false
+                delete(victim)
+            }
+            return true
+        }
+    }
+}

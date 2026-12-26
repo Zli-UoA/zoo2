@@ -72,6 +72,7 @@ Compose for Android に廃止予定はなく、開発・検証・配布を継続
 | ドキュメント | 内容 |
 | --- | --- |
 | [Android 版](docs/android.md) | Compose Multiplatform を使う Android 版のビルド・認証設定・配布 |
+| [Web・Android の設定画面](docs/settings.md) | 設定の分類、適用範囲の表示、現行画面からの移行先 |
 | [Android のデザイン規則](docs/android-design.md) | Android 画面・Compose 部品の設計基準と数値定義 |
 | [デスクトップ版（Tauri）の設計](docs/desktop-tauri.md) | Tauri v2 クライアントの構成と動作仕様 |
 | [PWA とプッシュ通知](docs/pwa-and-push.md) | PWA のインストールとプッシュ通知の設定・動作 |

@@ -11,6 +11,7 @@ import {
   ArrowLeftIcon,
   BellIcon,
   DownloadIcon,
+  HomeIcon,
   LanguagesIcon,
   LogOutIcon,
   PaletteIcon,
@@ -20,7 +21,7 @@ import {
 import { Switch } from "../ui/switch";
 import { Tabs } from "@base-ui/react/tabs";
 import { useLiveQuery } from "@tanstack/react-db";
-import { useNavigate, useRouterState } from "@tanstack/react-router";
+import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 import { SearchEngineSelect } from "../preferences/SearchEngineSelect";
 import { LanguageToggle } from "../i18n/LanguageToggle";
@@ -30,7 +31,8 @@ import {
   subscribeMunhwaoFilterPreference,
 } from "../../lib/i18n/munhwaoFilterPreference";
 import { ModeToggle } from "../theme/ModeToggle";
-import { PwaControls } from "../pwa/PwaControls";
+import { setHomeVisible, useHomeVisible } from "../../lib/homeVisibility";
+import { PwaControls, PwaInstallButton } from "../pwa/PwaControls";
 import { isDesktopSession } from "../../lib/desktop";
 import { DesktopNotificationSelect } from "../desktop/DesktopNotificationSelect";
 import { DesktopDownloadSettings } from "../desktop/DesktopDownloadSettings";
@@ -48,7 +50,13 @@ import { SlackLinkPanel } from "./SlackLinkPanel";
 import { LabsPanel } from "./LabsPanel";
 import { useCurrentUser } from "../../hooks/useCurrentUser";
 import { useMyChannelMemberships } from "../../hooks/useRealtime";
-import { normalizeSettingsSearch, type SettingsTab } from "./settingsSearch";
+import {
+  normalizeSettingsSearch,
+  SETTINGS_GROUPS,
+  SETTINGS_SECTIONS,
+  type SettingsAnchor,
+  type SettingsTab,
+} from "./settingsSearch";
 import { Button } from "../ui/button";
 import { Select } from "../ui/select";
 import { SettingRow, panelTabClassName } from "../ui/control-panel";
@@ -57,8 +65,10 @@ import { joinUrl } from "../../lib/config";
 import { ConfirmActionDialog } from "../ui/confirm-action-dialog";
 import { PaneHeader } from "./PaneHeader";
 import { LogoutButton } from "../auth/LogoutSetting";
-
-const ADMIN_TABS: readonly SettingsTab[] = ["slack-import", "integrations"];
+import { accountProfileUrl } from "../../lib/oidc/accountUrl";
+import { useAppUpdateAvailable } from "../../lib/pwa/update-available";
+import { useSip } from "../sip/SipProvider";
+import { LAB_FEATURES } from "../../lib/labs";
 
 export function ZooSettings() {
   const { t, i18n } = useTranslation();
@@ -67,6 +77,7 @@ export function ZooSettings() {
     isMunhwaoFilterEnabled,
     () => true,
   );
+  const homeVisible = useHomeVisible();
   const shell = useShell();
   const navigate = useNavigate();
   const rawSearch = useRouterState({
@@ -76,9 +87,68 @@ export function ZooSettings() {
   const search = useMemo(() => normalizeSettingsSearch(rawSearch), [rawSearch]);
   const { config } = useCollections();
   const { isAdmin, currentUserId } = useCurrentUser();
-  // 管理者向けのタブは、権限がなければ一般タブに戻す
-  const tab: SettingsTab =
-    search.tab && (isAdmin || !ADMIN_TABS.includes(search.tab)) ? search.tab : "general";
+  const sip = useSip();
+  const updateAvailable = useAppUpdateAvailable();
+  const profileUrl = config.oidc
+    ? accountProfileUrl(config.oidc.issuer, isDesktopSession() ? null : window.location.origin)
+    : null;
+  const available = (id: SettingsTab) => {
+    if (id === "account") return homeVisible || !!config.oidc;
+    if (id === "admin") return isAdmin;
+    if (id === "labs") return LAB_FEATURES.length > 0;
+    return true;
+  };
+  const unavailable =
+    (!homeVisible && (search.section === "activitypub" || search.section === "timeline")) ||
+    (!sip && (search.section === "sip" || search.section === "shared-sip"));
+  const tab = !unavailable && search.tab && available(search.tab) ? search.tab : "display";
+  const labels = {
+    account: t("settings.account"),
+    display: t("settings.display"),
+    notifications: t("notifications.title"),
+    call: t("call.settingsTab"),
+    encryption: t("settings.security"),
+    workspace: t("settings.workspace"),
+    device: t("settings.device"),
+    labs: t("labs.tab"),
+    admin: t("settings.administration"),
+  };
+  const details = {
+    audio: t("settings.audio"),
+    sip: t("sip.title"),
+    members: t("members.title"),
+    emojis: t("home.customEmojis"),
+    apps: t("apps.title"),
+    slack: t("slackLink.tab"),
+    roles: t("settings.roles"),
+    defaults: t("defaultChannels.title"),
+    topics: t("themeTopics.title"),
+    timeline: t("home.channelRule"),
+    posting: t("settings.appAdmin"),
+    "shared-sip": t("settings.sharedSip"),
+    "slack-import": t("slackImport.tab"),
+    integrations: t("integrationStatus.title"),
+  };
+  const options =
+    tab === "workspace" || tab === "admin" || tab === "call"
+      ? SETTINGS_SECTIONS[tab].filter(
+          (id) =>
+            (id !== "timeline" || homeVisible) && ((id !== "sip" && id !== "shared-sip") || sip),
+        )
+      : [];
+  const detail = options.find((id) => id === search.section) ?? options[0];
+  const select = (tab: SettingsTab, section?: SettingsAnchor) =>
+    void navigate({
+      to: "/settings",
+      search: { ...search, tab, section },
+      replace: true,
+    });
+  const local = t("settings.scopeDevice");
+  const account = t("settings.scopeAccount");
+  const workspace = t("settings.scopeWorkspace");
+  const scope = (label: string) => (
+    <p className="mb-2 text-xs font-medium text-muted-foreground">{label}</p>
+  );
   const clearSection = useCallback(
     () =>
       void navigate({
@@ -107,189 +177,253 @@ export function ZooSettings() {
       <div className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-6">
         <Tabs.Root
           value={tab}
-          onValueChange={(value) =>
-            void navigate({
-              to: "/settings",
-              search: { ...search, tab: value as SettingsTab, section: undefined },
-              replace: true,
-            })
-          }
+          onValueChange={(value) => select(value as SettingsTab)}
           className="flex w-full min-h-0 flex-col gap-4"
         >
           <Tabs.List
             data-onboarding="settings"
-            className="flex shrink-0 flex-wrap gap-1 rounded-lg bg-muted p-1"
+            className="flex flex-wrap gap-2"
             aria-label={t("settings.zooTitle")}
           >
-            <Tabs.Tab value="general" className={panelTabClassName}>
-              {t("settings.general")}
-            </Tabs.Tab>
-            <Tabs.Tab value="call" className={panelTabClassName}>
-              {t("call.settingsTab")}
-            </Tabs.Tab>
-            <Tabs.Tab value="sip" className={panelTabClassName}>
-              {t("sip.title")}
-            </Tabs.Tab>
-            <Tabs.Tab value="encryption" className={panelTabClassName}>
-              {t("e2ee.tab")}
-            </Tabs.Tab>
-            <Tabs.Tab value="activitypub" className={panelTabClassName}>
-              ActivityPub
-            </Tabs.Tab>
-            <Tabs.Tab value="emojis" className={panelTabClassName}>
-              {t("home.customEmojis")}
-            </Tabs.Tab>
-            <Tabs.Tab value="apps" className={panelTabClassName}>
-              {t("apps.title")}
-            </Tabs.Tab>
-            <Tabs.Tab value="members" className={panelTabClassName}>
-              {t("members.title")}
-            </Tabs.Tab>
-            <Tabs.Tab value="slack" className={panelTabClassName}>
-              {t("slackLink.tab")}
-            </Tabs.Tab>
-            {isAdmin ? (
-              <Tabs.Tab value="slack-import" className={panelTabClassName}>
-                {t("slackImport.tab")}
-              </Tabs.Tab>
-            ) : null}
-            {isAdmin ? (
-              <Tabs.Tab value="integrations" className={panelTabClassName}>
-                {t("integrationStatus.title")}
-              </Tabs.Tab>
-            ) : null}
-            <Tabs.Tab value="labs" className={panelTabClassName}>
-              {t("labs.tab")}
-            </Tabs.Tab>
+            {SETTINGS_GROUPS.map((group) => {
+              const ids = group.tabs.filter(available);
+              const label =
+                group.id === "personal"
+                  ? t("settings.personal")
+                  : group.id === "services"
+                    ? t("settings.services")
+                    : "";
+              return ids.length ? (
+                <div
+                  key={group.id}
+                  className="flex flex-wrap items-center gap-1 rounded-lg bg-muted p-1"
+                >
+                  {label ? (
+                    <span className="px-2 text-xs font-semibold text-muted-foreground">
+                      {label}
+                    </span>
+                  ) : null}
+                  {ids.map((id) => (
+                    <Tabs.Tab key={id} value={id} className={panelTabClassName}>
+                      {labels[id]}
+                    </Tabs.Tab>
+                  ))}
+                </div>
+              ) : null;
+            })}
           </Tabs.List>
-          <Tabs.Panel value="general" keepMounted className="min-h-0 data-[hidden]:hidden">
-            <h2 className="sr-only">{t("settings.general")}</h2>
-            <div className="divide-y rounded-lg border">
-              <SettingRow icon={<PaletteIcon />} label={t("theme.title")}>
-                <ModeToggle />
-              </SettingRow>
-              <SettingRow icon={<LanguagesIcon />} label={t("language.title")}>
-                <LanguageToggle presentation="select" />
-              </SettingRow>
-              {i18n.language === "ko-KP" ? (
-                <SettingRow
-                  icon={<LanguagesIcon />}
-                  label={t("munhwaoFilter.settingLabel")}
-                  description={t("munhwaoFilter.settingDescription")}
-                >
-                  <Switch
-                    checked={munhwaoFilterEnabled}
-                    aria-label={t("munhwaoFilter.settingLabel")}
-                    onCheckedChange={setMunhwaoFilterEnabled}
-                  />
-                </SettingRow>
-              ) : null}
-              <SettingRow icon={<SearchIcon />} label={t("search.engine")}>
-                <SearchEngineSelect />
-              </SettingRow>
-              {isDesktopSession() ? (
-                // デスクトップ版では Web Push を使わず、アプリが OS の通知を出す (lib/desktop.ts)。
-                <SettingRow
-                  icon={<BellIcon />}
-                  label={t("pwa.desktopTitle")}
-                  description={`${t("pwa.desktopDescription")} ${t("notifications.settingsDefault")}`}
-                >
-                  <DesktopNotificationSelect />
-                </SettingRow>
-              ) : (
-                <SettingRow
-                  icon={<BellIcon />}
-                  label={t("pwa.title")}
-                  description={t("notifications.settingsDefault")}
-                >
-                  <PwaControls presentation="select" />
-                </SettingRow>
-              )}
-              {isDesktopSession() ? (
-                // デスクトップ版は、WebView 任せにせず OS の保存ダイアログで保存する (lib/desktopDownloads.ts)。
-                <SettingRow
-                  icon={<DownloadIcon />}
-                  label={t("downloads.desktopTitle")}
-                  description={t("downloads.desktopDescription")}
-                >
-                  <DesktopDownloadSettings />
-                </SettingRow>
-              ) : null}
-            </div>
-            <ChannelNotificationGuide />
-            {config.oidc ? (
-              <div className="mt-6 overflow-hidden rounded-lg border border-destructive/50">
-                <SettingRow icon={<LogOutIcon />} label={t("auth.logout")}>
-                  <LogoutButton />
-                </SettingRow>
+          <Tabs.Panel key={tab} value={tab} className="min-h-0 space-y-4">
+            <h2 className="sr-only">{labels[tab]}</h2>
+            {tab === "account" ? (
+              <>
+                {profileUrl ? (
+                  <SettingsSection title="AuthZ" description={account}>
+                    <ExternalLink href={profileUrl}>{t("auth.profile")}</ExternalLink>
+                  </SettingsSection>
+                ) : null}
+                {homeVisible ? <ActivityPubSettings key={currentUserId} /> : null}
+                {config.oidc ? (
+                  <div className="mt-6 overflow-hidden rounded-lg border border-destructive/50">
+                    <SettingRow icon={<LogOutIcon />} label={t("auth.logout")} description={local}>
+                      <LogoutButton />
+                    </SettingRow>
+                  </div>
+                ) : null}
+              </>
+            ) : null}
+            {tab === "display" ? (
+              <div>
+                {scope(local)}
+                <div className="divide-y rounded-lg border">
+                  <SettingRow icon={<PaletteIcon />} label={t("theme.title")}>
+                    <ModeToggle />
+                  </SettingRow>
+                  <SettingRow icon={<LanguagesIcon />} label={t("language.title")}>
+                    <LanguageToggle presentation="select" />
+                  </SettingRow>
+                  {i18n.language === "ko-KP" ? (
+                    <SettingRow
+                      icon={<LanguagesIcon />}
+                      label={t("munhwaoFilter.settingLabel")}
+                      description={t("munhwaoFilter.settingDescription")}
+                    >
+                      <Switch
+                        checked={munhwaoFilterEnabled}
+                        aria-label={t("munhwaoFilter.settingLabel")}
+                        onCheckedChange={setMunhwaoFilterEnabled}
+                      />
+                    </SettingRow>
+                  ) : null}
+                  <SettingRow
+                    icon={<HomeIcon />}
+                    label={t("homeVisibility.label")}
+                    description={t("homeVisibility.description")}
+                  >
+                    <Switch
+                      checked={homeVisible}
+                      aria-label={t("homeVisibility.label")}
+                      onCheckedChange={(visible) => {
+                        if (search.tab !== tab) select(tab);
+                        setHomeVisible(visible);
+                      }}
+                    />
+                  </SettingRow>
+                </div>
+                <div className="mt-4 rounded-lg border">
+                  <SettingRow
+                    description={account}
+                    icon={<SearchIcon />}
+                    label={t("search.engine")}
+                  >
+                    <SearchEngineSelect />
+                  </SettingRow>
+                </div>
               </div>
             ) : null}
-          </Tabs.Panel>
-          <Tabs.Panel value="call" className="min-h-0">
-            <h2 className="sr-only">{t("call.settingsTab")}</h2>
-            <div className="divide-y rounded-lg border">
-              <SettingRow
-                icon={<Volume2Icon />}
-                label={t("call.soundsLabel")}
-                description={t("call.soundsDescription")}
+            {tab === "notifications" ? (
+              <>
+                <div>
+                  {scope(local)}
+                  <div className="rounded-lg border">
+                    {isDesktopSession() ? (
+                      // デスクトップ版では Web Push を使わず、アプリが OS の通知を出す (lib/desktop.ts)。
+                      <SettingRow
+                        icon={<BellIcon />}
+                        label={t("pwa.desktopTitle")}
+                        description={`${t("pwa.desktopDescription")} ${t("notifications.settingsDefault")}`}
+                      >
+                        <DesktopNotificationSelect />
+                      </SettingRow>
+                    ) : (
+                      <SettingRow
+                        icon={<BellIcon />}
+                        label={t("pwa.title")}
+                        description={t("notifications.settingsDefault")}
+                      >
+                        <PwaControls presentation="select" />
+                      </SettingRow>
+                    )}
+                  </div>
+                </div>
+                <ChannelNotificationGuide />
+              </>
+            ) : null}
+            {tab === "device" ? (
+              <SettingsSection title={labels.device} description={local}>
+                {isDesktopSession() ? (
+                  // デスクトップ版は、WebView 任せにせず OS の保存ダイアログで保存する (lib/desktopDownloads.ts)。
+                  <SettingRow
+                    icon={<DownloadIcon />}
+                    label={t("downloads.desktopTitle")}
+                    description={t("downloads.desktopDescription")}
+                  >
+                    <DesktopDownloadSettings />
+                  </SettingRow>
+                ) : null}
+
+                {!isDesktopSession() ? <PwaInstallButton /> : null}
+                {updateAvailable ? (
+                  <Button variant="outline" onClick={() => window.location.reload()}>
+                    {t("appUpdate.reload")}
+                  </Button>
+                ) : null}
+                <p className="text-sm">
+                  {t("aboutZoo.version", {
+                    version:
+                      document.documentElement.dataset.zooBuildSha?.slice(0, 12) ||
+                      t("aboutZoo.versionUnknown"),
+                  })}
+                </p>
+              </SettingsSection>
+            ) : null}
+            {tab === "encryption" ? (
+              <EncryptionTab
+                focusDevices={search.section === "devices"}
+                onDevicesFocused={clearSection}
+              />
+            ) : null}
+            {tab === "labs" ? (
+              <div>
+                {scope(local)}
+                <LabsPanel />
+              </div>
+            ) : null}
+            {detail ? (
+              <Tabs.Root
+                value={detail}
+                onValueChange={(value) => select(tab, value as SettingsAnchor)}
+                className="space-y-4"
               >
-                <CallSoundsSwitch label={t("call.soundsLabel")} />
-              </SettingRow>
-            </div>
-            <div className="mt-4 rounded-lg border p-4">
-              <p className="mb-3 text-xs text-muted-foreground">{t("call.defaultsDescription")}</p>
-              <CallSettingsDevices />
-            </div>
-          </Tabs.Panel>
-          <Tabs.Panel value="sip" className="min-h-0">
-            <h2 className="sr-only">{t("sip.title")}</h2>
-            <SipPanel />
-          </Tabs.Panel>
-          <Tabs.Panel value="encryption" className="min-h-0">
-            <h2 className="sr-only">{t("e2ee.tab")}</h2>
-            <EncryptionTab
-              focusDevices={search.section === "devices"}
-              onDevicesFocused={clearSection}
-            />
-          </Tabs.Panel>
-          <Tabs.Panel value="activitypub" className="min-h-0">
-            <h2 className="sr-only">ActivityPub</h2>
-            <ActivityPubSettings />
-            <ChannelTimelineSettings />
-          </Tabs.Panel>
-          <Tabs.Panel value="emojis" className="min-h-0">
-            <h2 className="sr-only">{t("home.customEmojis")}</h2>
-            <CustomEmojiSettings />
-          </Tabs.Panel>
-          <Tabs.Panel value="apps" className="min-h-0 space-y-4">
-            {isAdmin ? <AppPostingSettings /> : null}
-            <AppsPanel channelId={search.channel} onClose={() => {}} />
-          </Tabs.Panel>
-          <Tabs.Panel value="members" className="min-h-0 space-y-4">
-            <h2 className="sr-only">{t("members.title")}</h2>
-            {isAdmin ? <DefaultChannelsSettings /> : null}
-            {isAdmin ? <ThemeTopicsSettings /> : null}
-            <WorkspaceMembers />
-          </Tabs.Panel>
-          <Tabs.Panel value="slack" className="min-h-0">
-            <h2 className="sr-only">{t("slackLink.tab")}</h2>
-            <SlackLinkPanel />
-          </Tabs.Panel>
-          {isAdmin ? (
-            <Tabs.Panel value="slack-import" className="min-h-0">
-              <h2 className="sr-only">{t("slackImport.tab")}</h2>
-              <SlackImportPanel />
-            </Tabs.Panel>
-          ) : null}
-          {isAdmin ? (
-            <Tabs.Panel value="integrations" className="min-h-0">
-              <h2 className="sr-only">{t("integrationStatus.title")}</h2>
-              {tab === "integrations" ? <IntegrationSettings key={currentUserId} /> : null}
-            </Tabs.Panel>
-          ) : null}
-          <Tabs.Panel value="labs" className="min-h-0">
-            <h2 className="sr-only">{t("labs.tab")}</h2>
-            <LabsPanel />
+                {options.length > 1 ? (
+                  <Tabs.List
+                    className="flex flex-wrap gap-1 rounded-lg bg-muted p-1"
+                    aria-label={labels[tab]}
+                  >
+                    {options.map((id) => (
+                      <Tabs.Tab key={id} value={id} className={panelTabClassName}>
+                        {details[id]}
+                      </Tabs.Tab>
+                    ))}
+                  </Tabs.List>
+                ) : null}
+                <Tabs.Panel key={detail} value={detail} className="space-y-4">
+                  {detail === "audio" ? (
+                    <div>
+                      {scope(local)}
+                      <div className="divide-y rounded-lg border">
+                        <SettingRow
+                          icon={<Volume2Icon />}
+                          label={t("call.soundsLabel")}
+                          description={t("call.soundsDescription")}
+                        >
+                          <CallSoundsSwitch label={t("call.soundsLabel")} />
+                        </SettingRow>
+                      </div>
+                      <div className="mt-4 rounded-lg border p-4">
+                        <p className="mb-3 text-xs text-muted-foreground">
+                          {t("call.defaultsDescription")}
+                        </p>
+                        <CallSettingsDevices />
+                      </div>
+                    </div>
+                  ) : null}
+                  {detail === "sip" ? <SipPanel /> : null}
+                  {detail === "members" ? <WorkspaceMembers /> : null}
+                  {detail === "emojis" ? (
+                    <div>
+                      {scope(workspace)}
+                      <CustomEmojiSettings />
+                    </div>
+                  ) : null}
+                  {detail === "apps" ? (
+                    <div>
+                      <AppsPanel channelId={search.channel} onClose={() => {}} />
+                    </div>
+                  ) : null}
+                  {detail === "slack" ? <SlackLinkPanel /> : null}
+                  {isAdmin && tab === "admin" ? (
+                    <div key={currentUserId} className="space-y-4">
+                      {detail !== "integrations" ? scope(workspace) : null}
+                      {detail === "roles" ? <WorkspaceMembers manageRoles /> : null}
+                      {detail === "defaults" ? <DefaultChannelsSettings /> : null}
+                      {detail === "topics" ? <ThemeTopicsSettings /> : null}
+                      {detail === "timeline" && homeVisible ? <ChannelTimelineSettings /> : null}
+                      {detail === "posting" ? (
+                        <>
+                          <AppPostingSettings />
+                          <Link className="text-link" to="/apps">
+                            {t("appConsole.list.pending")}
+                          </Link>
+                        </>
+                      ) : null}
+                      {detail === "shared-sip" ? <SipPanel sharedOnly /> : null}
+                      {detail === "slack-import" ? <SlackImportPanel /> : null}
+                      {detail === "integrations" ? <IntegrationSettings /> : null}
+                    </div>
+                  ) : null}
+                </Tabs.Panel>
+              </Tabs.Root>
+            ) : null}
           </Tabs.Panel>
         </Tabs.Root>
       </div>
@@ -320,7 +454,7 @@ function ChannelNotificationGuide() {
     <SettingsSection
       className="mt-4"
       title={t("notifications.channelSettings")}
-      description={t("notifications.settingsHint")}
+      description={`${t("settings.scopeAccount")} · ${t("notifications.settingsHint")}`}
     >
       {target ? (
         <div className="flex flex-wrap items-center gap-2">
@@ -399,6 +533,7 @@ function ChannelTimelineSettings() {
                 method: "PUT",
                 body: { ltl_channel_pattern: pattern },
               })
+              .then(() => setSettings({ ...settings, ltl_channel_pattern: pattern }))
               .catch(() => setFailed(true))
               .finally(() => setPending(false));
           }}
@@ -413,6 +548,17 @@ function ChannelTimelineSettings() {
           />
           <Button type="submit" variant="outline" disabled={pending}>
             {t("home.save")}
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            disabled={pending}
+            onClick={() => {
+              setPattern(settings.ltl_channel_pattern);
+              setFailed(false);
+            }}
+          >
+            {t("common.cancel")}
           </Button>
         </form>
       ) : null}
@@ -429,12 +575,14 @@ function ChannelTimelineSettings() {
 }
 
 function ActivityPubSettings() {
+  const { currentUserId } = useCurrentUser();
   const { t } = useTranslation();
   const { config } = useCollections();
   const client = useMemo(() => createConfiguredApiClient(config), [config]);
   const [profile, setProfile] = useState<{
     display_name: string;
     default_display_name: string;
+    federation_enabled?: boolean;
     summary: string;
   } | null>(null);
   const [name, setName] = useState("");
@@ -442,6 +590,8 @@ function ActivityPubSettings() {
   const [failed, setFailed] = useState(false);
   const [pending, setPending] = useState(false);
   const [saved, setSaved] = useState(false);
+  const nameTooLong = Array.from(name.trim()).length > 100;
+  const summaryLength = Array.from(summary).length;
   const load = useCallback(
     async (signal?: AbortSignal) => {
       setFailed(false);
@@ -465,13 +615,21 @@ function ActivityPubSettings() {
     return () => controller.abort();
   }, [load]);
   return (
-    <SettingsSection title="ActivityPub" description={t("activitypubSettings.description")}>
+    <SettingsSection
+      title="ActivityPub"
+      description={`${t("settings.scopeAccount")} · ${t("activitypubSettings.description")} ${t("settings.audience")}`}
+    >
+      {currentUserId && profile?.federation_enabled === true ? (
+        <Link className="text-link" to="/public/users/$userId" params={{ userId: currentUserId }}>
+          {t("settings.publicPage")}
+        </Link>
+      ) : null}
       {profile ? (
         <form
           className="space-y-3"
           onSubmit={(event) => {
             event.preventDefault();
-            if (pending) return;
+            if (pending || nameTooLong || summaryLength > 1000) return;
             setPending(true);
             setFailed(false);
             setSaved(false);
@@ -501,6 +659,7 @@ function ActivityPubSettings() {
               }}
               placeholder={profile.default_display_name}
               disabled={pending}
+              aria-invalid={nameTooLong}
               aria-describedby="apub-display-name-hint"
             />
           </label>
@@ -517,15 +676,29 @@ function ActivityPubSettings() {
               }}
               disabled={pending}
               rows={4}
+              aria-invalid={summaryLength > 1000}
             />
           </label>
-          <Button
-            type="submit"
-            disabled={
-              pending || Array.from(name.trim()).length > 100 || Array.from(summary).length > 1000
-            }
-          >
+          {summaryLength > 1000 ? (
+            <p role="alert" className="text-sm text-destructive">
+              {summaryLength} / 1000
+            </p>
+          ) : null}
+          <Button type="submit" disabled={pending || nameTooLong || summaryLength > 1000}>
             {t("home.save")}
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            disabled={pending}
+            onClick={() => {
+              setName(profile.display_name);
+              setSummary(profile.summary);
+              setSaved(false);
+              setFailed(false);
+            }}
+          >
+            {t("common.cancel")}
           </Button>
           {saved ? (
             <p role="status" className="text-sm">

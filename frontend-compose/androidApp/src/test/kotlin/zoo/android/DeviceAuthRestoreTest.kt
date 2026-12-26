@@ -302,7 +302,8 @@ class DeviceAuthRestoreTest {
                 }.requiresLogin)
                 assertNull(stored)
                 assertEquals(if (logout) 0 else 1, expired)
-                assertFailsWith<IllegalStateException> { auth.headers() }
+                val closed = assertFailsWith<IllegalStateException> { auth.headers() }
+                assertEquals(!logout, closed is LoginFailure && closed.requiresLogin)
             } finally { http.close() }
         }
     }

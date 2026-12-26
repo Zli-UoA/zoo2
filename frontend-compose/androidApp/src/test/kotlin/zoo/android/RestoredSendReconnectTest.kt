@@ -1,6 +1,10 @@
 package zoo.android
 
 import android.app.Activity
+import android.content.Intent
+import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.runtime.snapshots.SnapshotStateObserver
+import androidx.compose.ui.text.TextRange
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.*
 import io.ktor.http.*
@@ -39,8 +43,7 @@ class RestoredSendReconnectTest {
         val http = HttpClient(engine)
         val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
         val config = zoo.Config("https://zoo.test", "/api/shapes", "me", false)
-        val platform = AndroidPlatform(activity, http, DeviceAuth(http), config.apiBaseUrl, "me",
-            {}, { emptyList() }, RecentPhotos(activity), {}, { true }, { _, _, _ -> })
+        val platform = testAndroidPlatform(activity, http, config)
         platform.inputWriteContext = kotlin.coroutines.EmptyCoroutineContext
         val transport = memoryHistory(platform) { emptyMap() }
         val session = Session(Repository(config, transport, http, backgroundScope, synchronize = false), backgroundScope, platform.env)
@@ -264,6 +267,113 @@ class RestoredSendReconnectTest {
         }
     }
 
+    @Test fun newShareActivityCanSaveOfflineOnlyForTheLoginThatReceivedTheShare() = runTest {
+        val account = ShareAccount("https://zoo.test", "me")
+        val store = PushBinding(org.robolectric.RuntimeEnvironment.getApplication())
+        val send = Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_TEXT, "オフライン")
+        val signedOut = Robolectric.buildActivity(MainActivity::class.java, Intent(send)).create()
+        val beforeLogin = assertNotNull(signedOut.get().shared)
+        signedOut.destroy()
+        store.bind(account.server, account.userId)
+        val window = Robolectric.buildActivity(MainActivity::class.java, Intent(send)).create()
+        try {
+            val share = assertNotNull(window.get().shared)
+            withState(recordingEngine(mutableListOf())) { platform, state ->
+                suspend fun select(incoming: IncomingShare) = state.receiveShare(incoming, "room",
+                    receivedWithoutSession = !incoming.sameLogin(window.get(), account))
+                assertNotNull(select(beforeLogin))
+                assertEquals("", platform.readDraft("room"))
+                assertNull(select(share))
+                assertEquals("オフライン", platform.readDraft("room"))
+                store.forgetAll()
+                store.bind(account.server, account.userId)
+                assertNotNull(select(share))
+                assertEquals("オフライン", platform.readDraft("room"))
+            }
+        } finally { window.destroy() }
+    }
+
+    @Test fun botDmHasNoEncryptionControlInCreationOrConversationSettings() = runTest {
+        withState(recordingEngine(mutableListOf())) { _, state ->
+            state.dispatch(AndroidUiAction.CreateDm, conversation, room, emptyList(), null, null) {}
+            state.dispatch(AndroidUiAction.SelectResult("bob"), conversation, room, emptyList(), null, null) {}
+            val dm = obj("id" to "dm", "channel_name" to "dm:bob:me", "is_dm" to true)
+            fun offersConversion(users: Map<String, Row>) =
+                state.channelSettings(dm, true, false, null, emptyList(), users)
+                    .flatMap { it.entries }.any { it.id == "encrypt-dm" }
+            val bot = mapOf("bob" to obj("is_bot" to true, "bot_dm_enabled" to true))
+            val person = mapOf("bob" to obj("is_bot" to false))
+            assertNull(state.dmEncryptionOption(bot))
+            assertFalse(offersConversion(bot))
+            assertFalse(offersConversion(emptyMap()))
+            assertEquals(false, state.dmEncryptionOption(person))
+            assertTrue(offersConversion(person))
+        }
+    }
+
+    @Test fun creationLocksOnlyWhenTheDmRowItselfIndicatesEncryption() = runTest {
+        withState(recordingEngine(mutableListOf())) { _, state ->
+            state.dispatch(AndroidUiAction.CreateDm, conversation, room, emptyList(), null, null) {}
+            state.dispatch(AndroidUiAction.SelectResult("bob"), conversation, room, emptyList(), null, null) {}
+            val plain = obj("id" to "dm", "channel_name" to "dm:bob:me", "is_dm" to true)
+            val encrypted = obj("id" to "dm", "channel_name" to "edm:bob:me")
+            state.purgeEncryptedDrafts(listOf(encrypted))
+            assertTrue(state.channelSections(listOf(plain), emptyMap(),
+                listOf(obj("channel_id" to "dm", "user_id" to "me"))).flatMap { it.channels }.single().encrypted)
+            assertNull(state.selectedEncryptedDmId(listOf(plain)))
+            assertEquals("dm", state.selectedEncryptedDmId(listOf(encrypted)))
+            assertEquals("dm", state.selectedEncryptedDmId(listOf(obj("id" to "dm", "channel_name" to "dm:bob:me", "encrypted" to true))))
+        }
+    }
+
+    @Test fun retryAfterDirectShareTimeoutRequiresCurrentMembership() = runTest {
+        val rooms = kotlinx.coroutines.flow.MutableStateFlow<List<Row>?>(listOf(room))
+        val members = kotlinx.coroutines.flow.MutableStateFlow<List<Row>?>(null)
+        val share = IncomingShare("共有", emptyList(), directRequested = true)
+        withState(recordingEngine(mutableListOf())) { _, state ->
+            assertNotNull(state.receiveShare(share, "room", { true }, rooms, members))
+            members.value = emptyList()
+            assertNotNull(state.receiveShare(share, "room", rooms = rooms, membership = members))
+            assertEquals("", state.draftText("room"))
+            members.value = listOf(obj("channel_id" to "room", "user_id" to "me"))
+            rooms.value = listOf(obj("id" to "room", "posting_policy" to "managers", "created_user_id" to "other"))
+            assertNotNull(state.receiveShare(share, "room", { true }, rooms, members))
+            assertEquals("", state.draftText("room"))
+            rooms.value = listOf(room)
+            assertNull(state.receiveShare(share, "room", rooms = rooms, membership = members))
+            assertEquals("共有", state.draftText("room"))
+        }
+    }
+
+    @Test fun staleDirectShareNeverStartsAnUploadOrMovesTheDraftToTheEncryptedDm() = runTest {
+        val old = obj("id" to "old", "channel_name" to "dm:bob:me")
+        val both = listOf(old, obj("id" to "new", "channel_name" to "edm:bob:me"))
+        val rooms = kotlinx.coroutines.flow.MutableStateFlow<List<Row>?>(both)
+        val members = kotlinx.coroutines.flow.MutableStateFlow<List<Row>?>(listOf(obj("channel_id" to "old", "user_id" to "me")))
+        val share = IncomingShare("共有", listOf(android.net.Uri.parse("content://photos.example/file")), directRequested = true)
+        withState(recordingEngine(mutableListOf())) { _, state ->
+            assertNotNull(state.receiveShare(share, "old", rooms = rooms, membership = members))
+            rooms.value = listOf(old)
+            assertNotNull(state.receiveShare(IncomingShare("共有", emptyList(), directRequested = true), "old",
+                { rooms.value = both; true }, rooms, members))
+            assertEquals("", state.draftText("old"))
+            assertEquals("", state.draftText("new"))
+            assertNull(state.navigation.channelId)
+        }
+    }
+
+    @Test fun revokedDirectShareDoesNotChangeTheDraftOrNavigate() = runTest {
+        withState(recordingEngine(mutableListOf())) { _, state ->
+            val share = IncomingShare("共有した本文", emptyList())
+            assertNotNull(state.receiveShare(share, "room", room) { false })
+            assertEquals("", state.draftText("room"))
+            assertNull(state.navigation.channelId)
+            assertNull(state.receiveShare(share, "room", room) { true })
+            assertEquals("共有した本文", state.draftText("room"))
+            assertEquals("room", state.navigation.channelId)
+        }
+    }
+
     /** アプリが起動していないときに共有し、同期し終えた一覧で確かめた先が DM なら、共有した本文を端末に書かない。 */
     @Test fun sharedTextIntoAConfirmedDmIsNotPersisted() = runTest {
         val engine = MockEngine(MockEngineConfig().apply {
@@ -333,6 +443,121 @@ class RestoredSendReconnectTest {
 
     private val room = obj("id" to "room", "name" to "room")
     private val conversation = AndroidScreen.Conversation("room", "room", "", emptyList(), InputState())
+
+    @Test fun editingTheDraftInvalidatesOnlyTheComposerUntilTheLayoutChanges() = runTest {
+        withState(recordingEngine(mutableListOf())) { platform, state ->
+            val changes = mutableSetOf<String>()
+            val observer = SnapshotStateObserver { it() }
+            val changed: (String) -> Unit = { changes.add(it) }
+            fun dispatch(action: AndroidUiAction) {
+                state.dispatch(action, conversation, room, emptyList(), null, null) {}
+                Snapshot.sendApplyNotifications()
+            }
+            observer.start()
+            try {
+                lateinit var input: TimelineInput
+                observer.observeReads("timeline", changed) {
+                    input = state.input("room", canPost = true)
+                    assertFalse(input.expanded)
+                    assertNull(input.lastSend)
+                }
+                observer.observeReads("composer", changed) { assertEquals("", input.current().text) }
+                dispatch(AndroidUiAction.TextChanged("入力中"))
+                assertEquals(setOf("composer"), changes)
+                assertEquals("入力中", platform.readDraft("room"))
+
+                changes.clear()
+                dispatch(AndroidUiAction.SelectInput(TextRange(2)))
+                assertEquals(setOf("composer"), changes)
+                assertEquals(TextRange(2), input.current().selection)
+
+                changes.clear()
+                dispatch(AndroidUiAction.UseInputTool(InputTool.Expand))
+                assertTrue("timeline" in changes)
+                assertTrue(input.expanded)
+            } finally {
+                observer.stop()
+                observer.clear()
+            }
+        }
+    }
+
+    @Test fun sendingFromAnOlderWindowPreservesTheNewerWindowsDraft() = runTest {
+        val engine = MockEngine { kotlinx.coroutines.awaitCancellation() }
+        withState(engine) { platform, state ->
+            platform.writeDraft("room", "first")
+            assertEquals("first", state.draftText("room"))
+            platform.writeDraft("room", "second")
+            state.sendInput()
+            assertEquals("second", platform.readDraft("room"))
+            assertEquals("second", state.input("room", true).current().text)
+            assertTrue(platform.readPendingSends().isEmpty())
+        }
+    }
+
+    @Test fun anotherWindowObservesEditsAndDoesNotRecoverAnInFlightSend() = runTest {
+        val engine = MockEngine { kotlinx.coroutines.awaitCancellation() }
+        lateinit var other: ConnectedScreenState
+        withState(engine, secondWindow = { other = it }) { platform, state ->
+            val input = other.input("room", true)
+            other.dispatch(AndroidUiAction.TextChanged("old"), conversation, room, emptyList(), null, null) {}
+            other.dispatch(AndroidUiAction.UseInputTool(InputTool.Expand), conversation, room, emptyList(), null, null) {}
+            assertTrue(other.expandedInput("room", null))
+            state.dispatch(AndroidUiAction.TextChanged("edited"), conversation, room, emptyList(), null, null) {}
+            // Predictive Back must use the same draft generation as the visible composer.
+            assertFalse(other.expandedInput("room", null))
+            assertEquals("edited", input.current().text)
+            state.sendInput()
+            assertEquals("", input.current().text)
+            assertEquals(1, platform.readPendingSends().size)
+            other.restorePendingSends(setOf("room"), membershipSynced = true)
+            assertTrue(other.withOutgoing("room", emptyList()).isEmpty())
+            other.sendInput()
+            assertEquals(1, platform.readPendingSends().size)
+        }
+    }
+
+    @Test fun recreatedWindowCanRecoverASendThatFailsAfterRestore() = runTest {
+        val finish = kotlinx.coroutines.CompletableDeferred<Unit>()
+        var resolves = 0
+        lateinit var id: String
+        val engine = MockEngine(MockEngineConfig().apply {
+            dispatcher = StandardTestDispatcher(testScheduler)
+            addHandler { request ->
+                val json = headersOf(HttpHeaders.ContentType, "application/json")
+                when (request.url.encodedPath) {
+                    "/api/messages" -> {
+                        finish.await()
+                        respond("{}", HttpStatusCode.ServiceUnavailable, json)
+                    }
+                    "/api/messages/forwards/resolve" -> {
+                        resolves++
+                        respond("""{"data":{"items":{"$id":{"status":"unavailable"}}}}""", headers = json)
+                    }
+                    else -> respond("[]", headers = json)
+                }
+            }
+        })
+        lateinit var recreated: ConnectedScreenState
+        withState(engine, joinedNow = { setOf("room") }, secondWindow = { recreated = it }) { platform, original ->
+            send(original, "送信待ち")
+            runCurrent()
+            id = platform.readPendingSends().keys.single()
+            original.close()
+            recreated.restorePendingSends(setOf("room"), membershipSynced = true)
+            runCurrent()
+            assertEquals(0, resolves)
+            assertTrue(recreated.withOutgoing("room", emptyList()).isEmpty())
+            finish.complete(Unit)
+            runCurrent()
+            assertEquals(1, resolves)
+            val failed = recreated.withOutgoing("room", emptyList()).single()
+            assertEquals(EntryDelivery.Failed, failed.delivery)
+            assertNotNull(failed.recoverDraft).invoke()
+            assertEquals("送信待ち", recreated.draftText("room"))
+            assertTrue(platform.readPendingSends().isEmpty())
+        }
+    }
 
     private fun send(state: ConnectedScreenState, text: String) {
         state.dispatch(AndroidUiAction.TextChanged(text), conversation, room, emptyList(), null, null) {}
@@ -1941,14 +2166,14 @@ class RestoredSendReconnectTest {
         confirmed: List<kotlinx.serialization.json.JsonObject>? = listOf(obj("id" to "room"), obj("id" to "private")),
         startupRecovered: Map<String, RecoveredSend?> = emptyMap(),
         syncedChannels: kotlinx.coroutines.flow.StateFlow<List<kotlinx.serialization.json.JsonObject>?>? = null,
+        secondWindow: ((ConnectedScreenState) -> Unit)? = null,
         block: suspend (AndroidPlatform, ConnectedScreenState) -> Unit,
     ) {
         val scope = backgroundScope
         val http = HttpClient(engine)
         val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
         val config = zoo.Config("https://zoo.test", "/api/shapes", "me", false)
-        val platform = AndroidPlatform(activity, http, DeviceAuth(http), config.apiBaseUrl, "me",
-            {}, { emptyList() }, RecentPhotos(activity), {}, { true }, { _, _, _ -> })
+        val platform = testAndroidPlatform(activity, http, config)
         // 端末への書き込みの確認は、呼び出し元で続けて実行する（実時間の IO を待たずに、runCurrent の中で送信まで進む）。
         platform.inputWriteContext = kotlin.coroutines.EmptyCoroutineContext
         val transport = memoryHistory(platform, headers)
@@ -1959,8 +2184,15 @@ class RestoredSendReconnectTest {
             startupRecoveredSends = startupRecovered,
             syncedChannelRows = syncedChannels ?: session.repo.channels.synchronizedRows)
         confirmed?.let(state::confirmDraftChannels)
+        val other = secondWindow?.let { init ->
+            ConnectedScreenState(session, platform, phone.controller, currentJoinedChannels = joinedNow).also {
+                confirmed?.let(it::confirmDraftChannels)
+                init(it)
+            }
+        }
         try { block(platform, state) }
         finally {
+            other?.close()
             state.close()
             phone.close()
             http.close()

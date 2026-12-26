@@ -48,6 +48,7 @@ fun isMember(rows: List<Row>, channelId: String, userId: String) =
     rows.any { it.text("channel_id") == channelId && it.text("user_id") == userId }
 
 interface Platform {
+    val messageTranslationEnabled: Boolean get() = false
     val messageEncryption: MessageEncryption? get() = null
 
     fun imageFrames(
@@ -97,13 +98,25 @@ interface Platform {
 
     suspend fun writeEncryptionHistory(key: String, value: String) = writeCache(key, value)
 
+    suspend fun updatePendingEncryption(key: String, token: String, id: String?) =
+        writeEncryptionHistory(key, updatedPendingEncryption(readEncryptionHistory(key), token, id))
+
     suspend fun readLinkPreview(url: String): String? = readCache("link-preview:$url")
 
     suspend fun writeLinkPreview(url: String, value: String) = writeCache("link-preview:$url", value)
 
     suspend fun readCache(key: String): String?
 
+    suspend fun writeDisplayProjection(key: String, value: String, isCurrent: () -> Boolean) {
+        if (isCurrent()) writeCache(key, value)
+    }
+    suspend fun forgetChannelMemberships(ids: Set<String>) {}
+    suspend fun forgetJoinedThread(id: String) {}
     suspend fun writeCache(key: String, value: String)
+    suspend fun channelGeneration(id: String): Long = 0
+    suspend fun saveChannel(key: String, value: String, generation: Long) = writeCache(key, value)
+    suspend fun revokeChannels(ids: Set<String>) {}
+    suspend fun showChannel(id: String, visible: Boolean) {}
 
     /** 同期キャッシュを 1 件消す。キーごとに消せない保存先では何もしない。 */
     suspend fun removeCache(key: String) {}
@@ -111,6 +124,9 @@ interface Platform {
     fun uuid(): String
 
     fun now(): String
+
+    /** 再接続時、ほかの購読より先に更新する会話。複数画面では最前面の履歴から選ぶ。 */
+    fun activeChannelId(env: Environment): String? = channelIdFromPath(env.path)
 
     fun navigate(path: String)
 
@@ -177,6 +193,8 @@ data class Environment(
     val visualViewportTop: Float = 0f,
     val swipeReply: Boolean = true,
     val operationHaptics: Boolean = true,
+    /** 「ホームを表示」。false なら、ホームと ActivityPub（連合）の UI と通知を隠す（端末だけの設定）。 */
+    val homeVisible: Boolean = true,
 )
 
 fun endpoint(base: String, path: String): String = base.trimEnd('/') + "/" + path.trimStart('/')
@@ -219,10 +237,13 @@ internal fun isHomePath(path: String): Boolean {
 }
 
 /**
- * 暗号化チャンネルか（Channels の Shape の行の `encrypted`）。平文の送信経路との分岐に使う。
+ * 暗号化フラグが欠けた暗号化 DM も平文経路へ渡さない。
  */
+fun Row.indicatesEncryption(): Boolean =
+    flag("encrypted") || text("channel_name").startsWith("edm:", ignoreCase = true)
+
 fun isEncryptedChannel(channels: List<Row>, channel: String): Boolean =
-    channels.any { it.text("id") == channel && it.flag("encrypted") }
+    channels.any { it.text("id") == channel && it.indicatesEncryption() }
 
 internal fun isPublicProfilePath(path: String): Boolean =
     Regex("^/public/users/[^/]+/?$").matches(path.substringBefore('?').substringBefore('#'))

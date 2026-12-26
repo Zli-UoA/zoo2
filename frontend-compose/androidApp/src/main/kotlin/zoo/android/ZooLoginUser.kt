@@ -1,7 +1,6 @@
 package zoo.android
 
 import io.ktor.client.HttpClient
-import io.ktor.client.request.prepareGet
 import io.ktor.client.request.headers
 import io.ktor.client.statement.bodyAsText
 import java.io.IOException
@@ -55,10 +54,9 @@ internal suspend fun fetchZooLoginUser(
     val url = endpoint(base, "/api/users/me")
     var receivedStatus: Int? = null
     return try {
-        http.prepareGet(url) {
-            attributes.put(ZooLoginRouteFallback, Unit)
+        http.loginGet(url, {
             headers { authHeaders.forEach { (key, value) -> append(key, value) } }
-        }.execute { response ->
+        }) { response ->
             val status = response.status.value
             receivedStatus = status
             if (status !in 200..299) throw ZooLoginApiFailure(url, status)

@@ -94,9 +94,11 @@ final class ChannelNotificationUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["--uitesting-workspace"]
         app.launch()
-        let tab = app.tabBars.buttons["DM"]
+        // iPhone では DM はチャンネルのタブにまとまり、新しい DM は「チャンネルの操作」から始める。
+        let tab = app.tabBars.buttons["チャンネル"]
         XCTAssertTrue(tab.waitForExistence(timeout: 10))
         tab.tap()
+        app.buttons["new-conversation"].tap()
         app.buttons["new-dm"].tap()
         app.buttons["dm-recipient-44444444-4444-4444-8444-444444444444"].tap()
         app.buttons["start-dm"].tap()

@@ -73,14 +73,9 @@ internal class AndroidPhoneHost(
     private var incomingTag: String? = null
     private var currentInviteRows = emptyList<Row>()
     private val inviteEvaluation = MutableStateFlow(0L)
-    private data class PushedInvite(val invite: DmCallPushAnswer, val answer: Boolean)
+    private data class PushedInvite(val invite: DmCallPushAnswer, val answer: Boolean, val navigate: (String) -> Unit)
     private val pushedInvite = MutableStateFlow<PushedInvite?>(null)
 
-    /**
-     * 通知（DM の着信の「応答」）から、接続を待ってあとで会話へ移った回数。`open` の直後には移らないので、
-     * 呼び出し側は通知から移ったとき（開いていた PDF を閉じるなど）の扱いをこの値の変化でも行う。
-     */
-    val notificationNavigations = MutableStateFlow(0)
     private var pushedInviteExpiry: Job? = null
     private var audioReady: CompletableDeferred<Unit>? = null
     private var audioCallId: String? = null
@@ -88,7 +83,9 @@ internal class AndroidPhoneHost(
     private var ringbackTimeout: Job? = null
     private var ringbackInviteSeen = false
     private var service: PhoneService? = null
-    internal var pendingMute: Boolean? = null
+    private var speakerRequestTimeout: Job? = null
+    private var speakerRequestSent = false
+    private var audioRouteReady = false
     private val preferences = context.getSharedPreferences("preferences", Context.MODE_PRIVATE)
     // 高品質の AI ノイズ除去の配信物の取得用。認証を付けず、大きなファイルなので全体の時間制限も置かない
     private val downloadHttp = HttpClient(OkHttp) { followRedirects = false }
@@ -99,6 +96,11 @@ internal class AndroidPhoneHost(
     var prepareCamera: suspend () -> Unit = { error("Camera permission unavailable") }
     /** 通話中のエンジンの WebView。映像の面に埋め込む。 */
     var videoView by mutableStateOf<View?>(null); private set
+    // Telecom can answer while all Activities are stopped. Only a permission prompt needs a window.
+    private val ensureMicrophone: suspend () -> Unit = {
+        if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) prepare()
+    }
+
     val controller: PhoneController = PhoneController(
         app.scope,
         request = { path, method, body -> app.api.request(path, method, body) },
@@ -115,8 +117,8 @@ internal class AndroidPhoneHost(
             }
         },
         telecom = this,
-        prepare = { check(available); prepare() },
-        requestMicrophone = prepare,
+        prepare = { check(available); ensureMicrophone() },
+        requestMicrophone = ensureMicrophone,
         waiting = ::waiting,
         uuid = { UUID.randomUUID().toString() },
         initialAudioProcessing = readCallAudioProcessing(preferences),
@@ -181,7 +183,6 @@ internal class AndroidPhoneHost(
                 if (call?.status != "dialing") stopRingback()
                 if (call != null && call.status == "active" && connection?.id == call.id && !controller.busy) {
                     connection?.setActive()
-                    pendingMute?.let { mute -> pendingMute = null; controller.mute(mute) }
                 }
                 updateInviteSubscription()
                 service?.refresh()
@@ -227,9 +228,11 @@ internal class AndroidPhoneHost(
     override fun incomingUi(id: String) = showIncoming(id)
     override fun audio(id: String, speaker: Boolean, muted: Boolean?) {
         if (!valid(id)) return
+        audioRouteReady = true
         controller.audioRoute(speaker)
-        if (muted == null) return
-        if (controller.call?.status == "active" && !controller.busy) controller.mute(muted) else pendingMute = muted
+        if (controller.call?.speakerRequested == null) clearSpeakerRequest()
+        else applySpeakerRequest(id)
+        muted?.let(controller::mute)
     }
     fun matches(session: String?, id: String?) = current === this && session == token && id != null && controller.call?.id == id
     private fun extras(call: PhoneCall) = Bundle().apply { putString(PHONE_SESSION, token); putString(PHONE_CALL, call.id) }
@@ -290,7 +293,8 @@ internal class AndroidPhoneHost(
 
     override fun ended(id: String) {
         connection?.takeIf { it.id == id }?.let { it.setDisconnected(DisconnectCause(DisconnectCause.LOCAL)); it.destroy(); connection = null }
-        connectionReady?.cancel(); connectionReady = null; pendingMute = null
+        connectionReady?.cancel(); connectionReady = null
+        clearSpeakerRequest(); audioRouteReady = false
         clearIncomingNotification()
         if (audioCallId == id) {
             stopRingback()
@@ -302,15 +306,42 @@ internal class AndroidPhoneHost(
             service = null
         }
     }
-    @Suppress("DEPRECATION")
     override fun speaker(id: String, enabled: Boolean) {
+        if (!valid(id) || controller.call?.speakerRequested != enabled) return
+        clearSpeakerRequest()
+        speakerRequestTimeout = app.scope.launch {
+            delay(12_000)
+            if (valid(id) && controller.call?.speakerRequested == enabled) failSpeakerRequest()
+        }
+        applySpeakerRequest(id)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun applySpeakerRequest(id: String) {
+        if (!audioRouteReady || speakerRequestSent) return
+        val enabled = controller.call?.speakerRequested ?: return
         val native = connection?.takeIf { it.id == id } ?: return
-        val supported = native.callAudioState?.supportedRouteMask ?: 0
-        native.setAudioRoute(when {
+        val supported = native.supportedAudioRoutes
+        val route = when {
             enabled -> CallAudioState.ROUTE_SPEAKER
             supported and CallAudioState.ROUTE_BLUETOOTH != 0 -> CallAudioState.ROUTE_BLUETOOTH
             else -> CallAudioState.ROUTE_WIRED_OR_EARPIECE
-        })
+        }
+        if (supported and route == 0) { failSpeakerRequest(); return }
+        speakerRequestSent = true
+        try { native.setAudioRoute(route) }
+        catch (_: RuntimeException) { failSpeakerRequest() }
+    }
+
+    private fun clearSpeakerRequest() {
+        speakerRequestTimeout?.cancel()
+        speakerRequestTimeout = null
+        speakerRequestSent = false
+    }
+
+    private fun failSpeakerRequest() {
+        clearSpeakerRequest()
+        controller.speakerRequestFailed()
     }
     private fun waiting(enabled: Boolean) {
         if (!enabled) {
@@ -337,7 +368,7 @@ internal class AndroidPhoneHost(
                     rows.mapNotNull { row ->
                         val channel = channels.find { it.text("id") == row.text("channel_id") } ?: return@mapNotNull null
                         val user = users.find { it.text("id") == row.text("inviter_id") }
-                        val dm = channel.flag("is_dm")
+                        val dm = channel.isDmChannel()
                         kotlinx.serialization.json.JsonObject(row + obj(
                             "inviter_name" to user?.text("display_name").orEmpty().ifBlank { user?.text("user_name").orEmpty() },
                             "call_kind" to if (dm) "dm" else "channel",
@@ -359,9 +390,7 @@ internal class AndroidPhoneHost(
                             }
                             if (row != null) {
                                 clearPushedInvite()
-                                app.navigate("/channels/${row.text("channel_id").encodeURLPathPart()}")
-                                // 応答の経路と同じく、通知から移ったことを画面に伝える（開いていた PDF などを閉じる）。
-                                notificationNavigations.value++
+                                selection.navigate("/channels/${row.text("channel_id").encodeURLPathPart()}")
                             }
                         }
                         controller.invites(rows, app.config.userId, now,
@@ -444,12 +473,11 @@ internal class AndroidPhoneHost(
         val call = controller.call ?: return
         if (controller.ringingInviteId != selection.invite.id || connection?.id != call.id) return
         clearPushedInvite()
-        app.navigate("/channels/${call.target.encodeURLPathPart()}")
-        notificationNavigations.value++
+        selection.navigate("/channels/${call.target.encodeURLPathPart()}")
         controller.answer()
     }
 
-    fun open(intent: Intent, present: () -> Unit = {}): Boolean {
+    fun open(intent: Intent, navigate: (String) -> Unit = app::navigate, present: () -> Unit = {}): Boolean {
         if (intent.action == DM_PUSH_ANSWER_ACTION || intent.action == DM_PUSH_OPEN_ACTION) {
             val invite = DmCallPushAnswer.fromIntent(intent) ?: return true
             val remaining = invite.remainingMillis()
@@ -458,7 +486,7 @@ internal class AndroidPhoneHost(
                 remaining > 0
             ) {
                 pushedInviteExpiry?.cancel()
-                pushedInvite.value = PushedInvite(invite, intent.action == DM_PUSH_ANSWER_ACTION)
+                pushedInvite.value = PushedInvite(invite, intent.action == DM_PUSH_ANSWER_ACTION, navigate)
                 pushedInviteExpiry = app.scope.launch {
                     delay(remaining)
                     pushedInvite.value = null
@@ -474,7 +502,7 @@ internal class AndroidPhoneHost(
         val call = controller.call ?: return true
         present()
         if (intent.action == "zoo.phone.ANSWER") controller.answer()
-        app.navigate(if (call.kind != "sip") "/channels/${call.target.encodeURLPathPart()}" else "/settings?tab=sip")
+        navigate(if (call.kind != "sip") "/channels/${call.target.encodeURLPathPart()}" else "/settings?tab=sip")
         return true
     }
     fun serviceDestroyed(instance: PhoneService) {

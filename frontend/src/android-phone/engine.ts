@@ -45,10 +45,24 @@ const emit = (event: string, payload?: unknown) =>
   window.ZooNativePhone.postMessage(JSON.stringify({ token, event, payload }));
 // WebView には保存先がないので、音声処理の設定は Kotlin から rtc.start と audio.processing で受け取る。
 let audioProcessing = parseCallAudioProcessing(null);
+let muted = false;
+function reportMuteState() {
+  const meshTrack = media?.micTrack();
+  const sfuTrack = sfu?.micTrack();
+  const track = sfuTrack ?? meshTrack;
+  if (!track || track.readyState !== "live") throw new Error("Microphone unavailable");
+  if (sfuTrack && meshTrack?.readyState === "live" && meshTrack.enabled !== sfuTrack.enabled)
+    throw new Error("Microphone mute state differs across routes");
+  emit("mute_state", { muted: !track.enabled });
+}
 // 送信中のマイクを取得したときの設定。取得待ちのあいだに変わったら、取得後に取り直す。
 let usedProcessing: CallAudioProcessing | null = null;
 async function acquireWith(processing: CallAudioProcessing) {
-  return (await acquireCallMicrophone("", true, processing)).stream;
+  const { stream } = await acquireCallMicrophone("", true, processing);
+  stream.getAudioTracks().forEach((track) => {
+    track.enabled = !muted;
+  });
+  return stream;
 }
 // 送るマイクが決まったら（開始・差し替えの成功）、その AI ノイズ除去の状態を Kotlin へ知らせる
 // processing は送っているマイクを取得したときの設定。audio.processing の応答が Kotlin の待ち時間を過ぎてから
@@ -315,6 +329,7 @@ window.ZooPhone = {
         remoteSfuReady.clear();
         keepRoomOpen = value.keep_room_open === true;
         audioProcessing = parseCallAudioProcessing(value.audio_processing);
+        muted = value.muted === true;
         session = value.session_id as string;
         peerUserId = typeof value.peer_user_id === "string" ? value.peer_user_id : undefined;
         iceServers = Array.isArray(value.ice_servers) ? (value.ice_servers as RTCIceServer[]) : [];
@@ -363,6 +378,8 @@ window.ZooPhone = {
         emit("video_available", { available: videoEnabled });
         usedProcessing = null;
         await next.start();
+        next.mute(muted);
+        if (media === next) reportMuteState();
         // マイクが取れた（Kotlin の call_connect の media_ms）
         if (media === next) emit("media_ready", {});
         if (media === next) emitDenoiseStatus();
@@ -379,8 +396,12 @@ window.ZooPhone = {
       } else if (method === "rtc.sfu.reply") {
         sfu?.reply(value);
       } else if (method === "mute") {
-        media?.mute(value.muted === true);
-        sfu?.mute(value.muted === true);
+        muted = value.muted === true;
+        media?.mute(muted);
+        sfu?.mute(muted);
+        reportMuteState();
+      } else if (method === "mute.status") {
+        reportMuteState();
       } else if (method === "audio.processing") {
         audioProcessing = parseCallAudioProcessing(value);
         await reacquireMicrophone();

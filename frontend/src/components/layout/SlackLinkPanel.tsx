@@ -78,7 +78,15 @@ export function SlackLinkPanel({ navigateTo = (url: string) => window.location.a
     // 同じ code を二重に送らない (StrictMode の再実行や URL の書き換え待ちの間も)
     if (!result || JSON.stringify(result) === JSON.stringify(handled.current)) return;
     handled.current = result;
-    void navigate({ to: "/settings", search: { tab: "slack" }, replace: true });
+    void navigate({
+      to: "/settings",
+      search: {
+        tab: "workspace",
+        section: "slack",
+        channel: typeof search.channel === "string" ? search.channel : undefined,
+      },
+      replace: true,
+    });
     const fail = (reason: string) => {
       // toast は消えるので、理由が分かるようパネル内に残す
       const suffix = Object.hasOwn(LINK_ERROR_SUFFIXES, reason)
@@ -112,7 +120,7 @@ export function SlackLinkPanel({ navigateTo = (url: string) => window.location.a
           .catch(() => setError(t("slackLink.loadError")));
       })
       .finally(() => setPending(false));
-  }, [result, client, navigate, t]);
+  }, [result, client, navigate, t, search.channel]);
 
   async function link() {
     if (pending) return;
@@ -145,7 +153,10 @@ export function SlackLinkPanel({ navigateTo = (url: string) => window.location.a
 
   return (
     <div data-onboarding="slack" className="space-y-4">
-      <SettingsSection title={t("slackLink.title")} description={t("slackLink.description")}>
+      <SettingsSection
+        title={t("slackLink.title")}
+        description={`${t("settings.scopeAccount")} · ${t("slackLink.description")}`}
+      >
         {state === null && !error ? (
           <Spinner label={t("slackLink.loading")} className="justify-start" />
         ) : null}
@@ -309,7 +320,7 @@ function OwnImportSection({ client }: { client: ReturnType<typeof createConfigur
   return (
     <SettingsSection
       title={t("slackLink.privateTitle")}
-      description={t("slackLink.privateDescription")}
+      description={`${t("settings.scopeWorkspace")} · ${t("slackLink.privateDescription")}`}
     >
       {data === null && !error && !loadError ? (
         <Spinner label={t("slackLink.privateLoading")} className="justify-start" />

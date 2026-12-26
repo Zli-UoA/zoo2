@@ -49,7 +49,7 @@ export const CompleteAndReplay: Story = {
     await nextTo("通知を確認する");
     await nextTo("Slackと連携する");
     await nextTo("自分に合う設定にする");
-    await expect(screen.getByRole("tab", { name: "一般" })).toHaveAttribute(
+    await expect(screen.getByRole("tab", { name: "表示と操作" })).toHaveAttribute(
       "aria-selected",
       "true",
     );

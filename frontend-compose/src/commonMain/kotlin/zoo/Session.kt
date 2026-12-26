@@ -78,17 +78,50 @@ internal suspend fun runPrefetches(
 
 data class ChannelReadPosition(val timestamp: Long, val hasUnread: Boolean, val cursor: String? = null)
 
-private fun Row.channelReadPosition() = ChannelReadPosition(
-    timestampMillis(text("last_read_at")) ?: Long.MIN_VALUE,
-    flag("has_unread"),
-    text("last_read_at").ifEmpty { null },
-)
+fun channelReadPositionsCacheKey(config: Config) =
+    "zoo-channel-read-positions:v1:${config.apiBaseUrl}:${config.userId}"
+
+fun decodeChannelReadPositions(raw: String): Map<String, ChannelReadPosition> =
+    json.parseToJsonElement(raw).jsonObject.mapNotNull { (id, value) ->
+        val position = value as? JsonObject ?: return@mapNotNull null
+        val timestamp = (position["timestamp"] as? JsonPrimitive)?.longOrNull ?: return@mapNotNull null
+        id to ChannelReadPosition(
+            timestamp, (position["unread"] as? JsonPrimitive)?.booleanOrNull == true,
+            (position["cursor"] as? JsonPrimitive)?.contentOrNull?.takeIf { timestampMillis(it) == timestamp },
+        )
+    }.toMap()
+
+fun encodeChannelReadPositions(positions: Map<String, ChannelReadPosition>): String = buildJsonObject {
+    positions.forEach { (id, position) ->
+        put(id, buildJsonObject {
+            put("timestamp", position.timestamp)
+            put("unread", position.hasUnread)
+            position.cursor?.let { put("cursor", it) }
+        })
+    }
+}.toString()
+
+private fun Row.channelReadPosition(): ChannelReadPosition {
+    val cursor = text("last_read_at")
+    val timestamp = timestampMillis(cursor)
+    return ChannelReadPosition(timestamp ?: Long.MIN_VALUE, flag("has_unread"), cursor.takeIf { timestamp != null })
+}
+
+fun channelIdFromPath(path: String): String? =
+    path
+        .substringBefore('?')
+        .substringBefore('#')
+        .takeIf { it.startsWith("/channels/") }
+        ?.removePrefix("/channels/")
+        ?.decodeURLPart()
 
 class Session(
     val repo: Repository,
     val scope: CoroutineScope,
     initial: Environment,
     private val restoredBitmaps: DecodedImageCache? = null,
+    initialReadPositions: Map<String, ChannelReadPosition>? = null,
+    initialJoinedThreads: List<JoinedThread>? = null,
 ) {
     internal val homeTimelines = HomeTimelineCache()
     internal val homeTimelineDiskCache = HomeTimelineDiskCache(repo.platform)
@@ -129,7 +162,8 @@ class Session(
     fun cacheHomeDetail(key: String, rows: List<Row>) {
         homeTimelines.save("detail:$key", HomeTimelineSnapshot(rows, false, 0, 0, 0))
     }
-    internal val notificationContexts = mutableMapOf<String, Row>()
+    private val inboxState = lazy { NotificationInbox(this) }
+    val notificationInbox by inboxState
     internal val accountDetails = mutableMapOf<String, Row>()
     internal val homeComposerState by lazy {
         HomeComposerState(homePreferenceKey(this, "zoo-home-post-settings:v1:"))
@@ -187,9 +221,12 @@ class Session(
             val now = kotlin.time.Clock.System.now().toEpochMilliseconds()
             if (!force && accountProfilesChecked != 0L && now - accountProfilesChecked < 60_000) return
             accountProfilesChecked = now
-            try { accountProfiles = api.request("/api/emoji-accounts").jsonObject["accounts"]?.rows() ?: emptyList() }
+            try { accountProfiles = api.request("/api/emoji-accounts").jsonObject.getValue("accounts").jsonArray.rows() }
             catch (e: CancellationException) { accountProfilesChecked = 0L; throw e }
-            catch (_: Exception) { accountProfiles = emptyList() }
+            catch (e: Exception) {
+                // 通信に失敗しても、表示済みのメンションから名前やアバターを外さない。
+                if (e is ApiException && e.status in listOf(401, 403)) accountProfiles = emptyList()
+            }
         } finally { accountProfilesMutex.unlock() }
     }
     var workspaceEmojis by mutableStateOf<List<Row>>(emptyList())
@@ -376,7 +413,38 @@ class Session(
         toastController.setHovered(serial, hovered)
 
     var pending by mutableStateOf<Set<String>>(emptySet())
-    private val readPositionsCacheKey = "zoo-channel-read-positions:v1:${config.apiBaseUrl}:${config.userId}"
+    private val readPositionsCacheKey = channelReadPositionsCacheKey(config)
+    private val restoredReadPositions = initialReadPositions != null
+    private val sidebarChanges = MutableStateFlow(0L)
+    val joinedThreads = JoinedThreads(
+        initial = initialJoinedThreads,
+        save = { threads, isCurrent ->
+            platform.writeDisplayProjection(joinedThreadsCacheKey, encodeJoinedThreads(threads), isCurrent)
+        },
+        delete = platform::forgetJoinedThread,
+        excluded = repo::sidebarChannelExcluded,
+        request = { api.request(it) },
+    )
+
+    init {
+        repo.onSidebarChannelsChanged = { ids ->
+            sidebarChanges.value++
+            channelReadPositions = channelReadPositions - ids
+            if (ids.isNotEmpty()) joinedThreads.removeChannels(ids)
+        }
+    }
+    private var joinedThreadReaders by mutableIntStateOf(0)
+    private val joinedThreadChanges = MutableStateFlow(0L)
+
+    fun retainJoinedThreads(): () -> Unit {
+        joinedThreadReaders++
+        return { joinedThreadReaders-- }
+    }
+
+    fun refreshJoinedThreads() {
+        joinedThreadChanges.value++
+    }
+
     private var recentConversationIds by mutableStateOf<List<String>>(emptyList())
 
     fun noteConversationVisit(id: String) {
@@ -384,10 +452,14 @@ class Session(
     }
 
     /** 未読のチャンネルを先に、次に最近開いた既読のチャンネルを先読みする（[prefetchTargets]・[runPrefetches]）。 */
-    suspend fun prefetchConversations(memberIds: () -> Set<String>, ready: () -> Boolean) {
+    suspend fun prefetchConversations(
+        memberIds: () -> Set<String>,
+        activeChannel: () -> String? = { channelId },
+        ready: () -> Boolean,
+    ) {
         val plans = snapshotFlow {
             val members = if (env.online && env.visible) memberIds() else emptySet()
-            val active = channelId
+            val active = activeChannel()
             val inMemory = (repo.navigationCacheLimit / 2).coerceAtLeast(1)
             val targets = if (members.isNotEmpty() && ready()) {
                 prefetchTargets(recentConversationIds, channelReadPositions) { id -> id != active && id in members }
@@ -396,50 +468,95 @@ class Session(
             channelReadPollRevision to PrefetchPlan(targets, members, active, inMemory)
         }.map { (_, plan) -> plan }
         runPrefetches(plans, needsPrefetch = { repo.canPrefetchChannel(it.channelId, it.unreadSince) }) { id, unreadSince, keepInMemory ->
-            repo.prefetchChannel(id, unreadSince, keepInMemory) { channelId }
+            repo.prefetchChannel(id, unreadSince, keepInMemory, activeChannel)
         }
     }
 
-    private suspend fun persistChannelReadPositions() {
-        val data = buildJsonObject {
-            channelReadPositions.forEach { (id, position) ->
-                put(id, buildJsonObject {
-                    put("timestamp", position.timestamp)
-                    put("unread", position.hasUnread)
-                    position.cursor?.let { put("cursor", it) }
-                })
+    private suspend fun persistChannelReadPositions(revision: Long) {
+        try {
+            platform.writeDisplayProjection(readPositionsCacheKey, encodeChannelReadPositions(channelReadPositions)) {
+                sidebarChanges.value == revision
             }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Keep using the in-memory projection if the disk is unavailable.
         }
-        try { platform.writeCache(readPositionsCacheKey, data.toString()) }
-        catch (e: CancellationException) { throw e }
-        catch (_: Exception) { }
     }
 
     var channelReadPositionsChecked by mutableStateOf(false)
         private set
-    var channelReadPositions by mutableStateOf<Map<String, ChannelReadPosition>>(emptyMap())
+    var channelReadPositionsAvailable by mutableStateOf(restoredReadPositions)
+        private set
+    var channelReadPositions by mutableStateOf(initialReadPositions.orEmpty())
         private set
     private var channelReadPollRevision by mutableIntStateOf(0)
     private val channelReadMutex = Mutex()
     var hasVerifiedReadPositions by mutableStateOf(false)
         private set
 
-    suspend fun markChannelRead(channelId: String, messageId: String, timestamp: Long) {
+    suspend fun markChannelRead(
+        channelId: String,
+        messageId: String,
+        timestamp: Long,
+        onReadStart: (ChannelReadPosition) -> Unit = {},
+        viewingChannel: () -> Boolean = { this.channelId == channelId && thread == null },
+    ) {
         channelReadMutex.withLock {
             val saved = channelReadPositions[channelId] ?: return@withLock
             if (!hasVerifiedReadPositions || timestamp <= saved.timestamp) return@withLock
             if (!env.online || !env.visible || !env.focused) return@withLock
-            if (this.channelId != channelId || thread != null) return@withLock
+            if (!viewingChannel()) return@withLock
+            onReadStart(saved)
+            val revision = sidebarChanges.value
+            val connection = networkRevision
             val result = api.request(
                 "/api/channels/${channelId.encodeURLPathPart()}/read-state",
                 "POST",
                 obj("message_id" to messageId),
             ).jsonObject.getValue("data").jsonObject.channelReadPosition()
+            if (revision != sidebarChanges.value || connection != networkRevision || channelId !in channelReadPositions)
+                return@withLock
             channelReadPositions = channelReadPositions + (channelId to result)
-            persistChannelReadPositions()
+            persistChannelReadPositions(revision)
         }
     }
-    var admins by mutableStateOf<Set<String>>(emptySet())
+    private val roleLock = Mutex()
+    private var roleVersion = 0
+    var admins by mutableStateOf<Set<String>?>(null)
+        private set
+    var protectedAdmins by mutableStateOf<Set<String>>(emptySet())
+        private set
+    val canAdminister get() = admins?.contains(config.userId) ?: config.isAdmin
+
+    /** 起動と設定画面の同時取得をまとめ、変更中の古い一覧で権限を上書きしない。 */
+    suspend fun refreshAdmins(): Boolean {
+        val version = roleVersion
+        return roleLock.withLock {
+            if (version != roleVersion) return@withLock true
+            try {
+                val result = api.request("/api/users/admins").jsonObject
+                protectedAdmins = result.array("protected_user_ids").map { it.jsonPrimitive.content }.toSet()
+                admins = result.getValue("user_ids").jsonArray.map { it.jsonPrimitive.content }.toSet()
+                roleVersion++
+                true
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                false
+            }
+        }
+    }
+
+    suspend fun changeAdmin(id: String, grant: Boolean) = roleLock.withLock {
+        val current = checkNotNull(admins)
+        check(canAdminister && id !in protectedAdmins && (grant || current.size > 1))
+        check((id in current) != grant)
+        api.request("/api/users/${id.encodeURLParameter()}/admin", "PATCH", obj("is_admin" to grant))
+        admins = if (grant) current + id else current - id
+        roleVersion++
+    }
+
     var searchEngine by mutableStateOf("google")
     private val preferenceState = lazy { SearchPreferencesController(this, scope) }
     val searchPreferences
@@ -451,18 +568,12 @@ class Session(
     private val assetClient = HttpClient()
     val assets = mutableMapOf<String, JsonElement>()
     val activityPubNotifications by lazy { ActivityPubNotificationsState(this) }
-    val globalSearch by lazy { GlobalSearchController(this) }
     internal val notificationReads = NotificationReadQueue(this)
     val previews = PreviewLoader(this)
     val attachmentLinks = AttachmentLinks(this)
     val channelId: String?
         get() =
-            env.path
-                .substringBefore('?')
-                .substringBefore('#')
-                .takeIf { it.startsWith("/channels/") }
-                ?.removePrefix("/channels/")
-                ?.decodeURLPart()
+            channelIdFromPath(env.path)
 
     val contextChannelId: String?
         get() = channelId ?: query["channel"]
@@ -637,6 +748,7 @@ class Session(
         return bitmap
     }
 
+    private var sidebarReconnectRevision by mutableIntStateOf(0)
     internal var networkRevision by mutableIntStateOf(0)
         private set
 
@@ -657,13 +769,35 @@ class Session(
                     "chat"
                 else "sidebar"
         }
+        if (next.online && (reconnect || !old.online)) {
+            hasVerifiedReadPositions = false
+            channelReadPositionsChecked = false
+        }
+        if (reconnect && old.online && old.visible && next.online && next.visible) sidebarReconnectRevision++
         if (next.online && (reconnect || !old.online || (!old.visible && next.visible))) {
+            if (inboxState.isInitialized()) notificationInbox.reset()
             networkRevision++
-            repo.refresh(reconnect = true, activeChannelId = channelId)
+            repo.refresh(reconnect = true, activeChannelId = platform.activeChannelId(next))
         }
     }
 
-    private val encryptedChannels by lazy { EncryptedChannelHistory(platform, config) }
+    private val translationClient = lazy {
+        TranslationClient(api, scope, ::translationAllowed, repo::observeEncryption) { toast = t(it) }
+    }
+    val translations by translationClient
+
+    private fun translationAllowed(id: String): Boolean {
+        if (!platform.messageTranslationEnabled || !env.visible || !env.online ||
+            currentEncryptionRecords != EncryptionRecords.Loaded) return false
+        val channel = repo.channels.connectionRows.value?.firstOrNull { it.text("id") == id } ?: return false
+        return !repo.hasLoadedCiphertext(id) && channel.text("encrypted") in setOf("false", "0", "f") &&
+            !channel.present("deleted_at") && !channel.text("channel_name").startsWith("edm:") && !isEncryptedChannel(id)
+    }
+
+    private val encryptedChannels get() = repo.encryptedChannels
+
+    /** 端末の暗号化履歴だけが変わったときも、共有ショートカットを更新する。 */
+    fun recordedEncryptedIds(): Flow<Set<String>> = snapshotFlow { encryptedChannels.snapshot() }
 
     suspend fun rememberEncryptedChannel(id: String) = encryptedChannels.remember(listOf(id))
 
@@ -704,8 +838,29 @@ class Session(
         return result
     }
 
-    suspend fun createDm(targets: Set<String>, encrypted: Boolean): Row {
+    /** 開いていた DM だけを切り替え、Shape が届く前から同じ ID の平文送信を防ぐ。 */
+    suspend fun encryptDm(channelId: String) {
+        // 応答が失われても、再起動後に同期前の行を信じて平文で送らない。
+        encryptedChannels.remember()
+        val token = platform.uuid()
+        val result = try {
+            api.request("/api/channels/${channelId.encodeURLParameter()}/encrypt", "POST",
+                beforeSend = { encryptedChannels.setPending(token, channelId) })
+        } catch (failure: ApiException) {
+            if (failure.status in 400..499 && failure.status != 408) {
+                withContext(NonCancellable) { encryptedChannels.setPending(token, null) }
+            }
+            throw failure
+        }
+        val row = result.jsonObject.getValue("data").jsonObject
+        check(row.text("id") == channelId && row.flag("encrypted")) { "e2ee.downgraded" }
+        rememberEncryptedChannel(channelId)
+        encryptedChannels.setPending(token, null)
+    }
+
+    suspend fun createDm(targets: Set<String>, encrypted: Boolean, expectedEncryptedId: String? = null): Row {
         val id = platform.uuid()
+        if (expectedEncryptedId != null) rememberEncryptedChannel(expectedEncryptedId)
         if (encrypted) rememberEncryptedChannel(id)
         val result = api.request("/api/dms", "POST", buildJsonObject {
             put("id", id)
@@ -714,9 +869,13 @@ class Session(
         })
         if (encrypted) verifyEncryptedCreation(result, id)
         val row = result.jsonObject.getValue("data").jsonObject
+        if (expectedEncryptedId != null) {
+            check(row.text("id") == expectedEncryptedId && row.flag("encrypted")) { "e2ee.downgraded" }
+        }
         // 平文要求でも既存の暗号化 DM が返ったときは、Shape の反映を待たずに暗号化チャンネルとして記録する。
-        if (!encrypted && row.flag("encrypted")) {
+        if (!encrypted && row.indicatesEncryption()) {
             row.text("id").takeIf(String::isNotBlank)?.let { rememberEncryptedChannel(it) }
+            check(row.flag("encrypted")) { "e2ee.downgraded" }
         }
         return row
     }
@@ -733,22 +892,27 @@ class Session(
         if (isPublicProfilePath(env.path)) return
         scope.launch {
             var initialCheck = true
-            snapshotFlow { env.online to env.visible }.first { (online, visible) ->
-                if (online && (initialCheck || visible)) {
+            // ActivityPub が使えるかはホームの投稿でだけ使う。ホームを隠しているあいだは問い合わせない。
+            snapshotFlow { Triple(env.online, env.visible, env.homeVisible) }.first { (online, visible, homeVisible) ->
+                if (homeVisible && online && (initialCheck || visible)) {
                     loadActivityPubAvailability()
                 }
-                initialCheck = false
+                if (homeVisible) initialCheck = false
                 activityPubAvailable != null
             }
         }
         scope.launch {
             repo.channels.rows.collect { rows ->
-                try { encryptedChannels.remember(rows.filter { it.flag("encrypted") }.map { it.text("id") }) }
+                try { encryptedChannels.remember(rows.filter { it.indicatesEncryption() }.map { it.text("id") }) }
                 catch (failure: CancellationException) { throw failure }
                 catch (_: Exception) { toast = t("common.writeError") }
             }
         }
         activityPubNotifications.ensureLoaded()
+        scope.launch {
+            // 設定で「ホームを表示」を切り替えたら、ActivityPub の通知の取得と購読を止める・取り直す。
+            snapshotFlow { env.homeVisible }.drop(1).collect { activityPubNotifications.homeVisibilityChanged() }
+        }
         searchPreferences.ensureLoaded()
         pane =
             if (
@@ -760,56 +924,73 @@ class Session(
                 "chat"
             else "sidebar"
         scope.launch {
-            try {
-                val cached = platform.readCache(readPositionsCacheKey)?.let { json.parseToJsonElement(it).jsonObject }
-                if (cached != null) channelReadMutex.withLock {
-                    channelReadPositions = cached.mapNotNull { (id, value) ->
-                        val position = value.jsonObject
-                        val timestamp = position["timestamp"]?.jsonPrimitive?.longOrNull ?: return@mapNotNull null
-                        id to ChannelReadPosition(
-                            timestamp, position["unread"]?.jsonPrimitive?.booleanOrNull == true,
-                            position["cursor"]?.jsonPrimitive?.contentOrNull,
-                        )
-                    }.toMap() + channelReadPositions
-                }
-            } catch (e: CancellationException) { throw e }
-            catch (_: Exception) { }
+            if (!restoredReadPositions) {
+                val revision = sidebarChanges.value
+                try {
+                    val cached = platform.readCache(readPositionsCacheKey)?.let(::decodeChannelReadPositions)
+                    if (cached != null && revision == sidebarChanges.value) {
+                        channelReadPositions = cached
+                        channelReadPositionsAvailable = true
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) { }
+            }
+            var readAttemptConnection = networkRevision
             pollWhileVisible(
                 snapshotFlow { env.online && env.visible },
+                changes = merge(
+                    snapshotFlow { sidebarReconnectRevision }.drop(1).map { Unit },
+                    sidebarChanges.drop(1).map { Unit },
+                ),
                 interval = 10_000,
-                onTimeout = { channelReadPositionsChecked = true },
+                onTimeout = {
+                    if (readAttemptConnection == networkRevision) channelReadPositionsChecked = true
+                },
             ) {
+                val connection = networkRevision
+                readAttemptConnection = connection
                 try {
                     channelReadMutex.withLock {
+                        val revision = sidebarChanges.value
                         val positions = api.request("/api/channel-read-states").rows()
+                            .filterNot { repo.sidebarChannelExcluded(it.text("channel_id")) }
                             .associate { it.text("channel_id") to it.channelReadPosition() }
-                        val changed = positions != channelReadPositions
-                        channelReadPositions = positions
-                        hasVerifiedReadPositions = true
-                        channelReadPollRevision++
-                        if (changed) persistChannelReadPositions()
+                        if (revision == sidebarChanges.value && connection == networkRevision) {
+                            val changed = !channelReadPositionsAvailable || positions != channelReadPositions
+                            channelReadPositions = positions
+                            channelReadPositionsAvailable = true
+                            hasVerifiedReadPositions = true
+                            channelReadPollRevision++
+                            if (changed) persistChannelReadPositions(revision)
+                        }
                     }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {
                     // Keep the last successful read positions while the network is unavailable.
                 }
-                channelReadPositionsChecked = true
+                if (connection == networkRevision) channelReadPositionsChecked = true
                 capabilities = json.parseToJsonElement(platform.invoke("capabilities")).jsonObject
                 false
             }
         }
         scope.launch {
-            try {
-                admins =
-                    api.request("/api/users/admins")
-                        .jsonObject["user_ids"]
-                        ?.jsonArray
-                        ?.map { it.jsonPrimitive.content }
-                        ?.toSet()
-                        .orEmpty()
-            } catch (_: Exception) {}
+            pollWhileVisible(
+                snapshotFlow { joinedThreadReaders > 0 && env.online && env.visible },
+                changes = merge(
+                    snapshotFlow { sidebarReconnectRevision }.drop(1).map { Unit },
+                    joinedThreadChanges.drop(1).map { Unit },
+                    sidebarChanges.drop(1).map { Unit },
+                ),
+                interval = 60_000,
+                attemptTimeout = 120_000,
+            ) {
+                joinedThreads.refresh()
+                true
+            }
         }
+        scope.launch { refreshAdmins() }
         scope.launch {
             while (isActive) {
                 if (env.online && env.visible) {
@@ -841,6 +1022,7 @@ class Session(
         encryptedAttachments: List<JsonObject> = emptyList(),
         messageId: String = platform.uuid(),
         onAccepted: (() -> Unit)? = null,
+        onParentResolved: (String, String) -> Unit = { from, to -> if (thread == from) thread = to },
         /**
          * 登録済みスラッシュコマンドの API の要求を始める直前（認証ヘッダーを得たあと）に呼ぶ。以後に応答を失うと、コマンドが
          * 実行されたかは分からない。ここで投げると要求は送らない（送れなかった失敗として扱う）。
@@ -860,7 +1042,7 @@ class Session(
         catch (_: Exception) { toast = t("common.writeError"); return false }
         if (isEncryptedChannel(channel)) {
             // 観測済みの設定も、本文を送る前に保存する。
-            try { rememberEncryptedChannel(channel) }
+            try { encryptedChannels.remember() }
             catch (failure: CancellationException) { throw failure }
             catch (_: Exception) { toast = t("common.writeError"); return false }
             val encryption = platform.messageEncryption
@@ -957,7 +1139,7 @@ class Session(
             // 開いているスレッドを確定した親へ移し、送った返信が画面から外れないようにする。
             val resolved = ((result as? JsonObject)?.get("data") as? JsonObject)
                 ?.get("parent_id")?.jsonPrimitive?.contentOrNull
-            if (parent != null && resolved != null && resolved != parent && thread == parent) thread = resolved
+            if (parent != null && resolved != null && resolved != parent) onParentResolved(parent, resolved)
             true
         } catch (e: CancellationException) {
             throw e
@@ -981,7 +1163,7 @@ class Session(
      */
     fun encryptedChannelIds(channels: List<Row>): Set<String> = channels.mapNotNullTo(mutableSetOf()) { row ->
         val id = row.text("id")
-        if (row.flag("encrypted")) encryptedChannels.observe(id)
+        if (row.indicatesEncryption()) encryptedChannels.observe(id)
         id.takeIf { it.isNotBlank() && encryptedChannels.contains(it) }
     }
 
@@ -1049,13 +1231,14 @@ class Session(
         get() = homeLiveState.value
 
     fun close() {
+        if (translationClient.isInitialized()) translations.close()
         if (homeLiveState.isInitialized()) homeLiveState.value.close()
         notificationReads.close()
         activityPubNotifications.close()
         toastController.close()
         if (preferenceState.isInitialized()) preferenceState.value.close()
         homeTimelines.clear()
-        notificationContexts.clear()
+        if (inboxState.isInitialized()) notificationInbox.close()
         accountDetails.clear()
         if (restoredBitmaps == null) bitmapCache.close()
         imageCache.close()

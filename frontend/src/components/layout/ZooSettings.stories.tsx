@@ -12,13 +12,20 @@ import { expect, screen, userEvent, waitFor, within } from "storybook/test";
 import { http, HttpResponse } from "msw";
 import { appHandlers } from "../../../.storybook/app-fixtures";
 import { translationLabStorageKey } from "../../../.storybook/translation-fixtures";
+import { useCollections } from "../../lib/electric/collections-context";
+import { SipProvider } from "../sip/SipProvider";
 import { AppShell } from "./AppShell";
 import { ZooSettings } from "./ZooSettings";
+import { HOME_VISIBLE_STORAGE_KEY } from "../../lib/homeVisibility";
 
-const readOnlyChannelSettings = http.get("*/api/home/settings", () =>
-  HttpResponse.json({ can_manage: false, ltl_channel_pattern: "" }),
+const adminIdentity = http.get("*/api/users/me", () =>
+  HttpResponse.json({
+    id: "user-alice",
+    user_name: "alice",
+    display_name: "Alice",
+    is_admin: true,
+  }),
 );
-
 const meta = {
   title: "Pages/ZooSettings",
   beforeEach: () => {
@@ -33,20 +40,130 @@ const meta = {
     },
   },
   decorators: [
-    (Story) => (
-      <AppShell>
-        <Story />
-      </AppShell>
-    ),
+    function SettingsShell(Story) {
+      const { config } = useCollections();
+      return (
+        <AppShell>
+          <SipProvider config={config}>
+            <Story />
+          </SipProvider>
+        </AppShell>
+      );
+    },
   ],
 } satisfies Meta<typeof ZooSettings>;
 export default meta;
 type Story = StoryObj<typeof meta>;
 
-export const General: Story = {};
-/** OIDC ログイン中は、一般タブにログアウトが出る（左レールにはない）。 */
-export const GeneralWithLogout: Story = {
+export const General: Story = { tags: ["capture"] };
+export const SharedSip: Story = {
+  tags: ["capture"],
   parameters: {
+    router: { initialEntries: ["/settings?tab=admin&section=shared-sip"] },
+    msw: {
+      handlers: [
+        adminIdentity,
+        http.get("*/api/sip/lines", () => HttpResponse.json({ enabled: true, lines: [] })),
+      ],
+    },
+  },
+  play: playForImplementation(async () => {
+    await userEvent.click(await screen.findByRole("button", { name: "回線を登録" }));
+    await expect(await screen.findByRole("group", { name: "利用できるメンバー" })).toBeVisible();
+  }),
+};
+export const Notifications: Story = {
+  tags: ["capture"],
+  parameters: { router: { initialEntries: ["/settings?tab=notifications"] } },
+};
+export const Device: Story = {
+  tags: ["capture"],
+  parameters: { router: { initialEntries: ["/settings?tab=device"] } },
+};
+export const MemberLink: Story = {
+  tags: ["capture"],
+  parameters: {
+    router: { initialEntries: ["/settings?tab=members"] },
+    msw: { handlers: [adminIdentity] },
+  },
+  play: playForImplementation(async () => {
+    await screen.findByRole("tab", { name: "管理者向け" });
+    await screen.findByText("@alice");
+    await expect(screen.queryByRole("button", { name: "管理者にする" })).not.toBeInTheDocument();
+  }),
+};
+export const AdminDenied: Story = {
+  parameters: { router: { initialEntries: ["/settings?tab=admin&section=roles"] } },
+  play: playForImplementation(async () => {
+    await screen.findByRole("switch", { name: "ホームを表示" });
+    await expect(screen.queryByRole("tab", { name: "管理者向け" })).not.toBeInTheDocument();
+    await expect(screen.queryByRole("button", { name: "管理者にする" })).not.toBeInTheDocument();
+  }),
+};
+/**
+ * 「ホームを表示」をオフにすると、設定の公開プロフィールの入口を隠す（左のレールのホームは Pages/Shell の
+ * HomeHidden）。端末だけの設定で、オンに戻すとすぐに出る。
+ */
+export const HomeHidden: Story = {
+  tags: ["capture"],
+  beforeEach: () => {
+    localStorage.setItem("zoo:onboarding:v1:user-alice", "done");
+    localStorage.setItem(HOME_VISIBLE_STORAGE_KEY, "false");
+  },
+  play: playForImplementation(async () => {
+    const toggle = await screen.findByRole("switch", { name: "ホームを表示" });
+    await expect(toggle).not.toBeChecked();
+    await expect(
+      screen.queryByRole("tab", { name: "アカウントとプロフィール" }),
+    ).not.toBeInTheDocument();
+  }),
+};
+/** 「ホームを表示」を切り替えると、公開プロフィールの入口がその場で出入りする。 */
+export const ToggleHomeVisibility: Story = {
+  play: playForImplementation(async () => {
+    const toggle = await screen.findByRole("switch", { name: "ホームを表示" });
+    await expect(toggle).toBeChecked();
+    await expect(screen.getByRole("tab", { name: "アカウントとプロフィール" })).toBeVisible();
+    await userEvent.click(toggle);
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("tab", { name: "アカウントとプロフィール" }),
+      ).not.toBeInTheDocument(),
+    );
+    await expect(localStorage.getItem(HOME_VISIBLE_STORAGE_KEY)).toBe("false");
+    await userEvent.click(toggle);
+    await expect(
+      await screen.findByRole("tab", { name: "アカウントとプロフィール" }),
+    ).toBeVisible();
+    await expect(localStorage.getItem(HOME_VISIBLE_STORAGE_KEY)).toBe("true");
+  }),
+};
+/** ホームを隠しているときに公開プロフィールの入口へのリンクを開くと、「表示と操作」を出す。 */
+export const HomeHiddenActivityPubLink: Story = {
+  beforeEach: HomeHidden.beforeEach,
+  parameters: { router: { initialEntries: ["/settings?tab=activitypub"] } },
+  play: playForImplementation(async () => {
+    await expect(await screen.findByRole("switch", { name: "ホームを表示" })).toBeVisible();
+    await expect(screen.getByRole("tab", { name: "表示と操作" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    // オンに戻しても、操作中の「表示と操作」のままにする。
+    await userEvent.click(screen.getByRole("switch", { name: "ホームを表示" }));
+    await expect(
+      await screen.findByRole("tab", { name: "アカウントとプロフィール" }),
+    ).toBeVisible();
+    await expect(screen.getByRole("tab", { name: "表示と操作" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+  }),
+};
+/** OIDC ログイン中は、「アカウントとプロフィール」にログアウトが出る（左レールにはない）。 */
+export const GeneralWithLogout: Story = {
+  tags: ["capture"],
+  parameters: {
+    router: { initialEntries: ["/settings?tab=account"] },
     collections: {
       config: {
         devUserId: null,
@@ -64,6 +181,7 @@ export const GeneralWithLogout: Story = {
 };
 export const Apps: Story = {
   play: playForImplementation(async () => {
+    await userEvent.click(await screen.findByRole("tab", { name: "ワークスペースと連携" }));
     await userEvent.click(await screen.findByRole("tab", { name: "App・連携" }));
     await userEvent.click(await screen.findByRole("button", { name: /Echo Bot/ }));
     await expect(screen.getByRole("button", { name: "メッセージ" })).toBeVisible();
@@ -74,8 +192,9 @@ export const Apps: Story = {
  * Provider がないので、既定の「準備をしています」になる。
  */
 export const Encryption: Story = {
+  tags: ["capture"],
   play: playForImplementation(async () => {
-    await userEvent.click(await screen.findByRole("tab", { name: "暗号化" }));
+    await userEvent.click(await screen.findByRole("tab", { name: "セキュリティと暗号化" }));
     await expect(await screen.findByText("エンドツーエンド暗号化")).toBeVisible();
     // 端末は暗号化タブのセクション。理由は 2 つのセクションで重ねず、1 回だけ出す。
     await expect(screen.queryByRole("tab", { name: "端末" })).not.toBeInTheDocument();
@@ -84,6 +203,7 @@ export const Encryption: Story = {
 };
 /** 通話タブ。効果音、既定のマイク/スピーカー、音声処理（AI ノイズ除去と標準の 3 つ）を並べる。 */
 export const Call: Story = {
+  tags: ["capture"],
   beforeEach: () => {
     localStorage.setItem("zoo:onboarding:v1:user-alice", "done");
     localStorage.removeItem("zoo-call-audio-processing");
@@ -114,17 +234,11 @@ export const Management: Story = {
 };
 
 export const Members: Story = {
+  tags: ["capture"],
   parameters: {
     msw: {
       handlers: [
-        http.get("*/api/users/me", () =>
-          HttpResponse.json({
-            id: "user-alice",
-            user_name: "alice",
-            display_name: "Alice",
-            is_admin: true,
-          }),
-        ),
+        adminIdentity,
         http.get("*/api/users/admins", () =>
           HttpResponse.json({ user_ids: ["user-alice", "user-admin"], protected_user_ids: [] }),
         ),
@@ -132,15 +246,18 @@ export const Members: Story = {
     },
   },
   play: playForImplementation(async () => {
-    await userEvent.click(await screen.findByRole("tab", { name: "メンバー" }));
-    await expect(screen.getByRole("heading", { level: 2, name: "メンバー" })).toBeInTheDocument();
+    await userEvent.click(await screen.findByRole("tab", { name: "管理者向け" }));
+    await expect(screen.getByRole("heading", { level: 2, name: "管理者向け" })).toBeInTheDocument();
     await waitFor(() =>
       expect(screen.getAllByRole("button", { name: "管理者にする" }).length).toBeGreaterThan(0),
     );
   }),
 };
 
-export const GeneralMobile: Story = { ...General, globals: { viewport: { value: "mobile" } } };
+export const GeneralMobile: Story = {
+  tags: ["capture"],
+  globals: { viewport: { value: "mobile" } },
+};
 
 let savedPattern = channelRuleInitialPattern;
 export const ChannelRule: Story = {
@@ -150,14 +267,8 @@ export const ChannelRule: Story = {
   parameters: {
     msw: {
       handlers: [
+        adminIdentity,
         ...appHandlers,
-        http.get("*/api/activitypub/profile", () =>
-          HttpResponse.json({
-            display_name: activityPubProfileInitial.display_name,
-            default_display_name: "Alice",
-            summary: activityPubProfileInitial.summary,
-          }),
-        ),
         http.get("*/api/home/settings", () =>
           HttpResponse.json({ can_manage: true, ltl_channel_pattern: savedPattern }),
         ),
@@ -171,7 +282,10 @@ export const ChannelRule: Story = {
   },
   play: playForImplementation(
     async () => {
-      await userEvent.click(await screen.findByRole("tab", { name: "ActivityPub" }));
+      await userEvent.click(await screen.findByRole("tab", { name: "管理者向け" }));
+      await userEvent.click(
+        await screen.findByRole("tab", { name: "LTLに流すチャンネル名のルール" }),
+      );
       const field = await screen.findByRole("textbox", { name: "LTLに流すチャンネル名のルール" });
       await userEvent.clear(field);
       await userEvent.type(field, channelRuleSavedPattern);
@@ -189,14 +303,15 @@ export const ChannelRule: Story = {
   ),
 };
 
-let savedProfile = {
+const initialProfile = {
+  federation_enabled: true,
   display_name: activityPubProfileInitial.display_name,
   summary: activityPubProfileInitial.summary,
   default_display_name: "Alice",
 };
+let savedProfile = initialProfile;
 const profileHandlers = [
   ...appHandlers,
-  readOnlyChannelSettings,
   http.get("*/api/activitypub/profile", () => HttpResponse.json(savedProfile)),
   http.put("*/api/activitypub/profile", async ({ request }) => {
     const body = (await request.json()) as { display_name: string; summary: string };
@@ -204,19 +319,35 @@ const profileHandlers = [
     return HttpResponse.json(savedProfile);
   }),
 ];
+export const FederationDisabled: Story = {
+  parameters: {
+    router: { initialEntries: ["/settings?tab=activitypub"] },
+    msw: {
+      handlers: [
+        http.get("*/api/activitypub/profile", () =>
+          HttpResponse.json({ ...initialProfile, federation_enabled: false }),
+        ),
+      ],
+    },
+  },
+  play: playForImplementation(async () => {
+    await expect(await screen.findByRole("textbox", { name: "APub表示名" })).toBeEnabled();
+    await expect(screen.queryByRole("link", { name: "公開ページ" })).not.toBeInTheDocument();
+  }),
+};
 export const ActivityPub: Story = {
   beforeEach: () => {
-    savedProfile = {
-      display_name: activityPubProfileInitial.display_name,
-      summary: activityPubProfileInitial.summary,
-      default_display_name: "Alice",
-    };
+    savedProfile = initialProfile;
   },
   parameters: { msw: { handlers: profileHandlers } },
   play: playForImplementation(
     async () => {
-      await userEvent.click(await screen.findByRole("tab", { name: "ActivityPub" }));
+      await userEvent.click(await screen.findByRole("tab", { name: "アカウントとプロフィール" }));
       const field = await screen.findByRole("textbox", { name: "APub表示名" });
+      await expect(await screen.findByRole("link", { name: "公開ページ" })).toHaveAttribute(
+        "href",
+        "/public/users/user-alice",
+      );
       await expect(field).toHaveValue(activityPubProfileInitial.display_name);
       await userEvent.clear(field);
       await userEvent.type(field, activityPubProfileSaved.display_name);
@@ -243,20 +374,14 @@ export const SlackImport: Story = {
   parameters: {
     msw: {
       handlers: [
-        http.get("*/api/users/me", () =>
-          HttpResponse.json({
-            id: "user-alice",
-            user_name: "alice",
-            display_name: "Alice",
-            is_admin: true,
-          }),
-        ),
+        adminIdentity,
         http.get("*/api/admin/slack-imports", () => HttpResponse.json({ imports: [] })),
         ...appHandlers,
       ],
     },
   },
   play: playForImplementation(async () => {
+    await userEvent.click(await screen.findByRole("tab", { name: "管理者向け" }));
     await userEvent.click(await screen.findByRole("tab", { name: "Slack 取り込み" }));
     await expect(
       await screen.findByRole("button", { name: "ZIP を選んでアップロード" }),
@@ -264,16 +389,14 @@ export const SlackImport: Story = {
   }),
 };
 
-const integrationAdmin = http.get("*/api/users/me", () =>
-  HttpResponse.json({
-    id: "user-alice",
-    user_name: "alice",
-    display_name: "Alice",
-    is_admin: true,
-  }),
-);
 const integrationStatus = [
-  { id: "activitypub", name: "ActivityPub", enabled: false, configured: false, worker_mode: "off" },
+  {
+    id: "activitypub",
+    name: "ActivityPub",
+    enabled: false,
+    configured: false,
+    worker_mode: "off",
+  },
   {
     id: "slack",
     name: "Slack",
@@ -290,7 +413,7 @@ export const Integrations: Story = {
     router: { initialEntries: ["/settings?tab=integrations"] },
     msw: {
       handlers: [
-        integrationAdmin,
+        adminIdentity,
         http.get("*/api/integrations/status", () => HttpResponse.json(integrationStatus)),
         ...appHandlers,
       ],
@@ -312,7 +435,7 @@ export const IntegrationsError: Story = {
     ...Integrations.parameters,
     msw: {
       handlers: [
-        integrationAdmin,
+        adminIdentity,
         http.get("*/api/integrations/status", () => new HttpResponse(null, { status: 503 })),
         ...appHandlers,
       ],
@@ -351,6 +474,7 @@ export const CustomEmojis: Story = {
     },
   },
   play: playForImplementation(async () => {
+    await userEvent.click(await screen.findByRole("tab", { name: "ワークスペースと連携" }));
     await userEvent.click(await screen.findByRole("tab", { name: "カスタム絵文字" }));
     await userEvent.click(await screen.findByRole("button", { name: "編集" }));
     const category = screen.getByRole("textbox", { name: "カテゴリ" });
@@ -376,6 +500,7 @@ export const SharedEmojiService: Story = {
     },
   },
   play: playForImplementation(async () => {
+    await userEvent.click(await screen.findByRole("tab", { name: "ワークスペースと連携" }));
     await userEvent.click(await screen.findByRole("tab", { name: "カスタム絵文字" }));
     await expect(
       await screen.findByRole("link", { name: "絵文字管理サービスを開く" }),
@@ -386,6 +511,7 @@ export const SharedEmojiService: Story = {
 
 /** Labs タブ（#618）。実験的な機能であることを明記し、フラグごとにスイッチを並べる。 */
 export const Labs: Story = {
+  tags: ["capture"],
   beforeEach: () => {
     localStorage.removeItem(translationLabStorageKey);
     return () => localStorage.removeItem(translationLabStorageKey);

@@ -8,12 +8,14 @@ import zoo.*
 import zoo.android.ui.*
 
 internal fun forwardChannelAvailable(channel: Row, knownEncrypted: Boolean): Boolean =
-    !channel.present("deleted_at") && !channel.flag("encrypted") && !knownEncrypted &&
-        !channel.text("channel_name").startsWith("edm:")
+    !channel.present("deleted_at") && !channel.indicatesEncryption() && !knownEncrypted
 
 internal fun forwardDestination(channel: Row, encrypted: Set<String>, userId: String, isAdmin: Boolean): Boolean =
     forwardChannelAvailable(channel, channel.text("id") in encrypted) && !channel.present("archive_at") &&
-        (channel.text("posting_policy") != "managers" || canManage(channel, userId, isAdmin))
+        channel.allowsPosting(userId, isAdmin)
+
+internal fun Session.forwardDestination(channel: Row, encrypted: Set<String>) =
+    forwardDestination(channel, encrypted, config.userId, canAdminister)
 
 private fun Session.forwardEncryptedIds(channels: List<Row>): Set<String> =
     encryptedChannelIds(channels) + channels.mapNotNull { row -> row.text("id").takeIf(repo::hasLoadedCiphertext) }
@@ -36,7 +38,7 @@ private suspend fun Session.sendForward(id: String, from: String, to: String, co
         check(currentEncryptionRecords == EncryptionRecords.Loaded)
         check(forwardChannelAvailable(source, from in encrypted))
         check(shareChannelAvailable(destination, members, config.userId))
-        check(forwardDestination(destination, encrypted, config.userId, config.isAdmin))
+        check(forwardDestination(destination, encrypted))
     })
 }
 
@@ -62,9 +64,10 @@ internal fun ForwardSheet(
     val encrypted = remember(session, channels, ciphertext, records) {
         session.forwardEncryptedIds(channels)
     }
-    val sections = remember(channels, users, memberships, encrypted, session.env.locale) {
-        channelSections(channels.filter { forwardDestination(it, encrypted, config.userId, config.isAdmin) },
-            users, memberships, config.userId, session.env.locale, config.apiBaseUrl, translate = { session.t(it) })
+    val sections = remember(channels, users, memberships, encrypted, session.env.locale, session.canAdminister) {
+        channelSections(channels, users, memberships, config.userId, session.env.locale, config.apiBaseUrl,
+            translate = { session.t(it) }, encryptedIds = encrypted,
+            eligible = { session.forwardDestination(it, encrypted) })
     }
     var destinationId by remember { mutableStateOf<String?>(null) }
     var comment by remember { mutableStateOf("") }

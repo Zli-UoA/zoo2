@@ -14,7 +14,8 @@ import kotlinx.datetime.toLocalDateTime
  * One request at a time: a newer query or kind waits for the running request and its
  * stale result is dropped. Older pages are only read on request (`loadOlder`), because the
  * server scans at most 12 months per request and may return fewer items with a cursor.
- * Held by the Session so returning from an opened result keeps the loaded pages.
+ * Android's ConnectedScreenState owns one controller per window. Returning from a
+ * result keeps the loaded pages without changing the search in another window.
  */
 class GlobalSearchController(private val app: Session, private val scope: CoroutineScope = app.scope) {
     var query by mutableStateOf("")

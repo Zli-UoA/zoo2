@@ -330,6 +330,23 @@
     "invalidState": "当前状态无法执行此操作。"
   },
   "settings": {
+    "audio": "音频与设备",
+    "appAdmin": "应用发帖设置与审批",
+    "personal": "个人设置",
+    "services": "服务与设备",
+    "account": "账号与个人资料",
+    "display": "显示与操作",
+    "security": "安全与加密",
+    "workspace": "工作区与集成",
+    "device": "设备与更新",
+    "administration": "管理员设置",
+    "roles": "成员权限",
+    "sharedSip": "管理共享 SIP 线路",
+    "scopeDevice": "此设备",
+    "scopeAccount": "账号",
+    "scopeWorkspace": "工作区（实例）",
+    "publicPage": "公开页面",
+    "audience": "未登录的访客和联邦服务器用户也能看到你的显示名称和简介。",
     "appearance": "外观",
     "interaction": "操作方式",
     "swipeReply": "滑动回复",
@@ -339,11 +356,11 @@
     "member": "成员",
     "makeAdmin": "设为管理员",
     "removeAdmin": "移除管理员",
+    "findMember": "搜索成员",
     "membersDescription": "查看 Zoo 成员。管理员可更改权限。",
     "roleConfirm": "将 {{name}} 的权限更改为“{{role}}”。",
     "lastAdmin": "无法移除最后一位管理员或开发用固定管理员。",
     "membersLoadError": "无法加载管理员信息。",
-    "general": "常规",
     "channelTitle": "频道设置",
     "zooTitle": "Zoo 设置",
     "notifications": "通知与安装"
@@ -830,6 +847,11 @@
     "statusButton": "连接状态",
     "devicesButton": "音频设备",
     "micLabel": "麦克风",
+    "muteUnconfirmed": "无法确认麦克风静音状态",
+    "mutePending": "正在切换麦克风静音…",
+    "muteFailed": "无法切换麦克风静音",
+    "speakerPending": "正在切换音频输出…",
+    "speakerFailed": "无法切换音频输出",
     "speakerLabel": "扬声器",
     "systemDefault": "系统默认",
     "micFallback": "麦克风 {{n}}",
@@ -1693,7 +1715,6 @@
       "revocationDescription": "退出登录会删除此设备上保留的吊销进度。你需要在其他设备上重新解锁 SSSS 并重新吊销。",
       "revocationConfirm": "退出登录"
     },
-    "tab": "加密",
     "title": "端到端加密",
     "description": "加密频道和私信中的消息只能在你的设备上读取。",
     "loading": "正在加载加密状态…",
@@ -1899,7 +1920,7 @@
       "unlockDescription": "开始之前，请用通行密钥或恢复密钥重新解锁 SSSS。",
       "unlockResume": "要继续未完成的吊销，请用通行密钥或恢复密钥重新解锁 SSSS。如果完整吊销已生成新的恢复密钥，请使用新的那个。",
       "newRecoveryKey": "这是新的恢复密钥。请记下后再执行。吊销后，旧的恢复密钥和通行密钥将无法解锁。",
-      "passkeyDescription": "让此设备的通行密钥可以解锁（其他通行密钥请稍后在“加密”中添加）。",
+      "passkeyDescription": "让此设备的通行密钥可以解锁（其他通行密钥请稍后在“{{section}}”中添加）。",
       "fullWarning": "在频道的其他成员重新验证你之前，他们不会把密钥分发给你的新设备。",
       "notesTitle": "不会重新签名的用户",
       "notesDescription": "此设备上没有这些用户的确认记录。吊销后，在你重新验证之前不会向他们分发密钥。",
@@ -1957,7 +1978,7 @@
       },
       "reverify": "重新验证",
       "confirmTitle": "要信任 {{name}} 的当前密钥吗？",
-      "confirmDescription": "请在频道之外（当面或其他联系方式），将下面的指纹与 {{name}} 的屏幕（设置“加密”中的“你的密钥指纹”）进行核对，一致时才信任。保存前需要重新登录确认身份。",
+      "confirmDescription": "请在频道之外（当面或其他联系方式），将下面的指纹与 {{name}} 的屏幕（设置“{{section}}”中的“你的密钥指纹”）进行核对，一致时才信任。保存前需要重新登录确认身份。",
       "currentFingerprint": "当前密钥的指纹",
       "previousFingerprint": "之前信任的密钥指纹",
       "keyChanged": "与之前信任的密钥不同。请确认对方确实重新生成了密钥。",
@@ -2068,7 +2089,7 @@
         "unknownMethod": "对方的设备不支持此方式，验证已中止。",
         "other": "验证已中止。"
       },
-      "needsUnlock": "此设备尚未解锁，无法验证。请在设置的“加密”中解锁。",
+      "needsUnlock": "此设备尚未解锁，无法验证。请在设置的“{{section}}”中解锁。",
       "sendFailed": "无法发送给对方。请检查网络后重试。",
       "receiveFailed": "无法处理对方的响应。将自动重试，请检查网络。",
       "failed": "无法继续验证。",
@@ -2199,6 +2220,16 @@
     "title": "图片缓存",
     "description": "将此账号的图片保存在设备上。降低上限时，优先删除最久未使用的图片。关闭后会清除已保存的图片。"
   },
+  "androidTabs": {
+    "reorder": "调整{{title}}的顺序",
+    "reorderHint": "上下拖动手柄可调整标签页的顺序。",
+    "title": "底部导航",
+    "hidden": "打开隐藏的标签页",
+    "start": "启动时打开的标签页",
+    "fixed": "始终显示在末尾",
+    "up": "上移{{title}}",
+    "down": "下移{{title}}"
+  },
   "androidNavigationCache": {
     "title": "页面切换缓存",
     "description": "设置在内存中保留的首页、帖子详情和个人资料条目数，以及单独的频道条目数。",
@@ -2237,7 +2268,7 @@
     },
     "settings": {
       "title": "设置适合自己的 Zoo",
-      "description": "已进入常规设置。通过高亮选项卡调整显示和操作。之后可通过指南针按钮重新打开导览。"
+      "description": "已进入显示与操作。通过高亮选项卡调整显示和操作。之后可通过指南针按钮重新打开导览。"
     },
     "slack": {
       "title": "连接 Slack",
@@ -2249,7 +2280,7 @@
   },
   "sip": {
     "title": "电话（SIP）",
-    "description": "管理个人和社团共享的线路及电话机。连接所选的一条线路进行呼入和呼出。接听来电需要浏览器保持打开并连接。",
+    "description": "注册个人线路，连接个人或获准使用的共享线路来拨打和接听电话。接听电话时需保持此浏览器连接。",
     "refresh": "刷新",
     "addLine": "添加线路",
     "loading": "正在加载…",
@@ -2502,7 +2533,8 @@
     "channels": {
       "addMenu": "浏览或创建频道",
       "createDm": "创建私信",
-      "unreadOnly": "仅显示未读"
+      "joinedThreads": "已加入的线程",
+      "noJoinedThreads": "没有可显示的已加入线程"
     },
     "channelEditor": {
       "name": "频道名称",
@@ -2611,6 +2643,7 @@
       },
       "store": {
         "changed": "已保存的认证信息已更改。请重试自动登录",
+        "inProgress": "正在另一个窗口登录。请在该窗口完成登录。",
         "superseded": "已开始另一个登录。请从登录界面重新开始",
         "removeOldFailed": "无法删除更新前的认证信息。请检查设备的可用空间",
         "saveFailed": "无法保存认证信息。请检查设备的可用空间和锁定设置",
@@ -2728,7 +2761,13 @@
       "reloadHint": "减少数量后，返回旧页面时会重新加载。"
     },
     "search": {
-      "clear": "清除搜索"
+      "clear": "清除搜索",
+      "workspaceHint": "搜索工作区",
+      "recent": "最近搜索",
+      "clearRecent": "清除搜索记录",
+      "channels": "频道",
+      "users": "用户",
+      "contentResults": "消息和文件"
     },
     "share": {
       "imageCount_one": "{{count}} 张图片",
@@ -2753,12 +2792,13 @@
   },
   "labs": {
     "tab": "Labs",
-    "description": "在此设备和账号上抢先试用实验性功能。实验性功能的行为可能会改变，也可能在不另行通知的情况下移除。",
+    "description": "在此设备上抢先试用实验性功能。实验性功能的行为可能会改变，也可能在不另行通知的情况下移除。",
+    "experimentalNote": "实验性功能的行为可能会改变，也可能在不另行通知的情况下移除。",
     "empty": "目前没有可以试用的功能。",
     "features": {
       "messageTranslation": {
         "name": "消息翻译",
-        "description": "使用 PLaMo 3 Translate 翻译消息和发送前的草稿。正文会发送到 Zoo 服务器进行翻译。加密频道中不可用。"
+        "description": "默认关闭。翻译时会将正文或草稿发送到所连接的 Zoo 服务器，使用 PLaMo 3 Translate 翻译。内容不会发到集群外。加密会话中不可用。"
       }
     }
   },
@@ -2841,5 +2881,9 @@
       "approved": "已批准",
       "rejected": "已驳回"
     }
+  },
+  "homeVisibility": {
+    "label": "显示首页",
+    "description": "关闭后，将隐藏首页和 ActivityPub（联邦）功能。此设置仅适用于本设备。"
   }
 }

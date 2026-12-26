@@ -2,7 +2,7 @@ import { isAndroidReleaseInput } from './android-release-paths.mjs';
 import { selectIos } from './ios-test-selection.mjs';
 import { appendFileSync, readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
-import { classifyTranslationChanges, isFrontendLocale, isFrontendTestInput, isLightweightChange, readChanges, testBaseSha, usesSelectiveTests, validateChangedTranslations, workflowChanges } from './test-selection-diff.mjs';
+import { classifyTranslationChanges, hasVerifiedPushBase, isFrontendLocale, isFrontendTestInput, isLightweightChange, isPlainTranslationDiff, readChanges, testBaseSha, translationKeyOwner, usesSelectiveTests, validateChangedTranslations, withoutAdditiveTranslations, workflowChanges } from './test-selection-diff.mjs';
 import { e2eLegs, routeTestTargets } from './backend-e2e-selection.mjs';
 import { backendPackages, domainBudgets, domainTargets, workspaceGraph } from './backend-test-selection.mjs';
 import { isVitestInput } from './frontend-test-selection.mjs';
@@ -51,12 +51,15 @@ const specs = {
   'frontend/scripts/offline-csp.test.mjs': 'offline',
 };
 
-export function selectSuites(eventName, changes) {
+export function selectSuites(eventName, changes, plainTranslationDiff = false) {
   const full = reason => ({
     reason, frontend: Object.fromEntries(suites.map(s => [s, true])),
     frontendBuild: { check: true, build: true, wasm: true },
     backend: { full: true, targets: [], legs: e2eLegs({ full: true }), run: true, emoji: true },
   });
+  if (plainTranslationDiff && changes?.length) {
+    return { ...selectByInput(changes, full), reason: 'only plain text changed in existing translation dictionaries' };
+  }
   if (!usesSelectiveTests(eventName)) return full('push and manual runs use all suites by default');
   if (!changes?.length) return full('diff unavailable or empty');
   // Keep the queue's broad application checks. Isolated test harnesses
@@ -155,7 +158,7 @@ function selectByInput(changes, full) {
       if (path.startsWith('infra/compose.stack')) selected.push('proxy');
       if (path === 'infra/frontend-nginx.conf') selected.push('offline');
       enable(path, ...selected);
-    } else if (isFrontendLocale(path) && edit) {
+    } else if (isFrontendLocale(path) && change.plainTranslation) {
       enable(path, 'unit', 'browser', 'vrt', 'storybook', 'i18n', 'layout');
     } else if (Object.hasOwn(specs, path)) {
       if (/\.tsx?$/.test(path)) frontendBuild.check = true;
@@ -217,7 +220,7 @@ function selectByInput(changes, full) {
   return { reason: 'Suites selected by input', affected: Object.fromEntries(affected), frontend, frontendBuild, backend };
 }
 
-export function selectWorkflowPlan(eventName, workflow, changes, base) {
+export function selectWorkflowPlan(eventName, workflow, changes, base, { keyOwner, verifiedPushBase } = {}) {
   // Resolve external test inputs only for their consuming workflow. TUI
   // and Tauri still see the original client-types paths.
   const relevant = workflowChanges(workflow, changes, eventName)?.flatMap(change => {
@@ -236,7 +239,12 @@ export function selectWorkflowPlan(eventName, workflow, changes, base) {
   const otherJobs = otherChanges?.length === 0 && relevant?.length
     ? { clients: { tui: false }, bots: { bot: false, sdk: false, image: false } }
     : selectOtherJobs(eventName, otherChanges);
-  let selection = { ...selectSuites(eventName, relevant), ...otherJobs };
+  // Use the complete diff: a workflow's path filters may hide a mixed input.
+  const canNarrowTranslations = usesSelectiveTests(eventName) || (eventName === 'push' && verifiedPushBase);
+  if (!canNarrowTranslations) keyOwner = undefined;
+  const plainTranslationDiff = canNarrowTranslations && isPlainTranslationDiff(changes);
+  const inputs = eventName === 'pull_request' && workflow === 'ci-frontend' ? withoutAdditiveTranslations(relevant) : relevant;
+  let selection = { ...selectSuites(eventName, inputs, workflow === 'ci-frontend' && plainTranslationDiff), ...otherJobs };
   selection.ios = selectIos(eventName, relevant);
   if (base && changes) {
     const jobs = workflowJobs(workflow, changes, { base });
@@ -258,7 +266,9 @@ export function selectWorkflowPlan(eventName, workflow, changes, base) {
       (eventName === 'push' && Boolean(changes?.some(({ path }) => isAndroidReleaseInput(path))));
     selection.androidBuild = selection.androidRelease || !standaloneViewerChange;
     selection.androidFfi = selection.androidBuild && !webOnly;
-    selection.androidPhone = selection.androidBuild && (!webOnly || relevant.some(({ path }) => !viewerOnly(path)));
+    // The APK still builds and smoke-checks its bundled phone engine in Gradle.
+    selection.androidPhone = selection.androidBuild && !plainTranslationDiff &&
+      (!webOnly || relevant.some(({ path }) => !viewerOnly(path)));
   }
   // The two release script tests run on Linux. Windows also invokes the
   // updater verifier. Native sources and shared crates keep all three OSes.
@@ -292,6 +302,19 @@ export function selectWorkflowPlan(eventName, workflow, changes, base) {
     selection.frontend[suite] = hasInput;
 
   }
+  if (keyOwner === 'android') {
+    if (workflow === 'ci-frontend') {
+      selection.frontend = Object.fromEntries(suites.map(suite => [suite, false]));
+      selection.frontendBuild = { check: true, build: true, wasm: true };
+      selection.reason = 'Android translation keys; verify and build the shared Web dictionary';
+    }
+    if (workflow === 'ci-frontend-auth-e2e') selection.frontend.auth = false;
+    if (workflow === 'ci-frontend-e2ee-e2e') selection.frontend.e2ee = false;
+  }
+  if (workflow === 'ci-android' && keyOwner) {
+    selection.androidPhone = false;
+    selection.androidTranslationAssetsOnly = keyOwner === 'web';
+  }
   if (relevant?.some(({ path }) => path.startsWith('.github/scripts/rust-test-selection/'))) {
     selection.backend.verifyCaseSelector = true;
     selection.backend.check = true;
@@ -314,11 +337,11 @@ export function selectWorkflowPlan(eventName, workflow, changes, base) {
   return selection;
 }
 
-export function selectPrPlans(changes, base) {
+export function selectPrPlans(changes, base, keyOwner) {
   const plans = {};
   for (const workflow of PR_WORKFLOWS) {
     if (changes?.length && !workflowChanges(workflow, changes, 'pull_request').length) continue;
-    const selection = selectWorkflowPlan('pull_request', workflow, changes, base);
+    const selection = selectWorkflowPlan('pull_request', workflow, changes, base, { keyOwner });
     const { backend, frontend, frontendBuild, clients, bots } = selection;
     if (workflow === 'ci-backend' && (backend.check || backend.deploy || backend.run || backend.emoji)) plans[workflow] = { backend };
     if (workflow === 'ci-frontend' && (
@@ -359,12 +382,23 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   if (workflow === 'ci-android' && eventName === 'push' && !changes) {
     throw new Error('Cannot determine Android release inputs for this push');
   }
-  if (eventName === 'pull_request' && changes) {
-    validateChangedTranslations(changes);
-    changes = classifyTranslationChanges(base, changes);
+  if (changes) {
+    if (eventName === 'pull_request') validateChangedTranslations(changes);
+    // Other events need classification only for the workflows that can use
+    // the plan for edits to plain text.
+    if (eventName === 'pull_request' || ['ci-frontend', 'ci-android', 'ci-frontend-auth-e2e', 'ci-frontend-e2ee-e2e'].includes(workflow)) {
+      changes = classifyTranslationChanges(base, changes);
+    }
   }
   const sharedPlan = process.env.TEST_PR_BATCH === 'true';
-  const selection = sharedPlan ? selectPrPlans(changes, base) : selectWorkflowPlan(eventName, workflow, changes, base);
+  const keyOwner = usesSelectiveTests(eventName) || eventName === 'push' ? translationKeyOwner(base, changes) : undefined;
+  let verifiedPushBase;
+  if (eventName === 'push' && (keyOwner || isPlainTranslationDiff(changes))) {
+    verifiedPushBase = await hasVerifiedPushBase(base, workflow);
+    if (!verifiedPushBase) console.log('Test Selection: preceding main CI success unavailable; using the normal push plan');
+  }
+  const selection = sharedPlan ? selectPrPlans(changes, base, keyOwner)
+    : selectWorkflowPlan(eventName, workflow, changes, base, { keyOwner, verifiedPushBase });
   const verify = shouldVerifySelector(eventName, changes);
   const output = process.env.GITHUB_OUTPUT;
   appendFileSync(output, `plan=${JSON.stringify(Object.fromEntries(Object.entries(selection).filter(([key]) => key !== 'affected')))}\nverify=${verify}\n`);

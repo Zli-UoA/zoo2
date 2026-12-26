@@ -1,0 +1,193 @@
+package zoo.android.ui
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+
+internal object PageHeaderDesign {
+    val minHeight = 56.dp
+    val inset = 16.dp
+    val actionInset = 4.dp
+    val badge = 26.dp
+    val gap = 10.dp
+    val title = 20.sp
+    val minimumTitle = 16.sp
+    val lineHeight = 28.sp
+}
+
+internal object ChannelListDesign {
+    val inset = 12.dp
+    val rowInset = 12.dp
+    val gap = 8.dp
+    val selectionInset = 4.dp
+    val selectionShape = RoundedCornerShape(percent = 50)
+    val groupCorner = 16.dp
+    val groupGap = 4.dp
+    val hierarchyIndent = 16.dp
+    val filterLabelSize = 14.sp
+    val filterLabelLineHeight = 20.sp
+    val filterSwipeDistance = 56.dp
+    val filterPadding = 4.dp
+    val emptyPadding = 24.dp
+    val filterTrackShape = RoundedCornerShape(20.dp)
+    val filterSelectionShape = RoundedCornerShape(16.dp)
+    const val folderMotionMillis = 180
+    const val filterMotionMillis = 180
+    val threadTitleSize = 14.sp
+    val replyCountSize = 12.sp
+}
+
+object PopupDesign {
+    val corner = 20.dp
+    val shape = RoundedCornerShape(corner)
+    val sheetShape = RoundedCornerShape(topStart = corner, topEnd = corner)
+    val menuShape = RoundedCornerShape(12.dp)
+    val inset = 16.dp
+    val gap = 12.dp
+    val actionGap = 8.dp
+    val titleSize = 18.sp
+    val maxWidth = 480.dp
+    const val widthFraction = 0.9f
+    fun sheetControlBorder(colors: AndroidColors) = BorderStroke(1.dp, colors.sheetControlBoundary)
+    fun border(colors: AndroidColors) = BorderStroke(1.dp, colors.inputBoundary)
+    fun scrim(colors: AndroidColors) = Color.Black.copy(alpha = if (colors.dark) 0.64f else 0.40f)
+}
+
+internal object QuoteHeaderDesign {
+    const val nameFraction = 0.46f
+    val gap = 6.dp
+    val avatar = 20.dp
+    val minHeight = 28.dp
+}
+
+object ReplyDesign {
+    val gap = 8.dp
+    val countShape = RoundedCornerShape(AndroidControlSize.compactTextCorner)
+    val countMinHeight = AndroidControlSize.target - gap * 2
+    val countTextSize = 15.sp
+    val connectorWidth = 2.dp
+    val postInset = 16.dp
+    val postTop = 12.dp
+    val postBottom = 4.dp
+    const val maxParticipants = 3
+    val participantSize = 24.dp
+    val participantGap = 2.dp
+    val participantInitial = 12.dp
+}
+
+object ConversationBubbleDesign {
+    const val desiredHeightDp = 600
+    const val adaptiveIconSizePx = 108
+}
+
+object BackMotion {
+    const val openMillis = 240
+    const val closeMillis = 210
+    const val cancelMillis = 120
+    const val travelFraction = 0.32f
+    const val previewScrim = 0.24f
+}
+
+internal object ChannelMentionBadgeDesign {
+    val background = Color(0xffc52230)
+    val minimum = 20.dp
+    val horizontalPadding = 5.dp
+    val fontSize = 12.sp
+    val lineHeight = 16.sp
+}
+
+internal object CompletionDesign {
+    val postPadding = 16.dp
+    val postLineHeight = 25.sp
+    val panelPadding = PopupDesign.actionGap
+    val avatar = 28.dp
+    val maxHeight = 192.dp
+}
+
+object SettingsDesign {
+    val inset = 16.dp
+    val gap = 12.dp
+    val actionGap = 8.dp
+    val sectionGap = 24.dp
+    val labelGap = 8.dp
+    val segmentGap = 2.dp
+    val rowHeight = 56.dp
+    val categoryHeight = 64.dp
+    val iconBadge = 40.dp
+    val maxWidth = 680.dp
+    internal val reorderScrollStep = 12.dp
+    internal const val disabledContentAlpha = 0.38f
+
+    private val outerCorner = 24.dp
+    private val innerCorner = 4.dp
+
+    fun segmentShape(first: Boolean, last: Boolean): RoundedCornerShape {
+        val top = if (first) outerCorner else innerCorner
+        val bottom = if (last) outerCorner else innerCorner
+        return RoundedCornerShape(topStart = top, topEnd = top, bottomStart = bottom, bottomEnd = bottom)
+    }
+}
+
+internal object SettingsSwitchDesign {
+    val width = 52.dp
+    val height = 32.dp
+    val border = 2.dp
+    val thumbOutline = 1.dp
+    val offRadius = 8.dp
+    val onRadius = 12.dp
+    const val durationMillis = 120
+}
+
+internal object SearchDesign {
+    val maxWidth = 720.dp
+    val inset = 16.dp
+    val gap = 8.dp
+    val sectionGap = 16.dp
+    val fieldHeight = 56.dp
+    val fieldShape = CircleShape
+    val scopeShape = RoundedCornerShape(12.dp)
+    val scopeHeight = 36.dp
+    val scopeInset = 8.dp
+    val scopeGap = 4.dp
+    val scopeText = 13.sp
+    val rowVerticalInset = 8.dp
+    val tileSize = 40.dp
+    val tileShape = RoundedCornerShape(14.dp)
+}
+
+internal object CallDesign {
+    val outerInset = 20.dp
+    val minimizedInset = 16.dp
+    val verticalInset = 16.dp
+    val contentMaxWidth = 480.dp
+    val sectionGap = 12.dp
+    val identityGap = 8.dp
+    val callerSize = 38.sp
+    val callerLineHeight = 44.sp
+    val statusSize = 16.sp
+    val statusLineHeight = 22.sp
+    val clockSize = 18.sp
+    val avatarSize = 88.dp
+    val avatarFrame = 152.dp
+    val dockControlSize = 56.dp
+    val dockItemWidth = 80.dp
+    val dockInset = 8.dp
+    val dockGap = 8.dp
+    val dockShape = RoundedCornerShape(32.dp)
+    val defaultControlShape = CircleShape
+    val selectedControlShape = RoundedCornerShape(17.dp)
+    val labelSize = 12.sp
+    val compactHeight = 328.dp
+    val compactCallerSize = 24.sp
+    val compactCallerLineHeight = 30.sp
+    val compactIdentityGap = 4.dp
+    val clockLineHeight = 24.sp
+    val incomingButtonSize = 76.dp
+    val incomingIconSize = 36.dp
+    val incomingLabelSize = 13.sp
+    val answerFill = Color(0xff1b743d)
+    val hangUpFill = Color(0xffbc3037)
+}

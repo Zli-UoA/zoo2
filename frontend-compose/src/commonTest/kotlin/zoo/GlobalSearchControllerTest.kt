@@ -71,7 +71,7 @@ class GlobalSearchControllerTest {
             obj("id" to "other", "kind" to "message", "channel_id" to "c"),
         ))
         val session = app { respond(obj("items" to hits).toString()) }
-        val search = session.globalSearch
+        val search = GlobalSearchController(session)
         search.search("photo")
         runCurrent()
         assertEquals(3, search.items.size)

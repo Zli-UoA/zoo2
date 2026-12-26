@@ -1,12 +1,30 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { readChanges, runTests, selectTests, testArguments } from './frontend-test-selection.mjs';
-import { testBaseSha } from './test-selection-diff.mjs';
+import { classifyTranslationChanges, testBaseSha } from './test-selection-diff.mjs';
 import { selectPrPlans } from './test-selection.mjs';
 
 const base = 'a'.repeat(40);
 const event = { pull_request: { base: { sha: base }, head: { sha: 'b'.repeat(40) } } };
 const changes = [{ status: 'M', path: 'frontend/src/lib/time.ts' }];
+
+test('a new message alongside Web code preserves import-based selection and build checks', () => {
+  const code = { status: 'M', path: 'frontend/src/components/Button.tsx' };
+  const locale = { status: 'M', path: 'frontend/src/lib/i18n/locales/ja.json' };
+  const dictionary = values => JSON.stringify(values, null, 2) + '\n';
+  const before = dictionary({ label: '前', count_other: '{{count}} 件' });
+  const after = dictionary({ label: '前', count_other: '{{count}} 件', newLabel: '追加' });
+  const classify = source => classifyTranslationChanges(base, [code, locale], {
+    git: () => before, read: () => source,
+  });
+  assert.deepEqual(selectTests('pull_request', event, classify(after), 'browser').files, ['src/components/Button.tsx']);
+  assert.deepEqual(selectPrPlans(classify(after)), selectPrPlans([code]));
+  assert.ok(selectPrPlans(classify(after))['ci-frontend'].frontendBuild.check);
+  // A change to an existing message or plural family can affect old callers.
+  const changed = classify(dictionary({ label: '前', count_other: '{{count}} 件', count_zero: 'なし' }));
+  assert.equal(selectTests('pull_request', event, changed, 'browser').mode, 'full');
+  assert.ok(selectPrPlans(changed)['ci-frontend'].frontend.i18n);
+});
 
 test('source and test additions or edits select tests through imports', () => {
   for (const path of ['frontend/src/lib/time.ts', 'frontend/src/lib/time.test.ts', 'frontend/src/components/Button.tsx', 'frontend/src/test/vrt/catalog.vrt.test.tsx']) {
@@ -144,10 +162,9 @@ test('main does not fetch history and a selected test failure is not retried', (
   }
 });
 
-test('unrelated Android and translation changes do not widen Vitest dependency selection', () => {
+test('unrelated Android and README changes do not widen Vitest dependency selection', () => {
   const selected = selectTests('pull_request', event, [
     ...changes,
-    { status: 'M', path: 'frontend/src/lib/i18n/locales/ja.json' },
     { status: 'M', path: 'frontend-compose/androidApp/src/main/kotlin/zoo/android/Settings.kt' },
     { status: 'M', path: 'frontend/README.md' },
   ]);

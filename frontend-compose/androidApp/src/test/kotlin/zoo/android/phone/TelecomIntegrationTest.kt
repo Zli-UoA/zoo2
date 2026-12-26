@@ -107,6 +107,26 @@ class TelecomIntegrationTest {
         }
     }
 
+    @Test fun speakerRequestWaitsForTelecomAndReportsTimeout() = runTest {
+        Fixture(backgroundScope).use { f ->
+            val call = PhoneCall("call", "dm", "target-dm", "Bob", "dialing")
+            f.setCall(call)
+            f.host.controller.speaker()
+            assertEquals(true, f.host.controller.call?.speakerRequested)
+            assertEquals(false, f.host.controller.call?.speaker)
+            f.host.audio(call.id, false, null)
+            assertEquals(true, f.host.controller.call?.speakerRequested)
+            advanceTimeBy(12_001); runCurrent()
+            assertEquals(true, f.host.controller.call?.speakerFailed)
+            assertNull(f.host.controller.call?.speakerRequested)
+            f.host.controller.speaker()
+            f.host.audio(call.id, true, null)
+            assertEquals(true, f.host.controller.call?.speaker)
+            assertNull(f.host.controller.call?.speakerRequested)
+            assertEquals(false, f.host.controller.call?.speakerFailed)
+        }
+    }
+
     @Test fun pictureInPictureRejectsUnconnectedAndMismatchedCalls() = runTest {
         Fixture(backgroundScope).use { f ->
             runCurrent()
@@ -289,6 +309,19 @@ class TelecomIntegrationTest {
         }
     }
 
+    @Test fun headsetAnswerWithPermissionNeedsNoVisibleActivity() = runTest {
+        Fixture(backgroundScope).use {
+            it.shadow.grantPermissions(android.Manifest.permission.RECORD_AUDIO)
+            it.microphoneAllowed = false // No Activity can handle a permission prompt.
+            runCurrent()
+            it.ring().onAnswer()
+            runCurrent()
+            assertNotNull(it.shadow.nextStartedService)
+            assertNull(it.shadow.nextStartedActivity)
+            assertFalse(it.host.controller.error)
+        }
+    }
+
     @Test fun headsetAnswerWithoutMicrophoneOpensPermissionFlowAndKeepsNotification() = runTest {
         Fixture(backgroundScope).use {
             it.shadow.denyPermissions(android.Manifest.permission.RECORD_AUDIO)
@@ -340,17 +373,19 @@ class TelecomIntegrationTest {
             val id = "5f3d960a-49bd-4ebf-beae-4090a7e96950"
             val answer = Intent(DM_PUSH_ANSWER_ACTION).putExtra("invite", id)
                 .putExtra("binding", binding).putExtra("expiresAt", System.currentTimeMillis() / 1000L + 30)
-            assertTrue(it.host.open(answer))
+            val receivingWindow = zoo.android.NavigationHistory()
+            assertTrue(it.host.open(answer, receivingWindow::openNotification))
             runCurrent()
             assertNull(it.shadow.nextStartedService)
             assertTrue(it.routes.isEmpty())
-            assertEquals(0, it.host.notificationNavigations.value)
+            assertEquals(0, receivingWindow.notificationNavigation)
 
             it.ring(id)
             runCurrent()
-            assertEquals(listOf("/channels/target-dm"), it.routes)
+            assertTrue(it.routes.isEmpty())
+            assertEquals("target-dm", receivingWindow.channelId)
             // 接続を待ってから移ったものも、通知から移ったものとして知らせる（開いていた PDF を閉じる）。
-            assertEquals(1, it.host.notificationNavigations.value)
+            assertEquals(1, receivingWindow.notificationNavigation)
             assertNotNull(it.shadow.nextStartedService)
         }
     }

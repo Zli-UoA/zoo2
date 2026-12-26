@@ -716,7 +716,7 @@ const prf = credential.getClientExtensionResults().prf?.results?.first;
 
 #### Web
 
-- 【決定】設定の「暗号化」タブ（`routes/_shell.settings.tsx` の `encryption`、`components/e2ee/EncryptionTab.tsx`）に、E2EE の設定をまとめる。上から、状態と解錠、鍵（パスキー、リカバリーキー）、端末（一覧、削除、失効）、他のユーザーの検証のセクションを並べる。前の 2 つは `EncryptionSettings`、後の 2 つは `DevicesSettings`。以前は端末と検証を別の「端末」タブに置いていたが、どれも暗号化を設定して解錠したあとに使う操作で、「通話」タブのマイクやカメラの「端末」とも紛らわしいので、まとめた。古いリンクの `?tab=devices` は、暗号化タブの端末のセクションへ移す（`section=devices`）。暗号ストアを開けていないあいだは、その理由（`E2eeNotReadyNotice`）をタブの上に 1 回だけ出し、各セクションは出さない。
+- 【決定】設定の「セキュリティと暗号化」タブ（以下、Web の「暗号化」タブ。`routes/_shell.settings.tsx` の `encryption`、`components/e2ee/EncryptionTab.tsx`）に、E2EE の設定をまとめる。上から、状態と解錠、鍵（パスキー、リカバリーキー）、端末（一覧、削除、失効）、他のユーザーの検証のセクションを並べる。前の 2 つは `EncryptionSettings`、後の 2 つは `DevicesSettings`。以前は端末と検証を別の「端末」タブに置いていたが、どれも暗号化を設定して解錠したあとに使う操作で、「通話」タブのマイクやカメラの「端末」とも紛らわしいので、まとめた。古いリンクの `?tab=devices` は、暗号化タブの端末のセクションへ移す（`section=devices`）。暗号ストアを開けていないあいだは、その理由（`E2eeNotReadyNotice`）をタブの上に 1 回だけ出し、各セクションは出さない。
 - 【決定】暗号化タブの状態と解錠、鍵のセクション（`components/e2ee/EncryptionSettings.tsx`）で、初回設定、解錠、初回設定の続き、鍵スロットの追加と削除、E2EE のリセットを行う。マスター鍵の秘密鍵と SSSS 鍵は Worker（`lib/e2ee/setupSession.ts`）のメモリーにだけ置き、メインスレッドには要求の本文とリカバリーキーの表示だけを返す。SSSS 鍵は、解錠のあとページを閉じるまでメモリーに残し、鍵スロットの追加に使う（読み込み直したあとに追加するときは、解錠し直す）。
 - 【決定】自分の鍵は、暗号ストアの `meta` に `own_keys`（上の封筒）と `secrets_revision`（最後に解錠したときの値）として置く。
 - 【決定】起動時の確認（`startup_check`）は、端末の登録が済んだあとに `E2eeProvider` が行い、署名がなければ署名し直す。暗号ストアに自分の鍵がない（まだ解錠していない）端末は、確認のための取得をしない。止まった初回設定（`ResumeSetup`）と鍵の不一致（`Unlock`）は、暗号化タブで「初回設定が途中です」「解錠し直してください」と案内する。
@@ -780,7 +780,7 @@ const prf = credential.getClientExtensionResults().prf?.results?.first;
 - 【決定】（#362）失効は、Web と同じ手順と同じ `zoo-crypto` の関数（UniFFI の `Revocation`）で行う（`zoo.crypto.E2eeRevocation`、画面は `RevocationSection`）。削除する端末と範囲（端末だけ、または 1〜5）を選ぶ、AuthZ のセッションとサービス接続を止めたことを確かめる、SSSS を開け直す、（1〜5 なら）新しいリカバリーキーを控える（この端末のパスキーのスロットを 1 つ足せる）、署名し直さない相手と新しい版に移せないバックアップを確かめる、再認証して実行する、の順。進み具合は暗号ストアの `state.json` の `revocation`（保存鍵で暗号化した封筒）に、保存が 1 つ済むたびに置き、「失効を続ける」で再開する。403 `E2EE_REAUTH_REQUIRED` は再認証して同じ鍵で送り直し、409 と読み直しの不一致は記録を捨ててやり直す。終わったら、新しい自己署名鍵で署名されていない自分の端末を出す。終わっていない失効があれば、ログアウトの前に警告する。「失効を続ける」は、Web と同じく解錠していなくても出す（解錠を求めるのは「失効を始める」だけ）。失効が途中で止まっているあいだは、起動時の確認で `secrets_revision` やサーバーの鍵・版が暗号ストアと違っても、別の端末の書き換えとして扱わず、記録した `secrets_revision` も消さない（SSSS を保存したあと、クロス署名鍵や版を保存する前に止まると、そうなるため）。AuthZ のセッションとトークンの失効は、Web と同じく、AuthZ の画面（issuer と同じ origin の `/settings/security` と `/settings/services`）へのリンクと手順を出して利用者に行ってもらう。
 - 【決定】（#362）他のユーザーの検証は、Web と同じ絵文字 SAS と QR コード（UniFFI の `SasVerification`。`zoo.crypto.SasController`）。to-device の `m.key.verification.*` は、`CryptoStore.processToDevice` が受信時の検証を通してから `SasController` に渡す（ルームキーとして数えない）。送信には、Megolm の鍵の配布と同じ送信用の Olm セッションを使い回す。検証が終わったら、相手の今のマスター鍵を `keys/query` で取り直して署名し、`replace: true` のピンとマスター鍵への署名を再認証して保存してから、`TrustStore.confirm_accepted_master_key` を呼ぶ。画面は、アプリのどの画面にいても前面に出るダイアログ（`VerificationHost`）で、検証は設定の「暗号化」の「他のユーザーの検証」（暗号化チャンネルを共有する相手）から始める。QR は ZXing でバイトモード・誤り訂正 M の Web と同じ形に描き、相手の QR は CameraX のカメラで読み取って `BYTE_SEGMENTS` からバイト列を取る（カメラの権限は読み取るときに求める。拒否、カメラがない、起動できないときは、絵文字か、相手に読み取ってもらう方法を案内する）。検証の状態はメモリーにだけ置き、アプリのプロセスが終わったら消える（Web の Worker と同じ）。
 - 異常系のテストは、`SasVerificationTest`（2 人の暗号ストアで、絵文字 SAS、QR、一致しない、期限切れ、`keys/query` を取れないときの保留、to-device の振り分け、解錠していないとき）、`RevocationTest`（全体と端末だけの失効、各段で止めて開き直してからの再開、403 の再認証、409 でのやり直し、別の端末の SSSS の作り直し）、`VerificationQrTest`（QR の往復）、`E2eeDevicesTest`（未署名の判定）。
-- Push の復号（#510）は [Android の Push の復号](#android-の-push-の復号510) のとおり入れた。解錠したあとの鍵スロットの追加と削除、E2EE のリセット、他のユーザーの受け入れ（再検証。下の「失効と検証の実装（#362）」のとおり、必須でない機能として Android には作らない）、既存チャンネルの暗号化切り替え操作は後続。
+- Push の復号（#510）は [Android の Push の復号](#android-の-push-の復号510) のとおり入れた。解錠したあとの鍵スロットの追加と削除、E2EE のリセット、他のユーザーの受け入れ（再検証。下の「失効と検証の実装（#362）」のとおり、必須でない機能として Android には作らない）、DM 以外の既存の非公開チャンネルを暗号化する操作は後続。既存の DM は会話設定から暗号化できる。
 
 #### iOS の初回設定と解錠（[#685](https://github.com/Zli-UoA/zoo2/issues/685)）
 
@@ -1131,11 +1131,12 @@ const prf = credential.getClientExtensionResults().prf?.results?.first;
     1. `edm:{user_a}:{user_b}` がすでにあれば、`encrypted` の指定（true / false / 省略）にかかわらずその暗号化 DM を返す（新しい平文の DM は作らない）。ただし `E2EE_ENCRYPTED_CHANNELS_ENABLED` が false の間は、通常ユーザーの要求も再参加前に 403 `E2EE_DISABLED` にする（運用時の扱いは[有効化と運用](#有効化と運用)を参照）。`edm:` の行が `encrypted = false` なら 409 `E2EE_ENCRYPTED_MISMATCH`。App の API（`/api/apps/v1/dms`、委任トークンを含む）は 403 `E2EE_APPS_FORBIDDEN`。
     2. `edm:` がなく `dm:{user_a}:{user_b}` がある場合、`encrypted: true` なら新しい行を作らず、その平文 DM をそのまま暗号化に切り替えて返す（名前を `edm:{user_a}:{user_b}` に変え、`encrypted = true`、`membership_epoch + 1`、未紐付け平文添付の削除、ブロッカー検査は `POST /api/channels/{id}/encrypt` と同じ。未参加メンバーがいれば復帰させる）。`encrypted: false` ならそのまま平文 DM を返す。
     3. どちらもなければ、`encrypted` に応じて `edm:` または `dm:` を新規作成する。
-  - 【決定】移行前から同じ 2 人に `dm:` と `edm:` の両方がある既存データは、本 PR では DB 上で統合しない（両方あるペアに `POST /api/dms`（`encrypted: false` を含む）が来たら、`E2EE_ENCRYPTED_CHANNELS_ENABLED` が true の場合は `edm:` を優先して返し、false の場合は 403 `E2EE_DISABLED` にする）。古い `dm:` を `POST /api/channels/{id}/encrypt` で切り替えようとしたときは、今までどおり 409 `E2EE_CONVERSION_BLOCKED`（`encrypted_dm`）。
+  - 【決定】同じ 2 人に `dm:` と `edm:` の両方がある既存データは、マイグレーション `20261224000003` で `edm:` に統合する（両方あるペアに `POST /api/dms`（`encrypted: false` を含む）が来たら、`E2EE_ENCRYPTED_CHANNELS_ENABLED` が true の場合は `edm:` を優先して返し、false の場合は 403 `E2EE_DISABLED` にする）。古い `dm:` を `POST /api/channels/{id}/encrypt` で切り替えようとしたときは、今までどおり 409 `E2EE_CONVERSION_BLOCKED`（`encrypted_dm`）。
   - 【決定】暗号化を設定していない一般ユーザー相手でも、サーバーは作成・切り替えを拒否せず（拒否するのは Bot / App のみ 403 `E2EE_APPS_FORBIDDEN`）、送信画面で未設定を表示して鍵配布を省く従来の扱いを維持する。
   - 【決定】グループ DM（`dm:group:{UUID}`）は名前で get-or-create しない（`dms.rs` で確認済み）ので、作成時の `encrypted` をそのまま保存する。
   - 【決定】クライアントは、応答の `encrypted` が true であることを確かめてから送信する。サーバーが平文の DM を返しても、平文で送らない。
-  - React の `frontend/src/components/chat/dm.ts`（`parseOneToOneDmIds`）と Compose の `Channels.kt` は `dm:` の名前を解析しているので、`edm:` も 1 対 1 の DM として扱うよう直す（#357 か #361）。TUI はメンバーから名前を作るので影響しない。
+  - Web の `dm.ts` と Android の `DmDisplay.kt` は `dm:` と `edm:` のどちらからも相手を特定する。Android は同期中に両方が見えるとき、一覧・共有先では暗号化 DM を優先する。Direct Share では旧 DM を候補から外し、古いショートカットで受け取った場合も、添付の読み込み前とアップロード前に宛先を照合する。転送先から暗号化 DM を除くときも旧 DM を代わりに出さない。端末上の下書きや通知の宛先は元の ID に保つ。
+  - Android の会話設定からは確認した ID に対して `POST /api/channels/{id}/encrypt` を送る。要求の直前に対象 ID と要求ごとの識別子を端末に保留として保存する。保存できなければ要求を送らない。成功時は暗号化履歴に記録してから保留を消す。サーバーが 4xx（408 を除く）で拒否した場合は、その要求の保留だけを消す。確認済みの履歴やほかの要求の保留は消さない。タイムアウト、応答喪失、5xx では保留を残し、再起動後も平文送信を止める。サーバーの行がまだ平文なら、会話設定から同じ ID で再試行できる。作成画面では行の `encrypted` または `edm:` で暗号化を確認できた場合だけスイッチを固定し、`POST /api/dms` が同じ ID と `encrypted: true` を返した場合にだけ開く。
 - 【決定】`channels.membership_epoch` と `messages.epoch` は `bigint` のままにするが、Electric は `int8` を文字列で配る（`frontend/src/lib/electric/schema.ts` の `int8` は数値型に入らない）ので、クライアントは、比較の前に正準な整数（`BigInt` など）に変えてから比べる。`ChannelRow` と `MessageRow` の型に、この列を文字列として足す。
 - `PATCH /api/channels/{id}`：`encrypted` を変えようとしたとき（平文チャンネルを true にする場合も、暗号化チャンネルを false にする場合も。同じ値なら何もしない）と、暗号化チャンネルで `is_private: false` にしようとしたときは 409 `E2EE_ENCRYPTED_IMMUTABLE`。平文の非公開チャンネルを公開にすることは、今までどおりできる。【決定】（#367）既存チャンネルから直接暗号化に切り替える API は `POST /api/channels/{id}/encrypt` のみであり、`PATCH` は引き続き利用できない（[既存のチャンネルの暗号化](#既存のチャンネルの暗号化)）。加えて 1 対 1 DM については、新規 DM 開始（`POST /api/dms` に `encrypted: true`）でも既存の平文 DM を同じ規則で切り替える。`PATCH` で切り替えないのは、DM の `PATCH` は今も 403 で、DM の名前の付け替えとメンバーの検査を変換処理にまとめるため。
 - チャンネルの応答（`ChannelResponse`）に `encrypted` と `membership_epoch` を足す。
@@ -2046,7 +2047,7 @@ A の QR を B が読み取る場合です（B の QR を A が読み取る場�
 - 【決定】Web は、API の応答で `encrypted = true` を確かめたら、Shape の反映を待たずに、そのチャンネルを「暗号化を見たチャンネル」として覚える（[暗号化の格下げを防ぐ](#暗号化の格下げを防ぐ)）。Shape の反映が遅れたり、待ちが失敗したりしても、表示中の `MessagePane` が描き直して平文の送信を止める（Shape に `encrypted = true` が届くまでは、格下げの警告と同じ表示になる）。サーバーは平文を拒否するが、拒否の前に本文が届いてしまうため。
 - 【決定】確認の画面は、開いたときのチャンネルに固定する。開いたまま表示するチャンネルが変わったら閉じる（`ChannelScreen` は `ChannelHeader` をチャンネルごとに作り直す）。確認の画面にはチャンネル名を出さないので、移動先を確かめずに戻せない形で切り替えないため。
 - 【決定】Web（React）は、非公開チャンネルの「チャンネル設定」と、DM のメニューから切り替える。確認の画面で、これからのメッセージだけを暗号化すること、これまでのメッセージは平文のまま残り編集できなくなること、Home と ActivityPub に出した投稿は取り消されないこと、Slack の取り込みと同期が止まり、App と Webhook は先に外すこと（チャンネルだけ）、元に戻せないことを示す。切り替えのあと、端末の暗号化の準備ができていなければ、送信の欄は今までどおり止まる（作成した暗号化チャンネルと同じ）。
-- 【決定】Compose Android と TUI は、既存チャンネル画面からの直接切り替え操作（`POST /api/channels/{id}/encrypt`）はまだ持たない（[未決と未検証の一覧](#未決と未検証の一覧)）。一方、新規 DM 画面から 1 対 1 暗号化 DM を開始する操作（`POST /api/dms`、`encrypted: true`）では、Web・Android・iOS・TUI のいずれも確認ダイアログを挟んで既存の平文 1 対 1 DM を暗号化へ切り替える仕様とする（Web と TUI は実装済み。Android は #1082、iOS は #1083 で追従予定）。切り替え前の行の表示は全クライアント共通の区切りと警告を使う（[暗号化チャンネルと DM の送受信の実装](#暗号化チャンネルと-dm-の送受信の実装361)）。
+- 【決定】Android は既存の DM の会話設定から直接切り替えられる（`POST /api/channels/{id}/encrypt`）。Android の DM 以外の非公開チャンネルと、TUI の会話画面からの直接切り替えは未実装（[未決と未検証の一覧](#未決と未検証の一覧)）。一方、新規 DM 画面から 1 対 1 暗号化 DM を開始する操作（`POST /api/dms`、`encrypted: true`）では、Web・Android・iOS・TUI のいずれも確認ダイアログを挟んで既存の平文 1 対 1 DM を暗号化へ切り替える（Android は #1082、iOS は #1083）。切り替え前の行の表示は全クライアント共通の区切りと警告を使う（[暗号化チャンネルと DM の送受信の実装](#暗号化チャンネルと-dm-の送受信の実装361)）。
 
 ### メッセージ転送（引用）
 
@@ -2512,7 +2513,7 @@ iOS は暗号化チャンネルの観測履歴を `e2ee/<ID>/encryption-history/
 | 他のユーザーの QR コードによる検証 | 【提案】Web に入れる（[QR コードによる検証](#qr-コードによる検証)） | #368 の続き |
 | TUI の QR コードの表示（読み取りは持たない） | 【決定】実装した（[QR コードによる検証](#qr-コードによる検証)の「TUI」） | #368 の続き |
 | 暗号ストアを開いていないタブで、届いた検証の要求を知らせる | 【提案】初期版の Web は、暗号ストアを開いたタブにだけダイアログを出す | 後続 |
-| Compose Android で、既存のチャンネルを暗号化に切り替える操作と、切り替える前のメッセージの印 | 印と編集禁止は実装済み。切り替えの操作は後続 | #367 の続き |
+| Android で、DM 以外の既存の非公開チャンネルを暗号化に切り替える操作 | DM の会話設定からの切り替え、切り替え前のメッセージの印と編集禁止は実装済み | #367 の続き |
 | TUI で、既存のチャンネルを暗号化に切り替える操作 | 【決定】（#361）入れない。切り替える前のメッセージの印だけを出す（[暗号化チャンネルと DM の送受信の実装](#暗号化チャンネルと-dm-の送受信の実装361)） | #361 |
 | 記録のない新しい端末で、相手のマスター鍵の巻き戻し（古いピンや署名の再提示）を検出する。相手ごとの記録（置き換えた鍵の履歴を含む）を自分の端末どうしで受け渡す仕組みが要る（[脅威モデル](#脅威モデル)の「相手のマスター鍵の巻き戻し」） | 未決 | 後続 |
 | 規則 3 で記録を置き換えた相手（`signed_master_key_changes`）を、Web、TUI、Android の画面で知らせる。`zoo-crypto` は判定の結果に返す | 未決 | 後続 |

@@ -1,0 +1,757 @@
+package zoo.android
+
+import android.graphics.Bitmap
+import android.view.View
+import androidx.activity.BackEventCompat
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.material3.Text
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.swipeUp
+import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performFirstLinkClick
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
+import androidx.core.view.drawToBitmap
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.respond
+import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.headersOf
+import java.io.File
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.test.*
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.test.StandardTestDispatcher
+import org.junit.After
+import org.junit.Before
+import org.junit.Rule
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.android.controller.ActivityController
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import zoo.GlobalSearchType
+import zoo.Row
+import zoo.obj
+import zoo.Repository
+import zoo.Session
+import zoo.Platform
+import zoo.shapeCacheKey
+import zoo.text
+import io.ktor.http.encodedPath
+import zoo.android.phone.AndroidPhoneHost
+import zoo.android.ui.*
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], qualifiers = "ja-rJP-w360dp-h760dp-xhdpi")
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+class PredictiveBackTest {
+    @get:Rule val ui = createEmptyComposeRule()
+    private lateinit var controller: ActivityController<ComponentActivity>
+    private val activity get() = controller.get()
+    private val dispatcher get() = activity.onBackPressedDispatcher
+
+    @Before fun launchActivity() {
+        controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+    }
+
+    @After fun destroyActivity() {
+        controller.pause().stop().destroy()
+    }
+
+    private fun swipe(progress: Float, edge: Int = BackEventCompat.EDGE_LEFT) = ui.runOnIdle {
+        dispatcher.dispatchOnBackStarted(BackEventCompat(0f, 0f, 0f, edge))
+        dispatcher.dispatchOnBackProgressed(BackEventCompat(100f, 0f, progress, edge))
+    }
+
+    private fun capture(name: String) = ui.runOnIdle {
+        val frame = activity.findViewById<View>(android.R.id.content).drawToBitmap()
+        val directory = File(System.getProperty("zoo.uiScreenshotDir") ?: "build/reports/ui").apply { mkdirs() }
+        File(directory, "predictive-back-$name.png").outputStream().use { frame.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        frame.recycle()
+    }
+
+    @Test
+    fun updatingSavedFeedKeepsTheUnreadWindowUntilTheNextVisit() {
+        val navigation = NavigationHistory()
+        navigation.openHashtag("dev", "post", listOf(ConnectedScreenState.FeedOrigin.Surface("post")))
+        lateinit var visit: UnreadVisit
+        activity.setContent { visit = navigation.current.rememberUnreadVisit(null) }
+        val original = ui.runOnIdle {
+            visit.id = "jump"
+            navigation.updateSavedFeeds { null }
+            visit
+        }
+        ui.runOnIdle {
+            assertSame(original, visit)
+            assertEquals("jump", visit.id)
+            navigation.openHashtag("ops", null)
+        }
+        ui.runOnIdle {
+            assertNotSame(original, visit)
+            assertNull(visit.id)
+        }
+    }
+
+    @Test
+    @Config(sdk = [30])
+    fun android11KeepsTheRootActivityAliveInTheBackground() {
+        val navigation = NavigationHistory()
+        var backgrounded = false
+        activity.setContent {
+            ScreenBackHandler(navigation, null, false, false, false) {
+                backgrounded = true
+                activity.moveTaskToBack(true)
+            }
+        }
+        ui.runOnIdle { dispatcher.onBackPressed() }
+        ui.runOnIdle {
+            assertTrue(backgrounded)
+            assertFalse(activity.isFinishing)
+        }
+    }
+
+    @Test fun backFromUnreadHistoryReturnsToTheChannelListInOneGesture() {
+        val navigation = NavigationHistory("/").apply { navigate("/channels/team") }
+        activity.setContent {
+            ScreenBackHandler(navigation, null, unreadWindow = true, interceptBack = false, reducedMotion = false) {
+                navigation.backFromContent(null) { fail("Unexpected background") }
+            }
+        }
+        swipe(0.6f)
+        ui.runOnIdle { dispatcher.dispatchOnBackCancelled() }
+        ui.runOnIdle { assertEquals("/channels/team", navigation.current.path) }
+        swipe(0.6f)
+        ui.runOnIdle { dispatcher.onBackPressed() }
+        ui.runOnIdle { assertEquals("/", navigation.current.path) }
+    }
+
+    @Test fun threadTracksTheGestureUntilCancellationOrCommit() {
+        val navigation = NavigationHistory("/channels/team").apply { thread = "root" }
+        val root = TimelineItem("root", "Alice", "Hello", "12:00")
+        val parent = AndroidScreen.Conversation("team", "Team", "", listOf(root), InputState())
+        val thread = AndroidScreen.Thread("Team", root, listOf(TimelineItem("reply", "Bob", "Hi!", "12:05")), InputState())
+        activity.setContent {
+            val gesture = ScreenBackHandler(navigation, null, false, false, false) { navigation.thread = null }
+            AndroidScreens(if (navigation.thread != null) thread else parent, dark = true, foreground = true,
+                dispatch = {}, backGesture = gesture, backPreview = { parent }) { _, _ -> }
+        }
+        fun left() = ui.onNodeWithText("# Team", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot.left
+        val origin = left()
+        swipe(0.25f)
+        val early = left()
+        assertTrue(early > origin)
+        ui.runOnIdle { dispatcher.dispatchOnBackProgressed(BackEventCompat(240f, 0f, 0.8f, BackEventCompat.EDGE_LEFT)) }
+        assertTrue(left() > early)
+        capture("thread-dark")
+        ui.runOnIdle { dispatcher.dispatchOnBackCancelled() }
+        assertEquals(origin, left())
+        assertEquals("root", navigation.thread)
+        swipe(0.6f)
+        val released = left()
+        ui.mainClock.autoAdvance = false
+        try {
+            ui.runOnIdle { dispatcher.onBackPressed() }
+            ui.mainClock.advanceTimeByFrame()
+            assertEquals(released, left(), 1f)
+            ui.mainClock.advanceTimeBy(48)
+            assertTrue(left() > released)
+        } finally {
+            ui.mainClock.autoAdvance = true
+        }
+        ui.onNodeWithText("# Team").assertDoesNotExist()
+        ui.onNodeWithText("Team", substring = true).assertIsDisplayed()
+        ui.runOnIdle { assertFalse(dispatcher.hasEnabledCallbacks()) }
+    }
+
+    @Test fun exitingThreadCannotSendTheParentDraft() {
+        val navigation = NavigationHistory("/channels/team")
+        val root = TimelineItem("root", "Alice", "Hello", "12:00")
+        val parent = AndroidScreen.Conversation("team", "Team", "", listOf(root), InputState("親の下書き"))
+        val thread = AndroidScreen.Thread("Team", root, emptyList(), InputState("返信の下書き"))
+        val sent = mutableListOf<String?>()
+        var closedThread by mutableStateOf(false)
+        var historyRequests = 0
+        activity.setContent {
+            val gesture = ScreenBackHandler(navigation, null, false, false, false) {
+                navigation.thread = null
+                closedThread = true
+            }
+            AndroidScreens(if (navigation.thread == null) parent.copy(loadOlder = closedThread) else thread, false, true, {
+                if (it == AndroidUiAction.UseInputTool(InputTool.Send)) sent.add(navigation.thread)
+                if (it == AndroidUiAction.LoadOlderMessages) historyRequests++
+            }, backGesture = gesture, backPreview = { parent }) { _, _ -> }
+        }
+        val exposedSend = ui.onNodeWithContentDescription("送信").fetchSemanticsNode().boundsInRoot.center
+        ui.runOnIdle { navigation.thread = "root" }
+        ui.onNodeWithText("# Team").assertIsDisplayed()
+        ui.runOnIdle {
+            dispatcher.dispatchOnBackStarted(BackEventCompat(720f, 0f, 0f, BackEventCompat.EDGE_RIGHT))
+            dispatcher.dispatchOnBackProgressed(BackEventCompat(500f, 0f, 0.6f, BackEventCompat.EDGE_RIGHT))
+        }
+        val button = ui.onNodeWithContentDescription("送信").fetchSemanticsNode().boundsInRoot.center
+        ui.mainClock.autoAdvance = false
+        try {
+            ui.runOnIdle { dispatcher.onBackPressed() }
+            ui.mainClock.advanceTimeByFrame()
+            assertNull(navigation.thread)
+            ui.onRoot().performTouchInput { click(button) }
+            ui.onRoot().performTouchInput { click(exposedSend) }
+            ui.onNodeWithText("返信の下書き").assertDoesNotExist()
+            assertTrue(sent.isEmpty())
+            ui.mainClock.advanceTimeBy(48)
+            assertEquals(1, historyRequests)
+        } finally {
+            ui.mainClock.autoAdvance = true
+        }
+        ui.onNodeWithContentDescription("送信").performClick()
+        assertEquals(listOf<String?>(null), sent)
+    }
+
+    @Test fun predictiveBackRestoresTheParentCardWithoutFetchingIt() {
+        val navigation = NavigationHistory("/channels/team").apply { thread = "root" }
+        val root = TimelineItem("root", "Alice", "Hello", "12:00")
+        val url = "https://example.org/saved"
+        val saved = androidx.compose.runtime.mutableStateMapOf<String, zoo.PreviewData?>()
+        val parent = AndroidScreen.Conversation("team", "Team", "", listOf(root.copy(link = url)), InputState())
+        val thread = AndroidScreen.Thread("Team", root, emptyList(), InputState())
+        var requests = 0
+        val restore: suspend (String) -> Unit = { requested ->
+            if (requested == url) saved[url] = zoo.PreviewData("Saved parent card", "", "", "", "Example")
+        }
+        activity.setContent {
+            val gesture = ScreenBackHandler(navigation, null, false, false, false) { navigation.thread = null }
+            CompositionLocalProvider(LocalSavedLinkPreviews provides saved, LocalRestoreLinkPreview provides restore,
+                LocalLinkPreviewRequest provides LinkPreviewRequest { _, _ -> requests++ }) {
+                AndroidScreens(thread, false, true, {}, backGesture = gesture, backPreview = { parent }) { _, _ -> }
+            }
+        }
+        ui.onNodeWithText("# Team").assertIsDisplayed()
+        swipe(0.75f)
+        ui.onNodeWithText("Saved parent card", useUnmergedTree = true).assertExists()
+        ui.runOnIdle { assertEquals(0, requests) }
+    }
+
+    @Test fun conversationPreviewReleasesItsRequestWhenCoveredOrStopped() {
+        val base = "https://preview-visibility.test"
+        val config = zoo.Config(base, "/api/shapes", "me", false, assetsBaseUrl = base, summalyUrl = "$base/summaly")
+        val messageCache = shapeCacheKey(config, "messages", mapOf("channel_id" to "team"), onDemand = true)
+        val http = HttpClient(MockEngine { awaitCancellation() })
+        val platform = testAndroidPlatform(activity, http, config)
+        val starts = java.util.concurrent.atomic.AtomicInteger()
+        val cancels = java.util.concurrent.atomic.AtomicInteger()
+        val transport = object : Platform by platform {
+            override suspend fun headers() = emptyMap<String, String>()
+            override suspend fun readCache(key: String) = if (key == messageCache) {
+                """[{"id":"root","channel_id":"team","user_id":"me","content":"Message https://example.org/article","created_at":"2026-12-01T00:00:00Z","media":[{"url":"/api/home/images/abcd","name":"Fixture image","media_type":"image/png","width":120,"height":80}]}]"""
+            } else null
+            override suspend fun image(url: String): ByteArray = awaitCancellation()
+            override suspend fun invoke(name: String, payload: String): String {
+                if (name != "publicGet") return platform.invoke(name, payload)
+                val url = kotlinx.serialization.json.Json.parseToJsonElement(payload) as kotlinx.serialization.json.JsonObject
+                val request = io.ktor.http.Url(url.text("url"))
+                if (request.encodedPath == "/summaly-endpoint") return obj(
+                    "contentType" to "text/plain", "body" to "$base/summaly",
+                ).toString()
+                if (request.encodedPath != "/summaly") return platform.invoke(name, payload)
+                assertEquals("https://example.org/article", request.parameters["url"])
+                starts.incrementAndGet()
+                try {
+                    awaitCancellation()
+                } finally {
+                    cancels.incrementAndGet()
+                }
+            }
+        }
+        val owner = object : androidx.lifecycle.LifecycleOwner {
+            override val lifecycle = androidx.lifecycle.LifecycleRegistry.createUnsafe(this)
+        }
+        owner.lifecycle.currentState = androidx.lifecycle.Lifecycle.State.STARTED
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        val session = Session(Repository(config, transport, http, scope,
+            initialChannels = listOf(obj("id" to "team", "channel_name" to "Team")),
+            initialMembers = listOf(obj("id" to "member", "channel_id" to "team", "user_id" to "me"))), scope, platform.env)
+        val phone = AndroidPhoneHost(activity, session, http) {}
+        val registry = ThemeTopicRegistry(scope, session.api, platform.folders, MutableStateFlow(0L))
+        val navigation = NavigationHistory("/channels/team")
+        val home = HomeScrollState()
+        val share = ShareDestinationListState()
+        fun awaitRequests(started: Int, cancelled: Int) {
+            // Advance the Compose clock and drain the Android main looper before reading the transport.
+            ui.waitUntil(5_000) { ui.runOnIdle { starts.get() >= started && cancels.get() >= cancelled } }
+            ui.runOnIdle {
+                assertEquals(started, starts.get())
+                assertEquals(cancelled, cancels.get())
+            }
+        }
+        try {
+            activity.setContent {
+                CompositionLocalProvider(androidx.lifecycle.compose.LocalLifecycleOwner provides owner) {
+                    SessionTranslation(session) {
+                        ConnectedScreens(session, platform, phone.controller, registry, {}, {},
+                            navigation = navigation, homeScroll = home, shareList = share)
+                    }
+                }
+            }
+            ui.waitUntil(5_000) { ui.onAllNodesWithText("Fixture image").fetchSemanticsNodes().isNotEmpty() }
+            awaitRequests(started = 1, cancelled = 0)
+            ui.onNodeWithText("Fixture image").performTouchInput { click() }
+            ui.onNodeWithTag("timeline-image-viewer").assertIsDisplayed()
+            awaitRequests(started = 1, cancelled = 1)
+            ui.runOnIdle { dispatcher.onBackPressed() }
+            ui.onNodeWithTag("timeline-image-viewer").assertDoesNotExist()
+            awaitRequests(started = 2, cancelled = 1)
+
+            // The shared session stays visible, as it does with a second Zoo window.
+            ui.runOnIdle { owner.lifecycle.currentState = androidx.lifecycle.Lifecycle.State.CREATED }
+            awaitRequests(started = 2, cancelled = 2)
+            ui.runOnIdle {
+                assertTrue(session.env.visible)
+                owner.lifecycle.currentState = androidx.lifecycle.Lifecycle.State.STARTED
+            }
+            ui.onNodeWithText("Fixture image").assertIsDisplayed()
+            awaitRequests(started = 3, cancelled = 2)
+        } finally {
+            ui.runOnIdle { owner.lifecycle.currentState = androidx.lifecycle.Lifecycle.State.DESTROYED }
+            phone.close()
+            scope.cancel()
+            http.close()
+        }
+    }
+
+    @Test fun backPreviewKeepsThreadFoldersCollapsed() {
+        val navigation = NavigationHistory("/")
+        val channels = AndroidScreen.Channels(
+            listOf(ChannelSection("参加中", listOf(
+                ChannelItem("team", "dev-team", threads = listOf(ChannelThreadItem("thread", "Thread in folder", 1))),
+            ))),
+            themeTopics = listOf(ThemeTopic("dev-", "開発")),
+        )
+        val conversation = AndroidScreen.Conversation("other", "Other", "", emptyList(), InputState())
+        activity.setContent {
+            val gesture = ScreenBackHandler(navigation, null, false, false, false) { navigation.back() }
+            AndroidScreens(if (navigation.canGoBack) conversation else channels, false, true, dispatch = {},
+                backGesture = gesture, backPreview = { channels }) { _, _ -> }
+        }
+        val threadFilter = ui.onNodeWithTag("channel-filter-JoinedThreads")
+        val channel = ui.onNodeWithText("dev-team", useUnmergedTree = true)
+        threadFilter.performClick()
+        channel.assertIsDisplayed()
+        ui.onNodeWithText("開発").performClick()
+        channel.assertDoesNotExist()
+        ui.onNodeWithTag("channel-filter-All").performClick()
+        channel.assertIsDisplayed()
+        threadFilter.performClick()
+        channel.assertDoesNotExist()
+
+        ui.runOnIdle { navigation.navigate("/channels/other") }
+        ui.onNodeWithText("Other").assertIsDisplayed()
+        swipe(0.85f)
+        ui.onNodeWithText("開発", useUnmergedTree = true).assertIsDisplayed()
+        channel.assertDoesNotExist()
+        ui.runOnIdle { dispatcher.onBackPressed() }
+        ui.onNodeWithText("開発").assertIsDisplayed()
+        channel.assertDoesNotExist()
+    }
+
+    @Test fun mentionsUpdateTheChannelListOnlyWhenItIsShown() {
+        val config = zoo.Config("https://channel-back.test", "/api/shapes", "me", false)
+        val http = HttpClient(MockEngine { request ->
+            if (request.url.encodedPath == "/api/threads") {
+                respond("{}", HttpStatusCode.InternalServerError,
+                    headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()))
+            } else awaitCancellation()
+        })
+        val platform = testAndroidPlatform(activity, http, config)
+        val listReads = AtomicInteger()
+        val transport = object : Platform by platform {
+            override suspend fun headers() = emptyMap<String, String>()
+
+            override fun translate(key: String, args: Map<String, String>): String {
+                if (key == "channelPins.title") listReads.incrementAndGet()
+                return platform.translate(key, args)
+            }
+        }
+        val navigation = NavigationHistory("/")
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        val repository = Repository(config, transport, http, scope, synchronize = false,
+            initialChannels = listOf(obj("id" to "team", "channel_name" to "Team")),
+            initialMembers = listOf(obj("id" to "member", "channel_id" to "team", "user_id" to "me")))
+        val session = Session(repository, scope, platform.env)
+        val phone = AndroidPhoneHost(activity, session, http) {}
+        val registry = ThemeTopicRegistry(scope, session.api, platform.folders, MutableStateFlow(0L))
+        val home = HomeScrollState()
+        val share = ShareDestinationListState()
+        try {
+            ui.runOnIdle { session.start() }
+            activity.setContent {
+                SessionTranslation(session) {
+                    ConnectedScreens(session, platform, phone.controller, registry, {}, {},
+                        navigation = navigation, homeScroll = home, shareList = share)
+                }
+            }
+            val error = ui.onNodeWithTag("threads-error")
+            ui.waitUntil(5_000) { runCatching { error.fetchSemanticsNode() }.isSuccess }
+            ui.onNodeWithTag("channel-filter-JoinedThreads").performClick()
+            error.assertIsDisplayed()
+            ui.runOnIdle { navigation.navigate("/channels/team") }
+            ui.onNodeWithTag("channel-filter-JoinedThreads").assertDoesNotExist()
+            val readsBeforeMention = listReads.get()
+            val mention = obj("id" to "notice", "notification_type" to "mention", "channel_id" to "team", "is_read" to "false")
+            val notifications = repository.notifications
+            ui.runOnIdle {
+                scope.launch { notifications.write(session.api, "/test-notification", "POST", row = mention) }
+            }
+            ui.waitUntil(5_000) { notifications.rows.value.contains(mention) }
+            ui.runOnIdle { assertEquals(readsBeforeMention, listReads.get()) }
+
+            swipe(0.85f)
+            ui.onNodeWithTag("threads-error", useUnmergedTree = true).assertIsDisplayed()
+            assertTrue(listReads.get() > readsBeforeMention)
+            ui.runOnIdle { dispatcher.onBackPressed() }
+            error.assertIsDisplayed()
+        } finally {
+            phone.close()
+            scope.cancel()
+            http.close()
+        }
+    }
+
+    @Test fun archivedThreadPreviewKeepsTheConversationDraftAtItsRestoredHeight() {
+        val config = zoo.Config("https://archive-back.test", "/api/shapes", "me", false)
+        val messageCache = shapeCacheKey(config, "messages", mapOf("channel_id" to "team"), onDemand = true)
+        val http = HttpClient(MockEngine { request ->
+            if (request.url.encodedPath == "/api/threads/root") {
+                respond("""{"data":{"id":"root","membership":"joined","thread_archive_at":"2026-12-01T00:00:00Z"}}""",
+                    headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()))
+            } else awaitCancellation()
+        })
+        val platform = testAndroidPlatform(activity, http, config)
+        val transport = object : Platform by platform {
+            override suspend fun headers() = emptyMap<String, String>()
+            override suspend fun readCache(key: String) = if (key == messageCache)
+                """[{"id":"root","channel_id":"team","user_id":"me","content":"Archived parent","created_at":"2026-12-01T00:00:00Z","thread_archive_at":"2026-12-01T00:00:00Z"}]"""
+            else null
+        }
+        val navigation = NavigationHistory("/channels/team")
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        val repository = Repository(config, transport, http, scope,
+            initialChannels = listOf(obj("id" to "team", "channel_name" to "Team")),
+            initialMembers = listOf(obj("id" to "member", "channel_id" to "team", "user_id" to "me")))
+        val session = Session(repository, scope, platform.env)
+        val phone = AndroidPhoneHost(activity, session, http) {}
+        val registry = ThemeTopicRegistry(scope, session.api, platform.folders, MutableStateFlow(0L))
+        val draft = "Parent draft"
+        val home = HomeScrollState()
+        val share = ShareDestinationListState()
+        try {
+            activity.setContent {
+                SessionTranslation(session) {
+                    ConnectedScreens(session, platform, phone.controller, registry, {}, {},
+                        navigation = navigation, homeScroll = home, shareList = share,
+                        startupChannelDrafts = mapOf("team" to InputState(draft)))
+                }
+            }
+            ui.waitUntil(5_000) { ui.onAllNodesWithText("Archived parent").fetchSemanticsNodes().isNotEmpty() }
+            fun draftTop() = ui.onNodeWithText(draft, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot.top
+            val top = draftTop()
+            ui.runOnIdle { navigation.thread = "root" }
+            val notice = session.t("threads.reopenOnSend")
+            ui.waitUntil(5_000) { ui.onAllNodesWithText(notice).fetchSemanticsNodes().isNotEmpty() }
+            swipe(0.65f, BackEventCompat.EDGE_RIGHT)
+            assertEquals(1, ui.onAllNodesWithText(notice, useUnmergedTree = true).fetchSemanticsNodes().size)
+            assertEquals(top, draftTop())
+            ui.runOnIdle { dispatcher.onBackPressed() }
+            ui.onNodeWithText(notice).assertDoesNotExist()
+            assertEquals(top, draftTop())
+        } finally {
+            phone.close()
+            scope.cancel()
+            http.close()
+        }
+    }
+
+    @Test fun commitRestoresTheScrolledConversation() = returnToScrolledConversation(cancelFirst = false)
+
+    @Test fun cancelDoesNotReopenAnAlreadyVisitedMessage() = returnToScrolledConversation(cancelFirst = true)
+
+    @Test fun channelSettingsPreviewRestoresTheScrolledConversation() =
+        returnToScrolledConversation(cancelFirst = false, fromSettings = true)
+
+    private fun returnToScrolledConversation(cancelFirst: Boolean, fromSettings: Boolean = false) {
+        val navigation = NavigationHistory("/channels/team?message=m3")
+        val entries = (1..50).map { TimelineItem("m$it", "Alice", "message $it", "12:00") }
+        val draft = "親の下書き"
+        var conversation by mutableStateOf(AndroidScreen.Conversation("team", "Team", "", entries,
+            InputState(draft, lastSend = "sent-before-scrolling"), focusMessage = "m3"))
+        val thread = AndroidScreen.Thread("Team", entries[28], emptyList(), InputState())
+        val settings = AndroidScreen.ChannelSettings("Channel settings", emptyList())
+        var showingSettings by mutableStateOf(false)
+        val title = if (fromSettings) "Channel settings" else "# Team"
+        activity.setContent {
+            val gesture = ScreenBackHandler(navigation, "channel-settings".takeIf { showingSettings }, false, false, false) {
+                showingSettings = false
+                navigation.thread = null
+            }
+            AndroidScreens(when {
+                showingSettings -> settings
+                navigation.thread != null -> thread
+                else -> conversation
+            }, dark = false, foreground = true,
+                dispatch = {}, backGesture = gesture, backPreview = { conversation.copy(focusMessage = null, focusRequest = null) }) { _, _ -> }
+        }
+        ui.onNodeWithTag("conversation-timeline").performTouchInput { swipeUp() }
+        ui.onNodeWithText("Team").assertDoesNotExist()
+        ui.onNodeWithTag("conversation-timeline").performScrollToNode(hasText("message 30"))
+        fun top() = ui.onNodeWithText("message 30").fetchSemanticsNode().boundsInRoot.top
+        val before = top()
+        ui.runOnIdle { if (fromSettings) showingSettings = true else navigation.thread = "m29" }
+        ui.onNodeWithText(title).assertIsDisplayed()
+        fun threadLeft() = ui.onNodeWithText(title).fetchSemanticsNode().boundsInRoot.left
+        val initial = threadLeft()
+        swipe(0.75f)
+        assertTrue(threadLeft() > initial)
+        val previewTop = ui.onNodeWithText("message 30", useUnmergedTree = true)
+            .fetchSemanticsNode().boundsInRoot.top
+        assertEquals(before, previewTop)
+        ui.onNodeWithText("Team", useUnmergedTree = true).assertDoesNotExist()
+        ui.onNodeWithText(draft, useUnmergedTree = true).assertIsDisplayed()
+        if (cancelFirst) {
+            ui.runOnIdle { dispatcher.dispatchOnBackCancelled() }
+            ui.onNodeWithText("# Team").assertIsDisplayed()
+            // 表示済みの検索対象が同期範囲から外れても、同じ要求を待ち直さない。
+            ui.runOnIdle { conversation = conversation.copy(entries = entries.filterNot { it.id == "m3" }) }
+        }
+        ui.runOnIdle { dispatcher.onBackPressed() }
+        ui.onNodeWithText(title).assertDoesNotExist()
+        assertEquals(before, top())
+        ui.onNodeWithText("Team").assertDoesNotExist()
+        ui.onNodeWithText(draft).assertIsDisplayed()
+    }
+
+    @Test fun committingThePreviewKeepsTheSettingsListPosition() {
+        val navigation = NavigationHistory("/settings")
+        val settings = AndroidScreen.Settings(listOf(SettingsGroup("Settings", (1..40).map {
+            SettingsEntry.Destination("setting-$it", "Setting $it")
+        })))
+        var detail by mutableStateOf(false)
+        activity.setContent {
+            val gesture = ScreenBackHandler(navigation, if (detail) "theme" else null, false, false, false) { detail = false }
+            AndroidScreens(if (detail) AndroidScreen.SettingsDetail("Detail", emptyList()) else settings,
+                dark = false, foreground = true, dispatch = {}, backGesture = gesture, backPreview = { settings }) { _, _ -> }
+        }
+        val row = ui.onNodeWithText("Setting 35")
+        row.performScrollTo()
+        val before = row.fetchSemanticsNode().boundsInRoot.top
+        ui.runOnIdle { detail = true }
+        ui.onNodeWithText("Detail").assertIsDisplayed()
+        swipe(0.7f)
+        ui.runOnIdle { dispatcher.onBackPressed() }
+        row.assertIsDisplayed()
+        assertEquals(before, row.fetchSemanticsNode().boundsInRoot.top)
+    }
+
+    @Test
+    @Config(qualifiers = "ja-rJP-w1200dp-h760dp-xhdpi")
+    fun previewSidebarCannotClampTheChannelListPosition() {
+        val navigation = NavigationHistory("/channels/team")
+        val scroll = LazyListState(20, 12)
+        val sidebar = AndroidScreen.Channels(listOf(ChannelSection("Channels", listOf(ChannelItem("team", "Team")))))
+        val parent = AndroidScreen.Conversation("team", "Team", "", emptyList(), InputState())
+        activity.setContent {
+            val gesture = ScreenBackHandler(navigation, "channel-settings", false, false, false) {}
+            AndroidScreens(AndroidScreen.SettingsDetail("Detail", emptyList()), dark = false, foreground = true,
+                dispatch = {}, sidebar = sidebar, channelListState = scroll, backGesture = gesture, backPreview = { parent }) { _, _ -> }
+        }
+        swipe(0.6f)
+        ui.runOnIdle {
+            assertEquals(20, scroll.firstVisibleItemIndex)
+            assertEquals(12, scroll.firstVisibleItemScrollOffset)
+            dispatcher.dispatchOnBackCancelled()
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "ja-rJP-w1024dp-h768dp-xhdpi")
+    fun searchPreviewUsesTheSameWidthAsTheRestoredPage() {
+        val navigation = NavigationHistory("/search").apply { navigate("/channels/team") }
+        val search = AndroidScreen.Search(SearchScreenState("report", "report", GlobalSearchType.All,
+            results = listOf(SearchResultItem("m1", "Alice", "Report", "12:00", "Other")), loaded = true))
+        val conversation = AndroidScreen.Conversation("team", "Team", "", emptyList(), InputState())
+        val sidebar = AndroidScreen.Channels(emptyList())
+        activity.setContent {
+            val gesture = ScreenBackHandler(navigation, null, false, false, false) { navigation.back() }
+            AndroidScreens(if (navigation.canGoBack) conversation else search, false, true, {},
+                sidebar = sidebar.takeIf { navigation.canGoBack }, backGesture = gesture, backPreview = { search }) { _, _ -> }
+        }
+        ui.onNodeWithTag("channel-list-pane").assertIsDisplayed()
+        swipe(0.6f)
+        fun bounds() = ui.onNodeWithTag("global-search-results", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        val preview = bounds()
+        assertContinuesAfterRelease("Team", movingRight = true)
+        assertEquals(bounds(), preview)
+    }
+
+    @Test
+    @Config(qualifiers = "ja-rJP-w720dp-h768dp-xhdpi")
+    fun channelSettingsContinueSlidingAfterRelease() {
+        val navigation = NavigationHistory("/channels/team")
+        val conversation = AndroidScreen.Conversation("team", "Team", "", emptyList(), InputState())
+        var settings by mutableStateOf(true)
+        activity.setContent {
+            val gesture = ScreenBackHandler(navigation, if (settings) "channel-settings" else null,
+                false, false, false) { settings = false }
+            AndroidScreens(if (settings) AndroidScreen.ChannelSettings("Details", emptyList()) else conversation,
+                false, true, {}, backGesture = gesture, backPreview = { conversation }) { _, _ -> }
+        }
+        swipe(0.6f, BackEventCompat.EDGE_RIGHT)
+        assertContinuesAfterRelease("Details", movingRight = false)
+        ui.onNodeWithText("Team").assertIsDisplayed()
+    }
+
+    private fun assertContinuesAfterRelease(title: String, movingRight: Boolean) {
+        // LargeTopAppBar keeps the compact title in the unmerged tree while the large title is visible.
+        fun left() = ui.onAllNodesWithText(title, useUnmergedTree = true).fetchSemanticsNodes()
+            .maxBy { it.positionInRoot.y }.positionInRoot.x
+        val released = left()
+        ui.mainClock.autoAdvance = false
+        try {
+            ui.runOnIdle { dispatcher.onBackPressed() }
+            ui.mainClock.advanceTimeByFrame()
+            assertEquals(released, left(), 1f)
+            ui.mainClock.advanceTimeBy(32)
+            assertTrue(if (movingRight) left() > released else left() < released)
+        } finally {
+            ui.mainClock.autoAdvance = true
+        }
+        ui.onNodeWithText(title, useUnmergedTree = true).assertDoesNotExist()
+    }
+
+    @Test fun committingThePreviewReturnsToTheSameSearchResult() {
+        val navigation = NavigationHistory("/search?q=report")
+        val channels = MutableStateFlow<List<Row>?>(listOf(obj("id" to "team", "channel_name" to "Team", "is_private" to false)))
+        val tags = channelHashtags(hashtagChannelNames(channels.value.orEmpty(), emptySet()),
+            channels, MutableStateFlow(emptyList()), "me") { navigation.openHashtag(it, null) }
+        val position = SearchPosition()
+        var showingSettings by mutableStateOf(false)
+        val search = AndroidScreen.Search(SearchScreenState("report", "report", GlobalSearchType.All,
+            results = (1..24).map { SearchResultItem("m$it", "Alice", "report $it #Team", "12:00", "Team") }, loaded = true))
+        val conversation = AndroidScreen.Conversation("team", "Team", "", emptyList(), InputState())
+        activity.setContent {
+            val gesture = ScreenBackHandler(navigation, null, false, false, false) { navigation.back() }
+            if (showingSettings) Text("SIP")
+            else CompositionLocalProvider(LocalChannelHashtags provides tags) {
+                AndroidScreens(if (navigation.canGoBack) conversation else search, dark = false, foreground = true,
+                    searchPosition = position,
+                    dispatch = {}, backGesture = gesture, backPreview = { search }) { _, _ -> }
+            }
+        }
+        ui.onNodeWithTag("global-search-results").performScrollToNode(hasText("report 20 #Team"))
+        fun resultTop() = ui.onNodeWithText("report 20 #Team").fetchSemanticsNode().boundsInRoot.top
+        val top = resultTop()
+        ui.onNodeWithText("report 20 #Team", useUnmergedTree = true).performFirstLinkClick()
+        ui.runOnIdle { assertEquals("team", navigation.channelId) }
+        ui.waitForIdle()
+        swipe(0.7f)
+        ui.runOnIdle { dispatcher.onBackPressed() }
+        assertEquals(top, resultTop())
+        ui.runOnIdle { showingSettings = true }
+        ui.onNodeWithText("SIP").assertIsDisplayed()
+        ui.runOnIdle { showingSettings = false }
+        assertEquals(top, resultTop())
+    }
+
+    @Test fun settingsDetailReturnsToSettingsWithoutPoppingTheTab() {
+        val navigation = NavigationHistory().apply { navigate("/settings") }
+        val http = HttpClient(MockEngine { awaitCancellation() })
+        val config = zoo.Config("https://back.test", "/api/shapes", "me", false)
+        val platform = testAndroidPlatform(activity, http, config)
+        val scope = CoroutineScope(SupervisorJob() + StandardTestDispatcher())
+        val session = Session(Repository(config, platform, http, scope, synchronize = false), scope, platform.env)
+        val phone = AndroidPhoneHost(activity, session, http) {}
+        val registry = ThemeTopicRegistry(scope, session.api, platform.folders, MutableStateFlow(0L))
+        val home = HomeScrollState()
+        val share = ShareDestinationListState()
+        try {
+            activity.setContent {
+                SessionTranslation(session) {
+                    ConnectedScreens(session, platform, phone.controller, registry, {}, {},
+                        navigation = navigation, homeScroll = home, shareList = share)
+                }
+            }
+            ui.onNodeWithText(session.t("settings.administration")).assertDoesNotExist()
+            ui.onNodeWithText(session.t("settings.display")).performClick()
+            ui.onNodeWithText(session.t("theme.title")).performClick()
+            val navigationSetting = ui.onNodeWithText(session.t("androidTabs.title"))
+            navigationSetting.assertDoesNotExist()
+            fun choiceLeft() = ui.onNodeWithText(session.t("theme.dark")).fetchSemanticsNode().boundsInRoot.left
+            val initial = choiceLeft()
+            swipe(0.6f)
+            assertTrue(choiceLeft() > initial)
+            capture("settings-light")
+            ui.runOnIdle { dispatcher.dispatchOnBackCancelled() }
+            assertEquals(initial, choiceLeft())
+            swipe(0.6f)
+            ui.runOnIdle { dispatcher.onBackPressed() }
+            navigationSetting.assertIsDisplayed()
+            assertEquals("/settings", navigation.current.path)
+            ui.runOnIdle { dispatcher.onBackPressed() }
+            ui.onNodeWithText(session.t("settings.personal")).assertIsDisplayed()
+            ui.runOnIdle { dispatcher.onBackPressed() }
+            ui.runOnIdle {
+                assertEquals("/home", navigation.current.path)
+                assertFalse(dispatcher.hasEnabledCallbacks())
+            }
+        } finally {
+            phone.close()
+            scope.cancel()
+            http.close()
+        }
+    }
+
+    @Test fun verificationBlocksBackAndCustomRootReleasesItToTheSystem() {
+        val navigation = NavigationHistory("/bubble").apply { navigate("/settings") }
+        var verifying by mutableStateOf(false)
+        activity.setContent {
+            ScreenBackHandler(navigation, null, false, false, false, verifying = verifying) { navigation.back() }
+            Text(navigation.current.path)
+            if (verifying) VerificationDialog(AndroidColors(false)) { Text("認証中") }
+        }
+        swipe(0.7f)
+        ui.runOnIdle { verifying = true }
+        ui.onNodeWithText("認証中").assertIsDisplayed()
+        ui.runOnIdle { dispatcher.onBackPressed() }
+        ui.onNodeWithText("/settings").assertExists()
+        swipe(0.7f)
+        ui.runOnIdle { dispatcher.onBackPressed() }
+        ui.onNodeWithText("認証中").assertIsDisplayed()
+        ui.runOnIdle {
+            assertEquals("/settings", navigation.current.path)
+            verifying = false
+        }
+        swipe(0.7f)
+        ui.runOnIdle { dispatcher.onBackPressed() }
+        ui.onNodeWithText("/bubble").assertIsDisplayed()
+        ui.runOnIdle { assertFalse(dispatcher.hasEnabledCallbacks()) }
+    }
+}

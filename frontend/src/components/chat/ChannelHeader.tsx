@@ -698,7 +698,9 @@ function ChannelNotificationDialog({
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle>{t("notifications.channelSettings")}</DialogTitle>
-          <DialogDescription>{channel.channel_name}</DialogDescription>
+          <DialogDescription>
+            {t("settings.scopeAccount")} · {channel.channel_name}
+          </DialogDescription>
         </DialogHeader>
         {membership ? (
           <>

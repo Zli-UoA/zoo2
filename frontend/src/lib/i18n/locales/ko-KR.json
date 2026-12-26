@@ -330,6 +330,23 @@
     "invalidState": "현재 상태에서는 이 작업을 수행할 수 없습니다."
   },
   "settings": {
+    "audio": "오디오 및 기기",
+    "appAdmin": "앱 게시 설정 및 승인",
+    "personal": "개인 설정",
+    "services": "서비스 및 기기",
+    "account": "계정 및 프로필",
+    "display": "표시 및 조작",
+    "security": "보안 및 암호화",
+    "workspace": "워크스페이스 및 연동",
+    "device": "기기 및 업데이트",
+    "administration": "관리자용",
+    "roles": "멤버 권한",
+    "sharedSip": "공유 SIP 회선 관리",
+    "scopeDevice": "이 기기",
+    "scopeAccount": "계정",
+    "scopeWorkspace": "워크스페이스(인스턴스)",
+    "publicPage": "공개 페이지",
+    "audience": "로그인하지 않은 사람과 연합 서버 사용자도 표시 이름과 자기소개를 볼 수 있습니다.",
     "appearance": "모양",
     "interaction": "동작",
     "swipeReply": "밀어서 답장",
@@ -339,11 +356,11 @@
     "member": "멤버",
     "makeAdmin": "관리자로 지정",
     "removeAdmin": "관리자 해제",
+    "findMember": "멤버 검색",
     "membersDescription": "Zoo의 멤버를 확인할 수 있습니다. 관리자는 권한을 변경할 수 있습니다.",
     "roleConfirm": "{{name}}의 권한을 ‘{{role}}’(으)로 변경합니다.",
     "lastAdmin": "마지막 관리자 또는 개발용 고정 관리자는 해제할 수 없습니다.",
     "membersLoadError": "관리자 정보를 불러오지 못했습니다.",
-    "general": "일반",
     "channelTitle": "채널 설정",
     "zooTitle": "Zoo 설정",
     "notifications": "알림 및 설치"
@@ -830,6 +847,11 @@
     "statusButton": "통신 상태",
     "devicesButton": "오디오 장치",
     "micLabel": "마이크",
+    "muteUnconfirmed": "마이크 음소거 상태를 확인할 수 없습니다",
+    "mutePending": "마이크 음소거 변경 중…",
+    "muteFailed": "마이크 음소거를 변경할 수 없습니다",
+    "speakerPending": "오디오 출력 전환 중…",
+    "speakerFailed": "오디오 출력을 전환할 수 없습니다",
     "speakerLabel": "스피커",
     "systemDefault": "시스템 기본값",
     "micFallback": "마이크 {{n}}",
@@ -1693,7 +1715,6 @@
       "revocationDescription": "로그아웃하면 이 기기에 남긴 폐기 진행 상황이 지워집니다. 다른 기기에서 SSSS를 다시 열고 폐기를 다시 해야 합니다.",
       "revocationConfirm": "로그아웃"
     },
-    "tab": "암호화",
     "title": "종단 간 암호화",
     "description": "암호화된 채널과 DM의 메시지는 내 기기에서만 읽을 수 있습니다.",
     "loading": "암호화 상태를 불러오는 중…",
@@ -1899,7 +1920,7 @@
       "unlockDescription": "시작하기 전에 패스키나 복구 키로 SSSS를 다시 열어 주세요.",
       "unlockResume": "멈춘 폐기를 계속하려면 패스키나 복구 키로 SSSS를 다시 열어 주세요. 전체 폐기에서 새 복구 키를 만들었다면 새 키를 사용해 주세요.",
       "newRecoveryKey": "새 복구 키입니다. 기록한 뒤 실행해 주세요. 폐기 후에는 이전 복구 키와 패스키로 잠금 해제할 수 없습니다.",
-      "passkeyDescription": "이 기기의 패스키로 잠금 해제할 수 있게 합니다(다른 패스키는 나중에 ‘암호화’에서 추가해 주세요).",
+      "passkeyDescription": "이 기기의 패스키로 잠금 해제할 수 있게 합니다(다른 패스키는 나중에 ‘{{section}}’에서 추가해 주세요).",
       "fullWarning": "채널의 다른 멤버가 나를 다시 검증할 때까지, 내 새 기기에는 키를 보내지 않습니다.",
       "notesTitle": "다시 서명하지 않는 사용자",
       "notesDescription": "이 기기에 확인 기록이 없는 사용자입니다. 폐기 후 다시 검증할 때까지 키를 보내지 않습니다.",
@@ -1957,7 +1978,7 @@
       },
       "reverify": "다시 검증",
       "confirmTitle": "{{name}} 님의 현재 키를 신뢰하시겠습니까?",
-      "confirmDescription": "아래 지문을 {{name}} 님의 화면(설정의 ‘암호화’에 있는 ‘내 키의 지문’)과 채널 밖(직접 만나거나 다른 연락 수단)에서 맞춰 보고, 같을 때만 신뢰해 주세요. 저장하기 전에 다시 로그인해 본인 확인을 합니다.",
+      "confirmDescription": "아래 지문을 {{name}} 님의 화면(설정의 ‘{{section}}’에 있는 ‘내 키의 지문’)과 채널 밖(직접 만나거나 다른 연락 수단)에서 맞춰 보고, 같을 때만 신뢰해 주세요. 저장하기 전에 다시 로그인해 본인 확인을 합니다.",
       "currentFingerprint": "현재 키의 지문",
       "previousFingerprint": "이전에 신뢰한 키의 지문",
       "keyChanged": "이전에 신뢰한 키에서 바뀌었습니다. 상대가 정말 키를 새로 만들었는지 확인해 주세요.",
@@ -2068,7 +2089,7 @@
         "unknownMethod": "상대의 기기가 지원하지 않는 방식이라 검증을 중단했습니다.",
         "other": "검증을 중단했습니다."
       },
-      "needsUnlock": "이 기기는 잠금 해제되지 않아 검증할 수 없습니다. 설정의 ‘암호화’에서 잠금을 해제해 주세요.",
+      "needsUnlock": "이 기기는 잠금 해제되지 않아 검증할 수 없습니다. 설정의 ‘{{section}}’에서 잠금을 해제해 주세요.",
       "sendFailed": "상대에게 보내지 못했습니다. 연결을 확인한 뒤 다시 시도해 주세요.",
       "receiveFailed": "상대의 응답을 처리하지 못했습니다. 자동으로 다시 시도합니다. 연결을 확인해 주세요.",
       "failed": "검증을 진행하지 못했습니다.",
@@ -2199,6 +2220,16 @@
     "title": "이미지 캐시",
     "description": "이 계정의 이미지를 기기에 저장합니다. 한도를 낮추면 가장 오래 사용하지 않은 이미지부터 삭제합니다. 끄면 저장된 이미지가 삭제됩니다."
   },
+  "androidTabs": {
+    "reorder": "{{title}} 순서 변경",
+    "reorderHint": "손잡이를 위아래로 끌어 탭 순서를 바꾸세요.",
+    "title": "하단 탐색",
+    "hidden": "숨긴 탭 열기",
+    "start": "시작할 때 열 탭",
+    "fixed": "항상 마지막에 표시",
+    "up": "{{title}} 위로 이동",
+    "down": "{{title}} 아래로 이동"
+  },
   "androidNavigationCache": {
     "title": "화면 전환 캐시",
     "description": "홈, 게시물 상세 및 프로필과 채널에 각각 적용되는 메모리 보관 항목 수입니다.",
@@ -2237,7 +2268,7 @@
     },
     "settings": {
       "title": "개인 설정 바꾸기",
-      "description": "일반 설정 화면입니다. 강조된 탭에서 표시와 조작을 조정해 주세요. 나침반 버튼으로 안내를 다시 열 수 있습니다."
+      "description": "‘표시 및 조작’ 화면입니다. 강조된 탭에서 표시와 조작을 조정해 주세요. 나침반 버튼으로 안내를 다시 열 수 있습니다."
     },
     "slack": {
       "title": "Slack 연결하기",
@@ -2249,7 +2280,7 @@
   },
   "sip": {
     "title": "전화(SIP)",
-    "description": "개인 및 동아리 공유 회선과 전화기를 관리합니다. 선택한 회선 하나에 연결해 전화를 걸고 받습니다. 수신하려면 브라우저를 열고 연결을 유지해야 합니다.",
+    "description": "개인 회선을 등록하고 개인 회선이나 허용된 공유 회선에 연결하세요. 전화를 받으려면 이 브라우저를 연결해 두세요.",
     "refresh": "새로고침",
     "addLine": "회선 등록",
     "loading": "불러오는 중…",
@@ -2502,7 +2533,8 @@
     "channels": {
       "addMenu": "채널 찾기·만들기",
       "createDm": "DM 만들기",
-      "unreadOnly": "읽지 않은 대화만"
+      "joinedThreads": "참여 중인 스레드",
+      "noJoinedThreads": "표시할 참여 중인 스레드가 없습니다"
     },
     "channelEditor": {
       "name": "채널 이름",
@@ -2611,6 +2643,7 @@
       },
       "store": {
         "changed": "저장한 인증 정보가 변경되었습니다. 자동 로그인을 다시 시도해 주세요",
+        "inProgress": "다른 화면에서 로그인 중입니다. 해당 화면에서 로그인을 완료해 주세요.",
         "superseded": "다른 로그인이 시작되었습니다. 로그인 화면에서 다시 해 주세요",
         "removeOldFailed": "갱신 전 인증 정보를 삭제할 수 없었습니다. 기기의 여유 공간을 확인해 주세요",
         "saveFailed": "인증 정보를 저장할 수 없었습니다. 기기의 여유 공간과 잠금 설정을 확인해 주세요",
@@ -2728,7 +2761,13 @@
       "reloadHint": "개수를 줄이면 오래된 화면으로 돌아갈 때 다시 불러옵니다."
     },
     "search": {
-      "clear": "검색 지우기"
+      "clear": "검색 지우기",
+      "workspaceHint": "워크스페이스 검색",
+      "recent": "최근 검색",
+      "clearRecent": "검색 기록 지우기",
+      "channels": "채널",
+      "users": "사용자",
+      "contentResults": "메시지 및 파일"
     },
     "share": {
       "imageCount_one": "이미지 {{count}}개",
@@ -2753,12 +2792,13 @@
   },
   "labs": {
     "tab": "Labs",
-    "description": "실험 중인 기능을 이 기기와 계정에서 먼저 사용해 볼 수 있습니다. 실험 중인 기능은 동작이 바뀌거나 예고 없이 없어질 수 있습니다.",
+    "description": "실험 중인 기능을 이 기기에서 먼저 사용해 볼 수 있습니다. 실험 중인 기능은 동작이 바뀌거나 예고 없이 없어질 수 있습니다.",
+    "experimentalNote": "실험 중인 기능은 동작이 바뀌거나 예고 없이 없어질 수 있습니다.",
     "empty": "지금 사용해 볼 수 있는 기능이 없습니다.",
     "features": {
       "messageTranslation": {
         "name": "메시지 번역",
-        "description": "메시지와 보내기 전의 초안을 PLaMo 3 Translate로 번역합니다. 본문은 번역을 위해 Zoo 서버로 전송됩니다. 암호화된 채널에서는 사용할 수 없습니다."
+        "description": "기본값은 꺼짐입니다. 번역할 때 본문이나 초안을 연결된 Zoo 서버의 PLaMo 3 Translate로 보냅니다. 클러스터 밖으로 보내지 않습니다. 암호화된 대화에서는 사용할 수 없습니다."
       }
     }
   },
@@ -2841,5 +2881,9 @@
       "approved": "승인됨",
       "rejected": "반려됨"
     }
+  },
+  "homeVisibility": {
+    "label": "Home 표시",
+    "description": "끄면 Home과 ActivityPub(연합) 기능을 숨깁니다. 이 기기에만 적용되는 설정입니다."
   }
 }

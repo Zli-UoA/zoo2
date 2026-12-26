@@ -40,6 +40,7 @@ pub struct InboxReadResult {
     pub updated_count: usize,
     /// Only return an Electric acknowledgement when the channel Shape can observe it.
     pub channel_changed: bool,
+    pub read_push: crate::push::ReadPush,
 }
 
 /// Shared inbox mutation for channel and federated notifications. A missing selection
@@ -54,28 +55,50 @@ pub async fn mark_read(
     if ids.is_some_and(|ids| ids.len() > 500) {
         return Err(Error::BadRequest("Too many notifications selected".into()));
     }
-    let ids_json = serde_json::json!(ids).to_string();
-    let rows = toasty::sql::query(
-        "UPDATE notification_events SET is_read=true
-         WHERE user_id=$1 AND NOT is_read
-           AND ($2::jsonb='null'::jsonb OR id IN (
-             SELECT jsonb_array_elements_text(CASE WHEN $2::jsonb='null'::jsonb THEN '[]'::jsonb ELSE $2::jsonb END)))
-           AND ($3='' OR source=$3) AND ($4='' OR channel_id=$4)
-         RETURNING source",
-    )
-    .bind(user)
-    .bind(ids_json)
-    .bind(source.unwrap_or_default())
-    .bind(channel.unwrap_or_default())
-    .exec(tx)
-    .await?;
-    let channel_changed = rows.iter().any(|row| {
-        matches!(row, toasty::stmt::Value::Record(record)
-            if matches!(record.fields.first(), Some(toasty::stmt::Value::String(source)) if source == "channel"))
-    });
+    let query = match ids {
+        Some(ids) => toasty::sql::query(include_str!("read_selected.sql"))
+            .bind(user)
+            .bind(serde_json::json!(ids).to_string()),
+        None => toasty::sql::query(include_str!("read_all.sql")).bind(user),
+    };
+    let locked = query
+        .bind(source.unwrap_or_default())
+        .bind(channel.unwrap_or_default())
+        .exec(tx)
+        .await?;
+    use toasty::stmt::Value;
+    let [Value::Record(row)] = locked.as_slice() else {
+        return Err(Error::Internal(anyhow::anyhow!(
+            "missing locked notification rows"
+        )));
+    };
+    let [Value::String(tids)] = row.fields.as_slice() else {
+        return Err(Error::Internal(anyhow::anyhow!(
+            "invalid locked notification rows"
+        )));
+    };
+    let rows = toasty::sql::query(include_str!("read_locked.sql"))
+        .bind(tids.as_str())
+        .exec(tx)
+        .await?;
+    let channel_ids: Vec<_> = rows
+        .iter()
+        .filter_map(|row| {
+            use toasty::stmt::Value::{Record, String};
+            if let Record(record) = row
+                && let [String(source), String(id)] = record.fields.as_slice()
+                && source == "channel"
+            {
+                Some(id.clone())
+            } else {
+                None
+            }
+        })
+        .collect();
     Ok(InboxReadResult {
         updated_count: rows.len(),
-        channel_changed,
+        channel_changed: !channel_ids.is_empty(),
+        read_push: crate::push::ReadPush::notifications(tx, user, &channel_ids).await?,
     })
 }
 

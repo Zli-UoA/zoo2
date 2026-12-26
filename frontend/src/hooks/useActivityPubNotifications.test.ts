@@ -320,3 +320,41 @@ it.each([false, true])(
     expect(result.unread_count).toBe(1);
   },
 );
+function Toggled({ enabled }: { enabled: boolean }) {
+  result = useActivityPubNotifications(enabled);
+  return null;
+}
+it("neither fetches nor writes while Home is hidden, and starts over when it is shown again", async () => {
+  mocks.client.get.mockResolvedValue({
+    items: [item("first", 2), item("older", 1)],
+    unread_count: 2,
+    next_cursor: "older",
+  });
+  await act(async () => root.render(createElement(Toggled, { enabled: false })));
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(5000);
+    mocks.live?.();
+    await result.refresh();
+    await result.loadMore();
+    await result.markRead();
+    await result.act("/api/activitypub/follows/respond", {});
+  });
+  expect(mocks.client.get).not.toHaveBeenCalled();
+  expect(mocks.client.request).not.toHaveBeenCalled();
+  expect(result).toMatchObject({ items: [], unread_count: 0, loading: false, error: false });
+
+  await act(async () => root.render(createElement(Toggled, { enabled: true })));
+  expect(mocks.client.get).toHaveBeenCalledTimes(1);
+  expect(result.unread_count).toBe(2);
+
+  // 隠したあとに戻すと、前の一覧を混ぜずに読み込み中から取り直す。
+  let resolve!: (page: unknown) => void;
+  await act(async () => root.render(createElement(Toggled, { enabled: false })));
+  expect(result.items).toEqual([]);
+  mocks.client.get.mockImplementation(() => new Promise((next) => (resolve = next)));
+  await act(async () => root.render(createElement(Toggled, { enabled: true })));
+  expect(result).toMatchObject({ items: [], unread_count: 0, loading: true, loadingMore: false });
+  await act(async () => resolve({ items: [item("fresh", 3)], unread_count: 1, next_cursor: null }));
+  expect(result.items.map((n) => n.id)).toEqual(["fresh"]);
+  expect(result.loading).toBe(false);
+});

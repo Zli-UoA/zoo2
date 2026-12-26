@@ -3,6 +3,8 @@ import SwiftUI
 struct ConversationDirectory: View {
     let workspace: WorkspaceStore
     let directMessages: Bool
+    /// iPhone のチャンネルの一覧。DM のタブがないので、Android と同じく DM も下の「DM」の欄に出す。
+    var includesDirectMessages = false
     var isSidebar = false
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.colorScheme) private var colorScheme
@@ -10,11 +12,12 @@ struct ConversationDirectory: View {
     @State private var unreadOnly = false
     @State private var pinnedExpanded = true
     @State private var listExpanded = true
+    @State private var directMessagesExpanded = true
     @State private var openingSelfDirectMessage = false
 
     /// 自分自身との DM（メモ用）がまだなければ、作成用の行を常に出す。押すと作って開く（作成は遅延）。
     private var showsSelfDirectMessageRow: Bool {
-        guard directMessages, workspace.directoryReady, !unreadOnly else { return false }
+        guard directMessages || includesDirectMessages, workspace.directoryReady, !unreadOnly else { return false }
         let me = workspace.selfPerson
         let title = "\(me.name)（自分）"
         guard search.isEmpty || title.localizedStandardContains(search) else { return false }
@@ -32,7 +35,7 @@ struct ConversationDirectory: View {
     private var visible: [Channel] {
         guard workspace.pinsReady else { return [] }
         return workspace.channels.filter {
-            $0.is_dm == directMessages && $0.archive_at == nil && (workspace.joinedChannelIDs.contains($0.id) || workspace.pinnedChannelIDs.contains($0.id)) &&
+            ($0.is_dm == directMessages || (includesDirectMessages && $0.is_dm)) && $0.archive_at == nil && (workspace.joinedChannelIDs.contains($0.id) || workspace.pinnedChannelIDs.contains($0.id)) &&
             (!unreadOnly || workspace.unread.contains($0.id)) &&
             (search.isEmpty || workspace.name(for: $0).localizedStandardContains(search) ||
              ($0.description ?? "").localizedStandardContains(search))
@@ -45,22 +48,7 @@ struct ConversationDirectory: View {
                 Label(error, systemImage: "wifi.exclamationmark")
             }
             let channels = visible
-            if showsSelfDirectMessageRow {
-                Button { openSelfDirectMessage() } label: {
-                    HStack(spacing: 12) {
-                        AvatarView(name: workspace.selfPerson.name, url: workspace.selfPerson.avatarURL)
-                        Text("\(workspace.selfPerson.name)（自分）").foregroundStyle(AppDesign.readConversationForeground)
-                        Spacer(minLength: 4)
-                    }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .disabled(openingSelfDirectMessage)
-                .listRowSeparator(.hidden)
-                .listRowInsets(EdgeInsets(top: 10, leading: 12, bottom: 10, trailing: 12))
-                .accessibilityHint("自分だけのメモ用のDMを開きます")
-                .accessibilityIdentifier("self-direct-message")
-            }
+            if showsSelfDirectMessageRow, !includesDirectMessages { selfDirectMessageRow }
             if channels.isEmpty && !showsSelfDirectMessageRow && workspace.directoryReady {
                 Group {
                     if !search.isEmpty { ContentUnavailableView.search(text: search) }
@@ -79,11 +67,17 @@ struct ConversationDirectory: View {
             }
             let pinned = workspace.pinnedChannelIDs.compactMap { id in channels.first { $0.id == id } }
             let unpinned = channels.filter { !workspace.pinnedChannelIDs.contains($0.id) }
+            let listed = includesDirectMessages ? unpinned.filter { !$0.is_dm } : unpinned
+            let directs = includesDirectMessages ? unpinned.filter(\.is_dm) : []
             if !pinned.isEmpty {
                 channelSection("ピン留め", id: "pinned", channels: pinned, isExpanded: $pinnedExpanded)
             }
-            if !unpinned.isEmpty {
-                channelSection("一覧", id: "list", channels: unpinned, isExpanded: $listExpanded)
+            if !listed.isEmpty {
+                channelSection("一覧", id: "list", channels: listed, isExpanded: $listExpanded)
+            }
+            if includesDirectMessages, !directs.isEmpty || showsSelfDirectMessageRow {
+                channelSection("DM", id: "direct-messages", channels: directs, isExpanded: $directMessagesExpanded,
+                               selfRow: showsSelfDirectMessageRow)
             }
             if let error = workspace.pinsError {
                 Text(error).font(.caption).foregroundStyle(.secondary)
@@ -132,6 +126,7 @@ struct ConversationDirectory: View {
         .refreshable {
             await workspace.refresh()
             await workspace.loadPins()
+            if !directMessages { await workspace.loadThemeTopics() }
             await workspace.calls.refreshActiveCalls()
             if showsThreadIndex { await workspace.threads.refresh() }
         }
@@ -143,7 +138,8 @@ struct ConversationDirectory: View {
                 }.accessibilityValue(unreadOnly ? "有効" : "無効")
             }
         }
-        .appSearch(text: $search, prompt: directMessages ? "DMを検索" : "チャンネルを検索", identifier: "conversation") {
+        .appSearch(text: $search, prompt: directMessages ? "DMを検索" : includesDirectMessages ? "チャンネル・DMを検索" : "チャンネルを検索",
+                   identifier: "conversation") {
             if directMessages {
                 Button("新しいDM", systemImage: "square.and.pencil") { workspace.presentedSheet = .createDirectMessage }
                     .accessibilityIdentifier("new-dm")
@@ -151,9 +147,30 @@ struct ConversationDirectory: View {
                 Menu("チャンネルの操作", systemImage: "plus") {
                     Button("チャンネルを探す", systemImage: "magnifyingglass") { workspace.presentedSheet = .browseChannels }
                     Button("チャンネルを作成", systemImage: "number") { workspace.presentedSheet = .createChannel }
+                    if includesDirectMessages {
+                        Button("新しいDM", systemImage: "square.and.pencil") { workspace.presentedSheet = .createDirectMessage }
+                            .accessibilityIdentifier("new-dm")
+                    }
                 }.accessibilityIdentifier("new-conversation")
             }
         }
+    }
+
+    private var selfDirectMessageRow: some View {
+        Button { openSelfDirectMessage() } label: {
+            HStack(spacing: 12) {
+                AvatarView(name: workspace.selfPerson.name, url: workspace.selfPerson.avatarURL)
+                Text("\(workspace.selfPerson.name)（自分）").foregroundStyle(AppDesign.readConversationForeground)
+                Spacer(minLength: 4)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(openingSelfDirectMessage)
+        .listRowSeparator(.hidden)
+        .listRowInsets(EdgeInsets(top: 10, leading: 12, bottom: 10, trailing: 12))
+        .accessibilityHint("自分だけのメモ用のDMを開きます")
+        .accessibilityIdentifier("self-direct-message")
     }
 
     private func openSelfDirectMessage() {
@@ -166,7 +183,7 @@ struct ConversationDirectory: View {
     }
 
     private func channelSection(_ title: LocalizedStringKey, id: String, channels: [Channel],
-                                isExpanded: Binding<Bool>) -> some View {
+                                isExpanded: Binding<Bool>, selfRow: Bool = false) -> some View {
         let expanded = isExpanded.wrappedValue || !search.isEmpty
         return Section {
             Button {
@@ -191,10 +208,65 @@ struct ConversationDirectory: View {
             .accessibilityIdentifier("channel-section-\(id)")
             .listRowSeparator(.hidden)
             .listRowInsets(EdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 12))
-            if expanded { channelRows(channels) }
+            if expanded {
+                if selfRow { selfDirectMessageRow }
+                // ピン留めと DM はフォルダに分けない（Web・Android と同じ）。
+                if id == "list", !directMessages, !workspace.themeTopics.isEmpty {
+                    ForEach(themeTopicFolders(channels, topics: workspace.themeTopics)) { entry in
+                        switch entry {
+                        case .channel(let channel): channelRows([channel])
+                        case .folder(let topic, let children): themeTopicFolder(topic, channels: children)
+                        }
+                    }
+                } else {
+                    channelRows(channels)
+                }
+            }
         }
         .listSectionSeparator(.hidden)
     }
+
+    /// テーマトピック（カテゴリ）のフォルダ。閉じていても、未読のチャンネルと開いているチャンネルは出す（Web・Android と同じ）。
+    @ViewBuilder
+    private func themeTopicFolder(_ topic: ThemeTopic, channels: [Channel]) -> some View {
+        let open = workspace.themeTopicFolders.isOpen(topic.prefix) || !search.isEmpty
+        let unread = channels.contains { workspace.unread.contains($0.id) }
+        let openChannelID = workspace.path.first?.channelID
+        let shown = open ? channels : channels.filter { workspace.unread.contains($0.id) || $0.id == openChannelID }
+        Button {
+            withAnimation(.snappy) { workspace.themeTopicFolders.setOpen(topic.prefix, !open) }
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "folder")
+                    .font(.body.weight(.medium)).foregroundStyle(.secondary)
+                    .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                    .frame(width: AvatarView.size, height: AvatarView.size)
+                    .background(AppDesign.surface, in: Circle())
+                    .accessibilityHidden(true)
+                Text(topic.name)
+                    .fontWeight(unread ? .semibold : .regular)
+                    .foregroundStyle(unread ? AppDesign.unreadConversationForeground : AppDesign.readConversationForeground)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                Image(systemName: open ? "chevron.down" : "chevron.right")
+                    .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!search.isEmpty)
+        .accessibilityAddTraits(.isHeader)
+        .accessibilityLabel(unread ? "\(topic.name)、未読あり" : topic.name)
+        .accessibilityValue(open ? "展開中" : "折り畳み中")
+        .accessibilityIdentifier("theme-topic-\(topic.prefix)")
+        .listRowSeparator(.hidden)
+        .listRowInsets(EdgeInsets(top: 10, leading: 12, bottom: 10, trailing: 12))
+        channelRows(shown, indent: Self.folderIndent)
+    }
+
+    /// フォルダの中のチャンネルを、フォルダのアイコンの幅の半分だけ右へ下げる。
+    private static let folderIndent: CGFloat = 20
 
     @ViewBuilder
     private func channelLink(_ channel: Channel) -> some View {
@@ -230,7 +302,7 @@ struct ConversationDirectory: View {
                                      ? AppDesign.selectionForeground
                                      : workspace.unread.contains(channel.id)
                                         ? AppDesign.unreadConversationForeground : AppDesign.readConversationForeground)
-                if directMessages, channel.encrypted == true {
+                if channel.is_dm, channel.encrypted == true {
                     Image(systemName: "lock.shield")
                         .font(.caption).foregroundStyle(.secondary)
                         .fixedSize()
@@ -252,14 +324,14 @@ struct ConversationDirectory: View {
         }
     }
 
-    private func channelRows(_ channels: [Channel]) -> some View {
+    private func channelRows(_ channels: [Channel], indent: CGFloat = 0) -> some View {
         ForEach(channels) { channel in
             channelLink(channel)
                 .listRowSeparator(.hidden)
-                .listRowInsets(EdgeInsets(top: 10, leading: 12, bottom: 10, trailing: 12))
+                .listRowInsets(EdgeInsets(top: 10, leading: 12 + indent, bottom: 10, trailing: 12))
                 .accessibilityIdentifier("channel-\(channel.id)")
                 .contextMenu {
-                    if !directMessages, channel.encrypted != true {
+                    if !channel.is_dm, channel.encrypted != true {
                         Button("すべて既読にする", systemImage: "checkmark.circle") {
                             Task { await workspace.markChannelRead(channel) }
                         }
@@ -269,10 +341,10 @@ struct ConversationDirectory: View {
                     ChannelPinButton(channel: channel, workspace: workspace)
                     ChannelLinkCopyButton(channel: channel, serverURL: workspace.client.serverURL)
                 }
-                .accessibilityHint(!directMessages && channel.encrypted != true
+                .accessibilityHint(!channel.is_dm && channel.encrypted != true
                     ? "長押しで既読への変更、ピン留め、リンクのコピーができます" : "長押しでピン留めやリンクのコピーができます")
-            if !directMessages, channel.encrypted != true {
-                ChannelThreadRows(store: workspace.threads, channelID: channel.id) { parentID in
+            if !channel.is_dm, channel.encrypted != true {
+                ChannelThreadRows(store: workspace.threads, channelID: channel.id, indent: indent) { parentID in
                     workspace.openListedThread(parentID, in: channel)
                 }
                 .listRowSeparator(.hidden)

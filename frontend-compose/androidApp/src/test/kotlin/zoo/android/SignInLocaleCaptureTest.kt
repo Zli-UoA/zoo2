@@ -94,7 +94,7 @@ class SignInLocaleCaptureTest {
                     selectedPage = TopPage.Home, selectPage = {}, channelId = null, dispatch = {},
                     draft = InputState(), startupSends = emptyList(), searchText = "",
                     searchType = zoo.GlobalSearchType.entries.first(), cachedLinkPreviews = emptyMap(), restoreLinkPreview = {},
-                    error = error, homeScroll = HomeScrollState(), startupAccount = null, restoredImages = null,
+                    error = error, homeScroll = HomeScrollState(), startupChannels = null, restoredImages = null,
                     retry = null, restoreDiagnostics = "", connect = { _, _ -> },
                 )
             }

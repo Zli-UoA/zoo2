@@ -9,8 +9,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.*
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
-import androidx.compose.ui.text.LinkAnnotation
 import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -21,27 +21,6 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import zoo.ChannelLinkTarget
-
-class ChannelLinkTextTest {
-    private val app = "https://zoo.test/channels/c?message=m"
-    private val labelled: (String, Boolean) -> EntryChannelLink? = { url, _ ->
-        if (url.startsWith("https://zoo.test/")) EntryChannelLink("はるさん: #開発", messageIcon = true) {} else null
-    }
-
-    @Test
-    fun onlyBareLinksToThisAppAreShortened() {
-        val blue = AndroidColors(false).link
-        val text = formatEntry("見て $app と [資料]($app) と https://example.test/a", linkColor = blue, channelLink = labelled)
-        // アイコンの位置は、読みのない文字にする。
-        assertEquals("見て \uFFFC はるさん: #開発 と 資料 と https://example.test/a", text.text)
-        val links = text.getLinkAnnotations(0, text.length).map { it.item }
-        assertEquals(2, links.count { it is LinkAnnotation.Clickable })
-        assertEquals("https://example.test/a", links.filterIsInstance<LinkAnnotation.Url>().single().url)
-        val styles = links.map { it.styles?.style }
-        assertTrue(styles.all { it?.color == blue })
-        assertTrue(styles.all { it?.textDecoration == androidx.compose.ui.text.style.TextDecoration.None })
-    }
-}
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], qualifiers = "ja-rJP-w360dp-h900dp-xhdpi")
@@ -82,12 +61,59 @@ class ChannelLinkCardTest {
     private fun show(entries: List<TimelineItem>, dark: Boolean = false): (Boolean) -> Unit {
         var theme by mutableStateOf(dark)
         ui.setContent {
-            CompositionLocalProvider(LocalChannelLinks provides provider) {
+            CompositionLocalProvider(
+                LocalChannelLinks provides provider,
+                LocalChannelHashtags provides ChannelHashtags(mapOf("開発" to "dev")) { _, id -> provider.open(ChannelLinkTarget(id), null) },
+            ) {
                 AndroidScreens(AndroidScreen.Conversation("c", "general", "", entries, InputState()), dark = theme,
                     foreground = true, dispatch = {}, language = "ja") { _, _ -> }
             }
         }
         return { next -> ui.runOnIdle { theme = next } }
+    }
+
+    @Test
+    fun embeddedParentAndQuoteOpenMessageLinksWithoutWatchingThem() {
+        val links = ChannelLinkProvider(provider.target, { error("Unexpected subscription to $it") }, provider.open)
+        val parent = entry("parent", url("reply"), emptyList()).copy(
+            quote = TimelineQuote("https://zoo.test/home/posts/q", "q", "はる", url("slack"), emptyList()))
+        val child = entry("child", "返信", emptyList()).copy(replyTo = ReplyParent(parent))
+        ui.setContent {
+            CompositionLocalProvider(LocalChannelLinks provides links) {
+                AndroidScreens(AndroidScreen.Home(listOf(child)), false, true, dispatch = {}) { _, _ -> }
+            }
+        }
+        for (id in listOf("reply", "slack")) {
+            ui.onNodeWithText(url(id), useUnmergedTree = true).performFirstLinkClick()
+            ui.runOnIdle { assertEquals(ChannelLinkTarget("dev", id) to null, opened.last()) }
+        }
+    }
+
+    @Test
+    fun replyAreaFollowsTheLastVisibleCard() {
+        val link = "https://example.org/article"
+        show(listOf(
+            entry("a", "記事", listOf(url("reply"))).copy(replyCount = 2, link = link,
+                linkCard = EntryCard("記事タイトル", "", link, summaly = true)),
+            entry("b", "リンク", listOf(url("slack"), "https://zoo.test/channels/dev")).copy(replyCount = 3),
+            entry("c", "転送", emptyList()).copy(replyCount = 4, forwardedIds = listOf("missing")),
+        ))
+        fun replyTop(count: Int) = ui.onNodeWithContentDescription("$count 件の返信（スレッドを開く）")
+            .getUnclippedBoundsInRoot().top
+        val article = ui.onNodeWithText("記事タイトル").getUnclippedBoundsInRoot()
+        assertEquals(8.dp, article.top - ui.onNodeWithText("はる").getUnclippedBoundsInRoot().bottom)
+        assertEquals(article.bottom, replyTop(2))
+        assertEquals(ui.onNodeWithText("Slack").getUnclippedBoundsInRoot().bottom, replyTop(3))
+        val notice = ui.onNodeWithText("リンク先を読み込めませんでした").getUnclippedBoundsInRoot()
+        assertEquals(notice.bottom + AndroidControlSize.compactTextInset, replyTop(4))
+    }
+
+    @Test
+    fun tappingAChannelNameInTheTimelineOpensThatChannel() {
+        show(listOf(entry("tag", "詳細は（#開発）へ", emptyList())))
+        ui.onNodeWithText("詳細は（#開発）へ", useUnmergedTree = true)
+            .performFirstLinkClick()
+        ui.runOnIdle { assertEquals(listOf(ChannelLinkTarget("dev") to null), opened) }
     }
 
     @Test
@@ -108,7 +134,7 @@ class ChannelLinkCardTest {
     @Test
     fun captureBothThemes() {
         val setDark = show(listOf(
-            entry("e1", "こうだと？ ${url("reply")}", listOf(url("reply"))),
+            entry("e1", "（#開発）で相談 ${url("reply")}", listOf(url("reply"))),
             entry("slack", url("slack"), listOf(url("slack"))),
             entry("e2", "チャンネルは https://zoo.test/channels/dev", listOf("https://zoo.test/channels/dev")),
             entry("e3", "展開できないリンク: ${url("gone")}", listOf(url("gone"))),

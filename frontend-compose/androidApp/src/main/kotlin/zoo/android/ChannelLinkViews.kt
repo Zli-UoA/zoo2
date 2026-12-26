@@ -6,6 +6,7 @@ import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import kotlinx.coroutines.flow.flowOf
 import zoo.ChannelLinkInfo
@@ -16,10 +17,14 @@ import zoo.LinkedMessageKind
 import zoo.LinkedMessageState
 import zoo.Row
 import zoo.Session
+import kotlinx.coroutines.flow.StateFlow
+import zoo.android.ui.ChannelHashtags
 import zoo.android.ui.ChannelLinkBody
 import zoo.android.ui.ChannelLinkProvider
 import zoo.android.ui.ChannelLinkView
 import zoo.android.ui.UiIcon
+import zoo.isDmChannel
+import zoo.present
 import zoo.linkedChannel
 import zoo.messageExcerptNeedsWorkspaceEmoji
 import zoo.parseChannelLink
@@ -27,16 +32,63 @@ import zoo.resolveChannelLink
 import zoo.text
 
 @Composable
+internal fun rememberChannelHashtags(session: Session, open: (String) -> Unit): ChannelHashtags {
+    // 再接続中も最後に同期できた名前を表示する。タップ時は現在の接続で確かめる。
+    val channels by session.repo.channels.synchronizedRows.collectChannelState()
+    val members by session.repo.members.synchronizedRows.collectChannelState()
+    val denied by session.repo.channelsWithoutAccess.collectChannelState()
+    val userId = session.config.userId
+    return remember(session, channels, members, denied, open) {
+        val joined = syncedJoinedChannels(members, userId).orEmpty()
+        channelHashtags(
+            hashtagChannelNames(channels.orEmpty().filterNot { it.text("id") in denied }, joined),
+            session.repo.channels.connectionRows, session.repo.members.connectionRows, userId,
+        ) { id -> if (id !in session.repo.channelsWithoutAccess.value) open(id) }
+    }
+}
+
+internal fun channelHashtags(
+    ids: Map<String, String>,
+    channels: StateFlow<List<Row>?>,
+    members: StateFlow<List<Row>?>,
+    userId: String,
+    open: (String) -> Unit,
+) = ChannelHashtags(ids) { name, id ->
+    // 再描画前のリンクでも、退出・名前変更・再接続を反映した現在の行で確認する。
+    val channel = channels.value?.firstOrNull { it.text("id") == id }
+    val joined = members.value?.any { it.text("user_id") == userId && it.text("channel_id") == id } == true
+    if (channel != null && channel.text("channel_name") == name && channel.canOpenHashtag(joined)) open(id)
+}
+
+private val publicFlags = setOf("false", "0", "f")
+
+// 公開状態が未取得の行は、参加が確認できる場合に限る。
+internal fun Row.canOpenHashtag(joined: Boolean): Boolean =
+    !present("deleted_at") && !isDmChannel() && (joined || text("is_private") in publicFlags)
+
+internal fun hashtagChannelNames(channels: List<Row>, joined: Set<String>): Map<String, String> = buildMap {
+    for (channel in channels) {
+        val id = channel.text("id")
+        if (channel.canOpenHashtag(id in joined)) {
+            put(channel.text("channel_name"), id)
+        }
+    }
+}
+
+@Composable
 internal fun rememberChannelLinkLists(
     session: Session, workspaceEmojis: () -> Map<String, String>, onEmojiDemand: (Boolean) -> Unit,
 ): ChannelLinkLists {
     // 一覧の購読と索引は、リンクごとに作らず、画面で 1 つだけ持つ。値を読むのは各リンクの表示だけ。
-    val channels = session.repo.channels.rows.collectAsState()
-    val synchronized = session.repo.channels.synchronizedRows.collectAsState()
-    val users = session.repo.users.rows.collectAsState()
-    return remember(channels, synchronized, users, workspaceEmojis, onEmojiDemand) {
+    val channels = session.repo.channels.displayRows.collectChannelState()
+    val synchronized = session.repo.channels.synchronizedRows.collectChannelState()
+    val users = session.repo.users.displayRows.collectChannelState()
+    val denied = session.repo.channelsWithoutAccess.collectChannelState()
+    return remember(channels, synchronized, users, denied, workspaceEmojis, onEmojiDemand) {
         ChannelLinkLists(
-            channels = derivedStateOf { channels.value.associateBy { it.text("id") } },
+            channels = derivedStateOf {
+                channels.value.filterNot { it.text("id") in denied.value }.associateBy { it.text("id") }
+            },
             synchronized = derivedStateOf { synchronized.value != null },
             users = derivedStateOf { users.value.associateBy { it.text("id") } },
             workspaceEmojis = workspaceEmojis,
@@ -83,7 +135,7 @@ private fun channelLinkState(
     val initial = remember(updates) {
         if (messageId == null) LinkedMessageState() else session.repo.linkedMessages.peek(target.channelId, messageId)
     }
-    val message by updates.collectAsState(initial)
+    val message by key(updates) { updates.collectAsState(initial) }
     return resolvedChannelLinkView(session, lists, target, channel, message)
 }
 

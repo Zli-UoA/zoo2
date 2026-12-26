@@ -30,8 +30,10 @@ private final class MessageViewport {
     }
 }
 
-func isMessageContentVisible(size: CGSize, viewport: CGRect?) -> Bool {
-    guard let viewport, size.width > 0, size.height > 1, viewport.height > 1 else { return false }
+func isMessageContentVisible(size: CGSize, viewport: CGRect?, coveredTop: CGFloat = 0) -> Bool {
+    guard var viewport, size.width > 0, size.height > 1, viewport.height > coveredTop + 1 else { return false }
+    viewport.origin.y += coveredTop
+    viewport.size.height -= coveredTop
     let visible = CGRect(origin: .zero, size: size).intersection(viewport)
     return !visible.isEmpty && visible.height >= min(size.height, viewport.height) - 1
 }
