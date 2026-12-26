@@ -1,0 +1,140 @@
+package zoo.android
+
+import android.graphics.Bitmap
+import android.view.View
+import androidx.activity.BackEventCompat
+import androidx.activity.ComponentActivity
+import androidx.compose.material3.Text
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.core.view.drawToBitmap
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.mock.MockEngine
+import java.io.File
+import kotlin.test.*
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.test.StandardTestDispatcher
+import org.junit.Rule
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import zoo.Repository
+import zoo.Session
+import zoo.android.phone.AndroidPhoneHost
+import zoo.android.ui.*
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], qualifiers = "ja-rJP-w360dp-h760dp-xhdpi")
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+class PredictiveBackTest {
+    @get:Rule val ui = createAndroidComposeRule<ComponentActivity>()
+    private val dispatcher get() = ui.activity.onBackPressedDispatcher
+
+    private fun swipe(progress: Float) = ui.runOnIdle {
+        dispatcher.dispatchOnBackStarted(BackEventCompat(0f, 0f, 0f, BackEventCompat.EDGE_LEFT))
+        dispatcher.dispatchOnBackProgressed(BackEventCompat(100f, 0f, progress, BackEventCompat.EDGE_LEFT))
+    }
+
+    private fun capture(name: String) = ui.runOnIdle {
+        val frame = ui.activity.findViewById<View>(android.R.id.content).drawToBitmap()
+        val directory = File(System.getProperty("zoo.uiScreenshotDir") ?: "build/reports/ui").apply { mkdirs() }
+        File(directory, "predictive-back-$name.png").outputStream().use { frame.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        frame.recycle()
+    }
+
+    @Test fun threadTracksTheGestureUntilCancellationOrCommit() {
+        val navigation = NavigationHistory("/channels/team").apply { thread = "root" }
+        val root = TimelineItem("root", "Alice", "Hello", "12:00")
+        val parent = AndroidScreen.Conversation("team", "Team", "", listOf(root), InputState())
+        val thread = AndroidScreen.Thread("Team", root, listOf(TimelineItem("reply", "Bob", "Hi!", "12:05")), InputState())
+        ui.setContent {
+            val gesture = ScreenBackHandler(navigation, null, false, false, false) { navigation.thread = null }
+            AndroidScreens(if (navigation.thread != null) thread else parent, dark = true, foreground = true,
+                dispatch = {}, backGesture = gesture, backPreview = { parent }) { _, _ -> }
+        }
+        fun left() = ui.onNodeWithText("# Team").fetchSemanticsNode().boundsInRoot.left
+        val origin = left()
+        swipe(0.25f)
+        val early = left()
+        assertTrue(early > origin)
+        ui.runOnIdle { dispatcher.dispatchOnBackProgressed(BackEventCompat(240f, 0f, 0.8f, BackEventCompat.EDGE_LEFT)) }
+        assertTrue(left() > early)
+        capture("thread-dark")
+        ui.runOnIdle { dispatcher.dispatchOnBackCancelled() }
+        assertEquals(origin, left())
+        assertEquals("root", navigation.thread)
+        swipe(0.6f)
+        ui.runOnIdle { dispatcher.onBackPressed() }
+        ui.onNodeWithText("# Team").assertDoesNotExist()
+        ui.onNodeWithText("Team", substring = true).assertIsDisplayed()
+        ui.runOnIdle { assertFalse(dispatcher.hasEnabledCallbacks()) }
+    }
+
+    @Test fun settingsDetailReturnsToSettingsWithoutPoppingTheTab() {
+        val navigation = NavigationHistory().apply { navigate("/settings") }
+        val http = HttpClient(MockEngine { awaitCancellation() })
+        val config = zoo.Config("https://back.test", "/api/shapes", "me", false)
+        val platform = testAndroidPlatform(ui.activity, http, config)
+        val scope = CoroutineScope(SupervisorJob() + StandardTestDispatcher())
+        val session = Session(Repository(config, platform, http, scope, synchronize = false), scope, platform.env)
+        val phone = AndroidPhoneHost(ui.activity, session, http) {}
+        val registry = ThemeTopicRegistry(scope, session.api, platform.folders, MutableStateFlow(0L))
+        val home = HomeScrollState()
+        val share = ShareDestinationListState()
+        try {
+            ui.setContent {
+                SessionTranslation(session) {
+                    ConnectedScreens(session, platform, phone.controller, registry, {}, {},
+                        navigation = navigation, homeScroll = home, shareList = share)
+                }
+            }
+            ui.onNodeWithText(session.t("theme.title")).performClick()
+            ui.onNodeWithText(session.t("settings.appearance")).assertDoesNotExist()
+            fun choiceLeft() = ui.onNodeWithText(session.t("theme.dark")).fetchSemanticsNode().boundsInRoot.left
+            val initial = choiceLeft()
+            swipe(0.6f)
+            assertTrue(choiceLeft() > initial)
+            capture("settings-light")
+            ui.runOnIdle { dispatcher.onBackPressed() }
+            ui.onNodeWithText(session.t("settings.appearance")).assertIsDisplayed()
+            assertEquals("/settings", navigation.current.path)
+            ui.runOnIdle { dispatcher.onBackPressed() }
+            ui.runOnIdle {
+                assertEquals("/home", navigation.current.path)
+                assertFalse(dispatcher.hasEnabledCallbacks())
+            }
+        } finally {
+            phone.close()
+            scope.cancel()
+            http.close()
+        }
+    }
+
+    @Test fun verificationBlocksBackAndHomeReleasesItToTheSystem() {
+        val navigation = NavigationHistory().apply { navigate("/settings") }
+        var verifying by mutableStateOf(true)
+        ui.setContent {
+            ScreenBackHandler(navigation, null, false, false, false) { navigation.back() }
+            Text(navigation.current.path)
+            if (verifying) VerificationDialog(AndroidColors(false)) { Text("認証中") }
+        }
+        swipe(0.7f)
+        ui.runOnIdle { dispatcher.onBackPressed() }
+        ui.onNodeWithText("認証中").assertIsDisplayed()
+        ui.runOnIdle {
+            assertEquals("/settings", navigation.current.path)
+            verifying = false
+        }
+        swipe(0.7f)
+        ui.runOnIdle { dispatcher.onBackPressed() }
+        ui.onNodeWithText("/home").assertIsDisplayed()
+        ui.runOnIdle { assertFalse(dispatcher.hasEnabledCallbacks()) }
+    }
+}
