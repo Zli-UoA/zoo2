@@ -11,6 +11,7 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import java.io.File
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.text.TextLayoutResult
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -21,7 +22,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
-/** チャンネル一覧の「未読のみ」（iOS の ConversationDirectory と同じ絞り込み）。 */
+/** チャンネル一覧の「未読のみ」。 */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], qualifiers = "ja-rJP-w360dp-h760dp-xhdpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -75,6 +76,23 @@ class ChannelUnreadOnlyTest {
             })
         }
         ui.onNodeWithContentDescription("メンション", substring = true).assertDoesNotExist()
+    }
+
+    @Test
+    fun collapsedFolderKeepsChannelsWithOnlyUnreadMentions() {
+        val section = ChannelSection("参加中", listOf(
+            ChannelItem("api", "開発-api", unreadMentions = 1),
+            ChannelItem("design", "開発-design"),
+        ))
+        val screen = AndroidScreen.Channels(listOf(section), themeTopics = listOf(ThemeTopic("開発-", "開発部")))
+        ui.setContent {
+            AndroidScreens(screen, false, true, dispatch = {}, language = "ja") { _, _ -> }
+        }
+        val folder = ui.onNodeWithText("開発部")
+        folder.performClick()
+        folder.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "未読"))
+        ui.onNodeWithText("開発-api").assertIsDisplayed()
+        ui.onNodeWithText("開発-design").assertDoesNotExist()
     }
 
     @Test

@@ -1050,12 +1050,15 @@ val LocalThemeTopicFolderState = staticCompositionLocalOf<ThemeTopicFolderState?
 /** チャンネル一覧の「未読のみ」。一覧と横に並べた一覧で共有し、アプリを閉じるまで保つ（iOS と同じく端末には保存しない）。 */
 private val LocalUnreadOnlyChannels = staticCompositionLocalOf<MutableState<Boolean>?> { null }
 
+// 会話の既読位置にはスレッド返信へのメンションが反映されない。
+private val ChannelItem.hasUnreadActivity: Boolean get() = unread || unreadMentions > 0
+
 /**
  * 「未読のみ」で残す行。ピン留め・参加中・DM のどれでも未読の会話だけを残し、空になった区分は出さない。
  * 作成前のセルフ DM の行は未読にならないので消える。横に並べて開いている会話は、読んでも一覧から消えないよう残す。
  */
 internal fun unreadOnlySections(sections: List<ChannelSection>, keep: Set<String?>): List<ChannelSection> =
-    sections.map { section -> section.copy(channels = section.channels.filter { it.unread || it.id in keep }) }
+    sections.map { section -> section.copy(channels = section.channels.filter { it.hasUnreadActivity || it.id in keep }) }
         .filter { it.channels.isNotEmpty() }
 
 @Composable
@@ -1200,12 +1203,12 @@ fun ColumnScope.ChannelPage(
                             val folderKey = "theme-topic:${entry.topic.prefix}"
                             val folderOpen = themeTopicFolderState?.isOpen(entry.topic.prefix) ?: (folderKey !in collapsedSections)
                             val visibleChannels = if (folderOpen) entry.channels else entry.channels.filter {
-                                it.unread || it.id == screen.openChannelId || (filtering && it.id in keepChannels)
+                                it.hasUnreadActivity || it.id == screen.openChannelId || (filtering && it.id in keepChannels)
                             }
                             item(key = folderKey) {
                                 ChannelSectionHeader(entry.topic.name, colors, folderOpen, onCreateDm = null,
                                     modifier = if (visibleChannels.isNotEmpty()) Modifier.channelFolderConnector(colors, ChannelFolderConnector.Folder) else Modifier,
-                                    icon = UiIcon.Folder, unread = entry.channels.any(ChannelItem::unread),
+                                    icon = UiIcon.Folder, unread = entry.channels.any(ChannelItem::hasUnreadActivity),
                                 ) {
                                     if (themeTopicFolderState != null) {
                                         themeTopicFolderState.setOpen(entry.topic.prefix, !folderOpen)
