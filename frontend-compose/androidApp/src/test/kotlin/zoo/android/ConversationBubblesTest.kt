@@ -58,6 +58,8 @@ class ConversationBubblesTest {
                 val style = androidx.core.app.NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(notice)
                 assertEquals(name != "dm:alice:me", style?.isGroupConversation)
                 val shortcut = shortcuts.single()
+                // FCM omits privacy flags, even when the last synchronized channel was public.
+                assertEquals("Zoo", shortcut.shortLabel)
                 assertEquals(target.id, shortcut.id)
                 assertEquals(shortcut.id, notice.shortcutId)
                 assertEquals(shortcut.locusId, notice.locusId)
