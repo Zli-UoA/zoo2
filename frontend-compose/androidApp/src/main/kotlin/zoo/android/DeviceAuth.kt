@@ -32,6 +32,7 @@ internal class DeviceAuth(
     private val lock = Mutex()
     private val persistenceLock = Any()
     private var closed = false
+    private var expired = false
 
     private suspend fun discover(issuer: String, client: String, audience: String): Row {
         if (Url(issuer).protocol != URLProtocol.HTTPS) {
@@ -117,6 +118,7 @@ internal class DeviceAuth(
                     synchronized(persistenceLock) {
                         if (!closed) {
                             notify = true
+                            expired = true
                             forget()
                         }
                     }
@@ -177,7 +179,13 @@ internal class DeviceAuth(
 
     suspend fun headers(): Map<String, String> =
         lock.withLock {
-            check(!synchronized(persistenceLock) { closed }) { "認証セッションは終了しています" }
+            synchronized(persistenceLock) {
+                // A request waiting for another refresh must see the same need to sign in.
+                if (expired) throw LoginFailure("認証セッションの有効期限が切れました。", requiresLogin = true) {
+                    it.t("android.login.sessionExpired")
+                }
+                check(!closed) { "認証セッションは終了しています" }
+            }
             if (System.currentTimeMillis() >= expires - 60000) {
                 check(refresh.isNotBlank()) { "ログインし直してください" }
                 renew()

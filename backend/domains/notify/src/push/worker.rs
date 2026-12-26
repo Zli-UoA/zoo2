@@ -384,6 +384,10 @@ fn browser_payload(job: &Value, data: &Value) -> anyhow::Result<super::Notificat
         })
     };
     let android_preview = n.message_id.as_ref().map(|_| super::AndroidPreview {
+        // The delivery view returns content only for plaintext, even when ciphertext is absent.
+        sender: data["content"]
+            .is_string()
+            .then(|| (n.actor_id.clone(), n.channel_id.clone())),
         is_root: data["is_root"] == true,
         message_at: data["message_at"].as_i64(),
         reaction: job["reaction"]
@@ -818,6 +822,25 @@ async fn claim_loop(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn queued_event_requires_plaintext_even_when_ciphertext_is_missing() {
+        let job = json!({"kind":"event","id":"n"});
+        let mut data = json!({"type":"dm","actor_id":"a","channel_id":"c","message_id":"m"});
+        let send = |data: &Value| {
+            let payload = browser_payload(&job, data).unwrap();
+            let endpoint = "fcm:token:00000000-0000-4000-8000-000000000001";
+            fcm::prepare_message(endpoint, "user", &payload).unwrap()["message"]["data"].clone()
+        };
+        let hidden = send(&data);
+        assert!(hidden.get("senderId").is_none() && hidden.get("canReply").is_none());
+        data["content"] = json!("Post");
+        data["avatar_url"] = Value::Null;
+        let plain = send(&data);
+        assert!(plain["senderId"].is_string());
+        assert_eq!(plain["canReply"], "true");
+        assert!(plain.get("avatarUrl").is_none());
+    }
 
     #[test]
     fn queued_reaction_is_only_in_android_data_and_old_jobs_still_work() {

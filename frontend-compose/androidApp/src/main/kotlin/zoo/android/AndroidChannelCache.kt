@@ -74,15 +74,8 @@ internal class AndroidChannelCache(private val context: Context, private val acc
         }.map { it.copy(target = null, followActor = null, followActivity = null, reactionContext = null).inboxItem() }
     }
 
-    private fun isEncrypted(channel: Row): Boolean {
-        val id = channel.text("id")
-        return channel.flag("encrypted") || runCatching {
-            val history = AccountCache(context.noBackupFilesDir.resolve("e2ee-channel-history").resolve(directory.name))
-            history.read(encryptedChannelHistoryKey(config))?.let { raw ->
-                json.parseToJsonElement(raw).jsonArray.any { it.jsonPrimitive.content == id }
-            } ?: false
-        }.getOrDefault(true)
-    }
+    private fun isEncrypted(channel: Row): Boolean =
+        channel.flag("encrypted") || recordedEncryption(channel.text("id"))
 
     /** 履歴の読み取りは IO で済ませ、ログインを再確認してから入力欄と保存値を一度に更新する。 */
     fun prepareOfflineShare(channel: Row, share: IncomingShare): (String) -> String {
@@ -93,6 +86,20 @@ internal class AndroidChannelCache(private val context: Context, private val acc
             share.appendTo(original).also { text -> input.edit().replaceDraft(id, text) }
         }
     }
+
+    fun rememberEncryption(id: String) {
+        val history = AccountCache(context.noBackupFilesDir.resolve("e2ee-channel-history").resolve(directory.name))
+        val key = encryptedChannelHistoryKey(config)
+        history.mergeEncryptionHistory(key, kotlinx.serialization.json.JsonArray(listOf(JsonPrimitive(id))))
+    }
+
+    /** Unreadable history must never permit a plaintext reply. */
+    fun recordedEncryption(id: String): Boolean = runCatching {
+        val history = AccountCache(context.noBackupFilesDir.resolve("e2ee-channel-history").resolve(directory.name))
+        history.read(encryptedChannelHistoryKey(config))?.let { raw ->
+            json.parseToJsonElement(raw).jsonArray.any { it.jsonPrimitive.content == id }
+        } ?: false
+    }.getOrDefault(true)
 
     fun conversation(
         channel: Row, title: String, users: Map<String, Row>, locale: String, translate: (String) -> String,

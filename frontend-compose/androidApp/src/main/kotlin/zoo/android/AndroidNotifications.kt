@@ -68,6 +68,7 @@ internal fun cancelReadNotifications(context: Context, user: String, binding: St
     for (group in affected - remaining) {
         if (group.startsWith(prefix)) manager.cancel("${prefix}group:${group.removePrefix(prefix)}", 0)
     }
+    for (group in affected.intersect(remaining)) refreshPushSummary(context, user, group, removed)
     if (removed.isNotEmpty()) AndroidNotifications.active?.dismissRead(user, binding, removed)
 }
 
@@ -89,7 +90,7 @@ internal class AndroidNotifications(
 
     private var unread = emptyMap<String, Row>()
     private val shown = mutableMapOf<String, Row>()
-    private val summaries = mutableSetOf<String>()
+    private val removedChildren = mutableSetOf<String>()
     private val errors = mutableMapOf<String, String>()
     private val avatars = linkedMapOf<String, Bitmap>()
     private val avatarJobs = mutableMapOf<String, Job>()
@@ -102,6 +103,10 @@ internal class AndroidNotifications(
         shown = shown,
         request = { path, method, body, beforeSend -> app.api.request(path, method, body, beforeSend = beforeSend); Unit },
         uuid = app.platform::uuid,
+        pushRender = { id ->
+            manager.messageExtras(app.config.userId, id)?.getString(PUSH_ACTION_RENDER)
+        },
+        replySent = { manager.cancelUnsentReply(app.config.userId, it) },
         canReply = ::canReply,
         requirePlaintext = app::requirePlaintextChannel,
         replyParent = ::replyParent,
@@ -121,7 +126,7 @@ internal class AndroidNotifications(
         active = this
         val prefix = "zoo:${app.config.userId}:"
         manager.activeNotifications.filter { notice ->
-            notice.tag?.let { it.startsWith("zoo:") && (!it.startsWith(prefix) || it.startsWith("${prefix}group:")) } == true
+            notice.tag?.let { it.startsWith("zoo:") && !it.startsWith(prefix) } == true
         }.forEach { manager.cancel(it.tag, it.id) }
         DeliveryChannel.entries.forEach { it.register(context, manager) }
         observer = app.scope.launch {
@@ -165,23 +170,24 @@ internal class AndroidNotifications(
 
     internal fun update(rows: List<Row>?) {
         if (closed || rows == null) return
+        val posted = mutableMapOf<String, Notification>()
         unread = rows.filterNot { it.flag("is_read") || it.alreadyRead() }.associateBy { it.text("id") }
-        reconcileActiveNotifications()
+        reconcileActiveNotifications(posted)
         shown.keys.toList().filter { it !in unread }.forEach { dismiss(it, refreshSummary = false) }
         unread.forEach { (id, row) ->
             if (id in shown) {
                 val previous = shown.put(id, row)
-                if (previous != row) post(row, refreshSummary = false)
+                if (previous != row) post(row, refreshSummary = false, batch = posted)
             }
         }
         for (row in inbox.update(rows)) {
             if (row.text("id") !in unread) continue
             if (allowed() && row.text("channel_id").isNotEmpty() && row.text("notification_type") != "missed_call") {
                 shown[row.text("id")] = row
-                post(row, refreshSummary = false, newPost = true)
+                post(row, refreshSummary = false, batch = posted, newPost = true)
             }
         }
-        updateSummaries()
+        updateSummaries(posted)
     }
 
     fun allowed(): Boolean = manager.areNotificationsEnabled() &&
@@ -197,7 +203,22 @@ internal class AndroidNotifications(
         PendingIntent.getBroadcast(context, 0, intent(id, name), PendingIntent.FLAG_UPDATE_CURRENT or
             if (mutable) PendingIntent.FLAG_MUTABLE else PendingIntent.FLAG_IMMUTABLE)
 
+    fun observeEncryptedPush(base: String, user: String, channel: String) {
+        if (app.config.apiBaseUrl != base || app.config.userId != user) return
+        app.scope.launch {
+            if (!closed) runCatching { app.rememberEncryptedChannel(channel) }
+        }
+    }
+
+    fun pushFailed(account: PushBinding.Identity, id: String, sent: Boolean, key: String): Boolean {
+        if (closed || account.user != app.config.userId || account.server != app.config.apiBaseUrl || id !in shown) return false
+        actions.pushFailed(id, sent, key)
+        return true
+    }
+
     private fun canReply(row: Row): Boolean {
+        val binding = store.identity().binding
+        if (binding != null && (binding to row.text("id")) in pendingPushReplies) return false
         val id = row.text("channel_id")
         val channel = app.repo.channels.rows.value.find { it.text("id") == id }
         // 行の `encrypted` だけでなく、これまでに暗号化と確認したチャンネルも平文で返信しない。
@@ -209,10 +230,13 @@ internal class AndroidNotifications(
         notificationReplyParent(row, app.repo.cachedMessages(row.text("channel_id")))
 
     // Activity の再作成をまたいだ通知は履歴扱いで shown に入らない。端末に残っているものだけを更新する。
-    private fun reconcileActiveNotifications(newlySensitive: Set<String>? = null) {
+    private fun reconcileActiveNotifications(
+        posted: MutableMap<String, Notification>, newlySensitive: Set<String>? = null,
+    ) {
         val prefix = "zoo:${app.config.userId}:"
         synchronized(PushBinding.lock) {
-            for (notice in manager.activeNotifications) {
+            val active = manager.activeNotifications
+            for (notice in active) {
                 val tag = notice.tag ?: continue
                 if (notice.id != 0 || !tag.startsWith(prefix)) continue
                 val id = notice.notification.extras.getString(CONVERSATION_NOTICE) ?: tag.removePrefix(prefix)
@@ -226,18 +250,26 @@ internal class AndroidNotifications(
                 }
                 val row = unread[id]
                 if (row == null) {
-                    if (newlySensitive == null) manager.dismissMessage(context, tag)
+                    if (newlySensitive == null) {
+                        manager.dismissMessage(context, tag)
+                        removedChildren += id
+                    }
                     continue
                 }
                 if (newlySensitive != null && row.text("channel_id") !in newlySensitive) continue
                 if (id in shown) {
-                    if (newlySensitive != null) post(row, refreshSummary = false)
+                    if (newlySensitive != null) post(row, refreshSummary = false, batch = posted)
                 } else if (isSensitive(row) && !notice.notification.extras.getBoolean(MEDIA_HIDDEN)) {
                     val hidden = hideRetainedMedia(row, notice.notification)
                     // 通知の組み立て中にユーザーが消した場合は再表示しない。
                     if (manager.activeNotifications.none { it.id == 0 && it.tag == tag }) continue
-                    try { manager.notify(tag, 0, hidden) }
-                    catch (_: SecurityException) { manager.cancel(tag, 0) }
+                    try {
+                        manager.notify(tag, 0, hidden)
+                        posted[tag] = hidden
+                    } catch (_: SecurityException) {
+                        manager.cancel(tag, 0)
+                        removedChildren += id
+                    }
                 }
             }
         }
@@ -252,7 +284,12 @@ internal class AndroidNotifications(
             .setOnlyAlertOnce(true)
             .addExtras(Bundle().apply {
                 putBoolean(MEDIA_HIDDEN, true)
-                if (row.text("notification_type") == "reaction") putString(REACTION_LABEL, "")
+                if (row.text("notification_type") == "reaction") {
+                    putString(REACTION_LABEL, "")
+                    // A sensitive reaction must also lose its emoji in the overview.
+                    val body = current.extras.getCharSequence(Notification.EXTRA_TEXT) ?: ""
+                    putString(PUSH_LINE, "${notificationSender(row, "")}: $body")
+                }
             }).build()
 
     // 通知より後にチャンネルの設定が届いた場合も、表示中の画像を取り除く。
@@ -264,8 +301,9 @@ internal class AndroidNotifications(
             sensitive = current
             if (added.isEmpty()) return@collect
             if (unread.values.none { it.text("channel_id") in added }) return@collect
-            reconcileActiveNotifications(added)
-            updateSummaries()
+            val posted = mutableMapOf<String, Notification>()
+            reconcileActiveNotifications(posted, added)
+            updateSummaries(posted)
         }
     }
 
@@ -303,6 +341,7 @@ internal class AndroidNotifications(
         error: String? = errors[row.text("id")],
         refreshSummary: Boolean = true,
         suppressPicture: Boolean = false,
+        batch: MutableMap<String, Notification>? = null,
         newPost: Boolean = false,
     ) {
         if (!allowed()) return
@@ -314,7 +353,10 @@ internal class AndroidNotifications(
         // 印は端末が復号したときだけ付けるので、チャンネルの行がまだ同期されていなくても使う。
         val tag = deliveryTag(row)
         val sharedTag = tag != notificationTag(app.config.userId, id)
-        val decrypted = preservedDecryptedBody(manager, tag, id)
+        val prior = manager.messageExtras(app.config.userId, id)
+        val render = prior?.getString(PUSH_RENDER) ?: prior?.getString(PUSH_ACTION_RENDER)
+        val replied = prior?.getBoolean(PUSH_REPLIED) == true || actions.hasReplied(id)
+        val decrypted = prior?.getString(PUSH_DECRYPTED_BODY)
         val body = decrypted ?: notificationBody(row) { key, name -> app.t(key, "actor" to name) }
         val sensitive = isSensitive(row)
         val avatar = if (sensitive) null else avatars[notificationAvatar(row)]
@@ -334,17 +376,20 @@ internal class AndroidNotifications(
                 else -> notificationStyle(row, error ?: body, self, avatar, conversation == ConversationKind.Group)
             })
             .setLargeIcon(avatar)
-            .setGroup("zoo:${app.config.userId}:${notificationGroup(row)}")
+            .setGroup(if (sharedTag) null else "zoo:${app.config.userId}:${notificationGroup(row)}")
             .setContentIntent(PendingIntent.getActivity(context, 0, destination(row),
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
             .setAutoCancel(true)
             .setExtras(Bundle().apply {
+                putString(READ_CHANNEL, row.text("channel_id"))
+                render?.let { putString(PUSH_ACTION_RENDER, it) }
+                if (replied) putBoolean(PUSH_REPLIED, true)
                 row.rootAt()?.let { readRoot(row.text("channel_id"), row.text("message_id"), it) }
                 decrypted?.let { putString(PUSH_DECRYPTED_BODY, it) }
             })
             .setDeleteIntent(action(id, "dismiss"))
             .addAction(Notification.Action.Builder(null, app.t("notifications.read"), action(id, "read")).build())
-        if (kind != "reaction" && !actions.hasReplied(id) && canReply(row)) {
+        if (kind != "reaction" && !replied && canReply(row)) {
             val input = RemoteInput.Builder("reply").setLabel(app.t("home.reply")).build()
             builder.addAction(Notification.Action.Builder(null, app.t("home.reply"), action(id, "reply", true))
                 .addRemoteInput(input).setAllowGeneratedReplies(true).build())
@@ -357,7 +402,7 @@ internal class AndroidNotifications(
                 dismiss(id, refreshSummary = false)
                 return
             }
-            val current = if (sharedTag) manager.activeNotifications.firstOrNull { it.tag == tag && it.id == 0 }?.notification else null
+            val current = if (sharedTag) batch?.get(tag) ?: manager.activeNotifications.firstOrNull { it.tag == tag && it.id == 0 }?.notification else null
             if (sharedTag) {
                 manager.cancel(notificationTag(app.config.userId, id), 0)
                 builder.addExtras(Bundle().apply { putString(CONVERSATION_NOTICE, id) })
@@ -392,7 +437,14 @@ internal class AndroidNotifications(
                 builder.conversation(context, binding, row, avatar, hidden, groupTitle = groupTitle)
             }
             try {
-                manager.notify(tag, 0, builder.build().withUnread(context, current, newPost, token))
+                val child = builder.build().withUnread(context, current, newPost, token)
+                child.extras.putString(PUSH_KIND, kind)
+                child.extras.putString(PUSH_TITLE, conversationName(row) ?: notificationActor(row))
+                val sender = notificationSender(row, child.extras.getString(REACTION_LABEL))
+                child.extras.putString(PUSH_LINE, "$sender: ${latest ?: body}")
+                manager.notify(tag, 0, child)
+                batch?.put(tag, child)
+                removedChildren.remove(id)
                 if (error == null && picture != null && pictureId != null) {
                     postedPictures[id] = PostedPicture(pictureId, app.attachmentLinks.accessVersion(pictureId))
                 } else {
@@ -484,42 +536,22 @@ internal class AndroidNotifications(
         job.start()
     }
 
-    internal fun refreshReactionSummary(tag: String) {
-        if (!closed && shown.keys.any { notificationTag(app.config.userId, it) == tag }) updateSummaries()
-    }
-
-    private fun updateSummaries() {
-        val groups = shown.values.filter { deliveryTag(it) == notificationTag(app.config.userId, it.text("id")) }
-            .groupBy(::notificationGroup).filterValues { it.size > 1 }
-        (summaries - groups.keys).forEach { manager.cancel("zoo:${app.config.userId}:group:$it", 0) }
-        summaries.retainAll(groups.keys)
-        if (closed || !allowed()) return
-        val labels = if (groups.values.any { it.first().text("notification_type") == "reaction" })
-            manager.activeNotifications.associate { it.tag to it.notification.extras.getString(REACTION_LABEL) }
-        else emptyMap()
-        groups.forEach { (group, rows) ->
-            val ordered = rows.sortedWith(compareBy<Row> { timestampMillis(it.text("created_at")) ?: 0L }
-                .thenBy { it.text("id") })
-            val latest = ordered.last()
-            val title = conversationName(latest) ?: notificationActor(latest)
-            val style = Notification.InboxStyle().setBigContentTitle(title)
-            ordered.takeLast(5).forEach { item ->
-                val text = notificationBody(item) { key, actor -> app.t(key, "actor" to actor) }
-                val label = if (isSensitive(item)) "" else labels[notificationTag(app.config.userId, item.text("id"))]
-                style.addLine("${notificationSender(item, label)}: $text")
-            }
-            val summary = messageNotification(context, "zoo.${notificationChannel(latest)}", latest, summary = true)
-                .setContentTitle(title).setNumber(rows.size).setStyle(style)
-                .setContentIntent(PendingIntent.getActivity(context, 0, destination(latest),
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
-                .setGroup("zoo:${app.config.userId}:$group").setGroupSummary(true)
-                .setDeleteIntent(action(group, "dismissGroup"))
-                .build()
-            try {
-                manager.notify("zoo:${app.config.userId}:group:$group", 0, summary)
-                summaries += group
-            } catch (_: SecurityException) { /* Permission may have changed. */ }
+    // Both producers own children in the same OS group. Cancelling a summary also
+    // dismisses its children, including those absent from the synchronized inbox.
+    private fun updateSummaries(posted: Map<String, Notification> = emptyMap()) = synchronized(PushBinding.lock) {
+        val user = app.config.userId
+        val prefix = "zoo:$user:"
+        val groups = manager.activeNotifications.filter {
+            it.id == 0 && it.tag?.startsWith(prefix) == true && it.notification.group?.startsWith(prefix) == true
+        }.groupBy { it.notification.group }
+        val fresh = posted.entries.filter { it.value.group?.startsWith(prefix) == true }.groupBy { it.value.group }
+        for (group in groups.keys + fresh.keys) {
+            val key = group.removePrefix(prefix)
+            refreshPushSummary(context, user, group, removedChildren, snapshot = groups[group].orEmpty(),
+                posted = fresh[group].orEmpty().associate { it.key to it.value },
+                dismiss = if (closed) null else action(key, "dismissGroup"))
         }
+        removedChildren.clear()
     }
 
     fun open(intent: Intent, navigate: (String) -> Unit = app::navigate) {
@@ -546,6 +578,7 @@ internal class AndroidNotifications(
         if (cancel) synchronized(PushBinding.lock) {
             manager.dismissPost(context, app.repo.config.userId, id, shown[id]?.let(::deliveryTag))
         }
+        removedChildren += id
         shown.remove(id)
         postedPictures.remove(id)
         errors.remove(id)
@@ -654,15 +687,14 @@ internal class AndroidNotifications(
                 if (extras.containsKey(READ_ROOT_AT)) putLong(READ_ROOT_AT, extras.getLong(READ_ROOT_AT))
                 putString(READ_CHANNEL, extras.getString(READ_CHANNEL))
                 putString(READ_MESSAGE, extras.getString(READ_MESSAGE))
+                for (key in listOf(PUSH_TITLE, PUSH_LINE, PUSH_KIND)) {
+                    extras.getString(key)?.let { putString(key, it) }
+                }
                 extras.getString(PUSH_DECRYPTED_BODY)?.let { putString(PUSH_DECRYPTED_BODY, it) }
             })
     }
 
-    fun dispatch(intent: Intent, finished: () -> Unit) {
-        app.scope.launch {
-            receive(intent)
-        }.invokeOnCompletion { finished() }
-    }
+    fun dispatch(intent: Intent): Job = app.scope.launch { receive(intent) }
 
     companion object {
         private const val MEDIA_HIDDEN = "zoo.notification.mediaHidden"
@@ -673,8 +705,14 @@ internal class AndroidNotifications(
 
 class NotificationActionReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        val controller = AndroidNotifications.active ?: return
+        val push = intent.data?.scheme == "zoo-push-action"
+        val controller = AndroidNotifications.active
+        if (!push && controller == null) return
         val result = goAsync()
-        controller.dispatch(intent) { result.finish() }
+        val scope = CoroutineScope(Dispatchers.Main.immediate)
+        val action = if (push) scope.launch {
+            (context.applicationContext as ZooApplication).sessions.pushAction(intent)
+        } else checkNotNull(controller).dispatch(intent)
+        scope.launch { finishNotificationBroadcast(action) { result.finish() } }
     }
 }

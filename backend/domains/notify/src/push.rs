@@ -180,6 +180,8 @@ pub struct NotificationPayload {
 
 #[derive(Clone)]
 struct AndroidPreview {
+    // Only for plaintext previews. The direct path rechecks media_allowed before sending.
+    sender: Option<(String, String)>,
     message_at: Option<i64>,
     is_root: bool,
     reaction: Option<String>,
@@ -338,6 +340,7 @@ async fn encrypted_push(
 
 /// 通知から、Web Push で送る内容を作る。メッセージが消えていれば `None`。
 async fn build_payload(
+    android: bool,
     db: &mut toasty::Db,
     notification: &Notification,
 ) -> anyhow::Result<Option<NotificationPayload>> {
@@ -385,6 +388,19 @@ async fn build_payload(
     if channel.encrypted {
         payload.e2ee = encrypted_push(db, notification, &message).await?;
     }
+    if android {
+        match android_preview(db, notification).await {
+            Ok(mut preview) => {
+                if channel.encrypted
+                    && let Some(p) = preview.as_mut()
+                {
+                    p.sender = None;
+                }
+                payload.android_preview = preview;
+            }
+            Err(_) => tracing::warn!("Android push preview unavailable"),
+        }
+    }
     Ok(Some(payload))
 }
 
@@ -394,7 +410,7 @@ pub async fn payload_json(
     db: &mut toasty::Db,
     notification: &Notification,
 ) -> anyhow::Result<Option<serde_json::Value>> {
-    build_payload(db, notification)
+    build_payload(false, db, notification)
         .await?
         .map(serde_json::to_value)
         .transpose()
@@ -437,19 +453,12 @@ async fn deliver(
     }
     let client = push_client()?;
     for notification in notifications {
-        let Some(mut payload) = build_payload(&mut db, &notification).await? else {
+        let Some(mut payload) = build_payload(android.is_some(), &mut db, &notification).await?
+        else {
             continue;
         };
-        if android.is_some() && notification.message_id.is_some() {
-            match android_preview(&mut db, &notification).await {
-                Ok(mut preview) => {
-                    if let Some(p) = preview.as_mut() {
-                        p.reaction.clone_from(&reaction);
-                    }
-                    payload.android_preview = preview;
-                }
-                Err(_) => tracing::warn!("Android push preview unavailable"),
-            }
+        if let Some(p) = payload.android_preview.as_mut() {
+            p.reaction.clone_from(&reaction);
         }
         push_to_user(
             &client,
@@ -493,6 +502,7 @@ async fn android_preview(
         &[notice.message_id.as_deref().unwrap_or_default(), &notice.actor_id, &notice.notification_type],
     ).await?.into_iter().next();
     Ok(row.map(|row| AndroidPreview {
+        sender: Some((notice.actor_id.clone(), notice.channel_id.clone())),
         is_root: row["is_root"] == true,
         message_at: row["message_at"].as_i64(),
         reaction: None,
@@ -613,6 +623,21 @@ enum Source<'a> {
     Call(&'a CallInvitePush, bool),
 }
 
+// Reply eligibility depends on plaintext availability, independently of media visibility.
+fn filter_android_media(body: &mut serde_json::Value, row: Option<&serde_json::Value>) {
+    let Some(data) = body["message"]["data"].as_object_mut() else {
+        return;
+    };
+    if !row.is_some_and(|r| r["reaction_allowed"] == true) {
+        data.remove("reaction");
+    }
+    if !row.is_some_and(|r| r["media_allowed"] == true) {
+        data.remove("avatarUrl");
+        data.remove("senderId");
+        data.remove("imageId");
+    }
+}
+
 impl Source<'_> {
     async fn ttl(
         &self,
@@ -624,16 +649,8 @@ impl Source<'_> {
         let mut tx = db.transaction().await?;
         let row = self.allowed_in(&mut tx, sub).await?;
         let timer = std::time::Instant::now();
-        if let Some(body) = android
-            && let Some(data) = body["message"]["data"].as_object_mut()
-        {
-            if !row.as_ref().is_some_and(|r| r["reaction_allowed"] == true) {
-                data.remove("reaction");
-            }
-            if !row.as_ref().is_some_and(|r| r["media_allowed"] == true) {
-                data.remove("avatarUrl");
-                data.remove("imageId");
-            }
+        if let Some(body) = android {
+            filter_android_media(body, row.as_ref());
         }
         Ok(match row {
             None => (0, None),
@@ -1089,6 +1106,18 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn sensitive_plaintext_keeps_reply_routing_without_media() {
+        let mut body = serde_json::json!({"message":{"data":{
+            "avatarUrl":"avatar", "imageId":"image", "canReply":"true", "channelId":"c"
+        }}});
+        filter_android_media(&mut body, Some(&serde_json::json!({"media_allowed":false})));
+        assert_eq!(
+            body["message"]["data"],
+            serde_json::json!({"canReply":"true","channelId":"c"})
+        );
+    }
     #[test]
     fn endpoint_validation_prevents_ssrf() {
         for endpoint in [

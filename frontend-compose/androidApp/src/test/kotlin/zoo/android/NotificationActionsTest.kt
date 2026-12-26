@@ -7,7 +7,30 @@ import zoo.*
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class NotificationActionsTest {
-    private class Fixture {
+    @Test fun receiverFinishesWhileCancelledTokenRotationStillPersists() = runTest {
+        var persisted = false
+        val action = launch {
+            withTimeoutOrNull(8_000) {
+                withContext(NonCancellable) { delay(30_000); persisted = true }
+            }
+        }
+        var finishes = 0
+        launch { finishNotificationBroadcast(action) { finishes++ } }
+        advanceTimeBy(9_001)
+        assertEquals(1, finishes)
+        assertFalse(persisted)
+        advanceUntilIdle()
+        assertTrue(persisted)
+        assertEquals(1, finishes)
+    }
+
+    @Test fun synchronizedRetryUsesTheSamePostIdAsTheTimedOutPush() = runTest {
+        val f = Fixture("render")
+        f.actions.receive("notice", "reply", " hello ")
+        assertEquals(pushReplyId("render", "hello"), f.calls.first().third.text("id"))
+    }
+
+    private class Fixture(render: String? = null) {
         val shown = mutableMapOf("notice" to obj("id" to "notice", "channel_id" to "channel"))
         val calls = mutableListOf<Triple<String, String, Row>>()
         val errors = mutableListOf<String>()
@@ -23,6 +46,7 @@ class NotificationActionsTest {
                 beforeSend?.invoke()
                 calls += Triple(path, method, body); response(path, method, body)
             },
+            pushRender = { render },
             uuid = { "reply-${++sequence}" }, canReply = { canReply },
             requirePlaintext = { requirePlaintext(it) }, replyParent = { "root" },
             showError = { _, key -> errors += key }, dismiss = { shown.remove(it) })
