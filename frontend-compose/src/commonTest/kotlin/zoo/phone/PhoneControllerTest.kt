@@ -941,6 +941,46 @@ class PhoneControllerTest {
         }
     }
 
+    @Test fun outgoingDmKeepsAudioControlsFromBeforeMediaStartsThroughConnect() = runTest {
+        val f = Fixture(backgroundScope)
+        f.pendingAudio = CompletableDeferred()
+        f.controller.callDm("dm", "Bob"); runCurrent()
+        assertEquals("dialing", f.controller.call?.status)
+        f.controller.mute()
+        f.controller.speaker()
+        assertEquals("speaker:true", f.native.last())
+        f.controller.audioRoute(true) // Telecom confirms the new route.
+        f.pendingAudio!!.complete(Unit); runCurrent()
+        f.streamEvent!!("room_state", roomWith("id-2", "bob")); runCurrent()
+        assertTrue(f.payloads[f.commands.indexOf("rtc.start")].flag("muted"))
+        assertEquals(true, f.bodies["/api/channels/dm/call/state"]?.flag("is_muted"))
+        f.events.getValue("dm")("connected", obj())
+        val call = assertNotNull(f.controller.call)
+        assertEquals("active", call.status)
+        assertTrue(call.muted)
+        assertTrue(call.speaker)
+        assertNotNull(call.connectedAt)
+        f.controller.close()
+    }
+
+    @Test fun outgoingSipChangesMuteOnTheMediaBeforeTheCalleeAnswers() = runTest {
+        val f = Fixture(backgroundScope)
+        f.controller.refresh(); runCurrent()
+        f.controller.connectSip("home"); runCurrent()
+        val ringing = CompletableDeferred<Unit>()
+        f.pendingPhoneCall = ringing
+        f.controller.dialSip("123"); runCurrent()
+        assertEquals("dialing", f.controller.call?.status)
+        f.controller.mute(); runCurrent()
+        assertTrue(f.payloads[f.commands.lastIndexOf("mute")].flag("muted"))
+        f.events.getValue("sip")("connected", obj())
+        assertEquals("dialing", f.controller.call?.status)
+        ringing.complete(Unit); runCurrent()
+        assertEquals("active", f.controller.call?.status)
+        assertEquals(true, f.controller.call?.muted)
+        f.controller.close()
+    }
+
     @Test fun waitingForVideoQualityDoesNotBlockMute() = runTest {
         val f = Fixture(backgroundScope, video = true)
         f.controller.callDm("dm", "Bob"); runCurrent()

@@ -83,7 +83,8 @@ internal class AndroidPhoneHost(
     private var ringbackTimeout: Job? = null
     private var ringbackInviteSeen = false
     private var service: PhoneService? = null
-    internal var pendingMute: Boolean? = null
+    private var pendingSpeaker: Boolean? = null
+    private var audioRouteReady = false
     private val preferences = context.getSharedPreferences("preferences", Context.MODE_PRIVATE)
     // 高品質の AI ノイズ除去の配信物の取得用。認証を付けず、大きなファイルなので全体の時間制限も置かない
     private val downloadHttp = HttpClient(OkHttp) { followRedirects = false }
@@ -181,7 +182,6 @@ internal class AndroidPhoneHost(
                 if (call?.status != "dialing") stopRingback()
                 if (call != null && call.status == "active" && connection?.id == call.id && !controller.busy) {
                     connection?.setActive()
-                    pendingMute?.let { mute -> pendingMute = null; controller.mute(mute) }
                 }
                 updateInviteSubscription()
                 service?.refresh()
@@ -227,9 +227,12 @@ internal class AndroidPhoneHost(
     override fun incomingUi(id: String) = showIncoming(id)
     override fun audio(id: String, speaker: Boolean, muted: Boolean?) {
         if (!valid(id)) return
+        audioRouteReady = true
+        val requested = pendingSpeaker
+        pendingSpeaker = null
         controller.audioRoute(speaker)
-        if (muted == null) return
-        if (controller.call?.status == "active" && !controller.busy) controller.mute(muted) else pendingMute = muted
+        if (requested != null && requested != speaker) speaker(id, requested)
+        muted?.let(controller::mute)
     }
     fun matches(session: String?, id: String?) = current === this && session == token && id != null && controller.call?.id == id
     private fun extras(call: PhoneCall) = Bundle().apply { putString(PHONE_SESSION, token); putString(PHONE_CALL, call.id) }
@@ -290,7 +293,8 @@ internal class AndroidPhoneHost(
 
     override fun ended(id: String) {
         connection?.takeIf { it.id == id }?.let { it.setDisconnected(DisconnectCause(DisconnectCause.LOCAL)); it.destroy(); connection = null }
-        connectionReady?.cancel(); connectionReady = null; pendingMute = null
+        connectionReady?.cancel(); connectionReady = null
+        pendingSpeaker = null; audioRouteReady = false
         clearIncomingNotification()
         if (audioCallId == id) {
             stopRingback()
@@ -304,7 +308,14 @@ internal class AndroidPhoneHost(
     }
     @Suppress("DEPRECATION")
     override fun speaker(id: String, enabled: Boolean) {
-        val native = connection?.takeIf { it.id == id } ?: return
+        if (!valid(id)) return
+        val native = connection?.takeIf { it.id == id }
+        if (native == null || !audioRouteReady) {
+            // Telecom が発信接続の音声状態を通知してから、選んだ出力先を適用する。
+            pendingSpeaker = enabled
+            controller.audioRoute(enabled)
+            return
+        }
         val supported = native.callAudioState?.supportedRouteMask ?: 0
         native.setAudioRoute(when {
             enabled -> CallAudioState.ROUTE_SPEAKER
