@@ -1273,6 +1273,7 @@ class AndroidSamplesTest {
         ui.onNodeWithText("再試行").assertDoesNotExist()
         ui.onNodeWithText("開発").assertExists()
         ui.onNodeWithText("#お知らせ").assertExists()
+        capture("forward-confirmation-dark", bottomDialog = true)
         ui.onNodeWithText("転送する").assertIsEnabled().performClick()
         ui.runOnIdle { assertEquals("確認をお願いします", submitted) }
     }
