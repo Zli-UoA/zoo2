@@ -25,7 +25,7 @@ internal fun ScreenBackHandler(
     val scope = rememberCoroutineScope()
     // 認証が途中で始まったら、開始済みのコールバックからプレビューと確定先を切り離す。
     val gesture = remember(navigation, verifying) { BackGesture() }
-    val enabled = !verifying && !interceptBack && (navigation.canGoBack || navigation.thread != null || overlay != null || unreadWindow)
+    val enabled = !verifying && !interceptBack && (navigation.canGoBack || navigation.thread != null || overlay != null)
     // 通知などでスワイプ中に画面が切り替わったら、新しい画面には戻る操作を適用しない。
     val start = remember(gesture, navigation.revision, navigation.thread, overlay, unreadWindow, enabled) { Any() }
     val destination by rememberUpdatedState(start)

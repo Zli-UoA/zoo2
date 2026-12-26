@@ -801,16 +801,7 @@ internal fun ConnectedScreens(
             state.overlay == "add-member" -> state.overlay = "members"
             state.overlay != null -> state.overlay = null
             state.collapseInput(channelId, currentThread) -> Unit
-            currentThread != null -> {
-                // A notification for a reply has no target in the channel's timeline.
-                if (closingThreadLeavesRoute(env.path, currentThread, focusParent)) navigation.replace(route)
-                navigation.thread = null
-            }
-            viewingUnreadWindow -> unreadVisit.id = null
-            navigation.back() != null -> Unit
-            else -> {
-                background()
-            }
+            else -> navigation.backFromContent(focusParent, background)
         }
     }
     val inputExpanded by remember(state, channelId, currentThread) {
@@ -922,7 +913,6 @@ internal fun ConnectedScreens(
             return AndroidScreen.Conversation(channelId.orEmpty(), conversationTitle, channel.text("description"),
                 conversationMessages, InputState(), lockedTitle = channel.flag("is_dm") && encrypted)
         }
-        if (viewingUnreadWindow) return null
         val path = if (overlay != null) env.path else navigation.previous?.path ?: return null
         return when (path.substringBefore('?')) {
             "/settings" -> AndroidScreen.Settings(state.settings(env, fullScreenAllowed))
@@ -1712,6 +1702,18 @@ private val ListDetailWindowWidth = AndroidLayout.listDetailMinWidth + AndroidLa
  */
 internal fun closingThreadLeavesRoute(path: String, thread: String, focusParent: String?): Boolean =
     focusParent == thread || linkedThread(path) == thread
+
+// 未読への移動は会話内の位置変更なので、スレッドを閉じた後は元の画面へ直接戻る。
+internal fun NavigationHistory.backFromContent(focusParent: String?, background: () -> Unit) {
+    val currentThread = thread
+    when {
+        currentThread != null -> {
+            if (closingThreadLeavesRoute(current.path, currentThread, focusParent)) replace(current.path.substringBefore('?'))
+            thread = null
+        }
+        back() == null -> background()
+    }
+}
 
 // 履歴を開いたスレッドやその上の設定では、通常の会話と表示範囲が異なる。
 internal fun canPreviewLiveConversation(focusScope: PageScope?, fromUnreadWindow: Boolean): Boolean =
