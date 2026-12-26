@@ -8,6 +8,7 @@ Androidの見た目を変更するときの基準。ポップアップの寸法�
 
 - ライト・ダークは端末のテーマ設定に追従できるようにする。Zooの黄色は主操作と選択状態に使う。ヘッダーだけに黄色の光を入れ、投稿と会話の本文面は無彩色にする。
 - 画面全体で項目間の区切り線を省き、余白と見出しでまとまりを示す。通知元や未読表示は通知で使う。通話やログインのように主操作が少ない画面では中央に内容幅のボタンを置く。
+- 下部ナビと幅600dp以上の左レールでは、通知アイコンに未読数を表示する。0件ではバッジを隠し、1〜99件は数字、100件以上は `99+` とする。読み上げには実際の件数を渡す。
 - 下部のホーム・チャンネル・検索・通知・Bubble・設定は各トップに置く。検索のタブは全文検索を開き、前回の語と種類を引き継ぐ。チャンネルの会話、スレッド、投稿詳細などの子画面はAndroidの戻る操作を使う。
 - 会話ヘッダーのチャンネル名と右向きの矢印を一つの操作領域にし、タップするとチャンネルの設定を開く。名前は16sp、説明は13spの通常ウェイトで一行を超えたら末尾を省略する。管理操作は管理権限を確認する。
 - ホームと会話のヘッダーは一覧に重ね、読み進めると引っ込み、逆方向のスクロールで戻る。ヘッダーの表示・非表示で一覧の表示領域は変わらない。投稿ボタンと会話入力の位置は、ヘッダー表示とは独立して管理する。
@@ -258,8 +259,8 @@ Robolectric / API 35で実際のCompose部品を描画したキャプチャ。
 | --- | --- | --- |
 | ![待機時の一段入力](images/android-design/channel-editor-idle.png) | ![フォーカス後の入力と操作列](images/android-design/channel-editor-focused.png) | ![全画面の本文と下端のアイコン](images/android-design/channel-editor-expanded.png) |
 
-[320dpの下部ナビ](images/android-design/navigation-320-light.png)と
-[600dp・ダークの下部ナビ](images/android-design/navigation-600-dark.png)も参照。
+[320dpの下部ナビ（未読3件）](images/android-design/navigation-320-light.png)と
+[600dp・ダークの左レール（未読100件）](images/android-design/navigation-600-dark.png)も参照。
 
 [320dp・明るいテーマ](images/android-design/primitives-320-light.png)、
 [320dp・文字倍率180%・暗いテーマ](images/android-design/primitives-320-large-text-dark.png)、

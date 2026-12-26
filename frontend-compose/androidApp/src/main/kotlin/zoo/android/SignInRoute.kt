@@ -174,6 +174,8 @@ internal fun SignInRoute(
         dark = dark, language = language,
         homeHeader = startupHeader.takeIf { selectedPage == TopPage.Home && channelId == null && !loginRequired && !editing },
         onSelect = selectPage,
+        // 同じ投稿へのリアクションは一覧で1行にまとまるため、未読の通知IDを数える。
+        unreadNotificationCount = remember(cachedNotifications) { cachedNotifications.sumOf { it.unreadIds.size } },
         cachedLinkPreviews = cachedLinkPreviews,
         restoreLinkPreview = restoreLinkPreview,
         label = { key, args -> translateDictionary(dictionary, language, key, args.toMap()) },
