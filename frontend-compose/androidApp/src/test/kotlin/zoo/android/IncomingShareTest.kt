@@ -31,6 +31,16 @@ class IncomingShareTest {
             if (uri == readable || uri == second) PackageManager.PERMISSION_GRANTED else PackageManager.PERMISSION_DENIED
     }
 
+    @Test @Config(sdk = [35])
+    fun showingTheDraftClosesZapAndPreventsUnreadHistoryFromReopening() {
+        val zap = ZapPresentation().apply { open() }
+        val unread = UnreadVisit().apply { id = "visit"; pending = true }
+        unread.showSharedDraft(zap)
+        assertFalse(zap.visible)
+        assertNull(unread.id)
+        assertFalse(unread.pending)
+    }
+
     @Test fun acceptsTextAndKeepsClipOrderWithoutRepeatingImages() {
         val text = Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_TEXT, "集合は北口です")
         val incoming = assertNotNull(recipient.incomingShare(text))

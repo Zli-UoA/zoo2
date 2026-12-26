@@ -185,13 +185,25 @@ internal fun hasExistingEncryptedOneToOneDm(channels: List<Row>, userId: String,
     }
 }
 
+internal class UnreadVisit {
+    var id by mutableStateOf<String?>(null)
+    var pending by mutableStateOf(false)
+
+    fun showSharedDraft(zap: ZapPresentation) {
+        zap.close()
+        id = null
+        pending = false
+    }
+}
+
 @Composable
 internal fun HandleIncomingShare(
     session: Session, state: ConnectedScreenState, incoming: IncomingShare, destinations: List<ChannelSection>,
     language: String?, dark: Boolean, shareList: ShareDestinationListState,
     pendingDestination: PendingShareDestination?, consumeDestination: () -> Unit,
-    finishShare: () -> Unit,
+    finishShare: () -> Unit, zap: ZapPresentation, unreadVisit: UnreadVisit,
 ) {
+    val currentVisit by rememberUpdatedState(unreadVisit)
     val context = LocalContext.current.applicationContext
     val scope = rememberCoroutineScope()
     val account = ShareAccount(session.config.apiBaseUrl, session.config.userId)
@@ -203,7 +215,10 @@ internal fun HandleIncomingShare(
         try {
             val validate = target?.let { selected -> { selected.available(context, account) } }
             error = state.receiveShare(incoming, destination, validate)
-            if (error == null) finishShare()
+            if (error == null) {
+                currentVisit.showSharedDraft(zap)
+                finishShare()
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
