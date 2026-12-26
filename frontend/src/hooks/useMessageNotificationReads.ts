@@ -7,7 +7,8 @@ export function observeMessageReads(
   send: (ids: string[]) => void,
 ) {
   const since = new Map<string, number>();
-  const sent = new Set<string>();
+  // Suppress repeats only until the row leaves view. The shared queue owns POST success.
+  const attempted = new Set<string>();
   let timer: number | undefined;
   function check() {
     window.clearTimeout(timer);
@@ -36,19 +37,21 @@ export function observeMessageReads(
           )
         )
           continue;
-        for (const id of ids) if (!sent.has(id)) visible.add(id);
+        for (const id of ids) visible.add(id);
       }
     }
     for (const id of since.keys()) if (!visible.has(id)) since.delete(id);
+    for (const id of attempted) if (!visible.has(id)) attempted.delete(id);
     const ready: string[] = [];
     let wait = Infinity;
     for (const id of visible) {
+      if (attempted.has(id)) continue;
       const began = since.get(id) ?? now;
       since.set(id, began);
       const left = 400 - (now - began);
       if (left <= 0) {
         ready.push(id);
-        sent.add(id);
+        attempted.add(id);
       } else wait = Math.min(left, wait);
     }
     if (ready.length) send(ready);

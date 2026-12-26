@@ -32,6 +32,12 @@ it("times each new event independently and cancels interrupted or covered exposu
     );
     vi.advanceTimersByTime(50);
     expect(send.mock.calls).toEqual([[["mention"]]]);
+    watch.update(
+      new Map([
+        ["m", ["reaction", "mirror"]],
+        ["child", ["reply"]],
+      ]),
+    );
     rect.mockReturnValue(new DOMRect(0, -60, 500, 100));
     scroll();
     vi.advanceTimersByTime(500);
