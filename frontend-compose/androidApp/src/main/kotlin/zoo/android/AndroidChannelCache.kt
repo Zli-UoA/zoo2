@@ -8,8 +8,6 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -53,33 +51,11 @@ internal class StartupChannels(context: Context, account: ShareAccount) {
     /** サーバー確認済みの行とは区別したまま、最初の Shape の表示にも同じ一覧を渡す。 */
     fun repository(config: Config, platform: Platform, http: HttpClient, scope: CoroutineScope): Repository {
         require(folders.account == ShareAccount(config.apiBaseUrl, config.userId))
-        val repo = Repository(config, platform, http, scope, initialChannels = saved.channels,
-            initialUsers = saved.users.values.toList(), initialMembers = saved.memberships)
-        // Compare only committed snapshots. A reconnect/reset or optimistic deletion is not a revocation.
-        scope.launch {
-            var known = saved.channels.map { it.text("id") }.toSet()
-            var tombstones = emptySet<String>()
-            var joined = syncedJoinedChannels(saved.memberships, config.userId).orEmpty()
-            var publicRooms = saved.channels.filter { it.readableAfterLeave() }.map { it.text("id") }.toSet()
-            combine(repo.channels.synchronizedRows, repo.members.synchronizedRows, ::Pair).collect { (rooms, users) ->
-                val deleted = rooms.orEmpty().filter { it.present("deleted_at") }.mapTo(mutableSetOf()) { it.text("id") }
-                val current = rooms?.mapTo(mutableSetOf()) { it.text("id") }?.minus(deleted) ?: known
-                val membership = syncedJoinedChannels(users, config.userId) ?: joined
-                if (rooms != null) publicRooms = rooms.filter { it.readableAfterLeave() }.map { it.text("id") }.toSet()
-                val removed = (known - current) + (joined - membership - publicRooms)
-                repo.invalidateChannels(removed + (deleted - tombstones))
-                if (rooms != null) tombstones = deleted
-                known = current
-                joined = membership
-                if (rooms != null && users != null) {
-                    val next = current intersect (membership + publicRooms)
-                    repo.confirmChannels(next) { granted ->
-                        withContext(Dispatchers.IO) { cache.confirm(granted, rooms, users) }
-                    }
-                }
-            }
-        }
-        return repo
+        return Repository(config, platform, http, scope, initialChannels = saved.channels,
+            initialUsers = saved.users.values.toList(), initialMembers = saved.memberships,
+            restoreChannelAccess = { granted, rooms, users ->
+                withContext(Dispatchers.IO) { cache.confirm(granted, rooms, users) }
+            })
     }
 }
 

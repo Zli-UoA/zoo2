@@ -522,6 +522,19 @@ internal class ConnectedScreenState(
         mediaPreview = null
         documentPreview = null
     }
+
+    fun closeDeniedConversation() {
+        closePreviews()
+        forwardingId = null
+        confirmingEntry = null
+        attachmentAction = null
+        memberToRemove = null
+        leaveTarget = null
+        confirmingEncryptDm = null
+        inputMenu = null
+        if (editing != null) finishEditing()
+        overlay = null
+    }
     var confirmingEntry by mutableStateOf<AndroidUiAction.ActOnEntry?>(null)
     var editingPost = false
         private set
