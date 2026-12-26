@@ -375,7 +375,14 @@ private fun ColumnScope.CachedChannels(
         val selectedChannel = sections.asSequence().flatMap { it.channels.asSequence() }.firstOrNull { it.id == channelId }
         val row = selectedChannel?.let { selected -> saved?.channels?.firstOrNull { it.text("id") == selected.id } }
         val users = saved?.users.orEmpty()
-        val screen by key(channelId, threadId, focusedMessage, language) {
+        val initial = remember(cache, channelId, selectedChannel, row, language) {
+            AndroidScreen.Conversation(channelId, selectedChannel?.title.orEmpty(), "", emptyList(), InputState(),
+                lockedTitle = selectedChannel?.let { it.direct && it.encrypted } == true,
+                channelDetails = cachedChannelHeader(row, selectedChannel?.encrypted?.takeIf { saved?.encryptionHistoryKnown == true }) {
+                    translate(it, emptyArray())
+                })
+        }
+        val screen by key(cache, channelId, threadId, focusedMessage, language, row) {
             val viewportScope = rememberCoroutineScope()
             produceState<AndroidScreen?>(null, cache, row, users) {
                 if (cache != null && row != null) value = withContext(Dispatchers.IO) {
@@ -389,13 +396,17 @@ private fun ColumnScope.CachedChannels(
         CompositionLocalProvider(LocalTimelineImage provides loadImage, LocalCachedTimelineImage provides cachedImage) {
             val author = androidLabel("members.you", "自分")
             val pending = startupSends.filter { it.channelId == channelId }.map { it.timelineItem(author) }
+            // A separate placeholder lets the restored timeline use its saved viewport on its first layout.
             when (val restored = screen) {
                 is AndroidScreen.Thread -> ThreadPage(restored, colors, dispatch, settingsAvailable = false)
                 is AndroidScreen.Conversation -> ConversationPage(
                     restored.copy(input = draft, entries = restored.entries + pending, allowUnreadReposition = false),
                     colors, dispatch, back = { dispatch(AndroidUiAction.Back) },
                 )
-                else -> OpeningConversationPage(
+                else -> if (threadId == null && focusedMessage == null) {
+                    ConversationPage(initial.copy(input = draft, entries = pending, allowUnreadReposition = false),
+                        colors, dispatch, back = { dispatch(AndroidUiAction.Back) })
+                } else OpeningConversationPage(
                     AndroidScreen.OpeningConversation(
                         threadId?.let { "thread:$it" } ?: "channel:$channelId",
                         selectedChannel?.title ?: androidLabel("channels.title", "チャンネル"), restoring,

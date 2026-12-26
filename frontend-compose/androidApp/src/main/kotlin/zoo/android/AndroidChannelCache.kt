@@ -35,6 +35,7 @@ internal data class CachedChannelList(
     /** 前回サーバーで確定したピン留め（`ConnectedScreenState` が保存した控え）。 */
     val pins: ChannelPinState? = null,
     val encryptedIds: Set<String> = emptySet(),
+    val encryptionHistoryKnown: Boolean = true,
     val readPositions: Map<String, ChannelReadPosition>? = null,
     val joinedThreads: List<JoinedThread>? = null,
 ) {
@@ -58,6 +59,21 @@ internal fun JoinedThread.channelItem(translate: (String) -> String) =
 
 internal fun Row.readableAfterLeave(): Boolean =
     !present("deleted_at") && !isDmChannel() && text("is_private") in setOf("false", "0", "f")
+
+internal fun channelHeaderVisibility(channel: Row, encrypted: Boolean?): Pair<UiIcon, String>? = when {
+    channel.present("deleted_at") -> null
+    encrypted == true || channel.indicatesEncryption() -> UiIcon.ChannelLockKeyhole to "channelLink.encryptedChannel"
+    channel.isDmChannel() -> UiIcon.Groups to "dms.title"
+    channel.flag("is_private") -> UiIcon.ChannelLock to "channelLink.privateChannel"
+    encrypted == false && listOf("is_dm", "is_private", "encrypted").all { channel.text(it) in setOf("false", "0", "f") } ->
+        UiIcon.ChannelHash to "android.channel.publicChannel"
+    else -> null
+}
+
+internal fun cachedChannelHeader(channel: Row?, encrypted: Boolean?, translate: (String) -> String): ChannelHeaderDetails {
+    val visibility = channel?.let { channelHeaderVisibility(it, encrypted) }
+    return ChannelHeaderDetails(visibility = visibility?.first, visibilityLabel = visibility?.second?.let(translate).orEmpty())
+}
 
 internal class StartupChannels(context: Context, account: ShareAccount) {
     val folders = AccountFolders(context, account)
@@ -89,13 +105,15 @@ internal class AndroidChannelCache(private val context: Context, private val acc
         }.orEmpty()
     }.getOrDefault(emptyList())
 
-    fun channels(): CachedChannelList =
-        CachedChannelList(
+    fun channels(): CachedChannelList {
+        val history = runCatching { encryptionHistory() }.getOrNull()
+        return CachedChannelList(
             rows("channels"), rows("users").associateBy { it.text("id") }, rows("channel_users"), pins(),
-            runCatching { encryptionHistory() }.getOrDefault(emptySet()),
-            readPositions(),
-            runCatching { cache.read(joinedThreadsCacheKey)?.let(::decodeJoinedThreads) }.getOrNull(),
+            history.orEmpty(), encryptionHistoryKnown = history != null,
+            readPositions = readPositions(),
+            joinedThreads = runCatching { cache.read(joinedThreadsCacheKey)?.let(::decodeJoinedThreads) }.getOrNull(),
         )
+    }
 
     private fun readPositions(): Map<String, ChannelReadPosition>? =
         runCatching { cache.read(channelReadPositionsCacheKey(config))?.let(::decodeChannelReadPositions) }.getOrNull()
@@ -206,6 +224,7 @@ internal class AndroidChannelCache(private val context: Context, private val acc
             it.text("channel_id") == id && it.text("parent_id").isEmpty() && !it.present("deleted_at")
         }.sortedWith(compareBy({ it.text("created_at") }, { it.text("id") }))
         val date: (String) -> String = { androidFormatTimestamp(it, "yyyy/MM/dd", locale) }
+        val encrypted = isEncrypted(channel)
         val withBoundary = conversationEntries(rows, channel, users, locale, translate)
         val position = readPositions()?.get(id)
         val firstUnread = firstUnreadRow(rows.asSequence(), position, account.userId)
@@ -216,8 +235,9 @@ internal class AndroidChannelCache(private val context: Context, private val acc
             id, title, channel.text("description"),
             withConversationDividers(withBoundary, unreadId, date, date, translate("messages.new")),
             InputState(),
-            lockedTitle = channel.isDmChannel() && isEncrypted(channel),
-            canCall = !channel.present("archive_at") && !isEncrypted(channel),
+            lockedTitle = channel.isDmChannel() && encrypted,
+            canCall = !channel.present("archive_at") && !encrypted,
+            channelDetails = cachedChannelHeader(channel, encrypted, translate),
             initialViewport = saved?.viewport,
             onViewport = saveViewport(id, saved, scope),
         )
@@ -240,6 +260,7 @@ internal class AndroidChannelCache(private val context: Context, private val acc
                     withConversationDividers(entries, null, date, date, translate("messages.new")),
                     InputState(), lockedTitle = channel.isDmChannel() && isEncrypted(channel),
                     historicalWindow = true, focusMessage = focus, initialViewport = saved.viewport, onViewport = rememberViewport,
+                    channelDetails = cachedChannelHeader(channel, isEncrypted(channel), translate),
                 )
             }
             is PageScope.Replies -> {

@@ -27,6 +27,7 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -419,6 +420,7 @@ fun PageHeader(
     locked: Boolean = false,
     palette: PageHeaderPalette? = null,
     topLevel: Boolean = false,
+    expanded: Boolean? = null,
     actions: @Composable RowScope.() -> Unit = {},
 ) {
     val foreground = palette?.foreground ?: colors.foreground
@@ -441,7 +443,11 @@ fun PageHeader(
         if (onBack != null) {
             UiIconButton(UiIcon.Back, androidLabel("home.back", "戻る"), foreground, onBack)
         } else ZooBadge(colors, Modifier.size(PageHeaderDesign.badge))
-        val openSettingsLabel = androidLabel("android.channel.openSettings", "チャンネル設定を開く")
+        val openSettingsLabel = when (expanded) {
+            true -> androidLabel("android.channel.closeQuickPanel", "チャンネルメニューを閉じる")
+            false -> androidLabel("android.channel.openQuickPanel", "チャンネルメニューを開く")
+            null -> androidLabel("android.channel.openSettings", "チャンネル設定を開く")
+        }
         val titleAction = if (onOpen == null) Modifier else Modifier
             .heightIn(min = AndroidControlSize.target)
             .clickable(role = Role.Button, onClickLabel = openSettingsLabel, onClick = onOpen)
@@ -464,7 +470,10 @@ fun PageHeader(
                         overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                 }
             }
-            if (onOpen != null) UiGlyph(UiIcon.Next, secondary, iconSize = AndroidControlSize.inlineIcon)
+            if (onOpen != null) Box(Modifier.rotate(if (expanded == true) 180f else 0f)) {
+                UiGlyph(if (expanded == null) UiIcon.Next else UiIcon.ExpandMore, secondary,
+                    iconSize = AndroidControlSize.inlineIcon)
+            }
         }
         // 48dp の操作領域自体に余白があるので、タブ間でボタンの間隔を変えない。
         if (topLevel) Row(verticalAlignment = Alignment.CenterVertically, content = actions) else actions()

@@ -345,6 +345,8 @@ internal class ConnectedScreenState(
             }
             currentOverlay = value
         }
+    var memberReturnOverlay: String? = "channel-settings"
+        private set
     var inputMenu by mutableStateOf<InputTool?>(null)
     var memberToRemove by mutableStateOf<SelectionItem?>(null)
     /** サーバーで確定したピン留め。起動直後は端末の控えを入れ、取得・書き込みの応答で上書きする。 */
@@ -2070,56 +2072,133 @@ internal class ConnectedScreenState(
         }
     }
 
-    fun channelSettings(channel: Row, member: Boolean, encrypted: Boolean, notificationLevel: String?,
-        members: List<Row>, users: Map<String, Row>): List<SettingsGroup> {
+    private fun channelVisibility(channel: Row, encrypted: Boolean): Pair<UiIcon, String> = when {
+        encrypted -> UiIcon.ChannelLockKeyhole to app.t("channelLink.encryptedChannel")
+        channel.isDmChannel() -> UiIcon.Groups to app.t("dms.title")
+        channel.flag("is_private") -> UiIcon.ChannelLock to app.t("channelLink.privateChannel")
+        else -> UiIcon.ChannelHash to app.t("android.channel.publicChannel")
+    }
+
+    private fun channelPin(channel: Row, member: Boolean): SettingsEntry.Destination? {
+        if (!member || channel.present("archive_at")) return null
+        val pinned = channel.text("id") in pins
+        return SettingsEntry.Destination(
+            if (pinned) "unpin" else "pin",
+            if (pinned) app.t("channelPins.unpin") else app.t("channelPins.pin"),
+        )
+    }
+
+    fun channelHeaderDetails(
+        channel: Row, member: Boolean, encrypted: Boolean, notificationLevel: String?, memberCount: String?,
+    ): ChannelHeaderDetails {
+        val visibility = channelHeaderVisibility(channel, encrypted)
         val archived = channel.present("archive_at")
-        val entries = buildList {
-            if (channel.text("description").isNotBlank()) add(SettingsEntry.Information("description", channel.text("description")))
-            if (encrypted) add(SettingsEntry.Information("encrypted", app.t("channelLink.encryptedChannel")))
-            // 送信前に保存した履歴は平文を防ぐ。応答を失ったときは同じ ID で再試行できる。
-            if (member && canEncryptDm(channel, members, users)) {
-                add(SettingsEntry.Destination("encrypt-dm", app.t("e2ee.convert.actionDm")))
+        return ChannelHeaderDetails(
+            visibility = visibility?.first,
+            visibilityLabel = visibility?.second?.let { app.t(it) }.orEmpty(),
+            topic = channel.text("topic"),
+            memberCount = memberCount,
+            canAddMember = canEditMembers(channel),
+            notificationLevel = if (member && !archived) notificationLevelLabel(notificationLevel) else null,
+            pin = channelPin(channel, member),
+            archived = archived,
+        )
+    }
+
+    private fun notificationLevelLabel(level: String?): String = app.t(when (level) {
+        "all" -> "android.channel.notifyAllPosts"
+        "mentions" -> "notifications.filterMentions"
+        "mute" -> "android.channel.notifyMentionsOnly"
+        else -> "notifications.levelLoading"
+    })
+
+    private fun channelNotificationEntries(level: String?): List<SettingsEntry> {
+        if (level == null) return listOf(SettingsEntry.Information("notification:loading", notificationLevelLabel(null)))
+        return listOf(
+            SettingsEntry.Choice("notification:all", notificationLevelLabel("all"), level == "all",
+                app.t("android.channel.notifyAllPostsDetail")),
+            SettingsEntry.Choice("notification:mentions", notificationLevelLabel("mentions"), level == "mentions",
+                app.t("android.channel.notifyMentionsDetail")),
+            SettingsEntry.Choice("notification:mute", notificationLevelLabel("mute"), level == "mute",
+                app.t("android.channel.notifyMentionsOnlyDetail")),
+        )
+    }
+
+    private fun canEditChannel(channel: Row) = !channel.isDmChannel() && !channel.present("archive_at") &&
+        canManage(channel, app.config.userId, app.canAdminister)
+
+    fun channelInformation(channel: Row, title: String, encrypted: Boolean, online: Boolean): AndroidScreen {
+        val heading = app.t("android.channel.information")
+        val editable = canEditChannel(channel)
+        val details = SettingsGroup("", buildList {
+            if (!editable) add(SettingsEntry.Information("name", app.t("android.channelEditor.name"), title))
+            channel.text("topic").takeIf(String::isNotBlank)?.let {
+                add(SettingsEntry.Information("topic", app.t("android.channel.topic"), it))
             }
-            add(SettingsEntry.Destination("members", app.t("members.title")))
-            if (member && !archived) {
-                val pinned = channel.text("id") in pins
-                add(SettingsEntry.Destination(if (pinned) "unpin" else "pin", if (pinned) app.t("channelPins.unpin") else app.t("channelPins.pin")))
+            if (!editable) channel.text("description").takeIf(String::isNotBlank)?.let {
+                add(SettingsEntry.Information("description", app.t("android.channelEditor.description"), it))
             }
-            if (canEditMembers(channel)) add(SettingsEntry.Destination("add-member", app.t("members.addLabel")))
-            if (canManage(channel, app.config.userId, app.canAdminister) && !channel.flag("is_dm")) {
-                add(SettingsEntry.Destination(if (archived) "unarchive" else "archive",
-                    if (archived) app.t("android.channel.unarchive") else app.t("moderation.archive")))
+            if (editable && !encrypted) {
+                add(SettingsEntry.Toggle("channel-private", app.t("slackImport.private"), channelPrivate))
+            } else {
+                add(SettingsEntry.Information("visibility", channelVisibility(channel, encrypted).second))
             }
-            if (canManage(channel, app.config.userId, app.canAdminister) &&
-                !archived && !channel.flag("is_dm")) {
-                add(SettingsEntry.Destination("rename", app.t("android.channel.editNameDescription")))
-            }
-            if (!channel.flag("is_dm") && !archived) {
-                if (member) add(SettingsEntry.Destination("leave", app.t("members.leave")))
-                else if (!channel.flag("is_private")) add(SettingsEntry.Destination("join", app.t("members.join")))
-            }
+            if (channel.present("archive_at")) add(SettingsEntry.Information("archived", app.t("moderation.archived")))
+            if (editable) add(SettingsEntry.Toggle("channel-sensitive", app.t("android.channelEditor.sensitive"), channelSensitive))
+        })
+        if (!editable) return AndroidScreen.SettingsDetail(heading, listOf(details), TopPage.Channels, settingsId = "channel-info")
+        return AndroidScreen.EditChannel(heading, channelName, channelDescription, app.t("common.save"),
+            online && channelName.isNotBlank() && !saving, saveError = channelSaveError, channelDetails = details)
+    }
+
+    fun channelSettings(
+        channel: Row, member: Boolean, encrypted: Boolean, notificationLevel: String?,
+        members: List<Row>, users: Map<String, Row>, memberCount: String? = null, notificationsOnly: Boolean = false,
+    ): List<SettingsGroup> {
+        val archived = channel.present("archive_at")
+        val dm = channel.isDmChannel()
+        val manages = !dm && canManage(channel, app.config.userId, app.canAdminister)
+        // 通知設定は既存の Shape から表示する。初回の同期前は選択を出さない。
+        if (notificationsOnly) {
+            return if (member && !archived) listOf(SettingsGroup("", channelNotificationEntries(notificationLevel)))
+            else emptyList()
         }
-        val groups = mutableListOf(SettingsGroup(app.t("channels.title"), entries))
-        // 参加中だけ設定できる。値は channel_notification_settings の Shape の行から渡され、
-        // 書き込み後も同じ行の更新で選択状態が変わる（設定ごとの REST 取得は増やさない）。
-        // 行が届く前は現在値が分からないので、誤って「メンション」が選択済みに見えないよう
-        // 選択肢を出さず「読み込み中」を示す（Web と同じ）。
-        if (member && !archived) {
-            val notificationEntries = notificationLevel?.let { level ->
-                listOf(
-                    SettingsEntry.Choice("notification:all", app.t("android.channel.notifyAllPosts"), level == "all", app.t("android.channel.notifyAllPostsDetail")),
-                    SettingsEntry.Choice("notification:mentions", app.t("notifications.filterMentions"), level == "mentions", app.t("android.channel.notifyMentionsDetail")),
-                    SettingsEntry.Choice("notification:mute", app.t("android.channel.notifyMentionsOnly"), level == "mute", app.t("android.channel.notifyMentionsOnlyDetail")),
-                )
-            } ?: listOf(
-                SettingsEntry.Information(
-                    "notification:loading",
-                    app.t("notifications.levelLoading")
-                )
-            )
-            groups += SettingsGroup(app.t("notifications.title"), notificationEntries)
-        }
-        return groups
+
+        return listOf(
+            SettingsGroup(app.t("moderation.manageChannel"), buildList {
+                add(SettingsEntry.Destination("channel-info", app.t("android.channel.information"),
+                    categoryIcon = channelVisibility(channel, encrypted).first))
+                add(SettingsEntry.Destination("members", app.t("android.channel.viewMembers"), memberCount, UiIcon.Groups))
+                if (canEditMembers(channel)) {
+                    add(SettingsEntry.Destination("add-member", app.t("members.addLabel"), categoryIcon = UiIcon.UserAdd))
+                }
+                if (!dm && !archived && !member && !channel.flag("is_private")) {
+                    add(SettingsEntry.Destination("join", app.t("members.join"), categoryIcon = UiIcon.UserAdd))
+                }
+                // 送信前に保存した履歴は平文を防ぐ。応答を失ったときは同じ ID で再試行できる。
+                if (member && canEncryptDm(channel, members, users)) {
+                    add(SettingsEntry.Destination("encrypt-dm", app.t("e2ee.convert.actionDm"),
+                        categoryIcon = UiIcon.ChannelLockKeyhole))
+                }
+            }),
+            SettingsGroup(app.t("android.channel.personalSettings"), buildList {
+                if (member && !archived) {
+                    add(SettingsEntry.Destination("channel-notification-settings", app.t("notifications.title"),
+                        notificationLevelLabel(notificationLevel), UiIcon.Bell, wrapValue = true))
+                }
+                channelPin(channel, member)?.let { add(it.copy(categoryIcon = UiIcon.Pin)) }
+            }),
+            SettingsGroup(app.t("android.channel.confirmActions"), buildList {
+                if (!dm && !archived && member) {
+                    add(SettingsEntry.Confirmation("leave", app.t("members.leave")))
+                }
+                if (manages) {
+                    add(SettingsEntry.Confirmation(if (archived) "unarchive" else "archive",
+                        if (archived) app.t("android.channel.unarchive") else app.t("moderation.archive"),
+                        if (archived) UiIcon.Refresh else UiIcon.Archive, destructive = !archived))
+                }
+            }),
+        ).filter { it.entries.isNotEmpty() }
     }
 
     fun settingsIndex() = settingsIndex(app.canAdminister, platform.e2ee != null,
@@ -2332,7 +2411,23 @@ internal class ConnectedScreenState(
                 // 分割表示で開いているスレッドの親を選んだときは、パスが変わらないのでスレッドを明示的に閉じる。
                 if (action.id == channelId) navigation.thread = null
             }
-            is AndroidUiAction.OpenChannelSettings -> if (action.id == channelId) overlay = "channel-settings"
+            is AndroidUiAction.OpenChannelSettings -> if (action.id == channelId && channel != null) {
+                val details = (screen as? AndroidScreen.Conversation)?.channelDetails
+                when (action.destination) {
+                    ChannelDestination.Settings -> overlay = "channel-settings"
+                    ChannelDestination.Notifications -> if (details?.notificationLevel != null) {
+                        overlay = "channel-notifications"
+                    }
+                    ChannelDestination.Members, ChannelDestination.AddMember -> {
+                        val add = action.destination == ChannelDestination.AddMember
+                        if (!add || canEditMembers(channel)) {
+                            memberReturnOverlay = null
+                            query = ""
+                            overlay = if (add) "add-member" else "members"
+                        }
+                    }
+                }
+            }
             is AndroidUiAction.OpenThread -> if (channel != null) navigation.thread = action.id
             is AndroidUiAction.OpenNotification -> {
                 if (action.path.startsWith("post:")) openPost(action.path.removePrefix("post:"))
@@ -2590,14 +2685,21 @@ internal class ConnectedScreenState(
                 action.id.startsWith("call-denoise:") -> action.id.substringAfter(':')
                     .takeIf { it in CallAudioProcessing.DENOISE_MODES }
                     ?.let { phone.updateAudioProcessing(phone.audioProcessing.copy(denoise = it)) }
-                action.id == "rename" && channel != null && !channel.isDmChannel() -> {
+                action.id in setOf("members", "add-member") && channel != null -> {
+                    if (action.id == "members" || canEditMembers(channel)) {
+                        memberReturnOverlay = "channel-settings"
+                        query = ""
+                        overlay = action.id
+                    }
+                }
+                action.id == "channel-info" && channel != null -> {
                     channelSaveError = null
                     channelName = channel.text("channel_name")
                     channelDescription = channel.text("description")
                     channelPrivate = channel.flag("is_private")
                     channelSensitive = channel.flag("is_nsfw")
                     channelEncrypted = app.isEncryptedChannel(channelId)
-                    overlay = "rename"
+                    overlay = "channel-info"
                 }
                 action.id == "join" && channel != null -> request {
                     app.api.request("/api/channels/${channelId.encodeURLParameter()}/${action.id}", "POST")
@@ -2636,9 +2738,12 @@ internal class ConnectedScreenState(
                 try {
                     val payload = obj("channel_name" to channelName.trim(), "description" to channelDescription,
                         "is_private" to channelPrivate, "is_nsfw" to channelSensitive)
-                    if (overlay == "rename" && channel != null) {
+                    if (overlay == "channel-info") {
+                        if (channel == null || !canEditChannel(channel)) return@request
                         app.repo.channels.write(app.api, "/api/channels/${channelId.encodeURLParameter()}", "PATCH", payload)
-                    } else app.createChannel(kotlinx.serialization.json.JsonObject(payload + ("encrypted" to JsonPrimitive(channelEncrypted))))
+                    } else if (overlay == "create") {
+                        app.createChannel(kotlinx.serialization.json.JsonObject(payload + ("encrypted" to JsonPrimitive(channelEncrypted))))
+                    } else return@request
                     overlay = null
                 } catch (e: CancellationException) { throw e }
                 catch (_: Exception) { channelSaveError = app.t("android.channelEditor.saveFailed") }
