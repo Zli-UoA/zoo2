@@ -1,21 +1,37 @@
 export const SETTINGS_TABS = [
-  "general",
+  "account",
+  "display",
+  "notifications",
   "call",
-  "sip",
   "encryption",
-  "apps",
-  "members",
-  "activitypub",
-  "emojis",
-  "slack",
-  "slack-import",
-  "integrations",
+  "workspace",
+  "device",
   "labs",
+  "admin",
 ] as const;
 export type SettingsTab = (typeof SETTINGS_TABS)[number];
 
-/** タブの中で移る先。`devices` は「暗号化」タブの端末のセクション。 */
-export type SettingsAnchor = "devices";
+const sections = {
+  account: ["activitypub"],
+  display: [],
+  notifications: [],
+  call: ["audio", "sip"],
+  encryption: ["devices"],
+  workspace: ["members", "emojis", "apps", "slack"],
+  device: [],
+  labs: [],
+  admin: [
+    "roles",
+    "defaults",
+    "topics",
+    "timeline",
+    "posting",
+    "shared-sip",
+    "slack-import",
+    "integrations",
+  ],
+} as const satisfies Record<SettingsTab, readonly string[]>;
+export type SettingsAnchor = (typeof sections)[SettingsTab][number];
 
 export interface SettingsSearch {
   tab?: SettingsTab;
@@ -32,15 +48,38 @@ export interface SettingsSearch {
  * 使う（Storybook のルーターは `validateSearch` を通さないため）。
  */
 export function normalizeSettingsSearch(search: Record<string, unknown>): SettingsSearch {
+  // 管理と利用が混在していた旧タブは、必ず利用者側の詳細へ移す。
+  let tab = SETTINGS_TABS.find((id) => id === search.tab) ?? "display";
+  let section = (sections[tab] as readonly SettingsAnchor[]).find((id) => id === search.section);
+  switch (search.tab) {
+    case "devices":
+      tab = "encryption";
+      section = "devices";
+      break;
+    case "activitypub":
+      tab = "account";
+      section = "activitypub";
+      break;
+    case "sip":
+      tab = "call";
+      section = "sip";
+      break;
+    case "members":
+    case "emojis":
+    case "apps":
+    case "slack":
+      tab = "workspace";
+      section = search.tab;
+      break;
+    case "slack-import":
+    case "integrations":
+      tab = "admin";
+      section = search.tab;
+      break;
+  }
   return {
-    // 「端末」タブは「暗号化」タブのセクションになった。古いリンクは、そのセクションへ移す。
-    tab:
-      search.tab === "devices"
-        ? "encryption"
-        : (SETTINGS_TABS as readonly unknown[]).includes(search.tab)
-          ? (search.tab as SettingsTab)
-          : "general",
-    section: search.tab === "devices" || search.section === "devices" ? "devices" : undefined,
+    tab,
+    section,
     channel: typeof search.channel === "string" ? search.channel : undefined,
     // Slack の OAuth から戻ったときの結果 (SlackLinkPanel が読んで連携を完了し、消す)
     slack: typeof search.slack === "string" ? search.slack : undefined,

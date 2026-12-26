@@ -78,7 +78,15 @@ export function SlackLinkPanel({ navigateTo = (url: string) => window.location.a
     // 同じ code を二重に送らない (StrictMode の再実行や URL の書き換え待ちの間も)
     if (!result || JSON.stringify(result) === JSON.stringify(handled.current)) return;
     handled.current = result;
-    void navigate({ to: "/settings", search: { tab: "slack" }, replace: true });
+    void navigate({
+      to: "/settings",
+      search: {
+        tab: "workspace",
+        section: "slack",
+        channel: typeof search.channel === "string" ? search.channel : undefined,
+      },
+      replace: true,
+    });
     const fail = (reason: string) => {
       // toast は消えるので、理由が分かるようパネル内に残す
       const suffix = Object.hasOwn(LINK_ERROR_SUFFIXES, reason)
