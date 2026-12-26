@@ -166,8 +166,10 @@ internal fun SignInRoute(
         homeScroll.header(accountKey, startupTimeline)
     } else null
     val loginRequired = !restoring && retry == null
+    val startupPage = selectedPage.takeUnless { loginRequired || (editing && !busy) || channelId != null }
     StartupNavigation(
-        page = selectedPage.takeUnless { loginRequired || (editing && !busy) || channelId != null },
+        page = startupPage,
+        settingsSurface = startupPage == TopPage.Settings,
         // ログイン画面と接続先の設定ではレールを出さない。キャッシュの会話を開いている間は、レールで親のタブを選択中にする。
         section = selectedPage.takeUnless { loginRequired || (editing && !busy) },
         allowRail = !loginRequired && !(editing && !busy),

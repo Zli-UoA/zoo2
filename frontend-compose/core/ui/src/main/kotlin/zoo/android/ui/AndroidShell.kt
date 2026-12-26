@@ -138,6 +138,7 @@ fun StartupNavigation(
     unreadNotificationCount: Int = 0,
     cachedLinkPreviews: Map<String, zoo.PreviewData?> = emptyMap(),
     restoreLinkPreview: (suspend (String) -> Unit)? = null,
+    settingsSurface: Boolean = page == TopPage.Settings,
     content: @Composable ColumnScope.(AndroidColors) -> Unit,
 ) {
     CompositionLocalProvider(
@@ -146,7 +147,8 @@ fun StartupNavigation(
         LocalSavedLinkPreviews provides cachedLinkPreviews,
         LocalRestoreLinkPreview provides restoreLinkPreview,
     ) {
-        AndroidShell(page, dark, onSelect, language, section = section, allowRail = allowRail, homeHeader = homeHeader, screen = content)
+        AndroidShell(page, dark, onSelect, language, section = section, allowRail = allowRail, homeHeader = homeHeader,
+            settingsSurface = settingsSurface, screen = content)
     }
 }
 
@@ -208,21 +210,18 @@ fun AndroidShell(
         )
     }
     MaterialTheme(colorScheme = scheme) {
+        val surface = if (settingsSurface) colors.settingsBackground else colors.background
         ProvideAppTextStyle(language) {
             BoxWithConstraints(Modifier.fillMaxSize()) {
             // 幅の広い画面（タブレット・開いた折りたたみ端末）では、下部のナビゲーションの代わりに左のレールを
             // 常に出す（iPad の左の列と同じ）。子画面でも親のトップを選択中にする。
             val rail = allowRail && maxWidth >= AndroidLayout.railMinWidth
             Column(Modifier.fillMaxSize()
-                .then(if (background != null) Modifier.background(background) else Modifier.background(colors.background))
+                .then(if (background != null) Modifier.background(background) else Modifier.background(surface))
             ) {
                 Spacer(Modifier.fillMaxWidth().windowInsetsTopHeight(WindowInsets.safeDrawing)
                     .then(if (background == null) Modifier.background(
-                        when {
-                            settingsSurface -> colors.settingsBackground
-                            tintedHeader && headerVisible.value -> colors.headerLight
-                            else -> colors.background
-                        }
+                        if (!settingsSurface && tintedHeader && headerVisible.value) colors.headerLight else surface
                     ) else Modifier))
                 Row(Modifier.fillMaxSize().consumeWindowInsets(WindowInsets.safeDrawing.only(WindowInsetsSides.Top)).windowInsetsPadding(WindowInsets.safeDrawing.only(
                     WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))) {
