@@ -39,7 +39,7 @@ internal fun writableConversations(
 private fun Row.conversationKind(): ConversationKind {
     val name = text("channel_name")
     return when {
-        flag("is_nsfw") || flag("encrypted") || name.startsWith("edm:") -> ConversationKind.Hidden
+        flag("is_nsfw") || indicatesEncryption() -> ConversationKind.Hidden
         name.startsWith("dm:group:", ignoreCase = true) -> ConversationKind.Group
         isDmChannel() -> ConversationKind.Direct
         else -> ConversationKind.Channel

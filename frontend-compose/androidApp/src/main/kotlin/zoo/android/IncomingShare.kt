@@ -137,8 +137,9 @@ internal fun Context.cachedShareDestinations(
     account: ShareAccount, locale: String, saved: CachedChannelList = AndroidChannelCache(this, account).channels(),
 ): List<ChannelSection> {
     // Without a live session we cannot assume administrator privileges.
-    val writable = saved.channels.filter { it.allowsPosting(account.userId, isAdmin = false) }
-    return saved.copy(channels = writable).sections(account, locale, localeText(locale))
+    return channelSections(saved.channels, saved.users, saved.memberships, account.userId, locale, account.server,
+        pins = saved.pins?.ids.orEmpty(), translate = localeText(locale), encryptedIds = saved.encryptedIds,
+        eligible = { it.allowsPosting(account.userId, isAdmin = false) })
 }
 
 /** 指定した表示言語の辞書で翻訳する（読めなければキーのまま）。 */
@@ -154,12 +155,22 @@ internal fun channelSections(
     threads: (String) -> List<ChannelThreadItem> = { emptyList() },
     /** 見出しの翻訳（表示言語の辞書）。 */
     translate: (String) -> String,
-    /** 自分自身との平文の DM がなければ、作成用の行を DM に足す（サイドバー用。共有先の一覧では足さない）。 */
+    /** 自分自身との DM がなければ、作成用の行を DM に足す（サイドバー用。共有先の一覧では足さない）。 */
     includeSelfDmRow: Boolean = false,
+    encryptedIds: Set<String> = emptySet(),
+    eligible: (Row) -> Boolean = { true },
 ): List<ChannelSection> {
     val joined = members.filter { it.text("user_id") == userId }.map { it.text("channel_id") }.toSet()
-    val active = channels.filter {
+    val joinedChannels = channels.filter {
         it.text("id") in joined && !it.present("deleted_at") && !it.present("archive_at")
+    }
+    fun encrypted(row: Row) = row.indicatesEncryption() || row.text("id") in encryptedIds
+    // 共有・転送の可否を判定する前に解決する。暗号化先が対象外でも旧 DM で代替しない。
+    val encryptedPeers = joinedChannels.mapNotNullTo(mutableSetOf()) {
+        if (encrypted(it)) it.text("channel_name").directDmPeer(userId) else null
+    }
+    val active = joinedChannels.filter {
+        eligible(it) && (encrypted(it) || it.text("channel_name").directDmPeer(userId) !in encryptedPeers)
     }.sortedWith { left, right ->
         compareLocaleText(left.text("channel_name"), right.text("channel_name"), locale)
     }
@@ -176,7 +187,7 @@ internal fun channelSections(
         return ChannelItem(id, title, hasUnread(id), peer?.dmUserName() != null, threads = threads(id),
             direct = direct, handle = peer?.text("user_name")?.takeIf { it.isNotBlank() }?.let { "@" + it.removePrefix("@") },
             avatar = peer?.let { timelineAvatarUrl(apiBaseUrl, it) }, groupDm = dm?.group == true,
-            isPrivate = row.flag("is_private"), encrypted = row.flag("encrypted"))
+            isPrivate = row.flag("is_private"), encrypted = encrypted(row))
     }
     val activeById = active.associateBy { it.text("id") }
     val unpinned = active.filterNot { it.text("id") in pins }
@@ -208,13 +219,13 @@ internal fun shareChannelAvailable(channel: Row, members: List<Row>, userId: Str
  * 指定した相手（自分自身を含む）との既存の暗号化 1 対 1 DM がローカル一覧にあるか。
  * 退出済みの平文 DM や初回同期前は一覧に現れないため、暗号化済みと確認できる場合だけ確認を省略する。
  */
-internal fun hasExistingEncryptedOneToOneDm(channels: List<Row>, userId: String, targetId: String): Boolean {
+internal fun existingEncryptedDmId(channels: List<Row>, userId: String, targetId: String): String? {
     val (a, b) = if (userId < targetId) userId to targetId else targetId to userId
     val encName = "edm:$a:$b"
-    return channels.any { channel ->
+    return channels.firstOrNull { channel ->
         channel.flag("is_dm") && !channel.present("deleted_at") &&
             channel.flag("encrypted") && channel.text("channel_name") == encName
-    }
+    }?.text("id")?.takeIf { it.isNotBlank() }
 }
 
 internal class UnreadVisit {
