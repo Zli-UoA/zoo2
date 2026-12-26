@@ -656,7 +656,6 @@ internal class AndroidPlatform(
     }
 
     private fun updateInteraction(key: String, enabled: Boolean) {
-        if (key == HOME_VISIBLE_PREFERENCE && !enabled) saveTabs(tabs.copy(start = tabs.initial(false)))
         prefs.edit().putBoolean(key, enabled).apply()
         env = when (key) {
             "swipe-reply" -> env.copy(swipeReply = enabled)

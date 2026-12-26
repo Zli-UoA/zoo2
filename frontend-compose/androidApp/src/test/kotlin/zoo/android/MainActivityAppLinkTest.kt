@@ -31,6 +31,24 @@ class MainActivityAppLinkTest {
     private val server = "https://zoo.example"
     private fun view(url: String) = Intent(Intent.ACTION_VIEW, Uri.parse(url))
 
+    @Test fun enablingHomeAgainRestoresTheSavedStartupTab() {
+        val controller = Robolectric.buildActivity(android.app.Activity::class.java).setup()
+        val activity = controller.get()
+        val prefs = activity.getSharedPreferences("preferences", 0)
+        val http = HttpClient(MockEngine { awaitCancellation() })
+        try {
+            val platform = testAndroidPlatform(activity, http, zoo.Config(server, "/api/shapes", "me", false))
+            platform.saveTabs(NavigationTabs(start = TopPage.Home))
+            platform.action("toggleHomeVisible")
+            assertEquals(TopPage.Channels, prefs.navigationTabs().initial(homeVisible(activity)))
+            platform.action("toggleHomeVisible")
+            assertEquals(TopPage.Home, prefs.navigationTabs().initial(homeVisible(activity)))
+        } finally {
+            http.close()
+            controller.pause().stop().destroy()
+        }
+    }
+
     @Test fun invalidPreferenceTypesDoNotDiscardValidTabOrder() {
         val prefs = org.robolectric.RuntimeEnvironment.getApplication().getSharedPreferences("preferences", 0)
         prefs.edit().putString("navigation-order", "Search,Channels,Home")
