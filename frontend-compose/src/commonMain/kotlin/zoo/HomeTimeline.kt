@@ -428,6 +428,11 @@ class HomeTimeline(
         refresh()
     }
 
+    fun updatePostDisplay(update: (Row) -> Row) {
+        posts = posts.map(update)
+        nextWindow = nextWindow?.let { it.copy(posts = it.posts.map(update)) }
+    }
+
     fun remove(postId: String) {
         app.clearHomeTimelineDiskCache()
         generation++

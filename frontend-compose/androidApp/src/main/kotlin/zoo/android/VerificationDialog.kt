@@ -95,7 +95,7 @@ internal fun VerificationContent(
 ) {
     val view = entry.view
     val txn = view.transactionId
-    fun tr(key: String) = t(key, arrayOf("name" to name, "section" to t("e2ee.title", emptyArray())))
+    fun tr(key: String) = t(key, arrayOf("name" to name, "section" to t("settings.security", emptyArray())))
     fun run(block: suspend SasController.() -> Unit) {
         val target = controller ?: return
         scope.launch {

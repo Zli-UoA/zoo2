@@ -39,12 +39,26 @@ object PopupDesign {
     fun scrim(colors: AndroidColors) = Color.Black.copy(alpha = if (colors.dark) 0.64f else 0.40f)
 }
 
+internal object QuoteHeaderDesign {
+    const val nameFraction = 0.46f
+    val gap = 6.dp
+    val avatar = 20.dp
+    val minHeight = 28.dp
+}
+
 object ReplyDesign {
     val gap = 8.dp
     val countShape = RoundedCornerShape(AndroidControlSize.compactTextCorner)
     val countMinHeight = AndroidControlSize.target - gap * 2
     val countTextSize = 15.sp
-    const val previewLines = 4
+    val connectorWidth = 2.dp
+    val postInset = 16.dp
+    val postTop = 12.dp
+    val postBottom = 4.dp
+    const val maxParticipants = 3
+    val participantSize = 24.dp
+    val participantGap = 2.dp
+    val participantInitial = 12.dp
 }
 
 object ConversationBubbleDesign {
@@ -74,4 +88,20 @@ internal object CompletionDesign {
     val panelPadding = PopupDesign.actionGap
     val avatar = 28.dp
     val maxHeight = 192.dp
+}
+
+object SettingsDesign {
+    val inset = 16.dp
+    val gap = 12.dp
+    val actionGap = 8.dp
+}
+
+internal object SettingsSwitchDesign {
+    val width = 52.dp
+    val height = 32.dp
+    val border = 2.dp
+    val thumbOutline = 1.dp
+    val offRadius = 8.dp
+    val onRadius = 12.dp
+    const val durationMillis = 120
 }

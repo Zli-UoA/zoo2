@@ -234,7 +234,7 @@ internal fun RevocationSection(
                         Text(t("e2ee.recoveryKeyConfirm"), color = colors.foreground)
                     }
                     screen?.passkey?.let { passkey ->
-                        body(t("e2ee.revocation.passkeyDescription", "section" to t("e2ee.title")))
+                        body(t("e2ee.revocation.passkeyDescription", "section" to t("settings.security")))
                         TextAction(t("e2ee.addPasskey"), colors, can, TextActionStyle.Neutral, icon = UiIcon.Key) {
                             perform { revocation.addPasskey(passkey.client, passkey.rpId, null) }
                         }

@@ -5,6 +5,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -92,9 +95,66 @@ private fun rememberPostNoticeReads(
         val rows = notifications.value
         val federated = session.activityPubNotifications.items
         remember(session, rows, federated) {
-            MessageNoticeReads(postNoticeIds(rows, federated, session.config.userId), session.notificationInbox::viewedIds)
+            val kinds = mutableMapOf<String, String>()
+            val ids = postNoticeIds(rows, federated, session.config.userId) { id, kind -> kinds[id] = kind }
+            MessageNoticeReads(ids, session.notificationInbox::viewedIds, kinds)
         }
     } else null
+}
+
+@Composable
+internal fun ProfileEffects(state: ConnectedScreenState, env: Environment) {
+    if (state.overlay != "profile" || !env.online || !env.visible) return
+    // 停止中に再構成されず、visible の変化を観測できない場合も取得を止めて再開する。
+    val owner = LocalLifecycleOwner.current
+    val id = state.profile.text("id")
+    LaunchedEffect(owner, state, id, state.feedScreenRevision, state.profileAccountRetry) {
+        owner.repeatOnLifecycle(Lifecycle.State.STARTED) { state.observeProfileAccount() }
+    }
+    LaunchedEffect(owner, state, id, state.postRevision, state.feedScreenRevision, state.profileReloadRequest) {
+        owner.repeatOnLifecycle(Lifecycle.State.STARTED) { state.refreshActiveProfile() }
+    }
+}
+
+@Composable
+internal fun profileScreen(
+    session: Session, state: ConnectedScreenState, usersById: Map<String, Row>, env: Environment,
+    postParent: TopPage, postReads: MessageNoticeReads?,
+): AndroidScreen.Profile {
+    val profile = state.profile
+    val remoteProfile = profile.flag("remote")
+    val profileUrl = profile.text("url").takeIf { publicUrl(it) != null }
+    val profileHost = profileUrl?.let { Url(it).host }.orEmpty()
+    val profileAvatarUrl = timelineAvatarUrl(session.config.apiBaseUrl, profile)
+    val profileAvatar = if (state.overlay == "profile" && profileAvatarUrl != null) {
+        key(session, profileAvatarUrl) {
+            val initial = session.cachedImageBitmap(profileAvatarUrl)
+            produceState(initial) {
+                if (initial == null) {
+                    value = try { session.imageBitmap(profileAvatarUrl) }
+                    catch (cancelled: CancellationException) { throw cancelled }
+                    catch (_: Exception) { null }
+                }
+            }.value
+        }
+    } else null
+    return AndroidScreen.Profile(
+        author(profile), profile.text("summary"),
+        state.profileTimeline?.posts.orEmpty().map { state.entry(it, usersById) }, state.followState,
+        nameEmojis = timelineActorEmojis(session.config.apiBaseUrl, profile.array("emojis").rows()),
+        handle = profile.text("user_name").takeIf { it.isNotBlank() }?.let { name ->
+            if (remoteProfile && profileHost.isNotBlank()) "@$name@$profileHost" else "@$name"
+        },
+        avatar = profileAvatar, originalAvailable = profileUrl != null, id = profile.text("id"),
+        postsPending = state.profileTimeline?.let { it.loading || it.error } == true, online = env.online,
+        postsLoadFailed = state.profileTimeline?.error == true,
+        viewportError = state.profileTimeline?.viewportError == true,
+        loadOlder = env.online && env.visible && state.profileTimeline?.canLoadOlder == true,
+        loadingOlder = state.profileTimeline?.loadingOlder == true,
+        olderError = state.profileTimeline?.olderError == true,
+        noticeReads = postReads, accountLoadFailed = state.profileAccountLoadFailed, followBusy = state.followBusy,
+        parent = postParent,
+    )
 }
 
 private fun postScreen(
@@ -327,7 +387,7 @@ internal fun ConnectedScreens(
     if (incoming != null) key(incoming, session) {
         val showingCachedDestinations = (channelsLoading || membershipsLoading) && cachedShareDestinations.any { it.channels.isNotEmpty() }
         val destinations = if (showingCachedDestinations) cachedShareDestinations
-            else state.channelSections(channels, usersById, memberships) { it.allowsPosting(session.config.userId, session.config.isAdmin) }
+            else state.channelSections(channels, usersById, memberships) { it.allowsPosting(session.config.userId, session.canAdminister) }
         HandleIncomingShare(session, state, incoming, destinations, env.locale, env.dark, shareList,
             pendingDestination, consumeDestination, shareReceivedWithoutSession, finishShare, zap, unreadVisit)
     }
@@ -427,8 +487,9 @@ internal fun ConnectedScreens(
         }
     }
     LaunchedEffect(state, rows) { state.forgetSearchPreviews(rows) }
-    val messageEntries = remember(displayedOrder, usersById, encrypted, channel, canPost, canTranslate, decryptedEntries, session.workspaceEmojis, env.locale) {
-        displayedOrder.map { row ->
+    val messageEntries = remember(displayedOrder, ordered, usersById, encrypted, channel, canPost, canTranslate,
+        decryptedEntries, session.workspaceEmojis, env.locale) {
+        conversationEntries(displayedOrder, ordered, usersById, session.config.apiBaseUrl) { row ->
             val decrypted = if (row.present("ciphertext"))
                 decryptedEntries[row] ?: DecryptedBody(notice = "common.loading")
             else null
@@ -490,7 +551,7 @@ internal fun ConnectedScreens(
     val threadMembershipKnown = threadMembership.isNotEmpty()
     // 再Open・再Openを伴う送信には投稿権限が要る（管理者のみ投稿のチャンネルは、作成者と管理者だけ）。
     val canPostByPolicy = canPost && channel != null &&
-        channel.allowsPosting(session.config.userId, session.config.isAdmin)
+        channel.allowsPosting(session.config.userId, session.canAdminister)
     val threadCanReopen = canPostByPolicy && threadRoot != null
     val recipientLines = encryptionLines + listOfNotNull(when {
         channel?.present("archive_at") == true -> session.t("android.channel.archivedNotice")
@@ -505,6 +566,7 @@ internal fun ConnectedScreens(
             pageCovers(repliesOldest, row.text("created_at"), row.text("id")))
     }.map { it.text("id") }.toSet()
     val route = env.path.substringBefore('?')
+    ObserveAdminRole(session, state, route, env)
     val emptyGeneration = remember { MutableStateFlow(0) }
     val generation by (messageTable?.pageGeneration ?: emptyGeneration).collectChannelState()
     val firstUnreadInWindow = remember(ordered, mainOldest, readBoundary, session.config.userId) {
@@ -775,13 +837,7 @@ internal fun ConnectedScreens(
         state.feedScreenRevision, state.postReloadRequest, env.online, env.visible) {
         if (env.online && env.visible) state.reloadActivePost()
     }
-    LaunchedEffect(state.overlay, state.profile.text("id"), state.feedScreenRevision, state.profileAccountRetry, env.online, env.visible) {
-        if (env.online && env.visible) state.reloadProfileAccount()
-    }
-    LaunchedEffect(state.overlay, state.profile.text("id"), state.postRevision,
-        state.feedScreenRevision, state.profileReloadRequest, env.online, env.visible) {
-        if (env.online && env.visible) state.refreshActiveProfile()
-    }
+    ProfileEffects(state, env)
     // 前回のピン留めを端末の控えから先に出す。オフラインでも、同期を待たずにピンの節が出る。
     LaunchedEffect(state) { state.loadCachedPins() }
     LaunchedEffect(route, env.online, env.visible) {
@@ -831,7 +887,7 @@ internal fun ConnectedScreens(
     val homeFeedOpen = env.homeVisible && (route == "/home" || state.overlay == "profile")
     DisposableEffect(state, homeFeedOpen, env.visible) {
         val unsubscribe = if (env.visible && homeFeedOpen) {
-            session.homeLive.subscribe(state::homeInvalidated)
+            session.homeLive.subscribeWithReason(state::homeInvalidated)
         } else null
         onDispose { unsubscribe?.invoke() }
     }
@@ -895,7 +951,8 @@ internal fun ConnectedScreens(
             state.mediaPreview != null -> state.mediaPreview = null
             state.documentPreview != null -> state.documentPreview = null
             sipRoute && state.overlay == null -> {
-                navigation.navigate("/settings")
+                navigation.replace("/settings")
+                state.overlay = "call"
             }
             state.overlay == "edit-entry" -> state.finishEditing()
             state.overlay == "post" -> state.closePost()
@@ -904,7 +961,7 @@ internal fun ConnectedScreens(
             state.overlay == "thread-settings" -> state.overlay = null
             state.overlay in setOf("members", "rename", "archive", "unarchive") -> state.overlay = "channel-settings"
             state.overlay == "add-member" -> state.overlay = "members"
-            state.overlay != null -> state.overlay = null
+            state.overlay != null -> state.overlay = settingsParent(state.overlay)
             state.collapseInput(channelId, currentThread) -> Unit
             else -> navigation.backFromContent(focusParent, state::backInHistory, background)
         }
@@ -922,25 +979,7 @@ internal fun ConnectedScreens(
         back = ::back,
     )
     val zapCovering = zap.visible
-    val zapLaunch = zap.launch
-    if (zapCovering) SessionTranslation(session) {
-        key(zapLaunch?.requestId) {
-            val displayName = usersById[session.config.userId]?.let(::author).orEmpty()
-            val shareChannels = remember(channels, memberships, session) {
-                val joined = memberships.filter { it.text("user_id") == session.config.userId }
-                    .mapTo(mutableSetOf()) { it.text("channel_id") }
-                channels.filter {
-                    it.text("id") in joined && !it.isDmChannel() && !it.flag("encrypted") &&
-                        it.text("archive_at").isBlank() && it.text("deleted_at").isBlank() &&
-                        (it.text("posting_policy") != "managers" || session.config.isAdmin ||
-                            it.text("created_user_id") == session.config.userId)
-                }.map { it.text("id") to it.text("channel_name") }.sortedBy { it.second }
-            }
-            ZapDialog(session.api, env.dark, env.locale, displayName, zapLaunch, shareChannels) {
-                zap.close()
-            }
-        }
-    }
+    ConnectedZap(session, env, zap, usersById, channels, memberships)
     // 他のユーザーの検証（届いた要求と、自分から始めた検証）は、どの画面にいても前面に出す。設定の「暗号化」から
     // 始めた検証も出せるよう、画面を切り替える早期の return より前に置く。
     if (verification != null) VerificationHost(session, platform, verification)
@@ -959,23 +998,6 @@ internal fun ConnectedScreens(
         }
         return
     }
-    val profile = state.profile
-    val remoteProfile = profile.flag("remote")
-    val profileUrl = profile.text("url").takeIf { publicUrl(it) != null }
-    val profileHost = profileUrl?.let { Url(it).host }.orEmpty()
-    val profileAvatarUrl = timelineAvatarUrl(session.config.apiBaseUrl, profile)
-    val profileAvatar = if (state.overlay == "profile" && profileAvatarUrl != null) {
-        key(session, profileAvatarUrl) {
-            val initial = session.cachedImageBitmap(profileAvatarUrl)
-            produceState(initial) {
-                if (initial == null) {
-                    value = try { session.imageBitmap(profileAvatarUrl) }
-                    catch (cancelled: CancellationException) { throw cancelled }
-                    catch (_: Exception) { null }
-                }
-            }.value
-        }
-    } else null
     // スレッドは既定で通常入力欄を出し、返信送信で自動参加・アーカイブ自動再Openを行う（親が削除済み・投稿権限なし/管理者のみ投稿の非管理者は不可）。
     val canReplyInThread = threadCanReopen
     // チャンネル一覧は、チャンネル・メンバー・未読・ピン・スレッドが変わったときだけ作り直す（下書きの入力では作り直さない）。
@@ -1017,7 +1039,7 @@ internal fun ConnectedScreens(
         if (overlay == null && navigation.current.origin?.overlay != null) return null
         val path = if (overlay != null) env.path else navigation.previous?.path ?: return null
         return when (path.substringBefore('?')) {
-            "/settings" -> AndroidScreen.Settings(state.settings(env, fullScreenAllowed))
+            "/settings" -> state.category(settingsParent(overlay), env, fullScreenAllowed) ?: AndroidScreen.Settings(state.settingsIndex(env))
             "/home" -> homeScreen().takeIf { env.homeVisible }
             "/search" -> state.searchScreen(usersById, channels, memberships)
             "/" -> AndroidScreen.Channels(channelSections, themeTopics = themeTopics, unreadReady = unreadReady)
@@ -1031,23 +1053,7 @@ internal fun ConnectedScreens(
         showFullCall -> checkNotNull(callScreen)
         state.overlay == "people" -> AndroidScreen.Directory(session.t("home.userSearch"), state.query, parent = TopPage.Home, results =
             state.people.map { SelectionItem(it.text("id"), author(it), it.text("user_name"), isUserName = true) })
-        state.overlay == "profile" -> AndroidScreen.Profile(
-            author(profile), profile.text("summary"),
-            state.profileTimeline?.posts.orEmpty().map { state.entry(it, usersById) }, state.followState,
-            nameEmojis = timelineActorEmojis(session.config.apiBaseUrl, profile.array("emojis").rows()),
-            handle = profile.text("user_name").takeIf { it.isNotBlank() }?.let { name ->
-                if (remoteProfile && profileHost.isNotBlank()) "@$name@$profileHost" else "@$name"
-            },
-            avatar = profileAvatar, originalAvailable = profileUrl != null, id = profile.text("id"),
-            postsPending = state.profileTimeline?.let { it.loading || it.error } == true, online = env.online,
-            postsLoadFailed = state.profileTimeline?.error == true,
-            viewportError = state.profileTimeline?.viewportError == true,
-            loadOlder = env.online && env.visible && state.profileTimeline?.canLoadOlder == true,
-            loadingOlder = state.profileTimeline?.loadingOlder == true,
-            olderError = state.profileTimeline?.olderError == true,
-            noticeReads = postReads, accountLoadFailed = state.profileAccountLoadFailed, followBusy = state.followBusy,
-            parent = postParent,
-        )
+        state.overlay == "profile" -> profileScreen(session, state, usersById, env, postParent, postReads)
         state.overlay == "bubble-participants" -> AndroidScreen.Directory(session.t("bubbleChat.participants"), state.query,
             bubbleParticipants.filter { it.title.contains(state.query, true) }, parent = TopPage.Bubble)
         state.overlay == "browse" -> AndroidScreen.Directory(session.t("channels.browseTitle"), state.query,
@@ -1101,7 +1107,7 @@ internal fun ConnectedScreens(
             nameLabel = session.t("activitypubSettings.displayName"),
             descriptionLabel = session.t("activitypubSettings.bio"),
             nameHint = state.publicProfile?.text("default_display_name")?.ifBlank { null },
-            description2 = session.t("activitypubSettings.description") + "\n" + session.t("activitypubSettings.nameHint"),
+            description2 = session.t("settings.scopeAccount") + " · " + session.t("settings.audience") + "\n" + session.t("activitypubSettings.description") + "\n" + session.t("activitypubSettings.nameHint"),
             // オフラインでは取得を始めないので、読み込み中ではなくオフラインと出す（復帰すると取得を始める）。
             offline = state.publicProfile == null && !env.online,
             loading = state.publicProfile == null && !state.publicProfileFailed && env.online,
@@ -1133,8 +1139,8 @@ internal fun ConnectedScreens(
             val syncedMembers by session.repo.members.synchronizedRows.collectAsState()
             val channelRows = syncedChannels ?: channels
             val memberRows = syncedMembers ?: memberships
-            val postChannels = remember(channelRows, memberRows, session) {
-                homePostChannels(channelRows, memberRows, session.config.userId, session.config.isAdmin)
+            val postChannels = remember(channelRows, memberRows, session, session.canAdminister) {
+                homePostChannels(channelRows, memberRows, session.config.userId, session.canAdminister)
             }
             val channelPending = state.postChannelPending(postChannels, syncedChannels != null && syncedMembers != null)
             AndroidScreen.NewPost(
@@ -1163,7 +1169,7 @@ internal fun ConnectedScreens(
         route == "/notifications" -> state.inbox.screen(notifications.value, state.followResponses)
         route == "/bubble" -> AndroidScreen.Bubble(bubbles.map { state.entry(it, usersById) },
             bubbleInput(session, bubbleDraft, bubbleParticipants), bubbleParticipants.map { it.title })
-        route == "/settings" -> AndroidScreen.Settings(state.settings(env, fullScreenAllowed))
+        route == "/settings" -> state.category(state.overlay, env, fullScreenAllowed) ?: AndroidScreen.Settings(state.settingsIndex(env))
         channel != null && (threadRoot != null || deletedRoot) -> {
           // 暗号化の境目は、スレッドの画面に出す親と返信の中で決める。
           val thread = withEncryptionBoundary(
@@ -1409,14 +1415,7 @@ internal fun ConnectedScreens(
             }
         }
     }
-    val instanceHosts = when (screen) {
-        is AndroidScreen.Home -> screen.posts
-        is AndroidScreen.Profile -> screen.posts
-        is AndroidScreen.Post -> listOf(screen.root) + screen.replies
-        else -> emptyList()
-    }.mapNotNull { entry ->
-        entry.postHeader?.takeIf { it.remoteServer && it.channel == null }?.server
-    }.distinct().sorted()
+    val instanceHosts = instanceHosts(screen)
     LaunchedEffect(instanceHosts, env.online, env.visible) {
         if (env.online && env.visible) state.loadInstanceColors(instanceHosts)
     }
@@ -1499,9 +1498,20 @@ internal fun ConnectedScreens(
             }
         }
         Box(Modifier.weight(1f)) {
-            if (!showFullCall && (state.overlay == "sip" || (state.overlay == null && sipRoute))) {
-                pageState.SaveableStateProvider("sip") {
-                    SessionTranslation(session) { SipRoute(session, phone, users, ::back, state::navigateTab) }
+            val admin = AdminPage.find(state.overlay)?.takeIf {
+                route == "/settings" && session.canAdminister && (it != AdminPage.Timeline || env.homeVisible)
+            }
+            val sharedManagement = admin == AdminPage.SharedSip
+            if (!showFullCall && admin != null && !sharedManagement) {
+                key(session, admin) {
+                    SessionTranslation(session) {
+                        AdminRoute(admin, session, env.visible, platform, registry, platform.folders.registry.value ?: transientTopics.value,
+                            users, channels, ::back, state::navigateTab)
+                    }
+                }
+            } else if (!showFullCall && (sharedManagement || state.overlay == "sip" || (state.overlay == null && sipRoute))) {
+                pageState.SaveableStateProvider(if (sharedManagement) "admin-shared-sip" else "sip") {
+                    SessionTranslation(session) { SipRoute(session, phone, users, ::back, sharedManagement, state::navigateTab) }
                 }
             } else {
                 CompositionLocalProvider(
@@ -1848,6 +1858,24 @@ private fun rememberConversationDay(context: Context): State<Pair<ZoneId, LocalD
         awaitDispose { context.unregisterReceiver(receiver) }
     }
 
+internal fun instanceHosts(screen: AndroidScreen): List<String> {
+    val posts = when (screen) {
+        is AndroidScreen.Home -> screen.posts
+        is AndroidScreen.Profile -> screen.posts
+        is AndroidScreen.Post -> listOf(screen.root) + screen.replies
+        else -> return emptyList()
+    }
+    return buildSet {
+        fun collect(entry: TimelineItem) {
+            entry.postHeader?.takeIf { it.remoteServer && it.channel == null }?.server?.let { add(it) }
+        }
+        for (entry in posts) {
+            collect(entry)
+            if (screen !is AndroidScreen.Post) entry.replyTo?.post?.let(::collect)
+        }
+    }.sorted()
+}
+
 /** 投稿の詳細を重ねて開いた下の画面のタブ（会話の投稿リンクから開いたらチャンネル、ホームから開いたらホーム）。 */
 internal fun postParentTab(route: String, searching: Boolean, inChannel: Boolean): TopPage = when {
     searching -> TopPage.Search
@@ -1951,5 +1979,29 @@ private fun SyncChannelDrafts(
         // 通信が戻ったときは、画面に届く前の古い値を使わないよう、今の値を読み直す（再接続を始めた時点で null になっている）。
         val joined = syncedJoinedChannels(session.repo.members.connectionRows.value, session.config.userId)
         if (channels.isNotEmpty()) state.restorePendingSends(joined.orEmpty(), joined != null)
+    }
+}
+
+@Composable
+private fun ConnectedZap(session: Session, env: Environment, zap: ZapPresentation,
+    usersById: Map<String, Row>, channels: List<Row>, memberships: List<Row>) {
+    val zapLaunch = zap.launch
+    if (zap.visible) SessionTranslation(session) {
+        key(zapLaunch?.requestId) {
+            val displayName = usersById[session.config.userId]?.let(::author).orEmpty()
+            val shareChannels = remember(channels, memberships, session, session.canAdminister) {
+                val joined = memberships.filter { it.text("user_id") == session.config.userId }
+                    .mapTo(mutableSetOf()) { it.text("channel_id") }
+                channels.filter {
+                    it.text("id") in joined && !it.isDmChannel() && !it.flag("encrypted") &&
+                        it.text("archive_at").isBlank() && it.text("deleted_at").isBlank() &&
+                        (it.text("posting_policy") != "managers" || session.canAdminister ||
+                            it.text("created_user_id") == session.config.userId)
+                }.map { it.text("id") to it.text("channel_name") }.sortedBy { it.second }
+            }
+            ZapDialog(session.api, env.dark, env.locale, displayName, zapLaunch, shareChannels) {
+                zap.close()
+            }
+        }
     }
 }

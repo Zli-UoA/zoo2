@@ -6,8 +6,10 @@ import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
@@ -63,15 +65,14 @@ internal fun MicrophoneTest(colors: AndroidColors, prepare: suspend () -> Unit) 
         testing = false
     }
     val title = if (testing) androidLabel("call.stopMic", "テストを終了") else androidLabel("call.checkMic", "マイクをテスト")
-    val detail = when {
-        failed -> androidLabel("call.micTestError", "マイクの権限と端末の設定を確認してください")
-        testing -> androidLabel("call.micLevel", "マイクの入力レベル")
-        else -> null
+    val detail = if (failed) androidLabel("call.micTestError", "マイクの権限と端末の設定を確認してください")
+        else androidLabel("call.micLevel", "マイクの入力レベル")
+    Box {
+        LabeledRow(title, detail, colors, Modifier.clickable(role = Role.Button) {
+            level = 0f
+            failed = false
+            testing = !testing
+        })
+        if (testing) LinearProgressIndicator(progress = { level }, modifier = Modifier.align(Alignment.BottomCenter))
     }
-    LabeledRow(title, detail, colors, Modifier.clickable(role = Role.Button) {
-        level = 0f
-        failed = false
-        testing = !testing
-    })
-    if (testing) LinearProgressIndicator(progress = { level })
 }

@@ -27,6 +27,7 @@ import androidx.compose.ui.unit.sp
 import zoo.android.appText
 import zoo.android.ui.AndroidShell
 import zoo.android.ui.PageHeader
+import zoo.android.ui.SettingsSwitch
 import zoo.android.ui.TextAction
 import zoo.android.ui.TextActionStyle
 import zoo.android.ui.TopPage
@@ -85,6 +86,7 @@ internal fun UpdateSettings(context: Context, dark: Boolean, language: String, b
             Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            Text(androidLabel("settings.scopeDevice", "この端末"), color = colors.secondary)
             Text(androidLabel("android.update.version", "バージョン ${BuildConfig.VERSION_NAME}", "version" to BuildConfig.VERSION_NAME), color = colors.secondary, fontSize = 13.sp)
             Text(androidLabel("android.update.description", "自動更新は Wi-Fi などの従量制でない接続で確認します。インストールが終わると Zoo が開き直ります。"),
                 color = colors.foreground)
@@ -118,7 +120,7 @@ internal fun UpdateSettings(context: Context, dark: Boolean, language: String, b
             val autoUpdate = androidLabel("android.update.autoUpdate", "自動更新")
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(autoUpdate, Modifier.weight(1f), color = colors.foreground)
-                Switch(
+                SettingsSwitch(
                     checked = enabled,
                     onCheckedChange = {
                         UpdateScheduler.configure(context, it)

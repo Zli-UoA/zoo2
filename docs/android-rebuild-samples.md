@@ -43,6 +43,7 @@
 | チャンネル設定 | [ライト](images/android-design/rebuild/channel-settings-light.png) | [ダーク](images/android-design/rebuild/channel-settings-dark.png) |
 | チャンネルのメンバー | [ライト](images/android-design/rebuild/channel-members-light.png) | [ダーク](images/android-design/rebuild/channel-members-dark.png) |
 | チャンネルのメンバー追加 | [ライト](images/android-design/rebuild/channel-add-member-light.png) | [ダーク](images/android-design/rebuild/channel-add-member-dark.png) |
+| 管理者向け | [ライト](images/android-design/rebuild/settings-admin-light.png) | [ダーク](images/android-design/rebuild/settings-admin-dark.png) |
 | 設定の子画面 | [ライト](images/android-design/rebuild/settings-detail-light.png) | [ダーク](images/android-design/rebuild/settings-detail-dark.png) |
 | ログイン | [ライト](images/android-design/rebuild/login-light.png) | [ダーク](images/android-design/rebuild/login-dark.png) |
 | ログイン復元中 | [ライト](images/android-design/rebuild/login-restoring-light.png) | [ダーク](images/android-design/rebuild/login-restoring-dark.png) |
@@ -52,7 +53,7 @@
 | スレッド設定 | [ライト](images/android-design/rebuild/thread-settings-light.png) | [ダーク](images/android-design/rebuild/thread-settings-dark.png) |
 | スレッド参加者 | [ライト](images/android-design/rebuild/thread-members-light.png) | [ダーク](images/android-design/rebuild/thread-members-dark.png) |
 | グループ DM 作成 | [ライト](images/android-design/rebuild/group-dm-light.png) | [ダーク](images/android-design/rebuild/group-dm-dark.png) |
-| 画面遷移キャッシュの設定 | [ライト](images/android-design/rebuild/navigation-cache-light.png) | [ダーク](images/android-design/rebuild/navigation-cache-dark.png) |
+| 画面遷移キャッシュの件数と末尾の消去ボタン | [ライト](images/android-design/rebuild/navigation-cache-light.png) | [ダーク](images/android-design/rebuild/navigation-cache-dark.png) |
 | 返信を読み込み中の投稿詳細 | [ライト](images/android-design/rebuild/post-loading-replies-light.png) | [ダーク](images/android-design/rebuild/post-loading-replies-dark.png) |
 | メッセージ・投稿の編集 | [ライト](images/android-design/rebuild/entry-edit-light.png) | [ダーク](images/android-design/rebuild/entry-edit-dark.png) |
 | ユーザー検索 | [ライト](images/android-design/rebuild/people-search-light.png) | [ダーク](images/android-design/rebuild/people-search-dark.png) |
@@ -74,13 +75,14 @@
 | チャンネル添付の再試行 | [ライト](images/android-design/rebuild/chat-attachment-retry-light.png) | [ダーク](images/android-design/rebuild/chat-attachment-retry-dark.png) |
 | 投稿の文字数上限 | [ライト](images/android-design/rebuild/composer-limit-light.png) | [ダーク](images/android-design/rebuild/composer-limit-dark.png) |
 | 元の投稿を編集 | [ライト](images/android-design/rebuild/edit-original-light.png) | [ダーク](images/android-design/rebuild/edit-original-dark.png) |
-| 埋め込み投稿 | [ライト](images/android-design/rebuild/embedded-post-light.png) | [ダーク](images/android-design/rebuild/embedded-post-dark.png) |
+| 引用元の投稿（投稿者名と日時から詳細を開く） | [ライト](images/android-design/rebuild/embedded-post-light.png) | [ダーク](images/android-design/rebuild/embedded-post-dark.png) |
 | フォロー申請への応答 | [ライト](images/android-design/rebuild/follow-response-light.png) | [ダーク](images/android-design/rebuild/follow-response-dark.png) |
 | 画像の説明 | [ライト](images/android-design/rebuild/image-description-light.png) | [ダーク](images/android-design/rebuild/image-description-dark.png) |
 | 通知履歴の読み込みエラー | [ライト](images/android-design/rebuild/notifications-history-error-light.png) | [ダーク](images/android-design/rebuild/notifications-history-error-dark.png) |
 | ホーム添付の再試行 | [ライト](images/android-design/rebuild/post-attachment-retry-light.png) | [ダーク](images/android-design/rebuild/post-attachment-retry-dark.png) |
 | フォロー処理中 | [ライト](images/android-design/rebuild/profile-follow-pending-light.png) | [ダーク](images/android-design/rebuild/profile-follow-pending-dark.png) |
 | 引用リノートの作成 | [ライト](images/android-design/rebuild/quote-renote-light.png) | [ダーク](images/android-design/rebuild/quote-renote-dark.png) |
+| 引用リノートの作成（センシティブな画像） | [ライト](images/android-design/rebuild/quote-sensitive-light.png) | [ダーク](images/android-design/rebuild/quote-sensitive-dark.png) |
 | チャンネルのリアクション・選択済み | [ライト（旧配色）](images/android-design/rebuild/reaction-channel-light-after.png) | [ダーク](images/android-design/rebuild/reaction-channel-dark-after.png) |
 | チャンネルの連投と既存のリアクション | [ライト（旧配色）](images/android-design/rebuild/reaction-channel-light-before.png) | [ダーク](images/android-design/rebuild/reaction-channel-dark-before.png) |
 | チャンネルの投稿を長押ししてリアクションを追加 | [ライト（旧配色）](images/android-design/rebuild/channel-reaction-menu-light.png) | [ダーク](images/android-design/rebuild/channel-reaction-menu-dark.png) |

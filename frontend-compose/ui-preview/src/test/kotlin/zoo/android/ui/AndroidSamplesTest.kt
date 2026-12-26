@@ -322,18 +322,7 @@ class AndroidSamplesTest {
             posts[1].copy(canReact = true, postHeader = PostHeaderData("@mizuki", "11/21 11:56", PostAudience.Local, "開発", "zli.chat")),
             posts[2].copy(canReact = true, canRepost = true, postHeader = PostHeaderData("@yui", "11/21 11:42", PostAudience.Unlisted, null, "zli.chat")),
         )
-        val settings = listOf(
-            SettingsGroup("外観", listOf(SettingsEntry.Destination("theme", "テーマ", "端末に従う"),
-                SettingsEntry.Destination("language", "言語", "日本語"))),
-            SettingsGroup("操作", listOf(SettingsEntry.Toggle("swipe", "スワイプで返信", true),
-                SettingsEntry.Toggle("haptics", "触覚フィードバック", true))),
-            SettingsGroup("Zoo", listOf(SettingsEntry.Destination("general", "一般"),
-                SettingsEntry.Destination("notifications", "通知"),
-                SettingsEntry.Destination("navigation-cache", "画面遷移キャッシュ", "8 件"),
-                SettingsEntry.Destination("update", "アプリの更新"))),
-            SettingsGroup("通話", listOf(SettingsEntry.Destination("sip", "電話（SIP）"),
-                SettingsEntry.Destination("incoming-screen", "着信時の全画面表示を設定"))),
-        )
+        val settings = sampleSettings()
         val channels = AndroidScreen.Channels(listOf(
             ChannelSection("ピン留め", listOf(ChannelItem("ops", "運営", unread = true)), ChannelSectionKind.Pinned),
             ChannelSection("参加中", listOf(ChannelItem("dev", "開発", true), ChannelItem("chat", "雑談"),
@@ -376,7 +365,7 @@ class AndroidSamplesTest {
             repostedBy = "みずき", reposterAvatar = "fixture-avatar", canQuoteRenote = true,
             postAuthor = zoo.obj("id" to "haru"),
             quote = TimelineQuote("https://example.test/notes/42", "https://example.test/notes/42", "なぎ", "チケットは当日も受付で購入できます。", emptyList(), handle = "@nagi@example.test",
-                postAuthor = zoo.obj("id" to "nagi"), dateTime = "11/21 11:45"),
+                dateTime = "11/21 11:45"),
             media = listOf(TimelineMedia("post-image", "投稿画像", TimelineMediaKind.Image, imageAspectRatio = 16f / 9f),
                 TimelineMedia("post-video", "投稿動画", TimelineMediaKind.Video, sensitive = true)),
         )
@@ -480,15 +469,18 @@ class AndroidSamplesTest {
 
             "bubble" to AndroidScreen.Bubble(posts.take(2), InputState(live = true), listOf("はる", "ゆい")),
             "settings" to AndroidScreen.Settings(settings),
+            "settings-admin" to adminIndex(true, ::sampleSettingLabel),
             "navigation-cache" to AndroidScreen.SettingsDetail("画面遷移キャッシュ", listOf(
-                SettingsGroup("", listOf(
-                    SettingsEntry.Information("navigation-cache-info", "Home・投稿詳細・プロフィールと、チャンネルにそれぞれ適用するメモリ上の保持件数です。"),
-                    SettingsEntry.Destination("clear-navigation-cache", "画面キャッシュを消去", "ホームと過去に開いた画面の保存内容"),
+                SettingsGroup(sampleSettingLabel("settings.scopeDevice"), listOf(
+                    SettingsEntry.Information("navigation-cache-info", sampleSettingLabel("androidNavigationCache.description") +
+                        " " + sampleSettingLabel("android.navigationCache.reloadHint")),
                     SettingsEntry.Choice("navigation-cache:0", "オフ", false),
                     SettingsEntry.Choice("navigation-cache:4", "4 件", false),
                     SettingsEntry.Choice("navigation-cache:8", "8 件", true),
                     SettingsEntry.Choice("navigation-cache:16", "16 件", false),
                 )),
+                SettingsGroup(sampleSettingLabel("android.navigationCache.clearDetail") + " · " + sampleSettingLabel("settings.scopeDevice"),
+                    listOf(SettingsEntry.Action("clear-navigation-cache", sampleSettingLabel("android.navigationCache.clear"), UiIcon.Delete))),
             )),
             "post-loading-replies" to AndroidScreen.Post(homePosts.first(), emptyList(), InputState(), loading = true),
             "conversation-idle" to conversation.copy(input = InputState()),
@@ -548,7 +540,8 @@ class AndroidSamplesTest {
                 SelectionItem("mizuki", "みずき", "@mizuki", isUserName = true),
                 SelectionItem("yui", "ゆい", "@yui", isUserName = true, unavailable = "参加済み"),
             )),
-            "settings-detail" to AndroidScreen.SettingsDetail("通知", settings.take(1)),
+            "settings-detail" to AndroidScreen.SettingsDetail("通知", listOf(SettingsGroup("この端末", listOf(
+                SettingsEntry.Destination("os-notifications", "アプリの通知", "許可済み"))))),
             "login" to AndroidScreen.SignIn(false),
             "login-restoring" to AndroidScreen.SignIn(true),
             "call" to AndroidScreen.Call("はる", true, avatar = avatar, hasUser = true),
@@ -613,6 +606,7 @@ class AndroidSamplesTest {
                     ui.runOnIdle { assertEquals(AndroidUiAction.RemoveQuote, actions.last()) }
                 }
                 if (name == "quote-renote") {
+                    ui.onNodeWithText("11/21 12:05").assertIsDisplayed()
                     val quote = ui.onNodeWithTag("composer-quote").getUnclippedBoundsInRoot()
                     val toolbar = ui.onNodeWithTag("post-actions").getUnclippedBoundsInRoot()
                     assertEquals(12.dp, toolbar.top - quote.bottom)
@@ -710,7 +704,9 @@ class AndroidSamplesTest {
                     check(repost.left < author.left && repost.bottom <= author.top)
                     ui.onNodeWithText("11/21 11:45").performClick()
                     ui.runOnIdle { assertEquals(AndroidUiAction.ActOnEntry(illustratedPost, EntryOperation.Quote), actions.last()) }
-                    ui.onNodeWithText("なぎ").assertIsDisplayed().performClick()
+                    ui.runOnIdle { actions.clear() }
+                    ui.onNodeWithText("なぎ", useUnmergedTree = true).assertIsDisplayed().performTouchInput { click() }
+                    ui.runOnIdle { assertEquals(AndroidUiAction.ActOnEntry(illustratedPost, EntryOperation.Quote), actions.single()) }
                     ui.onNodeWithContentDescription("投稿画像").assertIsDisplayed()
                 }
                 if (name == "channel-media") {
@@ -1026,6 +1022,48 @@ class AndroidSamplesTest {
             check(actions.filterIsInstance<AndroidUiAction.SelectSearchFilter>().map { it.ids } ==
                 listOf(listOf("yui"), listOf("yui", "nagi"), emptyList())) { actions.toString() }
         }
+    }
+
+    @Test
+    fun refreshingHomeKeepsNewNotesButtonAndPostInPlace() {
+        val post = TimelineItem("cached", "はる", "取得済みの本文", "12:05")
+        var loading by mutableStateOf(true)
+        val actions = mutableListOf<AndroidUiAction>()
+        ui.setContent {
+            AndroidScreens(AndroidScreen.Home(listOf(post), newNoteCount = 2, loadingNewNotes = loading),
+                false, true, dispatch = { actions.add(it) }, language = "ja") { _, _ -> }
+        }
+        val button = ui.onNodeWithText("新しい投稿を見る", substring = true)
+        val entry = ui.onNodeWithTag("timeline-entry-cached")
+        val buttonBounds = button.assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val entryBounds = entry.assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        ui.onNodeWithContentDescription("読み込み中").assertIsDisplayed()
+        capture("home-loading-new-notes")
+        button.performTouchInput { click(topCenter) }
+        ui.runOnIdle {
+            check(AndroidUiAction.ShowNewNotes in actions)
+            loading = false
+        }
+        ui.onNodeWithContentDescription("読み込み中").assertDoesNotExist()
+        assertEquals(buttonBounds, button.fetchSemanticsNode().boundsInRoot)
+        assertEquals(entryBounds, entry.fetchSemanticsNode().boundsInRoot)
+    }
+
+    @Test
+    fun loadingRepliesKeepsPostInPlace() {
+        val post = TimelineItem("root", "はる", "取得済みの本文", "12:05")
+        var loading by mutableStateOf(true)
+        ui.setContent {
+            AndroidScreens(AndroidScreen.Post(post, emptyList(), InputState(), loading = loading),
+                false, true, dispatch = {}, language = "ja") { _, _ -> }
+        }
+        val progress = ui.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.ProgressBarRangeInfo))
+        val entry = ui.onNodeWithTag("timeline-entry-root")
+        progress.assertIsDisplayed()
+        val bounds = entry.assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        ui.runOnIdle { loading = false }
+        progress.assertDoesNotExist()
+        assertEquals(bounds, entry.fetchSemanticsNode().boundsInRoot)
     }
 
     @Test
@@ -1354,6 +1392,39 @@ class AndroidSamplesTest {
     }
 
     @Test
+    @Config(qualifiers = "ja-rJP-w320dp-h760dp-xhdpi")
+    fun quoteKeepsTheFullTimestampAtTheRightOfTheAuthorAtDoubleFontSize() {
+        val quote = TimelineQuote("https://example.test/notes/42", "42", "とても長い投稿者の表示名です",
+            "展示についてのお知らせ", emptyList(), handle = "@nagi@example.test", dateTime = "11/21 11:45")
+        val post = TimelineItem("post", "はる", "楽しみです", "12:05", quote = quote)
+        ui.setContent {
+            CompositionLocalProvider(LocalDensity provides androidx.compose.ui.unit.Density(LocalDensity.current.density, 2f)) {
+                AndroidScreens(AndroidScreen.Home(listOf(post)), dark = false, foreground = true,
+                    dispatch = {}, language = "ja") { _, _ -> }
+            }
+        }
+        val name = ui.onNodeWithText(quote.author, useUnmergedTree = true).getUnclippedBoundsInRoot()
+        val time = ui.onNodeWithText(quote.dateTime, useUnmergedTree = true).assertIsDisplayed()
+        val bounds = time.getUnclippedBoundsInRoot()
+        val card = ui.onNodeWithText(quote.body).getUnclippedBoundsInRoot()
+        val handle = ui.onNodeWithText(requireNotNull(quote.handle), useUnmergedTree = true).assertIsDisplayed()
+        val id = handle.getUnclippedBoundsInRoot()
+        check(id.right > id.left && name.right <= id.left && id.right <= bounds.left)
+        check(bounds.top < name.bottom && bounds.bottom > name.top && id.top < bounds.bottom && id.bottom > bounds.top)
+        val idLayouts = mutableListOf<TextLayoutResult>()
+        handle.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(idLayouts) }
+        check(idLayouts.single().isLineEllipsized(0))
+        assertEquals(card.right, bounds.right)
+        val layouts = mutableListOf<TextLayoutResult>()
+        time.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        with(layouts.single()) {
+            assertEquals(1, lineCount)
+            assertEquals(quote.dateTime.length, getLineEnd(0, visibleEnd = true))
+            check(!isLineEllipsized(0) && getLineRight(0) <= size.width)
+        }
+    }
+
+    @Test
     fun renoteAndOriginalOpenOnlyTheSelectedRowsMenu() {
         val original = TimelineItem("note", "Alex", "Meeting", "12:05")
         val renote = original.copy(entryKey = "renote", repostedBy = "Sam")
@@ -1407,14 +1478,6 @@ class AndroidSamplesTest {
         ui.onNodeWithContentDescription("翻訳を元に戻す").performClick()
         ui.onNodeWithText("明日は何時に集まりますか？").assertIsDisplayed()
     }
-
-    private fun sampleAvatar() = Bitmap.createBitmap(128, 128, Bitmap.Config.ARGB_8888).apply {
-            eraseColor(0xffd6e9df.toInt())
-            val canvas = Canvas(this)
-            val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xff38594b.toInt() }
-            canvas.drawCircle(64f, 48f, 24f, paint)
-            canvas.drawOval(22f, 77f, 106f, 160f, paint)
-        }.asImageBitmap()
 
     @Test
     fun capturesComposerCompletions() {
@@ -1600,8 +1663,11 @@ class AndroidSamplesTest {
                 )
             }
         }
-        ui.onNodeWithText("展示準備").performClick()
+        val target = ui.onNodeWithText("展示準備")
+        val bounds = target.fetchSemanticsNode().boundsInRoot
+        target.performClick()
         ui.runOnIdle { assertEquals("gallery", choice) }
+        assertEquals(bounds, target.fetchSemanticsNode().boundsInRoot)
         ui.onNodeWithContentDescription("閉じる").performClick()
         ui.onNodeWithTag("share-targets").assertDoesNotExist()
     }
@@ -1954,3 +2020,11 @@ class AndroidSamplesTest {
         }
     }
 }
+
+internal fun sampleAvatar(background: Int = 0xffd6e9df.toInt(), foreground: Int = 0xff38594b.toInt()) = Bitmap.createBitmap(128, 128, Bitmap.Config.ARGB_8888).apply {
+    eraseColor(background)
+    val canvas = Canvas(this)
+    val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = foreground }
+    canvas.drawCircle(64f, 48f, 24f, paint)
+    canvas.drawOval(22f, 77f, 106f, 160f, paint)
+}.asImageBitmap()

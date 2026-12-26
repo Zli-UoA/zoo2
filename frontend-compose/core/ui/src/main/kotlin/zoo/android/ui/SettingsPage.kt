@@ -7,7 +7,6 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -19,10 +18,12 @@ import androidx.compose.ui.unit.sp
 
 data class SettingsGroup(val title: String, val entries: List<SettingsEntry>)
 
+@Immutable
 sealed interface SettingsEntry {
     val id: String
     val title: String
 
+    data class Action(override val id: String, override val title: String, val icon: UiIcon = UiIcon.Close) : SettingsEntry
     data class Destination(override val id: String, override val title: String, val value: String? = null) : SettingsEntry
     data class Choice(override val id: String, override val title: String, val selected: Boolean, val description: String? = null) : SettingsEntry
     data class Information(override val id: String, override val title: String) : SettingsEntry
@@ -44,8 +45,8 @@ fun SettingsPage(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(24.dp),
     ) {
+        for (group in groups) key(group.title) { SettingsGroupColumn(group, colors, open, toggle) }
         sessionActions?.invoke()
-        for (group in groups) SettingsGroupColumn(group, colors, open, toggle)
     }
 }
 
@@ -66,37 +67,52 @@ internal fun SettingsGroupColumn(
             fontSize = 13.sp,
             fontWeight = AndroidWeights.label,
         )
-        for (entry in group.entries) {
-            val action = when (entry) {
-                is SettingsEntry.Information -> Modifier
-                is SettingsEntry.Choice -> Modifier.selectable(entry.selected, role = Role.RadioButton) { open(entry.id) }
-                is SettingsEntry.Destination -> Modifier.clickable(role = Role.Button) { open(entry.id) }
-                is SettingsEntry.Toggle -> Modifier.toggleable(entry.enabled, role = Role.Switch) { toggle(entry.id, it) }
-            }
-            val detail = when (entry) {
-                is SettingsEntry.Choice -> entry.description
-                is SettingsEntry.Destination -> entry.value
-                is SettingsEntry.Toggle -> entry.description
-                else -> null
-            }
-            LabeledRow(entry.title, detail, colors, action) {
-                when (entry) {
-                    is SettingsEntry.Information -> Unit
-                    is SettingsEntry.Choice -> if (entry.selected) UiGlyph(UiIcon.Check, colors.foreground, iconSize = AndroidControlSize.inlineIcon)
-                    is SettingsEntry.Destination -> UiGlyph(UiIcon.Next, colors.secondary, iconSize = AndroidControlSize.inlineIcon)
-                    is SettingsEntry.Toggle -> Switch(checked = entry.enabled, onCheckedChange = null)
-                }
-            }
-            if (entry is SettingsEntry.Toggle && entry.id == "swipe" && entry.enabled) {
-                var tried by rememberSaveable { mutableStateOf(false) }
-                Row(Modifier.fillMaxWidth().then(swipeReplyGesture { tried = true })
-                    .padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    UiGlyph(UiIcon.Bubble, colors.secondary, AndroidControlSize.inlineIcon)
-                    Text(if (tried) androidLabel("android.settings.swipeRecognized", "返信ジェスチャーを認識しました") else androidLabel("android.settings.swipeTry", "ここを左にスワイプして試す"),
-                        color = colors.secondary, fontSize = 14.sp)
-                }
-            }
+        for (entry in group.entries) key(entry.id) {
+            SettingsRow(entry, colors, open, toggle)
+        }
+    }
+}
+
+@Composable
+private fun ColumnScope.SettingsRow(
+    entry: SettingsEntry,
+    colors: AndroidColors,
+    open: (String) -> Unit,
+    toggle: (String, Boolean) -> Unit,
+) {
+    val action = when (entry) {
+        is SettingsEntry.Action -> {
+            TextAction(entry.title, colors, style = TextActionStyle.Destructive,
+                modifier = Modifier.align(Alignment.CenterHorizontally), icon = entry.icon) { open(entry.id) }
+            return
+        }
+        is SettingsEntry.Information -> Modifier
+        is SettingsEntry.Choice -> Modifier.selectable(entry.selected, role = Role.RadioButton) { open(entry.id) }
+        is SettingsEntry.Destination -> Modifier.clickable(role = Role.Button) { open(entry.id) }
+        is SettingsEntry.Toggle -> Modifier.toggleable(entry.enabled, role = Role.Switch) { toggle(entry.id, it) }
+    }
+    val detail = when (entry) {
+        is SettingsEntry.Choice -> entry.description
+        is SettingsEntry.Destination -> entry.value
+        is SettingsEntry.Toggle -> entry.description
+        else -> null
+    }
+    LabeledRow(entry.title, detail, colors, action) {
+        when (entry) {
+            is SettingsEntry.Action, is SettingsEntry.Information -> Unit
+            is SettingsEntry.Choice -> if (entry.selected) UiGlyph(UiIcon.Check, colors.foreground, iconSize = AndroidControlSize.inlineIcon)
+            is SettingsEntry.Destination -> UiGlyph(UiIcon.Next, colors.secondary, iconSize = AndroidControlSize.inlineIcon)
+            is SettingsEntry.Toggle -> SettingsSwitch(checked = entry.enabled, onCheckedChange = null)
+        }
+    }
+    if (entry is SettingsEntry.Toggle && entry.id == "swipe" && entry.enabled) {
+        var tried by rememberSaveable { mutableStateOf(false) }
+        Row(Modifier.fillMaxWidth().then(swipeReplyGesture { tried = true })
+            .padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            UiGlyph(UiIcon.Bubble, colors.secondary, AndroidControlSize.inlineIcon)
+            Text(if (tried) androidLabel("android.settings.swipeRecognized", "返信ジェスチャーを認識しました") else androidLabel("android.settings.swipeTry", "ここを左にスワイプして試す"),
+                color = colors.secondary, fontSize = 14.sp)
         }
     }
 }

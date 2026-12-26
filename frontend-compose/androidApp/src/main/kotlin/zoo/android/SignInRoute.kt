@@ -272,8 +272,9 @@ internal fun SignInRoute(
                             instanceColors = savedHomeDisplay?.instanceColors.orEmpty(),
                             mediaName = mediaName,
                         )
-                        startupHome?.posts.orEmpty()
-                            .map { mapper.entry(it, cachedChannels?.users.orEmpty()) }
+                        val rows = startupHome?.posts.orEmpty()
+                        val interactions = postInteractionIndex(rows)
+                        rows.map { mapper.entry(it, cachedChannels?.users.orEmpty(), parentDisplay = interactions::get) }
                             .distinctBy(TimelineItem::entryKey)
                     }
                 }
