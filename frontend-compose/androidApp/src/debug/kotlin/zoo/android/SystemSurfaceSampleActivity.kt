@@ -73,15 +73,15 @@ class SystemSurfaceSampleActivity : ComponentActivity() {
         } else {
             val manager = getSystemService(NotificationManager::class.java)
             manager.createNotificationChannel(NotificationChannel("sample", "画面検証", NotificationManager.IMPORTANCE_DEFAULT))
-            listOf("mention", "reaction").forEachIndexed { index, kind ->
-                val row = obj("actor_id" to "haru", "notification_type" to kind,
+            listOf("mention", "reply", "reaction", "dm", "channel_message").forEachIndexed { index, kind ->
+                val row = obj("created_at" to java.time.Instant.now().toString(), "actor_id" to "haru", "notification_type" to kind,
                     "display_data" to obj("actor" to obj("display_name" to "はる"), "channel" to obj("channel_name" to "開発"),
                         "message" to obj("content" to "明日の展示は10時からです。"),
                         "reactions" to JsonArray(listOf(obj("user_id" to "haru", "emoji" to "👏")))))
                 val body = notificationBody(row) { _, actor -> "${actor}さんがリアクションしました" }
-                manager.notify(7100 + index, Notification.Builder(this, "sample")
-                    .setSmallIcon(works.zli.zoo.R.drawable.ic_notification).setContentTitle("はる · 開発")
-                    .setContentText(body).setStyle(notificationStyle(row, body, "自分", null)).build())
+                manager.notify(7100 + index, messageNotification(this, "sample", row)
+                    .apply { if (kind == "reaction") reactionIcon(row, reactionKey(row)) }
+                    .setGroup("sample.$kind").setContentText(body).setStyle(notificationStyle(row, body, "自分", null)).build())
             }
         }
         finish()

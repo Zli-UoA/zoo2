@@ -1,6 +1,9 @@
 package zoo.android.ui
 
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
@@ -10,10 +13,15 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.unit.dp
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -31,6 +39,79 @@ class ConversationScrollTest {
 
     private val entries = (1..40).map { TimelineItem("e$it", "はる", "メッセージ $it", "12:00") }
     private val channel = AndroidScreen.Conversation("dev", "開発", "", entries, InputState())
+
+    @Test
+    fun typingWhileSearchingKeepsMatchingMentionsSelectableUntilTheRangeEnds() {
+        val resume = CountDownLatch(1)
+        val members = object : Set<String> by setOf("1", "2") {
+            @Volatile var paused = false
+            override fun contains(element: String): Boolean {
+                if (paused) check(resume.await(10, TimeUnit.SECONDS))
+                return true
+            }
+        }
+        val candidates = MentionCandidates(listOf(
+            zoo.obj("id" to "1", "user_name" to "alice"),
+            zoo.obj("id" to "2", "user_name" to "alex"),
+        ), members)
+        var draft by mutableStateOf(InputState(mentionCandidates = candidates))
+        var picked: String? = null
+        ui.setContent {
+            ConversationInput(draft, AndroidColors(false), textChanged = { draft = draft.copy(text = it) },
+                onSelection = { draft = draft.copy(selection = it) }, onTool = {}, onMention = { picked = it })
+        }
+        val field = ui.onNode(hasSetTextAction())
+        field.performTextInput("@al")
+        ui.waitUntil(5_000) { ui.onAllNodesWithText("@alex").fetchSemanticsNodes().isNotEmpty() }
+        try {
+            members.paused = true
+            field.performTextInput("i")
+            ui.onNodeWithText("@alice").assertIsDisplayed()
+            ui.onNodeWithText("@alex").assertDoesNotExist()
+            field.performKeyInput { pressKey(Key.Tab) }
+            ui.runOnIdle { assertEquals("alice", picked) }
+            field.performTextInput(" ")
+            ui.onNodeWithText("@alice").assertDoesNotExist()
+        } finally {
+            resume.countDown()
+        }
+    }
+
+    @Test
+    fun replacingAMentionDropsOldSuggestionsAndOffersOnlyCurrentMembers() {
+        val candidates = MentionCandidates(listOf(
+            zoo.obj("id" to "1", "user_name" to "alice"),
+            zoo.obj("id" to "2", "user_name" to "bob"),
+            zoo.obj("id" to "3", "user_name" to "bobby"),
+        ), setOf("1", "2"))
+        var draft by mutableStateOf(InputState(mentionCandidates = candidates))
+        var picked: String? = null
+        ui.setContent {
+            ConversationInput(draft, AndroidColors(false), textChanged = { draft = draft.copy(text = it) },
+                onSelection = { draft = draft.copy(selection = it) }, onTool = {}, onMention = { picked = it })
+        }
+        val field = ui.onNode(hasSetTextAction())
+        field.performTextInput("@ali")
+        ui.waitUntil(5_000) { ui.onAllNodesWithText("@alice").fetchSemanticsNodes().isNotEmpty() }
+        field.performTextReplacement("@bo")
+        ui.onNodeWithText("@alice").assertDoesNotExist()
+        ui.waitUntil(5_000) { ui.onAllNodesWithText("@bob").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText("@bobby").assertDoesNotExist()
+        ui.onNodeWithText("@bob").performClick()
+        ui.runOnIdle { assertEquals("bob", picked) }
+    }
+
+    @Test
+    fun firstPlacementReservesTheMeasuredHeaderHeight() {
+        val positions = mutableListOf<Float>()
+        ui.setContent {
+            CollapsingHeader(header = { Box(Modifier.fillMaxWidth().height(72.dp)) }) { height, _ ->
+                Box(Modifier.padding(top = height).onPlaced { positions += it.positionInRoot().y }.height(24.dp))
+            }
+        }
+        ui.waitForIdle()
+        assertEquals(with(ui.density) { 72.dp.toPx() }, positions.first())
+    }
 
     @Test
     fun firstHistoryPageWaitsForTheUnreadPositionBeforeShowingMessages() {

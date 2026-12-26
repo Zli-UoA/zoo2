@@ -146,7 +146,7 @@ fun linkedChannel(rows: List<Row>, channelId: String): LinkedChannel? =
             name = it.text("channel_name"),
             description = it.text("description"),
             isPrivate = it.flag("is_private"),
-            isDm = it.flag("is_dm"),
+            isDm = it.isDmChannel(),
             encrypted = it.flag("encrypted"),
         )
     }

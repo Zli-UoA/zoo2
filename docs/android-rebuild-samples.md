@@ -65,6 +65,7 @@
 | チャンネル内の投稿リンク | [ライト](images/android-design/rebuild/channel-link-light.png) | [ダーク](images/android-design/rebuild/channel-link-dark.png) |
 | チャンネルの連携カード・添付・メンション | [ライト](images/android-design/rebuild/channel-cards-attachments-mention-light.png) | [ダーク](images/android-design/rebuild/channel-cards-attachments-mention-dark.png) |
 | チャンネルのリアクションなし | [ライト](images/android-design/rebuild/channel-without-reactions-light.png) | [ダーク](images/android-design/rebuild/channel-without-reactions-dark.png) |
+| 投稿の削除確認（320×640dp） | [ライト](images/android-design/rebuild/delete-confirm-light.png) | [ダーク](images/android-design/rebuild/delete-confirm-dark.png) |
 | ファイルのダウンロード確認 | [ライト](images/android-design/rebuild/attachment-download-light.png) | [ダーク](images/android-design/rebuild/attachment-download-dark.png) |
 | チャンネル設定の保存エラー | [ライト](images/android-design/rebuild/channel-save-error-light.png) | [ダーク](images/android-design/rebuild/channel-save-error-dark.png) |
 | チャンネル添付の再試行 | [ライト](images/android-design/rebuild/chat-attachment-retry-light.png) | [ダーク](images/android-design/rebuild/chat-attachment-retry-dark.png) |

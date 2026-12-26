@@ -58,7 +58,6 @@ internal class ConnectedScreenState(
     private val phone: PhoneController,
     startupHome: SavedHome? = null,
     startupInstanceColors: Map<String, Int> = emptyMap(),
-    startupThemeTopics: List<ThemeTopic> = emptyList(),
     startupChannelDrafts: Map<String, InputState> = emptyMap(),
     startupSends: List<StartupAction.Send> = emptyList(),
     /** 起動画面で扱った、入力欄に戻した送信（null は使わない印）。 */
@@ -175,8 +174,7 @@ internal class ConnectedScreenState(
             attachments.addShare(files)?.let { return it }
         }
         fun append(original: String) = listOf(original, share.text).filter { it.isNotBlank() }.joinToString("\n")
-        // 共有先の下書きを開く。開いていた PDF は閉じる（前面に戻ったときに下書きを覆わないように。取得中なら取り消す）。
-        documentPreview = null
+        closePreviews()
         if (channelId == null) {
             postDraft = append(postDraft)
             postSelection = TextRange(postDraft.length)
@@ -287,10 +285,10 @@ internal class ConnectedScreenState(
     var inputMenu by mutableStateOf<InputTool?>(null)
     var memberToRemove by mutableStateOf<SelectionItem?>(null)
     /** サーバーで確定したピン留め。起動直後は端末の控えを入れ、取得・書き込みの応答で上書きする。 */
-    private var confirmedPins by mutableStateOf(ChannelPinState(emptyList(), 0))
+    private var confirmedPins by mutableStateOf(platform.startupPins ?: ChannelPinState(emptyList(), 0))
     /** 控えでなく、サーバーの応答を採用したか。採用前は、控えより古い版の応答でも採用する。 */
     private var pinsFromServer = false
-    private var pinCacheRead = false
+    private var pinCacheRead = platform.startupPins != null
     /** 応答待ちのピン留め・解除。応答を待たずに一覧へ反映する。 */
     private var pendingPins by mutableStateOf<List<PendingPin>>(emptyList())
     private var pinOperationSeq = 0L
@@ -299,7 +297,7 @@ internal class ConnectedScreenState(
     /** 控えの保存を直列にする。古い版の保存が、新しい版の保存を追い越して上書きしないようにする。 */
     private val pinCacheLock = Mutex()
     /** 端末の控えに保存できた最後の状態。保存に失敗した状態は入れない（次の採用で保存し直す）。 */
-    private var persistedPins: ChannelPinState? = null
+    private var persistedPins: ChannelPinState? = platform.startupPins
     private val pins: List<String> get() = pinsWithPending(confirmedPins.ids, pendingPins)
     private data class DmSelection(val members: Set<String>, val encrypted: Boolean)
     private val pendingDms = mutableStateMapOf<DmSelection, Row>()
@@ -387,8 +385,11 @@ internal class ConnectedScreenState(
             (previewSource as? DocumentSource.Decrypting)?.takeIf { it !== value }?.job?.cancel()
             previewSource = value
         }
-    /** 通知から別の画面へ移ったとき。開いていた PDF は移動先を覆わないよう閉じる（復号中なら取得も取り消す）。 */
-    fun openedFromNotification() {
+    fun openedFromNotification() = closePreviews()
+
+    /** 通知や共有先の画面を覆わないように、動画の再開と PDF の復号を止める。 */
+    private fun closePreviews() {
+        mediaPreview = null
         documentPreview = null
     }
     var confirmingEntry by mutableStateOf<AndroidUiAction.ActOnEntry?>(null)
@@ -841,7 +842,7 @@ internal class ConnectedScreenState(
             app.config.apiBaseUrl, app.config.userId, platform::time, platform::day, workspaceEmojiIndex, instanceColors,
             mediaName,
         )
-        val entry = mapper.entry(row, users, attachments, reactions, writable, allowPreview)
+        val entry = mapper.entry(row, users, attachments, reactions, writable, allowPreview, app.t("sync.user"))
         app.noteUnknownEmojis(row.nested("display_data").nested("emojis").keys)
         if (entry.postHeader == null) searchPreviewLinks.remember(row, entry.link.takeUnless { row.present("deleted_at") })
         return withLinkCard(entry)
@@ -1327,12 +1328,22 @@ internal class ConnectedScreenState(
         }
     }
 
-    fun input(key: String, canPost: Boolean, people: List<Row> = emptyList(), sensitiveChannel: Boolean = false): InputState {
+    fun input(
+        key: String, canPost: Boolean, candidates: MentionCandidates? = null, sensitiveChannel: Boolean = false,
+        notices: List<String> = emptyList(), typing: String? = null,
+    ): TimelineInput = object : TimelineInput {
+        override val expanded by derivedStateOf { draft(key).expanded }
+        override val lastSend by derivedStateOf { draft(key).lastSend }
+
+        override fun current() = composerState(key, canPost, sensitiveChannel).copy(
+            mentionCandidates = candidates, notices = notices, typing = typing,
+        )
+    }
+
+    private fun composerState(key: String, canPost: Boolean, sensitiveChannel: Boolean): InputState {
         val draft = draft(key)
         val files = channelFiles[key]
-        val mention = mentionRange(draft)
         return draft.copy(
-            mentions = zoo.completionOptions(mention, people, people.map { it.text("id") }.toSet()),
             canSend = canPost && !saving && (files == null || files.canSend(draft.text)),
             hasAttachments = files?.items?.isNotEmpty() == true,
             thumbnails = files?.items.orEmpty().mapNotNull { item -> item.bitmap?.let { item.file.text("id") to it } }.toMap(),
@@ -1347,12 +1358,6 @@ internal class ConnectedScreenState(
             },
             sensitiveLocked = sensitiveChannel && key !in encryptedFileKeys,
         )
-    }
-
-    private fun mentionRange(draft: InputState): zoo.CompletionRange? {
-        val selection = draft.selection
-        if (selection != null && !selection.collapsed) return null
-        return zoo.completionAt(draft.text, selection?.end ?: draft.text.length)?.takeIf { it.kind == "mention" }
     }
 
     private val pinCacheKey get() = channelPinCacheKey(app.config.apiBaseUrl, app.config.userId)
@@ -1420,56 +1425,11 @@ internal class ConnectedScreenState(
         }
     }
 
-    var themeTopics by mutableStateOf(startupThemeTopics)
-        private set
-
-    /** サーバーの応答を採用したか。採用後は、遅れて読み終えた控えで上書きしない。 */
-    private var themeTopicsFromServer = false
-    private var themeTopicCacheWrite: Job? = null
-    private val themeTopicCacheKey get() = themeTopicCacheKey(app.config.apiBaseUrl, app.config.userId)
-
-    /** 前回取得したテーマトピックを、取得を待たずに出す（Web の控えと同じ）。オフラインの起動でもフォルダに分ける。 */
-    suspend fun loadCachedThemeTopics() {
-        val cached = try {
-            platform.readCache(themeTopicCacheKey)
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            null
-        } ?: return
-        val topics = try { themeTopicsFrom(json.parseToJsonElement(cached)) } catch (_: Exception) { null } ?: return
-        if (!themeTopicsFromServer) themeTopics = topics
-    }
+    private val transientTopics = mutableStateOf<TopicRegistry?>(null)
+    val themeTopics get() = platform.folders.registry.value?.topics ?: transientTopics.value?.topics.orEmpty()
 
     suspend fun observeThemeTopics(reconnects: StateFlow<Long>) {
-        reconnects.collectLatest { refreshThemeTopics() }
-    }
-
-    private suspend fun refreshThemeTopics() {
-        val topics = try {
-            themeTopicsFrom(app.api.request("/api/workspace/theme-topics")) ?: return
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            // A failed registry refresh must not hide joined channels or their last known folders.
-            return
-        }
-        val changed = !themeTopicsFromServer || topics != themeTopics
-        themeTopicsFromServer = true
-        themeTopics = topics
-        if (!changed) return
-        // 控えの書き込みは取得と切り離し、再接続による次の取得を待たせない。書き込みは届いた順に行う。
-        val previous = themeTopicCacheWrite
-        themeTopicCacheWrite = app.scope.launch {
-            previous?.join()
-            try {
-                platform.writeCache(themeTopicCacheKey, encodeThemeTopics(topics))
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                // Keep the registry for this session if the disk cache is unavailable.
-            }
-        }
+        reconnects.collectLatest { platform.folders.registry.refresh(app.api, transientTopics) }
     }
 
     /** `refreshList` が false のときは、参加中スレッドの一覧を読み直さない（続く操作のあとに 1 回だけ読み直す）。 */
@@ -1540,6 +1500,7 @@ internal class ConnectedScreenState(
                     canViewSearchChannel(it, channelId in memberChannels, guest)
                 } ?: return@mapNotNull null
                 val file = isGlobalSearchFile(row, search.type)
+                val dm = channel.isDmChannel() || row.isDmChannel()
                 val searchAuthor = row.nested("author")
                 val user = users[row.text("user_id")] ?: searchAuthor
                 val link = if (file || row.text("kind") == "note") null else {
@@ -1555,11 +1516,11 @@ internal class ConnectedScreenState(
                 val emoji = if (file) emptyMap() else displayEmoji(row, row, body, isPost = false)
                 SearchResultItem(
                     key = globalSearchKey(row, search.type),
-                    author = author(user).ifBlank { row.text("user_id") },
+                    author = user.dmUserName() ?: searchAuthor.dmUserName() ?: app.t("sync.user"),
                     body = body,
                     time = listOf(day, platform.time(createdAt)).filter { it.isNotBlank() }.joinToString(" "),
-                    destination = searchDestination(row, channel, users, members),
-                    dm = isDm(row, channel),
+                    destination = if (dm) dmTitle(channel, users, members) else row.text("channel_name"),
+                    dm = dm,
                     inThread = row.text("parent_id").isNotEmpty(),
                     file = file,
                     fileSize = if (file) attachmentSize(row.text("file_size")) else null,
@@ -1591,6 +1552,12 @@ internal class ConnectedScreenState(
         val guest = isSearchGuest(app.repo.users.rows.value.firstOrNull { it.text("id") == app.config.userId })
         return app.repo.channels.rows.value.firstOrNull { it.text("id") == id }
             ?.takeIf { canViewSearchChannel(it, id in members, guest) }
+    }
+
+    fun dismissDeniedVideo(selection: TimelineMediaSelection) {
+        if (mediaPreview !== selection) return
+        mediaPreview = null
+        platform.toast(app.t("android.media.video") + " — " + app.t("android.media.previewFailed"))
     }
 
     fun canKeepMediaPreview(selection: TimelineMediaSelection): Boolean {
@@ -1650,7 +1617,7 @@ internal class ConnectedScreenState(
                 )
             }
         val reachable = visibleChannels(channels)
-            .filter { !it.flag("is_dm") && !it.flag("encrypted") }
+            .filter { !it.isDmChannel() && !it.flag("encrypted") }
             .map {
                 SearchFilterOption(it.text("id"), it.text("channel_name"),
                     mark = if (it.flag("is_private")) SearchFilterMark.PrivateChannel else SearchFilterMark.Channel)
@@ -1660,15 +1627,13 @@ internal class ConnectedScreenState(
             searchPeriodOf(filters, today), filters.after, filters.before?.let { shiftSearchDay(it, -1) }, today)
     }
 
-    private fun isDm(row: Row, channel: Row?) = row.flag("is_dm") || channel?.flag("is_dm") == true
-
-    /** The channel name (the row shows `#` as an icon); for DMs the other members, as in the channel list. */
-    private fun searchDestination(row: Row, channel: Row?, users: Map<String, Row>, members: List<Row>): String {
-        if (!isDm(row, channel)) return row.text("channel_name")
-        val id = row.text("channel_id")
-        val peers = members.filter { it.text("channel_id") == id && it.text("user_id") != app.config.userId }
-            .mapNotNull { users[it.text("user_id")]?.let(::author)?.ifBlank { null } }
-        return peers.joinToString(", ").ifBlank { channel?.text("channel_name") ?: row.text("channel_name") }
+    fun dmTitle(channel: Row, users: Map<String, Row>, members: List<Row>): String {
+        val name = channel.text("channel_name")
+        val id = channel.text("id")
+        return dmDisplay(name, app.config.userId, users, app.env.locale, { app.t(it) }) {
+            pendingDms.entries.firstOrNull { it.value.text("id") == id }?.key?.members
+                ?: members.filter { it.text("channel_id") == id }.map { it.text("user_id") }
+        }.title
     }
 
     fun canEditMembers(channel: Row): Boolean = !channel.flag("is_dm") &&
@@ -1998,7 +1963,7 @@ internal class ConnectedScreenState(
             }
             is AndroidUiAction.Mention -> {
                 val draft = draft(draftKey)
-                mentionRange(draft)?.let { range ->
+                draft.mentionRange()?.let { range ->
                     val (text, caret) = zoo.insertCompletion(draft.text, range, action.name)
                     putDraft(draftKey, draft.copy(text = text, selection = TextRange(caret)))
                 }
@@ -2188,7 +2153,7 @@ internal class ConnectedScreenState(
                 action.id.startsWith("call-denoise:") -> action.id.substringAfter(':')
                     .takeIf { it in CallAudioProcessing.DENOISE_MODES }
                     ?.let { phone.updateAudioProcessing(phone.audioProcessing.copy(denoise = it)) }
-                action.id == "rename" && channel != null -> {
+                action.id == "rename" && channel != null && !channel.isDmChannel() -> {
                     channelSaveError = null
                     channelName = channel.text("channel_name")
                     channelDescription = channel.text("description")
@@ -2298,7 +2263,7 @@ internal class ConnectedScreenState(
             is AndroidUiAction.CancelCallInvite -> phone.cancelChannelInvite(action.id)
             AndroidUiAction.StartCall -> if (channel != null && !channel.present("archive_at") && app.env.online) {
                 val name = channel.text("channel_name")
-                if (channel.flag("is_dm")) phone.callDm(channelId, callPeerName.orEmpty().ifBlank { name }, callPeerId)
+                if (channel.isDmChannel()) phone.callDm(channelId, callPeerName.orEmpty().ifBlank { app.t("dms.untitled") }, callPeerId)
                 else phone.callChannel(channelId, name)
             }
             AndroidUiAction.SignIn, AndroidUiAction.Back -> Unit
@@ -3082,7 +3047,7 @@ internal fun homePostChannels(
     val joined = memberships.filter { it.text("user_id") == userId }.mapTo(mutableSetOf()) { it.text("channel_id") }
     return channels.asSequence()
         .filter {
-            it.text("id") in joined && !it.flag("is_private") && !it.flag("is_dm") &&
+            it.text("id") in joined && !it.flag("is_private") && !it.isDmChannel() &&
                 !it.present("archive_at") && !it.present("deleted_at") &&
                 (it.text("posting_policy") != "managers" || canManage(it, userId, isAdmin))
         }

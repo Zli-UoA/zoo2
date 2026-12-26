@@ -1,11 +1,16 @@
 package zoo.android
 
+import io.ktor.client.HttpClient
+import io.ktor.client.plugins.HttpTimeout
 import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.net.Proxy
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlinx.coroutines.runBlocking
+import okhttp3.Call
 import okhttp3.Dns
+import okhttp3.EventListener
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.tls.HandshakeCertificates
@@ -14,9 +19,9 @@ import zoo.text
 
 class OidcDiscoveryTest {
     @Test
-    fun retriesASecondAddressBeforeLaunchingTheBrowser() = runBlocking {
+    fun discoveryUsesIpv4AfterIpv6RefusesTheConnection() = runBlocking {
         val address = InetAddress.getByName("127.0.0.1")
-        val unavailable = InetAddress.getByName("127.0.0.2")
+        val unavailable = InetAddress.getByName("::1")
         val certificate = HeldCertificate.Builder()
             .commonName("localhost").addSubjectAlternativeName("localhost").build()
         val serverTls = HandshakeCertificates.Builder().heldCertificate(certificate).build()
@@ -27,22 +32,29 @@ class OidcDiscoveryTest {
             val issuer = "https://localhost:${server.port}"
             server.enqueue(MockResponse().setBody("""{"issuer":"$issuer"}"""))
 
-            var addresses = listOf(unavailable, address)
-            val routes = OidcNetworkRoutes(object : Dns {
-                override fun lookup(hostname: String) = addresses
-            })
-            val discovery = readOidcDiscovery(issuer) {
+            val attempts = java.util.concurrent.CopyOnWriteArrayList<InetAddress>()
+            val engine = SessionHttpEngine {
                 proxy(Proxy.NO_PROXY)
-                dns(routes)
-                eventListener(routes.discoveryEvents)
+                dns(object : Dns {
+                    override fun lookup(hostname: String) = listOf(unavailable, address)
+                })
+                eventListener(object : EventListener() {
+                    override fun connectStart(call: Call, inetSocketAddress: InetSocketAddress, proxy: Proxy) {
+                        attempts.add(inetSocketAddress.address)
+                    }
+                })
                 sslSocketFactory(clientTls.sslSocketFactory(), clientTls.trustManager)
             }
-            assertEquals(issuer, discovery.text("issuer"))
-            assertEquals("/.well-known/openid-configuration", server.takeRequest().path)
-            assertEquals(listOf(address, unavailable), routes.lookup("localhost"))
-            assertEquals(listOf(unavailable, address), routes.lookup("other.example"))
-            addresses = listOf(unavailable)
-            assertEquals(addresses, routes.lookup("localhost"))
+            try {
+                HttpClient(engine) { install(HttpTimeout) }.use { http ->
+                    assertEquals(issuer, readOidcDiscovery(http, issuer).text("issuer"))
+                }
+                assertEquals(listOf(unavailable, address), attempts)
+                assertEquals(1, server.requestCount)
+                assertEquals("/.well-known/openid-configuration", server.takeRequest().path)
+            } finally {
+                engine.close()
+            }
         }
     }
 }

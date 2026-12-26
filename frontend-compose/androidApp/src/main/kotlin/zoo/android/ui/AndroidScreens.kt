@@ -3,6 +3,7 @@ package zoo.android.ui
 
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.core.updateTransition
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
@@ -15,7 +16,6 @@ import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -244,7 +244,7 @@ internal sealed interface AndroidScreen {
     data class Settings(val groups: List<SettingsGroup>) : AndroidScreen
     data class Conversation(
         val id: String, val name: String, val description: String,
-        val entries: List<TimelineItem>, val input: InputState, val canCall: Boolean = false,
+        val entries: List<TimelineItem>, val input: TimelineInput, val canCall: Boolean = false,
         /** 暗号化 DM。名前は省略されうるので、印は名前とは別に出す。 */
         val lockedTitle: Boolean = false,
         val focusMessage: String? = null,
@@ -269,7 +269,7 @@ internal sealed interface AndroidScreen {
         val onReadThrough: ((String?) -> Unit)? = null,
     ) : AndroidScreen
     data class Thread(
-        val channelName: String, val root: TimelineItem, val replies: List<TimelineItem>, val input: InputState,
+        val channelName: String, val root: TimelineItem, val replies: List<TimelineItem>, val input: TimelineInput,
         val focusMessage: String? = null,
         /** Changes on each request to show [focusMessage] (a search result opened again), unlike the id. */
         val focusRequest: String? = focusMessage,
@@ -477,7 +477,7 @@ internal fun AndroidScreens(
     interaction: AndroidInteractionSettings = AndroidInteractionSettings(),
     remoteAudioLevel: () -> Float = { 0f },
     loadNotificationAvatar: suspend (String) -> ImageBitmap? = { null },
-    loadNotificationReactions: suspend (InboxReactionContext) -> List<InboxReactionEmoji> = { emptyList() },
+    loadNotificationReactions: (InboxReactionContext) -> Unit = {},
     pageState: SaveableStateHolder = rememberSaveableStateHolder(),
     /** 幅の広い画面で、会話の横に並べるチャンネル一覧。 */
     sidebar: AndroidScreen.Channels? = null,
@@ -531,22 +531,38 @@ internal fun AndroidScreens(
                     showLoadingDetail && visibleScreen.routeKey() == waitingRoute, homeScroll, homeHeader, photo, sidebar)
             }
         }
-        if (interaction.reducedMotion) render(screen) else AnimatedContent(
-            targetState = screen,
+        if (interaction.reducedMotion) {
+            render(screen)
+            return@CompositionLocalProvider
+        }
+        val transition = updateTransition(screen, label = "Android screen")
+        // 中断時の currentState は開きかけの画面を指すため、直近の遷移完了時の画面を覚えておく。
+        var settledRoute by remember { mutableStateOf(screen.routeKey()) }
+        if (!transition.isRunning && transition.currentState == transition.targetState) {
+            SideEffect { settledRoute = screen.routeKey() }
+        }
+        transition.AnimatedContent(
             contentKey = { it.routeKey() },
             transitionSpec = {
                 val direction = if (layoutDirection == androidx.compose.ui.unit.LayoutDirection.Ltr) 1 else -1
                 val opening = targetState.isDetailOf(initialState)
                 val closing = initialState.isDetailOf(targetState)
                 val tabs = initialState.isTopLevel() && targetState.isTopLevel() && initialState::class != targetState::class
+                // 下の画面は不透明なまま残し、上に重ねる画面だけを動かす。
+                // 両方を同時に薄くすると、途中でウィンドウの背景が透ける。
                 when {
-                    opening -> (fadeIn(tween(160)) + slideInHorizontally(tween(200)) { direction * it / 7 }) togetherWith fadeOut(tween(100))
-                    closing -> fadeIn(tween(160)) togetherWith (fadeOut(tween(140)) + slideOutHorizontally(tween(180)) { direction * it / 7 })
-                    tabs -> fadeIn(tween(110)) togetherWith fadeOut(tween(90))
+                    // 遷移の途中で戻ると、元の画面が下に残っている。手前の画面だけを消す。
+                    settledRoute == targetState.routeKey() && initialState.routeKey() != settledRoute ->
+                        EnterTransition.None togetherWith fadeOut(tween(90))
+                    opening || closing -> {
+                        val sign = if (opening) direction else -direction
+                        val slide = slideInHorizontally(tween(if (opening) 200 else 180)) { sign * it / 7 }
+                        (fadeIn(tween(160)) + slide) togetherWith ExitTransition.KeepUntilTransitionsFinished
+                    }
+                    tabs -> fadeIn(tween(110)) togetherWith ExitTransition.KeepUntilTransitionsFinished
                     else -> EnterTransition.None togetherWith ExitTransition.None
                 }
             },
-            label = "Android screen",
         ) { render(it) }
     }
 }
@@ -588,7 +604,7 @@ private fun RenderAndroidScreen(
     interaction: AndroidInteractionSettings,
     remoteAudioLevel: () -> Float,
     loadNotificationAvatar: suspend (String) -> ImageBitmap?,
-    loadNotificationReactions: suspend (InboxReactionContext) -> List<InboxReactionEmoji>,
+    loadNotificationReactions: (InboxReactionContext) -> Unit,
     showLoadingDetail: Boolean,
     homeScroll: Pair<String, LazyListState>?,
     homeHeader: CollapsingHeaderState?,
@@ -1411,7 +1427,7 @@ private fun TimelinePageTrigger(
 @Composable
 internal fun ColumnScope.TimelineWithInput(
     entries: List<TimelineItem>,
-    input: InputState,
+    input: TimelineInput,
     colors: AndroidColors,
     dispatch: (AndroidUiAction) -> Unit,
     swipeReply: Boolean = false,

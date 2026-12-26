@@ -26,7 +26,8 @@ internal fun avatarInitial(name: String): String {
 @Composable
 internal fun UserAvatar(name: String, image: ImageBitmap?, modifier: Modifier, background: Color, ink: Color,
     initialSize: TextUnit, weight: FontWeight = AndroidWeights.body) {
-    Box(modifier.clip(CircleShape).background(background), contentAlignment = Alignment.Center) {
+    val surface = modifier.clip(CircleShape).background(background)
+    Box(if (image == null) surface.sheetControlBorder(CircleShape) else surface, contentAlignment = Alignment.Center) {
         if (image != null) Image(image, null, Modifier.matchParentSize(), contentScale = ContentScale.Crop)
         else {
             val initial = remember(name) { avatarInitial(name) }

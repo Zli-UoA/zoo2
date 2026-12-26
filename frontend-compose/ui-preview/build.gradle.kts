@@ -42,7 +42,8 @@ val prepareRobolectricSdk by tasks.registering(Sync::class) {
 }
 
 tasks.withType<Test>().configureEach {
-    // Capture tests write PNGs outside Gradle's standard test outputs.
+    // Missing captures must invalidate the local up-to-date check as well.
+    if (name == "testDebugUnitTest") outputs.dir(layout.buildDirectory.dir("reports/android-ui"))
     outputs.doNotCacheIf("CI uploads UI captures written by the tests") { true }
     dependsOn(prepareRobolectricSdk)
     inputs.dir(robolectricSdkDirectory).withPathSensitivity(PathSensitivity.RELATIVE)

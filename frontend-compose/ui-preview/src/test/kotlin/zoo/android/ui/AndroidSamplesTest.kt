@@ -3,7 +3,9 @@ package zoo.android.ui
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
+import android.view.MotionEvent
 import android.view.View
+import androidx.activity.ComponentDialog
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -15,8 +17,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.text.TextLayoutResult
@@ -33,6 +37,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import zoo.phone.CallPeerStats
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
@@ -44,6 +49,38 @@ import zoo.GlobalSearchType
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class AndroidSamplesTest {
     @get:Rule val ui = createAndroidComposeRule<ComponentActivity>()
+
+    @Test
+    fun onlyVisibleMissingBadgesRequestContextAndSyncedChangesReplaceThem() {
+        val ready = InboxItem("notice", listOf(InboxActor("alice", "Alice")), "リアクション", null,
+            "12:00", false, reactions = listOf(InboxReactionEmoji("🎉")))
+        var item by mutableStateOf(ready)
+        var foreground by mutableStateOf(true)
+        val requests = mutableListOf<String>()
+        ui.setContent {
+            AndroidScreens(AndroidScreen.Notifications(listOf(item)), dark = false, foreground = foreground,
+                dispatch = {}, loadNotificationReactions = { requests.add(it.id) }, photo = { _, _ -> })
+        }
+        ui.onNodeWithText("🎉").assertIsDisplayed()
+        ui.runOnIdle {
+            assertEquals(emptyList<String>(), requests)
+            foreground = false
+            item = ready.copy(reactions = emptyList(), reactionContext = InboxReactionContext("notice", "alice", zoo.obj()))
+        }
+        ui.onNodeWithText("🎉").assertDoesNotExist()
+        ui.runOnIdle {
+            assertEquals(emptyList<String>(), requests)
+            foreground = true
+        }
+        ui.runOnIdle {
+            assertEquals(listOf("notice"), requests)
+            item = ready.copy(reactions = listOf(InboxReactionEmoji("⭐")))
+        }
+        ui.onNodeWithText("⭐").assertIsDisplayed()
+        ui.runOnIdle { item = ready.copy(reactions = emptyList()) }
+        ui.onNodeWithText("⭐").assertDoesNotExist()
+        ui.runOnIdle { assertEquals(listOf("notice"), requests) }
+    }
 
     @Test
     fun startupWithoutSavedLoginShowsConnectionSetupWithoutTabs() {
@@ -805,7 +842,7 @@ class AndroidSamplesTest {
         ui.onNodeWithTag("search-filter-type").performClick()
         ui.onNode(hasText("すべて") and isSelected()).assertExists()
         captureMenu("search-type-menu")
-        ui.onNodeWithText("メッセージ").performClick()
+        ui.onNodeWithText("メッセージ").assertIsNotSelected().assertHeightIsAtLeast(48.dp).performClick()
         ui.onNodeWithText("メッセージ").assertDoesNotExist()
         ui.onNodeWithText("みずき", useUnmergedTree = true).performClick()
         ui.onNodeWithTag("global-search-results").performScrollToNode(hasText("さらに古い結果を検索"))
@@ -1031,6 +1068,108 @@ class AndroidSamplesTest {
     }
 
     @Test
+    fun captureImageViewerActions() {
+        val bitmap = Bitmap.createBitmap(720, 480, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(0xff7fa7cc.toInt())
+            val canvas = Canvas(this)
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+            paint.color = 0xffffdf88.toInt()
+            canvas.drawCircle(500f, 160f, 68f, paint)
+            paint.color = 0xff315873.toInt()
+            canvas.drawOval(-160f, 260f, 880f, 840f, paint)
+        }.asImageBitmap()
+        val item = TimelineMedia("sunset", "夕景", TimelineMediaKind.Image, url = "https://example.org/sunset.png")
+        val exports = mutableListOf<Pair<TimelineMedia, ImageExport>>()
+        ui.setContent {
+            CompositionLocalProvider(LocalTimelineImage provides { bitmap }) {
+                TimelineImagePages(TimelineMediaSelection(listOf(item), 0),
+                    export = { image, action -> exports.add(image to action) }) {}
+            }
+        }
+        ui.onNodeWithContentDescription("夕景").assertIsDisplayed()
+        capture("timeline-image-viewer")
+        for (label in listOf("保存", "共有")) {
+            ui.onNodeWithContentDescription(label).assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp).performClick()
+        }
+        ui.runOnIdle { assertEquals(listOf(item to ImageExport.Save, item to ImageExport.Share), exports) }
+    }
+
+    @Test
+    @Config(qualifiers = "ja-rJP-w320dp-h640dp-xhdpi")
+    fun deleteRequiresConfirmationAndCannotRepeatWhileSending() {
+        var dark by mutableStateOf(false)
+        var sending by mutableStateOf(false)
+        val actions = mutableListOf<String>()
+        ui.setContent {
+            val colors = AndroidColors(dark)
+            val body = "展示の案内を共有します。"
+            AndroidScreens(AndroidScreen.Home(listOf(TimelineItem("exhibit", "はる", body, "12:05"))),
+                dark, foreground = true, dispatch = {}, language = "ja") { _, _ -> }
+            DeleteEntryDialog(colors, body, if (sending) EntryOperationStatus.Sending else null,
+                cancel = { actions += "cancel" },
+                delete = { actions += "delete"; sending = true })
+        }
+        for (night in listOf(false, true)) {
+            ui.runOnIdle { dark = night }
+            ui.onNodeWithText("削除").assertIsDisplayed().assertHeightIsAtLeast(48.dp)
+            capture("delete-confirm-${if (night) "dark" else "light"}", centeredDialog = true)
+        }
+        ui.onNodeWithText("キャンセル").performClick()
+        ui.runOnIdle { assertEquals(listOf("cancel"), actions) }
+        ui.onNodeWithText("削除").performClick()
+        ui.onNodeWithText("削除").assertIsNotEnabled()
+        ui.onNodeWithText("キャンセル").assertIsNotEnabled()
+        ui.runOnIdle { assertEquals(listOf("cancel", "delete"), actions) }
+    }
+
+    @Test
+    fun backAndOutsideTapCancelDeletionExceptWhileSending() {
+        var status by mutableStateOf<EntryOperationStatus?>(null)
+        val actions = mutableListOf<String>()
+        ui.setContent {
+            DeleteEntryDialog(AndroidColors(false), "展示の案内", status,
+                cancel = { actions += "cancel" }, delete = { actions += "delete" })
+        }
+        fun dismissBothWays() = ui.runOnIdle {
+            val dialog = ShadowDialog.getLatestDialog() as ComponentDialog
+            dialog.onBackPressedDispatcher.onBackPressed()
+            for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+                val outside = MotionEvent.obtain(0, 0, action, -100f, -100f, 0)
+                try { dialog.dispatchTouchEvent(outside) } finally { outside.recycle() }
+            }
+        }
+        dismissBothWays()
+        ui.runOnIdle {
+            assertEquals(listOf("cancel", "cancel"), actions)
+            status = EntryOperationStatus.Sending
+        }
+        dismissBothWays()
+        ui.runOnIdle { assertEquals(listOf("cancel", "cancel"), actions) }
+    }
+
+    @Test
+    @Config(qualifiers = "ja-rJP-w600dp-h320dp-xhdpi")
+    fun largeTextInShortWindowKeepsInputAndSaveReachable() {
+        var name by mutableStateOf("")
+        var saved: String? = null
+        RuntimeEnvironment.setFontScale(1.8f)
+        ui.setContent {
+            val colors = AndroidColors(true)
+            ZooDialog(colors, onDismissRequest = {}, title = { Text("端末名を変更") },
+                text = {
+                    assertEquals(1.8f, LocalDensity.current.fontScale, 0.001f)
+                    LabeledField("端末名", name, colors) { name = it }
+                },
+                dismissButton = { DialogAction("キャンセル", UiIcon.Close) {} },
+                confirmButton = { DialogAction("保存", UiIcon.Save, enabled = name.isNotBlank()) { saved = name } })
+        }
+        ui.onNodeWithText("保存").assertIsNotEnabled()
+        ui.onNode(hasSetTextAction()).performScrollTo().performTextInput("図書館")
+        ui.onNodeWithText("保存").performScrollTo().assertIsDisplayed().performClick()
+        ui.runOnIdle { assertEquals("図書館", saved) }
+    }
+
+    @Test
     fun captureDownloadConfirmation() {
         var dark by mutableStateOf(false)
         var cancelled = false
@@ -1159,10 +1298,25 @@ class AndroidSamplesTest {
                 capture("motion-" + frame.toString().padStart(2, '0'))
             }
             ui.runOnIdle { reduced = true; screen = detail }
+            // 時計を止めたまま、前のアニメーションが終了済みでも状態変更の通知を処理する。
+            ui.waitForIdle()
             ui.mainClock.advanceTimeBy(32)
             ui.onNodeWithText("ダーク").assertIsDisplayed()
             ui.onNodeWithText("外観").assertDoesNotExist()
         } finally { ui.mainClock.autoAdvance = true }
+    }
+
+    @Test
+    fun sheetControlOutlineContrastsWithBothSidesInEachTheme() {
+        for (dark in listOf(false, true)) {
+            val colors = AndroidColors(dark)
+            val edge = colors.sheetControlBoundary.luminance()
+            for (surface in listOf(colors.sheetSurface, colors.inputSurface, colors.quietSurface, colors.background)) {
+                val fill = surface.luminance()
+                val contrast = (maxOf(edge, fill) + 0.05f) / (minOf(edge, fill) + 0.05f)
+                check(contrast >= 3f) { "dark=$dark surface=$surface contrast=$contrast" }
+            }
+        }
     }
 
     @Test
@@ -1194,6 +1348,9 @@ class AndroidSamplesTest {
         ui.onNodeWithText("再試行").assertDoesNotExist()
         ui.onNodeWithText("開発").assertExists()
         ui.onNodeWithText("#お知らせ").assertExists()
+        capture("forward-confirmation-dark", bottomDialog = true)
+        ui.runOnIdle { dark = false }
+        capture("forward-confirmation-light", bottomDialog = true)
         ui.onNodeWithText("転送する").assertIsEnabled().performClick()
         ui.runOnIdle { assertEquals("確認をお願いします", submitted) }
     }

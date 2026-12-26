@@ -70,15 +70,24 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import zoo.ComposerFormat
 import zoo.applyComposerFormat
 import zoo.codePointCount
 
-internal data class InputState(val text: String = "", val expanded: Boolean = false, val canSend: Boolean = true, val hasAttachments: Boolean = false, val mentions: List<zoo.CompletionOption> = emptyList(),
+/** 一覧は全画面表示と送信だけを監視し、本文と選択範囲は入力欄で読む。 */
+internal interface TimelineInput {
+    val expanded: Boolean
+    val lastSend: String?
+    fun current(): InputState
+}
+
+internal data class InputState(val text: String = "", override val expanded: Boolean = false, val canSend: Boolean = true, val hasAttachments: Boolean = false, val mentionCandidates: MentionCandidates? = null,
     val selection: TextRange? = null, val files: List<Pair<String, String>> = emptyList(), val live: Boolean = false, val focusRequest: Int = 0,
     /** 暗号化チャンネルの送信画面の表示（増えた配布先と、鍵を配れない相手。#565）。何もなければ空。 */
     val notices: List<String> = emptyList(),
-    val lastSend: String? = null,
+    override val lastSend: String? = null,
     /** 「○○が入力中…」。誰も入力していなければ null。 */
     val typing: String? = null,
     /** センシティブにした添付の ID。添付ごとに指定できない場面（暗号化チャンネルなど）では null。 */
@@ -88,7 +97,35 @@ internal data class InputState(val text: String = "", val expanded: Boolean = fa
     val thumbnails: Map<String, androidx.compose.ui.graphics.ImageBitmap> = emptyMap(),
     val failedFiles: Set<String> = emptySet(),
     val characterLimit: Int = 40_000,
-)
+) : TimelineInput {
+    override fun current() = this
+}
+
+internal class MentionCandidates(val users: List<zoo.Row>, val memberIds: Set<String>)
+
+internal fun InputState.mentionRange(): zoo.CompletionRange? {
+    if (selection?.collapsed == false || '@' !in text) return null
+    return zoo.completionAt(text, selection?.end ?: text.length)?.takeIf { it.kind == "mention" }
+}
+
+// 入力が変わっても実行中の同期処理はすぐに止まらないため、候補の走査は一度に一つに限る。
+private val mentionSearchDispatcher = Dispatchers.Default.limitedParallelism(1)
+
+@Composable
+private fun mentionOptions(state: InputState): List<zoo.CompletionOption> {
+    val candidates = state.mentionCandidates ?: return emptyList()
+    val range = remember(state.text, state.selection) { state.mentionRange() } ?: return emptyList()
+    // 参加者が変わったら候補を破棄する。検索中は直前の最大 8 件から今の入力に合う候補を選べるようにする。
+    return key(candidates) {
+        val options by produceState(emptyList<zoo.CompletionOption>(), range.query) {
+            value = withContext(mentionSearchDispatcher) {
+                zoo.completionOptions(range, candidates.users, candidates.memberIds)
+            }
+        }
+        remember(options, range.query) { zoo.filterMentionOptions(options, range.query) }
+    }
+}
+
 internal enum class InputTool { Attach, Emoji, Send, Expand }
 
 /** 書式ツールバーの開閉。端末に保存する所有者（MainActivity）から渡す。無ければ画面内だけで持つ。 */
@@ -108,7 +145,7 @@ private fun ComposerFormat.icon() = when (this) {
 
 @Composable
 internal fun ConversationInput(
-    state: InputState,
+    input: TimelineInput,
     colors: AndroidColors,
     textChanged: (String) -> Unit,
     onTool: (InputTool) -> Unit,
@@ -122,6 +159,7 @@ internal fun ConversationInput(
     canResize: Boolean = true,
     onResizeChanged: (Boolean) -> Unit = {},
 ) {
+    val state = input.current()
     var fieldValue by remember { mutableStateOf(TextFieldValue(state.text, state.selection ?: TextRange(state.text.length))) }
     val value = if (fieldValue.text == state.text && (state.selection == null || fieldValue.selection == state.selection)) {
         fieldValue
@@ -133,7 +171,7 @@ internal fun ConversationInput(
     var focused by remember { mutableStateOf(false) }
     var dismissed by remember(state.text, state.selection) { mutableStateOf(false) }
     var selectedOption by remember(state.text, state.selection) { mutableIntStateOf(0) }
-    val options = state.mentions.takeIf { focused && !dismissed && value.composition == null }.orEmpty()
+    val options = if (focused && !dismissed && value.composition == null) mentionOptions(state) else emptyList()
     val activeOption = selectedOption.coerceAtMost(options.lastIndex.coerceAtLeast(0))
     var suggestionsVisible by remember { mutableStateOf(false) }
     val full = state.expanded

@@ -178,6 +178,7 @@ pub struct NotificationPayload {
 
 #[derive(Clone)]
 struct AndroidPreview {
+    reaction: Option<String>,
     actor: String,
     channel: String,
     avatar_url: Option<String>,
@@ -398,6 +399,14 @@ pub async fn payload_json(
 
 /// Run only after commit. Delivery errors must never roll back a message or expose endpoint URLs.
 pub async fn dispatch_db(db: toasty::Db, notifications: Vec<Notification>) {
+    dispatch_with_reaction(db, notifications, None).await;
+}
+
+pub async fn dispatch_with_reaction(
+    db: toasty::Db,
+    notifications: Vec<Notification>,
+    reaction: Option<String>,
+) {
     if notifications.is_empty() {
         return;
     }
@@ -406,13 +415,17 @@ pub async fn dispatch_db(db: toasty::Db, notifications: Vec<Notification>) {
     }
     crate::apns::dispatch(db.clone(), notifications.clone());
     tokio::spawn(async move {
-        if deliver(db, notifications).await.is_err() {
+        if deliver(db, notifications, reaction).await.is_err() {
             tracing::warn!("Web Push delivery failed");
         }
     });
 }
 
-async fn deliver(mut db: toasty::Db, notifications: Vec<Notification>) -> anyhow::Result<()> {
+async fn deliver(
+    mut db: toasty::Db,
+    notifications: Vec<Notification>,
+    reaction: Option<String>,
+) -> anyhow::Result<()> {
     let config = PushConfig::from_env()?;
     let android = fcm::FcmConfig::from_env()?;
     if config.is_none() && android.is_none() {
@@ -425,7 +438,12 @@ async fn deliver(mut db: toasty::Db, notifications: Vec<Notification>) -> anyhow
         };
         if android.is_some() && notification.message_id.is_some() {
             match android_preview(&mut db, &notification).await {
-                Ok(preview) => payload.android_preview = preview,
+                Ok(mut preview) => {
+                    if let Some(p) = preview.as_mut() {
+                        p.reaction.clone_from(&reaction);
+                    }
+                    payload.android_preview = preview;
+                }
                 Err(_) => tracing::warn!("Android push preview unavailable"),
             }
         }
@@ -469,6 +487,7 @@ async fn android_preview(
         &[notice.message_id.as_deref().unwrap_or_default(), &notice.actor_id, &notice.notification_type],
     ).await?.into_iter().next();
     Ok(row.map(|row| AndroidPreview {
+        reaction: None,
         actor: row["actor"]
             .as_str()
             .unwrap_or_default()
@@ -592,10 +611,17 @@ impl Source<'_> {
         db: &mut toasty::Db,
         sub: &PushSubscription,
         delivery: &Delivery,
+        android: Option<&mut serde_json::Value>,
     ) -> anyhow::Result<(u32, Option<u64>)> {
         let mut tx = db.transaction().await?;
         let row = self.allowed_in(&mut tx, sub).await?;
         let timer = std::time::Instant::now();
+        if let Some(body) = android
+            && !row.as_ref().is_some_and(|r| r["reaction_allowed"] == true)
+            && let Some(data) = body["message"]["data"].as_object_mut()
+        {
+            data.remove("reaction");
+        }
         Ok(match row {
             None => (0, None),
             Some(value) => (
@@ -640,6 +666,7 @@ impl Source<'_> {
         ]);
         let rows=apps::query(tx,"
             SELECT json_build_object('expires',CASE WHEN $6='start' THEN floor(extract(epoch FROM i.expires_at)) END,
+                'reaction_allowed',n.notification_type='reaction' AND NOT c.encrypted AND NOT c.is_dm AND NOT c.is_nsfw,
                 'remaining',CASE WHEN $6='start' THEN extract(epoch FROM i.expires_at-clock_timestamp())
                     WHEN $6='event' THEN extract(epoch FROM n.created_at)+300-extract(epoch FROM clock_timestamp()) END)::text
             FROM users u JOIN channels c ON c.id=$2
@@ -707,7 +734,7 @@ async fn push_to_user(
             if let Some(android) = android.filter(|_| {
                 fcm::accepts_notification(&subscription.endpoint, &payload.notification_type)
             }) {
-                let Ok(body) = fcm::prepare_message(&subscription.endpoint, user_id, payload)
+                let Ok(mut body) = fcm::prepare_message(&subscription.endpoint, user_id, payload)
                 else {
                     worker::record(false, false);
                     tracing::warn!("Android push preparation failed");
@@ -717,7 +744,11 @@ async fn push_to_user(
                     worker::record(false, false);
                     continue;
                 };
-                let (ttl, expires) = delivery_window(source.ttl(db, &subscription, delivery).await);
+                let (ttl, expires) = delivery_window(
+                    source
+                        .ttl(db, &subscription, delivery, Some(&mut body))
+                        .await,
+                );
                 if ttl == 0 {
                     continue;
                 }
@@ -761,7 +792,7 @@ async fn push_to_user(
             _ => None,
         };
         let request = web_request(client, config, endpoint, body, delivery)?;
-        let (ttl, _) = delivery_window(source.ttl(db, &subscription, delivery).await);
+        let (ttl, _) = delivery_window(source.ttl(db, &subscription, delivery, None).await);
         if ttl == 0 {
             continue;
         }

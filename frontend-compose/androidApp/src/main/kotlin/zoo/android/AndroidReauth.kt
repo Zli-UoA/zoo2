@@ -9,10 +9,7 @@ import androidx.browser.auth.AuthTabIntent
 import androidx.browser.customtabs.CustomTabsClient
 import androidx.browser.customtabs.CustomTabsIntent
 import io.ktor.client.HttpClient
-import io.ktor.client.engine.okhttp.OkHttp
-import io.ktor.client.plugins.HttpTimeout
-import io.ktor.client.request.forms.submitForm
-import io.ktor.client.request.get
+import io.ktor.client.plugins.timeout
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.URLProtocol
 import io.ktor.http.Url
@@ -42,7 +39,6 @@ internal class AndroidReauth(
     private val http: HttpClient,
     private val connection: LoginConnection,
     private val launchAuthTab: (AuthTabIntent, Uri, Uri, (AuthTabIntent.AuthResult) -> Unit) -> Boolean,
-    private val readDiscovery: suspend (String) -> JsonObject = { readOidcDiscovery(it) },
 ) {
     private class Pending(val request: ReauthRequest, val result: CompletableDeferred<ReauthCallback>)
 
@@ -127,7 +123,7 @@ internal class AndroidReauth(
         if (Url(issuer).protocol != URLProtocol.HTTPS) {
             throw LoginSettingsInvalid("認証先は HTTPS を指定してください") { it.t("android.login.issuerHttps") }
         }
-        val discovery = readDiscovery(issuer)
+        val discovery = readOidcDiscovery(http, issuer)
         if (discovery.text("issuer")?.trimEnd('/') != issuer.trimEnd('/')) {
             throw ReauthException(ReauthException.Reason.DENIED, "issuer が一致しません")
         }
@@ -140,7 +136,7 @@ internal class AndroidReauth(
             throw ReauthException(ReauthException.Reason.DENIED, "トークンエンドポイントがありません")
         }
         val response =
-            http.submitForm(
+            http.submitTokenForm(
                 endpoint,
                 parameters {
                     append("grant_type", "authorization_code")
@@ -166,29 +162,16 @@ internal class AndroidReauth(
     }
 }
 
-// Discovery is read-only. Allow another IP address when the first network route fails.
-internal suspend fun readOidcDiscovery(
-    issuer: String,
-    transport: okhttp3.OkHttpClient.Builder.() -> Unit = {},
-): JsonObject = HttpClient(OkHttp) {
-    followRedirects = false
-    engine {
-        config {
-            retryOnConnectionFailure(true)
-            followRedirects(false)
-            followSslRedirects(false)
-            transport()
+internal suspend fun readOidcDiscovery(http: HttpClient, issuer: String): JsonObject =
+    http.loginGet("${issuer.trimEnd('/')}/.well-known/openid-configuration", {
+        timeout { requestTimeoutMillis = 30_000 }
+    }) { response ->
+        if (response.status.value !in 200..299) {
+            throw ReauthException(ReauthException.Reason.DENIED,
+                "認証先の設定を取得できません (HTTP ${response.status.value})")
         }
+        response.loginJson(LoginStep.Discovery)
     }
-    install(HttpTimeout) { requestTimeoutMillis = 30_000 }
-}.use { client ->
-    val response = client.get("${issuer.trimEnd('/')}/.well-known/openid-configuration")
-    if (response.status.value !in 200..299) {
-        throw ReauthException(ReauthException.Reason.DENIED,
-            "認証先の設定を取得できません (HTTP ${response.status.value})")
-    }
-    response.loginJson(LoginStep.Discovery)
-}
 
 internal fun authTabCallback(code: Int, uri: String?, request: ReauthRequest): ReauthCallback =
     when (code) {

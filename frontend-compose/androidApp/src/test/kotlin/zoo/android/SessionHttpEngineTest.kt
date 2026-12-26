@@ -4,17 +4,19 @@ import io.ktor.client.HttpClient
 import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.plugins.timeout
 import io.ktor.client.request.get
-import io.ktor.client.request.post
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.HttpProtocolVersion
-import java.net.ConnectException
+import io.ktor.http.parameters
+import java.io.IOException
 import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.net.Proxy
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertNull
 import kotlin.test.assertNotNull
 import kotlin.test.assertFalse
 import kotlinx.coroutines.Dispatchers
@@ -22,13 +24,14 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.EventListener
+import okhttp3.Protocol
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
 import okhttp3.mockwebserver.SocketPolicy
-import okhttp3.tls.HandshakeCertificates
-import okhttp3.tls.HeldCertificate
 import zoo.text
 
 class SessionHttpEngineTest {
@@ -59,32 +62,177 @@ class SessionHttpEngineTest {
         }
     }
 
-    @Test
-    fun loginUserLookupFallsBackToAnotherAddressWhileTokenPostDoesNot() = runBlocking {
-        val unavailableAddress = InetAddress.getByAddress(byteArrayOf(127, 0, 0, 2))
-        val workingAddress = InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1))
+    private fun withLoginServer(test: suspend (MockWebServer, HttpClient, String) -> Unit) = runBlocking {
         MockWebServer().use { server ->
-            server.start(workingAddress, 0)
+            val engine = SessionHttpEngine()
+            try {
+                HttpClient(engine) { install(HttpTimeout) }.use { http ->
+                    test(server, http, server.url("/").toString().trimEnd('/'))
+                }
+            } finally {
+                engine.close()
+            }
+        }
+    }
+
+    @Test
+    fun loginReadsRetryOnceAfterRequestTimeout() = withLoginServer { server, http, base ->
+        server.enqueue(MockResponse().setResponseCode(408))
+        server.enqueue(MockResponse().setBody("""{"issuer":"$base"}"""))
+        server.enqueue(MockResponse().setResponseCode(408))
+        server.enqueue(MockResponse().setBody("""{"id":"alice"}"""))
+
+        assertEquals(base, readOidcDiscovery(http, base).text("issuer"))
+        val user = fetchZooLoginUser(http, base, mapOf("Authorization" to "Bearer test")) {
+            error("unexpected logout")
+        }
+        assertEquals("alice", user.text("id"))
+        assertEquals(4, server.requestCount)
+        repeat(2) { assertEquals("/.well-known/openid-configuration", server.takeRequest().path) }
+        repeat(2) {
+            val request = server.takeRequest()
+            assertEquals("/api/users/me", request.path)
+            assertEquals("Bearer test", request.getHeader("Authorization"))
+        }
+    }
+
+    @Test
+    fun loginReadStopsAfterSecondTimeoutAndRespectsRetryAfter() = withLoginServer { server, http, base ->
+        repeat(2) { server.enqueue(MockResponse().setResponseCode(408)) }
+        server.enqueue(MockResponse().setResponseCode(408).addHeader("Retry-After", "60"))
+        server.enqueue(MockResponse().setBody("""{"id":"unexpected retry"}"""))
+
+        for (expectedCount in listOf(2, 3)) {
+            val failure = assertFailsWith<ZooLoginApiFailure> {
+                fetchZooLoginUser(http, base, emptyMap()) { error("unexpected logout") }
+            }
+            assertEquals(408, failure.status)
+            assertEquals(expectedCount, server.requestCount)
+        }
+    }
+
+    @Test
+    fun ordinaryReadsAndTokenPostsDoNotRetryRequestTimeout() = withLoginServer { server, http, base ->
+        repeat(4) { server.enqueue(MockResponse().setResponseCode(408)) }
+        assertEquals(408, http.get("$base/api/users/me").status.value)
+        val response = http.submitTokenForm("$base/token", parameters {
+            append("grant_type", "refresh_token")
+        })
+        assertEquals(408, response.status.value)
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test
+    fun loginUserLookupFallsBackToAnotherAddress() = runBlocking {
+        val ipv4 = InetAddress.getByName("127.0.0.1")
+        MockWebServer().use { server ->
+            server.start(ipv4, 0)
             server.enqueue(MockResponse().setBody("""{"id":"zoo-user"}"""))
-            val base = "http://zoo.example:${server.port}"
             val engine = SessionHttpEngine {
                 proxy(Proxy.NO_PROXY)
                 dns(object : okhttp3.Dns {
-                    override fun lookup(hostname: String) = listOf(unavailableAddress, workingAddress)
+                    override fun lookup(hostname: String) = listOf(InetAddress.getByName("::1"), ipv4)
                 })
-                retryOnConnectionFailure(false)
             }
-            val http = HttpClient(engine)
             try {
-                assertFailsWith<ConnectException> { http.post("$base/token") }
-                assertEquals(0, server.requestCount)
-
-                val user = fetchZooLoginUser(http, base, emptyMap()) { error("unexpected logout") }
-                assertEquals("zoo-user", user.text("id"))
-                assertEquals("/api/users/me", server.takeRequest(1, TimeUnit.SECONDS)?.path)
-                assertEquals(1, server.requestCount)
+                HttpClient(engine).use { http ->
+                    val user = fetchZooLoginUser(http, "http://zoo.example:${server.port}", emptyMap()) {
+                        error("unexpected logout")
+                    }
+                    assertEquals("zoo-user", user.text("id"))
+                    assertEquals(1, server.requestCount)
+                    assertEquals("/api/users/me", server.takeRequest().path)
+                }
             } finally {
-                http.close()
+                engine.close()
+            }
+        }
+    }
+
+    @Test
+    fun tokenPostUsesIpv4WhileIpv6IsStillConnecting() = runBlocking {
+        val ipv6 = InetAddress.getByName("::1")
+        val ipv4 = InetAddress.getByName("127.0.0.1")
+        val ipv6Started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        MockWebServer().use { server ->
+            server.start(ipv4, 0)
+            server.enqueue(MockResponse().setBody("ok"))
+            val engine = SessionHttpEngine {
+                proxy(Proxy.NO_PROXY)
+                dns(object : okhttp3.Dns {
+                    override fun lookup(hostname: String) = listOf(ipv6, ipv4)
+                })
+                eventListener(object : EventListener() {
+                    override fun connectStart(call: Call, inetSocketAddress: InetSocketAddress, proxy: Proxy) {
+                        if (inetSocketAddress.address == ipv6) {
+                            ipv6Started.countDown()
+                            release.await(10, TimeUnit.SECONDS)
+                        }
+                    }
+                })
+            }
+            try {
+                HttpClient(engine).use { http ->
+                    val response = withTimeout(5_000) {
+                        http.submitTokenForm("http://id.example:${server.port}/token", parameters {
+                            append("grant_type", "authorization_code")
+                        })
+                    }
+                    assertEquals("ok", response.bodyAsText())
+                    assertEquals(0L, ipv6Started.count)
+                    assertEquals(1, server.requestCount)
+                    assertEquals("POST", server.takeRequest().method)
+                }
+            } finally {
+                release.countDown()
+                engine.close()
+            }
+        }
+    }
+
+    @Test
+    fun authorizationCodeIsNotReplayedWhenServerRequestsImmediateRetry() = runBlocking {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setResponseCode(503).addHeader("Retry-After", "0"))
+            server.enqueue(MockResponse().setBody("unexpected replay"))
+            val engine = SessionHttpEngine()
+            try {
+                HttpClient(engine).use { http ->
+                    val response = http.submitTokenForm(server.url("/custom/token").toString(), parameters {
+                        append("grant_type", "authorization_code")
+                        append("code", "once")
+                    })
+                    assertEquals(1, server.requestCount)
+                    assertEquals(503, response.status.value)
+                    val request = server.takeRequest()
+                    assertEquals("grant_type=authorization_code&code=once", request.body.readUtf8())
+                    assertNull(request.getHeader("X-Zoo-Token-Form"))
+                }
+            } finally {
+                engine.close()
+            }
+        }
+    }
+
+    @Test
+    fun refreshIsNotReplayedAfterDisconnectFollowingRequest() = runBlocking {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST))
+            server.enqueue(MockResponse().setBody("unexpected replay"))
+            val engine = SessionHttpEngine()
+            try {
+                HttpClient(engine).use { http ->
+                    assertFailsWith<IOException> {
+                        http.submitTokenForm(server.url("/token").toString(), parameters {
+                            append("grant_type", "refresh_token")
+                            append("refresh_token", "once")
+                        })
+                    }
+                    assertEquals(1, server.requestCount)
+                    assertEquals("grant_type=refresh_token&refresh_token=once", server.takeRequest().body.readUtf8())
+                }
+            } finally {
                 engine.close()
             }
         }
@@ -135,14 +283,12 @@ class SessionHttpEngineTest {
 
     @Test
     fun reconnectUsesANewHttp2ConnectionWhileAnOldRequestFinishes() = runBlocking {
-        val certificate = HeldCertificate.Builder()
-            .commonName("localhost").addSubjectAlternativeName("localhost").build()
-        val serverTls = HandshakeCertificates.Builder().heldCertificate(certificate).build()
-        val clientTls = HandshakeCertificates.Builder().addTrustedCertificate(certificate.certificate).build()
-        val clientSocketFactory = clientTls.sslSocketFactory()
+        // Robolectric can leave Conscrypt 2.5.2 installed, which ignores JDK ALPN
+        // settings. Use HTTP/2 directly on loopback to isolate connection reuse.
+        val http2 = listOf(Protocol.H2_PRIOR_KNOWLEDGE)
         val release = CountDownLatch(1)
         MockWebServer().use { server ->
-            server.useHttps(serverTls.sslSocketFactory(), false)
+            server.protocols = http2
             server.dispatcher = object : Dispatcher() {
                 override fun dispatch(request: RecordedRequest): MockResponse {
                     if (request.path == "/in-flight" && !release.await(10, TimeUnit.SECONDS)) {
@@ -152,12 +298,14 @@ class SessionHttpEngineTest {
                 }
             }
             val engine = SessionHttpEngine {
-                sslSocketFactory(clientSocketFactory, clientTls.trustManager)
+                protocols(http2)
             }
             val http = HttpClient(engine)
             try {
                 val livePath = "/api/shapes/messages?live=true"
-                assertEquals(livePath, http.get(server.url(livePath).toString()).bodyAsText())
+                val live = http.get(server.url(livePath).toString())
+                assertEquals(HttpProtocolVersion.HTTP_2_0, live.version)
+                assertEquals(livePath, live.bodyAsText())
                 val liveRequest = assertNotNull(withContext(Dispatchers.IO) { server.takeRequest(5, TimeUnit.SECONDS) })
                 assertEquals(0, liveRequest.sequenceNumber)
                 val inFlight = async { http.get(server.url("/in-flight").toString()) }

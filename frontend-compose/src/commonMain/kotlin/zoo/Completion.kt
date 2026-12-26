@@ -105,7 +105,7 @@ fun completionOptions(
     if (range.kind == "channel")
         return visibleChannels(channels)
             .filter {
-                !it.flag("is_dm") &&
+                !it.isDmChannel() &&
                     normalizeQuery(it.text("channel_name")).contains(range.query, true)
             }
             .take(20)
@@ -114,18 +114,23 @@ fun completionOptions(
         return mfmFunctions
             .filter { it.startsWith(range.query) }
             .map { CompletionOption(it, "mfm.functions.$it") }
-    val search = normalizeMentionSearch(range.query)
-    return (listOf(CompletionOption("channel", "@channel"), CompletionOption("here", "@here")) +
-            users
-                .filter {
-                    it.text("id") in memberIds &&
-                        // Slack から取り込んだ未連携のプレースホルダなど、無効化済みのユーザーは選ばせない
-                        !it.flag("is_deactivated") &&
-                        (!it.flag("is_bot") || it.flag("bot_mentionable")) &&
-                        mentionNamePattern.matches(it.text("user_name")) &&
-                        it.text("user_name").lowercase() !in setOf("channel", "here")
-                }
-                .map { CompletionOption(it.text("user_name"), author(it)) })
+    val options = listOf(CompletionOption("channel", "@channel"), CompletionOption("here", "@here")) +
+        users
+            .filter {
+                it.text("id") in memberIds &&
+                    // Slack から取り込んだ未連携のプレースホルダなど、無効化済みのユーザーは選ばせない
+                    !it.flag("is_deactivated") &&
+                    (!it.flag("is_bot") || it.flag("bot_mentionable")) &&
+                    mentionNamePattern.matches(it.text("user_name")) &&
+                    it.text("user_name").lowercase() !in setOf("channel", "here")
+            }
+            .map { CompletionOption(it.text("user_name"), author(it)) }
+    return filterMentionOptions(options, range.query)
+}
+
+fun filterMentionOptions(options: List<CompletionOption>, query: String): List<CompletionOption> {
+    val search = normalizeMentionSearch(query)
+    return options
         .filter { normalizeMentionSearch(it.name).contains(search) || normalizeMentionSearch(it.label).contains(search) }
         .take(8)
 }
