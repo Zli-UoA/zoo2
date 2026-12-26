@@ -1,0 +1,34 @@
+package zoo.android.ui
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+
+object PopupDesign {
+    val corner = 20.dp
+    val shape = RoundedCornerShape(corner)
+    val sheetShape = RoundedCornerShape(topStart = corner, topEnd = corner)
+    val menuShape = RoundedCornerShape(12.dp)
+    val inset = 16.dp
+    val gap = 12.dp
+    val actionGap = 8.dp
+    val titleSize = 18.sp
+    val maxWidth = 480.dp
+    const val widthFraction = 0.9f
+    fun sheetControlBorder(colors: AndroidColors) = BorderStroke(1.dp, colors.sheetControlBoundary)
+    fun border(colors: AndroidColors) = BorderStroke(1.dp, colors.inputBoundary)
+    fun scrim(colors: AndroidColors) = Color.Black.copy(alpha = if (colors.dark) 0.64f else 0.40f)
+}
+
+object ConversationBubbleDesign {
+    const val desiredHeightDp = 600
+    const val adaptiveIconSizePx = 108
+}
+
+object BackMotion {
+    const val cancelMillis = 120
+    const val travelFraction = 0.32f
+    const val previewScrim = 0.24f
+}
