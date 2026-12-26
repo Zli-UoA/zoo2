@@ -1255,6 +1255,18 @@ class AndroidSamplesTest {
     }
 
     @Test
+    fun renoteAndOriginalOpenOnlyTheSelectedRowsMenu() {
+        val original = TimelineItem("note", "Alex", "Meeting", "12:05")
+        val renote = original.copy(entryKey = "renote", repostedBy = "Sam")
+        ui.setContent {
+            AndroidScreens(AndroidScreen.Home(listOf(original, renote)), dark = false, foreground = true,
+                dispatch = {}, language = "ja") { _, _ -> }
+        }
+        ui.onAllNodesWithContentDescription("その他の投稿操作")[1].performClick()
+        ui.onAllNodesWithText("本文をコピー").assertCountEquals(1)
+    }
+
+    @Test
     fun capturesMessageAndDraftTranslation() {
         var dark by mutableStateOf(false)
         var draft by mutableStateOf("明日は何時に集まりますか？")

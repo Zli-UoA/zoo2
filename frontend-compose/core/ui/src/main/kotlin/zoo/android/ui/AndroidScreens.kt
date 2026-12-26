@@ -1901,7 +1901,7 @@ private fun Timeline(
     onViewport: ((List<String>, Boolean) -> Unit)? = null,
 ) {
     if (entries.isEmpty() && header == null) return
-    var menuId by remember { mutableStateOf<String?>(null) }
+    var menuEntryKey by remember { mutableStateOf<String?>(null) }
     val visibleItems = scroll.layoutInfo.visibleItemsInfo
     val lastEntry = entries.lastOrNull()?.entryKey
     val tailVisible = lastEntry != null && visibleItems.lastOrNull()?.key == lastEntry
@@ -1932,18 +1932,18 @@ private fun Timeline(
                     val translation = entry.translation.takeIf { confirmed && !posts }
                     val display = translation?.let { remember(entry.id) { TranslationDisplay() } }
                     val translate: (() -> Unit)? = display?.let { it::show }
-                    if (menuId == entry.id) {
+                    if (menuEntryKey == entry.entryKey) {
                         EntryActionSheet(
                             entry = entry,
                             colors = colors,
-                            translate = translate?.let { request -> { menuId = null; request() } },
-                            dismiss = { menuId = null },
+                            translate = translate?.let { request -> { menuEntryKey = null; request() } },
+                            dismiss = { menuEntryKey = null },
                             action = { operation, value ->
-                                menuId = null
+                                menuEntryKey = null
                                 dispatch(AndroidUiAction.ActOnEntry(entry, operation, value))
                             },
                             openThread = if (allowThreads) ({
-                                menuId = null
+                                menuEntryKey = null
                                 dispatch(AndroidUiAction.OpenThread(entry.id))
                             }) else null,
                         )
@@ -1974,10 +1974,10 @@ private fun Timeline(
                             } else Modifier)
                             .then(if (!confirmed) Modifier else if (posts) Modifier.combinedClickable(
                                 onClick = { dispatch(AndroidUiAction.OpenPost(entry.id)) },
-                                onLongClick = { menuId = entry.id },
+                                onLongClick = { menuEntryKey = entry.entryKey },
                             ) else conversationGestures(
                                 open = if (allowThreads) ({ dispatch(AndroidUiAction.OpenThread(entry.id)) }) else null,
-                                menu = { menuId = entry.id },
+                                menu = { menuEntryKey = entry.entryKey },
                                 swipeReply = swipeReply, translate = translate,
                                 keyboardFocusColor = colors.foreground,
                             ))
@@ -2072,12 +2072,12 @@ private fun Timeline(
                                         if (forwardedMessage == null) {
                                             ForwardNotice(androidLabel("channelLink.loadFailed", "リンク先を読み込めませんでした"), colors)
                                         } else {
-                                            forwardedMessage(id, colors, if (confirmed) { { menuId = entry.id } } else null)
+                                            forwardedMessage(id, colors, if (confirmed) { { menuEntryKey = entry.entryKey } } else null)
                                         }
                                     }
                                 }
                                 entry.channelLinks.forEach { url ->
-                                    ChannelLinkCard(url, colors, menu = { if (confirmed) menuId = entry.id })
+                                    ChannelLinkCard(url, colors, menu = { if (confirmed) menuEntryKey = entry.entryKey })
                                 }
                                 if (LocalHomeVisible.current) entry.postLinks.forEach { (url, id) ->
                                     PostLinkCard(url, id, colors) { dispatch(AndroidUiAction.OpenPost(id)) }
@@ -2092,7 +2092,7 @@ private fun Timeline(
                                 if (entry.reactions.isNotEmpty()) {
                                     TimelineReactions(entry, colors, showAdd = showAddReaction, dispatch = dispatch)
                                 }
-                                if (posts) PostActions(entry, colors, dispatch, onMore = { menuId = entry.id })
+                                if (posts) PostActions(entry, colors, dispatch, onMore = { menuEntryKey = entry.entryKey })
                                 entry.operationStatus.forEach { (operation, status) ->
                                     val name = when (operation) {
                                         EntryOperation.React -> androidLabel("home.react", "リアクション")
