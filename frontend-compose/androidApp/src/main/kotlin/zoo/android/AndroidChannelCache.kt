@@ -31,6 +31,7 @@ internal data class CachedChannelList(
     /** 前回サーバーで確定したピン留め（`ConnectedScreenState` が保存した控え）。 */
     val pins: ChannelPinState? = null,
     val encryptedIds: Set<String> = emptySet(),
+    val encryptionHistoryKnown: Boolean = true,
 ) {
     fun sections(
         account: ShareAccount, locale: String, mentions: Map<String, Int> = emptyMap(), translate: (String) -> String,
@@ -42,6 +43,21 @@ internal data class CachedChannelList(
 
 internal fun Row.readableAfterLeave(): Boolean =
     !present("deleted_at") && !isDmChannel() && text("is_private") in setOf("false", "0", "f")
+
+internal fun channelHeaderVisibility(channel: Row, encrypted: Boolean?): Pair<UiIcon, String>? = when {
+    channel.present("deleted_at") -> null
+    encrypted == true || channel.indicatesEncryption() -> UiIcon.ChannelLockKeyhole to "channelLink.encryptedChannel"
+    channel.isDmChannel() -> UiIcon.Groups to "dms.title"
+    channel.flag("is_private") -> UiIcon.ChannelLock to "channelLink.privateChannel"
+    encrypted == false && listOf("is_dm", "is_private", "encrypted").all { channel.text(it) in setOf("false", "0", "f") } ->
+        UiIcon.ChannelHash to "android.channel.publicChannel"
+    else -> null
+}
+
+internal fun cachedChannelHeader(channel: Row?, encrypted: Boolean?, translate: (String) -> String): ChannelHeaderDetails {
+    val visibility = channel?.let { channelHeaderVisibility(it, encrypted) }
+    return ChannelHeaderDetails(visibility = visibility?.first, visibilityLabel = visibility?.second?.let(translate).orEmpty())
+}
 
 internal class StartupChannels(context: Context, account: ShareAccount) {
     val folders = AccountFolders(context, account)
@@ -73,11 +89,13 @@ internal class AndroidChannelCache(private val context: Context, private val acc
         }.orEmpty()
     }.getOrDefault(emptyList())
 
-    fun channels(): CachedChannelList =
-        CachedChannelList(
+    fun channels(): CachedChannelList {
+        val history = runCatching { encryptionHistory() }.getOrNull()
+        return CachedChannelList(
             rows("channels"), rows("users").associateBy { it.text("id") }, rows("channel_users"), pins(),
-            runCatching { encryptionHistory() }.getOrDefault(emptySet()),
+            history.orEmpty(), encryptionHistoryKnown = history != null,
         )
+    }
 
     /** オフライン起動やセッションの復元中の一覧にも、接続後と同じピンの節を出す。 */
     private fun pins(): ChannelPinState? = runCatching {
@@ -167,6 +185,7 @@ internal class AndroidChannelCache(private val context: Context, private val acc
             InputState(),
             lockedTitle = channel.isDmChannel() && encrypted,
             canCall = !channel.present("archive_at") && !encrypted,
+            channelDetails = cachedChannelHeader(channel, encrypted, translate),
         )
     }
 }

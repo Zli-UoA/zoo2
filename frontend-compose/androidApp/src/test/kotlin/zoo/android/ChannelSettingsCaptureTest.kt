@@ -292,6 +292,8 @@ class ChannelSettingsCaptureTest {
         val channel get() = obj(
             "id" to "sample-${access.name}",
             "channel_name" to "試作展示室",
+            "is_dm" to false,
+            "encrypted" to encrypted,
             "is_private" to encrypted,
             "created_user_id" to if (access == Access.Member) "other" else "me",
             "topic" to "展示用の試作品と進捗",

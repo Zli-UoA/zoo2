@@ -1991,11 +1991,11 @@ internal class ConnectedScreenState(
     fun channelHeaderDetails(
         channel: Row, member: Boolean, encrypted: Boolean, notificationLevel: String?, memberCount: String?,
     ): ChannelHeaderDetails {
-        val (icon, label) = channelVisibility(channel, encrypted)
+        val visibility = channelHeaderVisibility(channel, encrypted)
         val archived = channel.present("archive_at")
         return ChannelHeaderDetails(
-            visibility = icon,
-            visibilityLabel = label,
+            visibility = visibility?.first,
+            visibilityLabel = visibility?.second?.let { app.t(it) }.orEmpty(),
             topic = channel.text("topic"),
             memberCount = memberCount,
             canAddMember = canEditMembers(channel),

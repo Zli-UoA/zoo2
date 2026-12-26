@@ -356,11 +356,14 @@ private fun ColumnScope.CachedChannels(
         val selectedChannel = sections.asSequence().flatMap { it.channels.asSequence() }.firstOrNull { it.id == channelId }
         val row = selectedChannel?.let { selected -> saved?.channels?.firstOrNull { it.text("id") == selected.id } }
         val users = saved?.users.orEmpty()
-        val initial = remember(channelId, selectedChannel) {
+        val initial = remember(cache, channelId, selectedChannel, row, language) {
             AndroidScreen.Conversation(channelId, selectedChannel?.title.orEmpty(), "", emptyList(), InputState(),
-                lockedTitle = selectedChannel?.let { it.direct && it.encrypted } == true)
+                lockedTitle = selectedChannel?.let { it.direct && it.encrypted } == true,
+                channelDetails = cachedChannelHeader(row, selectedChannel?.encrypted?.takeIf { saved?.encryptionHistoryKnown == true }) {
+                    translate(it, emptyArray())
+                })
         }
-        val conversation by key(channelId, language) {
+        val conversation by key(cache, channelId, language, row) {
             produceState(initial, cache, row, users) {
                 if (cache != null && row != null) value = withContext(Dispatchers.IO) {
                     cache.conversation(row, selectedChannel.title, users, language) { translate(it, emptyArray()) }

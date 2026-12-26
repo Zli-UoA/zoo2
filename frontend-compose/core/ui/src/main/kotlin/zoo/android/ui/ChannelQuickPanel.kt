@@ -47,7 +47,7 @@ import androidx.compose.ui.window.PopupProperties
 enum class ChannelDestination { Settings, Members, AddMember, Notifications }
 
 data class ChannelHeaderDetails(
-    val visibility: UiIcon = UiIcon.ChannelHash,
+    val visibility: UiIcon? = null,
     val visibilityLabel: String = "",
     val topic: String = "",
     val memberCount: String? = null,
@@ -133,7 +133,7 @@ private fun ChannelPanel(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(SettingsDesign.actionGap),
                 ) {
-                    UiGlyph(details.visibility, colors.secondary)
+                    details.visibility?.let { UiGlyph(it, colors.secondary) }
                     Text(screen.name, Modifier.weight(1f), color = colors.foreground,
                         fontSize = ChannelPanelDesign.titleSize, fontWeight = AndroidWeights.emphasis,
                         maxLines = 2, overflow = TextOverflow.Ellipsis)
