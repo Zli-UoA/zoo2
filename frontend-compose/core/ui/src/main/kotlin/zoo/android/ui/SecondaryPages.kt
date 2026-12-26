@@ -92,10 +92,12 @@ internal fun DirectoryPage(
             }
         }
         if (encryption != null) {
-            Row(Modifier.fillMaxWidth().heightIn(min = AndroidControlSize.target).clickable(enabled = !encryptionLocked, onClick = onEncryption).padding(horizontal = 16.dp),
+            Row(Modifier.fillMaxWidth().heightIn(min = AndroidControlSize.target)
+                .toggleable(encryptionLocked || encryption, enabled = !encryptionLocked, role = Role.Switch) { onEncryption() }
+                .padding(horizontal = 16.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 Text(androidLabel("e2ee.title", "エンドツーエンド暗号化"), Modifier.weight(1f), color = colors.foreground)
-                androidx.compose.material3.Switch(encryptionLocked || encryption, onCheckedChange = null, enabled = !encryptionLocked)
+                SettingsSwitch(encryptionLocked || encryption, onCheckedChange = null, enabled = !encryptionLocked)
             }
         }
         if (submit != null) Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp), contentAlignment = Alignment.CenterEnd) {
@@ -327,7 +329,7 @@ internal fun ChannelEditorPage(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(label, Modifier.weight(1f), color = colors.foreground)
-                androidx.compose.material3.Switch(selection, onCheckedChange = null)
+                SettingsSwitch(selection, onCheckedChange = null)
             }
             if (id == "channel-encrypted" && screen.privateChannel != null && screen.creating) {
                 Text(if (selection == true) androidLabel("android.channelEditor.publicRemovesEncryption", "公開に切り替えると暗号化は解除されます。") else androidLabel("android.channelEditor.encryptionNeedsPrivate", "暗号化を利用するにはチャンネルを非公開にします。"),

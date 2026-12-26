@@ -11,6 +11,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Badge
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.ProvideTextStyle
 import androidx.compose.material3.Text
@@ -67,7 +68,7 @@ enum class TopPage(val title: String, val icon: UiIcon, val translationKey: Stri
  * 設定の「ホームを表示」。false ならナビゲーションからホームを外す（ホームと ActivityPub の UI をまとめて隠す）。
  * 起動画面は端末の保存値、接続後は `Environment.homeVisible` から渡す。
  */
-val LocalHomeVisible = staticCompositionLocalOf { true }
+val LocalHomeVisible = compositionLocalOf { true }
 val LocalUnreadNotificationCount = compositionLocalOf<@Composable () -> Int> { { 0 } }
 
 /** ナビゲーションに出すタブ。「ホームを表示」がオフならホームを外す。 */
@@ -179,7 +180,7 @@ fun AndroidShell(
     headerKey: String? = null,
     screen: @Composable ColumnScope.(AndroidColors) -> Unit,
 ) {
-    val colors = AndroidColors(dark)
+    val colors = remember(dark) { AndroidColors(dark) }
     val headerVisible = remember(homeHeader, headerKey) { mutableStateOf(homeHeader?.visible ?: true) }
     val reportHeader = remember(headerVisible) { { visible: Boolean -> headerVisible.value = visible } }
     val background = if (selected == TopPage.Notifications) {
@@ -187,19 +188,21 @@ fun AndroidShell(
         val fadeHeight = with(LocalDensity.current) { (statusBar + 144.dp).toPx() }
         Brush.verticalGradient(listOf(colors.headerLight, colors.background), endY = fadeHeight)
     } else null
-    val scheme = (if (dark) darkColorScheme() else lightColorScheme()).copy(
-        primary = colors.accent,
-        onPrimary = Color.Black,
-        primaryContainer = colors.headerLight,
-        onPrimaryContainer = colors.foreground,
-        background = colors.background,
-        surface = colors.background,
-        onSurface = colors.foreground,
-        surfaceVariant = colors.quietSurface,
-        onSurfaceVariant = colors.secondary,
-        outline = colors.inputHint,
-        outlineVariant = colors.inputBoundary,
-    )
+    val scheme = remember(colors) {
+        (if (dark) darkColorScheme() else lightColorScheme()).copy(
+            primary = colors.accent,
+            onPrimary = Color.Black,
+            primaryContainer = colors.headerLight,
+            onPrimaryContainer = colors.foreground,
+            background = colors.background,
+            surface = colors.background,
+            onSurface = colors.foreground,
+            surfaceVariant = colors.quietSurface,
+            onSurfaceVariant = colors.secondary,
+            outline = colors.inputHint,
+            outlineVariant = colors.inputBoundary,
+        )
+    }
     MaterialTheme(colorScheme = scheme) {
         ProvideAppTextStyle(language) {
             BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -217,7 +220,11 @@ fun AndroidShell(
                     WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))) {
                 if (rail) NavigationRailColumn(section, colors, onSelect)
                 Column(Modifier.weight(1f).fillMaxHeight()) {
-                CompositionLocalProvider(LocalHeaderVisibility provides reportHeader) {
+                CompositionLocalProvider(
+                    LocalHeaderVisibility provides reportHeader,
+                    // Material の波紋は LocalContentColor を基準にする。独自の背景にもテーマの前景色を渡す。
+                    LocalContentColor provides colors.foreground,
+                ) {
                     Column(Modifier.weight(1f).fillMaxWidth()) { screen(colors) }
                 }
                 if (selected != null && !rail) BottomNavigationRow(selected, colors, onSelect)

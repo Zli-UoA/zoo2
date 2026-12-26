@@ -18,6 +18,30 @@ internal fun postInteractionIndex(vararg feeds: List<Row>): Map<String, Row> = b
     }
 }
 
+/** 削除済みを除いた時系列の行から、親ごとに最初に返信した順で重複なく拾う。件数は親の display_data を使う。 */
+internal fun conversationEntries(
+    displayed: List<Row>, synced: List<Row>, users: Map<String, Row>, base: String, entry: (Row) -> TimelineItem,
+): List<TimelineItem> {
+    val byParent = mutableMapOf<String, MutableMap<String, ReplyParticipant>>()
+    for (row in synced) {
+        val parent = row.text("parent_id")
+        if (parent.isEmpty()) continue
+        val id = row.text("user_id")
+        val participants = byParent.getOrPut(parent) { linkedMapOf() }
+        if (id.isBlank() || id in participants || participants.size >= ReplyDesign.maxParticipants) continue
+        val author = row.nested("display_data").nested("author")
+        val user = users[id]
+        val name = user?.dmUserName() ?: author.dmUserName() ?: continue
+        participants[id] = ReplyParticipant(name, timelineAvatarUrl(base, author, user))
+    }
+    return displayed.map { row ->
+        val item = entry(row)
+        val participants = byParent[item.id]
+        if (item.replyCount > 0 && !participants.isNullOrEmpty()) item.copy(replyParticipants = participants.values.toList())
+        else item
+    }
+}
+
 internal class TimelineEntryMapper(
     private val base: String,
     private val userId: String,

@@ -116,15 +116,29 @@ class IosParitySamplesTest {
         val actions = mutableListOf<AndroidUiAction>()
         var dark by mutableStateOf(false)
         var scale by mutableStateOf(1f)
-        val entries = listOf(messages.first().copy(replyCount = 3), messages.last())
+        val avatar = sampleAvatar()
+        val participants = listOf(
+            ReplyParticipant("なぎ", "fixture-avatar"), ReplyParticipant("そら", null), ReplyParticipant("はる", null),
+        )
+        val entries = listOf(messages.first().copy(replyCount = 3, replyParticipants = participants),
+            messages.last().copy(replyCount = 2))
         ui.setContent {
-            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, scale)) {
+            CompositionLocalProvider(
+                LocalDensity provides Density(LocalDensity.current.density, scale),
+                LocalCachedTimelineImage provides { if (it.url == "fixture-avatar") avatar else null },
+                LocalTimelineImage provides { error("返信者の画像はキャッシュだけを使う") },
+            ) {
                 AndroidScreens(AndroidScreen.Conversation("dev", "開発", "", entries, InputState()),
                     dark, true, dispatch = { actions += it }, language = "ja") { _, _ -> }
             }
         }
         val button = ui.onNodeWithContentDescription("3 件の返信（スレッドを開く）")
         button.assertHeightIsAtLeast(48.dp)
+        // 返信が未同期の行には親投稿者のアバターやその余白を置かない。
+        val unsynced = ui.onNodeWithContentDescription("2 件の返信（スレッドを開く）")
+        val count = ui.onNodeWithText("2 件の返信", useUnmergedTree = true)
+        assertEquals(AndroidControlSize.compactTextInset,
+            count.getUnclippedBoundsInRoot().left - unsynced.getUnclippedBoundsInRoot().left)
         capture("conversation-replies-light")
         ui.runOnIdle { dark = true }
         capture("conversation-replies-dark")
