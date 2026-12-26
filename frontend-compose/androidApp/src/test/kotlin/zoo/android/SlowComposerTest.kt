@@ -46,7 +46,8 @@ class SlowComposerTest {
                 }
             }
         }
-        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        val activityController = Robolectric.buildActivity(Activity::class.java).setup()
+        val activity = activityController.get()
         val config = zoo.Config("https://zoo.test", "/api/shapes", "me", false)
         val platform = testAndroidPlatform(activity, http, config)
         val transport = object : Platform by platform {
@@ -66,8 +67,16 @@ class SlowComposerTest {
             fun dispatch(action: AndroidUiAction) = state.dispatch(action, screen, channel, emptyList(), null, null) {}
             assertFalse(platform.messageTranslationEnabled)
             dispatch(AndroidUiAction.Toggle("messageTranslation", true))
-            assertTrue(testAndroidPlatform(activity, http, config).messageTranslationEnabled)
-            assertFalse(testAndroidPlatform(activity, http, config.copy(userId = "bob")).messageTranslationEnabled)
+            fun savedTranslationEnabled(account: zoo.Config): Boolean {
+                val reopened = testAndroidPlatform(activity, http, account)
+                return try {
+                    reopened.messageTranslationEnabled
+                } finally {
+                    reopened.close()
+                }
+            }
+            assertTrue(savedTranslationEnabled(config))
+            assertFalse(savedTranslationEnabled(config.copy(userId = "bob")))
             session.requirePlaintextChannel("c")
             runCurrent()
             dispatch(AndroidUiAction.TextChanged("こんにちは"))
@@ -87,7 +96,8 @@ class SlowComposerTest {
             state.close()
             phone.close()
             session.close()
-            http.close()
+            platform.close()
+            activityController.pause().stop().destroy()
         }
     }
 
@@ -106,7 +116,8 @@ class SlowComposerTest {
             }
         })
         val http = HttpClient(engine)
-        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        val activityController = Robolectric.buildActivity(Activity::class.java).setup()
+        val activity = activityController.get()
         val config = zoo.Config("https://zoo.test", "/api/shapes", "me", false)
         val platform = testAndroidPlatform(activity, http, config)
         val transport = object : Platform by platform {
@@ -195,7 +206,9 @@ class SlowComposerTest {
         } finally {
             state.close()
             phone.close()
-            http.close()
+            session.close()
+            platform.close()
+            activityController.pause().stop().destroy()
         }
     }
 }
