@@ -277,6 +277,18 @@ class PreviewLoader(private val app: Session, private val clock: TimeSource = Ti
         return if (service.isBlank()) restored else load(service, url)
     }
 
+    /** Each viewport may fetch at most [limit] distinct URLs that still need network metadata. */
+    suspend fun loadVisible(service: String, urls: List<String>, limit: Int) {
+        var remaining = limit
+        for (url in urls.mapNotNull(::publicUrlString).distinct()) {
+            val saved = load("", url)
+            if (remaining == 0 || (saved != null && url !in uncheckedPlayers)) continue
+            if (emptyResults["$service\n$url"]?.elapsedNow()?.let { it < 5.minutes } == true) continue
+            remaining--
+            load(service, url)
+        }
+    }
+
     suspend fun load(service: String, url: String): PreviewData? {
         val target = publicUrl(url) ?: return null
         val normalizedUrl = target.toString()

@@ -26,6 +26,28 @@ class PreviewLoaderTest {
         }
     }
 
+    @Test fun visiblePreviewBudgetExcludesSavedCardsAndAdmitsNewLinksOnScroll() = runTest {
+        var requests = 0
+        val platform = PublicPlatform {
+            requests++
+            obj("body" to obj("title" to "Preview $requests").toString()).toString()
+        }
+        val http = HttpClient(MockEngine { error("Unexpected API request") })
+        val app = Session(Repository(Config("https://zoo.test", "/shapes", "alice", false),
+            platform, http, backgroundScope, synchronize = false), backgroundScope, Environment())
+        val service = "https://summaly.test/url"
+        val urls = (1..22).map { "https://target.test/$it" }
+        try {
+            app.previews.load(service, urls.first())
+            app.previews.loadVisible(service, urls, limit = 20)
+            assertEquals(21, requests)
+            assertNull(app.previews.cached(urls.last()))
+            app.previews.loadVisible(service, listOf(urls[10], urls.last()), limit = 20)
+            assertEquals(22, requests)
+            assertNotNull(app.previews.cached(urls.last()))
+        } finally { app.close(); http.close() }
+    }
+
     @Test fun sharesRequestsAcrossCardsAndKeepsTheSurvivingConsumer() = runTest {
         val gate = CompletableDeferred<Unit>()
         var requests = 0
