@@ -7,7 +7,6 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.EaseInOutSine
 import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.Transition
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
@@ -1457,17 +1456,15 @@ private fun ChannelListFilters(
     onSelect: (ChannelListFilter) -> Unit,
 ) {
     val design = ChannelListDesign
-    val weights = listOf(design.allFilterWeight, 1f, design.threadFilterWeight)
     Box(
-        Modifier.padding(horizontal = design.inset).widthIn(max = design.filterMaxWidth).fillMaxWidth()
+        Modifier.padding(horizontal = design.inset).fillMaxWidth()
             .clip(design.filterTrackShape).background(colors.inputSurface),
     ) {
         BoxWithConstraints(Modifier.matchParentSize()) {
-            val unit = maxWidth / weights.sum()
-            val motion = if (reducedMotion) snap() else tween<Dp>(design.filterMotionMillis)
-            val start by animateDpAsState(unit * weights.take(filter.ordinal).sum(), motion, label = "Channel filter start")
-            val width by animateDpAsState(unit * weights[filter.ordinal], motion, label = "Channel filter width")
-            Box(Modifier.offset(x = start).width(width).fillMaxHeight().padding(design.filterPadding)
+            val width = maxWidth / ChannelListFilter.entries.size
+            val motion = if (reducedMotion) snap() else tween<Float>(design.filterMotionMillis)
+            val position by animateFloatAsState(filter.ordinal.toFloat(), motion, label = "Channel filter position")
+            Box(Modifier.offset(x = width * position).width(width).fillMaxHeight().padding(design.filterPadding)
                 .background(colors.inputBoundary, design.filterSelectionShape))
         }
         Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).selectableGroup()) {
@@ -1475,12 +1472,12 @@ private fun ChannelListFilters(
                 val label = when (option) {
                     ChannelListFilter.All -> androidLabel("notifications.filterAll", "すべて")
                     ChannelListFilter.Unread -> androidLabel("notifications.unreadStatus", "未読")
-                    ChannelListFilter.JoinedThreads -> androidLabel("android.channels.joinedThreads", "参加中のスレッド")
+                    ChannelListFilter.JoinedThreads -> androidLabel("android.channels.joinedThreads", "スレッド")
                 }
                 val selected = filter == option
                 val enabled = option != ChannelListFilter.Unread || unreadReady
                 Box(
-                    Modifier.weight(weights[option.ordinal]).fillMaxHeight().heightIn(min = AndroidControlSize.target)
+                    Modifier.weight(1f).fillMaxHeight().heightIn(min = AndroidControlSize.target)
                         .testTag(if (option == ChannelListFilter.Unread) "channel-unread-only" else "channel-filter-${option.name}")
                         .clip(design.filterSelectionShape)
                         .selectable(selected, enabled = enabled, role = Role.Tab, onClick = { onSelect(option) }),

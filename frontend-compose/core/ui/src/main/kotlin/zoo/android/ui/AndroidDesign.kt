@@ -31,11 +31,8 @@ internal object ChannelListDesign {
     val filterSwipeDistance = 56.dp
     val filterPadding = 4.dp
     val emptyPadding = 24.dp
-    const val allFilterWeight = 1.38f
-    const val threadFilterWeight = 1.77f
     val filterTrackShape = RoundedCornerShape(20.dp)
     val filterSelectionShape = RoundedCornerShape(16.dp)
-    val filterMaxWidth = 384.dp
     const val folderMotionMillis = 180
     const val filterMotionMillis = 180
     val threadTitleSize = 14.sp

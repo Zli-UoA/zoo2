@@ -2494,7 +2494,7 @@
     "channels": {
       "addMenu": "チャンネルを探す・作成",
       "createDm": "DMを作成",
-      "joinedThreads": "参加中のスレッド",
+      "joinedThreads": "スレッド",
       "noJoinedThreads": "表示できる参加中のスレッドはありません"
     },
     "channelEditor": {
