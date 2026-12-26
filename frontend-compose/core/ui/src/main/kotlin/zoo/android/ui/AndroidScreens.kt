@@ -129,10 +129,15 @@ import kotlinx.coroutines.launch
 
 enum class EntryOperation { Forward, Edit, Delete, React, Repost, QuoteRenote, Attachment, AttachmentPreview, Link, Media, Quote }
 
+data class ReplyPreview(
+    val id: String, val author: String? = null, val body: String = "",
+    val emoji: Map<String, TimelineMedia> = emptyMap(),
+)
+
 data class TimelineItem(
     val id: String, val author: String, val body: String, val time: String,
     val editable: Boolean = false, val canReact: Boolean = false, val canRepost: Boolean = false,
-    val replyCount: Int = 0,
+    val replyCount: Int = 0, val replyTo: ReplyPreview? = null,
     val repostCount: Long? = null, val reactionCount: Long? = null,
     val reposted: Boolean = false, val reactions: List<TimelineReaction> = emptyList(),
     val attachments: List<Pair<String, String>> = emptyList(), val link: String? = null,
@@ -954,7 +959,7 @@ fun HomePage(
     }) { headerHeight, headerVisible ->
         Box(Modifier.fillMaxSize().nestedScroll(newerScroll)) {
             Timeline(
-                screen.posts, colors, Modifier.fillMaxSize(), dispatch, posts = true,
+                screen.posts, colors, Modifier.fillMaxSize(), dispatch, posts = true, showReplyContext = true,
                 topContentPadding = headerHeight,
                 headerOverlayHeight = if (headerVisible) headerHeight else 0.dp,
                 loadOlder = if (screen.loadOlder) { { dispatch(AndroidUiAction.LoadOlderPosts) } } else null,
@@ -1881,11 +1886,36 @@ private fun FollowHistoryDuringIme(
     }
 }
 
+@Composable
+private fun ReplyContext(parent: ReplyPreview, colors: AndroidColors, open: () -> Unit) {
+    val label = when (val author = parent.author) {
+        null -> androidLabel("home.postUnavailable", "投稿を表示できません")
+        "" -> androidLabel("home.reply", "返信")
+        else -> androidLabel("home.replyTo", "${author}さんに返信", "name" to author)
+    }
+    val link = if (parent.author == null) Modifier else Modifier
+        .heightIn(min = AndroidControlSize.target)
+        .clickable(role = Role.Button, onClickLabel = androidLabel("android.post.open", "投稿を開く"), onClick = open)
+    Column(
+        Modifier.fillMaxWidth().then(link).padding(bottom = ReplyDesign.gap),
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(ReplyDesign.gap)) {
+            UiGlyph(UiIcon.Reply, colors.secondary, AndroidControlSize.inlineIcon)
+            Text(label, color = colors.secondary, fontSize = metadataTextSize, fontWeight = AndroidWeights.label)
+        }
+        if (parent.body.isNotBlank()) {
+            EntryBody(parent.body, colors.secondary, entryTextSize, parent.emoji,
+                maxLines = ReplyDesign.previewLines, links = false, mentionColors = colors)
+        }
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun Timeline(
     entries: List<TimelineItem>, colors: AndroidColors, modifier: Modifier,
-    dispatch: (AndroidUiAction) -> Unit, posts: Boolean = false,
+    dispatch: (AndroidUiAction) -> Unit, posts: Boolean = false, showReplyContext: Boolean = false,
     swipeReply: Boolean = false,
     allowThreads: Boolean = false,
     loadOlder: (() -> Unit)? = null,
@@ -1966,6 +1996,9 @@ private fun Timeline(
                                 bottom = if (posts || continuesGroup) 4.dp else 12.dp),
                     ) {
                         entry.divider?.let { EncryptionDivider(it, colors) }
+                        if (showReplyContext) entry.replyTo?.let { parent ->
+                            ReplyContext(parent, colors) { dispatch(AndroidUiAction.OpenPost(parent.id)) }
+                        }
                         entry.repostedBy?.let { RepostAttribution(it, entry.reposterAvatar, colors) }
                         val openProfile = entry.postAuthor.takeIf { posts }?.let { author ->
                             { dispatch(AndroidUiAction.OpenProfile(author)) }

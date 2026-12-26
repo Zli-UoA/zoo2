@@ -22,6 +22,11 @@ object PopupDesign {
     fun scrim(colors: AndroidColors) = Color.Black.copy(alpha = if (colors.dark) 0.64f else 0.40f)
 }
 
+object ReplyDesign {
+    val gap = 8.dp
+    const val previewLines = 4
+}
+
 object ConversationBubbleDesign {
     const val desiredHeightDp = 600
     const val adaptiveIconSizePx = 108

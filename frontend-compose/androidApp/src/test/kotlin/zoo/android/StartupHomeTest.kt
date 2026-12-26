@@ -61,6 +61,18 @@ class StartupHomeTest {
     }
 
     @Test
+    fun replyUsesTheEmbeddedParentAndDropsItsContentWhenDeleted() {
+        val mapper = TimelineEntryMapper("https://zoo.example", "user", { "" }, { "" }, mediaName = testMediaName)
+        fun preview(deleted: String?) = mapper.entry(obj(
+            "id" to "reply", "visibility" to "public", "parent_id" to "root",
+            "parent" to obj("id" to "root", "user_name" to "haru", "content" to "本文", "deleted_at" to deleted),
+        ), emptyMap()).replyTo
+
+        assertEquals(zoo.android.ui.ReplyPreview("root", "haru", "本文"), preview(null))
+        assertEquals(zoo.android.ui.ReplyPreview("root"), preview("2026-12-01T00:00:00Z"))
+    }
+
+    @Test
     fun remoteQuoteKeepsItsPostIdAndUsesTheSameAuthorEmojiAsTheOriginal() {
         val uri = "https://social.example/notes/original"
         val imageId = "a".repeat(64)

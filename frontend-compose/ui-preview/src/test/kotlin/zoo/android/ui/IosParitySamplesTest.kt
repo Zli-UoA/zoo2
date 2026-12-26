@@ -44,6 +44,30 @@ class IosParitySamplesTest {
     )
 
     @Test
+    fun homeReplyPreviewOpensItsParentInsteadOfTheReply() {
+        val actions = mutableListOf<AndroidUiAction>()
+        var dark by mutableStateOf(false)
+        var scale by mutableStateOf(1f)
+        val posts = listOf(
+            messages.last().copy(replyTo = ReplyPreview("m1", "みずき", "リリースノートの下書きを置きました。")),
+            TimelineItem("m3", "そら", "ありがとうございます！", "11:10", replyTo = ReplyPreview("missing")),
+        )
+        ui.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, scale)) {
+                AndroidScreens(AndroidScreen.Home(posts, "home"), dark, true,
+                    dispatch = { actions += it }, language = "ja") { _, _ -> }
+            }
+        }
+        ui.onNodeWithText("投稿を表示できません").assertIsDisplayed()
+        capture("home-reply-context-light")
+        ui.runOnIdle { dark = true }
+        capture("home-reply-context-dark")
+        ui.runOnIdle { scale = 2f }
+        ui.onNodeWithText("みずきさんに返信").assertIsDisplayed().performTouchInput { click() }
+        ui.runOnIdle { assertEquals(listOf(AndroidUiAction.OpenPost("m1")), actions.filterIsInstance<AndroidUiAction.OpenPost>()) }
+    }
+
+    @Test
     fun replyCountOpensTheParentThread() {
         val actions = mutableListOf<AndroidUiAction>()
         var dark by mutableStateOf(false)
