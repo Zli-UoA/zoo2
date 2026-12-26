@@ -176,6 +176,77 @@ class AndroidNotificationsTest {
         } finally { push.forget(); f.close() }
     }
 
+    @Test fun wideCustomReactionKeepsItsAspectRatioFromTheSessionCache() = runTest {
+        val f = Fixture(backgroundScope)
+        try {
+            val base = f.app.config.apiBaseUrl
+            val imageId = "a".repeat(64)
+            val key = "apub:$imageId::party:"
+            f.image.complete(png(width = 512, height = 192))
+            f.app.imageBitmap("$base/api/activitypub/emoji-images/$imageId")
+            val tag = notificationTag("me", "wide")
+            f.manager.notify(tag, 0, Notification.Builder(f.activity, "zoo.reactions")
+                .setSmallIcon(works.zli.zoo.R.drawable.ic_notification)
+                .setContentTitle(":party:  Alice")
+                .addExtras(Bundle().apply { putString(REACTION_LABEL, key) }).build())
+
+            applyCachedReaction(f.activity, base, "me", tag, key, f.app)
+
+            val icon = assertNotNull(f.rows().single().notification.getLargeIcon())
+            val bitmap = (icon.loadDrawable(f.activity) as android.graphics.drawable.BitmapDrawable).bitmap
+            assertEquals(128 to 48, bitmap.width to bitmap.height)
+        } finally { f.close() }
+    }
+
+    @Test fun separateReactionsKeepTheirEmojiWhetherPushOrSyncArrivesFirst() = runTest {
+        val f = Fixture(backgroundScope)
+        val store = PushBinding(f.activity)
+        val binding = store.bind("https://zoo.test", "me")
+        fun uuid() = java.util.UUID.randomUUID().toString()
+        val channel = uuid()
+        val message = uuid()
+        val first = uuid()
+        val second = uuid()
+        fun reaction(id: String, emoji: String, sensitive: Boolean = false) = obj(
+            "id" to id, "channel_id" to channel, "message_id" to message,
+            "actor_id" to "alice", "notification_type" to "reaction",
+            "created_at" to "2026-11-16T00:00:00Z",
+            "display_data" to obj("actor" to obj("display_name" to "Alice"),
+                "channel" to obj("channel_name" to "general", "is_nsfw" to sensitive), "message" to obj("content" to "Post"),
+                "reactions" to kotlinx.serialization.json.JsonArray(listOf(obj("user_id" to "alice", "emoji" to emoji)))),
+        )
+        fun push(id: String, emoji: String) = showPushNotification(f.activity, mapOf(
+            "binding" to binding, "userId" to "me", "tag" to "zoo-$id", "url" to "/channels/$channel?message=$message",
+            "actor" to "Alice", "channelName" to "general", "notificationType" to "reaction",
+            "body" to "Post", "reaction" to emoji,
+        ))
+        fun child(id: String) = f.rows().single { it.tag == notificationTag("me", id) }.notification
+        try {
+            // The synchronized projection only knows the latest emoji on this post.
+            push(second, "🎉")
+            f.notifications.update(listOf(reaction(first, "🎉"), reaction(second, "🎉")))
+            push(first, "👏")
+            assertEquals("Alice · #general", child(first).extras.getCharSequence(Notification.EXTRA_TITLE).toString())
+            assertEquals("👏", child(first).extras.getString(REACTION_LABEL))
+            assertNotNull(child(first).getLargeIcon())
+            assertEquals(1, child(first).actions.size)
+            f.notifications.update(listOf(reaction(first, "🙂"), reaction(second, "🙂")))
+            assertEquals("Alice · #general", child(first).extras.getCharSequence(Notification.EXTRA_TITLE).toString())
+            assertEquals("👏", child(first).extras.getString(REACTION_LABEL))
+            assertNotNull(child(first).getLargeIcon())
+            assertEquals("Alice · #general", child(second).extras.getCharSequence(Notification.EXTRA_TITLE).toString())
+            assertEquals("🎉", child(second).extras.getString(REACTION_LABEL))
+            assertNotNull(child(second).getLargeIcon())
+            assertEquals(setOf("👏  Alice: Post", "🎉  Alice: Post"),
+                f.summary().notification.extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)?.map { it.toString() }?.toSet())
+            val hidden = uuid()
+            f.notifications.update(listOf(reaction(hidden, "🙂", sensitive = true)))
+            push(hidden, "👏")
+            assertNull(child(hidden).getLargeIcon())
+            assertEquals("Alice · #general", child(hidden).extras.getCharSequence(Notification.EXTRA_TITLE).toString())
+        } finally { store.clear(binding); f.close() }
+    }
+
     @Test fun summariesAppearForTwoNotificationsAndDisappearWhenOneIsRead() = runTest {
         val f = Fixture(backgroundScope)
         try {
@@ -187,6 +258,12 @@ class AndroidNotificationsTest {
             assertEquals(3, f.rows().size)
             val summary = f.summary().notification
             assertEquals(2, summary.number)
+            assertEquals("#general", summary.extras.getCharSequence(Notification.EXTRA_TITLE).toString())
+            assertEquals(works.zli.zoo.R.drawable.ic_notification, summary.smallIcon.resId)
+            assertEquals("Zoo", summary.publicVersion.extras.getCharSequence(Notification.EXTRA_TITLE).toString())
+            assertNull(summary.publicVersion.extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES))
+            assertTrue(f.rows().all { it.notification.group == summary.group })
+            assertEquals("2", shadowOf(summary.contentIntent).savedIntent.getStringExtra("notification"))
             assertEquals(Notification.VISIBILITY_PRIVATE, summary.visibility)
             assertEquals(Notification.GROUP_ALERT_CHILDREN, summary.groupAlertBehavior)
             assertEquals(listOf("Alice: body-1", "Alice: body-2"),
@@ -232,8 +309,8 @@ class AndroidNotificationsTest {
         } finally { f.close() }
     }
 
-    private fun png(): ByteArray = ByteArrayOutputStream().use { output ->
-        val bitmap = Bitmap.createBitmap(512, 512, Bitmap.Config.ARGB_8888)
+    private fun png(width: Int = 512, height: Int = 512): ByteArray = ByteArrayOutputStream().use { output ->
+        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         try {
             assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, output))
             output.toByteArray()
