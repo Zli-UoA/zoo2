@@ -146,6 +146,7 @@ internal object CallDesign {
     val defaultControlShape = CircleShape
     val selectedControlShape = RoundedCornerShape(17.dp)
     val labelSize = 12.sp
+    val compactIncomingHeight = 328.dp
     val incomingButtonSize = 76.dp
     val incomingIconSize = 36.dp
     val incomingLabelSize = 13.sp

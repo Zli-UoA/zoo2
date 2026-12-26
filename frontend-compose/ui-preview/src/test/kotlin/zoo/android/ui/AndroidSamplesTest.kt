@@ -2052,6 +2052,21 @@ class AndroidSamplesTest {
     }
 
     @Test
+    @Config(qualifiers = "ja-rJP-w600dp-h300dp-land-xhdpi")
+    fun shortIncomingCallShowsCallerAndStatusOnTheFirstScreen() {
+        var dark by mutableStateOf(false)
+        ui.setContent {
+            CallPage(AndroidScreen.Call("はる", incoming = true, hasUser = true),
+                AndroidColors(dark), motion = false, remoteAudioLevel = { 0f }, dispatch = {})
+        }
+        for (night in listOf(false, true)) {
+            ui.runOnIdle { dark = night }
+            for (label in listOf("はる", "着信中", "応答", "拒否")) ui.onNodeWithText(label).assertIsDisplayed()
+            capture("call-incoming-short-${if (night) "dark" else "light"}")
+        }
+    }
+
+    @Test
     fun capturesPendingAndUnconfirmedAudioControls() {
         var dark by mutableStateOf(false)
         var pending by mutableStateOf(true)

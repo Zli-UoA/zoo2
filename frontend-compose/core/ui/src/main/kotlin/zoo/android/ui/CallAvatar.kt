@@ -299,6 +299,7 @@ private fun VoiceCallPage(
                 .padding(horizontal = CallDesign.outerInset, vertical = CallDesign.verticalInset),
         ) {
             val controlsMax = maxHeight / 2
+            val compactIncoming = call.incoming && maxHeight < CallDesign.compactIncomingHeight
             val showMenu = !call.incoming && (call.minimize || call.pictureInPicture || call.connection != null ||
                 call.invites != null || call.audioProcessing != null)
             Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally,
@@ -312,19 +313,23 @@ private fun VoiceCallPage(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(CallDesign.identityGap),
                     ) {
-                        CallAvatar(call, colors, motion, remoteAudioLevel)
+                        if (!compactIncoming) CallAvatar(call, colors, motion, remoteAudioLevel)
                         Text(
-                            if (call.incomingChannel.isBlank()) call.caller else "#${call.incomingChannel}",
+                            if (compactIncoming || call.incomingChannel.isBlank()) call.caller else "#${call.incomingChannel}",
                             Modifier.semantics { heading() }, color = colors.foreground,
                             fontSize = CallDesign.callerSize, lineHeight = CallDesign.callerLineHeight,
                             fontWeight = AndroidWeights.emphasis, textAlign = TextAlign.Center,
+                            maxLines = if (compactIncoming) 1 else Int.MAX_VALUE, overflow = TextOverflow.Ellipsis,
                         )
-                        if (call.incomingChannel.isNotBlank()) Text(
+                        if (!compactIncoming && call.incomingChannel.isNotBlank()) Text(
                             androidLabel("call.incomingChannel", "${call.caller} さんが通話に招待しています", "name" to call.caller),
                             color = colors.foreground, textAlign = TextAlign.Center,
                         )
                         Text(status, color = colors.secondary, fontSize = CallDesign.statusSize,
                             lineHeight = CallDesign.statusLineHeight, textAlign = TextAlign.Center)
+                        if (compactIncoming && call.incomingChannel.isNotBlank()) Text(
+                            "#${call.incomingChannel}", color = colors.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        )
                         call.connectedAt?.let { CallDuration(it, colors) }
                     }
                 }
