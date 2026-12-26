@@ -77,7 +77,7 @@ class PreviewLoaderTest {
         } finally { app.close(); http.close() }
     }
 
-    @Test fun retriesTemporaryFailuresWithoutCachingTheFailedResult() = runTest {
+    @Test fun suppressesRetriesForUncachedFailuresUntilTheCooldownExpires() = runTest {
         var requests = 0
         val platform = PublicPlatform {
             requests++
@@ -87,13 +87,51 @@ class PreviewLoaderTest {
         val http = HttpClient(MockEngine { error("Unexpected API request") })
         val app = Session(Repository(Config("https://zoo.test", "/shapes", "alice", false),
             platform, http, backgroundScope, synchronize = false), backgroundScope, Environment())
+        val previews = PreviewLoader(app, testScheduler.timeSource)
+        val service = "https://summaly.test/url"
+        val url = "https://target.test/"
         try {
-            assertNull(app.previews.load("https://summaly.test/url", "https://target.test/"))
+            assertNull(previews.load(service, url))
+            assertNull(previews.load(service, url))
             assertEquals(3, requests)
-            assertEquals("Recovered", app.previews.load("https://summaly.test/url", "https://target.test/")?.title)
+            advanceTimeBy(5 * 60 * 1000L)
+            assertEquals("Recovered", previews.load(service, url)?.title)
             assertEquals(4, requests)
         } finally { app.close(); http.close() }
     }
+
+    @Test fun cancelledAndOfflineFetchesDoNotSuppressTheNextVisibleRequest() = runTest {
+        var requests = 0
+        lateinit var app: Session
+        val platform = PublicPlatform {
+            when (++requests) {
+                1 -> awaitCancellation()
+                2 -> {
+                    app.update(app.env.copy(online = false))
+                    error("offline")
+                }
+                else -> obj("body" to obj("title" to "Recovered").toString()).toString()
+            }
+        }
+        val http = HttpClient(MockEngine { error("Unexpected API request") })
+        app = Session(Repository(Config("https://zoo.test", "/shapes", "alice", false),
+            platform, http, backgroundScope, synchronize = false), backgroundScope, Environment())
+        val service = "https://summaly.test/url"
+        val url = "https://target.test/"
+        try {
+            val cancelled = launch { app.previews.load(service, url) }
+            runCurrent()
+            assertEquals(1, requests)
+            cancelled.cancelAndJoin()
+            assertNull(app.previews.load(service, url))
+            assertNull(app.previews.load(service, url))
+            assertEquals(2, requests)
+            app.update(app.env.copy(online = true))
+            assertEquals("Recovered", app.previews.load(service, url)?.title)
+            assertEquals(3, requests)
+        } finally { app.close(); http.close() }
+    }
+
     @Test fun savedPreviewIsReusedWithoutAnEndpointOrNetwork() = runTest {
         val playerUrl = "https://www.youtube.com/embed/NMIEAhH_fTU"
         var requests = 0

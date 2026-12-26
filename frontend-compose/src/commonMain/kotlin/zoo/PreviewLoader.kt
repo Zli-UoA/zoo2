@@ -266,6 +266,12 @@ class PreviewLoader(private val app: Session, private val clock: TimeSource = Ti
         }.stateIn(app.scope, SharingStarted.WhileSubscribed(0), fallback)
     }
 
+    private fun rememberEmpty(key: String) {
+        emptyResults.remove(key)
+        emptyResults[key] = clock.markNow()
+        if (emptyResults.size > 256) emptyResults.remove(emptyResults.keys.first())
+    }
+
     suspend fun restore(service: String, url: String): PreviewData? {
         val restored = load("", url) ?: return null
         return if (service.isBlank()) restored else load(service, url)
@@ -280,23 +286,28 @@ class PreviewLoader(private val app: Session, private val clock: TimeSource = Ti
         if (emptyResults[key]?.elapsedNow()?.let { it < 5.minutes } == true) return existing
         val work = pending.getOrPut(key) {
             Work(app.scope.async {
-                val saved = try {
-                    if (existing == null) app.platform.readLinkPreview(normalizedUrl)?.let {
-                        json.parseToJsonElement(it).jsonObject
-                    } else null
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                    null
+                if (service.isBlank()) {
+                    if (existing != null) return@async existing
+                    return@async try {
+                        val saved = app.platform.readLinkPreview(normalizedUrl)?.let {
+                            json.parseToJsonElement(it).jsonObject
+                        }
+                        currentCoroutineContext().ensureActive()
+                        val preview = saved?.let { parseSavedPreview(it, target, embedPolicy) }
+                        if (preview == null) rememberEmpty(key)
+                        else store(normalizedUrl, preview, preview.player != null || saved.flag("playerChecked"))
+                        preview
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        null
+                    }
                 }
-                val previous = existing ?: saved?.let { parseSavedPreview(it, target, embedPolicy) }
-                if (existing == null && previous != null) {
-                    // A legacy record still supplies the visible card during the metadata refresh.
-                    val playerChecked = previous.player != null || saved?.flag("playerChecked") == true
-                    if (cached(normalizedUrl) == null) store(normalizedUrl, previous, playerChecked)
-                    if (playerChecked) return@async previous
-                }
-                if (service.isBlank() || !app.env.online || !app.env.visible) return@async previous
+                val previous = load("", normalizedUrl)
+                if (previous != null && normalizedUrl !in uncheckedPlayers) return@async previous
+                val revision = app.networkRevision
+                fun canFetch() = app.env.online && app.env.visible && revision == app.networkRevision
+                if (!canFetch()) return@async previous
                 val endpoint = publicUrl(
                     if (service.startsWith('/') && !service.startsWith("//"))
                         endpoint(app.config.assetsBaseUrl, service)
@@ -308,7 +319,7 @@ class PreviewLoader(private val app: Session, private val clock: TimeSource = Ti
                 repeat(3) { attempt ->
                     try {
                         val raw = previewRequests.withPermit {
-                            if (!app.env.online || !app.env.visible) return@async previous
+                            if (!canFetch()) return@async previous
                             app.platform.invoke("publicGet", obj("url" to path).toString())
                         }
                         val response = json.parseToJsonElement(raw).jsonObject
@@ -318,9 +329,8 @@ class PreviewLoader(private val app: Session, private val clock: TimeSource = Ti
                             previous.copy(player = fresh.player)
                         } else fresh.takeIf { it.hasContentFor(target) }
                         if (preview == null) {
-                            emptyResults.remove(key)
-                            emptyResults[key] = clock.markNow()
-                            if (emptyResults.size > 256) emptyResults.remove(emptyResults.keys.first())
+                            currentCoroutineContext().ensureActive()
+                            if (canFetch()) rememberEmpty(key)
                             return@async null
                         }
                         emptyResults.remove(key)
@@ -346,13 +356,12 @@ class PreviewLoader(private val app: Session, private val clock: TimeSource = Ti
                     } catch (e: CancellationException) {
                         throw e
                     } catch (_: Exception) {
+                        currentCoroutineContext().ensureActive()
+                        if (!canFetch()) return@async previous
                         if (attempt < 2) delay(250L * (attempt + 1))
                     }
                 }
-                if (previous != null) {
-                    emptyResults[key] = clock.markNow()
-                    if (emptyResults.size > 256) emptyResults.remove(emptyResults.keys.first())
-                }
+                rememberEmpty(key)
                 previous
             })
         }
