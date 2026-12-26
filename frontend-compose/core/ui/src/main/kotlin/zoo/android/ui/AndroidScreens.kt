@@ -349,7 +349,8 @@ sealed interface AndroidScreen {
     data class SettingsDetail(val title: String, val groups: List<SettingsGroup>, val parent: TopPage = TopPage.Settings,
         val editTabs: Boolean = false,
         val settingsId: String? = null,
-        val microphoneTest: (@Composable (AndroidColors) -> Unit)? = null) : AndroidScreen
+        val microphoneTest: (@Composable (AndroidColors) -> Unit)? = null,
+        val scopeNote: String? = null) : AndroidScreen
     data class EditChannel(
         val title: String,
         val name: String,
@@ -975,8 +976,9 @@ private fun RenderAndroidScreen(
                     { dispatch(AndroidUiAction.UseInputTool(it)) }, Modifier.weight(1f),
                     onSelection = { dispatch(AndroidUiAction.SelectInput(it)) }, canResize = false)
             }
-            is AndroidScreen.SettingsDetail -> SettingsPage(screen.groups, colors, openSetting, toggle, screen.title, back) {
-                if (screen.editTabs) NavigationTabSettings(colors) { dispatch(AndroidUiAction.SaveTabs(it)) }
+            is AndroidScreen.SettingsDetail -> SettingsPage(screen.groups, colors, openSetting, toggle, screen.title, back,
+                scopeNote = screen.scopeNote) { scroll, viewport ->
+                if (screen.editTabs) NavigationTabSettings(colors, scroll, viewport) { dispatch(AndroidUiAction.SaveTabs(it)) }
                 screen.microphoneTest?.invoke(colors)
             }
             is AndroidScreen.ChannelSettings -> SettingsPage(screen.groups, colors, openSetting, toggle, screen.channel, back)
@@ -1056,6 +1058,8 @@ private fun RenderAndroidScreen(
     AndroidShell(top, dark, { dispatch(AndroidUiAction.Navigate(it)) }, language, section = section,
         allowRail = !LocalConversationWindow.current && screen !is AndroidScreen.Call && screen !is AndroidScreen.SignIn,
         tintedHeader = screen !is AndroidScreen.Profile && screen !is AndroidScreen.Call,
+        settingsSurface = screen is AndroidScreen.Settings || screen is AndroidScreen.SettingsDetail ||
+            screen is AndroidScreen.ChannelSettings || (screen is AndroidScreen.EditChannel && screen.parent == TopPage.Settings),
         homeHeader = homeHeader.takeIf { screen is AndroidScreen.Home }, screen = body)
 }
 
@@ -2629,7 +2633,7 @@ private fun Timeline(
                                 entry.channelLinks.forEach { url ->
                                     ChannelLinkCard(url, colors, menu = { if (confirmed) openMenu() })
                                 }
-                                if (LocalHomeVisible.current) entry.postLinks.forEach { (url, id) ->
+                                entry.postLinks.forEach { (url, id) ->
                                     PostLinkCard(url, id, colors) { dispatch(AndroidUiAction.OpenPost(id)) }
                                 }
                                 RestoreLinkPreview(entry.link)

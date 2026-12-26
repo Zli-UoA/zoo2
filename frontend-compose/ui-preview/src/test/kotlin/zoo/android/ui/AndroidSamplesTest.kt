@@ -470,19 +470,30 @@ class AndroidSamplesTest {
 
             "bubble" to AndroidScreen.Bubble(posts.take(2), InputState(live = true), listOf("はる", "ゆい")),
             "settings" to AndroidScreen.Settings(settings),
-            "settings-admin" to adminIndex(true, ::sampleSettingLabel),
+            "settings-admin" to adminIndex(::sampleSettingLabel),
             "navigation-cache" to AndroidScreen.SettingsDetail("画面遷移キャッシュ", listOf(
-                SettingsGroup(sampleSettingLabel("settings.scopeDevice"), listOf(
-                    SettingsEntry.Information("navigation-cache-info", sampleSettingLabel("androidNavigationCache.description") +
-                        " " + sampleSettingLabel("android.navigationCache.reloadHint")),
+                SettingsGroup("", listOf(
                     SettingsEntry.Choice("navigation-cache:0", "オフ", false),
                     SettingsEntry.Choice("navigation-cache:4", "4 件", false),
                     SettingsEntry.Choice("navigation-cache:8", "8 件", true),
                     SettingsEntry.Choice("navigation-cache:16", "16 件", false),
-                )),
-                SettingsGroup(sampleSettingLabel("android.navigationCache.clearDetail") + " · " + sampleSettingLabel("settings.scopeDevice"),
+                ), description = sampleSettingLabel("androidNavigationCache.description") +
+                    " " + sampleSettingLabel("android.navigationCache.reloadHint")),
+                SettingsGroup(sampleSettingLabel("android.navigationCache.clearDetail"),
                     listOf(SettingsEntry.Action("clear-navigation-cache", sampleSettingLabel("android.navigationCache.clear"), UiIcon.Delete))),
-            )),
+            ), scopeNote = sampleSettingLabel("settings.scopeDevice")),
+            "attachment-cache" to AndroidScreen.SettingsDetail(sampleSettingLabel("androidAttachmentCache.title"), listOf(
+                SettingsGroup("",
+                    listOf("オフ", "128 MiB", "256 MiB", "512 MiB", "1 GiB", "2 GiB").mapIndexed { index, label ->
+                        SettingsEntry.Choice("attachment-cache:$index", label, index == 3)
+                    }, description = sampleSettingLabel("androidAttachmentCache.description")),
+            ), scopeNote = sampleSettingLabel("settings.scopeDevice")),
+            "settings-labs" to AndroidScreen.SettingsDetail(sampleSettingLabel("labs.tab"), listOf(
+                SettingsGroup("", listOf(
+                    SettingsEntry.Toggle("messageTranslation", sampleSettingLabel("labs.features.messageTranslation.name"),
+                        true, sampleSettingLabel("labs.features.messageTranslation.description")),
+                ), description = sampleSettingLabel("labs.experimentalNote")),
+            ), scopeNote = sampleSettingLabel("settings.scopeDevice")),
             "post-loading-replies" to AndroidScreen.Post(homePosts.first(), emptyList(), InputState(), loading = true),
             "conversation-idle" to conversation.copy(input = InputState()),
             "conversation" to conversation,
@@ -542,8 +553,9 @@ class AndroidSamplesTest {
                 SelectionItem("mizuki", "みずき", "@mizuki", isUserName = true),
                 SelectionItem("yui", "ゆい", "@yui", isUserName = true, unavailable = "参加済み"),
             )),
-            "settings-detail" to AndroidScreen.SettingsDetail("通知", listOf(SettingsGroup("この端末", listOf(
-                SettingsEntry.Destination("os-notifications", "アプリの通知", "許可済み"))))),
+            "settings-detail" to AndroidScreen.SettingsDetail("通知", listOf(SettingsGroup("", listOf(
+                SettingsEntry.Destination("os-notifications", "アプリの通知", "許可済み")),
+                description = sampleSettingLabel("notifications.settingsHint"))), scopeNote = sampleSettingLabel("settings.scopeDevice")),
             "login" to AndroidScreen.SignIn(false),
             "login-restoring" to AndroidScreen.SignIn(true),
             "call" to AndroidScreen.Call("はる", true, avatar = avatar, hasUser = true),
@@ -1578,6 +1590,110 @@ class AndroidSamplesTest {
     }
 
     @Test
+    @Config(qualifiers = "ja-rJP-w400dp-h920dp-xhdpi")
+    fun captureExpressiveSettings() {
+        fun group(scope: String, vararg entries: SettingsEntry) = SettingsGroup(scope, entries.toList())
+        val device = sampleSettingLabel("settings.scopeDevice")
+        val account = sampleSettingLabel("settings.scopeAccount")
+        val display = AndroidScreen.SettingsDetail(sampleSettingLabel("settings.display"), listOf(
+            group(device,
+                SettingsEntry.Destination("theme", sampleSettingLabel("theme.title"), sampleSettingLabel("android.settings.themeSystem")),
+                SettingsEntry.Destination("language", sampleSettingLabel("language.title"), sampleSettingLabel("language.system")),
+                SettingsEntry.Destination("navigation-tabs", sampleSettingLabel("androidTabs.title")),
+                SettingsEntry.Toggle("swipe", sampleSettingLabel("settings.swipeReply"), false),
+                SettingsEntry.Toggle("haptics", sampleSettingLabel("settings.operationHaptics"), true)),
+            group(account, SettingsEntry.Destination("search-engine", sampleSettingLabel("search.engine"), "Google")),
+        ), settingsId = "display")
+        val theme = AndroidScreen.SettingsDetail(sampleSettingLabel("theme.title"), listOf(group("",
+            SettingsEntry.Choice("theme:system", sampleSettingLabel("android.settings.themeSystem"), true),
+            SettingsEntry.Choice("theme:light", sampleSettingLabel("theme.light"), false),
+            SettingsEntry.Choice("theme:dark", sampleSettingLabel("theme.dark"), false),
+        )), settingsId = "theme", scopeNote = device)
+        val accountPage = AndroidScreen.SettingsDetail(sampleSettingLabel("settings.account"), listOf(
+            group(account, SettingsEntry.Destination("public-profile", sampleSettingLabel("activitypubSettings.editProfile"),
+                sampleSettingLabel("settings.audience"))),
+            group(device, SettingsEntry.Action("logout", sampleSettingLabel("auth.logout"), UiIcon.Logout)),
+        ), settingsId = "account")
+        val top = AndroidScreen.Settings(sampleSettings())
+        var screen by mutableStateOf<AndroidScreen>(top)
+        var dark by mutableStateOf(false)
+        ui.setContent {
+            AndroidScreens(screen, dark, true, dispatch = {}, language = "ja") { _, _ -> }
+        }
+        for ((name, page) in listOf("top" to top, "display" to display, "theme" to theme, "account" to accountPage)) {
+            for (night in listOf(false, true)) {
+                ui.runOnIdle { screen = page; dark = night }
+                val themeName = if (night) "dark" else "light"
+                capture("settings-expressive-$name-$themeName")
+                if (page == accountPage) {
+                    ui.onNodeWithText(sampleSettingLabel("auth.logout")).performClick()
+                    capture("settings-expressive-logout-confirm-$themeName", centeredDialog = true)
+                    ui.onNodeWithText("キャンセル").performClick()
+                }
+            }
+        }
+    }
+
+    @Test
+    fun backupRestoreRowDimsItsTextAndIconWhileDisabled() {
+        var enabled by mutableStateOf(true)
+        var dark by mutableStateOf(false)
+        var restores = 0
+        val title = "バックアップの復元"
+        ui.setContent {
+            val colors = AndroidColors(dark)
+            SettingsFrame("セキュリティと暗号化", colors, onBack = {}) {
+                Box(Modifier.padding(SettingsDesign.inset)) {
+                    SettingsActionRow(title, UiIcon.Download, colors, detail = "この端末", enabled = enabled) { restores++ }
+                }
+            }
+        }
+        val row = ui.onNodeWithText(title)
+        val label = ui.onNodeWithText(title, useUnmergedTree = true)
+        fun titleColor(): Color {
+            val layouts = mutableListOf<TextLayoutResult>()
+            label.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+            return layouts.single().layoutInput.style.color
+        }
+        fun drawRow(): Bitmap {
+            val bounds = row.fetchSemanticsNode().boundsInRoot
+            return ui.runOnIdle {
+                val view = ui.activity.findViewById<View>(android.R.id.content)
+                Bitmap.createBitmap(bounds.width.toInt(), bounds.height.toInt(), Bitmap.Config.ARGB_8888).apply {
+                    val canvas = Canvas(this)
+                    canvas.translate(-bounds.left, -bounds.top)
+                    view.draw(canvas)
+                }
+            }
+        }
+        for (night in listOf(false, true)) {
+            ui.runOnIdle { dark = night; enabled = true }
+            val colors = AndroidColors(night)
+            val normalText = titleColor()
+            row.assertIsEnabled()
+            val normal = drawRow()
+            val (x, y) = try {
+                (normal.width * 3 / 4 until normal.width).firstNotNullOf { x ->
+                    (0 until normal.height).firstOrNull { y -> normal.getPixel(x, y) == colors.secondary.toArgb() }
+                        ?.let { y -> x to y }
+                }
+            } finally { normal.recycle() }
+            row.performTouchInput { click() }
+            ui.runOnIdle { enabled = false }
+            row.assertIsNotEnabled()
+            check(titleColor().alpha < normalText.alpha)
+            val muted = drawRow()
+            val icon = try { Color(muted.getPixel(x, y)) } finally { muted.recycle() }
+            val background = colors.settingsSurface.luminance()
+            check(kotlin.math.abs(icon.luminance() - background) <
+                kotlin.math.abs(colors.secondary.luminance() - background))
+            row.performTouchInput { click() }
+            capture("settings-backup-restore-disabled-${if (night) "dark" else "light"}")
+        }
+        ui.runOnIdle { assertEquals(2, restores) }
+    }
+
+    @Test
     fun captureSettingsNavigationAndReducedMotion() {
         val settings = AndroidScreen.Settings(listOf(SettingsGroup("外観", listOf(SettingsEntry.Destination("theme", "テーマ", "ライト")))))
         val detail = AndroidScreen.SettingsDetail("テーマ", listOf(SettingsGroup("", listOf(
@@ -1669,7 +1785,7 @@ class AndroidSamplesTest {
             AndroidShell(null, false, {}) { colors ->
                 HomePage(AndroidScreen.Home(emptyList()), colors, dispatch = {})
             }
-            if (!canceled) {
+            if (!canceled) CompositionLocalProvider(LocalNavigationTabs provides NavigationTabs(hidden = setOf(TopPage.Home))) {
                 ShareDestinationSheet(
                     "ja", "展示会場はこちらです。", 0,
                     listOf(ChannelSection("参加中", listOf(ChannelItem("gallery", "展示準備")))),
@@ -1679,6 +1795,7 @@ class AndroidSamplesTest {
                 )
             }
         }
+        ui.onNode(hasText("ホーム") and hasAnyAncestor(hasTestTag("share-targets"))).assertIsDisplayed()
         val target = ui.onNodeWithText("展示準備")
         val bounds = target.fetchSemanticsNode().boundsInRoot
         target.performClick()

@@ -8,7 +8,7 @@
 
 ![最新のホーム](images/android-design/rebuild/home-media-light.png)
 
-ホーム、チャンネル、検索、通知、Bubble、設定のヘッダーは、[ライトとダークの実キャプチャ](android-rebuild-samples.md)で比較できる。タイトルの開始位置とロゴの中心、右端の操作の位置をそろえた。通知だけは背景の光が一覧の上端まで続く。
+ホーム、チャンネル、検索、通知、Bubble のヘッダーは、[ライトとダークの実キャプチャ](android-rebuild-samples.md)で比較できる。タイトルの開始位置とロゴの中心、右端の操作の位置をそろえた。通知では背景の光が一覧の上端まで続く。設定にはスクロールで縮む大見出しを使う。
 
 | 画面 | Compose 実キャプチャ | 見る箇所 |
 | --- | --- | --- |
@@ -25,8 +25,9 @@
 | 通知バッジ | [下部ナビ](images/android-design/navigation-320-light.png)・[左レール](images/android-design/navigation-600-dark.png) | 未読3件と100件以上の表示 |
 | 通知 | [通知一覧](images/android-design/notifications.png) | 送信者、通知元、抜粋、未読表示 |
 | Bubble | [Bubble](images/android-design/bubble.png) | 初期状態では下部タブから開く。 |
-| 設定トップ | [ライト](images/android-design/rebuild/navigation-bar-light.png)・[ダーク](images/android-design/rebuild/navigation-bar-dark.png) | 「表示と操作」の「下部ナビゲーション」から編集する。例ではチャンネルを先頭に移し、Bubble を隠した。Bubble は「非表示のタブを開く」から開ける。 |
-| 下部ナビゲーション | [ライト](images/android-design/rebuild/navigation-bar-editor-light.png)・[ダーク](images/android-design/rebuild/navigation-bar-editor-dark.png) | スイッチで表示を切り替え、上下の矢印で順序を変える。設定は末尾に固定する。「起動時に開くタブ」で表示中のタブを選ぶ。例では検索を選んだ。 |
+| 設定 | [設定トップ・表示と操作・テーマのライト／ダーク](android-rebuild-samples.md#設定の大見出しとグループカード) | 大見出し、角丸カード、スイッチと単一選択。 |
+| 非表示タブの設定例 | [ライト](images/android-design/rebuild/navigation-bar-light.png)・[ダーク](images/android-design/rebuild/navigation-bar-dark.png) | チャンネルを先頭に移し、Bubble を隠した例。設定トップをスクロールすると「非表示のタブを開く」のグループに Bubble Chat が表示される。 |
+| 下部ナビゲーション | [ライト](images/android-design/rebuild/navigation-bar-editor-light.png)・[ダーク](images/android-design/rebuild/navigation-bar-editor-dark.png) | 行の先頭のハンドルをドラッグして順序を変え、右のスイッチで表示を切り替える。設定は末尾に固定する。「起動時に開くタブ」で表示中のタブを選ぶ。例では検索を選んだ。 |
 | 幅の広い画面 | [設定トップ（ライト）](images/android-design/rebuild/navigation-rail-light.png)・[設定トップ（ダーク）](images/android-design/rebuild/navigation-rail-dark.png)・[編集（ライト）](images/android-design/rebuild/navigation-rail-editor-light.png)・[編集（ダーク）](images/android-design/rebuild/navigation-rail-editor-dark.png) | 左のレールにも同じ表示と順序を反映する。編集中も設定を選択状態にする。 |
 | 投稿詳細・会話・スレッド | [会話](images/android-design/channel-editor-idle.png)・[スレッド](images/android-design/thread.png) | 子画面ではタブを隠し、入力操作は下に置く |
 | メンション補完 | [ライト](images/android-design/rebuild/composer-mention-light.png)・[ダーク](images/android-design/rebuild/composer-mention-dark.png) | アバターまたは頭文字、ユーザー名、表示名を並べる。入力直後は先頭行に選択色を付けない |
@@ -73,7 +74,7 @@
 
 ## Compose キャプチャの更新
 
-接続前の表示例は [設定のライト](images/android-design/android-ui-first-settings-light.png) と [ダーク](images/android-design/android-ui-first-settings-dark.png)。画面のテストデータと操作コールバックだけで描画する。
+設定は[現行のライト・ダークの実キャプチャ](android-rebuild-samples.md#設定の大見出しとグループカード)で確認できる。画面のテストデータと操作コールバックだけで描画する。
 
 手順とキャプチャの保存先は [現行のComposeキャプチャ一覧](android-rebuild-samples.md) を参照する。Android CIでも `ui-preview:testDebugUnitTest` を実行し、画像をテストレポートとともに保存する。
 

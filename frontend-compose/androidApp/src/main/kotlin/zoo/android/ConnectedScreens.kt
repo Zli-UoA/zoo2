@@ -310,9 +310,6 @@ internal fun ConnectedScreens(
     val linkLists = rememberChannelLinkLists(session, state::workspaceEmojiIndex, state::setLinkEmojiDemand)
     val channelLinks = rememberChannelLinks(session, linkLists, openChannelLink)
     val env = navigation.environment(platform.env)
-    LaunchedEffect(navigation, env.homeVisible) {
-        if (!env.homeVisible) navigation.withoutHome()
-    }
     val transientTopics = remember(registry) { mutableStateOf<TopicRegistry?>(null) }
     val themeTopics = platform.folders.registry.value?.topics ?: transientTopics.value?.topics.orEmpty()
     LaunchedEffect(registry, env.online, env.visible) {
@@ -897,20 +894,13 @@ internal fun ConnectedScreens(
     LaunchedEffect(route, env.visible, env.online) {
         if (route == "/notifications" && env.online && env.visible) session.activityPubNotifications.ensureLoaded()
     }
-    // 設定でホームを隠したら、開いていたホームからチャンネル一覧へ移る。
-    LaunchedEffect(route, env.homeVisible) {
-        if (!env.homeVisible && route == "/home") navigation.replace("/")
-    }
-    LaunchedEffect(env.homeVisible) {
-        if (!env.homeVisible) state.closeHomeScreens()
-    }
-    LaunchedEffect(route, state.overlay == null, env.visible, env.online, env.homeVisible) {
-        if (route == "/home" && env.homeVisible && state.overlay == null && env.visible) {
+    LaunchedEffect(route, state.overlay == null, env.visible, env.online) {
+        if (route == "/home" && state.overlay == null && env.visible) {
             state.home.restoreSelection()
             if (env.online) state.resumeHome()
         }
     }
-    val homeFeedOpen = env.homeVisible && (route == "/home" || state.overlay == "profile")
+    val homeFeedOpen = route == "/home" || state.overlay == "profile"
     DisposableEffect(state, homeFeedOpen, env.visible) {
         val unsubscribe = if (env.visible && homeFeedOpen) {
             session.homeLive.subscribeWithReason(state::homeInvalidated)
@@ -1076,8 +1066,8 @@ internal fun ConnectedScreens(
         if (overlay == null && navigation.current.origin?.overlay != null) return null
         val path = if (overlay != null) env.path else navigation.previous?.path ?: return null
         return when (path.substringBefore('?')) {
-            "/settings" -> state.category(settingsParent(overlay), env, fullScreenAllowed) ?: AndroidScreen.Settings(state.settingsIndex(env))
-            "/home" -> homeScreen().takeIf { env.homeVisible }
+            "/settings" -> state.category(settingsParent(overlay), env, fullScreenAllowed) ?: AndroidScreen.Settings(state.settingsIndex())
+            "/home" -> homeScreen()
             "/search" -> state.searchScreen(usersById, channels, memberships)
             "/" -> AndroidScreen.Channels(channelSections, themeTopics = themeTopics, unreadReady = unreadReady)
             else -> null
@@ -1207,7 +1197,7 @@ internal fun ConnectedScreens(
         route == "/notifications" -> state.inbox.screen(notifications.value, state.followResponses)
         route == "/bubble" -> AndroidScreen.Bubble(bubbles.map { state.entry(it, usersById) },
             bubbleInput(session, bubbleDraft, bubbleParticipants), bubbleParticipants.map { it.title })
-        route == "/settings" -> state.category(state.overlay, env, fullScreenAllowed) ?: AndroidScreen.Settings(state.settingsIndex(env))
+        route == "/settings" -> state.category(state.overlay, env, fullScreenAllowed) ?: AndroidScreen.Settings(state.settingsIndex())
         channel != null && (threadRoot != null || deletedRoot) -> {
           // 暗号化の境目は、スレッドの画面に出す親と返信の中で決める。
           val thread = withEncryptionBoundary(
@@ -1474,9 +1464,9 @@ internal fun ConnectedScreens(
     LaunchedEffect(activePreviewService, previewLinks) {
         for (url in previewLinks) session.previews.load(activePreviewService, url)
     }
-    // ホームを隠しているあいだは、チャンネルのメッセージにあるホームの投稿のプレビューを取得しない（カードも出さない）。
-    val linkedPosts = rememberPostPreviews(session, shown = env.homeVisible,
-        active = env.homeVisible && env.visible && env.online, limit = platform.navigationCacheLimit)
+    // ホームタブを非表示にしても、チャンネルの投稿リンクはプレビューできる。
+    val linkedPosts = rememberPostPreviews(session, shown = true,
+        active = env.visible && env.online, limit = platform.navigationCacheLimit)
     val compactCall = callScreen?.takeIf { !showFullCall }
     val dispatch: (AndroidUiAction) -> Unit = { action ->
         when {
@@ -1543,7 +1533,7 @@ internal fun ConnectedScreens(
         }
         Box(Modifier.weight(1f)) {
             val admin = AdminPage.find(state.overlay)?.takeIf {
-                route == "/settings" && session.canAdminister && (it != AdminPage.Timeline || env.homeVisible)
+                route == "/settings" && session.canAdminister
             }
             val sharedManagement = admin == AdminPage.SharedSip
             if (channelDenied && !showFullCall) {

@@ -166,8 +166,10 @@ internal fun SignInRoute(
         homeScroll.header(accountKey, startupTimeline)
     } else null
     val loginRequired = !restoring && retry == null
+    val startupPage = selectedPage.takeUnless { loginRequired || (editing && !busy) || channelId != null }
     StartupNavigation(
-        page = selectedPage.takeUnless { loginRequired || (editing && !busy) || channelId != null },
+        page = startupPage,
+        settingsSurface = startupPage == TopPage.Settings,
         // ログイン画面と接続先の設定ではレールを出さない。キャッシュの会話を開いている間は、レールで親のタブを選択中にする。
         section = selectedPage.takeUnless { loginRequired || (editing && !busy) },
         allowRail = !loginRequired && !(editing && !busy),
@@ -255,12 +257,11 @@ internal fun SignInRoute(
                 BubblePage(AndroidScreen.Bubble(emptyList(), draft.copy(live = true, characterLimit = 1000)), colors, dispatch, sessionActions)
             } else if (selectedPage == TopPage.Settings) {
                 val tabs = LocalNavigationTabs.current
-                val homeVisible = LocalHomeVisible.current
-                val hidden = tabs.hiddenGroup(homeVisible) { translateDictionary(dictionary, language, it, emptyMap()) }
+                val hidden = tabs.hiddenGroup { translateDictionary(dictionary, language, it, emptyMap()) }
                 SettingsPage(listOf(hidden).filter { it.entries.isNotEmpty() }, colors,
-                    open = { tabs.shortcut(it, homeVisible)?.let(selectPage) },
+                    open = { tabs.shortcut(it)?.let(selectPage) },
                     toggle = { _, _ -> },
-                    sessionActions = sessionActions)
+                    sessionActions = sessionActions?.let { actions -> { _, _ -> actions() } })
             } else {
                 val posts = remember(startupHome, startupAccount, cachedChannels, language, savedHomeDisplay) {
                     val account = startupAccount
