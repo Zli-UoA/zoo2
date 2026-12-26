@@ -327,6 +327,9 @@ internal data class CachedFeed(val rows: List<Row>, val page: PageState? = null)
 
 fun decodeCachedMessageRows(raw: String): List<Row> = CachedFeed.decode(json.parseToJsonElement(raw)).rows
 
+fun decodeCachedMessagePage(raw: String): Pair<List<Row>, PageState?> =
+    CachedFeed.decode(json.parseToJsonElement(raw)).let { it.rows to it.page }
+
 internal fun cacheFeed(rows: List<Row>, page: PageState): CachedFeed {
     val window = feedCacheRows(rows, MESSAGE_PAGE_SIZE + 1)
     val retained = window.take(MESSAGE_PAGE_SIZE)
@@ -1328,6 +1331,24 @@ class Repository(
             else -> error("Unknown Shape resource")
         }
 
+    var onSidebarChannelsRemoved: (Set<String>) -> Unit = {}
+    private val deniedSidebarChannels = mutableSetOf<String>()
+    private val departedSidebarChannels = mutableSetOf<String>()
+
+    fun sidebarChannelExcluded(id: String): Boolean =
+        id in deniedSidebarChannels || id in departedSidebarChannels
+
+    fun confirmSidebarMemberships(ids: Set<String>) {
+        departedSidebarChannels.removeAll(ids)
+    }
+
+    suspend fun forgetChannelMemberships(ids: Set<String>) {
+        if (ids.isEmpty()) return
+        departedSidebarChannels.addAll(ids)
+        onSidebarChannelsRemoved(ids)
+        withContext(NonCancellable) { platform.forgetChannelMemberships(ids) }
+    }
+
     private val confirmedChannels = mutableSetOf<String>()
 
     /** A server denial also removes the previous confirmation, even if membership did not change. */
@@ -1337,7 +1358,9 @@ class Repository(
         confirmedChannels.addAll(granted)
         if (granted.isNotEmpty()) {
             restore(granted)
-            if (linked.isInitialized()) linkedMessages.allow(granted intersect confirmedChannels)
+            val stillConfirmed = granted intersect confirmedChannels
+            deniedSidebarChannels.removeAll(stillConfirmed)
+            if (linked.isInitialized()) linkedMessages.allow(stillConfirmed)
         }
         return granted
     }
@@ -1347,6 +1370,8 @@ class Repository(
     suspend fun invalidateChannels(ids: Set<String>) {
         if (ids.isEmpty()) return
         confirmedChannels.removeAll(ids)
+        deniedSidebarChannels.addAll(ids)
+        onSidebarChannelsRemoved(ids)
         linkedMessages.invalidate(ids)
         ids.forEach(::forgetChannel)
         withContext(NonCancellable) { platform.revokeChannels(ids) }
