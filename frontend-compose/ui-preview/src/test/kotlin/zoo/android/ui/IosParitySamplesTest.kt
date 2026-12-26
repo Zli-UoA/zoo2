@@ -103,8 +103,45 @@ class IosParitySamplesTest {
         ui.runOnIdle { dark = true }
         capture("conversation-replies-dark")
         ui.runOnIdle { scale = 2f }
-        button.assertIsDisplayed().performTouchInput { click() }
+        val layouts = mutableListOf<TextLayoutResult>()
+        ui.onNodeWithText("3 件の返信", useUnmergedTree = true)
+            .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        val layout = layouts.single()
+        assertEquals(1, layout.lineCount)
+        assertEquals(layout.layoutInput.text.length, layout.getLineEnd(0, visibleEnd = true))
+        assertEquals(false, layout.didOverflowHeight)
+        button.assertIsDisplayed().performTouchInput { click(percentOffset(0.95f, 0.05f)) }
         ui.runOnIdle { assertEquals(listOf(AndroidUiAction.OpenThread("m1")), actions.filterIsInstance<AndroidUiAction.OpenThread>()) }
+    }
+
+    @Test
+    fun longPressOnReplyBarOpensMessageMenuWithoutOpeningThread() {
+        val actions = mutableListOf<AndroidUiAction>()
+        val entries = listOf(messages.first().copy(replyCount = 3), messages.last())
+        ui.setContent {
+            AndroidScreens(AndroidScreen.Conversation("dev", "開発", "", entries, InputState()),
+                false, true, dispatch = { actions += it }, language = "ja") { _, _ -> }
+        }
+        ui.onNodeWithContentDescription("3 件の返信（スレッドを開く）")
+            .performTouchInput { longClick(percentOffset(0.95f, 0.5f)) }
+        ui.onNodeWithText("スレッドを開く").assertIsDisplayed()
+        ui.runOnIdle { assertEquals(emptyList<AndroidUiAction.OpenThread>(), actions.filterIsInstance<AndroidUiAction.OpenThread>()) }
+        ui.onNodeWithText("スレッドを開く").performClick()
+        ui.runOnIdle { assertEquals(listOf(AndroidUiAction.OpenThread("m1")), actions.filterIsInstance<AndroidUiAction.OpenThread>()) }
+    }
+
+    @Test
+    fun replyTapAreaStartsImmediatelyAfterLastAttachment() {
+        val entry = messages.first().copy(replyCount = 3, attachments = listOf("a" to "a.pdf", "b" to "b.pdf"))
+        ui.setContent {
+            AndroidScreens(AndroidScreen.Conversation("dev", "開発", "", listOf(entry), InputState()),
+                false, true, dispatch = {}, language = "ja") { _, _ -> }
+        }
+        val first = ui.onNodeWithText("a.pdf").getUnclippedBoundsInRoot()
+        val last = ui.onNodeWithText("b.pdf").assertHeightIsAtLeast(48.dp).getUnclippedBoundsInRoot()
+        val replies = ui.onNodeWithContentDescription("3 件の返信（スレッドを開く）")
+        assertEquals(8.dp, last.top - first.bottom)
+        assertEquals(last.bottom, replies.assertHeightIsAtLeast(48.dp).getUnclippedBoundsInRoot().top)
     }
 
     @Test

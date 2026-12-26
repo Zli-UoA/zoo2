@@ -93,7 +93,7 @@ fun ChannelLinkCardContent(
     view: ChannelLinkView, colors: AndroidColors, menu: (() -> Unit)? = null,
     textSize: TextUnit = 14.sp, open: (() -> Unit)?,
 ) {
-    val surface = Modifier.padding(vertical = 4.dp).fillMaxWidth().entryCardSurface(colors)
+    val surface = Modifier.entryCardSpacing().fillMaxWidth().entryCardSurface(colors)
     val pressable = (if (open == null) surface else surface.combinedClickable(role = Role.Button, onClick = open, onLongClick = menu))
         .heightIn(min = AndroidControlSize.target).padding(12.dp)
     when (view) {

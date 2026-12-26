@@ -20,7 +20,7 @@ fun ForwardNotice(
     retryLabel: String? = null,
     retry: (() -> Unit)? = null,
 ) {
-    Column(Modifier.fillMaxWidth().padding(vertical = AndroidControlSize.entryCardVerticalInset)
+    Column(Modifier.fillMaxWidth().entryCardSpacing()
         .entryCardSurface(colors).padding(AndroidControlSize.compactTextInset)) {
         Text(label, color = colors.secondary, fontSize = 14.sp)
         if (retry != null && retryLabel != null) {

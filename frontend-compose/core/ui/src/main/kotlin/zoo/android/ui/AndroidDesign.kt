@@ -41,6 +41,9 @@ object PopupDesign {
 
 object ReplyDesign {
     val gap = 8.dp
+    val countShape = RoundedCornerShape(AndroidControlSize.compactTextCorner)
+    val countMinHeight = AndroidControlSize.target - gap * 2
+    val countTextSize = 15.sp
     const val previewLines = 4
 }
 
