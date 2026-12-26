@@ -32,6 +32,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.sp
 import java.io.File
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TestTimeSource
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -567,8 +569,9 @@ class AndroidSamplesTest {
             "login" to AndroidScreen.SignIn(false),
             "login-restoring" to AndroidScreen.SignIn(true),
             "call" to AndroidScreen.Call("はる", true, avatar = avatar, hasUser = true),
-            "call-active" to AndroidScreen.Call("はる", false, active = true, avatar = avatar, hasUser = true,
-                minimize = true, pictureInPicture = true),
+            "call-active" to AndroidScreen.Call("はる", false, active = true, muted = true, speaker = true,
+                avatar = avatar, hasUser = true, minimize = true, pictureInPicture = true,
+                connectedAt = TestTimeSource().markNow() - 84.seconds),
             "call-outgoing" to AndroidScreen.Call("はる", false, avatar = avatar, hasUser = true,
                 minimize = true, status = "呼出中"),
         )
@@ -855,12 +858,19 @@ class AndroidSamplesTest {
                     check(answer.right < decline.left && answer.top == decline.top)
                 }
                 if (name == "call-active") {
-                    ui.onNodeWithText("ミュート").assertIsOff()
-                    ui.onNodeWithText("スピーカー").assertIsOff()
+                    ui.onNodeWithText("ミュート").assertIsOn()
+                    ui.onNodeWithText("スピーカー").assertIsOn()
+                    ui.onNodeWithText("01:24").assertIsDisplayed()
                     ui.onNodeWithContentDescription("その他の操作").performClick()
                     ui.onNodeWithText("通話画面をしまう").assertHasClickAction()
                     ui.onNodeWithText("通話を小窓で表示").performClick()
                     ui.runOnIdle { assertEquals(AndroidUiAction.FloatCall, actions.last()) }
+                }
+                if (name == "call-outgoing") {
+                    ui.onNodeWithText("ミュート").assertIsOff().performClick()
+                    ui.runOnIdle { assertEquals(AndroidUiAction.MuteCall, actions.last()) }
+                    ui.onNodeWithText("スピーカー").assertIsOff().performClick()
+                    ui.runOnIdle { assertEquals(AndroidUiAction.SpeakerCall, actions.last()) }
                 }
                 if (example is AndroidScreen.Call) {
                     if (example.active) ui.mainClock.advanceTimeBy(150)
@@ -1959,6 +1969,40 @@ class AndroidSamplesTest {
     }
 
     @Test
+    fun minimizedCallShowsMuteIssuesAndCanBeReopened() {
+        val active = AndroidScreen.Call("はる", incoming = false, active = true, status = "通話中")
+        var call by mutableStateOf(active)
+        var dark by mutableStateOf(false)
+        var expanded by mutableStateOf(false)
+        ui.setContent {
+            Column {
+                if (!expanded) MinimizedCallBar(call, AndroidColors(dark)) { expanded = true }
+                AndroidScreens(AndroidScreen.Directory("ユーザーを検索", "", emptyList()),
+                    dark, foreground = true, dispatch = {}, photo = { _, _ -> })
+            }
+        }
+        val failed = "ミュートを切り替えられませんでした"
+        val unconfirmed = "ミュートの状態を確認できません"
+        for (night in listOf(false, true)) {
+            val theme = if (night) "dark" else "light"
+            ui.runOnIdle { dark = night; call = active.copy(muteFailed = true) }
+            ui.onNodeWithText("通話中").assertIsDisplayed()
+            assertCallLabelFullyVisible(failed)
+            capture("call-minimized-mute-failed-$theme")
+
+            ui.runOnIdle { call = active.copy(muteUnconfirmed = true) }
+            ui.onNodeWithText(failed).assertDoesNotExist()
+            assertCallLabelFullyVisible(unconfirmed)
+            capture("call-minimized-mute-unconfirmed-$theme")
+
+            ui.runOnIdle { call = active }
+            ui.onNodeWithText(unconfirmed).assertDoesNotExist()
+        }
+        ui.onNodeWithContentDescription("通話を開く").performClick()
+        ui.runOnIdle { check(expanded) }
+    }
+
+    @Test
     fun capturesChannelCallAndSharedConnectionSheet() {
         var channel by mutableStateOf(true)
         var selection by mutableStateOf<AndroidUiAction?>(null)
@@ -2052,9 +2096,109 @@ class AndroidSamplesTest {
             CallPage(AndroidScreen.Call("はる", incoming = true, hasUser = true, incomingChannel = "雑談"),
                 AndroidColors(dark = true), motion = false, remoteAudioLevel = { 0f }, dispatch = {})
         }
-        ui.onNodeWithText("#雑談\nはる さんが通話に招待しています").assertIsDisplayed()
+        ui.onNodeWithText("#雑談").assertIsDisplayed()
+        ui.onNodeWithText("はる さんが通話に招待しています").assertIsDisplayed()
         ui.onNodeWithText("応答").assertIsDisplayed()
         capture("channel-call-incoming-dark")
+    }
+
+    @Test
+    @Config(qualifiers = "ja-rJP-w600dp-h300dp-land-xhdpi")
+    fun shortVoiceCallsShowIdentityAndStatusOnTheFirstScreen() {
+        var dark by mutableStateOf(false)
+        val incoming = AndroidScreen.Call("はる", incoming = true, hasUser = true)
+        val outgoing = incoming.copy(incoming = false, minimize = true)
+        val active = outgoing.copy(active = true, muted = true, speaker = true, pictureInPicture = true,
+            connectedAt = TestTimeSource().markNow() - 84.seconds)
+        var call by mutableStateOf(incoming)
+        ui.setContent {
+            CallPage(call, AndroidColors(dark), motion = false, remoteAudioLevel = { 0f }, dispatch = {})
+        }
+        for (night in listOf(false, true)) {
+            val theme = if (night) "dark" else "light"
+            ui.runOnIdle { dark = night; call = incoming }
+            listOf("はる", "着信中", "応答", "拒否").forEach(::assertCallLabelFullyVisible)
+            capture("call-incoming-short-$theme")
+
+            ui.runOnIdle { call = outgoing }
+            listOf("はる", "呼出中", "スピーカー", "ミュート", "通話を終了").forEach(::assertCallLabelFullyVisible)
+            capture("call-outgoing-short-$theme")
+
+            ui.runOnIdle { call = active }
+            listOf("はる", "通話中", "01:24", "通話を終了").forEach(::assertCallLabelFullyVisible)
+            capture("call-active-short-$theme")
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "ja-rJP-w600dp-h300dp-land-xhdpi")
+    fun shortVideoCallShowsIdentityAndElapsedTime() {
+        ui.setContent {
+            CallPage(AndroidScreen.Call("はる", incoming = false, active = true, minimize = true,
+                connectedAt = TestTimeSource().markNow() - 84.seconds,
+                video = { Box(Modifier.fillMaxSize()) }), AndroidColors(dark = false),
+                motion = false, remoteAudioLevel = { 0f }, dispatch = {})
+        }
+        listOf("はる", "通話中", "01:24", "通話を終了").forEach(::assertCallLabelFullyVisible)
+        ui.onNodeWithTag("call-video").assertIsDisplayed()
+    }
+
+    private fun assertCallLabelFullyVisible(label: String) {
+        val node = ui.onNodeWithText(label).assertIsDisplayed()
+        assertEquals(label, node.getUnclippedBoundsInRoot(), node.getBoundsInRoot())
+    }
+
+    @Test
+    fun capturesPendingAndUnconfirmedAudioControls() {
+        var dark by mutableStateOf(false)
+        var pending by mutableStateOf(true)
+        ui.setContent {
+            CallPage(AndroidScreen.Call("はる", incoming = false, hasUser = true, minimize = true,
+                mutePending = pending, speakerPending = pending, muteUnconfirmed = !pending, speakerFailed = !pending),
+                AndroidColors(dark), motion = false, remoteAudioLevel = { 0f }, dispatch = {})
+        }
+        for (night in listOf(false, true)) {
+            ui.runOnIdle { dark = night; pending = true }
+            ui.onNodeWithText("ミュート").assertIsOff().assertIsNotEnabled()
+            ui.onNodeWithText("スピーカー").assertIsOff().assertIsNotEnabled()
+            capture("call-audio-pending-${if (night) "dark" else "light"}")
+            ui.runOnIdle { pending = false }
+            ui.onNodeWithText("ミュート").assert(SemanticsMatcher.keyNotDefined(SemanticsProperties.ToggleableState))
+            ui.onNodeWithText("ミュートの状態を確認できません").assertIsDisplayed()
+            ui.onNodeWithText("音声の出力先を切り替えられませんでした").assertIsDisplayed()
+            capture("call-audio-unconfirmed-${if (night) "dark" else "light"}")
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "ja-rJP-w320dp-h640dp-xhdpi")
+    fun outgoingCallControlsFitNarrowWidthWithLargeText() = checkOutgoingCallControls(320, 1.8f, dark = true)
+
+    @Test
+    @Config(qualifiers = "ja-rJP-w600dp-h760dp-xhdpi")
+    fun outgoingCallControlsStayCenteredOnWideScreens() = checkOutgoingCallControls(600, 1f, dark = false)
+
+    private fun checkOutgoingCallControls(widthDp: Int, fontScale: Float, dark: Boolean) {
+        RuntimeEnvironment.setFontScale(fontScale)
+        val actions = mutableListOf<AndroidUiAction>()
+        ui.setContent {
+            assertEquals(fontScale, LocalDensity.current.fontScale, 0.001f)
+            CallPage(AndroidScreen.Call("はる", incoming = false, hasUser = true, minimize = true),
+                AndroidColors(dark), motion = false, remoteAudioLevel = { 0f }, dispatch = { actions += it })
+        }
+        val speaker = ui.onNodeWithText("スピーカー").assertIsDisplayed().assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp)
+        val mute = ui.onNodeWithText("ミュート").assertIsDisplayed().assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp)
+        val hangUp = ui.onNodeWithText("通話を終了").assertIsDisplayed().assertHeightIsAtLeast(48.dp)
+        val root = ui.onRoot().getUnclippedBoundsInRoot()
+        val end = hangUp.getUnclippedBoundsInRoot()
+        assertEquals(widthDp.dp, root.right - root.left)
+        assertEquals((end.left - root.left).value, (root.right - end.right).value, 1f)
+        check(!speaker.fetchSemanticsNode().touchBoundsInRoot.overlaps(mute.fetchSemanticsNode().touchBoundsInRoot))
+        speaker.performClick()
+        mute.performClick()
+        hangUp.performClick()
+        ui.runOnIdle { assertEquals(listOf(AndroidUiAction.SpeakerCall, AndroidUiAction.MuteCall, AndroidUiAction.HangUp), actions) }
+        capture("call-outgoing-${widthDp}dp-${if (dark) "dark" else "light"}")
     }
 
     @Test

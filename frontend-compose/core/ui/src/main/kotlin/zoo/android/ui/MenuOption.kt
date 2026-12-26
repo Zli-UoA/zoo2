@@ -9,6 +9,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
@@ -29,7 +30,7 @@ internal fun ZooDropdownMenu(
 
 @Composable
 internal fun MenuOption(label: String, colors: AndroidColors, icon: UiIcon? = null,
-    chosen: Boolean? = null, click: () -> Unit) {
+    chosen: Boolean? = null, selectedSurface: Color = colors.mentionBackground, click: () -> Unit) {
     DropdownMenuItem(
         text = { Text(label, color = colors.foreground,
             fontWeight = if (chosen == true) AndroidWeights.emphasis else AndroidWeights.label) },
@@ -40,7 +41,7 @@ internal fun MenuOption(label: String, colors: AndroidColors, icon: UiIcon? = nu
             }
         } },
         modifier = if (chosen == null) Modifier else Modifier
-            .then(if (chosen) Modifier.background(colors.mentionBackground) else Modifier)
+            .then(if (chosen) Modifier.background(selectedSurface) else Modifier)
             .semantics { selected = chosen; role = Role.RadioButton },
         onClick = click,
     )

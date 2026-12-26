@@ -166,8 +166,17 @@ internal fun SettingsGroupColumn(
     open: (String) -> Unit,
     toggle: (String, Boolean) -> Unit,
     surface: Color = colors.settingsSurface,
+    descriptionBelowEntries: Boolean = false,
 ) {
     val choices = group.entries.any { it is SettingsEntry.Choice }
+    val description: @Composable () -> Unit = {
+        group.description?.let {
+            val spacing = if (descriptionBelowEntries) Modifier.padding(top = SettingsDesign.labelGap)
+                else Modifier.padding(bottom = SettingsDesign.gap)
+            Text(it, Modifier.padding(horizontal = SettingsDesign.inset).then(spacing),
+                color = colors.secondary, fontSize = 13.sp)
+        }
+    }
     Column(if (choices) Modifier.selectableGroup() else Modifier) {
         if (group.title.isNotBlank()) Text(
             group.title,
@@ -177,13 +186,11 @@ internal fun SettingsGroupColumn(
             fontSize = 13.sp,
             fontWeight = AndroidWeights.label,
         )
-        group.description?.let {
-            Text(it, Modifier.padding(start = SettingsDesign.inset, end = SettingsDesign.inset, bottom = SettingsDesign.gap),
-                color = colors.secondary, fontSize = 13.sp)
-        }
+        if (!descriptionBelowEntries) description()
         SettingsSegments(group.entries.size, surface, itemKey = { group.entries[it].id }) { index, segment ->
             SettingsRow(group.entries[index], colors, segment, open, toggle)
         }
+        if (descriptionBelowEntries) description()
     }
 }
 
