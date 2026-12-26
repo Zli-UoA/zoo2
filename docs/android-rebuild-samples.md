@@ -17,7 +17,7 @@
 | チャンネル一覧の未読メンション | [ライト](images/android-design/rebuild/channels-mentions-light.png) | [ダーク](images/android-design/rebuild/channels-mentions-dark.png) |
 | フォルダー内外にチャンネルがある一覧 | [ライト・展開](images/android-design/rebuild/channels-folder-overview-light.png) | [ダーク・折りたたみ](images/android-design/rebuild/channels-folder-collapsed-unread-dark.png)・[スクロール](images/android-design/rebuild/channels-folder-overview-scrolled-dark.png) |
 | チャンネルのフィルター | [600dp・参加中のスレッド](images/android-design/rebuild/channels-600-joined-threads-light.png) | [320dp・文字倍率200%](images/android-design/rebuild/channels-320-large-text-dark.png) |
-| 一覧と会話の分割表示 | [1024dp・未読の一覧と選択行](images/android-design/rebuild/channels-unread-only-tablet-light.png) | |
+| 一覧と会話の分割表示 | [1024dp・未読の一覧と選択行](images/android-design/rebuild/channels-unread-only-tablet-light.png)・[スレッドが0件](images/android-design/rebuild/channels-threads-empty-tablet-light.png) | |
 | 通知 | [ライト](images/android-design/rebuild/notifications-light.png) | [ダーク](images/android-design/rebuild/notifications-dark.png) |
 | Bubble | [ライト](images/android-design/rebuild/bubble-light.png) | [ダーク](images/android-design/rebuild/bubble-dark.png) |
 | 設定 | [ライト](images/android-design/rebuild/settings-light.png) | [ダーク](images/android-design/rebuild/settings-dark.png) |
