@@ -470,6 +470,52 @@ class ScreenTransitionTest {
     }
 
     @Test
+    @Config(qualifiers = "ja-rJP-w720dp-h768dp-xhdpi")
+    fun railSwitchesPreserveScrollAndTheChannelFilter() {
+        val channels = AndroidScreen.Channels(listOf(ChannelSection("参加中", listOf(
+            ChannelItem("team", "未読の会話", unread = true),
+            ChannelItem("read", "既読の会話"),
+        ))))
+        val notices = AndroidScreen.Notifications((1..50).map {
+            InboxItem("n$it", listOf(InboxActor("alice", "Alice")), "通知 $it", null, "12:00", false, target = "/channels/team")
+        })
+        val conversation = AndroidScreen.Conversation("team", "Team", "", (1..80).map {
+            TimelineItem("m$it", "Alice", "message $it", "12:00")
+        }, InputState())
+        var screen by mutableStateOf<AndroidScreen>(notices)
+        ui.setContent {
+            AndroidScreens(screen, false, true, { action ->
+                when (action) {
+                    is AndroidUiAction.OpenNotification, is AndroidUiAction.OpenChannel -> screen = conversation
+                    AndroidUiAction.Navigate(TopPage.Notifications) -> screen = notices
+                    AndroidUiAction.Navigate(TopPage.Channels) -> screen = channels
+                    else -> Unit
+                }
+            }) { _, _ -> }
+        }
+        fun selectRailTab(label: String) =
+            ui.onNode(hasText(label) and hasAnyAncestor(hasTestTag("navigation-rail"))).performClick()
+        fun position(text: String) = ui.onNodeWithText(text).assertIsDisplayed().fetchSemanticsNode().positionInRoot
+        ui.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("通知 32"))
+        val noticePosition = position("通知 32")
+        ui.onNodeWithText("通知 32").performClick()
+        ui.onNodeWithTag("conversation-timeline").performScrollToNode(hasText("message 42"))
+        val messagePosition = position("message 42")
+        selectRailTab("通知")
+        assertEquals(noticePosition, position("通知 32"))
+        ui.onNodeWithText("通知 32").performClick()
+        assertEquals(messagePosition, position("message 42"))
+
+        selectRailTab("チャンネル")
+        ui.onNodeWithTag("channel-unread-only").performClick()
+        ui.onNodeWithText("未読の会話").performClick()
+        assertEquals(messagePosition, position("message 42"))
+        selectRailTab("チャンネル")
+        ui.onNodeWithTag("channel-unread-only").assertIsOn()
+        ui.onNodeWithText("既読の会話").assertDoesNotExist()
+    }
+
+    @Test
     fun channelListAndTabsAcceptInputWhileTheConversationCloses() {
         val channels = AndroidScreen.Channels(listOf(ChannelSection("参加中", listOf(ChannelItem("team", "一覧の行")))))
         var screen by mutableStateOf<AndroidScreen>(AndroidScreen.Conversation("team", "Team", "", emptyList(), InputState()))
