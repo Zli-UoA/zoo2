@@ -60,7 +60,7 @@ PR・マージキュー・main への push で、差分が次の4ファイルの
 - `frontend/vite.media-preview.config.ts`
 - `frontend/scripts/media-preview-bundle.test.mjs`
 
-削除・改名や共有設定など、他の差分を含む CI Android の実行では、Gradle ビルド、APK の組み立て、画面撮影を行います。
+Web 専用の翻訳キーだけを変更した場合は、辞書検査、APK の組み立てと辞書の照合、単独ビューアの検証を行い、Android の画面撮影を省きます。辞書検査のレポートは画像の比較元に使いません。単独ビューア専用ファイルや Web 専用翻訳キーの変更として判定できない差分では、通常の Gradle ビルド、APK の組み立て、画面撮影を行います。
 
 ## SIP・DM通話とAndroid Telecom
 
