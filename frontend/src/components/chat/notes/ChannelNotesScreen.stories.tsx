@@ -117,6 +117,27 @@ const ACTIVE_NOTES: Record<string, NoteDetail> = {
 
 function createMockApi(overrides: Partial<ChannelNotesApi> = {}): ChannelNotesApi {
   return {
+    startZeeeOAuth: async () => ({ authorize_url: "https://auth.example.test/oauth2/authorize" }),
+    disconnectZeee: async () => ({ revocation_confirmed: true }),
+    listZeee: async () => ({
+      pages: [
+        {
+          id: "12345678-abcd-4000-8000-000000000001",
+          title: "開発/リリース手順",
+          author: "山田",
+          linked: false,
+        },
+      ],
+      cursor: null,
+    }),
+    linkZeee: async (_channelId, pageId) =>
+      detail("note-zeee", {
+        title: DEPLOY_TITLE,
+        content: DEPLOY_CONTENT,
+        zeee: { page_id: pageId, failed: false },
+      }),
+    unlinkZeee: async (_channelId, noteId, version) =>
+      detail(noteId, { title: DEPLOY_TITLE, content: DEPLOY_CONTENT, version: version + 1 }),
     listNotes: async () => ACTIVE_SUMMARIES.map((note) => ({ ...note })),
     getNote: async (_channelId, noteId) => {
       const note = ACTIVE_NOTES[noteId];
@@ -214,6 +235,7 @@ function NotesStoryHarness({
   return (
     <div className="h-[720px] min-w-0 flex-1 bg-background">
       <ChannelNotesScreen
+        channelName="development"
         channelId={channelId}
         userId={userId}
         apiBaseUrl={apiBaseUrl}
@@ -275,6 +297,33 @@ export const Default: Story = {
     await userEvent.click(await canvas.findByRole("button", { name: DEPLOY_TITLE }));
     await expect(canvas.getByRole("heading", { level: 2, name: DEPLOY_TITLE })).toBeVisible();
     await expect(canvas.getByText(/ステージングで動作を確認する/)).toBeVisible();
+  }),
+};
+
+export const ImportFromZeee: Story = {
+  args: {
+    api: createMockApi({
+      getNote: async () =>
+        detail("note-zeee", {
+          title: DEPLOY_TITLE,
+          content: DEPLOY_CONTENT,
+          zeee: { page_id: "12345678-abcd-4000-8000-000000000001", failed: false },
+        }),
+    }),
+  },
+  play: playForImplementation(async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    await userEvent.click(await canvas.findByRole("button", { name: "Zeee から取り込む" }));
+    const dialog = within(await within(canvasElement.ownerDocument.body).findByRole("dialog"));
+    const url = "https://zeee.zli.works/pages/12345678-abcd-4000-8000-000000000001";
+    await userEvent.click(await dialog.findByRole("button", { name: /開発.*山田/ }));
+    await userEvent.click(dialog.getByRole("button", { name: "同期を開始" }));
+    await expect(await canvas.findByRole("link", { name: "Zeee を開く" })).toHaveAttribute(
+      "href",
+      url,
+    );
+    await expect(canvas.getByText(/ステージングで動作を確認する/)).toBeVisible();
+    await expect(canvas.queryByRole("button", { name: "編集" })).not.toBeInTheDocument();
   }),
 };
 
@@ -366,6 +415,9 @@ export const ReadOnlyArchived: Story = {
     const canvas = within(canvasElement);
     await canvas.findByRole("button", { name: DEPLOY_TITLE });
     await expect(canvas.queryByRole("button", { name: "新規ノート" })).not.toBeInTheDocument();
+    await expect(
+      canvas.queryByRole("button", { name: "Zeee から取り込む" }),
+    ).not.toBeInTheDocument();
     await expect(canvas.queryByRole("button", { name: "並べ替え" })).not.toBeInTheDocument();
     await userEvent.click(canvas.getByRole("button", { name: DEPLOY_TITLE }));
     await expect(
@@ -382,6 +434,9 @@ export const ReadOnlyNonMember: Story = {
     const canvas = within(canvasElement);
     await canvas.findByRole("button", { name: DEPLOY_TITLE });
     await expect(canvas.queryByRole("button", { name: "新規ノート" })).not.toBeInTheDocument();
+    await expect(
+      canvas.queryByRole("button", { name: "Zeee から取り込む" }),
+    ).not.toBeInTheDocument();
     await expect(canvas.queryByRole("button", { name: "並べ替え" })).not.toBeInTheDocument();
     await userEvent.click(canvas.getByRole("button", { name: DEPLOY_TITLE }));
     await expect(

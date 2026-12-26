@@ -154,6 +154,7 @@
       "file": "src/components/chat/notes/ChannelNotesScreen.stories.tsx",
       "states": [
         "Default",
+        "ImportFromZeee",
         "EditConflict",
         "DeleteNote",
         "Reorder",
@@ -1099,6 +1100,13 @@
     {
       "file": "src/components/chat/notes/ChannelNotesScreen.tsx",
       "story": "src/components/chat/notes/ChannelNotesScreen.stories.tsx",
+      "checks": ["src/components/chat/notes/ChannelNotesScreen.browser.test.tsx"]
+    },
+    {
+      "file": "src/components/chat/notes/ZeeeNotes.tsx",
+      "story": "src/components/chat/notes/ChannelNotesScreen.stories.tsx",
+      "composed": true,
+      "reason": "ImportFromZeee でページ一覧での選択から同期中の詳細表示まで、ブラウザテストで同期解除と失敗時の操作を確認する。",
       "checks": ["src/components/chat/notes/ChannelNotesScreen.browser.test.tsx"]
     },
     {

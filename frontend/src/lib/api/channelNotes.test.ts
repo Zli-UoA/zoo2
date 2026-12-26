@@ -28,6 +28,25 @@ function jsonResponse(body: unknown, status = 200, headers?: Record<string, stri
   });
 }
 
+describe("Zeee import response", () => {
+  const note = { id: "n1", channel_id: "ch", zeee: { page_id: "p1" } };
+  it.each([
+    {},
+    { ...note, id: "" },
+    { ...note, channel_id: "other" },
+    { ...note, zeee: { page_id: "other" } },
+  ])("rejects an unconfirmed import %j", async (data) => {
+    const api = createChannelNotesApi(
+      createApiClient({
+        baseUrl: "https://zoo.example",
+        telemetry: false,
+        fetch: async () => jsonResponse({ data, txid: null }),
+      }),
+    );
+    await expect(api.linkZeee("ch", "p1")).rejects.toThrow("Unexpected Zeee import response");
+  });
+});
+
 describe("validateNoteInput", () => {
   it("handles exact title length boundaries including astral surrogate pairs", () => {
     const exactAscii = "a".repeat(NOTE_TITLE_MAX_CHARS);

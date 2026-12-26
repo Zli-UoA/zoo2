@@ -31,4 +31,37 @@ API のノート作成・更新・削除・並べ替えは、順序や対象行�
 
 `after` の `id` 部分（3 番目の要素）は、区切りの空白が存在する限り空文字 (`""`) を許す。ノートロック契約に従う直接 SQL は任意の text id を書けるため、空の id がページ境界に来ても `"<order_token> <position> "` のカーソルで継続できる。区切りそのものの欠落、空のトークン・position、数値でない position は `400 Bad Request` になる。
 
-メンション通知とクライアント画面は別の変更で追加する。
+## Zeee からの自動同期
+
+Web 版とその画面を使うデスクトップ版では、共有先のチャンネルの「ノート」から「Zeee から取り込む」を開く。初回は Zoo と同じ AuthZ アカウントで Zeee にログインしておく。「AuthZ で連携」を押し、AuthZ で許可する。元のチャンネルに戻って「Zeee から取り込む」を開くと、本人が閲覧できるページが並ぶ。他の人が作成したページも検索して選べる。新しいページは候補に加わり、「同期を開始」を押したページだけがチャンネルに共有される。
+
+共有すると、チャンネルを閲覧できる全員がタイトルと本文を読める。Zeee の Markdown をそのまま保存し、Zoo では既存の MFM で表示する。Zeee 固有の内部リンクなどは表示が異なる。同期中の編集は Zeee で行う。Zoo の「同期を解除」は表示中の版を通常のノートとして残す。Zoo での削除・解除は Zeee に書き戻さない。
+
+| 操作 | API | 挙動 |
+| --- | --- | --- |
+| アカウント連携 | `POST /api/channels/{channel_id}/zeee-oauth` | 認可先の `authorize_url` を返す。PKCE と 10 分間有効な使い捨ての state を使う。 |
+| 認可結果の受け取り | `GET /api/zeee/oauth/callback` | Zoo の API がコードを交換し、AuthZ の UserInfo で本人を確認して元のチャンネルに戻す。 |
+| アカウント連携の解除 | `DELETE /api/zeee/oauth` | 本人の保存済みトークンを削除し、AuthZ に更新用トークンの失効を依頼する。失効エンドポイントが HTTP 200 を返した場合だけ失効確認済みとする。失効を確認できない場合も Zoo の連携は解除し、`revocation_confirmed: false` を返す。 |
+| 候補の取得 | `GET /api/channels/{channel_id}/zeee-notes?query=…&cursor=…` | 更新順または Zeee 検索順。最大 25 件の ID、タイトル、作成者、チャンネル内の同期有無と次のカーソルを返す。本文は含めない。 |
+| 同期の開始 | `POST /api/channels/{channel_id}/zeee-notes` | `page_id` を指定。ノートと紐付けを同じトランザクションで作る。同じチャンネルで有効なノートに同期中なら 409。論理削除済みのノートは同期中と表示しない。再取り込みに成功すると新しいノートに紐付けを移し、旧ノートを復元しても同期は再開しない。 |
+| 同期の解除 | `DELETE /api/channels/{channel_id}/notes/{note_id}/zeee` | JSON の `version` が一致したときだけ解除し、版を進める。競合は 409。 |
+
+保存済みのトークンで Zeee が 401 または 403 を返した場合、Zoo は `ZEEE_ACCOUNT_REQUIRED` に `connected: true` を付ける。再連携と既存の連携解除を選べる。
+
+不正な検索カーソルは 400 を返す。AuthZ のレート制限やサーバー障害は 502 を返す。
+
+一覧と開始は書き込める通常チャンネルの参加者に限る。Zoo は認証済み利用者の `user_identities` から発行者と subject を決定する。Zoo は外部通信の前後で権限と連携状態を確認する。Zeee に渡すのは専用のアクセストークンだけ。Zeee は署名、発行者、宛先、有効期限、クライアント ID、スコープを検証し、`iss` と `sub` に一致する利用者を探す。
+
+「アカウント連携を解除」すると、本人が設定した全チャンネルの同期が止まる。取得済みのノートと紐付けは残る。AuthZ 側だけで許可を取り消した場合は、発行済みのアクセストークンが期限まで有効な場合がある。更新用トークンが期限切れになった場合や、更新中に通信が途切れて結果が分からない場合は、Zoo から再連携する。
+
+同期元は Zeee が D1 に反映した最新版。バックエンドは画面を閉じても原則 1 分ごとに確認する。期限が来た紐付けを 8 件ずつ確保し、最大 4 並列で読み、対象が少なければ 5 秒後に再確認する。混雑時は反映が遅れる。詳細画面は表示中の同期ノートだけを 60 秒ごととタブ復帰時に取得する。同期中の詳細には `zeee.page_id` と `zeee.failed` がある。通信障害、元ページの削除、長さ超過、権限喪失、アカウント連携解除では最後の内容を残して再試行する。Zoo 側でアカウントを再連携すると残っている紐付けの同期が再開する。旧クライアントや旧 API で Zoo の版が進んだ場合は自動で上書きしない。
+
+### 配備
+
+1. AuthZ に連携専用の公開クライアントを登録する。リダイレクト URI は `https://zli.chat/api/zeee/oauth/callback`、resource は `https://zeee.zli.works/api/zoo`。AuthZ の「APIへのアクセス」でこの resource を選択し、専用クライアントへのアクセス許可を保存する。PKCE（S256）、`authorization_code` と `refresh_token`、スコープ `openid profile offline_access` を許可する。アクセストークンは RS256 署名の `at+jwt` を使う。クライアントシークレットは不要。
+2. Zeee の GitHub Environment `production` の変数 `ZOO_OAUTH_CLIENT_ID` に発行されたクライアント ID を設定し、Zeee を配備する。
+3. Zoo の DB 移行を適用する。途中で既存テーブルの索引作成が失敗した場合は `idx_user_identities_user_issuer` の有効性を確認し、無効な索引だけを削除して移行を再開する。
+4. zoo2-infra では API の ConfigMap に同じ ID を `ZEEE_OAUTH_CLIENT_ID` として設定する。SOPS 管理の Secret `zoo2-zeee` に専用のランダムな 32 バイトを標準 Base64 で符号化して保存し、API に `ZEEE_TOKEN_ENCRYPTION_KEY` として渡す。全レプリカで同じ鍵を使う。鍵は Zeee に渡さない。鍵を失うと再連携が必要になる。
+5. 外向きプロキシで `zeee.zli.works:443` と `account.zli.works:443` への通信を確認する。両サービスの issuer を `https://account.zli.works/api/auth` に揃え、Zoo の API と Web を更新する。
+
+Preview では無効。開発認証との併用や片方だけの設定は起動時に拒否する。停止する場合は両方の環境変数を外し、DB と暗号鍵を保持する。通常のノートとノート単位の同期解除は引き続き利用できる。連携 API は 503 を返し、ワーカーは停止する。

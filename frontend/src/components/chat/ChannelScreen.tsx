@@ -613,6 +613,7 @@ export function ChannelScreen({
                 {isNotesActive && notesTab ? (
                   <div className="min-h-0 flex-1">
                     <ChannelNotesScreen
+                      channelName={channel?.channel_name}
                       key={channelId}
                       channelId={channelId}
                       userId={currentUserId ?? ""}
