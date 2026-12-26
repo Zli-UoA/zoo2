@@ -74,7 +74,7 @@ test('CI-only changes are narrowed per workflow; application changes never use t
 test('Tauri Linux-only edits do not select macOS or Windows; frontend proxy-only edits need no Wasm', () => {
   assert.deepEqual(restrictWorkflow({}, 'ci-desktop-tauri', new Set(['check'])).desktopTauri, { check: true, macos: false, windows: false });
   assert.deepEqual(restrictWorkflow({}, 'ci-desktop-tauri', new Set(['windows'])).desktopTauri, { check: false, macos: false, windows: true });
-  assert.deepEqual(restrictWorkflow({}, 'ci-ios', new Set(['test-selection', 'capture'])).ios, { check: false, capture: true });
+  assert.deepEqual(restrictWorkflow({}, 'ci-ios', new Set(['test-selection', 'unit'])).ios, { check: false, capture: false, unit: true });
   const plan = restrictWorkflow({ frontend: {} }, 'ci-frontend', new Set(['proxy', 'runner', 'test-selection']));
   assert.equal(plan.frontend.proxy, true);
   assert.equal(plan.frontend.browser, false);
@@ -98,7 +98,7 @@ test('expensive checks run on PRs and remain wired into the merge queue gate', (
     'ci-android': ['android'],
     'ci-sfu-bridge': ['test'],
     'ci-desktop-tauri': ['check', 'macos', 'windows'],
-    'ci-ios': ['check', 'capture'],
+    'ci-ios': ['check', 'capture', 'unit'],
     'ci-home-query-budget': ['query-budget'],
     'ci-components-query-budget': ['query-budget'],
     'ci-phone-query-budget': ['query-budget'],
@@ -128,6 +128,25 @@ test('a shared ZAP Bridge edit alone triggers Android on PR and push', () => {
     assert.ok(paths.length > 0);
     assert.ok(pathMatcher(paths)('ios/Sources/Resources/zap-bridge.js'));
   }
+});
+
+test('iOS PR, merge queue and main triggers include every selected macOS job input', () => {
+  const readWorkflow = name => readFileSync(new URL(`../workflows/${name}.yaml`, import.meta.url), 'utf8');
+  const source = readWorkflow('ci-ios');
+  const definition = [{ path: 'ci-ios.yaml', source }];
+  const mainTrigger = pathMatcher(pullRequestPaths(source, 'push'));
+  for (const path of ['crates/zoo-crypto/src/backup.rs', 'ios/Tests/HomeTests.swift', 'ios/Info.plist',
+    'ios/UITests/ScreenCaptureUITests.swift', '.github/scripts/test-selection-diff.mjs',
+    '.github/scripts/workflow-test-selection.mjs']) {
+    assert.deepEqual(expectedWorkflows([path], definition), ['ci-ios.yaml'], path);
+    assert.equal(selectWorkflows([path], readWorkflow)['ci-ios'], true, path);
+    assert.ok(mainTrigger(path), path);
+  }
+  const unit = source.split('\n  unit:\n')[1];
+  assert.match(unit, /if: fromJSON\(needs\.test-selection\.outputs\.ios\)\.unit && !fromJSON\(needs\.test-selection\.outputs\.ios\)\.capture/);
+  assert.match(source, /- &simulator-unit\n[^]*?fromJSON\(needs\.test-selection\.outputs\.ios\)\.unit[^]*?-only-testing:ZooTests\s/);
+  assert.match(unit, /- \*simulator-unit/);
+  assert.doesNotMatch(unit, /ScreenCaptureUITests|upload-artifact/);
 });
 
 test('PR gate and merge queue agree on platform and test ownership', () => {

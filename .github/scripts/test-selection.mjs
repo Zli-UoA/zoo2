@@ -245,7 +245,7 @@ export function selectWorkflowPlan(eventName, workflow, changes, base, { keyOwne
   const plainTranslationDiff = canNarrowTranslations && isPlainTranslationDiff(changes);
   const inputs = eventName === 'pull_request' && workflow === 'ci-frontend' ? withoutAdditiveTranslations(relevant) : relevant;
   let selection = { ...selectSuites(eventName, inputs, workflow === 'ci-frontend' && plainTranslationDiff), ...otherJobs };
-  selection.ios = selectIos(eventName, relevant);
+  selection.ios = selectIos(eventName, workflow === 'ci-ios' ? changes : relevant, { base });
   if (base && changes) {
     const jobs = workflowJobs(workflow, changes, { base });
     if (jobs) console.log(`Changed workflow job closure (${workflow}): ${[...jobs].join(', ') || 'no application jobs'}`);

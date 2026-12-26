@@ -7,7 +7,7 @@ CI が撮った画像の成果物から、main と違う画像を PR のコメ�
 | source | 成果物 | 撮影 | 比較元（main の push） |
 | --- | --- | --- | --- |
 | `android` | `zoo-android-test-reports`（`ui-preview/build/reports/android-ui/` と `androidApp/build/reports/ui/`） | `ci-android.yaml` | `CI Android` |
-| `ios` | `zoo-ios-screenshots` | `ci-ios.yaml` の `capture`（シミュレーター。`ios/Scripts/capture-screens.sh`） | `ci-ios.yaml`（main への push でも `capture` を動かす） |
+| `ios` | `zoo-ios-screenshots` | `ci-ios.yaml` の `capture`（シミュレーター。`ios/Scripts/capture-screens.sh`） | `ci-ios.yaml` の main push のうち、最後に撮影成果物を残した成功実行 |
 | `web` | `zoo-web-screenshots` | `ci-frontend.yaml` の `browser-test`（ビルドした Storybook の `Pages/*` を Playwright の chromium で撮る。`frontend/scripts/capture-storybook-screens.mjs`） | `ci-frontend.yaml`（`baselineWorkflow`） |
 
 Web の PR の実行は `pr-ci.yaml`（`name: CI`）が `ci-frontend.yaml` を呼ぶので、source の `workflow` は `CI` です。`CI` は main の push では動かないため、比較元は `baselineWorkflow`（`ci-frontend.yaml`）の main への push から探します。Web の画像は固定データの Story だけから撮るので、バックエンドは要りません。従来の画像名は `SCREENS` に残し、登録した Story が見つからないときは失敗します。

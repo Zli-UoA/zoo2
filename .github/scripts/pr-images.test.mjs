@@ -433,6 +433,20 @@ test('images excluded on either side are reported by name, even when nothing els
   assert.doesNotMatch(body, /\nmain との差分はありません/);
 });
 
+test('iOS compares with the latest main capture after successful runs without screenshots', async () => {
+  const iosArtifact = 'zoo-ios-screenshots';
+  const {github, state} = fakeGitHub({
+    baselineRuns: [903, 902, 901, 900].map(id => ({id, run_number: id, html_url: `https://github.com/x/actions/runs/${id}`})),
+    artifacts: {100: [artifact(1, iosArtifact)], 901: [artifact(2, iosArtifact)], 900: [artifact(3, iosArtifact)]},
+    zips: Object.fromEntries(['new', 'latest capture', 'older capture'].map((label, index) =>
+      [index + 1, zip([{name: 'home.png', data: png(label)}])])),
+  });
+  const result = await publish({github, context: context(runPayload({name: 'iOSビルド環境の検証'})), core: core(), config});
+  assert.equal(result.posted, 7);
+  assert.match(state.comments[0].body, /\/actions\/runs\/901/);
+  assert.match(state.comments[0].body, /変更 1・追加 0/);
+});
+
 test('iOS and Web read PNGs at the artifact root and Web compares with ci-frontend', () => {
   const ios = config.sources.find(s => s.key === 'ios');
   const web = config.sources.find(s => s.key === 'web');

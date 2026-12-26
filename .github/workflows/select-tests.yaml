@@ -37,7 +37,7 @@ on:
         description: Tauri platform jobs to validate
         value: ${{ jobs.select.outputs.desktopTauri }}
       ios:
-        description: iOS toolchain check and simulator screen capture
+        description: iOS toolchain check, simulator screen capture and unit tests
         value: ${{ jobs.select.outputs.ios }}
 permissions:
   contents: read
