@@ -98,6 +98,7 @@ data class InputState(val text: String = "", override val expanded: Boolean = fa
     val failedFiles: Set<String> = emptySet(),
     val characterLimit: Int = 40_000,
     val translation: DraftTranslation? = null,
+    val draftKey: String? = translation?.key,
 ) : TimelineInput {
     override fun current() = this
 }
@@ -161,7 +162,9 @@ fun ConversationInput(
     onResizeChanged: (Boolean) -> Unit = {},
 ) {
     val state = input.current()
-    val controls = remember(state.translation?.key) { DraftControls() }
+    // 再接続時は通信とメニューを閉じる。未編集の原文は同じ下書きに限って残す。
+    val controls = remember(state.draftKey) { DraftControls() }
+    LaunchedEffect(state.translation?.key) { if (state.translation == null) controls.menu = false }
     val translationScope = key(state.translation?.key) { rememberCoroutineScope() }
     var fieldValue by remember { mutableStateOf(TextFieldValue(state.text, state.selection ?: TextRange(state.text.length))) }
     val value = if (fieldValue.text == state.text && (state.selection == null || fieldValue.selection == state.selection)) {

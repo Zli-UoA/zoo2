@@ -1258,6 +1258,7 @@ class AndroidSamplesTest {
     fun capturesMessageAndDraftTranslation() {
         var dark by mutableStateOf(false)
         var draft by mutableStateOf("明日は何時に集まりますか？")
+        var connected by mutableStateOf(true)
         val entry = TimelineItem("meeting", "Alex", "Let's meet at ten tomorrow.", "12:05",
             translation = MessageTranslation("v1", "ja", { true }, { "明日は10時に集まりましょう。" }))
         ui.setContent {
@@ -1266,7 +1267,7 @@ class AndroidSamplesTest {
                 draft = "What time shall we meet tomorrow?"
                 1L
             }, { draft = it })
-            AndroidScreens(AndroidScreen.Conversation("dev", "開発", "", listOf(entry), InputState(draft, translation = translation)),
+            AndroidScreens(AndroidScreen.Conversation("dev", "開発", "", listOf(entry), InputState(draft, draftKey = "dev", translation = translation.takeIf { connected })),
                 dark, foreground = true, dispatch = {}, language = "ja") { _, _ -> }
         }
         ui.onNodeWithText("翻訳する").assertIsDisplayed()
@@ -1289,6 +1290,9 @@ class AndroidSamplesTest {
         }
         ui.onNodeWithText("英語").performClick()
         ui.onNodeWithText("What time shall we meet tomorrow?").assertIsDisplayed()
+        ui.runOnIdle { connected = false }
+        ui.onNodeWithContentDescription("下書きを翻訳").assertDoesNotExist()
+        ui.runOnIdle { connected = true }
         ui.onNodeWithContentDescription("翻訳を元に戻す").performClick()
         ui.onNodeWithText("明日は何時に集まりますか？").assertIsDisplayed()
     }

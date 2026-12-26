@@ -1463,6 +1463,7 @@ internal class ConnectedScreenState(
 
         override fun current() = composerState(key, canPost, sensitiveChannel).copy(
             mentionCandidates = candidates, notices = notices, typing = typing,
+            draftKey = key,
             translation = if (canTranslate) draftTranslation(key, draft(key).text) else null,
         )
     }
