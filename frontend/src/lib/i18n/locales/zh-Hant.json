@@ -329,7 +329,6 @@
     "roleConfirm": "將 {{name}} 的權限變更為「{{role}}」。",
     "lastAdmin": "無法移除最後一位管理員或開發用固定管理員。",
     "membersLoadError": "無法載入管理員資訊。",
-    "general": "一般",
     "channelTitle": "頻道設定",
     "zooTitle": "Zoo 設定",
     "notifications": "通知與安裝"
@@ -1679,7 +1678,6 @@
       "revocationDescription": "登出會刪除此裝置上保留的撤銷進度。你需要在其他裝置上重新解鎖 SSSS 並重新撤銷。",
       "revocationConfirm": "登出"
     },
-    "tab": "加密",
     "title": "端對端加密",
     "description": "加密頻道與私訊中的訊息只能在你的裝置上讀取。",
     "loading": "正在載入加密狀態…",
@@ -1885,7 +1883,7 @@
       "unlockDescription": "開始前，請用通行金鑰或復原金鑰重新解鎖 SSSS。",
       "unlockResume": "要繼續未完成的撤銷，請用通行金鑰或復原金鑰重新解鎖 SSSS。若完整撤銷已產生新的復原金鑰，請使用新的那一把。",
       "newRecoveryKey": "這是新的復原金鑰。請記下後再執行。撤銷後，舊的復原金鑰與通行金鑰將無法解鎖。",
-      "passkeyDescription": "讓此裝置的通行金鑰可以解鎖（其他通行金鑰請之後在「加密」中新增）。",
+      "passkeyDescription": "讓此裝置的通行金鑰可以解鎖（其他通行金鑰請之後在「{{section}}」中新增）。",
       "fullWarning": "在頻道的其他成員重新驗證你之前，他們不會把金鑰發送給你的新裝置。",
       "notesTitle": "不會重新簽署的使用者",
       "notesDescription": "此裝置上沒有這些使用者的確認紀錄。撤銷後，在你重新驗證前不會發送金鑰給他們。",
@@ -1943,7 +1941,7 @@
       },
       "reverify": "重新驗證",
       "confirmTitle": "要信任 {{name}} 目前的金鑰嗎？",
-      "confirmDescription": "請在頻道之外（當面或其他聯絡方式），將下面的指紋與 {{name}} 的畫面（設定「加密」中的「你的金鑰指紋」）進行核對，一致時才信任。儲存前需要重新登入確認身分。",
+      "confirmDescription": "請在頻道之外（當面或其他聯絡方式），將下面的指紋與 {{name}} 的畫面（設定「{{section}}」中的「你的金鑰指紋」）進行核對，一致時才信任。儲存前需要重新登入確認身分。",
       "currentFingerprint": "目前金鑰的指紋",
       "previousFingerprint": "之前信任的金鑰指紋",
       "keyChanged": "與之前信任的金鑰不同。請確認對方確實重新產生了金鑰。",
@@ -2054,7 +2052,7 @@
         "unknownMethod": "對方的裝置不支援此方式，驗證已中止。",
         "other": "驗證已中止。"
       },
-      "needsUnlock": "此裝置尚未解鎖，無法驗證。請在設定的「加密」中解鎖。",
+      "needsUnlock": "此裝置尚未解鎖，無法驗證。請在設定的「{{section}}」中解鎖。",
       "sendFailed": "無法傳送給對方。請檢查網路後重試。",
       "receiveFailed": "無法處理對方的回應。將自動重試，請檢查網路。",
       "failed": "無法繼續驗證。",

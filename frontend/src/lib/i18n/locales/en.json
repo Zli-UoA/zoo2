@@ -329,7 +329,6 @@
     "roleConfirm": "Change {{name}} to {{role}}.",
     "lastAdmin": "The last administrator or fixed development administrator cannot be removed.",
     "membersLoadError": "Could not load administrator information.",
-    "general": "General",
     "channelTitle": "Channel settings",
     "zooTitle": "Zoo settings",
     "notifications": "Notifications and installation"
@@ -1679,7 +1678,6 @@
       "revocationDescription": "Logging out deletes the revocation progress kept on this device. You will need to unlock Secret Storage on another device and start the revocation over.",
       "revocationConfirm": "Log out"
     },
-    "tab": "Encryption",
     "title": "End-to-end encryption",
     "description": "Messages in encrypted channels and DMs can only be read on your devices.",
     "loading": "Loading encryption status…",
@@ -1885,7 +1883,7 @@
       "unlockDescription": "Before you start, unlock Secret Storage again with a passkey or your recovery key.",
       "unlockResume": "To continue the unfinished revocation, unlock Secret Storage again with a passkey or your recovery key. If a full revocation already created a new recovery key, use the new one.",
       "newRecoveryKey": "This is your new recovery key. Save it before you continue. After the revocation, your old recovery key and passkeys will no longer unlock.",
-      "passkeyDescription": "Let this device's passkey unlock (add other passkeys later from the Encryption tab).",
+      "passkeyDescription": "Let this device's passkey unlock (add other passkeys later from the “{{section}}” tab).",
       "fullWarning": "Other members of your channels will not send keys to your new devices until they verify you again.",
       "notesTitle": "People who will not be re-signed",
       "notesDescription": "This device has no confirmed record of these people. After the revocation, they receive no keys until you verify them again.",
@@ -1943,7 +1941,7 @@
       },
       "reverify": "Verify again",
       "confirmTitle": "Trust {{name}}'s current key?",
-      "confirmDescription": "Compare the fingerprint below with the one on {{name}}'s screen (Encryption settings, “Your key fingerprint”) outside the channel (in person or another way), and trust it only if they match. You will sign in again to confirm it is you before saving.",
+      "confirmDescription": "Compare the fingerprint below with the one on {{name}}'s screen (Settings → {{section}}, “Your key fingerprint”) outside the channel (in person or another way), and trust it only if they match. You will sign in again to confirm it is you before saving.",
       "currentFingerprint": "Current key fingerprint",
       "previousFingerprint": "Previously trusted key fingerprint",
       "keyChanged": "This key differs from the one you trusted before. Make sure they really replaced their keys.",
@@ -2054,7 +2052,7 @@
         "unknownMethod": "Their device doesn't support this method, so the verification was stopped.",
         "other": "The verification was stopped."
       },
-      "needsUnlock": "This device isn't unlocked, so it can't verify. Unlock it under Settings → Encryption.",
+      "needsUnlock": "This device isn't unlocked, so it can't verify. Unlock it under Settings → {{section}}.",
       "sendFailed": "We couldn't reach them. Check your connection and try again.",
       "receiveFailed": "We couldn't process their reply. We'll try again automatically; check your connection.",
       "failed": "The verification couldn't continue.",

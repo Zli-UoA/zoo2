@@ -616,7 +616,7 @@ function ActivityPubSettings() {
   return (
     <SettingsSection
       title="ActivityPub"
-      description={`${t("settings.scopeAccount")} · ${t("settings.audience")}`}
+      description={`${t("settings.scopeAccount")} · ${t("activitypubSettings.description")} ${t("settings.audience")}`}
     >
       {currentUserId ? (
         <Link className="text-link" to="/public/users/$userId" params={{ userId: currentUserId }}>
