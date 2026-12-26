@@ -117,6 +117,39 @@ class AndroidNotificationsTest {
         }
     }
 
+    @Test fun conversationReadBeforeSyncOnlySuppressesOlderRootPosts() = runTest {
+        val f = Fixture(backgroundScope)
+        val store = PushBinding(f.activity)
+        val binding = store.bind("https://zoo.test", "me")
+        fun uuid() = java.util.UUID.randomUUID().toString()
+        val channel = uuid()
+        val account = mapOf("binding" to binding, "userId" to "me")
+        val read = account + mapOf("notificationType" to "notification_read", "channelId" to channel, "messageId" to uuid())
+        fun notice(at: Long?, kind: String = "mention", room: String = channel) = obj(
+            "id" to uuid(), "channel_id" to room, "message_id" to uuid(), "notification_type" to kind,
+            "created_at" to "2026-11-16T00:00:00Z", "is_read" to false,
+            "display_data" to obj("message" to obj("root_at" to at)),
+        )
+        try {
+            showPushNotification(f.activity, read + ("readThrough" to "2000"))
+            showPushNotification(f.activity, read + ("readThrough" to "1000"))
+            val old = notice(2000)
+            val kept = listOf(notice(2001), notice(null), notice(null, "reply"), notice(1500, "reaction"), notice(1500, room = uuid()))
+            f.notifications.update(kept + old)
+            showPushNotification(f.activity, account + mapOf(
+                "notificationType" to "mention", "tag" to "zoo-${old.text("id")}", "isRoot" to "true",
+                "messageAt" to "2000", "url" to "/channels/$channel?message=${old.text("message_id")}",
+            ))
+            fun children() = f.rows().filter { it.notification.flags and Notification.FLAG_GROUP_SUMMARY == 0 }
+            assertEquals(kept.map { notificationTag("me", it.text("id")) }.toSet(), children().map { it.tag }.toSet())
+            showPushNotification(f.activity, read + ("readThrough" to "2001"))
+            assertEquals(kept.drop(1).map { notificationTag("me", it.text("id")) }.toSet(), children().map { it.tag }.toSet())
+        } finally {
+            store.clear(binding)
+            f.close()
+        }
+    }
+
     @Test fun readCleanupLeavesTheIncomingCallRinging() = runTest {
         val f = Fixture(backgroundScope)
         try {

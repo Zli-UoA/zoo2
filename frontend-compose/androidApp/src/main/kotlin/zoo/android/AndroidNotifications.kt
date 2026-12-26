@@ -37,6 +37,9 @@ internal fun cancelReadNotifications(context: Context, user: String, binding: St
     val channel = data["channelId"]?.takeIf(::isCanonicalUuid)
     val message = data["messageId"]?.takeIf(::isCanonicalUuid)
     val through = data["readThrough"]?.toLongOrNull()
+    if (channel != null && message != null && through != null) {
+        PushBinding(context).advanceReadThrough(channel, through)
+    }
     val manager = context.getSystemService(NotificationManager::class.java)
     val prefix = "zoo:$user:"
     val active = manager.activeNotifications.filter { it.id == 0 && it.tag?.startsWith(prefix) == true }
@@ -72,6 +75,12 @@ internal class AndroidNotifications(
     private val manager = activity.getSystemService(NotificationManager::class.java)
     private val token = java.util.UUID.randomUUID().toString()
     private val inbox = NotificationInbox()
+    private val push = PushBinding(activity)
+
+    private fun Row.alreadyRead(): Boolean = rootAt()?.let {
+        push.alreadyRead(app.config.apiBaseUrl, app.config.userId, text("channel_id"), it)
+    } == true
+
     private var unread = emptyMap<String, Row>()
     private val shown = mutableMapOf<String, Row>()
     private val summaries = mutableSetOf<String>()
@@ -134,7 +143,7 @@ internal class AndroidNotifications(
 
     internal fun update(rows: List<Row>?) {
         if (closed || rows == null) return
-        unread = rows.filterNot { it.flag("is_read") }.associateBy { it.text("id") }
+        unread = rows.filterNot { it.flag("is_read") || it.alreadyRead() }.associateBy { it.text("id") }
         reconcileActiveNotifications()
         shown.keys.toList().filter { it !in unread }.forEach { dismiss(it, refreshSummary = false) }
         unread.forEach { (id, row) ->
@@ -144,6 +153,7 @@ internal class AndroidNotifications(
             }
         }
         for (row in inbox.update(rows)) {
+            if (row.text("id") !in unread) continue
             if (allowed() && row.text("channel_id").isNotEmpty() && row.text("notification_type") != "missed_call") {
                 shown[row.text("id")] = row
                 post(row, refreshSummary = false)
@@ -307,6 +317,11 @@ internal class AndroidNotifications(
         // Push と同じロックで、出す直前にもう一度確かめる（読んでから出すまでのあいだに Push が復号した本文を出したら、
         // それで上書きしない）。
         synchronized(PushBinding.lock) {
+            // A receipt may arrive while building the notification or loading its image.
+            if (row.alreadyRead()) {
+                dismiss(id, refreshSummary = false)
+                return
+            }
             val latest = preservedDecryptedBody(manager, tag)
             // エラーを出すときも、復号した本文の印は残す（次に出し直すときに本文へ戻すため）。
             (latest ?: decrypted)?.let { kept -> builder.addExtras(Bundle().apply { putString(PUSH_DECRYPTED_BODY, kept) }) }
