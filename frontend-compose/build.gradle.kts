@@ -43,7 +43,7 @@ kotlin {
             implementation("net.java.dev.jna:jna:$jnaVersion")
             implementation("androidx.compose.ui:ui-test-junit4:1.9.0")
             implementation("org.robolectric:robolectric:4.16.1")
-            implementation("com.squareup.okhttp3:mockwebserver:4.12.0")
+            implementation("com.squareup.okhttp3:mockwebserver:5.3.2")
         } }
         if (androidEnabled) named("androidInstrumentedTest") { dependencies {
             implementation(kotlin("test"))
