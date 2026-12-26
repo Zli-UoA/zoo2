@@ -16,6 +16,56 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.collectLatest
 import zoo.*
 
+internal const val READ_CHANNEL = "zoo.notification.channel"
+internal const val READ_MESSAGE = "zoo.notification.message"
+
+private const val READ_ROOT_AT = "zoo.notification.rootAt"
+
+private fun Row.rootAt(): Long? =
+    if (text("notification_type") in setOf("reaction", "reply")) null
+    else nested("display_data").nested("message").text("root_at").toLongOrNull()
+
+internal fun Bundle.readRoot(channel: String, message: String, at: Long) {
+    putString(READ_CHANNEL, channel)
+    putString(READ_MESSAGE, message)
+    putLong(READ_ROOT_AT, at)
+}
+
+// Runs under PushBinding.lock, including when no Activity is alive.
+internal fun cancelReadNotifications(context: Context, user: String, binding: String, data: Map<String, String>) {
+    val ids = data["notificationIds"]?.split(',')?.filter(::isCanonicalUuid)?.toSet().orEmpty()
+    val channel = data["channelId"]?.takeIf(::isCanonicalUuid)
+    val message = data["messageId"]?.takeIf(::isCanonicalUuid)
+    val through = data["readThrough"]?.toLongOrNull()
+    if (channel != null && message != null && through != null) {
+        PushBinding(context).advanceReadThrough(channel, through)
+    }
+    val manager = context.getSystemService(NotificationManager::class.java)
+    val prefix = "zoo:$user:"
+    val active = manager.activeNotifications.filter { it.id == 0 && it.tag?.startsWith(prefix) == true }
+    val removed = mutableSetOf<String>()
+    val affected = mutableSetOf<String>()
+    val remaining = mutableSetOf<String>()
+    for (item in active) {
+        val id = item.tag.removePrefix(prefix)
+        if (!isCanonicalUuid(id)) continue
+        val notice = item.notification
+        val group = notice.group
+        val inChannel = channel != null && message != null && through != null &&
+            notice.extras.containsKey(READ_ROOT_AT) && notice.extras.getString(READ_CHANNEL) == channel &&
+            (notice.extras.getLong(READ_ROOT_AT) <= through || notice.extras.getString(READ_MESSAGE) == message)
+        if (id in ids || inChannel) {
+            manager.cancel(item.tag, 0)
+            removed += id
+            if (group != null) affected += group
+        } else if (group != null) remaining += group
+    }
+    for (group in affected - remaining) {
+        if (group.startsWith(prefix)) manager.cancel("${prefix}group:${group.removePrefix(prefix)}", 0)
+    }
+    if (removed.isNotEmpty()) AndroidNotifications.active?.dismissRead(user, binding, removed)
+}
+
 /** Notifications use the live authenticated session; credentials are never put in intents. */
 internal class AndroidNotifications(
     private val context: Context,
@@ -25,6 +75,12 @@ internal class AndroidNotifications(
     private val manager = context.getSystemService(NotificationManager::class.java)
     private val token = java.util.UUID.randomUUID().toString()
     private val inbox = NotificationInbox()
+    private val push = PushBinding(activity)
+
+    private fun Row.alreadyRead(): Boolean = rootAt()?.let {
+        push.alreadyRead(app.config.apiBaseUrl, app.config.userId, text("channel_id"), it)
+    } == true
+
     private var unread = emptyMap<String, Row>()
     private val shown = mutableMapOf<String, Row>()
     private val summaries = mutableSetOf<String>()
@@ -87,7 +143,7 @@ internal class AndroidNotifications(
 
     internal fun update(rows: List<Row>?) {
         if (closed || rows == null) return
-        unread = rows.filterNot { it.flag("is_read") }.associateBy { it.text("id") }
+        unread = rows.filterNot { it.flag("is_read") || it.alreadyRead() }.associateBy { it.text("id") }
         reconcileActiveNotifications()
         shown.keys.toList().filter { it !in unread }.forEach { dismiss(it, refreshSummary = false) }
         unread.forEach { (id, row) ->
@@ -97,6 +153,7 @@ internal class AndroidNotifications(
             }
         }
         for (row in inbox.update(rows)) {
+            if (row.text("id") !in unread) continue
             if (allowed() && row.text("channel_id").isNotEmpty() && row.text("notification_type") != "missed_call") {
                 shown[row.text("id")] = row
                 post(row, refreshSummary = false)
@@ -246,7 +303,10 @@ internal class AndroidNotifications(
             .setContentIntent(PendingIntent.getActivity(context, 0, destination(row),
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
             .setAutoCancel(true)
-            .setExtras(android.os.Bundle().apply { decrypted?.let { putString(PUSH_DECRYPTED_BODY, it) } })
+            .setExtras(Bundle().apply {
+                row.rootAt()?.let { readRoot(row.text("channel_id"), row.text("message_id"), it) }
+                decrypted?.let { putString(PUSH_DECRYPTED_BODY, it) }
+            })
             .setDeleteIntent(action(id, "dismiss"))
             .addAction(Notification.Action.Builder(null, app.t("notifications.read"), action(id, "read")).build())
         if (kind != "reaction" && !actions.hasReplied(id) && canReply(row)) {
@@ -257,9 +317,14 @@ internal class AndroidNotifications(
         // Push と同じロックで、出す直前にもう一度確かめる（読んでから出すまでのあいだに Push が復号した本文を出したら、
         // それで上書きしない）。
         synchronized(PushBinding.lock) {
+            // A receipt may arrive while building the notification or loading its image.
+            if (row.alreadyRead()) {
+                dismiss(id, refreshSummary = false)
+                return
+            }
             val latest = preservedDecryptedBody(manager, tag)
             // エラーを出すときも、復号した本文の印は残す（次に出し直すときに本文へ戻すため）。
-            (latest ?: decrypted)?.let { kept -> builder.setExtras(android.os.Bundle().apply { putString(PUSH_DECRYPTED_BODY, kept) }) }
+            (latest ?: decrypted)?.let { kept -> builder.addExtras(Bundle().apply { putString(PUSH_DECRYPTED_BODY, kept) }) }
             if (latest != null && latest != decrypted && error == null) {
                 builder.setContentText(latest)
                     .setStyle(if (picture != null) Notification.BigPictureStyle().bigPicture(picture).setSummaryText(latest)
@@ -415,6 +480,15 @@ internal class AndroidNotifications(
         dismiss(row.text("id"))
     }
 
+    // FCM callbacks run off the main thread. Keep image refreshes from posting a removed row again.
+    fun dismissRead(user: String, binding: String, ids: Set<String>) {
+        app.scope.launch {
+            if (closed || user != app.config.userId || !PushBinding(activity).matches(binding, user)) return@launch
+            ids.filter { it in shown }.forEach { dismiss(it, refreshSummary = false) }
+            updateSummaries()
+        }
+    }
+
     fun dismissTag(tag: String) {
         shown.keys.firstOrNull { notificationTag(app.config.userId, it) == tag }?.let { dismiss(it) }
     }
@@ -505,6 +579,9 @@ internal class AndroidNotifications(
             .setSubText(extras.getCharSequence(Notification.EXTRA_SUB_TEXT))
             .setAutoCancel(true)
             .setExtras(Bundle().apply {
+                if (extras.containsKey(READ_ROOT_AT)) putLong(READ_ROOT_AT, extras.getLong(READ_ROOT_AT))
+                putString(READ_CHANNEL, extras.getString(READ_CHANNEL))
+                putString(READ_MESSAGE, extras.getString(READ_MESSAGE))
                 extras.getString(PUSH_DECRYPTED_BODY)?.let { putString(PUSH_DECRYPTED_BODY, it) }
             })
     }
@@ -517,7 +594,7 @@ internal class AndroidNotifications(
 
     companion object {
         private const val MEDIA_HIDDEN = "zoo.notification.mediaHidden"
-        internal var active: AndroidNotifications? = null
+        @Volatile internal var active: AndroidNotifications? = null
             private set
     }
 }

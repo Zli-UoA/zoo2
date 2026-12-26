@@ -17,7 +17,7 @@ CREATE TABLE push_subscriptions (LIKE public.push_subscriptions INCLUDING ALL);
 INSERT INTO users SELECT n,'user','test',false,false FROM generate_series(1,:total) n;
 INSERT INTO channels SELECT id,'test',true,true,false FROM users;
 INSERT INTO messages SELECT id,id,'3','test' FROM users;
-INSERT INTO notification_events SELECT id,CASE WHEN id IN ('1','2') THEN id ELSE '3' END,'3',id,id,false,'dm',false,clock_timestamp() AT TIME ZONE 'UTC','channel' FROM users;
+INSERT INTO notification_events SELECT id,CASE WHEN id IN ('1','2') THEN id ELSE '3' END,'3',id,id,false,'dm',id NOT IN ('1','2'),clock_timestamp() AT TIME ZONE 'UTC','channel' FROM users;
 INSERT INTO call_invites SELECT md5(id)::uuid,id,'3',id,'pending',now()+interval '1 day' FROM users;
 INSERT INTO call_rooms SELECT id,'mesh' FROM users;
 INSERT INTO channel_user SELECT id,id FROM users;
@@ -31,6 +31,7 @@ ANALYZE notify_jobs;
 ALTER TABLE users ADD COLUMN avatar_url text;
 ALTER TABLE channels ADD COLUMN is_nsfw boolean DEFAULT false;
 ALTER TABLE messages ADD COLUMN forwarded_message_ids jsonb;
+ALTER TABLE messages ADD COLUMN created_at timestamp DEFAULT now();
 CREATE TABLE home_posts(id text PRIMARY KEY,channel_id text,deleted_at timestamp);
 CREATE TABLE attachments(id text PRIMARY KEY,channel_id text,message_id text,is_sensitive boolean,file_size bigint,content_type text,created_at timestamp);
 CREATE INDEX attachment_message ON attachments(message_id);
@@ -62,9 +63,32 @@ INSERT INTO notify_jobs(id,job,lease,ready_at,outcome)
 -- Disjoint 32-device FCM batches for each concurrent session.
 UPDATE push_subscriptions SET endpoint='fcm:device:'||md5(id)::uuid::text||':dm-calls'
  WHERE id IN (SELECT n::text FROM generate_series(101,356) n);
-UPDATE notification_events SET user_id=id WHERE id IN (SELECT n::text FROM generate_series(101,356) n);
+UPDATE notification_events SET user_id=id,is_read=false WHERE id IN (SELECT n::text FROM generate_series(101,356) n);
 DELETE FROM apns_subscriptions WHERE id IN (SELECT n::text FROM generate_series(101,356) n);
 -- A keyed Web subscription with a cancelled invite in a deleted DM.
 UPDATE channels SET deleted_at=clock_timestamp() AT TIME ZONE 'UTC' WHERE id='90';
 UPDATE call_invites SET status='cancelled' WHERE id=md5('90')::uuid;
 UPDATE push_subscriptions SET p256dh='key',auth_secret='auth' WHERE id='90';
+CREATE INDEX notification_events_unread ON notification_events(user_id) WHERE NOT is_read;
+INSERT INTO notify_jobs(id,job,ready_at,lease)
+ SELECT 'read'||n,jsonb_build_object('provider','fcm','kind','read','recipient',p.user_id,'device',p.id,
+ 'generation',encode(sha256(convert_to(jsonb_build_array(p.endpoint,p.p256dh,p.auth_secret,extract(epoch FROM p.created_at))::text,'UTF8')),'hex')),
+ now()+interval '1 hour','mine' FROM generate_series(1,8) n JOIN push_subscriptions p ON p.id=(100+n)::text;
+CREATE TABLE channel_read_states (LIKE public.channel_read_states INCLUDING ALL);
+INSERT INTO channel_read_states SELECT id,id,'2026-01-01' FROM users;
+
+-- User 3 owns the cold history. Each concurrent session gets a separate hot inbox.
+-- Keep the active population fixed when increasing total history.
+INSERT INTO notification_events
+ SELECT md5(u||':'||n)::uuid::text,u::text,'1',u::text,u::text,false,'dm',false,now(),'channel'
+ FROM generate_series(3,18) u CROSS JOIN LATERAL generate_series(1,CASE WHEN u<=10 THEN 240 ELSE 80 END) n;
+INSERT INTO push_subscriptions(id,user_id,endpoint,created_at)
+ SELECT 'read-'||u||'-'||n,u::text,'fcm:device'||n||':'||md5(u::text)::uuid::text,now()
+ FROM generate_series(3,18) u CROSS JOIN LATERAL generate_series(1,CASE WHEN u<=10 THEN 4 ELSE 1 END) n;
+CREATE TABLE notifications (LIKE public.notifications INCLUDING ALL);
+INSERT INTO notifications(id,user_id,actor_id,channel_id,message_id,notification_type,is_read,created_at)
+ SELECT id,user_id,actor_id,channel_id,message_id,notification_type,is_read,created_at FROM notification_events;
+CREATE TRIGGER notifications_sync_inbox AFTER INSERT OR UPDATE OR DELETE ON notifications
+ FOR EACH ROW EXECUTE FUNCTION public.sync_notification_events();
+CREATE TRIGGER notification_events_sync_inbox AFTER INSERT OR UPDATE OR DELETE ON notification_events
+ FOR EACH ROW EXECUTE FUNCTION public.sync_notification_events();

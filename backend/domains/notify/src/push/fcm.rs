@@ -173,6 +173,24 @@ fn set_deadline(body: &mut Value, (ttl, expires): (u32, Option<u64>)) {
     }
 }
 
+pub(super) fn read_message(endpoint: &str, user: &str, read: &Value) -> anyhow::Result<Value> {
+    let (token, binding) =
+        registration(endpoint).ok_or_else(|| anyhow::anyhow!("Invalid Android registration"))?;
+    let mut data = json!({"binding":binding,"userId":user,"notificationType":"notification_read"});
+    for field in ["notificationIds", "channelId", "messageId", "readThrough"] {
+        if let Some(value) = read[field].as_str() {
+            data[field] = json!(value);
+        }
+    }
+    let body =
+        json!({"message":{"token":token,"android":{"priority":"NORMAL","ttl":"300s"},"data":data}});
+    anyhow::ensure!(
+        data_len(&body)? <= MAX_FCM_DATA_BYTES,
+        "Oversized read receipt"
+    );
+    Ok(body)
+}
+
 pub(super) fn prepare_message(
     endpoint: &str,
     user: &str,
@@ -308,6 +326,12 @@ fn message(
             && let Some(key) = &preview.reaction
         {
             data["reaction"] = json!(key);
+        }
+        if let Some(at) = preview.message_at {
+            data["messageAt"] = json!(at.to_string());
+            if preview.is_root {
+                data["isRoot"] = json!("true");
+            }
         }
         data["actor"] = json!(preview.actor);
         data["channelName"] = json!(preview.channel);
@@ -460,6 +484,8 @@ mod tests {
         let mut payload = encrypted_payload(100);
         payload.notification_type = "reaction".into();
         payload.android_preview = Some(super::super::AndroidPreview {
+            is_root: false,
+            message_at: None,
             actor: "Alice".into(),
             channel: "General".into(),
             avatar_url: None,
@@ -488,6 +514,8 @@ mod tests {
             invite_id: None,
             android_preview: Some(super::super::AndroidPreview {
                 reaction: None,
+                is_root: true,
+                message_at: Some(1234),
                 actor: "Actor".into(),
                 channel: "General".into(),
                 avatar_url: Some("https://zoo.example/avatar.png".into()),
@@ -501,6 +529,8 @@ mod tests {
         assert!(body["message"].get("notification").is_none());
         assert!(body["message"]["data"].get("e2ee").is_none());
         assert_eq!(body["message"]["data"]["actor"], "Actor");
+        assert_eq!(body["message"]["data"]["messageAt"], "1234");
+        assert_eq!(body["message"]["data"]["isRoot"], "true");
         assert_eq!(body["message"]["data"]["imageId"], "attachment-id");
         assert!(
             serde_json::to_value(&payload)

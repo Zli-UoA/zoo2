@@ -40,6 +40,7 @@ pub struct InboxReadResult {
     pub updated_count: usize,
     /// Only return an Electric acknowledgement when the channel Shape can observe it.
     pub channel_changed: bool,
+    pub read_push: crate::push::ReadPush,
 }
 
 /// Shared inbox mutation for channel and federated notifications. A missing selection
@@ -61,7 +62,7 @@ pub async fn mark_read(
            AND ($2::jsonb='null'::jsonb OR id IN (
              SELECT jsonb_array_elements_text(CASE WHEN $2::jsonb='null'::jsonb THEN '[]'::jsonb ELSE $2::jsonb END)))
            AND ($3='' OR source=$3) AND ($4='' OR channel_id=$4)
-         RETURNING source",
+         RETURNING source,id",
     )
     .bind(user)
     .bind(ids_json)
@@ -69,13 +70,24 @@ pub async fn mark_read(
     .bind(channel.unwrap_or_default())
     .exec(tx)
     .await?;
-    let channel_changed = rows.iter().any(|row| {
-        matches!(row, toasty::stmt::Value::Record(record)
-            if matches!(record.fields.first(), Some(toasty::stmt::Value::String(source)) if source == "channel"))
-    });
+    let channel_ids: Vec<_> = rows
+        .iter()
+        .filter_map(|row| {
+            use toasty::stmt::Value::{Record, String};
+            if let Record(record) = row
+                && let [String(source), String(id)] = record.fields.as_slice()
+                && source == "channel"
+            {
+                Some(id.clone())
+            } else {
+                None
+            }
+        })
+        .collect();
     Ok(InboxReadResult {
         updated_count: rows.len(),
-        channel_changed,
+        channel_changed: !channel_ids.is_empty(),
+        read_push: crate::push::ReadPush::notifications(tx, user, &channel_ids).await?,
     })
 }
 

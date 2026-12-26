@@ -139,6 +139,16 @@ async fn final_check_uses_current_core_state() -> anyhow::Result<()> {
         .await?;
     for (sql, event, call) in [
         ("SELECT $1::text", true, true),
+        (
+            "UPDATE notification_events SET is_read=true WHERE id=$1",
+            false,
+            true,
+        ),
+        (
+            "UPDATE notification_events SET is_read=false WHERE id=$1",
+            true,
+            true,
+        ),
         (core_fixture::ENABLE_TEST_DND, false, false),
         (core_fixture::CLEAR_TEST_DND, true, true),
         (
@@ -1322,6 +1332,131 @@ async fn embedded_deleted_channel_only_closes_keyed_web_invite() -> anyhow::Resu
     assert_eq!(
         serde_json::from_slice::<serde_json::Value>(&decoded)?,
         json!({"title":"","body":"","url":"","tag":format!("zoo-call-{id}"),"notificationType":"call_invite_end","inviteId":id})
+    );
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "Isolated PostgreSQL with sql/notify-grants.sql"]
+async fn queued_event_hides_sensitive_avatar_and_stops_when_read() -> anyhow::Result<()> {
+    let mut db = crate::test_db::init_db(&std::env::var("DATABASE_URL")?).await?;
+    let mut tx = db.transaction().await?;
+    let id = uuid::Uuid::new_v4().to_string();
+    for sql in [
+        core_fixture::INSERT_FCM_TEST_USER,
+        core_fixture::SET_TEST_AVATAR,
+        core_fixture::INSERT_PRIVATE_TEST_CHANNEL,
+        core_fixture::ADD_TEST_CHANNEL_MEMBER,
+        core_fixture::INSERT_TEST_MESSAGE,
+        "INSERT INTO notification_events(id,user_id,actor_id,channel_id,message_id,notification_type) VALUES($1,$1,$1,$1,$1,'mention')",
+        "INSERT INTO push_subscriptions(id,user_id,endpoint,created_at) VALUES($1,$1,'fcm:device:'||$1,now())",
+    ] {
+        toasty::sql::statement(sql).bind(&id).exec(&mut tx).await?;
+    }
+    insert(
+        &mut tx,
+        vec![json!({"kind":"event","id":id,"recipient":id})],
+    )
+    .await?;
+    let row = apps::one(&mut tx, super::CLAIM, &["read-test"]).await?;
+    let key = row["id"].as_str().unwrap();
+    let before = apps::one(&mut tx, TARGET, &[key, "read-test"]).await?;
+    assert_eq!(before["data"]["avatar_url"], "https://example.org/avatar");
+    toasty::sql::statement(core_fixture::MARK_TEST_CHANNEL_SENSITIVE)
+        .bind(&id)
+        .exec(&mut tx)
+        .await?;
+    let target = apps::one(&mut tx, TARGET, &[key, "read-test"]).await?;
+    assert!(target["data"]["avatar_url"].is_null());
+    let sub = PushSubscription::get_by_id(&mut tx, id.as_str()).await?;
+    let event = Notification::get_by_id(&mut tx, id.as_str()).await?;
+    assert!(
+        Source::Event(&event)
+            .allowed_in(&mut tx, &sub)
+            .await?
+            .is_some()
+    );
+    toasty::sql::statement("SAVEPOINT before_cursor")
+        .exec(&mut tx)
+        .await?;
+    toasty::sql::statement(core_fixture::READ_TEST_MESSAGE)
+        .bind(&id)
+        .exec(&mut tx)
+        .await?;
+    assert!(
+        Source::Event(&event)
+            .allowed_in(&mut tx, &sub)
+            .await?
+            .is_none()
+    );
+    assert!(
+        apps::query(
+            &mut tx,
+            START,
+            &[key, "read-test", target["digest"].as_str().unwrap()]
+        )
+        .await?
+        .is_empty()
+    );
+    assert_eq!(target["data"]["is_root"], true);
+    toasty::sql::statement("SAVEPOINT thread")
+        .exec(&mut tx)
+        .await?;
+    for sql in [
+        core_fixture::INSERT_TEST_REPLY,
+        "UPDATE notification_events SET message_id=$1||'-reply' WHERE id=$1",
+    ] {
+        toasty::sql::statement(sql).bind(&id).exec(&mut tx).await?;
+    }
+    let reply = Notification::get_by_id(&mut tx, id.as_str()).await?;
+    assert!(
+        Source::Event(&reply)
+            .allowed_in(&mut tx, &sub)
+            .await?
+            .is_some()
+    );
+    assert_eq!(
+        apps::one(&mut tx, TARGET, &[key, "read-test"]).await?["data"]["is_root"],
+        false
+    );
+    toasty::sql::statement("ROLLBACK TO SAVEPOINT thread")
+        .exec(&mut tx)
+        .await?;
+    toasty::sql::statement(
+        "UPDATE notification_events SET notification_type='reaction' WHERE id=$1",
+    )
+    .bind(&id)
+    .exec(&mut tx)
+    .await?;
+    assert!(
+        Source::Event(&event)
+            .allowed_in(&mut tx, &sub)
+            .await?
+            .is_some()
+    );
+    assert!(
+        apps::one(&mut tx, TARGET, &[key, "read-test"])
+            .await?
+            .is_object()
+    );
+    toasty::sql::statement("ROLLBACK TO SAVEPOINT before_cursor")
+        .exec(&mut tx)
+        .await?;
+    let receipt = crate::notifications::mark_read(&mut tx, &id, None, None, Some(&id)).await?;
+    assert!(receipt.channel_changed);
+    assert!(
+        apps::query(
+            &mut tx,
+            START,
+            &[key, "read-test", target["digest"].as_str().unwrap()]
+        )
+        .await?
+        .is_empty()
+    );
+    assert!(
+        apps::query(&mut tx, TARGET, &[key, "read-test"])
+            .await?
+            .is_empty()
     );
     Ok(())
 }
