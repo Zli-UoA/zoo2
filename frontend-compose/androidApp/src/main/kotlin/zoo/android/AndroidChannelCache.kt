@@ -54,21 +54,24 @@ internal class StartupChannels(context: Context, account: ShareAccount) {
             initialUsers = saved.users.values.toList(), initialMembers = saved.memberships)
         // Compare only committed snapshots. A reconnect/reset or optimistic deletion is not a revocation.
         scope.launch {
-            var known = saved.channels.mapTo(mutableSetOf()) { it.text("id") }
+            var known = saved.channels.map { it.text("id") }.toSet()
+            var tombstones = emptySet<String>()
             var joined = syncedJoinedChannels(saved.memberships, config.userId).orEmpty()
             var confirmed = emptySet<String>()
             combine(repo.channels.synchronizedRows, repo.members.synchronizedRows, ::Pair).collect { (rooms, users) ->
-                val current = rooms?.mapTo(mutableSetOf()) { it.text("id") } ?: known
+                val deleted = rooms.orEmpty().filter { it.present("deleted_at") }.mapTo(mutableSetOf()) { it.text("id") }
+                val current = rooms?.mapTo(mutableSetOf()) { it.text("id") }?.minus(deleted) ?: known
                 val membership = syncedJoinedChannels(users, config.userId) ?: joined
                 val removed = (known - current) + (joined - membership)
-                removed.forEach { repo.invalidateChannel(it) }
+                repo.invalidateChannels(removed + (deleted - tombstones))
+                if (rooms != null) tombstones = deleted
                 known = current
                 joined = membership
                 if (rooms != null && users != null) {
                     val next = current intersect membership
                     // Do not lift a fresh denial when an unrelated row changes in an old snapshot.
                     val granted = next - confirmed
-                    if (granted.isNotEmpty()) withContext(Dispatchers.IO) { cache.confirm(granted) }
+                    if (granted.isNotEmpty()) withContext(Dispatchers.IO) { cache.confirm(granted, rooms, users) }
                     confirmed = next
                 }
             }
@@ -83,7 +86,7 @@ internal class AndroidChannelCache(private val context: Context, private val acc
     private val directory = accountCacheDirectory(context, account.server, account.userId)
     private val cache = DisplayCache(context, account)
 
-    fun confirm(ids: Set<String>) = cache.allow(ids)
+    fun confirm(ids: Set<String>, rooms: List<Row>, users: List<Row>) = cache.allow(ids, rooms, users)
 
     private fun rows(name: String): List<Row> = runCatching {
         cache.read(shapeCacheKey(config, name))?.let { raw ->

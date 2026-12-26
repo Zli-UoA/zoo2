@@ -1287,7 +1287,8 @@ class Repository(
         LinkedMessages(
             scope,
             openRows = { channelId -> dynamic["messages" to channelId]?.replicatedRows },
-            openSource = { channelId -> LinkedChannelTable(channelId, config, platform, http, scope) },
+            openSource = { channelId -> LinkedChannelTable(channelId, config, platform, http, scope,
+                onAccessDenied = { invalidateChannel(channelId) }) },
         )
     }
     /** 本文のリンクが指すメッセージ（開いていないチャンネルの 1 件を取る）。 */
@@ -1327,13 +1328,20 @@ class Repository(
             else -> error("Unknown Shape resource")
         }
 
-    suspend fun invalidateChannel(channelId: String) {
+    suspend fun invalidateChannel(channelId: String) = invalidateChannels(setOf(channelId))
+
+    suspend fun invalidateChannels(ids: Set<String>) {
+        if (ids.isEmpty()) return
+        ids.forEach(::forgetChannel)
+        withContext(NonCancellable) { platform.revokeChannels(ids) }
+    }
+
+    private fun forgetChannel(channelId: String) {
         dynamic["messages" to channelId]?.clearDisplay()
         closeChannel(channelId, keepInMemory = false)
         recentMessages.remove(channelId)
         savedMessagePages.remove(channelId)
         if (linked.isInitialized()) linkedMessages.invalidate(channelId)
-        withContext(NonCancellable) { platform.revokeChannel(channelId) }
     }
 
     private val channelReaders = mutableMapOf<String, Int>()

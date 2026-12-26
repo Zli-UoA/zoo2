@@ -1,6 +1,7 @@
 package zoo
 
 import electric4k.LogMode
+import electric4k.ShapeHttpException
 import electric4k.ShapeClient
 import electric4k.ShapeRequest
 import electric4k.ShapeStream
@@ -193,6 +194,7 @@ class LinkedChannelTable(
     scope: CoroutineScope,
     options: ShapeStreamOptions = ShapeStreamOptions(liveSse = true),
     private val clock: TimeSource = TimeSource.Monotonic,
+    private val onAccessDenied: suspend () -> Unit = { platform.revokeChannels(setOf(channelId)) },
 ) : LinkedChannelSource {
     private val tableScope =
         CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext[Job]))
@@ -238,7 +240,12 @@ class LinkedChannelTable(
     private val kept = mutableMapOf<String, Row>()
 
     private val unsubscribe =
-        stream.subscribe({ batch -> accept(batch) }) { failure -> values.update { it.copy(failure = failure) } }
+        stream.subscribe({ batch -> accept(batch) }) { failure ->
+            values.update { it.copy(failure = failure) }
+            if (failure.deniesAccess()) tableScope.launch { onAccessDenied() }
+        }
+
+    private fun Throwable.deniesAccess() = this is ShapeHttpException && status in setOf(403, 404, 410)
 
     private fun accept(batch: JsonArray) {
         fun control(message: JsonElement) =
@@ -322,8 +329,11 @@ class LinkedChannelTable(
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (_: Exception) {
-                if (startedAt == generation) values.update { it.copy(failed = it.failed + messageId) }
+            } catch (failure: Exception) {
+                if (startedAt == generation) {
+                    values.update { it.copy(failed = it.failed + messageId) }
+                    if (failure.deniesAccess()) onAccessDenied()
+                }
             }
         }
     }

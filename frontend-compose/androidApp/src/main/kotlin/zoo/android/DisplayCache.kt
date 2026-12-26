@@ -90,7 +90,7 @@ internal class DisplayWindow private constructor(
                             else -> require(row.text("id").isNotBlank())
                         }
                         when {
-                            name == "channels" && denied(row.text("id")) -> null
+                            name == "channels" && (row.present("deleted_at") || denied(row.text("id"))) -> null
                             channel.isNotEmpty() && denied(channel) -> null
                             name == "notifications" && channel.isNotEmpty() ->
                                 JsonObject(row.filter { (k, v) -> k in notice && v is JsonPrimitive })
@@ -160,6 +160,10 @@ internal class DisplayCache(context: Context, private val account: ShareAccount)
         }.getOrDefault(true)
     }
 
+    private fun Row.confirmedPlain(): Boolean =
+        text("channel_name").isNotBlank() && !isDmChannel() && !indicatesEncryption() &&
+            listOf("is_dm", "encrypted").all { text(it) in setOf("false", "0", "f") }
+
     private fun DisplayDatabase.Tx.project(key: String, raw: String, visible: Boolean = false): DisplayWindow {
         val channel = channelFor(key)
         if (channel != null) return DisplayWindow.messages(key, channel, raw, restricted(channel), visible)
@@ -180,9 +184,14 @@ internal class DisplayCache(context: Context, private val account: ShareAccount)
             body.jsonArray.forEach {
                 val room = it.jsonObject
                 val id = room.text("id")
-                val policy = if (room.indicatesEncryption() || room.isDmChannel()) "restricted" else "plain"
+                if (room.present("deleted_at")) {
+                    if (id !in denied) invalidate(id)
+                    delete(messageKey(id))
+                    return@forEach
+                }
+                val policy = if (room.confirmedPlain()) "plain" else "restricted"
                 val prior = previous[id]
-                if (prior == null || (prior.indicatesEncryption() || prior.isDmChannel()) != (policy == "restricted")) {
+                if (prior == null || prior.confirmedPlain() != room.confirmedPlain()) {
                     if (policy == "restricted" && prior != null) invalidate(id, id in denied)
                     set("room:$id", policy)
                 }
@@ -206,7 +215,7 @@ internal class DisplayCache(context: Context, private val account: ShareAccount)
             }
             if (meta("m:$key") != null) return@transaction null
             val raw = old.read(key) ?: return@transaction null
-            val window = runCatching { project(key, raw) }.getOrNull()
+            val window = runCatching { project(key, raw, channelFor(key)?.let(viewing::contains) == true) }.getOrNull()
             if (window == null || blockedTargets(window.targets).isNotEmpty()) {
                 delete(key)
                 return@transaction null
@@ -242,28 +251,38 @@ internal class DisplayCache(context: Context, private val account: ShareAccount)
         if (db.transaction { delete(key) } != null) old.delete(key)
     }
 
-    fun revoke(channel: String) {
-        val key = messageKey(channel)
+    fun revoke(ids: Set<String>) {
+        if (ids.isEmpty()) return
         try {
             db.transaction {
-                invalidate(channel)
-                delete(key)
+                ids.forEach { id ->
+                    invalidate(id)
+                    delete(messageKey(id))
+                }
+                // Rewrite each shared summary once, regardless of how many memberships disappeared.
                 for (slot in listOf(channels, members)) {
                     val field = if (slot == channels) "id" else "channel_id"
-                    val kept = rows(slot).filterNot { it.text(field) == channel }
-                    put(project(slot, JsonArray(kept).toString()))
+                    val kept = rows(slot).filterNot { it.text(field) in ids }
+                    put(DisplayWindow.snapshot(slot, name(slot), JsonArray(kept), ids::contains))
                 }
             }
-            old.delete(key)
+            ids.forEach { old.delete(messageKey(it)) }
         } catch (_: Exception) {
-            // A broken database must not make revoked rows available on the next launch.
             db.close(erase = true)
         }
     }
 
-    fun allow(confirmed: Set<String>) {
+    fun allow(confirmed: Set<String>, rooms: List<Row>, users: List<Row>) {
+        val active = rooms.filterNot { it.present("deleted_at") }.mapTo(mutableSetOf()) { it.text("id") }
+        val joined = syncedJoinedChannels(users, account.userId).orEmpty()
         runCatching {
-            db.transaction { blockedTargets(confirmed).forEach { invalidate(it, block = false) } }
+            db.transaction {
+                val granted = blockedTargets(confirmed).filter { it in active && it in joined }
+                if (granted.isEmpty()) return@transaction
+                granted.forEach { invalidate(it, block = false) }
+                put(project(channels, JsonArray(rooms).toString()))
+                put(project(members, JsonArray(users).toString()))
+            }
         }
     }
 }

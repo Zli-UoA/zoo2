@@ -886,10 +886,13 @@ class LinkedChannelTableTest {
     fun aRejectedSubscriptionIsAFailure() = runTest {
         var requests = 0
         val http = HttpClient(MockEngine { requests++; respond("{}", HttpStatusCode.Forbidden) })
-        val table = LinkedChannelTable("rejected", config, LinkPlatform(), http, backgroundScope, options)
+        val denied = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val table = LinkedChannelTable("rejected", config, LinkPlatform(), http, backgroundScope, options,
+            onAccessDenied = { denied.complete(Unit) })
         try {
             table.request("m1")
             table.state.first { it.failure != null }
+            denied.await()
             assertEquals(1, requests)
         } finally {
             table.close()

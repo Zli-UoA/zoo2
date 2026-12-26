@@ -557,7 +557,7 @@ internal class AndroidPlatform(
     override suspend fun saveChannel(key: String, value: String, generation: Long) =
         withContext(Dispatchers.IO) { cache.write(key, value, generation) }
 
-    override suspend fun revokeChannel(id: String) = withContext(Dispatchers.IO) { cache.revoke(id) }
+    override suspend fun revokeChannels(ids: Set<String>) = withContext(Dispatchers.IO) { cache.revoke(ids) }
 
     override suspend fun showChannel(id: String, visible: Boolean) = withContext(Dispatchers.IO) {
         cache.show(id, visible)

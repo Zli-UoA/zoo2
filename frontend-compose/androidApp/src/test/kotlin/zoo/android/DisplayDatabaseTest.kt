@@ -98,16 +98,19 @@ class DisplayDatabaseTest {
         cache.write(messages, raw)
         cache.write(notices, """[{"id":"n","channel_id":"c"}]""")
         cache.write(home, """{"timeline":"home","posts":[{"quote":{"post":{"channel_id":"c"}}}]}""")
-        cache.revoke("c")
+        cache.revoke(setOf("c"))
         legacy.write(messages, raw)
-        cache.allow(setOf("c"))
+        cache.allow(setOf("c"), listOf(zoo.obj("id" to "other"), zoo.obj("id" to "c")),
+            listOf(zoo.obj("channel_id" to "c", "user_id" to "me")))
         cache.write(messages, raw, expected = 0)
         for (key in listOf(messages, notices, home)) assertNull(cache.read(key))
-        assertEquals("""[{"id":"other"}]""", cache.read(rooms))
+        val restored = AndroidChannelCache(context, user).channels()
+        assertEquals(2, restored.channels.size)
+        assertEquals(1, restored.memberships.size)
     }
 
     @Test fun invalidLegacyScopeDoesNotPoisonOtherVersionsOrComeBack() {
-        legacy.write(rooms, """[{"id":"c"}]""")
+        legacy.write(rooms, """[{"id":"c","channel_name":"general","is_dm":false,"encrypted":false}]""")
         legacy.write(messages, raw)
         val pins = channelPinCacheKey(user.server, user.userId)
         legacy.write(pins, "broken")
