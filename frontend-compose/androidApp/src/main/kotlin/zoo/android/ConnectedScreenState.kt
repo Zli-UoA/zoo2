@@ -69,6 +69,7 @@ internal class ConnectedScreenState(
     },
     val navigation: NavigationHistory = NavigationHistory(),
     searchScope: kotlinx.coroutines.CoroutineScope = app.scope,
+    val attachments: AndroidPlatform.Attachments = platform.attachments(),
 ) {
     val globalSearch = GlobalSearchController(app, searchScope)
     val home = HomeTimeline(app, app.scope, startupHome = startupHome, deferNewNotes = true)
@@ -263,8 +264,8 @@ internal class ConnectedScreenState(
                         pending.job = null
                         documentPreview = DocumentSource.Decrypted(bytes, name)
                     }
-                    preview -> platform.previewFile(bytes, name, attachmentViewerType(view.name, view.mimetype))
-                    else -> platform.saveFile(bytes, name, view.mimetype)
+                    preview -> attachments.previewFile(bytes, name, attachmentViewerType(view.name, view.mimetype))
+                    else -> attachments.saveFile(bytes, name, view.mimetype)
                 }
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) { app.toast = app.t("attachments.downloadError") }
@@ -1089,9 +1090,9 @@ internal class ConnectedScreenState(
             try {
                 val bytes = app.api.getBytes(app.attachmentLinks.get(id))
                 if (preview) {
-                    platform.previewFile(bytes, name, attachmentViewerType(name, declared))
+                    attachments.previewFile(bytes, name, attachmentViewerType(name, declared))
                 } else {
-                    platform.saveFile(bytes, name, attachmentType(name, declared) ?: "application/octet-stream")
+                    attachments.saveFile(bytes, name, attachmentType(name, declared) ?: "application/octet-stream")
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled

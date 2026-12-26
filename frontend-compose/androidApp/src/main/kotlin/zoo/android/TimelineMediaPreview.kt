@@ -203,16 +203,16 @@ internal suspend fun timelineImage(
 }
 
 internal fun requestTimelineImageExport(
-    session: Session, platform: AndroidPlatform, item: TimelineMedia, action: ImageExport, allowed: () -> Boolean,
+    session: Session, attachments: AndroidPlatform.Attachments, item: TimelineMedia, action: ImageExport, allowed: () -> Boolean,
 ) {
     session.run("image-export:$action:${item.key}") {
-        exportTimelineImage(session, platform, item, action, allowed)
+        exportTimelineImage(session, attachments, item, action, allowed)
     }
 }
 
 // 表示と同じキャッシュキーで画像本体を取り出す。署名付き URL を共有先に渡さない。
 internal suspend fun exportTimelineImage(
-    session: Session, platform: AndroidPlatform, item: TimelineMedia, action: ImageExport, allowed: () -> Boolean,
+    session: Session, attachments: AndroidPlatform.Attachments, item: TimelineMedia, action: ImageExport, allowed: () -> Boolean,
 ) {
     try {
         val id = item.attachmentId
@@ -233,13 +233,13 @@ internal suspend fun exportTimelineImage(
         val name = item.name.substringBeforeLast('.').ifBlank { "image" } + (extension?.let { ".$it" } ?: "")
         check(canExport())
         when (action) {
-            ImageExport.Save -> platform.saveToDownloads(bytes, name, type)
-            ImageExport.Share -> platform.shareFile(bytes, name, type)
+            ImageExport.Save -> attachments.saveToDownloads(bytes, name, type)
+            ImageExport.Share -> attachments.shareFile(bytes, name, type)
         }
     } catch (cancelled: CancellationException) {
         throw cancelled
     } catch (_: Exception) {
-        platform.toast(session.t("attachments.downloadError"))
+        attachments.toast(session.t("attachments.downloadError"))
     }
 }
 

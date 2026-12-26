@@ -39,6 +39,15 @@ internal class SessionScreens<S : Any>(private val onLastDetach: () -> Unit = {}
     val empty get() = windows.isEmpty()
     fun onlyVisible(screen: S) = windows.none { (other, window) -> other !== screen && window.visible }
 
+    /** Keep only the registration, never the Activity. Reattaching creates a new registration. */
+    fun bind(screen: S): () -> S {
+        val window = windows.getValue(screen)
+        return {
+            windows.entries.firstOrNull { it.value === window }?.key
+                ?: throw kotlinx.coroutines.CancellationException("Screen detached")
+        }
+    }
+
     fun attach(screen: S, calls: Boolean) {
         windows[screen] = Window(calls)
     }

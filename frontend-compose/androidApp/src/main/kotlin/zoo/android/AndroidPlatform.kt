@@ -140,7 +140,6 @@ internal class AndroidPlatform(
     override var messageEncryption: zoo.MessageEncryption? = null
     private val screen get() = screens.current ?: throw CancellationException("Screen closed")
     private val recentPhotos = RecentPhotos(context)
-    suspend fun saveFile(bytes: ByteArray, name: String, type: String) = screen.saveFile(bytes, name, type)
 
     /** ログインに使う OIDC の issuer（失効の画面の AuthZ へのリンクに使う）。 */
     var issuer: String? = null
@@ -603,10 +602,10 @@ internal class AndroidPlatform(
         }
     }
 
-    private fun open(url: String) {
+    private fun open(url: String, source: ActivityActions = screen) {
         val absolute = if (url.startsWith('/')) endpoint(base, url) else url
         require(Url(absolute).protocol in listOf(URLProtocol.HTTPS, URLProtocol.HTTP))
-        screen.activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(absolute)))
+        source.activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(absolute)))
     }
 
     override suspend fun rasterizeSvg(svg: String, width: Int, height: Int): ByteArray =
@@ -711,12 +710,7 @@ internal class AndroidPlatform(
                 require(data.text("base64").length <= 24 * 1024 * 1024)
                 val bytes = android.util.Base64.decode(data.text("base64"), android.util.Base64.DEFAULT)
                 require(bytes.size <= 16 * 1024 * 1024)
-                shareFile(bytes, data.text("name"), data.text("type"))
-                "{}"
-            }
-            "attachmentDownload" -> {
-                val data = json.parseToJsonElement(payload).jsonObject
-                downloadAttachment(data.text("url"), data.text("name"))
+                attachments().shareFile(bytes, data.text("name"), data.text("type"))
                 "{}"
             }
             "recentPhotos" -> recentPhotos.list()
@@ -743,48 +737,6 @@ internal class AndroidPlatform(
             "refreshUser" -> "{}" // Profile updates are rendered by the shared users Shape.
             else -> error("Android では未対応の操作です: $name")
         }
-
-    /**
-     * 添付を端末の「ダウンロード」に保存する（iOS の「ファイルに保存」に当たる）。Android 10 以降は DownloadManager が
-     * 保存先の権限なしで書き込み、完了を通知する。それより前は保存先に権限が要るので、従来どおりブラウザーで開く。
-     */
-    private suspend fun downloadAttachment(url: String, name: String) {
-        val absolute = if (url.startsWith('/')) endpoint(base, url) else url
-        // ブラウザーに渡す経路は open() の検証（HTTP・HTTPS）に任せる。開発用の HTTP のストレージもここで開ける。
-        // DownloadManager には HTTPS だけを渡す。開発用の HTTP のストレージは、Android 10 以降でもブラウザーで保存する。
-        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q || Url(absolute).protocol != URLProtocol.HTTPS) {
-            open(absolute); return
-        }
-        val manager = context.getSystemService(android.app.DownloadManager::class.java)
-        @Suppress("DEPRECATION")
-        val directory = android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS)
-        // DownloadManager は同じ名前のファイルを上書きしないので、既にある名前なら「report (1).pdf」のように変える。
-        // 名前の確認（DownloadManager の問い合わせとファイルの有無）と登録は、メインスレッドを止めないよう IO で行う。
-        val fileName = reserveDownloadName(downloadFileName(name), Dispatchers.IO,
-            inFlight = { inFlightDownloadTitles(manager) },
-            exists = { java.io.File(directory, it).exists() },
-        ) { fileName ->
-            manager.enqueue(android.app.DownloadManager.Request(Uri.parse(absolute))
-                .setTitle(fileName)
-                .setNotificationVisibility(android.app.DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                .setDestinationInExternalPublicDir(android.os.Environment.DIRECTORY_DOWNLOADS, fileName))
-        }
-        toast("${translate("attachments.downloading", emptyMap())}: $fileName")
-    }
-
-    /** 復号した添付などを、端末の「ダウンロード」に書き込む。Android 10 より前は共有から保存先を選ぶ。 */
-    suspend fun saveToDownloads(bytes: ByteArray, name: String, type: String) {
-        require(bytes.size <= 64 * 1024 * 1024)
-        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q) { shareFile(bytes, name, type); return }
-        writeToDownloads(name, type) { it.write(bytes) }
-    }
-
-    /** 端末にあるファイル（表示のために取得した PDF など）を「ダウンロード」に写す。中身はヒープに読まず、ストリームで写す。 */
-    suspend fun saveToDownloads(source: java.io.File, name: String, type: String) {
-        require(withContext(Dispatchers.IO) { source.length() } <= 64 * 1024 * 1024)
-        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q) { shareFile(source, name, type); return }
-        writeToDownloads(name, type) { output -> source.inputStream().use { it.copyTo(output) } }
-    }
 
     @androidx.annotation.RequiresApi(android.os.Build.VERSION_CODES.Q)
     private suspend fun writeToDownloads(name: String, type: String, write: (java.io.OutputStream) -> Unit) {
@@ -869,28 +821,93 @@ internal class AndroidPlatform(
         )
     }
 
-    suspend fun shareFile(bytes: ByteArray, name: String, type: String) = openShare(stageFile(bytes, name), name, type)
+    fun attachments(source: ActivityActions? = null) = Attachments(screens.bind(source ?: screen))
 
-    /** 端末にあるファイルを共有する。中身をヒープに読まず、共有用の場所へストリームで写す（大きな PDF でもメモリを使わない）。 */
-    suspend fun shareFile(source: java.io.File, name: String, type: String) {
-        val size = withContext(Dispatchers.IO) { source.length() }
-        require(size <= 64 * 1024 * 1024)
-        openShare(stageInto(size, name) { target -> source.inputStream().use { input -> target.outputStream().use { input.copyTo(it) } } }, name, type)
-    }
-
-    private suspend fun openShare(uri: Uri, name: String, type: String) {
-        withContext(Dispatchers.Main) {
-            val share = fileShareIntent(context.contentResolver, uri, name, type)
-            screen.activity.startActivity(Intent.createChooser(share, name))
+    /** 取得・復号・ファイルの準備を待つ間に最前面が変わっても、開始元だけに渡す。 */
+    inner class Attachments(private val resolve: () -> ActivityActions) {
+        private fun owner(): ActivityActions {
+            val source = resolve()
+            if (source.activity.isFinishing || source.activity.isDestroyed) throw CancellationException("Screen closed")
+            return source
         }
-    }
 
-    suspend fun previewFile(bytes: ByteArray, name: String, type: String) {
-        val uri = stageFile(bytes, name)
-        withContext(Dispatchers.Main) {
-            val preview = Intent(Intent.ACTION_VIEW).setDataAndType(uri, type)
-                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            screen.activity.startActivity(preview)
+        suspend fun saveFile(bytes: ByteArray, name: String, type: String) = owner().saveFile(bytes, name, type)
+
+        fun open(url: String) = this@AndroidPlatform.open(url, owner())
+
+        fun toast(text: String) {
+            owner()
+            this@AndroidPlatform.toast(text)
+        }
+
+        /**
+         * 添付を端末の「ダウンロード」に保存する（iOS の「ファイルに保存」に当たる）。Android 10 以降は DownloadManager が
+         * 保存先の権限なしで書き込み、完了を通知する。それより前は保存先に権限が要るので、従来どおりブラウザーで開く。
+         */
+        suspend fun downloadAttachment(url: String, name: String) {
+            val absolute = if (url.startsWith('/')) endpoint(base, url) else url
+            // ブラウザーに渡す経路は open() の検証（HTTP・HTTPS）に任せる。開発用の HTTP のストレージもここで開ける。
+            // DownloadManager には HTTPS だけを渡す。開発用の HTTP のストレージは、Android 10 以降でもブラウザーで保存する。
+            if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q || Url(absolute).protocol != URLProtocol.HTTPS) {
+                open(absolute); return
+            }
+            owner()
+            val manager = context.getSystemService(android.app.DownloadManager::class.java)
+            @Suppress("DEPRECATION")
+            val directory = android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS)
+            // DownloadManager は同じ名前のファイルを上書きしないので、既にある名前なら「report (1).pdf」のように変える。
+            // 名前の確認（DownloadManager の問い合わせとファイルの有無）と登録は、メインスレッドを止めないよう IO で行う。
+            val fileName = reserveDownloadName(downloadFileName(name), Dispatchers.IO,
+                inFlight = { inFlightDownloadTitles(manager) },
+                exists = { java.io.File(directory, it).exists() },
+            ) { fileName ->
+                manager.enqueue(android.app.DownloadManager.Request(Uri.parse(absolute))
+                    .setTitle(fileName)
+                    .setNotificationVisibility(android.app.DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                    .setDestinationInExternalPublicDir(android.os.Environment.DIRECTORY_DOWNLOADS, fileName))
+            }
+            toast("${translate("attachments.downloading", emptyMap())}: $fileName")
+        }
+
+        /** 復号した添付などを、端末の「ダウンロード」に書き込む。Android 10 より前は共有から保存先を選ぶ。 */
+        suspend fun saveToDownloads(bytes: ByteArray, name: String, type: String) {
+            require(bytes.size <= 64 * 1024 * 1024)
+            if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q) { shareFile(bytes, name, type); return }
+            owner()
+            writeToDownloads(name, type) { it.write(bytes) }
+        }
+
+        /** 端末にあるファイル（表示のために取得した PDF など）を「ダウンロード」に写す。中身はヒープに読まず、ストリームで写す。 */
+        suspend fun saveToDownloads(source: java.io.File, name: String, type: String) {
+            require(withContext(Dispatchers.IO) { source.length() } <= 64 * 1024 * 1024)
+            if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q) { shareFile(source, name, type); return }
+            owner()
+            writeToDownloads(name, type) { output -> source.inputStream().use { it.copyTo(output) } }
+        }
+
+        suspend fun shareFile(bytes: ByteArray, name: String, type: String) = openShare(stageFile(bytes, name), name, type)
+
+        /** 端末にあるファイルを共有する。中身をヒープに読まず、共有用の場所へストリームで写す（大きな PDF でもメモリを使わない）。 */
+        suspend fun shareFile(source: java.io.File, name: String, type: String) {
+            val size = withContext(Dispatchers.IO) { source.length() }
+            require(size <= 64 * 1024 * 1024)
+            openShare(stageInto(size, name) { target -> source.inputStream().use { input -> target.outputStream().use { input.copyTo(it) } } }, name, type)
+        }
+
+        private suspend fun openShare(uri: Uri, name: String, type: String) {
+            withContext(Dispatchers.Main) {
+                val share = fileShareIntent(context.contentResolver, uri, name, type)
+                owner().activity.startActivity(Intent.createChooser(share, name))
+            }
+        }
+
+        suspend fun previewFile(bytes: ByteArray, name: String, type: String) {
+            val uri = stageFile(bytes, name)
+            withContext(Dispatchers.Main) {
+                val preview = Intent(Intent.ACTION_VIEW).setDataAndType(uri, type)
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                owner().activity.startActivity(preview)
+            }
         }
     }
 

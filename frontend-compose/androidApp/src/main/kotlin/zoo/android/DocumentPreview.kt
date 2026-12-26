@@ -186,7 +186,7 @@ internal class SharedPreviewFile(val file: File) {
  */
 @Composable
 internal fun DocumentPreview(
-    session: Session, platform: AndroidPlatform, source: DocumentSource, dark: Boolean, active: Boolean = true,
+    session: Session, attachments: AndroidPlatform.Attachments, source: DocumentSource, dark: Boolean, active: Boolean = true,
     /** 平文の PDF の接続先が公開の HTTPS でない（VPN の中のストレージなど）ときに、対応するアプリで開く経路。 */
     openExternally: ((DocumentSource.Signed) -> Unit)? = null,
     dismiss: () -> Unit,
@@ -244,13 +244,15 @@ internal fun DocumentPreview(
         when (source) {
             // 表示のために取得したファイルがあれば、それを保存先へ写す（取り直さない）。まだ無いときだけ署名付き URL から保存する。
             is DocumentSource.Signed -> if (held != null) session.run {
-                try { platform.saveToDownloads(held.file, source.name, "application/pdf") }
+                try { attachments.saveToDownloads(held.file, source.name, "application/pdf") }
                 catch (cancelled: CancellationException) { throw cancelled }
                 catch (_: Exception) { session.toast = session.t("attachments.downloadError") }
                 finally { held.release() }
-            } else session.attachmentLinks.download(zoo.obj("id" to source.attachmentId, "file_name" to source.name))
+            } else session.attachmentLinks.download(
+                zoo.obj("id" to source.attachmentId, "file_name" to source.name), save = attachments::downloadAttachment,
+            )
             is DocumentSource.Decrypted -> session.run {
-                try { platform.saveToDownloads(source.bytes, source.name, "application/pdf") }
+                try { attachments.saveToDownloads(source.bytes, source.name, "application/pdf") }
                 catch (cancelled: CancellationException) { throw cancelled }
                 catch (_: Exception) { session.toast = session.t("attachments.downloadError") }
             }
@@ -268,12 +270,12 @@ internal fun DocumentPreview(
         session.run {
             try {
                 when {
-                    held != null -> try { platform.shareFile(held.file, source.name, "application/pdf") } finally { held.release() }
-                    source is DocumentSource.Decrypted -> platform.shareFile(source.bytes, source.name, "application/pdf")
+                    held != null -> try { attachments.shareFile(held.file, source.name, "application/pdf") } finally { held.release() }
+                    source is DocumentSource.Decrypted -> attachments.shareFile(source.bytes, source.name, "application/pdf")
                     source is DocumentSource.Signed -> {
                         val fetched = downloadPdf(session.attachmentLinks.get(source.attachmentId),
                             DocumentPreviewFiles.directory(context.cacheDir))
-                        try { platform.shareFile(fetched, source.name, "application/pdf") } finally { fetched.delete() }
+                        try { attachments.shareFile(fetched, source.name, "application/pdf") } finally { fetched.delete() }
                     }
                 }
             } catch (cancelled: CancellationException) { throw cancelled }

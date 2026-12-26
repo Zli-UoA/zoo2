@@ -101,10 +101,12 @@ internal fun ConnectedScreens(
         if (android.os.Build.VERSION.SDK_INT >= 34) manager.canUseFullScreenIntent() else null
     }
     val searchScope = rememberCoroutineScope()
-    val state = remember(session, navigation) {
+    val source = LocalActivityActions.current
+    val state = remember(session, navigation, source) {
         ConnectedScreenState(session, platform, phone, savedHomeDisplay?.home, savedHomeDisplay?.instanceColors.orEmpty(),
             startupChannelDrafts, startupActions.orEmpty().filterIsInstance<StartupAction.Send>(),
-            startupRecoveredSends = startupRecoveredSends, navigation = navigation, searchScope = searchScope)
+            startupRecoveredSends = startupRecoveredSends, navigation = navigation, searchScope = searchScope,
+            attachments = platform.attachments(source))
     }
     val homeTimeline = state.home.timeline
     val homeAccountKey = accountCacheDirectory(activityContext, session.config.apiBaseUrl, session.config.userId).name
@@ -1475,7 +1477,8 @@ internal fun ConnectedScreens(
                     if (id != null) session.attachmentLinks.download(
                         obj("id" to id, "file_name" to original.name),
                         force = selection.searchTarget != null,
-                    ) else original.url?.let { platform.action("open:$it") }
+                        save = state.attachments::downloadAttachment,
+                    ) else original.url?.let { url -> session.run { state.attachments.open(url) } }
                 } else dismiss()
             }
             if (media.kind == TimelineMediaKind.Image) {
@@ -1490,7 +1493,7 @@ internal fun ConnectedScreens(
                     LocalAndroidTranslation provides { key, args -> session.t(key, *args) },
                 ) {
                     TimelineImageViewer(selection, dismiss, openOriginal) { item, action ->
-                        requestTimelineImageExport(session, platform, item, action) {
+                        requestTimelineImageExport(session, state.attachments, item, action) {
                             state.canKeepMediaPreview(selection)
                         }
                     }
@@ -1506,7 +1509,7 @@ internal fun ConnectedScreens(
     state.documentPreview?.let { source ->
         key(source) {
             CompositionLocalProvider(LocalAndroidTranslation provides { key, args -> session.t(key, *args) }) {
-                DocumentPreview(session, platform, source, env.dark, active = env.visible && !showFullCall,
+                DocumentPreview(session, state.attachments, source, env.dark, active = env.visible && !showFullCall,
                     openExternally = state::openPdfExternally) {
                     state.documentPreview = null
                 }
