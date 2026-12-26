@@ -47,7 +47,6 @@ struct HomeView: View {
                         Divider()
                     }
                     .id(post.entryID)
-                    .onDisappear { readablePosts[post.entryID] = nil }
                     .onAppear { store.rowAppeared(post) }
                 }
                 if store.hasMore || store.olderError {
@@ -144,6 +143,7 @@ struct HomeView: View {
         .onChange(of: visibleNoticeIDs, initial: true) { _, ids in noticeReader.display(ids, in: workspace.inbox) }
         .onDisappear {
             hasAppeared = false
+            scrolling = false
             noticeReader.display([], in: workspace.inbox)
             renderCache.cancelLoads()
         }
@@ -165,6 +165,8 @@ struct HomePostRow: View {
     let isVisible: Bool
     let coveredTop: CGFloat
     let readablePostChanged: (String?) -> Void
+    @State private var measuredPostID: String?
+    @State private var appeared = false
 
     private var server: String { workspace.client.serverURL }
     private var localAvatar: URL? { post.isRemote ? nil : workspace.people[post.user_id]?.avatarURL }
@@ -202,7 +204,17 @@ struct HomePostRow: View {
                 isMessageContentVisible(size: geometry.size, viewport: geometry.bounds(of: .scrollView(axis: .vertical)),
                                         coveredTop: coveredTop) ? id : nil
             } action: { id in
-                readablePostChanged(id)
+                measuredPostID = id
+                if appeared { readablePostChanged(id) }
+            }
+            .onAppear {
+                appeared = true
+                // タブから同じ位置へ戻ると、座標が変わらず再計測の通知が届かないことがある。
+                readablePostChanged(measuredPostID == post.id ? post.id : nil)
+            }
+            .onDisappear {
+                appeared = false
+                readablePostChanged(nil)
             }
         }
         .padding(.horizontal, AppDesign.horizontalInset)
