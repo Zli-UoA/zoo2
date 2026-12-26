@@ -154,6 +154,29 @@ class ParityTransportTest {
     }
 
     @Test
+    fun losingConversionResponseNeverReopensPlaintextEvenAfterRestart() = runTest {
+        val platform = Browser().apply { channelCache = """[{"id":"dm1","encrypted":false}]""" }
+        val paths = mutableListOf<String>()
+        val config = Config("https://zoo.test", "/shapes", "alice", false, txidMode = "none")
+        fun session(): Session {
+            val client = HttpClient(MockEngine { request ->
+                paths += request.url.encodedPath
+                error("response lost")
+            })
+            return Session(Repository(config, platform, client, backgroundScope, synchronize = false), backgroundScope, Environment())
+        }
+        val first = session()
+        assertFailsWith<IllegalStateException> { first.encryptDm("dm1") }
+        assertTrue(first.isEncryptedChannel("dm1"))
+        first.close()
+        val reopened = session()
+        assertFalse(reopened.send("dm1", "private", null))
+        assertTrue(reopened.isEncryptedChannel("dm1"))
+        assertEquals(listOf("/api/channels/dm1/encrypt"), paths)
+        reopened.close()
+    }
+
+    @Test
     fun conversionProtectsOnlyTheConfirmedDmBeforeSyncAndAfterRestart() = runTest {
         val platform = Browser()
         val paths = mutableListOf<String>()

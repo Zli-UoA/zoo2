@@ -719,8 +719,9 @@ class Session(
 
     /** 開いていた DM だけを切り替え、Shape が届く前から同じ ID の平文送信を防ぐ。 */
     suspend fun encryptDm(channelId: String) {
-        val result = api.request("/api/channels/${channelId.encodeURLParameter()}/encrypt", "POST")
-        rememberEncryptedChannel(channelId)
+        // 応答が失われても、再起動後に同期前の行を信じて平文で送らない。
+        val result = api.request("/api/channels/${channelId.encodeURLParameter()}/encrypt", "POST",
+            beforeSend = { rememberEncryptedChannel(channelId) })
         val row = result.jsonObject.getValue("data").jsonObject
         check(row.text("id") == channelId && row.flag("encrypted")) { "e2ee.downgraded" }
     }
