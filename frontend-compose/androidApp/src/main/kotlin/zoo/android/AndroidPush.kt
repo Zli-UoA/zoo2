@@ -462,8 +462,11 @@ internal fun showPushNotification(context: Context, data: Map<String, String>, d
         val tag = notificationTag(user, id)
         val manager = context.getSystemService(NotificationManager::class.java)
         val existing = manager.activeNotifications.firstOrNull { it.tag == tag && it.id == 0 }
-        val title = data["title"].orEmpty().take(200).takeUnless { it.substringAfter(" · #").isDmName() }.orEmpty()
         val conversation = data["channelName"].orEmpty().take(120)
+        // 投稿者名にも「 · #」が入る。チャンネル名が届かない旧形式だけ、末尾を調べる。
+        val title = data["title"].orEmpty().takeUnless {
+            conversation.ifBlank { it.substringAfterLast(" · #") }.isDmName()
+        }.orEmpty().take(200)
         val actor = data["actor"].orEmpty().take(120).ifBlank { title.ifBlank { "Zoo" } }
         // The synchronized session notification may already have reply actions or a richer preview.
         if (existing != null) {
