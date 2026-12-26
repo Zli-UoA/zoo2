@@ -6,6 +6,8 @@ import androidx.compose.runtime.snapshotFlow
 import io.ktor.client.*
 import io.ktor.client.plugins.*
 import kotlinx.coroutines.*
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import zoo.*
@@ -39,7 +41,16 @@ internal class AndroidSessions(private val app: Application) {
 
     val active get() = sessions.active
     val generation get() = sessions.generation
-    val canRestore get() = sessions.current != null || loginStore.hasSession
+    // During a cold action the single-use refresh token is temporarily absent from disk.
+    private val actionLock = Mutex()
+    val canRestore get() = actionLock.isLocked || sessions.current != null || loginStore.hasSession
+
+    suspend fun pushAction(intent: android.content.Intent) {
+        receivePushAction(app, intent, loginStore, actionLock, existing = {
+            check(logoutJob == null)
+            sessions.existing()?.let { PushActionSession(it.session, it.http, it.auth) }
+        })
+    }
 
     fun watchRetry(listener: (android.net.Network?) -> Unit): () -> Unit {
         retryListeners.add(listener)
@@ -98,6 +109,7 @@ internal class AndroidSessions(private val app: Application) {
 
     suspend fun restore(): Pair<RestoreProgress, Deferred<RunningSession?>> {
         logoutJob?.join()
+        actionLock.withLock { /* Wait for an action to persist its rotated token. */ }
         return sessions.acquire { attempt ->
             val saved = withContext(Dispatchers.IO) { loginStore.load() }
             val account = saved?.userId?.takeIf { it.isNotBlank() }?.let { ShareAccount(saved.connection.base, it) }
@@ -124,6 +136,7 @@ internal class AndroidSessions(private val app: Application) {
         authorize: suspend (HttpClient) -> BrowserAuthorization,
     ): RunningSession {
         logoutJob?.join()
+        actionLock.withLock { /* Do not replace credentials while rotating. */ }
         val result = sessions.login(expectedGeneration, reset = {
             loginStore.clear()
             binding.forgetAll()
@@ -143,11 +156,11 @@ internal class AndroidSessions(private val app: Application) {
     private fun expired(auth: DeviceAuth) {
         scope.launch {
             val running = sessions.current
-            if (running == null && !loginStore.hasSession) binding.forgetAll()
+            if (running == null && !loginStore.hasSession) binding.forgetAll(expired = true)
             if (running == null || running.auth !== auth || logoutJob != null) return@launch
             startupChannels = null
             running.notifications.close()
-            running.push.forget()
+            running.push.forget(expired = true)
             logoutJob = scope.launch(start = CoroutineStart.LAZY) {
                 try {
                     withContext(Dispatchers.IO) { running.platform.folders.logout() }
@@ -195,10 +208,7 @@ internal class AndroidSessions(private val app: Application) {
         val transport = SessionHttpEngine()
         val http = HttpClient(transport) {
             followRedirects = false
-            install(HttpTimeout) {
-                requestTimeoutMillis = 120_000
-                socketTimeoutMillis = 90_000
-            }
+            sessionTimeouts()
         }
         // Bind future rotations to the account confirmed by Zoo. During restoration
         // the previous binding is checked again before handing off a share.
@@ -378,3 +388,11 @@ internal class RunningSession(
 /** 端末名（`display_name`）。本人の端末一覧（#362）にだけ出る。例：`Zoo Android（Pixel 8）`。 */
 private fun e2eeDisplayName(): String =
     "Zoo Android（${android.os.Build.MODEL.orEmpty().ifBlank { "Android" }.take(100)}）"
+
+
+internal fun HttpClientConfig<*>.sessionTimeouts() {
+    install(HttpTimeout) {
+        requestTimeoutMillis = 120_000
+        socketTimeoutMillis = 90_000
+    }
+}

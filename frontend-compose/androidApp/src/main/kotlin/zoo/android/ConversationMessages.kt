@@ -16,7 +16,20 @@ private const val READ_SESSION = "zoo.read.session"
 private const val READ = "zoo.read"
 private const val MAX_MESSAGES = 10
 
+internal fun NotificationManager.messageExtras(user: String, id: String): Bundle? {
+    for (item in activeNotifications) {
+        if (item.id != 0) continue
+        if (item.tag == notificationTag(user, id)) return item.notification.extras
+        if (item.tag?.startsWith("zoo:$user:conversation:") != true) continue
+        if (item.notification.extras.getString(CONVERSATION_NOTICE) == id) return item.notification.extras
+        item.notification.conversationMessages().find { it.noticeId == id }?.let { return it.extras }
+    }
+    return null
+}
+
 internal fun Message.clearSessionAction() {
+    // FCM actions are bound to the delivery registration, not an Activity session.
+    if (extras.getString(READ_SESSION) == null) return
     extras.remove(READ)
     extras.remove(READ_SESSION)
 }
@@ -46,6 +59,11 @@ internal fun Notification.withUnread(
         putParcelable(READ, actions?.firstOrNull())
         putString(READ_SESSION, session ?: this@withUnread.extras.getString(READ_SESSION))
         copyReceipt(this@withUnread.extras)
+        val source = this@withUnread.extras
+        putString(PUSH_ACTION_RENDER, source.getString(PUSH_ACTION_RENDER) ?: source.getString(PUSH_RENDER))
+        putBoolean(PUSH_REPLIED, source.getBoolean(PUSH_REPLIED))
+        putString(REPLY_TARGET, source.getString(REPLY_TARGET))
+        putBoolean(PUSH_ROOT, source.getBoolean(PUSH_ROOT))
     }
     val messages = previous?.conversationMessages().orEmpty().associateByTo(linkedMapOf()) { it.noticeId }
     val fresh = messages.put(id, incoming) == null
@@ -98,14 +116,20 @@ private fun Notification.renderMessages(context: Context, messages: List<Message
     }
     val result = builder.setStyle(style).setOnlyAlertOnce(!alert)
         .setChannelId(highest.delivery()).build()
-    if (changed || result.actions.isNullOrEmpty() || latest.extras.getString(READ_SESSION) == null) {
+    if (changed || result.actions.isNullOrEmpty() || latest.extras.getParcelable<Notification.Action>(READ) == null) {
         val read = timeline.asReversed().firstNotNullOfOrNull { it.extras.getParcelable<Notification.Action>(READ) }
         result.actions = read?.let { arrayOf(it) }
     }
     result.extras.putString(READ_SESSION, latest.extras.getString(READ_SESSION))
     result.extras.putString(CONVERSATION_NOTICE, latest.noticeId)
     result.extras.copyReceipt(latest.extras)
-    if (changed) result.extras.remove(PUSH_RENDER)
+    if (changed) {
+        result.extras.remove(PUSH_RENDER)
+        result.extras.putString(REPLY_TARGET, latest.extras.getString(REPLY_TARGET))
+        result.extras.putBoolean(PUSH_ROOT, latest.extras.getBoolean(PUSH_ROOT))
+        result.extras.putString(PUSH_ACTION_RENDER, latest.extras.getString(PUSH_ACTION_RENDER))
+        result.extras.putBoolean(PUSH_REPLIED, latest.extras.getBoolean(PUSH_REPLIED))
+    }
     return result
 }
 

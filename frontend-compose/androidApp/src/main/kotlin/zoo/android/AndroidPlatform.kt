@@ -503,7 +503,7 @@ internal class AndroidPlatform(
 
     override suspend fun readEncryptionHistory(key: String): String? = withContext(Dispatchers.IO) { encryptionHistory.read(key) }
 
-    override suspend fun writeEncryptionHistory(key: String, value: String) = withContext(Dispatchers.IO) { encryptionHistory.write(key, value) }
+    override suspend fun writeEncryptionHistory(key: String, value: String) = withContext(Dispatchers.IO) { encryptionHistory.mergeEncryptionHistory(key, json.parseToJsonElement(value).jsonArray) }
 
     override suspend fun readCache(key: String): String? =
         withContext(Dispatchers.IO) { cache.read(key) }

@@ -1,6 +1,7 @@
 package zoo.android
 
 import android.util.AtomicFile
+import kotlinx.serialization.json.*
 import java.io.File
 import java.security.MessageDigest
 
@@ -49,6 +50,13 @@ internal class AccountCache(private val directory: File, private val maxEntries:
                 entries.sortedByDescending { it.lastModified() }.drop(limit).forEach { AtomicFile(it).delete() }
             }
         }
+    }
+
+    // FCM reception and the open session can observe different encrypted channels concurrently.
+    fun mergeEncryptionHistory(key: String, ids: JsonArray) = synchronized(lock) {
+        val saved = read(key)?.let { zoo.json.parseToJsonElement(it).jsonArray }.orEmpty()
+        val merged = (saved + ids).distinct()
+        if (merged != saved) write(key, JsonArray(merged).toString())
     }
 
     fun delete(key: String): Unit = synchronized(lock) {

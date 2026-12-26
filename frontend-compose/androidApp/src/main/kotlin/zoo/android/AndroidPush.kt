@@ -42,10 +42,11 @@ internal fun PushBinding.deliveryTag(user: String, id: String, binding: String?,
     return notificationTag(user, id)
 }
 
-internal fun NotificationManager.messageTag(user: String, id: String): String =
+internal fun NotificationManager.messageTag(user: String, id: String, includeHistory: Boolean = false): String =
     activeNotifications.firstOrNull {
         it.id == 0 && it.tag?.startsWith("zoo:$user:conversation:") == true &&
-            it.notification.extras.getString(CONVERSATION_NOTICE) == id
+            (it.notification.extras.getString(CONVERSATION_NOTICE) == id ||
+                includeHistory && it.notification.conversationMessages().any { message -> message.noticeId == id })
     }?.tag ?: notificationTag(user, id)
 
 /** No account credentials or message bodies are persisted. A new login gets a new delivery binding. */
@@ -204,8 +205,9 @@ internal class PushBinding(private val context: Context) {
         true
     }
 
-    fun clear(binding: String): Boolean = synchronized(lock) {
+    fun clear(binding: String, expired: Boolean = false): Boolean = synchronized(lock) {
         if (prefs.getString("binding", null) != binding) return@synchronized false
+        if (expired) expiredBinding = binding
         retireCurrent()
         check(prefs.edit().clear().commit())
         true
@@ -219,13 +221,22 @@ internal class PushBinding(private val context: Context) {
             .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
     }
 
-    fun forgetAll() = synchronized(lock) {
+    fun forgetAll(expired: Boolean = false) = synchronized(lock) {
+        if (expired) expiredBinding = identity().binding
         retireCurrent()
-        prefs.getString("user", null)?.let { clearNotifications(context, it) }
+        prefs.getString("user", null)?.let { clearNotifications(context, it, expired) }
         check(prefs.edit().clear().commit())
     }
 
-    companion object { val lock = Any() }
+    // Only actions already accepted in this process need to distinguish expiry from logout.
+    fun expiredWhileWaiting(binding: String) = synchronized(lock) {
+        expiredBinding == binding && identity().binding == null
+    }
+
+    companion object {
+        val lock = Any()
+        private var expiredBinding: String? = null
+    }
 }
 
 /** Persist uncertain POSTs before sending. Cleanup is retried with the same user's next session. */
@@ -376,9 +387,9 @@ internal class AndroidPushRegistration(
         }
     }
 
-    fun forget() {
+    fun forget(expired: Boolean = false) {
         synchronized(PushBinding.lock) {
-            if (store.clear(binding)) clearNotifications(context, app.repo.config.userId)
+            if (store.clear(binding, expired)) clearNotifications(context, app.repo.config.userId, expired)
         }
         close()
     }
@@ -424,10 +435,19 @@ internal fun pushDestination(path: String?): String? {
     return path.takeIf { Regex("/channels/$uuid\\?message=$uuid").matches(it) }
 }
 
-internal fun clearNotifications(context: Context, user: String) {
+internal fun clearNotifications(context: Context, user: String, expired: Boolean = false) {
     val manager = context.getSystemService(NotificationManager::class.java)
-    manager.activeNotifications.filter { it.tag?.startsWith("zoo:$user:") == true }
-        .forEach { manager.cancel(it.tag, it.id) }
+    for (item in manager.activeNotifications) {
+        val tag = item.tag ?: continue
+        if (!tag.startsWith("zoo:$user:")) continue
+        if (expired && tag.startsWith("zoo:$user:unsent:")) {
+            // A timed-out action may already have returned before the shared refresh fails.
+            val draft = Notification.Builder.recoverBuilder(context, item.notification)
+                .setContentTitle(context.appText("android.login.sessionExpired"))
+                .setContentIntent(loginAfterExpiry(context)).setAutoCancel(false).setOnlyAlertOnce(true).build()
+            try { manager.notify(tag, item.id, draft) } catch (_: SecurityException) { }
+        } else manager.cancel(tag, item.id)
+    }
 }
 
 private fun pushImageDirectory(context: Context, binding: String) = context.cacheDir.resolve("push-images/$binding")
@@ -531,7 +551,6 @@ internal fun showPushNotification(
             zoo.android.phone.showDmCallPush(context, store, user, binding, data)
             return@synchronized null
         }
-        if (!notificationsAllowed(context)) return@synchronized null
         val base = store.base(binding) ?: return@synchronized null
         val path = pushDestination(data["url"]) ?: return@synchronized null
         val kind = data["notificationType"]
@@ -540,25 +559,49 @@ internal fun showPushNotification(
         val channelId = path.substringAfter("/channels/").substringBefore('?')
         val tag = store.deliveryTag(user, id, binding, channelId, kind)
         val manager = context.getSystemService(NotificationManager::class.java)
-        val previous = manager.activeNotifications.firstOrNull { it.tag == tag && it.id == 0 }
-        val existing = previous?.takeIf { (it.notification.extras.getString(CONVERSATION_NOTICE) ?: id) == id }
         val rootAt = data["messageAt"]?.toLongOrNull()?.takeIf {
             kind != "reaction" && kind != "reply" && data["isRoot"] == "true"
         }
-        if (rootAt != null && store.alreadyRead(base, user, channelId, rootAt)) return@synchronized null
         val conversation = data["channelName"].orEmpty().take(120)
         // 投稿者名にも「 · #」が入る。チャンネル名が空の場合（DM、プレビューなし、旧形式）は、末尾を調べる。
         val title = data["title"].orEmpty().takeUnless {
             conversation.ifBlank { it.substringAfterLast(" · #") }.isDmName()
         }.orEmpty().take(200)
         val actor = data["actor"].orEmpty().take(120).ifBlank { title.ifBlank { "Zoo" } }
-        val timestamp = existing?.notification?.`when` ?: data["messageAt"]?.toLongOrNull()?.takeIf { it > 0 }
+        var revoked: Notification? = null
+        val encrypted = "e2ee" in data || decryptedBody != null || conversation.startsWith("edm:", ignoreCase = true)
+        val history = AndroidChannelCache(context, ShareAccount(base, user))
+        if (encrypted) {
+            runCatching { history.rememberEncryption(channelId) }
+            AndroidNotifications.active?.observeEncryptedPush(base, user, channelId)
+            for (item in manager.activeNotifications) {
+                val child = item.notification
+                if (item.id != 0 || item.tag?.startsWith("zoo:$user:") != true ||
+                    child.extras.getString(READ_CHANNEL) != channelId ||
+                    child.actions.orEmpty().none { !it.remoteInputs.isNullOrEmpty() }) continue
+                child.actions = child.actions.filter { it.remoteInputs.isNullOrEmpty() }.toTypedArray()
+                child.extras.remove(REPLY_TARGET)
+                child.extras.getString(PUSH_RENDER)?.let { child.extras.putString(PUSH_ACTION_RENDER, it) }
+                child.extras.remove(PUSH_RENDER)
+                if (item.tag == tag) revoked = child
+                try { manager.notify(item.tag, 0, child) } catch (_: SecurityException) { }
+            }
+        }
+        if (!notificationsAllowed(context)) return@synchronized null
+        if (rootAt != null && store.alreadyRead(base, user, channelId, rootAt)) return@synchronized null
+        // notify() can still be queued. Never recover a builder from pre-revocation actions.
+        val previous = manager.activeNotifications.firstOrNull { it.tag == tag && it.id == 0 }
+            ?.let { revoked ?: it.notification }
+        val existing = previous?.takeIf { (it.extras.getString(CONVERSATION_NOTICE) ?: id) == id }
+        val timestamp = existing?.`when` ?: data["messageAt"]?.toLongOrNull()?.takeIf { it > 0 }
             ?: sentTime.takeIf { it > 0 } ?: System.currentTimeMillis()
-        if (existing == null && previous?.notification?.conversationMessages()?.any { it.noticeId == id } == true && decryptedBody == null) return@synchronized null
-        val encrypted = "e2ee" in data || decryptedBody != null
+        if (existing == null && decryptedBody == null && previous?.conversationMessages()?.any { it.noticeId == id } == true)
+            return@synchronized null
         val row = obj(
             "notification_type" to kind,
-            "actor_id" to actor,
+            "actor_id" to (data["senderId"]?.takeIf {
+                !encrypted && data["channelId"] == channelId && it.isNotBlank() && it.length <= 128
+            } ?: actor),
             "channel_id" to channelId,
             "created_at" to java.time.Instant.ofEpochMilli(timestamp).toString(),
             "reaction" to data["reaction"]?.takeUnless { encrypted }?.take(512),
@@ -568,40 +611,38 @@ internal fun showPushNotification(
         )
         val reaction = when {
             kind != "reaction" -> null
-            encrypted || existing?.notification?.extras?.getString(REACTION_LABEL) == "" -> ""
+            encrypted || existing?.extras?.getString(REACTION_LABEL) == "" -> ""
             else -> reactionKey(row).ifBlank { null }
         }
         if (reaction?.isCustomReaction() == true) {
             onCustomReaction { applyCachedReaction(context, base, user, tag, reaction) }
         }
-        // The synchronized session notification may already have reply actions or a richer preview.
+        fun publish(child: Notification) {
+            manager.notify(tag, 0, child)
+            // notify() can return before the replacement appears in activeNotifications.
+            child.group?.let { refreshPushSummary(context, user, it, posted = mapOf(tag to child)) }
+        }
+
+        // Preserve actions and richer previews already posted by the synchronized session.
         if (existing != null) {
-            // FCM identifies the individual reaction. The synchronized preview can already
-            // refer to a later reaction by the same actor on the same post.
-            if (reaction != null && existing.notification.extras.getString(REACTION_LABEL) != reaction) {
-                val updated = Notification.Builder.recoverBuilder(context, existing.notification)
-                    .reactionIcon(row, reaction)
-                    // API 26 lets recovered extras override addExtras when the key already exists.
-                    .build().apply { extras.putString(REACTION_LABEL, reaction) }
-                try {
-                    manager.notify(tag, 0, updated)
-                    android.os.Handler(android.os.Looper.getMainLooper()).post {
-                        AndroidNotifications.active?.refreshReactionSummary(tag)
-                    }
-                } catch (_: SecurityException) { }
-            }
-            // 同期した通知が先に出ていても、端末で復号できた本文はそこに反映する（操作はそのまま残す。#510）。
-            // スタイルは通知と同じ規則（リアクション以外は会話形式の MessagingStyle）で作り直す。
-            if (decryptedBody != null) try {
-                val previous = existing.notification
-                val avatar = previous.getLargeIcon()?.loadDrawable(context)?.let { (it as? android.graphics.drawable.BitmapDrawable)?.bitmap }
-                val updated = Notification.Builder.recoverBuilder(context, previous)
-                    .setContentText(decryptedBody)
+            val changedReaction = reaction?.takeIf { existing.extras.getString(REACTION_LABEL) != it }
+            if (changedReaction == null && decryptedBody == null) return@synchronized null
+            val builder = Notification.Builder.recoverBuilder(context, existing)
+            if (changedReaction != null) builder.reactionIcon(row, changedReaction)
+            if (decryptedBody != null) {
+                val avatar = existing.getLargeIcon()?.loadDrawable(context)?.let {
+                    (it as? android.graphics.drawable.BitmapDrawable)?.bitmap
+                }
+                builder.setContentText(decryptedBody)
                     .setStyle(notificationStyle(row, decryptedBody, "Zoo", avatar))
-                    .addExtras(Bundle().apply { putString(PUSH_DECRYPTED_BODY, decryptedBody) })
-                    .build()
-                manager.notify(tag, 0, updated.withUnread(context, previous))
-            } catch (_: SecurityException) { }
+            }
+            val updated = builder.build()
+            // On API 26 recovered extras can override addExtras, so update the built notification.
+            changedReaction?.let { updated.extras.putString(REACTION_LABEL, it) }
+            decryptedBody?.let { updated.extras.putString(PUSH_DECRYPTED_BODY, it) }
+            val text = decryptedBody ?: updated.extras.getCharSequence(Notification.EXTRA_TEXT) ?: ""
+            updated.extras.putString(PUSH_LINE, "${notificationSender(row, reaction)}: $text")
+            try { publish(updated.withUnread(context, existing)) } catch (_: SecurityException) { }
             return@synchronized null
         }
         val delivery = deliveryChannel(kind.orEmpty())
@@ -621,22 +662,28 @@ internal fun showPushNotification(
                 .setStyle(if (picture != null) Notification.BigPictureStyle().bigPicture(picture).setSummaryText(body)
                     else notificationStyle(row, body, "Zoo", avatar, metadata == ConversationKind.Group))
                 .apply { if (kind == "reaction") reactionIcon(row, reaction.orEmpty()) else setLargeIcon(avatar) }
-                .setGroup("zoo:$user:$group")
+                .setGroup(if (tag == notificationTag(user, id)) "zoo:$user:$group" else null)
                 .setExtras(Bundle().apply {
                     rootAt?.let { readRoot(channelId, path.substringAfter("?message=", ""), it) }
+                    putBoolean(PUSH_ROOT, data["isRoot"] == "true")
                     if (tag != notificationTag(user, id)) putString(CONVERSATION_NOTICE, id)
                     putString(PUSH_RENDER, render)
+                    putString(PUSH_TITLE, conversationName(row) ?: notificationActor(row))
+                    putString(PUSH_LINE, "${notificationSender(row, reaction)}: $body")
+                    putString(PUSH_KIND, kind)
                     reaction?.let { putString(REACTION_LABEL, it) }
                     decryptedBody?.let { putString(PUSH_DECRYPTED_BODY, it) }
                 })
                 .setContentIntent(PendingIntent.getActivity(context, 0, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
+                .pushActions(context, binding, id, render, group, channelId, path.substringAfter("?message="),
+                    !encrypted && kind != "reaction" && data["channelId"] == channelId && data["canReply"] == "true" &&
+                        !history.recordedEncryption(channelId))
                 .setAutoCancel(true)
                 .apply { if (picture == null) conversation(context, binding, row, avatar, hidden = encrypted, fromPush = true) }
                 .build()
         }
         try {
-            val notice = posted.build(null, null).withUnread(context, previous?.notification, newPost = true)
-            manager.notify(tag, 0, notice)
+            publish(posted.build(null, null).withUnread(context, previous, newPost = true))
             posted
         } catch (_: SecurityException) { null }
     }
@@ -673,6 +720,7 @@ internal suspend fun enrichPushNotification(
         val manager = context.getSystemService(NotificationManager::class.java)
         val current = manager.activeNotifications.firstOrNull { it.tag == posted.tag && it.id == 0 }
         if (current?.notification?.extras?.getString(PUSH_RENDER) != posted.render) return@synchronized
+        if (current.notification.hasPushError()) return@synchronized
         if (Build.VERSION.SDK_INT >= 30 && current.notification.bubbleMetadata?.isNotificationSuppressed == true) return@synchronized
         val replacement = posted.build(icon, image)
         // 画像を待つあいだに、端末で復号した本文がこの通知に反映されていたら、サーバーの本文の古い組み立てで戻さない
@@ -681,4 +729,45 @@ internal suspend fun enrichPushNotification(
             replacement.extras.getString(PUSH_DECRYPTED_BODY) == null) return@synchronized
         try { manager.notify(posted.tag, 0, replacement.withUnread(context, current.notification)) } catch (_: SecurityException) { }
     }
+}
+
+internal const val PUSH_TITLE = "zoo.push.title"
+internal const val PUSH_LINE = "zoo.push.line"
+internal const val PUSH_KIND = "zoo.push.kind"
+
+// Reconstruct from OS-owned children after process death. Never copy actions or media to the summary.
+internal fun refreshPushSummary(
+    context: Context, user: String, group: String, excluded: Set<String> = emptySet(),
+    posted: Map<String, Notification> = emptyMap(),
+    snapshot: List<android.service.notification.StatusBarNotification>? = null,
+    dismiss: PendingIntent? = null,
+) {
+    val prefix = "zoo:$user:"
+    if (!group.startsWith(prefix)) return
+    val tag = "${prefix}group:${group.removePrefix(prefix)}"
+    val manager = context.getSystemService(NotificationManager::class.java)
+    val active = snapshot ?: manager.activeNotifications.filter { it.id == 0 && it.notification.group == group }
+    val children = active.filter {
+        it.tag?.startsWith(prefix) == true && !it.tag.removePrefix(prefix).contains(':') &&
+            it.tag.removePrefix(prefix) !in excluded
+    }.associate { it.tag to it.notification }.toMutableMap()
+    // NotificationManager may not yet return the notification just posted.
+    children.putAll(posted)
+    val existing = active.firstOrNull { it.tag == tag }
+    if (children.isEmpty()) {
+        if (existing != null) manager.cancel(tag, 0)
+        return
+    }
+    if (children.size == 1 && existing == null) return
+    val ordered = children.entries.sortedWith(compareBy({ it.value.`when` }, { it.key }))
+    val latest = ordered.last().value
+    val title = latest.extras.getString(PUSH_TITLE) ?: return
+    val lines = ordered.takeLast(5).mapNotNull { it.value.extras.getString(PUSH_LINE) }
+    val row = obj("notification_type" to latest.extras.getString(PUSH_KIND))
+    val summary = messageNotification(context, latest.channelId, row, summary = true)
+        .setWhen(latest.`when`)
+        .conversationSummary(group, title, children.size, lines, latest.contentIntent)
+        // FCM updates must not drop the synchronized renderer's group dismissal action.
+        .setDeleteIntent(if (snapshot == null) existing?.notification?.deleteIntent else dismiss).build()
+    try { manager.notify(tag, 0, summary) } catch (_: SecurityException) { }
 }

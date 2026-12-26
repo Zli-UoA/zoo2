@@ -78,6 +78,12 @@ internal class SharedSession<T : Any>(
         return next.progress to next.result
     }
 
+    /** A notification action can join an Activity's restore, but must never start one. */
+    suspend fun existing(): T? {
+        draining?.join()
+        return entry?.result?.await()
+    }
+
     fun clear() {
         val old = entry ?: return
         entry = null
