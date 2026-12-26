@@ -54,10 +54,8 @@ internal fun cancelledKey(code: String, byUs: Boolean): String = when (code) {
  * 終わった検証は、閉じるまで結果を出す。
  */
 @Composable
-internal fun VerificationHost(session: Session, platform: AndroidPlatform) {
+internal fun VerificationHost(session: Session, platform: AndroidPlatform, entry: SasEntry) {
     val controller = platform.e2ee?.sas ?: return
-    val entries by controller.entries.collectAsState()
-    val entry = entries.firstOrNull() ?: return
     val scope = rememberCoroutineScope()
     val users by session.repo.users.rows.collectAsState()
     val name = users.firstOrNull { it.text("id") == entry.view.theirUserId }?.let(::author)?.ifBlank { null }

@@ -143,12 +143,17 @@ class PredictiveBackTest {
 
     @Test fun verificationBlocksBackAndHomeReleasesItToTheSystem() {
         val navigation = NavigationHistory().apply { navigate("/settings") }
-        var verifying by mutableStateOf(true)
+        var verifying by mutableStateOf(false)
         ui.setContent {
-            ScreenBackHandler(navigation, null, false, false, false) { navigation.back() }
+            ScreenBackHandler(navigation, null, false, false, false, verifying = verifying) { navigation.back() }
             Text(navigation.current.path)
             if (verifying) VerificationDialog(AndroidColors(false)) { Text("認証中") }
         }
+        swipe(0.7f)
+        ui.runOnIdle { verifying = true }
+        ui.onNodeWithText("認証中").assertIsDisplayed()
+        ui.runOnIdle { dispatcher.onBackPressed() }
+        ui.onNodeWithText("/settings").assertExists()
         swipe(0.7f)
         ui.runOnIdle { dispatcher.onBackPressed() }
         ui.onNodeWithText("認証中").assertIsDisplayed()

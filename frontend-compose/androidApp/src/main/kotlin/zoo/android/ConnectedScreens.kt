@@ -829,11 +829,13 @@ internal fun ConnectedScreens(
     val inputExpanded by remember(state, channelId, currentThread) {
         derivedStateOf { state.expandedInput(channelId, currentThread) }
     }
+    val verification = platform.e2ee?.sas?.entries?.collectAsState()?.value?.firstOrNull()
     val backGesture = ScreenBackHandler(
         navigation, state.overlay, viewingUnreadWindow,
         interceptBack = showFullCall || state.mediaPreview != null || state.documentPreview != null ||
             sipRoute || (state.overlay == null && inputExpanded),
         reducedMotion = env.reducedMotion,
+        verifying = verification != null,
         back = ::back,
     )
     var showZap by remember(session) { mutableStateOf(false) }
@@ -859,7 +861,7 @@ internal fun ConnectedScreens(
     }
     // 他のユーザーの検証（届いた要求と、自分から始めた検証）は、どの画面にいても前面に出す。設定の「暗号化」から
     // 始めた検証も出せるよう、画面を切り替える早期の return より前に置く。
-    VerificationHost(session, platform)
+    if (verification != null) VerificationHost(session, platform, verification)
     if (call == null && state.overlay == "app-update") {
         pageState.SaveableStateProvider("app-update") {
             SessionTranslation(session) {
