@@ -290,6 +290,11 @@ class AndroidPushTest {
                 showPushNotification(context, data(binding) + mapOf(
                     "url" to "/channels/$channel?message=$message", "tag" to "zoo-${UUID.randomUUID()}",
                     "channelId" to channel, "canReply" to "true"))
+                if (response != observed) {
+                    assertNull(manager.activeNotifications.single().notification.actions.single().remoteInputs)
+                    manager.cancelAll()
+                    continue
+                }
                 val action = manager.activeNotifications.single().notification.actions.single { it.remoteInputs != null }
                 val intent = Intent(shadowOf(action.actionIntent).savedIntent)
                 RemoteInput.addResultsToIntent(action.remoteInputs, intent, Bundle().apply { putCharSequence("reply", "private") })
@@ -344,6 +349,17 @@ class AndroidPushTest {
         assertFalse(store.hasSession)
         assertFalse(PushBinding(context).matches(binding, user))
         assertTrue(manager.activeNotifications.isEmpty())
+    }
+
+    @Test fun encryptedPushRevokesOlderReplyAndPersistsTheObservation() {
+        val base = "https://zoo.example"
+        val binding = PushBinding(context).bind(base, user)
+        showPushNotification(context, data(binding) + mapOf("channelId" to channel, "canReply" to "true"))
+        assertEquals(2, manager.activeNotifications.single().notification.actions.size)
+        showPushNotification(context, data(binding) + mapOf("tag" to "zoo-${UUID.randomUUID()}", "e2ee" to "encrypted"))
+        assertTrue(AndroidChannelCache(context, ShareAccount(base, user)).recordedEncryption(channel))
+        val older = manager.activeNotifications.single { it.tag == notificationTag(user, id) }
+        assertNull(older.notification.actions.single().remoteInputs)
     }
 
     @Test fun encryptedFallbackHasNoRemoteMediaOrPublicPreview() {

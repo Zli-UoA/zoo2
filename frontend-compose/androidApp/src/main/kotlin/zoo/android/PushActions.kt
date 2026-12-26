@@ -20,7 +20,7 @@ import kotlinx.coroutines.sync.withLock
 import zoo.*
 
 internal const val PUSH_ROOT = "zoo.push.root"
-private const val REPLY_TARGET = "zoo.push.replyTarget"
+internal const val REPLY_TARGET = "zoo.push.replyTarget"
 internal const val PUSH_REPLIED = "zoo.push.replied"
 // The synchronized renderer takes over actions, but never the push image loader's render token.
 internal const val PUSH_ACTION_RENDER = "zoo.push.actionRender"
@@ -104,7 +104,7 @@ internal suspend fun receivePushAction(
             if (path == "/api/messages") {
                 errorKey = "e2ee.sendUnavailable"
                 if (session != null) session.requirePlaintextChannel(channel)
-                else withContext(Dispatchers.IO) {
+                withContext(Dispatchers.IO) {
                     check(!AndroidChannelCache(context, ShareAccount(base, user)).recordedEncryption(channel))
                 }
                 errorKey = "common.writeError"

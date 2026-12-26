@@ -180,6 +180,13 @@ internal class AndroidNotifications(
         PendingIntent.getBroadcast(context, 0, intent(id, name), PendingIntent.FLAG_UPDATE_CURRENT or
             if (mutable) PendingIntent.FLAG_MUTABLE else PendingIntent.FLAG_IMMUTABLE)
 
+    fun observeEncryptedPush(base: String, user: String, channel: String) {
+        if (app.config.apiBaseUrl != base || app.config.userId != user) return
+        app.scope.launch {
+            if (!closed) runCatching { app.rememberEncryptedChannel(channel) }
+        }
+    }
+
     fun pushFailed(account: PushBinding.Identity, id: String, sent: Boolean, key: String): Boolean {
         if (closed || account.user != app.config.userId || account.server != app.config.apiBaseUrl || id !in shown) return false
         actions.pushFailed(id, sent, key)
@@ -325,6 +332,7 @@ internal class AndroidNotifications(
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
             .setAutoCancel(true)
             .setExtras(Bundle().apply {
+                putString(READ_CHANNEL, row.text("channel_id"))
                 render?.let { putString(PUSH_ACTION_RENDER, it) }
                 if (replied) putBoolean(PUSH_REPLIED, true)
                 row.rootAt()?.let { readRoot(row.text("channel_id"), row.text("message_id"), it) }

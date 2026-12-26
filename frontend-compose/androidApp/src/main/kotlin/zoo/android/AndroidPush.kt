@@ -485,7 +485,6 @@ internal fun showPushNotification(
             zoo.android.phone.showDmCallPush(context, store, user, binding, data)
             return@synchronized null
         }
-        if (!notificationsAllowed(context)) return@synchronized null
         val base = store.base(binding) ?: return@synchronized null
         val path = pushDestination(data["url"]) ?: return@synchronized null
         val kind = data["notificationType"]
@@ -498,7 +497,6 @@ internal fun showPushNotification(
             kind != "reaction" && kind != "reply" && data["isRoot"] == "true"
         }
         val channelId = path.substringAfter("/channels/").substringBefore('?')
-        if (rootAt != null && store.alreadyRead(base, user, channelId, rootAt)) return@synchronized null
         val conversation = data["channelName"].orEmpty().take(120)
         // 投稿者名にも「 · #」が入る。チャンネル名が空の場合（DM、プレビューなし、旧形式）は、末尾を調べる。
         val title = data["title"].orEmpty().takeUnless {
@@ -508,6 +506,23 @@ internal fun showPushNotification(
         val timestamp = existing?.notification?.`when` ?: data["messageAt"]?.toLongOrNull()?.takeIf { it > 0 }
             ?: sentTime.takeIf { it > 0 } ?: System.currentTimeMillis()
         val encrypted = "e2ee" in data || decryptedBody != null || conversation.startsWith("edm:", ignoreCase = true)
+        val history = AndroidChannelCache(context, ShareAccount(base, user))
+        if (encrypted) {
+            runCatching { history.rememberEncryption(channelId) }
+            AndroidNotifications.active?.observeEncryptedPush(base, user, channelId)
+            for (item in manager.activeNotifications) {
+                val child = item.notification
+                if (item.id != 0 || item.tag?.startsWith("zoo:$user:") != true ||
+                    child.extras.getString(READ_CHANNEL) != channelId ||
+                    child.actions.orEmpty().none { !it.remoteInputs.isNullOrEmpty() }) continue
+                child.actions = child.actions.filter { it.remoteInputs.isNullOrEmpty() }.toTypedArray()
+                child.extras.remove(REPLY_TARGET)
+                child.extras.remove(PUSH_RENDER)
+                try { manager.notify(item.tag, 0, child) } catch (_: SecurityException) { }
+            }
+        }
+        if (!notificationsAllowed(context)) return@synchronized null
+        if (rootAt != null && store.alreadyRead(base, user, channelId, rootAt)) return@synchronized null
         val row = obj(
             "notification_type" to kind,
             "actor_id" to (data["senderId"]?.takeIf {
@@ -590,7 +605,8 @@ internal fun showPushNotification(
                 })
                 .setContentIntent(PendingIntent.getActivity(context, 0, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
                 .pushActions(context, binding, id, render, group, channelId, path.substringAfter("?message="),
-                    !encrypted && kind != "reaction" && data["channelId"] == channelId && data["canReply"] == "true")
+                    !encrypted && kind != "reaction" && data["channelId"] == channelId && data["canReply"] == "true" &&
+                        !history.recordedEncryption(channelId))
                 .setAutoCancel(true).build()
         }
         try {
