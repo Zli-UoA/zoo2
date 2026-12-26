@@ -290,9 +290,7 @@ private fun SearchScopes(
             state.directory == null && state.type == GlobalSearchType.All, colors, "all") {
             dispatch(AndroidUiAction.SelectSearchType(GlobalSearchType.All))
         }
-        val homeVisible = LocalHomeVisible.current
-        val directories = if (homeVisible) SearchDirectory.entries else listOf(SearchDirectory.Channels)
-        if (state.directoryAvailable) directories.forEach { directory ->
+        if (state.directoryAvailable) SearchDirectory.entries.forEach { directory ->
             SearchScopeChip(directoryLabel(directory), state.directory == directory, colors, directory.name.lowercase()) {
                 dispatch(AndroidUiAction.SelectSearchDirectory(directory))
             }

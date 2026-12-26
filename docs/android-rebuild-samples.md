@@ -1,6 +1,50 @@
 # Android 作り直しブランチの実キャプチャ
 
-このキャプチャは、新しい Compose 部品を API 35 の Robolectric を日本語ロケールに設定し、架空データとともに描画したもの。360×760dpを2倍密度（720×1520px）のPNGで保存している。端末のステータスバーやキーボード、ブラウザ、通話・写真への実接続は検証対象外。
+このキャプチャは、新しい Compose 部品を API 35 の Robolectric を日本語ロケールに設定し、架空データとともに描画したもの。標準の画像は360×760dpを2倍密度（720×1520px）のPNGで保存している。端末のステータスバーやキーボード、ブラウザ、通話・写真への実接続は検証対象外。
+
+## 設定の大見出しとグループカード
+
+400×920dp、2倍密度で撮影した。設定トップでは暗号化と管理者向けのカテゴリを表示する。「表示と操作」では「この端末」と「アカウント」をそれぞれ見出しに置く。「テーマ」は一覧の直前に「この端末」を一度表示し、「端末に従う」を選択中にしている。「アカウントとプロフィール」ではログアウトの操作行と確認ダイアログを確認できる。
+
+| 画面 | ライト | ダーク |
+| --- | --- | --- |
+| 設定トップ | [ライト](images/android-design/expressive-settings/settings-expressive-top-light.png) | [ダーク](images/android-design/expressive-settings/settings-expressive-top-dark.png) |
+| 表示と操作 | [ライト](images/android-design/expressive-settings/settings-expressive-display-light.png) | [ダーク](images/android-design/expressive-settings/settings-expressive-display-dark.png) |
+| テーマ | [ライト](images/android-design/expressive-settings/settings-expressive-theme-light.png) | [ダーク](images/android-design/expressive-settings/settings-expressive-theme-dark.png) |
+| アカウントとプロフィール | [ライト](images/android-design/expressive-settings/settings-expressive-account-light.png) | [ダーク](images/android-design/expressive-settings/settings-expressive-account-dark.png) |
+| ログアウトの確認 | [ライト](images/android-design/expressive-settings/settings-expressive-logout-confirm-light.png) | [ダーク](images/android-design/expressive-settings/settings-expressive-logout-confirm-dark.png) |
+
+再撮影するには、`frontend-compose` で次を実行する。PNG は `ui-preview/build/reports/android-ui/` に生成される。
+
+```sh
+./gradlew -Pzoo.android=true -Pzoo.uiPreview=true :ui-preview:testDebugUnitTest --tests '*.AndroidSamplesTest.captureExpressiveSettings'
+```
+
+## ホームを非表示にした端末
+
+旧「ホームを表示」がオフの端末は、ホームを通常の非表示タブとして引き継ぐ。下部バーとレールにホームは出なくても、設定トップから開ける。「下部ナビゲーション」でホームを再表示できる。行の先頭のハンドルを上下にドラッグすると、表示のオン・オフを保ったまま順序を変えられる。例ではチャンネルが起動先になっている。
+
+| 画面 | ライト | ダーク |
+| --- | --- | --- |
+| 設定トップ・下部バー | [ライト](images/android-design/expressive-settings/settings-home-shortcut-bar-light.png) | [ダーク](images/android-design/expressive-settings/settings-home-shortcut-bar-dark.png) |
+| 設定トップ・レール | [ライト](images/android-design/expressive-settings/settings-home-shortcut-rail-light.png) | [ダーク](images/android-design/expressive-settings/settings-home-shortcut-rail-dark.png) |
+| 下部ナビゲーション・スマートフォン | [ライト](images/android-design/expressive-settings/navigation-home-hidden-bar-light.png) | [ダーク](images/android-design/expressive-settings/navigation-home-hidden-bar-dark.png) |
+| 下部ナビゲーション・タブレット | [ライト](images/android-design/expressive-settings/navigation-home-hidden-rail-light.png) | [ダーク](images/android-design/expressive-settings/navigation-home-hidden-rail-dark.png) |
+
+`HomeVisibilityTest` で再撮影できる。
+
+## 音声処理の設定と通話中のシート
+
+設定画面では「マイクをテスト」もカードにまとめる。通話中のシートでは、カードとシートの縁の間に余白を置く。
+
+| 画面 | ライト | ダーク |
+| --- | --- | --- |
+| 音声処理の設定 | [ライト](images/android-design/expressive-settings/call-audio-settings-light.png) | [ダーク](images/android-design/expressive-settings/call-audio-settings-dark.png) |
+| 通話中のシート | [ライト](images/android-design/expressive-settings/call-audio-in-call-light.png) | [ダーク](images/android-design/expressive-settings/call-audio-in-call-dark.png) |
+
+`CallAudioProcessingCaptureTest` で再撮影できる。シートは実際の Compose 部品を通話画面の下端に重ねて撮影する。
+
+## 画面一覧
 
 ライトテーマでは、メンション付きの投稿でも未選択のリアクションの背景を白にしている。現在の表示は[ホーム](images/android-design/rebuild/startup-home-light.png)と[メンション付きのチャンネル投稿](images/android-design/rebuild/channel-cards-attachments-mention-light.png)を参照。表の「旧配色」は、背景が灰色だったときの比較用の画像。
 
@@ -21,7 +65,6 @@
 | フォルダ内がすべて既読 | [展開](images/android-design/rebuild/channels-folder-read-light.png)・[折りたたみ](images/android-design/rebuild/channels-folder-read-collapsed-light.png) | [展開](images/android-design/rebuild/channels-folder-read-dark.png)・[折りたたみ](images/android-design/rebuild/channels-folder-read-collapsed-dark.png) |
 | 通知 | [ライト](images/android-design/rebuild/notifications-light.png) | [ダーク](images/android-design/rebuild/notifications-dark.png) |
 | Bubble | [ライト](images/android-design/rebuild/bubble-light.png) | [ダーク](images/android-design/rebuild/bubble-dark.png) |
-| 設定 | [ライト](images/android-design/rebuild/settings-light.png) | [ダーク](images/android-design/rebuild/settings-dark.png) |
 | 会話・待機中（日付と未読の区切り） | [ライト](images/android-design/rebuild/conversation-idle-light.png) | [ダーク](images/android-design/rebuild/conversation-idle-dark.png) |
 | 会話・入力中 | [ライト](images/android-design/rebuild/conversation-light.png) | [ダーク](images/android-design/rebuild/conversation-dark.png) |
 | 全画面入力 | [ライト](images/android-design/rebuild/composer-light.png) | [ダーク](images/android-design/rebuild/composer-dark.png) |
@@ -44,7 +87,7 @@
 | チャンネルのメンバー | [ライト](images/android-design/rebuild/channel-members-light.png) | [ダーク](images/android-design/rebuild/channel-members-dark.png) |
 | チャンネルのメンバー追加 | [ライト](images/android-design/rebuild/channel-add-member-light.png) | [ダーク](images/android-design/rebuild/channel-add-member-dark.png) |
 | 管理者向け | [ライト](images/android-design/rebuild/settings-admin-light.png) | [ダーク](images/android-design/rebuild/settings-admin-dark.png) |
-| 設定の子画面 | [ライト](images/android-design/rebuild/settings-detail-light.png) | [ダーク](images/android-design/rebuild/settings-detail-dark.png) |
+| 通知設定 | [ライト](images/android-design/rebuild/settings-detail-light.png) | [ダーク](images/android-design/rebuild/settings-detail-dark.png) |
 | ログイン | [ライト](images/android-design/rebuild/login-light.png) | [ダーク](images/android-design/rebuild/login-dark.png) |
 | ログイン復元中 | [ライト](images/android-design/rebuild/login-restoring-light.png) | [ダーク](images/android-design/rebuild/login-restoring-dark.png) |
 | 着信（相手のアバターと一定間隔の波紋） | [ライト](images/android-design/rebuild/call-light.png) | [ダーク](images/android-design/rebuild/call-dark.png) |
@@ -53,7 +96,9 @@
 | スレッド設定 | [ライト](images/android-design/rebuild/thread-settings-light.png) | [ダーク](images/android-design/rebuild/thread-settings-dark.png) |
 | スレッド参加者 | [ライト](images/android-design/rebuild/thread-members-light.png) | [ダーク](images/android-design/rebuild/thread-members-dark.png) |
 | グループ DM 作成 | [ライト](images/android-design/rebuild/group-dm-light.png) | [ダーク](images/android-design/rebuild/group-dm-dark.png) |
-| 画面遷移キャッシュの件数と末尾の消去ボタン | [ライト](images/android-design/rebuild/navigation-cache-light.png) | [ダーク](images/android-design/rebuild/navigation-cache-dark.png) |
+| 画面遷移キャッシュの件数と末尾の消去行 | [ライト](images/android-design/rebuild/navigation-cache-light.png) | [ダーク](images/android-design/rebuild/navigation-cache-dark.png) |
+| 添付キャッシュの容量 | [ライト](images/android-design/rebuild/attachment-cache-light.png) | [ダーク](images/android-design/rebuild/attachment-cache-dark.png) |
+| Labs | [ライト](images/android-design/rebuild/settings-labs-light.png) | [ダーク](images/android-design/rebuild/settings-labs-dark.png) |
 | 返信を読み込み中の投稿詳細 | [ライト](images/android-design/rebuild/post-loading-replies-light.png) | [ダーク](images/android-design/rebuild/post-loading-replies-dark.png) |
 | メッセージ・投稿の編集 | [ライト](images/android-design/rebuild/entry-edit-light.png) | [ダーク](images/android-design/rebuild/entry-edit-dark.png) |
 | ユーザー検索 | [ライト](images/android-design/rebuild/people-search-light.png) | [ダーク](images/android-design/rebuild/people-search-dark.png) |

@@ -2184,6 +2184,8 @@
     "description": "Stores images for this account on this device. Lowering the limit removes the least recently used images first. Turning it off clears saved images."
   },
   "androidTabs": {
+    "reorder": "Reorder {{title}}",
+    "reorderHint": "Drag the handle up or down to reorder tabs.",
     "title": "Bottom navigation",
     "hidden": "Open hidden tabs",
     "start": "Tab on startup",
@@ -2753,6 +2755,7 @@
   "labs": {
     "tab": "Labs",
     "description": "Try experimental features early on this device. Experimental features may change or disappear without notice.",
+    "experimentalNote": "Experimental features may change or disappear without notice.",
     "empty": "No features to try right now.",
     "features": {
       "messageTranslation": {

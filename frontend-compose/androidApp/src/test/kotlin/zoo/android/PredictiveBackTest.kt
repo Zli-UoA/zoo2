@@ -18,6 +18,7 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.performClick
@@ -416,7 +417,9 @@ class PredictiveBackTest {
     }
 
     private fun assertContinuesAfterRelease(title: String, movingRight: Boolean) {
-        fun left() = ui.onNodeWithText(title, useUnmergedTree = true).fetchSemanticsNode().positionInRoot.x
+        // LargeTopAppBar keeps the compact title in the unmerged tree while the large title is visible.
+        fun left() = ui.onAllNodesWithText(title, useUnmergedTree = true).fetchSemanticsNodes()
+            .maxBy { it.positionInRoot.y }.positionInRoot.x
         val released = left()
         ui.mainClock.autoAdvance = false
         try {
@@ -486,7 +489,8 @@ class PredictiveBackTest {
             ui.onNodeWithText(session.t("settings.administration")).assertDoesNotExist()
             ui.onNodeWithText(session.t("settings.display")).performClick()
             ui.onNodeWithText(session.t("theme.title")).performClick()
-            ui.onNodeWithText(session.t("settings.appearance"), substring = true).assertDoesNotExist()
+            val navigationSetting = ui.onNodeWithText(session.t("androidTabs.title"))
+            navigationSetting.assertDoesNotExist()
             fun choiceLeft() = ui.onNodeWithText(session.t("theme.dark")).fetchSemanticsNode().boundsInRoot.left
             val initial = choiceLeft()
             swipe(0.6f)
@@ -496,7 +500,7 @@ class PredictiveBackTest {
             assertEquals(initial, choiceLeft())
             swipe(0.6f)
             ui.runOnIdle { dispatcher.onBackPressed() }
-            ui.onNodeWithText(session.t("settings.appearance"), substring = true).assertIsDisplayed()
+            navigationSetting.assertIsDisplayed()
             assertEquals("/settings", navigation.current.path)
             ui.runOnIdle { dispatcher.onBackPressed() }
             ui.onNodeWithText(session.t("settings.personal")).assertIsDisplayed()

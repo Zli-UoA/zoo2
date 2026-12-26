@@ -51,8 +51,8 @@ fun ShareDestinationSheet(
         sections.any { section -> section.channels.any { !it.direct } }
     val scope = if (hasBothTypes) state.scope else ShareScope.All
     val homeLabel = androidLabel("home.navTitle", "ホーム")
-    // 設定でホームを隠しているときは、共有先にホームを出さない。
-    val showHome = allowHome && LocalHomeVisible.current && !forwarding && allowSelection && scope == ShareScope.All && homeLabel.contains(term, ignoreCase = true)
+    // ホームへ投稿できる共有内容なら、ホームを非表示タブにしていても共有先に表示する。
+    val showHome = allowHome && !forwarding && allowSelection && scope == ShareScope.All && homeLabel.contains(term, ignoreCase = true)
     val matches = remember(sections, term, scope) {
         sections.map { section -> section.copy(channels = section.channels.filter {
             (scope == ShareScope.All || it.direct == (scope == ShareScope.Direct)) &&

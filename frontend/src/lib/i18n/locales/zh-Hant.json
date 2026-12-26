@@ -2184,6 +2184,8 @@
     "description": "將此帳號的圖片儲存在裝置上。降低上限時，優先刪除最久未使用的圖片。關閉後會清除已儲存的圖片。"
   },
   "androidTabs": {
+    "reorder": "調整{{title}}的順序",
+    "reorderHint": "上下拖曳把手可調整分頁順序。",
     "title": "底部導覽",
     "hidden": "開啟隱藏的分頁",
     "start": "啟動時開啟的分頁",
@@ -2753,6 +2755,7 @@
   "labs": {
     "tab": "Labs",
     "description": "在此裝置上搶先試用實驗性功能。實驗性功能的行為可能會改變，也可能在未事先通知的情況下移除。",
+    "experimentalNote": "實驗性功能的行為可能會改變，也可能在未事先通知的情況下移除。",
     "empty": "目前沒有可以試用的功能。",
     "features": {
       "messageTranslation": {

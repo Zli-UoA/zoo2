@@ -651,7 +651,9 @@ private fun AudioProcessingSheet(
     close: () -> Unit,
     dispatch: (AndroidUiAction) -> Unit,
 ) {
-    ActionSheet(colors, close, skipPartial = true) { AudioProcessingSheetContent(groups, colors, close, dispatch) }
+    ActionSheet(colors, close, skipPartial = true, containerColor = colors.audioProcessingSheetSurface) {
+        AudioProcessingSheetContent(groups, colors, close, dispatch)
+    }
 }
 
 /** 音声処理のシートの中身。キャプチャのテストからも描く（Robolectric ではシートの窓を描けないため）。 */
@@ -666,7 +668,10 @@ fun AudioProcessingSheetContent(
     LazyColumn(Modifier.fillMaxWidth(), contentPadding = PaddingValues(bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         item { CallSheetTitle(title, colors, close) }
         items(groups) { group ->
-            SettingsGroupColumn(group, colors, { dispatch(AndroidUiAction.OpenSetting(it)) }, { id, value -> dispatch(AndroidUiAction.Toggle(id, value)) })
+            Box(Modifier.padding(horizontal = SettingsDesign.inset)) {
+                SettingsGroupColumn(group, colors, { dispatch(AndroidUiAction.OpenSetting(it)) },
+                    { id, value -> dispatch(AndroidUiAction.Toggle(id, value)) }, surface = colors.audioProcessingSheetCard)
+            }
         }
     }
 }

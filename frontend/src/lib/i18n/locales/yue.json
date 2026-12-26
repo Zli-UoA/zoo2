@@ -2184,6 +2184,8 @@
     "description": "將呢個帳戶嘅圖片儲存喺部裝置。調低上限會先刪除最耐冇用嘅圖片。關閉會清除已儲存嘅圖片。"
   },
   "androidTabs": {
+    "reorder": "重新排列{{title}}",
+    "reorderHint": "上下拖曳手柄以重新排列分頁。",
     "title": "底部導覽",
     "hidden": "開啟隱藏咗嘅分頁",
     "start": "啟動時開嘅分頁",
@@ -2753,6 +2755,7 @@
   "labs": {
     "tab": "Labs",
     "description": "喺呢部裝置度搶先試用實驗功能。實驗功能嘅運作可能會改變，亦可能冇預告咁取消。",
+    "experimentalNote": "實驗功能嘅運作可能會改變，亦可能冇預告咁取消。",
     "empty": "而家冇功能可以試用。",
     "features": {
       "messageTranslation": {

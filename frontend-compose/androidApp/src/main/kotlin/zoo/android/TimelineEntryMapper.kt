@@ -81,6 +81,7 @@ internal class TimelineEntryMapper(
                 original.text("content"), distinctTimelineMedia(original.array("media").rows().mapNotNull(::postMedia)),
                 displayEmoji(original, original, original.text("content"), isPost = true),
                 avatar = timelineAvatarUrl(base, original, users[original.text("user_id")]),
+                remoteHost = remoteHost(original),
                 authorEmojis = timelineActorEmojis(base, original.array("actor_emojis").rows()),
                 local = quoteRow.flag("local"),
                 dateTime = original.text("created_at").takeIf { it.isNotBlank() }?.let { dateTime(it) }.orEmpty(),
@@ -164,9 +165,7 @@ internal class TimelineEntryMapper(
             val handle = username.trimStart('@').substringBefore('@').takeIf { it.isNotBlank() }?.let { "@$it" }
             val channelName = data.text("channel_name").trimStart('#').takeUnless { it.isBlank() || it.isDmName() }
             val remote = data.flag("remote")
-            val server = if (remote) {
-                publicUrl(data.text("user_id"))?.host ?: publicUrl(data.text("url"))?.host
-            } else publicUrl(base)?.host
+            val server = if (remote) remoteHost(data) else publicUrl(base)?.host
             PostHeaderData(handle, dateTime(createdAt, time),
                 PostAudience.fromApi(data.text("visibility")), channelName, server,
                 remoteServer = remote, serverRgb = if (remote && server != null) instanceColors[server] else null,
@@ -208,6 +207,10 @@ internal class TimelineEntryMapper(
             authorId = data.text("user_id"), createdAt = createdAt, edited = !isPost && data.present("updated_at"),
         )
     }
+
+    private fun remoteHost(post: Row): String? = if (post.flag("remote")) {
+        publicUrl(post.text("user_id"))?.host ?: publicUrl(post.text("url"))?.host
+    } else null
 
     private fun replyParent(post: Row, users: Map<String, Row>, allowPreview: Boolean, unknownAuthor: String,
         parentDisplay: (String) -> Row?): ReplyParent? {

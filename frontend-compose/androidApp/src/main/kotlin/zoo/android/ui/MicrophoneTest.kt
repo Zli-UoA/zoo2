@@ -7,6 +7,8 @@ import android.media.AudioRecord
 import android.media.MediaRecorder
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -67,8 +69,8 @@ internal fun MicrophoneTest(colors: AndroidColors, prepare: suspend () -> Unit) 
     val title = if (testing) androidLabel("call.stopMic", "テストを終了") else androidLabel("call.checkMic", "マイクをテスト")
     val detail = if (failed) androidLabel("call.micTestError", "マイクの権限と端末の設定を確認してください")
         else androidLabel("call.micLevel", "マイクの入力レベル")
-    Box {
-        LabeledRow(title, detail, colors, Modifier.clickable(role = Role.Button) {
+    Box(Modifier.fillMaxWidth().settingsSegment(colors)) {
+        LabeledRow(title, detail, colors, Modifier.heightIn(min = SettingsDesign.rowHeight).clickable(role = Role.Button) {
             level = 0f
             failed = false
             testing = !testing
