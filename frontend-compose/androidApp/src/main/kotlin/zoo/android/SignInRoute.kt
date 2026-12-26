@@ -14,7 +14,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.SaveableStateHolder
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
@@ -54,6 +56,7 @@ internal fun SignInRoute(
     connect: suspend (LoginConnection, (LoginStage) -> Unit) -> Unit,
 ) {
     val startupAccount = startupChannels?.folders?.account
+    val cachedChannelPageState = key(startupAccount) { rememberSaveableStateHolder() }
     val context = LocalContext.current
     val preferences = remember(context) { context.getSharedPreferences("connection", Context.MODE_PRIVATE) }
     val default = LoginConnection.Default
@@ -241,7 +244,7 @@ internal fun SignInRoute(
                     CachedChannels(
                         startupChannels, cachedNotifications.mentions, channelId, dispatch, draft, startupSends,
                         language = language, colors = colors, loadImage = loadCachedImage, cachedImage = cachedImage,
-                        sessionActions = sessionActions,
+                        pageState = cachedChannelPageState, sessionActions = sessionActions,
                     )
                 }
             } else if (selectedPage == TopPage.Notifications) {
@@ -337,6 +340,7 @@ private fun ColumnScope.CachedChannels(
     colors: AndroidColors,
     loadImage: suspend (TimelineMedia) -> androidx.compose.ui.graphics.ImageBitmap?,
     cachedImage: (TimelineMedia) -> androidx.compose.ui.graphics.ImageBitmap?,
+    pageState: SaveableStateHolder,
     sessionActions: (@Composable () -> Unit)?,
 ) {
     val translate = LocalAndroidTranslation.current
@@ -349,9 +353,12 @@ private fun ColumnScope.CachedChannels(
     if (channelId == null) {
         CompositionLocalProvider(LocalTimelineImage provides loadImage, LocalCachedTimelineImage provides cachedImage,
             LocalThemeTopicFolderState provides startup?.folders?.expansion) {
-            // 起動直後は会話の既読位置が未確定なので、「未読のみ」は復元後まで使わせない。
-            ChannelPage(AndroidScreen.Channels(sections, themeTopics = startup?.folders?.topics.orEmpty(), unreadReady = false),
-                colors, dispatch, sessionActions = sessionActions)
+            // キャッシュ表示中は会話の既読位置と参加中のスレッドが未確定。
+            pageState.SaveableStateProvider("cached-channel-list") {
+                ChannelPage(AndroidScreen.Channels(sections, themeTopics = startup?.folders?.topics.orEmpty(),
+                    unreadReady = false, threadsLoaded = false),
+                    colors, dispatch, sessionActions = sessionActions)
+            }
         }
     } else {
         val selectedChannel = sections.asSequence().flatMap { it.channels.asSequence() }.firstOrNull { it.id == channelId }

@@ -2496,7 +2496,8 @@
     "channels": {
       "addMenu": "浏览或创建频道",
       "createDm": "创建私信",
-      "unreadOnly": "仅显示未读"
+      "joinedThreads": "已加入的线程",
+      "noJoinedThreads": "没有可显示的已加入线程"
     },
     "channelEditor": {
       "name": "频道名称",
