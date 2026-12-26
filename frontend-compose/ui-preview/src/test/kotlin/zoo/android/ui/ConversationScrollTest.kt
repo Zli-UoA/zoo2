@@ -389,6 +389,23 @@ class ConversationScrollTest {
     }
 
     @Test
+    fun unreadHistoryOffersTheLiveComposerEvenAtTheEndOfAShortWindow() {
+        var screen by mutableStateOf(channel)
+        ui.setContent { AndroidScreens(screen, false, true, dispatch = {}) { _, _ -> } }
+        ui.onNodeWithTag("conversation-timeline").performScrollToIndex(0)
+        ui.runOnIdle {
+            screen = channel.copy(
+                entries = entries.take(3), historicalWindow = true, hideComposer = true, focusMessage = "e2", focusRequest = "unread:1",
+                returnToLatest = { screen = channel.copy(focusRequest = "latest:1") },
+            )
+        }
+        ui.onNodeWithTag("timeline-entry-e2").assertIsDisplayed()
+        ui.onNodeWithText("最新のメッセージへ").performClick()
+        ui.onNodeWithTag("timeline-entry-e40").assertIsDisplayed()
+        ui.onNode(hasSetTextAction()).performTextInput("返信")
+    }
+
+    @Test
     fun deletedUnreadTargetDoesNotBlockPagingOrRefocusWhenAnotherPageArrives() {
         var loads = 0
         var screen by mutableStateOf(channel.copy(

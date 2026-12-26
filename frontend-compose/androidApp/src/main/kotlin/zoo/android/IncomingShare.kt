@@ -221,6 +221,14 @@ internal class UnreadVisit {
     var id by mutableStateOf<String?>(null)
     var pending by mutableStateOf(false)
 
+    var latestRequest by mutableStateOf<String?>(null)
+        private set
+
+    fun returnToLatest() {
+        latestRequest = "latest:$id"
+        id = null
+    }
+
     fun showSharedDraft(zap: ZapPresentation) {
         zap.close()
         id = null

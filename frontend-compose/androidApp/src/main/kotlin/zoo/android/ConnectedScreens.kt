@@ -1117,7 +1117,8 @@ internal fun ConnectedScreens(
                 (!channel.flag("is_dm") || member),
             focusMessage = if (viewingUnreadWindow) unreadWindow?.targetId else focusMessage,
             // 未読の先頭が削除されても、次のページで同じ移動要求をやり直さない。
-            focusRequest = if (viewingUnreadWindow) "unread:${unreadVisit.id}" else focusRequest,
+            focusRequest = if (viewingUnreadWindow) "unread:${unreadVisit.id}" else focusRequest ?: unreadVisit.latestRequest,
+            returnToLatest = if (viewingUnreadWindow) unreadVisit::returnToLatest else null,
             visitId = navigation.visitId,
             historicalWindow = viewingHistory != null || viewingUnreadWindow,
             hideComposer = viewingUnreadWindow,

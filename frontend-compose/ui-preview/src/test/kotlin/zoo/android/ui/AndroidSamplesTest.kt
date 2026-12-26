@@ -1477,16 +1477,27 @@ class AndroidSamplesTest {
             TimelineItem("m2", "あおい", "確認しました。夕方のミーティングで話しましょう。", "14:22"),
             TimelineItem("m3", "はる", "了解です。議事録に追記しておきます。", "14:24"),
         )
-        val screen = AndroidScreen.Conversation(
+        val live = AndroidScreen.Conversation(
             "dev", "開発", "", entries, InputState(),
             historyReady = true, unreadHistoryIncomplete = true, jumpToUnread = {},
         )
+        var screen by mutableStateOf(live)
         ui.setContent { AndroidScreens(screen, dark, true, {}) { _, _ -> } }
         ui.onNodeWithText("未読へ移動").assertIsDisplayed()
         ui.onNodeWithTag("conversation-timeline").assertIsDisplayed()
         capture("channel-cached-history-light")
         ui.runOnIdle { dark = true }
         capture("channel-cached-history-dark")
+        ui.runOnIdle {
+            dark = false
+            screen = live.copy(
+                entries = entries.map { if (it.id == "m2") it.copy(unreadDivider = "新着メッセージ") else it },
+                historicalWindow = true, hideComposer = true, focusMessage = "m2", focusRequest = "unread:1",
+                jumpToUnread = null, returnToLatest = { screen = live },
+            )
+        }
+        ui.onNodeWithText("最新のメッセージへ").assertIsDisplayed()
+        capture("channel-unread-window")
     }
 
     private fun galleryMap(): ImageBitmap {

@@ -262,6 +262,7 @@ sealed interface AndroidScreen {
         val unreadPositionPending: Boolean = false,
         val showPendingHistory: Boolean = false,
         val unreadHistoryIncomplete: Boolean = false,
+        val returnToLatest: (() -> Unit)? = null,
         val jumpToUnread: (() -> Unit)? = null,
         val unreadJumpOffline: Boolean = false,
         val cancelUnreadJump: (() -> Unit)? = null,
@@ -1109,6 +1110,7 @@ fun ColumnScope.ConversationPage(
             unreadPositionPending = screen.unreadPositionPending,
             showPendingHistory = screen.showPendingHistory,
             loadingDetail = screen.loadingDetail.takeIf { showLoadingDetail },
+            returnToLatest = screen.returnToLatest,
             jumpToUnread = screen.jumpToUnread,
             unreadJumpOffline = screen.unreadJumpOffline,
             cancelUnreadJump = screen.cancelUnreadJump,
@@ -1500,6 +1502,7 @@ fun ColumnScope.TimelineWithInput(
     unreadPositionPending: Boolean = false,
     showPendingHistory: Boolean = false,
     loadingDetail: String? = null,
+    returnToLatest: (() -> Unit)? = null,
     jumpToUnread: (() -> Unit)? = null,
     unreadJumpOffline: Boolean = false,
     cancelUnreadJump: (() -> Unit)? = null,
@@ -1569,9 +1572,9 @@ fun ColumnScope.TimelineWithInput(
     val restoredOffset = remember { scroll.firstVisibleItemScrollOffset }
     var followEnd by rememberSaveable { mutableStateOf(false) }
     var restorePending by remember { mutableStateOf(restoredAnchor != null && !followEnd) }
-    // 未読の先頭が消えたら、残った履歴の末尾で要求を完了する。次のページの投稿には再移動しない。
-    val targetMissing = historicalWindow && focusRequest != null && focusMessage == null
-    val focusedIndex = if (targetMissing) endIndex else entries.indexOfFirst { it.id == focusMessage }
+    // 最新への復帰や未読の先頭が消えたときは、末尾で要求を完了する。次のページの投稿には再移動しない。
+    val focusEnd = allowThreads && focusRequest != null && focusMessage == null
+    val focusedIndex = if (focusEnd) endIndex else entries.indexOfFirst { it.id == focusMessage }
     val restoredIndex = if (restorePending && !followEnd) entries.indexOfFirst { it.entryKey == restoredAnchor } else -1
     val unreadIndex = entries.indexOfFirst { it.unreadDivider != null }
     val unreadKey = entries.getOrNull(unreadIndex)?.entryKey
@@ -1589,7 +1592,7 @@ fun ColumnScope.TimelineWithInput(
     var unreadBounds by remember(unreadKey) { mutableStateOf<Pair<Float, Float>?>(null) }
     val visibleUnreadRow = scroll.layoutInfo.visibleItemsInfo.any { it.key == unreadKey }
     val headerHeightPx = with(density) { headerOverlayHeight.toPx() }
-    val focusOffset = if (historicalWindow && !targetMissing) -headerHeightPx.roundToInt() else 0
+    val focusOffset = if (historicalWindow && !focusEnd) -headerHeightPx.roundToInt() else 0
     val unreadDividerVisible = visibleUnreadRow && viewport?.let { (top, bottom) ->
         unreadBounds?.let { (dividerTop, dividerBottom) ->
             dividerTop >= top + headerHeightPx && dividerBottom <= bottom
@@ -1660,7 +1663,10 @@ fun ColumnScope.TimelineWithInput(
                 followEnd = false
                 // Complete the layout before the read observer can see this request as handled.
                 scroll.scrollToItem(focusedIndex, focusOffset)
-                jumpRequest = focusRequest
+                if (focusEnd) {
+                    followEnd = !historicalWindow
+                    consumedVisit = visitId
+                } else jumpRequest = focusRequest
                 openedTarget = focusRequest
                 positioned = true
                 onUnreadPositioned?.invoke()
@@ -1804,14 +1810,16 @@ fun ColumnScope.TimelineWithInput(
                         }
                     }
                 }
-                // 履歴の窓では読み込んだ末尾が最新ではないため出さない。
-                if (!historicalWindow && !overlayInput && farFromLatest) {
-                    Box(Modifier.align(Alignment.BottomCenter).padding(bottom = AndroidControlSize.postActionInset)) {
-                        ConversationJumpButton(androidLabel("messages.returnToLatest", "最新のメッセージへ"), colors) {
-                            scrollScope.launch {
-                                followEnd = true
-                                scroll.scrollToItem(endIndex)
-                            }
+            }
+            // 未読履歴では、末尾や空の状態からも入力欄のある通常の会話へ戻れる。
+            val showLatest = !historicalWindow && !waitingForPosition && entries.isNotEmpty() && farFromLatest
+            if (!overlayInput && (returnToLatest != null || showLatest)) {
+                Box(Modifier.align(Alignment.BottomCenter).padding(bottom = AndroidControlSize.postActionInset)) {
+                    ConversationJumpButton(androidLabel("messages.returnToLatest", "最新のメッセージへ"), colors) {
+                        if (returnToLatest != null) returnToLatest()
+                        else scrollScope.launch {
+                            followEnd = true
+                            scroll.scrollToItem(endIndex)
                         }
                     }
                 }
