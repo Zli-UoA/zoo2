@@ -150,7 +150,7 @@ internal class AndroidNotifications(
         if (closed || rows == null) return
         val posted = mutableMapOf<String, Notification>()
         unread = rows.filterNot { it.flag("is_read") || it.alreadyRead() }.associateBy { it.text("id") }
-        reconcileActiveNotifications()
+        reconcileActiveNotifications(posted)
         shown.keys.toList().filter { it !in unread }.forEach { dismiss(it, refreshSummary = false) }
         unread.forEach { (id, row) ->
             if (id in shown) {
@@ -208,7 +208,9 @@ internal class AndroidNotifications(
         notificationReplyParent(row, app.repo.cachedMessages(row.text("channel_id")))
 
     // Activity の再作成をまたいだ通知は履歴扱いで shown に入らない。端末に残っているものだけを更新する。
-    private fun reconcileActiveNotifications(newlySensitive: Set<String>? = null) {
+    private fun reconcileActiveNotifications(
+        posted: MutableMap<String, Notification>, newlySensitive: Set<String>? = null,
+    ) {
         val prefix = "zoo:${app.config.userId}:"
         synchronized(PushBinding.lock) {
             val active = manager.activeNotifications
@@ -227,16 +229,20 @@ internal class AndroidNotifications(
                 }
                 if (newlySensitive != null && row.text("channel_id") !in newlySensitive) continue
                 if (id in shown) {
-                    if (newlySensitive != null) post(row, refreshSummary = false)
+                    if (newlySensitive != null) post(row, refreshSummary = false, batch = posted)
                 } else if (isSensitive(row) && !notice.notification.extras.getBoolean(MEDIA_HIDDEN)) {
                     val hidden = hideRetainedMedia(row, notice.notification)
                     // 通知の組み立て中にユーザーが消した場合は再表示しない。
                     if (manager.activeNotifications.none { it.id == 0 && it.tag == tag }) continue
-                    try { manager.notify(tag, 0, hidden) }
-                    catch (_: SecurityException) { manager.cancel(tag, 0) }
+                    try {
+                        manager.notify(tag, 0, hidden)
+                        posted[tag] = hidden
+                    } catch (_: SecurityException) {
+                        manager.cancel(tag, 0)
+                        removedChildren += id
+                    }
                 }
             }
-
         }
     }
 
@@ -266,8 +272,9 @@ internal class AndroidNotifications(
             sensitive = current
             if (added.isEmpty()) return@collect
             if (unread.values.none { it.text("channel_id") in added }) return@collect
-            reconcileActiveNotifications(added)
-            updateSummaries()
+            val posted = mutableMapOf<String, Notification>()
+            reconcileActiveNotifications(posted, added)
+            updateSummaries(posted)
         }
     }
 
@@ -493,7 +500,7 @@ internal class AndroidNotifications(
         val groups = manager.activeNotifications.filter {
             it.id == 0 && it.tag?.startsWith(prefix) == true && it.notification.group?.startsWith(prefix) == true
         }.groupBy { it.notification.group }
-        val fresh = posted.entries.groupBy { it.value.group }
+        val fresh = posted.entries.filter { it.value.group?.startsWith(prefix) == true }.groupBy { it.value.group }
         for (group in groups.keys + fresh.keys) {
             val key = group.removePrefix(prefix)
             refreshPushSummary(context, user, group, removedChildren, snapshot = groups[group].orEmpty(),

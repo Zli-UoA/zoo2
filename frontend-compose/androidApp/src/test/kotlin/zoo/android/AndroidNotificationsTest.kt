@@ -482,6 +482,40 @@ class AndroidNotificationsTest {
         } finally { f.close() }
     }
 
+    @Implements(NotificationManager::class)
+    class DelayedSnapshot : ShadowNotificationManager() {
+        var snapshot: Array<android.service.notification.StatusBarNotification>? = null
+        @Implementation
+        override fun getActiveNotifications() = snapshot ?: super.getActiveNotifications()
+    }
+
+    @Config(shadows = [DelayedSnapshot::class])
+    @Test fun sensitiveSummaryUsesRedactedReactionBeforeTheSystemPublishesIt() = runTest {
+        fun uuid() = java.util.UUID.randomUUID().toString()
+        val channel = uuid()
+        val f = Fixture(backgroundScope, channels = listOf(obj("id" to channel, "is_nsfw" to true)),
+            initialNotifications = null)
+        val binding = PushBinding(f.activity).bind("https://zoo.test", "me")
+        try {
+            val rows = List(2) {
+                val id = uuid()
+                showPushNotification(f.activity, mapOf("binding" to binding, "userId" to "me",
+                    "tag" to "zoo-$id", "notificationType" to "reaction", "actor" to "Alice",
+                    "reaction" to "👏", "body" to "post", "url" to "/channels/$channel?message=${uuid()}"))
+                obj("id" to id, "channel_id" to channel, "notification_type" to "reaction",
+                    "display_data" to obj("actor" to obj("display_name" to "Alice")))
+            }
+            fun lines() = f.summary().notification.extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)!!
+                .map { it.toString() }
+            assertTrue(lines().any { "👏" in it })
+            val system = shadowOf(f.manager) as DelayedSnapshot
+            system.snapshot = f.manager.activeNotifications
+            f.notifications.update(rows)
+            system.snapshot = null
+            assertEquals(listOf("Alice: post", "Alice: post"), lines())
+        } finally { f.close() }
+    }
+
     @Test fun hidingRetainedMediaPreservesBothLinesWhenTheSummaryIsRebuilt() = runTest {
         fun uuid() = java.util.UUID.randomUUID().toString()
         val channel = uuid()
