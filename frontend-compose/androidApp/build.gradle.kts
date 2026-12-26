@@ -179,9 +179,6 @@ val prepareRobolectricSdks by tasks.registering(Sync::class) {
 }
 
 tasks.withType<Test>().configureEach {
-    // Robolectric retains Android theme data for the life of the test JVM.
-    // Recycle the worker between batches while keeping the same heap and parallelism.
-    forkEvery = 24
     // Missing captures must invalidate the local up-to-date check as well.
     if (name == "testDebugUnitTest") outputs.dir(layout.buildDirectory.dir("reports/ui"))
     outputs.doNotCacheIf("CI uploads UI captures written by the tests") { true }
