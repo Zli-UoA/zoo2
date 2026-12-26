@@ -166,6 +166,7 @@ val prepareRobolectricSdks by tasks.registering(Sync::class) {
     val sdkVersions = listOf(
         "8.0.0_r4-robolectric-r1-i7", // API 26
         "9-robolectric-4913185-2-i7", // API 28
+        "11-robolectric-6757853-i7", // API 30
         "13-robolectric-9030017-i7", // API 33
         "15-robolectric-13954326-i7", // API 35
     )

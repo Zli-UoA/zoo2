@@ -29,6 +29,7 @@ internal class NavigationHistory(initialPath: String = "/home", val conversation
 
     private val entries = mutableStateListOf(entry(initialPath, JsonObject(emptyMap()), 0))
     val current: Entry get() = entries.last()
+    val previous: Entry? get() = entries.getOrNull(entries.lastIndex - 1)
     val canGoBack: Boolean get() = entries.size > 1
     val channelId get() = channelIdFromPath(current.path)
     var thread by mutableStateOf(linkedThread(initialPath))

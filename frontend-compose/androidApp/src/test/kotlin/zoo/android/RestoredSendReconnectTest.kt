@@ -393,7 +393,11 @@ class RestoredSendReconnectTest {
         withState(engine, secondWindow = { other = it }) { platform, state ->
             val input = other.input("room", true)
             other.dispatch(AndroidUiAction.TextChanged("old"), conversation, room, emptyList(), null, null) {}
+            other.dispatch(AndroidUiAction.UseInputTool(InputTool.Expand), conversation, room, emptyList(), null, null) {}
+            assertTrue(other.expandedInput("room", null))
             state.dispatch(AndroidUiAction.TextChanged("edited"), conversation, room, emptyList(), null, null) {}
+            // Predictive Back must use the same draft generation as the visible composer.
+            assertFalse(other.expandedInput("room", null))
             assertEquals("edited", input.current().text)
             state.sendInput()
             assertEquals("", input.current().text)

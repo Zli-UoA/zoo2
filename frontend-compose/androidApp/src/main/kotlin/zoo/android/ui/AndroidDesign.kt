@@ -26,3 +26,9 @@ internal object ConversationBubbleDesign {
     const val desiredHeightDp = 600
     const val adaptiveIconSizePx = 108
 }
+
+internal object BackMotion {
+    const val cancelMillis = 120
+    const val travelFraction = 0.32f
+    const val previewScrim = 0.24f
+}

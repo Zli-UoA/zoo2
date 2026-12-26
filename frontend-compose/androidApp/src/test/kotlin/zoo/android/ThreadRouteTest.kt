@@ -3,8 +3,17 @@ package zoo.android
 import kotlin.test.Test
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
+import zoo.PageScope
 
 class ThreadRouteTest {
+    @Test
+    fun returningToAnOlderSearchHitDoesNotPreviewTheLiveConversation() {
+        assertFalse(canPreviewLiveConversation(PageScope.Main, fromUnreadWindow = false))
+        assertFalse(canPreviewLiveConversation(PageScope.Replies("root"), fromUnreadWindow = false))
+        assertFalse(canPreviewLiveConversation(null, fromUnreadWindow = true))
+        assertTrue(canPreviewLiveConversation(null, fromUnreadWindow = false))
+    }
+
     /** 一覧・リンクから開いたスレッド（`?thread=`）を閉じたら、履歴の現在位置をチャンネル本体に置き換える（戻ったときに開き直さない）。 */
     @Test
     fun closingAThreadOpenedFromTheListReplacesItsRoute() {
