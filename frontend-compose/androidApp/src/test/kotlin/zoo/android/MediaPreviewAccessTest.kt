@@ -12,7 +12,11 @@ import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowToast
 import zoo.*
+import zoo.android.ui.ImageExport
+import zoo.android.ui.TimelineMedia
+import zoo.android.ui.TimelineMediaKind
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
@@ -31,6 +35,19 @@ class MediaPreviewAccessTest {
         } finally {
             platform.close()
             http.close()
+        }
+    }
+
+    @Test fun exportFailureShowsAnAndroidToastForSaveAndShare() = runTest {
+        val http = HttpClient(MockEngine { respond("{}", HttpStatusCode.Forbidden) })
+        withSession(http) { session, platform ->
+            val item = TimelineMedia("photo", "photo.png", TimelineMediaKind.Image, attachmentId = "photo")
+            for (action in ImageExport.entries) {
+                val before = ShadowToast.shownToastCount()
+                exportTimelineImage(session, platform, item, action) { true }
+                assertEquals(before + 1, ShadowToast.shownToastCount())
+                assertEquals(session.t("attachments.downloadError"), ShadowToast.getTextOfLatestToast())
+            }
         }
     }
 

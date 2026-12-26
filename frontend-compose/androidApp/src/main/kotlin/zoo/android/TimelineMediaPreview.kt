@@ -232,7 +232,7 @@ internal suspend fun exportTimelineImage(
     } catch (cancelled: CancellationException) {
         throw cancelled
     } catch (_: Exception) {
-        session.toast = session.t("attachments.downloadError")
+        platform.toast(session.t("attachments.downloadError"))
     }
 }
 
