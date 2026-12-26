@@ -33,6 +33,8 @@ import zoo.android.ui.ChannelSection
 import zoo.android.ui.ShareDestinationListState
 import zoo.android.ui.ZooDialog
 import zoo.android.ui.LocalAndroidTranslation
+import zoo.android.ui.LocalEmbedPolicy
+import zoo.android.ui.rememberEmbedPolicy
 import zoo.android.ui.LocalHomeVisible
 import zoo.android.ui.ComposerFormatToolbarState
 import zoo.android.ui.LocalComposerFormatToolbar
@@ -613,7 +615,10 @@ class MainActivity : ComponentActivity() {
         // 「ホームを表示」。接続後は設定の切り替えに合わせ、起動画面（復元中・ログイン前）は端末の保存値を使う。
         val startupHomeVisible = remember(current) { homeVisible(this@MainActivity) }
         val homeVisibleNow = current?.platform?.env?.homeVisible ?: startupHomeVisible
-        CompositionLocalProvider(LocalHomeVisible provides homeVisibleNow) {
+        CompositionLocalProvider(
+            LocalHomeVisible provides homeVisibleNow,
+            LocalEmbedPolicy provides rememberEmbedPolicy(current?.session?.previews?.embedPolicy, startupAccount?.server),
+        ) {
         if (current == null) {
             if (restoring && incoming != null) {
                 key(incoming) {
@@ -725,7 +730,10 @@ class MainActivity : ComponentActivity() {
                     })
                 },
             )
-        } else CompositionLocalProvider(LocalActivityActions provides screen, LocalAndroidTranslation provides { key, args -> current.session.t(key, *args) }) {
+        } else CompositionLocalProvider(
+            LocalActivityActions provides screen,
+            LocalAndroidTranslation provides { key, args -> current.session.t(key, *args) },
+        ) {
             val platform = current.platform
             LaunchedEffect(platform.env, systemDark) {
                 platform.systemDark(systemDark)

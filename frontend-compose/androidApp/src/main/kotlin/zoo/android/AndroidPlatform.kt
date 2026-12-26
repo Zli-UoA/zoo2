@@ -105,7 +105,7 @@ private fun linkPreviewCache(context: android.content.Context, accountDirectory:
 internal fun readSavedLinkPreview(context: android.content.Context, account: ShareAccount, url: String): PreviewData? {
     val key = publicUrl(url)?.toString() ?: return null
     val cache = linkPreviewCache(context, accountCacheDirectory(context, account.server, account.userId))
-    return runCatching { cache.read(key)?.let { parseSavedPreview(it, key) } }.getOrNull()
+    return runCatching { cache.read(key)?.let { parseSavedPreview(it, key, EmbedPolicy(account.server)) } }.getOrNull()
 }
 
 internal fun androidTheme(prefs: android.content.SharedPreferences): String =

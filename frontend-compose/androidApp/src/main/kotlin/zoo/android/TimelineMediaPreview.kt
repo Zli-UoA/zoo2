@@ -15,6 +15,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import zoo.isPublicPreviewAddress
 import java.io.File
 import java.io.IOException
 import java.net.InetAddress
@@ -401,7 +402,7 @@ private val previewVideoClient = OkHttpClient.Builder()
     .dns(object : Dns {
         override fun lookup(hostname: String): List<InetAddress> {
             val addresses = Dns.SYSTEM.lookup(hostname)
-            if (addresses.isEmpty() || !addresses.all(::isPublicVideoAddress)) {
+            if (addresses.isEmpty() || !addresses.all(::isPublicPreviewAddress)) {
                 throw NonPublicPreviewDestination("Video host must resolve to public addresses")
             }
             return addresses
@@ -416,16 +417,6 @@ internal class NonPublicPreviewDestination(message: String) : UnknownHostExcepti
 
 internal fun Throwable.isNonPublicPreviewDestination(): Boolean =
     generateSequence(this) { it.cause }.any { it is NonPublicPreviewDestination }
-
-private fun isPublicVideoAddress(address: InetAddress): Boolean {
-    if (address.isAnyLocalAddress || address.isLoopbackAddress || address.isLinkLocalAddress ||
-        address.isSiteLocalAddress || address.isMulticastAddress) return false
-    val bytes = address.address
-    val first = bytes[0].toInt() and 255
-    val second = bytes[1].toInt() and 255
-    return if (bytes.size == 4) first != 0 && first < 224 && (first != 100 || second !in 64..127)
-    else first in 0x20..0x3f
-}
 
 /**
  * Download to an app-private bounded file so the platform player (or PDF renderer) never follows a remote redirect.
