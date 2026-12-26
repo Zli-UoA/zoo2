@@ -658,11 +658,14 @@ internal class ConnectedScreenState(
     val postSettingsReady get() = savedPostSettings != null
     private val postSettingsKey = homePreferenceKey(app, "zoo-home-post-settings:v1:")
 
+    private fun visibilityForDraft(value: String): String =
+        PostAudience.optionsForQuote(quoteDraft?.postHeader?.audience)
+            .firstOrNull { it.apiValue == value }?.apiValue ?: PostAudience.Unlisted.apiValue
+
     suspend fun restorePostSettings() {
         if (postSettingsReady) return
         val saved = parseHomePostSettings(readHomePreference(app, postSettingsKey), defaultApub = false)
-        postVisibility = if (quoteDraft?.postHeader?.audience == PostAudience.Unlisted &&
-            saved.text("visibility") == "public") "unlisted" else saved.text("visibility")
+        postVisibility = visibilityForDraft(saved.text("visibility"))
         federatePost = saved.flag("apub")
         postChannelId = saved.text("channel_id").takeIf(String::isNotEmpty)
         savedPostSettings = saved
@@ -1190,7 +1193,7 @@ internal class ConnectedScreenState(
             }
             EntryOperation.QuoteRenote -> if (post && action.item.canQuoteRenote) {
                 quoteDraft = action.item
-                if (action.item.postHeader?.audience == PostAudience.Unlisted && postVisibility in setOf("public", "local")) postVisibility = "unlisted"
+                postVisibility = visibilityForDraft(postVisibility)
                 overlay = "new-post"
             }
             EntryOperation.Repost -> if (post && action.item.canRepost) changeEntry(action) {
@@ -2420,7 +2423,7 @@ internal class ConnectedScreenState(
                 app.repo.messages(channelId).loadOlder(navigation.thread?.let(PageScope::Replies) ?: PageScope.Main)
             }
             is AndroidUiAction.SelectPostVisibility -> if (postSettingsReady &&
-                (quoteDraft?.postHeader?.audience != PostAudience.Unlisted || action.id !in setOf("public", "local"))) {
+                visibilityForDraft(action.id) == action.id) {
                 postVisibility = action.id
                 if (postVisibility == "followers") postChannelId = null
             }
@@ -2754,7 +2757,8 @@ internal class ConnectedScreenState(
             media = preview.media.map { it.copy(localImage = localImages[it.key]) },
             quote = quoted?.let {
                 TimelineQuote("", it.id, it.author, it.body, it.media, it.emoji, avatar = it.avatar,
-                    local = true, handle = it.postHeader?.handle, authorEmojis = it.postHeader?.authorEmojis.orEmpty())
+                    local = true, handle = it.postHeader?.handle, authorEmojis = it.postHeader?.authorEmojis.orEmpty(),
+                    dateTime = it.postHeader?.dateTime.orEmpty())
             },
         )
         val releaseSubmission = files?.takeIf { sent.isNotEmpty() }?.retainForSubmission()

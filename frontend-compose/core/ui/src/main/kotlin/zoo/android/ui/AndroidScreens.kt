@@ -2289,7 +2289,7 @@ private fun PostActions(
     dispatch: (AndroidUiAction) -> Unit,
     onMore: () -> Unit,
 ) {
-    var choosingRenote by remember(entry.id) { mutableStateOf(false) }
+    var choosingRenote by remember(entry.id, entry.canQuoteRenote) { mutableStateOf(false) }
     if (choosingRenote) {
         RenoteSheet(entry, colors, dismiss = { choosingRenote = false }) { operation ->
             choosingRenote = false
