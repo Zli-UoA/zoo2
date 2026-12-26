@@ -883,10 +883,10 @@ internal fun ConnectedScreens(
     val channelSections by remember(state, listedChannels, usersById, listedMembers) {
         derivedStateOf { state.channelSections(listedChannels, usersById, listedMembers, includeSelfDmRow = true) }
     }
-    val conversationTitle = remember(state, channel, pendingDm, usersById, memberships, env.locale) {
+    val conversationTitle = remember(state, channel, pendingDm, usersById, listedMembers, env.locale) {
         when {
             channel == null -> ""
-            pendingDm != null || channel.isDmChannel() -> state.dmTitle(channel, usersById, memberships)
+            pendingDm != null || channel.isDmChannel() -> state.dmTitle(channel, usersById, listedMembers)
             else -> channel.text("channel_name")
         }
     }
