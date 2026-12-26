@@ -13,6 +13,7 @@ import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.collectLatest
 import zoo.*
 
@@ -73,6 +74,8 @@ internal class AndroidNotifications(
     private val avatarDispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) {
     private val manager = context.getSystemService(NotificationManager::class.java)
+    private val store = PushBinding(context)
+    private val binding = store.identity().takeIf { it.server == app.config.apiBaseUrl && it.user == app.config.userId }?.binding
     private val token = java.util.UUID.randomUUID().toString()
     private val inbox = NotificationInbox()
     private val push = PushBinding(activity)
@@ -120,6 +123,20 @@ internal class AndroidNotifications(
         DeliveryChannel.entries.forEach { it.register(context, manager) }
         observer = app.scope.launch {
             launch { observeSensitiveChannels() }
+            if (Build.VERSION.SDK_INT >= 30 && binding != null) launch {
+                combine(app.repo.channels.synchronizedRows, app.repo.members.synchronizedRows) { channels, members ->
+                    if (channels == null || members == null) null else joinedConversations(channels, members, app.config.userId)
+                }.collect { joined ->
+                    if (joined == null) return@collect
+                    val changed = store.syncConversations(binding, joined)
+                    val affected = shown.values.filter { it.text("channel_id") in changed }
+                    for (row in affected) {
+                        if (row.text("channel_id") in joined) post(row, refreshSummary = false)
+                        else dismiss(row.text("id"), refreshSummary = false)
+                    }
+                    if (affected.isNotEmpty()) updateSummaries()
+                }
+            }
             app.repo.notifications.synchronizedRows.collectLatest(::update)
         }
         pictureAccessObserver = app.scope.launch {
@@ -197,7 +214,7 @@ internal class AndroidNotifications(
                 if (':' in id) continue // 着信とグループ概要は別に管理する。
                 val row = unread[id]
                 if (row == null) {
-                    if (newlySensitive == null) manager.cancel(tag, 0)
+                    if (newlySensitive == null) manager.dismissMessage(context, tag)
                     continue
                 }
                 if (newlySensitive != null && row.text("channel_id") !in newlySensitive) continue
@@ -284,7 +301,8 @@ internal class AndroidNotifications(
         val body = decrypted ?: notificationBody(row) { key, name -> app.t(key, "actor" to name) }
         val sensitive = isSensitive(row)
         val avatar = if (sensitive) null else avatars[notificationAvatar(row)]
-        val image = if (sensitive || suppressPicture) null else previewImage(row)
+        val conversation = binding?.let { store.conversation(ConversationTarget(it, row.text("channel_id"))) }
+        val image = if (conversation != null || sensitive || suppressPicture) null else previewImage(row)
         val pictureId = image?.text("id")?.takeIf {
             !app.attachmentLinks.isDenied(it) && pictureVersions[it] == app.attachmentLinks.accessVersion(it)
         }
@@ -294,9 +312,9 @@ internal class AndroidNotifications(
         val builder = messageNotification(context, "zoo.$channelId", row)
             .setContentText(error ?: body)
             .setStyle(when {
-                error != null -> Notification.BigTextStyle().bigText(error)
+                error != null && conversation == null -> Notification.BigTextStyle().bigText(error)
                 picture != null -> Notification.BigPictureStyle().bigPicture(picture).setSummaryText(body)
-                else -> notificationStyle(row, body, self, avatar)
+                else -> notificationStyle(row, error ?: body, self, avatar, conversation == ConversationKind.Group)
             })
             .setLargeIcon(avatar)
             .setGroup("zoo:${app.config.userId}:${notificationGroup(row)}")
@@ -342,6 +360,11 @@ internal class AndroidNotifications(
                 if (label.isCustomReaction()) app.scope.launch {
                     applyCachedReaction(context, app.config.apiBaseUrl, app.config.userId, tag, label, app)
                 }
+            }
+            if (conversation != null && kind != "reaction") {
+                val hidden = sensitive || app.isEncryptedChannel(row.text("channel_id")) ||
+                    row.nested("display_data").nested("channel").flag("encrypted")
+                builder.conversation(context, binding, row, avatar, hidden)
             }
             try {
                 manager.notify(tag, 0, builder.build())
@@ -494,7 +517,7 @@ internal class AndroidNotifications(
     }
 
     private fun dismiss(id: String, refreshSummary: Boolean = true) {
-        manager.cancel(notificationTag(app.repo.config.userId, id), 0)
+        manager.dismissMessage(context, notificationTag(app.repo.config.userId, id))
         shown.remove(id)
         postedPictures.remove(id)
         errors.remove(id)

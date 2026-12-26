@@ -1,0 +1,146 @@
+package zoo.android
+
+import android.app.Notification
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ShortcutManager
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.net.Uri
+import android.os.Build
+import androidx.annotation.RequiresApi
+import androidx.core.app.NotificationCompat
+import androidx.core.app.Person
+import androidx.core.content.LocusIdCompat
+import androidx.core.content.pm.ShortcutInfoCompat
+import androidx.core.content.pm.ShortcutManagerCompat
+import androidx.core.graphics.drawable.IconCompat
+import zoo.*
+import zoo.android.ui.ConversationBubbleDesign
+
+/** Stored with the login binding so a cold FCM delivery needs neither a login nor a new request. */
+internal enum class ConversationKind { Direct, Group, Channel, Hidden }
+
+internal fun joinedConversations(channels: List<Row>, members: List<Row>, user: String): Map<String, ConversationKind> {
+    val joined = members.filter { it.text("user_id") == user }.mapTo(hashSetOf()) { it.text("channel_id") }
+    return channels.filter { it.text("id") in joined }.associate { channel ->
+        val name = channel.text("channel_name")
+        channel.text("id") to when {
+            channel.flag("is_nsfw") || channel.flag("encrypted") || name.startsWith("edm:") -> ConversationKind.Hidden
+            name.startsWith("dm:group:", ignoreCase = true) -> ConversationKind.Group
+            channel.isDmChannel() -> ConversationKind.Direct
+            else -> ConversationKind.Channel
+        }
+    }
+}
+
+internal data class ConversationTarget(val binding: String, val channel: String) {
+    val id = "conversation:$binding:$channel"
+    fun navigation() = NavigationHistory("/channels/$channel", conversation = channel)
+    fun intent(context: Context) = Intent(context, BubbleActivity::class.java)
+        .setAction(Intent.ACTION_VIEW)
+        .setData(Uri.Builder().scheme("zoo-conversation").authority(binding).appendPath(channel).build())
+
+    companion object {
+        fun from(context: Context, intent: Intent): ConversationTarget? {
+            val uri = intent.data ?: return null
+            val target = ConversationTarget(uri.authority ?: return null, uri.pathSegments.singleOrNull() ?: return null)
+            if (!isCanonicalUuid(target.channel) || target.intent(context).data != uri) return null
+            return target.takeIf { PushBinding(context).conversation(target) != null }
+        }
+    }
+}
+
+@RequiresApi(30)
+private fun Context.adaptiveIcon(avatar: Bitmap?): IconCompat {
+    val size = ConversationBubbleDesign.adaptiveIconSizePx
+    val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(bitmap)
+    if (avatar == null) {
+        applicationInfo.loadIcon(packageManager).apply {
+            setBounds(0, 0, bitmap.width, bitmap.height)
+            draw(canvas)
+        }
+    } else canvas.drawBitmap(avatar, null, android.graphics.Rect(0, 0, bitmap.width, bitmap.height), null)
+    return IconCompat.createWithAdaptiveBitmap(bitmap)
+}
+
+/** Called inside PushBinding.lock, including delayed avatar updates. */
+internal fun Notification.Builder.conversation(
+    context: Context, binding: String?, row: Row, avatar: Bitmap?, hidden: Boolean,
+): Notification.Builder {
+    if (Build.VERSION.SDK_INT < 30 || binding == null || row.text("notification_type") == "reaction") return this
+    val target = ConversationTarget(binding, row.text("channel_id"))
+    val kind = PushBinding(context).conversation(target) ?: return this
+    return attachConversation(context, target, target.intent(context), row, kind, avatar, hidden)
+}
+
+@RequiresApi(30)
+internal fun Notification.Builder.attachConversation(
+    context: Context, target: ConversationTarget, intent: Intent, row: Row,
+    kind: ConversationKind, avatar: Bitmap?, hidden: Boolean,
+): Notification.Builder {
+    val redact = hidden || kind == ConversationKind.Hidden
+    val label = when {
+        redact -> "Zoo"
+        kind == ConversationKind.Group -> context.appText("dms.title")
+        kind == ConversationKind.Direct -> notificationActor(row)
+        else -> conversationName(row) ?: "Zoo"
+    }.take(120)
+    val icon = context.adaptiveIcon(avatar.takeIf { !redact && kind == ConversationKind.Direct })
+    val locus = LocusIdCompat(target.id)
+    val shortcut = ShortcutInfoCompat.Builder(context, target.id)
+        .setShortLabel(label).setIcon(icon).setIntent(intent)
+        .setPerson(Person.Builder().setName(label).setKey(target.id).setIcon(icon).build())
+        .setLongLived(true).setLocusId(locus).build()
+    // A launcher can refuse an update. Keep the ordinary notification usable in that case.
+    if (!runCatching { ShortcutManagerCompat.pushDynamicShortcut(context, shortcut) }.getOrDefault(false)) return this
+    val pending = PendingIntent.getActivity(context, 0, intent, PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+    val bubble = NotificationCompat.BubbleMetadata.Builder(pending, icon).setDesiredHeight(ConversationBubbleDesign.desiredHeightDp).build()
+    return setShortcutId(target.id).setLocusId(locus.toLocusId())
+        .setBubbleMetadata(NotificationCompat.BubbleMetadata.toPlatform(bubble))
+        .setAutoCancel(false)
+}
+
+internal fun removeConversations(context: Context, targets: List<ConversationTarget>) {
+    if (Build.VERSION.SDK_INT < 30 || targets.isEmpty()) return
+    val ids = targets.mapTo(hashSetOf()) { it.id }
+    val manager = context.getSystemService(NotificationManager::class.java)
+    manager.activeNotifications.filter { it.id == 0 && it.notification.shortcutId in ids }
+        .forEach { manager.cancel(it.tag, it.id) }
+    // Android keeps launcher pins even after removing a long-lived shortcut. Replace their labels first.
+    val pinned = context.getSystemService(ShortcutManager::class.java).pinnedShortcuts.map { it.id }.toSet()
+    val replacements = targets.filter { it.id in pinned }.map {
+        ShortcutInfoCompat.Builder(context, it.id).setShortLabel("Zoo").setIcon(context.adaptiveIcon(null))
+            .setIntent(Intent(context, MainActivity::class.java).setAction(Intent.ACTION_MAIN)).build()
+    }
+    if (replacements.isNotEmpty()) {
+        ShortcutManagerCompat.updateShortcuts(context, replacements)
+        ShortcutManagerCompat.disableShortcuts(context, replacements.map { it.id }, null)
+    }
+    ids.chunked(100).forEach {
+        ShortcutManagerCompat.removeDynamicShortcuts(context, it)
+        ShortcutManagerCompat.removeLongLivedShortcuts(context, it)
+    }
+}
+
+/** A candidate is not necessarily a bubble. Only System UI can set FLAG_BUBBLE. */
+internal fun NotificationManager.dismissMessage(context: Context, tag: String) {
+    if (Build.VERSION.SDK_INT >= 30) {
+        val current = activeNotifications.firstOrNull { it.tag == tag && it.id == 0 }?.notification ?: return
+        val bubble = current.bubbleMetadata
+        if (current.flags and Notification.FLAG_BUBBLE != 0 && bubble != null) {
+            if (bubble.isNotificationSuppressed && current.group == null) return
+            val metadata = Notification.BubbleMetadata.Builder(bubble.intent ?: return, bubble.icon ?: return)
+                .setDesiredHeight(bubble.desiredHeight).setSuppressNotification(true).build()
+            val quiet = Notification.Builder.recoverBuilder(context, current)
+                .setBubbleMetadata(metadata).setGroup(null).setOnlyAlertOnce(true).build()
+            quiet.extras.remove(PUSH_RENDER)
+            try { notify(tag, 0, quiet) } catch (_: SecurityException) { }
+            return
+        }
+    }
+    cancel(tag, 0)
+}

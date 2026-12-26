@@ -87,6 +87,16 @@
             android:showWhenLocked="true"
             android:turnScreenOn="true" />
         <activity
+            android:name="zoo.android.BubbleActivity"
+            android:exported="false"
+            android:allowEmbedded="true"
+            android:resizeableActivity="true"
+            android:documentLaunchMode="always"
+            android:excludeFromRecents="true"
+            android:taskAffinity="${applicationId}.conversation"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|uiMode"
+            android:windowSoftInputMode="adjustResize" />
+        <activity
             android:name="zoo.android.MainActivity"
             android:exported="true"
             android:launchMode="singleTop"
