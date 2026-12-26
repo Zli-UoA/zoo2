@@ -392,16 +392,29 @@ class ConversationScrollTest {
     fun deletedUnreadTargetDoesNotBlockPagingOrRefocusWhenAnotherPageArrives() {
         var loads = 0
         var screen by mutableStateOf(channel.copy(
-            historicalWindow = true, focusRequest = "unread:1", loadEarlierHistory = { loads++ },
+            historicalWindow = true, hideComposer = true, focusRequest = "unread:1", loadEarlierHistory = { loads++ },
         ))
         ui.setContent { AndroidScreens(screen, false, true, dispatch = {}) { _, _ -> } }
         val list = ui.onNodeWithTag("conversation-timeline")
         list.performScrollToIndex(0)
+        val reading = ui.onNodeWithTag("timeline-entry-e4")
+        reading.assertIsDisplayed()
         ui.runOnIdle {
             assertTrue(loads > 0)
             screen = screen.copy(focusMessage = "e35", loadEarlierHistory = null)
         }
-        ui.onNodeWithTag("timeline-entry-e1").assertIsDisplayed()
+        reading.assertIsDisplayed()
+    }
+
+    @Test
+    fun anEmptyUnreadWindowLoadsTheAdjacentPage() {
+        var screen by mutableStateOf(channel)
+        screen = channel.copy(
+            entries = emptyList(), historicalWindow = true, hideComposer = true, focusRequest = "unread:empty",
+            loadLaterHistory = { screen = screen.copy(entries = entries.take(3), loadLaterHistory = null) },
+        )
+        ui.setContent { AndroidScreens(screen, false, true, dispatch = {}) { _, _ -> } }
+        ui.onNodeWithTag("timeline-entry-e2").assertIsDisplayed()
     }
 
     @Test

@@ -1101,6 +1101,9 @@ fun ColumnScope.ConversationPage(
         screen.retrySync?.let { retry ->
             FeedLoadError(androidLabel("common.errors.network", "通信エラー"), colors, retry)
         }
+        // ページ取得の前後で引数内のラムダの有無が変わると、Compose が一覧のスクロール状態を作り直す。
+        val loadOlder = { dispatch(AndroidUiAction.LoadOlderMessages) }
+        val loadEarlier = screen.loadEarlierHistory ?: loadOlder.takeIf { screen.loadOlder }
         TimelineWithInput(screen.entries, screen.input, colors, dispatch, swipeReply = interaction.swipeReply, allowThreads = true, focusMessage = screen.focusMessage, focusRequest = screen.focusRequest, hideIdleHandle = true, historyReady = screen.historyReady, reducedMotion = interaction.reducedMotion,
             visitId = screen.visitId,
             unreadPositionPending = screen.unreadPositionPending,
@@ -1116,7 +1119,7 @@ fun ColumnScope.ConversationPage(
             headerMeasured = headerHeight > 0.dp,
             topContentPadding = if (hasStatusAboveHistory) 0.dp else headerHeight,
             headerOverlayHeight = if (hasStatusAboveHistory) 0.dp else visibleHeaderHeight,
-            loadEarlier = screen.loadEarlierHistory ?: if (screen.loadOlder) { { dispatch(AndroidUiAction.LoadOlderMessages) } } else null,
+            loadEarlier = loadEarlier,
             loadLater = screen.loadLaterHistory)
     }
 }
