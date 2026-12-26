@@ -79,7 +79,7 @@ internal suspend fun receivePushAction(
     val base = account.server ?: return
     if (!push.matches(binding, user)) return
     val manager = context.getSystemService(NotificationManager::class.java)
-    val tag = manager.messageTag(user, id)
+    val tag = manager.messageTag(user, id, includeHistory = true)
     fun current(): Notification? = manager.activeNotifications.firstOrNull { it.id == 0 && it.tag == tag }
         ?.notification?.takeIf { push.identity() == account && (it.extras.getString(PUSH_RENDER) == render ||
             it.extras.getString(PUSH_ACTION_RENDER) == render) }
@@ -90,19 +90,25 @@ internal suspend fun receivePushAction(
         }
         return
     }
-    val notice = current() ?: return
-    val channel = notice.extras.getString(READ_CHANNEL).orEmpty()
-    val target = notice.extras.getString(REPLY_TARGET)
+    val notice = manager.activeNotifications.firstOrNull { it.id == 0 && it.tag == tag }?.notification ?: return
+    val messages = notice.conversationMessages()
+    val index = messages.indexOfFirst { it.noticeId == id }
+    val source = if (notice.extras.getString(CONVERSATION_NOTICE, id) == id) notice.extras
+        else messages.getOrNull(index)?.extras ?: return
+    if (source.getString(PUSH_RENDER) != render && source.getString(PUSH_ACTION_RENDER) != render) return
+    val channel = source.getString(READ_CHANNEL).orEmpty()
+    val target = source.getString(REPLY_TARGET)
     val reply = when (action) {
         "read" -> null
         "reply" -> {
-            if (target == null || !isCanonicalUuid(target) || !isCanonicalUuid(channel)) return
+            if (source.getBoolean(PUSH_REPLIED) || target == null || !isCanonicalUuid(target) || !isCanonicalUuid(channel)) return
             RemoteInput.getResultsFromIntent(intent)?.getCharSequence("reply")?.toString()?.trim()
                 ?.takeIf { it.isNotEmpty() } ?: return
         }
         else -> return
     }
-    val readIds = if (reply == null) notice.conversationMessages().map { it.noticeId }
+    // A queued action belongs to the stack ending at the tapped post, not later arrivals.
+    val readIds = if (reply == null) messages.take(index + 1).map { it.noticeId }
         .filter(::isCanonicalUuid).ifEmpty { listOf(id) } else listOf(id)
     // A newer arrival can take over the tag while authentication is in flight.
     fun stillVisible() = reply != null || current() != null ||
@@ -149,7 +155,7 @@ internal suspend fun receivePushAction(
             check(row["encrypted"] == JsonPrimitive(false))
             errorKey = "common.writeError"
             check(!row.present("archive_at"))
-            val parent = if (notice.extras.getBoolean(PUSH_ROOT)) target else {
+            val parent = if (source.getBoolean(PUSH_ROOT)) target else {
                 val notification = obj("channel_id" to channel, "message_id" to target)
                 val cached = session?.repo?.cachedMessages(channel).orEmpty()
                 notificationReplyParent(notification, cached) ?: run {

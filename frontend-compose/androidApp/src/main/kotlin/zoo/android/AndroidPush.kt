@@ -42,10 +42,11 @@ internal fun PushBinding.deliveryTag(user: String, id: String, binding: String?,
     return notificationTag(user, id)
 }
 
-internal fun NotificationManager.messageTag(user: String, id: String): String =
+internal fun NotificationManager.messageTag(user: String, id: String, includeHistory: Boolean = false): String =
     activeNotifications.firstOrNull {
         it.id == 0 && it.tag?.startsWith("zoo:$user:conversation:") == true &&
-            it.notification.extras.getString(CONVERSATION_NOTICE) == id
+            (it.notification.extras.getString(CONVERSATION_NOTICE) == id ||
+                includeHistory && it.notification.conversationMessages().any { message -> message.noticeId == id })
     }?.tag ?: notificationTag(user, id)
 
 /** No account credentials or message bodies are persisted. A new login gets a new delivery binding. */

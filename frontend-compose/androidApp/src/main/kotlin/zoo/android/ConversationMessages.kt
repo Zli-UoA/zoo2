@@ -62,6 +62,8 @@ internal fun Notification.withUnread(
         val source = this@withUnread.extras
         putString(PUSH_ACTION_RENDER, source.getString(PUSH_ACTION_RENDER) ?: source.getString(PUSH_RENDER))
         putBoolean(PUSH_REPLIED, source.getBoolean(PUSH_REPLIED))
+        putString(REPLY_TARGET, source.getString(REPLY_TARGET))
+        putBoolean(PUSH_ROOT, source.getBoolean(PUSH_ROOT))
     }
     val messages = previous?.conversationMessages().orEmpty().associateByTo(linkedMapOf()) { it.noticeId }
     val fresh = messages.put(id, incoming) == null
@@ -123,7 +125,8 @@ private fun Notification.renderMessages(context: Context, messages: List<Message
     result.extras.copyReceipt(latest.extras)
     if (changed) {
         result.extras.remove(PUSH_RENDER)
-        result.extras.remove(REPLY_TARGET)
+        result.extras.putString(REPLY_TARGET, latest.extras.getString(REPLY_TARGET))
+        result.extras.putBoolean(PUSH_ROOT, latest.extras.getBoolean(PUSH_ROOT))
         result.extras.putString(PUSH_ACTION_RENDER, latest.extras.getString(PUSH_ACTION_RENDER))
         result.extras.putBoolean(PUSH_REPLIED, latest.extras.getBoolean(PUSH_REPLIED))
     }

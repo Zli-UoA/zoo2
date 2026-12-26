@@ -280,6 +280,47 @@ class AndroidPushTest {
         }
     }
 
+    @Test fun earlierBubbleActionsKeepTheirOwnTargetWhenANewerPostArrivesFirst() = runBlocking {
+        val push = PushBinding(context)
+        val binding = push.bind("https://zoo.example", user)
+        push.syncConversations(binding, mapOf(channel to ConversationKind.Direct))
+        val store = savedPushLogin(context, user)
+        for (reply in listOf(false, true)) {
+            manager.cancelAll()
+            val newer = UUID.randomUUID().toString()
+            showPushNotification(context, data(binding) + mapOf("channelId" to channel,
+                "isRoot" to "true", "canReply" to "true", "messageAt" to "1000"))
+            val action = manager.activeNotifications.single().notification.actions.single { (it.remoteInputs != null) == reply }
+            val intent = Intent(shadowOf(action.actionIntent).savedIntent)
+            if (reply) RemoteInput.addResultsToIntent(action.remoteInputs, intent,
+                Bundle().apply { putCharSequence("reply", "hello") })
+            showPushNotification(context, data(binding) + mapOf("tag" to "zoo-$newer",
+                "url" to "/channels/$channel?message=${UUID.randomUUID()}", "messageAt" to "2000"))
+            val paths = mutableListOf<String>()
+            receivePushAction(context, intent, store) {
+                MockEngine { request ->
+                    val path = request.url.encodedPath
+                    if (path.startsWith("/api/") && path != "/api/users/me") paths += path
+                    when (path) {
+                        "/.well-known/openid-configuration" -> respond("""{"issuer":"https://id.example","token_endpoint":"https://id.example/token"}""")
+                        "/token" -> respond("""{"access_token":"access","refresh_token":"rotated","expires_in":3600}""")
+                        "/api/users/me" -> respond("""{"id":"$user"}""")
+                        "/api/channels/$channel" -> respond("""{"id":"$channel","encrypted":false}""")
+                        "/api/messages" -> {
+                            assertContains(request.body.toByteArray().decodeToString(), """"parent_id":"$message"""")
+                            respond("{}")
+                        }
+                        "/api/notifications/$id/read" -> respond("{}")
+                        else -> fail(path)
+                    }
+                }
+            }
+            assertEquals((if (reply) listOf("/api/channels/$channel", "/api/messages") else emptyList()) +
+                "/api/notifications/$id/read", paths)
+            assertEquals(listOf(newer), manager.activeNotifications.single().notification.conversationMessages().map { it.noticeId })
+        }
+    }
+
     @Test fun coldBubbleReadOnlyClearsThePostsVisibleWhenTapped() = runBlocking<Unit> {
         val push = PushBinding(context)
         val binding = push.bind("https://zoo.example", user)
