@@ -634,6 +634,7 @@ class MainActivity : ConversationHostActivity() {
                     when (action) {
                         is AndroidUiAction.Navigate -> navigation.navigate(action.page.path())
                         is AndroidUiAction.OpenChannel -> navigation.navigate("/channels/${action.id.encodeURLParameter()}")
+                        is AndroidUiAction.OpenChannelThread -> navigation.openChannelThread(action.channelId, action.threadId)
                         AndroidUiAction.Back -> navigation.back()
                         is AndroidUiAction.TextChanged -> {
                             updateStartupDraft { it.copy(text = action.text) }
@@ -683,7 +684,7 @@ class MainActivity : ConversationHostActivity() {
                 error = restoreError,
                 homeScroll = homeScroll,
                 startupChannels = startupChannels,
-                unreadOnlyState = unreadOnlyChannels,
+                unreadOnlyState = unreadOnlyChannels, threadId = navigation.thread,
                 restoredImages = restoredImages,
                 retry = if (canRestore && !restoring) ({
                     if (!restoring) {

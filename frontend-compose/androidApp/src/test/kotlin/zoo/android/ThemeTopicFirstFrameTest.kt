@@ -45,18 +45,27 @@ class ThemeTopicFirstFrameTest {
         cache.write(shapeCacheKey(config, "channel_users"),
             """[{"channel_id":"c","user_id":"me"},{"channel_id":"read","user_id":"me"}]""")
         cache.write(channelReadPositionsCacheKey(config), """{"c":{"timestamp":1,"unread":true},"read":{"timestamp":2,"unread":false}}""")
-        DisplayCache(activity, account).write(joinedThreadsCacheKey,
+        val display = DisplayCache(activity, account)
+        display.write(joinedThreadsCacheKey,
             encodeJoinedThreads(listOf(JoinedThread("thread", "c", "", 17))))
         val startup = StartupChannels(activity, account)
         val tabs = NavigationTabs(hidden = (TopPage.entries - TopPage.Settings).toSet())
         var page by mutableStateOf(tabs.initial(false))
         val scroll = HomeScrollState()
+        val navigation = NavigationHistory("/")
         try {
             activity.setContent {
                 CompositionLocalProvider(LocalNavigationTabs provides tabs, LocalHomeVisible provides false) {
-                    SignInRoute(false, "ja", false, null, page, { page = it }, null, {},
+                    SignInRoute(false, "ja", false, null, page, { page = it }, navigation.channelId,
+                        { action ->
+                            when (action) {
+                                is AndroidUiAction.OpenChannelThread -> navigation.openChannelThread(action.channelId, action.threadId)
+                                AndroidUiAction.Back -> navigation.back()
+                                else -> Unit
+                            }
+                        },
                         InputState(), emptyList(), "", GlobalSearchType.entries.first(), emptyMap(), {},
-                        "", scroll, startup, null, {}, "", { _, _ -> })
+                        "", scroll, startup, null, {}, "", { _, _ -> }, threadId = navigation.thread)
                 }
             }
             ui.onNodeWithText("ホーム").assertDoesNotExist()
@@ -67,9 +76,14 @@ class ThemeTopicFirstFrameTest {
             ui.onNodeWithTag("channel-unread-only").performClick()
             ui.onNodeWithText("offline_read").assertDoesNotExist()
             ui.onNodeWithText("offline_team").assertIsDisplayed()
-            ui.onNodeWithText("17").assertIsDisplayed()
+            ui.onNodeWithText("17").performClick()
+            ui.onNodeWithText("オフラインです").assertIsDisplayed()
+            ui.onNodeWithText("offline_team").assertIsDisplayed()
+            ui.onNodeWithTag("channel-unread-only").assertDoesNotExist()
+            assertEquals("thread", linkedThread(navigation.current.path))
         } finally {
-            controller.pause().stop().destroy()
+            try { controller.pause().stop().destroy() }
+            finally { display.db.close(erase = false) }
         }
     }
 

@@ -95,6 +95,13 @@ internal class NavigationHistory(initialPath: String = "/home", val conversation
         return entry(path, state, entries.size).also { entries.add(it) }
     }
 
+    fun openChannelThread(channelId: String, threadId: String) {
+        if (conversation != null && channelId != conversation) return
+        thread = threadId
+        navigate(channelLinkDestination(ChannelLinkTarget(channelId), threadId,
+            kotlin.time.Clock.System.now().toEpochMilliseconds()))
+    }
+
     /** スレッドと投稿詳細はパスに含まれないので、リンクを開いた時点の表示を残す。 */
     fun openHashtag(id: String, overlay: String?, feed: List<ConnectedScreenState.FeedOrigin> = emptyList()) {
         if (id == channelId && thread == null && overlay == null) return

@@ -53,6 +53,7 @@ internal fun SignInRoute(
     restoreDiagnostics: String,
     connect: suspend (LoginConnection, (LoginStage) -> Unit) -> Unit,
     unreadOnlyState: MutableState<Boolean>? = null,
+    threadId: String? = null,
 ) {
     val startupAccount = startupChannels?.folders?.account
     val context = LocalContext.current
@@ -241,6 +242,7 @@ internal fun SignInRoute(
                         startupChannels, cachedNotifications.mentions, channelId, dispatch, draft, startupSends,
                         language = language, colors = colors, loadImage = loadCachedImage, cachedImage = cachedImage,
                         sessionActions = sessionActions, unreadOnlyState = unreadOnlyState,
+                        threadId = threadId, restoring = restoring,
                     )
                 }
             } else if (selectedPage == TopPage.Notifications) {
@@ -338,6 +340,8 @@ private fun ColumnScope.CachedChannels(
     cachedImage: (TimelineMedia) -> androidx.compose.ui.graphics.ImageBitmap?,
     sessionActions: (@Composable () -> Unit)?,
     unreadOnlyState: MutableState<Boolean>?,
+    threadId: String?,
+    restoring: Boolean,
 ) {
     val translate = LocalAndroidTranslation.current
     val account = startup?.folders?.account
@@ -357,6 +361,14 @@ private fun ColumnScope.CachedChannels(
         }
     } else {
         val selectedChannel = sections.asSequence().flatMap { it.channels.asSequence() }.firstOrNull { it.id == channelId }
+        if (threadId != null) {
+            OpeningConversationPage(
+                AndroidScreen.OpeningConversation("thread:$threadId",
+                    selectedChannel?.title ?: androidLabel("channels.title", "チャンネル"), restoring),
+                colors, back = { dispatch(AndroidUiAction.Back) },
+            )
+            return
+        }
         val row = selectedChannel?.let { selected -> saved?.channels?.firstOrNull { it.text("id") == selected.id } }
         val users = saved?.users.orEmpty()
         val initial = remember(channelId, selectedChannel) {

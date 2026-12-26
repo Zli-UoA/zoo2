@@ -933,13 +933,8 @@ private fun RenderAndroidScreen(
                     loadEarlier = screen.loadEarlierHistory ?: if (screen.loadOlder) { { dispatch(AndroidUiAction.LoadOlderMessages) } } else null,
                     loadLater = screen.loadLaterHistory)
             }
-            is AndroidScreen.OpeningConversation -> {
-                PageHeader(screen.title, colors, onBack = back)
-                Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                    LoadingStatus(screen.online, screen.failed, colors, screen.retry,
-                        screen.loadingDetail.takeIf { showLoadingDetail })
-                }
-            }
+            is AndroidScreen.OpeningConversation ->
+                OpeningConversationPage(screen, colors, back, showLoadingDetail)
             is AndroidScreen.PostLoading -> {
                 PageHeader(androidLabel("android.post.title", "投稿"), colors, onBack = back)
                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -1303,6 +1298,19 @@ fun HomePage(
                     action = { dispatch(AndroidUiAction.ComposePost) }, fill = colors.accent)
             }
         }
+    }
+}
+
+@Composable
+fun ColumnScope.OpeningConversationPage(
+    screen: AndroidScreen.OpeningConversation,
+    colors: AndroidColors,
+    back: () -> Unit,
+    showLoadingDetail: Boolean = false,
+) {
+    PageHeader(screen.title, colors, onBack = back)
+    Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+        LoadingStatus(screen.online, screen.failed, colors, screen.retry, screen.loadingDetail.takeIf { showLoadingDetail })
     }
 }
 

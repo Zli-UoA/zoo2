@@ -2292,9 +2292,7 @@ internal class ConnectedScreenState(
                 overlay = null
                 // スレッドだけを指定する（`message` を付けると、親の投稿日時までチャンネルの履歴をさかのぼって取得する）。
                 // 親と返信は、スレッドの表示の取得に任せる。
-                if (navigation.channelId == action.channelId) navigation.thread = action.threadId
-                navigation.navigate(channelLinkDestination(ChannelLinkTarget(action.channelId), action.threadId,
-                    kotlin.time.Clock.System.now().toEpochMilliseconds()))
+                navigation.openChannelThread(action.channelId, action.threadId)
             }
             AndroidUiAction.LoadMoreThreads -> app.scope.launch { joinedThreads.loadMore() }
             AndroidUiAction.RetryThreads -> app.scope.launch { joinedThreads.retry() }
