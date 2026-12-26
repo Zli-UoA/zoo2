@@ -21,6 +21,8 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import zoo.*
+import zoo.android.phone.INCOMING_NOTIFICATION
+import zoo.android.phone.dmNotificationTag
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
@@ -76,6 +78,21 @@ class AndroidNotificationsTest {
             "avatar_url" to if (avatar) "https://media.test/alice.png" else ""),
             "channel" to obj("channel_name" to channel), "message" to obj("content" to "body-$id")),
     )
+
+    @Test fun readCleanupLeavesTheIncomingCallRinging() = runTest {
+        val f = Fixture(backgroundScope)
+        try {
+            val call = dmNotificationTag("me", "invite")
+            val notice = Notification.Builder(f.activity, "zoo.mentions")
+                .setSmallIcon(works.zli.zoo.R.drawable.ic_notification).build()
+            f.manager.notify(call, INCOMING_NOTIFICATION, notice)
+            f.manager.notify(notificationTag("me", "read"), 0, notice)
+
+            f.notifications.update(emptyList())
+
+            assertEquals(call to INCOMING_NOTIFICATION, f.rows().single().let { it.tag to it.id })
+        } finally { f.close() }
+    }
 
     @Test fun visibleSessionUsesADurableAccountBoundNotificationDestination() = runTest {
         val f = Fixture(backgroundScope)

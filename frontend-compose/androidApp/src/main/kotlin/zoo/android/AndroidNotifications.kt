@@ -87,8 +87,13 @@ internal class AndroidNotifications(
         if (closed || rows == null) return
         val unread = rows.filterNot { it.flag("is_read") }.associateBy { it.text("id") }
         val prefix = "zoo:${app.repo.config.userId}:"
-        manager.activeNotifications.filter { it.tag?.startsWith(prefix) == true && it.tag?.startsWith("${prefix}group:") != true && it.tag?.removePrefix(prefix) !in unread }
-            .forEach { manager.cancel(it.tag, it.id) }
+        for (notice in manager.activeNotifications) {
+            val tag = notice.tag ?: continue
+            if (notice.id != 0 || !tag.startsWith(prefix)) continue
+            val id = tag.removePrefix(prefix)
+            // 通常通知の ID は単独。call:招待ID や group:種別:チャンネル は別に管理する。
+            if (':' !in id && id !in unread) manager.cancel(tag, 0)
+        }
         shown.keys.toList().filter { it !in unread }.forEach { dismiss(it, refreshSummary = false) }
         unread.forEach { (id, row) ->
             if (id in shown) {
