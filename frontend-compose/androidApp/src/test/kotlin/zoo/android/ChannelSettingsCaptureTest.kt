@@ -121,14 +121,27 @@ class ChannelSettingsCaptureTest {
                 panelAction("設定と詳細").performClick()
                 assertEquals("channel-settings", fixture.state.overlay)
                 ui.onNode(panel).assertDoesNotExist()
-                ui.onNodeWithText("概要").assertIsDisplayed()
+                ui.onNodeWithText("チャンネルの管理").assertIsDisplayed()
+                val groups = fixture.settings().groups
+                val expected = buildList {
+                    if (access == Access.Manager) add(listOf("rename", "members", "add-member"))
+                    else add(listOf("members"))
+                    if (access != Access.Archived) add(listOf("channel-notification-settings", "pin"))
+                    add(if (access == Access.Archived) listOf("visibility", "archived", "topic", "description")
+                        else listOf("visibility", "topic", "description"))
+                    add(when (access) {
+                        Access.Manager -> listOf("leave", "archive")
+                        Access.Member -> listOf("leave")
+                        Access.Archived -> listOf("unarchive")
+                    })
+                }
+                assertEquals(expected, groups.map { group -> group.entries.map { it.id } })
                 ui.onNodeWithText("メンバー一覧").assertIsDisplayed()
                 capture(fixture.activity, "channel-settings-${access.name.lowercase()}-${theme(dark)}")
 
                 val entries = fixture.settings().groups.flatMap { it.entries }.associateBy { it.id }
                 assertEquals(access == Access.Manager, "rename" in entries)
                 assertEquals(access == Access.Manager, "add-member" in entries)
-                assertEquals(access != Access.Archived, "notification:mentions" in entries)
                 assertEquals(access != Access.Archived, "pin" in entries)
                 assertEquals(access != Access.Archived, "leave" in entries)
                 assertEquals(access == Access.Manager, "archive" in entries)
@@ -137,10 +150,6 @@ class ChannelSettingsCaptureTest {
                     assertTrue(assertIs<SettingsEntry.Confirmation>(entries["archive"]).destructive)
                     ui.onNodeWithText("アーカイブ").performScrollTo().assertIsDisplayed()
                     capture(fixture.activity, "channel-settings-manager-actions-${theme(dark)}")
-                }
-                if (access == Access.Member) {
-                    ui.onNodeWithText("退出").performScrollTo()
-                    capture(fixture.activity, "channel-settings-member-actions-${theme(dark)}")
                 }
                 if (access == Access.Archived) assertFalse(assertIs<SettingsEntry.Confirmation>(entries["unarchive"]).destructive)
                 val reference = ui.onNodeWithText("メンバー一覧").getUnclippedBoundsInRoot()
@@ -166,6 +175,26 @@ class ChannelSettingsCaptureTest {
                         assertEquals(if (archived) "unarchive" else "archive", fixture.state.overlay)
                         fixture.state.overlay = "channel-settings"
                     }
+                }
+                if (access != Access.Archived) {
+                    checkRow("通知")
+                    ui.onNodeWithText("すべての投稿").assertIsDisplayed()
+                    assertEquals("channel-notification-settings", fixture.state.overlay)
+                    ui.onNodeWithContentDescription("戻る").performClick()
+                    assertEquals("channel-settings", fixture.state.overlay)
+                }
+                if (access == Access.Manager) {
+                    checkRow("チャンネル情報の編集")
+                    ui.runOnIdle {
+                        assertEquals("rename", fixture.state.overlay)
+                        fixture.state.overlay = "channel-settings"
+                    }
+                }
+                checkRow("メンバー一覧")
+                ui.runOnIdle {
+                    assertEquals("members", fixture.state.overlay)
+                    assertEquals("channel-settings", fixture.state.memberReturnOverlay)
+                    fixture.state.overlay = fixture.state.memberReturnOverlay
                 }
                 ui.onNodeWithContentDescription("戻る").performClick()
                 header().assertIsDisplayed()
@@ -231,10 +260,11 @@ class ChannelSettingsCaptureTest {
             "archive_at" to if (access == Access.Archived) "2026-01-01T00:00:00Z" else null,
         )
         val count = "8 人"
+        private val notificationsOnly get() = state.overlay in setOf("channel-notifications", "channel-notification-settings")
         fun settings() = AndroidScreen.ChannelSettings(channel.text("channel_name"),
             state.channelSettings(channel, true, false, "mentions", emptyList(), emptyMap(), count,
-                notificationsOnly = state.overlay == "channel-notifications"),
-            channel.text("id"), notificationsOnly = state.overlay == "channel-notifications")
+                notificationsOnly = notificationsOnly),
+            channel.text("id"), notificationsOnly = notificationsOnly)
         fun conversation() = AndroidScreen.Conversation(channel.text("id"), channel.text("channel_name"), channel.text("description"),
             messages,
             InputState(), canCall = !channel.present("archive_at"),
@@ -262,13 +292,13 @@ class ChannelSettingsCaptureTest {
             activity.setContent {
                 SessionTranslation(session) {
                     val screen = when (state.overlay) {
-                        "channel-settings", "channel-notifications", "archive", "unarchive" -> fixture.settings()
+                        "channel-settings", "channel-notifications", "channel-notification-settings", "archive", "unarchive" -> fixture.settings()
                         "members" -> AndroidScreen.Directory("メンバー", "", emptyList())
                         else -> fixture.conversation()
                     }
                     key(fixture.access, fixture.dark) {
                         AndroidScreens(screen, fixture.dark, true, language = "ja", dispatch = { action ->
-                            if (action == AndroidUiAction.Back) state.overlay = null
+                            if (action == AndroidUiAction.Back) state.overlay = settingsParent(state.overlay)
                             else state.dispatch(action, screen, fixture.channel, emptyList(), null, null) {}
                         }) { _, _ -> }
                     }

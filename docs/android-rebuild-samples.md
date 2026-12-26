@@ -35,15 +35,14 @@
 
 ## チャンネルメニューと設定
 
-会話のヘッダーを一度押して表示したメニューと、そこから開いた設定。管理可能な状態では、画面上部でチャンネルの概要・メンバー・通知を確認でき、下へ進むと表示設定・管理・確認付きの退出とアーカイブがある。
+会話のヘッダーを一度押して表示したメニューと、そこから開いた設定。管理できる人は先頭からチャンネル情報の編集、メンバー一覧、メンバー追加へ進める。自分の通知とピン留め、読み取り専用の概要を続け、退出やアーカイブは確認が必要な操作として末尾にまとめた。
 
 | 状態 | ライト | ダーク |
 | --- | --- | --- |
 | チャンネルメニュー | [ライト](images/android-design/channel-settings/channel-quick-panel-light.png) | [ダーク](images/android-design/channel-settings/channel-quick-panel-dark.png) |
 | 設定・管理可能 | [ライト](images/android-design/channel-settings/channel-settings-manager-light.png) | [ダーク](images/android-design/channel-settings/channel-settings-manager-dark.png) |
-| 設定・管理操作と退出 | [ライト](images/android-design/channel-settings/channel-settings-manager-actions-light.png) | [ダーク](images/android-design/channel-settings/channel-settings-manager-actions-dark.png) |
+| 設定・退出とアーカイブ | [ライト](images/android-design/channel-settings/channel-settings-manager-actions-light.png) | [ダーク](images/android-design/channel-settings/channel-settings-manager-actions-dark.png) |
 | 設定・一般メンバー | [ライト](images/android-design/channel-settings/channel-settings-member-light.png) | [ダーク](images/android-design/channel-settings/channel-settings-member-dark.png) |
-| 設定・一般メンバーの退出 | [ライト](images/android-design/channel-settings/channel-settings-member-actions-light.png) | [ダーク](images/android-design/channel-settings/channel-settings-member-actions-dark.png) |
 | 設定・アーカイブ済み | [ライト](images/android-design/channel-settings/channel-settings-archived-light.png) | [ダーク](images/android-design/channel-settings/channel-settings-archived-dark.png) |
 
 `frontend-compose` で次を実行すると、`androidApp/build/reports/ui/` に上記の PNG と、320dp・文字倍率180%および600dpの確認用 PNG が生成される。

@@ -405,19 +405,31 @@ class AndroidSamplesTest {
             filters = searchFilterChoices,
         ))
         val channelSettings = AndroidScreen.ChannelSettings("開発", listOf(
-            SettingsGroup("チャンネル", listOf(
-                SettingsEntry.Information("description", "Zoo の開発と通話のテストについて相談するチャンネルです。"),
-                SettingsEntry.Destination("members", "メンバー"),
-                SettingsEntry.Destination("add-member", "メンバーを追加"),
-                SettingsEntry.Destination("rename", "名前と説明を編集"),
-                SettingsEntry.Destination("archive", "アーカイブ"),
+            SettingsGroup("チャンネルの管理", listOf(
+                SettingsEntry.Destination("rename", "チャンネル情報の編集", categoryIcon = UiIcon.Create),
+                SettingsEntry.Destination("members", "メンバー一覧", "8 人", UiIcon.Groups),
+                SettingsEntry.Destination("add-member", "メンバーを追加", categoryIcon = UiIcon.UserAdd),
             )),
-            SettingsGroup("通知", listOf(
+            SettingsGroup("自分の設定", listOf(
+                SettingsEntry.Destination("channel-notification-settings", "通知", "メンション", UiIcon.Bell),
+                SettingsEntry.Destination("pin", "ピン留め", categoryIcon = UiIcon.Pin),
+            )),
+            SettingsGroup("概要", listOf(
+                SettingsEntry.Information("visibility", "公開チャンネル"),
+                SettingsEntry.Information("description", "説明", "Zoo の開発と通話のテストについて相談するチャンネルです。"),
+            )),
+            SettingsGroup("確認が必要な操作", listOf(
+                SettingsEntry.Confirmation("leave", "退出"),
+                SettingsEntry.Confirmation("archive", "アーカイブ", UiIcon.Archive),
+            )),
+        ))
+        val channelNotifications = AndroidScreen.ChannelSettings("開発", listOf(
+            SettingsGroup("", listOf(
                 SettingsEntry.Choice("notification:all", "すべての投稿", false, "通常のチャンネル投稿も届きます"),
                 SettingsEntry.Choice("notification:mentions", "メンション", true, "自分への返信やリアクションも届きます"),
                 SettingsEntry.Choice("notification:mute", "メンション以外を通知しない", false, "自分への明示的なメンションだけ届きます"),
             )),
-        ))
+        ), notificationsOnly = true)
         val gallery = galleryMap()
         val cases = listOf(
             "quote-renote" to AndroidScreen.NewPost(InputState("当日が楽しみです。"), emptyList(), false, "unlisted",
@@ -584,6 +596,8 @@ class AndroidSamplesTest {
                     if (action == AndroidUiAction.UseInputTool(InputTool.Emoji)) emojiPicker = true
                     if (action == AndroidUiAction.OpenChannelSettings("dev")) {
                         screen = channelSettings
+                    } else if (action == AndroidUiAction.OpenSetting("channel-notification-settings")) {
+                        screen = channelNotifications
                     }
                 }, language = "ja", remoteAudioLevel = { .4f }, loadNotificationAvatar = { if (it == "fixture-emoji") reactionEmoji else avatar }) { item, modifier ->
                     if (item.id == "poster") androidx.compose.foundation.Image(gallery, item.label, modifier)
@@ -981,6 +995,7 @@ class AndroidSamplesTest {
         }
         ui.onNodeWithText("開発").assertHasClickAction().performClick()
         ui.onNodeWithText("設定と詳細").assertIsDisplayed().performClick()
+        ui.onNode(hasText("通知") and hasText("メンション")).performClick()
         for (label in listOf("すべての投稿", "メンション", "メンション以外を通知しない")) {
             ui.onNodeWithText(label).assertIsDisplayed()
         }

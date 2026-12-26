@@ -2032,10 +2032,37 @@ internal class ConnectedScreenState(
         val dm = channel.isDmChannel()
         val manages = !dm && canManage(channel, app.config.userId, app.canAdminister)
         // 通知設定は既存の Shape から表示する。初回の同期前は選択を出さない。
-        val notificationEntries = if (member && !archived) channelNotificationEntries(notificationLevel) else emptyList()
-        if (notificationsOnly) return listOf(SettingsGroup("", notificationEntries)).filter { it.entries.isNotEmpty() }
+        if (notificationsOnly) {
+            return if (member && !archived) listOf(SettingsGroup("", channelNotificationEntries(notificationLevel)))
+            else emptyList()
+        }
 
         return listOf(
+            SettingsGroup(app.t("moderation.manageChannel"), buildList {
+                if (manages && !archived) {
+                    add(SettingsEntry.Destination("rename", app.t("android.channel.editInformation"),
+                        categoryIcon = UiIcon.Create))
+                }
+                add(SettingsEntry.Destination("members", app.t("android.channel.viewMembers"), memberCount, UiIcon.Groups))
+                if (canEditMembers(channel)) {
+                    add(SettingsEntry.Destination("add-member", app.t("members.addLabel"), categoryIcon = UiIcon.UserAdd))
+                }
+                if (!dm && !archived && !member && !channel.flag("is_private")) {
+                    add(SettingsEntry.Destination("join", app.t("members.join")))
+                }
+                // 送信前に保存した履歴は平文を防ぐ。応答を失ったときは同じ ID で再試行できる。
+                if (member && canEncryptDm(channel, members, users)) {
+                    add(SettingsEntry.Destination("encrypt-dm", app.t("e2ee.convert.actionDm"),
+                        categoryIcon = UiIcon.ChannelLockKeyhole))
+                }
+            }),
+            SettingsGroup(app.t("android.channel.personalSettings"), buildList {
+                if (member && !archived) {
+                    add(SettingsEntry.Destination("channel-notification-settings", app.t("notifications.title"),
+                        notificationLevelLabel(notificationLevel), UiIcon.Bell))
+                }
+                channelPin(channel, member)?.let { add(it.copy(categoryIcon = UiIcon.Pin)) }
+            }),
             SettingsGroup(app.t("android.channel.overview"), buildList {
                 val (_, visibility) = channelVisibility(channel, encrypted)
                 add(SettingsEntry.Information("visibility", visibility))
@@ -2047,31 +2074,7 @@ internal class ConnectedScreenState(
                     add(SettingsEntry.Information("description", app.t("android.channelEditor.description"), it))
                 }
             }),
-            SettingsGroup(app.t("members.title"), buildList {
-                add(SettingsEntry.Destination("members", app.t("android.channel.viewMembers"), memberCount, UiIcon.Groups))
-                if (canEditMembers(channel)) {
-                    add(SettingsEntry.Destination("add-member", app.t("members.addLabel"), categoryIcon = UiIcon.UserAdd))
-                }
-                if (!dm && !archived && !member && !channel.flag("is_private")) {
-                    add(SettingsEntry.Destination("join", app.t("members.join")))
-                }
-            }),
-            SettingsGroup(app.t("notifications.title"), notificationEntries),
-            SettingsGroup(app.t("android.channel.personalDisplay"), listOfNotNull(
-                channelPin(channel, member)?.copy(categoryIcon = UiIcon.Pin),
-            )),
-            SettingsGroup(app.t("moderation.manageChannel"), buildList {
-                if (manages && !archived) {
-                    add(SettingsEntry.Destination("rename", app.t("android.channel.editNameDescription"),
-                        categoryIcon = UiIcon.Create))
-                }
-                // 送信前に保存した履歴は平文を防ぐ。応答を失ったときは同じ ID で再試行できる。
-                if (member && canEncryptDm(channel, members, users)) {
-                    add(SettingsEntry.Destination("encrypt-dm", app.t("e2ee.convert.actionDm"),
-                        categoryIcon = UiIcon.ChannelLockKeyhole))
-                }
-            }),
-            SettingsGroup(app.t("android.channel.membershipAndArchive"), buildList {
+            SettingsGroup(app.t("android.channel.confirmActions"), buildList {
                 if (!dm && !archived && member) {
                     add(SettingsEntry.Confirmation("leave", app.t("members.leave")))
                 }

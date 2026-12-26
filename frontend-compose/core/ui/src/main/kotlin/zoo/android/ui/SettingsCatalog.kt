@@ -20,6 +20,7 @@ enum class AdminPage(val id: String, val label: String) {
 }
 
 fun settingsParent(id: String?): String? = when (id) {
+    "channel-notification-settings" -> "channel-settings"
     "public-profile" -> "account"
     "theme", "language", "navigation-tabs", "search-engine" -> "display"
     "call-audio", "sip" -> "call"

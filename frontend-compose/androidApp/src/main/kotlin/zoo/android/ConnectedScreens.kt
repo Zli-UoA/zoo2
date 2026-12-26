@@ -1163,8 +1163,8 @@ internal fun ConnectedScreens(
             sensitive = state.channelSensitive,
             encrypted = state.channelEncrypted.takeIf { state.overlay == "create" && state.channelPrivate },
         )
-        state.overlay in setOf("channel-settings", "channel-notifications", "archive", "unarchive") && channel != null -> {
-            val notificationsOnly = state.overlay == "channel-notifications"
+        state.overlay in setOf("channel-settings", "channel-notifications", "channel-notification-settings", "archive", "unarchive") && channel != null -> {
+            val notificationsOnly = state.overlay in setOf("channel-notifications", "channel-notification-settings")
             AndroidScreen.ChannelSettings(conversationTitle,
                 state.channelSettings(channel, member, encrypted, notificationLevel, channelMembers, usersById,
                     memberCount, notificationsOnly),
