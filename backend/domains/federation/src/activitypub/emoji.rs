@@ -1006,24 +1006,105 @@ fn note_content(note: &Value) -> Result<String, AppError> {
 }
 }
 
+// Keep only text and the context needed by the clients' MFM mention parsers.
+// Tokenize before decoding entities so escaped markup never becomes a tag.
+#[derive(Default)]
+struct HtmlText {
+    text: String,
+    anchor: Option<(usize, String)>,
+    code_depth: usize,
+}
+
+struct HtmlSink(std::cell::RefCell<HtmlText>);
+
+impl html5ever::tokenizer::TokenSink for HtmlSink {
+    type Handle = ();
+
+    fn process_token(
+        &self,
+        token: html5ever::tokenizer::Token,
+        _: u64,
+    ) -> html5ever::tokenizer::TokenSinkResult<()> {
+        use html5ever::tokenizer::{CharacterTokens, EndTag, StartTag, TagToken, TokenSinkResult};
+        let mut out = self.0.borrow_mut();
+        match token {
+            CharacterTokens(value) => out.text.push_str(&value),
+            TagToken(tag) => {
+                let attr = |name: &str| {
+                    tag.attrs
+                        .iter()
+                        .find(|a| a.name.local.as_ref() == name)
+                        .map(|a| a.value.as_ref())
+                };
+                match (tag.kind, tag.name.as_ref()) {
+                    (StartTag, "br") | (EndTag, "p") => out.text.push('\n'),
+                    (StartTag, "img") => out.text.push_str(attr("alt").unwrap_or_default()),
+                    (StartTag, "code" | "pre") => {
+                        if out.code_depth == 0 {
+                            out.text.push('`');
+                        }
+                        out.code_depth += 1;
+                    }
+                    (EndTag, "code" | "pre") if out.code_depth > 0 => {
+                        out.code_depth -= 1;
+                        if out.code_depth == 0 {
+                            out.text.push('`');
+                        }
+                    }
+                    (StartTag, "a") if out.code_depth == 0 => {
+                        out.anchor = attr("href")
+                            .filter(|v| https(v))
+                            .and_then(|v| reqwest::Url::parse(v).ok())
+                            .and_then(|url| {
+                                url.domain().map(|host| (out.text.len(), host.to_owned()))
+                            });
+                    }
+                    (EndTag, "a") => {
+                        if let Some((start, host)) = out.anchor.take()
+                            && let Some(name) = out.text[start..].strip_prefix('@')
+                            && !name.is_empty()
+                            && name
+                                .bytes()
+                                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+                        {
+                            out.text.push('@');
+                            out.text.push_str(&host);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+        TokenSinkResult::Continue
+    }
+}
+
 testable! {
 fn plain_content(raw: &str) -> String {
-    let alt = regex::Regex::new(r#"(?is)<img\b[^>]*\balt=["']([^"']*)["'][^>]*>"#)
-        .unwrap()
-        .replace_all(raw, "$1");
-    let lines = regex::Regex::new("(?i)<br\\s*/?>|</p>")
-        .unwrap()
-        .replace_all(&alt, "\n");
-    let plain = regex::Regex::new("<[^>]*>")
-        .unwrap()
-        .replace_all(&lines, "");
-    html_escape::decode_html_entities(&plain).into_owned()
+    use html5ever::tokenizer::{BufferQueue, Tokenizer};
+    let input = BufferQueue::default();
+    input.push_back(raw.into());
+    let tokenizer = Tokenizer::new(HtmlSink(Default::default()), Default::default());
+    let _ = tokenizer.feed(&input);
+    tokenizer.end();
+    tokenizer.sink.0.into_inner().text
 }
 }
 
 #[cfg(test)]
 mod avatar_tests {
     use super::*;
+    #[test]
+    fn html_mentions_keep_their_explicit_host_and_code_context() {
+        let html = r#"<code>@alice</code> <a href="https://other.example/@alice">@<span>alice</span></a> @bob"#;
+        assert_eq!(plain_content(html), "`@alice` @alice@other.example @bob");
+        assert_eq!(
+            plain_content(r#"<a href="javascript:alert(1)">@alice</a>"#),
+            "@alice"
+        );
+    }
+
     #[test]
     fn actor_emoji_link_uses_the_same_proxy_as_a_string_url() {
         let url = "https://cdn.peer.example/cat.png";
