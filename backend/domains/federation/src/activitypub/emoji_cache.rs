@@ -12,6 +12,7 @@ pub struct Image {
     pub mime: String,
     pub bytes: Vec<u8>,
     pub blurhash: Option<String>,
+    pub resolved_url: Option<String>,
 }
 #[derive(Clone, Copy)]
 enum Failure {
@@ -221,6 +222,7 @@ mod tests {
                 mime: "image/png".into(),
                 bytes: vec![0],
                 blurhash: None,
+                resolved_url: None,
             }),
             now,
         );
@@ -264,6 +266,7 @@ mod tests {
                     mime: "image/png".into(),
                     bytes: vec![0; 2 * 1024 * 1024],
                     blurhash: None,
+                    resolved_url: None,
                 }),
                 now,
             );
@@ -289,6 +292,7 @@ mod tests {
                     mime: "image/png".into(),
                     bytes: vec![7],
                     blurhash: None,
+                    resolved_url: None,
                 })
             })
         }))
@@ -309,6 +313,7 @@ mod tests {
                         mime: "image/png".into(),
                         bytes: vec![7],
                         blurhash: None,
+                        resolved_url: None,
                     })
                 }
             })
@@ -336,6 +341,7 @@ mod tests {
                 mime: "image/png".into(),
                 bytes: vec![7],
                 blurhash: None,
+                resolved_url: None,
             })
         })
         .await

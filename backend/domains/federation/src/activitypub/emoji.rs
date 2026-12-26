@@ -642,8 +642,7 @@ pub(super) async fn received_reaction(
 
 testable! {
 fn as_tag(value: &Value) -> Value {
-    let url = value["url"].as_str().map(|url| url.strip_suffix("#misskey-local").unwrap_or(url));
-    json!({"id":value["id"],"type":"Emoji","name":value["name"],"icon":{"type":"Image","url":url,"width":value["width"],"height":value["height"]}})
+    json!({"id":value["id"],"type":"Emoji","name":value["name"],"icon":{"type":"Image","url":value["url"],"width":value["width"],"height":value["height"]}})
 }
 }
 #[derive(Deserialize)]
@@ -824,7 +823,7 @@ async fn load_image(
     media: bool,
     misskey_local: bool,
 ) -> Result<emoji_cache::Image, AppError> {
-    let (mime, bytes) = if ports.bridge_enabled() {
+    let (mime, bytes, resolved_url) = if ports.bridge_enabled() {
         let response = ports
             .bridge_call(BridgeCommand::Image {
                 url: url.to_string(),
@@ -835,11 +834,35 @@ async fn load_image(
         if misskey_local && response.status() == reqwest::StatusCode::NOT_FOUND {
             return Err(AppError::NotFound("Misskey emoji unavailable".into()));
         }
-        read_image_bytes(response, media).await?
+        let resolved = response
+            .headers()
+            .get(RESOLVED_IMAGE_HEADER)
+            .and_then(|v| v.to_str().ok())
+            .filter(|url| misskey_local && https(url))
+            .map(str::to_owned);
+        let (mime, bytes) = read_image_bytes(response, media).await?;
+        (mime, bytes, resolved)
     } else {
         download_image(ports, url, media, misskey_local).await?
     };
-    decode_image(ports, mime, bytes, media, false).await
+    let mut image = decode_image(ports, mime, bytes, media, false).await?;
+    image.resolved_url = resolved_url;
+    Ok(image)
+}
+
+// Only the private bridge exchanges this header. The public handler sends
+// just the image and its existing response headers.
+pub const RESOLVED_IMAGE_HEADER: &str = "x-zoo-resolved-emoji";
+
+pub(super) async fn forwarded_image_url(
+    ports: &dyn Ports,
+    url: reqwest::Url,
+) -> Result<String, AppError> {
+    let key = format!("emoji:{}", misskey_image_id(&url));
+    emoji_cache::get(&key, None, || load_image(ports, url, false, true))
+        .await?
+        .resolved_url
+        .ok_or_else(|| AppError::BadGateway("Missing resolved emoji URL".into()))
 }
 
 // Ordinary external images are hashed from a URL alone. The NUL separator
@@ -900,12 +923,13 @@ pub async fn download_image(
     url: reqwest::Url,
     media: bool,
     misskey_local: bool,
-) -> Result<(String, Vec<u8>), AppError> {
+) -> Result<(String, Vec<u8>, Option<String>), AppError> {
     let url = if !media && misskey_local {
         resolve_misskey_image(ports, &url).await?
     } else {
         url
     };
+    let resolved = (misskey_local && !media).then(|| url.to_string());
     let response = ports
         .safe_client(&url)
         .await?
@@ -918,7 +942,7 @@ pub async fn download_image(
         Err(AppError::UnsupportedImage(_)) if misskey_local => {
             Err(AppError::NotFound("Misskey emoji unavailable".into()))
         }
-        result => result,
+        result => result.map(|(mime, bytes)| (mime, bytes, resolved)),
     }
 }
 
@@ -927,7 +951,7 @@ async fn load_worker_image(
     url: reqwest::Url,
 ) -> Result<emoji_cache::Image, emoji_cache::FetchError> {
     use emoji_cache::FetchError;
-    let (mime, bytes) = tokio::time::timeout(
+    let (mime, bytes, _) = tokio::time::timeout(
         Duration::from_secs(5),
         download_image(ports, url, true, false),
     )
@@ -1026,6 +1050,7 @@ async fn decode_image(
         mime,
         bytes: data,
         blurhash,
+        resolved_url: None,
     })
 }
 }

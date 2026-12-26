@@ -160,7 +160,16 @@ async fn execute(db: &toasty::Db, command: Command) -> Result<Response, AppError
         } => {
             let url = reqwest::Url::parse(&url).map_err(|_| unavailable())?;
             match emoji::download_image(&WORKER, url, media, misskey_local).await {
-                Ok((mime, bytes)) => ([(header::CONTENT_TYPE, mime)], bytes).into_response(),
+                Ok((mime, bytes, resolved)) => {
+                    let mut response = ([(header::CONTENT_TYPE, mime)], bytes).into_response();
+                    if let Some(url) = resolved {
+                        response.headers_mut().insert(
+                            emoji::RESOLVED_IMAGE_HEADER,
+                            url.parse().map_err(|_| unavailable())?,
+                        );
+                    }
+                    response
+                }
                 Err(citadel_federation::Error::NotFound(_)) if misskey_local => {
                     StatusCode::NOT_FOUND.into_response()
                 }
