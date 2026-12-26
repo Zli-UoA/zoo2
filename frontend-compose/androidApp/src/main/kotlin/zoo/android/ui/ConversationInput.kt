@@ -114,15 +114,15 @@ private val mentionSearchDispatcher = Dispatchers.Default.limitedParallelism(1)
 @Composable
 private fun mentionOptions(state: InputState): List<zoo.CompletionOption> {
     val candidates = state.mentionCandidates ?: return emptyList()
-    if (state.selection?.collapsed == false || '@' !in state.text) return emptyList()
-    // 入力が変わった時点で古い候補を外し、待機中の古い検索もキャンセルする。
-    return key(candidates, state.text, state.selection) {
-        val options by produceState(emptyList<zoo.CompletionOption>()) {
+    val range = remember(state.text, state.selection) { state.mentionRange() } ?: return emptyList()
+    // 参加者が変わったら候補を破棄する。検索中は直前の最大 8 件から今の入力に合う候補を選べるようにする。
+    return key(candidates) {
+        val options by produceState(emptyList<zoo.CompletionOption>(), range.query) {
             value = withContext(mentionSearchDispatcher) {
-                zoo.completionOptions(state.mentionRange(), candidates.users, candidates.memberIds)
+                zoo.completionOptions(range, candidates.users, candidates.memberIds)
             }
         }
-        options
+        remember(options, range.query) { zoo.filterMentionOptions(options, range.query) }
     }
 }
 
