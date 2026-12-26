@@ -44,6 +44,7 @@ internal data class ReadResult<D : ReadProjection>(val display: D, val reusable:
 internal class AccountReadStore private constructor(
     val account: ShareAccount,
     private val root: File,
+    private val db: DisplayDatabase,
     private val io: CoroutineDispatcher,
 ) {
     companion object {
@@ -55,26 +56,31 @@ internal class AccountReadStore private constructor(
 
         @Synchronized fun open(context: Context, account: ShareAccount): AccountReadStore {
             val root = accountCacheDirectory(context, account.server, account.userId)
-            return stores.getOrPut(root) { AccountReadStore(account, root, io) }
+            return stores.getOrPut(root) { AccountReadStore(account, root, DisplayDatabase.open(context, account), io) }
         }
 
-        @Synchronized fun logout(owner: AccountReadStore) {
+        @Synchronized fun logout(owner: AccountReadStore, erase: Boolean = true) {
             if (stores[owner.root] !== owner) return
             stores.remove(owner.root)
             owner.invalidate()
-            owner.disk.clear()
+            owner.db.close(erase)
         }
     }
 
-    private val disk = AccountCache(root.resolve("reads"))
+    private val oldReads = AccountCache(root.resolve("reads"))
     private val legacy = AccountCache(root)
     private val lifetime = SupervisorJob()
     private data class Key(val resourceId: String, val path: String, val schemaVersion: Int) {
-        // 一つのパスには最新版だけを残す。版はファイルの先頭で検査し、不一致ならその場で捨てる。
+        // 一つのパスには最新版だけを残す。版は保存値の先頭で検査し、不一致ならその場で捨てる。
         val slot get() = "${resourceId.length}:$resourceId:$path"
         val header get() = "v$schemaVersion\n"
     }
     private val entries = mutableMapOf<Key, Entry<*, *>>()
+
+    fun stopWrites() {
+        db.stopWrites()
+        lifetime.cancel()
+    }
 
     @Synchronized private fun invalidate() {
         lifetime.cancel()
@@ -111,43 +117,46 @@ internal class AccountReadStore private constructor(
 
         private val legacyKey get() = resource.legacyKey(account)
 
-        private fun discard() {
-            disk.delete(key)
+        private val slot get() = "read:$key"
+
+        private fun cleanup() {
+            oldReads.delete(key)
             legacyKey?.let(legacy::delete)
+        }
+
+        private fun discard() {
+            if (db.transaction { delete(slot) } != null) cleanup()
         }
 
         private fun restore(): D? {
             if (resource.policy is CachePolicy.Excluded) {
-                discard()
+                runCatching { discard() }
                 return null
             }
-            val raw = try { disk.read(key) } catch (_: Exception) { return null }
-            if (raw != null) {
-                legacyKey?.let(legacy::delete)
-                return try {
-                    require(raw.startsWith(version))
-                    codec.decode(Json.parseToJsonElement(raw.removePrefix(version)))
-                } catch (_: Exception) {
-                    disk.delete(key)
-                    null
+            return try {
+                val restored = db.transaction {
+                    val current = read(slot)
+                    if (current == null && meta("m:$slot") != null) return@transaction null
+                    val raw = current ?: oldReads.read(key)
+                    val value = raw ?: legacyKey?.let(legacy::read) ?: return@transaction null
+                    val display = try {
+                        if (raw != null) require(value.startsWith(version))
+                        codec.decode(Json.parseToJsonElement(if (raw == null) value else value.removePrefix(version)))
+                    } catch (_: Exception) {
+                        delete(slot)
+                        return@transaction null
+                    }
+                    if (current == null) put(DisplayWindow.projection(slot, version, codec.encode(display)))
+                    display
                 }
-            }
-            val old = legacyKey ?: return null
-            val saved = try { legacy.read(old) } catch (_: Exception) { return null } ?: return null
-            val display = try {
-                codec.decode(Json.parseToJsonElement(saved))
-            } catch (_: Exception) {
-                legacy.delete(old)
-                return null
-            }
-            // 移行できなくても今回は復元値を使い、次回起動時に旧版から再試行する。
-            try { write(display) } catch (_: Exception) { return display }
-            return display
+                if (db.transaction { meta("m:$slot") } != null) cleanup()
+                restored
+            } catch (_: Exception) { null }
         }
 
         private fun write(display: D) {
-            disk.write(key, version + codec.encode(display))
-            legacyKey?.let(legacy::delete)
+            val window = DisplayWindow.projection(slot, version, codec.encode(display))
+            if (db.transaction { put(window) } != null) cleanup()
         }
 
         /** 最後の利用者が離れたときだけ通信を中断する。 */
@@ -203,7 +212,7 @@ internal class AccountReadStore private constructor(
                         try {
                             if (reusable) write(display) else discard()
                         } catch (_: Exception) {
-                            disk.delete(key)
+                            runCatching { discard() }
                         }
                     }
                 }
