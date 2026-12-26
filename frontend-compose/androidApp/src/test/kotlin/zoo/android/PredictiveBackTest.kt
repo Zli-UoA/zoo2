@@ -53,6 +53,24 @@ class PredictiveBackTest {
         frame.recycle()
     }
 
+    @Test
+    @Config(sdk = [30])
+    fun android11KeepsTheRootActivityAliveInTheBackground() {
+        val navigation = NavigationHistory()
+        var backgrounded = false
+        ui.setContent {
+            ScreenBackHandler(navigation, null, false, false, false) {
+                backgrounded = true
+                ui.activity.moveTaskToBack(true)
+            }
+        }
+        ui.runOnIdle { dispatcher.onBackPressed() }
+        ui.runOnIdle {
+            assertTrue(backgrounded)
+            assertFalse(ui.activity.isFinishing)
+        }
+    }
+
     @Test fun threadTracksTheGestureUntilCancellationOrCommit() {
         val navigation = NavigationHistory("/channels/team").apply { thread = "root" }
         val root = TimelineItem("root", "Alice", "Hello", "12:00")

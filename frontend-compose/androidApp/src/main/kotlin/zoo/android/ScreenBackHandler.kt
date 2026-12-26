@@ -1,5 +1,6 @@
 package zoo.android
 
+import android.os.Build
 import androidx.activity.BackEventCompat
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.PredictiveBackHandler
@@ -48,6 +49,8 @@ internal fun ScreenBackHandler(
             currentBack()
         }
     }
-    BackHandler(interceptBack && !verifying) { back() }
+    // Android 11 まではルートで OS に任せると Activity が終了し、通話も切れてしまう。
+    val keepTask = Build.VERSION.SDK_INT <= Build.VERSION_CODES.R && !enabled
+    BackHandler(!verifying && (interceptBack || keepTask)) { back() }
     return gesture
 }
