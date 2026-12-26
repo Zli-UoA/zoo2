@@ -591,6 +591,7 @@ export function MessageRow({
         {item.isGroupStart ? (
           <AppAvatar
             className="mt-0.5"
+            userId={message.user_id}
             label={authorLabel(message)}
             isBot={!!message.is_bot}
             src={message.avatar_url}

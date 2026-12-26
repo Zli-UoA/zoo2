@@ -1,3 +1,4 @@
+import { useStatusView } from "../profile/status-context";
 import { BotIcon, UserRoundIcon } from "lucide-react";
 import { Avatar, AvatarFallback, AvatarImage } from "../ui/avatar";
 import { initials } from "./format";
@@ -16,6 +17,7 @@ export function isAvatarSource(src: string | null | undefined): src is string {
 }
 
 export function AppAvatar({
+  userId,
   label,
   isBot,
   src,
@@ -24,6 +26,7 @@ export function AppAvatar({
   title,
   "aria-hidden": ariaHidden,
 }: {
+  userId?: string;
   label?: string;
   isBot?: boolean;
   src?: string | null;
@@ -32,6 +35,7 @@ export function AppAvatar({
   title?: string;
   "aria-hidden"?: boolean;
 }) {
+  const status = useStatusView();
   const FallbackIcon = isBot ? BotIcon : UserRoundIcon;
   return (
     <Avatar size={size} className={className} title={title} aria-hidden={ariaHidden}>
@@ -43,11 +47,13 @@ export function AppAvatar({
           initials(label)
         )}
       </AvatarFallback>
+      {!isBot && userId && status?.badge(userId)}
     </Avatar>
   );
 }
 export function AuthorIdentity({ message }: { message: FeedMessage }) {
   const label = authorLabel(message);
+  const status = useStatusView();
   return (
     <span className="inline-flex min-w-0 items-center gap-1.5">
       {message.is_bot && message.app_id ? (
@@ -61,6 +67,7 @@ export function AuthorIdentity({ message }: { message: FeedMessage }) {
       ) : (
         <span className="truncate text-sm font-semibold">{label}</span>
       )}
+      {!message.is_bot && status?.emoji(message.user_id)}
       {message.is_bot ? (
         <span className="rounded bg-muted px-1 py-0.5 text-3xs font-semibold text-muted-foreground">
           APP

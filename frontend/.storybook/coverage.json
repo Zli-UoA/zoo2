@@ -2,6 +2,22 @@
   "$comment": "Required representative stories per file. Keep key screens and interaction flows accessible. Additional variants and play functions are optional.",
   "stories": [
     {
+      "file": "src/components/profile/UserStatus.stories.tsx",
+      "states": [
+        "Default",
+        "AwayProfile",
+        "Members",
+        "ManualZone",
+        "EditStatus",
+        "Menu",
+        "ManualAway",
+        "Notifications",
+        "Paused",
+        "Settings",
+        "Update"
+      ]
+    },
+    {
       "file": "src/components/layout/ThemeTopicsSettings.stories.tsx",
       "states": ["RegisterAndRename", "SaveError"]
     },
@@ -902,6 +918,10 @@
     }
   ],
   "modules": [
+    {
+      "file": "src/components/profile/UserStatus.tsx",
+      "story": "src/components/profile/UserStatus.stories.tsx"
+    },
     {
       "file": "src/components/layout/OnboardingTour.tsx",
       "story": "src/components/layout/OnboardingTour.stories.tsx"

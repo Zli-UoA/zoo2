@@ -1,0 +1,512 @@
+import { useSyncExternalStore, type ReactNode } from "react";
+import { Dialog, DialogContent, DialogTitle } from "../ui/dialog";
+import { SettingRow } from "../ui/control-panel";
+import { Switch } from "../ui/switch";
+import { StatusContext } from "./status-context";
+import {
+  DropdownMenu,
+  DropdownMenuTrigger,
+  DropdownMenuContent,
+  DropdownMenuGroup,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubTrigger,
+  DropdownMenuSubContent,
+} from "../ui/dropdown-menu";
+import { BellOff, Clock3, Globe2, Smile, X } from "lucide-react";
+import { useState } from "react";
+import { Trans, useTranslation } from "react-i18next";
+import { useKitchenCatalog } from "../../hooks/useKitchenCatalog";
+import { kitchenParts } from "../../lib/emoji/kitchen";
+import { ReactionEmoji } from "../chat/messages/ReactionEmoji";
+import { ReactionPicker } from "../chat/messages/ReactionPicker";
+import { Avatar, AvatarBadge, AvatarFallback } from "../ui/avatar";
+import { Button } from "../ui/button";
+import { Input } from "../ui/input";
+import { Select } from "../ui/select";
+
+export type StatusMember = {
+  id: string;
+  name: string;
+  handle: string;
+  presence: "active" | "away";
+  emoji: string;
+  text: string;
+  expiresAt: number | null;
+  timeZone: string;
+};
+
+function Glyph({ emoji }: { emoji: string }) {
+  const { catalog } = useKitchenCatalog(!!kitchenParts(emoji));
+  return (
+    <span className="inline-flex max-w-full items-center overflow-hidden">
+      <ReactionEmoji emoji={emoji} catalog={catalog} />
+    </span>
+  );
+}
+
+function Lamp({ member }: { member: StatusMember }) {
+  const { t } = useTranslation();
+  return (
+    <AvatarBadge presence={member.presence}>
+      <span className="sr-only">
+        {member.presence === "active" ? t("userStatus.active") : t("userStatus.away")}
+      </span>
+    </AvatarBadge>
+  );
+}
+function StatusAvatar({ member, large = false }: { member: StatusMember; large?: boolean }) {
+  return (
+    <Avatar size={large ? "lg" : "default"}>
+      <AvatarFallback>{member.name.slice(0, 1)}</AvatarFallback>
+      <Lamp member={member} />
+    </Avatar>
+  );
+}
+
+function Identity({ member, large = false }: { member: StatusMember; large?: boolean }) {
+  return (
+    <>
+      <StatusAvatar member={member} large={large} />
+      <span className="flex min-w-0 flex-col items-start">
+        <span className="max-w-full truncate font-semibold">{member.name}</span>
+        <span className="max-w-full truncate text-xs text-muted-foreground">@{member.handle}</span>
+      </span>
+    </>
+  );
+}
+
+export function StatusMenu({
+  member,
+  now,
+  onEdit,
+  onManualAway,
+  pausedUntil,
+  onPause,
+}: {
+  member: StatusMember;
+  now: number;
+  onEdit: () => void;
+  onManualAway: (away: boolean) => void;
+  pausedUntil: number | null;
+  onPause: (until: number | null) => void;
+}) {
+  const { t } = useTranslation();
+  const active = member.presence === "active";
+  const paused = pausedUntil !== null && pausedUntil > now;
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger
+        render={<Button variant="ghost" size="icon-touch" />}
+        aria-label={t("userStatus.menu", { name: member.name })}
+      >
+        <StatusAvatar member={member} />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent
+        side="top"
+        align="start"
+        sideOffset={8}
+        className="w-80 max-w-[calc(100vw-1rem)]"
+      >
+        <div className="flex items-center gap-3 p-3 text-sm">
+          <Identity member={member} large />
+        </div>
+        <DropdownMenuItem onClick={onEdit}>
+          <span className="flex w-full min-w-0 items-center gap-2 rounded-md border border-input bg-background px-3 py-2 text-muted-foreground">
+            <span className="flex max-w-10">
+              {member.emoji ? <Glyph emoji={member.emoji} /> : <Smile />}
+            </span>
+            <span className="truncate">{t("userStatus.update")}</span>
+          </span>
+        </DropdownMenuItem>
+        <DropdownMenuSeparator />
+        <DropdownMenuItem onClick={() => onManualAway(active)}>
+          <span className="px-2 py-1.5 whitespace-normal">
+            {active ? (
+              <Trans i18nKey="userStatus.setAway" components={{ strong: <strong /> }} />
+            ) : (
+              <Trans i18nKey="userStatus.setActive" components={{ strong: <strong /> }} />
+            )}
+          </span>
+        </DropdownMenuItem>
+        <DropdownMenuSub>
+          <DropdownMenuSubTrigger>
+            <span className="flex flex-1 items-center justify-between gap-2 px-2 py-1.5">
+              {t("notifications.title")}
+              <span className="flex items-center gap-1.5 text-muted-foreground">
+                {paused && <BellOff />}
+                {paused ? t("userStatus.off") : t("userStatus.on")}
+              </span>
+            </span>
+          </DropdownMenuSubTrigger>
+          <DropdownMenuSubContent>
+            {paused && (
+              <>
+                <DropdownMenuItem onClick={() => onPause(null)}>
+                  {t("userStatus.resume")}
+                </DropdownMenuItem>
+                <DropdownMenuSeparator />
+              </>
+            )}
+            <DropdownMenuGroup>
+              <DropdownMenuLabel>{t("userStatus.pause")}</DropdownMenuLabel>
+              {(
+                [
+                  [30, t("userStatus.minutes30")],
+                  [60, t("userStatus.hours1")],
+                  [120, t("userStatus.hours2")],
+                ] as const
+              ).map(([minutes, label]) => (
+                <DropdownMenuItem key={minutes} onClick={() => onPause(now + minutes * 60000)}>
+                  <span className="py-1">{label}</span>
+                </DropdownMenuItem>
+              ))}
+            </DropdownMenuGroup>
+          </DropdownMenuSubContent>
+        </DropdownMenuSub>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+function localTime(timestamp: number, locale: string, timeZone: string) {
+  return new Intl.DateTimeFormat(locale, {
+    timeZone,
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    timeZoneName: "shortOffset",
+  }).format(timestamp);
+}
+
+function StatusEditor({
+  member,
+  now,
+  onSave,
+  onCancel,
+}: {
+  member: StatusMember;
+  now: number;
+  onSave: (next: StatusMember) => void;
+  onCancel: () => void;
+}) {
+  const { t } = useTranslation();
+  const [picker, setPicker] = useState(false);
+  const [emoji, setEmoji] = useState(member.emoji);
+  const [text, setText] = useState(member.text);
+
+  const [expiry, setExpiry] = useState(member.expiresAt ? "keep" : "never");
+  const [custom, setCustom] = useState("");
+  const tooLong = Array.from(text).length > 100;
+  const end = new Date(now);
+  end.setHours(24, 0, 0, 0);
+  const expiresAt =
+    expiry === "keep"
+      ? member.expiresAt
+      : expiry === "never"
+        ? null
+        : expiry === "today"
+          ? end.getTime()
+          : expiry === "custom"
+            ? Date.parse(custom)
+            : now + Number(expiry) * 60000;
+  const hasStatus = !!(emoji || text.trim());
+  return (
+    <form
+      className="flex flex-col gap-4"
+      onSubmit={(event) => {
+        event.preventDefault();
+        onSave({
+          ...member,
+          emoji,
+          text: text.trim(),
+          expiresAt: hasStatus ? expiresAt : null,
+        });
+      }}
+    >
+      <div className="space-y-2">
+        <h3 className="font-semibold">{t("userStatus.status")}</h3>
+        <div className="flex gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            size="icon"
+            aria-label={t("reactions.tabEmoji")}
+            onClick={() => setPicker(true)}
+          >
+            {emoji ? <Glyph emoji={emoji} /> : <Smile />}
+          </Button>
+          <ReactionPicker open={picker} onOpenChange={setPicker} onSelect={setEmoji} />
+          <Input
+            className="min-w-0 flex-1"
+            aria-label={t("userStatus.status")}
+            aria-invalid={tooLong}
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            placeholder={t("userStatus.placeholder")}
+          />
+          {emoji && (
+            <Button
+              type="button"
+              size="icon"
+              variant="ghost"
+              aria-label={t("userStatus.removeEmoji")}
+              onClick={() => setEmoji("")}
+            >
+              <X />
+            </Button>
+          )}
+        </div>
+        {tooLong && (
+          <span role="alert" className="text-xs text-destructive">
+            {Array.from(text).length} / 100
+          </span>
+        )}
+      </div>
+      <label className="grid gap-2">
+        {t("userStatus.expiry")}
+        <Select
+          className="w-full"
+          disabled={!hasStatus}
+          value={expiry}
+          onChange={(e) => setExpiry(e.target.value)}
+        >
+          {member.expiresAt && <option value="keep">{t("userStatus.keep")}</option>}
+          <option value="30">{t("userStatus.halfHour")}</option>
+          <option value="60">{t("userStatus.hour")}</option>
+          <option value="today">{t("userStatus.today")}</option>
+          <option value="custom">{t("userStatus.custom")}</option>
+          <option value="never">{t("userStatus.never")}</option>
+        </Select>
+      </label>
+      {expiry === "custom" && hasStatus && (
+        <Input
+          type="datetime-local"
+          aria-label={t("userStatus.custom")}
+          value={custom}
+          required
+          onChange={(e) => setCustom(e.target.value)}
+        />
+      )}
+      <div className="flex flex-wrap justify-end gap-2">
+        {(member.text || member.emoji) && (
+          <Button
+            className="mr-auto"
+            type="button"
+            variant="ghost"
+            onClick={() => onSave({ ...member, emoji: "", text: "", expiresAt: null })}
+          >
+            {t("userStatus.clear")}
+          </Button>
+        )}
+        <Button type="button" variant="ghost" onClick={onCancel}>
+          {t("common.cancel")}
+        </Button>
+        <Button
+          type="submit"
+          disabled={tooLong || (hasStatus && expiresAt !== null && !(expiresAt > now))}
+        >
+          {t("common.save")}
+        </Button>
+      </div>
+    </form>
+  );
+}
+
+function ProfileStatus({ member, now }: { member: StatusMember; now: number }) {
+  const { t, i18n } = useTranslation();
+  return (
+    <div className="space-y-3 text-sm">
+      <div className="space-y-2 rounded-lg bg-muted p-4">
+        <h3 className="text-xs font-medium text-muted-foreground">{t("userStatus.status")}</h3>
+        <div className="flex flex-wrap items-start gap-2 font-medium">
+          {member.emoji && <Glyph emoji={member.emoji} />}
+          <span className="whitespace-pre-wrap wrap-anywhere">
+            {member.text || (!member.emoji && t("userStatus.unset"))}
+          </span>
+        </div>
+        {member.expiresAt && (
+          <p className="flex items-center gap-2 text-xs text-muted-foreground">
+            <Clock3 className="size-4" />
+            {t("userStatus.until", {
+              time: localTime(member.expiresAt, i18n.language, member.timeZone || "UTC"),
+            })}
+          </p>
+        )}
+      </div>
+      {member.timeZone && (
+        <div className="flex items-center gap-3">
+          <Globe2 className="size-5 text-muted-foreground" />
+          <div className="min-w-0 wrap-anywhere">
+            <h3 className="text-xs text-muted-foreground">
+              {t("userStatus.local")} · {member.timeZone}
+            </h3>
+            <p className="mt-1 font-medium tabular-nums">
+              {localTime(now, i18n.language, member.timeZone)}
+            </p>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function readDeviceZone() {
+  return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+}
+
+function observeDeviceZone(refresh: () => void) {
+  // Browsers have no common timezonechange event. Check locally while visible.
+  const check = () => {
+    if (!document.hidden) refresh();
+  };
+  const timer = window.setInterval(check, 60000);
+  window.addEventListener("focus", check);
+  window.addEventListener("pageshow", check);
+  document.addEventListener("visibilitychange", check);
+  return () => {
+    window.clearInterval(timer);
+    window.removeEventListener("focus", check);
+    window.removeEventListener("pageshow", check);
+    document.removeEventListener("visibilitychange", check);
+  };
+}
+function manualOnly() {
+  return () => {};
+}
+
+function ZoneSettings({
+  zone,
+  manual,
+  onChange,
+}: {
+  zone: string;
+  manual: boolean;
+  onChange: (zone: string | null) => void;
+}) {
+  const { t } = useTranslation();
+  return (
+    <SettingRow icon={<Globe2 />} label={t("userStatus.zone")} description={t("userStatus.public")}>
+      <div className="flex flex-col items-end gap-2 text-sm">
+        <label className="flex items-center gap-2">
+          {t("userStatus.auto")}
+          <Switch
+            aria-label={t("userStatus.auto")}
+            checked={!manual}
+            onCheckedChange={(checked) => onChange(checked ? null : zone)}
+          />
+        </label>
+        {manual ? (
+          <Select
+            aria-label={t("userStatus.zone")}
+            value={zone}
+            onChange={(e) => onChange(e.target.value)}
+          >
+            {Array.from(new Set([zone, "UTC", ...Intl.supportedValuesOf("timeZone")])).map(
+              (value) => (
+                <option key={value}>{value}</option>
+              ),
+            )}
+          </Select>
+        ) : (
+          <span className="text-muted-foreground">{zone}</span>
+        )}
+      </div>
+    </SettingRow>
+  );
+}
+
+export function UserStatusProvider({
+  members,
+  selfId,
+  now,
+  children,
+  onSave,
+  onManualAway,
+  onPause,
+  pausedUntil,
+}: {
+  members: StatusMember[];
+  selfId: string;
+  now: number;
+  children: ReactNode;
+  onSave: (member: StatusMember) => void;
+  onManualAway: (away: boolean) => void;
+  onPause: (until: number | null) => void;
+  pausedUntil: number | null;
+}) {
+  const { t } = useTranslation();
+  const [editing, setEditing] = useState(false);
+  const [manualZone, setManualZone] = useState<string | null>(null);
+  const zone = useSyncExternalStore(
+    manualZone === null ? observeDeviceZone : manualOnly,
+    manualZone === null ? readDeviceZone : () => manualZone,
+  );
+  const byId = new Map(
+    members.map((m) => {
+      const member = m.id === selfId ? { ...m, timeZone: zone } : m;
+      return [
+        m.id,
+        member.expiresAt !== null && member.expiresAt <= now
+          ? { ...member, emoji: "", text: "", expiresAt: null }
+          : member,
+      ] as const;
+    }),
+  );
+  const me = byId.get(selfId);
+  if (!me) return children;
+  return (
+    <StatusContext.Provider
+      value={{
+        account: (
+          <StatusMenu
+            member={me}
+            now={now}
+            onEdit={() => setEditing(true)}
+            onManualAway={onManualAway}
+            pausedUntil={pausedUntil}
+            onPause={onPause}
+          />
+        ),
+        settings: (
+          <ZoneSettings zone={zone} manual={manualZone !== null} onChange={setManualZone} />
+        ),
+        badge: (id) => {
+          const member = byId.get(id);
+          return member && <Lamp member={member} />;
+        },
+        emoji: (id) => {
+          const emoji = byId.get(id)?.emoji;
+          return emoji ? (
+            <span className="inline-flex max-w-10 align-middle">
+              <Glyph emoji={emoji} />
+            </span>
+          ) : null;
+        },
+        profile: (id) => {
+          const member = byId.get(id);
+          return member && <ProfileStatus member={member} now={now} />;
+        },
+      }}
+    >
+      {children}
+      <Dialog open={editing} onOpenChange={setEditing}>
+        <DialogContent>
+          <DialogTitle>{t("userStatus.edit")}</DialogTitle>
+          <StatusEditor
+            member={me}
+            now={now}
+            onCancel={() => setEditing(false)}
+            onSave={(next) => {
+              onSave(next);
+              setEditing(false);
+            }}
+          />
+        </DialogContent>
+      </Dialog>
+    </StatusContext.Provider>
+  );
+}
