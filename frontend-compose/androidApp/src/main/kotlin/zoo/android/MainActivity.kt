@@ -33,6 +33,7 @@ import zoo.android.ui.LocalAndroidTranslation
 import zoo.android.ui.LocalEmbedPolicy
 import zoo.android.ui.rememberEmbedPolicy
 import zoo.android.ui.LocalHomeVisible
+import zoo.android.ui.LocalUnreadNotificationCount
 import zoo.android.ui.ComposerFormatToolbarState
 import zoo.android.ui.LocalComposerFormatToolbar
 import zoo.android.ui.UiIcon
@@ -706,6 +707,10 @@ class MainActivity : ConversationHostActivity() {
             )
         } else CompositionLocalProvider(
             LocalActivityActions provides screen,
+            LocalUnreadNotificationCount provides key(current.session) {
+                val rows by current.session.repo.notifications.rows.collectAsState()
+                current.session.notificationInbox.unreadCount(rows)
+            },
             LocalAndroidTranslation provides { key, args -> current.session.t(key, *args) },
         ) {
             val platform = current.platform
