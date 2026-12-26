@@ -6098,7 +6098,9 @@ CREATE SCHEMA IF NOT EXISTS notify_private;
 REVOKE ALL ON SCHEMA notify_private FROM PUBLIC;
 -- The worker can neither supply an arbitrary message id nor rewrite job data.
 CREATE OR REPLACE VIEW notify_private.delivery WITH (security_barrier=true) AS
-SELECT q.id,q.lease,CASE WHEN q.job->>'kind'='end' THEN jsonb_build_object(
+SELECT q.id,q.lease,CASE WHEN q.job->>'kind'='read' THEN jsonb_build_object(
+ 'user',u.id,'read_endpoint',p.endpoint
+) WHEN q.job->>'kind'='end' THEN jsonb_build_object(
  'user',u.id,'endpoint',p.endpoint,'p256dh',p.p256dh,'auth',p.auth_secret
 ) ELSE jsonb_build_object(
  'user',u.id,'device',q.job->>'device','endpoint',p.endpoint,'p256dh',p.p256dh,'auth',p.auth_secret,
@@ -6106,12 +6108,14 @@ SELECT q.id,q.lease,CASE WHEN q.job->>'kind'='end' THEN jsonb_build_object(
  'actor',coalesce(nullif(actor.display_name,''),actor.user_name),'actor_id',actor.id,
  'channel',c.channel_name,'channel_id',c.id,'dm',c.is_dm,
  'type',n.notification_type,'message_id',m.id,
+ 'message_at',CASE WHEN q.job->>'provider'='fcm' AND n.notification_type<>'reaction'
+    THEN (extract(epoch FROM m.created_at)*1000)::bigint END,
  'content',CASE WHEN NOT c.encrypted THEN left(m.content,240) END,
  'forwarded',CASE WHEN NOT c.encrypted AND jsonb_typeof(m.forwarded_message_ids)='array' AND m.forwarded_message_ids<>'[]'::jsonb
    THEN btrim(m.content,U&'\0009\000A\000B\000C\000D\0020\0085\00A0\1680\2000\2001\2002\2003\2004\2005\2006\2007\2008\2009\200A\2028\2029\202F\205F\3000')='' END,
  'reaction_allowed',q.job->>'provider'='fcm' AND n.notification_type='reaction'
     AND NOT c.encrypted AND NOT c.is_dm AND NOT c.is_nsfw,
- 'avatar_url',CASE WHEN NOT c.encrypted AND q.job->>'provider'='fcm' THEN actor.avatar_url END,
+ 'avatar_url',CASE WHEN NOT c.encrypted AND NOT c.is_nsfw AND q.job->>'provider'='fcm' THEN actor.avatar_url END,
  'image_id',CASE WHEN q.job->>'provider'='fcm' AND NOT c.encrypted AND NOT c.is_private AND NOT c.is_dm AND NOT c.is_nsfw
        AND n.notification_type<>'reaction' THEN (
    SELECT att.id FROM public.attachments att
@@ -6139,7 +6143,7 @@ LEFT JOIN public.apns_subscriptions a ON a.id=q.job->>'device' AND a.user_id=u.i
  AND (encode(sha256(convert_to(jsonb_build_array(a.revocation_hash,extract(epoch FROM a.created_at))::text,'UTF8')),'hex')=q.job->>'generation'
    OR (q.job->>'kind'='test' AND encode(sha256(convert_to(a.revocation_hash,'UTF8')),'hex')=q.job->>'generation'))
 LEFT JOIN public.notification_events n ON n.id=q.job->>'id' AND q.job->>'kind'='event'
- AND n.source='channel' AND n.user_id=u.id AND NOT n.message_deleted
+ AND n.source='channel' AND n.user_id=u.id AND NOT n.message_deleted AND NOT n.is_read
 LEFT JOIN public.call_invites i ON i.id=(CASE WHEN q.job->>'kind' IN ('start','end') THEN q.job->>'id' END)::uuid AND i.invitee_id=u.id
 LEFT JOIN public.channels c ON c.id=coalesce(n.channel_id,i.channel_id)
 LEFT JOIN public.users actor ON actor.id=coalesce(n.actor_id,i.inviter_id)
@@ -6148,9 +6152,11 @@ LEFT JOIN public.user_channel_notification_settings s ON s.user_id=u.id AND s.ch
 WHERE q.outcome IS NULL AND q.lease IS NOT NULL AND q.ready_at>clock_timestamp()
  AND (p.id IS NOT NULL OR a.id IS NOT NULL)
  AND (q.job->>'provider'<>'fcm' OR CASE q.job->>'kind'
+      WHEN 'read' THEN p.endpoint LIKE 'fcm:%'
       WHEN 'event' THEN n.notification_type<>'missed_call'
       ELSE c.is_dm AND p.endpoint LIKE 'fcm:%:dm-calls' END)
- AND ((q.job->>'kind'='test' AND a.id IS NOT NULL) OR (
+ AND ((q.job->>'kind'='read' AND q.job->>'provider'='fcm' AND p.id IS NOT NULL)
+   OR (q.job->>'kind'='test' AND a.id IS NOT NULL) OR (
     c.id IS NOT NULL AND (c.deleted_at IS NULL OR (q.job->>'kind'='end' AND q.job->>'provider'='web')) AND actor.id IS NOT NULL
     AND (q.job->>'kind'='end' OR NOT c.is_private AND NOT c.is_dm AND NOT u.is_guest OR EXISTS(
       SELECT 1 FROM public.channel_user WHERE user_id=u.id AND channel_id=c.id))
