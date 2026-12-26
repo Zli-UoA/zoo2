@@ -97,6 +97,58 @@ private fun rememberPostNoticeReads(
     } else null
 }
 
+@Composable
+internal fun ProfileEffects(state: ConnectedScreenState, env: Environment) {
+    LaunchedEffect(state.overlay, state.profile.text("id"), state.feedScreenRevision, state.profileAccountRetry, env.online, env.visible) {
+        if (env.online && env.visible) state.reloadProfileAccount()
+    }
+    LaunchedEffect(state.overlay, state.profile.text("id"), state.postRevision,
+        state.feedScreenRevision, state.profileReloadRequest, env.online, env.visible) {
+        if (env.online && env.visible) state.refreshActiveProfile()
+    }
+}
+
+@Composable
+internal fun profileScreen(
+    session: Session, state: ConnectedScreenState, usersById: Map<String, Row>, env: Environment,
+    postParent: TopPage, postReads: MessageNoticeReads?,
+): AndroidScreen.Profile {
+    val profile = state.profile
+    val remoteProfile = profile.flag("remote")
+    val profileUrl = profile.text("url").takeIf { publicUrl(it) != null }
+    val profileHost = profileUrl?.let { Url(it).host }.orEmpty()
+    val profileAvatarUrl = timelineAvatarUrl(session.config.apiBaseUrl, profile)
+    val profileAvatar = if (state.overlay == "profile" && profileAvatarUrl != null) {
+        key(session, profileAvatarUrl) {
+            val initial = session.cachedImageBitmap(profileAvatarUrl)
+            produceState(initial) {
+                if (initial == null) {
+                    value = try { session.imageBitmap(profileAvatarUrl) }
+                    catch (cancelled: CancellationException) { throw cancelled }
+                    catch (_: Exception) { null }
+                }
+            }.value
+        }
+    } else null
+    return AndroidScreen.Profile(
+        author(profile), profile.text("summary"),
+        state.profileTimeline?.posts.orEmpty().map { state.entry(it, usersById) }, state.followState,
+        nameEmojis = timelineActorEmojis(session.config.apiBaseUrl, profile.array("emojis").rows()),
+        handle = profile.text("user_name").takeIf { it.isNotBlank() }?.let { name ->
+            if (remoteProfile && profileHost.isNotBlank()) "@$name@$profileHost" else "@$name"
+        },
+        avatar = profileAvatar, originalAvailable = profileUrl != null, id = profile.text("id"),
+        postsPending = state.profileTimeline?.let { it.loading || it.error } == true, online = env.online,
+        postsLoadFailed = state.profileTimeline?.error == true,
+        viewportError = state.profileTimeline?.viewportError == true,
+        loadOlder = env.online && env.visible && state.profileTimeline?.canLoadOlder == true,
+        loadingOlder = state.profileTimeline?.loadingOlder == true,
+        olderError = state.profileTimeline?.olderError == true,
+        noticeReads = postReads, accountLoadFailed = state.profileAccountLoadFailed, followBusy = state.followBusy,
+        parent = postParent,
+    )
+}
+
 private fun postScreen(
     state: ConnectedScreenState, usersById: Map<String, Row>, env: Environment, postParent: TopPage,
     postReads: MessageNoticeReads?, candidates: MentionCandidates?,
@@ -775,13 +827,7 @@ internal fun ConnectedScreens(
         state.feedScreenRevision, state.postReloadRequest, env.online, env.visible) {
         if (env.online && env.visible) state.reloadActivePost()
     }
-    LaunchedEffect(state.overlay, state.profile.text("id"), state.feedScreenRevision, state.profileAccountRetry, env.online, env.visible) {
-        if (env.online && env.visible) state.reloadProfileAccount()
-    }
-    LaunchedEffect(state.overlay, state.profile.text("id"), state.postRevision,
-        state.feedScreenRevision, state.profileReloadRequest, env.online, env.visible) {
-        if (env.online && env.visible) state.refreshActiveProfile()
-    }
+    ProfileEffects(state, env)
     // 前回のピン留めを端末の控えから先に出す。オフラインでも、同期を待たずにピンの節が出る。
     LaunchedEffect(state) { state.loadCachedPins() }
     LaunchedEffect(route, env.online, env.visible) {
@@ -959,23 +1005,6 @@ internal fun ConnectedScreens(
         }
         return
     }
-    val profile = state.profile
-    val remoteProfile = profile.flag("remote")
-    val profileUrl = profile.text("url").takeIf { publicUrl(it) != null }
-    val profileHost = profileUrl?.let { Url(it).host }.orEmpty()
-    val profileAvatarUrl = timelineAvatarUrl(session.config.apiBaseUrl, profile)
-    val profileAvatar = if (state.overlay == "profile" && profileAvatarUrl != null) {
-        key(session, profileAvatarUrl) {
-            val initial = session.cachedImageBitmap(profileAvatarUrl)
-            produceState(initial) {
-                if (initial == null) {
-                    value = try { session.imageBitmap(profileAvatarUrl) }
-                    catch (cancelled: CancellationException) { throw cancelled }
-                    catch (_: Exception) { null }
-                }
-            }.value
-        }
-    } else null
     // スレッドは既定で通常入力欄を出し、返信送信で自動参加・アーカイブ自動再Openを行う（親が削除済み・投稿権限なし/管理者のみ投稿の非管理者は不可）。
     val canReplyInThread = threadCanReopen
     // チャンネル一覧は、チャンネル・メンバー・未読・ピン・スレッドが変わったときだけ作り直す（下書きの入力では作り直さない）。
@@ -1031,23 +1060,7 @@ internal fun ConnectedScreens(
         showFullCall -> checkNotNull(callScreen)
         state.overlay == "people" -> AndroidScreen.Directory(session.t("home.userSearch"), state.query, parent = TopPage.Home, results =
             state.people.map { SelectionItem(it.text("id"), author(it), it.text("user_name"), isUserName = true) })
-        state.overlay == "profile" -> AndroidScreen.Profile(
-            author(profile), profile.text("summary"),
-            state.profileTimeline?.posts.orEmpty().map { state.entry(it, usersById) }, state.followState,
-            nameEmojis = timelineActorEmojis(session.config.apiBaseUrl, profile.array("emojis").rows()),
-            handle = profile.text("user_name").takeIf { it.isNotBlank() }?.let { name ->
-                if (remoteProfile && profileHost.isNotBlank()) "@$name@$profileHost" else "@$name"
-            },
-            avatar = profileAvatar, originalAvailable = profileUrl != null, id = profile.text("id"),
-            postsPending = state.profileTimeline?.let { it.loading || it.error } == true, online = env.online,
-            postsLoadFailed = state.profileTimeline?.error == true,
-            viewportError = state.profileTimeline?.viewportError == true,
-            loadOlder = env.online && env.visible && state.profileTimeline?.canLoadOlder == true,
-            loadingOlder = state.profileTimeline?.loadingOlder == true,
-            olderError = state.profileTimeline?.olderError == true,
-            noticeReads = postReads, accountLoadFailed = state.profileAccountLoadFailed, followBusy = state.followBusy,
-            parent = postParent,
-        )
+        state.overlay == "profile" -> profileScreen(session, state, usersById, env, postParent, postReads)
         state.overlay == "bubble-participants" -> AndroidScreen.Directory(session.t("bubbleChat.participants"), state.query,
             bubbleParticipants.filter { it.title.contains(state.query, true) }, parent = TopPage.Bubble)
         state.overlay == "browse" -> AndroidScreen.Directory(session.t("channels.browseTitle"), state.query,
