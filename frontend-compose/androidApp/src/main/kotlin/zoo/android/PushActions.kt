@@ -9,7 +9,6 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import io.ktor.client.HttpClient
-import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.request.*
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.*
@@ -160,7 +159,11 @@ internal suspend fun receivePushAction(
                     perform(running.http, running.auth, running.session)
                 } else withContext(Dispatchers.IO) {
                     check(current() != null)
-                    withPushLogin(store, base, user, engine) { http, auth -> perform(http, auth, null) }
+                    withPushLogin(store, base, user, engine, expired = {
+                        synchronized(PushBinding.lock) {
+                            if (push.identity() == account) push.forgetAll()
+                        }
+                    }) { http, auth -> perform(http, auth, null) }
                 }
             }
             true
@@ -192,6 +195,7 @@ internal suspend fun receivePushAction(
 private suspend fun withPushLogin(
     store: AndroidLoginStore, base: String, user: String,
     engine: () -> io.ktor.client.engine.HttpClientEngine,
+    expired: () -> Unit,
     perform: suspend (HttpClient, DeviceAuth) -> Unit,
 ) {
     val saved = checkNotNull(store.load())
@@ -202,10 +206,13 @@ private suspend fun withPushLogin(
     val transport = engine()
     val http = HttpClient(transport) {
         followRedirects = false
-        install(HttpTimeout) { requestTimeoutMillis = 3_000 }
+        sessionTimeouts()
     }
     val auth = DeviceAuth(http, persistRefresh = { token ->
-        if (token == null) store.clear(owner) else store.save(SavedLogin(connection, token, user), owner)
+        if (token == null) {
+            store.clear(owner)
+            expired()
+        } else store.save(SavedLogin(connection, token, user), owner)
     }, consumeRefresh = { store.consume(owner) })
     try {
         auth.restore(connection.issuer, connection.client, connection.resource, saved.refreshToken)

@@ -207,10 +207,7 @@ internal class AndroidSessions(private val app: Application) {
         val transport = SessionHttpEngine()
         val http = HttpClient(transport) {
             followRedirects = false
-            install(HttpTimeout) {
-                requestTimeoutMillis = 120_000
-                socketTimeoutMillis = 90_000
-            }
+            sessionTimeouts()
         }
         // Bind future rotations to the account confirmed by Zoo. During restoration
         // the previous binding is checked again before handing off a share.
@@ -390,3 +387,11 @@ internal class RunningSession(
 /** 端末名（`display_name`）。本人の端末一覧（#362）にだけ出る。例：`Zoo Android（Pixel 8）`。 */
 private fun e2eeDisplayName(): String =
     "Zoo Android（${android.os.Build.MODEL.orEmpty().ifBlank { "Android" }.take(100)}）"
+
+
+internal fun HttpClientConfig<*>.sessionTimeouts() {
+    install(HttpTimeout) {
+        requestTimeoutMillis = 120_000
+        socketTimeoutMillis = 90_000
+    }
+}

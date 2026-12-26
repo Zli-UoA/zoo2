@@ -243,6 +243,7 @@ class AndroidPushTest {
                     when (path) {
                         "/.well-known/openid-configuration" -> respond("""{"issuer":"https://id.example","token_endpoint":"https://id.example/token"}""")
                         "/token" -> {
+                            if (!reply) kotlinx.coroutines.delay(3_200)
                             assertFalse(store.hasSession)
                             respond("""{"access_token":"access","refresh_token":"rotated","expires_in":3600}""")
                         }
@@ -299,7 +300,7 @@ class AndroidPushTest {
         }
     }
 
-    @Test fun failedColdAuthenticationLeavesAnErrorOnTheNotification() = runBlocking {
+    @Test fun expiredColdAuthenticationRemovesBindingAndNotifications() = runBlocking {
         val binding = PushBinding(context).bind("https://zoo.example", user)
         showPushNotification(context, data(binding))
         val notice = manager.activeNotifications.single().notification
@@ -312,8 +313,8 @@ class AndroidPushTest {
             }
         }
         assertFalse(store.hasSession)
-        val error = manager.activeNotifications.single().notification
-        assertEquals(context.appText("notifications.readError"), error.extras.getCharSequence(Notification.EXTRA_TEXT))
+        assertFalse(PushBinding(context).matches(binding, user))
+        assertTrue(manager.activeNotifications.isEmpty())
     }
 
     @Test fun encryptedFallbackHasNoRemoteMediaOrPublicPreview() {
