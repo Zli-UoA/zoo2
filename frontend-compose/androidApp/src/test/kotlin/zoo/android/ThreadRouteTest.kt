@@ -9,6 +9,8 @@ class ThreadRouteTest {
     @Test
     fun returningToAnOlderSearchHitDoesNotPreviewTheLiveConversation() {
         assertFalse(canPreviewLiveConversation(PageScope.Main, fromUnreadWindow = false))
+        assertFalse(canPreviewLiveConversation(PageScope.Replies("root"), fromUnreadWindow = false))
+        assertFalse(canPreviewLiveConversation(null, fromUnreadWindow = true))
         assertTrue(canPreviewLiveConversation(null, fromUnreadWindow = false))
     }
 

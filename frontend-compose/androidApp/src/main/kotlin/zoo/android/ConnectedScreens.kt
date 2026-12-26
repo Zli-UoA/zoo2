@@ -917,9 +917,9 @@ internal fun ConnectedScreens(
         val overlay = state.overlay
         if (overlay in setOf("post", "profile") && !state.returnsToBaseScreen) return null
         if (overlay in setOf("thread-members", "members", "rename", "add-member", "edit-entry")) return null
-        if (currentThread != null && (overlay != null || channel == null ||
-                !canPreviewLiveConversation(focusWindow?.scope, threadFromUnreadWindow))) return null
+        if (currentThread != null && (overlay != null || channel == null)) return null
         if (channel != null && (currentThread != null || overlay != null)) {
+            if (!canPreviewLiveConversation(focusWindow?.scope, unreadWindowVisit != null)) return null
             return AndroidScreen.Conversation(channelId.orEmpty(), conversationTitle, channel.text("description"),
                 conversationMessages, InputState(), lockedTitle = channel.flag("is_dm") && encrypted)
         }
@@ -1713,9 +1713,9 @@ private val ListDetailWindowWidth = AndroidLayout.listDetailMinWidth + AndroidLa
 internal fun closingThreadLeavesRoute(path: String, thread: String, focusParent: String?): Boolean =
     focusParent == thread || linkedThread(path) == thread
 
-// スレッドを表示中はチャンネル直下の履歴を描画していない。戻り先がその履歴なら通常の会話で代用しない。
+// 履歴を開いたスレッドやその上の設定では、通常の会話と表示範囲が異なる。
 internal fun canPreviewLiveConversation(focusScope: PageScope?, fromUnreadWindow: Boolean): Boolean =
-    !fromUnreadWindow && focusScope != PageScope.Main
+    !fromUnreadWindow && focusScope == null
 
 private fun currentConversationDay(): Pair<ZoneId, LocalDate> {
     val zone = ZoneId.systemDefault()
