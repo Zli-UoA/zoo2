@@ -1710,7 +1710,7 @@ class AndroidSamplesTest {
             AndroidShell(null, false, {}) { colors ->
                 HomePage(AndroidScreen.Home(emptyList()), colors, dispatch = {})
             }
-            if (!canceled) {
+            if (!canceled) CompositionLocalProvider(LocalNavigationTabs provides NavigationTabs(hidden = setOf(TopPage.Home))) {
                 ShareDestinationSheet(
                     "ja", "展示会場はこちらです。", 0,
                     listOf(ChannelSection("参加中", listOf(ChannelItem("gallery", "展示準備")))),
@@ -1720,6 +1720,7 @@ class AndroidSamplesTest {
                 )
             }
         }
+        ui.onNode(hasText("ホーム") and hasAnyAncestor(hasTestTag("share-targets"))).assertIsDisplayed()
         val target = ui.onNodeWithText("展示準備")
         val bounds = target.fetchSemanticsNode().boundsInRoot
         target.performClick()
