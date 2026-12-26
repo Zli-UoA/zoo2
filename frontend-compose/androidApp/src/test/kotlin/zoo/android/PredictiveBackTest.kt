@@ -211,7 +211,7 @@ class PredictiveBackTest {
         val navigation = NavigationHistory("/channels/team?message=m3")
         val entries = (1..50).map { TimelineItem("m$it", "Alice", "message $it", "12:00") }
         var conversation by mutableStateOf(AndroidScreen.Conversation("team", "Team", "", entries, InputState(), focusMessage = "m3"))
-        val thread = AndroidScreen.Thread("Team", entries[29], emptyList(), InputState())
+        val thread = AndroidScreen.Thread("Team", entries[28], emptyList(), InputState())
         activity.setContent {
             val gesture = ScreenBackHandler(navigation, null, false, false, false) { navigation.thread = null }
             AndroidScreens(if (navigation.thread == null) conversation else thread, dark = false, foreground = true,
@@ -220,12 +220,15 @@ class PredictiveBackTest {
         ui.onNodeWithTag("conversation-timeline").performScrollToNode(hasText("message 30"))
         fun top() = ui.onNodeWithText("message 30").fetchSemanticsNode().boundsInRoot.top
         val before = top()
-        ui.runOnIdle { navigation.thread = "m30" }
+        ui.runOnIdle { navigation.thread = "m29" }
         ui.onNodeWithText("# Team").assertIsDisplayed()
         fun threadLeft() = ui.onNodeWithText("# Team").fetchSemanticsNode().boundsInRoot.left
         val initial = threadLeft()
         swipe(0.75f)
         assertTrue(threadLeft() > initial)
+        val previewTop = ui.onNodeWithText("message 30", useUnmergedTree = true)
+            .fetchSemanticsNode().boundsInRoot.top
+        assertEquals(before, previewTop)
         if (cancelFirst) {
             ui.runOnIdle { dispatcher.dispatchOnBackCancelled() }
             ui.onNodeWithText("# Team").assertIsDisplayed()

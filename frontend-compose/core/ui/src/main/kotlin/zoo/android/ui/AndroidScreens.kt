@@ -52,6 +52,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.key
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.withFrameNanos
@@ -497,6 +498,14 @@ private val SilentHaptics = object : HapticFeedback {
     override fun performHapticFeedback(hapticFeedbackType: HapticFeedbackType) = Unit
 }
 
+// 本画面の保存状態を消費せず、直前の会話の表示位置だけを戻るプレビューに渡す。
+private data class ConversationPosition(val route: String, val anchor: String, val offset: Int)
+private class ConversationPreview {
+    var position: ConversationPosition? = null
+}
+private val LocalConversationPreview = staticCompositionLocalOf<ConversationPreview?> { null }
+private val LocalPreviewPosition = staticCompositionLocalOf<ConversationPosition?> { null }
+
 internal val LocalPageInteractive = staticCompositionLocalOf { true }
 
 // 退出中も画面は描く。下の画面へのタップの通り抜けと、開始済みの操作の確定を防ぐ。
@@ -575,6 +584,7 @@ fun AndroidScreens(
             recentRoutes = ArrayList(retained)
         }
     }
+    val conversationPreview = remember(pageState) { ConversationPreview() }
     val collapsedChannelSections = rememberSaveable { mutableStateOf(arrayListOf<String>()) }
     CompositionLocalProvider(
         LocalHapticFeedback provides if (interaction.haptics) systemHaptics else SilentHaptics,
@@ -589,7 +599,10 @@ fun AndroidScreens(
             val id = visibleScreen.routeKey()
             val active = id == currentRoute
             pageState.SaveableStateProvider(id) {
-                CompositionLocalProvider(LocalPageInteractive provides active) {
+                CompositionLocalProvider(
+                    LocalPageInteractive provides active,
+                    LocalConversationPreview provides conversationPreview,
+                ) {
                     Box(if (active) Modifier else inactivePage) {
                         RenderAndroidScreen(visibleScreen, dark, foreground && active,
                             { action -> if (id == currentRoute) dispatch(action) },
@@ -641,6 +654,7 @@ fun AndroidScreens(
                     val previewHome = remember(homeScroll) { homeScroll?.let { it.first to it.second.previewCopy() } }
                     CompositionLocalProvider(
                         LocalPageInteractive provides false,
+                        LocalPreviewPosition provides conversationPreview.position?.takeIf { it.route == preview.routeKey() },
                         LocalSaveableStateRegistry provides null,
                         LocalSearchPosition provides previewSearch,
                         LocalChannelListState provides remember(channelListState) { channelListState.previewCopy() },
@@ -1224,6 +1238,7 @@ fun ColumnScope.ConversationPage(
         val loadOlder = { dispatch(AndroidUiAction.LoadOlderMessages) }
         val loadEarlier = screen.loadEarlierHistory ?: loadOlder.takeIf { screen.loadOlder }
         TimelineWithInput(screen.entries, screen.input, colors, dispatch, swipeReply = interaction.swipeReply, allowThreads = true, focusMessage = screen.focusMessage, focusRequest = screen.focusRequest, hideIdleHandle = true, historyReady = screen.historyReady, reducedMotion = interaction.reducedMotion,
+            conversationRoute = screen.routeKey(),
             visitId = screen.visitId,
             unreadPositionPending = screen.unreadPositionPending,
             showPendingHistory = screen.showPendingHistory,
@@ -1663,7 +1678,9 @@ fun ColumnScope.TimelineWithInput(
     onReadThrough: ((String?) -> Unit)? = null,
     reducedMotion: Boolean = false,
     imeInsets: WindowInsets = WindowInsets.ime.exclude(WindowInsets.systemBars),
+    conversationRoute: String? = null,
 ) {
+    val previewPosition = LocalPreviewPosition.current
     val scroll = rememberLazyListState()
     val scrollScope = rememberCoroutineScope()
     val endIndex = if (allowThreads) entries.size else entries.lastIndex
@@ -1675,7 +1692,7 @@ fun ColumnScope.TimelineWithInput(
     var resizing by remember { mutableStateOf(false) }
     val overlayInput = input.expanded || resizing
     var compactInputHeight by remember { mutableIntStateOf(0) }
-    var positioned by rememberSaveable { mutableStateOf(false) }
+    var positioned by rememberSaveable { mutableStateOf(previewPosition != null) }
     // スレッドは、親が先頭にあるので、最初から先頭に見える。利用者がスクロールするまでは、古い返信を読まない。
     var drags by remember { mutableIntStateOf(0) }
     // ドラッグだけでなく、フリングやアクセシビリティ操作のスクロールも、1 回の操作として数える。
@@ -1722,9 +1739,19 @@ fun ColumnScope.TimelineWithInput(
     var seenFocusRequest by rememberSaveable { mutableStateOf<String?>(null) }
     var followedSend by rememberSaveable { mutableStateOf<String?>(null) }
     var anchor by rememberSaveable { mutableStateOf<String?>(null) }
-    val restoredAnchor = remember { anchor }
-    val restoredOffset = remember { scroll.firstVisibleItemScrollOffset }
+    val restoredAnchor = remember { previewPosition?.anchor ?: anchor }
+    val restoredOffset = remember { previewPosition?.offset ?: scroll.firstVisibleItemScrollOffset }
     var followEnd by rememberSaveable { mutableStateOf(false) }
+    val preview = LocalConversationPreview.current
+    if (preview != null && conversationRoute != null) {
+        DisposableEffect(preview, conversationRoute, scroll) {
+            onDispose {
+                preview.position = anchor?.takeUnless { followEnd }?.let {
+                    ConversationPosition(conversationRoute, it, scroll.firstVisibleItemScrollOffset)
+                }
+            }
+        }
+    }
     var restorePending by remember { mutableStateOf(restoredAnchor != null && !followEnd) }
     // 最新への復帰や未読の先頭が消えたときは、末尾で要求を完了する。次のページの投稿には再移動しない。
     val focusEnd = allowThreads && focusRequest != null && focusMessage == null
