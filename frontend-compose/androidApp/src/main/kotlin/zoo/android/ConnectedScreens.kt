@@ -203,10 +203,11 @@ internal fun ConnectedScreens(
     val posts = state.home.posts.map { state.entry(it, usersById) }
     val encrypted = channel?.let { session.isEncryptedChannel(it.text("id")) } == true
     var focusFailed by remember(messageTable, env.path) { mutableStateOf(false) }
-    val focusMessage = remember(env.path) { focusMessageId(env.path) }?.takeIf {
+    val unreadVisit = remember(messageTable, env.path) { UnreadVisit() }
+    val linkedMessage = remember(env.path) { focusMessageId(env.path) }?.takeIf {
         !focusFailed && rows.none { row -> row.text("id") == it && row.present("deleted_at") }
     }
-    val focusRequest = focusMessage?.let { env.path.substringAfter('?') }
+    val (focusMessage, focusRequest) = unreadVisit.liveFocus(env.path, linkedMessage)
     val mainPage = pageStates[PageScope.Main]
     val cachedMainPage = if (messageTable == null) null else {
         val cached by messageTable.cachedMainPage.collectChannelState()
@@ -229,7 +230,6 @@ internal fun ConnectedScreens(
     }
     val history = reader.window.collectChannelState().value
     val unreadWindow = history?.takeIf { it.isUnread }
-    val unreadVisit = remember(messageTable, env.path) { UnreadVisit() }
     if (incoming != null) key(incoming, session) {
         val showingCachedDestinations = (channelsLoading || membershipsLoading) && cachedShareDestinations.any { it.channels.isNotEmpty() }
         val destinations = if (showingCachedDestinations) cachedShareDestinations
@@ -1117,7 +1117,7 @@ internal fun ConnectedScreens(
                 (!channel.flag("is_dm") || member),
             focusMessage = if (viewingUnreadWindow) unreadWindow?.targetId else focusMessage,
             // 未読の先頭が削除されても、次のページで同じ移動要求をやり直さない。
-            focusRequest = if (viewingUnreadWindow) "unread:${unreadVisit.id}" else focusRequest ?: unreadVisit.latestRequest,
+            focusRequest = if (viewingUnreadWindow) "unread:${unreadVisit.id}" else focusRequest,
             returnToLatest = if (viewingUnreadWindow) unreadVisit::returnToLatest else null,
             visitId = navigation.visitId,
             historicalWindow = viewingHistory != null || viewingUnreadWindow,

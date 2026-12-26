@@ -224,6 +224,12 @@ internal class UnreadVisit {
     var latestRequest by mutableStateOf<String?>(null)
         private set
 
+    // 「最新のメッセージへ」を押した後も URL には元の投稿 ID が残っている。
+    fun liveFocus(path: String, linkedMessage: String?): Pair<String?, String?> {
+        latestRequest?.let { return null to it }
+        return linkedMessage to linkedMessage?.let { path.substringAfter('?') }
+    }
+
     fun returnToLatest() {
         latestRequest = "latest:$id"
         id = null

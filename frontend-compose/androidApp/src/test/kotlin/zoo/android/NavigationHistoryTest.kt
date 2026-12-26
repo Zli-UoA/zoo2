@@ -6,6 +6,20 @@ import zoo.text
 
 class NavigationHistoryTest {
     @Test
+    fun returningFromUnreadToLatestSupersedesTheOriginalMessageLink() {
+        val path = "/channels/team?message=old&open=1"
+        val visit = UnreadVisit()
+        val linkedMessage = focusMessageId(path)
+        assertEquals("old" to "message=old&open=1", visit.liveFocus(path, linkedMessage))
+        visit.id = "jump"
+        visit.returnToLatest()
+        val (message, request) = visit.liveFocus(path, linkedMessage)
+        assertNull(message)
+        assertNotNull(request)
+        assertEquals(visit.latestRequest, request)
+    }
+
+    @Test
     fun reopeningAfterActivityRecreationDoesNotReuseThePreviousUnreadVisit() {
         val first = NavigationHistory("/").apply { navigate("/channels/team") }
         val restored = NavigationHistory.Saver.restore(listOf("/"))!!
