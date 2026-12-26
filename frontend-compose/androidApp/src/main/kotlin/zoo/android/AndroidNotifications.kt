@@ -20,7 +20,7 @@ import zoo.*
 internal const val READ_CHANNEL = "zoo.notification.channel"
 internal const val READ_MESSAGE = "zoo.notification.message"
 
-private const val READ_ROOT_AT = "zoo.notification.rootAt"
+internal const val READ_ROOT_AT = "zoo.notification.rootAt"
 
 private fun Row.rootAt(): Long? =
     if (text("notification_type") in setOf("reaction", "reply")) null
@@ -52,14 +52,18 @@ internal fun cancelReadNotifications(context: Context, user: String, binding: St
         if (!isCanonicalUuid(id)) continue
         val notice = item.notification
         val group = notice.group
-        val inChannel = channel != null && message != null && through != null &&
-            notice.extras.containsKey(READ_ROOT_AT) && notice.extras.getString(READ_CHANNEL) == channel &&
-            (notice.extras.getLong(READ_ROOT_AT) <= through || notice.extras.getString(READ_MESSAGE) == message)
-        if (id in ids || inChannel) {
-            manager.dismissMessage(context, item.tag)
-            removed += id
+        val entries = notice.conversationMessages().associate { it.noticeId to it.extras }.ifEmpty { mapOf(id to notice.extras) }
+        val read = entries.filter { (key, extras) ->
+            key in ids || (channel != null && message != null && through != null &&
+                extras.containsKey(READ_ROOT_AT) && extras.getString(READ_CHANNEL) == channel &&
+                (extras.getLong(READ_ROOT_AT) <= through || extras.getString(READ_MESSAGE) == message))
+        }.keys
+        if (read.isNotEmpty()) {
+            manager.removeMessages(context, item.tag, notice, read)
+            removed += read
             if (group != null) affected += group
-        } else if (group != null) remaining += group
+        }
+        if (group != null && read.size < entries.size) remaining += group
     }
     for (group in affected - remaining) {
         if (group.startsWith(prefix)) manager.cancel("${prefix}group:${group.removePrefix(prefix)}", 0)
@@ -211,6 +215,13 @@ internal class AndroidNotifications(
                 if (notice.id != 0 || !tag.startsWith(prefix)) continue
                 val id = notice.notification.extras.getString(CONVERSATION_NOTICE) ?: tag.removePrefix(prefix)
                 if (':' in id) continue // 着信とグループ概要は別に管理する。
+                if (newlySensitive == null) {
+                    val read = notice.notification.conversationMessages().map { it.noticeId }.toSet() - unread.keys
+                    if (read.isNotEmpty()) {
+                        manager.removeMessages(context, tag, notice.notification, read)
+                        continue
+                    }
+                }
                 val row = unread[id]
                 if (row == null) {
                     if (newlySensitive == null) manager.dismissMessage(context, tag)
@@ -343,22 +354,8 @@ internal class AndroidNotifications(
                 dismiss(id, refreshSummary = false)
                 return
             }
+            val current = if (sharedTag) manager.activeNotifications.firstOrNull { it.tag == tag && it.id == 0 }?.notification else null
             if (sharedTag) {
-                val current = manager.activeNotifications.firstOrNull { it.tag == tag && it.id == 0 }?.notification
-                val previousId = current?.extras?.getString(CONVERSATION_NOTICE)
-                if (previousId != null && previousId != id) {
-                    if (current.`when` > (timestampMillis(row.text("created_at")) ?: Long.MAX_VALUE)) {
-                        shown.remove(id)
-                        return
-                    }
-                    builder.setOnlyAlertOnce(false)
-                }
-                // Retire callbacks for superseded rows without cancelling the shared notification.
-                val superseded = shown.values.filter { it.text("id") != id && deliveryTag(it) == tag }
-                for (old in superseded) {
-                    manager.cancel(notificationTag(app.config.userId, old.text("id")), 0)
-                    dismiss(old.text("id"), refreshSummary = false, cancel = false)
-                }
                 manager.cancel(notificationTag(app.config.userId, id), 0)
                 builder.addExtras(Bundle().apply { putString(CONVERSATION_NOTICE, id) })
             }
@@ -389,7 +386,7 @@ internal class AndroidNotifications(
                 builder.conversation(context, binding, row, avatar, hidden)
             }
             try {
-                manager.notify(tag, 0, builder.build())
+                manager.notify(tag, 0, builder.build().withUnread(context, current))
                 if (error == null && picture != null && pictureId != null) {
                     postedPictures[id] = PostedPicture(pictureId, app.attachmentLinks.accessVersion(pictureId))
                 } else {
@@ -486,7 +483,8 @@ internal class AndroidNotifications(
     }
 
     private fun updateSummaries() {
-        val groups = shown.values.groupBy(::notificationGroup).filterValues { it.size > 1 }
+        val groups = shown.values.filter { deliveryTag(it) == notificationTag(app.config.userId, it.text("id")) }
+            .groupBy(::notificationGroup).filterValues { it.size > 1 }
         (summaries - groups.keys).forEach { manager.cancel("zoo:${app.config.userId}:group:$it", 0) }
         summaries.retainAll(groups.keys)
         if (closed || !allowed()) return
@@ -540,7 +538,7 @@ internal class AndroidNotifications(
 
     private fun dismiss(id: String, refreshSummary: Boolean = true, cancel: Boolean = true) {
         if (cancel) synchronized(PushBinding.lock) {
-            manager.dismissMessage(context, manager.messageTag(app.repo.config.userId, id))
+            manager.dismissPost(context, app.repo.config.userId, id, shown[id]?.let(::deliveryTag))
         }
         shown.remove(id)
         postedPictures.remove(id)
@@ -556,6 +554,23 @@ internal class AndroidNotifications(
                 .forEach { dismiss(it, refreshSummary = false) }
             updateSummaries()
             return
+        }
+        if (intent.action == "read" && id in shown) {
+            val tag = deliveryTag(shown.getValue(id))
+            val ids = manager.activeNotifications.firstOrNull { it.id == 0 && it.tag == tag }
+                ?.notification?.conversationMessages().orEmpty().map { it.noticeId }
+            if (id in ids && ids.size > 1) {
+                actions.readConversation(id, ids) {
+                    synchronized(PushBinding.lock) {
+                        // Only remove the posts that were visible before the request started.
+                        val current = manager.activeNotifications.firstOrNull { it.id == 0 && it.tag == tag }
+                        if (current == null) manager.cancel(tag, 0)
+                        else manager.removeMessages(context, tag, current.notification, ids.toSet())
+                    }
+                    ids.forEach { dismiss(it, refreshSummary = false, cancel = false) }
+                }
+                return
+            }
         }
         val text = if (intent.action == "reply")
             RemoteInput.getResultsFromIntent(intent)?.getCharSequence("reply")?.toString() else null
@@ -582,8 +597,8 @@ internal class AndroidNotifications(
                 val tag = manager.messageTag(app.config.userId, id)
                 val destination = PushBinding(context).openIntent(app.config.userId, id,
                     "/channels/${row.text("channel_id")}?message=${row.text("message_id")}")
-                val notification = posted[tag]?.notification
-                if (destination == null || notification == null) {
+                val notification = posted[tag]?.notification ?: continue
+                if (destination == null) {
                     dismiss(id, refreshSummary = false)
                     continue
                 }
@@ -592,6 +607,9 @@ internal class AndroidNotifications(
                 val builder = if (hasPicture) {
                     notificationWithoutMedia(notification).setLargeIcon(notification.getLargeIcon())
                 } else Notification.Builder.recoverBuilder(context, notification)
+                if (Build.VERSION.SDK_INT >= 30) {
+                    (builder.style as? Notification.MessagingStyle)?.messages?.forEach { it.clearSessionAction() }
+                }
                 val detached = builder.setActions().setDeleteIntent(null).setGroup(null)
                     .setContentIntent(PendingIntent.getActivity(context, 0, destination,
                         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))

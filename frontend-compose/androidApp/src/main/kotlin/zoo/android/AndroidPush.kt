@@ -394,7 +394,7 @@ internal class AndroidPushRegistration(
         intent.getStringExtra("tag")?.takeIf { it.startsWith("zoo:${app.config.userId}:") }?.let {
             dismissed(it)
             val manager = context.getSystemService(NotificationManager::class.java)
-            manager.dismissMessage(context, manager.messageTag(app.config.userId, it.substringAfterLast(':')))
+            manager.dismissPost(context, app.config.userId, it.substringAfterLast(':'))
         }
         return true
     }
@@ -496,10 +496,10 @@ internal const val PUSH_DECRYPTED_BODY = "zoo.push.decrypted"
 
 /** 同じ通知に、Push で端末が復号した本文が出ていれば返す。 */
 internal fun preservedDecryptedBody(manager: NotificationManager, tag: String, id: String = tag.substringAfterLast(':')): String? =
-    manager.activeNotifications.firstOrNull {
-        it.tag == tag && it.id == 0 && (it.notification.extras.getString(CONVERSATION_NOTICE) ?: id) == id
+    manager.activeNotifications.firstOrNull { it.tag == tag && it.id == 0 }?.notification?.let { current ->
+        if ((current.extras.getString(CONVERSATION_NOTICE) ?: id) == id) current.extras.getString(PUSH_DECRYPTED_BODY)
+        else current.conversationMessages().find { it.noticeId == id }?.extras?.getString(PUSH_DECRYPTED_BODY)
     }
-        ?.notification?.extras?.getString(PUSH_DECRYPTED_BODY)
 
 internal data class PostedPush(
     val binding: String,
@@ -554,7 +554,7 @@ internal fun showPushNotification(
         val actor = data["actor"].orEmpty().take(120).ifBlank { title.ifBlank { "Zoo" } }
         val timestamp = existing?.notification?.`when` ?: data["messageAt"]?.toLongOrNull()?.takeIf { it > 0 }
             ?: sentTime.takeIf { it > 0 } ?: System.currentTimeMillis()
-        if (existing == null && previous != null && previous.notification.`when` > timestamp) return@synchronized null
+        if (existing == null && previous?.notification?.conversationMessages()?.any { it.noticeId == id } == true && decryptedBody == null) return@synchronized null
         val encrypted = "e2ee" in data || decryptedBody != null
         val row = obj(
             "notification_type" to kind,
@@ -600,7 +600,7 @@ internal fun showPushNotification(
                     .setStyle(notificationStyle(row, decryptedBody, "Zoo", avatar))
                     .addExtras(Bundle().apply { putString(PUSH_DECRYPTED_BODY, decryptedBody) })
                     .build()
-                manager.notify(tag, 0, updated)
+                manager.notify(tag, 0, updated.withUnread(context, previous))
             } catch (_: SecurityException) { }
             return@synchronized null
         }
@@ -635,7 +635,7 @@ internal fun showPushNotification(
                 .build()
         }
         try {
-            val notice = posted.build(null, null)
+            val notice = posted.build(null, null).withUnread(context, previous?.notification)
             if (previous != null) notice.flags = notice.flags and Notification.FLAG_ONLY_ALERT_ONCE.inv()
             manager.notify(tag, 0, notice)
             posted
@@ -680,6 +680,6 @@ internal suspend fun enrichPushNotification(
         // （本文の反映では PUSH_RENDER が変わらないため、ここで確かめる。#510）。
         if (current.notification.extras.getString(PUSH_DECRYPTED_BODY) != null &&
             replacement.extras.getString(PUSH_DECRYPTED_BODY) == null) return@synchronized
-        try { manager.notify(posted.tag, 0, replacement) } catch (_: SecurityException) { }
+        try { manager.notify(posted.tag, 0, replacement.withUnread(context, current.notification)) } catch (_: SecurityException) { }
     }
 }

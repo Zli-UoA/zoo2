@@ -136,9 +136,33 @@ class ConversationBubblesTest {
             "notificationIds" to first.notification.extras.getString(CONVERSATION_NOTICE)!!,
         ))
         val latest = manager.activeNotifications.single()
+        assertEquals(listOf(next), latest.notification.conversationMessages().map { it.noticeId })
         assertEquals(first.tag, latest.tag)
         assertEquals(next, latest.notification.extras.getString(CONVERSATION_NOTICE))
         assertNotNull(latest.notification.bubbleMetadata)
+    }
+
+    @Test fun delayedPushMergesInTimeOrderAndReadingTheNewestKeepsEarlierMentions() {
+        val target = send("general")
+        val latest = manager.activeNotifications.single().notification.extras.getString(CONVERSATION_NOTICE)!!
+        val mention = UUID.randomUUID().toString()
+        repeat(2) {
+            showPushNotification(context, mapOf(
+                "userId" to user, "binding" to binding, "notificationType" to "mention",
+                "body" to "older", "messageAt" to "1000000000000", "tag" to "zoo-$mention",
+                "url" to "/channels/${target.channel}?message=${UUID.randomUUID()}",
+            ))
+        }
+        val merged = manager.activeNotifications.single().notification
+        assertEquals(listOf(mention, latest), merged.conversationMessages().map { it.noticeId })
+        assertEquals("zoo.mentions", merged.channelId)
+        showPushNotification(context, mapOf(
+            "userId" to user, "binding" to binding, "notificationType" to "notification_read",
+            "notificationIds" to latest,
+        ))
+        val retained = manager.activeNotifications.single().notification
+        assertEquals(mention, retained.extras.getString(CONVERSATION_NOTICE))
+        assertEquals(listOf("older"), retained.conversationMessages().map { it.text.toString() })
     }
 
     @Test fun recreationCancelsObservationWithoutClosingTheBubble() = kotlinx.coroutines.test.runTest {

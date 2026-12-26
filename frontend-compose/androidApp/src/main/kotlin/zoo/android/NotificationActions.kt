@@ -2,6 +2,8 @@ package zoo.android
 
 import kotlinx.coroutines.*
 import zoo.*
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonPrimitive
 
 /** Session-owned action state; errors only update notifications which are still shown. */
 internal class NotificationActions(
@@ -26,6 +28,24 @@ internal class NotificationActions(
 
     private fun error(id: String, key: String) {
         shown[id]?.let { showError(it, key) }
+    }
+
+    suspend fun readConversation(id: String, ids: List<String>, onSuccess: () -> Unit) {
+        if (id !in shown || ids.any { it in busy }) return
+        busy.addAll(ids)
+        try {
+            val done = withTimeoutOrNull(9_000) {
+                request("/api/notifications/read", "POST", obj("ids" to JsonArray(ids.map(::JsonPrimitive))), null)
+                true
+            }
+            if (done == true) onSuccess() else error(id, "notifications.readError")
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            error(id, "notifications.readError")
+        } finally {
+            busy.removeAll(ids.toSet())
+        }
     }
 
     suspend fun receive(id: String, action: String, reply: String?, timeoutMillis: Long = 9_000) {
