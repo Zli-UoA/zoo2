@@ -7,6 +7,7 @@ import android.app.PendingIntent
 import android.content.Intent
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.Color
 import kotlinx.coroutines.test.runTest
 import java.util.UUID
 import kotlin.test.*
@@ -140,8 +141,8 @@ class AndroidPushTest {
         val key = "public:$url"
         val token = assertNotNull(disk.beginLoad(key))
         val image = java.io.ByteArrayOutputStream()
-        Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888).apply {
-            eraseColor(android.graphics.Color.GREEN)
+        Bitmap.createBitmap(192, 512, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(Color.GREEN)
             compress(Bitmap.CompressFormat.PNG, 100, image)
         }
         disk.write(key, token, AttachmentImageDiskCache.Entry(null, null, null, image.toByteArray()))
@@ -153,7 +154,13 @@ class AndroidPushTest {
         val load = assertNotNull(update)
         load()
         val notice = manager.activeNotifications.single().notification
-        assertNotNull(notice.getLargeIcon())
+        val icon = assertNotNull(notice.getLargeIcon())
+        val bitmap = (icon.loadDrawable(context) as android.graphics.drawable.BitmapDrawable).bitmap
+        assertEquals(128 to 128, bitmap.width to bitmap.height)
+        assertEquals(Color.TRANSPARENT, bitmap.getPixel(39, 64))
+        assertEquals(Color.GREEN, bitmap.getPixel(40, 0))
+        assertEquals(Color.GREEN, bitmap.getPixel(87, 127))
+        assertEquals(Color.TRANSPARENT, bitmap.getPixel(88, 64))
         assertEquals("Alice", notice.extras.getCharSequence(Notification.EXTRA_TITLE).toString())
         manager.cancelAll()
         load()

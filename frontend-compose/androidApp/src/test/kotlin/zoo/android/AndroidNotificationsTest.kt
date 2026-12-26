@@ -6,6 +6,7 @@ import android.app.Notification
 import android.app.NotificationManager
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
 import java.io.ByteArrayOutputStream
@@ -214,7 +215,11 @@ class AndroidNotificationsTest {
 
             val icon = assertNotNull(f.rows().single().notification.getLargeIcon())
             val bitmap = (icon.loadDrawable(f.activity) as android.graphics.drawable.BitmapDrawable).bitmap
-            assertEquals(128 to 48, bitmap.width to bitmap.height)
+            assertEquals(128 to 128, bitmap.width to bitmap.height)
+            assertEquals(Color.TRANSPARENT, bitmap.getPixel(64, 39))
+            assertEquals(Color.GREEN, bitmap.getPixel(0, 40))
+            assertEquals(Color.GREEN, bitmap.getPixel(127, 87))
+            assertEquals(Color.TRANSPARENT, bitmap.getPixel(64, 88))
         } finally { f.close() }
     }
 
@@ -371,6 +376,7 @@ class AndroidNotificationsTest {
     private fun png(width: Int = 512, height: Int = 512): ByteArray = ByteArrayOutputStream().use { output ->
         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         try {
+            bitmap.eraseColor(Color.GREEN)
             assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, output))
             output.toByteArray()
         } finally { bitmap.recycle() }
