@@ -168,7 +168,13 @@ private fun DefaultChannels(model: AdminSettings, colors: AndroidColors, data: R
 @Composable
 private fun TopicEditor(model: AdminSettings, colors: AndroidColors, original: List<ThemeTopic>) {
     val app = model.app
+    var base by remember { mutableStateOf<List<ThemeTopic>?>(null) }
     var draft by remember { mutableStateOf<List<ThemeTopic>?>(null) }
+    fun edit(value: List<ThemeTopic>?) {
+        base = if (value == null) null else base ?: original
+        draft = value
+    }
+    val conflict = base != null && base != original
     val rows = draft ?: original
     val valid = rows.map { it.prefix }.distinct().size == rows.size && rows.all {
         it.prefix.isNotBlank() && it.prefix.length <= 80 && it.name.isNotBlank() && it.name.trim().length <= 80
@@ -178,7 +184,7 @@ private fun TopicEditor(model: AdminSettings, colors: AndroidColors, original: L
             item { Text(app.t("themeTopics.description"), color = colors.secondary) }
             items(rows.size) { index ->
                 val row = rows[index]
-                fun replace(value: ThemeTopic) { draft = rows.toMutableList().apply { set(index, value) } }
+                fun replace(value: ThemeTopic) { edit(rows.toMutableList().apply { set(index, value) }) }
                 LabeledField(app.t("themeTopics.prefix"), row.prefix, colors, enabled = !model.busy) { replace(row.copy(prefix = it)) }
                 LabeledField(app.t("themeTopics.displayName"), row.name, colors, enabled = !model.busy) { replace(row.copy(name = it)) }
                 FlowRow {
@@ -186,24 +192,25 @@ private fun TopicEditor(model: AdminSettings, colors: AndroidColors, original: L
                         val next = index + offset
                         UiIconButton(UiIcon.ExpandMore, app.t(if (offset < 0) "androidTabs.up" else "androidTabs.down",
                             "title" to row.name), colors.foreground,
-                            { draft = rows.toMutableList().apply { add(next, removeAt(index)) } },
+                            { edit(rows.toMutableList().apply { add(next, removeAt(index)) }) },
                             enabled = !model.busy && next in rows.indices,
                             modifier = if (offset < 0) Modifier.rotate(180f) else Modifier)
                     }
                     TextAction(app.t("themeTopics.remove"), colors, !model.busy, TextActionStyle.Plain, icon = UiIcon.Delete) {
-                        draft = rows.toMutableList().apply { removeAt(index) }
+                        edit(rows.toMutableList().apply { removeAt(index) })
                     }
                 }
             }
             item {
                 TextAction(app.t("themeTopics.add"), colors, !model.busy, TextActionStyle.Neutral, icon = UiIcon.Add) {
-                    draft = rows + ThemeTopic("", "")
+                    edit(rows + ThemeTopic("", ""))
                 }
             }
         }
         if (!valid) Text(app.t("themeTopics.invalid"), color = colors.destructive)
-        FormActions(model, colors, valid && rows != original, { draft = null }) {
-            model.save(obj("topics" to JsonArray(rows.map { obj("prefix" to it.prefix, "name" to it.name.trim()) }))) { draft = null }
+        if (conflict) Text(app.t("common.errors.conflict"), color = colors.destructive)
+        FormActions(model, colors, valid && !conflict && rows != original, { edit(null) }) {
+            model.save(obj("topics" to JsonArray(rows.map { obj("prefix" to it.prefix, "name" to it.name.trim()) }))) { edit(null) }
         }
     }
 }

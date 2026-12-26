@@ -124,6 +124,27 @@ class AdminSettingsTest {
         assertEquals(listOf("PATCH /api/workspace/theme-topics"), requests.toList())
     }
 
+    @Test fun refreshedTopicsBlockStaleReplacementUntilDraftIsDiscarded() {
+        val model = page(AdminPage.Topics)
+        var topics by mutableStateOf(TopicRegistry(listOf(ThemeTopic("dev-", "開発"))))
+        activity.setContent {
+            SessionTranslation(app) {
+                AndroidShell(null, false, {}, "ja", section = TopPage.Settings) { colors ->
+                    AdminContent(model, colors, topics, false, emptyList(), {}) {}
+                }
+            }
+        }
+        ui.onNodeWithText("開発").performTextReplacement("技術")
+        val save = ui.onNodeWithText(app.t("common.save"))
+        save.assertIsEnabled()
+        ui.runOnIdle { topics = TopicRegistry(topics.topics + ThemeTopic("art-", "美術")) }
+        save.assertIsNotEnabled()
+        ui.onNodeWithText(app.t("common.errors.conflict")).assertIsDisplayed()
+        ui.onNodeWithText(app.t("common.cancel")).performClick()
+        ui.onNodeWithText("美術").assertExists()
+        ui.onNodeWithText("開発").assertExists()
+    }
+
     @Test fun sharedLineIsUsableInCallsButEditableOnlyInAdministration() {
         val phone = zoo.android.phone.AndroidPhoneHost(activity, app, http) {}
         var shared by mutableStateOf(false)
