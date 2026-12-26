@@ -337,7 +337,7 @@ internal class AndroidPhoneHost(
                     rows.mapNotNull { row ->
                         val channel = channels.find { it.text("id") == row.text("channel_id") } ?: return@mapNotNull null
                         val user = users.find { it.text("id") == row.text("inviter_id") }
-                        val dm = channel.flag("is_dm")
+                        val dm = channel.isDmChannel()
                         kotlinx.serialization.json.JsonObject(row + obj(
                             "inviter_name" to user?.text("display_name").orEmpty().ifBlank { user?.text("user_name").orEmpty() },
                             "call_kind" to if (dm) "dm" else "channel",

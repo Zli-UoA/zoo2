@@ -59,16 +59,13 @@ internal fun notificationGroup(row: Row): String =
     "${notificationChannel(row)}:${row.text("channel_id")}"
 
 internal fun notificationActor(row: Row): String =
-    author(row.nested("display_data").nested("actor")).ifEmpty { "Zoo" }
+    row.nested("display_data").nested("actor").dmUserName() ?: "Zoo"
 
 internal fun notificationAvatar(row: Row): String =
     row.nested("display_data").nested("actor").text("avatar_url")
 
-internal fun conversationName(row: Row): String? {
-    val channel = row.nested("display_data").nested("channel")
-    if (channel.flag("is_dm") || row.text("notification_type") == "dm") return null
-    return channel.text("channel_name").trim().trimStart('#').takeIf { it.isNotEmpty() }?.let { "#$it" }
-}
+internal fun conversationName(row: Row): String? =
+    row.notificationChannelName().trim().trimStart('#').takeIf { it.isNotEmpty() }?.let { "#$it" }
 
 internal const val REACTION_LABEL = "zoo.notification.reaction"
 
@@ -83,7 +80,7 @@ internal fun reactionKey(row: Row): String {
 
 internal fun reactionHidden(row: Row): Boolean {
     val channel = row.nested("display_data").nested("channel")
-    return channel.flag("is_dm") || channel.flag("encrypted") || channel.flag("is_nsfw")
+    return row.isDmNotification() || channel.flag("encrypted") || channel.flag("is_nsfw")
 }
 
 internal fun reactionLabel(key: String): String {

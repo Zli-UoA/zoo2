@@ -176,6 +176,17 @@ class AndroidNotificationsTest {
         } finally { push.forget(); f.close() }
     }
 
+    @Test fun dmMentionsUseTheActorForBothConversationAndSummary() = runTest {
+        val f = Fixture(backgroundScope)
+        try {
+            f.notifications.update(listOf(row("1", "DM:me:alice"), row("2", "DM:me:alice")))
+            assertEquals("Alice", f.summary().notification.extras.getCharSequence(Notification.EXTRA_TITLE))
+            val child = f.rows().first { it.notification.flags and Notification.FLAG_GROUP_SUMMARY == 0 }.notification
+            assertEquals("Alice", child.extras.getCharSequence(Notification.EXTRA_TITLE).toString())
+            assertNull(child.extras.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE))
+        } finally { f.close() }
+    }
+
     @Test fun wideCustomReactionKeepsItsAspectRatioFromTheSessionCache() = runTest {
         val f = Fixture(backgroundScope)
         try {
