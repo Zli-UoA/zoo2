@@ -469,6 +469,10 @@ class SyncedTable(
         return { readers.update { it - reader } }
     }
 
+    internal fun hasEncryptedMessages(): Boolean =
+        replicatedRows.value.any { it.present("ciphertext") || it.present("epoch") } ||
+            readers.value.any { reader -> reader.window.value?.rows?.any { it.present("ciphertext") || it.present("epoch") } == true }
+
     private val historyPage = Mutex()
 
     private var worker = startSync(readCache = true)
@@ -1218,6 +1222,9 @@ class Repository(
     }
     /** 本文のリンクが指すメッセージ（開いていないチャンネルの 1 件を取る）。 */
     val linkedMessages: LinkedMessages get() = linked.value
+
+    internal fun hasEncryptedMessageHistory(channelId: String): Boolean =
+        dynamic["messages" to channelId]?.hasEncryptedMessages() == true || hasLoadedCiphertext(channelId)
 
     /** リンク、開いている会話、画面遷移用のキャッシュを、購読を始めずに調べる。 */
     fun hasLoadedCiphertext(channelId: String): Boolean =

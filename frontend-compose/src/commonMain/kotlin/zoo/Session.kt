@@ -676,6 +676,23 @@ class Session(
         }
     }
 
+    private val translationClient = lazy {
+        TranslationClient(api, scope, ::translationAllowed) { toast = t(it) }
+    }
+    val translations by translationClient
+
+    // 履歴のページを閉じても、そのセッションで見つけた暗号文は忘れない。
+    private val translationBlockedChannels = mutableSetOf<String>()
+
+    private fun translationAllowed(id: String): Boolean {
+        if (!platform.messageTranslationEnabled || !env.visible || !env.online ||
+            currentEncryptionRecords != EncryptionRecords.Loaded) return false
+        val channel = repo.channels.connectionRows.value?.firstOrNull { it.text("id") == id } ?: return false
+        if (repo.hasEncryptedMessageHistory(id)) translationBlockedChannels.add(id)
+        return id !in translationBlockedChannels && channel.text("encrypted") in setOf("false", "0", "f") &&
+            !channel.present("deleted_at") && !channel.text("channel_name").startsWith("edm:") && !isEncryptedChannel(id)
+    }
+
     private val encryptedChannels by lazy { EncryptedChannelHistory(platform, config) }
 
     suspend fun rememberEncryptedChannel(id: String) = encryptedChannels.remember(listOf(id))
@@ -1068,6 +1085,7 @@ class Session(
         get() = homeLiveState.value
 
     fun close() {
+        if (translationClient.isInitialized()) translations.close()
         if (homeLiveState.isInitialized()) homeLiveState.value.close()
         notificationReads.close()
         activityPubNotifications.close()

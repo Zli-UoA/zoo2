@@ -12,6 +12,7 @@ import kotlinx.serialization.json.*
 @OptIn(ExperimentalCoroutinesApi::class)
 class ParityTransportTest {
     private class Browser : Platform {
+        override var messageTranslationEnabled = false
         override var messageEncryption: MessageEncryption? = null
         var channelCache: String? = null
         val cache = mutableMapOf<String, String>()
@@ -58,6 +59,130 @@ class ParityTransportTest {
             if (name == "bubbleExit") exits += json.parseToJsonElement(payload).jsonObject
             return "{}"
         }
+    }
+
+    @Test
+    fun translationTargetsFollowTheInterfaceLocale() {
+        assertEquals(listOf("ja", "en", "zh-hans", "zh-hant", "zh-hant", "ko", "ko"),
+            listOf("ja", "en", "zh-Hans", "zh-Hant", "yue", "ko-KR", "ko-KP").map(::translationTarget))
+    }
+
+    @Test
+    fun translationsShareMessageRequestsAndKeepDraftsOutOfTheCache() = runTest {
+        val requests = mutableListOf<Row>()
+        val errors = mutableListOf<String>()
+        val gate = CompletableDeferred<Unit>()
+        val http = HttpClient(MockEngine) {
+            engine {
+                dispatcher = StandardTestDispatcher(testScheduler)
+                addHandler { request ->
+                    assertEquals(HttpMethod.Post, request.method)
+                    assertEquals("/api/translate", request.url.encodedPath)
+                    requests += json.parseToJsonElement((request.body as TextContent).text).jsonObject
+                    gate.await()
+                    respond("""{"data":{"translated_text":"Hello","target_lang":"en"},"txid":null}""")
+                }
+            }
+        }
+        val api = ZooApi(Config("https://zoo.test", "/shapes", "alice", false), Browser(), http)
+        fun client() = TranslationClient(api, backgroundScope, { true }, errors::add)
+        val translations = client()
+        val row = obj("id" to "m", "channel_id" to "c", "content" to "こんにちは")
+        val first = async { translations.message(row, "en") }
+        val second = async { translations.message(row, "en") }
+        runCurrent()
+        assertEquals(listOf(obj("message_id" to "m", "target_lang" to "en")), requests)
+        first.cancelAndJoin()
+        gate.complete(Unit)
+        assertEquals("Hello", second.await())
+        assertEquals("Hello", translations.message(row, "en"))
+        assertEquals(1, requests.size)
+        translations.message(JsonObject(row + ("updated_at" to JsonPrimitive("edited"))), "en")
+        translations.message(row, "ko")
+        client().message(row, "en")
+        assertEquals(4, requests.size)
+        requests.clear()
+        translations.draft("c", "Hi", DraftTarget.Polite)
+        translations.draft("c", "Hi", DraftTarget.Plain)
+        assertEquals(listOf(
+            obj("channel_id" to "c", "text" to "Hi", "target_lang" to "ja", "form" to "polite"),
+            obj("channel_id" to "c", "text" to "Hi", "target_lang" to "ja", "form" to "plain"),
+        ), requests)
+        val limit = "🐾".repeat(4000)
+        translations.draft("c", limit, DraftTarget.English)
+        assertEquals(obj("channel_id" to "c", "text" to limit, "target_lang" to "en"), requests.last())
+        assertNull(translations.draft("c", limit + "!", DraftTarget.English))
+        assertEquals(3, requests.size)
+        assertEquals(listOf("translation.errors.tooLong"), errors)
+        http.close()
+    }
+
+    @Test
+    fun translationIsBlockedUntilVerifiedAndRecheckedAfterAuthentication() = runTest {
+        val platform = Browser()
+        val requests = mutableListOf<String>()
+        val http = HttpClient(MockEngine) {
+            engine {
+                dispatcher = StandardTestDispatcher(testScheduler)
+                addHandler { request ->
+                    if (request.url.encodedPath == "/api/shapes/channels" && request.url.parameters["offset"] == "-1") {
+                        respond("""[
+                            {"key":"c","value":{"id":"c","encrypted":false},"headers":{"operation":"insert"}},
+                            {"key":"e","value":{"id":"e","encrypted":true},"headers":{"operation":"insert"}},
+                            {"headers":{"control":"up-to-date"}}]""",
+                            headers = headersOf("electric-handle" to listOf("rooms"), "electric-offset" to listOf("1_0"),
+                                "electric-cursor" to listOf("1"), "electric-schema" to listOf("{}"),
+                                "content-type" to listOf("application/json")))
+                    } else if (request.url.encodedPath == "/api/translate") {
+                        requests += (request.body as TextContent).text
+                        respond("{}", HttpStatusCode.ServiceUnavailable)
+                    } else awaitCancellation()
+                }
+            }
+        }
+        val app = Session(Repository(Config("https://zoo.test", "/api/shapes", "alice", false), platform, http,
+            backgroundScope), backgroundScope, Environment())
+        val client = app.translations
+        val row = obj("id" to "m", "content" to "secret", "channel_id" to "c")
+        try {
+            runCurrent()
+            assertNull(client.message(row, "ja"))
+            app.requirePlaintextChannel("c")
+            assertNull(client.draft("c", "secret", DraftTarget.English))
+            platform.messageTranslationEnabled = true
+            assertTrue(client.available("c"))
+            assertFalse(client.available("e"))
+            assertNull(client.draft("e", "secret", DraftTarget.English))
+            assertNull(client.message(JsonObject(row + ("channel_id" to JsonPrimitive("e"))), "ja"))
+            assertNull(client.message(JsonObject(row + ("ciphertext" to JsonPrimitive("ciphertext"))), "ja"))
+            app.env = app.env.copy(visible = false)
+            assertNull(client.message(row, "en"))
+            app.env = app.env.copy(visible = true)
+            platform.onHeaders = { app.rememberEncryptedChannel("c") }
+            assertNull(client.draft("c", "secret", DraftTarget.English))
+            assertNull(client.message(row, "en"))
+            assertFalse(client.available("c"))
+            assertTrue(requests.isEmpty())
+        } finally {
+            app.close()
+        }
+    }
+
+    @Test
+    fun translationFailuresGiveActionableErrorsAndAllowRetry() = runTest {
+        val failures = ArrayDeque(listOf(429, 503, 502, 502))
+        val errors = mutableListOf<String>()
+        val http = HttpClient(MockEngine {
+            respond("""{"code":"${if (failures.size <= 2) "TRANSLATION_INCOMPLETE" else ""}"}""",
+                HttpStatusCode.fromValue(failures.removeFirst()))
+        })
+        val client = TranslationClient(ZooApi(Config("https://zoo.test", "/shapes", "alice", false), Browser(), http),
+            backgroundScope, { true }, errors::add)
+        repeat(3) { client.message(obj("channel_id" to "c", "id" to "m", "content" to "hi"), "ja") }
+        client.draft("c", "hi", DraftTarget.Plain)
+        assertEquals(listOf("translation.errors.busy", "translation.errors.unavailable",
+            "translation.errors.messageIncomplete", "translation.errors.incomplete"), errors)
+        http.close()
     }
 
     @Test
