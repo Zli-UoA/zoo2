@@ -297,6 +297,10 @@ struct RemoteImageTests {
         clock.advance(31)
         await store.load(emoji, policy: .reactionEmoji)
         #expect(requests.withLock { $0 } == 1)
+        clock.advance(269)
+        await store.watch([emoji: state], policy: .reactionEmoji)
+        #expect(requests.withLock { $0 } == 2)
+        #expect(waits.isEmpty)
     }
 
     @Test("連合アバターの404と絵文字の一時障害は表示中に復帰する", arguments: [404, 429, 502, -1])
