@@ -185,12 +185,18 @@ internal class AccountReadStore private constructor(
             } catch (_: Exception) {
                 return null
             }
+            return publish(display, reusable)
+        }
+
+        /** 書き込みの応答も GET と同じ表示・保存と失効の経路を通す。 */
+        suspend fun publish(display: D, reusable: Boolean, transient: (D?) -> Unit = {}): ReadResult<D> {
             val job = currentCoroutineContext().job
             val accepted = synchronized(this@AccountReadStore) {
                 job.ensureActive()
                 lifetime.ensureActive()
                 // no-store でも画面の値が途切れないよう、呼び出し元への引き渡しと共有値の失効を同時に公開する。
                 Snapshot.withMutableSnapshot {
+                    transient(display.takeUnless { reusable })
                     observers.forEach { it(display.takeUnless { reusable }) }
                     state.value = display.takeIf { reusable }
                 }

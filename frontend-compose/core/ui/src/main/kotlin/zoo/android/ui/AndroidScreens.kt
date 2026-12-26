@@ -342,6 +342,7 @@ sealed interface AndroidScreen {
     /** [parent] はレールで選択中にするタブ（スレッド設定はチャンネルから開く）。 */
     data class SettingsDetail(val title: String, val groups: List<SettingsGroup>, val parent: TopPage = TopPage.Settings,
         val editTabs: Boolean = false,
+        val settingsId: String? = null,
         val microphoneTest: (@Composable (AndroidColors) -> Unit)? = null) : AndroidScreen
     data class EditChannel(
         val title: String,
@@ -773,8 +774,10 @@ private fun AndroidScreen.isChatStep(other: AndroidScreen) =
 
 private fun AndroidScreen.isDetailOf(parent: AndroidScreen): Boolean = when (this) {
     is AndroidScreen.ChannelSettings -> parent is AndroidScreen.Conversation
-    is AndroidScreen.EditChannel -> parent is AndroidScreen.ChannelSettings || parent is AndroidScreen.Channels
-    is AndroidScreen.SettingsDetail -> parent is AndroidScreen.Settings || parent is AndroidScreen.ChannelSettings
+    is AndroidScreen.EditChannel -> parent is AndroidScreen.ChannelSettings || parent is AndroidScreen.Channels ||
+        (parent is AndroidScreen.SettingsDetail && parent.settingsId == "account")
+    is AndroidScreen.SettingsDetail -> parent is AndroidScreen.Settings || parent is AndroidScreen.ChannelSettings ||
+        (parent is AndroidScreen.SettingsDetail && parent.settingsId != null && settingsParent(settingsId) == parent.settingsId)
     is AndroidScreen.Post -> parent is AndroidScreen.Home || parent is AndroidScreen.Conversation || parent is AndroidScreen.Profile
     is AndroidScreen.NewPost, is AndroidScreen.Profile -> parent is AndroidScreen.Home
     else -> false
@@ -788,7 +791,7 @@ private fun AndroidScreen.routeKey(): String = when (this) {
     is AndroidScreen.Post -> "post:${root.id}"
     is AndroidScreen.Profile -> if (postsPending && posts.isEmpty()) "profile-loading:$id" else "profile:$id"
     is AndroidScreen.ChannelSettings -> "channel-settings:$id"
-    is AndroidScreen.SettingsDetail -> "settings-detail:$title"
+    is AndroidScreen.SettingsDetail -> "settings-detail:${settingsId ?: title}"
     is AndroidScreen.Directory -> "directory:$title:${scopeId.orEmpty()}"
     else -> this::class.simpleName.orEmpty()
 }

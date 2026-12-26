@@ -530,6 +530,12 @@ internal class AndroidPlatform(
 
     override suspend fun headers() = auth.headers()
 
+    val slackUpload = SlackUpload()
+
+    fun uploadSlackExport(app: Session, uri: Uri) = slackUpload.start(app) { created ->
+        uploadExport(app, context.contentResolver, http, uri, created)
+    }
+
     override suspend fun readLinkPreview(url: String): String? = withContext(Dispatchers.IO) { linkPreviews.read(url) }
 
     override suspend fun writeLinkPreview(url: String, value: String) =

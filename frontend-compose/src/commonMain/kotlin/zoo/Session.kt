@@ -457,7 +457,42 @@ class Session(
             persistChannelReadPositions()
         }
     }
-    var admins by mutableStateOf<Set<String>>(emptySet())
+    private val roleLock = Mutex()
+    private var roleVersion = 0
+    var admins by mutableStateOf<Set<String>?>(null)
+        private set
+    var protectedAdmins by mutableStateOf<Set<String>>(emptySet())
+        private set
+    val canAdminister get() = admins?.contains(config.userId) ?: config.isAdmin
+
+    /** 起動と設定画面の同時取得をまとめ、変更中の古い一覧で権限を上書きしない。 */
+    suspend fun refreshAdmins(): Boolean {
+        val version = roleVersion
+        return roleLock.withLock {
+            if (version != roleVersion) return@withLock true
+            try {
+                val result = api.request("/api/users/admins").jsonObject
+                protectedAdmins = result.array("protected_user_ids").map { it.jsonPrimitive.content }.toSet()
+                admins = result.getValue("user_ids").jsonArray.map { it.jsonPrimitive.content }.toSet()
+                roleVersion++
+                true
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                false
+            }
+        }
+    }
+
+    suspend fun changeAdmin(id: String, grant: Boolean) = roleLock.withLock {
+        val current = checkNotNull(admins)
+        check(canAdminister && id !in protectedAdmins && (grant || current.size > 1))
+        check((id in current) != grant)
+        api.request("/api/users/${id.encodeURLParameter()}/admin", "PATCH", obj("is_admin" to grant))
+        admins = if (grant) current + id else current - id
+        roleVersion++
+    }
+
     var searchEngine by mutableStateOf("google")
     private val preferenceState = lazy { SearchPreferencesController(this, scope) }
     val searchPreferences
@@ -858,17 +893,7 @@ class Session(
                 false
             }
         }
-        scope.launch {
-            try {
-                admins =
-                    api.request("/api/users/admins")
-                        .jsonObject["user_ids"]
-                        ?.jsonArray
-                        ?.map { it.jsonPrimitive.content }
-                        ?.toSet()
-                        .orEmpty()
-            } catch (_: Exception) {}
-        }
+        scope.launch { refreshAdmins() }
         scope.launch {
             while (isActive) {
                 if (env.online && env.visible) {

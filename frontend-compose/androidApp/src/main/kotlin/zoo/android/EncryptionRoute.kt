@@ -101,6 +101,7 @@ internal fun EncryptionRoute(
         PageHeader(session.t("e2ee.title"), colors, onBack = back)
         Column(Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(session.t("settings.scopeAccount"), color = colors.secondary)
             val enabled = job == null && platform.env.online
             val setupStart = start
             val unfinished = pending
@@ -160,6 +161,7 @@ internal fun EncryptionRoute(
                             if (setup.uploadKeyBackup() is zoo.crypto.BackupUploadResult.Conflict) failure = true
                         }
                     }
+                    Text(session.t("settings.scopeDevice"), color = colors.secondary)
                     TextAction(session.t("android.encryption.restoreBackup"), colors, enabled, icon = UiIcon.Download, style = TextActionStyle.Neutral) {
                         perform { setup.importKeyBackup() }
                     }
@@ -171,7 +173,7 @@ internal fun EncryptionRoute(
                 TextAction(session.t("android.encryption.reload"), colors, enabled, icon = UiIcon.Refresh, style = TextActionStyle.Neutral) { perform { reload() } }
             }
             if (devices.isNotEmpty()) {
-                Text(session.t("e2ee.devices.title"), color = colors.foreground, fontWeight = AndroidWeights.label)
+                Text(session.t("e2ee.devices.title") + " · " + session.t("settings.scopeAccount"), color = colors.foreground, fontWeight = AndroidWeights.label)
                 Text(session.t("e2ee.devices.description"), color = colors.secondary, fontSize = 14.sp)
                 devices.forEach { device ->
                     val id = device.text("device_id")
