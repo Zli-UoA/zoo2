@@ -514,7 +514,9 @@ internal fun ConnectedScreens(
         ::participantName) { key, args -> session.t(key, *args) }
     val currentThread = navigation.thread
     val typingUsers by state.typing.users.collectAsState()
-    val typingLine = TypingPresence.names(typingUsers, ::participantName)
+    var typingRoute by remember(state) { mutableStateOf<Pair<String, String?>?>(null) }
+    val visibleTypists = if (typingRoute == (channelId to currentThread)) typingUsers else emptyList()
+    val typingLine = TypingPresence.names(visibleTypists, ::participantName)
         .takeIf { it.isNotEmpty() }
         ?.let { session.t("messages.typing", "names" to it.joinToString(session.t("messages.typingSeparator"))) }
     var threadLoadFailed by remember(channelId, currentThread) { mutableStateOf(false) }
@@ -553,13 +555,14 @@ internal fun ConnectedScreens(
     val canPostByPolicy = canPost && channel != null &&
         channel.allowsPosting(session.config.userId, session.canAdminister)
     val threadCanReopen = canPostByPolicy && threadRoot != null
-    val recipientLines = encryptionLines + listOfNotNull(when {
-        channel?.present("archive_at") == true -> session.t("android.channel.archivedNotice")
-        threadArchived && threadCanReopen && member ->
+    val channelArchived = channel?.present("archive_at") == true
+    val conversationNotices = if (channelArchived) encryptionLines + session.t("android.channel.archivedNotice") else encryptionLines
+    val threadNotice = when {
+        channelArchived || !threadArchived -> null
+        threadCanReopen && member ->
             session.t(if (threadMembershipKnown && !threadNotJoined) "threads.reopenOnSend" else "threads.reopenAndJoinOnSend")
-        threadArchived -> session.t("android.thread.archivedNotice")
-        else -> null
-    })
+        else -> session.t("android.thread.archivedNotice")
+    }
     val repliesOldest = currentThread?.let { pageStates[PageScope.Replies(it)]?.oldest }
     val threadReplies = displayedRows.filter { row ->
         row.text("parent_id") == currentThread && (viewingHistory != null || repliesOldest == null ||
@@ -1027,7 +1030,8 @@ internal fun ConnectedScreens(
             newNotesError = state.home.newNotesError, loadFailed = state.home.error || state.home.olderError, online = env.online, openZap = { zap.open() })
     val (syncedJoinedIds, candidates, postCandidates) = rememberComposerMembers(session, channelId, state)
     fun conversationInput() = if (viewingUnreadWindow) InputState() else state.input(channelId.orEmpty(), canPost,
-        candidates, sensitiveChannel = channel?.flag("is_nsfw") == true, notices = recipientLines, typing = typingLine,
+        candidates, sensitiveChannel = channel?.flag("is_nsfw") == true, notices = conversationNotices,
+        typing = typingLine.takeIf { currentThread == null },
         canTranslate = canTranslate)
     val canCallConversation = channel != null && navigation.conversation == null && !channel.present("archive_at") &&
         env.online && call == null && !encrypted && (!channel.isDmChannel() || member)
@@ -1213,7 +1217,8 @@ internal fun ConnectedScreens(
             state.withOutgoing("$channelId:$currentThread", thread.drop(1)),
             state.input("$channelId:$currentThread", canReplyInThread,
                 candidates,
-                sensitiveChannel = channel.flag("is_nsfw"), notices = recipientLines, typing = typingLine, canTranslate = canTranslate), threadFocus,
+                sensitiveChannel = channel.flag("is_nsfw"), notices = conversationNotices + listOfNotNull(threadNotice),
+                typing = typingLine, canTranslate = canTranslate), threadFocus,
             focusRequest = focusRequest.takeIf { threadFocus != null },
             historicalWindow = viewingHistory != null,
             lockedTitle = channel.isDmChannel() && encrypted,
@@ -1320,6 +1325,7 @@ internal fun ConnectedScreens(
         else -> null
     }?.takeIf { canPost && env.online && env.visible && !documentCovering }
     LaunchedEffect(state, typingScope) {
+        typingRoute = typingScope
         val (id, parent) = typingScope ?: return@LaunchedEffect
         val key = id + (parent?.let { ":$it" } ?: "")
         // 開いた時点の下書きでは送らず、本文が変わったときだけ入力中にする。

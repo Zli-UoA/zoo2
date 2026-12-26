@@ -19,6 +19,7 @@ import androidx.compose.ui.test.click
 import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performFirstLinkClick
 import androidx.compose.ui.test.hasText
@@ -28,6 +29,10 @@ import androidx.compose.ui.test.performScrollToNode
 import androidx.core.view.drawToBitmap
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.respond
+import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
+import io.ktor.http.headersOf
 import java.io.File
 import kotlin.test.*
 import kotlinx.coroutines.*
@@ -47,6 +52,8 @@ import zoo.Row
 import zoo.obj
 import zoo.Repository
 import zoo.Session
+import zoo.Platform
+import zoo.shapeCacheKey
 import zoo.android.phone.AndroidPhoneHost
 import zoo.android.ui.*
 
@@ -206,6 +213,60 @@ class PredictiveBackTest {
         }
         ui.onNodeWithContentDescription("送信").performClick()
         assertEquals(listOf<String?>(null), sent)
+    }
+
+    @Test fun archivedThreadPreviewKeepsTheConversationDraftAtItsRestoredHeight() {
+        val config = zoo.Config("https://archive-back.test", "/api/shapes", "me", false)
+        val messageCache = shapeCacheKey(config, "messages", mapOf("channel_id" to "team"), onDemand = true)
+        val http = HttpClient(MockEngine { request ->
+            if (request.url.encodedPath == "/api/threads/root") {
+                respond("""{"data":{"id":"root","membership":"joined","thread_archive_at":"2026-12-01T00:00:00Z"}}""",
+                    headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()))
+            } else awaitCancellation()
+        })
+        val platform = testAndroidPlatform(activity, http, config)
+        val transport = object : Platform by platform {
+            override suspend fun headers() = emptyMap<String, String>()
+            override suspend fun readCache(key: String) = if (key == messageCache)
+                """[{"id":"root","channel_id":"team","user_id":"me","content":"Archived parent","created_at":"2026-12-01T00:00:00Z","thread_archive_at":"2026-12-01T00:00:00Z"}]"""
+            else null
+        }
+        val navigation = NavigationHistory("/channels/team")
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        val repository = Repository(config, transport, http, scope,
+            initialChannels = listOf(obj("id" to "team", "channel_name" to "Team")),
+            initialMembers = listOf(obj("id" to "member", "channel_id" to "team", "user_id" to "me")))
+        val session = Session(repository, scope, platform.env)
+        val phone = AndroidPhoneHost(activity, session, http) {}
+        val registry = ThemeTopicRegistry(scope, session.api, platform.folders, MutableStateFlow(0L))
+        val draft = "Parent draft"
+        val home = HomeScrollState()
+        val share = ShareDestinationListState()
+        try {
+            activity.setContent {
+                SessionTranslation(session) {
+                    ConnectedScreens(session, platform, phone.controller, registry, {}, {},
+                        navigation = navigation, homeScroll = home, shareList = share,
+                        startupChannelDrafts = mapOf("team" to InputState(draft)))
+                }
+            }
+            ui.waitUntil(5_000) { ui.onAllNodesWithText("Archived parent").fetchSemanticsNodes().isNotEmpty() }
+            fun draftTop() = ui.onNodeWithText(draft, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot.top
+            val top = draftTop()
+            ui.runOnIdle { navigation.thread = "root" }
+            val notice = session.t("threads.reopenOnSend")
+            ui.waitUntil(5_000) { ui.onAllNodesWithText(notice).fetchSemanticsNodes().isNotEmpty() }
+            swipe(0.65f, BackEventCompat.EDGE_RIGHT)
+            assertEquals(1, ui.onAllNodesWithText(notice, useUnmergedTree = true).fetchSemanticsNodes().size)
+            assertEquals(top, draftTop())
+            ui.runOnIdle { dispatcher.onBackPressed() }
+            ui.onNodeWithText(notice).assertDoesNotExist()
+            assertEquals(top, draftTop())
+        } finally {
+            phone.close()
+            scope.cancel()
+            http.close()
+        }
     }
 
     @Test fun commitRestoresTheScrolledConversation() = returnToScrolledConversation(cancelFirst = false)
