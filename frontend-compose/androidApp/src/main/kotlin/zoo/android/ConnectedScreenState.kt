@@ -392,6 +392,7 @@ internal class ConnectedScreenState(
         closePreviews()
         when (link) {
             is ContentAppLink.Channel -> openChannelLink(link.target, null)
+            is ContentAppLink.Notes -> platform.openInBrowser(android.net.Uri.parse(link.url))
             is ContentAppLink.Post -> openPost(link.id)
         }
     }

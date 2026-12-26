@@ -623,6 +623,10 @@ internal class AndroidPlatform(
         }
     }
 
+    fun openInBrowser(uri: Uri, source: ActivityActions = screen) {
+        if (!source.activity.openExternalBrowser(uri)) toast(translate("android.login.reauth.browserUnavailable", emptyMap()))
+    }
+
     private fun open(url: String, source: ActivityActions = screen) {
         val absolute = if (url.startsWith('/')) endpoint(base, url) else url
         require(Url(absolute).protocol in listOf(URLProtocol.HTTPS, URLProtocol.HTTP))
@@ -631,7 +635,7 @@ internal class AndroidPlatform(
         if (uri.scheme == "https" && uri.host.equals(works.zli.zoo.BuildConfig.REAUTH_HOST, ignoreCase = true) &&
             (uri.path.orEmpty().startsWith("/home/posts/") || uri.path.orEmpty().startsWith("/channels/"))
         ) {
-            if (!source.activity.openExternalBrowser(uri)) toast(translate("android.login.reauth.browserUnavailable", emptyMap()))
+            openInBrowser(uri, source)
             return
         }
         source.activity.startActivity(Intent(Intent.ACTION_VIEW, uri))

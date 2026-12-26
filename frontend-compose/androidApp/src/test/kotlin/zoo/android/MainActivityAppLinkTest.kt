@@ -61,7 +61,7 @@ class MainActivityAppLinkTest {
     }
 
     @Test
-    fun openInBrowserTargetsAnotherPackageEvenForVerifiedPostLinks() {
+    fun browserActionsAndChannelNotesTargetAnotherPackage() = runTest {
         val controller = Robolectric.buildActivity(MainActivity::class.java).create()
         val activity = controller.get()
         val browser = ComponentName("example.browser", "example.browser.Main")
@@ -75,11 +75,31 @@ class MainActivityAppLinkTest {
         val host = works.zli.zoo.BuildConfig.REAUTH_HOST
         val http = HttpClient(MockEngine { awaitCancellation() })
         try {
-            val platform = testAndroidPlatform(activity, http, zoo.Config("https://$host", "/api/shapes", "me", false))
+            val config = zoo.Config("https://$host", "/api/shapes", "me", false)
+            val platform = testAndroidPlatform(activity, http, config)
             platform.action("open:/home/posts/42")
             val opened = assertNotNull(shadowOf(activity).nextStartedActivity)
             assertEquals(browser.packageName, opened.`package`)
             assertEquals("https://$host/home/posts/42", opened.dataString)
+
+            val note = "https://$host/channels/general?notes=active&note=n-42"
+            controller.newIntent(view(note))
+            assertNull(activity.takeContentLink("https://other.example"))
+            assertNull(shadowOf(activity).nextStartedActivity)
+
+            val session = Session(Repository(config, platform, http, backgroundScope, synchronize = false), backgroundScope, platform.env)
+            val phone = AndroidPhoneHost(activity, session, http) {}
+            val state = ConnectedScreenState(session, platform, phone.controller)
+            try {
+                controller.newIntent(view(note))
+                state.openContentLink(assertNotNull(activity.takeContentLink(config.apiBaseUrl)))
+                val external = assertNotNull(shadowOf(activity).nextStartedActivity)
+                assertEquals(browser.packageName, external.`package`)
+                assertEquals(note, external.dataString)
+            } finally {
+                state.close()
+                phone.close()
+            }
         } finally {
             http.close()
             controller.destroy()

@@ -8,6 +8,7 @@ import zoo.parseChannelLink
 
 internal sealed interface ContentAppLink {
     data class Channel(val target: ChannelLinkTarget) : ContentAppLink
+    data class Notes(val url: String) : ContentAppLink
     data class Post(val id: String) : ContentAppLink
 }
 
@@ -37,12 +38,17 @@ internal fun parseContentAppLink(url: String, server: String): ContentAppLink? {
     val seen = mutableSetOf<String>()
     for (parameter in uri.rawQuery?.split('&').orEmpty()) {
         val name = parameter.substringBefore('=')
-        val id = when (name) {
-            "thread" -> target.threadId
-            "message" -> target.messageId
+        if (!seen.add(name)) return null
+        when (name) {
+            "thread" -> if (!isMessageId(target.threadId.orEmpty())) return null
+            "message" -> if (!isMessageId(target.messageId.orEmpty())) return null
+            "notes" -> if (parameter != "notes=active" && parameter != "notes=deleted") return null
+            "note" -> if (!localId.matches(parameter.substringAfter('=', ""))) return null
             else -> return null
         }
-        if (!seen.add(name) || id == null || !isMessageId(id)) return null
     }
+    // Web は旧 notes=deleted もノート一覧として扱う。
+    if ("notes" in seen) return ContentAppLink.Notes(url)
+    if ("note" in seen) return null
     return ContentAppLink.Channel(target)
 }
