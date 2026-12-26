@@ -152,6 +152,69 @@ class RepositoryTest {
         } finally { app.close() }
     }
 
+    @Test
+    fun deniedNotificationStaysHiddenUntilRevalidationSucceeds() = runTest {
+        val retry = CompletableDeferred<Unit>()
+        var requests = 0
+        val http = HttpClient(MockEngine) {
+            engine {
+                dispatcher = StandardTestDispatcher(testScheduler)
+                addHandler { request ->
+                    if (!request.url.encodedPath.endsWith("/context")) awaitCancellation()
+                    when (++requests) {
+                        1 -> respond("{}", HttpStatusCode.NotFound)
+                        2 -> {
+                            retry.await()
+                            respond("{}", HttpStatusCode.ServiceUnavailable)
+                        }
+                        else -> respond("""{"message":{"id":"message"},"reactions":[]}""")
+                    }
+                }
+            }
+        }
+        val repo = Repository(Config("https://zoo.test", "/shapes", "me", false),
+            FakePlatform(), http, backgroundScope, synchronize = false)
+        val app = Session(repo, backgroundScope, Environment())
+        val inbox = app.notificationInbox
+        fun requestPreview() {
+            inbox.loadReactions(assertNotNull(inbox.snapshot().single().reactionContext))
+            runCurrent()
+        }
+        fun assertHidden() {
+            val item = inbox.snapshot().single()
+            assertNull(item.target)
+            assertNull(item.snippet)
+        }
+        try {
+            backgroundScope.launch {
+                repo.notifications.write(repo.api, "/pending-notification", "POST", row = obj(
+                    "id" to "notice", "user_id" to "me", "actor_id" to "alice",
+                    "channel_id" to "channel", "message_id" to "message", "notification_type" to "reaction",
+                    "created_at" to "2026-11-01T00:00:00Z", "display_data" to obj(), "content" to "preview",
+                ))
+            }
+            runCurrent()
+            requestPreview()
+            assertHidden()
+            app.update(app.env.copy(visible = false))
+            app.update(app.env.copy(visible = true))
+            assertHidden()
+            requestPreview()
+            assertEquals(2, requests)
+            assertHidden()
+            retry.complete(Unit)
+            runCurrent()
+            assertHidden()
+
+            advanceTimeBy(5.seconds)
+            runCurrent()
+            requestPreview()
+            val restored = inbox.snapshot().single()
+            assertEquals("/channels/channel?message=message", restored.target)
+            assertEquals("preview", restored.snippet)
+        } finally { app.close() }
+    }
+
     private val config = Config("https://zoo.test", "/api/shapes", "alice", false)
     private val options =
         ShapeStreamOptions(

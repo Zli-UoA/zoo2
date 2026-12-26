@@ -1,6 +1,7 @@
 package zoo
 
 import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateSetOf
 import io.ktor.http.encodeURLPathPart
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
@@ -51,14 +52,17 @@ private fun UnifiedNotificationEntry.representative(): Row = item ?: channel!!.f
 
 class NotificationInbox internal constructor(private val session: Session) {
     private val previews = mutableStateMapOf<NotificationReactionContext, ReactionPreview>()
+    // A reconnect invalidates the response, but a denied link stays hidden during revalidation.
+    private val unavailableIds = mutableStateSetOf<String>()
     private val pending = mutableMapOf<NotificationReactionContext, Job>()
 
     // Keep read receipts out of the key. A removed notification must also lose its cached permission.
     private val changes = session.scope.launch {
         session.repo.notifications.rows.collect { rows ->
-            if (previews.isEmpty() && pending.isEmpty()) return@collect
+            if (previews.isEmpty() && pending.isEmpty() && unavailableIds.isEmpty()) return@collect
             val current = rows.mapNotNullTo(mutableSetOf()) { it.missingReactionContext(session.networkRevision) }
             previews.keys.retainAll(current)
+            if (unavailableIds.isNotEmpty()) unavailableIds.retainAll(current.mapTo(mutableSetOf()) { it.id })
             (pending.keys - current).forEach { pending.remove(it)?.cancel() }
         }
     }
@@ -71,6 +75,7 @@ class NotificationInbox internal constructor(private val session: Session) {
 
     internal fun close() {
         changes.cancel()
+        unavailableIds.clear()
         reset()
     }
 
@@ -85,7 +90,7 @@ class NotificationInbox internal constructor(private val session: Session) {
             val count = args["count"]?.toIntOrNull()
             if (count == null) session.t(key) else session.tCount(key, count, *args.minus("count").toList().toTypedArray())
         },
-        session.platform::notificationTime, session.networkRevision,
+        session.platform::notificationTime, session.networkRevision, unavailableIds,
     ) { previews[it] }
 
     fun loadReactions(context: NotificationReactionContext) {
@@ -98,6 +103,7 @@ class NotificationInbox internal constructor(private val session: Session) {
                 if (preview == null) {
                     delay(5_000) // Suppress rapid retries on transient errors.
                 } else if (pending[context] === coroutineContext[Job] && isCurrent(context)) {
+                    if (preview.available) unavailableIds.remove(context.id) else unavailableIds.add(context.id)
                     previews[context] = preview
                 }
             } finally {
@@ -192,6 +198,7 @@ private fun notificationDisplays(
     translate: (String, Map<String, String>) -> String,
     time: (String) -> String,
     revision: Int = 0,
+    unavailableIds: Set<String> = emptySet(),
     preview: (NotificationReactionContext) -> ReactionPreview? = { null },
 ): List<NotificationDisplay> {
     val users = people.associateBy { it.text("id") }
@@ -212,7 +219,7 @@ private fun notificationDisplays(
         val context = item.missingReactionContext(revision, display)
         val fallback = context?.let(preview)
         val targetUnavailable = fallback?.available?.not()
-            ?: ("message" in display && display.nested("message").isEmpty())
+            ?: (context?.id in unavailableIds || ("message" in display && display.nested("message").isEmpty()))
         // An empty array is authoritative after the last reaction was removed.
         val embedded = display["reactions"] as? JsonArray
         val badge = if (item.text("notification_type") == "reaction" && !targetUnavailable) {
