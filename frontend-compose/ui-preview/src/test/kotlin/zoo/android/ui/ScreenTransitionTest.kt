@@ -158,23 +158,37 @@ class ScreenTransitionTest {
         val root = TimelineItem("root", "Alice", "Hello", "12:00")
         var screen by mutableStateOf<AndroidScreen>(AndroidScreen.Thread("Team", root, emptyList(), InputState()))
         ui.setContent { AndroidScreens(screen, false, true, {}) { _, _ -> } }
-        val title = ui.onNodeWithText("スレッド", useUnmergedTree = true)
-        fun left() = title.fetchSemanticsNode().boundsInRoot.left
-        val origin = left()
+        ui.waitForIdle()
+        val view = ui.activity.findViewById<View>(android.R.id.content)
+        // 退出中の画面は操作対象から外れるので、実際に描かれたタイトル行を比較する。
+        val header = Bitmap.createBitmap(view.width, (56 * ui.density.density).toInt(), Bitmap.Config.ARGB_8888)
+        fun drawHeader() = ui.runOnIdle {
+            header.eraseColor(Color.TRANSPARENT)
+            view.draw(Canvas(header))
+        }
+        drawHeader()
+        val original = header.copy(Bitmap.Config.ARGB_8888, false)
+        fun backTo(target: AndroidScreen) = ui.runOnIdle {
+            androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot { screen = target }
+        }
         ui.mainClock.autoAdvance = false
         try {
-            ui.runOnIdle { androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot { screen = AndroidScreen.Conversation("team", "Team", "", listOf(root), InputState()) } }
+            backTo(AndroidScreen.Conversation("team", "Team", "", listOf(root), InputState()))
             ui.mainClock.advanceTimeBy(64)
-            val exiting = left()
-            assertTrue("$origin → $exiting", exiting > origin)
-            ui.runOnIdle { androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot { screen = AndroidScreen.Channels(emptyList()) } }
-            ui.mainClock.advanceTimeByFrame()
-            val remaining = ui.onAllNodesWithText("スレッド", useUnmergedTree = true).fetchSemanticsNodes()
-            assertTrue(remaining.all { it.boundsInRoot.left >= exiting || it.boundsInRoot.isEmpty })
+            drawHeader()
+            assertFalse(header.sameAs(original))
+            backTo(AndroidScreen.Channels(emptyList()))
+            repeat(16) { index ->
+                ui.mainClock.advanceTimeByFrame()
+                drawHeader()
+                assertFalse("2回目の戻る操作の後にスレッドが再表示されたフレーム: $index", header.sameAs(original))
+            }
             ui.mainClock.advanceTimeBy(400)
-            title.assertDoesNotExist()
+            ui.onNodeWithTag("channel-unread-only").assertIsDisplayed()
         } finally {
             ui.mainClock.autoAdvance = true
+            header.recycle()
+            original.recycle()
         }
     }
 
