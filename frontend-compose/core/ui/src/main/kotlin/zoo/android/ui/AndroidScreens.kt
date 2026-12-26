@@ -1326,7 +1326,7 @@ private fun ChannelListRow(channel: ChannelItem, colors: AndroidColors, selected
         "${channel.title}, $label, $unread ${channel.unreadMentions}"
     } else null
     val status = buildList {
-        if (channel.unread) add(androidLabel("notifications.unreadStatus", "未読"))
+        if (channel.unread && mentionDescription == null) add(androidLabel("notifications.unreadStatus", "未読"))
         if (!channel.direct && channel.isPrivate) add(androidLabel("channelLink.privateChannel", "非公開チャンネル"))
         if (channel.encrypted) add(androidLabel("e2ee.badge", "暗号化"))
     }.joinToString(", ")

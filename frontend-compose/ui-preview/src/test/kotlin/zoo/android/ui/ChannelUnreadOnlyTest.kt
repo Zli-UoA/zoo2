@@ -65,6 +65,7 @@ class ChannelUnreadOnlyTest {
         }
         ui.onNodeWithContentDescription("運営, メンション, 未読 3").assertIsDisplayed()
         ui.onNodeWithContentDescription("開発, メンション, 未読 103").assertIsDisplayed()
+            .assert(SemanticsMatcher.keyNotDefined(SemanticsProperties.StateDescription))
         ui.onNodeWithText("99+", useUnmergedTree = true).assertIsDisplayed()
         ui.onNodeWithText("0", useUnmergedTree = true).assertDoesNotExist()
         capture("channels-mentions-light")
