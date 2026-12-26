@@ -51,3 +51,8 @@ internal object ChannelMentionBadgeDesign {
     val fontSize = 12.sp
     val lineHeight = 16.sp
 }
+
+internal object CompletionDesign {
+    val avatar = 28.dp
+    val maxHeight = 192.dp
+}

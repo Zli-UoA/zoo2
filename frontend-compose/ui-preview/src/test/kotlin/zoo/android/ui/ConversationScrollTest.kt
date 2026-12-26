@@ -79,10 +79,9 @@ class ConversationScrollTest {
             zoo.obj("id" to "2", "user_name" to "alex"),
         ), members)
         var draft by mutableStateOf(InputState(mentionCandidates = candidates))
-        var picked: String? = null
         ui.setContent {
             ConversationInput(draft, AndroidColors(false), textChanged = { draft = draft.copy(text = it) },
-                onSelection = { draft = draft.copy(selection = it) }, onTool = {}, onMention = { picked = it })
+                onSelection = { draft = draft.copy(selection = it) }, onTool = {})
         }
         val field = ui.onNode(hasSetTextAction())
         field.performTextInput("@al")
@@ -93,8 +92,7 @@ class ConversationScrollTest {
             ui.onNodeWithText("@alice").assertIsDisplayed()
             ui.onNodeWithText("@alex").assertDoesNotExist()
             field.performKeyInput { pressKey(Key.Tab) }
-            ui.runOnIdle { assertEquals("alice", picked) }
-            field.performTextInput(" ")
+            ui.runOnIdle { assertEquals("@alice ", draft.text) }
             ui.onNodeWithText("@alice").assertDoesNotExist()
         } finally {
             resume.countDown()
@@ -109,20 +107,53 @@ class ConversationScrollTest {
             zoo.obj("id" to "3", "user_name" to "bobby"),
         ), setOf("1", "2"))
         var draft by mutableStateOf(InputState(mentionCandidates = candidates))
-        var picked: String? = null
         ui.setContent {
             ConversationInput(draft, AndroidColors(false), textChanged = { draft = draft.copy(text = it) },
-                onSelection = { draft = draft.copy(selection = it) }, onTool = {}, onMention = { picked = it })
+                onSelection = { draft = draft.copy(selection = it) }, onTool = {})
         }
         val field = ui.onNode(hasSetTextAction())
         field.performTextInput("@ali")
         ui.waitUntil(5_000) { ui.onAllNodesWithText("@alice").fetchSemanticsNodes().isNotEmpty() }
+        field.performTextInputSelection(androidx.compose.ui.text.TextRange.Zero)
+        ui.onNodeWithText("@alice").assertDoesNotExist()
+        field.performTextInputSelection(androidx.compose.ui.text.TextRange(4))
+        ui.waitUntil(5_000) { ui.onAllNodesWithText("@alice").fetchSemanticsNodes().isNotEmpty() }
+        field.performKeyInput { pressKey(Key.Escape) }
+        ui.onNodeWithText("@alice").assertDoesNotExist()
         field.performTextReplacement("@bo")
         ui.onNodeWithText("@alice").assertDoesNotExist()
         ui.waitUntil(5_000) { ui.onAllNodesWithText("@bob").fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithText("@bobby").assertDoesNotExist()
         ui.onNodeWithText("@bob").performClick()
-        ui.runOnIdle { assertEquals("bob", picked) }
+        ui.runOnIdle { assertEquals("@bob ", draft.text) }
+    }
+
+    @Test
+    @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
+    fun japaneseCompositionShowsMatchesAndATapCommitsTheSuggestion() {
+        val people = MentionCandidates(listOf(
+            zoo.obj("id" to "1", "user_name" to "aya", "display_name" to "あや"),
+        ), setOf("1"))
+        var draft by mutableStateOf(InputState(mentionCandidates = people))
+        lateinit var connection: android.view.inputmethod.InputConnection
+        ui.setContent {
+            androidx.compose.ui.platform.InterceptPlatformTextInput({ request, _ ->
+                connection = request.createInputConnection(android.view.inputmethod.EditorInfo())
+                kotlinx.coroutines.awaitCancellation()
+            }) {
+                ConversationInput(draft, AndroidColors(false), textChanged = { draft = draft.copy(text = it) },
+                    onSelection = { draft = draft.copy(selection = it) }, onTool = {})
+            }
+        }
+        ui.onNode(hasSetTextAction()).performClick()
+        ui.runOnIdle {
+            connection.commitText("@", 1)
+            connection.setComposingText("あ", 1)
+        }
+        ui.waitUntil(5_000) { ui.onAllNodesWithText("@aya").fetchSemanticsNodes().isNotEmpty() }
+        ui.runOnIdle { assertEquals("@あ", draft.text) }
+        ui.onNodeWithText("@aya").performClick()
+        ui.runOnIdle { assertEquals("@aya ", draft.text) }
     }
 
     @Test

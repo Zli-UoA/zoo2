@@ -27,6 +27,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -135,13 +136,17 @@ internal fun NewPostPage(
         val value = if (editing.text == input.text && (input.selection == null || input.selection == editing.selection)) {
             editing
         } else TextFieldValue(input.text, input.selection ?: TextRange(input.text.length))
+        var focused by remember { mutableStateOf(false) }
+        val change: (TextFieldValue) -> Unit = {
+            editing = it
+            if (it.text != input.text) dispatch(AndroidUiAction.TextChanged(it.text))
+            if (it.selection != input.selection) dispatch(AndroidUiAction.SelectInput(it.selection))
+        }
+        val completion = composerCompletion(value, focused, input.mentionCandidates, true, change)
+        completion.Panel(colors)
         BasicTextField(
-            value, {
-                editing = it
-                if (it.text != input.text) dispatch(AndroidUiAction.TextChanged(it.text))
-                if (it.selection != input.selection) dispatch(AndroidUiAction.SelectInput(it.selection))
-            },
-            Modifier.weight(1f).fillMaxWidth().padding(16.dp),
+            value, change,
+            Modifier.weight(1f).fillMaxWidth().onFocusChanged { focused = it.isFocused }.then(completion.keys).padding(16.dp),
             textStyle = LocalTextStyle.current.copy(color = colors.foreground, fontSize = 17.sp, lineHeight = 25.sp),
             cursorBrush = SolidColor(colors.inputText),
             decorationBox = { field ->

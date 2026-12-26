@@ -99,11 +99,11 @@ private fun rememberPostNoticeReads(
 
 private fun postScreen(
     state: ConnectedScreenState, usersById: Map<String, Row>, env: Environment, postParent: TopPage,
-    postReads: MessageNoticeReads?,
+    postReads: MessageNoticeReads?, candidates: MentionCandidates?,
 ): AndroidScreen.Post {
     val entries = state.postDetailEntries(usersById)
     val root = entries.firstOrNull { it.id == state.openedPostId } ?: entries.first()
-    return AndroidScreen.Post(root, entries.filter { it.id != root.id }, InputState(state.replyDraft, canSend = env.online && !state.saving && state.replyOptions(root.id) != null,
+    return AndroidScreen.Post(root, entries.filter { it.id != root.id }, InputState(state.replyDraft, mentionCandidates = candidates, canSend = env.online && !state.saving && state.replyOptions(root.id) != null,
         characterLimit = 1000, selection = state.replySelection, focusRequest = state.replyFocusRequest, lastSend = state.replyLastSend),
         noticeReads = postReads, loadFailed = state.postLoadFailed, online = env.online, loading = state.postPending, parent = postParent)
 }
@@ -1026,6 +1026,7 @@ internal fun ConnectedScreens(
     }
     val noticeReads = rememberMessageNoticeReads(session, state, env, channelId,
         ready = member && initialMessageSyncReady && !messageSyncFailed, showFullCall = showFullCall)
+    val (syncedJoinedIds, candidates, postCandidates) = rememberComposerMembers(session, channelId, state)
     val screen = when {
         showFullCall -> checkNotNull(callScreen)
         state.overlay == "people" -> AndroidScreen.Directory(session.t("home.userSearch"), state.query, parent = TopPage.Home, results =
@@ -1137,7 +1138,7 @@ internal fun ConnectedScreens(
             }
             val channelPending = state.postChannelPending(postChannels, syncedChannels != null && syncedMembers != null)
             AndroidScreen.NewPost(
-                InputState(state.postDraft, canSend = env.online && !state.saving && state.postSettingsReady &&
+                InputState(state.postDraft, mentionCandidates = postCandidates, canSend = env.online && !state.saving && state.postSettingsReady &&
                     !channelPending && !state.federationPending && state.postFiles.canSend(state.postDraft), selection = state.postSelection),
                 state.recent, state.photosOpen, state.postVisibility.takeIf { state.postSettingsReady },
                 state.postFiles.items.map { RecentPhoto(it.file.text("id"), it.name, it.failed, it.description, it.sensitive) },
@@ -1150,16 +1151,18 @@ internal fun ConnectedScreens(
         }
         state.overlay == "edit-entry" -> AndroidScreen.EditEntry(
             InputState(state.editDraft, expanded = true, canSend = env.online && !state.saving && state.editDraft.isNotBlank(),
+                mentionCandidates = if (state.editingPost) postCandidates else candidates,
                 selection = state.editSelection, characterLimit = 40_000), original = state.editing?.item?.body,
             // 投稿の編集は、開いた下の画面のタブ（チャンネルの投稿の詳細からならチャンネル）を選択中にする。
             parent = if (state.editingPost) postParent else TopPage.Channels)
-        state.overlay == "post" && state.postDetail.isNotEmpty() -> postScreen(state, usersById, env, postParent, postReads)
+        state.overlay == "post" && state.postDetail.isNotEmpty() -> postScreen(state, usersById, env, postParent, postReads, postCandidates)
         state.overlay == "post" -> AndroidScreen.PostLoading(env.online, state.postLoadFailed, postParent)
         state.overlay in setOf("theme", "language", "navigation-tabs", "notifications", "search-engine", "navigation-cache", "attachment-cache", "call-audio") -> state.settingsDetail(env, notificationOptions)
         searching -> state.searchScreen(usersById, channels, memberships)
         route == "/home" -> homeScreen(postReads)
         route == "/notifications" -> state.inbox.screen(notifications.value, state.followResponses)
-        route == "/bubble" -> AndroidScreen.Bubble(bubbles.map { state.entry(it, usersById) }, InputState(bubbleDraft, live = true, characterLimit = 1000), bubbleParticipants.map { it.title })
+        route == "/bubble" -> AndroidScreen.Bubble(bubbles.map { state.entry(it, usersById) },
+            bubbleInput(session, bubbleDraft, bubbleParticipants), bubbleParticipants.map { it.title })
         route == "/settings" -> AndroidScreen.Settings(state.settings(env, fullScreenAllowed))
         channel != null && (threadRoot != null || deletedRoot) -> {
           // 暗号化の境目は、スレッドの画面に出す親と返信の中で決める。
@@ -1197,7 +1200,7 @@ internal fun ConnectedScreens(
             thread.first(),
             state.withOutgoing("$channelId:$currentThread", thread.drop(1)),
             state.input("$channelId:$currentThread", canReplyInThread,
-                rememberMentionCandidates(users, channelMembers),
+                candidates,
                 sensitiveChannel = channel.flag("is_nsfw"), notices = recipientLines, typing = typingLine, canTranslate = canTranslate), threadFocus,
             focusRequest = focusRequest.takeIf { threadFocus != null },
             historicalWindow = viewingHistory != null,
@@ -1215,7 +1218,7 @@ internal fun ConnectedScreens(
             "thread:$currentThread", session.t("threads.title"), env.online, threadLoadFailed) { threadRetry++ }
         channel != null -> AndroidScreen.Conversation(channelId.orEmpty(), conversationTitle, channel.text("description"),
             conversationMessages, if (viewingUnreadWindow) InputState() else state.input(channelId.orEmpty(), canPost,
-                rememberMentionCandidates(users, channelMembers),
+                candidates,
                 sensitiveChannel = channel.flag("is_nsfw"), notices = recipientLines, typing = typingLine, canTranslate = canTranslate),
             lockedTitle = channel.isDmChannel() && encrypted,
             canCall = navigation.conversation == null && !channel.present("archive_at") && env.online && call == null && !encrypted &&
@@ -1276,7 +1279,6 @@ internal fun ConnectedScreens(
             navigation.replace(route)
         }
     }
-    val syncedJoinedIds = rememberJoinedChannelIds(session)
     val hashtags = rememberChannelHashtags(session, state, syncedJoinedIds, openBubbleChannel)
     SyncChannelDrafts(session, state, channels, syncedJoinedIds, env.online, channelId)
     // 幅の広い画面では、会話・スレッドの横にもチャンネル一覧を出す（AndroidScreens の ListDetail が幅で決める）。
@@ -1866,18 +1868,48 @@ internal fun SessionTranslation(session: Session, content: @Composable () -> Uni
     CompositionLocalProvider(LocalAndroidTranslation provides { key, args -> session.t(key, *args) }, content = content)
 }
 
-@Composable
-private fun rememberMentionCandidates(users: List<Row>, members: List<Row>): MentionCandidates =
-    remember(users, members) {
-        MentionCandidates(users, members.mapTo(mutableSetOf()) { it.text("user_id") })
-    }
+private data class ComposerMembers(
+    val joined: Set<String>?,
+    val conversation: MentionCandidates?,
+    val post: MentionCandidates?,
+)
 
 @Composable
-private fun rememberJoinedChannelIds(session: Session): Set<String>? {
-    val syncedMemberships by session.repo.members.connectionRows.collectAsState()
-    return remember(syncedMemberships, session.config.userId) {
+private fun rememberComposerMembers(session: Session, channelId: String?, state: ConnectedScreenState): ComposerMembers {
+    val syncedMemberships by session.repo.members.connectionRows.collectChannelState()
+    val syncedJoinedIds = remember(syncedMemberships, session.config.userId) {
         syncedJoinedChannels(syncedMemberships, session.config.userId)
     }
+    val syncedUsers by session.repo.users.connectionRows.collectChannelState()
+    val candidates = remember(session, syncedUsers, syncedMemberships, channelId) {
+        if (channelId == null || channelId !in syncedJoinedIds.orEmpty()) null
+        else {
+            val ids = syncedMemberships.orEmpty().asSequence().filter { it.text("channel_id") == channelId }
+                .map { it.text("user_id") }.toSet()
+            MentionCandidates(syncedUsers.orEmpty(), ids) { timelineAvatarUrl(session.config.apiBaseUrl, it) }
+        }
+    }
+    val postCandidates = if (state.overlay == "new-post" || state.overlay == "post" ||
+        state.overlay == "edit-entry" && state.editingPost) {
+        remember(session, syncedUsers) {
+            val people = syncedUsers.orEmpty()
+            MentionCandidates(people, people.mapTo(mutableSetOf()) { it.text("id") }, broadcast = false) {
+                timelineAvatarUrl(session.config.apiBaseUrl, it)
+            }
+        }
+    } else null
+    return ComposerMembers(syncedJoinedIds, candidates, postCandidates)
+}
+
+@Composable
+private fun bubbleInput(session: Session, draft: String, participants: List<SelectionItem>): InputState {
+    val users by session.repo.users.connectionRows.collectChannelState()
+    val candidates = remember(session, users, participants) {
+        MentionCandidates(users.orEmpty(), participants.mapTo(mutableSetOf()) { it.id }, broadcast = false) {
+            timelineAvatarUrl(session.config.apiBaseUrl, it)
+        }
+    }
+    return InputState(draft, live = true, characterLimit = 1000, mentionCandidates = candidates)
 }
 
 @Composable

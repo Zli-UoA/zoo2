@@ -413,7 +413,6 @@ sealed interface AndroidUiAction {
     data class SelectSearchPeriod(val after: String?, val before: String?) : AndroidUiAction
     data object ResetSearchFilters : AndroidUiAction
     data class SelectInput(val range: TextRange) : AndroidUiAction
-    data class Mention(val name: String) : AndroidUiAction
     data class ViewedNotification(val id: String) : AndroidUiAction
     data class OpenChannel(val id: String) : AndroidUiAction
     data class OpenChannelSettings(val id: String) : AndroidUiAction
@@ -1905,7 +1904,6 @@ fun ColumnScope.TimelineWithInput(
             .then(if (input.expanded) Modifier.pointerInput(Unit) { detectTapGestures {} } else Modifier)) {
             ConversationInput(input, colors, { dispatch(AndroidUiAction.TextChanged(it)) },
                 { dispatch(AndroidUiAction.UseInputTool(it)) },
-                onMention = { dispatch(AndroidUiAction.Mention(it)) },
                 onSelection = { dispatch(AndroidUiAction.SelectInput(it)) },
                 onRetryFile = { dispatch(AndroidUiAction.RetryFile(it)) },
                 onRemoveFile = { dispatch(AndroidUiAction.RemoveFile(it)) },
