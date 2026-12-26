@@ -224,6 +224,83 @@ class PredictiveBackTest {
         assertEquals(listOf<String?>(null), sent)
     }
 
+    @Test fun conversationPreviewReleasesItsRequestWhenCoveredOrStopped() {
+        val base = "https://preview-visibility.test"
+        val config = zoo.Config(base, "/api/shapes", "me", false, assetsBaseUrl = base, summalyUrl = "$base/summaly")
+        val messageCache = shapeCacheKey(config, "messages", mapOf("channel_id" to "team"), onDemand = true)
+        val http = HttpClient(MockEngine { awaitCancellation() })
+        val platform = testAndroidPlatform(activity, http, config)
+        val starts = java.util.concurrent.atomic.AtomicInteger()
+        val cancels = java.util.concurrent.atomic.AtomicInteger()
+        val transport = object : Platform by platform {
+            override suspend fun headers() = emptyMap<String, String>()
+            override suspend fun readCache(key: String) = if (key == messageCache) {
+                """[{"id":"root","channel_id":"team","user_id":"me","content":"Message https://example.org/article","created_at":"2026-12-01T00:00:00Z","media":[{"url":"/api/home/images/abcd","name":"Fixture image","media_type":"image/png","width":120,"height":80}]}]"""
+            } else null
+            override suspend fun image(url: String): ByteArray = awaitCancellation()
+            override suspend fun invoke(name: String, payload: String): String {
+                if (name != "publicGet") return platform.invoke(name, payload)
+                if (payload.contains("summaly-endpoint")) return obj(
+                    "contentType" to "text/plain", "body" to "$base/summaly",
+                ).toString()
+                starts.incrementAndGet()
+                try {
+                    awaitCancellation()
+                } finally {
+                    cancels.incrementAndGet()
+                }
+            }
+        }
+        val owner = object : androidx.lifecycle.LifecycleOwner {
+            override val lifecycle = androidx.lifecycle.LifecycleRegistry.createUnsafe(this)
+        }
+        owner.lifecycle.currentState = androidx.lifecycle.Lifecycle.State.STARTED
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        val session = Session(Repository(config, transport, http, scope,
+            initialChannels = listOf(obj("id" to "team", "channel_name" to "Team")),
+            initialMembers = listOf(obj("id" to "member", "channel_id" to "team", "user_id" to "me"))), scope, platform.env)
+        val phone = AndroidPhoneHost(activity, session, http) {}
+        val registry = ThemeTopicRegistry(scope, session.api, platform.folders, MutableStateFlow(0L))
+        val navigation = NavigationHistory("/channels/team")
+        val home = HomeScrollState()
+        val share = ShareDestinationListState()
+        try {
+            activity.setContent {
+                CompositionLocalProvider(androidx.lifecycle.compose.LocalLifecycleOwner provides owner) {
+                    SessionTranslation(session) {
+                        ConnectedScreens(session, platform, phone.controller, registry, {}, {},
+                            navigation = navigation, homeScroll = home, shareList = share)
+                    }
+                }
+            }
+            ui.waitUntil(5_000) { ui.onAllNodesWithText("Fixture image").fetchSemanticsNodes().isNotEmpty() }
+            ui.waitUntil(5_000) { starts.get() >= 1 }
+            assertEquals(1, starts.get())
+            ui.onNodeWithText("Fixture image").performTouchInput { click() }
+            ui.onNodeWithTag("timeline-image-viewer").assertIsDisplayed()
+            ui.waitUntil(5_000) { cancels.get() == 1 }
+            ui.runOnIdle { dispatcher.onBackPressed() }
+            ui.onNodeWithTag("timeline-image-viewer").assertDoesNotExist()
+            ui.waitUntil(5_000) { starts.get() == 2 }
+
+            // The shared session stays visible, as it does with a second Zoo window.
+            ui.runOnIdle { owner.lifecycle.currentState = androidx.lifecycle.Lifecycle.State.CREATED }
+            ui.waitUntil(5_000) { cancels.get() == 2 }
+            ui.runOnIdle {
+                assertTrue(session.env.visible)
+                owner.lifecycle.currentState = androidx.lifecycle.Lifecycle.State.STARTED
+            }
+            ui.onNodeWithText("Fixture image").assertIsDisplayed()
+            ui.waitUntil(5_000) { starts.get() >= 3 }
+            assertEquals(3, starts.get())
+        } finally {
+            ui.runOnIdle { owner.lifecycle.currentState = androidx.lifecycle.Lifecycle.State.DESTROYED }
+            phone.close()
+            scope.cancel()
+            http.close()
+        }
+    }
+
     @Test fun archivedThreadPreviewKeepsTheConversationDraftAtItsRestoredHeight() {
         val config = zoo.Config("https://archive-back.test", "/api/shapes", "me", false)
         val messageCache = shapeCacheKey(config, "messages", mapOf("channel_id" to "team"), onDemand = true)

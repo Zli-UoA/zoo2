@@ -1460,9 +1460,14 @@ internal fun ConnectedScreens(
         is AndroidScreen.Profile -> screen.posts
         else -> emptyList()
     }.mapNotNull { it.link }.distinct().take(20)
-    val activePreviewService = previewService.takeIf { env.online && env.visible }.orEmpty()
-    LaunchedEffect(activePreviewService, previewLinks) {
-        for (url in previewLinks) session.previews.load(activePreviewService, url)
+    val previewOwner = LocalLifecycleOwner.current
+    val previewsVisible = env.visible && !documentCovering && !zapCovering && state.mediaPreview == null && !showFullCall
+    val activePreviewService = previewService.takeIf { env.online }.orEmpty()
+    LaunchedEffect(previewOwner, session, previewsVisible, activePreviewService, previewLinks) {
+        if (!previewsVisible || previewLinks.isEmpty()) return@LaunchedEffect
+        previewOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            for (url in previewLinks) session.previews.load(activePreviewService, url)
+        }
     }
     // ホームタブを非表示にしても、チャンネルの投稿リンクはプレビューできる。
     val linkedPosts = rememberPostPreviews(session, shown = true,
@@ -1570,13 +1575,20 @@ internal fun ConnectedScreens(
                     LocalPostPreviews provides linkedPosts,
                     LocalSavedLinkPreviews provides cachedLinkPreviews,
                     LocalCachedLinkPreview provides remember(session) { session.previews::cached },
-                    LocalLoadConversationLinkPreview provides remember(session, activePreviewService, env.visible, documentCovering, zapCovering) {
-                        if (!env.visible || documentCovering || zapCovering) null else {
-                            { url: String -> session.previews.load(activePreviewService, url); Unit }
-                        }
+                    LocalLoadConversationLinkPreview provides remember(previewOwner, session, activePreviewService, previewsVisible) {
+                        if (!previewsVisible) null else ({ url: String ->
+                            // Activity が停止すると、再構成が止まっていてもこの表示元の待機を解く。
+                            previewOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                                session.previews.load(activePreviewService, url)
+                            }
+                        })
                     },
-                    LocalRestoreLinkPreview provides remember(session, activePreviewService) {
-                        { url: String -> session.previews.restore(activePreviewService, url); Unit }
+                    LocalRestoreLinkPreview provides remember(previewOwner, session, activePreviewService, previewsVisible) {
+                        if (!previewsVisible) null else ({ url: String ->
+                            previewOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                                session.previews.restore(activePreviewService, url)
+                            }
+                        })
                     },
                     LocalMentionProfiles provides mentionProfiles,
                     LocalMentionUsernames provides mentionUsernames,
