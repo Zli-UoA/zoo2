@@ -108,6 +108,10 @@ interface Platform {
     suspend fun readCache(key: String): String?
 
     suspend fun writeCache(key: String, value: String)
+    suspend fun channelGeneration(id: String): Long = 0
+    suspend fun saveChannel(key: String, value: String, generation: Long) = writeCache(key, value)
+    suspend fun revokeChannel(id: String) {}
+    suspend fun showChannel(id: String, visible: Boolean) {}
 
     /** 同期キャッシュを 1 件消す。キーごとに消せない保存先では何もしない。 */
     suspend fun removeCache(key: String) {}

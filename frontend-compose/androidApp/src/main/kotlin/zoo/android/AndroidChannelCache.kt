@@ -7,6 +7,10 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonArray
@@ -46,8 +50,30 @@ internal class StartupChannels(context: Context, account: ShareAccount) {
     /** サーバー確認済みの行とは区別したまま、最初の Shape の表示にも同じ一覧を渡す。 */
     fun repository(config: Config, platform: Platform, http: HttpClient, scope: CoroutineScope): Repository {
         require(folders.account == ShareAccount(config.apiBaseUrl, config.userId))
-        return Repository(config, platform, http, scope, initialChannels = saved.channels,
+        val repo = Repository(config, platform, http, scope, initialChannels = saved.channels,
             initialUsers = saved.users.values.toList(), initialMembers = saved.memberships)
+        // Compare only committed snapshots. A reconnect/reset or optimistic deletion is not a revocation.
+        scope.launch {
+            var known = saved.channels.mapTo(mutableSetOf()) { it.text("id") }
+            var joined = syncedJoinedChannels(saved.memberships, config.userId).orEmpty()
+            var confirmed = emptySet<String>()
+            combine(repo.channels.synchronizedRows, repo.members.synchronizedRows, ::Pair).collect { (rooms, users) ->
+                val current = rooms?.mapTo(mutableSetOf()) { it.text("id") } ?: known
+                val membership = syncedJoinedChannels(users, config.userId) ?: joined
+                val removed = (known - current) + (joined - membership)
+                removed.forEach { repo.invalidateChannel(it) }
+                known = current
+                joined = membership
+                if (rooms != null && users != null) {
+                    val next = current intersect membership
+                    // Do not lift a fresh denial when an unrelated row changes in an old snapshot.
+                    val granted = next - confirmed
+                    if (granted.isNotEmpty()) withContext(Dispatchers.IO) { cache.confirm(granted) }
+                    confirmed = next
+                }
+            }
+        }
+        return repo
     }
 }
 
@@ -55,7 +81,9 @@ internal class StartupChannels(context: Context, account: ShareAccount) {
 internal class AndroidChannelCache(private val context: Context, private val account: ShareAccount) {
     private val config = Config(account.server, "/api/shapes", account.userId, false)
     private val directory = accountCacheDirectory(context, account.server, account.userId)
-    private val cache = AccountCache(directory)
+    private val cache = DisplayCache(context, account)
+
+    fun confirm(ids: Set<String>) = cache.allow(ids)
 
     private fun rows(name: String): List<Row> = runCatching {
         cache.read(shapeCacheKey(config, name))?.let { raw ->

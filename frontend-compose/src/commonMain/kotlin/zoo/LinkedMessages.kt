@@ -571,6 +571,14 @@ class LinkedMessages(
         entry.source.close()
     }
 
+    internal fun invalidate(channelId: String) {
+        entries[channelId]?.let {
+            it.release?.cancel()
+            remove(channelId, it)
+        }
+        results.keys.removeAll { it.channelId == channelId }
+    }
+
     fun refresh() {
         entries.values.toList().forEach { it.source.refresh() }
     }

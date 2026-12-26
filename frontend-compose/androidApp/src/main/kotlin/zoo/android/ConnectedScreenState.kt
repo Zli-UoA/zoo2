@@ -2493,6 +2493,7 @@ internal class ConnectedScreenState(
             val thread = target.second
             if (thread == null) {
                 app.api.request("/api/channels/${target.first.encodeURLParameter()}/leave", "POST")
+                app.repo.invalidateChannel(target.first)
                 overlay = null
                 navigation.navigate("/")
             } else {

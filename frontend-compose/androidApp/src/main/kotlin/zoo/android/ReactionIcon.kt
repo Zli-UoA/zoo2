@@ -59,7 +59,7 @@ internal suspend fun applyCachedReaction(
             val directory = accountCacheDirectory(context, base, user)
             val catalog = if (key.startsWith("apub:")) emptyList() else
                 session?.workspaceEmojis?.takeIf { it.isNotEmpty() } ?: run {
-                    val saved = AccountCache(directory).read("emoji-catalog:v1:$base:$user") ?: return@withContext null
+                    val saved = DisplayCache(context, ShareAccount(base, user)).read("emoji-catalog:v1:$base:$user") ?: return@withContext null
                     json.parseToJsonElement(saved).objectOrEmpty().array("emojis").rows()
                 }
             val url = timelineReactionEmoji(base, key, workspaceEmojiImages(base, catalog)).second ?: return@withContext null

@@ -34,7 +34,7 @@ class AndroidChannelCacheTest {
     }
 
     @Test
-    fun dmWithoutCachedUsersUsesEmbeddedAuthorsAndNeverDisplaysIds() {
+    fun legacyPlaintextDmIsNotRestored() {
         val context = RuntimeEnvironment.getApplication()
         val account = ShareAccount("https://zoo.test", "viewer")
         val config = zoo.Config(account.server, "/api/shapes", account.userId, false)
@@ -49,7 +49,7 @@ class AndroidChannelCacheTest {
         )
         val channel = zoo.obj("id" to "dm", "is_dm" to true, "channel_name" to "dm:peer:viewer")
         val conversation = AndroidChannelCache(context, account).conversation(channel, "はる", emptyMap(), "ja", context.localeText("ja"))
-        assertEquals(listOf("はる", "haru", "ユーザー"), conversation.entries.map { it.author })
+        assertTrue(conversation.entries.isEmpty())
     }
 
     @Test

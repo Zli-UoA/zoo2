@@ -1,0 +1,138 @@
+package zoo.android
+
+import kotlin.test.*
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+import zoo.shapeCacheKey
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], manifest = Config.NONE)
+class DisplayDatabaseTest {
+    private val context get() = RuntimeEnvironment.getApplication()
+    private val user = ShareAccount("https://display.test", "me")
+    private val config = zoo.Config(user.server, "/api/shapes", user.userId, false)
+    private val rooms = shapeCacheKey(config, "channels")
+    private val messages = shapeCacheKey(config, "messages", mapOf("channel_id" to "c"), onDemand = true)
+    private val raw = """{"rows":[{"channel_id":"c","id":"m","content":"body"}]}"""
+    private val legacy get() = AccountCache(accountCacheDirectory(context, user.server, user.userId))
+
+    @Test fun batchCommitsTogetherAndReverseLookupFollowsRollbackAndRevocation() {
+        val db = DisplayDatabase.open(context, user)
+        fun window(id: String) = DisplayWindow.messages(id, "c", raw, false, false, id, "m")
+        db.transaction {
+            put(window("main"))
+            put(window("replies"))
+        }
+        assertFailsWith<IllegalStateException> {
+            db.transaction {
+                delete("main")
+                put(window("history"))
+                error("interrupted")
+            }
+        }
+        assertEquals(setOf("main", "replies"), db.transaction { referringTo("m") })
+        db.transaction { invalidate("c") }
+        assertTrue(db.transaction { referringTo("m") }!!.isEmpty())
+        assertEquals("0", db.transaction { meta("bytes") })
+    }
+
+    @Test fun evictionRespectsRecentReadsViewerAndStartupAndRollsBackIfNoVictimFits() {
+        assertEquals(64L * 1024 * 1024, DISPLAY_BUDGET)
+        fun window(id: String, visible: Boolean = false) = DisplayWindow.messages(id, "c", raw, false, visible)
+        val size = window("a").json.length
+        val db = DisplayDatabase.open(context, user, budget = 3L * size + 2)
+        db.transaction {
+            put(DisplayWindow.projection("summary", "", "{}"))
+            put(window("view", true))
+            put(window("a"))
+            put(window("b"))
+            read("a")
+            put(window("next"))
+        }
+        assertNull(db.transaction { read("b") })
+        for (key in listOf("summary", "view", "a", "next")) assertNotNull(db.transaction { read(key) })
+        assertNull(db.transaction { put(DisplayWindow.projection("large", "", "x".repeat(size * 3))) })
+        assertNotNull(db.transaction { read("a") })
+    }
+
+    @Test fun expirationIsolatesOldHandlesAndLogoutRemovesDatabaseAndLegacyFiles() {
+        val folders = AccountFolders(context, user)
+        val first = DisplayCache(context, user)
+        first.write(rooms, """[{"id":"c"}]""")
+        assertTrue(first.db.file.startsWith(context.noBackupFilesDir))
+        assertNull(DisplayDatabase.open(context, user, workspace = "other").transaction { read(rooms) })
+        assertNull(DisplayDatabase.open(context, user.copy(server = "https://elsewhere.test")).transaction { read(rooms) })
+        folders.expire()
+        val next = AccountFolders(context, user)
+        val current = DisplayCache(context, user)
+        first.write(rooms, "[]")
+        assertNull(first.read(rooms))
+        assertEquals("""[{"id":"c"}]""", current.read(rooms))
+        legacy.write("other", "legacy")
+        next.logout()
+        current.write(rooms, "[]")
+        assertFalse(first.db.file.exists())
+        assertNull(legacy.read("other"))
+        assertNull(DisplayCache(context, user).read(rooms))
+    }
+
+    @Test fun interruptedLogoutRetriesBeforeOpeningOrImportingAnyLegacyValue() {
+        val cache = DisplayCache(context, user)
+        cache.write(rooms, """[{"id":"c"}]""")
+        cache.db.close(erase = false)
+        val marker = java.io.File("${cache.db.file}.purge")
+        marker.createNewFile()
+        legacy.write(rooms, """[{"id":"stale"}]""")
+        assertNull(DisplayCache(context, user).read(rooms))
+        assertFalse(marker.exists())
+        assertNull(legacy.read(rooms))
+    }
+
+    @Test fun revokedChannelCannotReturnViaLegacyQuoteNotificationOrDelayedWriterAfterRejoin() {
+        val cache = DisplayCache(context, user)
+        val notices = shapeCacheKey(config, "notifications")
+        val home = zoo.homeTimelineCacheKey("home")
+        cache.write(rooms, """[{"id":"c"},{"id":"other"}]""")
+        cache.write(messages, raw)
+        cache.write(notices, """[{"id":"n","channel_id":"c"}]""")
+        cache.write(home, """{"timeline":"home","posts":[{"quote":{"post":{"channel_id":"c"}}}]}""")
+        cache.revoke("c")
+        legacy.write(messages, raw)
+        cache.allow(setOf("c"))
+        cache.write(messages, raw, expected = 0)
+        for (key in listOf(messages, notices, home)) assertNull(cache.read(key))
+        assertEquals("""[{"id":"other"}]""", cache.read(rooms))
+    }
+
+    @Test fun invalidLegacyScopeDoesNotPoisonOtherVersionsOrComeBack() {
+        legacy.write(rooms, """[{"id":"c"}]""")
+        legacy.write(messages, raw)
+        val pins = channelPinCacheKey(user.server, user.userId)
+        legacy.write(pins, "broken")
+        val cache = DisplayCache(context, user)
+        assertNull(cache.read(pins))
+        legacy.write(pins, """{"version":1,"pins":["c"]}""")
+        assertNull(cache.read(pins))
+        assertEquals(raw, cache.read(messages))
+        assertNull(legacy.read(messages))
+        assertNull(legacy.read(rooms))
+    }
+
+    @Test fun encryptedAndDmSnapshotsKeepOnlyCiphertextAndRoutingFields() {
+        val cache = DisplayCache(context, user)
+        for (restriction in listOf("encrypted", "is_dm")) {
+            cache.write(rooms, """[{"id":"c","$restriction":true}]""")
+            cache.write(messages, """{"rows":[{"channel_id":"c","id":"m","ciphertext":{
+                "algorithm":"m.megolm.v1.aes-sha2","sender_key":"sender","session_id":"session",
+                "device_id":"device","ciphertext":"opaque","extra":"secret"},
+                "content":"secret","display_data":{"excerpt":"secret"},"attachments":["secret"],
+                "url":"secret","translation":"secret","search":"secret"},{"id":"p","channel_id":"c","content":"secret"}]}""")
+            val saved = assertNotNull(cache.db.transaction { read(messages) })
+            assertTrue("opaque" in saved)
+            assertFalse("secret" in saved)
+            assertFalse("secret" in cache.db.file.readBytes().decodeToString())
+        }
+    }
+}
