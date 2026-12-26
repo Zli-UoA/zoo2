@@ -1010,7 +1010,7 @@ private fun ChatPanes(
         }
         val chat = screen.chatDepth() >= 0
         val fullPreview = chat && preview != null && preview.chatDepth() < 0
-        if (fullPreview && preview != null) previewLayer(preview, null)
+        if (fullPreview) previewLayer(preview, null)
         val host = key(chat) { rememberUpdatedState(screen to list) }
         AnimatedContent(
             targetState = host,
@@ -1039,7 +1039,7 @@ private fun ChatPanes(
                     AndroidShell(null, dark, { dispatch(AndroidUiAction.Navigate(it)) }, language,
                         section = TopPage.Channels, headerKey = page.routeKey()) { colors ->
                         Row(Modifier.fillMaxSize()) {
-                            if (split && sidebar != null) {
+                            if (split) {
                                 Column(Modifier.width(AndroidLayout.listPaneWidth).fillMaxHeight().testTag("channel-list-pane")) {
                                     ChannelPage(sidebar, colors, dispatch)
                                 }
