@@ -5,6 +5,10 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.view.View
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.width
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -119,7 +123,7 @@ class ScreenTransitionTest {
         val thread = AndroidScreen.Thread("Team", message, emptyList(), InputState())
         var screen by mutableStateOf<AndroidScreen>(channels)
         ui.setContent { AndroidScreens(screen, false, true, {}) { _, _ -> } }
-        fun left(text: String) = ui.onNodeWithText(text, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot.left
+        fun left(text: String) = ui.onNodeWithText(text, useUnmergedTree = true).fetchSemanticsNode().positionInRoot.x
         fun change(target: AndroidScreen) {
             ui.runOnIdle { androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot { screen = target } }
             ui.mainClock.advanceTimeBy(64)
@@ -283,6 +287,29 @@ class ScreenTransitionTest {
         assertTrue(statusColor() != tint)
         ui.runOnIdle { screen = AndroidScreen.Thread("Team", messages[9], emptyList(), InputState()) }
         assertEquals(tint, statusColor())
+    }
+
+    @Test
+    @Config(qualifiers = "ja-rJP-w1024dp-h768dp-xhdpi")
+    fun resizingAcrossRailThresholdKeepsTheConversationPosition() {
+        val messages = (1..80).map { TimelineItem("m$it", "Alice", "message $it", "12:00") }
+        val conversation = AndroidScreen.Conversation("team", "Team", "", messages, InputState())
+        var width by mutableStateOf(560.dp)
+        ui.setContent {
+            Box(Modifier.width(width)) {
+                AndroidScreens(conversation, false, true, {},
+                    sidebar = AndroidScreen.Channels(emptyList()).takeIf { width >= 840.dp }) { _, _ -> }
+            }
+        }
+        ui.onNodeWithTag("conversation-timeline").performScrollToNode(hasText("message 30"))
+        fun top() = ui.onNodeWithText("message 30").fetchSemanticsNode().boundsInRoot.top
+        val before = top()
+        for (size in listOf(600.dp, 1024.dp, 560.dp)) {
+            ui.runOnIdle { width = size }
+            if (size >= 600.dp) ui.onNodeWithTag("navigation-rail").assertExists()
+            else ui.onNodeWithTag("navigation-rail").assertDoesNotExist()
+            assertEquals(before, top())
+        }
     }
 
     @Test

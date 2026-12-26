@@ -220,30 +220,33 @@ fun AndroidShell(
                 CompositionLocalProvider(LocalHeaderVisibility provides reportHeader) {
                     Column(Modifier.weight(1f).fillMaxWidth()) { screen(colors) }
                 }
-                if (selected != null && !rail) {
-                    BoxWithConstraints(Modifier.fillMaxWidth()) {
-                    // タブは同じ幅に分ける。文字の大きさは、すべてのタブの名前が入る大きさにそろえる。
-                    val pages = navigationPages()
-                    val labelFit = rememberNavigationLabelFit(maxWidth / pages.size)
-                    Row(Modifier.fillMaxWidth().background(colors.quietSurface).selectableGroup()) {
-                        for (page in pages) {
-                            val active = page == selected
-                            Column(
-                                Modifier.weight(1f).heightIn(min = AndroidControlSize.navigationHeight)
-                                    .selectable(active, role = Role.Tab) { onSelect(page) },
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.Center,
-                            ) {
-                                NavigationIcon(page, active, colors)
-                                NavigationLabel(androidLabel(page.translationKey, page.title), active, colors, labelFit)
-                            }
-                        }
-                    }
-                    }
-                }
+                if (selected != null && !rail) BottomNavigationRow(selected, colors, onSelect)
                 }
                 }
             }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun BottomNavigationRow(selected: TopPage, colors: AndroidColors, onSelect: (TopPage) -> Unit) {
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        // タブは同じ幅に分ける。文字の大きさは、すべてのタブの名前が入る大きさにそろえる。
+        val pages = navigationPages()
+        val labelFit = rememberNavigationLabelFit(maxWidth / pages.size)
+        Row(Modifier.fillMaxWidth().background(colors.quietSurface).selectableGroup()) {
+            for (page in pages) {
+                val active = page == selected
+                Column(
+                    Modifier.weight(1f).heightIn(min = AndroidControlSize.navigationHeight)
+                        .selectable(active, role = Role.Tab) { onSelect(page) },
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    NavigationIcon(page, active, colors)
+                    NavigationLabel(androidLabel(page.translationKey, page.title), active, colors, labelFit)
+                }
             }
         }
     }

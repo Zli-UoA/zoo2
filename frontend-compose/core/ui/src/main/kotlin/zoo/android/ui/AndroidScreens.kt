@@ -978,6 +978,10 @@ private fun RenderAndroidScreen(
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Text(androidLabel("welcome.description", "左のリストからチャンネルを選択すると、メッセージのやり取りを表示します。"), color = colors.secondary)
                 }
+            } else if (!detailColors.rail && screen is AndroidScreen.Channels) {
+                // 下部タブを一覧と一緒に残し、会話の開閉中に一覧の高さを変えない。
+                Column(Modifier.weight(1f).fillMaxWidth()) { body(colors) }
+                BottomNavigationRow(TopPage.Channels, colors) { dispatch(AndroidUiAction.Navigate(it)) }
             } else body(colors)
         }
         return
@@ -996,7 +1000,7 @@ private fun AnimatedContentTransitionScope<*>.detailTransition(
     return (fadeIn(tween(160)) + slide) togetherWith ExitTransition.KeepUntilTransitionsFinished
 }
 
-private data class ChatPane(val colors: AndroidColors, val split: Boolean)
+private data class ChatPane(val colors: AndroidColors, val split: Boolean, val rail: Boolean)
 
 // レール表示では会話内の移動と、設定など画面全体の移動を分ける。
 // 一覧の有無が変わっても外側の遷移元を保持し、戻るプレビューにも本来の幅を渡す。
@@ -1009,10 +1013,9 @@ private fun ChatPanes(
 ) {
     val direction = androidx.compose.ui.platform.LocalLayoutDirection.current
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        if (maxWidth < AndroidLayout.railMinWidth || LocalConversationWindow.current) {
-            content(screen, null)
-            return@BoxWithConstraints
-        }
+        // 幅が変わっても会話は同じ場所で描き、スクロール位置と入力状態を保つ。
+        val allowRail = !LocalConversationWindow.current
+        val rail = allowRail && maxWidth >= AndroidLayout.railMinWidth
         val chat = screen.chatDepth() >= 0
         val fullPreview = chat && preview != null && preview.chatDepth() < 0
         if (fullPreview) previewLayer(preview, null)
@@ -1039,10 +1042,10 @@ private fun ChatPanes(
             } else {
                 val safe = WindowInsets.safeDrawing.asPaddingValues()
                 val width = maxWidth - safe.calculateLeftPadding(direction) - safe.calculateRightPadding(direction)
-                val split = sidebar != null && width >= AndroidLayout.railWidth + AndroidLayout.listDetailMinWidth
+                val split = rail && sidebar != null && width >= AndroidLayout.railWidth + AndroidLayout.listDetailMinWidth
                 Box(if (state === host) Modifier else inactivePage) {
                     AndroidShell(null, dark, { dispatch(AndroidUiAction.Navigate(it)) }, language,
-                        section = TopPage.Channels, headerKey = page.routeKey()) { colors ->
+                        section = TopPage.Channels, allowRail = allowRail, headerKey = page.routeKey()) { colors ->
                         Row(Modifier.fillMaxSize()) {
                             if (split) {
                                 Column(Modifier.width(AndroidLayout.listPaneWidth).fillMaxHeight().testTag("channel-list-pane")) {
@@ -1051,7 +1054,7 @@ private fun ChatPanes(
                                 Box(Modifier.width(1.dp).fillMaxHeight().background(colors.inputBoundary))
                             }
                             Box(Modifier.weight(1f).fillMaxHeight().clipToBounds()) {
-                                content(page, ChatPane(colors, split))
+                                content(page, ChatPane(colors, split, rail))
                             }
                         }
                     }
