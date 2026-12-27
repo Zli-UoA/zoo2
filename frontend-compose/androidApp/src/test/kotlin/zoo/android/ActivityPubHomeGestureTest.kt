@@ -77,9 +77,11 @@ class ActivityPubHomeGestureTest {
                     homeScroll = scroll, shareList = share, navigation = navigation)
             }
             val timeline = ui.onNodeWithTag("home-timeline")
-            val home = ui.onNodeWithTag("home-feed-home")
-            val local = ui.onNodeWithTag("home-feed-local")
-            val social = ui.onNodeWithTag("home-feed-social")
+            fun feed(label: String) = ui.onNode(hasText(label) and
+                SemanticsMatcher.keyIsDefined(androidx.compose.ui.semantics.SemanticsProperties.Selected))
+            val home = feed("ホーム")
+            val local = feed("ローカル")
+            val social = feed("ソーシャル")
             home.assertIsSelected()
             timeline.performTouchInput { swipeRight(startX = width * .25f, endX = width * .79f) }
             home.assertIsSelected()
