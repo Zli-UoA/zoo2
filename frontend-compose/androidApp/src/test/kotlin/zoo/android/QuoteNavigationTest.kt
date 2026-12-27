@@ -400,6 +400,7 @@ class QuoteNavigationTest {
             }
             val session = Session(Repository(config, transport, http, backgroundScope, synchronize = false),
                 backgroundScope, platform.env)
+            session.setNavigationCacheLimit(0)
             val phone = AndroidPhoneHost(activity, session, http) {}
             fun screen() = ConnectedScreenState(session, platform, phone.controller,
                 startupHome = zoo.SavedHome("home", listOf(source)))
@@ -414,6 +415,7 @@ class QuoteNavigationTest {
                         openQuote(state)
                         state.reloadActivePost()
                         assertEquals(listOf("Direct body", "Saved reply"), state.postDetail.map { it.text("content") })
+                        assertTrue(session.cachedHomeDetail("post:$id").isEmpty())
                     } finally { state.close() }
                 }
                 DisplayDatabase.open(activity, ShareAccount(config.apiBaseUrl, config.userId)).close(erase = false)
@@ -424,6 +426,7 @@ class QuoteNavigationTest {
                 }
                 val restoredSession = Session(Repository(config, offlineTransport, http, backgroundScope, synchronize = false),
                     backgroundScope, reopened.env)
+                restoredSession.setNavigationCacheLimit(0)
                 val restoredPhone = AndroidPhoneHost(activity, restoredSession, http) {}
                 val restored = ConnectedScreenState(restoredSession, reopened, restoredPhone.controller,
                     startupHome = zoo.SavedHome("home", listOf(source)))
@@ -443,6 +446,7 @@ class QuoteNavigationTest {
                     assertEquals(listOf("Direct body", "Saved reply"), restored.postDetailEntries(emptyMap()).map { it.body })
                     allowResponse.complete(Unit)
                     reload.join()
+                    assertTrue(restoredSession.cachedHomeDetail("post:$id").isEmpty())
                 } finally {
                     restored.close()
                     restoredPhone.close()
