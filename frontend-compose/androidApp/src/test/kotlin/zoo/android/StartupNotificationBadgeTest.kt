@@ -22,6 +22,7 @@ import org.robolectric.android.controller.ActivityController
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import zoo.GlobalSearchType
+import zoo.android.ui.AndroidUiAction
 import zoo.android.ui.InputState
 import zoo.android.ui.TopPage
 import zoo.shapeCacheKey
@@ -63,6 +64,22 @@ class StartupNotificationBadgeTest {
         ui.onNodeWithText("連合の通知の抜粋").assertIsDisplayed()
     }
 
+    @Test
+    @Config(qualifiers = "ja-rJP-w840dp-h760dp-xhdpi")
+    fun startupPostClosesWhenTheNavigationRailOpensAnotherPage() {
+        showStartup(restoring = false, page = TopPage.Notifications)
+        ui.onNodeWithText("連合の通知の抜粋").performClick()
+        ui.waitUntil(5000) { ui.onAllNodesWithText("保存済みの投稿本文").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithTag("navigation-rail").assertIsDisplayed()
+        ui.onNodeWithText("設定").performClick()
+        ui.onNodeWithText("保存済みの投稿本文").assertDoesNotExist()
+        ui.onNodeWithText("チャンネル").performClick()
+        ui.onNodeWithText("offline_team").performClick()
+        ui.onNodeWithText("offline_team").assertIsDisplayed()
+        ui.onNodeWithText("保存済みの投稿本文").assertDoesNotExist()
+
+    }
+
     private fun showStartup(restoring: Boolean, page: TopPage = TopPage.Settings) {
         val account = ShareAccount("https://startup.test", "me")
         val config = zoo.Config(account.server, "/api/shapes", account.userId, false)
@@ -80,13 +97,26 @@ class StartupNotificationBadgeTest {
         ]}""", generation)
         display.writeActivityPub(zoo.ActivityPubDisplay.thread(post),
             """{"posts":[{"id":"$post","content":"保存済みの投稿本文"}]}""", generation)
+        cache.write(shapeCacheKey(config, "channels"), """[{"id":"room","channel_name":"offline_team"}]""")
+        cache.write(shapeCacheKey(config, "channel_users"), """[{"channel_id":"room","user_id":"me"}]""")
         val startup = StartupChannels(activity, account)
         val scroll = HomeScrollState()
         activity.setContent {
+            val navigation = remember { NavigationHistory(page.path()) }
             var postId by remember { mutableStateOf<String?>(null) }
             SignInRoute(
                 dark = false, language = "ja", restoring = restoring, savedHomeDisplay = null,
-                selectedPage = page, selectPage = {}, channelId = null, dispatch = {},
+                selectedPage = topPage(navigation.current.path), selectPage = { navigation.navigate(it.path()) },
+                channelId = navigation.channelId,
+                dispatch = {
+                    when (it) {
+                        is AndroidUiAction.Navigate -> navigation.navigate(it.page.path())
+                        is AndroidUiAction.OpenChannel -> navigation.navigate("/channels/${it.id}")
+                        is AndroidUiAction.OpenChannelThread -> navigation.openChannelThread(it.channelId, it.threadId)
+                        AndroidUiAction.Back -> navigation.back()
+                        else -> Unit
+                    }
+                },
                 draft = InputState(), startupSends = emptyList(), searchText = "",
                 searchType = GlobalSearchType.entries.first(), cachedLinkPreviews = emptyMap(), restoreLinkPreview = {},
                 error = "", homeScroll = scroll, startupChannels = startup, restoredImages = null,

@@ -208,7 +208,14 @@ internal fun SignInRoute(
         BackHandler { openStartupPost(null) }
         CompositionLocalProvider(LocalTimelineImage provides loadCachedImage, LocalCachedTimelineImage provides cachedImage) {
             AndroidScreens(screen, dark, foreground = false, dispatch = {
-                if (it == AndroidUiAction.Back) openStartupPost(null) else dispatch(it)
+                when (it) {
+                    AndroidUiAction.Back -> openStartupPost(null)
+                    is AndroidUiAction.Navigate, is AndroidUiAction.OpenChannel, is AndroidUiAction.OpenChannelThread -> {
+                        openStartupPost(null)
+                        dispatch(it)
+                    }
+                    else -> dispatch(it)
+                }
             }, language = language) { _, _ -> }
         }
         return
