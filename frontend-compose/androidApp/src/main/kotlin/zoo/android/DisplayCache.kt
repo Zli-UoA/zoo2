@@ -105,6 +105,7 @@ internal class DisplayWindow private constructor(
         fun activityPub(key: String, body: Row): DisplayWindow {
             val targets = references(body).toMutableSet()
             targets += ActivityPubDisplay.audience
+            if (key != ActivityPubDisplay.notifications) targets += ActivityPubDisplay.navigation
             targets += key
 
             fun add(field: String, row: Row, target: (String) -> String) {
@@ -207,6 +208,7 @@ internal class DisplayCache(context: Context, private val account: ShareAccount)
     private val positions = channelReadPositionsCacheKey(config)
     private val channels = shapeCacheKey(config, "channels")
     private val members = shapeCacheKey(config, "channel_users")
+    private val homeKeys = listOf("home", "local", "social").map(::homeTimelineCacheKey)
     private val shapes = listOf("channels", "users", "channel_users", "channel_notification_settings", "notifications")
         .associateBy { shapeCacheKey(config, it) }
 
@@ -222,7 +224,7 @@ internal class DisplayCache(context: Context, private val account: ShareAccount)
         joinedThreadsCacheKey -> "joined-threads"
         "emoji-catalog:v1:${account.server}:${account.userId}" -> "emoji"
         instanceColorsCacheKey -> "colors"
-        legacyStartupHomeCacheKey, homeTimelineCacheKey("home"), homeTimelineCacheKey("local"), homeTimelineCacheKey("social") -> "home"
+        legacyStartupHomeCacheKey, in homeKeys -> "home"
         else -> error("Unknown cache key")
     }
 
@@ -586,26 +588,36 @@ internal class DisplayCache(context: Context, private val account: ShareAccount)
     fun activityPubGeneration(): Long = runCatching { db.transaction { displayGeneration() } }.getOrNull() ?: -1
 
     fun writeActivityPub(key: String, raw: String, expected: Long, unavailable: Set<String> = emptySet()) {
-        val saved = db.transaction {
-            if (displayGeneration() != expected) return@transaction false
-            revokeDisplay(unavailable)
-            if (unavailable.isNotEmpty()) delete(legacyStartupHomeCacheKey)
-            val window = project(key, raw)
-            if (blockedTargets(window.targets).isEmpty()) put(window) else delete(key)
-            true
-        } == true
-        if (saved && !key.startsWith(ActivityPubDisplay.prefix)) old.delete(key)
+        val saved = runCatching {
+            db.transaction {
+                if (displayGeneration() != expected) return@transaction false
+                revokeDisplay(unavailable)
+                if (unavailable.isNotEmpty()) discardUnindexedHome()
+                val window = project(key, raw)
+                if (blockedTargets(window.targets).isEmpty()) put(window) else delete(key)
+                true
+            }
+        }.getOrNull()
+        if (saved == true && !key.startsWith(ActivityPubDisplay.prefix)) old.delete(key)
+        if (saved == null && unavailable.isNotEmpty()) revokeActivityPub(unavailable, expected)
+    }
+
+    private fun DisplayDatabase.Tx.discardUnindexedHome() {
+        // Home snapshots written before post IDs were indexed cannot participate
+        // in targeted revocation. Cover the three known slots and the old fallback.
+        for (key in homeKeys) {
+            if (meta("m:$key") == null || windowScope(key) == "home") delete(key)
+        }
+        delete(legacyStartupHomeCacheKey)
     }
 
     fun revokeActivityPub(targets: Set<String>, expected: Long?) {
         try {
             db.transaction {
-                if (expected == null || displayGeneration() == expected) revokeDisplay(targets)
-                if (targets.any { it == ActivityPubDisplay.audience || it.startsWith("apub-post:") }) {
-                    delete(legacyStartupHomeCacheKey)
-                }
+                if (expected != null && displayGeneration() != expected) return@transaction
+                revokeDisplay(targets)
+                if (ActivityPubDisplay.revokesHome(targets)) discardUnindexedHome()
             }
-            if (ActivityPubDisplay.audience in targets) old.delete(legacyStartupHomeCacheKey)
         } catch (_: Exception) {
             db.close(erase = true)
         }

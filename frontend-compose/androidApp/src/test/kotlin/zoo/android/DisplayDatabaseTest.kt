@@ -70,6 +70,8 @@ class DisplayDatabaseTest {
             notifications to """{"items":[$notice],"unread_count":1}""",
         )
         snapshots.forEach { (key, value) -> cache.writeActivityPub(key, value, initial) }
+        val legacyLocal = zoo.homeTimelineCacheKey("local")
+        legacy.write(legacyLocal, """{"timeline":"local","posts":[$post]}""")
         cache.db.close(erase = false)
         val reopened = DisplayCache(context, user)
         for (key in snapshots.keys) {
@@ -79,7 +81,7 @@ class DisplayDatabaseTest {
         }
 
         reopened.revokeActivityPub(setOf(ActivityPubDisplay.post(id)), initial)
-        for (key in listOf(home, profilePosts, thread, notifications)) assertNull(reopened.read(key))
+        for (key in listOf(home, legacyLocal, profilePosts, thread, notifications)) assertNull(reopened.read(key))
         assertNotNull(reopened.read(profile))
         reopened.writeActivityPub(thread, snapshots.getValue(thread), initial)
         assertNull(reopened.read(thread))
@@ -103,6 +105,8 @@ class DisplayDatabaseTest {
         val notifications = ActivityPubDisplay.notifications
         val notice = obj("id" to "n", "post_id" to id)
         val initial = cache.activityPubGeneration()
+        val unrelated = zoo.homeTimelineCacheKey("social")
+        cache.writeActivityPub(unrelated, """{"timeline":"social","posts":[]}""", initial)
         trace += "-- save"
         cache.writeActivityPub(thread, """{"posts":[$post]}""", initial)
         cache.writeActivityPub(notifications, """{"items":[$notice],"unread_count":1}""", initial)
@@ -114,6 +118,7 @@ class DisplayDatabaseTest {
         cache.writeActivityPub(thread, """{"posts":[$post]}""", initial)
         assertNull(cache.read(thread))
         trace += "-- end"
+        assertNotNull(cache.read(unrelated))
         db.close(erase = false)
         java.io.File("build/display-activitypub.sql").writeText(trace.joinToString("\n"))
     }

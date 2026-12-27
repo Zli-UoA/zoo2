@@ -142,7 +142,7 @@ class Session(
     fun clearNavigationCache() {
         homeTimelines.clear()
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
-            platform.revokeActivityPubDisplay(setOf(ActivityPubDisplay.audience))
+            platform.revokeActivityPubDisplay(setOf(ActivityPubDisplay.navigation))
         }
         clearHomeTimelineDiskCache()
         val limit = repo.navigationCacheLimit
@@ -154,7 +154,7 @@ class Session(
     fun setNavigationCacheLimit(limit: Int) {
         if (limit == 0) {
             scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                platform.revokeActivityPubDisplay(setOf(ActivityPubDisplay.audience))
+                platform.revokeActivityPubDisplay(setOf(ActivityPubDisplay.navigation))
             }
             clearHomeTimelineDiskCache()
         }

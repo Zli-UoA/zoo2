@@ -8,11 +8,14 @@ object ActivityPubDisplay {
     const val prefix = "apub-display:"
     const val notifications = "${prefix}notifications"
     const val audience = "apub-audience"
+    const val navigation = "apub-navigation"
     fun profile(id: String) = "${prefix}profile:$id"
     fun profilePosts(id: String) = "${prefix}profile-posts:$id"
     fun thread(id: String) = "${prefix}thread:$id"
     fun actor(id: String) = "apub-actor:$id"
-    fun post(id: String) = "apub-post:$id"
+    private const val postPrefix = "apub-post:"
+    fun post(id: String) = "$postPrefix$id"
+    fun revokesHome(targets: Set<String>) = targets.any { it == audience || it == navigation || it.startsWith(postPrefix) }
 
     fun rows(rows: List<Row>, limit: Int): JsonArray {
         var remaining = 4 * 1024 * 1024

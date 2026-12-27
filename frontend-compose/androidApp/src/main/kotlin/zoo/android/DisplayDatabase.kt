@@ -164,6 +164,8 @@ internal class DisplayDatabase private constructor(
             }
         }
 
+        fun windowScope(id: String): String? = scalar("SELECT scope FROM windows WHERE id=?", id)
+
         fun generation(target: String) = scalar(
             "SELECT target_generation FROM invalidation_marks WHERE target=?", target)?.toLong() ?: 0L
         fun blocked(target: String) = scalar("SELECT blocked FROM invalidation_marks WHERE target=?", target) == "1"
