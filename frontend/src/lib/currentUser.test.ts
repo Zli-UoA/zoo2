@@ -417,6 +417,19 @@ it("refreshes administrator status without dropping the current identity and ded
   expect(store.getState().isAdmin).toBe(false);
 });
 
+it("keeps a Zeee disconnect when an earlier profile refresh completes", async () => {
+  setTokenProvider(() => "token-123");
+  const linked = { ...userResponse("user-1"), zeee_connected: true };
+  const store = createCurrentUserStore(OIDC_CONFIG, { fetch: async () => jsonResponse(linked) });
+  await store.ensureLoaded();
+  const stale = store.refresh();
+  store.markZeeeDisconnected();
+  await stale;
+  expect(store.getState().me?.zeee_connected).toBe(false);
+  await store.refresh();
+  expect(store.getState().me?.zeee_connected).toBe(true);
+});
+
 it.each(["network", "server"])(
   "keeps the resolved identity after a background %s failure",
   async (failure) => {

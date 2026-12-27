@@ -138,6 +138,7 @@ export interface CurrentUserStore {
   /** 起動時の解決を開始する。2 回目以降は進行中の Promise を使い回す。 */
   ensureLoaded(): Promise<void>;
   refresh(): Promise<void>;
+  markZeeeDisconnected: () => void;
   retryVerification(): void;
   setOfflineLoginError(error: string | null): void;
   waitForStartupVerification(request?: {
@@ -201,6 +202,14 @@ export function createCurrentUserStore(
       : (loginRecord ?? viewerRecord);
   let canPublishViewer = viewerRecord === null || loginRecord === viewerRecord;
   let requestGeneration = 0;
+  let zeeeRevision = 0;
+
+  // A /me read that started before DELETE may still return the old link.
+  function profileAfterRead(me: CurrentUserProfile | null, revision: number) {
+    return me && revision !== zeeeRevision && me.id === state.currentUserId
+      ? { ...me, zeee_connected: state.me?.zeee_connected }
+      : me;
+  }
   let verification: Promise<boolean> | null = null;
   let finishVerification: ((verified: boolean) => void) | null = null;
   if (savedId) {
@@ -309,12 +318,18 @@ export function createCurrentUserStore(
         listeners.delete(listener);
       };
     },
+    markZeeeDisconnected: () => {
+      syncAuthGeneration();
+      zeeeRevision += 1;
+      if (state.me) setState({ ...state, me: { ...state.me, zeee_connected: false } });
+    },
     refresh: () => {
       syncAuthGeneration();
       if (state.isRestored) return store.ensureLoaded();
       if (session && (isOffline() || !session.hasSession)) return Promise.resolve();
       if (!refreshing) {
         const currentAuthGeneration = authGeneration;
+        const revision = zeeeRevision;
         const currentRefresh = resolveCurrentUser(config, options)
           .then(({ forbidden: _forbidden, ...resolved }) => {
             if (config.oidc && currentAuthGeneration !== getAuthSessionGeneration()) return;
@@ -323,7 +338,7 @@ export function createCurrentUserStore(
               // A transient role refresh failure does not invalidate the signed-in identity.
               // 401・403 では error が null になるため、保持していた本人情報を消す。
               currentUserId: resolved.error !== null ? state.currentUserId : resolved.currentUserId,
-              me: resolved.error !== null ? state.me : resolved.me,
+              me: resolved.error !== null ? state.me : profileAfterRead(resolved.me, revision),
               isLoading: false,
             });
           })
@@ -348,6 +363,7 @@ export function createCurrentUserStore(
         }
         const currentRequestGeneration = ++requestGeneration;
         const currentAuthGeneration = authGeneration;
+        const revision = zeeeRevision;
         inflight = resolveCurrentUser(config, options).then(async (resolved) => {
           if (
             currentRequestGeneration !== requestGeneration ||
@@ -383,7 +399,7 @@ export function createCurrentUserStore(
             currentUserId: resolved.currentUserId,
             isLoading: false,
             isAdmin: resolved.isAdmin,
-            me: resolved.me,
+            me: profileAfterRead(resolved.me, revision),
             error: resolved.error,
           });
           if (resolved.error !== null || resolved.forbidden) {

@@ -148,24 +148,26 @@ pub async fn callback(
     )?)
     .map_err(|_| account_required())?;
     let back = Redirect::to(&format!("/channels/{}?notes=active", pending.channel));
-    let failure = |reason: &str| {
+    let failure = |reason: &str, stage: &str| {
+        // Only log local classifications. Provider errors can contain credentials.
+        tracing::warn!(stage, reason, "Zeee authorization callback failed");
         Redirect::to(&format!(
             "/channels/{}?notes=active#zeee-{reason}",
             pending.channel
         ))
     };
     if row["valid"] != true {
-        return Ok(failure("expired"));
+        return Ok(failure("expired", "state"));
     }
     let code = match (input.code, input.error.as_deref()) {
         (Some(code), None) if !code.is_empty() => code,
         (None, Some("access_denied")) => return Ok(back),
-        _ => return Ok(failure("unavailable")),
+        _ => return Ok(failure("unavailable", "authorization")),
     };
     // Once the code is exchanged, finish saving or revoking the grant even if
     // the browser closes the callback request.
     let result = tokio::spawn(async move {
-        let id = row["id"].as_str().ok_or_else(account_required)?;
+        let id = row["id"].as_str().ok_or_else(|| ("identity", account_required()))?;
         let tokens = client
             .exchange(
                 &pending.subject,
@@ -177,30 +179,44 @@ pub async fn callback(
                 ],
                 None,
             )
-            .await?;
+            .await.map_err(|error| ("exchange", error))?;
         client
             .save_tokens(
                 &mut db,
                 id,
                 &tokens,
-                "UPDATE zeee_oauth_accounts a SET credentials=$1,
-         expires_at=now()+$2::text::int*interval '1 second',
-         revision=gen_random_uuid(),state_hash=NULL,pending_until=NULL,refreshing_until=NULL
-         FROM user_identities i WHERE a.state_hash=$4 AND a.pending_until>now()
-         AND a.identity_id=i.id AND i.iss=$5 AND i.sub=$6 AND i.id=$3 RETURNING 'true'::text",
+                // Invalidate claims made under the old grant so a late failure
+                // cannot put a reconnected account back into the retry delay.
+                "WITH saved AS (
+                    UPDATE zeee_oauth_accounts a SET credentials=$1,
+                        expires_at=now()+$2::text::int*interval '1 second',
+                        revision=gen_random_uuid(),state_hash=NULL,pending_until=NULL,refreshing_until=NULL
+                    FROM user_identities i WHERE a.state_hash=$4 AND a.pending_until>now()
+                      AND a.identity_id=i.id AND i.iss=$5 AND i.sub=$6 AND i.id=$3
+                    RETURNING a.identity_id
+                ), wake AS (
+                    UPDATE channel_note_zeee_links SET next_sync_at=statement_timestamp(),attempt=NULL
+                    WHERE identity_id=(SELECT identity_id FROM saved)
+                )
+                SELECT 'true'::text FROM saved",
                 &[&digest, &client.issuer, &pending.subject],
             )
-            .await
+            .await.map_err(|error| ("save", error))
     })
     .await
     .map_err(|error| AppError::Internal(error.into()))?;
     Ok(match result {
         Ok(()) => back,
-        Err(AppError::Coded {
-            code: "ZEEE_ACCOUNT_REQUIRED",
-            ..
-        }) => failure("account"),
-        Err(_) => failure("unavailable"),
+        Err((stage, error)) => {
+            let reason = match error {
+                AppError::Coded {
+                    code: "ZEEE_ACCOUNT_REQUIRED",
+                    ..
+                } => "account",
+                _ => "unavailable",
+            };
+            failure(reason, stage)
+        }
     })
 }
 

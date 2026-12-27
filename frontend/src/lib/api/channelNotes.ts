@@ -1,3 +1,4 @@
+import { getAuthSessionGeneration } from "../auth";
 import { parseUtcTimestamp } from "../timestamps";
 import type { ApiClient } from "./client";
 import { apiPath } from "./path";
@@ -197,15 +198,24 @@ function expectObject<T>(value: unknown): T {
   return value as T;
 }
 
-export function createChannelNotesApi(client: ApiClient): ChannelNotesApi {
+export function createChannelNotesApi(
+  client: ApiClient,
+  onZeeeDisconnected?: () => void,
+): ChannelNotesApi {
   return {
     startZeeeOAuth: (channelId, signal) =>
       client.request<{ authorize_url: string }>(apiPath`/api/channels/${channelId}/zeee-oauth`, {
         method: "POST",
         signal,
       }),
-    disconnectZeee: () =>
-      client.request<{ revocation_confirmed: boolean }>("/api/zeee/oauth", { method: "DELETE" }),
+    disconnectZeee: async () => {
+      const generation = getAuthSessionGeneration();
+      const result = await client.request<{ revocation_confirmed: boolean }>("/api/zeee/oauth", {
+        method: "DELETE",
+      });
+      if (generation === getAuthSessionGeneration()) onZeeeDisconnected?.();
+      return result;
+    },
     listZeee: async (channelId, query, cursor, signal) => {
       const params = new URLSearchParams({ query });
       if (cursor) params.set("cursor", cursor);

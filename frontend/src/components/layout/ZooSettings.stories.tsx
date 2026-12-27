@@ -206,6 +206,10 @@ export const DisconnectZeee: Story = {
     const dialog = await screen.findByRole("alertdialog");
     await userEvent.click(within(dialog).getByRole("button", { name }));
     await expect(await screen.findByText("Zeee のアカウント連携を解除しました。")).toBeVisible();
+    await userEvent.click(screen.getByRole("tab", { name: "表示と操作" }));
+    await userEvent.click(screen.getByRole("tab", { name: "アカウントとプロフィール" }));
+    await screen.findByRole("button", { name: "ログアウト" });
+    await expect(screen.queryByRole("button", { name })).not.toBeInTheDocument();
   }),
 };
 

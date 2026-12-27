@@ -49,6 +49,7 @@ import { IntegrationSettings } from "./IntegrationSettings";
 import { SlackImportPanel } from "./SlackImportPanel";
 import { SlackLinkPanel } from "./SlackLinkPanel";
 import { LabsPanel } from "./LabsPanel";
+import { getCurrentUserStore } from "../../lib/currentUser";
 import { useCurrentUser } from "../../hooks/useCurrentUser";
 import { useMyChannelMemberships } from "../../hooks/useRealtime";
 import {
@@ -222,8 +223,11 @@ export function ZooSettings() {
                     <ExternalLink href={profileUrl}>{t("auth.profile")}</ExternalLink>
                   </SettingsSection>
                 ) : null}
-                {me?.zeee_connected && !isDesktopSession() ? (
-                  <ZeeeAccountSettings key={currentUserId} />
+                {me?.zeee_enabled && !isDesktopSession() ? (
+                  <ZeeeAccountSettings
+                    key={`zeee-${currentUserId}`}
+                    connected={me.zeee_connected === true}
+                  />
                 ) : null}
                 {homeVisible ? <ActivityPubSettings key={currentUserId} /> : null}
                 {config.oidc ? (
@@ -435,17 +439,18 @@ export function ZooSettings() {
   );
 }
 
-function ZeeeAccountSettings() {
+function ZeeeAccountSettings({ connected }: { connected: boolean }) {
   const { t } = useTranslation();
   const { config } = useCollections();
   const [open, setOpen] = useState(false);
   const [pending, setPending] = useState(false);
   const [result, setResult] = useState<"done" | "unknown" | "error" | null>(null);
+  if (!connected && result !== "done" && result !== "unknown") return null;
   const label = t("notes.zeeeDisconnect");
   const help = t("notes.zeeeDisconnectHelp");
   return (
     <SettingsSection title="Zeee" description={help}>
-      {result === "done" || result === "unknown" ? (
+      {!connected ? (
         <p role="status">
           {result === "done" ? t("notes.zeeeDisconnected") : t("notes.zeeeRevocationUnknown")}
         </p>
@@ -465,7 +470,10 @@ function ZeeeAccountSettings() {
             onConfirm={async () => {
               setPending(true);
               try {
-                const api = createChannelNotesApi(createConfiguredApiClient(config));
+                const api = createChannelNotesApi(
+                  createConfiguredApiClient(config),
+                  getCurrentUserStore(config).markZeeeDisconnected,
+                );
                 const response = await api.disconnectZeee();
                 setResult(response.revocation_confirmed ? "done" : "unknown");
               } catch {

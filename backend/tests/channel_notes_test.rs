@@ -261,8 +261,27 @@ async fn zeee_sync_uses_the_linked_identity_and_never_overwrites_a_detached_note
         })
         .mount(&server)
         .await;
-    let (status, created) = request(&app, "POST", &import, &owner, body.clone()).await;
-    assert_eq!(status, StatusCode::OK, "{created}");
+    let import_page = || request(&app, "POST", &import, &owner, json!({"page_id":page_id}));
+    let race_imports = || async {
+        // Discard any notification from the preceding read.
+        let _ = requested.notified().now_or_never();
+        let pending = import_page();
+        tokio::pin!(pending);
+        tokio::select! {
+            biased;
+            _ = requested.notified() => {},
+            result = &mut pending => panic!("import finished before concurrent write: {result:?}"),
+        }
+        let success = import_page().await;
+        let conflict = pending.await;
+        assert_eq!(success.0, StatusCode::OK);
+        assert_eq!(conflict.0, StatusCode::CONFLICT);
+        assert_eq!(conflict.1["code"], "ZEEE_ALREADY_LINKED");
+        success
+    };
+    // With spare capacity the losing transaction must roll back its new
+    // note when the unique page link conflicts. The list below must have one note.
+    let (_, created) = race_imports().await;
     let id = created["data"]["id"].as_str().unwrap();
     let note = format!("{channel_path}/notes/{id}");
     let link = format!("{note}/zeee");
@@ -443,7 +462,6 @@ async fn zeee_sync_uses_the_linked_identity_and_never_overwrites_a_detached_note
 
     // A legacy soft delete pauses sync. A new import may take the link only
     // while the old note is still deleted, and must not inherit its worker state.
-    let import_page = || request(&app, "POST", &import, &owner, json!({"page_id":page_id}));
     *response.lock().unwrap() = page("Old", "original");
     let (status, old) = import_page().await;
     assert_eq!(status, StatusCode::OK);
@@ -483,20 +501,7 @@ async fn zeee_sync_uses_the_linked_identity_and_never_overwrites_a_detached_note
     .exec(&mut db.clone())
     .await?;
     *response.lock().unwrap() = page("Replacement", "fresh");
-    // Discard any notification from the preceding read.
-    let _ = requested.notified().now_or_never();
-    let pending = import_page();
-    tokio::pin!(pending);
-    tokio::select! {
-        biased;
-        _ = requested.notified() => {},
-        result = &mut pending => panic!("import finished before concurrent write: {result:?}"),
-    }
-    let success = import_page().await;
-    let conflict = pending.await;
-    assert_eq!(success.0, StatusCode::OK);
-    assert_eq!(conflict.0, StatusCode::CONFLICT);
-    assert_eq!(conflict.1["code"], "ZEEE_ALREADY_LINKED");
+    let success = race_imports().await;
     let other = Uuid::new_v4();
     Mock::given(path("/page"))
         .and(body_json(json!({"page_id":other})))
@@ -625,6 +630,10 @@ async fn zeee_sync_uses_the_linked_identity_and_never_overwrites_a_detached_note
     }
     assert!(server.received_requests().await.unwrap().is_empty());
 
+    // Only a successful grant may wake a link in backoff. An older attempt
+    // must no longer be able to postpone the new grant's first sync.
+    toasty::sql::statement("UPDATE channel_note_zeee_links SET failed=true,attempt=gen_random_uuid(),next_sync_at=now()+interval '15 minutes' WHERE note_id=$1")
+        .bind(new_id).exec(&mut db.clone()).await?;
     for (status, expected, revoke_status) in [
         (429, "#zeee-unavailable", None),
         (503, "#zeee-unavailable", None),
@@ -659,6 +668,9 @@ async fn zeee_sync_uses_the_linked_identity_and_never_overwrites_a_detached_note
             location,
             format!("/channels/{channel}?notes=active{expected}")
         );
+        let ready = toasty::sql::query("SELECT note_id FROM channel_note_zeee_links WHERE note_id=$1 AND next_sync_at<=now() AND attempt IS NULL AND failed")
+            .bind(new_id).exec(&mut db.clone()).await?;
+        assert_eq!(ready.len(), usize::from(revoke_status.is_some()));
         if let Some((code, cancel)) = revoke_status {
             let revoked = Mock::given(path("/oauth2/revoke"))
                 .and(body_string_contains("token=current"))
