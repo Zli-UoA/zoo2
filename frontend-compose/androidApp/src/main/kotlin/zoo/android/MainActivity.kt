@@ -47,27 +47,32 @@ private class UnbackedKeysPrompt(val count: Int, val answer: CompletableDeferred
 internal class ViewIntentHistory {
     private var shareConsumed = false
     private var consumedViewUrl: String? = null
+    private var consumedAction: String? = null
 
     // Only Activity restoration can replay a consumed link. A new Intent always starts fresh.
     fun receive(intent: Intent, savedState: Bundle? = null): Boolean {
         if (savedState != null) shareConsumed = savedState.getBoolean("shareConsumed")
         consumedViewUrl = savedState?.getString("consumedViewUrl")
+        consumedAction = savedState?.getString("consumedAction")
         if (intent.action == Intent.ACTION_SEND || intent.action == Intent.ACTION_SEND_MULTIPLE) {
             if (savedState == null) shareConsumed = false
             return !shareConsumed
         }
-        return intent.action != Intent.ACTION_VIEW || consumedViewUrl == null || consumedViewUrl != intent.dataString
+        if (intent.action != Intent.ACTION_VIEW) return consumedAction == null || intent.action != consumedAction
+        return consumedViewUrl == null || consumedViewUrl != intent.dataString
     }
 
     fun save(outState: Bundle) {
         outState.putBoolean("shareConsumed", shareConsumed)
         outState.putString("consumedViewUrl", consumedViewUrl)
+        outState.putString("consumedAction", consumedAction)
     }
 
     fun consumeShare() { shareConsumed = true }
 
     fun consume(intent: Intent) {
-        consumedViewUrl = intent.dataString
+        consumedAction = intent.action
+        consumedViewUrl = intent.dataString?.takeIf { intent.action == Intent.ACTION_VIEW && it.length <= 4096 }
     }
 
     fun openGuide(intent: Intent, guide: Uri, open: (Uri) -> Boolean): Boolean {
@@ -95,7 +100,7 @@ class MainActivity : ConversationHostActivity() {
     internal var shared by mutableStateOf<IncomingShare?>(null)
         private set
     private val viewIntents = ViewIntentHistory()
-    private var launchIntent by mutableStateOf<Intent?>(null)
+    private val entries by lazy { ActivityEntryStore(lifecycleScope, viewIntents) }
 
     private val notificationPermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) {
@@ -175,7 +180,8 @@ class MainActivity : ConversationHostActivity() {
         super.onCreate(savedInstanceState)
         lifecycle.addObserver(networkLifecycle)
         enableEdgeToEdge()
-        if (viewIntents.receive(intent, savedInstanceState)) receiveLaunchIntent(intent)
+        if (intent.action != ReauthCallbackActivity.ACTION_REAUTH_CALLBACK &&
+            viewIntents.receive(intent, savedInstanceState)) receiveLaunchIntent(intent)
         // 前回のプロセスが PDF の表示中に終わったときの一時ファイル（復号した内容を含みうる）を消す。
         DocumentPreviewFiles.directory(cacheDir)
         videoPreviewFiles.directory(cacheDir)
@@ -229,21 +235,13 @@ class MainActivity : ConversationHostActivity() {
                 shared?.cancelDirect()
                 finishShare()
             }
-            launchIntent = intent
+            entries.dispatch(ActivityEntryIntent.Receive(LaunchRequest(intent)))
         }
     }
 
     // 認証が終わるまで保留し、別サーバーのリンクは一度だけ外部ブラウザーに渡す。
-    internal fun takeContentLink(server: String?, savedPost: ContentAppLink.Post? = null): ContentAppLink? {
-        if (server == null) return null
-        val pending = launchIntent ?: return savedPost
-        if (pending.action != Intent.ACTION_VIEW) return savedPost
-        launchIntent = null
-        val url = pending.dataString ?: return savedPost
-        if (url.length > 4096) return savedPost
-        viewIntents.consume(pending)
-        return parseContentAppLink(url, server) ?: savedPost
-    }
+    internal fun takeContentLink(server: String?, savedPost: ContentAppLink.Post? = null): ContentAppLink? =
+        entries.takeContentLink(server, savedPost)
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
@@ -252,12 +250,14 @@ class MainActivity : ConversationHostActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        viewIntents.receive(intent)
-        setIntent(intent)
         // 初回ログインと再認証で同じ App Link を使い、待機中の state と合うものだけを受け取る。
         if (intent.action == ReauthCallbackActivity.ACTION_REAUTH_CALLBACK) {
             intent.dataString?.let { screen.reauth?.deliver(it) }
-        } else receiveLaunchIntent(intent)
+        } else {
+            viewIntents.receive(intent)
+            setIntent(intent)
+            receiveLaunchIntent(intent)
+        }
     }
 
     private fun bindAuthentication(sessions: AndroidSessions, running: RunningSession) {
@@ -286,14 +286,13 @@ class MainActivity : ConversationHostActivity() {
         val scope = rememberCoroutineScope()
         val homeScroll = rememberSaveable(saver = HomeScrollState.Saver) { HomeScrollState() }
         var pendingDestination by remember { mutableStateOf<PendingShareDestination?>(null) }
-        var startupPost by remember { mutableStateOf<Pair<ShareAccount, String>?>(null) }
         var latestInputs by remember { mutableStateOf<StartupInputStore?>(null) }
         val sessionStore = remember(sessions) {
             val source = StartupSessionBinding(this, sessions, networkLifecycle, initialRestore) { before, next ->
                 val cached = next.cache
                 val running = next.running
                 val account = running?.session?.config?.let { ShareAccount(it.apiBaseUrl, it.userId) } ?: cached?.account
-                val clear = (before.cache != null && cached == null) ||
+                val clear = (before.cache != null && before.cache.channels !== cached?.channels) ||
                     (before.running != null && running == null) ||
                     (before.phase != next.phase && (next.phase == StartupPhase.SigningIn ||
                         next.phase == StartupPhase.Waiting && !next.failure.retry))
@@ -309,7 +308,7 @@ class MainActivity : ConversationHostActivity() {
                     navigation.reset(topPage(navigation.current.path).path())
                     homeScroll.clear()
                     pendingDestination = null
-                    startupPost = null
+                    entries.dispatch(ActivityEntryIntent.Reset(keepRequest = before.running == null))
                 }
                 if (account != null) navigation.bindAccount(account)
                 if (next.phase == StartupPhase.Waiting && (!next.failure.onReconnect ||
@@ -433,66 +432,15 @@ class MainActivity : ConversationHostActivity() {
             controller.isAppearanceLightStatusBars = !windowDark
             controller.isAppearanceLightNavigationBars = !windowDark
         }
-        var callPresentation by remember(current) { mutableIntStateOf(0) }
-        var contentLink by remember(current) { mutableStateOf<ContentAppLink?>(null) }
         val zap = remember(current) { ZapPresentation() }
-        LaunchedEffect(current) {
-            if (current != null && android.os.Build.VERSION.SDK_INT >= 33 &&
+        val entry = entries.bind(sessions, sessionStore, navigation, zap, ::openExternalBrowser)
+        val content = entry.content?.takeIf { it.session === current }
+        LaunchedEffect(current, sessionState.visible) {
+            if (current != null && sessionState.visible && current === sessions.active.value &&
+                !current.ended.isCompleted && android.os.Build.VERSION.SDK_INT >= 33 &&
                 !current.notifications.allowed() &&
                 !getSharedPreferences("notification-permission", MODE_PRIVATE).getBoolean("requested", false)) {
                 enableNotifications()
-            }
-        }
-        LaunchedEffect(current, launchIntent) {
-            if (current != null) {
-                val account = ShareAccount(current.session.config.apiBaseUrl, current.session.config.userId)
-                val savedPost = startupPost?.takeIf { it.first == account }?.second
-                startupPost = null
-                val restorePost = savedPost?.let {
-                    ContentAppLink.Post(it, endpoint(account.server, "/home/posts/${it.encodeURLParameter()}"))
-                }
-                var handled = false
-                launchIntent?.let { intent ->
-                    if (intent.action == Intent.ACTION_VIEW) {
-                        val workspace = Uri.parse(current.session.config.apiBaseUrl)
-                        val launch = intent.data?.let { ZapLaunchLink.parse(it, workspace) }
-                        if (launch != null) {
-                            viewIntents.consume(intent)
-                            contentLink = null
-                            handled = true
-                            zap.open(launch)
-                            return@let
-                        }
-                        val guide = intent.data?.let {
-                            ZapLaunchLink.webGuide(it, works.zli.zoo.BuildConfig.REAUTH_HOST)
-                        }
-                        if (guide != null) {
-                            if (viewIntents.openGuide(intent, guide, ::openExternalBrowser)) {
-                                contentLink = null
-                                handled = true
-                            } else {
-                                current.session.toast = current.session.t("android.login.reauth.browserUnavailable")
-                            }
-                            return@let
-                        }
-                        return@let
-                    }
-                    val navigateFromIntent: (String) -> Unit = {
-                        contentLink = null
-                        handled = true
-                        navigation.openNotification(it)
-                    }
-                    if (!current.phone.open(intent, navigateFromIntent) {
-                            contentLink = null
-                            handled = true
-                            callPresentation++
-                        } && !current.push.open(intent, current.notifications::dismissTag, navigateFromIntent)
-                    ) {
-                        current.notifications.open(intent, navigateFromIntent)
-                    }
-                }
-                if (!handled) takeContentLink(account.server, restorePost)?.let { contentLink = it }
-                launchIntent = null
             }
         }
         DisposableEffect(sessions) {
@@ -514,25 +462,6 @@ class MainActivity : ConversationHostActivity() {
             }
         }
 
-        val pendingLink = launchIntent
-        LaunchedEffect(pendingLink, startupChannels, current, sessionState.visible) {
-            val channels = startupChannels ?: return@LaunchedEffect
-            if (pendingLink?.action != Intent.ACTION_VIEW || current != null || !sessionState.visible) return@LaunchedEffect
-            val url = pendingLink.dataString ?: return@LaunchedEffect
-            val visit = navigation.visitId
-            val target = withContext(startupDisplayDispatcher) {
-                cachedChannelLink(url, channels.folders.account, channels.saved)
-            } ?: return@LaunchedEffect
-            val latest = sessionStore.state.value
-            val cache = latest.cache ?: return@LaunchedEffect
-            if (launchIntent !== pendingLink || !latest.visible || latest.running != null ||
-                cache.channels !== channels || !sessions.acceptsStartupCache(cache.attempt) || navigation.visitId != visit)
-                return@LaunchedEffect
-            navigation.thread = target.threadId
-            navigation.navigate(channelLinkDestination(target, target.threadId, kotlin.time.Clock.System.now().toEpochMilliseconds()))
-            viewIntents.consume(pendingLink)
-            launchIntent = null
-        }
         val startupTabs = remember(current) { preferences.navigationTabs() }
         val railPreference = rememberSaveable { mutableStateOf<Boolean?>(null) }
         CompositionLocalProvider(
@@ -610,8 +539,14 @@ class MainActivity : ConversationHostActivity() {
                 homeScroll = homeScroll,
                 startupChannels = startupChannels,
                 visit = navigation.visitId,
-                startupPostId = startupPost?.takeIf { it.first == startupAccount }?.second,
-                openStartupPost = { id -> startupPost = startupAccount?.let { account -> id?.let { account to it } } },
+                startupPostId = entry.post?.takeIf { it.first == startupAccount }?.second,
+                openStartupPost = { id ->
+                    val latest = sessionStore.state.value
+                    if (startupAccount != null && latest.running == null && latest.visible &&
+                        latest.cache?.channels === startupChannels && navigation.visitId == inputTarget.visit) {
+                        entries.dispatch(ActivityEntryIntent.Post(startupAccount, id))
+                    }
+                },
                 channelListFilterState = channelListFilterState, collapsedThreadSections = collapsedThreadSections, threadId = navigation.thread,
                 focusedMessage = focusMessageId(navigation.current.path),
                 linkedThreadId = zoo.linkedThread(navigation.current.path),
@@ -650,8 +585,8 @@ class MainActivity : ConversationHostActivity() {
             // and the separate input acknowledgement must not recreate it.
             val startupActions = remember(current, inputStore) { handoff?.pending?.toMutableStateList() }
             ConnectedScreens(current.session, platform, current.phone.controller,
-                contentLink = contentLink,
-                consumeContentLink = { contentLink = null },
+                contentLink = content?.link,
+                consumeContentLink = { content?.let { entries.dispatch(ActivityEntryIntent.Consumed(it)) } },
                 zap = zap,
                 channelListFilterState = channelListFilterState, collapsedThreadSections = collapsedThreadSections,
                 registry = current.registry,
@@ -683,7 +618,7 @@ class MainActivity : ConversationHostActivity() {
                 },
                 enableNotifications = ::enableNotifications,
                 background = { moveTaskToBack(true) },
-                callPresentation = callPresentation,
+                callPresentation = entry.callPresentation,
                 navigation = navigation,
                 openIncomingSettings = if (android.os.Build.VERSION.SDK_INT >= 34) ::openIncomingSettings else null,
                 callVideoView = { current.phone.videoView },
