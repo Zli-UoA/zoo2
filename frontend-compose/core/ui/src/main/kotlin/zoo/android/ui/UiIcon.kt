@@ -203,9 +203,9 @@ internal fun MaterialIconAction(
     label: String,
     color: Color,
     action: () -> Unit,
+    modifier: Modifier = Modifier,
     enabled: Boolean = true,
     iconSize: Dp = AndroidControlSize.icon,
-    modifier: Modifier = Modifier,
 ) {
     IconButton(
         onClick = action,

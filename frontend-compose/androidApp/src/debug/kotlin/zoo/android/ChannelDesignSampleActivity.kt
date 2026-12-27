@@ -43,7 +43,7 @@ class ChannelDesignSampleActivity : ConversationHostActivity() {
             var selection by remember { mutableStateOf<TextRange?>(null) }
             var emoji by remember { mutableStateOf(false) }
             var picking by remember { mutableStateOf(false) }
-            var attachments by rememberSaveable { mutableStateOf(0) }
+            var attachments by rememberSaveable { mutableIntStateOf(0) }
             val sent = remember { mutableStateListOf<TimelineItem>() }
             val files = List(attachments) { "sample-$it" to "展示資料${it + 1}.png" }
             val reply = intent.action == "zoo.sample.POST_REPLY"
