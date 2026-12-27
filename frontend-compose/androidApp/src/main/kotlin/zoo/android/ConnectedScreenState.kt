@@ -491,7 +491,7 @@ internal class ConnectedScreenState(
     sealed interface FeedOrigin {
         data class Surface(val overlay: String?) : FeedOrigin
         data class Post(val id: String, val draft: String, val selection: TextRange?,
-            val focusRequest: Int, val lastSend: String?, val quoteSourceId: String?) : FeedOrigin
+            val focusRequest: Int, val lastSend: String?, val quoteSourceId: String?, val draftRevision: Long = 0) : FeedOrigin
         data class Profile(val account: Row) : FeedOrigin
     }
     private val feedBackStack = ArrayDeque<FeedOrigin>()
@@ -557,7 +557,11 @@ internal class ConnectedScreenState(
     var postSelection by mutableStateOf<TextRange?>(null)
     var quoteDraft by mutableStateOf<TimelineItem?>(null)
     var postDraft by mutableStateOf("")
-    var replyDraft by mutableStateOf("")
+    private val reply = ReplyDraft()
+    var replyDraft: String
+        get() = reply.value
+        set(value) { reply.value = value }
+    private var photoRequest = 0
     val bubble = BubbleController(app)
     val joinedThreads get() = app.joinedThreads
     val typing = TypingPresence({ path, method, body -> app.api.request(path, method, body) }, platform.uuid())
@@ -634,7 +638,9 @@ internal class ConnectedScreenState(
 
     suspend fun restorePostSettings() {
         if (postSettingsReady) return
-        val saved = parseHomePostSettings(readHomePreference(app, postSettingsKey), defaultApub = false)
+        val raw = readHomePreference(app, postSettingsKey)
+        val saved = kotlinx.coroutines.withContext(feedDispatcher) { parseHomePostSettings(raw, defaultApub = false) }
+        if (postSettingsReady) return
         postVisibility = visibilityForDraft(saved.text("visibility"))
         federatePost = saved.flag("apub")
         postChannelId = saved.text("channel_id").takeIf(String::isNotEmpty)
@@ -988,6 +994,8 @@ internal class ConnectedScreenState(
     }
 
     private val operationStates = mutableStateMapOf<Pair<String, EntryOperation>, EntryOperationStatus>()
+
+    fun feedOptions() = FeedOptions(instanceColors.toMap(), operationStates.toMap(), quoteDetailReadOnly)
 
     fun operationStatus(action: AndroidUiAction.ActOnEntry) = operationStates[action.item.id to action.operation]
 
@@ -1371,6 +1379,7 @@ internal class ConnectedScreenState(
     suspend fun restoreFeedDisplay() {
         val revision = feedScreenRevision
         if (feedDisplayReady) return
+        val content = postRevision
         when (overlay) {
             "profile" -> {
                 val id = profile.text("id")
@@ -1387,7 +1396,7 @@ internal class ConnectedScreenState(
                 // when the current entry point is a quote.
                 val saved = app.platform.readActivityPubDisplay(ActivityPubDisplay.thread(id)).array("posts").rows()
                 if (revision != feedScreenRevision) return
-                if (!directPostDenied && saved.any { it.postId() == id }) {
+                if (postRevision == content && !directPostDenied && saved.any { it.postId() == id }) {
                     val known = postDetail.firstOrNull { it.postId() == id }
                     confirmedQuoteSourceId = null
                     postDetail = when {
@@ -1509,13 +1518,16 @@ internal class ConnectedScreenState(
     suspend fun reloadActivePost(revalidate: Boolean = false) {
         val id = openedPostId ?: return
         if (overlay != "post" || !revalidate && postDetailRevision == postRevision) return
+        val screen = feedScreenRevision
+        val content = postRevision
         postLoadFailed = false
         try {
             refreshOpenPost(id)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
-            if (overlay == "post" && openedPostId == id) postLoadFailed = true
+            if (overlay == "post" && openedPostId == id && feedScreenRevision == screen &&
+                postRevision == content) postLoadFailed = true
         }
     }
 
@@ -1589,6 +1601,7 @@ internal class ConnectedScreenState(
         catch (failure: Exception) {
             if (failure is ApiException && failure.status in setOf(403, 404, 410) && isCurrent()) {
                 app.platform.revokeActivityPubDisplay(setOf(ActivityPubDisplay.actor(id)))
+                if (!isCurrent()) return
                 followStates.remove(id)
                 updateFeedHistory { item -> item.takeUnless { it is FeedOrigin.Profile && it.account.text("id") == id } }
                 if (isCurrent()) {
@@ -1603,6 +1616,10 @@ internal class ConnectedScreenState(
             return
         }
         if (!isCurrent()) return
+        if (account.text("id").let { it.isNotEmpty() && it != id }) {
+            profileAccountLoadFailed = true
+            return
+        }
         profile = JsonObject(person + account)
         // The account endpoint owns profile text; don't persist an optimistic follow action.
         val display = JsonObject((account - "following") + ("id" to JsonPrimitive(id)))
@@ -3059,18 +3076,16 @@ internal class ConnectedScreenState(
             InputTool.Attach -> when (screen) {
                 is AndroidScreen.NewPost -> {
                     photosOpen = !photosOpen
+                    val ticket = ++photoRequest
+                    val visit = feedScreenRevision
                     if (photosOpen) request {
-                        var data = kotlinx.serialization.json.Json.parseToJsonElement(platform.invoke("recentPhotos", "")).jsonObject
-                        if (data.flag("supported") && !data.flag("allowed")) {
-                            data = kotlinx.serialization.json.Json.parseToJsonElement(platform.invoke("requestRecentPhotos", "")).jsonObject
-                        }
+                        val page = recentPostPhotos(platform) {
+                            ticket == photoRequest && photosOpen && overlay == "new-post" && visit == feedScreenRevision &&
+                                navigation.visible && platform.env.visible
+                        } ?: return@request
                         photoBytes.clear()
-                        recent = data.array("photos").rows().mapNotNull {
-                            val id = it.text("id")
-                            if (id.isBlank()) return@mapNotNull null
-                            photoBytes[id] = Base64.decode(it.text("thumbnail"), Base64.DEFAULT)
-                            RecentPhoto(id, it.text("name"))
-                        }
+                        photoBytes.putAll(page.bytes)
+                        recent = page.rows
                     }
                 }
                 is AndroidScreen.Thread, is AndroidScreen.Conversation -> if (channelId.isNotBlank()) {
@@ -3078,7 +3093,7 @@ internal class ConnectedScreenState(
                 }
                 else -> Unit
             }
-            InputTool.Send -> if (!saving) request {
+            InputTool.Send -> if (!saving && platform.env.online) app.acceptFeedSend request@ {
                 saving = true
                 try {
                     when (screen) {
@@ -3088,41 +3103,44 @@ internal class ConnectedScreenState(
                             val row = rows.firstOrNull { it.text("id") == action.item.id }
                             val post = editingPost
                             if (!post && row == null) return@request
-                            if (editDraft.isBlank()) return@request
+                            val text = editDraft
+                            val visit = feedScreenRevision
+                            if (text.isBlank()) return@request
                             val id = action.item.id.encodeURLParameter()
                             if (!post && app.isEncryptedChannel(channelId)) {
                                 val encryption = platform.messageEncryption ?: error("Encryption unavailable")
                                 val names = app.repo.users.rows.value.map { it.text("id") to it.text("user_name") }
-                                encryption.edit(requireNotNull(row), editDraft, zoo.encryptedMentions(editDraft, names))
+                                encryption.edit(requireNotNull(row), text, zoo.encryptedMentions(text, names))
                             } else {
                                 if (!post) {
                                     app.requirePlaintextChannel(channelId)
                                 }
                                 val endpoint = if (post) "home" else "messages"
-                                app.api.request("/api/$endpoint/$id", "PATCH", obj("content" to editDraft))
+                                app.api.request("/api/$endpoint/$id", "PATCH", obj("content" to text))
                                 if (!post) forwardedMessages.invalidate(action.item.id)
                             }
-                            finishEditing()
+                            if (editing === action && overlay == "edit-entry" && feedScreenRevision == visit && editDraft == text) {
+                                finishEditing()
+                            }
                             if (post) refreshPost()
                         }
                         is AndroidScreen.Post -> {
                             val id = screen.root.id
                             val text = replyDraft
+                            val draftRevision = reply.revision
                             val options = replyOptions(id) ?: return@request
                             if (text.isBlank()) return@request
                             app.api.request("/api/home", "POST", obj("content" to text,
                                 "visibility" to options.visibility, "apub" to options.federate, "in_reply_to" to id))
                             val sent = platform.uuid()
-                            if (overlay == "post" && openedPostId == id) {
+                            if (overlay == "post" && openedPostId == id && reply.revision == draftRevision) {
                                 replyLastSend = sent
-                                if (replyDraft == text) {
-                                    replyDraft = ""
-                                    replySelection = null
-                                }
+                                replyDraft = ""
+                                replySelection = null
                             }
                             updateSavedPost(id) { saved ->
-                                if (saved.draft == text) saved.copy(draft = "", selection = null, lastSend = sent)
-                                else saved.copy(lastSend = sent)
+                                if (saved.draftRevision == draftRevision) saved.copy(draft = "", selection = null, lastSend = sent)
+                                else saved
                             }
                             refreshPost()
                         }
@@ -3184,7 +3202,7 @@ internal class ConnectedScreenState(
 
     private fun rememberFeedOrigin(source: String?) {
         val previous = when (source) {
-            "post" -> openedPostId?.let { FeedOrigin.Post(it, replyDraft, replySelection, replyFocusRequest, replyLastSend, openedQuoteSourceId) }
+            "post" -> openedPostId?.let { FeedOrigin.Post(it, replyDraft, replySelection, replyFocusRequest, replyLastSend, openedQuoteSourceId, reply.revision) }
                 ?: FeedOrigin.Surface(null)
             "profile" -> FeedOrigin.Profile(profile)
             else -> {
@@ -3209,7 +3227,7 @@ internal class ConnectedScreenState(
                 postDetail = cached.ifEmpty { app.cachedHomeDetail("post:${previous.id}") }
                 quoteDetailReadOnly = previous.quoteSourceId != null
                 postDetailRevision = -1
-                replyDraft = previous.draft
+                reply.restore(previous.draft, previous.draftRevision)
                 replySelection = previous.selection
                 replyFocusRequest = previous.focusRequest
                 replyLastSend = previous.lastSend

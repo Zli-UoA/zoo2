@@ -26,9 +26,6 @@ import io.ktor.http.Url
 import java.time.LocalDate
 import java.time.ZoneId
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.StateFlow
@@ -72,84 +69,6 @@ private fun conversationTable(
     }
     // A new permission can replace the subscription under the same channel ID.
     return session.repo.messages(channelId)
-}
-
-
-@Composable
-private fun rememberPostNoticeReads(
-    session: Session, state: ConnectedScreenState, env: Environment, route: String, covered: Boolean,
-    notifications: State<List<Row>>,
-): MessageNoticeReads? {
-    return if (env.online && env.visible && env.focused && !covered &&
-        androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused &&
-        state.mediaPreview == null && state.forwardingId == null && state.confirmingEntry == null && state.inputMenu == null &&
-        when (state.overlay) {
-            "post" -> !state.postPending && !state.postLoadFailed
-            "profile" -> state.profileTimeline?.let { !it.loading && !it.error } == true
-            null -> route == "/home" && !state.home.loading && !state.home.error
-            else -> false
-        }) {
-        val rows = notifications.value
-        val federated = session.activityPubNotifications.items
-        remember(session, rows, federated) {
-            val kinds = mutableMapOf<String, String>()
-            val ids = postNoticeIds(rows, federated, session.config.userId) { id, kind -> kinds[id] = kind }
-            MessageNoticeReads(ids, session.notificationInbox::viewedIds, kinds)
-        }
-    } else null
-}
-
-@Composable
-internal fun profileScreen(
-    session: Session, state: ConnectedScreenState, usersById: Map<String, Row>, env: Environment,
-    postParent: TopPage, postReads: MessageNoticeReads?,
-): AndroidScreen.Profile {
-    val profile = state.profile
-    val remoteProfile = profile.flag("remote")
-    val profileUrl = profile.text("url").takeIf { publicUrl(it) != null }
-    val profileHost = profileUrl?.let { Url(it).host }.orEmpty()
-    val profileAvatarUrl = timelineAvatarUrl(session.config.apiBaseUrl, profile)
-    val profileAvatar = if (state.overlay == "profile" && profileAvatarUrl != null) {
-        key(session, profileAvatarUrl) {
-            val initial = session.cachedImageBitmap(profileAvatarUrl)
-            produceState(initial) {
-                if (initial == null) {
-                    value = try { session.imageBitmap(profileAvatarUrl) }
-                    catch (cancelled: CancellationException) { throw cancelled }
-                    catch (_: Exception) { null }
-                }
-            }.value
-        }
-    } else null
-    return AndroidScreen.Profile(
-        author(profile), profile.text("summary"),
-        state.profileTimeline?.posts.orEmpty().map { state.entry(it, usersById) }, state.followState,
-        remoteHost = profileHost.takeIf { remoteProfile && it.isNotBlank() },
-        nameEmojis = timelineActorEmojis(session.config.apiBaseUrl, profile.array("emojis").rows()),
-        handle = profile.text("user_name").takeIf { it.isNotBlank() }?.let { name ->
-            if (remoteProfile && profileHost.isNotBlank()) "@$name@$profileHost" else "@$name"
-        },
-        avatar = profileAvatar, originalAvailable = profileUrl != null, id = profile.text("id"),
-        postsPending = state.profileTimeline?.let { it.loading || it.error } == true, online = env.online,
-        postsLoadFailed = state.profileTimeline?.error == true,
-        viewportError = state.profileTimeline?.viewportError == true,
-        loadOlder = env.online && env.visible && state.profileTimeline?.canLoadOlder == true,
-        loadingOlder = state.profileTimeline?.loadingOlder == true,
-        olderError = state.profileTimeline?.olderError == true,
-        noticeReads = postReads, accountLoadFailed = state.profileAccountLoadFailed, followBusy = state.followBusy,
-        parent = postParent,
-    )
-}
-
-private fun postScreen(
-    state: ConnectedScreenState, usersById: Map<String, Row>, env: Environment, postParent: TopPage,
-    postReads: MessageNoticeReads?, candidates: MentionCandidates?,
-): AndroidScreen.Post {
-    val entries = state.postDetailEntries(usersById)
-    val root = entries.firstOrNull { it.id == state.openedPostId } ?: entries.first()
-    return AndroidScreen.Post(root, entries.filter { it.id != root.id }, InputState(state.replyDraft, mentionCandidates = candidates, canSend = env.online && !state.saving && state.replyOptions(root.id) != null,
-        characterLimit = 1000, selection = state.replySelection, focusRequest = state.replyFocusRequest, lastSend = state.replyLastSend),
-        noticeReads = postReads, loadFailed = state.postLoadFailed, online = env.online, loading = state.postPending, parent = postParent)
 }
 
 @Composable
@@ -716,20 +635,10 @@ internal fun ConnectedScreens(
     val call = calls.call
     val callScreen = calls.screen
     val showFullCall = calls.showFull
-    val bubbleDraft by state.bubble.input.collectAsState()
-    val bubbles by state.bubble.entries.collectAsState()
-    val bubbleParticipants = remember(bubbles, usersById, session.config.userId, env.locale) {
-        val self = usersById[session.config.userId]?.let(::author).orEmpty().ifBlank { session.t("android.bubble.self") }
-        listOf(SelectionItem(session.config.userId, self, session.t("android.bubble.self"), isUserName = true)) +
-            bubbles.filter { it.text("user_id") != session.config.userId }.map {
-                SelectionItem(it.text("user_id"), author(it), isUserName = true)
-            }
-    }
-    ProfileEffects(state, env)
     val homeOpen = route == "/home" && state.overlay == null && !showFullCall && !zap.visible && state.documentPreview == null
-    val homeStartup = homeStartupEffects(state, session, platform, savedHomeDisplay?.home, restoredHomeImages,
-        route == "/home", homeOpen, env.visible, env.online, LocalLifecycleOwner.current,
-        previewService.takeIf { env.online && state.mediaPreview == null }.orEmpty())
+    val homeStartup = rememberHomeStartup(state, session, platform, savedHomeDisplay?.home, restoredHomeImages,
+        homeOpen, !showFullCall && !channelDenied && !zap.visible && state.documentPreview == null,
+        env.visible, env.online, previewService.takeIf { env.online && state.mediaPreview == null }.orEmpty())
     val searching = globalSearchRoute(env.path) != null
     val listsVisible = env.visible && !showFullCall && !zap.visible && state.documentPreview == null && state.mediaPreview == null
     val fullTextSearchVisible = listsVisible && searching && state.overlay == null && state.searchDirectory == null
@@ -820,19 +729,10 @@ internal fun ConnectedScreens(
         }
     }
     ShareShortcutBinding(context, session, channelId, channel, member, conversationTitle, encrypted, env.visible)
-    val postReads = rememberPostNoticeReads(session, state, env, route, showFullCall || zapCovering, notifications)
-    // ホームを表示するか、戻る操作でプレビューするときだけ投稿を表示用に変換する。
-    fun homeScreen(reads: MessageNoticeReads? = null): AndroidScreen.Home {
-        val posts = state.home.posts.map { state.entry(it, usersById) }
-        return AndroidScreen.Home(
-            state.withOutgoing("/home", posts, newestFirst = true), state.home.timeline, state.home.canLoadOlder,
-            noticeReads = reads, newNoteCount = state.home.newNoteCount, loadingNewNotes = state.home.loadingNewNotes,
-            newNotesError = state.home.newNotesError, loadFailed = state.home.error || state.home.olderError, online = env.online,
-            openZap = { zap.open() },
-            onVisiblePosts = homeStartup.onVisiblePosts, onCachedMediaDrawn = homeStartup.onCachedMediaDrawn,
-        )
-    }
-    val (syncedJoinedIds, candidates, postCandidates) = rememberComposerMembers(session, channelId, state)
+    val (syncedJoinedIds, candidates) = rememberComposerMembers(session, channelId)
+    val feed = rememberFeedBinding(session, state, platform, env, route, usersById, postParent, candidates,
+        state::feedOptions, homeStartup, active = !showFullCall && !channelDenied,
+        covered = zapCovering || state.documentPreview != null, openZap = { zap.open() })
     fun conversationInput() = if (viewingUnreadWindow) InputState() else state.input(channelId.orEmpty(), sendEnabled,
         candidates, sensitiveChannel = channel?.flag("is_nsfw") == true, notices = conversationNotices,
         typing = typingLine.takeIf { currentThread == null })
@@ -843,7 +743,7 @@ internal fun ConnectedScreens(
         env.online && call == null && !encrypted && (!channel.isDmChannel() || member)
     val lists = rememberListBinding(
         session, platform, state, state.listData, env, listsVisible, startupSearchInput, themeTopics,
-        channelListFilter, bubbleParticipants, usersById, channel, conversationTitle, channelMembers, member,
+        channelListFilter, feed.bubbleParticipants, usersById, channel, conversationTitle, channelMembers, member,
         memberCount, encrypted, notificationLevel, threadCanReopen,
         startupList = platform.folders.startupList,
     )
@@ -868,7 +768,7 @@ internal fun ConnectedScreens(
         val path = if (overlay != null) env.path else navigation.previous?.path ?: return null
         return when (path.substringBefore('?')) {
             "/settings" -> state.category(settingsParent(overlay), env, fullScreenAllowed) ?: AndroidScreen.Settings(state.settingsIndex())
-            "/home" -> homeScreen()
+            "/home" -> feed.homePreview
             "/search" -> lists.search
             "/" -> lists.channels
             else -> null
@@ -881,7 +781,7 @@ internal fun ConnectedScreens(
         channelDenied -> AndroidScreen.OpeningConversation("denied:$channelId",
             session.t("channelLink.channelUnavailable"), env.online, failed = true)
         lists.overlay != null -> lists.overlay
-        state.overlay == "profile" -> profileScreen(session, state, usersById, env, postParent, postReads)
+        feed.screen != null -> feed.screen
         state.overlay == "public-profile" -> AndroidScreen.EditChannel(
             session.t("activitypubSettings.editProfile"), state.channelName, state.channelDescription, session.t("common.save"),
             env.online && state.publicProfile != null && !state.saving && state.publicProfileValid(),
@@ -900,47 +800,10 @@ internal fun ConnectedScreens(
             },
             parent = TopPage.Settings,
         )
-        state.overlay == "new-post" -> {
-            val syncedChannels by session.repo.channels.synchronizedRows.collectAsState()
-            val syncedMembers by session.repo.members.synchronizedRows.collectAsState()
-            val channelRows = syncedChannels ?: channels
-            val memberRows = syncedMembers ?: memberships
-            val postChannels = remember(channelRows, memberRows, session, session.canAdminister) {
-                homePostChannels(channelRows, memberRows, session.config.userId, session.canAdminister)
-            }
-            val channelPending = state.postChannelPending(postChannels, syncedChannels != null && syncedMembers != null)
-            AndroidScreen.NewPost(
-                InputState(state.postDraft, mentionCandidates = postCandidates, canSend = env.online && !state.saving && state.postSettingsReady &&
-                    !channelPending && !state.federationPending && state.postFiles.canSend(state.postDraft), selection = state.postSelection),
-                state.recent, state.photosOpen, state.postVisibility.takeIf { state.postSettingsReady },
-                state.postFiles.items.map { draft ->
-                    val ratio = draft.uploaded?.let { row -> timelineAttachmentMedia(row) { draft.name } }?.imageAspectRatio
-                        ?: draft.bitmap?.let { bitmap -> bitmap.width.toFloat() / bitmap.height }
-                    RecentPhoto(draft.file.text("id"), draft.name, draft.failed, draft.description, draft.sensitive, aspectRatio = ratio)
-                },
-                state.federatePost.takeIf { state.postSettingsReady && (state.federationAvailable || state.federationPending) }, quoting = state.quoteDraft,
-                channels = postChannels,
-                channelId = state.postChannelId,
-                channelPending = channelPending,
-                federationPending = state.federationPending,
-            )
-        }
-        state.overlay == "edit-entry" -> AndroidScreen.EditEntry(
-            InputState(state.editDraft, expanded = true, canSend = env.online && !state.saving && state.editDraft.isNotBlank(),
-                mentionCandidates = if (state.editingPost) postCandidates else candidates,
-                selection = state.editSelection, characterLimit = 40_000), original = state.editing?.item?.body,
-            // 投稿の編集は、開いた下の画面のタブ（チャンネルの投稿の詳細からならチャンネル）を選択中にする。
-            parent = if (state.editingPost) postParent else TopPage.Channels)
-        state.overlay == "post" && state.postDetail.isNotEmpty() -> postScreen(state, usersById, env, postParent, postReads, postCandidates)
-        state.overlay == "post" -> AndroidScreen.PostLoading(env.online, state.postLoadFailed, postParent, id = state.openedPostId)
         state.overlay == "call-audio" -> calls.audioSettings()
         route == "/settings" && state.overlay == "call" -> calls.settings()
         state.overlay in setOf("theme", "language", "navigation-tabs", "notifications", "search-engine", "navigation-cache", "attachment-cache") -> state.settingsDetail(env, notificationOptions)
         searching -> lists.search
-        route == "/home" -> homeScreen(postReads)
-        route == "/notifications" -> state.inbox.screen(notifications.value, state.followResponses)
-        route == "/bubble" -> AndroidScreen.Bubble(bubbles.map { state.entry(it, usersById) },
-            bubbleInput(session, bubbleDraft, bubbleParticipants), bubbleParticipants.map { it.title })
         route == "/settings" -> state.category(state.overlay, env, fullScreenAllowed) ?: AndroidScreen.Settings(state.settingsIndex())
         channel != null && awaitingViewport -> AndroidScreen.OpeningConversation(
             currentThread?.let { "thread:$it" } ?: "channel:$channelId", conversationTitle, env.online)
@@ -1175,7 +1038,7 @@ internal fun ConnectedScreens(
         screen !is AndroidScreen.Post && screen !is AndroidScreen.Profile
     val retryEmoji = rememberScreenResources(session, state, screen,
         env.visible && env.online && !documentCovering && !zapCovering && state.mediaPreview == null && !showFullCall,
-        pickerOpen, allowAccountEmoji)
+        pickerOpen, allowAccountEmoji, feed.resources)
     val loadImage = rememberScreenImageLoader(session, platform, screen is AndroidScreen.Home, restoredHomeImages)
     val previewRequest = rememberPagePreviewRequest(session, screen, previewService.takeIf {
         env.online && env.visible && !documentCovering && !zapCovering && state.mediaPreview == null && !showFullCall
@@ -1184,7 +1047,7 @@ internal fun ConnectedScreens(
     val linkedPosts = rememberPostPreviews(session, shown = true,
         active = env.visible && env.online, limit = platform.navigationCacheLimit)
     val compactCall = callScreen?.takeIf { !showFullCall }
-    val dispatch = windowStore.dispatcher { action ->
+    val windowDispatch = windowStore.dispatcher { action ->
         when {
             action == AndroidUiAction.Back -> back()
             calls.dispatch(action) -> Unit
@@ -1205,6 +1068,7 @@ internal fun ConnectedScreens(
             else -> state.dispatch(action, visibleScreen, channel, displayedRows, null, null, enableNotifications)
         }
     }
+    val dispatch = feed.dispatcher(windowDispatch)
     val currentDispatch by rememberUpdatedState(dispatch)
     val openingConversation by rememberUpdatedState(screen is AndroidScreen.OpeningConversation)
     LaunchedEffect(state) {
@@ -1304,7 +1168,7 @@ internal fun ConnectedScreens(
                         homeScroll = homeTimeline to homeListScroll,
                         homeHeader = homeScroll.header(homeAccountKey, homeTimeline),
                         remoteAudioLevel = calls::audioLevel,
-                        loadNotificationReactions = state.inbox::loadReactions,
+                        loadNotificationReactions = feed::loadReactions,
                         loadNotificationAvatar = { url ->
                             try { timelineImageUrl(session.config.apiBaseUrl, url)?.let { session.imageBitmap(it) } }
                             catch (cancelled: CancellationException) { throw cancelled }
@@ -1368,7 +1232,7 @@ internal fun ConnectedScreens(
             }
             if (reaction != null) {
                 dismiss()
-                state.dispatch(reaction.copy(value = choice.value), screen, channel, rows, null, null, enableNotifications)
+                dispatch(reaction.copy(value = choice.value))
             } else {
                 val value = if (choice.value.startsWith("kitchen:")) ":kitchen_${choice.value.removePrefix("kitchen:")}:" else choice.value
                 state.insertText(screen, channelId.orEmpty(), value)
@@ -1380,7 +1244,7 @@ internal fun ConnectedScreens(
         CompositionLocalProvider(LocalAndroidTranslation provides { key, args -> session.t(key, *args) }) {
             DeleteEntryDialog(AndroidColors(env.dark), action.item.body, state.operationStatus(action),
                 cancel = { state.confirmingEntry = null },
-                delete = { state.confirmDelete(screen is AndroidScreen.Home || screen is AndroidScreen.Post || screen is AndroidScreen.Profile) })
+                delete = { if (action.item.postHeader != null) feed.confirmDelete(action) else state.confirmDelete(false) })
         }
     }
     state.attachmentAction?.let { action ->
@@ -1546,11 +1410,10 @@ internal fun SessionTranslation(session: Session, content: @Composable () -> Uni
 private data class ComposerMembers(
     val joined: Set<String>?,
     val conversation: MentionCandidates?,
-    val post: MentionCandidates?,
 )
 
 @Composable
-private fun rememberComposerMembers(session: Session, channelId: String?, state: ConnectedScreenState): ComposerMembers {
+private fun rememberComposerMembers(session: Session, channelId: String?): ComposerMembers {
     val syncedMemberships by session.repo.members.connectionRows.collectChannelState()
     val syncedJoinedIds = remember(syncedMemberships, session.config.userId) {
         syncedJoinedChannels(syncedMemberships, session.config.userId)
@@ -1564,27 +1427,7 @@ private fun rememberComposerMembers(session: Session, channelId: String?, state:
             MentionCandidates(syncedUsers.orEmpty(), ids) { timelineAvatarUrl(session.config.apiBaseUrl, it) }
         }
     }
-    val postCandidates = if (state.overlay == "new-post" || state.overlay == "post" ||
-        state.overlay == "edit-entry" && state.editingPost) {
-        remember(session, syncedUsers) {
-            val people = syncedUsers.orEmpty()
-            MentionCandidates(people, people.mapTo(mutableSetOf()) { it.text("id") }, broadcast = false) {
-                timelineAvatarUrl(session.config.apiBaseUrl, it)
-            }
-        }
-    } else null
-    return ComposerMembers(syncedJoinedIds, candidates, postCandidates)
-}
-
-@Composable
-private fun bubbleInput(session: Session, draft: String, participants: List<SelectionItem>): InputState {
-    val users by session.repo.users.connectionRows.collectChannelState()
-    val candidates = remember(session, users, participants) {
-        MentionCandidates(users.orEmpty(), participants.mapTo(mutableSetOf()) { it.id }, broadcast = false) {
-            timelineAvatarUrl(session.config.apiBaseUrl, it)
-        }
-    }
-    return InputState(draft, live = true, characterLimit = 1000, mentionCandidates = candidates)
+    return ComposerMembers(syncedJoinedIds, candidates)
 }
 
 @Composable
@@ -1608,100 +1451,6 @@ private fun SyncChannelDrafts(
         val joined = syncedJoinedChannels(session.repo.members.connectionRows.value, session.config.userId)
         if (channels.isNotEmpty()) state.restorePendingSends(joined.orEmpty(), joined != null)
     }
-}
-
-private fun cachedHomeMedia(entry: TimelineItem): List<TimelineMedia> = buildList {
-    fun icon(url: String?) {
-        if (url != null) add(TimelineMedia(url, "", TimelineMediaKind.Image, url = url))
-    }
-    icon(entry.avatar)
-    icon(entry.reposterAvatar)
-    addAll(entry.media.filter { it.kind == TimelineMediaKind.Image })
-    addAll(entry.emoji.filterKeys(entry.body::contains).values)
-    entry.postHeader?.let { addAll(it.authorEmojis.filterKeys(entry.author::contains).values) }
-    entry.linkCard?.image?.let(::add)
-    entry.reactions.forEach { icon(it.image) }
-    entry.quote?.let { quote ->
-        icon(quote.avatar)
-        addAll(quote.media.filter { it.kind == TimelineMediaKind.Image })
-        addAll(quote.emoji.filterKeys(quote.body::contains).values)
-        addAll(quote.authorEmojis.filterKeys(quote.author::contains).values)
-    }
-}
-
-private data class HomeStartupCallbacks(
-    val onVisiblePosts: ((List<TimelineItem>) -> Unit)?,
-    val onCachedMediaDrawn: (() -> Unit)?,
-)
-
-@Composable
-private fun homeStartupEffects(
-    state: ConnectedScreenState, session: Session, platform: AndroidPlatform, savedHome: SavedHome?,
-    restoredHomeImages: DecodedImageCache?, homeRoute: Boolean, homeOpen: Boolean, visible: Boolean, online: Boolean,
-    owner: LifecycleOwner, previewService: String,
-): HomeStartupCallbacks {
-    var homeSelectionRestored by remember(state) { mutableStateOf(false) }
-    var firstCachedRows by remember(state) { mutableStateOf<List<TimelineItem>>(emptyList()) }
-    var visibleUrls by remember(state, homeOpen, state.home.timeline) { mutableStateOf<List<String>>(emptyList()) }
-    LaunchedEffect(owner, session, homeOpen, visible, previewService, state.home.timeline) {
-        if (!homeOpen || !visible || previewService.isBlank()) return@LaunchedEffect
-        owner.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            session.previews.loadVisible(previewService, snapshotFlow { visibleUrls }, limit = 20)
-        }
-    }
-    var cachedImagesReady by remember(state) {
-        mutableStateOf(restoredHomeImages == null || savedHome?.posts.isNullOrEmpty())
-    }
-    var cachedImagesDrawn by remember(state) { mutableStateOf(cachedImagesReady) }
-    val canRefreshHome = cachedImagesDrawn || state.home.posts.isEmpty()
-    LaunchedEffect(homeOpen, visible, state.home.timeline, firstCachedRows, cachedImagesReady) {
-        val images = restoredHomeImages ?: return@LaunchedEffect
-        if (!homeOpen || !visible || cachedImagesReady || firstCachedRows.isEmpty()) return@LaunchedEffect
-        coroutineScope {
-            val previewImages = firstCachedRows.mapNotNull(TimelineItem::link).distinct().map { url ->
-                async { session.previews.load("", url)?.image?.let { TimelineMedia(it, "", TimelineMediaKind.Image, url = it) } }
-            }.awaitAll().filterNotNull()
-            (firstCachedRows.flatMap(::cachedHomeMedia) + previewImages).distinct().map { media ->
-                async {
-                    val id = media.attachmentId
-                    if (id == null) platform.restoreHomeImage(media, images)
-                    else if (session.attachmentLinks.isDenied(id)) null
-                    else try {
-                        session.cachedAttachmentBitmap("$id:thumbnail")
-                            ?: session.cachedAttachmentBitmap("$id:original")
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (_: Exception) {
-                        null
-                    }
-                }
-            }.awaitAll()
-        }
-        cachedImagesReady = true
-    }
-    LaunchedEffect(homeOpen, visible, online, canRefreshHome) {
-        if (homeOpen && visible && canRefreshHome) {
-            state.home.restoreSelection()
-            homeSelectionRestored = true
-            if (online) state.resumeHome()
-        }
-    }
-    val homeFeedOpen = (homeRoute && homeSelectionRestored) || state.overlay in setOf("profile", "post")
-    DisposableEffect(state, homeFeedOpen, visible) {
-        val unsubscribe = if (visible && homeFeedOpen) {
-            session.homeLive.subscribeWithReason(state::homeInvalidated)
-        } else null
-        onDispose { unsubscribe?.invoke() }
-    }
-    return HomeStartupCallbacks(
-        onVisiblePosts = { rows ->
-            if (!cachedImagesReady && firstCachedRows.isEmpty() && rows.isNotEmpty()) firstCachedRows = rows
-            visibleUrls = rows.mapNotNull { it.link?.let(::publicUrlString) }.distinct().sorted()
-        },
-        onCachedMediaDrawn = if (cachedImagesReady && !cachedImagesDrawn && homeOpen && visible) {
-            { cachedImagesDrawn = true }
-        } else null,
-    )
 }
 
 @Composable

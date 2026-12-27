@@ -64,7 +64,7 @@ private suspend fun loadEmoji(session: Session, force: Boolean = false) {
 @Composable
 internal fun rememberScreenResources(
     session: Session, state: ConnectedScreenState, screen: AndroidScreen, active: Boolean,
-    pickerOpen: Boolean, allowAccountEmoji: Boolean,
+    pickerOpen: Boolean, allowAccountEmoji: Boolean, feed: FeedResources?,
 ): () -> Unit {
     val usesAccountProfiles = when (screen) {
         is AndroidScreen.Conversation, is AndroidScreen.Thread, is AndroidScreen.Notifications,
@@ -86,8 +86,10 @@ internal fun rememberScreenResources(
         is AndroidScreen.Post -> screen.root
         else -> null
     }
-    val resources = remember(screen::class, entries, root, active) { mutableStateOf(Resources()) }
-    if (active && (root != null || !entries.isNullOrEmpty())) {
+    val resources = remember(screen::class, entries, root, active, feed) {
+        mutableStateOf(if (feed == null) Resources() else Resources(feed.needsWorkspaceEmoji, feed.instanceHosts))
+    }
+    if (active && feed == null && (root != null || !entries.isNullOrEmpty())) {
         LaunchedEffect(resources) {
             resources.value = withContext(Dispatchers.Default) { prepareResources(screen) }
         }
