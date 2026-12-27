@@ -26,6 +26,6 @@ rootProject.name = "zoo-compose"
 include(":electric4k")
 
 if (providers.gradleProperty("zoo.android").orNull == "true") {
-    include(":androidApp", ":core:ui")
+    include(":androidApp", ":core:ui", ":core:domain", ":core:mvi", ":feature:conversation")
     if (providers.gradleProperty("zoo.uiPreview").orNull == "true") include(":ui-preview")
 }
