@@ -781,17 +781,19 @@ class AndroidSamplesTest {
                         check(!target("の説明を編集").overlaps(target("をセンシティブに指定")))
                     }
                 }
-                if (name in setOf("conversation-idle", "thread")) {
+                if (name in setOf("conversation-idle", "thread", "conversation", "composer")) {
                     ui.onNodeWithContentDescription("入力欄を広げる").assertDoesNotExist()
+                    ui.onNodeWithContentDescription("入力欄を縮める").assertDoesNotExist()
+                    ui.onNodeWithTag("conversation-timeline").assertIsDisplayed()
                 }
-                if (name == "conversation") ui.onNodeWithContentDescription("入力欄を広げる").assertIsDisplayed()
                 if (name == "conversation" || name == "composer") {
                     val send = ui.onNodeWithContentDescription("送信")
-                    send.assertWidthIsEqualTo(48.dp).assertHeightIsEqualTo(48.dp)
-                    val bounds = send.getUnclippedBoundsInRoot()
+                    send.assertTouchWidthIsEqualTo(48.dp).assertTouchHeightIsEqualTo(48.dp)
+                    val bounds = send.fetchSemanticsNode().touchBoundsInRoot
                     val root = ui.onRoot().getUnclippedBoundsInRoot()
-                    check(root.right - bounds.right == 4.dp && root.bottom - bounds.bottom == 4.dp) {
-                        "Expected 4dp between send action and screen edges: $bounds / $root"
+                    val inset = with(ui.density) { 12.dp.toPx() }
+                    check(with(ui.density) { root.right.toPx() - bounds.right == inset && root.bottom.toPx() - bounds.bottom == inset }) {
+                        "Expected 8dp outside and 4dp inside the composer: $bounds / $root"
                     }
                 }
                 if (name == "channel-rich") {
@@ -1614,19 +1616,15 @@ class AndroidSamplesTest {
     }
 
     @Test
-    fun capturesMessageAndDraftTranslation() {
+    fun conversationTranslatesReceivedMessagesWithoutOfferingDraftTranslation() {
         var dark by mutableStateOf(false)
-        var draft by mutableStateOf("明日は何時に集まりますか？")
+        val draft = "明日は何時に集まりますか？"
         var connected by mutableStateOf(true)
         val entry = TimelineItem("meeting", "Alex", "Let's meet at ten tomorrow.", "12:05",
             postHeader = PostHeaderData("@alex", "12:05", PostAudience.Public, null, "peer.example", remoteServer = true),
             translation = MessageTranslation("v1", "ja", { true }, { "@mizuki 明日は10時に集まりましょう。" }))
         ui.setContent {
-            val translation = DraftTranslation("dev", if (draft.startsWith("What")) 1 else 0, {
-                check(it == zoo.DraftTarget.English)
-                draft = "What time shall we meet tomorrow?"
-                1L
-            }, { draft = it })
+            val translation = DraftTranslation("dev", 0, { error("会話の入力欄から翻訳を呼ばない") }, {})
             AndroidScreens(AndroidScreen.Conversation("dev", "開発", "", listOf(entry), InputState(draft, draftKey = "dev", translation = translation.takeIf { connected })),
                 dark, foreground = true, dispatch = {}, language = "ja") { _, _ -> }
         }
@@ -1641,20 +1639,12 @@ class AndroidSamplesTest {
         ui.onNodeWithText("原文を表示").performClick()
         ui.onNodeWithText("@mizuki 明日は10時に集まりましょう。").assertDoesNotExist()
         ui.onNodeWithText("翻訳を表示").performClick()
-        ui.onNodeWithContentDescription("下書きを翻訳").performClick()
-        ui.onNodeWithText("日本語（です・ます）").assertIsDisplayed()
-        ui.onNodeWithText("日本語（だ・である）").assertIsDisplayed()
-        for (night in listOf(false, true)) {
-            ui.runOnIdle { dark = night }
-            capture("translation-draft-${if (night) "dark" else "light"}", withSheet = true)
+        for (online in listOf(true, false, true)) {
+            ui.runOnIdle { connected = online }
+            ui.onNodeWithContentDescription("下書きを翻訳").assertDoesNotExist()
+            ui.onNodeWithContentDescription("翻訳を元に戻す").assertDoesNotExist()
+            ui.onNodeWithText(draft).assertIsDisplayed()
         }
-        ui.onNodeWithText("英語").performClick()
-        ui.onNodeWithText("What time shall we meet tomorrow?").assertIsDisplayed()
-        ui.runOnIdle { connected = false }
-        ui.onNodeWithContentDescription("下書きを翻訳").assertDoesNotExist()
-        ui.runOnIdle { connected = true }
-        ui.onNodeWithContentDescription("翻訳を元に戻す").performClick()
-        ui.onNodeWithText("明日は何時に集まりますか？").assertIsDisplayed()
     }
 
     @Test

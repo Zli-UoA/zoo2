@@ -37,14 +37,13 @@ object AndroidControlSize {
     val target = 48.dp
     val timelineAvatar = 36.dp
     val inputEdgeInset = 4.dp
-    val inputHandleHeight = 24.dp
-    val inputExpandThreshold = 72.dp
     val postActionInset = 8.dp
     val postToolbarHeight = 36.dp
     val postToolbarIcon = 20.dp
     val postToolbarCountGap = 4.dp
     val postToolbarCountText = 12.sp
     val icon = 24.dp
+    val compactIcon = 20.dp
     val inlineIcon = 16.dp
     val metadataIcon = 12.dp
     val textInset = 24.dp

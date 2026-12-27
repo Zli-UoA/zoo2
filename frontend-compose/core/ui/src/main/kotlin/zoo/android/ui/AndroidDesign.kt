@@ -166,6 +166,7 @@ internal object ChannelPanelDesign {
     val anchorGap = 4.dp
     val titleSize = 20.sp
     val summarySize = 14.sp
+    const val collapsedScale = 0.96f
     const val expansionMillis = 180
 }
 
@@ -188,6 +189,14 @@ internal object PostComposerDesign {
     val surfaceShape = RoundedCornerShape(20.dp)
     val attachmentShape = RoundedCornerShape(16.dp)
     val attachmentControlDiameter = 28.dp
+}
+
+internal object ChannelConversationDesign {
+    val topCorner = 28.dp
+    val composerInset = 8.dp
+    val toolDiameter = 40.dp
+    val composerTextInset = 16.dp
+    const val scrollMotionMillis = 180
 }
 
 internal object SearchDesign {

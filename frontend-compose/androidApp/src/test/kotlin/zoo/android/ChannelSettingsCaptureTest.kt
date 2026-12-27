@@ -2,11 +2,13 @@ package zoo.android
 
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.view.View
 import android.view.KeyEvent
 import android.view.MotionEvent
-import android.view.View
+import android.view.WindowManager
 import android.view.inspector.WindowInspector
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -70,31 +72,46 @@ class ChannelSettingsCaptureTest {
         }
     }
 
+    private fun popup() = WindowInspector.getGlobalWindowViews().single {
+        (it.layoutParams as? WindowManager.LayoutParams)?.type == WindowManager.LayoutParams.TYPE_APPLICATION_SUB_PANEL
+    }
+
     @Test fun oneTapOpensPanelAndBackAndOutsideTapDismissIt() = withChannel { fixture ->
         for (dark in listOf(false, true)) {
             ui.runOnIdle { fixture.dark = dark }
+            val row = ui.onNodeWithTag("timeline-entry-sample-10")
+            val composer = ui.onNode(hasSetTextAction())
+            val rowBounds = row.assertIsDisplayed().getUnclippedBoundsInRoot()
+            val composerBounds = composer.getUnclippedBoundsInRoot()
+            capture(fixture.activity, "channel-conversation-${theme(dark)}")
             header().performTouchInput { click() }
             ui.onNode(panel).assertIsDisplayed()
+            ui.onNode(isPopup()).assertExists()
+            assertEquals(rowBounds, row.getUnclippedBoundsInRoot())
+            assertEquals(composerBounds, composer.getUnclippedBoundsInRoot())
             ui.onNode(panel).assert(SemanticsMatcher.expectValue(SemanticsProperties.PaneTitle, "チャンネルメニュー"))
             assertEquals("チャンネルメニューを閉じる", header().fetchSemanticsNode().config[SemanticsActions.OnClick].label)
             panelAction("メンバーを追加").assertIsDisplayed()
             assertPanelActionsAligned(stacked = false)
             panelAction("メンション").assertIsDisplayed()
-            capture(fixture.activity, "channel-quick-panel-${theme(dark)}", popup())
+            capture(fixture.activity, "channel-quick-panel-${theme(dark)}")
 
-            if (dark) {
-                ui.runOnIdle {
-                    val popup = popup()
-                    popup.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_BACK))
-                    popup.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_BACK))
-                }
-            } else {
-                ui.runOnIdle {
-                    val event = MotionEvent.obtain(0, 0, MotionEvent.ACTION_OUTSIDE, -1f, -1f, 0)
-                    try { popup().dispatchTouchEvent(event) } finally { event.recycle() }
+            // Material のポップアップは別ウィンドウで戻ると外側タップを受け取る。
+            ui.runOnIdle {
+                val window = popup()
+                if (dark) {
+                    window.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_BACK))
+                    window.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_BACK))
+                } else {
+                    val outside = MotionEvent.obtain(0, 0, MotionEvent.ACTION_OUTSIDE, -1f, -1f, 0)
+                    try { window.dispatchTouchEvent(outside) } finally { outside.recycle() }
                 }
             }
             ui.onNode(panel).assertDoesNotExist()
+            ui.runOnIdle { assertEquals(0, fixture.parentBacks) }
+            composer.assertIsNotFocused()
+            assertEquals(rowBounds, row.getUnclippedBoundsInRoot())
+            assertEquals(composerBounds, composer.getUnclippedBoundsInRoot())
             assertNull(fixture.state.overlay)
         }
 
@@ -220,18 +237,40 @@ class ChannelSettingsCaptureTest {
         }
     }
 
+    @Test fun focusedDraftAndIndependentCallSurvivePanelInteraction() = withChannel { fixture ->
+        val composer = ui.onNode(hasSetTextAction())
+        composer.performClick().performTextInput("明日の準備")
+        ui.onNodeWithContentDescription("通話を開始").performTouchInput { click() }
+        ui.onNode(panel).assertDoesNotExist()
+        header().performTouchInput { click() }
+        ui.onNode(panel).assertIsDisplayed()
+        composer.assertIsFocused().assertTextContains("明日の準備")
+        header().performClick()
+        ui.onNode(panel).assertDoesNotExist()
+        composer.assertIsFocused().assertTextContains("明日の準備")
+        header().performTouchInput { click() }
+        panelAction("通話を開始").performTouchInput { click() }
+        ui.onNode(panel).assertDoesNotExist()
+        composer.assertIsFocused().assertTextContains("明日の準備")
+        ui.runOnIdle { assertEquals(2, fixture.callStarts) }
+    }
+
     @Test
     @Config(qualifiers = "ja-rJP-w320dp-h640dp-xhdpi")
-    fun panelAndSettingsScrollAt320DpWith180PercentText() = withChannel(fontScale = 1.8f) { fixture ->
+    fun panelAndSettingsScrollAt320DpWith180PercentText() = withChannel(fontScale = 1.8f, reducedMotion = true) { fixture ->
         assertEquals(1.8f, fixture.activity.resources.configuration.fontScale)
         ui.runOnIdle { fixture.dark = true }
+        val hintLayouts = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+        ui.onNodeWithText("メッセージを送信", useUnmergedTree = true)
+            .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(hintLayouts) }
+        assertEquals(1, hintLayouts.single().lineCount)
         header().performClick()
         assertPanelActionsAligned(stacked = true)
         val settings = panelAction("設定と詳細")
         settings.performScrollTo().assertIsDisplayed()
         val bounds = settings.getUnclippedBoundsInRoot()
         assertTrue(bounds.bottom - bounds.top >= 48.dp)
-        capture(fixture.activity, "channel-quick-panel-320-large-dark", popup())
+        capture(fixture.activity, "channel-quick-panel-320-large-dark")
         settings.performClick()
         ui.onNodeWithText("アーカイブ").performScrollTo().assertIsDisplayed()
         capture(fixture.activity, "channel-settings-320-large-dark")
@@ -265,7 +304,7 @@ class ChannelSettingsCaptureTest {
         settings.assertIsDisplayed()
         val bounds = ui.onNode(panel).getUnclippedBoundsInRoot()
         assertTrue(bounds.right - bounds.left <= 600.dp)
-        capture(fixture.activity, "channel-quick-panel-600-light", popup())
+        capture(fixture.activity, "channel-quick-panel-600-light")
         settings.performClick()
         ui.onNodeWithText("メンバー一覧").assertIsDisplayed()
         capture(fixture.activity, "channel-settings-600-light")
@@ -296,6 +335,9 @@ class ChannelSettingsCaptureTest {
         var dark by mutableStateOf(false)
         var encrypted by mutableStateOf(false)
         var level by mutableStateOf("mentions")
+        var draft by mutableStateOf("")
+        var callStarts = 0
+        var parentBacks = 0
         private val messages = listOf(
             "展示台の位置を測りました。",
             "試作品は棚の右側に置いてあります。",
@@ -303,9 +345,14 @@ class ChannelSettingsCaptureTest {
             "照明を当てる角度を少し変えてみます。",
             "写真を比較しました。右側の配置で進めましょう。",
             "試作品の配置を更新しました。次回は色の見え方を比べましょう。",
+            "入口にも案内カードを置けそうです。",
+            "床に印を付けて通路の幅を測りました。",
+            "奥の棚に小さい作品を並べてみました。",
+            "窓からの光が当たる場所をメモしました。",
+            "明日は照明の角度を試しましょう。",
         ).mapIndexed { index, body ->
-            TimelineItem("sample-$index", if (index % 2 == 0) "サンプル A" else "サンプル B",
-                body, "10:0${index + 1}", authorId = "sample-user-${index % 2}")
+            TimelineItem("sample-$index", if (index % 2 == 0) "はる" else "あおい",
+                body, "10:${10 + index}", authorId = "sample-user-${index % 2}")
         }
         val channel get() = obj(
             "id" to "sample-${access.name}",
@@ -327,11 +374,11 @@ class ChannelSettingsCaptureTest {
             channel.text("id"), notificationsOnly = notificationsOnly)
         fun conversation() = AndroidScreen.Conversation(channel.text("id"), channel.text("channel_name"), channel.text("description"),
             messages,
-            InputState(), canCall = !channel.present("archive_at"),
+            InputState(text = draft), canCall = !channel.present("archive_at"),
             channelDetails = state.channelHeaderDetails(channel, true, encrypted, level, count))
     }
 
-    private fun withChannel(fontScale: Float = 1f, test: (Fixture) -> Unit) {
+    private fun withChannel(fontScale: Float = 1f, reducedMotion: Boolean = false, test: (Fixture) -> Unit) {
         RuntimeEnvironment.setFontScale(fontScale)
         val controller = Robolectric.buildActivity(ComponentActivity::class.java)
         controller.get().setTheme(android.R.style.Theme_Material_Light_NoActionBar)
@@ -351,6 +398,7 @@ class ChannelSettingsCaptureTest {
         try {
             activity.setContent {
                 SessionTranslation(session) {
+                    BackHandler { fixture.parentBacks++ }
                     val screen = when (state.overlay) {
                         "channel-settings", "channel-notifications", "channel-notification-settings", "archive", "unarchive" -> fixture.settings()
                         "channel-info" -> state.channelInformation(fixture.channel, fixture.channel.text("channel_name"), fixture.encrypted, true)
@@ -358,9 +406,15 @@ class ChannelSettingsCaptureTest {
                         else -> fixture.conversation()
                     }
                     key(fixture.access, fixture.dark) {
-                        AndroidScreens(screen, fixture.dark, true, language = "ja", backGesture = fixture.gesture, backPreview = fixture::preview, dispatch = { action ->
-                            if (action == AndroidUiAction.Back) state.overlay = settingsParent(state.overlay)
-                            else state.dispatch(action, screen, fixture.channel, emptyList(), null, null) {}
+                        AndroidScreens(screen, fixture.dark, true, language = "ja", backGesture = fixture.gesture,
+                            interaction = AndroidInteractionSettings(reducedMotion = reducedMotion),
+                            backPreview = fixture::preview, dispatch = { action ->
+                            when (action) {
+                                AndroidUiAction.Back -> state.overlay = settingsParent(state.overlay)
+                                AndroidUiAction.StartCall -> fixture.callStarts++
+                                is AndroidUiAction.TextChanged -> fixture.draft = action.text
+                                else -> state.dispatch(action, screen, fixture.channel, emptyList(), null, null) {}
+                            }
                         }) { _, _ -> }
                     }
                 }
@@ -376,21 +430,19 @@ class ChannelSettingsCaptureTest {
         }
     }
 
-    private fun popup() = WindowInspector.getGlobalWindowViews().last { it.javaClass.simpleName == "PopupLayout" }
-
     private fun theme(dark: Boolean) = if (dark) "dark" else "light"
 
-    private fun capture(activity: ComponentActivity, name: String, popup: View? = null) = ui.runOnIdle {
+    private fun capture(activity: ComponentActivity, name: String) = ui.runOnIdle {
         val root = activity.findViewById<View>(android.R.id.content)
         val bitmap = Bitmap.createBitmap(root.width, root.height, Bitmap.Config.ARGB_8888)
         try {
             val canvas = Canvas(bitmap)
             root.draw(canvas)
-            if (popup != null) {
-                val rootLocation = IntArray(2).also(root::getLocationOnScreen)
-                val popupLocation = IntArray(2).also(popup::getLocationOnScreen)
-                canvas.translate((popupLocation[0] - rootLocation[0]).toFloat(), (popupLocation[1] - rootLocation[1]).toFloat())
-                popup.draw(canvas)
+            if (name.startsWith("channel-quick-panel-")) {
+                val window = popup()
+                val params = window.layoutParams as WindowManager.LayoutParams
+                canvas.translate(params.x.toFloat(), params.y.toFloat())
+                window.draw(canvas)
             }
             val directory = File(System.getProperty("zoo.uiScreenshotDir") ?: "build/reports/ui").apply { mkdirs() }
             directory.resolve("$name.png").outputStream().use {

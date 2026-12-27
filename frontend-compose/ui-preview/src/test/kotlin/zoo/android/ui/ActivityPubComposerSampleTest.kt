@@ -80,11 +80,60 @@ class ActivityPubComposerSampleTest {
         }
         val hint = ui.onNodeWithText("はるさんに返信", useUnmergedTree = true)
         hint.assertIsDisplayed()
+        // 投稿返信の送信契約は本文のみ。会話と同じ操作列に、使えない添付操作を置かない。
+        ui.onNodeWithContentDescription("ファイルを添付").assertDoesNotExist()
+        ui.onNodeWithContentDescription("写真を選択").assertDoesNotExist()
+        ui.onNodeWithContentDescription("絵文字").assertIsEnabled()
+        val send = ui.onNodeWithContentDescription("送信").assertIsNotEnabled()
         val field = ui.onNode(hasSetTextAction())
         field.performTextInput("会場の準備ができました")
+        send.assertIsEnabled().assertTouchWidthIsEqualTo(48.dp)
         field.assertTextContains("会場の準備ができました")
             .assert(SemanticsMatcher.keyNotDefined(SemanticsProperties.ContentDescription))
         hint.assertDoesNotExist()
+    }
+
+    @Test
+    @Config(qualifiers = "ja-rJP-w320dp-h700dp-xhdpi")
+    fun postAndReplyOfferTheSameToolsWhenAttachmentHandlingIsAvailable() {
+        val root = TimelineItem("one", "はる", "展示の準備", "10:00")
+        val input = InputState("あした", postAttachmentsAvailable = true)
+        val actions = mutableListOf<AndroidUiAction>()
+        var reply by mutableStateOf(false)
+        var dark by mutableStateOf(false)
+        ui.setContent {
+            val page = if (reply) AndroidScreen.Post(root, emptyList(), input)
+                else AndroidScreen.NewPost(input, emptyList(), false, visibility = "public")
+            AndroidScreens(page, dark, true, language = "ja", dispatch = { actions += it }) { _, _ -> }
+        }
+        for (isReply in listOf(false, true)) {
+            ui.runOnIdle { reply = isReply }
+            val tools = hasAnyAncestor(hasTestTag("post-tools"))
+            val buttons = listOf("ファイルを添付", "写真を選択", "書式設定を表示する", "絵文字").map {
+                ui.onNode(tools and hasContentDescription(it)).assertIsDisplayed()
+                    .assertTouchWidthIsEqualTo(48.dp).assertTouchHeightIsEqualTo(48.dp)
+            }
+            buttons.zipWithNext().forEach { (left, right) ->
+                check(left.fetchSemanticsNode().touchBoundsInRoot.right <= right.fetchSemanticsNode().touchBoundsInRoot.left)
+            }
+            val kind = if (isReply) "reply" else "post"
+            for ((night, theme) in listOf(false to "light", true to "dark")) {
+                ui.runOnIdle { dark = night }
+                capture("activitypub-tools-$kind-$theme")
+            }
+            ui.runOnIdle { actions.clear() }
+            buttons[0].performClick()
+            buttons[1].performClick()
+            buttons[2].performClick()
+            ui.onNodeWithTag("format-toolbar").assertIsDisplayed()
+            ui.onNodeWithTag("format-close").performClick()
+            buttons[3].performClick()
+            ui.runOnIdle {
+                assertEquals(listOf(AndroidUiAction.UseInputTool(InputTool.Attach), AndroidUiAction.SystemPhotos,
+                    AndroidUiAction.UseInputTool(InputTool.Emoji)),
+                    actions.filter { it is AndroidUiAction.UseInputTool || it == AndroidUiAction.SystemPhotos })
+            }
+        }
     }
 
     @Test

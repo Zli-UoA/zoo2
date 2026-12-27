@@ -12,6 +12,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.State
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.Composable
@@ -20,11 +21,13 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -40,7 +43,7 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-internal val LocalHeaderVisibility = staticCompositionLocalOf<(Boolean) -> Unit> { {} }
+internal val LocalHeaderCoverage = staticCompositionLocalOf<(State<Float>) -> Unit> { {} }
 
 val LocalAndroidTranslation = staticCompositionLocalOf<(String, Array<out Pair<String, String>>) -> String> {
     { key, _ -> key }
@@ -179,8 +182,8 @@ fun AndroidShell(
     screen: @Composable ColumnScope.(AndroidColors) -> Unit,
 ) {
     val colors = remember(dark) { AndroidColors(dark) }
-    val headerVisible = remember(homeHeader, headerKey) { mutableStateOf(homeHeader?.visible ?: true) }
-    val reportHeader = remember(headerVisible) { { visible: Boolean -> headerVisible.value = visible } }
+    val headerCoverage = remember(homeHeader, headerKey) { mutableStateOf<State<Float>?>(null) }
+    val reportHeader = remember(headerCoverage) { { coverage: State<Float> -> headerCoverage.value = coverage } }
     val background = if (selected == TopPage.Notifications) {
         val statusBar = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
         val fadeHeight = with(LocalDensity.current) { (statusBar + 144.dp).toPx() }
@@ -222,9 +225,10 @@ fun AndroidShell(
                     .then(if (background != null) Modifier.background(background) else Modifier.background(surface))
                 ) {
                     Spacer(Modifier.fillMaxWidth().windowInsetsTopHeight(WindowInsets.safeDrawing)
-                        .then(if (background == null) Modifier.background(
-                            if (!settingsSurface && tintedHeader && headerVisible.value) colors.headerLight else surface
-                        ) else Modifier))
+                        .then(if (background == null) Modifier.drawBehind {
+                            val coverage = headerCoverage.value?.value ?: if (homeHeader?.visible == false) 0f else 1f
+                            drawRect(if (!settingsSurface && tintedHeader) lerp(surface, colors.headerLight, coverage) else surface)
+                        } else Modifier))
                     Row(Modifier.fillMaxSize()
                         .consumeWindowInsets(WindowInsets.safeDrawing.only(WindowInsetsSides.Top))
                         .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
@@ -234,7 +238,7 @@ fun AndroidShell(
                         Column(Modifier.weight(1f).fillMaxHeight()) {
                             CompositionLocalProvider(
                                 LocalNavigationRailTargetWidth provides targetRailWidth,
-                                LocalHeaderVisibility provides reportHeader,
+                                LocalHeaderCoverage provides reportHeader,
                                 // Material の波紋は LocalContentColor を基準にする。独自の背景にもテーマの前景色を渡す。
                                 LocalContentColor provides colors.foreground,
                             ) {

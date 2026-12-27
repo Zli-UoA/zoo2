@@ -9,6 +9,7 @@ import androidx.compose.ui.text.input.OffsetMapping
 import androidx.compose.ui.text.input.TransformedText
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
 import zoo.ComposerHighlight
 import zoo.ComposerHighlightKind
 import zoo.composerHighlights
@@ -18,16 +19,19 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.foundation.focusable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -45,21 +49,15 @@ import androidx.compose.ui.input.key.isCtrlPressed
 import androidx.compose.ui.input.key.isMetaPressed
 import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.isAltPressed
-import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.input.key.type
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.Measurable
 import androidx.compose.ui.layout.Placeable
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.semantics.CustomAccessibilityAction
-import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.liveRegion
@@ -80,14 +78,13 @@ import zoo.applyComposerFormat
 import zoo.codePointCount
 import zoo.text
 
-/** 一覧は全画面表示と送信だけを監視し、本文と選択範囲は入力欄で読む。 */
+/** 一覧は送信だけを監視し、本文と選択範囲は入力欄で読む。 */
 interface TimelineInput {
-    val expanded: Boolean
     val lastSend: String?
     fun current(): InputState
 }
 
-data class InputState(val text: String = "", override val expanded: Boolean = false, val canSend: Boolean = true, val hasAttachments: Boolean = false, val mentionCandidates: MentionCandidates? = null,
+data class InputState(val text: String = "", val expanded: Boolean = false, val canSend: Boolean = true, val hasAttachments: Boolean = false, val mentionCandidates: MentionCandidates? = null,
     val selection: TextRange? = null, val files: List<Pair<String, String>> = emptyList(), val live: Boolean = false, val focusRequest: Int = 0,
     /** 暗号化チャンネルの送信画面の表示（増えた配布先と、鍵を配れない相手。#565）。何もなければ空。 */
     val notices: List<String> = emptyList(),
@@ -103,6 +100,8 @@ data class InputState(val text: String = "", override val expanded: Boolean = fa
     val characterLimit: Int = 40_000,
     val translation: DraftTranslation? = null,
     val draftKey: String? = translation?.key,
+    /** 投稿の下書きごとに端末ファイルと写真を受け取れる場合だけ有効にする。 */
+    val postAttachmentsAvailable: Boolean = false,
 ) : TimelineInput {
     override fun current() = this
 }
@@ -241,7 +240,7 @@ internal class ComposerCompletion(
     }
 }
 
-enum class InputTool { Attach, Emoji, Send, Expand }
+enum class InputTool { Attach, Photos, Emoji, Send }
 
 /** 書式ツールバーの開閉。端末に保存する所有者（MainActivity）から渡す。無ければ画面内だけで持つ。 */
 class ComposerFormatToolbarState(val open: Boolean, val setOpen: (Boolean) -> Unit)
@@ -269,16 +268,16 @@ fun ConversationInput(
     onRetryFile: (String) -> Unit = {},
     onRemoveFile: (String) -> Unit = {},
     onToggleFileSensitive: (String) -> Unit = {},
-    hideIdleHandle: Boolean = false,
-    canResize: Boolean = true,
-    onResizeChanged: (Boolean) -> Unit = {},
+    channelComposer: Boolean = false,
     composerHint: String? = null,
+    postReply: Boolean = false,
 ) {
     val state = input.current()
+    val conversationStyle = channelComposer || postReply
     // 再接続時は通信とメニューを閉じる。未編集の原文は同じ下書きに限って残す。
-    val controls = remember(state.draftKey) { DraftControls() }
-    LaunchedEffect(state.translation?.key) { if (state.translation == null) controls.menu = false }
-    val translationScope = key(state.translation?.key) { rememberCoroutineScope() }
+    val translation = state.translation.takeUnless { channelComposer }
+    val controls = remember(state.draftKey, translation?.key) { DraftControls() }
+    val translationScope = key(translation?.key) { rememberCoroutineScope() }
     var fieldValue by remember { mutableStateOf(TextFieldValue(state.text, state.selection ?: TextRange(state.text.length))) }
     val value = if (fieldValue.text == state.text && (state.selection == null || fieldValue.selection == state.selection)) {
         fieldValue
@@ -290,33 +289,21 @@ fun ConversationInput(
     }
     var focused by remember { mutableStateOf(false) }
     var suggestionsVisible by remember { mutableStateOf(false) }
-    val full = state.expanded
-    var dragDistance by remember(full) { mutableStateOf(0.dp) }
-    var compactHeight by remember { mutableStateOf(0.dp) }
-    val showTools = full || focused || state.text.isNotEmpty()
+    // 旧画面から復元した下書きでも、会話は本文を残して通常の高さで開く。
+    val full = state.expanded && !conversationStyle
+    val editing = full || focused || state.text.isNotEmpty()
+    val showTools = conversationStyle || editing
     val persistedToolbar = LocalComposerFormatToolbar.current
     var localToolbarOpen by remember { mutableStateOf(false) }
     val toolbarOpen = persistedToolbar?.open ?: localToolbarOpen
     val setToolbarOpen = persistedToolbar?.setOpen ?: { localToolbarOpen = it }
     val toolbarVisible = toolbarOpen && showTools && !state.live
-    val density = LocalDensity.current
-    val expand by rememberUpdatedState { onTool(InputTool.Expand) }
-    val resizeChanged by rememberUpdatedState(onResizeChanged)
-    BoxWithConstraints(modifier.fillMaxWidth(), contentAlignment = Alignment.BottomCenter) {
-        val minimum = maxOf(compactHeight, AndroidControlSize.target * 2 + AndroidControlSize.inputHandleHeight)
-            .coerceAtMost(maxHeight)
-        val maxTravel = if (full) maxHeight - minimum else (maxHeight - compactHeight).coerceAtLeast(0.dp)
-        val drag = if (full) dragDistance.coerceIn(-maxTravel, 0.dp) else dragDistance.coerceIn(0.dp, maxTravel)
-        val height = when {
-            full -> (maxHeight + drag).coerceIn(minimum, maxHeight)
-            drag > 0.dp -> (compactHeight + drag).coerceAtMost(maxHeight)
-            else -> null
-        }
-        val adjustable = height != null
-        val dragThreshold by rememberUpdatedState(
-            if (maxTravel > 0.dp) minOf(AndroidControlSize.inputExpandThreshold, maxTravel)
-            else AndroidControlSize.inputExpandThreshold,
-        )
+    // AndroidShell と一覧がシステムバーと IME の領域を確保する。ここでは入力面の外の余白だけを足す。
+    val edge = ChannelConversationDesign.composerInset
+    val surfaceInset = if (conversationStyle) Modifier.padding(start = edge, end = edge, bottom = edge) else Modifier
+    val surface = if (conversationStyle) Modifier.background(colors.inputSurface, MaterialTheme.shapes.extraLarge)
+        else Modifier.background(colors.inputSurface)
+    BoxWithConstraints(modifier.fillMaxWidth().then(surfaceInset), contentAlignment = Alignment.BottomCenter) {
         val change: (TextFieldValue) -> Unit = {
             fieldValue = it
             if (it.text != state.text) textChanged(it.text)
@@ -331,28 +318,31 @@ fun ConversationInput(
                 onValueChange = change,
                 modifier = placement.focusRequester(focusRequester).onFocusChanged { focused = it.isFocused }
                     .then(completion.keys)
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                    .then(if (conversationStyle) Modifier.heightIn(min = AndroidControlSize.target) else Modifier)
+                    .padding(horizontal = if (conversationStyle) ChannelConversationDesign.composerTextInset else 12.dp, vertical = 8.dp),
                 textStyle = LocalTextStyle.current.copy(color = colors.inputText, fontSize = entryTextSize, lineHeight = entryLineHeight),
                 cursorBrush = SolidColor(colors.inputText),
                 visualTransformation = highlightTransformation,
                 minLines = 1,
-                maxLines = if (adjustable) Int.MAX_VALUE else if (showTools) 6 else 1,
+                maxLines = if (full) Int.MAX_VALUE else if (showTools) 6 else 1,
                 decorationBox = { inner ->
-                    Box {
-                        if (state.text.isEmpty()) Text(if (state.live) androidLabel("android.composer.liveHint", "入力中の内容を参加者に共有") else composerHint ?: androidLabel("messages.compose", "メッセージを送信"), color = colors.inputHint, fontSize = 16.sp)
+                    Box(contentAlignment = if (full) Alignment.TopStart else Alignment.CenterStart) {
+                        if (state.text.isEmpty()) Text(
+                            if (state.live) androidLabel("android.composer.liveHint", "入力中の内容を参加者に共有")
+                            else composerHint ?: androidLabel("messages.compose", "メッセージを送信"),
+                            color = colors.inputHint, fontSize = 16.sp,
+                            maxLines = if (conversationStyle && !editing) 1 else Int.MAX_VALUE,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                         inner()
                     }
                 },
             )
         }
         Layout(
-            modifier = Modifier.fillMaxWidth()
-            .then(if (height != null) Modifier.height(height) else Modifier)
-            .onSizeChanged {
-                if (!full && drag == 0.dp) compactHeight = with(density) { it.height.toDp() }
-            },
+            modifier = Modifier.fillMaxWidth().then(if (full) Modifier.fillMaxHeight() else Modifier),
             contents = listOf(
-                { Spacer(Modifier.testTag("composer-surface").background(colors.inputSurface)) },
+                { Spacer(Modifier.testTag("composer-surface").then(surface)) },
                 {
                     if (state.notices.isNotEmpty() || state.typing != null) Column(Modifier.fillMaxWidth()) {
                         if (state.notices.isNotEmpty()) {
@@ -375,55 +365,13 @@ fun ConversationInput(
                     completion.Panel(colors, suggestionsVisible)
                 },
                 {
-                    val handleAction = if (full) androidLabel("android.composer.shrink", "入力欄を縮める")
-                        else androidLabel("android.composer.grow", "入力欄を広げる")
-                    if (canResize && (!hideIdleHandle || showTools)) Box(
-                        Modifier.fillMaxWidth().height(AndroidControlSize.inputHandleHeight)
-                            .pointerInput(full) {
-                                fun resetDrag() {
-                                    dragDistance = 0.dp
-                                    resizeChanged(false)
-                                }
-                                try {
-                                    detectVerticalDragGestures(
-                                        onDragStart = { resizeChanged(true) },
-                                        onDragCancel = ::resetDrag,
-                                        onDragEnd = {
-                                            val distance = if (full) -dragDistance else dragDistance
-                                            if (distance >= dragThreshold) expand()
-                                            resetDrag()
-                                        },
-                                    ) { _, delta -> dragDistance -= delta.toDp() }
-                                } finally {
-                                    resetDrag()
-                                }
-                            }.onKeyEvent { event ->
-                                val activatesHandle = when (event.key) {
-                                    Key.Enter, Key.NumPadEnter, Key.DirectionCenter, Key.Spacebar -> true
-                                    else -> false
-                                }
-                                if (event.type == KeyEventType.KeyUp && activatesHandle) {
-                                    expand()
-                                    true
-                                } else false
-                            }.focusable().semantics {
-                                val action = handleAction
-                                contentDescription = action
-                                customActions = listOf(CustomAccessibilityAction(action) { expand(); true })
-                            },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Box(Modifier.size(28.dp, 3.dp).background(colors.inputHint, CircleShape))
-                    }
-                },
-                {
                     Row(
                         Modifier.fillMaxWidth()
                             .padding(horizontal = if (showTools) 0.dp else AndroidControlSize.inputEdgeInset),
-                        verticalAlignment = if (adjustable) Alignment.Top else Alignment.CenterVertically,
+                        verticalAlignment = if (full) Alignment.Top else Alignment.CenterVertically,
                     ) {
                         if (!showTools && !state.live) UiIconButton(UiIcon.Attach, androidLabel("android.composer.attach", "添付"), colors.inputText, { onTool(InputTool.Attach) })
-                        field(Modifier.weight(1f).then(if (adjustable) Modifier.fillMaxHeight() else Modifier))
+                        field(Modifier.weight(1f).then(if (full) Modifier.fillMaxHeight() else Modifier))
                         if (!showTools) SendAction(state, colors, onTool)
                     }
                 },
@@ -469,39 +417,51 @@ fun ConversationInput(
                                 Modifier.fillMaxWidth().padding(horizontal = AndroidControlSize.inputEdgeInset),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                if (toolbarVisible) {
-                                    // 操作行をその場で書式行に切り替える。フォーカスと選択範囲、IME 変換は入力欄に残す。
-                                    UiIconButton(UiIcon.Close, androidLabel("composer.hideFormatting", "書式設定を閉じる"), colors.inputText,
-                                        { setToolbarOpen(false); focusRequester.requestFocus() },
-                                        fill = colors.suggestionSelected, modifier = Modifier.testTag("format-close"))
+                                if (conversationStyle && !state.live) {
+                                    val attachments = channelComposer || state.postAttachmentsAvailable
+                                    Box(Modifier.weight(1f)) {
+                                        ComposerToolGroup(colors, value, change, toolbarVisible, setToolbarOpen,
+                                            focusRequester, onTool, files = attachments, photos = attachments, channel = channelComposer)
+                                    }
+                                } else if (toolbarVisible) {
+                                    ComposerButton(UiIcon.Close, androidLabel("composer.hideFormatting", "書式設定を閉じる"),
+                                        colors, Modifier.testTag("format-close"), active = true, channel = false) {
+                                        setToolbarOpen(false)
+                                        focusRequester.requestFocus()
+                                    }
                                     ComposerFormatRow(colors, enabled = value.composition == null, Modifier.weight(1f)) { format ->
                                         val edit = applyComposerFormat(value.text, value.selection, format)
                                         change(TextFieldValue(edit.text, edit.selection))
                                         focusRequester.requestFocus()
                                     }
                                 } else {
-                                    if (!state.live) {
-                                        UiIconButton(UiIcon.Attach, androidLabel("android.composer.attach", "添付"), colors.inputText, { onTool(InputTool.Attach) })
-                                        UiIconButton(UiIcon.Format, androidLabel("composer.showFormatting", "書式設定を表示する"), colors.inputText,
-                                            { setToolbarOpen(true); focusRequester.requestFocus() },
-                                            modifier = Modifier.testTag("format-toggle"))
-                                        UiIconButton(UiIcon.Emoji, androidLabel("reactions.tabEmoji", "絵文字"), colors.inputText, { onTool(InputTool.Emoji) }, enabled = value.composition == null)
+                                    Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                                        verticalAlignment = Alignment.CenterVertically) {
+                                        if (!state.live) {
+                                            UiIconButton(UiIcon.Attach, androidLabel("android.composer.attach", "添付"), colors.inputText,
+                                                { onTool(InputTool.Attach) })
+                                            ComposerButton(UiIcon.Format, androidLabel("composer.showFormatting", "書式設定を表示する"),
+                                                colors, Modifier.testTag("format-toggle"), channel = false) {
+                                                setToolbarOpen(true)
+                                                focusRequester.requestFocus()
+                                            }
+                                            ComposerButton(UiIcon.Emoji, androidLabel("reactions.tabEmoji", "絵文字"), colors,
+                                                enabled = value.composition == null, channel = false) { onTool(InputTool.Emoji) }
+                                        }
+                                        translation?.let { draft ->
+                                            DraftTranslationButtons(controls, draft, value.text,
+                                                state.canSend && value.composition == null, colors, translationScope)
+                                        }
                                     }
-                                    state.translation?.let { draft ->
-                                        DraftTranslationButtons(controls, draft, value.text,
-                                            state.canSend && value.composition == null, colors, translationScope)
-                                    }
-                                    Spacer(Modifier.weight(1f))
                                 }
-                                SendAction(state, colors, onTool)
+                                SendAction(state, colors, onTool, conversationStyle)
                             }
                         }
                     }
                 },
             ),
         ) { slots, constraints ->
-            val (surfaceSlot, noticesSlot, suggestionsSlot, handleSlot) = slots
-            val (editorSlot, controlsSlot) = slots.drop(4)
+            val (surfaceSlot, noticesSlot, suggestionsSlot, editorSlot, controlsSlot) = slots
             val available = constraints.copy(minWidth = 0, minHeight = 0)
             fun List<Measurable>.measureWithin(height: Int, fill: Boolean = false) =
                 singleOrNull()?.measure(available.copy(minHeight = if (fill) height else 0, maxHeight = height))
@@ -510,8 +470,6 @@ fun ConversationInput(
 
             val controls = controlsSlot.measureWithin(available.maxHeight)
             var remaining = spaceAfter(available.maxHeight, controls?.height ?: 0)
-            val handle = handleSlot.measureWithin(remaining)
-            remaining = spaceAfter(remaining, handle?.height ?: 0)
             // Keep room for the editor even when recipient warnings take multiple lines.
             val editorMinimum = (23.sp.roundToPx() + 16.dp.roundToPx()).coerceAtLeast(AndroidControlSize.target.roundToPx())
             val notices = noticesSlot.measureWithin(
@@ -524,7 +482,7 @@ fun ConversationInput(
 
             val suggestions: Placeable?
             val editor: Placeable?
-            if (adjustable) {
+            if (full) {
                 suggestions = measureSuggestions(spaceAfter(remaining, editorMinimum))
                 editor = editorSlot.measureWithin(spaceAfter(remaining, suggestions?.height ?: 0), fill = true)
             } else {
@@ -533,7 +491,7 @@ fun ConversationInput(
             }
             suggestionsVisible = suggestions != null
 
-            val placed = listOfNotNull(suggestions, notices, handle, editor)
+            val placed = listOfNotNull(suggestions, notices, editor)
             val usedHeight = placed.sumOf { it.height } + (controls?.height ?: 0)
             val layoutHeight = usedHeight.coerceIn(constraints.minHeight, constraints.maxHeight)
             // トレイの上角から入力面の色がのぞかないよう、背景はトレイの下端から描く。
@@ -552,16 +510,107 @@ fun ConversationInput(
     }
 }
 
+/** 投稿作成・返信・会話の同じ操作を同じ順で並べる。選択と IME 変換は本文の所有者に戻す。 */
 @Composable
-private fun SendAction(state: InputState, colors: AndroidColors, onTool: (InputTool) -> Unit) {
-    val enabled = (state.text.isNotBlank() || state.hasAttachments) && state.canSend && (state.live || state.text.codePointCount() <= state.characterLimit)
-    UiIconButton(
-        if (state.live) UiIcon.Delete else UiIcon.Send,
-        if (state.live) androidLabel("android.composer.clearLive", "入力を消去") else androidLabel("messages.send", "送信"), if (enabled) Color.Black else colors.inputHint,
-        action = { onTool(InputTool.Send) },
+internal fun ComposerToolGroup(
+    colors: AndroidColors,
+    value: TextFieldValue,
+    change: (TextFieldValue) -> Unit,
+    formatting: Boolean,
+    setFormatting: (Boolean) -> Unit,
+    focus: FocusRequester,
+    onTool: (InputTool) -> Unit,
+    files: Boolean,
+    photos: Boolean,
+    modifier: Modifier = Modifier,
+    channel: Boolean = false,
+    newPost: Boolean = false,
+) {
+    val background = if (newPost) colors.inputSurface else colors.settingsIconSurface
+    Box(modifier.testTag("post-tools")) {
+        if (!channel) {
+            Spacer(Modifier.matchParentSize().padding(vertical = CompactTextActionDesign.surfaceInset)
+                .testTag("post-tools-surface").background(background, CircleShape))
+        }
+        Row(
+            Modifier.heightIn(min = AndroidControlSize.target)
+                .then(if (formatting) Modifier.fillMaxWidth() else Modifier.horizontalScroll(rememberScrollState())),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (formatting) {
+                ComposerButton(UiIcon.Close, androidLabel("composer.hideFormatting", "書式設定を閉じる"),
+                    colors, Modifier.testTag("format-close"), active = true, channel = channel) {
+                    setFormatting(false)
+                    focus.requestFocus()
+                }
+                ComposerFormatRow(colors, enabled = value.composition == null, Modifier.weight(1f), standardButtons = true) { format ->
+                    val edit = applyComposerFormat(value.text, value.selection, format)
+                    change(TextFieldValue(edit.text, edit.selection))
+                    focus.requestFocus()
+                }
+            } else {
+                if (files) ComposerButton(UiIcon.Add, androidLabel("attachments.add", "ファイルを添付"), colors,
+                    channel = channel) { onTool(InputTool.Attach) }
+                if (photos) ComposerButton(UiIcon.Photo, androidLabel("android.post.selectPhotos", "写真を選択"), colors,
+                    channel = channel) { onTool(InputTool.Photos) }
+                ComposerButton(UiIcon.Format, androidLabel("composer.showFormatting", "書式設定を表示する"),
+                    colors, Modifier.testTag("format-toggle"), channel = channel) {
+                    setFormatting(true)
+                    focus.requestFocus()
+                }
+                ComposerButton(UiIcon.Emoji, androidLabel("reactions.tabEmoji", "絵文字"), colors, channel = channel) {
+                    if (value.composition != null) change(value.copy(composition = null))
+                    onTool(InputTool.Emoji)
+                }
+            }
+        }
+    }
+}
+
+private fun Modifier.composerAction(label: String) =
+    size(AndroidControlSize.target).semantics { contentDescription = label }
+        .wrapContentSize().size(ChannelConversationDesign.toolDiameter)
+
+@Composable
+private fun ComposerButton(
+    icon: UiIcon, label: String, colors: AndroidColors, modifier: Modifier = Modifier,
+    enabled: Boolean = true, active: Boolean = false, channel: Boolean = true, onClick: () -> Unit,
+) {
+    if (!channel) {
+        MaterialIconAction(icon, label, colors.inputText, onClick, enabled = enabled,
+            iconSize = AndroidControlSize.compactIcon, modifier = modifier)
+        return
+    }
+    val palette = MaterialTheme.colorScheme
+    FilledTonalIconButton(
+        onClick = onClick,
+        modifier = modifier.composerAction(label),
         enabled = enabled,
-        fill = if (enabled) colors.accent else Color.Transparent,
-    )
+        colors = if (active) IconButtonDefaults.filledTonalIconButtonColors(
+            containerColor = palette.primaryContainer, contentColor = palette.onPrimaryContainer,
+        ) else IconButtonDefaults.filledTonalIconButtonColors(
+            containerColor = colors.settingsIconSurface, contentColor = colors.inputText,
+        ),
+    ) { UiGlyph(icon, LocalContentColor.current, AndroidControlSize.compactIcon) }
+}
+
+@Composable
+private fun SendAction(state: InputState, colors: AndroidColors, onTool: (InputTool) -> Unit, channelComposer: Boolean = false) {
+    val enabled = (state.text.isNotBlank() || state.hasAttachments) && state.canSend && (state.live || state.text.codePointCount() <= state.characterLimit)
+    val label = if (state.live) androidLabel("android.composer.clearLive", "入力を消去") else androidLabel("messages.send", "送信")
+    val icon = if (state.live) UiIcon.Delete else UiIcon.Send
+    if (!channelComposer) {
+        UiIconButton(icon, label, if (enabled) Color.Black else colors.inputHint, { onTool(InputTool.Send) },
+            enabled = enabled, fill = if (enabled) colors.accent else Color.Transparent)
+        return
+    }
+    FilledIconButton(
+        onClick = { onTool(InputTool.Send) },
+        modifier = Modifier.composerAction(label),
+        enabled = enabled,
+    ) {
+        UiGlyph(icon, LocalContentColor.current, AndroidControlSize.compactIcon)
+    }
 }
 
 
