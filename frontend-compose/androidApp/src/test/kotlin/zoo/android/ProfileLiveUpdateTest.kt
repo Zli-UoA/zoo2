@@ -13,6 +13,7 @@ import io.ktor.client.engine.mock.respond
 import io.ktor.http.HttpHeaders
 import io.ktor.http.encodedPath
 import io.ktor.http.headersOf
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlinx.coroutines.CompletableDeferred
@@ -42,6 +43,7 @@ class ProfileLiveUpdateTest {
         val updated = CompletableDeferred<Unit>()
         var accounts = 0
         var pages = 0
+        val savedAccounts = AtomicInteger()
         val http = HttpClient(MockEngine(MockEngineConfig().apply {
             dispatcher = StandardTestDispatcher(testScheduler)
             addHandler { request ->
@@ -82,6 +84,7 @@ class ProfileLiveUpdateTest {
                 key: String, value: String, generation: Long, unavailable: Set<String>,
             ): Boolean {
                 display.writeActivityPub(key, value, generation, unavailable)
+                if (key == ActivityPubDisplay.profile(actor)) savedAccounts.incrementAndGet()
                 return true
             }
         }
@@ -89,6 +92,15 @@ class ProfileLiveUpdateTest {
         session.setNavigationCacheLimit(0)
         val phone = AndroidPhoneHost(activity, session, http) {}
         val state = ConnectedScreenState(session, platform, phone.controller)
+        // アカウントの 30 秒の集約は、HTTP の開始時ではなく表示用 JSON の保存後に始まる。
+        fun awaitAccountSave(expected: Int) {
+            ui.waitUntil(5000) {
+                runCurrent()
+                savedAccounts.get() >= expected
+            }
+            ui.waitForIdle()
+            assertEquals(expected, savedAccounts.get())
+        }
         try {
             state.dispatch(AndroidUiAction.OpenProfile(obj("id" to actor, "display_name" to "投稿者")),
                 AndroidScreen.Home(emptyList()), null, emptyList(), null, null) {}
@@ -119,6 +131,7 @@ class ProfileLiveUpdateTest {
             assertEquals(1, accounts)
             first.complete(Unit)
             runCurrent()
+            awaitAccountSave(1)
             ui.onNodeWithText("初回の名前").assertIsDisplayed()
             ui.onNodeWithText("フォロー").assertIsDisplayed()
 
@@ -126,7 +139,11 @@ class ProfileLiveUpdateTest {
             // 投稿一覧の再取得を集約する期間を進める。
             advanceTimeBy(5_000)
             runCurrent()
-            ui.waitUntil(5000) { rendered?.posts?.singleOrNull()?.id == "p" }
+            awaitAccountSave(2)
+            ui.waitUntil(5000) {
+                runCurrent()
+                rendered?.posts?.singleOrNull()?.id == "p"
+            }
             ui.onNodeWithText("届いた投稿").assertIsDisplayed()
             ui.onNodeWithText("更新後の名前").assertIsDisplayed()
             ui.onNodeWithText("新しい自己紹介").assertIsDisplayed()
@@ -151,6 +168,7 @@ class ProfileLiveUpdateTest {
                 val before = accounts
                 active(false)
                 active(true)
+                awaitAccountSave(before + 1)
                 assertEquals(before + 1, accounts)
                 ui.mainClock.advanceTimeBy(1_000)
                 changeEnvironment { state.homeInvalidated(HomeLive.Refresh.Resume) }
@@ -161,6 +179,7 @@ class ProfileLiveUpdateTest {
 
             val resumed = accounts
             changeEnvironment { state.homeInvalidated(HomeLive.Refresh.Change) }
+            awaitAccountSave(resumed + 1)
             assertEquals(resumed + 1, accounts)
             changeEnvironment { repeat(3) { state.homeInvalidated(HomeLive.Refresh.Change) } }
             ui.mainClock.advanceTimeBy(29_000)
@@ -168,8 +187,8 @@ class ProfileLiveUpdateTest {
             assertEquals(resumed + 1, accounts)
             ui.mainClock.advanceTimeBy(1_100)
             runCurrent()
+            awaitAccountSave(resumed + 2)
             assertEquals(resumed + 2, accounts)
-            ui.waitForIdle()
 
             // 30 秒の集約中に次の通知を予約し、Compose が非表示を観測しないまま停止する。
             changeEnvironment { state.homeInvalidated(HomeLive.Refresh.Change) }
@@ -187,6 +206,7 @@ class ProfileLiveUpdateTest {
             ui.waitForIdle()
             runCurrent()
             ui.waitForIdle()
+            awaitAccountSave(beforeStop + 1)
             assertEquals(beforeStop + 1, accounts)
             assertEquals(stoppedPages + 1, pages)
             changeEnvironment { state.homeInvalidated(HomeLive.Refresh.Resume) }
