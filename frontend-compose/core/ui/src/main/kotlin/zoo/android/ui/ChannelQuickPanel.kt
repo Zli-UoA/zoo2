@@ -1,5 +1,6 @@
 package zoo.android.ui
 
+import android.view.WindowManager
 import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.rememberTransition
@@ -108,7 +109,9 @@ internal fun ConversationChannelHeader(
             Popup(
                 alignment = Alignment.TopCenter,
                 onDismissRequest = onDismiss,
-                properties = PopupProperties(focusable = true),
+                // メニューは戻るキーを受け取るが、編集中の IME の接続先は本文のままにする。
+                properties = PopupProperties(flags = WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH or
+                    WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM),
             ) {
                 val duration = if (reducedMotion) 0 else ChannelPanelDesign.expansionMillis
                 val transition = rememberTransition(reveal, label = "Channel menu")
