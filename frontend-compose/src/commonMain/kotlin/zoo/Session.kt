@@ -162,7 +162,9 @@ class Session(
 
     fun setNavigationCacheLimit(limit: Int) {
         homeTimelines.limit = limit.coerceIn(0, 16)
+        if (repo.navigationCacheLimit == homeTimelines.limit) return
         repo.navigationCacheLimit = limit
+        navigationCacheRevision++
     }
 
     fun cachedHomeDetail(key: String): List<Row> =
@@ -469,15 +471,17 @@ class Session(
         ready: () -> Boolean,
     ) {
         val plans = snapshotFlow {
-            val members = if (env.online && env.visible) memberIds() else emptySet()
+            // 確認の失敗・タイムアウトでも一覧は復元するが、古い未読だけで購読を始めない。
+            val members = if (env.online && env.visible && hasVerifiedReadPositions && repo.navigationCacheLimit > 0)
+                memberIds() else emptySet()
             val active = activeChannel()
             val inMemory = (repo.navigationCacheLimit / 2).coerceAtLeast(1)
             val targets = if (members.isNotEmpty() && ready()) {
                 prefetchTargets(recentConversationIds, channelReadPositions) { id -> id != active && id in members }
             } else emptyList()
             // 既読状態が同じ応答でも、保存から時間が経った控えは取り直せるようにする。
-            channelReadPollRevision to PrefetchPlan(targets, members, active, inMemory)
-        }.map { (_, plan) -> plan }
+            Triple(channelReadPollRevision, navigationCacheRevision, PrefetchPlan(targets, members, active, inMemory))
+        }.map { it.third }
         runPrefetches(plans, needsPrefetch = { repo.canPrefetchChannel(it.channelId, it.unreadSince) }) { id, unreadSince, keepInMemory ->
             repo.prefetchChannel(id, unreadSince, keepInMemory, activeChannel)
         }

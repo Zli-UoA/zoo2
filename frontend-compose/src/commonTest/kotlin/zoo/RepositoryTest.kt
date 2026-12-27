@@ -857,6 +857,57 @@ class RepositoryTest {
     }
 
     @Test
+    fun cachedUnreadDoesNotStartPrefetchAfterAFailedCheckAndDisablingCacheStopsTheRequest() = runTest {
+        var reads = 0
+        var pages = 0
+        val stopped = CompletableDeferred<Unit>()
+        val http = HttpClient(MockEngine) {
+            engine {
+                dispatcher = StandardTestDispatcher(testScheduler)
+                addHandler { request ->
+                    when (request.url.encodedPath) {
+                        "/api/channel-read-states" -> if (++reads == 1) respond("", HttpStatusCode.ServiceUnavailable)
+                            else respond("""[{"channel_id":"room","has_unread":true}]""")
+                        "/api/shapes/messages" -> {
+                            if (request.url.parameters["subset__where"] == null) awaitCancellation()
+                            pages++
+                            try { awaitCancellation() } finally { stopped.complete(Unit) }
+                        }
+                        else -> awaitCancellation()
+                    }
+                }
+            }
+        }
+        val session = Session(Repository(config, FakePlatform(), http, backgroundScope), backgroundScope,
+            Environment(path = "/"), initialReadPositions = mapOf("room" to ChannelReadPosition(Long.MIN_VALUE, true)))
+        val prefetch = launch { session.prefetchConversations({ setOf("room") }) { session.channelReadPositionsChecked } }
+        fun settle() {
+            runCurrent()
+            Snapshot.sendApplyNotifications()
+            runCurrent()
+        }
+        try {
+            session.start()
+            settle()
+            assertTrue(session.channelReadPositionsChecked)
+            assertTrue(session.channelReadPositions.getValue("room").hasUnread)
+            assertEquals(0, pages, "既読確認の失敗時は一覧の未読表示だけに控えを使う")
+            advanceTimeBy(10_000)
+            settle()
+            assertEquals(1, pages)
+            session.setNavigationCacheLimit(0)
+            settle()
+            assertTrue(stopped.isCompleted, "設定をオフにしたら先読み中のページを閉じる")
+            session.setNavigationCacheLimit(8)
+            settle()
+            assertEquals(2, pages, "設定を戻したら次のポーリングを待たずに再開する")
+        } finally {
+            prefetch.cancelAndJoin()
+            session.close()
+        }
+    }
+
+    @Test
     fun successfulReadPollRechecksPrefetchFreshnessEvenWhenUnreadStateIsUnchanged() = runTest {
         val members = (1..40).map { "channel-$it" }.toSet()
         val expected = (1..30).map { "channel-$it" }.toSet()
