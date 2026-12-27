@@ -137,52 +137,61 @@ class HomeTimeline(
             var pending = window
             var requestedCursor = cursor
             var attempts = 1
-            while (true) {
-                if (nextWindow !== pending) return@loadOlderPage
-                if (page.isEmpty()) {
-                    // Deletion can invalidate an otherwise valid `before` cursor.
-                    val index = pending.posts.indexOfLast { key(it) == requestedCursor }
-                    val previous = pending.posts.getOrNull(index - 1)?.let(::key)
-                    if (previous != null) {
-                        pending = pending.copy(retryBefore = previous)
-                        nextWindow = pending
-                        if (attempts < MAX_NEW_NOTE_PAGE_REQUESTS) {
-                            requestedCursor = previous
-                            attempts++
-                            page = app.api.request(path(50, requestedCursor)).rows()
-                            continue
+            var lastStored: List<Row>? = null
+            val requestGeneration = generation
+            try {
+                while (true) {
+                    if (nextWindow !== pending) return@loadOlderPage
+                    if (page.isEmpty()) {
+                        // Deletion can invalidate an otherwise valid `before` cursor.
+                        val index = pending.posts.indexOfLast { key(it) == requestedCursor }
+                        val previous = pending.posts.getOrNull(index - 1)?.let(::key)
+                        if (previous != null) {
+                            pending = pending.copy(retryBefore = previous)
+                            nextWindow = pending
+                            if (attempts < MAX_NEW_NOTE_PAGE_REQUESTS) {
+                                requestedCursor = previous
+                                attempts++
+                                page = app.api.request(path(50, requestedCursor)).rows()
+                                continue
+                            }
                         }
+                        newNotesError = true
+                        return@loadOlderPage
                     }
-                    newNotesError = true
-                    return@loadOlderPage
+                    val originalKeys = pending.posts.map(::key).toSet()
+                    val added = page.filterNot { key(it) in originalKeys }
+                    if (added.isEmpty()) {
+                        newNotesError = true
+                        return@loadOlderPage
+                    }
+                    val fallbackIndex = pending.posts.indexOfLast { key(it) == requestedCursor }
+                    val retained = if (fallbackIndex >= 0) pending.posts.take(fallbackIndex + 1) else pending.posts
+                    val head = (retained + page).distinctBy(::key)
+                    val exhausted = page.size < 50
+                    val joinsVisiblePosts = page.any { key(it) in visibleKeys }
+                    val merged = if (joinsVisiblePosts && !exhausted) {
+                        mergeHomeWindow(posts, head, emptyList(), emptyList(), atTop = true)
+                    } else head
+                    val canPage = !exhausted && (!joinsVisiblePosts || hasMore || merged.size == head.size)
+                    pending = pending.copy(posts = merged, hasMore = canPage,
+                        pendingLimit = pending.pendingLimit + added.size, retryBefore = null)
+                    nextWindow = pending
+                    lastStored = merged
+                    if (joinsVisiblePosts || exhausted) {
+                        applyNewNotes()
+                        return@loadOlderPage
+                    }
+                    if (attempts >= MAX_NEW_NOTE_PAGE_REQUESTS) return@loadOlderPage
+                    requestedCursor = key(merged.last())
+                    attempts++
+                    page = app.api.request(path(50, requestedCursor)).rows()
                 }
-                val originalKeys = pending.posts.map(::key).toSet()
-                val added = page.filterNot { key(it) in originalKeys }
-                if (added.isEmpty()) {
-                    newNotesError = true
-                    return@loadOlderPage
+            } finally {
+                // One compare-and-write for the whole series, including a successfully fetched partial range.
+                if (generation == requestGeneration) {
+                    lastStored?.let { app.saveHomeTimelineWindow(timeline, it, diskGeneration) }
                 }
-                val fallbackIndex = pending.posts.indexOfLast { key(it) == requestedCursor }
-                val retained = if (fallbackIndex >= 0) pending.posts.take(fallbackIndex + 1) else pending.posts
-                val head = (retained + page).distinctBy(::key)
-                val exhausted = page.size < 50
-                val joinsVisiblePosts = page.any { key(it) in visibleKeys }
-                val merged = if (joinsVisiblePosts && !exhausted) {
-                    mergeHomeWindow(posts, head, emptyList(), emptyList(), atTop = true)
-                } else head
-                val canPage = !exhausted && (!joinsVisiblePosts || hasMore || merged.size == head.size)
-                pending = pending.copy(posts = merged, hasMore = canPage,
-                    pendingLimit = pending.pendingLimit + added.size, retryBefore = null)
-                nextWindow = pending
-                app.saveHomeTimelineWindow(timeline, merged, diskGeneration)
-                if (joinsVisiblePosts || exhausted) {
-                    applyNewNotes()
-                    return@loadOlderPage
-                }
-                if (attempts >= MAX_NEW_NOTE_PAGE_REQUESTS) return@loadOlderPage
-                requestedCursor = key(merged.last())
-                attempts++
-                page = app.api.request(path(50, requestedCursor)).rows()
             }
         }
     }
