@@ -265,6 +265,117 @@ jobs:
         if: always()
         run: docker compose --project-directory . -f infra/compose.stack.yaml down -v --remove-orphans
 
+  # マイグレーションの整合性・base からのアップグレード経路・DM 統合マイグレーションは 1 回だけ検証する。
+  # e2e 各枠での 5 重実行をなくし、Rust ビルドを待たずに並列で完了させる。
+  validate-migrations:
+    if: >-
+      !cancelled() && needs.runner.result == 'success' &&
+      (inputs.test-plan != '' || needs.test-selection.result == 'success') &&
+      (fromJSON(inputs.test-plan || needs.test-selection.outputs.plan || '{}').backend.migrations ||
+       (fromJSON(inputs.test-plan || needs.test-selection.outputs.plan || '{}').backend.migrations == null &&
+        fromJSON(inputs.test-plan || needs.test-selection.outputs.plan || '{}').backend.run))
+    needs: [runner, test-selection]
+    runs-on: ${{ (github.event.pull_request.head.repo.fork || github.event_name == 'merge_group') && 'ubuntu-latest' || fromJSON(needs.runner.outputs.docker-runs-on || '"ubuntu-latest"') }}
+    env:
+      COMPOSE_PROJECT_NAME: zoo-ci-migrations-${{ github.run_id }}-${{ github.run_attempt }}
+      POSTGRES_PORT: "0"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Start isolated PostgreSQL
+        run: |
+          compose=(docker compose -f infra/db/compose.yml -f infra/db/compose.ci-e2e.yml)
+          "${compose[@]}" up -d --wait postgres
+          postgres_port=$("${compose[@]}" port postgres 5432)
+          echo "DATABASE_URL=postgres://root:password@${postgres_port}/zoo?sslmode=disable" >> "$GITHUB_ENV"
+
+      - name: Setup Atlas
+        uses: ariga/setup-atlas@28f0b75814c08b1a265b75713c120cfad46433ae # v0
+
+      - name: Validate migrations and upgrade path from base branch
+        env:
+          BASE_REF: ${{ github.event_name == 'pull_request' && github.base_ref || github.event.merge_group.base_ref || '' }}
+        run: |
+          psql_exec() {
+            docker compose -f infra/db/compose.yml exec -T postgres psql -q -X -v ON_ERROR_STOP=1 -U root "$@"
+          }
+          for db in from_migrations from_schema; do
+            psql_exec -d postgres -c "DROP DATABASE IF EXISTS $db" -c "CREATE DATABASE $db"
+          done
+
+          # `migrate validate --dev-url` replays statements without preserving
+          # the per-file transaction required by `-- atlas:txmode file` (for
+          # example, LOCK TABLE ... NOWAIT). Validate checksums here; the
+          # PostgreSQL replay below validates SQL with each file's txmode.
+          atlas migrate validate --dir file://infra/db/migrations
+
+          # atlas schema diff は未ログインだと関数を含む schema.sql を読めないため、
+          # マイグレーションと schema.sql をそれぞれ空のDBに適用し、pg_dump の結果を比較します。
+          # `-- atlas:txmode none` のファイル（CREATE INDEX CONCURRENTLY など）は、Atlas と同じく
+          # トランザクションの外で実行します。それ以外は 1 ファイル 1 トランザクションです。
+          for f in infra/db/migrations/*.sql; do
+            if grep -q '^-- atlas:txmode none' "$f"; then
+              psql_exec -d from_migrations < "$f" > /dev/null
+            else
+              psql_exec -d from_migrations -1 < "$f" > /dev/null
+            fi
+          done
+          psql_exec -d from_schema -1 < infra/db/schema.sql > /dev/null
+
+          # schema.sql で表現しないカラム順、REPLICA IDENTITY と空行は比較から除外します。
+          dump_schema() {
+            docker compose -f infra/db/compose.yml exec -T postgres \
+              pg_dump -U root --schema-only --no-owner --no-privileges "$1" |
+              grep -v -e '^$' -e '^\\restrict ' -e '^\\unrestrict ' -e 'REPLICA IDENTITY' |
+              awk '
+                /^CREATE (UNLOGGED )?TABLE / { print; in_table = 1; next }
+                in_table && /^\);/ { close("sort"); in_table = 0 }
+                in_table { sub(/,$/, ""); print | "sort"; next }
+                { print }
+              '
+          }
+          schema_diff=$(diff -u <(dump_schema from_migrations) <(dump_schema from_schema)) || true
+          for db in from_migrations from_schema; do
+            psql_exec -d postgres -c "DROP DATABASE $db"
+          done
+          if [ -n "$schema_diff" ]; then
+            echo "::error::infra/db/schema.sql is out of sync with infra/db/migrations:" >&2
+            printf '%s\n' "$schema_diff" >&2
+            exit 1
+          fi
+
+          if [ -n "$BASE_REF" ]; then
+            git fetch --no-tags --depth=1 origin "$BASE_REF"
+            base_dir=$(mktemp -d)
+            git archive "FETCH_HEAD:infra/db/migrations" | tar -x -C "$base_dir"
+            atlas migrate apply --dir "file://$base_dir" --url "$DATABASE_URL"
+            rm -rf "$base_dir"
+          fi
+
+      - name: Apply migrations
+        working-directory: ./infra
+        run: atlas migrate apply --config file://db/atlas.hcl --env local
+
+      - name: Verify split-DM unification migration
+        if: contains(fromJSON(inputs.test-plan || needs.test-selection.outputs.plan || '{}').backend.legs || fromJSON('[]'), 'roles')
+        run: |
+          db=(docker compose -f infra/db/compose.yml exec -T postgres psql -qX -U root -v ON_ERROR_STOP=1)
+          "${db[@]}" -d postgres -c "DROP DATABASE IF EXISTS zoo_dm_merge_migration" -c "CREATE DATABASE zoo_dm_merge_migration"
+          DM_MERGE_MIGRATION_TEST_DATABASE_URL="${DATABASE_URL/\/zoo\?/\/zoo_dm_merge_migration?}" \
+            python3 infra/db/tests/dm_merge_migration.py
+          "${db[@]}" -d postgres -c "DROP DATABASE IF EXISTS zoo_dm_merge_migration"
+
+      - name: Show container logs
+        if: failure()
+        run: docker compose -f infra/db/compose.yml logs
+
+      - name: Stop containers
+        if: always()
+        run: docker compose -f infra/db/compose.yml down -v
+
   e2e:
     name: e2e (${{ matrix.leg }})
     strategy:
@@ -326,7 +437,12 @@ jobs:
           LEG: ${{ matrix.leg }}
         working-directory: .
         run: |
-          compose=(docker compose -f infra/db/compose.yml)
+          # slack-budget は SQL 負荷検証なので既定の PostgreSQL 設定を維持する。
+          if [[ "$LEG" == slack-budget ]]; then
+            compose=(docker compose -f infra/db/compose.yml)
+          else
+            compose=(docker compose -f infra/db/compose.yml -f infra/db/compose.ci-e2e.yml)
+          fi
           case "$LEG" in
             slack-budget|roles) services=(postgres) ;;
             slack-replay) services=(postgres rustfs) ;;
@@ -346,71 +462,11 @@ jobs:
             esac
           done
 
+      # マイグレーションの整合性・base からのアップグレード検証は validate-migrations ジョブで 1 回だけ行う。
+      # 各 e2e 枠では初期シード（role_admin 等）と REPLICA IDENTITY を本番と一致させるため atlas migrate apply を実行する。
       - name: Setup Atlas
         if: matrix.leg != 'slack-budget' && matrix.leg != 'slack-replay'
         uses: ariga/setup-atlas@28f0b75814c08b1a265b75713c120cfad46433ae # v0
-
-      - name: Validate migrations and upgrade path from base branch
-        if: matrix.leg != 'slack-budget' && matrix.leg != 'slack-replay'
-        working-directory: .
-        env:
-          BASE_REF: ${{ github.event_name == 'pull_request' && github.base_ref || github.event.merge_group.base_ref || '' }}
-        run: |
-          psql_exec() {
-            docker compose -f infra/db/compose.yml exec -T postgres psql -q -X -v ON_ERROR_STOP=1 -U root "$@"
-          }
-          for db in from_migrations from_schema; do
-            psql_exec -d postgres -c "DROP DATABASE IF EXISTS $db" -c "CREATE DATABASE $db"
-          done
-
-          # `migrate validate --dev-url` replays statements without preserving
-          # the per-file transaction required by `-- atlas:txmode file` (for
-          # example, LOCK TABLE ... NOWAIT). Validate checksums here; the
-          # PostgreSQL replay below validates SQL with each file's txmode.
-          atlas migrate validate --dir file://infra/db/migrations
-
-          # atlas schema diff は未ログインだと関数を含む schema.sql を読めないため、
-          # マイグレーションと schema.sql をそれぞれ空のDBに適用し、pg_dump の結果を比較します。
-          # `-- atlas:txmode none` のファイル（CREATE INDEX CONCURRENTLY など）は、Atlas と同じく
-          # トランザクションの外で実行します。それ以外は 1 ファイル 1 トランザクションです。
-          for f in infra/db/migrations/*.sql; do
-            if grep -q '^-- atlas:txmode none' "$f"; then
-              psql_exec -d from_migrations < "$f" > /dev/null
-            else
-              psql_exec -d from_migrations -1 < "$f" > /dev/null
-            fi
-          done
-          psql_exec -d from_schema -1 < infra/db/schema.sql > /dev/null
-
-          # schema.sql で表現しないカラム順、REPLICA IDENTITY と空行は比較から除外します。
-          dump_schema() {
-            docker compose -f infra/db/compose.yml exec -T postgres \
-              pg_dump -U root --schema-only --no-owner --no-privileges "$1" |
-              grep -v -e '^$' -e '^\\restrict ' -e '^\\unrestrict ' -e 'REPLICA IDENTITY' |
-              awk '
-                /^CREATE (UNLOGGED )?TABLE / { print; in_table = 1; next }
-                in_table && /^\);/ { close("sort"); in_table = 0 }
-                in_table { sub(/,$/, ""); print | "sort"; next }
-                { print }
-              '
-          }
-          schema_diff=$(diff -u <(dump_schema from_migrations) <(dump_schema from_schema)) || true
-          for db in from_migrations from_schema; do
-            psql_exec -d postgres -c "DROP DATABASE $db"
-          done
-          if [ -n "$schema_diff" ]; then
-            echo "::error::infra/db/schema.sql is out of sync with infra/db/migrations:" >&2
-            printf '%s\n' "$schema_diff" >&2
-            exit 1
-          fi
-
-          if [ -n "$BASE_REF" ]; then
-            git fetch --no-tags --depth=1 origin "$BASE_REF"
-            base_dir=$(mktemp -d)
-            git archive "FETCH_HEAD:infra/db/migrations" | tar -x -C "$base_dir"
-            atlas migrate apply --dir "file://$base_dir" --url "$DATABASE_URL"
-            rm -rf "$base_dir"
-          fi
 
       - name: Apply migrations
         if: matrix.leg != 'slack-budget' && matrix.leg != 'slack-replay'
@@ -439,16 +495,6 @@ jobs:
           "${db[@]}" -d postgres -c "CREATE DATABASE federation_queue_budget"
           "${db[@]}" -d federation_queue_budget -1 < infra/db/schema.sql
           python3 backend/sql/test-federation-queue-budget.py --compose federation_queue_budget
-
-      - name: Verify split-DM unification migration
-        if: matrix.leg == 'roles'
-        working-directory: .
-        run: |
-          db=(docker compose -f infra/db/compose.yml exec -T postgres psql -qX -U root -v ON_ERROR_STOP=1)
-          "${db[@]}" -d postgres -c "DROP DATABASE IF EXISTS zoo_dm_merge_migration" -c "CREATE DATABASE zoo_dm_merge_migration"
-          DM_MERGE_MIGRATION_TEST_DATABASE_URL="${DATABASE_URL/\/zoo\?/\/zoo_dm_merge_migration?}" \
-            python3 infra/db/tests/dm_merge_migration.py
-          "${db[@]}" -d postgres -c "DROP DATABASE IF EXISTS zoo_dm_merge_migration"
 
       - name: Prepare Slack worker grants and run budget or replay
         env:

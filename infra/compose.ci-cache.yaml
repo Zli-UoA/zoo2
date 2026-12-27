@@ -13,4 +13,5 @@ services:
       args:
         ZOO_BUILD_SHA: ${GITHUB_SHA:-}
       cache_from:
-        - type=gha,scope=ci-compose-frontend
+        # cd-images.yaml の frontend と同じスコープを共有し、GHA キャッシュ（10 GiB 上限）の重複保存を防ぐ。
+        - type=gha,scope=frontend

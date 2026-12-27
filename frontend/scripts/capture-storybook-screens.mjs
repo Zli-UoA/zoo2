@@ -106,10 +106,16 @@ const work = mkdtempSync(join(tmpdir(), "storybook-screens-"));
 const server = await serve(root);
 // 開発シェルでは CHROME_BIN（Nix の chromium）を使う。CI では Playwright の chromium を使う。
 const browser = await chromium.launch({ executablePath: process.env.CHROME_BIN || undefined });
+const requestedConcurrency = Number.parseInt(process.env.STORYBOOK_CAPTURE_CONCURRENCY ?? "4", 10);
+const concurrency = Math.max(
+  1,
+  Math.min(SCREENS.length, Number.isFinite(requestedConcurrency) ? requestedConcurrency : 4),
+);
 let failed = false;
 try {
   const base = `http://127.0.0.1:${server.address().port}`;
-  for (const [name, id] of SCREENS) {
+  let nextIndex = 0;
+  async function captureScreen([name, id]) {
     // Story ごとに新しい文脈にして、保存済みの状態（localStorage など）を引き継がない。
     const context = await browser.newContext({
       viewport: { width: 1280, height: 800 },
@@ -156,6 +162,14 @@ try {
       await context.close();
     }
   }
+  await Promise.all(
+    Array.from({ length: concurrency }, async () => {
+      while (nextIndex < SCREENS.length) {
+        const current = SCREENS[nextIndex++];
+        await captureScreen(current);
+      }
+    }),
+  );
 } finally {
   await browser.close();
   server.close();

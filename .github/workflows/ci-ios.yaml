@@ -18,6 +18,7 @@ on:
       - "ios/ci_scripts/**"
       - "crates/zoo-crypto/**"
       - "crates/zoo-crypto-ffi/**"
+      - ".github/actions/ios-crypto-xcframework/**"
       - ".github/workflows/ci-ios.yaml"
       - ".github/workflows/merge-queue.yaml"
       - ".github/scripts/ios-test-selection.mjs"
@@ -49,6 +50,7 @@ on:
       - "ios/ci_scripts/**"
       - "crates/zoo-crypto/**"
       - "crates/zoo-crypto-ffi/**"
+      - ".github/actions/ios-crypto-xcframework/**"
       - ".github/workflows/ci-ios.yaml"
       - ".github/workflows/merge-queue.yaml"
       - ".github/scripts/ios-test-selection.mjs"
@@ -154,10 +156,13 @@ jobs:
         uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
       - &simulator-project
         id: simulator-project
-        name: 暗号ライブラリとXcodeプロジェクトを生成
+        name: 暗号ライブラリを復元または生成
+        uses: ./.github/actions/ios-crypto-xcframework
+      - &simulator-xcodegen
+        id: simulator-xcodegen
+        name: Xcodeプロジェクトを生成
         run: |
           nix develop .#ios --command bash -euo pipefail <<'BASH'
-            bash ios/Scripts/build-crypto-xcframework.sh
             cd ios
             xcodegen generate
           BASH
@@ -181,7 +186,7 @@ jobs:
             ios/.build/capture/screenshots.*/
           if-no-files-found: ignore
       - name: シミュレーターで単体テストを実行
-        if: ${{ !cancelled() && steps.simulator-project.outcome == 'success' && fromJSON(needs.test-selection.outputs.ios).unit && !fromJSON(needs.test-selection.outputs.ios).standaloneUnit }}
+        if: ${{ !cancelled() && steps.simulator-xcodegen.outcome == 'success' && fromJSON(needs.test-selection.outputs.ios).unit && !fromJSON(needs.test-selection.outputs.ios).standaloneUnit }}
         run: &simulator-unit |
           set -euo pipefail
           udid="$(xcrun simctl list devices available -j | nix develop .#ios --command node ios/Scripts/pick-simulator.mjs)"
@@ -203,5 +208,6 @@ jobs:
       - *simulator-xcode
       - *simulator-nix
       - *simulator-project
+      - *simulator-xcodegen
       - name: シミュレーターで単体テストを実行
         run: *simulator-unit

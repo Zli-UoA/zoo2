@@ -1,0 +1,37 @@
+name: Reuse iOS ZooCrypto XCFramework
+description: Reuse the generated iOS ZooCrypto XCFramework when all Rust and FFI inputs match; compile only on an exact cache miss.
+outputs:
+  cache-hit:
+    description: Whether the generated ZooCrypto package was restored from cache
+    value: ${{ steps.xcframework.outputs.cache-hit }}
+runs:
+  using: composite
+  steps:
+    # No restore-keys: a package built from different Rust/FFI source must never be reused.
+    - name: Restore generated ZooCrypto package
+      id: xcframework
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+      with:
+        path: ios/ZooCrypto
+        key: ios-zoo-crypto-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('crates/zoo-crypto/src/**', 'crates/zoo-crypto/Cargo.toml', 'crates/zoo-crypto/Cargo.lock', 'crates/zoo-crypto/build.rs', 'crates/zoo-crypto/.cargo/**', 'crates/zoo-crypto-ffi/src/**', 'crates/zoo-crypto-ffi/Cargo.toml', 'crates/zoo-crypto-ffi/Cargo.lock', 'crates/zoo-crypto-ffi/build.rs', 'crates/zoo-crypto-ffi/uniffi.toml', 'crates/zoo-crypto-ffi/.cargo/**', 'rust-toolchain.toml', '.cargo/**', 'ios/Scripts/build-crypto-xcframework.sh', '.github/actions/ios-crypto-xcframework/**') }}
+
+    - name: Build ZooCrypto XCFramework on cache miss
+      if: steps.xcframework.outputs.cache-hit != 'true'
+      shell: bash
+      run: nix develop .#ios --command bash ios/Scripts/build-crypto-xcframework.sh
+
+    - name: Verify generated ZooCrypto package
+      shell: bash
+      run: |
+        test -s ios/ZooCrypto/Package.swift
+        test -s ios/ZooCrypto/ZooCryptoFFI.xcframework/Info.plist
+        slices="$(find ios/ZooCrypto/ZooCryptoFFI.xcframework -name 'libzoo_crypto_ffi.a' -size +0c | wc -l | tr -d ' ')"
+        test "$slices" -ge 2
+
+    # Save only on main so PR runs never inflate the 10 GiB repository cache quota.
+    - name: Save generated ZooCrypto package
+      if: steps.xcframework.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+      with:
+        path: ios/ZooCrypto
+        key: ${{ steps.xcframework.outputs.cache-primary-key }}

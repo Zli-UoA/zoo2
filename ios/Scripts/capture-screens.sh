@@ -92,11 +92,9 @@ trap on_exit EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
-if ! prepare_simulator; then
-  echo "シミュレーターの起動準備に失敗しました。もう一度起動します（${udid}）。" >&2
-  prepare_simulator
-fi
-status_bar_set=1
+# ビルド（パッケージ解決・コンパイル）と並行してシミュレーターを先に起動し、初回起動待ちを隠す。
+/usr/bin/xcrun simctl boot "$udid" >/dev/null 2>&1 &
+boot_pid=$!
 
 rm -rf "$result"
 # 実行ごとの一時保存先。出力先や既存のファイルと重ならないように、作業先の下に新しく作る。
@@ -106,13 +104,36 @@ status=0
 (
   cd "$ios"
   # Nix のシェルの環境変数（CC・LD・NIX_* など）は、xcodebuild にビルド設定として読まれうるので渡さない。
+  /usr/bin/env -i HOME="$HOME" USER="${USER:-$(id -un)}" LANG=en_US.UTF-8 PATH=/usr/bin:/bin:/usr/sbin:/sbin \
+    /usr/bin/xcrun xcodebuild -project Zoo.xcodeproj -scheme Zoo -configuration Debug \
+    -destination "platform=iOS Simulator,id=$udid" -derivedDataPath "$derived" \
+    -only-testing:ZooUITests/ScreenCaptureUITests -enableCodeCoverage NO \
+    -skipPackagePluginValidation -skipMacroValidation \
+    build-for-testing CODE_SIGN_IDENTITY=-
+) || status=$?
+
+wait "$boot_pid" 2>/dev/null || true
+
+if [[ "$status" -ne 0 ]]; then
+  echo "画面撮影用のビルドに失敗しました（xcodebuild の終了コード ${status}）。" >&2
+  exit "$status"
+fi
+
+if ! prepare_simulator; then
+  echo "シミュレーターの起動準備に失敗しました。もう一度起動します（${udid}）。" >&2
+  prepare_simulator
+fi
+status_bar_set=1
+
+(
+  cd "$ios"
   # TEST_RUNNER_ の接頭辞を付けた環境変数は、接頭辞を外してテストに渡る。
   /usr/bin/env -i HOME="$HOME" USER="${USER:-$(id -un)}" LANG=en_US.UTF-8 PATH=/usr/bin:/bin:/usr/sbin:/sbin \
     TEST_RUNNER_ZOO_IOS_CAPTURE_DIR="$stage" /usr/bin/xcrun xcodebuild -project Zoo.xcodeproj -scheme Zoo -configuration Debug \
     -destination "platform=iOS Simulator,id=$udid" -derivedDataPath "$derived" -resultBundlePath "$result" \
     -only-testing:ZooUITests/ScreenCaptureUITests -parallel-testing-enabled NO -enableCodeCoverage NO \
     -skipPackagePluginValidation -skipMacroValidation \
-    test CODE_SIGN_IDENTITY=-
+    test-without-building CODE_SIGN_IDENTITY=-
 ) || status=$?
 
 if [[ "$status" -ne 0 ]]; then

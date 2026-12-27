@@ -24,6 +24,7 @@ const isIosUnitTestInput = pathMatcher([
   'proto/**',
   'crates/zoo-crypto/**',
   'crates/zoo-crypto-ffi/**',
+  '.github/actions/ios-crypto-xcframework/**',
   '!**/*.md',
 ]);
 
@@ -64,6 +65,7 @@ const isIosCaptureInput = pathMatcher([
   'flake.nix',
   'flake.lock',
   'crates/zoo-crypto-ffi/**',
+  '.github/actions/ios-crypto-xcframework/**',
 ]);
 
 function readSwiftSource(ref, path) {

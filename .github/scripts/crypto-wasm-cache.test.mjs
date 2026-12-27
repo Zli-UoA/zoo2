@@ -39,3 +39,35 @@ test('an exact package hit skips every Rust setup/compile step and still validat
   assert.ok(verify.includes('zoo_crypto_wasm_bg.wasm'));
   assert.ok(!verify.includes('if:'));
 });
+
+test('iOS ZooCrypto XCFramework cache uses exact keys, validates slices, and saves only on main', () => {
+  const iosAction = readFileSync(new URL('../actions/ios-crypto-xcframework/action.yaml', import.meta.url), 'utf8');
+  assert.doesNotMatch(iosAction, /^\s+restore-keys:/m);
+  const iosPatterns = [...iosAction.match(/hashFiles\((.*?)\)/)[1].matchAll(/'([^']+)'/g)].map(m => m[1]);
+  const iosHash = cwd => {
+    const files = [...new Set(iosPatterns.flatMap(pattern => globSync(pattern, { cwd })))].filter(path => statSync(join(cwd, path)).isFile()).sort();
+    const digest = createHash('sha256');
+    for (const file of files) digest.update(createHash('sha256').update(readFileSync(join(cwd, file))).digest());
+    return digest.digest('hex');
+  };
+  const dir = mkdtempSync(join(tmpdir(), 'zoo-ios-crypto-key-'));
+  const write = (path, data) => { mkdirSync(dirname(join(dir, path)), { recursive: true }); writeFileSync(join(dir, path), data); };
+  try {
+    write('crates/zoo-crypto/src/lib.rs', 'source');
+    const initial = iosHash(dir);
+    for (const path of ['ios/Sources/App.swift', 'frontend/src/app.tsx', 'crates/zoo-crypto-ffi/target/debug/lib.a']) {
+      write(path, 'unrelated'); assert.equal(iosHash(dir), initial, path);
+    }
+    for (const path of ['crates/zoo-crypto/src/lib.rs', 'crates/zoo-crypto-ffi/src/lib.rs', 'crates/zoo-crypto-ffi/Cargo.lock', 'crates/zoo-crypto-ffi/uniffi.toml', 'rust-toolchain.toml', '.cargo/config.toml', 'ios/Scripts/build-crypto-xcframework.sh', '.github/actions/ios-crypto-xcframework/action.yaml']) {
+      const before = iosHash(dir); write(path, `new input: ${path}`); assert.notEqual(iosHash(dir), before, path);
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+  const blocks = iosAction.split(/^    - name: /m).slice(1);
+  const build = blocks.find(b => b.startsWith('Build ZooCrypto XCFramework'));
+  assert.match(build, /if: steps\.xcframework\.outputs\.cache-hit != 'true'/);
+  const verify = blocks.find(b => b.startsWith('Verify generated ZooCrypto package'));
+  assert.ok(verify.includes('libzoo_crypto_ffi.a'));
+  assert.ok(!verify.includes('if:'));
+  const save = blocks.find(b => b.startsWith('Save generated ZooCrypto package'));
+  assert.match(save, /github\.ref == 'refs\/heads\/main'/);
+});
