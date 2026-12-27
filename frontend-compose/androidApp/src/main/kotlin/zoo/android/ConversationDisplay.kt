@@ -65,6 +65,7 @@ internal fun resumeConversation(
     messageTable: SyncedTable?, baseSlot: ConversationSlot, visitId: String, restore: ConversationRestore?,
     cachedRows: List<Row>, rows: List<Row>, basePage: PageState?, online: Boolean, visible: Boolean, enabled: Boolean,
     onDeleted: suspend (SavedConversation, String) -> Unit,
+    showCachedBodyBeforeSync: Boolean = false,
 ): ResumedConversation {
     val root = (baseSlot as? ConversationSlot.Replies)?.root
     val restoreReader = remember(messageTable, baseSlot) { SyncedTable.HistoryReader() }
@@ -80,12 +81,17 @@ internal fun resumeConversation(
         it.text("id") == restoredAnchor && !it.present("deleted_at") &&
             (restoredAnchor == root || pageCovers(basePage?.oldest, it.text("created_at"), restoredAnchor))
     }
-    val canResumeBase = enabled && useSavedBase
+    val canResumeBase = enabled && useSavedBase && !showCachedBodyBeforeSync
     val resumedHistory = restoreReader.window.collectChannelState().value.takeIf { canResumeBase }
-    val showSavedBase = canResumeBase && cachedRows.isNotEmpty() && resumedHistory == null &&
-        (!baseConfirmed || !anchorCovered)
+    val needsCachedBody = if (showCachedBodyBeforeSync) !baseConfirmed else enabled && (!baseConfirmed || !anchorCovered)
+    val showSavedBase = useSavedBase && cachedRows.isNotEmpty() && resumedHistory == null && needsCachedBody
     var historyFailed by remember(messageTable, visitId, baseSlot) { mutableStateOf(false) }
-    LaunchedEffect(messageTable, baseSlot, resumeTarget, canResumeBase, baseConfirmed, anchorCovered, online, visible) {
+    LaunchedEffect(messageTable, baseSlot, resumeTarget, canResumeBase, baseConfirmed, anchorCovered, online, visible,
+        showCachedBodyBeforeSync) {
+        if (showCachedBodyBeforeSync && baseConfirmed) {
+            useSavedBase = false
+            return@LaunchedEffect
+        }
         if (!canResumeBase || !baseConfirmed || !online || !visible || restore == null) return@LaunchedEffect
         if (anchorCovered || resumeTarget == null) {
             useSavedBase = false

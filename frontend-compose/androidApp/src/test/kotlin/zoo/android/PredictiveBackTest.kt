@@ -681,6 +681,44 @@ class PredictiveBackTest {
         assertEquals(top, resultTop())
     }
 
+    @Test fun parentLinkShowsCachedRepliesUntilTheLivePageIsConfirmed() {
+        var online by mutableStateOf(false)
+        var live by mutableStateOf(false)
+        val root = zoo.obj("id" to "root")
+        val cachedReply = zoo.obj("id" to "cached", "parent_id" to "root")
+        val liveReply = zoo.obj("id" to "live", "parent_id" to "root")
+        val slot = ConversationSlot.Replies("root")
+        val cached = listOf(root, cachedReply)
+        val saved = SavedConversation("", zoo.ConversationViewport("cached", 23, false), slot, 1L)
+        activity.setContent {
+            val rows = if (live) listOf(root, liveReply) else emptyList()
+            val resume = resumeConversation(null, slot, "visit", ConversationRestore(saved, cached),
+                cached, rows, zoo.PageState(loaded = live), online, visible = true, enabled = false,
+                onDeleted = { _, _ -> error("The parent link must not try to restore the saved reply") },
+                showCachedBodyBeforeSync = true)
+            val entries = conversationRows(rows, cached, "root", false, resume.window, null, null,
+                resume.showCachedRows, false, "root", online, live, false).displayedOrder.map {
+                TimelineItem(it.text("id"), "Alice", it.text("id"), "12:00")
+            }
+            val first = entries.firstOrNull()
+            if (first != null) {
+                AndroidScreens(AndroidScreen.Thread("Room", first, entries.drop(1), InputState(),
+                    focusMessage = "root", focusRequest = "message=root&thread=root"),
+                    dark = false, foreground = true, dispatch = {}) { _, _ -> }
+            }
+        }
+        ui.onNodeWithTag("timeline-entry-root").assertIsDisplayed()
+        ui.onNodeWithTag("timeline-entry-cached").assertIsDisplayed()
+        ui.runOnIdle { online = true }
+        ui.onNodeWithTag("timeline-entry-cached").assertIsDisplayed()
+        ui.runOnIdle { live = true }
+        ui.onNodeWithTag("timeline-entry-root").assertIsDisplayed()
+        ui.onNodeWithTag("timeline-entry-live").assertIsDisplayed()
+        ui.onNodeWithTag("timeline-entry-cached").assertDoesNotExist()
+        ui.runOnIdle { online = false; live = false }
+        ui.onNodeWithTag("timeline-entry-cached").assertDoesNotExist()
+    }
+
     @Test fun synchronizedHistoryKeepsThePositionReadInTheCachedList() {
         val entries = (1..40).map { TimelineItem("e$it", "Alice", "message $it", "12:00") }
         val rows = entries.map { zoo.obj("id" to it.id) }

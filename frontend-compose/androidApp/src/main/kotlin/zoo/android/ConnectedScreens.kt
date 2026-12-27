@@ -455,6 +455,8 @@ internal fun ConnectedScreens(
         it.text("id") == focusMessage && it.text("parent_id").isEmpty()
     })
     val linkedThreadId = remember(env.path) { linkedThread(env.path) }
+    val showParentLinkReplies = currentThread != null && linkedThreadId == currentThread &&
+        focusMessage == currentThread && rows.none { it.text("id") == currentThread && it.present("deleted_at") }
     val canResumeReplies = canResume ||
         (unreadVisit.id == null && focusIsInMain && linkedThreadId != currentThread)
     val discardResumeMessage: suspend (SavedConversation, String) -> Unit = { saved, id ->
@@ -464,7 +466,8 @@ internal fun ConnectedScreens(
         mainRestore?.rows.orEmpty(), rows, mainPage, env.online, env.visible && currentThread == null, canResume, discardResumeMessage)
     val resume = if (currentThread == null) mainResume else
         resumeConversation(messageTable, baseSlot, navigation.visitId, repliesRestore,
-            cachedBaseRows, rows, basePage, env.online, env.visible, canResumeReplies, discardResumeMessage)
+            cachedBaseRows, rows, basePage, env.online, env.visible, canResumeReplies, discardResumeMessage,
+            showCachedBodyBeforeSync = showParentLinkReplies)
     val resumedHistory = resume.window
     val showSavedBase = resume.showCachedRows
     val viewingHistory = focusWindow?.takeIf { window ->
@@ -1893,16 +1896,16 @@ private const val MAX_RECENT_EMOJIS = 24
 
 /** チャンネル一覧と会話を並べる画面の幅（AndroidLayout の基準とレールの幅の和）。 */
 private val ListDetailWindowWidth = AndroidLayout.listDetailMinWidth + AndroidLayout.railWidth
-/**
- * スレッドを閉じるとき、履歴の現在位置をチャンネル本体に置き換えるか。返信の通知（`message` の親がスレッド）や、
- * 一覧・リンクから開いたスレッド（`?thread=`）が経路に残っていると、別の画面から戻ったときに閉じたスレッドが開き直す。
- */
 internal fun threadFocusMessage(
     message: String?, thread: String?, linkedThread: String?, parent: String?, showingFocus: Boolean,
 ): String? = message.takeIf {
     thread != null && (linkedThread == thread || parent == thread || showingFocus)
 }
 
+/**
+ * スレッドを閉じるとき、履歴の現在位置をチャンネル本体に置き換えるか。返信の通知（`message` の親がスレッド）や、
+ * 一覧・リンクから開いたスレッド（`?thread=`）が経路に残っていると、別の画面から戻ったときに閉じたスレッドが開き直す。
+ */
 internal fun closingThreadLeavesRoute(path: String, thread: String, focusParent: String?): Boolean =
     focusParent == thread || linkedThread(path) == thread
 
