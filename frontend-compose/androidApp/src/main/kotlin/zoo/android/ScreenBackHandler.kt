@@ -42,12 +42,11 @@ internal fun ScreenBackHandler(
             scope.launch { gesture.progress.animateTo(0f, tween(BackMotion.cancelMillis)) }
             throw cancelled
         }
-        val released = gesture.progress.value
-        gesture.progress.snapTo(0f)
         if (start === destination && enabled) {
-            gesture.releasedProgress = released
+            gesture.release()
             currentBack()
         }
+        gesture.progress.snapTo(0f)
     }
     // Android 11 まではルートで OS に任せると Activity が終了し、通話も切れてしまう。
     val keepTask = Build.VERSION.SDK_INT <= Build.VERSION_CODES.R && !enabled

@@ -1224,7 +1224,7 @@ internal fun ConnectedScreens(
             // 投稿の編集は、開いた下の画面のタブ（チャンネルの投稿の詳細からならチャンネル）を選択中にする。
             parent = if (state.editingPost) postParent else TopPage.Channels)
         state.overlay == "post" && state.postDetail.isNotEmpty() -> postScreen(state, usersById, env, postParent, postReads, postCandidates)
-        state.overlay == "post" -> AndroidScreen.PostLoading(env.online, state.postLoadFailed, postParent)
+        state.overlay == "post" -> AndroidScreen.PostLoading(env.online, state.postLoadFailed, postParent, id = state.openedPostId)
         state.overlay in setOf("theme", "language", "navigation-tabs", "notifications", "search-engine", "navigation-cache", "attachment-cache", "call-audio") -> state.settingsDetail(env, notificationOptions)
         searching -> state.searchScreen(usersById, channels, memberships, deniedChannels)
         route == "/home" -> homeScreen(postReads)
