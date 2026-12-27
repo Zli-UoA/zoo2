@@ -49,6 +49,7 @@ class SettingsBindingTest {
     private val navigation = NavigationHistory("/settings")
     private lateinit var state: ConnectedScreenState
     private lateinit var binding: SettingsBinding
+    private var requestedNotifications = 0
 
     private fun open(overlay: String) {
         val config = zoo.Config("https://settings.test", "/api/shapes", "me", false)
@@ -63,7 +64,7 @@ class SettingsBindingTest {
         state.overlay = overlay
         activity.get().setContent {
             val current = rememberSettingsBinding(session, state, platform, navigation.environment(platform.env),
-                "/settings", 0, null, { state.overlay = settingsParent(state.overlay) }, {})!!
+                "/settings", 0, null, { state.overlay = settingsParent(state.overlay) }, { requestedNotifications++ })!!
             SideEffect { binding = current }
         }
         ui.waitForIdle()
@@ -106,6 +107,47 @@ class SettingsBindingTest {
         ui.waitForIdle()
         assertEquals("Haru", (binding.screen as AndroidScreen.EditChannel).name)
         assertEquals(listOf("GET /api/activitypub/profile", "GET /api/activitypub/profile"), requests.toList())
+    }
+
+    @Test fun devicePreferencesAndShortcutsFollowTheCurrentPage() {
+        open("display")
+        dispatch(AndroidUiAction.OpenSetting("language"))
+        dispatch(AndroidUiAction.OpenSetting("locale:en"))
+        assertEquals("en", platform.savedLocale)
+        dispatch(AndroidUiAction.OpenSetting("locale:system"))
+        assertNull(platform.savedLocale)
+        dispatch(AndroidUiAction.Back)
+        dispatch(AndroidUiAction.OpenSetting("navigation-tabs"))
+        val tabs = platform.tabs.toggle(TopPage.Home)
+        dispatch(AndroidUiAction.SaveTabs(tabs))
+        dispatch(AndroidUiAction.Back)
+        dispatch(AndroidUiAction.SaveTabs(NavigationTabs()))
+        assertEquals(tabs, platform.tabs)
+        dispatch(AndroidUiAction.Back)
+        dispatch(AndroidUiAction.OpenSetting("notifications"))
+        dispatch(AndroidUiAction.OpenSetting("os-notifications"))
+        assertEquals(1, requestedNotifications)
+        dispatch(AndroidUiAction.Back)
+        dispatch(AndroidUiAction.OpenSetting("os-notifications"))
+        assertEquals(1, requestedNotifications)
+        dispatch(AndroidUiAction.OpenSetting("labs"))
+        val translate = !platform.messageTranslationEnabled
+        dispatch(AndroidUiAction.Toggle("messageTranslation", translate))
+        assertEquals(translate, platform.messageTranslationEnabled)
+        dispatch(AndroidUiAction.Back)
+        dispatch(AndroidUiAction.OpenSetting("device"))
+        dispatch(AndroidUiAction.OpenSetting("navigation-cache"))
+        dispatch(AndroidUiAction.OpenSetting("navigation-cache:4"))
+        assertEquals(4, platform.navigationCacheLimit)
+        dispatch(AndroidUiAction.Back)
+        dispatch(AndroidUiAction.OpenSetting("attachment-cache"))
+        dispatch(AndroidUiAction.OpenSetting("attachment-cache:128"))
+        ui.waitUntil(5000) { ui.waitForIdle(); platform.attachmentCacheSizeMiB == 128 }
+        dispatch(AndroidUiAction.Back)
+        dispatch(AndroidUiAction.Back)
+        dispatch(AndroidUiAction.OpenSetting("open-tab:Home"))
+        assertEquals("/home", navigation.environment(platform.env).path)
+        assertTrue(requests.isEmpty())
     }
 
     @Test fun onlyVisibleSettingsAreAppliedAndAccountPreferencesUseOneRead() {
