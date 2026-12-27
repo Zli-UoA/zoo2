@@ -1970,7 +1970,8 @@ class AndroidSamplesTest {
                     false, null, {}, state = state, select = {})
             }
         }
-        ui.onNodeWithText("DM").performClick()
+        ui.onNodeWithText("DM").assertHeightIsAtLeast(48.dp).assertWidthIsAtLeast(48.dp)
+            .performTouchInput { click(topCenter + Offset(0f, 1f)) }
         ui.onNodeWithTag("share-search").performTextInput("@haru1")
         ui.onNodeWithText("@haru12").assertIsDisplayed()
         ui.runOnIdle { connected = true }

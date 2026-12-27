@@ -5,11 +5,14 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.indication
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ripple
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -511,11 +514,14 @@ internal fun TimelineAvatar(
     if (openProfile == null) imageContent()
     else {
         val label = androidLabel("home.openAuthorProfile", "「${author}」のプロフィールを開く", "author" to author)
+        val interactions = remember { MutableInteractionSource() }
         Box(Modifier.size(AndroidControlSize.target)
-            .clickable(role = Role.Button, onClick = openProfile)
+            .clickable(interactions, indication = null, role = Role.Button, onClick = openProfile)
             .semantics { contentDescription = label },
             contentAlignment = avatarAlignment,
-        ) { imageContent() }
+        ) {
+            Box(Modifier.clip(CircleShape).indication(interactions, ripple(bounded = false))) { imageContent() }
+        }
     }
 }
 
