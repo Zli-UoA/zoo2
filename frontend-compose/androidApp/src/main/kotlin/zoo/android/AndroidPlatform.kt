@@ -605,8 +605,11 @@ internal class AndroidPlatform(
     }
 
     suspend fun writeConversation(
-        channel: String, slot: ConversationSlot, generation: Long, raw: String?, position: ConversationViewport?, live: Boolean = false,
-    ) = withContext(Dispatchers.IO) { cache.writeConversation(channel, slot, generation, raw, position, live) }
+        channel: String, slot: ConversationSlot, generation: Long, raw: String?, position: ConversationViewport?,
+        live: Boolean = false, fallbackToResume: Boolean = false,
+    ) = withContext(Dispatchers.IO) {
+        cache.writeConversation(channel, slot, generation, raw, position, live, fallbackToResume = fallbackToResume)
+    }
 
     override suspend fun saveResumeDisplay(
         channel: String, parent: String?, raw: String, position: ConversationViewport, generation: Long,

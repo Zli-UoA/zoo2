@@ -153,7 +153,7 @@ internal fun persistConversationViewport(
             else -> positionSlot
         }
         val live = diskSlot == null && resumedHistory == null && basePage?.loaded == true
-        val saved = platform.writeConversation(channelId, slot, epoch, null, position, live = live)
+        val saved = platform.writeConversation(channelId, slot, epoch, null, position, live = live, fallbackToResume = live)
         if (!saved && live) {
             val scope = when (positionSlot) {
                 ConversationSlot.Main -> PageScope.Main

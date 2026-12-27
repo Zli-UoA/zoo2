@@ -526,7 +526,7 @@ internal class DisplayCache(context: Context, private val account: ShareAccount)
     fun writeConversation(
         channel: String, slot: ConversationSlot, expected: Long, raw: String?,
         position: ConversationViewport?, live: Boolean = false, isCurrent: () -> Boolean = { true },
-        defaultAnchor: String? = null,
+        defaultAnchor: String? = null, fallbackToResume: Boolean = false,
     ): Boolean {
         val key = conversationKey(channel, slot)
         return runCatching {
@@ -547,7 +547,7 @@ internal class DisplayCache(context: Context, private val account: ShareAccount)
                         delete(resumeKey)
                         return@transaction true
                     }
-                    return@transaction saveViewport(resumeKey, position) == true
+                    return@transaction fallbackToResume && saveViewport(resumeKey, position) == true
                 }
                 val candidate = position ?: viewport(key) ?: defaultAnchor?.let { anchor ->
                     val base = (slot as? ConversationSlot.Resume)?.root?.let(ConversationSlot::Replies)

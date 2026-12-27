@@ -433,6 +433,9 @@ class DisplayDatabaseTest {
         assertTrue(cache.writeConversation("c", main, epoch, null, tail))
         assertEquals(oldPosition, cache.readBaseConversation("c", main)?.viewport)
 
+        val olderPosition = oldPosition.copy(offset = 24)
+        assertTrue(cache.writeConversation("c", main, epoch, null, olderPosition, live = true, fallbackToResume = true))
+        assertEquals(olderPosition, cache.readBaseConversation("c", main)?.viewport)
         assertTrue(cache.writeConversation("c", main, epoch, null, tail, live = true))
         cache.db.close(erase = false)
         val saved = assertNotNull(DisplayCache(context, user).readBaseConversation("c", main))
