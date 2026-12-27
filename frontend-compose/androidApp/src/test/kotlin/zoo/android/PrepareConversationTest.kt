@@ -58,10 +58,13 @@ class PrepareConversationTest {
 
     @Test fun theRestoredAnchorStaysWithItsBodyAndLaterUpdatesReuseTheOtherRow() = runTest {
         val position = ConversationViewport("first", 17, false)
-        val saved = ConversationRestore(SavedConversation("", position, ConversationSlot.Main, 1), listOf(first, second))
+        val initial = appearance.plain.prepare(listOf(first, second))
+        val saved = ConversationRestore(SavedConversation("", position, ConversationSlot.Main, 1),
+            listOf(first, second), prepared = initial)
         val pending = TimelineItem("pending", "me", "sending", "", delivery = EntryDelivery.Sending)
         val restored = prepare(batch(second, reply, first), saved = saved, pending = listOf(pending)).prepare(null)
         assertEquals(position, restored.window.viewport)
+        assertSame(initial.find(appearance.plain, first), restored.changed.first { it.first == first }.second)
         assertEquals(listOf("first", "second", "pending"), restored.entries.map { it.id })
         assertEquals("messages.new", restored.item("second")?.unreadDivider)
         assertNull(restored.confirmedTime("pending"))

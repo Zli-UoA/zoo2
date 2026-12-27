@@ -147,7 +147,8 @@ internal class PrepareConversation(
                     oldest == null || pageCovers(oldest, row.text("created_at"), row.text("id")))
         }
         val reusable = previous?.takeIf { it.appearance === appearance }
-        val prior = superseded?.takeIf { it.appearance === appearance }?.prepared ?: reusable?.prepared ?: parent
+        val restored = window.restore?.prepared?.takeIf { window.restore !== reusable?.window?.restore }
+        val prior = superseded?.takeIf { it.appearance === appearance }?.prepared ?: restored ?: reusable?.prepared ?: parent
         val prepared = appearance.plain.prepare(selected, prior)
         val changed = mutableListOf<Pair<Row, TimelineItem>>()
         val special = mutableMapOf<String, TimelineItem>()

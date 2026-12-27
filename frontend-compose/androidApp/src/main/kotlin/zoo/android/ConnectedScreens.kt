@@ -381,9 +381,36 @@ internal fun ConnectedScreens(
     var unreadPositioned by remember(session, messageTable, historyEntry.id) { mutableStateOf(false) }
     val currentThread = navigation.thread.takeUnless { channelDenied }
     val baseSlot = currentThread?.let(ConversationSlot::Replies) ?: ConversationSlot.Main
-    val mainSource = conversationRestore(platform, messageTable, channelId, ConversationSlot.Main, env.visible)
+    val viewingUnreadWindow = unreadVisit.id != null && navigation.thread == null
+    val canResume = focusMessage == null && focusRequest == null && unreadVisit.id == null
+    val confirmedChannels = if (messageTable != null) session.repo.channels.connectionRows.collectChannelState().value else null
+    val confirmedMembers = if (messageTable != null) session.repo.members.connectionRows.collectChannelState().value else null
+    val confirmedChannel = remember(confirmedChannels, channelId) { confirmedChannels?.find { it.text("id") == channelId } }
+    val joined = remember(confirmedMembers, channelId, session) {
+        confirmedMembers?.any { it.text("channel_id") == channelId && it.text("user_id") == session.config.userId } == true
+    }
+    val policy = confirmedChannel?.channelPolicy(session.config.userId, session.canAdminister, encrypted)
+    val canInteract = env.online && !viewingUnreadWindow && member && policy?.canParticipate(joined) == true
+    val canPost = canInteract && policy.allowsPosting
+
+    // 暗号ストアが変わったら（解錠、鍵の受信、鍵バックアップの取り込み）、表示中の行を復号し直す。
+    val encryption = platform.messageEncryption
+    val cryptoChanges by (encryption?.changes ?: remember { kotlinx.coroutines.flow.MutableStateFlow(0L) }).collectAsState()
+    val canTranslate = channelId != null && platform.messageTranslationEnabled && env.visible && env.online &&
+        !encrypted && translationAvailable(session, channelId)
+    val detector = rememberTranslationDetector(session, env.locale, platform.messageTranslationEnabled, deniedChannels, encrypted)
+    val localDay by rememberConversationDay(context)
+    val appearance = if (messageTable != null && channelId != null && batch != null) {
+        rememberConversationAppearance(session, platform, state, channelId, usersById,
+            mentionUsernames, localDay, env.locale, encrypted, cryptoChanges, canInteract,
+            channel != null && forwardChannelAvailable(channel, encrypted), canTranslate, detector)
+    } else null
+    val basePage = pageStates[currentThread?.let(PageScope::Replies) ?: PageScope.Main]
+    val initialMapper = appearance?.plain?.takeIf { canResume && basePage?.loaded != true }
+    val mainSource = conversationRestore(platform, messageTable, channelId, ConversationSlot.Main, env.visible,
+        mapper = initialMapper.takeIf { currentThread == null })
     val repliesSource = conversationRestore(platform, messageTable, channelId,
-        baseSlot.takeIf { it is ConversationSlot.Replies }, env.visible)
+        baseSlot.takeIf { it is ConversationSlot.Replies }, env.visible, mapper = initialMapper)
     val mainRestore by mainSource.collectChannelState()
     val repliesRestore by repliesSource.collectChannelState()
     val baseRestore = if (currentThread == null) mainRestore else repliesRestore
@@ -437,9 +464,6 @@ internal fun ConnectedScreens(
     LaunchedEffect(focusWindow?.scope) {
         (focusWindow?.scope as? PageScope.Replies)?.rootId?.let { navigation.thread = it }
     }
-    val viewingUnreadWindow = unreadVisit.id != null && navigation.thread == null
-    val basePage = pageStates[currentThread?.let(PageScope::Replies) ?: PageScope.Main]
-    val canResume = focusMessage == null && focusRequest == null && unreadVisit.id == null
     val focusIsInMain = focusWindow?.scope == PageScope.Main || (focusMessage != null && rows.any {
         it.text("id") == focusMessage && it.text("parent_id").isEmpty()
     })
@@ -470,29 +494,9 @@ internal fun ConnectedScreens(
     } ?: unreadWindow.takeIf { viewingUnreadWindow } ?: resumedHistory
     val historyFromDisk = viewingHistory != null && (viewingHistory === savedFocus || viewingHistory === savedUnread)
     val activeHistoryReader = if (viewingHistory === resumedHistory && resumedHistory != null) resume.reader else reader
-    val confirmedChannels = if (messageTable != null) session.repo.channels.connectionRows.collectChannelState().value else null
-    val confirmedMembers = if (messageTable != null) session.repo.members.connectionRows.collectChannelState().value else null
-    val confirmedChannel = remember(confirmedChannels, channelId) { confirmedChannels?.find { it.text("id") == channelId } }
-    val joined = remember(confirmedMembers, channelId, session) {
-        confirmedMembers?.any { it.text("channel_id") == channelId && it.text("user_id") == session.config.userId } == true
-    }
-    val policy = confirmedChannel?.channelPolicy(session.config.userId, session.canAdminister, encrypted)
-    val canInteract = env.online && !viewingUnreadWindow && member && policy?.canParticipate(joined) == true
-    val canPost = canInteract && policy.allowsPosting
-
-    // 暗号ストアが変わったら（解錠、鍵の受信、鍵バックアップの取り込み）、表示中の行を復号し直す。
-    val encryption = platform.messageEncryption
-    val cryptoChanges by (encryption?.changes ?: remember { kotlinx.coroutines.flow.MutableStateFlow(0L) }).collectAsState()
-    val canTranslate = channelId != null && platform.messageTranslationEnabled && env.visible && env.online &&
-        !encrypted && translationAvailable(session, channelId)
-    val detector = rememberTranslationDetector(session, env.locale, platform.messageTranslationEnabled, deniedChannels, encrypted)
-    val localDay by rememberConversationDay(context)
     val visitRead = visitReadPosition ?: currentReadPosition
     val parentHistory = focusWindow?.takeIf { it.scope == PageScope.Main } ?: mainResume.window
-    val conversation = if (messageTable != null && channelId != null && batch != null) {
-        val appearance = rememberConversationAppearance(session, platform, state, channelId, usersById,
-            mentionUsernames, localDay, env.locale, encrypted, cryptoChanges, canInteract,
-            channel != null && forwardChannelAvailable(channel, encrypted), canTranslate, detector)
+    val conversation = if (appearance != null && messageTable != null && channelId != null && batch != null) {
         val window = remember(currentThread, baseRestore, viewingHistory, parentHistory, unreadWindow,
             unreadVisit.id, showSavedBase, historyFromDisk, focusMessage, env.online, liveFocusCovered, cachedFocusCovered,
             focusRestore, unreadRestore) {

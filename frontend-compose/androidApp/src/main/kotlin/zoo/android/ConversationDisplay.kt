@@ -98,24 +98,34 @@ internal class ConversationRowMapper(
 
 internal class ConversationRestore(
     val saved: SavedConversation?, val rows: List<Row> = emptyList(), val history: MessageHistoryWindow? = null,
+    val prepared: PreparedConversation? = null,
 )
 
 private suspend fun AndroidPlatform.restoreConversation(
-    channel: String, slot: ConversationSlot,
+    channel: String, slot: ConversationSlot, mapper: ConversationRowMapper?,
 ): ConversationRestore {
     val saved = readConversation(channel, slot) ?: return ConversationRestore(null)
     return if (slot is ConversationSlot.Focus || slot is ConversationSlot.Unread) {
         ConversationRestore(saved, history = decodeDisplayHistory(saved.raw))
     } else {
         val rows = runCatching { decodeCachedMessagePage(saved.raw).first }.getOrDefault(emptyList())
-        ConversationRestore(saved, rows)
+        // Main での初回配置を待たず、読み出した範囲の通常の行だけを準備する。
+        val prepared = try {
+            mapper?.prepare(rows)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // 通常の変換に戻す。位置と、読み出せた行は残す。
+            null
+        }
+        ConversationRestore(saved, rows, prepared = prepared)
     }
 }
 
 @Composable
 internal fun conversationRestore(
     platform: AndroidPlatform, table: SyncedTable?, channel: String?, slot: ConversationSlot?,
-    visible: Boolean, protect: Boolean = true,
+    visible: Boolean, protect: Boolean = true, mapper: ConversationRowMapper? = null,
 ): StateFlow<ConversationRestore?> = key(platform, table, channel, slot) {
     val result = remember { MutableStateFlow<ConversationRestore?>(null) }
     LaunchedEffect(visible, protect) {
@@ -125,7 +135,7 @@ internal fun conversationRestore(
         withContext(Dispatchers.Default) {
             platform.observeConversationWindow(channel, slot, protect || slot !is ConversationSlot.Unread) {
                 if (!needsRestore) return@observeConversationWindow
-                val restored = platform.restoreConversation(channel, slot)
+                val restored = platform.restoreConversation(channel, slot, mapper)
                 withContext(Dispatchers.Main.immediate) {
                     if (platform.conversationRevision(channel) == revision) result.value = restored
                 }
