@@ -300,6 +300,29 @@ class ActivityPubComposerSampleTest {
     @Test
     fun longPostWithImeAtDefaultTextSize() = captureLongPostWithIme("360")
 
+    @Test
+    @Config(qualifiers = "ja-rJP-w320dp-h520dp-xhdpi")
+    fun compactWindowLeavesPhotoAndQuoteActionsReachableAboveTheKeyboard() {
+        val quote = TimelineItem("source", "はる", "引用元", "10:00")
+        val screen = AndroidScreen.NewPost(InputState("本文"), emptyList(), true,
+            visibility = "public", quoting = quote, attached = listOf(RecentPhoto("f", "案内.jpg", failed = true)))
+        ui.setContent { AndroidScreens(screen, false, true, language = "ja", dispatch = {}) { _, _ -> } }
+        ui.runOnIdle {
+            ViewCompat.dispatchApplyWindowInsets(ui.activity.findViewById(android.R.id.content),
+                WindowInsetsCompat.Builder().setInsets(WindowInsetsCompat.Type.ime(), Insets.of(0, 0, 0, 560))
+                    .setVisible(WindowInsetsCompat.Type.ime(), true).build())
+        }
+        ui.onNodeWithTag("post-attachments").assertHeightIsAtLeast(48.dp)
+        ui.onNodeWithContentDescription("引用元を外す").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText("写真を選択").performScrollTo().assertIsDisplayed()
+        for (label in listOf("案内.jpgのアップロードを再試行", "案内.jpgを添付から外す",
+            "案内.jpgの説明を編集", "案内.jpgをセンシティブに指定")) {
+            ui.onNodeWithContentDescription(label).performScrollTo().assertIsDisplayed().assertHasClickAction()
+        }
+        ui.onNodeWithTag("post-body").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText("投稿").assertIsDisplayed()
+    }
+
     @OptIn(ExperimentalComposeUiApi::class)
     private fun captureLongPostWithIme(size: String) {
         var photo by mutableStateOf(RecentPhoto("photo", "展示.jpg"))

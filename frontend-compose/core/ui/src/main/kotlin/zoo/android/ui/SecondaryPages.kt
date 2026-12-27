@@ -235,9 +235,9 @@ internal fun NewPostPage(
             val attachmentHeight = minOf(remaining, available * design.attachmentFraction).coerceAtLeast(minimum)
             // 本文1行と添付操作が同時に入らないときは、両方をスクロールでたどれるようにする。
             // 投稿ボタンと連携先はこの領域の外に固定する。
-            val overflow = if (hasPreview) (minimum - remaining).coerceAtLeast(0.dp) else 0.dp
-            val content = if (overflow > 0.dp) Modifier.verticalScroll(rememberScrollState()).height(maxHeight + overflow)
-                else Modifier.fillMaxHeight()
+            val compact = hasPreview && remaining < minimum
+            val content = if (compact) Modifier.verticalScroll(rememberScrollState()) else Modifier.fillMaxHeight()
+            val preview = if (compact) Modifier else Modifier.heightIn(max = attachmentHeight).verticalScroll(rememberScrollState())
             Column(content.fillMaxWidth().padding(start = design.inset, top = design.destinationGap, end = design.inset)) {
                 Column(Modifier.heightIn(max = destinationHeight).verticalScroll(rememberScrollState())) {
                     if (screen.federationPending) {
@@ -250,12 +250,11 @@ internal fun NewPostPage(
                         )
                     }
                 }
+                val editor = if (compact) Modifier.height(bodyLine + design.gap * 2 + destinationGap) else Modifier.weight(1f)
                 PostBodyEditor(screen, colors, value, change, focusRequester,
-                    Modifier.weight(1f).padding(top = destinationGap), onFocusChanged = { bodyFocused = it })
+                    editor.padding(top = destinationGap), onFocusChanged = { bodyFocused = it })
                 Column(
-                    Modifier.padding(top = attachmentGap)
-                        .heightIn(max = attachmentHeight).verticalScroll(rememberScrollState())
-                        .testTag("post-attachments"),
+                    Modifier.padding(top = attachmentGap).then(preview).testTag("post-attachments"),
                     verticalArrangement = Arrangement.spacedBy(design.gap),
                 ) {
                     screen.quoting?.let { entry ->
