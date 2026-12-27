@@ -2636,13 +2636,24 @@ class RepositoryTest {
                 }
             }
         }
-        val table = SyncedTable("messages", config, FakePlatform(), http, backgroundScope,
+        val savedReplies = CompletableDeferred<String>()
+        val platform = object : Platform by FakePlatform() {
+            override suspend fun saveReplyDisplay(
+                channel: String, root: String, raw: String, generation: Long, isCurrent: () -> Boolean,
+            ) {
+                if (isCurrent()) savedReplies.complete(raw)
+            }
+        }
+        val table = SyncedTable("messages", config, platform, http, backgroundScope,
             mapOf("channel_id" to "channel-a"), options, onDemand = true)
         try {
             runCurrent()
             val replies = PageScope.Replies("m001")
             assertTrue(table.loadOlder(replies))
             assertTrue(table.rows.value.any { it.text("id") == "m002" })
+            val raw = withContext(Dispatchers.Default) { withTimeout(5_000) { savedReplies.await() } }
+            val (stored, _) = decodeCachedMessagePage(raw)
+            assertEquals(listOf("m001", "m002"), stored.map { it.text("id") })
             invalidate.complete(Unit)
             withTimeout(1_000) { mainRequested.await() }
             assertFalse(table.pageStates.value[replies]?.loaded == true)

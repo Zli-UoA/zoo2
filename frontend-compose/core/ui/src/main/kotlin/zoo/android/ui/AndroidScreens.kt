@@ -2205,7 +2205,9 @@ fun ColumnScope.TimelineWithInput(
     var unreadBounds by remember(unreadKey) { mutableStateOf<Pair<Float, Float>?>(null) }
     val visibleUnreadRow = scroll.layoutInfo.visibleItemsInfo.any { it.key == unreadKey }
     val headerHeightPx = with(density) { headerOverlayHeight.toPx() }
-    val focusOffset = if (historicalWindow && !focusEnd) -headerHeightPx.roundToInt() else 0
+    val focusOffset = if (historicalWindow && !focusEnd) {
+        initialViewport?.takeIf { it.messageId == focusMessage }?.offset ?: -headerHeightPx.roundToInt()
+    } else 0
     val unreadDividerVisible = visibleUnreadRow && viewport?.let { (top, bottom) ->
         unreadBounds?.let { (dividerTop, dividerBottom) ->
             dividerTop >= top + headerHeightPx && dividerBottom <= bottom

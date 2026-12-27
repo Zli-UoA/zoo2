@@ -597,13 +597,59 @@ internal class AndroidPlatform(
     }
 
     suspend fun readConversation(channel: String, slot: ConversationSlot) = withContext(Dispatchers.IO) {
-        if (slot == ConversationSlot.Main || slot is ConversationSlot.Replies) cache.readBaseConversation(channel, slot)
-        else cache.readConversation(channel, slot)
+        when (slot) {
+            ConversationSlot.Main, is ConversationSlot.Replies -> cache.readBaseConversation(channel, slot)
+            is ConversationSlot.Focus -> cache.readFocusedConversation(channel, slot)
+            else -> cache.readConversation(channel, slot)
+        }
     }
 
     suspend fun writeConversation(
         channel: String, slot: ConversationSlot, generation: Long, raw: String?, position: ConversationViewport?, live: Boolean = false,
     ) = withContext(Dispatchers.IO) { cache.writeConversation(channel, slot, generation, raw, position, live) }
+
+    override suspend fun saveResumeDisplay(
+        channel: String, parent: String?, raw: String, position: ConversationViewport, generation: Long,
+        isCurrent: () -> Boolean,
+    ) {
+        withContext(Dispatchers.IO) {
+            cache.writeConversation(channel, ConversationSlot.Resume(parent), generation, raw, position, isCurrent = isCurrent)
+        }
+    }
+
+    override suspend fun saveReplyDisplay(
+        channel: String, root: String, raw: String, generation: Long, isCurrent: () -> Boolean,
+    ) {
+        withContext(Dispatchers.IO) {
+            cache.saveAcceptedReplies(channel, root, raw, generation, isCurrent)
+        }
+    }
+
+    override suspend fun saveHistoryDisplay(
+        channel: String, window: MessageHistoryWindow, root: Row?, resume: Boolean, generation: Long,
+        isCurrent: () -> Boolean,
+    ) {
+        val target = window.targetId ?: return
+        val parent = (window.scope as? PageScope.Replies)?.rootId
+        val slot = when {
+            window.isUnread -> ConversationSlot.Unread(window.cursor)
+            resume -> ConversationSlot.Resume(parent)
+            else -> ConversationSlot.Focus(target)
+        }
+        val raw = withContext(Dispatchers.Default) {
+            when {
+                !resume -> window.encodeDisplayHistory(threadRoot = root)
+                root != null && parent != null ->
+                    encodeDisplayReplies(listOf(root) + window.rows, parent, window.displayPage, target)
+                parent == null -> encodeDisplayMain(window.rows, window.displayPage, ConversationViewport(target, 0, false))
+                else -> null
+            }
+        } ?: return
+        withContext(Dispatchers.IO) {
+            cache.writeConversation(channel, slot, generation, raw, null, isCurrent = isCurrent,
+                defaultAnchor = target.takeIf { resume })
+        }
+    }
 
     suspend fun discardSavedMessage(channel: String, id: String, generation: Long) =
         withContext(Dispatchers.IO) { cache.discardMessage(channel, id, generation) }

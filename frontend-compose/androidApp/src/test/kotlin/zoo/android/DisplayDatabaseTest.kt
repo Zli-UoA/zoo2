@@ -290,6 +290,68 @@ class DisplayDatabaseTest {
         assertNull(offline.focusedConversation(channel, "r2", "general", emptyMap(), "en", this) { it })
     }
 
+    @Test fun replyIdAloneRestoresAnOlderPageAndItsViewportAcrossDatabaseReopen() = runBlocking {
+        val trace = mutableListOf<String>()
+        DisplayDatabase.open(context, user) { sql, args -> trace += traceSql(sql, args) }
+        val cache = DisplayCache(context, user)
+        val channel = obj("id" to "c", "channel_name" to "general", "is_dm" to false, "encrypted" to false)
+        cache.write(rooms, "[$channel]")
+        val root = obj("id" to "root", "channel_id" to "c", "created_at" to "000", "content" to "Parent")
+        val replies = (1..100).map { index ->
+            obj("id" to "r$index", "parent_id" to "root", "channel_id" to "c",
+                "created_at" to index.toString().padStart(3, '0'), "content" to "Reply $index")
+        }
+        val epoch = cache.db.transaction { generation("c") }!!
+        val bothPages = assertNotNull(zoo.encodeAcceptedReplies(listOf(root) + replies,
+            "root", PageState(true, oldest = "001" to "r1")))
+        assertTrue(cache.saveAcceptedReplies("c", "root", bothPages, epoch) { true })
+        val position = ConversationViewport("r19", 27, false)
+        assertTrue(cache.writeConversation("c", ConversationSlot.Replies("root"), epoch, null, position))
+        val firstPage = assertNotNull(zoo.encodeAcceptedReplies(listOf(root) + replies.takeLast(50),
+            "root", PageState(true, hasOlder = true, oldest = "051" to "r51")))
+        val beforeRollback = trace.size
+        var current = true
+        assertFalse(cache.saveAcceptedReplies("c", "root", firstPage.replace("Reply 100", "Superseded"), epoch) {
+            current.also { current = false }
+        })
+        val afterRollback = assertNotNull(cache.readBaseConversation("c", ConversationSlot.Replies("root")))
+        assertFalse("Superseded" in afterRollback.raw)
+        trace.subList(beforeRollback, trace.size).clear()
+        trace += "-- refresh"
+        assertTrue(cache.saveAcceptedReplies("c", "root", firstPage, epoch) { true })
+        trace += "-- refreshed"
+        assertFalse(cache.saveAcceptedReplies("c", "root", """{"rows":[$root],"has_older":false}""", epoch) { true })
+        cache.db.close(erase = false)
+
+        DisplayDatabase.open(context, user) { sql, args -> trace += traceSql(sql, args) }
+        val reopened = DisplayCache(context, user)
+        val base = assertNotNull(reopened.readBaseConversation("c", ConversationSlot.Replies("root")))
+        assertEquals(101, decodeCachedMessagePage(base.raw).first.size)
+        assertEquals(position, base.viewport)
+        assertNull(reopened.readConversation("c", ConversationSlot.Focus("r19")))
+        trace += "-- lookup"
+        assertNotNull(reopened.readFocusedConversation("c", ConversationSlot.Focus("r19")))
+        trace += "-- missing"
+        assertNull(reopened.readFocusedConversation("c", ConversationSlot.Focus("missing")))
+        trace += "-- end"
+        java.io.File("build/display-reply-lookup.sql").writeText(trace.joinToString("\n"))
+        val screen = assertIs<zoo.android.ui.AndroidScreen.Thread>(
+            AndroidChannelCache(context, user).openConversation(channel, "general", emptyMap(), "en",
+                null, "r19", null, this) { it })
+        assertEquals("Parent", screen.root.body)
+        assertTrue(screen.replies.any { it.body == "Reply 19" })
+        assertEquals("r19", screen.focusMessage)
+        assertEquals(position, screen.initialViewport)
+        assertNull(reopened.readFocusedConversation("other", ConversationSlot.Focus("r19")))
+        assertNull(DisplayCache(context, user.copy(userId = "other"))
+            .readFocusedConversation("c", ConversationSlot.Focus("r19")))
+        reopened.discardMessage("c", "r19", epoch)
+        assertNull(reopened.readFocusedConversation("c", ConversationSlot.Focus("r19")))
+        reopened.revoke(setOf("c"))
+        assertFalse(reopened.saveAcceptedReplies("c", "root", bothPages, epoch) { true })
+        assertNull(reopened.readFocusedConversation("c", ConversationSlot.Focus("r20")))
+    }
+
     @Test fun authoritativeMainReplacesRowsEvenWhenTheSavedAnchorIsGone() {
         val cache = DisplayCache(context, user)
         cache.write(rooms, """[{"id":"c","channel_name":"general","is_dm":false,"encrypted":false}]""")

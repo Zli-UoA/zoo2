@@ -281,7 +281,7 @@ internal class AndroidChannelCache(private val context: Context, private val acc
         channel: Row, target: String, title: String, users: Map<String, Row>,
         locale: String, viewportScope: CoroutineScope, translate: (String) -> String,
     ): AndroidScreen? {
-        val saved = cache.readConversation(channel.text("id"), ConversationSlot.Focus(target)) ?: return null
+        val saved = cache.readFocusedConversation(channel.text("id"), ConversationSlot.Focus(target)) ?: return null
         val window = decodeDisplayHistory(saved.raw) ?: return null
         val focus = target.takeIf { window.rows.any { row -> row.text("id") == target } } ?: return null
         val rememberViewport = saveViewport(channel.text("id"), saved, viewportScope)
@@ -304,6 +304,7 @@ internal class AndroidChannelCache(private val context: Context, private val acc
                 AndroidScreen.Thread(title, root, conversationEntries(window.rows, channel, users, locale, translate),
                     InputState(), focusMessage = focus, historicalWindow = true,
                     lockedTitle = channel.isDmChannel() && isEncrypted(channel),
+                    initialViewport = saved.viewport,
                     onViewport = rememberViewport)
             }
         }

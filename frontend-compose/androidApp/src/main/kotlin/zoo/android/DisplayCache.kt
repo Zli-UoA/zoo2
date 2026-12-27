@@ -425,7 +425,8 @@ internal class DisplayCache(context: Context, private val account: ShareAccount)
                     val (rows, _) = decodeCachedMessagePage(window.json)
                     if (parent == null) rows.isNotEmpty() && rows.size <= MESSAGE_PAGE_SIZE &&
                         rows.all { it.text("parent_id").isEmpty() && !it.present("deleted_at") }
-                    else rows.size <= MESSAGE_PAGE_SIZE + 1 && rows.firstOrNull()?.text("id") == parent &&
+                    else rows.size <= (if (slot is ConversationSlot.Replies) MESSAGE_PAGE_SIZE * 2 else MESSAGE_PAGE_SIZE) + 1 &&
+                        rows.firstOrNull()?.text("id") == parent &&
                         rows.first().text("parent_id").isEmpty() && !rows.first().present("deleted_at") &&
                         rows.drop(1).all { it.text("parent_id") == parent && !it.present("deleted_at") }
                 }
@@ -449,26 +450,88 @@ internal class DisplayCache(context: Context, private val account: ShareAccount)
         // Main still imports the existing per-channel v3 snapshot on first use.
         if (slot == ConversationSlot.Main) return@runCatching readStored(key, channel)
         db.transaction {
-            if (blocked(channel)) return@transaction null
-            val raw = read(key) ?: return@transaction null
-            val checked = conversationWindow(channel, slot, key, raw, key in viewing)
-            if (checked == null || blockedTargets(checked.targets).isNotEmpty()) {
-                delete(key)
-                return@transaction null
-            }
-            if (checked.json != raw) put(checked)
-            SavedConversation(checked.json, viewport(key), slot, generation(channel))
+            if (blocked(channel)) null else readConversationWindow(channel, slot, key)
         }
     }.getOrNull()
 
+    private fun DisplayDatabase.Tx.readConversationWindow(
+        channel: String, slot: ConversationSlot, key: String,
+    ): SavedConversation? {
+        val raw = read(key) ?: return null
+        val checked = conversationWindow(channel, slot, key, raw, key in viewing)
+        if (checked == null || blockedTargets(checked.targets).isNotEmpty()) {
+            delete(key)
+            return null
+        }
+        if (checked.json != raw) put(checked)
+        return SavedConversation(checked.json, viewport(key), slot, generation(channel))
+    }
+
+    fun readFocusedConversation(channel: String, focus: ConversationSlot.Focus): SavedConversation? = runCatching {
+        db.transaction {
+            if (blocked(channel)) return@transaction null
+            readConversationWindow(channel, focus, conversationKey(channel, focus))?.let { return@transaction it }
+            val prefix = conversationKey(channel, ConversationSlot.Replies(""))
+            val key = replyWindowContaining(focus.target, prefix) ?: return@transaction null
+            val slot = ConversationSlot.Replies(key.removePrefix(prefix))
+            if (slot.root.isEmpty() || slot.root == focus.target) return@transaction null
+            val saved = readConversationWindow(channel, slot, key) ?: return@transaction null
+            val raw = focusFromCachedReplies(saved.raw, slot.root, focus.target) ?: return@transaction null
+            val position = saved.viewport?.takeIf { it.messageId == focus.target }
+            saved.copy(raw = raw, viewport = position)
+        }
+    }.getOrNull()
+
+    fun saveAcceptedReplies(
+        channel: String, root: String, raw: String, expected: Long, isCurrent: () -> Boolean,
+    ): Boolean = runCatching {
+        db.transaction(isCurrent) {
+            if (!isCurrent() || blocked(channel) || generation(channel) != expected) return@transaction false
+            val slot = ConversationSlot.Replies(root)
+            val key = conversationKey(channel, slot)
+            val position = viewport(key)
+            val (fresh, page) = decodeCachedMessagePage(raw)
+            if (page == null || fresh.size < 2) return@transaction false
+            val previous = read(key)
+            val old = previous?.let(::decodeCachedMessagePage)?.first.orEmpty()
+            val oldest = page.oldest
+            val freshIds = fresh.mapTo(mutableSetOf()) { it.text("id") }
+            val retainOlder = oldest != null && page.hasOlder && old.drop(1).any { it.text("id") in freshIds }
+            val older = if (!retainOlder) emptyList() else old.drop(1).filter {
+                !pageCovers(oldest, it.text("created_at"), it.text("id"))
+            }
+            val body = if (older.isEmpty()) raw else encodeAcceptedReplies(fresh + older, root,
+                page.copy(oldest = older.last().let { it.text("created_at") to it.text("id") })) ?: raw
+            val window = conversationWindow(channel, slot, key, body, key in viewing, position)
+                ?: return@transaction false
+            if (window.members.size < 2 || blockedTargets(window.targets).isNotEmpty()) return@transaction false
+
+            if (position?.messageId != null && window.anchor == null && retainOlder &&
+                old.any { it.text("id") == position.messageId }
+            ) {
+                val resume = ConversationSlot.Resume(root)
+                val resumeKey = conversationKey(channel, resume)
+                val oldPage = decodeCachedMessagePage(requireNotNull(previous)).second
+                val bodyAtPosition = oldPage?.let { encodeDisplayReplies(old, root, it, position.messageId) }
+                val resumeWindow = bodyAtPosition?.let {
+                    conversationWindow(channel, resume, resumeKey, it, resumeKey in viewing, position)
+                }
+                if (resumeWindow != null && blockedTargets(resumeWindow.targets).isEmpty()) put(resumeWindow)
+            }
+            put(window)
+            true
+        } == true
+    }.getOrDefault(false)
+
     fun writeConversation(
         channel: String, slot: ConversationSlot, expected: Long, raw: String?,
-        position: ConversationViewport?, live: Boolean = false,
+        position: ConversationViewport?, live: Boolean = false, isCurrent: () -> Boolean = { true },
+        defaultAnchor: String? = null,
     ): Boolean {
         val key = conversationKey(channel, slot)
         return runCatching {
-            db.transaction {
-                if (blocked(channel) || generation(channel) != expected) return@transaction false
+            db.transaction(isCurrent) {
+                if (!isCurrent() || blocked(channel) || generation(channel) != expected) return@transaction false
                 val resume = when (slot) {
                     ConversationSlot.Main -> ConversationSlot.Resume(null)
                     is ConversationSlot.Replies -> ConversationSlot.Resume(slot.root)
@@ -478,10 +541,20 @@ internal class DisplayCache(context: Context, private val account: ShareAccount)
                     val savedPosition = position?.let {
                         saveViewport(key, it, clearMissing = slot is ConversationSlot.Focus || slot is ConversationSlot.Replies)
                     }
-                    if (live && savedPosition == true && resume != null) delete(conversationKey(channel, resume))
-                    return@transaction savedPosition != null
+                    if (!live || resume == null || position == null) return@transaction savedPosition == true
+                    val resumeKey = conversationKey(channel, resume)
+                    if (savedPosition == true) {
+                        delete(resumeKey)
+                        return@transaction true
+                    }
+                    return@transaction saveViewport(resumeKey, position) == true
                 }
-                val candidate = position ?: viewport(key)
+                val candidate = position ?: viewport(key) ?: defaultAnchor?.let { anchor ->
+                    val base = (slot as? ConversationSlot.Resume)?.root?.let(ConversationSlot::Replies)
+                        ?: ConversationSlot.Main
+                    viewport(conversationKey(channel, base))?.takeIf { it.messageId == anchor }
+                        ?: ConversationViewport(anchor, 0, false)
+                }
                 val window = conversationWindow(channel, slot, key, raw, key in viewing, candidate)
                 if (window == null || blockedTargets(window.targets).isNotEmpty()) {
                     delete(key)

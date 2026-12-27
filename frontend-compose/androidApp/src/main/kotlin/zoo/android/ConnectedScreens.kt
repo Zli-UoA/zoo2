@@ -763,7 +763,7 @@ internal fun ConnectedScreens(
         mutableStateOf<ConversationViewport?>(null)
     }
     val initialViewport = when (positionSlot) {
-        is ConversationSlot.Focus -> null
+        is ConversationSlot.Focus -> focusRestore?.saved?.viewport.takeIf { historyFromDisk }
         is ConversationSlot.Unread -> unreadRestore?.saved?.viewport
         else -> {
             val saved = baseRestore?.saved?.viewport.takeIf {
@@ -774,8 +774,9 @@ internal fun ConnectedScreens(
         }
     }
     val saveViewport = persistConversationViewport(platform, messageTable, channelId, positionSlot,
-        initialViewport, viewingHistory, resumedHistory, liveHistory, basePage, generation,
-        baseRestore, showSavedBase, historyFromDisk, viewingUnreadWindow, env.visible)
+        resumedHistory, basePage, generation, baseRestore,
+        if (!historyFromDisk) null else if (viewingUnreadWindow) unreadRestore else focusRestore,
+        showSavedBase, env.visible)
     val rememberViewport: (ConversationViewport) -> Unit = { position ->
         if (!showSavedBase || !showThreadLinkReplies) {
             if (showSavedBase) lastCachedViewport = position

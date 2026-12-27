@@ -68,7 +68,7 @@ internal fun resumeConversation(
     showCachedBodyBeforeSync: Boolean = false,
 ): ResumedConversation {
     val root = (baseSlot as? ConversationSlot.Replies)?.root
-    val restoreReader = remember(messageTable, baseSlot) { SyncedTable.HistoryReader() }
+    val restoreReader = remember(messageTable, baseSlot) { SyncedTable.HistoryReader(restoresViewport = true) }
     DisposableEffect(messageTable, restoreReader) {
         val detach = messageTable?.attachHistory(restoreReader)
         onDispose { detach?.invoke() }
@@ -136,76 +136,31 @@ internal fun restoreCachedViewport(
 @Composable
 internal fun persistConversationViewport(
     platform: AndroidPlatform, messageTable: SyncedTable?, channelId: String?, positionSlot: ConversationSlot,
-    initialViewport: ConversationViewport?, viewingHistory: MessageHistoryWindow?, resumedHistory: MessageHistoryWindow?,
-    liveHistory: MessageHistoryWindow?, basePage: PageState?, generation: Int, restore: ConversationRestore?,
-    showSavedBase: Boolean, historyFromDisk: Boolean, viewingUnreadWindow: Boolean, visible: Boolean,
+    resumedHistory: MessageHistoryWindow?, basePage: PageState?, generation: Int, restore: ConversationRestore?,
+    savedHistory: ConversationRestore?, showSavedBase: Boolean, visible: Boolean,
 ): (ConversationViewport) -> Unit {
-    var viewport by remember(messageTable, positionSlot) { mutableStateOf<ConversationViewport?>(null) }
-    val lastBody = remember(messageTable, positionSlot, generation) { mutableMapOf<ConversationSlot, String>() }
-    val replicated = messageTable?.replicatedRows?.collectChannelState()?.value.orEmpty()
-    LaunchedEffect(messageTable, positionSlot, viewingHistory, viewport, basePage, replicated, generation, visible,
-        restore, showSavedBase, historyFromDisk, initialViewport) {
+    var viewport by remember(messageTable, positionSlot, savedHistory?.saved?.slot) {
+        mutableStateOf<ConversationViewport?>(null)
+    }
+    LaunchedEffect(messageTable, positionSlot, resumedHistory, viewport, basePage, generation, visible,
+        restore, savedHistory, showSavedBase) {
+        val position = viewport ?: return@LaunchedEffect
         if (!visible || channelId == null || messageTable == null || restore == null) return@LaunchedEffect
         val epoch = messageTable.displayCacheGeneration(generation) ?: return@LaunchedEffect
-        val position = viewport ?: initialViewport
-        val deepMain = positionSlot == ConversationSlot.Main && basePage?.loaded == true &&
-            withContext(Dispatchers.Default) { mainViewportOutsideLatest(replicated, position) }
-        val slot = if (deepMain || resumedHistory != null &&
-            positionSlot !is ConversationSlot.Focus && positionSlot !is ConversationSlot.Unread)
-            ConversationSlot.Resume((positionSlot as? ConversationSlot.Replies)?.root) else positionSlot
-        if (historyFromDisk || showSavedBase) {
-            val cachedSlot = if (showSavedBase) restore.saved?.slot ?: positionSlot else positionSlot
-            if (viewport != null) platform.writeConversation(channelId, cachedSlot, epoch, null, position)
-            return@LaunchedEffect
+        val diskSlot = savedHistory?.saved?.slot ?: restore.saved?.slot.takeIf { showSavedBase }
+        val slot = diskSlot ?: when {
+            resumedHistory != null -> ConversationSlot.Resume((positionSlot as? ConversationSlot.Replies)?.root)
+            else -> positionSlot
         }
-        val body = withContext(Dispatchers.Default) {
-            when {
-                positionSlot is ConversationSlot.Focus -> viewingHistory?.let { window ->
-                    val rootId = (window.scope as? PageScope.Replies)?.rootId
-                    window.encodeDisplayHistory(threadRoot = replicated.firstOrNull { it.text("id") == rootId })
-                }
-                positionSlot is ConversationSlot.Unread -> viewingHistory?.encodeDisplayHistory(position?.messageId)
-                positionSlot is ConversationSlot.Replies && resumedHistory != null ->
-                    encodeDisplayReplies(replicated.filter { it.text("id") == positionSlot.root } + resumedHistory.rows,
-                        positionSlot.root, resumedHistory.displayPage, position?.messageId)
-                positionSlot is ConversationSlot.Replies && basePage?.loaded == true ->
-                    encodeDisplayReplies(replicated, positionSlot.root, basePage, position?.messageId, followTail = position?.followTail == true)
-                positionSlot == ConversationSlot.Main && resumedHistory != null && position != null ->
-                    encodeDisplayMain(resumedHistory.rows, resumedHistory.displayPage, position)
-                positionSlot == ConversationSlot.Main && basePage?.loaded == true && position != null ->
-                    encodeDisplayMain(replicated, basePage, if (deepMain) position else position.copy(messageId = null))
+        val live = diskSlot == null && resumedHistory == null && basePage?.loaded == true
+        val saved = platform.writeConversation(channelId, slot, epoch, null, position, live = live)
+        if (!saved && live) {
+            val scope = when (positionSlot) {
+                ConversationSlot.Main -> PageScope.Main
+                is ConversationSlot.Replies -> PageScope.Replies(positionSlot.root)
                 else -> null
             }
-        }
-        val changedBody = body?.takeUnless { it == lastBody[slot] }
-        if (changedBody != null || viewport != null) {
-            val saved = platform.writeConversation(channelId, slot, epoch, changedBody, position, live = body != null)
-            if (saved && changedBody != null) {
-                lastBody[slot] = changedBody
-                if (slot is ConversationSlot.Resume) lastBody.remove(positionSlot)
-            } else if (!saved) {
-                lastBody.remove(slot)
-            }
-        }
-    }
-    val focusedRoot = (viewingHistory?.scope as? PageScope.Replies)?.rootId.takeIf {
-        positionSlot is ConversationSlot.Focus
-    }
-    LaunchedEffect(messageTable, channelId, focusedRoot, basePage, replicated, generation, visible, historyFromDisk) {
-        if (!visible || channelId == null || focusedRoot == null || basePage?.loaded != true ||
-            viewingHistory == null || historyFromDisk
-        ) return@LaunchedEffect
-        // The focused reply range can be reopened offline with its parent after a cold start.
-        val epoch = messageTable?.displayCacheGeneration(generation) ?: return@LaunchedEffect
-        val body = withContext(Dispatchers.Default) { encodeDisplayReplies(replicated, focusedRoot, basePage, null) }
-        if (body != null) platform.writeConversation(channelId, ConversationSlot.Replies(focusedRoot), epoch, body, null)
-    }
-    LaunchedEffect(messageTable, liveHistory, viewingUnreadWindow, generation, visible) {
-        val window = liveHistory ?: return@LaunchedEffect
-        if (visible && window.isUnread && !viewingUnreadWindow && channelId != null) {
-            val epoch = messageTable?.displayCacheGeneration(generation) ?: return@LaunchedEffect
-            platform.writeConversation(channelId, ConversationSlot.Unread(window.cursor), epoch,
-                window.encodeDisplayHistory(), null)
+            if (scope != null) messageTable.retainOlderViewport(scope, position, basePage)
         }
     }
     return { viewport = it }
@@ -303,7 +258,7 @@ internal fun VerifyFocusedConversation(
                 suspend fun discardFocus() {
                     if (savedHistory != null && focusSlot != null && channelId != null) {
                         table.displayCacheGeneration(generation)?.let { epoch ->
-                            platform.discardConversation(channelId, focusSlot, epoch)
+                            platform.discardSavedMessage(channelId, target, epoch)
                         }
                     }
                     failed()

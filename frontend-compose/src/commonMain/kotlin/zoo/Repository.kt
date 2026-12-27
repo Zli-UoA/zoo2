@@ -299,6 +299,18 @@ fun decodeDisplayHistory(raw: String): MessageHistoryWindow? = runCatching {
     )
 }.getOrNull()
 
+/** Use an already confirmed replies page until the focused range can be checked online. */
+fun focusFromCachedReplies(raw: String, parentId: String, targetId: String): String? {
+    val (saved, page) = decodeCachedMessagePage(raw)
+    val root = saved.firstOrNull()?.takeIf { it.text("id") == parentId } ?: return null
+    val rows = saved.drop(1).sortedWith(compareBy({ it.text("created_at") }, { it.text("id") }))
+    val target = rows.firstOrNull { it.text("id") == targetId } ?: return null
+    val anchor = target.text("created_at") to targetId
+    val older = page?.oldest?.takeIf { page.hasOlder }
+    return MessageHistoryWindow(null, PageScope.Replies(parentId), anchor, null, older, null,
+        rows.associateBy { it.text("id") }).encodeDisplayHistory(threadRoot = root)
+}
+
 private fun applyHistoryChanges(records: Map<String, Row>, batch: JsonArray): Map<String, Row> {
     var amended: MutableMap<String, Row>? = null
     for (message in batch) {
@@ -453,15 +465,26 @@ fun encodeDisplayMain(rows: List<Row>, page: PageState, viewport: ConversationVi
 fun encodeDisplayReplies(
     rows: List<Row>, rootId: String, page: PageState, viewportId: String?, followTail: Boolean = false,
 ): String? {
+    return encodeReplyWindow(rows, rootId, page, viewportId, followTail, MESSAGE_PAGE_SIZE)
+}
+
+/** Keep at most two adjacent pages from the verified replies range. */
+fun encodeAcceptedReplies(rows: List<Row>, rootId: String, page: PageState): String? =
+    encodeReplyWindow(rows, rootId, page, null, true, MESSAGE_PAGE_SIZE * 2)
+        ?.takeIf { decodeCachedMessagePage(it).first.size > 1 }
+
+private fun encodeReplyWindow(
+    rows: List<Row>, rootId: String, page: PageState, viewportId: String?, followTail: Boolean, limit: Int,
+): String? {
     val root = rows.firstOrNull { it.text("id") == rootId && it.text("parent_id").isEmpty() } ?: return null
     if (root.present("deleted_at")) return null
     val ordered = rows.filter { it.text("parent_id") == rootId && !it.present("deleted_at") &&
         pageCovers(page.oldest, it.text("created_at"), it.text("id")) }.sortedWith(::compareNewestFirst)
     // Replies open at their root. Keep the older edge when there is no viewport yet.
     val anchor = ordered.indexOfFirst { it.text("id") == viewportId }
-    val start = if (followTail) 0 else if (anchor < 0) (ordered.size - MESSAGE_PAGE_SIZE).coerceAtLeast(0)
-        else (anchor - MESSAGE_PAGE_SIZE / 2).coerceIn(0, (ordered.size - MESSAGE_PAGE_SIZE).coerceAtLeast(0))
-    val retained = ordered.drop(start).take(MESSAGE_PAGE_SIZE)
+    val start = if (followTail) 0 else if (anchor < 0) (ordered.size - limit).coerceAtLeast(0)
+        else (anchor - limit / 2).coerceIn(0, (ordered.size - limit).coerceAtLeast(0))
+    val retained = ordered.drop(start).take(limit)
     val oldest = retained.lastOrNull()?.let { it.text("created_at") to it.text("id") } ?: page.oldest
     return CachedFeed(listOf(root) + retained, page.copy(
         hasOlder = page.hasOlder || start + retained.size < ordered.size, oldest = oldest,
@@ -594,6 +617,7 @@ class SyncedTable(
     private var streamReady = CompletableDeferred<ShapeStream>()
     private var acceptNow: () -> Unit = {}
     private var saveMainCache: () -> Unit = {}
+    private var saveRepliesCache: (Set<String>) -> Unit = {}
 
     private var stream: ShapeStream? = null
     private var refreshJob: Job? = null
@@ -603,7 +627,7 @@ class SyncedTable(
     private val legacyCacheKeys =
         listOf(name, "attachments", "message_reactions").map { shapeCacheKey(config, it, params) }
     // Pages belong to a reader. All readers still receive changes from this table's single subscription.
-    class HistoryReader {
+    class HistoryReader(val restoresViewport: Boolean = false) {
         internal val history = MutableStateFlow<MessageHistoryWindow?>(null)
         val window = history.asStateFlow()
     }
@@ -639,6 +663,22 @@ class SyncedTable(
 
     fun displayCacheGeneration(syncGeneration: Int): Long? =
         cacheAccessGeneration?.takeIf { persist && synchronize && syncGeneration == refetchEpoch && tableScope.isActive }
+
+    suspend fun retainOlderViewport(scope: PageScope, position: ConversationViewport, page: PageState) {
+        val epoch = refetchEpoch
+        val access = displayCacheGeneration(epoch) ?: return
+        val id = position.messageId ?: return
+        val parent = (scope as? PageScope.Replies)?.rootId
+        val raw = withContext(Dispatchers.Default) {
+            val rows = serverRows.value
+            if (parent == null) {
+                if (mainViewportOutsideLatest(rows, position)) encodeDisplayMain(rows, page, position) else null
+            } else encodeDisplayReplies(rows, parent, page, id)
+        } ?: return
+        platform.saveResumeDisplay(params.getValue("channel_id"), parent, raw, position, access) {
+            displayCacheGeneration(epoch) == access && pages.value[scope] == page
+        }
+    }
 
     private val historyPage = Mutex()
 
@@ -735,6 +775,8 @@ class SyncedTable(
                 accepting.value = true
                 acceptNow()
                 saveMainCache()
+            } else if (scope is PageScope.Replies) {
+                saveRepliesCache(setOf(scope.rootId))
             }
             return true
         } catch (e: CancellationException) {
@@ -861,6 +903,20 @@ class SyncedTable(
         }
     }
 
+    private fun persistHistory(reader: HistoryReader, window: MessageHistoryWindow) {
+        val epoch = refetchEpoch
+        val access = displayCacheGeneration(epoch) ?: return
+        val channel = params.getValue("channel_id")
+        tableScope.launch {
+            val parent = (window.scope as? PageScope.Replies)?.rootId
+            val root = parent?.let { id -> serverRows.value.firstOrNull { it.text("id") == id && !it.present("deleted_at") } }
+            if (parent != null && root == null) return@launch
+            platform.saveHistoryDisplay(channel, window, root, reader.restoresViewport, access) {
+                displayCacheGeneration(epoch) == access && reader.history.value === window
+            }
+        }
+    }
+
     private suspend fun openHistory(
         target: Row,
         scope: PageScope,
@@ -898,6 +954,7 @@ class SyncedTable(
             }
             if (window.targetId == null || window.rows.none { it.text("id") == required }) return null
             reader.history.value = window
+            reader.history.value?.let { persistHistory(reader, it) }
             // StateFlow can retain the previous equal window. Paging checks its anchor by identity.
             return reader.history.value
         } finally {
@@ -926,6 +983,7 @@ class SyncedTable(
                     snapshots = page.snapshots + current.snapshots,
                 )
             }
+            reader.history.value?.let { persistHistory(reader, it) }
         } finally {
             historyPage.unlock()
         }
@@ -1078,6 +1136,36 @@ class SyncedTable(
                     snapshots.trySend(cacheFeed(serverRows.value, page))
                 }
             }
+            val repliesToSave = MutableStateFlow(emptySet<String>())
+            val replyWrites = Channel<Unit>(Channel.CONFLATED)
+            saveRepliesCache = { roots ->
+                if (onDemand && persist && roots.isNotEmpty()) {
+                    repliesToSave.update { it + roots }
+                    replyWrites.trySend(Unit)
+                }
+            }
+            launch {
+                for (ignored in replyWrites) {
+                    val roots = repliesToSave.getAndUpdate { emptySet() }
+                    val currentEpoch = refetchEpoch
+                    val access = displayCacheGeneration(currentEpoch) ?: continue
+                    val confirmed = pages.value
+                    val byRoot = withContext(Dispatchers.Default) {
+                        materialized.currentRows.asSequence().mapNotNull { row ->
+                            val root = row.text("parent_id").ifEmpty { row.text("id") }
+                            if (root in roots) root to row else null
+                        }.groupBy({ it.first }, { it.second })
+                    }
+                    for ((root, rows) in byRoot) {
+                        val scope = PageScope.Replies(root)
+                        val page = confirmed[scope]?.takeIf { it.loaded } ?: continue
+                        val raw = withContext(Dispatchers.Default) { encodeAcceptedReplies(rows, root, page) } ?: continue
+                        platform.saveReplyDisplay(params.getValue("channel_id"), root, raw, access) {
+                            displayCacheGeneration(currentEpoch) == access && pages.value[scope] == page
+                        }
+                    }
+                }
+            }
             fun acceptSnapshot(rows: List<Row>) {
                 if (onDemand) cachedPage.value = null
                 serverRows.value = rows
@@ -1158,9 +1246,24 @@ class SyncedTable(
                                     }
                                     if (deletes.isNotEmpty()) pendingDeletes.update { it + deletes }
                                 }
-                                readers.value.forEach { reader -> reader.history.update { it?.applyChanges(batch) } }
+                                val changedRoots = batch.mapNotNullTo(mutableSetOf()) { entry ->
+                                    val row = entry.jsonObject["value"] as? JsonObject ?: return@mapNotNullTo null
+                                    row.text("parent_id").ifEmpty { row.text("id") }.takeIf(String::isNotEmpty)
+                                }
+                                if (accepting.value) acceptSnapshot(materialized.currentRows)
+                                saveRepliesCache(changedRoots.filterTo(mutableSetOf()) {
+                                    pages.value[PageScope.Replies(it)]?.loaded == true
+                                })
+                                readers.value.forEach { reader ->
+                                    val before = reader.history.value
+                                    reader.history.update { it?.applyChanges(batch) }
+                                    reader.history.value?.let { window ->
+                                        val parent = (window.scope as? PageScope.Replies)?.rootId
+                                        if (window !== before || parent in changedRoots) persistHistory(reader, window)
+                                    }
+                                }
                             }
-                            if (accepting.value && (changed || upToDate)) acceptSnapshot(materialized.currentRows)
+                            if (accepting.value && upToDate && !changed) acceptSnapshot(materialized.currentRows)
                             if (upToDate || (accepting.value && changed)) acceptTxids()
                         } else if (materialized.isUpToDate) {
                             acceptSnapshot(materialized.currentRows)
@@ -1282,6 +1385,7 @@ class SyncedTable(
                 firstPage?.cancel()
                 acceptNow = {}
                 saveMainCache = {}
+                saveRepliesCache = {}
                 cacheWriter.cancel()
                 refetchWatcher.cancel()
                 unsubscribeTx()
