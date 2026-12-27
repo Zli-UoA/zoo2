@@ -206,7 +206,11 @@ internal fun SignInRoute(
         val screen = if (root == null) AndroidScreen.PostLoading(online = restoring, failed = false, parent = selectedPage)
         else AndroidScreen.Post(root, entries.filter { it !== root }, InputState(), online = false, parent = selectedPage)
         BackHandler { openStartupPost(null) }
-        CompositionLocalProvider(LocalTimelineImage provides loadCachedImage, LocalCachedTimelineImage provides cachedImage) {
+        CompositionLocalProvider(
+            LocalTimelineImage provides loadCachedImage,
+            LocalCachedTimelineImage provides cachedImage,
+            LocalUnreadNotificationCount provides { cachedNotifications.unreadCount },
+        ) {
             AndroidScreens(screen, dark, foreground = false, dispatch = {
                 when (it) {
                     AndroidUiAction.Back -> openStartupPost(null)

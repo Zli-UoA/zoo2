@@ -71,6 +71,7 @@ class StartupNotificationBadgeTest {
         ui.onNodeWithText("連合の通知の抜粋").performClick()
         ui.waitUntil(5000) { ui.onAllNodesWithText("保存済みの投稿本文").fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithTag("navigation-rail").assertIsDisplayed()
+        ui.onNodeWithContentDescription("未読通知 3 件").assertIsDisplayed()
         ui.onNodeWithText("設定").performClick()
         ui.onNodeWithText("保存済みの投稿本文").assertDoesNotExist()
         ui.onNodeWithText("チャンネル").performClick()
