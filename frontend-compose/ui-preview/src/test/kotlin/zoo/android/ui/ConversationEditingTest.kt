@@ -114,4 +114,39 @@ class ConversationEditingTest {
         field.assertIsFocused().performTextInput("続き")
         ui.runOnIdle { assertEquals("下書き続き", draft.text) }
     }
+
+    @Test fun restoringHistoryKeepsTheEditorAndPositionsTheFirstVisibleMessagesAtTheSavedRow() {
+        var restoring by mutableStateOf(true)
+        val entries = (1..40).map { TimelineItem("e$it", "はる", "本文 $it", "12:00") }
+        show {
+            AndroidScreen.Conversation("dev", "開発", "", if (restoring) emptyList() else entries, it,
+                awaitingViewport = restoring, historyReady = !restoring,
+                initialViewport = if (restoring) null else zoo.ConversationViewport("e15", 0, false))
+        }
+        field.performTouchInput { click() }
+        field.assertIsFocused().performTextInput("途中")
+        ui.onNodeWithTag("conversation-timeline").assertDoesNotExist()
+        ui.runOnIdle { restoring = false }
+        field.assertIsFocused().performTextInput("です")
+        ui.onNodeWithTag("timeline-entry-e15").assertIsDisplayed()
+        ui.onNodeWithTag("timeline-entry-e40").assertDoesNotExist()
+        ui.runOnIdle { assertEquals("途中です", draft.text) }
+    }
+
+    @Test fun threadUsesTheSavedReplyWhenItBecomesAvailable() {
+        var restoring by mutableStateOf(true)
+        val replies = (1..40).map { TimelineItem("r$it", "はる", "返信 $it", "12:00") }
+        draft = InputState("下書き")
+        show {
+            AndroidScreen.Thread("開発", root, if (restoring) emptyList() else replies, it,
+                awaitingViewport = restoring, historyReady = !restoring,
+                initialViewport = if (restoring) null else zoo.ConversationViewport("r25", 0, false))
+        }
+        field.assertIsNotFocused()
+        ui.onNodeWithTag("timeline-entry-r").assertDoesNotExist()
+        ui.runOnIdle { restoring = false }
+        field.assertIsNotFocused()
+        ui.onNodeWithTag("timeline-entry-r25").assertIsDisplayed()
+        ui.onNodeWithTag("timeline-entry-r").assertDoesNotExist()
+    }
 }
