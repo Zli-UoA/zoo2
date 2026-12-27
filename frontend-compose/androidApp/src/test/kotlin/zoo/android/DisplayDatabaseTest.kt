@@ -109,6 +109,11 @@ class DisplayDatabaseTest {
         assertNull(cache.read(key))
         assertNull(cache.read(lost))
         assertNotNull(cache.read(kept))
+        val olderFetch = cache.activityPubGeneration()
+        val newest = """{"timeline":"home","posts":[{"id":"newest"}]}"""
+        cache.writeActivityPub(key, newest, cache.activityPubGeneration())
+        cache.writeActivityPub(key, """{"timeline":"home","posts":[{"id":"older"}]}""", olderFetch)
+        assertEquals(newest, cache.read(key))
     }
 
     @Test fun notificationReadChangesOnlyRowsInTheCurrentAccountWindow() {
