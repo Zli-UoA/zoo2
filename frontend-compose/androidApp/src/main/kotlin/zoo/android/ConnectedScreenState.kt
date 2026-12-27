@@ -26,8 +26,6 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import zoo.*
 import zoo.android.ui.*
-import zoo.phone.CallAudioProcessing
-import zoo.phone.DeepFilterStatus
 import zoo.phone.PhoneController
 
 /** ホームからの起動と App Link からの起動を、同じダイアログで扱う。 */
@@ -66,11 +64,6 @@ internal fun topPage(path: String): TopPage = when (path.substringBefore('?').su
     else -> TopPage.Channels
 }
 
-private const val CALL_NOISE_SUPPRESSION = "call-noise-suppression"
-private const val CALL_ECHO_CANCELLATION = "call-echo-cancellation"
-private const val CALL_AUTO_GAIN_CONTROL = "call-auto-gain-control"
-private const val CALL_AUDIO_RETRY = "call-audio-retry"
-private const val CALL_DEEPFILTER_RETRY = "call-deepfilter-retry"
 
 internal class ConnectedScreenState(
     private val app: Session,
@@ -2306,12 +2299,7 @@ internal class ConnectedScreenState(
                     SettingsEntry.Toggle("swipe", app.t("settings.swipeReply"), env.swipeReply),
                     SettingsEntry.Toggle("haptics", app.t("settings.operationHaptics"), env.operationHaptics))),
                 SettingsGroup(account, listOf(SettingsEntry.Destination("search-engine", app.t("search.engine"), searchEngines[app.searchEngine]))))
-            "call" -> page("call.settingsTab",
-                SettingsGroup(device, buildList {
-                    add(SettingsEntry.Destination("call-audio", app.t("call.audioProcessingTitle"), denoiseLabel(phone.audioProcessing.denoise)))
-                    if (fullScreenAllowed != null) add(SettingsEntry.Destination("incoming-screen", app.t("androidPhone.incomingScreenSettings"),
-                        if (fullScreenAllowed) app.t("android.settings.allowed") else app.t("android.settings.permissionNeeded")))
-                }), SettingsGroup(account, listOf(SettingsEntry.Destination("sip", app.t("sip.title")))))
+            "call" -> callCategory(app, phone.audioProcessing, fullScreenAllowed)
             "device" -> page("settings.device", SettingsGroup("", listOf(
                 SettingsEntry.Destination("navigation-cache", app.t("androidNavigationCache.title"), cacheLimitLabel(platform.navigationCacheLimit)),
                 SettingsEntry.Destination("attachment-cache", app.t("androidAttachmentCache.title"), attachmentCacheSizeLabel(platform.attachmentCacheSizeMiB)),
@@ -2323,86 +2311,6 @@ internal class ConnectedScreenState(
             "admin" -> if (app.canAdminister) adminIndex { app.t(it) } else null
             else -> null
         }
-    }
-
-    private fun denoiseLabel(mode: String) = when (mode) {
-        "rnnoise" -> app.t("call.denoiseRnnoise")
-        "deepfilter" -> app.t("call.denoiseDeepFilter")
-        else -> app.t("call.denoiseOff")
-    }
-
-    /**
-     * 高品質を選んでいるときの案内（取得の進み具合、取得の失敗、エンジンが軽量で代わりをしている理由）。
-     * [engineNotices] が false なら（エンジンで使えないことを案内しているとき）、軽量で代わりをしている前提の案内は出さない。
-     */
-    private fun MutableList<SettingsEntry>.addDeepFilterNotices(engineNotices: Boolean) {
-        val download = phone.deepFilter?.state
-        when {
-            download == null || download.status == DeepFilterStatus.Failed -> {
-                // 失敗の文言は「今は軽量で除去しています」と続くので、エンジンで使えないとき（その案内を出している）は再試行だけを出す
-                if (engineNotices) add(SettingsEntry.Information("call-deepfilter-failed", app.t("call.denoiseDeepFilterDownloadFailed")))
-                if (download != null) add(SettingsEntry.Destination(CALL_DEEPFILTER_RETRY, app.t("call.denoiseDeepFilterRetry")))
-            }
-            download.status != DeepFilterStatus.Ready -> {
-                val percent = "percent" to (download.progress * 100).toInt().coerceIn(0, 100).toString()
-                // 「終わるまでは軽量で除去します」は、エンジンで使えないとき（その案内を出している）は言えないので、進み具合だけを出す
-                add(SettingsEntry.Information("call-deepfilter-downloading",
-                    if (engineNotices) app.t("call.denoiseDeepFilterDownloading", percent)
-                    else app.t("call.denoiseDeepFilterDownloadingOnly", percent)))
-            }
-            !engineNotices -> {}
-            // 取得済みでも初期化に時間がかかると、準備ができるまで軽量で送っている
-            phone.denoiseStatus == "loading" ->
-                add(SettingsEntry.Information("call-deepfilter-loading", app.t("call.denoiseDeepFilterLoading")))
-            phone.denoiseStatus == "fallback" ->
-                add(SettingsEntry.Information("call-deepfilter-fallback", app.t("call.denoiseDeepFilterFallback")))
-            phone.denoiseStatus == "overloaded" ->
-                add(SettingsEntry.Information("call-deepfilter-overloaded", app.t("call.denoiseDeepFilterOverloaded")))
-        }
-    }
-
-    /**
-     * 通話の音声処理の項目。設定の子画面と、通話中の三点メニューから開くシートで同じものを使う
-     * （Web の CallAudioProcessingSwitches と同じ項目と文言）。
-     */
-    fun callAudioGroups(): List<SettingsGroup> {
-        val current = phone.audioProcessing
-        return listOf(
-            SettingsGroup(app.t("call.denoiseLabel"), buildList {
-                add(SettingsEntry.Choice("call-denoise:off", app.t("call.denoiseOff"), current.denoise == "off"))
-                add(SettingsEntry.Choice("call-denoise:rnnoise", app.t("call.denoiseRnnoise"), current.denoise == "rnnoise",
-                    app.t("call.denoiseDescription")))
-                add(SettingsEntry.Choice("call-denoise:deepfilter", app.t("call.denoiseDeepFilter"), current.denoise == "deepfilter",
-                    app.t("call.denoiseDeepFilterDescription")))
-                val unavailable = phone.denoiseUnavailable && current.denoise != "off"
-                if (unavailable) add(SettingsEntry.Information("call-denoise-unavailable", app.t("call.denoiseUnavailable")))
-                // ダウンロードの失敗と再試行は、エンジンで使えるかとは別に出す（軽量も使えない端末でも、取り直せるように）
-                if (current.denoise == "deepfilter") addDeepFilterNotices(engineNotices = !unavailable)
-                // 通話中の変更を反映できなかったら知らせ、同じ設定をもう一度反映できるようにする
-                if (phone.audioProcessingFailed) {
-                    add(SettingsEntry.Information("call-audio-failed",
-                        app.t(if (phone.audioProcessingUnconfirmed) "call.audioProcessingUnconfirmed" else "call.audioProcessingFailed")))
-                    add(SettingsEntry.Destination(CALL_AUDIO_RETRY, app.t("call.audioProcessingRetry")))
-                }
-            }),
-            SettingsGroup("", listOf(
-                SettingsEntry.Toggle(CALL_NOISE_SUPPRESSION, app.t("call.noiseSuppressionLabel"), current.noiseSuppression),
-                SettingsEntry.Toggle(CALL_ECHO_CANCELLATION, app.t("call.echoCancellationLabel"), current.echoCancellation),
-                SettingsEntry.Toggle(CALL_AUTO_GAIN_CONTROL, app.t("call.autoGainControlLabel"), current.autoGainControl),
-            ), description = app.t("call.audioProcessingHint")),
-        )
-    }
-
-    /** 通話の音声処理のスイッチ。該当しない項目なら false。 */
-    private fun toggleCallAudio(action: AndroidUiAction.Toggle): Boolean {
-        val current = phone.audioProcessing
-        phone.updateAudioProcessing(when (action.id) {
-            CALL_NOISE_SUPPRESSION -> current.copy(noiseSuppression = action.value)
-            CALL_ECHO_CANCELLATION -> current.copy(echoCancellation = action.value)
-            CALL_AUTO_GAIN_CONTROL -> current.copy(autoGainControl = action.value)
-            else -> return false
-        })
-        return true
     }
 
     /** テーマの値と表示名。設定トップの現在値とテーマの選択画面で同じ表記にする。 */
@@ -2421,10 +2329,6 @@ internal class ConnectedScreenState(
     fun settingsDetail(env: Environment, notificationOptions: List<SettingsEntry>): AndroidScreen {
         if (overlay == "navigation-tabs") return AndroidScreen.SettingsDetail(
             app.t("androidTabs.title"), emptyList(), editTabs = true, settingsId = overlay, scopeNote = app.t("settings.scopeDevice"),
-        )
-        if (overlay == "call-audio") return AndroidScreen.SettingsDetail(
-            app.t("call.audioProcessingTitle"), callAudioGroups(), scopeNote = app.t("settings.scopeDevice"),
-            settingsId = overlay, microphoneTest = if (phone.call == null) { colors -> MicrophoneTest(colors, phone::prepareMicTest) } else null,
         )
         val (title, entries) = when (overlay) {
             "theme" -> app.t("theme.title") to themeChoices()
@@ -2562,7 +2466,7 @@ internal class ConnectedScreenState(
             AndroidUiAction.LoadMoreNotifications -> app.activityPubNotifications.loadMore()
             is AndroidUiAction.ViewedNotification -> inbox.dispatch(action)
             is AndroidUiAction.Toggle -> if (action.id == "messageTranslation") platform.enableMessageTranslation(action.value)
-                else if (!toggleCallAudio(action)) interaction.dispatch(action)
+                else interaction.dispatch(action)
             is AndroidUiAction.TextChanged -> when (screen) {
                 is AndroidScreen.EditEntry -> editDraft = action.text
                 is AndroidScreen.NewPost -> postDraft = action.text
@@ -2760,11 +2664,6 @@ internal class ConnectedScreenState(
                         }
                     }
                 action.id.startsWith("engine:") -> app.searchPreferences.save(action.id.substringAfter(':'))
-                action.id == CALL_AUDIO_RETRY -> phone.retryAudioProcessing()
-                action.id == CALL_DEEPFILTER_RETRY -> phone.deepFilter?.ensure()
-                action.id.startsWith("call-denoise:") -> action.id.substringAfter(':')
-                    .takeIf { it in CallAudioProcessing.DENOISE_MODES }
-                    ?.let { phone.updateAudioProcessing(phone.audioProcessing.copy(denoise = it)) }
                 action.id in setOf("members", "add-member") && channel != null -> {
                     if (action.id == "members" || canEditMembers(channel)) {
                         memberReturnOverlay = "channel-settings"
@@ -2869,24 +2768,12 @@ internal class ConnectedScreenState(
             is AndroidUiAction.SelectPostChannel -> if (postSettingsReady && postVisibility != "followers") {
                 postChannelId = action.id
             }
-            AndroidUiAction.MinimizeCall, AndroidUiAction.FloatCall -> Unit
-            AndroidUiAction.Answer -> phone.answer()
-            AndroidUiAction.HangUp -> phone.hangup()
-            AndroidUiAction.MuteCall -> phone.mute()
-            AndroidUiAction.SpeakerCall -> phone.speaker()
-            AndroidUiAction.ToggleCamera -> phone.toggleCamera()
-            AndroidUiAction.SwitchCamera -> phone.switchCamera()
-            AndroidUiAction.ExitVideoFullscreen -> phone.exitVideoFullscreen()
-            AndroidUiAction.DismissCameraError -> phone.clearCameraError()
-            is AndroidUiAction.SetCallQuality -> phone.changeVideoQuality(action.mode)
-            is AndroidUiAction.WatchCallDiagnostics -> phone.watchDiagnostics(action.on)
-            is AndroidUiAction.InviteToCall -> phone.inviteToChannelCall(action.userId)
-            is AndroidUiAction.CancelCallInvite -> phone.cancelChannelInvite(action.id)
-            AndroidUiAction.StartCall -> if (channel != null && !channel.present("archive_at") && app.env.online) {
-                val name = channel.text("channel_name")
-                if (channel.isDmChannel()) phone.callDm(channelId, callPeerName.orEmpty().ifBlank { app.t("dms.untitled") }, callPeerId)
-                else phone.callChannel(channelId, name)
-            }
+            // 通話の操作は CallBinding で処理する。
+            AndroidUiAction.MinimizeCall, AndroidUiAction.FloatCall, AndroidUiAction.Answer, AndroidUiAction.HangUp,
+            AndroidUiAction.MuteCall, AndroidUiAction.SpeakerCall, AndroidUiAction.ToggleCamera, AndroidUiAction.SwitchCamera,
+            AndroidUiAction.ExitVideoFullscreen, AndroidUiAction.DismissCameraError, is AndroidUiAction.SetCallQuality,
+            is AndroidUiAction.WatchCallDiagnostics, is AndroidUiAction.InviteToCall, is AndroidUiAction.CancelCallInvite,
+            AndroidUiAction.StartCall -> Unit
             AndroidUiAction.SignIn, AndroidUiAction.Back -> Unit
         }
     }

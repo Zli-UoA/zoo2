@@ -45,8 +45,6 @@ import zoo.conversation.BodyStatus
 import zoo.conversation.ConversationIntent
 import zoo.domain.ConversationTarget
 import zoo.phone.PhoneController
-import zoo.android.phone.CallVideoSurface
-import zoo.android.phone.rememberCallImage
 
 /** channelLinkDestination がエンコードした ID を、行と照合する前に一度だけ戻す。 */
 internal fun focusMessageId(path: String): String? {
@@ -737,81 +735,11 @@ internal fun ConnectedScreens(
         (body?.window?.restore == null && conversation?.view?.status != BodyStatus.Failed) ||
         (focusSlot != null && focusRestore == null) ||
         (savedFocus?.scope as? PageScope.Replies)?.rootId?.let { it != currentThread } == true)
-    val call = phone.call.takeIf { navigation.conversation == null }
-    val callChannelId = call?.target ?: channelId
-    val dmPeer = memberships.filter { it.text("channel_id") == callChannelId && it.text("user_id") != session.config.userId }
-        .map { it.text("user_id") }.distinct().singleOrNull()
-    val callUserId = when {
-        call?.kind == "dm" -> call.peerUserId ?: dmPeer
-        call?.status == "incoming" -> call.peerUserId
-        else -> null
-    }
-    val caller = usersById[callUserId]
-    val callAvatar = rememberCallImage(session, caller?.text("avatar_url"))
-    var minimized by remember(call?.id, callPresentation) { mutableStateOf(false) }
-    val callScreen = call?.let {
-        // SFU は相手ごとではなく、Cloudflare との接続 1 本（Web と同じく別の行に出す）。実測値が見えるよう先頭に置く。
-        val sfuStats = phone.peerStats.filterKeys { it.startsWith("sfu-") }.toSortedMap().values
-        val status = if (call.kind == "sip" || call.status == "incoming") null else CallConnection(
-            phone.roomConnected, sfuStats.map { CallPeer("SFU", it.connectionState, stats = it) } +
-                phone.remoteParticipants.map { participant ->
-                    val id = participant.text("session_id")
-                    val stats = phone.peerStats[id]
-                    CallPeer(
-                        participant.text("display_name").ifBlank { participant.text("user_name") },
-                        phone.peerStates[id],
-                        muted = participant.flag("is_muted"),
-                        stats = stats,
-                        // SFU に移ってメッシュの接続がなくなった相手は、測れないので数値の行を出さない。
-                        measured = stats != null || sfuStats.isEmpty(),
-                    )
-                },
-            callConnected = call.status == "active",
-            micTrackState = phone.micTrackState,
-            heartbeatAgeSeconds = phone.heartbeatAgeSeconds,
-            heartbeatFailures = phone.heartbeatFailures,
-            iceServerKinds = phone.iceServerKinds,
-            videoQuality = phone.videoQuality.takeIf { phone.videoAvailable && phone.cameraSupported && !phone.sfuRoom },
-        )
-        val invites = if (call.kind == "channel" && call.status == "active") {
-            val present = phone.participants.map { it.text("user_id") }.toSet() + session.config.userId
-            val invited = phone.outgoingInvites.map { it.text("invitee_id") }.toSet()
-            val candidates = memberships.asSequence().filter { it.text("channel_id") == call.target }
-                .map { it.text("user_id") }.distinct().filter { it !in present && it !in invited }
-                .mapNotNull { usersById[it] }.filterNot { it.flag("is_bot") || it.flag("is_deactivated") }
-                .map { CallInviteOption(it.text("id"), author(it)) }.toList()
-            CallInvites(candidates, phone.outgoingInvites.map {
-                val user = it.text("invitee_id")
-                CallInviteOption(it.text("id"), usersById[user]?.let(::author).orEmpty().ifBlank { user })
-            }, phone.inviteSlots, phone.inviteBusy, phone.inviteError)
-        } else null
-        AndroidScreen.Call(
-            caller?.dmUserName() ?: call.label,
-            call.status == "incoming", call.status == "active", call.muted, call.speaker,
-            avatar = callAvatar, hasUser = callUserId != null, minimize = !phone.error,
-            pictureInPicture = call.status == "active" && openPictureInPicture != null,
-            status = session.t("sip.status.${call.status}"),
-            connection = status,
-            invites = invites,
-            participantCount = phone.participants.size.takeIf { call.kind == "channel" && call.status == "active" },
-            channelRoom = call.kind == "channel",
-            incomingChannel = call.channelLabel.takeIf { call.status == "incoming" }.orEmpty(),
-            audioProcessing = state.callAudioGroups().takeIf { call.status == "active" },
-            camera = if (call.kind != "sip" && call.status == "active" && phone.videoAvailable && phone.cameraSupported) CallCamera(
-                on = phone.cameraOn, busy = phone.cameraBusy, enabled = !phone.sfuRoom, error = phone.cameraError,
-                disabledReason = session.t("call.videoUnavailableSfu").takeIf { phone.sfuRoom },
-                switchable = phone.cameraSwitchable,
-            ) else null,
-            video = callVideoView().takeIf { phone.videoVisible && call.kind != "sip" && call.status == "active" }?.let { view ->
-                { CallVideoSurface(view) }
-            },
-            videoFullscreen = phone.videoFullscreen,
-            connectedAt = call.connectedAt,
-            mutePending = call.muteRequested != null, muteUnconfirmed = call.muteUnconfirmed, muteFailed = call.muteFailed,
-            speakerPending = call.speakerRequested != null, speakerFailed = call.speakerFailed,
-        )
-    }
-    val showFullCall = callScreen != null && (!minimized || callScreen.incoming || phone.error)
+    val calls = rememberCallBinding(session, phone, state, env, callPresentation, fullScreenAllowed,
+        openIncomingSettings, openPictureInPicture, callVideoView, background)
+    val call = calls.call
+    val callScreen = calls.screen
+    val showFullCall = calls.showFull
     val bubbleDraft by state.bubble.input.collectAsState()
     val bubbles by state.bubble.entries.collectAsState()
     val bubbleParticipants = remember(bubbles, usersById, session.config.userId, env.locale) {
@@ -868,7 +796,7 @@ internal fun ConnectedScreens(
     fun back() {
         when {
             // 全画面の通話中は、背後のプレビューより先に通話を下げる（PDF の閲覧位置を保つ）。
-            showFullCall -> background()
+            showFullCall -> calls.back()
             channelDenied -> {
                 if (navigation.canGoBack) state.backInHistory()
                 else if (navigation.conversation != null) background()
@@ -1118,7 +1046,9 @@ internal fun ConnectedScreens(
             parent = if (state.editingPost) postParent else TopPage.Channels)
         state.overlay == "post" && state.postDetail.isNotEmpty() -> postScreen(state, usersById, env, postParent, postReads, postCandidates)
         state.overlay == "post" -> AndroidScreen.PostLoading(env.online, state.postLoadFailed, postParent, id = state.openedPostId)
-        state.overlay in setOf("theme", "language", "navigation-tabs", "notifications", "search-engine", "navigation-cache", "attachment-cache", "call-audio") -> state.settingsDetail(env, notificationOptions)
+        state.overlay == "call-audio" -> calls.audioSettings()
+        route == "/settings" && state.overlay == "call" -> calls.settings()
+        state.overlay in setOf("theme", "language", "navigation-tabs", "notifications", "search-engine", "navigation-cache", "attachment-cache") -> state.settingsDetail(env, notificationOptions)
         searching -> state.searchScreen(usersById, channels, memberships, deniedChannels)
         route == "/home" -> homeScreen(postReads)
         route == "/notifications" -> state.inbox.screen(notifications.value, state.followResponses)
@@ -1381,8 +1311,7 @@ internal fun ConnectedScreens(
     val dispatch = windowStore.dispatcher { action ->
         when {
             action == AndroidUiAction.Back -> back()
-            action == AndroidUiAction.MinimizeCall -> minimized = true
-            action == AndroidUiAction.FloatCall -> call?.let { openPictureInPicture?.invoke(it.id) }
+            calls.dispatch(action) -> Unit
             action is AndroidUiAction.OpenSetting && action.id.startsWith("os-channel/") -> {
                 val settings = Intent(android.provider.Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
                     .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, context.packageName)
@@ -1390,7 +1319,6 @@ internal fun ConnectedScreens(
                 try { activityContext.startActivity(settings) }
                 catch (_: android.content.ActivityNotFoundException) { enableNotifications() }
             }
-            action == AndroidUiAction.OpenSetting("incoming-screen") -> openIncomingSettings?.invoke()
             action is AndroidUiAction.SelectResult && state.overlay == "members" && channel != null &&
                 state.canEditMembers(channel) && action.id != session.config.userId -> {
                 usersById[action.id]?.let { state.memberToRemove = SelectionItem(action.id, author(it)) }
@@ -1401,7 +1329,7 @@ internal fun ConnectedScreens(
                 (visibleScreen is AndroidScreen.Conversation || visibleScreen is AndroidScreen.Thread) ->
                 store?.dispatch(ConversationIntent.Send)
             // 復元中の選択範囲と添付も、画面に出ている会話またはスレッドに合わせる。
-            else -> state.dispatch(action, visibleScreen, channel, displayedRows, dmPeer, conversationTitle, enableNotifications)
+            else -> state.dispatch(action, visibleScreen, channel, displayedRows, null, null, enableNotifications)
         }
     }
     val currentDispatch by rememberUpdatedState(dispatch)
@@ -1440,7 +1368,7 @@ internal fun ConnectedScreens(
     Column(Modifier.fillMaxSize().then(if (compactCall != null) Modifier.statusBarsPadding() else Modifier)) {
         if (compactCall != null) {
             SessionTranslation(session) {
-                MinimizedCallBar(compactCall, AndroidColors(env.dark)) { minimized = false }
+                MinimizedCallBar(compactCall, AndroidColors(env.dark)) { calls.restore() }
             }
         }
         Box(Modifier.weight(1f)) {
@@ -1508,7 +1436,7 @@ internal fun ConnectedScreens(
                         themeTopicFolderState = platform.folders.expansion,
                         homeScroll = homeTimeline to homeListScroll,
                         homeHeader = homeScroll.header(homeAccountKey, homeTimeline),
-                        remoteAudioLevel = { phone.remoteAudioLevel },
+                        remoteAudioLevel = calls::audioLevel,
                         loadNotificationReactions = state.inbox::loadReactions,
                         loadNotificationAvatar = { url ->
                             try { timelineImageUrl(session.config.apiBaseUrl, url)?.let { session.imageBitmap(it) } }
@@ -1531,14 +1459,7 @@ internal fun ConnectedScreens(
         }
     }
     ConnectedMediaPreviews(session, state, env, channelDenied, showFullCall, channels, memberships, users)
-    if (navigation.conversation == null && phone.error) {
-        ZooDialog(
-            AndroidColors(env.dark),
-            onDismissRequest = phone::clearError,
-            title = { Text(session.t(if (phone.roomFull) "call.full" else "androidPhone.callError")) },
-            confirmButton = { DialogAction(session.t("common.close"), UiIcon.Close, click = phone::clearError) },
-        )
-    }
+    calls.ErrorDialog()
     if (channelDenied) return
     // 最近使った絵文字（標準とカスタム）。アカウント単位で端末に残す（iOS と同じ）。
     val recentEmojis = remember(session) { mutableStateListOf<String>().apply { addAll(platform.readRecentEmojis()) } }
@@ -1580,7 +1501,7 @@ internal fun ConnectedScreens(
             }
             if (reaction != null) {
                 dismiss()
-                state.dispatch(reaction.copy(value = choice.value), screen, channel, rows, dmPeer, null, enableNotifications)
+                state.dispatch(reaction.copy(value = choice.value), screen, channel, rows, null, null, enableNotifications)
             } else {
                 val value = if (choice.value.startsWith("kitchen:")) ":kitchen_${choice.value.removePrefix("kitchen:")}:" else choice.value
                 state.insertText(screen, channelId.orEmpty(), value)
