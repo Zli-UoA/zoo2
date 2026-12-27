@@ -2436,6 +2436,7 @@
       "editNameIcon": "이름·아이콘 편집",
       "viewPublicPage": "공개 페이지 보기",
       "receiveDmCalls": "DM 통화 받기",
+      "messageTranslationDescription": "기본값은 꺼짐입니다. 받은 메시지를 번역할 때 본문을 연결된 Zoo 서버의 PLaMo 3 Translate로 보냅니다. 클러스터 밖으로 보내지 않습니다. 암호화된 대화에서는 사용할 수 없습니다.",
       "themeSystem": "기기 설정에 따름",
       "openOsNotifications": "Android 알림 설정 열기",
       "allowed": "허용",

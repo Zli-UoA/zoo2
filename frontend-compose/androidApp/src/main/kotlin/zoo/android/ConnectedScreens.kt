@@ -990,18 +990,14 @@ internal fun ConnectedScreens(
             state.overlay in setOf("archive", "unarchive") -> state.overlay = "channel-settings"
             state.overlay == "add-member" -> state.overlay = "members".takeIf { state.memberReturnOverlay != null }
             state.overlay != null -> state.overlay = settingsParent(state.overlay)
-            state.collapseInput(channelId, currentThread) -> Unit
             else -> navigation.backFromContent(focusParent, state::backInHistory, background)
         }
-    }
-    val inputExpanded by remember(state, channelId, currentThread) {
-        derivedStateOf { state.expandedInput(channelId, currentThread) }
     }
     val verification = platform.e2ee?.sas?.entries?.collectAsState()?.value?.firstOrNull()
     val backGesture = ScreenBackHandler(
         navigation, state.overlay, viewingUnreadWindow,
         interceptBack = showFullCall || channelDenied || state.mediaPreview != null || state.documentPreview != null ||
-            sipRoute || (state.overlay == null && inputExpanded),
+            sipRoute,
         reducedMotion = env.reducedMotion,
         verifying = verification != null,
         back = ::back,
@@ -1056,8 +1052,10 @@ internal fun ConnectedScreens(
     val (syncedJoinedIds, candidates, postCandidates) = rememberComposerMembers(session, channelId, state)
     fun conversationInput() = if (viewingUnreadWindow) InputState() else state.input(channelId.orEmpty(), canPost,
         candidates, sensitiveChannel = channel?.flag("is_nsfw") == true, notices = conversationNotices,
-        typing = typingLine.takeIf { currentThread == null },
-        canTranslate = canTranslate)
+        typing = typingLine.takeIf { currentThread == null })
+    fun threadInput() = state.input("$channelId:$currentThread", canReplyInThread, candidates,
+        sensitiveChannel = channel?.flag("is_nsfw") == true, notices = conversationNotices + listOfNotNull(threadNotice),
+        typing = typingLine)
     val canCallConversation = channel != null && navigation.conversation == null && !channel.present("archive_at") &&
         env.online && call == null && !encrypted && (!channel.isDmChannel() || member)
     fun channelSettingsScreen(row: Row, notificationsOnly: Boolean) = AndroidScreen.ChannelSettings(
@@ -1195,7 +1193,11 @@ internal fun ConnectedScreens(
                 InputState(state.postDraft, mentionCandidates = postCandidates, canSend = env.online && !state.saving && state.postSettingsReady &&
                     !channelPending && !state.federationPending && state.postFiles.canSend(state.postDraft), selection = state.postSelection),
                 state.recent, state.photosOpen, state.postVisibility.takeIf { state.postSettingsReady },
-                state.postFiles.items.map { RecentPhoto(it.file.text("id"), it.name, it.failed, it.description, it.sensitive) },
+                state.postFiles.items.map { draft ->
+                    val ratio = draft.uploaded?.let { row -> timelineAttachmentMedia(row) { draft.name } }?.imageAspectRatio
+                        ?: draft.bitmap?.let { bitmap -> bitmap.width.toFloat() / bitmap.height }
+                    RecentPhoto(draft.file.text("id"), draft.name, draft.failed, draft.description, draft.sensitive, aspectRatio = ratio)
+                },
                 state.federatePost.takeIf { state.postSettingsReady && (state.federationAvailable || state.federationPending) }, quoting = state.quoteDraft,
                 channels = postChannels,
                 channelId = state.postChannelId,
@@ -1210,7 +1212,7 @@ internal fun ConnectedScreens(
             // 投稿の編集は、開いた下の画面のタブ（チャンネルの投稿の詳細からならチャンネル）を選択中にする。
             parent = if (state.editingPost) postParent else TopPage.Channels)
         state.overlay == "post" && state.postDetail.isNotEmpty() -> postScreen(state, usersById, env, postParent, postReads, postCandidates)
-        state.overlay == "post" -> AndroidScreen.PostLoading(env.online, state.postLoadFailed, postParent)
+        state.overlay == "post" -> AndroidScreen.PostLoading(env.online, state.postLoadFailed, postParent, id = state.openedPostId)
         state.overlay in setOf("theme", "language", "navigation-tabs", "notifications", "search-engine", "navigation-cache", "attachment-cache", "call-audio") -> state.settingsDetail(env, notificationOptions)
         searching -> state.searchScreen(usersById, channels, memberships, deniedChannels)
         route == "/home" -> homeScreen(postReads)
@@ -1254,10 +1256,7 @@ internal fun ConnectedScreens(
             conversationTitle,
             thread.first(),
             state.withOutgoing("$channelId:$currentThread", thread.drop(1)),
-            state.input("$channelId:$currentThread", canReplyInThread,
-                candidates,
-                sensitiveChannel = channel.flag("is_nsfw"), notices = conversationNotices + listOfNotNull(threadNotice),
-                typing = typingLine, canTranslate = canTranslate), threadFocus,
+            threadInput(), threadFocus,
             focusRequest = focusRequest.takeIf { threadFocus != null },
             visitId = historyEntry.id,
             historicalWindow = viewingHistory != null,
@@ -1330,13 +1329,32 @@ internal fun ConnectedScreens(
             loadingDetail = session.t("threads.loadingDetails.channel"))
         else -> channelList()
     }
-    val historySend = when (screen) {
-        is AndroidScreen.Conversation -> screen.input.lastSend
-        is AndroidScreen.Thread -> screen.input.lastSend
+    // 復元を待つのは履歴とその位置だけ。既読・入力中の通知や共有受け取りの開始条件は
+    // 元の screen に残し、通常の入口で確定済みのヘッダーと下書きを先に配置する。
+    val visibleScreen = if (screen is AndroidScreen.OpeningConversation && channel != null &&
+        !channelDenied && awaitingViewport && focusSlot == null && !viewingUnreadWindow) {
+        when {
+            currentThread == null -> AndroidScreen.Conversation(
+                channelId.orEmpty(), conversationTitle, channel.text("description"), emptyList(), conversationInput(),
+                canCall = canCallConversation, lockedTitle = channel.isDmChannel() && encrypted,
+                channelDetails = checkNotNull(channelDetails), visitId = navigation.visitId,
+                historyReady = false, awaitingViewport = true,
+            )
+            threadRoot != null -> AndroidScreen.Thread(
+                conversationTitle, threadRoot, emptyList(), threadInput(), visitId = historyEntry.id,
+                lockedTitle = channel.isDmChannel() && encrypted, historyReady = false, awaitingViewport = true,
+            )
+            else -> screen
+        }
+    } else screen
+    val historyInput = when (visibleScreen) {
+        is AndroidScreen.Conversation -> visibleScreen.input
+        is AndroidScreen.Thread -> visibleScreen.input
         else -> null
     }
     ReturnToLiveAfterHistorySend(messageTable, focusRequest, currentThread,
-        viewingHistory != null, showSavedBase, historySend) {
+        viewingHistory != null, showSavedBase, historyInput?.lastSend,
+        awaitingViewport = awaitingViewport && historyInput != null) {
         if (resumedHistory != null || showSavedBase) resume.finish()
         else if (focusRequest != null) navigation.replace(route)
     }
@@ -1495,7 +1513,8 @@ internal fun ConnectedScreens(
                 state.canEditMembers(channel) && action.id != session.config.userId -> {
                 usersById[action.id]?.let { state.memberToRemove = SelectionItem(action.id, author(it)) }
             }
-            else -> state.dispatch(action, screen, channel, displayedRows, dmPeer, conversationTitle, enableNotifications)
+            // 復元中も選択範囲、添付、送信の操作先は、画面に出ている会話またはスレッドに合わせる。
+            else -> state.dispatch(action, visibleScreen, channel, displayedRows, dmPeer, conversationTitle, enableNotifications)
         }
     }
     val currentDispatch by rememberUpdatedState(dispatch)
@@ -1592,7 +1611,7 @@ internal fun ConnectedScreens(
                         }
                     }
                     // PDF が覆っている間は前面として扱わない（既読位置の報告・通知の閲覧済みを止める）。
-                    AndroidScreens(screen, env.dark, env.visible && env.focused && !documentCovering && !zapCovering, channelListState = channelListState,
+                    AndroidScreens(visibleScreen, env.dark, env.visible && env.focused && !documentCovering && !zapCovering, channelListState = channelListState,
                         backGesture = backGesture, backPreview = ::backPreview, searchPosition = searchPosition,
                         historyEntryIds = navigation.entryIds,
                         channelListFilter = channelListFilter, collapsedThreadChannelSections = collapsedThreadChannelSections,

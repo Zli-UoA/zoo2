@@ -124,6 +124,36 @@ class ChannelUnreadOnlyTest {
     }
 
     @Test
+    fun filteringOutFirstChildrenDoesNotSwapFolders() {
+        val channels = listOf("展示-準備", "受付-当日", "記録-日誌", "受付-連絡", "展示-作品").mapIndexed { i, title ->
+            ChannelItem("c$i", title, unread = i >= 3)
+        }
+        val screen = AndroidScreen.Channels(
+            listOf(ChannelSection("参加中", channels)),
+            themeTopics = listOf("展示", "受付", "記録").map { ThemeTopic("$it-", it) },
+        )
+        ui.setContent { AndroidScreens(screen, false, true, dispatch = {}, language = "ja") { _, _ -> } }
+        val first = ui.onNodeWithText("展示")
+        val second = ui.onNodeWithText("受付")
+        fun checkOrder() {
+            check(first.getUnclippedBoundsInRoot().bottom <= second.getUnclippedBoundsInRoot().top)
+        }
+        second.performClick()
+        checkOrder()
+        ui.onNodeWithText("未読").performClick()
+        ui.onNodeWithText("記録").assertDoesNotExist()
+        ui.onNodeWithText("受付-連絡").assertIsDisplayed()
+        checkOrder()
+        val list = ui.onNodeWithTag("channel-list")
+        list.performTouchInput { swipeRight() }
+        ui.onNodeWithText("受付-当日").assertDoesNotExist()
+        ui.onNodeWithText("記録").assertIsDisplayed()
+        checkOrder()
+        list.performTouchInput { swipeLeft() }
+        checkOrder()
+    }
+
+    @Test
     fun switchesBetweenAllAndUnread() {
         var dark by mutableStateOf(false)
         var screen by mutableStateOf(AndroidScreen.Channels(sections))
@@ -224,9 +254,9 @@ class ChannelUnreadOnlyTest {
 
     @Test
     @Config(qualifiers = "ja-rJP-w1024dp-h768dp-xhdpi")
-    fun tabletKeepsTheOpenConversationAndTheTitle() {
+    fun tabletKeepsTheOpenConversationAndListActions() {
         val messages = listOf(TimelineItem("m1", "みずき", "確認します。", "11:05", dateDivider = "今日"))
-        // 横で開いている「雑談」は既読でも残し、320dp の一覧でも題名を省略しない。
+        // 横で開いている「雑談」は既読でも残し、一覧側で絞り込みと作成を続けられる。
         val joined = sections[1].copy(channels = sections[1].channels.map { it.copy(threads = emptyList()) })
         val list = AndroidScreen.Channels(
             listOf(mentionSections.first(), joined, sections.last()), selected = "chat", openChannelId = "chat",
@@ -241,10 +271,7 @@ class ChannelUnreadOnlyTest {
         ui.onAllNodesWithText("雑談").assertCountEquals(2)
         ui.onNode(isSelected() and hasText("雑談")).assertIsDisplayed()
         ui.onNodeWithText("デザイン").assertDoesNotExist()
-        val layouts = mutableListOf<TextLayoutResult>()
-        ui.onNode(hasText("チャンネル") and hasAnyAncestor(hasTestTag("channel-list-pane")), useUnmergedTree = true)
-            .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
-        assertFalse(layouts.single().isLineEllipsized(0))
+        assertEqualFilterTargets()
         capture("channels-unread-only-tablet-light")
         ui.onNodeWithTag("channel-filter-JoinedThreads").performClick().assertIsSelected()
         ui.onNode(isSelected() and hasText("雑談")).assertIsDisplayed()
@@ -254,7 +281,7 @@ class ChannelUnreadOnlyTest {
 
     @Test
     @Config(qualifiers = "ja-rJP-w320dp-h720dp-xhdpi")
-    fun narrowLayoutKeepsTheHeaderAndFilterReachableAtLargeText() {
+    fun narrowLayoutKeepsActionsAndFiltersReachableAtLargeText() {
         ui.setContent {
             val density = androidx.compose.ui.platform.LocalDensity.current
             androidx.compose.runtime.CompositionLocalProvider(
@@ -263,12 +290,6 @@ class ChannelUnreadOnlyTest {
                 AndroidScreens(AndroidScreen.Channels(sections), true, true, dispatch = {}, language = "ja") { _, _ -> }
             }
         }
-        // 文字を最大（2 倍）にしても、題名の全文を表示する。
-        val layouts = mutableListOf<TextLayoutResult>()
-        ui.onNodeWithText("チャンネル", useUnmergedTree = true)
-            .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
-        val title = layouts.single()
-        (0 until title.lineCount).forEach { assertFalse(title.isLineEllipsized(it)) }
         val bar = hasAnyAncestor(hasTestTag("navigation-bar"))
         for (page in TopPage.entries) {
             ui.onNode(bar and hasContentDescription(page.title)).assertIsDisplayed().assertHasClickAction()
@@ -341,11 +362,15 @@ class ChannelUnreadOnlyTest {
             ui.onNodeWithTag(tag).assertIsDisplayed().assertHeightIsAtLeast(48.dp).fetchSemanticsNode().boundsInRoot
         }
         val list = ui.onNodeWithTag("channel-list").fetchSemanticsNode().boundsInRoot
-        // 左右の12dpの余白を引いた幅を3等分する。ピクセル単位の丸めだけを許容する。
-        val inset = with(ui.density) { 12.dp.toPx() }
-        assertEquals(list.left + inset, targets.first().left, 1f)
-        assertEquals(list.right - inset, targets.last().right, 1f)
-        val width = (list.width - inset * 2) / 3
+        val actions = listOf("チャンネルを探す", "チャンネルを作成").map { label ->
+            ui.onNodeWithContentDescription(label).assertIsDisplayed()
+                .assertTouchWidthIsEqualTo(48.dp).assertTouchHeightIsEqualTo(48.dp).fetchSemanticsNode().boundsInRoot
+        }
+        // ホームと同じく先頭からタブを並べ、右端の操作を独立させる。
+        assertEquals(list.left, targets.first().left, 1f)
+        assertEquals(list.right - with(ui.density) { 4.dp.toPx() }, actions.last().right, 1f)
+        assertEquals(actions.first().left, targets.last().right, 2f)
+        val width = (actions.first().left - targets.first().left) / 3
         targets.forEach { assertEquals(width, it.width, 1f) }
         targets.zipWithNext().forEach { (left, right) -> assertEquals(left.right, right.left, 0f) }
     }

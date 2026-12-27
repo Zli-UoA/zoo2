@@ -17,18 +17,24 @@ object AndroidLayout {
     internal val detailPaneMinWidth = 296.dp
 }
 
+internal object NavigationBarDesign {
+    val minimumLabel = 10.sp
+}
+
 internal object NavigationRailDesign {
     // Material 3 1.4.0 のレール寸法と横並びの項目の余白。
     val collapsedWidth = 96.dp
-    val expandedMinWidth = 220.dp
+    val expandedMinWidth = 156.dp
     val expandedMaxWidth = 360.dp
-    val itemChromeWidth = AndroidControlSize.icon + 80.dp
     const val maxWindowFraction = 0.4f
-    val collapsedItemHeight = 64.dp
-    val collapsedItemGap = 4.dp
+    val collapsedItemHeight = 48.dp
     val logoSize = 32.dp
-    val headerInset = 24.dp
-    val headerGap = 12.dp
+    val headerInset = 8.dp
+    val headerGap = 4.dp
+    // 標準 Drawer 項目の余白（始端16dp、末尾24dp、アイコンと文字の間12dp）。
+    val itemChromeWidth = AndroidControlSize.icon + 52.dp + headerGap * 2
+    // 1.4.0 が確保する上端44dpを開閉列に使い、48dpの操作領域の残りと行間を足す。
+    val contentInset = 8.dp
 }
 
 internal object PageHeaderDesign {
@@ -42,6 +48,12 @@ internal object PageHeaderDesign {
     val lineHeight = 28.sp
 }
 
+internal object SelectionTrackDesign {
+    val swipeDistance = 56.dp
+    val backEdge = 24.dp
+    const val motionMillis = 180
+}
+
 internal object ChannelListDesign {
     val inset = 12.dp
     val rowInset = 12.dp
@@ -51,15 +63,9 @@ internal object ChannelListDesign {
     val groupCorner = 16.dp
     val groupGap = 4.dp
     val hierarchyIndent = 16.dp
-    val filterLabelSize = 14.sp
-    val filterLabelLineHeight = 20.sp
     val filterSwipeDistance = 56.dp
-    val filterPadding = 4.dp
     val emptyPadding = 24.dp
-    val filterTrackShape = RoundedCornerShape(20.dp)
-    val filterSelectionShape = RoundedCornerShape(16.dp)
     const val folderMotionMillis = 180
-    const val filterMotionMillis = 180
     val threadTitleSize = 14.sp
     val replyCountSize = 12.sp
 }
@@ -112,6 +118,7 @@ object BackMotion {
     const val closeMillis = 210
     const val cancelMillis = 120
     const val travelFraction = 0.32f
+    const val feedTravelFraction = 0.14f
     const val previewScrim = 0.24f
 }
 
@@ -167,12 +174,48 @@ internal object SettingsSwitchDesign {
 
 internal object ChannelPanelDesign {
     val maxWidth = 480.dp
-    val elevation = 8.dp
     val outline = 1.dp
-    val anchorGap = 4.dp
     val titleSize = 20.sp
     val summarySize = 14.sp
     const val expansionMillis = 180
+}
+
+internal object CompactTextActionDesign {
+    val horizontalInset = 12.dp
+    val surfaceInset = 4.dp
+    val labelSize = 14.sp
+}
+
+internal object PostComposerDesign {
+    val maxWidth = 640.dp
+    val inset = 16.dp
+    val gap = 12.dp
+    val destinationGap = 6.dp
+    val destinationTriggerWidth = 244.dp
+    val destinationSheetHeight = 560.dp
+    const val destinationFraction = 0.25f
+    const val attachmentFraction = 0.36f
+    val actionGap = 8.dp
+    val surfaceShape = RoundedCornerShape(20.dp)
+    val attachmentShape = RoundedCornerShape(16.dp)
+    val attachmentControlDiameter = 28.dp
+}
+
+internal object ChannelConversationDesign {
+    val topCorner = 28.dp
+    val composerInset = 8.dp
+    val toolDiameter = 40.dp
+    val composerTextInset = 16.dp
+    const val composerMotionMillis = 180
+    const val scrollMotionMillis = 180
+}
+
+internal object InboxDesign {
+    val rowShape = RoundedCornerShape(8.dp)
+}
+
+internal object EmojiPickerDesign {
+    val selectorShape = RoundedCornerShape(14.dp)
 }
 
 internal object SearchDesign {
@@ -187,6 +230,10 @@ internal object SearchDesign {
     val scopeInset = 8.dp
     val scopeGap = 4.dp
     val scopeText = 13.sp
+    val filterHeight = 36.dp
+    val filterLabelMaxWidth = 200.dp
+    val filterInset = 12.dp
+    val filterGap = 6.dp
     val rowVerticalInset = 8.dp
     val tileSize = 40.dp
     val tileShape = RoundedCornerShape(14.dp)

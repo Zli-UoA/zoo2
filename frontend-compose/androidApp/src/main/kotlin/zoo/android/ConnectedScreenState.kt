@@ -767,12 +767,6 @@ internal class ConnectedScreenState(
      */
     private val draftVersions = mutableMapOf<String, Long>()
     // snapshotFlow also reads drafts. Invalidate the plain cache without writing Compose state during a read.
-    // 送信後の打ち直しや A→B→A の編集も、翻訳を始めたときとは別の下書きとして扱う。
-    private val draftRevisions = mutableMapOf<String, Long>()
-    private fun advanceDraft(key: String) {
-        draftRevisions[key] = (draftRevisions[key] ?: 0L) + 1
-    }
-
     private val invalidatedDrafts = mutableSetOf<String>()
     private fun draft(key: String): InputState {
         val version = platform.draftVersion(key)
@@ -781,7 +775,6 @@ internal class ConnectedScreenState(
             recoveredSends.remove(key)
             draftSources.remove(key)
             invalidatedDrafts.add(key)
-            advanceDraft(key)
         }
         val local = drafts[key]
         if (local != null && key !in invalidatedDrafts) return local
@@ -809,7 +802,6 @@ internal class ConnectedScreenState(
     private fun putDraft(key: String, value: InputState, persist: Boolean = true) {
         val previous = draft(key).text
         invalidatedDrafts.remove(key)
-        if (value.text != previous) advanceDraft(key)
         drafts[key] = value
         // 本文を変えたら（全部消したときも）、戻した送信の元の ID は使わない（後で同じ文面を別件として送ったときに、古い ID を
         // 使わない）。戻したときは、本文を入れたあとに元の ID を付け直す（[recoverPendingSend]）。
@@ -1039,19 +1031,6 @@ internal class ConnectedScreenState(
 
     private fun memoryOnlyDraft(key: String): Boolean =
         key.substringBefore(':').let { it in memoryOnlyDraftChannels || pendingDm(it) != null || app.isEncryptedChannel(it) }
-
-    private fun inputKey(channelId: String?, threadId: String?) =
-        channelId?.let { it + (threadId?.let { ":$it" } ?: "") }
-
-    fun expandedInput(channelId: String?, threadId: String?): Boolean =
-        inputKey(channelId, threadId)?.let { draft(it).expanded } == true
-
-    fun collapseInput(channelId: String?, threadId: String?): Boolean {
-        val key = inputKey(channelId, threadId) ?: return false
-        val draft = draft(key).takeIf { it.expanded } ?: return false
-        putDraft(key, draft.copy(expanded = false))
-        return true
-    }
 
     private fun AttachmentDrafts.maxImageSize() {
         acceptedTypes = imageTypes
@@ -1764,41 +1743,15 @@ internal class ConnectedScreenState(
         }
     }
 
-    private fun draftTranslation(key: String, original: String): DraftTranslation {
-        val version = draftRevisions[key] ?: 0L
-        val channel = key.substringBefore(':')
-        val thread = key.substringAfter(':', "").ifBlank { null }
-        fun current() = navigation.visible && navigation.channelId == channel && navigation.thread == thread &&
-            draft(key).text == original && (draftRevisions[key] ?: 0L) == version && app.translations.available(channel)
-        fun replace(text: String) = putDraft(key, draft(key).copy(text = text, selection = TextRange(text.length)))
-        return DraftTranslation(key, version, translate = { target ->
-            val result = if (current()) app.translations.draft(channel, original, target) else null
-            when {
-                result == null -> null
-                !current() -> {
-                    app.toast = app.t("translation.errors.draftChanged")
-                    null
-                }
-                result == original -> null
-                else -> {
-                    replace(result)
-                    draftRevisions[key]
-                }
-            }
-        }, restore = { if (current()) replace(it) })
-    }
-
     fun input(
         key: String, canPost: Boolean, candidates: MentionCandidates? = null, sensitiveChannel: Boolean = false,
-        notices: List<String> = emptyList(), typing: String? = null, canTranslate: Boolean = false,
+        notices: List<String> = emptyList(), typing: String? = null,
     ): TimelineInput = object : TimelineInput {
-        override val expanded by derivedStateOf { draft(key).expanded }
         override val lastSend by derivedStateOf { draft(key).lastSend }
 
         override fun current() = composerState(key, canPost, sensitiveChannel).copy(
             mentionCandidates = candidates, notices = notices, typing = typing,
             draftKey = key,
-            translation = if (canTranslate) draftTranslation(key, draft(key).text) else null,
         )
     }
 
@@ -2344,7 +2297,7 @@ internal class ConnectedScreenState(
                 SettingsEntry.Destination("app-update", app.t("androidUpdate.title")))), scopeNote = device)
             "labs" -> page("labs.tab", SettingsGroup("", listOf(
                 SettingsEntry.Toggle("messageTranslation", app.t("labs.features.messageTranslation.name"),
-                    platform.messageTranslationEnabled, app.t("labs.features.messageTranslation.description"))),
+                    platform.messageTranslationEnabled, app.t("android.settings.messageTranslationDescription"))),
                 description = app.t("labs.experimentalNote")), scopeNote = device)
             "admin" -> if (app.canAdminister) adminIndex { app.t(it) } else null
             else -> null
@@ -3469,12 +3422,8 @@ internal class ConnectedScreenState(
             return
         }
         when (tool) {
-            InputTool.Expand -> when (screen) {
-                is AndroidScreen.Conversation, is AndroidScreen.Thread -> {
-                    val draft = draft(key)
-                    putDraft(key, draft.copy(expanded = !draft.expanded))
-                }
-                else -> Unit
+            InputTool.Photos -> if ((screen is AndroidScreen.Conversation || screen is AndroidScreen.Thread) && channelId.isNotBlank()) {
+                attachmentDrafts(key, channelId).pick(photos = true)
             }
             InputTool.Attach -> when (screen) {
                 is AndroidScreen.NewPost -> {

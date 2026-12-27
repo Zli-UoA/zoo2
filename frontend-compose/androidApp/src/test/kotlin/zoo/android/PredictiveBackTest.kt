@@ -54,6 +54,7 @@ import zoo.GlobalSearchType
 import zoo.Row
 import zoo.obj
 import zoo.Repository
+import zoo.SavedHome
 import zoo.Session
 import zoo.Platform
 import zoo.shapeCacheKey
@@ -204,9 +205,11 @@ class PredictiveBackTest {
                 if (it == AndroidUiAction.LoadOlderMessages) historyRequests++
             }, backGesture = gesture, backPreview = { parent }) { _, _ -> }
         }
+        ui.onNodeWithText("親の下書き").performClick()
         val exposedSend = ui.onNodeWithContentDescription("送信").fetchSemanticsNode().boundsInRoot.center
         ui.runOnIdle { navigation.thread = "root" }
         ui.onNodeWithText("# Team").assertIsDisplayed()
+        ui.onNodeWithText("返信の下書き").performClick()
         ui.runOnIdle {
             dispatcher.dispatchOnBackStarted(BackEventCompat(720f, 0f, 0f, BackEventCompat.EDGE_RIGHT))
             dispatcher.dispatchOnBackProgressed(BackEventCompat(500f, 0f, 0.6f, BackEventCompat.EDGE_RIGHT))
@@ -226,6 +229,7 @@ class PredictiveBackTest {
         } finally {
             ui.mainClock.autoAdvance = true
         }
+        ui.onNodeWithText("親の下書き").performClick()
         ui.onNodeWithContentDescription("送信").performClick()
         assertEquals(listOf<String?>(null), sent)
     }
@@ -771,6 +775,30 @@ class PredictiveBackTest {
         assertEquals(saved, restoreCachedViewport(saved, position, rows.take(20)))
     }
 
+    @Test fun sendingWhileRestoringAThreadReturnsToLiveWhenSavedHistoryAppears() {
+        var thread by mutableStateOf("first")
+        var waiting by mutableStateOf(true)
+        var sent by mutableStateOf("previous")
+        val returned = mutableListOf<String>()
+        activity.setContent {
+            ReturnToLiveAfterHistorySend(null, null, thread, hasHistoryWindow = false,
+                showSavedBase = !waiting, lastSend = sent, awaitingViewport = waiting) { returned += sent }
+        }
+        // 開く前の送信 ID だけでは、読んでいた履歴から移動しない。
+        ui.runOnIdle { waiting = false }
+        ui.runOnIdle {
+            assertTrue(returned.isEmpty())
+            thread = "second"
+            waiting = true
+        }
+        ui.runOnIdle { sent = "new" }
+        ui.runOnIdle {
+            assertTrue(returned.isEmpty())
+            waiting = false
+        }
+        ui.runOnIdle { assertEquals(listOf("new"), returned) }
+    }
+
     @Test fun sendingFromTheSavedFallbackShowsTheConfirmedMessageInLiveHistory() {
         var showSavedBase by mutableStateOf(true)
         var sent by mutableStateOf<String?>(null)
@@ -804,11 +832,15 @@ class PredictiveBackTest {
         val registry = ThemeTopicRegistry(scope, session.api, platform.folders, MutableStateFlow(0L))
         val home = HomeScrollState()
         val share = ShareDestinationListState()
+        val savedPost = "保存済みのホーム投稿"
+        val savedHome = SavedHomeDisplay("home", SavedHome("home", listOf(obj(
+            "id" to "saved-post", "content" to savedPost, "visibility" to "public", "user_id" to "me",
+        ))), emptyMap())
         try {
             activity.setContent {
                 SessionTranslation(session) {
                     ConnectedScreens(session, platform, phone.controller, registry, {}, {},
-                        navigation = navigation, homeScroll = home, shareList = share)
+                        navigation = navigation, homeScroll = home, shareList = share, savedHomeDisplay = savedHome)
                 }
             }
             ui.onNodeWithText(session.t("settings.administration")).assertDoesNotExist()
@@ -876,7 +908,11 @@ class PredictiveBackTest {
             consecutiveBack(cancelSecond = false)
             navigationSetting.assertDoesNotExist()
             top.assertIsDisplayed()
+            swipe(0.35f)
+            val homePost = ui.onNodeWithText(savedPost, useUnmergedTree = true)
+            homePost.assertExists()
             ui.runOnIdle { dispatcher.onBackPressed() }
+            homePost.assertIsDisplayed()
             ui.runOnIdle {
                 assertEquals("/home", navigation.current.path)
                 assertFalse(dispatcher.hasEnabledCallbacks())

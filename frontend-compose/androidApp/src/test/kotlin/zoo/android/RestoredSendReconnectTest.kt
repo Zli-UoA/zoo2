@@ -458,7 +458,6 @@ class RestoredSendReconnectTest {
                 lateinit var input: TimelineInput
                 observer.observeReads("timeline", changed) {
                     input = state.input("room", canPost = true)
-                    assertFalse(input.expanded)
                     assertNull(input.lastSend)
                 }
                 observer.observeReads("composer", changed) { assertEquals("", input.current().text) }
@@ -471,10 +470,6 @@ class RestoredSendReconnectTest {
                 assertEquals(setOf("composer"), changes)
                 assertEquals(TextRange(2), input.current().selection)
 
-                changes.clear()
-                dispatch(AndroidUiAction.UseInputTool(InputTool.Expand))
-                assertTrue("timeline" in changes)
-                assertTrue(input.expanded)
             } finally {
                 observer.stop()
                 observer.clear()
@@ -501,11 +496,8 @@ class RestoredSendReconnectTest {
         withState(engine, secondWindow = { other = it }) { platform, state ->
             val input = other.input("room", true)
             other.dispatch(AndroidUiAction.TextChanged("old"), conversation, room, emptyList(), null, null) {}
-            other.dispatch(AndroidUiAction.UseInputTool(InputTool.Expand), conversation, room, emptyList(), null, null) {}
-            assertTrue(other.expandedInput("room", null))
+            assertEquals("old", input.current().text)
             state.dispatch(AndroidUiAction.TextChanged("edited"), conversation, room, emptyList(), null, null) {}
-            // Predictive Back must use the same draft generation as the visible composer.
-            assertFalse(other.expandedInput("room", null))
             assertEquals("edited", input.current().text)
             state.sendInput()
             assertEquals("", input.current().text)

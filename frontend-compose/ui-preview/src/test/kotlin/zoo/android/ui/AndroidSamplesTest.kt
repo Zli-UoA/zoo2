@@ -15,6 +15,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.luminance
@@ -267,7 +268,13 @@ class AndroidSamplesTest {
             for (page in TopPage.entries) {
                 val label = if (wide) hasText(page.title) else hasContentDescription(page.title)
                 ui.onNode(tab and label).assertIsDisplayed().performClick().assertIsSelected()
-                if (!wide) ui.onNode(tab and hasText(page.title)).assertDoesNotExist()
+                if (!wide) {
+                    ui.onNodeWithTag("navigation-label-${page.name}", useUnmergedTree = true)
+                        .assertTextEquals(page.title).assertIsDisplayed()
+                } else if (page == TopPage.Home) {
+                    ui.onNode(hasAnyAncestor(nav) and hasText("新しい投稿")).assertDoesNotExist()
+                    ui.onNodeWithContentDescription("新しい投稿").assertHasClickAction().assertIsDisplayed()
+                }
                 capture("expressive-nav-$width-${page.name.lowercase()}-$theme")
                 if (page == TopPage.Channels && wide) {
                     ui.onNodeWithText("展示の準備").performClick()
@@ -611,7 +618,7 @@ class AndroidSamplesTest {
             "settings-labs" to AndroidScreen.SettingsDetail(sampleSettingLabel("labs.tab"), listOf(
                 SettingsGroup("", listOf(
                     SettingsEntry.Toggle("messageTranslation", sampleSettingLabel("labs.features.messageTranslation.name"),
-                        true, sampleSettingLabel("labs.features.messageTranslation.description")),
+                        true, sampleSettingLabel("android.settings.messageTranslationDescription")),
                 ), description = sampleSettingLabel("labs.experimentalNote")),
             ), scopeNote = sampleSettingLabel("settings.scopeDevice")),
             "post-loading-replies" to AndroidScreen.Post(homePosts.first(), emptyList(), InputState(), loading = true),
@@ -755,12 +762,19 @@ class AndroidSamplesTest {
                     ui.onNodeWithContentDescription("引用元を外す").performClick()
                     ui.runOnIdle { assertEquals(AndroidUiAction.RemoveQuote, actions.last()) }
                 }
+                if (name == "post") {
+                    val author = (example as AndroidScreen.Post).root.author
+                    ui.onNodeWithText("${author}さんに返信", useUnmergedTree = true).assertIsDisplayed()
+                    ui.onNodeWithTag("post-channel-search").assertDoesNotExist()
+                }
                 if (name == "quote-renote") {
+                    ui.onNodeWithText("引用元の投稿").assertIsDisplayed()
                     ui.onNodeWithText("@mizuki", useUnmergedTree = true).assertIsDisplayed()
                     ui.onNodeWithText("11/21 12:05").assertIsDisplayed()
                     val quote = ui.onNodeWithTag("composer-quote").getUnclippedBoundsInRoot()
                     val toolbar = ui.onNodeWithTag("post-actions").getUnclippedBoundsInRoot()
-                    assertEquals(12.dp, toolbar.top - quote.bottom)
+                    val editor = ui.onNodeWithTag("post-body").getUnclippedBoundsInRoot()
+                    check(editor.bottom < quote.top && quote.bottom < toolbar.top)
                     ui.onNodeWithContentDescription("公開範囲：ホーム").performClick()
                     ui.onNodeWithText("パブリック").assertDoesNotExist()
                     ui.onNodeWithText("フォロワー").performClick()
@@ -774,17 +788,20 @@ class AndroidSamplesTest {
                         check(!target("の説明を編集").overlaps(target("をセンシティブに指定")))
                     }
                 }
-                if (name in setOf("conversation-idle", "thread")) {
+                if (name in setOf("conversation-idle", "thread", "conversation", "composer")) {
                     ui.onNodeWithContentDescription("入力欄を広げる").assertDoesNotExist()
+                    ui.onNodeWithContentDescription("入力欄を縮める").assertDoesNotExist()
+                    ui.onNodeWithTag("conversation-timeline").assertIsDisplayed()
                 }
-                if (name == "conversation") ui.onNodeWithContentDescription("入力欄を広げる").assertIsDisplayed()
                 if (name == "conversation" || name == "composer") {
+                    ui.onNode(hasSetTextAction()).performSemanticsAction(SemanticsActions.RequestFocus).assertIsFocused()
                     val send = ui.onNodeWithContentDescription("送信")
-                    send.assertWidthIsEqualTo(48.dp).assertHeightIsEqualTo(48.dp)
-                    val bounds = send.getUnclippedBoundsInRoot()
+                    send.assertTouchWidthIsEqualTo(48.dp).assertTouchHeightIsEqualTo(48.dp)
+                    val bounds = send.fetchSemanticsNode().touchBoundsInRoot
                     val root = ui.onRoot().getUnclippedBoundsInRoot()
-                    check(root.right - bounds.right == 4.dp && root.bottom - bounds.bottom == 4.dp) {
-                        "Expected 4dp between send action and screen edges: $bounds / $root"
+                    val inset = with(ui.density) { 12.dp.toPx() }
+                    check(with(ui.density) { root.right.toPx() - bounds.right == inset && root.bottom.toPx() - bounds.bottom == inset }) {
+                        "Expected 8dp outside and 4dp inside the composer: $bounds / $root"
                     }
                 }
                 if (name == "channel-rich") {
@@ -916,7 +933,7 @@ class AndroidSamplesTest {
                     check(marked("…次の会議") == listOf("会議", "資料")) { marked("…次の会議").toString() }
                     check(marked("会議資料_2026") == listOf("会議", "資料")) { marked("会議資料_2026").toString() }
                     ui.onNodeWithTag("search-scope-all").assertTextEquals("すべて").assertIsSelected()
-                        .assertHeightIsEqualTo(48.dp)
+                        .assertTouchHeightIsEqualTo(48.dp)
                     ui.onNodeWithText("運営 · スレッドの返信", useUnmergedTree = true).assertIsDisplayed()
                     ui.onNodeWithText("1.2 MB", useUnmergedTree = true).assertIsDisplayed()
                     ui.onNodeWithTag("global-search-results").performScrollToNode(hasText("さらに古い結果を検索"))
@@ -958,13 +975,10 @@ class AndroidSamplesTest {
                     val audience = ui.onNodeWithContentDescription("公開範囲：パブリック").assertHasClickAction()
                     val federation = ui.onNodeWithContentDescription("ActivityPub で配信").assertIsOn()
                     check(audience.getUnclippedBoundsInRoot().top == federation.getUnclippedBoundsInRoot().top)
-                    val toolbar = ui.onNodeWithTag("post-actions").getUnclippedBoundsInRoot()
-                    val post = ui.onNodeWithText("投稿").assertHeightIsEqualTo(48.dp).getUnclippedBoundsInRoot()
-                    val photos = ui.onNodeWithContentDescription("写真").getUnclippedBoundsInRoot()
-                    check(
-                        post.top - toolbar.top == 8.dp && toolbar.bottom - post.bottom == 8.dp &&
-                            toolbar.right - post.right == 8.dp && photos.left - toolbar.left == 8.dp,
-                    ) { "Expected an 8dp inset around the post actions: $post / $photos / $toolbar" }
+                    val tools = ui.onNodeWithTag("post-tools").getUnclippedBoundsInRoot()
+                    val post = ui.onNodeWithText("投稿").getUnclippedBoundsInRoot()
+                    val actions = ui.onNodeWithTag("post-actions").getUnclippedBoundsInRoot()
+                    check(tools.left == actions.left && post.right == actions.right && post.left - tools.right >= 8.dp)
                 }
                 if (name == "post-compose-federation-off") {
                     ui.onNodeWithContentDescription("公開範囲：ホーム").assertIsDisplayed()
@@ -1102,7 +1116,7 @@ class AndroidSamplesTest {
         ui.runOnIdle { screen = searchResults }
         ui.onNodeWithTag("global-search-field").performTextReplacement("会議")
         ui.onNodeWithTag("search-scope-all").assertIsSelected()
-        ui.onNodeWithTag("search-scope-messages").assertIsNotSelected().assertHeightIsAtLeast(48.dp).performClick()
+        ui.onNodeWithTag("search-scope-messages").assertIsNotSelected().assertTouchHeightIsEqualTo(48.dp).performClick()
         ui.onNodeWithText("みずき", useUnmergedTree = true).performClick()
         ui.onNodeWithTag("global-search-results").performScrollToNode(hasText("さらに古い結果を検索"))
         ui.onNodeWithText("さらに古い結果を検索").performClick()
@@ -1172,7 +1186,9 @@ class AndroidSamplesTest {
     fun searchFiltersPickSendersInASheet() {
         val actions = mutableListOf<AndroidUiAction>()
         val setDark = showSearchFilters(actions)
-        ui.onNodeWithTag("search-filter-from").assertHeightIsAtLeast(48.dp).assertIsNotSelected().performClick()
+        val sender = ui.onNodeWithTag("search-filter-from").assertTouchHeightIsEqualTo(48.dp).assertIsNotSelected()
+        val target = sender.fetchSemanticsNode().touchBoundsInRoot
+        ui.onRoot().performTouchInput { click(target.topCenter + Offset(0f, 1f)) }
         // The user comes first, marked as themselves.
         ui.onNodeWithText("はる（自分）").assertIsDisplayed()
         ui.onNodeWithText("ゆい").performClick()
@@ -1188,6 +1204,28 @@ class AndroidSamplesTest {
             check(actions.filterIsInstance<AndroidUiAction.SelectSearchFilter>().map { it.ids } ==
                 listOf(listOf("yui"), listOf("yui", "nagi"), emptyList())) { actions.toString() }
         }
+    }
+
+    @Test
+    fun leavingCustomDatesShowsTheSelectedPeriodWhileTheSheetCloses() {
+        val actions = mutableListOf<AndroidUiAction>()
+        showSearchFilters(actions)
+        ui.onNodeWithTag("search-filter-period").performScrollTo().performClick()
+        ui.onNodeWithTag("search-period-custom").performClick()
+        ui.onNodeWithTag("search-period-after").assertIsDisplayed()
+        ui.mainClock.autoAdvance = false
+        try {
+            val anytime = ui.onNodeWithTag("search-period-anytime")
+            anytime.performClick()
+            ui.mainClock.advanceTimeByFrame()
+            anytime.assertIsSelected()
+            ui.onNodeWithTag("search-period-after").assertDoesNotExist()
+            assertEquals(listOf(AndroidUiAction.SelectSearchPeriod(null, null)),
+                actions.filterIsInstance<AndroidUiAction.SelectSearchPeriod>())
+        } finally {
+            ui.mainClock.autoAdvance = true
+        }
+        ui.onNodeWithTag("search-period-anytime").assertDoesNotExist()
     }
 
     @Test
@@ -1610,20 +1648,14 @@ class AndroidSamplesTest {
     }
 
     @Test
-    fun capturesMessageAndDraftTranslation() {
+    fun conversationTranslatesReceivedMessagesWithoutOfferingDraftTranslation() {
         var dark by mutableStateOf(false)
-        var draft by mutableStateOf("明日は何時に集まりますか？")
-        var connected by mutableStateOf(true)
+        val draft = "明日は何時に集まりますか？"
         val entry = TimelineItem("meeting", "Alex", "Let's meet at ten tomorrow.", "12:05",
             postHeader = PostHeaderData("@alex", "12:05", PostAudience.Public, null, "peer.example", remoteServer = true),
             translation = MessageTranslation("v1", "ja", { true }, { "@mizuki 明日は10時に集まりましょう。" }))
         ui.setContent {
-            val translation = DraftTranslation("dev", if (draft.startsWith("What")) 1 else 0, {
-                check(it == zoo.DraftTarget.English)
-                draft = "What time shall we meet tomorrow?"
-                1L
-            }, { draft = it })
-            AndroidScreens(AndroidScreen.Conversation("dev", "開発", "", listOf(entry), InputState(draft, draftKey = "dev", translation = translation.takeIf { connected })),
+            AndroidScreens(AndroidScreen.Conversation("dev", "開発", "", listOf(entry), InputState(draft, draftKey = "dev")),
                 dark, foreground = true, dispatch = {}, language = "ja") { _, _ -> }
         }
         ui.onNodeWithText("翻訳する").assertIsDisplayed()
@@ -1637,20 +1669,10 @@ class AndroidSamplesTest {
         ui.onNodeWithText("原文を表示").performClick()
         ui.onNodeWithText("@mizuki 明日は10時に集まりましょう。").assertDoesNotExist()
         ui.onNodeWithText("翻訳を表示").performClick()
-        ui.onNodeWithContentDescription("下書きを翻訳").performClick()
-        ui.onNodeWithText("日本語（です・ます）").assertIsDisplayed()
-        ui.onNodeWithText("日本語（だ・である）").assertIsDisplayed()
-        for (night in listOf(false, true)) {
-            ui.runOnIdle { dark = night }
-            capture("translation-draft-${if (night) "dark" else "light"}", withSheet = true)
-        }
-        ui.onNodeWithText("英語").performClick()
-        ui.onNodeWithText("What time shall we meet tomorrow?").assertIsDisplayed()
-        ui.runOnIdle { connected = false }
+        assertRemoteMention("@mizuki 明日は10時に集まりましょう。")
+        ui.onNodeWithText(draft).assertIsDisplayed().performClick()
         ui.onNodeWithContentDescription("下書きを翻訳").assertDoesNotExist()
-        ui.runOnIdle { connected = true }
-        ui.onNodeWithContentDescription("翻訳を元に戻す").performClick()
-        ui.onNodeWithText("明日は何時に集まりますか？").assertIsDisplayed()
+        ui.onNodeWithContentDescription("翻訳を元に戻す").assertDoesNotExist()
     }
 
     @Test
@@ -1967,7 +1989,8 @@ class AndroidSamplesTest {
                     false, null, {}, state = state, select = {})
             }
         }
-        ui.onNodeWithText("DM").performClick()
+        ui.onNodeWithText("DM").assertHeightIsAtLeast(48.dp).assertWidthIsAtLeast(48.dp)
+            .performTouchInput { click(topCenter + Offset(0f, 1f)) }
         ui.onNodeWithTag("share-search").performTextInput("@haru1")
         ui.onNodeWithText("@haru12").assertIsDisplayed()
         ui.runOnIdle { connected = true }

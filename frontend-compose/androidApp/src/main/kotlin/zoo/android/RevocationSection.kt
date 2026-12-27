@@ -1,7 +1,9 @@
 package zoo.android
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
@@ -9,6 +11,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -150,10 +153,12 @@ internal fun RevocationSection(
                 heading(t("e2ee.revocation.selectTitle"))
                 body(t("e2ee.revocation.selectDescription"))
                 current.devices.forEach { device ->
-                    Row(Modifier.fillMaxWidth().clickable(enabled = !device.current) {
-                        selected = if (device.deviceId in selected) selected - device.deviceId else selected + device.deviceId
-                    }, verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(device.deviceId in selected, null, enabled = !device.current)
+                    val checked = device.deviceId in selected
+                    Row(Modifier.fillMaxWidth().heightIn(min = AndroidControlSize.target)
+                        .toggleable(checked, enabled = !device.current, role = Role.Checkbox) { on ->
+                            selected = if (on) selected + device.deviceId else selected - device.deviceId
+                        }, verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked, null, enabled = !device.current)
                         Column(Modifier.weight(1f)) {
                             Text(device.displayName?.ifBlank { null } ?: t("e2ee.devices.unnamed"), color = colors.foreground)
                             Text(listOfNotNull(
@@ -167,19 +172,24 @@ internal fun RevocationSection(
                     }
                 }
                 heading(t("e2ee.revocation.scopeTitle"))
-                for (full in listOf(true, false)) {
-                    val key = if (full) "full" else "device_only"
-                    Row(Modifier.fillMaxWidth().clickable { fullScope = full }, verticalAlignment = Alignment.CenterVertically) {
-                        RadioButton(fullScope == full, null)
-                        Column(Modifier.weight(1f)) {
-                            Text(t("e2ee.revocation.scope.$key"), color = colors.foreground)
-                            body(t("e2ee.revocation.scopeDescription.$key"))
+                Column(Modifier.selectableGroup()) {
+                    for (full in listOf(true, false)) {
+                        val key = if (full) "full" else "device_only"
+                        Row(Modifier.fillMaxWidth().heightIn(min = AndroidControlSize.target)
+                            .selectable(fullScope == full, role = Role.RadioButton) { fullScope = full },
+                            verticalAlignment = Alignment.CenterVertically) {
+                            RadioButton(fullScope == full, null)
+                            Column(Modifier.weight(1f)) {
+                                Text(t("e2ee.revocation.scope.$key"), color = colors.foreground)
+                                body(t("e2ee.revocation.scopeDescription.$key"))
+                            }
                         }
                     }
                 }
                 body(t("e2ee.revocation.irreversible"))
                 authzSteps(AuthzRevocationStep.BEFORE, "e2ee.authz.beforeTitle")
-                Row(Modifier.fillMaxWidth().clickable { authzDone = !authzDone }, verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.fillMaxWidth().heightIn(min = AndroidControlSize.target)
+                    .toggleable(authzDone, role = Role.Checkbox) { authzDone = it }, verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(authzDone, null)
                     Text(t("e2ee.authz.acknowledge"), color = colors.foreground)
                 }
@@ -229,7 +239,8 @@ internal fun RevocationSection(
                 current.recoveryKey?.let { key ->
                     body(t("e2ee.revocation.newRecoveryKey"))
                     Text(key, Modifier.fillMaxWidth().padding(12.dp), color = colors.foreground, fontSize = 18.sp, textAlign = TextAlign.Center)
-                    Row(Modifier.fillMaxWidth().clickable { keyNoted = !keyNoted }, verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.fillMaxWidth().heightIn(min = AndroidControlSize.target)
+                        .toggleable(keyNoted, role = Role.Checkbox) { keyNoted = it }, verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(keyNoted, null)
                         Text(t("e2ee.recoveryKeyConfirm"), color = colors.foreground)
                     }

@@ -5,9 +5,12 @@ import androidx.activity.compose.setContent
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
+import androidx.compose.ui.unit.dp
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
@@ -63,6 +66,33 @@ class ConnectedSearchTest {
     private val account = obj("id" to "me", "user_name" to "me")
     private val sender = obj("id" to "haru", "user_name" to "haru", "display_name" to "春野")
     private val field get() = ui.onNodeWithTag("global-search-field")
+
+    @Test
+    fun resetClearsOnlyTheFiltersAndRunsOneSearch() {
+        val queries = ConcurrentLinkedQueue<Pair<String?, String?>>()
+        val http = HttpClient(MockEngine { request ->
+            if (request.url.encodedPath != "/api/search") awaitCancellation()
+            val params = request.url.parameters
+            queries.add(params["q"] to params["user_id"])
+            respond("""{"items":[]}""", headers = headersOf("content-type", "application/json"))
+        })
+        Window(http, path = "/search?q=会議&type=messages&from=haru").use { window ->
+            activity.setContent { window.Content() }
+            ui.waitUntil(5_000) { queries.isNotEmpty() }
+            val reset = ui.onNodeWithText("条件をリセット")
+            reset.performScrollTo().assertIsDisplayed().assertTouchHeightIsEqualTo(48.dp)
+                .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button))
+                .performTouchInput { click(center.copy(y = center.y - 23.dp.toPx())) }
+            ui.waitUntil(5_000) { queries.size >= 2 }
+            reset.assertDoesNotExist()
+            assertEquals(listOf("会議" to "haru", "会議" to null), queries.toList())
+            ui.runOnIdle {
+                val route = checkNotNull(globalSearchRoute(window.navigation.current.path))
+                assertEquals(GlobalSearchType.Messages, route.type)
+                check(!route.filters.active)
+            }
+        }
+    }
 
     @Test
     fun historyRestoresTheRequestAndBackRestoresTheScrolledResults() {

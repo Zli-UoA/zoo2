@@ -365,10 +365,12 @@ internal fun LoadConversationThread(
 internal fun ReturnToLiveAfterHistorySend(
     table: SyncedTable?, focusRequest: String?, thread: String?,
     hasHistoryWindow: Boolean, showSavedBase: Boolean, lastSend: String?,
+    awaitingViewport: Boolean = false,
     returnToLive: () -> Unit,
 ) {
     val browsingHistory = hasHistoryWindow || showSavedBase
-    val sendWhenOpened = remember(table, focusRequest, thread, browsingHistory) { lastSend }
+    // 復元中に入力欄を出した時点から送信を追い、保存履歴が開いたときだけ最新へ戻す。
+    val sendWhenOpened = remember(table, focusRequest, thread, awaitingViewport || browsingHistory) { lastSend }
     LaunchedEffect(lastSend, browsingHistory, focusRequest) {
         if (browsingHistory && lastSend != null && lastSend != sendWhenOpened) returnToLive()
     }

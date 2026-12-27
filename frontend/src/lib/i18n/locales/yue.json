@@ -2436,6 +2436,7 @@
       "editNameIcon": "編輯名同頭像",
       "viewPublicPage": "睇公開頁面",
       "receiveDmCalls": "接收 DM 來電",
+      "messageTranslationDescription": "預設係關閉嘅。翻譯收到嘅訊息嗰陣會將內文傳去連緊嘅 Zoo 伺服器，用 PLaMo 3 Translate 翻譯。內容唔會傳出叢集。加密對話用唔到。",
       "themeSystem": "跟裝置設定",
       "openOsNotifications": "打開 Android 通知設定",
       "allowed": "已允許",
