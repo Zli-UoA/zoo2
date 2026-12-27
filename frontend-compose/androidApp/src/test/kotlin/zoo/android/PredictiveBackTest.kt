@@ -54,6 +54,7 @@ import zoo.GlobalSearchType
 import zoo.Row
 import zoo.obj
 import zoo.Repository
+import zoo.SavedHome
 import zoo.Session
 import zoo.Platform
 import zoo.shapeCacheKey
@@ -807,11 +808,15 @@ class PredictiveBackTest {
         val registry = ThemeTopicRegistry(scope, session.api, platform.folders, MutableStateFlow(0L))
         val home = HomeScrollState()
         val share = ShareDestinationListState()
+        val savedPost = "保存済みのホーム投稿"
+        val savedHome = SavedHomeDisplay("home", SavedHome("home", listOf(obj(
+            "id" to "saved-post", "content" to savedPost, "visibility" to "public", "user_id" to "me",
+        ))), emptyMap())
         try {
             activity.setContent {
                 SessionTranslation(session) {
                     ConnectedScreens(session, platform, phone.controller, registry, {}, {},
-                        navigation = navigation, homeScroll = home, shareList = share)
+                        navigation = navigation, homeScroll = home, shareList = share, savedHomeDisplay = savedHome)
                 }
             }
             ui.onNodeWithText(session.t("settings.administration")).assertDoesNotExist()
@@ -879,7 +884,11 @@ class PredictiveBackTest {
             consecutiveBack(cancelSecond = false)
             navigationSetting.assertDoesNotExist()
             top.assertIsDisplayed()
+            swipe(0.35f)
+            val homePost = ui.onNodeWithText(savedPost, useUnmergedTree = true)
+            homePost.assertExists()
             ui.runOnIdle { dispatcher.onBackPressed() }
+            homePost.assertIsDisplayed()
             ui.runOnIdle {
                 assertEquals("/home", navigation.current.path)
                 assertFalse(dispatcher.hasEnabledCallbacks())
