@@ -110,10 +110,11 @@ fun startupHomeAttachmentRows(entry: Row): List<Row> {
     return entry.nested("display").ifEmpty { post }.array("attachments").rows()
 }
 
-fun readSavedHome(timeline: String, raw: String?): SavedHome {
-    val record = raw?.let { runCatching { json.parseToJsonElement(it).objectOrEmpty() }.getOrNull() }
-    val posts = record?.takeIf { it.text("timeline") == timeline }?.array("posts")?.rows().orEmpty()
-    return SavedHome(timeline, posts)
+fun readSavedHome(timeline: String, raw: String?): SavedHome? {
+    val record = raw?.let { runCatching { json.parseToJsonElement(it) as? JsonObject }.getOrNull() } ?: return null
+    if (record.text("timeline") != timeline) return null
+    val posts = record["posts"] as? JsonArray ?: return null
+    return SavedHome(timeline, posts.rows())
 }
 
 /** The platform supplies account isolation and persistence for each timeline window. */
@@ -128,7 +129,7 @@ internal class HomeTimelineDiskCache(private val platform: Platform) {
         } catch (_: Exception) {
             null
         }
-        withContext(Dispatchers.Default) { readSavedHome(timeline, raw).posts }
+        withContext(Dispatchers.Default) { readSavedHome(timeline, raw)?.posts.orEmpty() }
     }
 
     suspend fun clear() = lock.withLock {

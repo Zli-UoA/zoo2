@@ -100,13 +100,12 @@ internal fun readSavedHomeDisplay(context: android.content.Context, account: Sha
     return SavedHomeDisplay(home, colors)
 }
 
-private fun readSavedHomeForAccount(context: android.content.Context, account: ShareAccount): SavedHome {
+private fun readSavedHomeForAccount(context: android.content.Context, account: ShareAccount): SavedHome? {
     val (base, userId) = account
     val prefs = context.getSharedPreferences("preferences", android.content.Context.MODE_PRIVATE)
     val preference = homePreferenceKey(base, userId, homeTimelinePreferencePrefix)
     val timeline = savedHomeTimeline(prefs.getString("$base:$userId:$preference", "").orEmpty())
-    if (prefs.getInt("navigation-cache-limit", 8) == 0) return SavedHome(timeline, emptyList())
-    val cache = DisplayCache(context, ShareAccount(base, userId))
+    val cache = DisplayCache(context, account)
     return readSavedHome(timeline, cache.read(homeTimelineCacheKey(timeline)) ?: cache.read(legacyStartupHomeCacheKey))
 }
 

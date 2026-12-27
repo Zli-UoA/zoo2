@@ -399,7 +399,7 @@ class HomeRefreshStateTest {
             override suspend fun writeActivityPubDisplay(
                 key: String, value: String, generation: Long, unavailable: Set<String>,
             ): Boolean {
-                val rows = readSavedHome("home", value).posts
+                val rows = checkNotNull(readSavedHome("home", value)).posts
                 if (generation == version) {
                     saved = value
                     version++
@@ -430,7 +430,7 @@ class HomeRefreshStateTest {
             assertFalse(feed.newNotesError)
             assertEquals(head + missing + visible, feed.posts)
             finalWrite.await()
-            assertEquals(feed.posts, readSavedHome("home", saved).posts)
+            assertEquals(feed.posts, assertNotNull(readSavedHome("home", saved)).posts)
             assertEquals(0, feed.newNoteCount)
             assertEquals(listOf("", "gone1", "gone1", "gone2", "gone3", "154", "104"), cursors)
         } finally { feed.close(); app.close(); http.close() }
@@ -473,8 +473,8 @@ class HomeRefreshStateTest {
         val post = obj("post" to obj("id" to "public", "visibility" to "public", "reposted_by" to "Alice"),
             "display" to obj("entry_id" to "repost:public", "attachments" to JsonArray(listOf(obj("id" to "image")))))
         val old = obj("timeline" to "home", "time" to 0, "posts" to JsonArray(listOf(post))).toString()
-        assertEquals(listOf(post), readSavedHome("home", old).posts)
-        assertTrue(readSavedHome("local", old).posts.isEmpty())
+        assertEquals(listOf(post), assertNotNull(readSavedHome("home", old)).posts)
+        assertNull(readSavedHome("local", old))
     }
 
     @Test
@@ -494,7 +494,7 @@ class HomeRefreshStateTest {
         cache.replace("local", local)
         cache.replace("home", home)
         val restored = readSavedHome("home", disk[homeTimelineCacheKey("home")])
-        assertEquals(home, restored.posts)
+        assertEquals(home, assertNotNull(restored).posts)
         assertEquals(local, cache.read("local"))
         cache.replace("home", emptyList())
         assertTrue(cache.read("home").isEmpty())
