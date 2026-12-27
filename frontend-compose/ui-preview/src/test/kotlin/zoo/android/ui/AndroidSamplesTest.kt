@@ -618,7 +618,7 @@ class AndroidSamplesTest {
             "settings-labs" to AndroidScreen.SettingsDetail(sampleSettingLabel("labs.tab"), listOf(
                 SettingsGroup("", listOf(
                     SettingsEntry.Toggle("messageTranslation", sampleSettingLabel("labs.features.messageTranslation.name"),
-                        true, sampleSettingLabel("labs.features.messageTranslation.description")),
+                        true, sampleSettingLabel("android.settings.messageTranslationDescription")),
                 ), description = sampleSettingLabel("labs.experimentalNote")),
             ), scopeNote = sampleSettingLabel("settings.scopeDevice")),
             "post-loading-replies" to AndroidScreen.Post(homePosts.first(), emptyList(), InputState(), loading = true),

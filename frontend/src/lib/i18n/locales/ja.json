@@ -2436,6 +2436,7 @@
       "editNameIcon": "名前・アイコンを編集",
       "viewPublicPage": "公開ページを見る",
       "receiveDmCalls": "DMの着信を受ける",
+      "messageTranslationDescription": "既定はオフです。受信メッセージを翻訳すると、本文を接続先の Zoo サーバーに送ります。PLaMo 3 Translate で翻訳し、クラスタ外には送信しません。暗号化された会話では使えません。",
       "themeSystem": "端末に従う",
       "openOsNotifications": "Androidの通知設定を開く",
       "allowed": "許可",

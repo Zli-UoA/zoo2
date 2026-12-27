@@ -2297,7 +2297,7 @@ internal class ConnectedScreenState(
                 SettingsEntry.Destination("app-update", app.t("androidUpdate.title")))), scopeNote = device)
             "labs" -> page("labs.tab", SettingsGroup("", listOf(
                 SettingsEntry.Toggle("messageTranslation", app.t("labs.features.messageTranslation.name"),
-                    platform.messageTranslationEnabled, app.t("labs.features.messageTranslation.description"))),
+                    platform.messageTranslationEnabled, app.t("android.settings.messageTranslationDescription"))),
                 description = app.t("labs.experimentalNote")), scopeNote = device)
             "admin" -> if (app.canAdminister) adminIndex { app.t(it) } else null
             else -> null

@@ -2436,6 +2436,7 @@
       "editNameIcon": "編輯名稱和頭像",
       "viewPublicPage": "查看公開頁面",
       "receiveDmCalls": "接聽私訊來電",
+      "messageTranslationDescription": "預設關閉。翻譯收到的訊息時，會將內文傳送至連線的 Zoo 伺服器，使用 PLaMo 3 Translate 翻譯。內容不會傳到叢集外。加密對話中無法使用。",
       "themeSystem": "跟隨裝置",
       "openOsNotifications": "開啟 Android 通知設定",
       "allowed": "已允許",
