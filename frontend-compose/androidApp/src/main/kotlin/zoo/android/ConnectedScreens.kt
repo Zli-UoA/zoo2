@@ -212,6 +212,14 @@ private fun rememberMessageNoticeReads(
 }
 
 @Composable
+private fun rememberTranslationDetector(
+    session: Session, locale: String, enabled: Boolean, deniedChannels: Set<String>, encrypted: Boolean,
+): TranslationDetector = key(session, locale, enabled, deniedChannels, encrypted) {
+    val scope = rememberCoroutineScope()
+    remember { TranslationDetector(scope) }
+}
+
+@Composable
 private fun translationAvailable(session: Session, channelId: String): Boolean {
     val records by remember(session) { session.encryptionRecords() }.collectAsState(session.currentEncryptionRecords)
     val synced by session.repo.channels.connectionRows.collectAsState()
@@ -380,7 +388,6 @@ internal fun ConnectedScreens(
         session.accountProfiles.associateBy { it.text("username") }
     }
     val mentionUsernames = remember(users) { users.map { it.text("user_name") }.toSet() }
-    val posts = state.home.posts.map { state.entry(it, usersById) }
     val encrypted = channel?.let { session.isEncryptedChannel(it.text("id")) } == true
     val notificationLevel = channelId?.let { channelNotificationLevel(notificationSettings, it) }
     val memberCount = if (channel != null && (channelMembers.isNotEmpty() || !membershipsLoading && syncedChannel != null)) {
@@ -495,7 +502,7 @@ internal fun ConnectedScreens(
     val cryptoChanges by (encryption?.changes ?: remember { kotlinx.coroutines.flow.MutableStateFlow(0L) }).collectAsState()
     val canTranslate = channelId != null && platform.messageTranslationEnabled && env.visible && env.online &&
         !encrypted && translationAvailable(session, channelId)
-    val detector = remember(session) { TranslationDetector() }
+    val detector = rememberTranslationDetector(session, env.locale, platform.messageTranslationEnabled, deniedChannels, encrypted)
     fun entry(row: Row, decrypted: DecryptedBody?): TimelineItem {
         val data = if (decrypted != null) JsonObject(row + ("content" to JsonPrimitive(decrypted.body.orEmpty()))) else row
         val item = state.entry(data, usersById,
@@ -507,10 +514,12 @@ internal fun ConnectedScreens(
             translation = if (canTranslate && decrypted == null && row.text("channel_id") == channelId &&
                 !row.present("epoch") && !row.present("ciphertext") && !entry.richContent.hidesBody && entry.body.isNotBlank()) {
                 val target = translationTarget(env.locale)
-                MessageTranslation(row.text("updated_at"), target, suggest = {
-                    row.text("user_id") != session.config.userId && !translationTooLong(entry.body) &&
-                        detector.suggest(entry.id, entry.body, target)
-                }, load = { session.translations.message(row, target) })
+                val source = TranslationDetector.Source(entry.id, row.text("updated_at"), entry.body, target)
+                val own = row.text("user_id") == session.config.userId
+                MessageTranslation(source.version, target, suggest = {
+                    !own && !translationTooLong(entry.body) && detector.suggest(source)
+                }, load = { session.translations.message(row, target) },
+                    cachedSuggestion = { if (own) false else detector.cached(source) })
             } else null,
             canForward = channel != null && forwardChannelAvailable(channel, encrypted) &&
                 !row.present("ciphertext") && !row.present("epoch") && !row.present("deleted_at"),
@@ -1044,11 +1053,17 @@ internal fun ConnectedScreens(
     }
     RecordConversationShortcut(context, session, channelId, channel, member, conversationTitle, encrypted)
     val postReads = rememberPostNoticeReads(session, state, env, route, showFullCall || zapCovering, notifications)
-    fun homeScreen(reads: MessageNoticeReads? = null) = AndroidScreen.Home(state.withOutgoing("/home", posts, newestFirst = true), state.home.timeline, state.home.canLoadOlder,
+    // ホームを表示するか、戻る操作でプレビューするときだけ投稿を表示用に変換する。
+    fun homeScreen(reads: MessageNoticeReads? = null): AndroidScreen.Home {
+        val posts = state.home.posts.map { state.entry(it, usersById) }
+        return AndroidScreen.Home(
+            state.withOutgoing("/home", posts, newestFirst = true), state.home.timeline, state.home.canLoadOlder,
             noticeReads = reads, newNoteCount = state.home.newNoteCount, loadingNewNotes = state.home.loadingNewNotes,
             newNotesError = state.home.newNotesError, loadFailed = state.home.error || state.home.olderError, online = env.online,
             openZap = { zap.open() },
-            onVisiblePosts = homeStartup.onVisiblePosts, onCachedMediaDrawn = homeStartup.onCachedMediaDrawn)
+            onVisiblePosts = homeStartup.onVisiblePosts, onCachedMediaDrawn = homeStartup.onCachedMediaDrawn,
+        )
+    }
     val (syncedJoinedIds, candidates, postCandidates) = rememberComposerMembers(session, channelId, state)
     fun conversationInput() = if (viewingUnreadWindow) InputState() else state.input(channelId.orEmpty(), canPost,
         candidates, sensitiveChannel = channel?.flag("is_nsfw") == true, notices = conversationNotices,
@@ -1474,24 +1489,10 @@ internal fun ConnectedScreens(
         }
     }
     LoadScreenEmojiAndColors(session, state, screen, env, pickerOpen)
-    val previewLinks = when (screen) {
-        is AndroidScreen.Post -> listOf(screen.root) + screen.replies
-        is AndroidScreen.Profile -> screen.posts
-        else -> emptyList()
-    }.mapNotNull { it.link }.distinct().take(20)
-    val previewOwner = LocalLifecycleOwner.current
-    val previewsVisible = env.visible && !documentCovering && !zapCovering && state.mediaPreview == null && !showFullCall
-    val activePreviewService = previewService.takeIf { env.online }.orEmpty()
-    val homePreviews = screen is AndroidScreen.Home
-    val loadImage = rememberScreenImageLoader(session, platform, homePreviews, restoredHomeImages)
-    val previewRequest = rememberScreenPreviewRequest(session, previewOwner, homePreviews,
-        activePreviewService.takeIf { previewsVisible }.orEmpty())
-    LaunchedEffect(previewOwner, session, previewsVisible, activePreviewService, previewLinks) {
-        if (!previewsVisible || activePreviewService.isBlank() || previewLinks.isEmpty()) return@LaunchedEffect
-        previewOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            for (url in previewLinks) session.previews.load(activePreviewService, url)
-        }
-    }
+    val loadImage = rememberScreenImageLoader(session, platform, screen is AndroidScreen.Home, restoredHomeImages)
+    val previewRequest = rememberPagePreviewRequest(session, screen, previewService.takeIf {
+        env.online && env.visible && !documentCovering && !zapCovering && state.mediaPreview == null && !showFullCall
+    }.orEmpty())
     // ホームタブを非表示にしても、チャンネルの投稿リンクはプレビューできる。
     val linkedPosts = rememberPostPreviews(session, shown = true,
         active = env.visible && env.online, limit = platform.navigationCacheLimit)
@@ -1592,10 +1593,10 @@ internal fun ConnectedScreens(
                     LocalChannelHashtags provides hashtags,
                     LocalForwardedMessage provides forwardedMessage,
                     LocalPostPreviews provides linkedPosts,
-                    LocalSavedLinkPreviews provides cachedLinkPreviews,
-                    LocalCachedLinkPreview provides remember(session) { session.previews::cached },
-                    LocalRestoreLinkPreview provides remember(session) {
-                        { url: String -> session.previews.load("", url); Unit }
+                    LocalSavedLinkPreviews provides emptyMap(),
+                    LocalCachedLinkPreview provides rememberCachedLinkPreview(session, previewService, cachedLinkPreviews),
+                    LocalRestoreLinkPreview provides remember(session, previewService) {
+                        { url: String -> session.previews.saved(previewService, url); Unit }
                     },
                     LocalLinkPreviewRequest provides previewRequest,
                     LocalMentionProfiles provides mentionProfiles,
@@ -2217,6 +2218,32 @@ private fun rememberScreenImageLoader(
             restored ?: timelineImage(session, media, onCached = onCached)
         }
     }
+}
+
+@Composable
+private fun rememberCachedLinkPreview(
+    session: Session, service: String, startup: Map<String, PreviewData?>,
+): (String) -> PreviewData? = remember(session, service, startup) {
+    { url -> session.previews.cached(url, service) ?: startup[url]?.takeIf { it.matches(service) } }
+}
+
+@Composable
+private fun rememberPagePreviewRequest(
+    session: Session, screen: AndroidScreen, service: String,
+): LinkPreviewRequest? {
+    val previewLinks = when (screen) {
+        is AndroidScreen.Post -> listOf(screen.root) + screen.replies
+        is AndroidScreen.Profile -> screen.posts
+        else -> emptyList()
+    }.mapNotNull { it.link }.distinct().take(20)
+    val previewOwner = LocalLifecycleOwner.current
+    LaunchedEffect(previewOwner, session, service, previewLinks) {
+        if (service.isBlank() || previewLinks.isEmpty()) return@LaunchedEffect
+        previewOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            for (url in previewLinks) session.previews.load(service, url)
+        }
+    }
+    return rememberScreenPreviewRequest(session, previewOwner, screen is AndroidScreen.Home, service)
 }
 
 @Composable
