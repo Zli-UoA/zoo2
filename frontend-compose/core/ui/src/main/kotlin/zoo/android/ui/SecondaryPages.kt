@@ -338,11 +338,14 @@ internal fun NewPostPage(
             val inline = showChannel && !formatting && textWidth + controlWidth <= maxWidth - design.inset * 2
             Column {
                 if (showChannel && !inline) {
-                    Box(Modifier.padding(horizontal = design.inset)) { channelSelector() }
+                    Box(Modifier.padding(horizontal = design.inset).padding(top = CompactTextActionDesign.surfaceInset)) {
+                        channelSelector()
+                    }
                 }
                 Row(
                     Modifier.widthIn(max = design.maxWidth).fillMaxWidth()
-                        .padding(horizontal = design.inset, vertical = AndroidControlSize.postActionInset)
+                        .padding(start = design.inset, end = design.inset, bottom = AndroidControlSize.postActionInset,
+                            top = if (showChannel && !inline) 0.dp else AndroidControlSize.postActionInset)
                         .height(IntrinsicSize.Min).testTag("post-actions"),
                     horizontalArrangement = Arrangement.spacedBy(design.actionGap),
                     verticalAlignment = Alignment.CenterVertically,
