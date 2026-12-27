@@ -107,8 +107,7 @@ data class InputState(val text: String = "", val expanded: Boolean = false, val 
     val thumbnails: Map<String, androidx.compose.ui.graphics.ImageBitmap> = emptyMap(),
     val failedFiles: Set<String> = emptySet(),
     val characterLimit: Int = 40_000,
-    val translation: DraftTranslation? = null,
-    val draftKey: String? = translation?.key,
+    val draftKey: String? = null,
     /** 投稿の下書きごとに端末ファイルと写真を受け取れる場合だけ有効にする。 */
     val postAttachmentsAvailable: Boolean = false,
 ) : TimelineInput {
@@ -284,10 +283,6 @@ fun ConversationInput(
 ) {
     val state = input.current()
     val conversationStyle = channelComposer || postReply
-    // 再接続時は通信とメニューを閉じる。未編集の原文は同じ下書きに限って残す。
-    val translation = state.translation.takeUnless { channelComposer }
-    val controls = remember(state.draftKey, translation?.key) { DraftControls() }
-    val translationScope = key(translation?.key) { rememberCoroutineScope() }
     var fieldValue by remember(state.draftKey) { mutableStateOf(TextFieldValue(state.text, state.selection ?: TextRange(state.text.length))) }
     val value = if (fieldValue.text == state.text && (state.selection == null || fieldValue.selection == state.selection)) {
         fieldValue
@@ -485,10 +480,6 @@ fun ConversationInput(
                                             }
                                             ComposerButton(UiIcon.Emoji, androidLabel("reactions.tabEmoji", "絵文字"), colors,
                                                 enabled = value.composition == null, channel = false) { onTool(InputTool.Emoji) }
-                                        }
-                                        translation?.let { draft ->
-                                            DraftTranslationButtons(controls, draft, value.text,
-                                                state.canSend && value.composition == null, colors, translationScope)
                                         }
                                     }
                                 }

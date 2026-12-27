@@ -1651,13 +1651,11 @@ class AndroidSamplesTest {
     fun conversationTranslatesReceivedMessagesWithoutOfferingDraftTranslation() {
         var dark by mutableStateOf(false)
         val draft = "明日は何時に集まりますか？"
-        var connected by mutableStateOf(true)
         val entry = TimelineItem("meeting", "Alex", "Let's meet at ten tomorrow.", "12:05",
             postHeader = PostHeaderData("@alex", "12:05", PostAudience.Public, null, "peer.example", remoteServer = true),
             translation = MessageTranslation("v1", "ja", { true }, { "@mizuki 明日は10時に集まりましょう。" }))
         ui.setContent {
-            val translation = DraftTranslation("dev", 0, { error("会話の入力欄から翻訳を呼ばない") }, {})
-            AndroidScreens(AndroidScreen.Conversation("dev", "開発", "", listOf(entry), InputState(draft, draftKey = "dev", translation = translation.takeIf { connected })),
+            AndroidScreens(AndroidScreen.Conversation("dev", "開発", "", listOf(entry), InputState(draft, draftKey = "dev")),
                 dark, foreground = true, dispatch = {}, language = "ja") { _, _ -> }
         }
         ui.onNodeWithText("翻訳する").assertIsDisplayed()
@@ -1671,12 +1669,10 @@ class AndroidSamplesTest {
         ui.onNodeWithText("原文を表示").performClick()
         ui.onNodeWithText("@mizuki 明日は10時に集まりましょう。").assertDoesNotExist()
         ui.onNodeWithText("翻訳を表示").performClick()
-        for (online in listOf(true, false, true)) {
-            ui.runOnIdle { connected = online }
-            ui.onNodeWithContentDescription("下書きを翻訳").assertDoesNotExist()
-            ui.onNodeWithContentDescription("翻訳を元に戻す").assertDoesNotExist()
-            ui.onNodeWithText(draft).assertIsDisplayed()
-        }
+        assertRemoteMention("@mizuki 明日は10時に集まりましょう。")
+        ui.onNodeWithText(draft).assertIsDisplayed().performClick()
+        ui.onNodeWithContentDescription("下書きを翻訳").assertDoesNotExist()
+        ui.onNodeWithContentDescription("翻訳を元に戻す").assertDoesNotExist()
     }
 
     @Test

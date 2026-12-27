@@ -1052,11 +1052,10 @@ internal fun ConnectedScreens(
     val (syncedJoinedIds, candidates, postCandidates) = rememberComposerMembers(session, channelId, state)
     fun conversationInput() = if (viewingUnreadWindow) InputState() else state.input(channelId.orEmpty(), canPost,
         candidates, sensitiveChannel = channel?.flag("is_nsfw") == true, notices = conversationNotices,
-        typing = typingLine.takeIf { currentThread == null },
-        canTranslate = canTranslate)
+        typing = typingLine.takeIf { currentThread == null })
     fun threadInput() = state.input("$channelId:$currentThread", canReplyInThread, candidates,
         sensitiveChannel = channel?.flag("is_nsfw") == true, notices = conversationNotices + listOfNotNull(threadNotice),
-        typing = typingLine, canTranslate = canTranslate)
+        typing = typingLine)
     val canCallConversation = channel != null && navigation.conversation == null && !channel.present("archive_at") &&
         env.online && call == null && !encrypted && (!channel.isDmChannel() || member)
     fun channelSettingsScreen(row: Row, notificationsOnly: Boolean) = AndroidScreen.ChannelSettings(
