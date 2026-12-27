@@ -185,8 +185,10 @@ class MainActivity : ConversationHostActivity() {
         // ログイン前の画面や設定画面でも、表示言語の辞書で翻訳する。ログイン後は Session の翻訳に置き換える。
         val preferences = getSharedPreferences("preferences", MODE_PRIVATE)
         val sessions = (application as ZooApplication).sessions
-        // 保存済みアカウントと一覧の読み込みを、最初の Compose 描画と並行して始める。
-        val initialRestore = lifecycleScope.async { sessions.restore() }
+        // 共有は画面の接続後に復元する。保存済みログインのない画面が接続前に復元を始めると、
+        // 受け取り時のログイン識別子を先に消してしまう。それ以外は初回描画と並行して復元する。
+        val initialRestore = lifecycleScope.async(start = CoroutineStart.LAZY) { sessions.restore() }
+        if (shared == null) initialRestore.start()
         setContent {
             // 書式ツールバーの開閉は端末に保存する。既定は閉。
             var formatToolbarOpen by remember { mutableStateOf(preferences.getBoolean(ComposerFormatToolbarPreference, false)) }
