@@ -83,7 +83,9 @@ internal class ConversationRowMapper(
                     val mapped = mapper.entry(row, users, displayAttachments(row), displayReactions(row), writable,
                         allowPreview = allowPreview, unknownAuthor = unknownAuthor, canForward = canForward,
                         mentionUsernames = mentionUsernames)
-                    translation(row, mapped)?.let { mapped.copy(translation = it) } ?: mapped
+                    // 暗号化に切り替わる前の平文は表示だけ許し、編集と外部のプレビューを無効にする。
+                    val item = if (allowPreview) mapped else mapped.copy(editable = false)
+                    translation(row, item)?.let { item.copy(translation = it) } ?: item
                 }
                 put(item.id, row to item)
             }

@@ -37,7 +37,7 @@ class ConversationStoreTest {
         override val generation = 1
         override val failed = false
         override val loaded = true
-        override suspend fun prepare(previous: Body?) = prepare()
+        override suspend fun prepare(previous: Body?, superseded: Body?) = prepare()
     }
 
     @Test fun aSlowRestoreCannotReplaceNewerRepliesOrEnableSendingToADeletedRoot() = runTest {

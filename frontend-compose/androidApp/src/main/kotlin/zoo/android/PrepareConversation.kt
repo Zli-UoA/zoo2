@@ -128,11 +128,12 @@ internal class PrepareConversation(
     override val knownRoot: Boolean,
     override val failed: Boolean,
 ) : ConversationInput<ConversationSnapshot> {
+    override val positionReady = window.restore != null
     override val generation = batch.generation
     override val revision = batch.revision
     override val loaded = batch.pages[window.scope]?.loaded == true || window.history != null || window.savedBase
 
-    override suspend fun prepare(previous: ConversationSnapshot?): ConversationSnapshot {
+    override suspend fun prepare(previous: ConversationSnapshot?, superseded: ConversationSnapshot?): ConversationSnapshot {
         val rows = window.select(batch.rows)
         val byId = rows.displayed.associateBy { it.text("id") }
         val thread = window.thread
@@ -146,7 +147,8 @@ internal class PrepareConversation(
                     oldest == null || pageCovers(oldest, row.text("created_at"), row.text("id")))
         }
         val reusable = previous?.takeIf { it.appearance === appearance }
-        val prepared = appearance.plain.prepare(selected, reusable?.prepared ?: parent)
+        val prior = superseded?.takeIf { it.appearance === appearance }?.prepared ?: reusable?.prepared ?: parent
+        val prepared = appearance.plain.prepare(selected, prior)
         val changed = mutableListOf<Pair<Row, TimelineItem>>()
         val special = mutableMapOf<String, TimelineItem>()
         for (row in selected) {
@@ -200,6 +202,7 @@ internal class PrepareConversation(
         val display = dividers?.applyTo(withPending, unreadId, times) ?: withPending
         // リアクションだけなら並びと変更のない行を共有する。比較は Default で終える。
         val stable = display.map { item -> reusable?.item(item.id)?.takeIf { it == item } ?: item }
+            .let { next -> reusable?.entries?.takeIf { it == next } ?: next }
         val order = reusable?.indexById?.takeIf { old ->
             old.size == stable.size && stable.indices.all { old[stable[it].id] == it }
         } ?: stable.indices.associateBy { stable[it].id }

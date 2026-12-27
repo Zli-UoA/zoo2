@@ -36,7 +36,9 @@ interface ConversationInput<B : ConversationBody> {
     val failed: Boolean
     val writable: Boolean
     val knownRoot: Boolean get() = false
-    suspend fun prepare(previous: B?): B
+    val positionReady: Boolean get() = true
+    /** 未採用の変換は同じ表示条件の行の再利用だけに使い、操作や既読には公開しない。 */
+    suspend fun prepare(previous: B?, superseded: B? = null): B
 }
 
 sealed interface ConversationIntent {
@@ -59,7 +61,9 @@ private sealed interface Event<out B : ConversationBody> {
 }
 
 private sealed interface Effect<out B : ConversationBody> {
-    class Prepare<B : ConversationBody>(val input: ConversationInput<B>, val previous: B?) : Effect<B>
+    class Prepare<B : ConversationBody>(
+        val input: ConversationInput<B>, val previous: B?, val superseded: B? = null,
+    ) : Effect<B>
     data object Send : Effect<Nothing>
     data object LoadOlder : Effect<Nothing>
 }
@@ -85,7 +89,7 @@ class ConversationStore<B : ConversationBody>(
         when (effect) {
             is Effect.Prepare -> launch {
                 val result = try {
-                    withContext(worker) { effect.input.prepare(effect.previous) }
+                    withContext(worker) { effect.input.prepare(effect.previous, effect.superseded) }
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (_: Exception) {
@@ -119,15 +123,20 @@ class ConversationStore<B : ConversationBody>(
                 // 位置の復元中も宛先を確認できる入力欄は使える。送信時には最新の参加状態を再確認する。
                 val canSend = input.writable && (target.threadId == null || input.knownRoot)
                 val updating = view.copy(updating = true, canSend = canSend)
-                if (model.running != null) Transition(model.copy(view = updating, latest = input))
-                else Transition(Model(updating, input, input), Effect.Prepare(input, view.body))
+                when {
+                    model.running != null -> Transition(model.copy(view = updating, latest = input))
+                    !input.positionReady -> Transition(Model(updating, input))
+                    else -> Transition(Model(updating, input, input), Effect.Prepare(input, view.body))
+                }
             }
             is Event.Prepared -> {
                 if (event.input !== model.running) return Transition(model)
                 // 取り直し、削除、権限変更の前に開始した変換結果は表示に渡さない。
                 val latest = checkNotNull(model.latest)
                 if (latest !== event.input) {
-                    return Transition(model.copy(running = latest), Effect.Prepare(latest, view.body))
+                    if (!latest.positionReady) return Transition(model.copy(running = null))
+                    val reusable = event.result.takeIf { latest.generation == event.input.generation }
+                    return Transition(model.copy(running = latest), Effect.Prepare(latest, view.body, reusable))
                 }
                 val body = event.result ?: view.body
                 val status = when {
