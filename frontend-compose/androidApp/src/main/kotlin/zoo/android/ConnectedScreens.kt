@@ -990,18 +990,14 @@ internal fun ConnectedScreens(
             state.overlay in setOf("archive", "unarchive") -> state.overlay = "channel-settings"
             state.overlay == "add-member" -> state.overlay = "members".takeIf { state.memberReturnOverlay != null }
             state.overlay != null -> state.overlay = settingsParent(state.overlay)
-            state.collapseInput(channelId, currentThread) -> Unit
             else -> navigation.backFromContent(focusParent, state::backInHistory, background)
         }
-    }
-    val inputExpanded by remember(state, channelId, currentThread) {
-        derivedStateOf { state.expandedInput(channelId, currentThread) }
     }
     val verification = platform.e2ee?.sas?.entries?.collectAsState()?.value?.firstOrNull()
     val backGesture = ScreenBackHandler(
         navigation, state.overlay, viewingUnreadWindow,
         interceptBack = showFullCall || channelDenied || state.mediaPreview != null || state.documentPreview != null ||
-            sipRoute || (state.overlay == null && inputExpanded),
+            sipRoute,
         reducedMotion = env.reducedMotion,
         verifying = verification != null,
         back = ::back,

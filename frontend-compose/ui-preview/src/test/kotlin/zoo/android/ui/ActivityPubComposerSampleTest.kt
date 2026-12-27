@@ -80,8 +80,14 @@ class ActivityPubComposerSampleTest {
         }
         val hint = ui.onNodeWithText("はるさんに返信", useUnmergedTree = true)
         hint.assertIsDisplayed()
+        // 投稿返信の送信契約は本文のみ。会話と同じ操作列に、使えない添付操作を置かない。
+        ui.onNodeWithContentDescription("ファイルを添付").assertDoesNotExist()
+        ui.onNodeWithContentDescription("写真を選択").assertDoesNotExist()
+        ui.onNodeWithContentDescription("絵文字").assertIsEnabled()
+        val send = ui.onNodeWithContentDescription("送信").assertIsNotEnabled()
         val field = ui.onNode(hasSetTextAction())
         field.performTextInput("会場の準備ができました")
+        send.assertIsEnabled().assertTouchWidthIsEqualTo(48.dp)
         field.assertTextContains("会場の準備ができました")
             .assert(SemanticsMatcher.keyNotDefined(SemanticsProperties.ContentDescription))
         hint.assertDoesNotExist()

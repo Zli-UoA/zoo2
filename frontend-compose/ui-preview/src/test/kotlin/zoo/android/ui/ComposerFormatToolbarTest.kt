@@ -4,6 +4,8 @@ import androidx.activity.ComponentActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -33,6 +35,49 @@ class ComposerFormatToolbarTest {
         CompositionLocalProvider(LocalComposerFormatToolbar provides ComposerFormatToolbarState(open) { open = it }) {
             ConversationInput(InputState(text, selection = selection), AndroidColors(false),
                 textChanged = { text = it }, onTool = {}, onSelection = { selection = it })
+        }
+    }
+
+    @Test fun channelAndThreadKeepSeparateFileAndPhotoTargetsNextToTheDraft() {
+        val actions = mutableListOf<InputTool>()
+        val parent = TimelineItem("p", "はる", "会場の準備", "12:00")
+        var thread by mutableStateOf(false)
+        var draft by mutableStateOf(InputState())
+        ui.setContent {
+            val page = if (thread) AndroidScreen.Thread("準備", parent, emptyList(), draft)
+                else AndroidScreen.Conversation("dev", "準備", "", listOf(parent), draft)
+            AndroidScreens(page, dark = thread, foreground = true, language = "ja", dispatch = {
+                when (it) {
+                    is AndroidUiAction.TextChanged -> draft = draft.copy(text = it.text)
+                    is AndroidUiAction.UseInputTool -> actions += it.tool
+                    else -> Unit
+                }
+            }) { _, _ -> }
+        }
+        for (inThread in listOf(false, true)) {
+            ui.runOnIdle {
+                thread = inThread
+                draft = InputState()
+                actions.clear()
+            }
+            val buttons = listOf("ファイルを添付", "写真を選択", "書式設定を表示する", "絵文字", "送信").map {
+                ui.onNodeWithContentDescription(it).assertIsDisplayed().assertHasClickAction()
+                    .assertTouchWidthIsEqualTo(48.dp).assertTouchHeightIsEqualTo(48.dp)
+            }
+            val send = buttons.last().assertIsNotEnabled()
+            val initial = send.fetchSemanticsNode().boundsInRoot
+            val editor = ui.onNode(hasSetTextAction())
+            editor.performClick().performTextInput("準備できました")
+            buttons[0].performTouchInput { click(Offset(right - 1f, centerY)) }
+            buttons[1].performTouchInput { click(Offset(left + 1f, centerY)) }
+            editor.assertIsFocused().assertTextContains("準備できました")
+            buttons[3].assertIsEnabled().performClick()
+            buttons[2].performClick()
+            ui.onNodeWithTag("format-toolbar").assertIsDisplayed()
+            assertEquals(initial, send.assertIsEnabled().fetchSemanticsNode().boundsInRoot)
+            ui.onNodeWithTag("format-close").performClick()
+            send.performClick()
+            ui.runOnIdle { assertEquals(listOf(InputTool.Attach, InputTool.Photos, InputTool.Emoji, InputTool.Send), actions) }
         }
     }
 

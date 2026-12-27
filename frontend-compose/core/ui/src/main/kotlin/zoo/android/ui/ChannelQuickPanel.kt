@@ -3,7 +3,11 @@ package zoo.android.ui
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -20,10 +24,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -63,12 +65,13 @@ internal fun ConversationChannelHeader(
     colors: AndroidColors,
     dispatch: (AndroidUiAction) -> Unit,
     back: () -> Unit,
+    reveal: MutableTransitionState<Boolean>,
+    onDismiss: () -> Unit,
+    onToggle: () -> Unit,
     reducedMotion: Boolean,
 ) {
     val details = screen.channelDetails
-    var expanded by remember(screen.id, screen.visitId) { mutableStateOf(false) }
-    val interactive = LocalPageInteractive.current
-    LaunchedEffect(interactive) { if (!interactive) expanded = false }
+    val expanded = reveal.targetState
     val callLabel = androidLabel("call.start", "通話を開始")
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val density = LocalDensity.current
@@ -76,28 +79,36 @@ internal fun ConversationChannelHeader(
         Box(Modifier.onSizeChanged { headerHeight = it.height }) {
             PageHeader(screen.name, colors, details.memberCount ?: screen.description,
                 onBack = back, locked = screen.lockedTitle, expanded = expanded,
-                onOpen = { expanded = !expanded }) {
+                onOpen = onToggle, paintBackground = false) {
                 if (screen.canCall) UiIconButton(UiIcon.Phone, callLabel, colors.foreground,
                     { dispatch(AndroidUiAction.StartCall) })
             }
         }
-        if (expanded && interactive) {
+        // ウィンドウは閉じ終わるまで維持する。開閉中に窓の高さを変えると本文の上で位置が跳ぶ。
+        if (expanded || reveal.currentState || !reveal.isIdle) {
             val width = (maxWidth - SettingsDesign.inset * 2).coerceIn(0.dp, ChannelPanelDesign.maxWidth)
             val height = (maxHeight - with(density) { headerHeight.toDp() } - ChannelPanelDesign.anchorGap * 2)
                 .coerceAtLeast(0.dp)
             Popup(
                 alignment = Alignment.TopCenter,
                 offset = IntOffset(0, headerHeight + with(density) { ChannelPanelDesign.anchorGap.roundToPx() }),
-                onDismissRequest = { expanded = false },
-                properties = PopupProperties(focusable = true),
+                onDismissRequest = onDismiss,
+                properties = PopupProperties(focusable = expanded),
             ) {
-                val reveal = remember { MutableTransitionState(reducedMotion).apply { targetState = true } }
-                AnimatedVisibility(reveal, modifier = Modifier.width(width).heightIn(max = height),
-                    enter = expandVertically(tween(if (reducedMotion) 0 else ChannelPanelDesign.expansionMillis),
-                        expandFrom = Alignment.Top)) {
+                val duration = if (reducedMotion) 0 else ChannelPanelDesign.expansionMillis
+                val anchor = TransformOrigin(0.5f, 0f)
+                val scale = ChannelPanelDesign.collapsedScale
+                AnimatedVisibility(
+                    visibleState = reveal,
+                    modifier = Modifier.width(width).heightIn(max = height),
+                    enter = fadeIn(tween(duration)) + scaleIn(tween(duration), scale, anchor),
+                    exit = fadeOut(tween(duration)) + scaleOut(tween(duration), scale, anchor),
+                ) {
                     ChannelPanel(screen, details, colors, callLabel) { action ->
-                        expanded = false
-                        dispatch(action)
+                        if (reveal.targetState) {
+                            onDismiss()
+                            dispatch(action)
+                        }
                     }
                 }
             }

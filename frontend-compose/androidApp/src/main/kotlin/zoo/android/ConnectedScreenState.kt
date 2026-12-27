@@ -1040,19 +1040,6 @@ internal class ConnectedScreenState(
     private fun memoryOnlyDraft(key: String): Boolean =
         key.substringBefore(':').let { it in memoryOnlyDraftChannels || pendingDm(it) != null || app.isEncryptedChannel(it) }
 
-    private fun inputKey(channelId: String?, threadId: String?) =
-        channelId?.let { it + (threadId?.let { ":$it" } ?: "") }
-
-    fun expandedInput(channelId: String?, threadId: String?): Boolean =
-        inputKey(channelId, threadId)?.let { draft(it).expanded } == true
-
-    fun collapseInput(channelId: String?, threadId: String?): Boolean {
-        val key = inputKey(channelId, threadId) ?: return false
-        val draft = draft(key).takeIf { it.expanded } ?: return false
-        putDraft(key, draft.copy(expanded = false))
-        return true
-    }
-
     private fun AttachmentDrafts.maxImageSize() {
         acceptedTypes = imageTypes
         maximumBytes = 8L * 1024 * 1024
@@ -1792,7 +1779,6 @@ internal class ConnectedScreenState(
         key: String, canPost: Boolean, candidates: MentionCandidates? = null, sensitiveChannel: Boolean = false,
         notices: List<String> = emptyList(), typing: String? = null, canTranslate: Boolean = false,
     ): TimelineInput = object : TimelineInput {
-        override val expanded by derivedStateOf { draft(key).expanded }
         override val lastSend by derivedStateOf { draft(key).lastSend }
 
         override fun current() = composerState(key, canPost, sensitiveChannel).copy(
@@ -3469,12 +3455,8 @@ internal class ConnectedScreenState(
             return
         }
         when (tool) {
-            InputTool.Expand -> when (screen) {
-                is AndroidScreen.Conversation, is AndroidScreen.Thread -> {
-                    val draft = draft(key)
-                    putDraft(key, draft.copy(expanded = !draft.expanded))
-                }
-                else -> Unit
+            InputTool.Photos -> if ((screen is AndroidScreen.Conversation || screen is AndroidScreen.Thread) && channelId.isNotBlank()) {
+                attachmentDrafts(key, channelId).pick(photos = true)
             }
             InputTool.Attach -> when (screen) {
                 is AndroidScreen.NewPost -> {

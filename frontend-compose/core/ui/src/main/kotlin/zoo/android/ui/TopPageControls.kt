@@ -19,7 +19,7 @@ import androidx.compose.ui.text.style.TextAlign
 @Composable
 private fun TopPageAction(icon: UiIcon, label: String, colors: AndroidColors, onClick: () -> Unit) {
     IconButton(onClick, Modifier.size(AndroidControlSize.target).semantics { contentDescription = label }) {
-        UiGlyph(icon, colors.foreground)
+        UiGlyph(icon, colors.foreground, AndroidControlSize.compactIcon)
     }
 }
 
