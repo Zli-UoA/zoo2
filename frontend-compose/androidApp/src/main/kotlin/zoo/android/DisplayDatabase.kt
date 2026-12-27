@@ -104,7 +104,7 @@ internal class DisplayDatabase private constructor(
         }
     }
 
-    @Synchronized fun <T> transaction(block: Tx.() -> T): T? {
+    @Synchronized fun <T> transaction(commitIf: () -> Boolean = { true }, block: Tx.() -> T): T? {
         if (closed) return null
         file.parentFile!!.mkdirs()
         if (pending.exists() && !purge()) return null
@@ -114,7 +114,7 @@ internal class DisplayDatabase private constructor(
         val result = try {
             if (tx.meta("login_generation") != login) return null
             val result = tx.block()
-            if (closed || !tx.trim()) return null
+            if (closed || !tx.trim() || !commitIf()) return null
             db.setTransactionSuccessful()
             result
         } finally {
@@ -170,6 +170,12 @@ internal class DisplayDatabase private constructor(
         fun referringTo(id: String) = references(
             "SELECT window_id FROM window_members WHERE entity_id=?", id)
 
+        // The replies key prefix ends in colon. Semicolon is its exclusive binary successor.
+        fun replyWindowContaining(id: String, prefix: String): String? = scalar(
+            "SELECT window_id FROM window_members WHERE entity_id=? AND window_id>=? AND window_id<? ORDER BY window_id LIMIT 1",
+            id, prefix, prefix.dropLast(1) + ";",
+        )
+
         fun blockedTargets(ids: Collection<String>): Set<String> = buildSet {
             // Stay within the parameter limit on API 26 and avoid enumerating past revocations.
             ids.distinct().chunked(400).forEach { batch ->
@@ -196,6 +202,16 @@ internal class DisplayDatabase private constructor(
         fun displayGeneration(): Long = meta("display_generation")?.toLong() ?: 0L
 
         fun displayVersion(): Long = meta("committed_version")!!.toLong()
+
+        fun replyHistoryGeneration(repliesKey: String): Long =
+            meta("reply-history:$repliesKey")?.toLong() ?: 0
+
+        fun clearReplyHistory(repliesKey: String) {
+            set("reply-history:$repliesKey", version.toString())
+        }
+
+        fun containsMessage(key: String, id: String): Boolean =
+            scalar("SELECT 1 FROM window_members WHERE entity_id=? AND window_id=?", id, key) != null
 
         fun windowVersion(key: String): Long? =
             scalar("SELECT committed_version FROM windows WHERE id=?", key)?.toLong()
@@ -258,7 +274,7 @@ internal class DisplayDatabase private constructor(
         // Null means no write, false means the missing anchor was cleared.
         fun saveViewport(id: String, position: ConversationViewport, clearMissing: Boolean = false): Boolean? {
             val found = position.followTail || position.messageId?.let {
-                scalar("SELECT 1 FROM window_members WHERE entity_id=? AND window_id=?", it, id) != null
+                containsMessage(id, it)
             } == true
             if (!found && !clearMissing) return null
             val updated = update("UPDATE windows SET anchor_id=?, anchor_px=?, follow_tail=? WHERE id=?",
@@ -272,11 +288,11 @@ internal class DisplayDatabase private constructor(
             require(size.toLong() in 0..budget)
             val body = ByteArray(size)
             var offset = 0
-            query("SELECT body FROM entities WHERE id=? ORDER BY part", arrayOf(id)).use {
-                while (it.moveToNext()) {
-                    val chunk = it.getBlob(0)
-                    chunk.copyInto(body, offset)
-                    offset += chunk.size
+            query("SELECT body FROM entities WHERE id=? ORDER BY part", arrayOf(id)).use { cursor ->
+                while (cursor.moveToNext()) {
+                    val part = cursor.getBlob(0)
+                    part.copyInto(body, offset)
+                    offset += part.size
                 }
             }
             if (offset != size) {

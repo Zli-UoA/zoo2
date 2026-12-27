@@ -292,7 +292,7 @@ internal fun ConnectedScreens(
         ConnectedScreenState(session, platform, phone, savedHomeDisplay?.home, savedHomeDisplay?.instanceColors.orEmpty(),
             startupChannelDrafts, startupActions.orEmpty().filterIsInstance<StartupAction.Send>(),
             startupRecoveredSends = startupRecoveredSends, navigation = navigation, searchScope = searchScope,
-            attachments = platform.attachments(source))
+            attachments = platform.attachments(source), startupHomeTimeline = savedHomeDisplay?.timeline)
     }
     val homeTimeline = state.home.timeline
     val homeAccountKey = accountCacheDirectory(activityContext, session.config.apiBaseUrl, session.config.userId).name
@@ -387,10 +387,12 @@ internal fun ConnectedScreens(
         session.tCount("android.channel.memberCount", channelMembers.size)
     } else null
     val channelDetails = channel?.let { state.channelHeaderDetails(it, member, encrypted, notificationLevel, memberCount) }
-    var focusFailed by remember(messageTable, env.path) { mutableStateOf(false) }
-    val unreadVisit = navigation.current.rememberUnreadVisit(messageTable)
+    val historyEntry = navigation.current
+    var focusFailed by remember(messageTable, historyEntry.id, env.path) { mutableStateOf(false) }
+    val unreadVisit = historyEntry.rememberUnreadVisit(messageTable)
     val linkedMessage = remember(env.path) { focusMessageId(env.path) }
-    val (focusMessage, focusRequest) = unreadVisit.liveFocus(env.path, linkedMessage.takeUnless { focusFailed })
+    val (focusMessage, routeFocus) = unreadVisit.liveFocus(env.path, linkedMessage.takeUnless { focusFailed })
+    val focusRequest = routeFocus?.let { "${historyEntry.id}:$it" }
     val currentReadPosition = session.channelReadPositions[channelId]
     var visitReadPosition by remember(session, channelId) { mutableStateOf<ChannelReadPosition?>(null) }
     var unreadPositioned by remember(session, channelId) { mutableStateOf(false) }
@@ -460,18 +462,22 @@ internal fun ConnectedScreens(
         it.text("id") == focusMessage && it.text("parent_id").isEmpty()
     })
     val linkedThreadId = remember(env.path) { linkedThread(env.path) }
-    val showParentLinkReplies = showCachedRepliesForParentLink(currentThread, linkedThreadId, linkedMessage, focusMessage, rows)
+    val showThreadLinkReplies = showCachedRepliesForThreadLink(currentThread, linkedThreadId, linkedMessage, focusMessage, rows)
     val canResumeReplies = canResume ||
         (unreadVisit.id == null && focusIsInMain && linkedThreadId != currentThread)
     val discardResumeMessage: suspend (SavedConversation, String) -> Unit = { saved, id ->
         if (channelId != null) platform.discardSavedMessage(channelId, id, saved.generation)
     }
+    val discardResume: suspend (Long) -> Unit = { epoch ->
+        if (channelId != null) platform.discardConversation(channelId,
+            ConversationSlot.Resume((baseSlot as? ConversationSlot.Replies)?.root), epoch)
+    }
     val mainResume = resumeConversation(messageTable, ConversationSlot.Main, navigation.visitId, mainRestore,
-        mainRestore?.rows.orEmpty(), rows, mainPage, env.online, env.visible && currentThread == null, canResume, discardResumeMessage)
+        mainRestore?.rows.orEmpty(), rows, mainPage, env.online, env.visible && currentThread == null, canResume, discardResumeMessage, discardResume = discardResume)
     val resume = if (currentThread == null) mainResume else
         resumeConversation(messageTable, baseSlot, navigation.visitId, repliesRestore,
             cachedBaseRows, rows, basePage, env.online, env.visible, canResumeReplies, discardResumeMessage,
-            showCachedBodyBeforeSync = showParentLinkReplies)
+            showCachedBodyBeforeSync = showThreadLinkReplies, discardResume = discardResume)
     val resumedHistory = resume.window
     val showSavedBase = resume.showCachedRows
     val viewingHistory = focusWindow?.takeIf { window ->
@@ -763,21 +769,23 @@ internal fun ConnectedScreens(
         mutableStateOf<ConversationViewport?>(null)
     }
     val initialViewport = when (positionSlot) {
-        is ConversationSlot.Focus -> null
+        is ConversationSlot.Focus -> focusRestore?.saved?.viewport.takeIf { historyFromDisk }
         is ConversationSlot.Unread -> unreadRestore?.saved?.viewport
         else -> {
             val saved = baseRestore?.saved?.viewport.takeIf {
-                if (currentThread == null) focusRequest == null else threadFocus == null && !showParentLinkReplies
+                if (currentThread == null) focusRequest == null else threadFocus == null && !showThreadLinkReplies
             }
             val synchronizedRows = displayedRows.takeIf { resumedHistory != null && viewingHistory === resumedHistory }
             restoreCachedViewport(saved, lastCachedViewport, synchronizedRows)
         }
     }
     val saveViewport = persistConversationViewport(platform, messageTable, channelId, positionSlot,
-        initialViewport, viewingHistory, resumedHistory, liveHistory, basePage, generation,
-        baseRestore, showSavedBase, historyFromDisk, viewingUnreadWindow, env.visible)
+        resumedHistory, basePage, generation, baseRestore,
+        if (!historyFromDisk) null else if (viewingUnreadWindow) unreadRestore else focusRestore,
+        showSavedBase, env.visible,
+        viewingHistory?.takeIf { !historyFromDisk && (it.isUnread || it === resumedHistory) }, activeHistoryReader)
     val rememberViewport: (ConversationViewport) -> Unit = { position ->
-        if (!showSavedBase || !showParentLinkReplies) {
+        if (!showSavedBase || !showThreadLinkReplies) {
             if (showSavedBase) lastCachedViewport = position
             saveViewport(position)
         }
@@ -1251,6 +1259,7 @@ internal fun ConnectedScreens(
                 sensitiveChannel = channel.flag("is_nsfw"), notices = conversationNotices + listOfNotNull(threadNotice),
                 typing = typingLine, canTranslate = canTranslate), threadFocus,
             focusRequest = focusRequest.takeIf { threadFocus != null },
+            visitId = historyEntry.id,
             historicalWindow = viewingHistory != null,
             returnToLatest = resume.finish.takeIf { resumedHistory != null || (showSavedBase && resume.historyFailed) },
             lockedTitle = channel.isDmChannel() && encrypted,
@@ -1262,7 +1271,8 @@ internal fun ConnectedScreens(
             loadOlder = viewingHistory == null && !showSavedBase && pageStates[PageScope.Replies(currentThread.orEmpty())]?.let { it.hasOlder && !it.loading } == true,
             historyReady = !env.online || showSavedBase || viewingHistory != null ||
                 pageStates[PageScope.Replies(currentThread.orEmpty())]?.loaded == true,
-            initialViewport = initialViewport,
+            // 新しいリンクは、以前に同じ返信を開いたときの位置よりリンク先を優先する。
+            initialViewport = initialViewport.takeIf { threadFocus == null || historyEntry.restored },
             onViewport = rememberViewport,
           )
         }
@@ -1584,6 +1594,7 @@ internal fun ConnectedScreens(
                     // PDF が覆っている間は前面として扱わない（既読位置の報告・通知の閲覧済みを止める）。
                     AndroidScreens(screen, env.dark, env.visible && env.focused && !documentCovering && !zapCovering, channelListState = channelListState,
                         backGesture = backGesture, backPreview = ::backPreview, searchPosition = searchPosition,
+                        historyEntryIds = navigation.entryIds,
                         channelListFilter = channelListFilter, collapsedThreadChannelSections = collapsedThreadChannelSections,
                         dispatch = dispatch,
                         language = env.locale, interaction = state.interaction.snapshot(), pageState = pageState, sidebar = sidebar,

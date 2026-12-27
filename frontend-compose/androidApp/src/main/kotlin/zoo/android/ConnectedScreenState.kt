@@ -90,9 +90,10 @@ internal class ConnectedScreenState(
     val navigation: NavigationHistory = NavigationHistory(),
     searchScope: kotlinx.coroutines.CoroutineScope = app.scope,
     val attachments: AndroidPlatform.Attachments = platform.attachments(),
+    startupHomeTimeline: String? = null,
 ) {
     val globalSearch = GlobalSearchController(app, searchScope)
-    val home = HomeTimeline(app, app.scope, startupHome = startupHome, deferNewNotes = true)
+    val home = HomeTimeline(app, app.scope, startupHome = startupHome, deferNewNotes = true, startupTimeline = startupHomeTimeline)
     private var homeNeedsLiveRefresh = false
 
     private val postLiveRevision = kotlinx.coroutines.flow.MutableStateFlow(0)
@@ -570,6 +571,8 @@ internal class ConnectedScreenState(
     private var postDetailRevision by mutableIntStateOf(-1)
     private var openedQuoteSourceId: String? = null
     private var quoteDetailReadOnly by mutableStateOf(false)
+    private var confirmedQuoteSourceId: String? = null
+    private var directPostDenied = false
     val postPending: Boolean get() = postDetailRevision != postRevision
     var postReloadRequest by mutableIntStateOf(0)
         private set
@@ -1486,20 +1489,24 @@ internal class ConnectedScreenState(
                 val id = profile.text("id")
                 val cached = app.platform.readActivityPubDisplay(ActivityPubDisplay.profile(id))
                 if (revision != feedScreenRevision) return
-                if (cached.text("id") == id && platform.navigationCacheLimit > 0) {
+                if (cached.text("id") == id) {
                     profile = JsonObject(profile + cached)
                 }
                 profileTimeline?.restoreProfileDisplay()
             }
             "post" -> {
                 val id = openedPostId ?: return
-                if (platform.navigationCacheLimit > 0 && openedQuoteSourceId == null) {
-                    val saved = app.platform.readActivityPubDisplay(ActivityPubDisplay.thread(id)).array("posts").rows()
-                    if (revision != feedScreenRevision) return
-                    if (saved.any { it.postId() == id }) {
-                        val known = postDetail.firstOrNull { it.postId() == id }
-                        postDetail = if (known == null || postDetail.size > 1) postDetail.ifEmpty { saved }
-                        else mergeKnownPost(known, id, saved)
+                // The thread key represents a successful direct read, even
+                // when the current entry point is a quote.
+                val saved = app.platform.readActivityPubDisplay(ActivityPubDisplay.thread(id)).array("posts").rows()
+                if (revision != feedScreenRevision) return
+                if (!directPostDenied && saved.any { it.postId() == id }) {
+                    val known = postDetail.firstOrNull { it.postId() == id }
+                    confirmedQuoteSourceId = null
+                    postDetail = when {
+                        openedQuoteSourceId != null -> saved
+                        known == null || postDetail.size > 1 -> postDetail.ifEmpty { saved }
+                        else -> mergeKnownPost(known, id, saved)
                     }
                 }
             }
@@ -1537,25 +1544,40 @@ internal class ConnectedScreenState(
             // Some originals are visible only through the quote. Revalidate the
             // source and use only the embedded post that the server still returns.
             val quoted = if (failure.status == 404 && quoteSourceId != null) {
+                // Keep only a body already confirmed via this same source while checking it again.
+                directPostDenied = true
+                if (confirmedQuoteSourceId != quoteSourceId) postDetail = emptyList()
+                quoteDetailReadOnly = true
                 app.platform.revokeActivityPubDisplay(setOf(ActivityPubDisplay.thread(id)))
                 if (!isCurrent()) return
                 app.removeCachedHomeDetail("post:$id")
-                app.removeCachedHomeDetail(quoteDetailKey(quoteSourceId, id))
                 try {
                     val row = app.api.request("/api/home/${quoteSourceId.encodeURLParameter()}").jsonObject
                     val post = row.nested("post").ifEmpty { row }
                     post.nested("quote").nested("post").takeIf {
                         post.text("id") == quoteSourceId && it.text("id") == id
                     }
-                } catch (sourceFailure: ApiException) {
-                    if (sourceFailure.status != 403 && sourceFailure.status != 404) throw sourceFailure
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (sourceFailure: Exception) {
+                    if (isCurrent()) {
+                        postDetail = emptyList()
+                        confirmedQuoteSourceId = null
+                        app.removeCachedHomeDetail(quoteDetailKey(quoteSourceId, id))
+                    }
+                    if (sourceFailure !is ApiException || sourceFailure.status !in setOf(403, 404)) throw sourceFailure
                     null
                 }
             } else null
             if (isCurrent()) {
-                if (quoted == null) closeUnavailablePost(id, screen, failure.status)
-                else {
+                if (quoted == null) {
+                    postDetail = emptyList()
+                    confirmedQuoteSourceId = null
+                    quoteSourceId?.let { app.removeCachedHomeDetail(quoteDetailKey(it, id)) }
+                    closeUnavailablePost(id, screen, failure.status)
+                } else {
                     quoteDetailReadOnly = true
+                    confirmedQuoteSourceId = quoteSourceId
                     postDetail = listOf(obj("post" to quoted))
                     app.cacheHomeDetail(quoteDetailKey(requireNotNull(quoteSourceId), id), postDetail)
                     postDetailRevision = revision
@@ -1568,19 +1590,18 @@ internal class ConnectedScreenState(
                 closeUnavailablePost(id, screen)
             } else {
                 quoteDetailReadOnly = false
+                confirmedQuoteSourceId = null
+                directPostDenied = false
                 postDetail = detail
                 app.cacheHomeDetail("post:$id", detail)
                 postDetailRevision = revision
-                if (platform.navigationCacheLimit > 0) {
-                    val rows = ActivityPubDisplay.rows(detail, 1_000)
-                    val snapshot = obj("posts" to rows)
-                    // Detail page membership can change without a post being deleted.
-                    // Replace this thread; a missing reply alone is not proof of a 404.
-                    if (rows.rows().any { it.postId() == id }) {
-                        app.platform.saveActivityPubDisplay(ActivityPubDisplay.thread(id), snapshot, diskGeneration)
-                    } else {
-                        app.platform.revokeActivityPubDisplay(setOf(ActivityPubDisplay.thread(id)), diskGeneration)
-                    }
+                val rows = ActivityPubDisplay.rows(detail, 1_000)
+                // Detail page membership can change without a post being deleted.
+                // A missing reply alone is not proof of a 404.
+                if (rows.rows().any { it.postId() == id }) {
+                    app.platform.saveActivityPubDisplay(ActivityPubDisplay.thread(id), obj("posts" to rows), diskGeneration)
+                } else {
+                    app.platform.revokeActivityPubDisplay(setOf(ActivityPubDisplay.thread(id)), diskGeneration)
                 }
             }
         }
@@ -1690,11 +1711,9 @@ internal class ConnectedScreenState(
         }
         if (!isCurrent()) return
         profile = JsonObject(person + account)
-        if (platform.navigationCacheLimit > 0) {
-            // The account endpoint owns profile text; don't persist an optimistic follow action.
-            val display = JsonObject((account - "following") + ("id" to JsonPrimitive(id)))
-            app.platform.saveActivityPubDisplay(ActivityPubDisplay.profile(id), display, diskGeneration)
-        }
+        // The account endpoint owns profile text; don't persist an optimistic follow action.
+        val display = JsonObject((account - "following") + ("id" to JsonPrimitive(id)))
+        app.platform.saveActivityPubDisplay(ActivityPubDisplay.profile(id), display, diskGeneration)
         if (!isCurrent()) return
         if (id !in pendingFollows && followRevisions[id] == followRevision) {
             if (!profile.flag("remote") || id == app.config.userId) followStates.remove(id)
@@ -3604,7 +3623,10 @@ internal class ConnectedScreenState(
                 openedPostId = previous.id
                 openedQuoteSourceId = previous.quoteSourceId
                 val detailKey = previous.quoteSourceId?.let { quoteDetailKey(it, previous.id) } ?: "post:${previous.id}"
-                postDetail = app.cachedHomeDetail(detailKey).ifEmpty { app.cachedHomeDetail("post:${previous.id}") }
+                val cached = app.cachedHomeDetail(detailKey)
+                confirmedQuoteSourceId = previous.quoteSourceId?.takeIf { cached.isNotEmpty() }
+                directPostDenied = confirmedQuoteSourceId != null
+                postDetail = cached.ifEmpty { app.cachedHomeDetail("post:${previous.id}") }
                 quoteDetailReadOnly = previous.quoteSourceId != null
                 postDetailRevision = -1
                 replyDraft = previous.draft
@@ -3663,6 +3685,8 @@ internal class ConnectedScreenState(
         openedPostId = null
         openedQuoteSourceId = null
         quoteDetailReadOnly = false
+        confirmedQuoteSourceId = null
+        directPostDenied = false
         postLoadFailed = false
         replyLastSend = null
         postDetail = emptyList()

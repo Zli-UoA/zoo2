@@ -90,24 +90,22 @@ internal fun accountImageDirectory(context: android.content.Context, base: Strin
     context.noBackupFilesDir.resolve("image-cache/${AttachmentImageDiskCache.digest("$base:$user")}/images")
 
 internal data class SavedHomeDisplay(
+    val timeline: String,
     val home: SavedHome?,
     val instanceColors: Map<String, Int>,
 )
 
 internal fun readSavedHomeDisplay(context: android.content.Context, account: ShareAccount): SavedHomeDisplay {
-    val home = runCatching { readSavedHomeForAccount(context, account) }.getOrNull()
-    val colors = runCatching { readInstanceColors(context, account) }.getOrDefault(emptyMap())
-    return SavedHomeDisplay(home, colors)
-}
-
-private fun readSavedHomeForAccount(context: android.content.Context, account: ShareAccount): SavedHome {
     val (base, userId) = account
     val prefs = context.getSharedPreferences("preferences", android.content.Context.MODE_PRIVATE)
     val preference = homePreferenceKey(base, userId, homeTimelinePreferencePrefix)
     val timeline = savedHomeTimeline(prefs.getString("$base:$userId:$preference", "").orEmpty())
-    if (prefs.getInt("navigation-cache-limit", 8) == 0) return SavedHome(timeline, emptyList())
-    val cache = DisplayCache(context, ShareAccount(base, userId))
-    return readSavedHome(timeline, cache.read(homeTimelineCacheKey(timeline)) ?: cache.read(legacyStartupHomeCacheKey))
+    val home = runCatching {
+        val cache = DisplayCache(context, account)
+        readSavedHome(timeline, cache.read(homeTimelineCacheKey(timeline)) ?: cache.read(legacyStartupHomeCacheKey))
+    }.getOrNull()
+    val colors = runCatching { readInstanceColors(context, account) }.getOrDefault(emptyMap())
+    return SavedHomeDisplay(timeline, home, colors)
 }
 
 internal const val instanceColorsCacheKey = "activitypub-instance-colors"
@@ -597,13 +595,83 @@ internal class AndroidPlatform(
     }
 
     suspend fun readConversation(channel: String, slot: ConversationSlot) = withContext(Dispatchers.IO) {
-        if (slot == ConversationSlot.Main || slot is ConversationSlot.Replies) cache.readBaseConversation(channel, slot)
-        else cache.readConversation(channel, slot)
+        when (slot) {
+            ConversationSlot.Main, is ConversationSlot.Replies -> cache.readBaseConversation(channel, slot)
+            is ConversationSlot.Focus -> cache.readFocusedConversation(channel, slot)
+            else -> cache.readConversation(channel, slot)
+        }
     }
 
     suspend fun writeConversation(
-        channel: String, slot: ConversationSlot, generation: Long, raw: String?, position: ConversationViewport?, live: Boolean = false,
-    ) = withContext(Dispatchers.IO) { cache.writeConversation(channel, slot, generation, raw, position, live) }
+        channel: String, slot: ConversationSlot, generation: Long, raw: String?, position: ConversationViewport?,
+        live: Boolean = false, fallbackToResume: Boolean = false,
+    ) = withContext(Dispatchers.IO) {
+        cache.writeConversation(channel, slot, generation, raw, position, live, fallbackToResume = fallbackToResume)
+    }
+
+    suspend fun saveInferredFocusViewport(
+        channel: String, focus: ConversationSlot.Focus, replies: ConversationSlot.Replies, generation: Long,
+        position: ConversationViewport,
+    ) = withContext(Dispatchers.IO) {
+        cache.saveInferredFocusViewport(channel, focus, replies, generation, position)
+    }
+
+    override suspend fun replyHistoryGeneration(channel: String, root: String) =
+        withContext(Dispatchers.IO) { cache.replyHistoryGeneration(channel, root) }
+
+    override suspend fun confirmEmptyReplies(
+        channel: String, root: String, raw: String?, generation: Long, isCurrent: () -> Boolean,
+    ) = withContext(Dispatchers.IO) {
+        cache.confirmEmptyReplies(channel, root, raw, generation, isCurrent)
+    }
+
+    override suspend fun saveResumeDisplay(
+        channel: String, parent: String?, raw: String, position: ConversationViewport, generation: Long,
+        historyGeneration: Long, isCurrent: () -> Boolean,
+    ) {
+        withContext(Dispatchers.IO) {
+            cache.writeConversation(channel, ConversationSlot.Resume(parent), generation, raw, position, isCurrent = isCurrent,
+                historyGeneration = historyGeneration, historyParent = parent)
+        }
+    }
+
+    override suspend fun saveReplyDisplay(
+        channel: String, root: String, raw: String, generation: Long, deleted: Set<String>, confirmed: List<Row>, isCurrent: () -> Boolean,
+    ) {
+        withContext(Dispatchers.IO) {
+            cache.saveAcceptedReplies(channel, root, raw, generation, deleted, confirmed, isCurrent)
+        }
+    }
+
+    override suspend fun saveHistoryDisplay(
+        channel: String, window: MessageHistoryWindow, root: Row?, resume: Boolean, viewport: ConversationViewport?, generation: Long,
+        isCurrent: () -> Boolean,
+    ) {
+        val target = window.targetId ?: return
+        val parent = (window.scope as? PageScope.Replies)?.rootId
+        val slot = when {
+            window.isUnread -> ConversationSlot.Unread(window.cursor)
+            resume -> ConversationSlot.Resume(parent)
+            else -> ConversationSlot.Focus(target)
+        }
+        val anchor = viewport?.takeIf { position ->
+            (root != null && root.text("id") == position.messageId) || window.rows.any { it.text("id") == position.messageId }
+        }
+        val position = anchor ?: ConversationViewport(target, 0, false)
+        val raw = withContext(Dispatchers.Default) {
+            when {
+                !resume -> window.encodeDisplayHistory(viewportId = anchor?.messageId, threadRoot = root)
+                root != null && parent != null ->
+                    encodeDisplayReplies(listOf(root) + window.rows, parent, window.displayPage, position.messageId)
+                parent == null -> encodeDisplayMain(window.rows, window.displayPage, position)
+                else -> null
+            }
+        } ?: return
+        withContext(Dispatchers.IO) {
+            cache.writeConversation(channel, slot, generation, raw, anchor, isCurrent = isCurrent,
+                defaultAnchor = target.takeIf { resume }, historyGeneration = window.replyHistoryGeneration, historyParent = parent)
+        }
+    }
 
     suspend fun discardSavedMessage(channel: String, id: String, generation: Long) =
         withContext(Dispatchers.IO) { cache.discardMessage(channel, id, generation) }

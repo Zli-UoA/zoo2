@@ -18,10 +18,11 @@ class HomeTimeline(
     startupHome: SavedHome? = null,
     private val deferNewNotes: Boolean = false,
     private val displayDispatcher: CoroutineDispatcher = Dispatchers.Default,
+    startupTimeline: String? = null,
 ) {
     private val initialPost = postId?.let { app.homeTimelines.takePost(it) }
     private val settingsKey = homePreferenceKey(app, homeTimelinePreferencePrefix)
-    var timeline by mutableStateOf(startupHome?.timeline ?: "home")
+    var timeline by mutableStateOf(startupTimeline ?: startupHome?.timeline ?: "home")
         private set
 
     var posts by mutableStateOf(startupHome?.posts ?: listOfNotNull(initialPost))
@@ -238,12 +239,11 @@ class HomeTimeline(
     }
 
     private suspend fun restoreDiskWindow() {
-        if (postId != null || actorId != null || app.homeTimelines.limit == 0 || posts.isNotEmpty()) return
+        if (postId != null || actorId != null || posts.isNotEmpty()) return
         val selected = timeline
         val generationAtRead = generation
         val cached = app.homeTimelineDiskCache.read(selected)
-        if (generation == generationAtRead && timeline == selected && posts.isEmpty() && cached.isNotEmpty() &&
-            app.homeTimelines.limit > 0) {
+        if (generation == generationAtRead && timeline == selected && posts.isEmpty() && cached.isNotEmpty()) {
             posts = cached
             showingSavedHead = true
             loading = false
@@ -254,7 +254,7 @@ class HomeTimeline(
 
     suspend fun restoreProfileDisplay() {
         val actor = actorId ?: return
-        if (restoredProfileDisk || posts.isNotEmpty() || app.homeTimelines.limit == 0) return
+        if (restoredProfileDisk || posts.isNotEmpty()) return
         val revision = generation
         val saved = app.platform.readActivityPubDisplay(ActivityPubDisplay.profilePosts(actor))
         if (generation != revision || posts.isNotEmpty()) return
@@ -266,7 +266,6 @@ class HomeTimeline(
 
     private suspend fun saveProfileDisplay(diskGeneration: Long, unavailable: Set<String> = emptySet()) {
         val actor = actorId ?: return
-        if (app.homeTimelines.limit == 0) return
         val value = obj("actor" to actor, "posts" to ActivityPubDisplay.rows(posts, 1_000, displayDispatcher))
         app.platform.saveActivityPubDisplay(ActivityPubDisplay.profilePosts(actor), value, diskGeneration, unavailable, displayDispatcher)
     }

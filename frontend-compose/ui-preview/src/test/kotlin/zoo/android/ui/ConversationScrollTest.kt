@@ -19,6 +19,7 @@ import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.unit.dp
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -104,6 +105,128 @@ class ConversationScrollTest {
         ui.setContent { AndroidScreens(screen, false, true, dispatch = {}) { _, _ -> } }
         ui.onNodeWithTag("timeline-entry-e1").assertIsDisplayed()
         ui.onNodeWithTag("timeline-entry-e31").assertDoesNotExist()
+    }
+
+    @Test
+    fun reopeningAReplyLinkRestoresItsSavedParentPositionThroughLiveHandoff() {
+        val positions = mutableListOf<zoo.ConversationViewport>()
+        var screen by mutableStateOf(AndroidScreen.Thread("開発", entries.first(), entries.drop(1), InputState(),
+            focusMessage = "e31", focusRequest = "link:saved", historicalWindow = true,
+            initialViewport = zoo.ConversationViewport("e1", 13, false), onViewport = { positions.add(it) }))
+        ui.setContent { AndroidScreens(screen, false, true, dispatch = {}) { _, _ -> } }
+        ui.onNodeWithTag("timeline-entry-e1").assertIsDisplayed()
+        ui.onNodeWithTag("timeline-entry-e31").assertDoesNotExist()
+        ui.runOnIdle {
+            screen = screen.copy(historicalWindow = false, initialViewport = null, focusMessage = null, focusRequest = null)
+        }
+        ui.onNodeWithTag("timeline-entry-e1").assertIsDisplayed()
+        ui.runOnIdle { screen = screen.copy(focusMessage = "e31", focusRequest = "link:saved") }
+        ui.onNodeWithTag("timeline-entry-e1").assertIsDisplayed()
+        ui.onNodeWithTag("timeline-entry-e31").assertDoesNotExist()
+        ui.runOnIdle { screen = screen.copy(focusMessage = "e31", focusRequest = "notification:new") }
+        ui.onNodeWithTag("timeline-entry-e31").assertIsDisplayed()
+        ui.runOnIdle { assertTrue(positions.isEmpty()) }
+        ui.onNodeWithTag("conversation-timeline").performTouchInput { swipeDown() }
+        ui.runOnIdle { assertTrue(positions.isNotEmpty()) }
+    }
+
+    @Test
+    fun leavingAReplyLinkStartsFreshAfterAnOrdinaryThreadVisit() {
+        val positions = mutableListOf<zoo.ConversationViewport>()
+        val ordinary = AndroidScreen.Thread("開発", entries.first(), entries.drop(1), InputState(),
+            onViewport = { positions.add(it) }, visitId = "ordinary")
+        val link = ordinary.copy(focusMessage = "e31", focusRequest = "link:same", visitId = "first-link")
+        var screen: AndroidScreen by mutableStateOf(link)
+        ui.setContent { AndroidScreens(screen, false, true, dispatch = {}) { _, _ -> } }
+        ui.onNodeWithTag("timeline-entry-e31").assertIsDisplayed()
+        ui.runOnIdle { screen = channel }
+        ui.waitForIdle()
+        ui.runOnIdle { screen = ordinary }
+        ui.runOnIdle { assertTrue(positions.isNotEmpty()) }
+        ui.onNodeWithTag("conversation-timeline").performScrollToIndex(0)
+        ui.onNodeWithTag("timeline-entry-e1").assertIsDisplayed()
+        ui.runOnIdle { screen = channel }
+        ui.waitForIdle()
+        ui.runOnIdle { screen = link.copy(visitId = "second-link") }
+        ui.onNodeWithTag("timeline-entry-e31").assertIsDisplayed()
+    }
+
+    @Test
+    fun returningFromSettingsKeepsTheReplyLinkPositionAfterStateRestoration() {
+        val link = AndroidScreen.Thread("開発", entries.first(), entries.drop(1), InputState(),
+            focusMessage = "e31", focusRequest = "link:same", visitId = "original-link", historicalWindow = true)
+        val restoration = StateRestorationTester(ui)
+        var screen: AndroidScreen by mutableStateOf(link)
+        restoration.setContent { AndroidScreens(screen, false, true, dispatch = {}) { _, _ -> } }
+        ui.onNodeWithTag("timeline-entry-e31").assertIsDisplayed()
+        ui.onNodeWithTag("conversation-timeline").performScrollToIndex(0)
+        ui.onNodeWithTag("timeline-entry-e1").assertIsDisplayed()
+        val parent = ui.onNodeWithTag("timeline-entry-e1")
+        val savedTop = parent.fetchSemanticsNode().boundsInRoot.top
+        ui.runOnIdle { screen = AndroidScreen.Settings(emptyList()) }
+        ui.waitForIdle()
+        restoration.emulateSavedInstanceStateRestore()
+        ui.runOnIdle { screen = link }
+        parent.assertIsDisplayed()
+        assertEquals(savedTop, parent.fetchSemanticsNode().boundsInRoot.top, 1f)
+        ui.runOnIdle { screen = link.copy(historicalWindow = false, focusMessage = null, focusRequest = null) }
+        ui.waitForIdle()
+        ui.runOnIdle { screen = link.copy(historicalWindow = false) }
+        parent.assertIsDisplayed()
+        ui.onNodeWithTag("timeline-entry-e31").assertDoesNotExist()
+    }
+
+    @Test
+    fun returningToAnEarlierReplyLinkKeepsItsPositionAfterAnotherVisitToTheSameThread() {
+        val link = AndroidScreen.Thread("開発", entries.first(), entries.drop(1), InputState(),
+            focusMessage = "e31", focusRequest = "link:same", visitId = "first-link")
+        var screen: AndroidScreen by mutableStateOf(link)
+        ui.setContent { AndroidScreens(screen, false, true, dispatch = {}) { _, _ -> } }
+        ui.onNodeWithTag("timeline-entry-e31").assertIsDisplayed()
+        ui.onNodeWithTag("conversation-timeline").performScrollToIndex(0)
+        ui.onNodeWithTag("timeline-entry-e1").assertIsDisplayed()
+        ui.runOnIdle { screen = channel }
+        ui.waitForIdle()
+        ui.runOnIdle { screen = link.copy(visitId = "second-link") }
+        ui.onNodeWithTag("timeline-entry-e31").assertIsDisplayed()
+        ui.runOnIdle { screen = channel }
+        ui.waitForIdle()
+        ui.runOnIdle { screen = link }
+        ui.onNodeWithTag("timeline-entry-e1").assertIsDisplayed()
+        ui.onNodeWithTag("timeline-entry-e31").assertDoesNotExist()
+    }
+
+    @Test
+    fun explicitMovementAfterAReplyLinkSavesTheTailWithoutDragging() {
+        val positions = mutableListOf<zoo.ConversationViewport>()
+        val replies = (2..160).map { TimelineItem("e$it", "はる", "メッセージ $it", "12:00") }
+        var screen by mutableStateOf(AndroidScreen.Thread("開発", entries.first(), replies, InputState(),
+            focusMessage = "e8", focusRequest = "link:same", onViewport = { positions.add(it) }))
+        ui.setContent { AndroidScreens(screen, false, true, dispatch = {}) { _, _ -> } }
+        ui.onNodeWithTag("timeline-entry-e8").assertIsDisplayed()
+        ui.runOnIdle { assertTrue(positions.isEmpty()) }
+        ui.onNodeWithText("最新のメッセージへ").performClick()
+        ui.onNodeWithTag("timeline-entry-e160").assertIsDisplayed()
+        ui.runOnIdle { assertTrue(positions.lastOrNull()?.followTail == true) }
+        ui.runOnIdle {
+            positions.clear()
+            screen = screen.copy(focusMessage = "e8", focusRequest = "link:new")
+        }
+        ui.onNodeWithTag("timeline-entry-e8").assertIsDisplayed()
+        ui.runOnIdle { screen = screen.copy(input = InputState(lastSend = "sent")) }
+        ui.onNodeWithTag("timeline-entry-e160").assertIsDisplayed()
+        ui.runOnIdle { assertTrue(positions.lastOrNull()?.followTail == true) }
+    }
+
+    @Test
+    fun shortReplyLinkDoesNotSaveTheAutomaticParentPosition() {
+        val positions = mutableListOf<zoo.ConversationViewport>()
+        val screen = AndroidScreen.Thread("開発", entries.first(), entries.subList(1, 2), InputState(),
+            focusMessage = "e2", focusRequest = "search:first", onViewport = { positions.add(it) })
+        ui.setContent { AndroidScreens(screen, false, true, dispatch = {}) { _, _ -> } }
+        ui.onNodeWithTag("timeline-entry-e1").assertIsDisplayed()
+        ui.onNodeWithTag("timeline-entry-e2").assertIsDisplayed()
+        ui.runOnIdle { assertTrue(positions.isEmpty()) }
     }
 
     @Test

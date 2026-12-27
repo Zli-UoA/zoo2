@@ -15,6 +15,7 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.test.*
 import kotlinx.serialization.json.*
@@ -2593,6 +2594,186 @@ class RepositoryTest {
     }
 
     @Test
+    fun completedReplyPagesAreSavedWithoutAViewportObserver() = runTest {
+        val writes = Channel<List<Row>>(Channel.UNLIMITED)
+        val edit = CompletableDeferred<Unit>()
+        val beforeCommit = CompletableDeferred<() -> Boolean>()
+        val release = CompletableDeferred<Unit>()
+        val resumeCommits = mutableMapOf<String?, () -> Boolean>()
+        val platform = object : Platform by FakePlatform() {
+            override suspend fun saveResumeDisplay(
+                channel: String, parent: String?, raw: String, position: ConversationViewport, generation: Long,
+                historyGeneration: Long, isCurrent: () -> Boolean,
+            ) {
+                val neighbor = if (parent == null) "m1" else "r68"
+                assertTrue(decodeCachedMessagePage(raw).first.any { it.text("id") == neighbor })
+                resumeCommits[parent] = isCurrent
+            }
+
+            override suspend fun saveReplyDisplay(
+                channel: String, root: String, raw: String, generation: Long, deleted: Set<String>, confirmed: List<Row>, isCurrent: () -> Boolean,
+            ) {
+                val rows = decodeCachedMessagePage(raw).first
+                if (rows.size == 101 && beforeCommit.complete(isCurrent)) release.await()
+                if (isCurrent()) writes.send(rows)
+            }
+        }
+        val root = obj("id" to "root", "channel_id" to "channel-a", "created_at" to "000")
+        fun entry(row: Row): String = obj("key" to row.text("id"), "value" to row,
+            "headers" to obj("operation" to "insert")).toString()
+        fun reply(index: Int): String = entry(obj(
+            "id" to "r$index", "channel_id" to "channel-a", "parent_id" to "root",
+            "created_at" to index.toString().padStart(3, '0'),
+        ))
+        fun mainMessage(index: Int): String = entry(obj(
+            "id" to "m$index", "channel_id" to "channel-a", "parent_id" to null,
+            "created_at" to index.toString().padStart(3, '0'),
+        ))
+        var pages = 0
+        val http = HttpClient(MockEngine { request ->
+            val params = request.url.parameters
+            val where = params["subset__where"]
+            when {
+                where?.startsWith("parent_id IS NULL") == true -> {
+                    val messages = if ("created_at <" in where) (49 downTo 1).map(::mainMessage) + entry(root)
+                    else (100 downTo 51).map(::mainMessage)
+                    respond(snapshot(messages), headers = protocolHeaders())
+                }
+                where?.startsWith("parent_id =") == true -> {
+                    val rows = when (++pages) {
+                        1 -> (100 downTo 51).map(::reply)
+                        2 -> (50 downTo 1).map(::reply)
+                        3 -> emptyList()
+                        else -> error("Unexpected reply page")
+                    }
+                    respond(snapshot(rows), headers = protocolHeaders(offset = "${pages + 1}_0"))
+                }
+                params["offset"] == "4_0" -> awaitCancellation()
+                params["offset"] in setOf("-1", "now") ->
+                    respond("""[{"headers":{"control":"up-to-date"}}]""", headers = protocolHeaders())
+                else -> {
+                    edit.await()
+                    respond("""[{"key":"r69","value":{"id":"r69","content":"Edited"},"headers":{"operation":"update","lsn":"100","txids":[100]}},
+                        {"key":"r68","headers":{"operation":"delete","lsn":"101","txids":[101]}},
+                        {"key":"m1","value":{"id":"m1","content":"Edited Main"},"headers":{"operation":"update","lsn":"102","txids":[102]}}]""",
+                        headers = protocolHeaders(offset = "4_0", cursor = "edited"))
+                }
+            }
+        })
+        val table = SyncedTable("messages", config, platform, http, backgroundScope,
+            mapOf("channel_id" to "channel-a"), options.copy(liveSse = false), onDemand = true)
+        try {
+            table.pageStates.first { it[PageScope.Main]?.loaded == true }
+            assertTrue(table.loadOlder(PageScope.Main))
+            table.rows.first { rows -> rows.any { it.text("id") == "root" } }
+            val scope = PageScope.Replies("root")
+            suspend fun savedPage(size: Int) = withContext(Dispatchers.Default) {
+                withTimeout(5_000) { writes.receiveAsFlow().first { it.size >= size } }
+            }
+            assertTrue(table.loadOlder(scope))
+            assertEquals(listOf("root") + (100 downTo 51).map { "r$it" }, savedPage(51).map { it.text("id") })
+            assertTrue(table.loadOlder(scope))
+            val stale = withContext(Dispatchers.Default) { withTimeout(5_000) { beforeCommit.await() } }
+            val pageBeforeEdit = table.pageStates.value[scope]
+            checkNotNull(pageBeforeEdit)
+            table.retainOlderViewport(scope, ConversationViewport("r69", 0, false), pageBeforeEdit)
+            val mainPageBeforeEdit = table.pageStates.value.getValue(PageScope.Main)
+            table.retainOlderViewport(PageScope.Main, ConversationViewport("root", 0, false), mainPageBeforeEdit)
+            val staleResume = resumeCommits.getValue("root")
+            val staleMainResume = resumeCommits.getValue(null)
+            assertTrue(staleResume())
+            assertTrue(staleMainResume())
+            edit.complete(Unit)
+            try {
+                table.rows.first { rows -> rows.any { it.text("content") == "Edited" } }
+                assertEquals(pageBeforeEdit, table.pageStates.value[scope])
+                assertFalse(stale())
+                assertFalse(staleResume())
+                assertEquals(mainPageBeforeEdit, table.pageStates.value[PageScope.Main])
+                assertFalse(staleMainResume())
+            } finally {
+                release.complete(Unit)
+            }
+            val edited = withContext(Dispatchers.Default) {
+                withTimeout(5_000) { writes.receiveAsFlow().first { rows -> rows.any { it.text("content") == "Edited" } } }
+            }
+            assertEquals(listOf("root") + (100 downTo 1).filter { it != 68 }.map { "r$it" }, edited.map { it.text("id") })
+            assertEquals("Edited", edited.single { it.text("id") == "r69" }.text("content"))
+            assertTrue(table.loadOlder(scope))
+            assertEquals(100, savedPage(100).size)
+        } finally {
+            table.close()
+            http.close()
+        }
+    }
+
+    @Test
+    fun anEmptyFirstReplyPageAcceptsSubsequentLiveRepliesButNotAnUnrelatedSubset() = runTest {
+        val insert = CompletableDeferred<Unit>()
+        var replyRequests = 0
+        val emptySaved = CompletableDeferred<String?>()
+        val writes = Channel<String>(Channel.UNLIMITED)
+        val platform = object : Platform by FakePlatform() {
+            override suspend fun confirmEmptyReplies(
+                channel: String, root: String, raw: String?, generation: Long, isCurrent: () -> Boolean,
+            ) {
+                if (isCurrent()) emptySaved.complete(raw)
+            }
+
+            override suspend fun saveReplyDisplay(
+                channel: String, root: String, raw: String, generation: Long, deleted: Set<String>, confirmed: List<Row>, isCurrent: () -> Boolean,
+            ) {
+                if (isCurrent()) writes.send(raw)
+            }
+        }
+        val root = """{"key":"root","value":{"id":"root","channel_id":"channel-a","created_at":"000"},"headers":{"operation":"insert"}}"""
+        val isolated = """{"key":"other","value":{"id":"other","channel_id":"channel-a","parent_id":"root","created_at":"001"},"headers":{"operation":"insert"}}"""
+        val replayed = """{"key":"replayed","value":{"id":"replayed","channel_id":"channel-a","parent_id":"root","created_at":"001"},"headers":{"operation":"insert","lsn":"99","txids":[45]}}"""
+        val empty = snapshot(emptyList()).replace("\"xmin\":\"1\"", "\"xmin\":\"50\"")
+            .replace("\"xmax\":\"1\"", "\"xmax\":\"90\"")
+        val live = """{"key":"live","value":{"id":"live","channel_id":"channel-a","parent_id":"root","created_at":"002"},"headers":{"operation":"insert","lsn":"100","txids":[100]}}"""
+        val http = HttpClient(MockEngine { request ->
+            val params = request.url.parameters
+            val where = params["subset__where"]
+            when {
+                where?.startsWith("parent_id IS NULL") == true -> respond(snapshot(listOf(root)), headers = protocolHeaders())
+                where?.startsWith("parent_id =") == true -> if (++replyRequests == 1) {
+                    respond("{}", HttpStatusCode.BadRequest, protocolHeaders(offset = "1_0"))
+                } else respond(empty, headers = protocolHeaders(offset = "2_0"))
+                where != null -> respond(snapshot(listOf(isolated)), headers = protocolHeaders(offset = "3_0"))
+                params["offset"] in setOf("-1", "now") ->
+                    respond("""[{"headers":{"control":"up-to-date"}}]""", headers = protocolHeaders())
+                params["offset"] == "4_0" -> awaitCancellation()
+                else -> {
+                    insert.await()
+                    respond("[$replayed,$live]", headers = protocolHeaders(offset = "4_0", cursor = "live"))
+                }
+            }
+        })
+        val table = SyncedTable("messages", config, platform, http, backgroundScope,
+            mapOf("channel_id" to "channel-a"), options.copy(liveSse = false), onDemand = true)
+        try {
+            table.rows.first { rows -> rows.any { it.text("id") == "root" } }
+            assertFalse(table.loadOlder(PageScope.Replies("root")))
+            assertFalse(emptySaved.isCompleted)
+            assertTrue(table.loadOlder(PageScope.Replies("root")))
+            assertEquals(listOf("root"), decodeCachedMessagePage(assertNotNull(emptySaved.await())).first.map { it.text("id") })
+            assertTrue(table.loadAround("other"))
+            insert.complete(Unit)
+            val saved = withContext(Dispatchers.Default) {
+                withTimeout(5_000) {
+                    writes.receiveAsFlow().first { raw -> decodeCachedMessagePage(raw).first.any { it.text("id") == "live" } }
+                        .let { decodeCachedMessagePage(it).first }
+                }
+            }
+            assertEquals(listOf("root", "live"), saved.map { it.text("id") })
+        } finally {
+            table.close()
+            http.close()
+        }
+    }
+
+    @Test
     fun replyLookupCanPublishATombstoneBeforeTheRefetchedRepliesPage() = runTest {
         val invalidate = CompletableDeferred<Unit>()
         val mainRequested = CompletableDeferred<Unit>()
@@ -2636,13 +2817,24 @@ class RepositoryTest {
                 }
             }
         }
-        val table = SyncedTable("messages", config, FakePlatform(), http, backgroundScope,
+        val savedReplies = CompletableDeferred<String>()
+        val platform = object : Platform by FakePlatform() {
+            override suspend fun saveReplyDisplay(
+                channel: String, root: String, raw: String, generation: Long, deleted: Set<String>, confirmed: List<Row>, isCurrent: () -> Boolean,
+            ) {
+                if (isCurrent()) savedReplies.complete(raw)
+            }
+        }
+        val table = SyncedTable("messages", config, platform, http, backgroundScope,
             mapOf("channel_id" to "channel-a"), options, onDemand = true)
         try {
             runCurrent()
             val replies = PageScope.Replies("m001")
             assertTrue(table.loadOlder(replies))
             assertTrue(table.rows.value.any { it.text("id") == "m002" })
+            val raw = withContext(Dispatchers.Default) { withTimeout(5_000) { savedReplies.await() } }
+            val (stored, _) = decodeCachedMessagePage(raw)
+            assertEquals(listOf("m001", "m002"), stored.map { it.text("id") })
             invalidate.complete(Unit)
             withTimeout(1_000) { mainRequested.await() }
             assertFalse(table.pageStates.value[replies]?.loaded == true)

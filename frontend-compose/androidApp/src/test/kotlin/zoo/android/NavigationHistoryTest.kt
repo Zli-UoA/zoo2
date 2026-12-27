@@ -1,5 +1,6 @@
 package zoo.android
 
+import androidx.compose.runtime.saveable.SaverScope
 import kotlin.test.*
 import zoo.android.ui.NavigationTabs
 import zoo.android.ui.TopPage
@@ -72,6 +73,87 @@ class NavigationHistoryTest {
         history.navigate("/settings")
         val reopened = history.navigate(path)
         assertEquals("old" to "message=old&open=1", reopened.unreadVisit().liveFocus(reopened.path, linkedMessage))
+    }
+
+    @Test
+    fun entriesKeepTheirIdentityOnBackButRepeatedLinksStartANewVisit() {
+        val path = "/channels/team?message=reply&thread=root&open=1"
+        val history = NavigationHistory("/")
+        val first = history.navigate(path)
+        val opening = history.visitId
+        history.openHashtag("other", null)
+        assertEquals(first.id, history.back()?.id)
+        assertNotEquals(opening, history.visitId)
+        assertEquals("root", history.thread)
+
+        history.navigate("/channels/another?open=2")
+        assertEquals(first.id, history.back()?.id)
+        assertNotEquals(first.id, history.navigate(path).id)
+    }
+
+    @Test
+    fun returningToLiveAfterSendingKeepsTheThreadEntryButInvalidatesTheOldRoute() {
+        val history = NavigationHistory("/")
+        val path = "/channels/team?message=reply&thread=root&open=1"
+        val link = history.navigate(path)
+        val revision = history.revision
+        val live = history.replace("/channels/team")
+        assertEquals(link.id, live.id)
+        assertEquals("root", history.thread)
+        assertNotEquals(revision, history.revision)
+        assertEquals("/", history.previous?.path)
+        assertNotEquals(live.id, history.navigate(path).id)
+    }
+
+    @Test
+    fun restoringTheTaskKeepsLinkedEntriesAndLatestOnlyForTheSavedAccount() {
+        val account = ShareAccount("https://zoo.example", "user")
+        val path = "/channels/team?message=reply&thread=root&open=1"
+        val history = NavigationHistory("/").apply { bindAccount(account) }
+        val first = history.navigate(path)
+        first.unreadVisit().returnToLatest()
+        history.navigate("/settings")
+
+        val saver = NavigationHistory.Saver
+        val saved = with(saver) { SaverScope { true }.save(history) }!!
+        val sameAccount = saver.restore(saved)!!
+        sameAccount.bindAccount(account)
+        assertEquals("/settings", sameAccount.current.path)
+        assertEquals(first.id, sameAccount.back()?.id)
+        assertEquals(path, sameAccount.current.path)
+        assertEquals(null to first.unreadVisit().latestRequest, sameAccount.current.unreadVisit().liveFocus(path, "reply"))
+
+        val differentAccount = saver.restore(saved)!!
+        differentAccount.bindAccount(account.copy(userId = "other"))
+        assertEquals("/settings", differentAccount.current.path)
+        assertFalse(differentAccount.canGoBack)
+    }
+
+    @Test
+    fun restoringKeepsTheBubbleStartWithoutSavingUnfocusedChannelVisits() {
+        val account = ShareAccount("https://zoo.example", "user")
+        val tabs = NavigationTabs(start = TopPage.Bubble).toggle(TopPage.Home)
+        val history = NavigationHistory(tabs.initial().path()).apply { bindAccount(account) }
+        repeat(35) { history.navigate("/channels/team-$it") }
+        val saver = NavigationHistory.Saver
+        val saved = with(saver) { SaverScope { true }.save(history) }!!
+        val restored = saver.restore(saved)!!
+        assertEquals("/bubble", restored.current.path)
+        assertFalse(restored.canGoBack)
+
+        history.navigate("/channels/team?message=reply")
+        val savedLinks = with(saver) { SaverScope { true }.save(history) }!!
+        val linked = saver.restore(savedLinks)!!
+        assertEquals("/channels/team?message=reply", linked.current.path)
+        var count = 1
+        while (linked.back() != null) count++
+        assertEquals(32, count)
+        assertEquals("/bubble", linked.current.path)
+
+        val otherAccount = saver.restore(savedLinks)!!
+        otherAccount.bindAccount(account.copy(userId = "other"))
+        assertEquals("/bubble", otherAccount.current.path)
+        assertFalse(otherAccount.canGoBack)
     }
 
     @Test

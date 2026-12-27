@@ -132,7 +132,7 @@ class Session(
     }
 
     internal fun saveHomeTimelineWindow(timeline: String, window: List<Row>, generation: Long, unavailable: Set<String> = emptySet()) {
-        if (homeTimelines.limit > 0) scope.launch(start = CoroutineStart.UNDISPATCHED) {
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
             homeTimelineDiskCache.replace(timeline, window, generation, unavailable)
         }
     }
@@ -153,12 +153,6 @@ class Session(
     }
 
     fun setNavigationCacheLimit(limit: Int) {
-        if (limit == 0) {
-            scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                platform.revokeActivityPubDisplay(setOf(ActivityPubDisplay.navigation))
-            }
-            clearHomeTimelineDiskCache()
-        }
         homeTimelines.limit = limit.coerceIn(0, 16)
         repo.navigationCacheLimit = limit
     }

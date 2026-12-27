@@ -355,6 +355,7 @@ sealed interface AndroidScreen {
         val returnToLatest: (() -> Unit)? = null,
         val initialViewport: ConversationViewport? = null,
         val onViewport: ((ConversationViewport) -> Unit)? = null,
+        val visitId: String = "",
     ) : AndroidScreen
     data class OpeningConversation(
         val key: String, val title: String, val online: Boolean, val failed: Boolean = false,
@@ -623,6 +624,7 @@ fun AndroidScreens(
     homeHeader: CollapsingHeaderState? = null,
     backGesture: BackGesture? = null,
     backPreview: () -> AndroidScreen? = { null },
+    historyEntryIds: Set<String>? = null,
     photo: @Composable (RecentPhoto, Modifier) -> Unit,
 ) {
     val layoutDirection = androidx.compose.ui.platform.LocalLayoutDirection.current
@@ -652,11 +654,14 @@ fun AndroidScreens(
     }
     pageState.SaveableStateProvider("screen-history") {
         var recentRoutes by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
-        val route = screen.routeKey()
-        LaunchedEffect(pageState, route) {
+        val route = screen.pageStateKey()
+        LaunchedEffect(pageState, route, historyEntryIds) {
             val updated = recentRoutes.filterNot { it == route } + route
-            val retained = updated.takeLast(32)
-            updated.dropLast(retained.size).forEach(pageState::removeState)
+            val retained = updated.filter { key ->
+                !key.startsWith(THREAD_VISIT_STATE_PREFIX) || historyEntryIds == null ||
+                    key.removePrefix(THREAD_VISIT_STATE_PREFIX).substringBefore(':') in historyEntryIds
+            }.takeLast(32)
+            updated.filterNot { it in retained }.forEach(pageState::removeState)
             recentRoutes = ArrayList(retained)
         }
     }
@@ -708,7 +713,7 @@ fun AndroidScreens(
             val id = visibleScreen.routeKey()
             val active = id == currentRoute
             val acceptInput by rememberUpdatedState(interactive)
-            pageState.SaveableStateProvider(id) {
+            pageState.SaveableStateProvider(visibleScreen.pageStateKey()) {
                 CompositionLocalProvider(
                     LocalPageInteractive provides (active && interactive),
                     LocalPageActive provides active,
@@ -929,6 +934,13 @@ private fun AndroidScreen.routeKey(): String = when (this) {
     is AndroidScreen.Directory -> "directory:$title:${scopeId.orEmpty()}"
     else -> this::class.simpleName.orEmpty()
 }
+
+private const val THREAD_VISIT_STATE_PREFIX = "thread-visit:"
+
+// 同じ親を開いた別の履歴項目には、リンク処理やスクロール位置を引き継がない。
+private fun AndroidScreen.pageStateKey(): String =
+    if (this is AndroidScreen.Thread && visitId.isNotEmpty()) "$THREAD_VISIT_STATE_PREFIX$visitId:${root.id}"
+    else routeKey()
 
 // 投稿へのリンクでは、読み込み後に履歴の表示範囲が変わる。同じ会話を表示する移動は続ける。
 private fun AndroidScreen.motionRouteKey() =
@@ -1517,7 +1529,11 @@ fun ColumnScope.ThreadPage(
             color = colors.secondary, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
     TimelineWithInput(listOf(screen.root) + screen.replies, screen.input, colors, dispatch,
-        focusMessage = screen.focusMessage, focusRequest = screen.focusRequest, hideIdleHandle = true, historyReady = screen.historyReady, reducedMotion = reducedMotion,
+        focusMessage = screen.focusMessage,
+        focusRequest = screen.focusRequest,
+        threadParentId = screen.root.id,
+        visitId = screen.visitId,
+        hideIdleHandle = true, historyReady = screen.historyReady, reducedMotion = reducedMotion,
         noticeReads = screen.noticeReads.takeIf { foreground },
         historicalWindow = screen.historicalWindow,
         hideComposer = !settingsAvailable,
@@ -2115,6 +2131,7 @@ fun ColumnScope.TimelineWithInput(
     conversationPreviews: Boolean = false,
     initialViewport: ConversationViewport? = null,
     onViewport: ((ConversationViewport) -> Unit)? = null,
+    threadParentId: String? = null,
 ) {
     val previewPosition = LocalPreviewPosition.current
     val scroll = rememberLazyListState()
@@ -2136,6 +2153,7 @@ fun ColumnScope.TimelineWithInput(
         snapshotFlow { scroll.isScrollInProgress }.collect { if (it) drags++ }
     }
     var openedTarget by rememberSaveable { mutableStateOf<String?>(null) }
+    var automaticLinkPosition by rememberSaveable { mutableStateOf(false) }
     val emptyUnreadHistory = historicalWindow && focusRequest != null && focusMessage == null && entries.isEmpty()
     val readyToPage = positioned && (focusRequest == null || openedTarget == focusRequest)
     val atTop by remember(historicalWindow) {
@@ -2154,7 +2172,7 @@ fun ColumnScope.TimelineWithInput(
             adjacentPage?.invoke()
         }
     }
-    var jumpRequest by remember { mutableStateOf<String?>(null) }
+    var jumpRequest by remember(visitId) { mutableStateOf<String?>(null) }
     var jumpIntensity by remember { mutableFloatStateOf(0f) }
     LaunchedEffect(jumpRequest, focusRequest, reducedMotion) {
         jumpIntensity = 0f
@@ -2196,15 +2214,21 @@ fun ColumnScope.TimelineWithInput(
     var restorePending by remember { mutableStateOf(restoredAnchor != null && !followEnd) }
     // 最新への復帰や未読の先頭が消えたときは、末尾で要求を完了する。次のページの投稿には再移動しない。
     val focusEnd = allowThreads && focusRequest != null && focusMessage == null
-    val historyViewportIndex = if (focusRequest?.startsWith("unread:") == true && !focusEnd && initialViewport?.messageId != null)
-        entries.indexOfFirst { it.id == initialViewport.messageId } else -1
+    val restoringThreadParent = historicalWindow && threadParentId != null && initialViewport?.messageId == threadParentId
+    val historyViewportIndex = if (
+        focusRequest != null && !focusEnd && initialViewport?.messageId != null &&
+        (focusRequest.startsWith("unread:") || restoringThreadParent)
+    ) {
+        entries.indexOfFirst { it.id == initialViewport.messageId }
+    } else -1
     val focusedIndex = when {
         focusEnd -> endIndex
         historyViewportIndex >= 0 -> historyViewportIndex
         else -> entries.indexOfFirst { it.id == focusMessage }
     }
     val focusPending = focusRequest != null && openedTarget != focusRequest
-    // A new target takes precedence over the disk position, while the back preview keeps its viewport.
+    // Generic disk restoration yields to a new focus request. A saved position for
+    // that request is handled above and completes the request just like a jump.
     val restoredIndex = if (restorePending && !followEnd && (!focusPending || savedViewport == null)) {
         entries.indexOfFirst { it.entryKey == restoredAnchor || it.id == restoredAnchor }
     } else -1
@@ -2224,7 +2248,9 @@ fun ColumnScope.TimelineWithInput(
     var unreadBounds by remember(unreadKey) { mutableStateOf<Pair<Float, Float>?>(null) }
     val visibleUnreadRow = scroll.layoutInfo.visibleItemsInfo.any { it.key == unreadKey }
     val headerHeightPx = with(density) { headerOverlayHeight.toPx() }
-    val focusOffset = if (historicalWindow && !focusEnd) -headerHeightPx.roundToInt() else 0
+    val focusOffset = if (historicalWindow && !focusEnd) {
+        initialViewport?.takeIf { it.messageId == focusMessage }?.offset ?: -headerHeightPx.roundToInt()
+    } else 0
     val unreadDividerVisible = visibleUnreadRow && viewport?.let { (top, bottom) ->
         unreadBounds?.let { (dividerTop, dividerBottom) ->
             dividerTop >= top + headerHeightPx && dividerBottom <= bottom
@@ -2273,14 +2299,14 @@ fun ColumnScope.TimelineWithInput(
         }
     }
     val active = LocalPageActive.current
-    LaunchedEffect(active, input.expanded, input.lastSend, focusRequest, focusedIndex, entries.isNotEmpty(),
+    LaunchedEffect(active, visitId, input.expanded, input.lastSend, focusRequest, focusedIndex, entries.isNotEmpty(),
         restoredIndex, historyReady, headerMeasured, unreadPositionPending, unreadIndex, seekUnread) {
         if (seenFocusRequest != focusRequest) {
             seenFocusRequest = focusRequest
-            if (focusRequest != null) {
+            if (focusRequest != null && openedTarget != focusRequest) {
                 followedSend = input.lastSend
                 followEnd = false
-            } else {
+            } else if (focusRequest == null && threadParentId == null) {
                 openedTarget = null
             }
         }
@@ -2288,12 +2314,13 @@ fun ColumnScope.TimelineWithInput(
         when {
             active && input.lastSend != null && input.lastSend != followedSend -> {
                 followedSend = input.lastSend
-                openedTarget = focusRequest
+                if (focusRequest != null || threadParentId == null) openedTarget = focusRequest
                 restorePending = false
                 consumedVisit = visitId
                 followEnd = true
                 positioned = true
                 scroll.requestScrollToItem(endIndex)
+                automaticLinkPosition = false
                 onUnreadPositioned?.invoke()
                 return@LaunchedEffect
             }
@@ -2308,6 +2335,7 @@ fun ColumnScope.TimelineWithInput(
                 restorePending = false
                 followEnd = false
                 // Complete the layout before the read observer can see this request as handled.
+                automaticLinkPosition = threadParentId != null && focusRequest != null
                 scroll.scrollToItem(focusedIndex, requestedFocusOffset)
                 if (focusEnd) {
                     followEnd = !historicalWindow
@@ -2382,9 +2410,21 @@ fun ColumnScope.TimelineWithInput(
     val liveWindow by rememberUpdatedState(!historicalWindow)
     val viewportEntries by rememberUpdatedState(remember(entries) { entries.associateBy(TimelineItem::entryKey) })
     val reportViewport by rememberUpdatedState(onViewport)
-    LaunchedEffect(scroll, active, onViewport != null, focusRequest) {
+    val viewportScroll = remember(visitId) {
+        object : NestedScrollConnection {
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.UserInput && consumed.y != 0f) automaticLinkPosition = false
+                return Offset.Zero
+            }
+        }
+    }
+    LaunchedEffect(scroll, active, onViewport != null, focusRequest, visitId) {
         if (!active || onViewport == null) return@LaunchedEffect
         snapshotFlow {
+            // The automatic link jump can leave the parent as the first visible row in a short thread.
+            if (automaticLinkPosition && !(liveWindow && followEnd)) {
+                return@snapshotFlow null
+            }
             if (scroll.isScrollInProgress || expanded || resizing || restorePending ||
                 (allowThreads && !positioned) || (focusRequest != null && openedTarget != focusRequest)
             ) return@snapshotFlow null
@@ -2452,10 +2492,12 @@ fun ColumnScope.TimelineWithInput(
                     }
                 }
             } else if (maxHeight > 0.dp && entries.isNotEmpty() && (!input.expanded || resizing)) {
-                Timeline(entries, colors, Modifier.fillMaxSize().testTag("conversation-timeline").onGloballyPositioned {
-                    val top = it.positionInRoot().y
-                    viewport = top to (top + it.size.height)
-                }, dispatch, posts = posts,
+                Timeline(entries, colors, Modifier.fillMaxSize().testTag("conversation-timeline")
+                    .then(if (threadParentId != null) Modifier.nestedScroll(viewportScroll) else Modifier)
+                    .onGloballyPositioned {
+                        val top = it.positionInRoot().y
+                        viewport = top to (top + it.size.height)
+                    }, dispatch, posts = posts,
                     swipeReply = swipeReply, allowThreads = allowThreads, scroll = scroll, topContentPadding = topContentPadding,
                     conversationPreviews = conversationPreviews,
                     // A thread without a jump starts at its parent without a positioning request.
@@ -2499,6 +2541,7 @@ fun ColumnScope.TimelineWithInput(
                         } else scrollScope.launch {
                             followEnd = true
                             scroll.scrollToItem(endIndex)
+                            automaticLinkPosition = false
                         }
                     }
                 }

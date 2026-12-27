@@ -217,14 +217,20 @@ internal class AndroidChannelCache(private val context: Context, private val acc
         channelId: String, saved: SavedConversation?, scope: CoroutineScope?,
     ): ((ConversationViewport) -> Unit)? {
         if (saved == null || scope == null) return null
-        val latest = AtomicReference(saved.viewport)
+        return saveViewport(saved.viewport, scope) { position ->
+            cache.writeConversation(channelId, saved.slot, saved.generation, null, position)
+        }
+    }
+
+    private fun saveViewport(
+        initial: ConversationViewport?, scope: CoroutineScope, write: (ConversationViewport) -> Unit,
+    ): (ConversationViewport) -> Unit {
+        val latest = AtomicReference(initial)
         val writes = Mutex()
         return { position ->
             if (latest.getAndSet(position) != position) scope.launch(Dispatchers.IO) {
                 writes.withLock {
-                    if (latest.get() == position) {
-                        cache.writeConversation(channelId, saved.slot, saved.generation, null, position)
-                    }
+                    if (latest.get() == position) write(position)
                 }
             }
         }
@@ -281,10 +287,15 @@ internal class AndroidChannelCache(private val context: Context, private val acc
         channel: Row, target: String, title: String, users: Map<String, Row>,
         locale: String, viewportScope: CoroutineScope, translate: (String) -> String,
     ): AndroidScreen? {
-        val saved = cache.readConversation(channel.text("id"), ConversationSlot.Focus(target)) ?: return null
+        val saved = cache.readFocusedConversation(channel.text("id"), ConversationSlot.Focus(target)) ?: return null
         val window = decodeDisplayHistory(saved.raw) ?: return null
         val focus = target.takeIf { window.rows.any { row -> row.text("id") == target } } ?: return null
-        val rememberViewport = saveViewport(channel.text("id"), saved, viewportScope)
+        val rememberViewport = if (saved.slot is ConversationSlot.Replies) {
+            saveViewport(saved.viewport, viewportScope) { position ->
+                cache.saveInferredFocusViewport(channel.text("id"), ConversationSlot.Focus(target),
+                    saved.slot, saved.generation, position)
+            }
+        } else saveViewport(channel.text("id"), saved, viewportScope)
         return when (val scope = window.scope) {
             PageScope.Main -> {
                 val date: (String) -> String = { androidFormatTimestamp(it, "yyyy/MM/dd", locale) }
@@ -298,9 +309,13 @@ internal class AndroidChannelCache(private val context: Context, private val acc
                 )
             }
             is PageScope.Replies -> {
-                val root = thread(channel, scope.rootId, title, users, locale, translate = translate)?.root ?: return null
+                val root = window.threadRoot?.let {
+                    conversationEntries(listOf(it), channel, users, locale, translate).single()
+                } ?: thread(channel, scope.rootId, title, users, locale, translate = translate)?.root ?: return null
                 AndroidScreen.Thread(title, root, conversationEntries(window.rows, channel, users, locale, translate),
                     InputState(), focusMessage = focus, historicalWindow = true,
+                    lockedTitle = channel.isDmChannel() && isEncrypted(channel),
+                    initialViewport = saved.viewport,
                     onViewport = rememberViewport)
             }
         }
