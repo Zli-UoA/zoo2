@@ -6,11 +6,18 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.*
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.combine
 import zoo.android.ui.*
 import zoo.Row
 import zoo.text
+import zoo.present
 
 private const val HASHTAG_CHANNEL = "zoo.android.hashtagChannel"
 
@@ -20,10 +27,12 @@ internal fun ConversationTarget.canOpenBubble(
     userId: String,
     fromHashtag: Boolean,
 ): Boolean {
-    val row = channels.firstOrNull { it.text("id") == channel } ?: return false
+    val row = channels.firstOrNull { it.text("id") == channel && !it.present("deleted_at") } ?: return false
     val joined = members.any { it.text("channel_id") == channel && it.text("user_id") == userId }
     return if (fromHashtag) row.canOpenHashtag(joined) else joined
 }
+
+private class BubbleGrant(val running: RunningSession, val channels: List<Row>, val members: List<Row>)
 
 /** The OS can recreate a bubble after process death, independently of MainActivity. */
 class BubbleActivity : ConversationHostActivity() {
@@ -44,14 +53,65 @@ class BubbleActivity : ConversationHostActivity() {
         val screen = ActivityActions(this, ::chooseFiles, ::requestRecentPhotos, { false }, ::saveFile,
             { throw CancellationException() }, { throw CancellationException() })
         screen.navigation = navigation
+        val access = object : BubbleAccess<BubbleGrant> {
+            private fun sameSource() = ConversationTarget.from(this@BubbleActivity, intent) == source
+
+            override fun current(session: BubbleGrant): Boolean {
+                val running = session.running
+                val repo = running.session.repo
+                return sessions.active.value === running && !running.ended.isCompleted &&
+                    repo.channels.connectionRows.value === session.channels &&
+                    repo.members.connectionRows.value === session.members &&
+                    target.channel !in repo.channelsWithoutAccess.value && sameSource()
+            }
+
+            override suspend fun observe(emit: (BubbleGrant?) -> Unit) {
+                try {
+                    observeBubbleSession({ emit(null) }) {
+                        val running = sessions.restore().second.await()
+                        if (running == null || !sameSource()) return@observeBubbleSession emit(null)
+                        val repo = running.session.repo
+                        combine(repo.channels.connectionRows, repo.members.connectionRows, sessions.active,
+                            repo.channelsWithoutAccess) { channels, members, active, denied ->
+                            if (active !== running || target.channel in denied) null
+                            else channels to members
+                        }.collectLatest { snapshot ->
+                            if (snapshot == null || !sameSource()) return@collectLatest emit(null)
+                            val channels = snapshot.first ?: return@collectLatest
+                            val members = snapshot.second ?: return@collectLatest
+                            val allowed = withContext(Dispatchers.Default) {
+                                target.canOpenBubble(channels, members, running.session.config.userId, linked != null)
+                            }
+                            if (repo.channels.connectionRows.value !== channels ||
+                                repo.members.connectionRows.value !== members) return@collectLatest
+                            emit(if (allowed) BubbleGrant(running, channels, members) else null)
+                        }
+                    }
+                } catch (cancelled: CancellationException) {
+                    currentCoroutineContext().ensureActive()
+                    // The shared login ended while this window was still waiting for it.
+                    emit(null)
+                }
+            }
+
+            override fun open(channel: String) {
+                if (isCanonicalUuid(channel)) {
+                    startActivity(source.intent(this@BubbleActivity).putExtra(HASHTAG_CHANNEL, channel))
+                }
+            }
+            override fun finish() = this@BubbleActivity.finish()
+        }
+        val store = BubbleStore(lifecycleScope, access)
         val network = NetworkLifecycleObserver()
         lifecycle.addObserver(network)
         sessions.attach(screen, calls = false)
         val unbind = network.bind(network.reconnectRevision) { visible, returning, resumed ->
             navigation.visible = visible
             sessions.update(screen, visible, returning, resumed)
+            store.dispatch(BubbleIntent.Visibility(visible))
         }
         detach = {
+            store.close()
             unbind()
             sessions.detach(screen)
         }
@@ -59,27 +119,11 @@ class BubbleActivity : ConversationHostActivity() {
         val translator = AppTranslator(this)
         setContent {
             val systemDark = isSystemInDarkTheme()
-            var ready by remember { mutableStateOf<RunningSession?>(null) }
-            LaunchedEffect(target) {
-                observeBubbleSession(::finish) {
-                    val running = sessions.restore().second.await() ?: return@observeBubbleSession finish()
-                    if (ConversationTarget.from(this@BubbleActivity, intent) != source) return@observeBubbleSession finish()
-                    val repo = running.session.repo
-                    combine(repo.channels.connectionRows, repo.members.connectionRows, sessions.active) { channels, members, active ->
-                        when {
-                            active !== running -> false
-                            channels == null || members == null -> null
-                            else -> target.canOpenBubble(channels, members, running.session.config.userId, linked != null)
-                        }
-                    }.collect { allowed ->
-                        if (allowed == false) {
-                            ready = null
-                            finish()
-                        } else if (allowed == true) ready = running
-                    }
-                }
-            }
-            val current = ready
+            val state by store.state.collectAsState()
+            val visit = state.visit
+            val back = { store.dispatch(BubbleIntent.Back(visit)) }
+            // Never reuse an old grant on resume if the account or membership changed while hidden.
+            val current = state.ready?.takeIf { !state.visible || access.current(it) }?.running
             if (current == null) {
                 CompositionLocalProvider(
                     LocalConversationWindow provides true,
@@ -87,7 +131,7 @@ class BubbleActivity : ConversationHostActivity() {
                 ) {
                     AndroidScreens(AndroidScreen.OpeningConversation(target.id, "Zoo", true),
                         androidDark(androidTheme(prefs), systemDark), navigation.visible,
-                        dispatch = { if (it == AndroidUiAction.Back) finish() },
+                        dispatch = { if (it == AndroidUiAction.Back) back() },
                         language = androidLanguage(prefs, deviceLanguageTags(this))) { _, _ -> }
                 }
                 return@setContent
@@ -104,9 +148,9 @@ class BubbleActivity : ConversationHostActivity() {
                 LocalEmbedPolicy provides rememberEmbedPolicy(session.previews.embedPolicy, session.config.apiBaseUrl),
             ) {
                 ConnectedScreens(session, current.platform, current.phone.controller, current.registry,
-                    enableNotifications = {}, background = ::finish, navigation = navigation,
+                    enableNotifications = {}, background = back, navigation = navigation,
                     // 通知のバブルは元の会話に固定し、リンク先の閲覧可否は新しい画面で確認する。
-                    openBubbleChannel = { id -> startActivity(source.intent(this@BubbleActivity).putExtra(HASHTAG_CHANNEL, id)) },
+                    openBubbleChannel = { id -> store.dispatch(BubbleIntent.Open(visit, id)) },
                     homeScroll = remember { HomeScrollState() }, shareList = remember { ShareDestinationListState() })
             }
         }
