@@ -17,8 +17,6 @@ data class Window(
     val online: Boolean,
     val denied: Boolean,
     val peopleQuery: String = "",
-    val publicProfileAttempt: Int = 0,
-    val hasPublicProfile: Boolean = false,
     val searchQuery: String? = null,
 ) {
     fun subscriptions(): Set<WindowRead> = buildSet {
@@ -33,8 +31,6 @@ data class Window(
         }
         when (target.overlay) {
             "people" -> add(WindowRead.People(peopleQuery))
-            "public-profile" -> if (!hasPublicProfile) add(WindowRead.Profile(target.feedRevision, publicProfileAttempt))
-            "search-engine" -> add(WindowRead.SearchPreferences)
         }
         if (target.route == "/bubble") add(WindowRead.Bubble)
         if (target.overlay == null && searchQuery != null) add(WindowRead.Search(searchQuery))
@@ -47,8 +43,6 @@ sealed interface WindowRead {
     data class Pins(val route: String) : WindowRead
     data class Thread(val channel: String, val thread: String) : WindowRead
     data class People(val term: String) : WindowRead
-    data class Profile(val visit: Int, val attempt: Int) : WindowRead
-    data object SearchPreferences : WindowRead
     data object Bubble : WindowRead
     data class Notifications(val online: Boolean) : WindowRead
     data class Search(val term: String) : WindowRead

@@ -586,46 +586,6 @@ internal class ConnectedScreenState(
         private set
     var postVisibility by mutableStateOf("unlisted")
         private set
-    /** 自分の公開プロフィール（`GET /api/activitypub/profile`）。読み込むまでは null。 */
-    var publicProfile by mutableStateOf<Row?>(null)
-        private set
-    var publicProfileFailed by mutableStateOf(false)
-        private set
-    var publicProfileSaved by mutableStateOf(false)
-        private set
-    /** 「再試行」で増やす。取得は画面側の効果がこの値を見て行う（画面を離れると取り消される）。 */
-    var publicProfileAttempt by mutableIntStateOf(0)
-        private set
-
-    /** 公開プロフィールの編集を開いたときに読む。編集中の欄は、読み込んだ値で始める。 */
-    suspend fun loadPublicProfile() {
-        publicProfileFailed = false
-        val screen = feedScreenRevision
-        try {
-            val profile = app.readPublicProfile()
-            // 編集欄はチャンネルの作成・編集と共用なので、読み込みを始めた編集画面を開いている間だけ書き込む。
-            if (!publicProfileEditorIsCurrent(screen)) return
-            publicProfile = profile
-            // 読み込みを待つ間に書き始めた欄は、読み込んだ値で上書きしない。
-            if (channelName.isEmpty()) channelName = profile.text("display_name")
-            if (channelDescription.isEmpty()) channelDescription = profile.text("summary")
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            if (publicProfileEditorIsCurrent(screen)) publicProfileFailed = true
-        }
-    }
-
-    /** 公開プロフィールの編集画面を、[screen] の時点から開いたままか（閉じて開き直した画面には、前の応答を入れない）。 */
-    private fun publicProfileEditorIsCurrent(screen: Int) = overlay == "public-profile" && feedScreenRevision == screen
-
-    /** Web の設定と同じ上限（表示名 100 文字、自己紹介 1000 文字）と、制御文字を含まないこと。 */
-    fun publicProfileValid(): Boolean {
-        val name = channelName.trim()
-        return name.codePointCount() <= 100 && name.none { it.isISOControl() } &&
-            channelDescription.codePointCount() <= 1000 && '\u0000' !in channelDescription
-    }
-
     var postChannelId by mutableStateOf<String?>(null)
         private set
     private var savedPostSettings by mutableStateOf<Row?>(null)
@@ -2143,7 +2103,7 @@ internal class ConnectedScreenState(
             is AndroidUiAction.ActOnEntry -> runEntryAction(action,
                 screen is AndroidScreen.Home || screen is AndroidScreen.Post || screen is AndroidScreen.Profile,
                 channelId.isNotBlank() && app.isEncryptedChannel(channelId))
-            is AndroidUiAction.SaveTabs -> platform.saveTabs(action.tabs)
+            is AndroidUiAction.SaveTabs, AndroidUiAction.RetryPublicProfile -> Unit // SettingsBinding
             is AndroidUiAction.Navigate -> navigateTab(action.page)
             is AndroidUiAction.OpenChannel -> if (action.id == SelfDmPendingId) openSelfDm() else {
                 overlay = null
@@ -2211,18 +2171,13 @@ internal class ConnectedScreenState(
             }
             AndroidUiAction.LoadMoreThreads -> app.scope.launch { joinedThreads.loadMore() }
             AndroidUiAction.RetryThreads -> app.scope.launch { joinedThreads.retry() }
-            AndroidUiAction.RetryPublicProfile -> if (publicProfile == null && publicProfileFailed) {
-                publicProfileFailed = false
-                publicProfileAttempt++
-            }
             is AndroidUiAction.ToggleFileSensitive -> if (draftKey !in encryptedFileKeys) {
                 channelFiles[draftKey]?.items?.firstOrNull { it.file.text("id") == action.id }?.let { it.sensitive = !it.sensitive }
             }
             AndroidUiAction.RetryNotifications -> app.activityPubNotifications.refresh()
             AndroidUiAction.LoadMoreNotifications -> app.activityPubNotifications.loadMore()
             is AndroidUiAction.ViewedNotification -> inbox.dispatch(action)
-            is AndroidUiAction.Toggle -> if (action.id == "messageTranslation") platform.enableMessageTranslation(action.value)
-                else interaction.dispatch(action)
+            is AndroidUiAction.Toggle -> Unit // SettingsBinding, CallBinding
             is AndroidUiAction.TextChanged -> when (screen) {
                 is AndroidScreen.EditEntry -> editDraft = action.text
                 is AndroidScreen.NewPost -> postDraft = action.text
@@ -2281,7 +2236,6 @@ internal class ConnectedScreenState(
             }
             is AndroidUiAction.OpenSetting -> when {
                 action.id.startsWith("admin") && !app.canAdminister -> Unit
-                action.id.startsWith("open-tab:") -> platform.tabs.shortcut(action.id)?.let(::navigateTab)
                 action.id == "toggle-federation" -> if (postSettingsReady && (federationAvailable || federationPending)) federatePost = !federatePost else Unit
                 action.id == "profile-original" -> {
                     val url = profile.text("url")
@@ -2355,37 +2309,6 @@ internal class ConnectedScreenState(
                         }
                     }
                 }
-                action.id == "public-profile" -> {
-                    publicProfile = null
-                    publicProfileSaved = false
-                    channelName = ""
-                    channelDescription = ""
-                    overlay = "public-profile"
-                }
-                action.id == "account-profile" -> platform.issuer?.let { issuer ->
-                    accountProfileUrl(issuer)?.let { platform.action("open:$it") }
-                }
-                action.id == "public-page" ->
-                    platform.action("open:${endpoint(app.config.apiBaseUrl, "/public/users/${app.config.userId.encodeURLParameter()}")}")
-                action.id == "os-notifications" -> enableNotifications()
-                action.id == "logout" -> request { platform.invoke("logout") }
-                action.id.startsWith("theme:") || action.id.startsWith("locale:") -> platform.action(action.id)
-                action.id == "clear-navigation-cache" -> {
-                    app.clearNavigationCache()
-                    app.toast = app.t("android.navigationCache.cleared")
-                }
-                action.id.startsWith("navigation-cache:") ->
-                    action.id.substringAfter(':').toIntOrNull()?.takeIf { it in navigationCacheLimits }?.let { limit ->
-                        platform.saveNavigationCacheLimit(limit)
-                        app.setNavigationCacheLimit(limit)
-                    }
-                action.id.startsWith("attachment-cache:") ->
-                    action.id.substringAfter(':').toIntOrNull()?.let { sizeMiB ->
-                        app.scope.launch {
-                            if (!platform.saveAttachmentCacheSize(sizeMiB)) app.toast = app.t("offline.deleteFailed")
-                        }
-                    }
-                action.id.startsWith("engine:") -> app.searchPreferences.save(action.id.substringAfter(':'))
                 action.id in setOf("members", "add-member") && channel != null -> {
                     if (action.id == "members" || canEditMembers(channel)) {
                         memberReturnOverlay = "channel-settings"
@@ -2409,31 +2332,9 @@ internal class ConnectedScreenState(
                 }
                 else -> { query = ""; overlay = action.id }
             }
-            is AndroidUiAction.ChannelNameChanged -> { channelName = action.name; publicProfileSaved = false }
-            is AndroidUiAction.ChannelDescriptionChanged -> { channelDescription = action.description; publicProfileSaved = false }
-            AndroidUiAction.SubmitChannel -> if (overlay == "public-profile") {
-                if (!saving && publicProfile != null && publicProfileValid()) request {
-                    saving = true
-                    publicProfileFailed = false
-                    val screen = feedScreenRevision
-                    try {
-                        val sentName = channelName
-                        val sentSummary = channelDescription
-                        val saved = app.savePublicProfile(sentName, sentSummary)
-                        // 応答を待つ間に別の画面へ移ったら（開き直した編集画面も含む）、共用の編集欄には書き込まない。
-                        if (!publicProfileEditorIsCurrent(screen)) return@request
-                        publicProfile = saved
-                        // 応答を待つ間に書き足した欄は、そのまま残す（保存済みとは出さない）。
-                        val unchanged = channelName == sentName && channelDescription == sentSummary
-                        if (channelName == sentName) channelName = saved.text("display_name")
-                        if (channelDescription == sentSummary) channelDescription = saved.text("summary")
-                        publicProfileSaved = unchanged
-                    } catch (failure: Exception) {
-                        if (failure is CancellationException) throw failure
-                        if (publicProfileEditorIsCurrent(screen)) publicProfileFailed = true
-                    } finally { saving = false }
-                }
-            } else if (!saving) {
+            is AndroidUiAction.ChannelNameChanged -> channelName = action.name
+            is AndroidUiAction.ChannelDescriptionChanged -> channelDescription = action.description
+            AndroidUiAction.SubmitChannel -> if (!saving) {
                 val edit = channelEdit()
                 if (edit.validFor(channel, app)) request {
                     if (saving || edit != channelEdit()) return@request

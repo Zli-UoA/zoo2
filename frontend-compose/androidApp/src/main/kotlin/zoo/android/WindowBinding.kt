@@ -69,8 +69,6 @@ private suspend fun readWindow(session: Session, state: ConnectedScreenState, re
                 delay(300)
                 state.searchPeople(read.term)
             }
-            is WindowRead.Profile -> state.loadPublicProfile()
-            WindowRead.SearchPreferences -> session.searchPreferences.ensureLoaded()
             WindowRead.Bubble -> state.bubble.run()
             is WindowRead.Notifications -> session.activityPubNotifications.ensureLoaded()
             is WindowRead.Search -> {
@@ -106,7 +104,6 @@ internal fun rememberWindow(
         state.feedScreenRevision, call)
     val window = Window(target, env.visible, env.online, denied,
         peopleQuery = if (state.overlay == "people") state.query else "",
-        publicProfileAttempt = state.publicProfileAttempt, hasPublicProfile = state.publicProfile != null,
         searchQuery = if (searchVisible && state.searchText.trim() != state.globalSearch.query) state.searchText else null)
     val store = rememberScreenStore<Window, WindowAction, WindowRead>(state, window, Window::subscriptions,
         { readWindow(session, state, it) }) { current, command ->

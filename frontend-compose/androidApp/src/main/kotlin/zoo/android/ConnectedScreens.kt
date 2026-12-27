@@ -110,25 +110,6 @@ private fun translationAvailable(session: Session, channelId: String): Boolean {
 }
 
 @Composable
-private fun rememberNotificationOptions(
-    session: Session,
-    platform: AndroidPlatform,
-    manager: android.app.NotificationManager,
-    settingsVersion: Int,
-): List<SettingsEntry.Destination> {
-    // 行は表示言語で訳して持つので、アプリ内で言語を変えたら作り直す。
-    return remember(settingsVersion, manager, platform.env.locale) {
-        listOf(SettingsEntry.Destination("os-notifications", session.t("android.settings.appNotifications"), if (manager.areNotificationsEnabled()) session.t("android.settings.allowed") else session.t("android.settings.stopped"))) +
-            manager.notificationChannels.filterNot { it.id == "sample" }.map { channel ->
-                // Android に登録した名前は端末の言語なので、既知の通知チャンネルはアプリの辞書で引く。
-                SettingsEntry.Destination("os-channel/" + channel.id,
-                    notificationChannelLabelKey(channel.id)?.let { session.t(it) } ?: channel.name.toString(),
-                    if (channel.importance == android.app.NotificationManager.IMPORTANCE_NONE) session.t("android.settings.stopped") else session.t("android.settings.enabled"))
-            }
-    }
-}
-
-@Composable
 internal fun ConnectedScreens(
     session: Session,
     platform: AndroidPlatform,
@@ -171,7 +152,6 @@ internal fun ConnectedScreens(
     val deniedChannels by session.repo.channelsWithoutAccess.collectChannelState()
     val activityContext = androidx.compose.ui.platform.LocalContext.current
     val manager = remember(activityContext) { activityContext.getSystemService(android.app.NotificationManager::class.java) }
-    val notificationOptions = rememberNotificationOptions(session, platform, manager, settingsVersion)
     val fullScreenAllowed = remember(settingsVersion, manager) {
         if (android.os.Build.VERSION.SDK_INT >= 34) manager.canUseFullScreenIntent() else null
     }
@@ -204,11 +184,8 @@ internal fun ConnectedScreens(
     val linkLists = rememberChannelLinkLists(session, state::workspaceEmojiIndex, state::setLinkEmojiDemand)
     val channelLinks = rememberChannelLinks(session, linkLists, openChannelLink)
     val env = navigation.environment(platform.env)
-    val transientTopics = remember(registry) { mutableStateOf<TopicRegistry?>(null) }
-    val themeTopics = platform.folders.registry.value?.topics ?: transientTopics.value?.topics.orEmpty()
-    LaunchedEffect(registry, env.online, env.visible) {
-        if (env.online && env.visible) registry.observe(transientTopics)
-    }
+    val topicRegistry = rememberThemeTopics(registry, platform, env)
+    val themeTopics = topicRegistry?.topics.orEmpty()
     val forwardedMessage = rememberForwardedMessages(session, state.forwardedMessages, linkLists, env.visible && env.online, openChannelLink)
     val channels by session.repo.channels.rows.collectAsState()
     val users by session.repo.users.displayRows.collectChannelState()
@@ -482,7 +459,6 @@ internal fun ConnectedScreens(
         else -> session.t("android.thread.archivedNotice")
     }
     val route = env.path.substringBefore('?')
-    ObserveAdminRole(session, state, route, env)
     val generation = batch?.generation ?: 0
     val firstUnreadInWindow = body?.firstUnread
     val latestOtherTimestamp = body?.latestOther
@@ -702,11 +678,13 @@ internal fun ConnectedScreens(
     // 他のユーザーの検証（届いた要求と、自分から始めた検証）は、どの画面にいても前面に出す。設定の「暗号化」から
     // 始めた検証も出せるよう、画面を切り替える早期の return より前に置く。
     if (verification != null) VerificationHost(session, platform, verification)
+    val settingsVisible = env.visible && !showFullCall && !channelDenied && !zapCovering &&
+        state.documentPreview == null && state.mediaPreview == null
+    ObserveAdminRole(session, state, route, env.copy(visible = settingsVisible))
     if (!channelDenied && call == null && state.overlay == "app-update") {
         pageState.SaveableStateProvider("app-update") {
             SessionTranslation(session) {
-                zoo.android.update.UpdateSettings(androidx.compose.ui.platform.LocalContext.current, env.dark, env.locale, ::back,
-                    state::navigateTab)
+                SettingsUpdateRoute(state, env.copy(visible = settingsVisible), ::back)
             }
         }
         return
@@ -746,6 +724,7 @@ internal fun ConnectedScreens(
         channelListFilter, feed.bubbleParticipants, usersById, channel, conversationTitle, channelMembers, member,
         memberCount, encrypted, notificationLevel, threadCanReopen,
         startupList = platform.folders.startupList,
+        backPreviewActive = backGesture.active,
     )
     SideEffect { platform.folders.startupList = null }
     // 戻り先を現在の表示データから組み立てられるときだけ、操作を伴わないプレビューを出す。
@@ -776,35 +755,19 @@ internal fun ConnectedScreens(
     }
     val noticeReads = rememberMessageNoticeReads(session, state, env, channelId,
         ready = member && initialMessageSyncReady && !messageSyncFailed && !showSavedBase && !historyFromDisk, showFullCall = showFullCall)
+    val settings = rememberSettingsBinding(session, state, platform, env.copy(visible = settingsVisible),
+        route, settingsVersion, fullScreenAllowed, ::back, enableNotifications)
     val screen = when {
         showFullCall -> checkNotNull(callScreen)
         channelDenied -> AndroidScreen.OpeningConversation("denied:$channelId",
             session.t("channelLink.channelUnavailable"), env.online, failed = true)
         lists.overlay != null -> lists.overlay
         feed.screen != null -> feed.screen
-        state.overlay == "public-profile" -> AndroidScreen.EditChannel(
-            session.t("activitypubSettings.editProfile"), state.channelName, state.channelDescription, session.t("common.save"),
-            env.online && state.publicProfile != null && !state.saving && state.publicProfileValid(),
-            nameLabel = session.t("activitypubSettings.displayName"),
-            descriptionLabel = session.t("activitypubSettings.bio"),
-            nameHint = state.publicProfile?.text("default_display_name")?.ifBlank { null },
-            description2 = session.t("settings.scopeAccount") + " · " + session.t("settings.audience") + "\n" + session.t("activitypubSettings.description") + "\n" + session.t("activitypubSettings.nameHint"),
-            // オフラインでは取得を始めないので、読み込み中ではなくオフラインと出す（復帰すると取得を始める）。
-            offline = state.publicProfile == null && !env.online,
-            loading = state.publicProfile == null && !state.publicProfileFailed && env.online,
-            loadFailed = state.publicProfile == null && state.publicProfileFailed && env.online,
-            notice = when {
-                state.publicProfileSaved -> session.t("activitypubSettings.saved")
-                state.publicProfileFailed && state.publicProfile != null -> session.t("common.writeError")
-                else -> null
-            },
-            parent = TopPage.Settings,
-        )
+        state.overlay == "public-profile" -> checkNotNull(settings).screen
         state.overlay == "call-audio" -> calls.audioSettings()
         route == "/settings" && state.overlay == "call" -> calls.settings()
-        state.overlay in setOf("theme", "language", "navigation-tabs", "notifications", "search-engine", "navigation-cache", "attachment-cache") -> state.settingsDetail(env, notificationOptions)
         searching -> lists.search
-        route == "/settings" -> state.category(state.overlay, env, fullScreenAllowed) ?: AndroidScreen.Settings(state.settingsIndex())
+        route == "/settings" -> checkNotNull(settings).screen
         channel != null && awaitingViewport -> AndroidScreen.OpeningConversation(
             currentThread?.let { "thread:$it" } ?: "channel:$channelId", conversationTitle, env.online)
         channel != null && (threadRoot != null || deletedRoot) -> {
@@ -1049,15 +1012,9 @@ internal fun ConnectedScreens(
     val compactCall = callScreen?.takeIf { !showFullCall }
     val windowDispatch = windowStore.dispatcher { action ->
         when {
+            settings?.dispatch(action, visibleScreen) == true -> Unit
             action == AndroidUiAction.Back -> back()
             calls.dispatch(action) -> Unit
-            action is AndroidUiAction.OpenSetting && action.id.startsWith("os-channel/") -> {
-                val settings = Intent(android.provider.Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
-                    .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, context.packageName)
-                    .putExtra(android.provider.Settings.EXTRA_CHANNEL_ID, action.id.substringAfter('/'))
-                try { activityContext.startActivity(settings) }
-                catch (_: android.content.ActivityNotFoundException) { enableNotifications() }
-            }
             lists.dispatch(action, visibleScreen) -> Unit
             action == AndroidUiAction.LoadOlderMessages && store != null ->
                 store.dispatch(ConversationIntent.LoadOlder)
@@ -1122,8 +1079,8 @@ internal fun ConnectedScreens(
             } else if (!showFullCall && admin != null && !sharedManagement) {
                 key(session, admin) {
                     SessionTranslation(session) {
-                        AdminRoute(admin, session, env.visible, platform, registry, platform.folders.registry.value ?: transientTopics.value,
-                            users, channels, ::back, state::navigateTab)
+                        ConnectedAdminRoute(admin, session, settingsVisible, platform, registry, topicRegistry,
+                            users, channels, state, ::back)
                     }
                 }
             } else if (!showFullCall && (sharedManagement || state.overlay == "sip" || (state.overlay == null && sipRoute))) {
