@@ -59,6 +59,16 @@ internal fun focusMessageId(path: String): String? {
 @Composable
 internal fun <T> StateFlow<T>.collectChannelState(): State<T> = key(this) { collectAsState() }
 
+private data class ConversationEntryDisplay(
+    val displayed: List<Row>,
+    val synchronized: List<Row>,
+    val entries: List<TimelineItem>,
+)
+
+private class ParentConversationDisplay {
+    var last: ConversationEntryDisplay? = null
+}
+
 @Composable
 private fun conversationTable(
     session: Session, navigation: NavigationHistory, channelId: String?, closeBubble: () -> Unit,
@@ -539,15 +549,29 @@ internal fun ConnectedScreens(
         }
     }
     LaunchedEffect(state, rows) { state.forgetSearchPreviews(rows) }
-    val messageEntries = remember(displayedOrder, ordered, usersById, encrypted, channel, canPost, canTranslate,
-        decryptedEntries, session.workspaceEmojis, env.locale) {
-        conversationEntries(displayedOrder, ordered, usersById, session.config.apiBaseUrl) { row ->
-            val decrypted = if (row.present("ciphertext"))
-                decryptedEntries[row] ?: DecryptedBody(notice = "common.loading")
-            else null
-            entry(row, decrypted)
-        }
+    val localDay by rememberConversationDay(context)
+    // スレッドを表示している間、同じ購読の親会話の表示用モデルを一つだけ保持する。
+    // 表示権限、復号結果、時刻表示に関係する入力が変わったら作り直す。
+    val parentDisplay = remember(state, messageTable, usersById, encrypted, channel, canPost, canTranslate,
+        decryptedEntries, cryptoChanges, session.workspaceEmojis, env.locale, localDay.first) {
+        ParentConversationDisplay()
     }
+    val showingParent = currentThread == null
+    val display = remember(parentDisplay, showingParent, displayedOrder, ordered) {
+        parentDisplay.last?.takeIf { showingParent && it.displayed == displayedOrder && it.synchronized == ordered }
+            ?: ConversationEntryDisplay(displayedOrder, ordered,
+                conversationEntries(displayedOrder, ordered, usersById, session.config.apiBaseUrl) { row ->
+                    val decrypted = if (row.present("ciphertext"))
+                        decryptedEntries[row] ?: DecryptedBody(notice = "common.loading")
+                    else null
+                    entry(row, decrypted)
+                })
+    }
+    if (showingParent) {
+        // ActivityPub 投稿の見た目や返信元の操作状態は、別画面からも更新される。
+        SideEffect { parentDisplay.last = display.takeUnless { it.entries.any { entry -> entry.postHeader != null } } }
+    }
+    val messageEntries = display.entries
     val messages by remember(state, messageEntries) {
         derivedStateOf(structuralEqualityPolicy()) { messageEntries.map(state::withOperationStatus) }
     }
@@ -710,7 +734,6 @@ internal fun ConnectedScreens(
     val unreadId = if (viewingUnreadWindow) unreadWindow?.targetId else firstUnreadInWindow.takeUnless {
         unreadHistoryOutsideWindow(visiblePage, visitHistoryPosition)
     }
-    val localDay by rememberConversationDay(context)
     val conversationWindow = remember(messages, conversationEntries, rowsById, encrypted, session) {
         withEncryptionBoundary(messages.filter { it.id in conversationEntries }, rowsById, encrypted, session::t)
     }
