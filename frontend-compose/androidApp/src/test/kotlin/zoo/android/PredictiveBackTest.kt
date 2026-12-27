@@ -684,14 +684,22 @@ class PredictiveBackTest {
     @Test fun parentLinkShowsCachedRepliesUntilTheLivePageIsConfirmed() {
         var online by mutableStateOf(false)
         var live by mutableStateOf(false)
+        var deleted by mutableStateOf(false)
         val root = zoo.obj("id" to "root", "created_at" to "01")
         val cachedReply = zoo.obj("id" to "cached", "parent_id" to "root", "created_at" to "02")
         val liveReply = zoo.obj("id" to "live", "parent_id" to "root", "created_at" to "03")
+        val keptReply = zoo.obj("id" to "kept", "parent_id" to "root", "created_at" to "04")
+        val tombstone = kotlinx.serialization.json.JsonObject(cachedReply + ("deleted_at" to
+            kotlinx.serialization.json.JsonPrimitive("03")))
         val slot = ConversationSlot.Replies("root")
-        val cached = listOf(root, cachedReply)
+        val cached = listOf(root, cachedReply, keptReply)
         val saved = SavedConversation("", zoo.ConversationViewport("cached", 23, false), slot, 1L)
         activity.setContent {
-            val rows = if (live) listOf(root, liveReply) else emptyList()
+            val rows = when {
+                live -> listOf(root, liveReply)
+                deleted -> listOf(root, tombstone)
+                else -> emptyList()
+            }
             val resume = resumeConversation(null, slot, "visit", ConversationRestore(saved, cached),
                 cached, rows, zoo.PageState(loaded = live), online, visible = true, enabled = false,
                 onDeleted = { _, _ -> error("The parent link must not try to restore the saved reply") },
@@ -711,6 +719,10 @@ class PredictiveBackTest {
         ui.onNodeWithTag("timeline-entry-cached").assertIsDisplayed()
         ui.runOnIdle { online = true }
         ui.onNodeWithTag("timeline-entry-cached").assertIsDisplayed()
+        ui.runOnIdle { deleted = true }
+        ui.onNodeWithTag("timeline-entry-root").assertIsDisplayed()
+        ui.onNodeWithTag("timeline-entry-kept").assertIsDisplayed()
+        ui.onNodeWithTag("timeline-entry-cached").assertDoesNotExist()
         ui.runOnIdle { live = true }
         ui.onNodeWithTag("timeline-entry-root").assertIsDisplayed()
         ui.onNodeWithTag("timeline-entry-live").assertIsDisplayed()

@@ -2592,6 +2592,77 @@ class RepositoryTest {
     }
 
     @Test
+    fun replyLookupCanPublishATombstoneBeforeTheRefetchedRepliesPage() = runTest {
+        val invalidate = CompletableDeferred<Unit>()
+        val mainRequested = CompletableDeferred<Unit>()
+        val replacementMain = CompletableDeferred<Unit>()
+        val deleted = CompletableDeferred<Unit>()
+        val reply = message(2).replace("\"parent_id\":null", "\"parent_id\":\"m001\"")
+        val tombstone = reply.replace("\"parent_id\":", "\"deleted_at\":\"2026-11-01T00:00:03Z\",\"parent_id\":")
+        val ready = """{"headers":{"control":"up-to-date"}}"""
+        var handle = "old"
+        var offset = 1
+        val http = HttpClient(MockEngine) {
+            engine {
+                dispatcher = StandardTestDispatcher(testScheduler)
+                addHandler { request ->
+                    val params = request.url.parameters
+                    val headers = protocolHeaders(handle, "${++offset}_0", "c$offset")
+                    when {
+                        params["subset__where"]?.startsWith("parent_id IS NULL") == true -> {
+                            if (handle == "new") {
+                                mainRequested.complete(Unit)
+                                replacementMain.await()
+                            }
+                            respond(snapshot(listOf(message(1))), headers = headers)
+                        }
+                        params["subset__where"]?.startsWith("id =") == true -> {
+                            deleted.await()
+                            respond(snapshot(listOf(tombstone)), headers = headers)
+                        }
+                        params["subset__where"]?.startsWith("parent_id =") == true -> {
+                            if (handle == "new") awaitCancellation()
+                            respond(snapshot(listOf(reply)), headers = headers)
+                        }
+                        params["live"] == "true" || params["live_sse"] == "true" -> {
+                            if (handle == "new") awaitCancellation()
+                            invalidate.await()
+                            handle = "new"
+                            respond("[]", HttpStatusCode.Conflict, headersOf("electric-handle", "new"))
+                        }
+                        else -> respond("[$ready]", headers = headers)
+                    }
+                }
+            }
+        }
+        val table = SyncedTable("messages", config, FakePlatform(), http, backgroundScope,
+            mapOf("channel_id" to "channel-a"), options, onDemand = true)
+        try {
+            runCurrent()
+            val replies = PageScope.Replies("m001")
+            assertTrue(table.loadOlder(replies))
+            assertTrue(table.rows.value.any { it.text("id") == "m002" })
+            invalidate.complete(Unit)
+            withTimeout(1_000) { mainRequested.await() }
+            assertFalse(table.pageStates.value[replies]?.loaded == true)
+            // Queue the lookup behind Main and ahead of the refetch's Replies request.
+            val lookup = async { table.lookupMessage("m002") }
+            runCurrent()
+            replacementMain.complete(Unit)
+            runCurrent()
+            assertTrue(table.pageStates.value[PageScope.Main]?.loaded == true)
+            deleted.complete(Unit)
+            assertTrue(withTimeout(1_000) { lookup.await() }.getOrThrow())
+            runCurrent()
+            assertTrue(table.rows.value.any { it.text("id") == "m002" && it.present("deleted_at") })
+            assertFalse(table.pageStates.value[replies]?.loaded == true)
+        } finally {
+            table.close()
+            http.close()
+        }
+    }
+
+    @Test
     fun onDemandConsecutiveMustRefetchCancelsTheOldRefetchAndPagingResumes() = runTest {
         val platform = FakePlatform()
         val replacementPage = (10 until 10 + MESSAGE_PAGE_SIZE).reversed().map { message(it) }

@@ -249,7 +249,8 @@ internal fun conversationRows(
             ) + historyRows
         }
     } else if (showSavedBase) {
-        cachedBaseRows
+        val deletedIds = rows.asSequence().filter { it.present("deleted_at") }.map { it.text("id") }.toSet()
+        cachedBaseRows.filterNot { it.text("id") in deletedIds }
     } else if (missingThreadParent != null) {
         rows + missingThreadParent
     } else if (focusMessage != null && online && !liveFocusCovered && !cachedFocusCovered && currentThread != focusMessage) {
