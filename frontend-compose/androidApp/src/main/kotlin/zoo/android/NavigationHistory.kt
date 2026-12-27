@@ -45,10 +45,20 @@ internal class NavigationHistory(initialPath: String = "/home", val conversation
 
         val Saver = listSaver<NavigationHistory, String>(
             save = { history ->
-                val entries = history.entries.takeLast(savedEntryLimit)
-                val account = history.account?.takeIf {
-                    entries.any { channelIdFromPath(it.path) != null && focusMessageId(it.path) != null }
+                val top = history.entries.filter { it.path.substringBefore('?') in topLevelPaths }
+                val candidates = history.entries.filter {
+                    it.path.substringBefore('?') in topLevelPaths ||
+                        (history.account != null && channelIdFromPath(it.path) != null)
                 }
+                val recent = candidates.takeLast(savedEntryLimit)
+                val account = history.account?.takeIf {
+                    recent.any { channelIdFromPath(it.path) != null && focusMessageId(it.path) != null }
+                }
+                val eligible = if (account == null) top.takeLast(savedEntryLimit) else recent
+                val start = top.firstOrNull()
+                val entries = if (start != null && start !in eligible) {
+                    listOf(start) + eligible.takeLast(savedEntryLimit - 1)
+                } else eligible
                 buildList {
                     add(savedHistoryVersion)
                     add(account?.server.orEmpty())
@@ -98,7 +108,11 @@ internal class NavigationHistory(initialPath: String = "/home", val conversation
 
     // 復元した会話の URL は、保存したアカウントでだけ使う。
     fun bindAccount(account: ShareAccount) {
-        if (this.account != null && this.account != account) reset(topPage(current.path).path())
+        if (this.account != null && this.account != account) {
+            val safePath = entries.lastOrNull { it.path.substringBefore('?') in topLevelPaths }
+                ?.path?.substringBefore('?') ?: "/"
+            reset(safePath)
+        }
         this.account = account
     }
 

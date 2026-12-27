@@ -130,6 +130,33 @@ class NavigationHistoryTest {
     }
 
     @Test
+    fun restoringKeepsTheBubbleStartWithoutSavingUnfocusedChannelVisits() {
+        val account = ShareAccount("https://zoo.example", "user")
+        val tabs = NavigationTabs(start = TopPage.Bubble).toggle(TopPage.Home)
+        val history = NavigationHistory(tabs.initial().path()).apply { bindAccount(account) }
+        repeat(35) { history.navigate("/channels/team-$it") }
+        val saver = NavigationHistory.Saver
+        val saved = with(saver) { SaverScope { true }.save(history) }!!
+        val restored = saver.restore(saved)!!
+        assertEquals("/bubble", restored.current.path)
+        assertFalse(restored.canGoBack)
+
+        history.navigate("/channels/team?message=reply")
+        val savedLinks = with(saver) { SaverScope { true }.save(history) }!!
+        val linked = saver.restore(savedLinks)!!
+        assertEquals("/channels/team?message=reply", linked.current.path)
+        var count = 1
+        while (linked.back() != null) count++
+        assertEquals(32, count)
+        assertEquals("/bubble", linked.current.path)
+
+        val otherAccount = saver.restore(savedLinks)!!
+        otherAccount.bindAccount(account.copy(userId = "other"))
+        assertEquals("/bubble", otherAccount.current.path)
+        assertFalse(otherAccount.canGoBack)
+    }
+
+    @Test
     fun reopeningAfterActivityRecreationDoesNotReuseThePreviousUnreadVisit() {
         val first = NavigationHistory("/").apply { navigate("/channels/team") }
         val restored = NavigationHistory.Saver.restore(listOf("/"))!!
