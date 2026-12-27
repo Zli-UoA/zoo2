@@ -13,6 +13,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
@@ -101,6 +102,57 @@ class ChannelPinStateTest {
         val rows = ids.mapIndexed { index, id -> """{"channel_id":"$id","position":$index}""" }.joinToString(",")
         val body = """{"version":$version,"pins":[$rows]}"""
         return if (write) """{"data":$body}""" else body
+    }
+
+    @Test
+    fun overlappingReadsShareTheRequestButDoNotRollBackANewerWrite() = runTest {
+        val reply = CompletableDeferred<Unit>()
+        val h = harness { key ->
+            when (key) {
+                "GET /api/channel-pins" -> { reply.await(); pins(1, "a") }
+                "POST /api/channel-pins" -> pins(2, "b", write = true)
+                else -> error(key)
+            }
+        }
+        try {
+            val first = launch { h.state.refreshPins() }
+            val second = launch { h.state.refreshPins() }
+            runCurrent()
+            h.toggle("b", true)
+            runCurrent()
+            reply.complete(Unit)
+            first.join()
+            second.join()
+            assertEquals(listOf("GET /api/channel-pins", "POST /api/channel-pins"), h.requests)
+            assertEquals(listOf("b"), h.pinned())
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun aWriteWithoutPinsRequiresAReadStartedAfterTheWrite() = runTest {
+        val firstReply = CompletableDeferred<Unit>()
+        var written = false
+        val h = harness { key ->
+            when (key) {
+                "GET /api/channel-pins" -> if (written) pins(2, "b") else { firstReply.await(); pins(1, "a") }
+                "POST /api/channel-pins" -> { written = true; "{}" }
+                else -> error(key)
+            }
+        }
+        try {
+            val first = launch { h.state.refreshPins() }
+            runCurrent()
+            h.toggle("b", true)
+            runCurrent()
+            firstReply.complete(Unit)
+            first.join()
+            assertEquals(listOf("GET /api/channel-pins", "POST /api/channel-pins", "GET /api/channel-pins"), h.requests)
+            assertEquals(listOf("b"), h.pinned())
+        } finally {
+            h.close()
+        }
     }
 
     @Test
