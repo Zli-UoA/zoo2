@@ -56,6 +56,7 @@ internal data class ResumedConversation(
     val reader: SyncedTable.HistoryReader,
     val window: MessageHistoryWindow?,
     val showCachedRows: Boolean,
+    val historyFailed: Boolean,
     val finish: () -> Unit,
 )
 
@@ -82,6 +83,7 @@ internal fun resumeConversation(
     val resumedHistory = restoreReader.window.collectChannelState().value.takeIf { canResumeBase }
     val showSavedBase = canResumeBase && cachedRows.isNotEmpty() && resumedHistory == null &&
         (!baseConfirmed || !anchorCovered)
+    var historyFailed by remember(messageTable, visitId, baseSlot) { mutableStateOf(false) }
     LaunchedEffect(messageTable, baseSlot, resumeTarget, canResumeBase, baseConfirmed, anchorCovered, online, visible) {
         if (!canResumeBase || !baseConfirmed || !online || !visible || restore == null) return@LaunchedEffect
         if (anchorCovered || resumeTarget == null) {
@@ -90,16 +92,18 @@ internal fun resumeConversation(
             // The saved row is now outside the current live page. Reuse the bounded history request
             // around that row, without paging through the intervening messages or moving the list.
             try {
-                val restored = messageTable.openMessageHistory(resumeTarget, restoreReader)
-                if (restored == null) useSavedBase = false
+                historyFailed = false
+                val restored = messageTable.openMessageHistory(resumeTarget, restoreReader,
+                    onMissingAnchor = { useSavedBase = false })
+                if (restored == null) historyFailed = true
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
-                // Keep the saved window on a temporary error. Visibility/reconnection retries it.
+                historyFailed = true
             }
         }
     }
-    return ResumedConversation(restoreReader, resumedHistory, showSavedBase) { useSavedBase = false }
+    return ResumedConversation(restoreReader, resumedHistory, showSavedBase, historyFailed) { useSavedBase = false }
 }
 
 @Composable
@@ -110,6 +114,7 @@ internal fun persistConversationViewport(
     showSavedBase: Boolean, historyFromDisk: Boolean, viewingUnreadWindow: Boolean, visible: Boolean,
 ): (ConversationViewport) -> Unit {
     var viewport by remember(messageTable, positionSlot) { mutableStateOf<ConversationViewport?>(null) }
+    val lastBody = remember(messageTable, positionSlot, generation) { mutableMapOf<ConversationSlot, String>() }
     val replicated = messageTable?.replicatedRows?.collectChannelState()?.value.orEmpty()
     LaunchedEffect(messageTable, positionSlot, viewingHistory, viewport, basePage, replicated, generation, visible,
         restore, showSavedBase, historyFromDisk, initialViewport) {
@@ -125,13 +130,13 @@ internal fun persistConversationViewport(
         }
         val body = withContext(Dispatchers.Default) {
             when {
-                positionSlot is ConversationSlot.Unread || positionSlot is ConversationSlot.Focus ->
-                    viewingHistory?.encodeDisplayHistory(position?.messageId)
+                positionSlot is ConversationSlot.Focus -> viewingHistory?.encodeDisplayHistory()
+                positionSlot is ConversationSlot.Unread -> viewingHistory?.encodeDisplayHistory(position?.messageId)
                 positionSlot is ConversationSlot.Replies && resumedHistory != null ->
                     encodeDisplayReplies(replicated.filter { it.text("id") == positionSlot.root } + resumedHistory.rows,
                         positionSlot.root, resumedHistory.displayPage, position?.messageId)
                 positionSlot is ConversationSlot.Replies && basePage?.loaded == true ->
-                    encodeDisplayReplies(replicated, positionSlot.root, basePage, position?.messageId)
+                    encodeDisplayReplies(replicated, positionSlot.root, basePage, position?.messageId, followTail = position?.followTail == true)
                 positionSlot == ConversationSlot.Main && resumedHistory != null && position != null ->
                     encodeDisplayMain(resumedHistory.rows, resumedHistory.displayPage, position)
                 positionSlot == ConversationSlot.Main && basePage?.loaded == true && position != null ->
@@ -139,7 +144,14 @@ internal fun persistConversationViewport(
                 else -> null
             }
         }
-        if (body != null || viewport != null) platform.writeConversation(channelId, slot, epoch, body, position)
+        val changedBody = body?.takeUnless { it == lastBody[slot] }
+        if (changedBody != null || viewport != null) {
+            platform.writeConversation(channelId, slot, epoch, changedBody, position)
+            if (changedBody != null) {
+                lastBody[slot] = changedBody
+                if (slot is ConversationSlot.Resume) lastBody.remove(positionSlot)
+            }
+        }
     }
     val focusedRoot = (viewingHistory?.scope as? PageScope.Replies)?.rootId.takeIf {
         positionSlot is ConversationSlot.Focus
@@ -228,7 +240,7 @@ internal fun VerifyFocusedConversation(
     session: Session, platform: AndroidPlatform, messageTable: SyncedTable?, channelId: String?,
     reader: SyncedTable.HistoryReader, focusMessage: String?, focusRequest: String?,
     generation: Int, online: Boolean, visible: Boolean, cachedFocusCovered: Boolean,
-    savedHistory: MessageHistoryWindow?, savedViewport: ConversationViewport?, cacheReady: Boolean,
+    savedHistory: MessageHistoryWindow?, cacheReady: Boolean,
     verifiedHistory: Boolean, verified: () -> Unit, failed: () -> Unit,
 ) {
     val focusSlot = focusMessage?.let(ConversationSlot::Focus)
@@ -244,15 +256,20 @@ internal fun VerifyFocusedConversation(
             withTimeoutOrNull(30_000) {
                 val source = if (savedHistory == null) table.rows.value
                     else table.replicatedRows.value.takeIf { table.pageStates.value[PageScope.Main]?.loaded == true }.orEmpty()
+                suspend fun discardFocus() {
+                    if (savedHistory != null && focusSlot != null && channelId != null) {
+                        table.displayCacheGeneration(generation)?.let { epoch ->
+                            platform.discardConversation(channelId, focusSlot, epoch)
+                        }
+                    }
+                    failed()
+                }
                 var found = source.any { it.text("id") == target }
                 var tries = 0
                 while (!found && tries < MAX_FOCUS_FAILURES) {
                     val result = table.lookupMessage(target)
                     if (result.getOrNull() == false && savedHistory != null && focusSlot != null && channelId != null) {
-                        table.displayCacheGeneration(generation)?.let { epoch ->
-                            platform.discardConversation(channelId, focusSlot, epoch)
-                        }
-                        failed()
+                        discardFocus()
                         return@withTimeoutOrNull false
                     }
                     found = result.getOrDefault(false)
@@ -261,23 +278,20 @@ internal fun VerifyFocusedConversation(
                 if (!found) return@withTimeoutOrNull false
                 val row = table.rows.first { page -> page.any { it.text("id") == target } }
                     .first { it.text("id") == target }
-                if (row.present("deleted_at")) return@withTimeoutOrNull false
+                if (row.present("deleted_at")) {
+                    discardFocus()
+                    return@withTimeoutOrNull false
+                }
                 val range = row.text("parent_id").takeIf { it.isNotEmpty() }?.let(PageScope::Replies) ?: PageScope.Main
                 val page = if (range is PageScope.Replies) {
                     if (table.pageStates.value[range]?.loaded != true) table.loadOlder(range)
                     table.pageStates.first { it[range]?.loading != true }[range]
                 } else table.pageStates.first { it[range]?.loaded == true }[range]
-                val viewportRow = savedHistory?.rows?.firstOrNull {
-                    it.text("id") == savedViewport?.messageId && it.text("parent_id") == row.text("parent_id")
-                }
-                val anchor = viewportRow ?: row
-                if (pageCovers(page?.oldest, row.text("created_at"), target) &&
-                    pageCovers(page?.oldest, anchor.text("created_at"), anchor.text("id"))) {
+                if (pageCovers(page?.oldest, row.text("created_at"), target)) {
                     verified()
                     return@withTimeoutOrNull true
                 }
-                val window = table.openMessageHistory(anchor, reader, focusedId = target.takeIf { anchor !== row })
-                window != null || (anchor !== row && table.openMessageHistory(row, reader) != null)
+                table.openMessageHistory(row, reader, onMissingAnchor = { discardFocus() }) != null
             }
         } catch (e: CancellationException) {
             throw e

@@ -346,6 +346,7 @@ sealed interface AndroidScreen {
         val headerAction: ThreadHeaderAction? = null,
         val archivedBadge: Boolean = false,
         val lockedTitle: Boolean = false,
+        val returnToLatest: (() -> Unit)? = null,
         val initialViewport: ConversationViewport? = null,
         val onViewport: ((ConversationViewport) -> Unit)? = null,
     ) : AndroidScreen
@@ -1444,6 +1445,7 @@ fun ColumnScope.ThreadPage(
         noticeReads = screen.noticeReads.takeIf { foreground },
         historicalWindow = screen.historicalWindow,
         hideComposer = !settingsAvailable,
+        returnToLatest = screen.returnToLatest,
         initialViewport = screen.initialViewport,
         onViewport = screen.onViewport.takeIf { foreground },
         conversationPreviews = true,
@@ -2098,13 +2100,13 @@ fun ColumnScope.TimelineWithInput(
     var followedSend by rememberSaveable { mutableStateOf<String?>(null) }
     var anchor by rememberSaveable { mutableStateOf<String?>(null) }
     val savedViewport = remember {
-        initialViewport.takeIf { previewPosition == null && anchor == null && !positioned }
+        initialViewport.takeIf { focusRequest == null && previewPosition == null && anchor == null && !positioned }
     }
     val restoredAnchor = remember { previewPosition?.anchor ?: anchor ?: savedViewport?.messageId }
     val restoredOffset = remember {
         previewPosition?.offset ?: savedViewport?.offset ?: scroll.firstVisibleItemScrollOffset
     }
-    var followEnd by rememberSaveable { mutableStateOf(savedViewport?.followTail == true) }
+    var followEnd by rememberSaveable { mutableStateOf(false) }
     val preview = LocalConversationPreview.current
     if (preview != null && conversationRoute != null) {
         DisposableEffect(preview, conversationRoute, scroll) {
@@ -2118,7 +2120,7 @@ fun ColumnScope.TimelineWithInput(
     var restorePending by remember { mutableStateOf(restoredAnchor != null && !followEnd) }
     // 最新への復帰や未読の先頭が消えたときは、末尾で要求を完了する。次のページの投稿には再移動しない。
     val focusEnd = allowThreads && focusRequest != null && focusMessage == null
-    val historyViewportIndex = if (focusRequest != null && !focusEnd && initialViewport?.messageId != null)
+    val historyViewportIndex = if (focusRequest?.startsWith("unread:") == true && !focusEnd && initialViewport?.messageId != null)
         entries.indexOfFirst { it.id == initialViewport.messageId } else -1
     val focusedIndex = when {
         focusEnd -> endIndex
@@ -2159,7 +2161,7 @@ fun ColumnScope.TimelineWithInput(
     var consumedVisit by rememberSaveable { mutableStateOf<String?>(null) }
     val seekUnread = onUnreadPositioned != null
     val focusPending = focusRequest != null && openedTarget != focusRequest
-    val shouldPositionUnread = savedViewport == null && focusRequest == null && focusMessage == null && !unreadPositionPending && unreadIndex >= 0 &&
+    val shouldPositionUnread = savedViewport?.followTail != false && focusRequest == null && focusMessage == null && !unreadPositionPending && unreadIndex >= 0 &&
         consumedVisit != visitId && (seekUnread || (!positioned && !restorePending))
     var firstLayoutRequested by remember { mutableStateOf(false) }
     val waitingForPosition = when {
@@ -2247,7 +2249,7 @@ fun ColumnScope.TimelineWithInput(
                 followEnd = !historicalWindow && scroll.reachedEnd(allowThreads)
                 positioned = true
             }
-            seekUnread && unreadPositionPending && savedViewport == null -> Unit
+            seekUnread && unreadPositionPending && savedViewport?.followTail != false -> Unit
             restoredIndex >= 0 -> {
                 scroll.requestScrollToItem(restoredIndex, restoredOffset)
                 restorePending = false
@@ -2264,9 +2266,9 @@ fun ColumnScope.TimelineWithInput(
                 scroll.requestScrollToItem(if (allowThreads) endIndex else 0)
             }
             focusMessage == null && (allowThreads || savedViewport?.followTail == true) &&
-                !positioned && (!unreadPositionPending || savedViewport != null) -> {
+                !positioned && (!unreadPositionPending || savedViewport?.followTail == false) -> {
                 scroll.scrollToItem(endIndex)
-                if (!allowUnreadReposition || savedViewport != null) consumedVisit = visitId
+                if (!allowUnreadReposition || savedViewport?.followTail == false) consumedVisit = visitId
                 followEnd = !historicalWindow
                 positioned = true
             }
@@ -2414,8 +2416,10 @@ fun ColumnScope.TimelineWithInput(
                     .onSizeChanged { latestButtonHeight = with(density) { it.height.toDp() } }
                     .padding(bottom = AndroidControlSize.postActionInset)) {
                     ConversationJumpButton(androidLabel("messages.returnToLatest", "最新のメッセージへ"), colors) {
-                        if (returnToLatest != null) returnToLatest()
-                        else scrollScope.launch {
+                        if (returnToLatest != null) {
+                            followEnd = true
+                            returnToLatest()
+                        } else scrollScope.launch {
                             followEnd = true
                             scroll.scrollToItem(endIndex)
                         }

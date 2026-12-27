@@ -249,7 +249,7 @@ internal class AndroidChannelCache(private val context: Context, private val acc
     ): AndroidScreen? {
         val saved = cache.readConversation(channel.text("id"), ConversationSlot.Focus(target)) ?: return null
         val window = decodeDisplayHistory(saved.raw) ?: return null
-        val focus = target.takeIf { window.rows.any { row -> row.text("id") == target } }
+        val focus = target.takeIf { window.rows.any { row -> row.text("id") == target } } ?: return null
         val rememberViewport = saveViewport(channel.text("id"), saved, viewportScope)
         return when (val scope = window.scope) {
             PageScope.Main -> {
@@ -259,14 +259,14 @@ internal class AndroidChannelCache(private val context: Context, private val acc
                     channel.text("id"), title, channel.text("description"),
                     withConversationDividers(entries, null, date, date, translate("messages.new")),
                     InputState(), lockedTitle = channel.isDmChannel() && isEncrypted(channel),
-                    historicalWindow = true, focusMessage = focus, initialViewport = saved.viewport, onViewport = rememberViewport,
+                    historicalWindow = true, focusMessage = focus, onViewport = rememberViewport,
                     channelDetails = cachedChannelHeader(channel, isEncrypted(channel), translate),
                 )
             }
             is PageScope.Replies -> {
                 val root = thread(channel, scope.rootId, title, users, locale, translate = translate)?.root ?: return null
                 AndroidScreen.Thread(title, root, conversationEntries(window.rows, channel, users, locale, translate),
-                    InputState(), focusMessage = focus, historicalWindow = true, initialViewport = saved.viewport,
+                    InputState(), focusMessage = focus, historicalWindow = true,
                     onViewport = rememberViewport)
             }
         }

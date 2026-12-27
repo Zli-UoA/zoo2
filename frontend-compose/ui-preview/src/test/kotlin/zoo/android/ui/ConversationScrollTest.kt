@@ -67,10 +67,33 @@ class ConversationScrollTest {
         ui.onNodeWithTag("timeline-entry-e40").assertIsDisplayed()
         ui.runOnIdle {
             screen = channel.copy(entries = entries.take(30), historicalWindow = true,
-                focusMessage = "e1", focusRequest = "saved-unread", initialViewport = zoo.ConversationViewport("e18", 0, false))
+                focusMessage = "e1", focusRequest = "unread:restored", initialViewport = zoo.ConversationViewport("e18", 0, false))
         }
         ui.onNodeWithTag("timeline-entry-e18").assertIsDisplayed()
         ui.onNodeWithTag("timeline-entry-e1").assertDoesNotExist()
+    }
+
+    @Test
+    fun savedTailDoesNotSkipTheUnreadDivider() {
+        val unread = entries[10].copy(unreadDivider = "未読")
+        val screen = channel.copy(entries = entries.map { if (it.id == unread.id) unread else it },
+            initialViewport = zoo.ConversationViewport(null, 0, true), onUnreadPositioned = {})
+        ui.setContent { AndroidScreens(screen, false, true, dispatch = {}) { _, _ -> } }
+        ui.onNodeWithTag("timeline-entry-e11").assertIsDisplayed()
+        ui.onNodeWithTag("timeline-entry-e40").assertDoesNotExist()
+    }
+
+    @Test
+    fun newLinkToSavedHistoryOpensTheRequestedPost() {
+        var screen by mutableStateOf(channel.copy(historicalWindow = true, focusMessage = "e18", focusRequest = "link:first"))
+        ui.setContent { AndroidScreens(screen, false, true, dispatch = {}) { _, _ -> } }
+        ui.onNodeWithTag("timeline-entry-e18").assertIsDisplayed()
+        ui.runOnIdle {
+            screen = screen.copy(focusMessage = "e2", focusRequest = "link:second",
+                initialViewport = zoo.ConversationViewport("e18", 0, false))
+        }
+        ui.onNodeWithTag("timeline-entry-e2").assertIsDisplayed()
+        ui.onNodeWithTag("timeline-entry-e18").assertDoesNotExist()
     }
 
     @Test

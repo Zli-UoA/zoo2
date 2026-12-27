@@ -383,7 +383,7 @@ internal fun ConnectedScreens(
     var focusFailed by remember(messageTable, env.path) { mutableStateOf(false) }
     val unreadVisit = navigation.current.rememberUnreadVisit(messageTable)
     val linkedMessage = remember(env.path) { focusMessageId(env.path) }?.takeIf {
-        !focusFailed && rows.none { row -> row.text("id") == it && row.present("deleted_at") }
+        !focusFailed
     }
     val (focusMessage, focusRequest) = unreadVisit.liveFocus(env.path, linkedMessage)
     val currentReadPosition = session.channelReadPositions[channelId]
@@ -699,8 +699,18 @@ internal fun ConnectedScreens(
     LaunchedEffect(focusMessage, focusParent) {
         if (!focusParent.isNullOrBlank()) navigation.thread = focusParent
     }
+    LaunchedEffect(messageTable, focusSlot, mainPageReady, generation) {
+        if (!mainPageReady || messageTable == null || channelId == null || focusSlot == null) return@LaunchedEffect
+        messageTable.replicatedRows.first { rows ->
+            rows.any { it.text("id") == focusSlot.target && it.present("deleted_at") }
+        }
+        messageTable.displayCacheGeneration(generation)?.let { epoch ->
+            platform.discardConversation(channelId, focusSlot, epoch)
+        }
+        focusFailed = true
+    }
     VerifyFocusedConversation(session, platform, messageTable, channelId, reader, focusMessage, focusRequest,
-        generation, env.online, env.visible, cachedFocusCovered, savedFocus, focusRestore?.saved?.viewport,
+        generation, env.online, env.visible, cachedFocusCovered, savedFocus,
         focusSlot == null || focusRestore != null, verifiedFocus != null, verified = { verifiedLiveFocus = true }, failed = { focusFailed = true })
 
     var historyPageRequest by remember(messageTable, env.path, navigation.thread, unreadVisit.id) { mutableStateOf<Boolean?>(null) }
@@ -736,7 +746,7 @@ internal fun ConnectedScreens(
         else -> baseSlot
     }
     val initialViewport = when (positionSlot) {
-        is ConversationSlot.Focus -> focusRestore?.saved?.viewport
+        is ConversationSlot.Focus -> null
         is ConversationSlot.Unread -> unreadRestore?.saved?.viewport
         else -> baseRestore?.saved?.viewport.takeIf { focusRequest == null }
     }
@@ -1218,6 +1228,7 @@ internal fun ConnectedScreens(
                 typing = typingLine, canTranslate = canTranslate), threadFocus,
             focusRequest = focusRequest.takeIf { threadFocus != null },
             historicalWindow = viewingHistory != null,
+            returnToLatest = resume.finish.takeIf { resumedHistory != null || (showSavedBase && resume.historyFailed) },
             lockedTitle = channel.isDmChannel() && encrypted,
             loadEarlierHistory = loadEarlierHistory,
             loadLaterHistory = loadLaterHistory,
@@ -1240,7 +1251,7 @@ internal fun ConnectedScreens(
             focusMessage = if (viewingUnreadWindow) unreadWindow?.targetId else focusMessage,
             // 未読の先頭が削除されても、次のページで同じ移動要求をやり直さない。
             focusRequest = if (viewingUnreadWindow) "unread:${unreadVisit.id}" else focusRequest,
-            returnToLatest = if (viewingUnreadWindow || resumedHistory != null) {
+            returnToLatest = if (viewingUnreadWindow || resumedHistory != null || (showSavedBase && resume.historyFailed)) {
                 { resume.finish(); unreadVisit.returnToLatest() }
             } else null,
             visitId = navigation.visitId,
@@ -1292,8 +1303,9 @@ internal fun ConnectedScreens(
     }
     val sendWhenHistoryOpened = remember(messageTable, focusRequest, currentThread, viewingHistory != null) { historySend }
     LaunchedEffect(historySend, viewingHistory != null, focusRequest) {
-        if (viewingHistory != null && focusRequest != null && historySend != null && historySend != sendWhenHistoryOpened) {
-            navigation.replace(route)
+        if (viewingHistory != null && historySend != null && historySend != sendWhenHistoryOpened) {
+            if (resumedHistory != null) resume.finish()
+            else if (focusRequest != null) navigation.replace(route)
         }
     }
     val openHashtag = remember(state, openBubbleChannel) {
