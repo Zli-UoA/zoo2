@@ -1,6 +1,9 @@
 package zoo
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 
 /** Keys and dependencies for account-local ActivityPub display snapshots. */
@@ -17,9 +20,9 @@ object ActivityPubDisplay {
     fun post(id: String) = "$postPrefix$id"
     fun revokesHome(targets: Set<String>) = targets.any { it == audience || it == navigation || it.startsWith(postPrefix) }
 
-    fun rows(rows: List<Row>, limit: Int): JsonArray {
+    suspend fun rows(rows: List<Row>, limit: Int, dispatcher: CoroutineDispatcher = Dispatchers.Default): JsonArray = withContext(dispatcher) {
         var remaining = 4 * 1024 * 1024
-        return JsonArray(rows.asSequence().take(limit).takeWhile {
+        JsonArray(rows.asSequence().take(limit).takeWhile {
             // Leave room for the window envelope and UTF-8 encoding.
             remaining -= it.toString().length.coerceAtMost(4 * 1024 * 1024) * 3 + 2
             remaining > 0
@@ -27,8 +30,9 @@ object ActivityPubDisplay {
     }
 }
 
-suspend fun Platform.readActivityPubDisplay(key: String): Row = try {
-    readCache(key)?.let { json.parseToJsonElement(it).objectOrEmpty() } ?: obj()
+suspend fun Platform.readActivityPubDisplay(key: String, dispatcher: CoroutineDispatcher = Dispatchers.Default): Row = try {
+    val raw = readCache(key)
+    withContext(dispatcher) { raw?.let { json.parseToJsonElement(it).objectOrEmpty() } ?: obj() }
 } catch (e: CancellationException) {
     throw e
 } catch (_: Exception) {
@@ -36,10 +40,10 @@ suspend fun Platform.readActivityPubDisplay(key: String): Row = try {
 }
 
 suspend fun Platform.saveActivityPubDisplay(
-    key: String, value: Row, generation: Long, unavailable: Set<String> = emptySet(),
+    key: String, value: Row, generation: Long, unavailable: Set<String> = emptySet(), dispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) {
     try {
-        val raw = value.toString()
+        val raw = withContext(dispatcher) { value.toString() }
         if (!writeActivityPubDisplay(key, raw, generation, unavailable) && !key.startsWith(ActivityPubDisplay.prefix)) {
             writeCache(key, raw)
         }

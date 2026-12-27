@@ -17,6 +17,7 @@ class HomeTimeline(
     private val actorId: String? = null,
     startupHome: SavedHome? = null,
     private val deferNewNotes: Boolean = false,
+    private val displayDispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) {
     private val initialPost = postId?.let { app.homeTimelines.takePost(it) }
     private val settingsKey = homePreferenceKey(app, homeTimelinePreferencePrefix)
@@ -257,8 +258,8 @@ class HomeTimeline(
     private suspend fun saveProfileDisplay(diskGeneration: Long, unavailable: Set<String> = emptySet()) {
         val actor = actorId ?: return
         if (app.homeTimelines.limit == 0) return
-        val value = obj("actor" to actor, "posts" to ActivityPubDisplay.rows(posts, 1_000))
-        app.platform.saveActivityPubDisplay(ActivityPubDisplay.profilePosts(actor), value, diskGeneration, unavailable)
+        val value = obj("actor" to actor, "posts" to ActivityPubDisplay.rows(posts, 1_000, displayDispatcher))
+        app.platform.saveActivityPubDisplay(ActivityPubDisplay.profilePosts(actor), value, diskGeneration, unavailable, displayDispatcher)
     }
 
     fun select(value: String) {

@@ -641,7 +641,7 @@ class HomeRefreshStateTest {
             }
         }
         val app = Session(Repository(Config("https://zoo.test", "/shapes", "alice", false), TestPlatform(), http, backgroundScope, synchronize = false), backgroundScope, Environment())
-        val feed = HomeTimeline(app, backgroundScope, actorId = actor)
+        val feed = HomeTimeline(app, backgroundScope, actorId = actor, displayDispatcher = StandardTestDispatcher(testScheduler))
         try {
             feed.refresh(); runCurrent(); feed.older(); runCurrent()
             assertTrue(feed.olderError)
@@ -653,7 +653,7 @@ class HomeRefreshStateTest {
             assertEquals(listOf(null, "11", "11"), cursors)
             assertEquals((60 downTo 1).map(Int::toString), feed.posts.map(HomeTimeline::key))
             feed.close()
-            val reopened = HomeTimeline(app, backgroundScope, actorId = actor)
+            val reopened = HomeTimeline(app, backgroundScope, actorId = actor, displayDispatcher = StandardTestDispatcher(testScheduler))
             reopened.restoreCachedWindow()
             assertEquals(feed.posts, reopened.posts)
             assertFalse(reopened.canLoadOlder)
@@ -696,7 +696,7 @@ class HomeRefreshStateTest {
         }
         val app = Session(Repository(Config("https://zoo.test", "/shapes", "alice", false), TestPlatform(), http,
             backgroundScope, synchronize = false), backgroundScope, Environment())
-        val feed = HomeTimeline(app, backgroundScope, actorId = "https://example.org/users/alice")
+        val feed = HomeTimeline(app, backgroundScope, actorId = "https://example.org/users/alice", displayDispatcher = StandardTestDispatcher(testScheduler))
         try {
             feed.requestProfileRefresh(includeHead = true)
             runCurrent()
