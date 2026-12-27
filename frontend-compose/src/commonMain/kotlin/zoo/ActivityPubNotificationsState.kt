@@ -147,7 +147,7 @@ class ActivityPubNotificationsState(
         try {
             val diskGeneration = app.platform.activityPubDisplayGeneration()
             val suffix = if (append) loadedNextCursor?.let { "?before=${it.encodeURLParameter()}" }.orEmpty() else ""
-            val response = app.api.request("/api/activitypub/notifications$suffix").objectOrEmpty()
+            val response = app.readActivityPub("/api/activitypub/notifications$suffix", diskGeneration).objectOrEmpty()
             if (ticket != generation) return
             val incoming = response["items"]?.rows().orEmpty()
             val headIds = incoming.map { it.text("id") }.toSet()
