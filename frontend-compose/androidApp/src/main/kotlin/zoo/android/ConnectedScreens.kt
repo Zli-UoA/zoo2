@@ -388,7 +388,7 @@ internal fun ConnectedScreens(
     } else null
     val channelDetails = channel?.let { state.channelHeaderDetails(it, member, encrypted, notificationLevel, memberCount) }
     val historyEntry = navigation.current
-    var focusFailed by remember(messageTable, historyEntry.id) { mutableStateOf(false) }
+    var focusFailed by remember(messageTable, historyEntry.id, env.path) { mutableStateOf(false) }
     val unreadVisit = historyEntry.rememberUnreadVisit(messageTable)
     val linkedMessage = remember(env.path) { focusMessageId(env.path) }
     val (focusMessage, routeFocus) = unreadVisit.liveFocus(env.path, linkedMessage.takeUnless { focusFailed })

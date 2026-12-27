@@ -92,6 +92,20 @@ class NavigationHistoryTest {
     }
 
     @Test
+    fun returningToLiveAfterSendingKeepsTheThreadEntryButInvalidatesTheOldRoute() {
+        val history = NavigationHistory("/")
+        val path = "/channels/team?message=reply&thread=root&open=1"
+        val link = history.navigate(path)
+        val revision = history.revision
+        val live = history.replace("/channels/team")
+        assertEquals(link.id, live.id)
+        assertEquals("root", history.thread)
+        assertNotEquals(revision, history.revision)
+        assertEquals("/", history.previous?.path)
+        assertNotEquals(live.id, history.navigate(path).id)
+    }
+
+    @Test
     fun restoringTheTaskKeepsLinkedEntriesAndLatestOnlyForTheSavedAccount() {
         val account = ShareAccount("https://zoo.example", "user")
         val path = "/channels/team?message=reply&thread=root&open=1"

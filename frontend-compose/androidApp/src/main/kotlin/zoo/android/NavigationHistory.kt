@@ -181,7 +181,7 @@ internal class NavigationHistory(initialPath: String = "/home", val conversation
         if (path == current.path) return current
         changePath(path)
         revision++
-        return entry(path, current.state, entries.lastIndex).copy(origin = current.origin).also { entries[entries.lastIndex] = it }
+        return Entry(path, current.state, id = current.id, origin = current.origin).also { entries[entries.lastIndex] = it }
     }
 
     fun reset(path: String = "/home") {
