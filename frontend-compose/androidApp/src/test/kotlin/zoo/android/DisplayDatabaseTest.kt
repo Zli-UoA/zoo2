@@ -118,6 +118,40 @@ class DisplayDatabaseTest {
         assertNull(saved.viewport)
     }
 
+    @Test fun latestMainKeepsAnOutOfRangePositionUntilDeletionIsConfirmed() {
+        val cache = DisplayCache(context, user)
+        cache.write(rooms, """[{"id":"c","channel_name":"general","is_dm":false,"encrypted":false}]""")
+        val epoch = cache.db.transaction { generation("c") }!!
+        val slot = ConversationSlot.Main
+        val position = ConversationViewport("m", 12, false)
+        val previous = """{"rows":[{"channel_id":"c","id":"m","created_at":"01"}],"has_older":true,"oldest_time":"01","oldest_id":"m"}"""
+        val latest = """{"rows":[{"channel_id":"c","id":"next","created_at":"02"}],"has_older":true,"oldest_time":"02","oldest_id":"next"}"""
+        cache.writeConversation("c", slot, epoch, previous, position)
+        cache.write(messages, latest, epoch)
+        assertEquals(listOf("next"), decodeCachedMessagePage(assertNotNull(cache.readConversation("c", slot)).raw).first.map { it.text("id") })
+        cache.db.close(erase = false)
+        val reopened = DisplayCache(context, user)
+        assertEquals(position, reopened.readBaseConversation("c", slot)?.viewport)
+        reopened.write(messages, latest, epoch, deleted = setOf("m"))
+        assertNull(reopened.readConversation("c", ConversationSlot.Resume(null)))
+        assertEquals(listOf("next"), decodeCachedMessagePage(assertNotNull(reopened.readBaseConversation("c", slot)).raw).first.map { it.text("id") })
+    }
+
+    @Test fun replyFocusWithItsParentAtTheTopReplacesDeletedReplies() {
+        val cache = DisplayCache(context, user)
+        cache.write(rooms, """[{"id":"c","channel_name":"general","is_dm":false,"encrypted":false}]""")
+        val epoch = cache.db.transaction { generation("c") }!!
+        val slot = ConversationSlot.Focus("r")
+        val original = """{"rows":[{"channel_id":"c","id":"r","parent_id":"root"},{"channel_id":"c","id":"deleted","parent_id":"root"}],"history":{"anchor":["01","r"],"target":"r","parent":"root","keys":["r","deleted"],"unread":[]}}"""
+        val refreshed = """{"rows":[{"channel_id":"c","id":"r","parent_id":"root"}],"history":{"anchor":["01","r"],"target":"r","parent":"root","keys":["r"],"unread":[]}}"""
+        assertTrue(cache.writeConversation("c", slot, epoch, original, ConversationViewport("r", 5, false)))
+        assertTrue(cache.writeConversation("c", slot, epoch, refreshed, ConversationViewport("root", 8, false)))
+        cache.db.close(erase = false)
+        val saved = assertNotNull(DisplayCache(context, user).readConversation("c", slot))
+        assertEquals(listOf("r"), decodeDisplayHistory(saved.raw)?.rows?.map { it.text("id") })
+        assertNull(saved.viewport)
+    }
+
     @Test fun scopedProjectionNeverPersistsPlaintextOrCursorsForOmittedEncryptedRows() {
         val cache = DisplayCache(context, user)
         cache.write(rooms, """[{"id":"c","encrypted":true}]""")
@@ -163,6 +197,18 @@ class DisplayDatabaseTest {
         cache.writeConversation("room", slot, epoch, null, ConversationViewport(ids[25], 16, false))
         trace += "-- missing"
         assertNull(cache.readConversation("room", ConversationSlot.Replies("missing")))
+        trace += "-- main-setup"
+        val main = ConversationSlot.Main
+        val mainKey = shapeCacheKey(cfg, "messages", mapOf("channel_id" to "room"), onDemand = true)
+        val mainRows = (1..51).map { zoo.obj("id" to "main-$it", "channel_id" to "room",
+            "created_at" to it.toString().padStart(2, '0')) }
+        val prior = zoo.encodeDisplayMain(mainRows.take(50), PageState(true, hasOlder = true, oldest = "01" to "main-1"),
+            ConversationViewport(null, 0, true))
+        val newest = zoo.encodeDisplayMain(mainRows.drop(1), PageState(true, hasOlder = true, oldest = "02" to "main-2"),
+            ConversationViewport(null, 0, true))
+        cache.writeConversation("room", main, epoch, prior, ConversationViewport("main-1", 8, false))
+        trace += "-- main-rollover"
+        cache.write(mainKey, newest, epoch)
         trace += "-- end"
         assertEquals(ConversationViewport(ids[25], 16, false), cache.readConversation("room", slot)?.viewport)
         java.io.File("build/display-conversation.sql").writeText(trace.joinToString("\n"))

@@ -561,13 +561,13 @@ internal class AndroidPlatform(
     override suspend fun readCache(key: String): String? =
         withContext(Dispatchers.IO) { cache.read(key) }
 
-    override suspend fun writeCache(key: String, value: String) =
-        withContext(Dispatchers.IO) {
-            cache.write(key, value)
-        }
+    override suspend fun writeCache(key: String, value: String) {
+        withContext(Dispatchers.IO) { cache.write(key, value) }
+    }
 
-    override suspend fun writeDisplayProjection(key: String, value: String, isCurrent: () -> Boolean) =
+    override suspend fun writeDisplayProjection(key: String, value: String, isCurrent: () -> Boolean) {
         withContext(Dispatchers.IO) { cache.write(key, value, isCurrent = isCurrent) }
+    }
 
     override suspend fun forgetJoinedThread(id: String) =
         withContext(Dispatchers.IO) { cache.forgetJoinedThread(id) }
@@ -588,14 +588,17 @@ internal class AndroidPlatform(
         channel: String, slot: ConversationSlot, generation: Long, raw: String?, position: ConversationViewport?,
     ) = withContext(Dispatchers.IO) { cache.writeConversation(channel, slot, generation, raw, position) }
 
+    suspend fun discardSavedMessage(channel: String, id: String, generation: Long) =
+        withContext(Dispatchers.IO) { cache.discardMessage(channel, id, generation) }
+
     suspend fun discardConversation(channel: String, slot: ConversationSlot, epoch: Long) =
         withContext(Dispatchers.IO) { cache.discardConversation(channel, slot, epoch) }
 
     suspend fun showConversation(channel: String, slot: ConversationSlot, visible: Boolean) =
         withContext(Dispatchers.IO) { cache.showConversation(channel, slot, visible) }
 
-    override suspend fun saveChannel(key: String, value: String, generation: Long) =
-        withContext(Dispatchers.IO) { cache.write(key, value, generation) }
+    override suspend fun saveChannel(key: String, value: String, generation: Long, deleted: Set<String>) =
+        withContext(Dispatchers.IO) { cache.write(key, value, generation, deleted) }
 
     override suspend fun revokeChannels(ids: Set<String>) = withContext(Dispatchers.IO) { cache.revoke(ids) }
 

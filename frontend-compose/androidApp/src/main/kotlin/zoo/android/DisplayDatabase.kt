@@ -198,14 +198,25 @@ internal class DisplayDatabase private constructor(
                 if (anchor == null && !follow) null else ConversationViewport(anchor, cursor.getInt(1), follow)
             }
 
-        fun saveViewport(id: String, position: ConversationViewport) {
-            if (!position.followTail && scalar(
-                    "SELECT 1 FROM window_members WHERE entity_id=? AND window_id=?",
-                    position.messageId ?: return, id,
-                ) == null
-            ) return
-            execute("UPDATE windows SET anchor_id=?, anchor_px=?, follow_tail=? WHERE id=?",
-                arrayOf<Any?>(position.messageId, position.offset, position.followTail, id))
+        private fun update(sql: String, args: Array<out Any?>): Int {
+            trace?.invoke(sql, args)
+            return db.compileStatement(sql).use { statement ->
+                args.forEachIndexed { index, value ->
+                    android.database.DatabaseUtils.bindObjectToProgram(statement, index + 1,
+                        if (value is Boolean) if (value) 1 else 0 else value)
+                }
+                statement.executeUpdateDelete()
+            }
+        }
+
+        fun saveViewport(id: String, position: ConversationViewport, clearMissing: Boolean = false): Boolean {
+            val found = position.followTail || position.messageId?.let {
+                scalar("SELECT 1 FROM window_members WHERE entity_id=? AND window_id=?", it, id) != null
+            } == true
+            if (!found && !clearMissing) return false
+            return update("UPDATE windows SET anchor_id=?, anchor_px=?, follow_tail=? WHERE id=?",
+                arrayOf<Any?>(position.messageId.takeIf { found }, if (found) position.offset else 0,
+                    found && position.followTail, id)) > 0
         }
 
         fun read(id: String): String? {

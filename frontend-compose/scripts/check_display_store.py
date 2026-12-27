@@ -168,9 +168,9 @@ def conversation_cases(db, path):
     source = SOURCE.parents[5] / "build" / "display-conversation.sql"
     if not source.exists():
         raise SystemExit("Run :androidApp:testDebugUnitTest --tests '*DisplayDatabaseTest' --rerun first")
-    setup, save, read, position, missing, _ = [
+    setup, save, read, position, missing, main_setup, main_rollover, _ = [
         section.strip().splitlines()
-        for section in re.split(r"^-- (?:save|read|position|missing|end)$", source.read_text(), flags=re.M)
+        for section in re.split(r"^-- (?:save|read|position|missing|main-setup|main-rollover|end)$", source.read_text(), flags=re.M)
     ]
     db.execute("UPDATE kv_meta SET value=0 WHERE key='bytes'")
     replay(db, setup)
@@ -181,7 +181,11 @@ def conversation_cases(db, path):
         ("conversation read", read, 20),
         ("viewport update", position, 12),
         ("missing conversation", missing, 8),
+        ("main rollover", main_rollover, 100),
     ):
+        if name == "main rollover":
+            replay(db, main_setup)
+            db.commit()
         ticks = []
         db.execute("BEGIN IMMEDIATE")
         db.set_progress_handler(lambda: ticks.append(1), 1)

@@ -415,6 +415,14 @@ fun pageCovers(oldest: Pair<String, String>?, createdAt: String, id: String): Bo
     return byTime < 0 || (byTime == 0 && oldest.second <= id)
 }
 
+fun mainViewportOutsideLatest(rows: List<Row>, position: ConversationViewport?): Boolean {
+    val id = position?.messageId ?: return false
+    val anchor = rows.firstOrNull { it.text("id") == id && !it.present("deleted_at") } ?: return false
+    return rows.asSequence().filter {
+        it.text("parent_id").isEmpty() && !it.present("deleted_at") && compareNewestFirst(it, anchor) < 0
+    }.take(MESSAGE_PAGE_SIZE).count() == MESSAGE_PAGE_SIZE
+}
+
 fun encodeDisplayMain(rows: List<Row>, page: PageState, viewport: ConversationViewport): String {
     val ordered = rows.filter { it.text("parent_id").isEmpty() && !it.present("deleted_at") &&
         pageCovers(page.oldest, it.text("created_at"), it.text("id")) }.sortedWith(::compareNewestFirst)
@@ -1018,14 +1026,22 @@ class SyncedTable(
                 pendingTxids.clear()
             }
             val snapshots = Channel<CachedFeed>(Channel.CONFLATED)
+            val pendingDeletes = MutableStateFlow(emptySet<String>())
             // Keep the cached rows and their verified page coverage in the same write.
             val cacheWriter = launch {
-                for (snapshot in snapshots) {
+                for (queued in snapshots) {
+                    val deleted = pendingDeletes.getAndUpdate { emptySet() }
                     try {
                         if (persist) {
+                            val snapshot = if (deleted.isEmpty()) queued else
+                                queued.copy(rows = queued.rows.filterNot { it.text("id") in deleted })
                             val encoded = if (onDemand) snapshot.encode() else JsonArray(snapshot.rows).toString()
-                            if (onDemand) platform.saveChannel(cacheKey, encoded, epoch)
-                            else platform.writeCache(cacheKey, encoded)
+                            if (onDemand) {
+                                if (!platform.saveChannel(cacheKey, encoded, epoch, deleted)) {
+                                    pendingDeletes.update { it + deleted }
+                                    continue
+                                }
+                            } else platform.writeCache(cacheKey, encoded)
                             if (onDemand) {
                                 navigationCache.value = snapshot.takeIf { encoded.length <= 2 * 1024 * 1024 }
                                 val newestOtherMessageAt = snapshot.rows.asSequence()
@@ -1038,6 +1054,7 @@ class SyncedTable(
                     } catch (e: CancellationException) {
                         throw e
                     } catch (_: Exception) {
+                        pendingDeletes.update { it + deleted }
                         persistenceError.value = true
                     }
                 }
@@ -1112,7 +1129,23 @@ class SyncedTable(
                             if (changed && !observedCiphertext && onCiphertext != null) batch.forEach {
                                 (it.jsonObject["value"] as? JsonObject)?.let(::observeMessage)
                             }
-                            if (changed) readers.value.forEach { reader -> reader.history.update { it?.applyChanges(batch) } }
+                            if (changed) {
+                                if (persist) {
+                                    val deletes = batch.mapNotNull { entry ->
+                                        val change = entry.jsonObject
+                                        val value = change["value"] as? JsonObject
+                                        val operation = change["headers"]?.jsonObject?.text("operation")
+                                        when {
+                                            operation == "delete" -> value?.text("id")?.takeIf(String::isNotBlank)
+                                                ?: change.text("key").substringAfterLast('/').trim('"').takeIf(String::isNotBlank)
+                                            value?.present("deleted_at") == true -> value.text("id").takeIf(String::isNotBlank)
+                                            else -> null
+                                        }
+                                    }
+                                    if (deletes.isNotEmpty()) pendingDeletes.update { it + deletes }
+                                }
+                                readers.value.forEach { reader -> reader.history.update { it?.applyChanges(batch) } }
+                            }
                             if (accepting.value && (changed || upToDate)) acceptSnapshot(materialized.currentRows)
                             if (upToDate || (accepting.value && changed)) acceptTxids()
                         } else if (materialized.isUpToDate) {
