@@ -23,6 +23,8 @@ internal sealed interface BubbleIntent {
 internal interface BubbleAccess<S : Any> {
     /** null means access was revoked. Missing rows during a reconnect do not establish access. */
     suspend fun observe(emit: (S?) -> Unit)
+    /** An existing window can keep its drafts across a reconnect, even before actions are authorized. */
+    fun canRetain(session: S): Boolean
     fun current(session: S): Boolean
     fun open(channel: String)
     fun finish()
@@ -65,6 +67,9 @@ internal class BubbleStore<S : Any>(
     }
 
     override val state = machine.state
+
+    fun sessionForDisplay(state: BubbleState<S>): S? = state.ready?.takeIf(access::canRetain)
+
     override fun close() = machine.close()
     override fun dispatch(intent: BubbleIntent) {
         if (intent is BubbleIntent.Open && state.value.ready?.let(access::current) != true) return

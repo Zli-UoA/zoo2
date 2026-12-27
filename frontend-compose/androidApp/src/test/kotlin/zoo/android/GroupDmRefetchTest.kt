@@ -2,7 +2,14 @@ package zoo.android
 
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import io.ktor.client.HttpClient
@@ -29,29 +36,35 @@ import zoo.android.ui.*
 class GroupDmRefetchTest {
     @get:Rule val ui = createEmptyComposeRule()
 
-    @Test fun conversationKeepsTheGroupNameWhileMembershipIsUnconfirmed() {
+    @Test fun reopeningABubbleKeepsTheGroupNameAndPrivateDraftWhileMembershipIsUnconfirmed() {
         val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
         val activity = controller.get()
         val config = zoo.Config("https://group.test", "/api/shapes", "me", false)
         val dispatcher = StandardTestDispatcher()
         val scope = CoroutineScope(SupervisorJob() + dispatcher)
         val invalidate = CompletableDeferred<Unit>()
+        val rejoined = CompletableDeferred<Unit>()
         val http = HttpClient(MockEngine) {
             engine {
                 this.dispatcher = dispatcher
                 addHandler { request ->
-                    if (request.url.encodedPath != "/api/shapes/channel_users") awaitCancellation()
+                    val channels = request.url.encodedPath == "/api/shapes/channels"
+                    if (!channels && request.url.encodedPath != "/api/shapes/channel_users") awaitCancellation()
                     val params = request.url.parameters
-                    if (params["handle"] == "new") awaitCancellation()
+                    val replacement = params["handle"] == "new"
+                    if (replacement) rejoined.await()
                     if (params["live_sse"] == "true" || params["live"] == "true") {
+                        if (channels || replacement) awaitCancellation()
                         invalidate.await()
                         respond("[]", HttpStatusCode.Conflict, headersOf("electric-handle", "new"))
                     } else {
-                        val inserts = listOf("me", "alice", "bob").joinToString(",") {
+                        val inserts = if (channels) {
+                            """{"key":"group","value":{"id":"group","channel_name":"dm:group:test","is_dm":true},"headers":{"operation":"insert"}}"""
+                        } else listOf("me", "alice", "bob").joinToString(",") {
                             """{"key":"$it","value":{"channel_id":"group","user_id":"$it"},"headers":{"operation":"insert"}}"""
                         }
                         respond("""[$inserts,{"headers":{"control":"up-to-date"}}]""", headers = headersOf(
-                            "electric-handle" to listOf("old"), "electric-offset" to listOf("1_0"),
+                            "electric-handle" to listOf(if (replacement) "new" else "old"), "electric-offset" to listOf("1_0"),
                             "electric-cursor" to listOf("1"), "electric-schema" to listOf("{}"),
                             "content-type" to listOf("application/json"),
                         ))
@@ -60,7 +73,7 @@ class GroupDmRefetchTest {
             }
         }
         val platform = testAndroidPlatform(activity, http, config)
-        val navigation = NavigationHistory("/channels/group")
+        val navigation = NavigationHistory("/channels/group", conversation = "group")
         val transport = object : Platform by platform {
             override suspend fun headers() = emptyMap<String, String>()
             override suspend fun readCache(key: String): String? = null
@@ -74,20 +87,51 @@ class GroupDmRefetchTest {
             session.api, platform.folders, MutableStateFlow(0L))
         val homeScroll = HomeScrollState()
         val shareList = ShareDestinationListState()
+        val bubble = BubbleStore(scope, object : BubbleAccess<Session> {
+            override suspend fun observe(emit: (Session?) -> Unit) {
+                repo.members.connectionRows.collect { if (it != null) emit(session) }
+            }
+            override fun canRetain(session: Session) = "group" !in repo.channelsWithoutAccess.value
+            override fun current(session: Session) = canRetain(session) && repo.members.connectionRows.value != null
+            override fun open(channel: String) = error("Unexpected link")
+            override fun finish() = error("The bubble lost its session")
+        })
+        fun visibility(visible: Boolean) {
+            navigation.visible = visible
+            bubble.dispatch(BubbleIntent.Visibility(visible))
+            dispatcher.scheduler.runCurrent()
+        }
         try {
             dispatcher.scheduler.runCurrent()
+            visibility(true)
             activity.setContent {
-                SessionTranslation(session) {
-                    ConnectedScreens(session, platform, phone.controller, registry, {}, {},
-                        navigation = navigation, homeScroll = homeScroll, shareList = shareList)
+                val current = bubble.sessionForDisplay(bubble.state.collectAsState().value) ?: return@setContent
+                CompositionLocalProvider(LocalConversationWindow provides true) {
+                    SessionTranslation(current) {
+                        ConnectedScreens(current, platform, phone.controller, registry, {}, {},
+                            navigation = navigation, homeScroll = homeScroll, shareList = shareList)
+                    }
                 }
             }
             ui.onNodeWithText("Alice, Bob").assertIsDisplayed()
+            val draft = "このウィンドウだけの下書き"
+            ui.onNode(hasSetTextAction()).performTextInput(draft)
+            val send = ui.onNodeWithContentDescription(session.t("messages.send"))
+            send.assertIsEnabled()
+            ui.runOnIdle { visibility(false) }
             invalidate.complete(Unit)
             dispatcher.scheduler.runCurrent()
             assertTrue(repo.members.rows.value.isEmpty())
+            ui.runOnIdle { visibility(true) }
             ui.onNodeWithText("Alice, Bob").assertIsDisplayed()
+            ui.onNodeWithText(draft).assertIsDisplayed()
+            send.assertIsNotEnabled()
+            rejoined.complete(Unit)
+            dispatcher.scheduler.runCurrent()
+            ui.onNodeWithText(draft).assertIsDisplayed()
+            send.assertIsEnabled()
         } finally {
+            bubble.close()
             controller.pause().stop().destroy()
             phone.close()
             scope.cancel()

@@ -56,13 +56,16 @@ class BubbleActivity : ConversationHostActivity() {
         val access = object : BubbleAccess<BubbleGrant> {
             private fun sameSource() = ConversationTarget.from(this@BubbleActivity, intent) == source
 
-            override fun current(session: BubbleGrant): Boolean {
+            override fun canRetain(session: BubbleGrant): Boolean {
                 val running = session.running
-                val repo = running.session.repo
                 return sessions.active.value === running && !running.ended.isCompleted &&
-                    repo.channels.connectionRows.value === session.channels &&
-                    repo.members.connectionRows.value === session.members &&
-                    target.channel !in repo.channelsWithoutAccess.value && sameSource()
+                    target.channel !in running.session.repo.channelsWithoutAccess.value && sameSource()
+            }
+
+            override fun current(session: BubbleGrant): Boolean {
+                val repo = session.running.session.repo
+                return canRetain(session) && repo.channels.connectionRows.value === session.channels &&
+                    repo.members.connectionRows.value === session.members
             }
 
             override suspend fun observe(emit: (BubbleGrant?) -> Unit) {
@@ -122,8 +125,8 @@ class BubbleActivity : ConversationHostActivity() {
             val state by store.state.collectAsState()
             val visit = state.visit
             val back = { store.dispatch(BubbleIntent.Back(visit)) }
-            // Never reuse an old grant on resume if the account or membership changed while hidden.
-            val current = state.ready?.takeIf { !state.visible || access.current(it) }?.running
+            // 再接続で参加者の応答を待つ間も、同じログインの入力欄と添付は破棄しない。
+            val current = store.sessionForDisplay(state)?.running
             if (current == null) {
                 CompositionLocalProvider(
                     LocalConversationWindow provides true,
