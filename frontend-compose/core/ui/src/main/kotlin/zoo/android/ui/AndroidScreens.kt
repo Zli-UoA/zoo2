@@ -1781,7 +1781,8 @@ fun ColumnScope.ChannelPage(
                                 it.hasUnreadActivity || it.id == screen.openChannelId || (filteringUnread && it.id in keepChannels)
                             }
                             item(key = folderKey) {
-                                val motion = if (reducedMotion) Modifier else Modifier.animateItem()
+                                // 消える見出しを元の位置に重ねず、残る項目だけを移動する。
+                                val motion = if (reducedMotion) Modifier else Modifier.animateItem(fadeOutSpec = null)
                                 ChannelSectionHeader(entry.topic.name, colors, folderOpen, reducedMotion, onCreateDm = null,
                                     modifier = motion.channelGroupSurface(colors, first = true, last = visibleChannels.isEmpty()),
                                     icon = UiIcon.Folder, unread = entry.channels.any(ChannelItem::hasUnreadActivity),
@@ -1842,37 +1843,40 @@ private fun ChannelSectionHeader(
         animationSpec = if (reducedMotion) snap() else tween(ChannelListDesign.folderMotionMillis),
         label = "Channel folder chevron",
     )
-    Row(
-        modifier.fillMaxWidth()
-            .heightIn(min = AndroidControlSize.target)
-            .clickable(role = Role.Button, onClickLabel = if (expanded) close else open, onClick = onToggle)
-            .semantics {
-                heading()
-                if (unread) stateDescription = unreadLabel
-                val toggleSection = {
-                    onToggle()
-                    true
+    Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            Modifier.weight(1f)
+                .heightIn(min = AndroidControlSize.target)
+                .clip(if (icon == null) ChannelListDesign.selectionShape else PopupDesign.menuShape)
+                .clickable(role = Role.Button, onClickLabel = if (expanded) close else open, onClick = onToggle)
+                .semantics {
+                    heading()
+                    if (unread) stateDescription = unreadLabel
+                    val toggleSection = {
+                        onToggle()
+                        true
+                    }
+                    if (expanded) collapse(close, toggleSection) else expand(open, toggleSection)
+                }.padding(start = if (icon == null) ChannelListDesign.rowInset else ChannelListDesign.rowInset + ChannelListDesign.selectionInset),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (icon != null) {
+                ChannelRowIconSlot { UiGlyph(icon, colors.secondary, AndroidControlSize.inlineIcon) }
+                Spacer(Modifier.width(ChannelListDesign.gap))
+                ChannelRowTitle(title, colors, unread, Modifier.weight(1f))
+            } else {
+                Text(title, Modifier.weight(1f), color = if (unread) colors.unreadConversationName else colors.secondary,
+                    fontSize = 13.sp, fontWeight = if (unread) AndroidWeights.unreadConversation else AndroidWeights.label)
+            }
+            Box(Modifier.size(AndroidControlSize.target), contentAlignment = Alignment.Center) {
+                Box(Modifier.graphicsLayer { rotationZ = rotation }) {
+                    UiGlyph(UiIcon.ExpandMore, colors.secondary, AndroidControlSize.inlineIcon)
                 }
-                if (expanded) collapse(close, toggleSection) else expand(open, toggleSection)
-            }.padding(start = if (icon == null) ChannelListDesign.rowInset else ChannelListDesign.rowInset + ChannelListDesign.selectionInset),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        if (icon != null) {
-            ChannelRowIconSlot { UiGlyph(icon, colors.secondary, AndroidControlSize.inlineIcon) }
-            Spacer(Modifier.width(ChannelListDesign.gap))
-            ChannelRowTitle(title, colors, unread, Modifier.weight(1f))
-        } else {
-            Text(title, Modifier.weight(1f), color = if (unread) colors.unreadConversationName else colors.secondary,
-                fontSize = 13.sp, fontWeight = if (unread) AndroidWeights.unreadConversation else AndroidWeights.label)
+            }
         }
         if (onCreateDm != null) {
-            UiIconButton(UiIcon.Add, androidLabel("android.channels.createDm", "DMを作成"), colors.secondary,
+            MaterialIconAction(UiIcon.Add, androidLabel("android.channels.createDm", "DMを作成"), colors.secondary,
                 onCreateDm, iconSize = AndroidControlSize.inlineIcon)
-        }
-        Box(Modifier.size(AndroidControlSize.target), contentAlignment = Alignment.Center) {
-            Box(Modifier.graphicsLayer { rotationZ = rotation }) {
-                UiGlyph(UiIcon.ExpandMore, colors.secondary, AndroidControlSize.inlineIcon)
-            }
         }
     }
 }
@@ -1886,7 +1890,8 @@ private fun ChannelTreeRow(
     Row(
         modifier.fillMaxWidth().padding(horizontal = ChannelListDesign.selectionInset)
             .heightIn(min = AndroidControlSize.target)
-            .then(if (selected) Modifier.clip(ChannelListDesign.selectionShape).background(colors.headerLight) else Modifier)
+            .clip(ChannelListDesign.selectionShape)
+            .then(if (selected) Modifier.background(colors.headerLight) else Modifier)
             .clickable(role = Role.Button, onClick = onOpen)
             .semantics {
                 this.selected = selected
