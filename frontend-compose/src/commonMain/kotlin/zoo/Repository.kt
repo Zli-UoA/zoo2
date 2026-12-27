@@ -630,6 +630,13 @@ class SyncedTable(
         } ?: rows
 
     private var saveRepliesCache: (Set<String>) -> Unit = {}
+    private val replyRevisions = MutableStateFlow(emptyMap<String, Long>())
+    private val mainDisplayRevision = MutableStateFlow(0L)
+
+    private fun displayRevision(scope: PageScope): Long = when (scope) {
+        PageScope.Main -> mainDisplayRevision.value
+        is PageScope.Replies -> replyRevisions.value[scope.rootId] ?: 0L
+    }
 
     private var stream: ShapeStream? = null
     private var refreshJob: Job? = null
@@ -691,15 +698,17 @@ class SyncedTable(
         val parent = (scope as? PageScope.Replies)?.rootId
         val channel = params.getValue("channel_id")
         val historyGeneration = parent?.let { platform.replyHistoryGeneration(channel, it) } ?: 0
+        val revision = displayRevision(scope)
+        val rows = serverRows.value
+        fun isCurrent() = caller.isActive && displayCacheGeneration(epoch) == access &&
+            pages.value[scope] == page && displayRevision(scope) == revision && serverRows.value === rows
+        if (!isCurrent()) return
         val raw = withContext(Dispatchers.Default) {
-            val rows = serverRows.value
             if (parent == null) {
                 if (mainViewportOutsideLatest(rows, position)) encodeDisplayMain(rows, page, position) else null
             } else encodeDisplayReplies(acceptedReplyRows(rows, parent, liveRepliesAfterEmpty.value[parent]), parent, page, id)
         } ?: return
-        platform.saveResumeDisplay(channel, parent, raw, position, access, historyGeneration) {
-            caller.isActive && displayCacheGeneration(epoch) == access && pages.value[scope] == page
-        }
+        platform.saveResumeDisplay(channel, parent, raw, position, access, historyGeneration, ::isCurrent)
     }
 
     private val historyPage = Mutex()
@@ -1061,6 +1070,7 @@ class SyncedTable(
         refetchPending = false
         refetching.value = false
         refetchEpoch++
+        replyRevisions.value = emptyMap()
         refetchJob = null
         refetchTargets = emptyList()
         requested.value = emptyList()
@@ -1193,7 +1203,6 @@ class SyncedTable(
                 }
             }
             val repliesToSave = MutableStateFlow(emptySet<String>())
-            val replyRevisions = MutableStateFlow(emptyMap<String, Long>())
             val replyWrites = Channel<Unit>(Channel.CONFLATED)
             saveRepliesCache = { roots ->
                 if (onDemand && persist && roots.isNotEmpty()) {
@@ -1219,19 +1228,24 @@ class SyncedTable(
                     for ((root, rows) in byRoot) {
                         val scope = PageScope.Replies(root)
                         val page = confirmed[scope]?.takeIf { it.loaded } ?: continue
-                        val raw = withContext(Dispatchers.Default) {
+                        val (confirmedRows, raw) = withContext(Dispatchers.Default) {
                             val surviving = rows.filterNot { it.text("id") in deleted }
-                            encodeAcceptedReplies(acceptedReplyRows(surviving, root, liveReplies[root]), root, page)
-                        } ?: continue
-                        platform.saveReplyDisplay(params.getValue("channel_id"), root, raw, access, deleted) {
+                            val accepted = acceptedReplyRows(surviving, root, liveReplies[root])
+                            accepted to encodeAcceptedReplies(accepted, root, page)
+                        }
+                        if (raw == null) continue
+                        platform.saveReplyDisplay(params.getValue("channel_id"), root, raw, access, deleted, confirmedRows) {
                             displayCacheGeneration(currentEpoch) == access && pages.value[scope] == page &&
-                                replyRevisions.value[root] == revisions[root]
+                                displayRevision(scope) == (revisions[root] ?: 0L)
                         }
                     }
                 }
             }
             fun acceptSnapshot(rows: List<Row>) {
-                if (onDemand) cachedPage.value = null
+                if (onDemand) {
+                    cachedPage.value = null
+                    if (serverRows.value != rows) mainDisplayRevision.update { it + 1 }
+                }
                 serverRows.value = rows
                 listSnapshot?.value = rows
                 error.value = null

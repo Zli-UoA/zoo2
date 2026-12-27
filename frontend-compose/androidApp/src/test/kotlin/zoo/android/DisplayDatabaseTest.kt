@@ -387,9 +387,9 @@ class DisplayDatabaseTest {
         DisplayDatabase.open(context, user) { sql, args -> trace += traceSql(sql, args) }
         val cache = DisplayCache(context, user)
         cache.write(rooms, """[{"id":"c","channel_name":"general","is_dm":false,"encrypted":false}]""")
-        fun page(older: Boolean, first: Int): String {
+        fun page(older: Boolean, first: Int, last: Int = 100): String {
             val root = obj("channel_id" to "c", "id" to "root")
-            val replies = (first..100).map { n ->
+            val replies = (first..last).map { n ->
                 obj("channel_id" to "c", "id" to "r$n", "parent_id" to "root",
                     "created_at" to n.toString().padStart(3, '0'))
             }
@@ -402,10 +402,12 @@ class DisplayDatabaseTest {
         assertTrue(cache.saveAcceptedReplies("c", "root", page(false, 1), epoch) { true })
         assertTrue(cache.writeConversation("c", base, epoch, null, position))
         trace += "-- resume"
-        assertTrue(cache.saveAcceptedReplies("c", "root", page(true, 51), epoch, deleted = setOf("r18")) { true })
+        assertTrue(cache.saveAcceptedReplies("c", "root", page(true, 51, 150), epoch, deleted = setOf("r17"),
+            confirmed = listOf(obj("channel_id" to "c", "id" to "r18", "parent_id" to "root",
+                "created_at" to "018", "content" to "edited"))) { true })
         trace += "-- end"
         java.io.File("build/display-reply-resume.sql").writeText(trace.joinToString("\n"))
-        assertEquals(51, decodeCachedMessagePage(assertNotNull(cache.readConversation("c", base)).raw).first.size)
+        assertEquals(101, decodeCachedMessagePage(assertNotNull(cache.readConversation("c", base)).raw).first.size)
         cache.db.close(erase = false)
         val reopened = DisplayCache(context, user)
         val restored = assertNotNull(reopened.readBaseConversation("c", base))
@@ -413,7 +415,8 @@ class DisplayDatabaseTest {
         assertEquals(position, restored.viewport)
         val restoredIds = decodeCachedMessagePage(restored.raw).first.map { it.text("id") }
         assertTrue("r19" in restoredIds)
-        assertFalse("r18" in restoredIds)
+        assertFalse("r17" in restoredIds)
+        assertEquals("edited", decodeCachedMessagePage(restored.raw).first.single { it.text("id") == "r18" }.text("content"))
         assertTrue(restoredIds.size <= 51)
         assertTrue(reopened.saveAcceptedReplies("c", "root", page(true, 51), epoch, deleted = setOf("r19")) { true })
         assertEquals(base, reopened.readBaseConversation("c", base)?.slot)

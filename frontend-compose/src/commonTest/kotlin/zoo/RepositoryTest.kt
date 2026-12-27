@@ -2599,9 +2599,19 @@ class RepositoryTest {
         val edit = CompletableDeferred<Unit>()
         val beforeCommit = CompletableDeferred<() -> Boolean>()
         val release = CompletableDeferred<Unit>()
+        val resumeCommits = mutableMapOf<String?, () -> Boolean>()
         val platform = object : Platform by FakePlatform() {
+            override suspend fun saveResumeDisplay(
+                channel: String, parent: String?, raw: String, position: ConversationViewport, generation: Long,
+                historyGeneration: Long, isCurrent: () -> Boolean,
+            ) {
+                val neighbor = if (parent == null) "m1" else "r68"
+                assertTrue(decodeCachedMessagePage(raw).first.any { it.text("id") == neighbor })
+                resumeCommits[parent] = isCurrent
+            }
+
             override suspend fun saveReplyDisplay(
-                channel: String, root: String, raw: String, generation: Long, deleted: Set<String>, isCurrent: () -> Boolean,
+                channel: String, root: String, raw: String, generation: Long, deleted: Set<String>, confirmed: List<Row>, isCurrent: () -> Boolean,
             ) {
                 val rows = decodeCachedMessagePage(raw).first
                 if (rows.size == 101 && beforeCommit.complete(isCurrent)) release.await()
@@ -2615,13 +2625,20 @@ class RepositoryTest {
             "id" to "r$index", "channel_id" to "channel-a", "parent_id" to "root",
             "created_at" to index.toString().padStart(3, '0'),
         ))
+        fun mainMessage(index: Int): String = entry(obj(
+            "id" to "m$index", "channel_id" to "channel-a", "parent_id" to null,
+            "created_at" to index.toString().padStart(3, '0'),
+        ))
         var pages = 0
         val http = HttpClient(MockEngine { request ->
             val params = request.url.parameters
             val where = params["subset__where"]
             when {
-                where?.startsWith("parent_id IS NULL") == true ->
-                    respond(snapshot(listOf(entry(root))), headers = protocolHeaders())
+                where?.startsWith("parent_id IS NULL") == true -> {
+                    val messages = if ("created_at <" in where) (49 downTo 1).map(::mainMessage) + entry(root)
+                    else (100 downTo 51).map(::mainMessage)
+                    respond(snapshot(messages), headers = protocolHeaders())
+                }
                 where?.startsWith("parent_id =") == true -> {
                     val rows = when (++pages) {
                         1 -> (100 downTo 51).map(::reply)
@@ -2637,7 +2654,8 @@ class RepositoryTest {
                 else -> {
                     edit.await()
                     respond("""[{"key":"r69","value":{"id":"r69","content":"Edited"},"headers":{"operation":"update","lsn":"100","txids":[100]}},
-                        {"key":"r68","headers":{"operation":"delete","lsn":"101","txids":[101]}}]""",
+                        {"key":"r68","headers":{"operation":"delete","lsn":"101","txids":[101]}},
+                        {"key":"m1","value":{"id":"m1","content":"Edited Main"},"headers":{"operation":"update","lsn":"102","txids":[102]}}]""",
                         headers = protocolHeaders(offset = "4_0", cursor = "edited"))
                 }
             }
@@ -2645,6 +2663,8 @@ class RepositoryTest {
         val table = SyncedTable("messages", config, platform, http, backgroundScope,
             mapOf("channel_id" to "channel-a"), options.copy(liveSse = false), onDemand = true)
         try {
+            table.pageStates.first { it[PageScope.Main]?.loaded == true }
+            assertTrue(table.loadOlder(PageScope.Main))
             table.rows.first { rows -> rows.any { it.text("id") == "root" } }
             val scope = PageScope.Replies("root")
             suspend fun savedPage(size: Int) = withContext(Dispatchers.Default) {
@@ -2655,11 +2675,22 @@ class RepositoryTest {
             assertTrue(table.loadOlder(scope))
             val stale = withContext(Dispatchers.Default) { withTimeout(5_000) { beforeCommit.await() } }
             val pageBeforeEdit = table.pageStates.value[scope]
+            checkNotNull(pageBeforeEdit)
+            table.retainOlderViewport(scope, ConversationViewport("r69", 0, false), pageBeforeEdit)
+            val mainPageBeforeEdit = table.pageStates.value.getValue(PageScope.Main)
+            table.retainOlderViewport(PageScope.Main, ConversationViewport("root", 0, false), mainPageBeforeEdit)
+            val staleResume = resumeCommits.getValue("root")
+            val staleMainResume = resumeCommits.getValue(null)
+            assertTrue(staleResume())
+            assertTrue(staleMainResume())
             edit.complete(Unit)
             try {
                 table.rows.first { rows -> rows.any { it.text("content") == "Edited" } }
                 assertEquals(pageBeforeEdit, table.pageStates.value[scope])
                 assertFalse(stale())
+                assertFalse(staleResume())
+                assertEquals(mainPageBeforeEdit, table.pageStates.value[PageScope.Main])
+                assertFalse(staleMainResume())
             } finally {
                 release.complete(Unit)
             }
@@ -2690,7 +2721,7 @@ class RepositoryTest {
             }
 
             override suspend fun saveReplyDisplay(
-                channel: String, root: String, raw: String, generation: Long, deleted: Set<String>, isCurrent: () -> Boolean,
+                channel: String, root: String, raw: String, generation: Long, deleted: Set<String>, confirmed: List<Row>, isCurrent: () -> Boolean,
             ) {
                 if (isCurrent()) writes.send(raw)
             }
@@ -2789,7 +2820,7 @@ class RepositoryTest {
         val savedReplies = CompletableDeferred<String>()
         val platform = object : Platform by FakePlatform() {
             override suspend fun saveReplyDisplay(
-                channel: String, root: String, raw: String, generation: Long, deleted: Set<String>, isCurrent: () -> Boolean,
+                channel: String, root: String, raw: String, generation: Long, deleted: Set<String>, confirmed: List<Row>, isCurrent: () -> Boolean,
             ) {
                 if (isCurrent()) savedReplies.complete(raw)
             }

@@ -550,8 +550,10 @@ internal class DisplayCache(context: Context, private val account: ShareAccount)
 
     fun saveAcceptedReplies(
         channel: String, root: String, raw: String, expected: Long, deleted: Set<String> = emptySet(),
+        confirmed: List<Row> = emptyList(),
         isCurrent: () -> Boolean,
     ): Boolean = runCatching {
+        val confirmedReplies = confirmed.asSequence().filter { it.text("parent_id") == root }.associateBy { it.text("id") }
         db.transaction(isCurrent) {
             if (!isCurrent() || blocked(channel) || generation(channel) != expected) return@transaction false
             val slot = ConversationSlot.Replies(root)
@@ -562,7 +564,7 @@ internal class DisplayCache(context: Context, private val account: ShareAccount)
             val window = conversationWindow(channel, slot, key, raw, key in viewing, position)
                 ?: return@transaction false
             if (blockedTargets(window.targets).isNotEmpty()) return@transaction false
-            preserveReplyResume(channel, root, key, position, rows, page, deleted)
+            preserveReplyResume(channel, root, key, position, rows, page, deleted, confirmedReplies)
             put(window)
             true
         } == true
@@ -570,7 +572,7 @@ internal class DisplayCache(context: Context, private val account: ShareAccount)
 
     private fun DisplayDatabase.Tx.preserveReplyResume(
         channel: String, root: String, repliesKey: String, position: ConversationViewport?,
-        rows: List<Row>, page: PageState, deleted: Set<String>,
+        rows: List<Row>, page: PageState, deleted: Set<String>, confirmedReplies: Map<String, Row>,
     ) {
         val slot = ConversationSlot.Resume(root)
         val key = conversationKey(channel, slot)
@@ -586,7 +588,8 @@ internal class DisplayCache(context: Context, private val account: ShareAccount)
             when {
                 id in deleted -> null
                 id in fresh -> fresh[id]
-                page.hasOlder && page.oldest != null && !pageCovers(page.oldest, row.text("created_at"), id) -> row
+                page.hasOlder && page.oldest != null && !pageCovers(page.oldest, row.text("created_at"), id) ->
+                    confirmedReplies[id] ?: row
                 else -> null
             }
         }
