@@ -52,14 +52,21 @@ internal const val BytesPerMiB = 1024L * 1024
 
 internal fun androidFormatTimestamp(timestamp: String, pattern: String, locale: String): String =
     try {
-        val instant =
-            Instant.ofEpochMilli(timestampMillis(timestamp) ?: throw IllegalArgumentException())
-        DateTimeFormatter.ofPattern(pattern, java.util.Locale.forLanguageTag(locale))
-            .withZone(ZoneId.systemDefault())
-            .format(instant)
+        val instant = Instant.ofEpochMilli(timestampMillis(timestamp) ?: throw IllegalArgumentException())
+        androidDateTimeFormatter(pattern, locale).format(instant)
     } catch (_: Exception) {
         timestamp
     }
+
+internal fun androidTimestampFormatter(pattern: String, locale: String): (String) -> String {
+    val formatter = androidDateTimeFormatter(pattern, locale)
+    return { timestamp ->
+        timestampMillis(timestamp)?.let { formatter.format(Instant.ofEpochMilli(it)) } ?: timestamp
+    }
+}
+
+private fun androidDateTimeFormatter(pattern: String, locale: String) =
+    DateTimeFormatter.ofPattern(pattern, java.util.Locale.forLanguageTag(locale)).withZone(ZoneId.systemDefault())
 
 internal fun accountCacheDirectory(context: android.content.Context, base: String, user: String) =
     context.cacheDir.resolve("accounts/${AttachmentImageDiskCache.digest("$base:$user")}")

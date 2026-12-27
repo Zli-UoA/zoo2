@@ -54,7 +54,7 @@ class ConversationDividersTest {
         fun localDay(timestamp: String) =
             Instant.parse(timestamp).atZone(ZoneId.of("Asia/Tokyo")).toLocalDate().toString()
 
-        val decorated = withConversationDividers(entries, "two", ::localDay, ::localDay, "New messages")
+        val decorated = withConversationDividers(entries, "two", ZoneId.of("Asia/Tokyo"), ::localDay, "New messages")
 
         assertEquals(entries.map { it.entryKey }, decorated.map { it.entryKey })
         assertEquals(listOf("2026-11-01", "2026-11-02", null), decorated.map { it.dateDivider })
@@ -79,7 +79,7 @@ class ConversationDividersTest {
         fun localDay(timestamp: String) =
             Instant.parse(timestamp).atZone(ZoneId.of("Asia/Tokyo")).toLocalDate().toString()
 
-        val decorated = withConversationDividers(entries, "6", ::localDay, ::localDay, "New messages")
+        val decorated = withConversationDividers(entries, "6", ZoneId.of("Asia/Tokyo"), ::localDay, "New messages")
 
         assertEquals(listOf("1", "8"), decorated.filter { it.continuesGroup }.map { it.id })
     }
