@@ -150,6 +150,25 @@ class SettingsBindingTest {
         assertTrue(requests.isEmpty())
     }
 
+    @Test fun messageTranslationInLabsDefaultsToOffAndIsSavedPerAccount() {
+        open("labs")
+        val screen = binding.screen as AndroidScreen.SettingsDetail
+        val option = screen.groups.flatMap { it.entries }.filterIsInstance<SettingsEntry.Toggle>()
+            .single { it.id == "messageTranslation" }
+        assertFalse(option.enabled)
+        dispatch(AndroidUiAction.Toggle(option.id, true))
+        fun savedTranslationEnabled(account: zoo.Config): Boolean {
+            val reopened = testAndroidPlatform(activity.get(), http, account)
+            return try {
+                reopened.messageTranslationEnabled
+            } finally {
+                reopened.close()
+            }
+        }
+        assertTrue(savedTranslationEnabled(session.config))
+        assertFalse(savedTranslationEnabled(session.config.copy(userId = "bob")))
+    }
+
     @Test fun onlyVisibleSettingsAreAppliedAndAccountPreferencesUseOneRead() {
         open("display")
         dispatch(AndroidUiAction.OpenSetting("theme:dark"))

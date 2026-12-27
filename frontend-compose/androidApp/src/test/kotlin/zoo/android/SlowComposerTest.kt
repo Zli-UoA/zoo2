@@ -21,40 +21,6 @@ import zoo.android.ui.*
 @Config(sdk = [35])
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class SlowComposerTest {
-    @Test fun messageTranslationInLabsDefaultsToOffAndIsSavedPerAccount() = runTest {
-        val http = HttpClient(MockEngine { kotlinx.coroutines.awaitCancellation() })
-        val activityController = Robolectric.buildActivity(Activity::class.java).setup()
-        val activity = activityController.get()
-        val config = zoo.Config("https://zoo.test", "/api/shapes", "me", false)
-        val platform = testAndroidPlatform(activity, http, config)
-        val session = Session(Repository(config, platform, http, backgroundScope, synchronize = false), backgroundScope, platform.env)
-        val phone = AndroidPhoneHost(activity, session, http) {}
-        val state = ConnectedScreenState(session, platform, phone.controller)
-        try {
-            val screen = checkNotNull(state.category("labs", platform.env, null))
-            val option = screen.groups.flatMap { it.entries }.filterIsInstance<SettingsEntry.Toggle>()
-                .single { it.id == "messageTranslation" }
-            assertFalse(option.enabled)
-            state.dispatch(AndroidUiAction.Toggle(option.id, true), screen, null, emptyList(), null, null) {}
-            fun savedTranslationEnabled(account: zoo.Config): Boolean {
-                val reopened = testAndroidPlatform(activity, http, account)
-                return try {
-                    reopened.messageTranslationEnabled
-                } finally {
-                    reopened.close()
-                }
-            }
-            assertTrue(savedTranslationEnabled(config))
-            assertFalse(savedTranslationEnabled(config.copy(userId = "bob")))
-        } finally {
-            state.close()
-            phone.close()
-            session.close()
-            platform.close()
-            activityController.pause().stop().destroy()
-        }
-    }
-
     @Test fun subsequentHomeDraftsAreIndependentOfHeldAcknowledgements() = runTest {
         val held = CompletableDeferred<Unit>()
         val writes = mutableListOf<JsonObject>()
