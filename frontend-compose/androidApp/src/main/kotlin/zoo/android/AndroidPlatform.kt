@@ -638,10 +638,10 @@ internal class AndroidPlatform(
     }
 
     override suspend fun saveReplyDisplay(
-        channel: String, root: String, raw: String, generation: Long, isCurrent: () -> Boolean,
+        channel: String, root: String, raw: String, generation: Long, deleted: Set<String>, isCurrent: () -> Boolean,
     ) {
         withContext(Dispatchers.IO) {
-            cache.saveAcceptedReplies(channel, root, raw, generation, isCurrent)
+            cache.saveAcceptedReplies(channel, root, raw, generation, deleted, isCurrent)
         }
     }
 

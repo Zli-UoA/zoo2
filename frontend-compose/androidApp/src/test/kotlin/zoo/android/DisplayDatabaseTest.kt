@@ -355,7 +355,9 @@ class DisplayDatabaseTest {
         assertEquals(focusPosition, focused.viewport)
         assertEquals("Edited reply", decodeDisplayHistory(focused.raw)?.rows?.single { it.text("id") == "r69" }?.text("content"))
         val parentPosition = ConversationViewport("root", 13, false)
-        assertNotNull(screen.onViewport).invoke(parentPosition)
+        val saveFocusPosition = assertNotNull(screen.onViewport)
+        for (offset in 1..12) saveFocusPosition(parentPosition.copy(offset = offset))
+        saveFocusPosition(parentPosition)
         coroutineContext.job.children.toList().joinAll()
         val reopenedLink = assertIs<zoo.android.ui.AndroidScreen.Thread>(
             AndroidChannelCache(context, user).openConversation(channel, "general", emptyMap(), "en",
@@ -378,6 +380,43 @@ class DisplayDatabaseTest {
         reopened.revoke(setOf("c"))
         assertFalse(reopened.saveAcceptedReplies("c", "root", bothPages, epoch) { true })
         assertNull(reopened.readFocusedConversation("c", ConversationSlot.Focus("r20")))
+    }
+
+    @Test fun narrowingRepliesPreservesAnUnconfirmedOlderAnchorUntilConfirmedDeletion() {
+        val trace = mutableListOf<String>()
+        DisplayDatabase.open(context, user) { sql, args -> trace += traceSql(sql, args) }
+        val cache = DisplayCache(context, user)
+        cache.write(rooms, """[{"id":"c","channel_name":"general","is_dm":false,"encrypted":false}]""")
+        fun page(older: Boolean, first: Int): String {
+            val root = obj("channel_id" to "c", "id" to "root")
+            val replies = (first..100).map { n ->
+                obj("channel_id" to "c", "id" to "r$n", "parent_id" to "root",
+                    "created_at" to n.toString().padStart(3, '0'))
+            }
+            return assertNotNull(zoo.encodeAcceptedReplies(listOf(root) + replies, "root",
+                PageState(true, hasOlder = older, oldest = replies.first().text("created_at") to "r$first")))
+        }
+        val base = ConversationSlot.Replies("root")
+        val position = ConversationViewport("r19", 17, false)
+        val epoch = cache.db.transaction { generation("c") }!!
+        assertTrue(cache.saveAcceptedReplies("c", "root", page(false, 1), epoch) { true })
+        assertTrue(cache.writeConversation("c", base, epoch, null, position))
+        trace += "-- resume"
+        assertTrue(cache.saveAcceptedReplies("c", "root", page(true, 51), epoch, deleted = setOf("r18")) { true })
+        trace += "-- end"
+        java.io.File("build/display-reply-resume.sql").writeText(trace.joinToString("\n"))
+        assertEquals(51, decodeCachedMessagePage(assertNotNull(cache.readConversation("c", base)).raw).first.size)
+        cache.db.close(erase = false)
+        val reopened = DisplayCache(context, user)
+        val restored = assertNotNull(reopened.readBaseConversation("c", base))
+        assertEquals(ConversationSlot.Resume("root"), restored.slot)
+        assertEquals(position, restored.viewport)
+        val restoredIds = decodeCachedMessagePage(restored.raw).first.map { it.text("id") }
+        assertTrue("r19" in restoredIds)
+        assertFalse("r18" in restoredIds)
+        assertTrue(restoredIds.size <= 51)
+        assertTrue(reopened.saveAcceptedReplies("c", "root", page(true, 51), epoch, deleted = setOf("r19")) { true })
+        assertEquals(base, reopened.readBaseConversation("c", base)?.slot)
     }
 
     @Test fun confirmedEmptyRepliesRetireOnlyOlderHistoryFromTheSameParent() {

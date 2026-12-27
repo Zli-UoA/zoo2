@@ -133,7 +133,7 @@ interface Platform {
         isCurrent: () -> Boolean,
     ) {}
     suspend fun saveReplyDisplay(
-        channel: String, root: String, raw: String, generation: Long, isCurrent: () -> Boolean,
+        channel: String, root: String, raw: String, generation: Long, deleted: Set<String>, isCurrent: () -> Boolean,
     ) {}
     suspend fun saveHistoryDisplay(
         channel: String, window: MessageHistoryWindow, root: Row?, resume: Boolean, viewport: ConversationViewport?, generation: Long,

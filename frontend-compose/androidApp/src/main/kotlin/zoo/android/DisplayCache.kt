@@ -549,22 +549,54 @@ internal class DisplayCache(context: Context, private val account: ShareAccount)
     }
 
     fun saveAcceptedReplies(
-        channel: String, root: String, raw: String, expected: Long, isCurrent: () -> Boolean,
+        channel: String, root: String, raw: String, expected: Long, deleted: Set<String> = emptySet(),
+        isCurrent: () -> Boolean,
     ): Boolean = runCatching {
         db.transaction(isCurrent) {
             if (!isCurrent() || blocked(channel) || generation(channel) != expected) return@transaction false
             val slot = ConversationSlot.Replies(root)
             val key = conversationKey(channel, slot)
             val position = viewport(key)
-            val (_, page) = decodeCachedMessagePage(raw)
+            val (rows, page) = decodeCachedMessagePage(raw)
             if (page?.loaded != true) return@transaction false
             val window = conversationWindow(channel, slot, key, raw, key in viewing, position)
                 ?: return@transaction false
             if (blockedTargets(window.targets).isNotEmpty()) return@transaction false
+            preserveReplyResume(channel, root, key, position, rows, page, deleted)
             put(window)
             true
         } == true
     }.getOrDefault(false)
+
+    private fun DisplayDatabase.Tx.preserveReplyResume(
+        channel: String, root: String, repliesKey: String, position: ConversationViewport?,
+        rows: List<Row>, page: PageState, deleted: Set<String>,
+    ) {
+        val slot = ConversationSlot.Resume(root)
+        val key = conversationKey(channel, slot)
+        val priorPosition = viewport(key)
+        val anchor = (priorPosition ?: position)?.takeUnless { it.followTail } ?: return
+        val anchorId = anchor.messageId ?: return
+        if (priorPosition == null && (rows.any { it.text("id") == anchorId } || !page.hasOlder)) return
+        val previous = read(if (priorPosition != null) key else repliesKey) ?: return
+        val (old, coverage) = decodeCachedMessagePage(previous)
+        val fresh = rows.associateBy { it.text("id") }
+        val merged = old.mapNotNull { row ->
+            val id = row.text("id")
+            when {
+                id in deleted -> null
+                id in fresh -> fresh[id]
+                page.hasOlder && page.oldest != null && !pageCovers(page.oldest, row.text("created_at"), id) -> row
+                else -> null
+            }
+        }
+        val raw = if (coverage != null && merged.any { it.text("id") == anchorId }) {
+            encodeDisplayReplies(merged, root, coverage, anchorId)
+        } else null
+        val window = raw?.let { conversationWindow(channel, slot, key, it, key in viewing, anchor) }
+        if (window != null && blockedTargets(window.targets).isEmpty()) put(window)
+        else if (priorPosition != null) delete(key)
+    }
 
     fun writeConversation(
         channel: String, slot: ConversationSlot, expected: Long, raw: String?,

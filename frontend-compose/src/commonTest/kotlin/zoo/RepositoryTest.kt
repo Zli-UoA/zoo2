@@ -2597,11 +2597,15 @@ class RepositoryTest {
     fun completedReplyPagesAreSavedWithoutAViewportObserver() = runTest {
         val writes = Channel<List<Row>>(Channel.UNLIMITED)
         val edit = CompletableDeferred<Unit>()
+        val beforeCommit = CompletableDeferred<() -> Boolean>()
+        val release = CompletableDeferred<Unit>()
         val platform = object : Platform by FakePlatform() {
             override suspend fun saveReplyDisplay(
-                channel: String, root: String, raw: String, generation: Long, isCurrent: () -> Boolean,
+                channel: String, root: String, raw: String, generation: Long, deleted: Set<String>, isCurrent: () -> Boolean,
             ) {
-                if (isCurrent()) writes.send(decodeCachedMessagePage(raw).first)
+                val rows = decodeCachedMessagePage(raw).first
+                if (rows.size == 101 && beforeCommit.complete(isCurrent)) release.await()
+                if (isCurrent()) writes.send(rows)
             }
         }
         val root = obj("id" to "root", "channel_id" to "channel-a", "created_at" to "000")
@@ -2632,7 +2636,8 @@ class RepositoryTest {
                     respond("""[{"headers":{"control":"up-to-date"}}]""", headers = protocolHeaders())
                 else -> {
                     edit.await()
-                    respond("""[{"key":"r69","value":{"id":"r69","content":"Edited"},"headers":{"operation":"update","lsn":"100","txids":[100]}}]""",
+                    respond("""[{"key":"r69","value":{"id":"r69","content":"Edited"},"headers":{"operation":"update","lsn":"100","txids":[100]}},
+                        {"key":"r68","headers":{"operation":"delete","lsn":"101","txids":[101]}}]""",
                         headers = protocolHeaders(offset = "4_0", cursor = "edited"))
                 }
             }
@@ -2648,14 +2653,23 @@ class RepositoryTest {
             assertTrue(table.loadOlder(scope))
             assertEquals(listOf("root") + (100 downTo 51).map { "r$it" }, savedPage(51).map { it.text("id") })
             assertTrue(table.loadOlder(scope))
-            assertEquals(listOf("root") + (100 downTo 1).map { "r$it" }, savedPage(101).map { it.text("id") })
+            val stale = withContext(Dispatchers.Default) { withTimeout(5_000) { beforeCommit.await() } }
+            val pageBeforeEdit = table.pageStates.value[scope]
             edit.complete(Unit)
+            try {
+                table.rows.first { rows -> rows.any { it.text("content") == "Edited" } }
+                assertEquals(pageBeforeEdit, table.pageStates.value[scope])
+                assertFalse(stale())
+            } finally {
+                release.complete(Unit)
+            }
             val edited = withContext(Dispatchers.Default) {
                 withTimeout(5_000) { writes.receiveAsFlow().first { rows -> rows.any { it.text("content") == "Edited" } } }
             }
+            assertEquals(listOf("root") + (100 downTo 1).filter { it != 68 }.map { "r$it" }, edited.map { it.text("id") })
             assertEquals("Edited", edited.single { it.text("id") == "r69" }.text("content"))
             assertTrue(table.loadOlder(scope))
-            assertEquals(101, savedPage(101).size)
+            assertEquals(100, savedPage(100).size)
         } finally {
             table.close()
             http.close()
@@ -2676,7 +2690,7 @@ class RepositoryTest {
             }
 
             override suspend fun saveReplyDisplay(
-                channel: String, root: String, raw: String, generation: Long, isCurrent: () -> Boolean,
+                channel: String, root: String, raw: String, generation: Long, deleted: Set<String>, isCurrent: () -> Boolean,
             ) {
                 if (isCurrent()) writes.send(raw)
             }
@@ -2775,7 +2789,7 @@ class RepositoryTest {
         val savedReplies = CompletableDeferred<String>()
         val platform = object : Platform by FakePlatform() {
             override suspend fun saveReplyDisplay(
-                channel: String, root: String, raw: String, generation: Long, isCurrent: () -> Boolean,
+                channel: String, root: String, raw: String, generation: Long, deleted: Set<String>, isCurrent: () -> Boolean,
             ) {
                 if (isCurrent()) savedReplies.complete(raw)
             }

@@ -1160,17 +1160,16 @@ class SyncedTable(
             // Keep the cached rows and their verified page coverage in the same write.
             val cacheWriter = launch {
                 for (queued in snapshots) {
-                    val deleted = pendingDeletes.getAndUpdate { emptySet() }
+                    // Keep tombstones visible to reply writes until this write commits.
+                    val deleted = pendingDeletes.value
                     try {
                         if (persist) {
                             val snapshot = if (deleted.isEmpty()) queued else
                                 queued.copy(rows = queued.rows.filterNot { it.text("id") in deleted })
                             val encoded = if (onDemand) snapshot.encode() else JsonArray(snapshot.rows).toString()
                             if (onDemand) {
-                                if (!platform.saveChannel(cacheKey, encoded, epoch, deleted)) {
-                                    pendingDeletes.update { it + deleted }
-                                    continue
-                                }
+                                if (!platform.saveChannel(cacheKey, encoded, epoch, deleted)) continue
+                                pendingDeletes.update { it - deleted }
                             } else platform.writeCache(cacheKey, encoded)
                             if (onDemand) {
                                 navigationCache.value = snapshot.takeIf { encoded.length <= 2 * 1024 * 1024 }
@@ -1184,7 +1183,6 @@ class SyncedTable(
                     } catch (e: CancellationException) {
                         throw e
                     } catch (_: Exception) {
-                        pendingDeletes.update { it + deleted }
                         persistenceError.value = true
                     }
                 }
@@ -1195,6 +1193,7 @@ class SyncedTable(
                 }
             }
             val repliesToSave = MutableStateFlow(emptySet<String>())
+            val replyRevisions = MutableStateFlow(emptyMap<String, Long>())
             val replyWrites = Channel<Unit>(Channel.CONFLATED)
             saveRepliesCache = { roots ->
                 if (onDemand && persist && roots.isNotEmpty()) {
@@ -1208,6 +1207,8 @@ class SyncedTable(
                     val currentEpoch = refetchEpoch
                     val access = displayCacheGeneration(currentEpoch) ?: continue
                     val confirmed = pages.value
+                    val revisions = replyRevisions.value
+                    val deleted = pendingDeletes.value
                     val liveReplies = liveRepliesAfterEmpty.value
                     val byRoot = withContext(Dispatchers.Default) {
                         materialized.currentRows.asSequence().mapNotNull { row ->
@@ -1219,10 +1220,12 @@ class SyncedTable(
                         val scope = PageScope.Replies(root)
                         val page = confirmed[scope]?.takeIf { it.loaded } ?: continue
                         val raw = withContext(Dispatchers.Default) {
-                            encodeAcceptedReplies(acceptedReplyRows(rows, root, liveReplies[root]), root, page)
+                            val surviving = rows.filterNot { it.text("id") in deleted }
+                            encodeAcceptedReplies(acceptedReplyRows(surviving, root, liveReplies[root]), root, page)
                         } ?: continue
-                        platform.saveReplyDisplay(params.getValue("channel_id"), root, raw, access) {
-                            displayCacheGeneration(currentEpoch) == access && pages.value[scope] == page
+                        platform.saveReplyDisplay(params.getValue("channel_id"), root, raw, access, deleted) {
+                            displayCacheGeneration(currentEpoch) == access && pages.value[scope] == page &&
+                                replyRevisions.value[root] == revisions[root]
                         }
                     }
                 }
@@ -1312,8 +1315,8 @@ class SyncedTable(
                                         }
                                     }
                                 }
-                                if (persist) {
-                                    val deletes = batch.mapNotNull { entry ->
+                                val deletes = if (persist) {
+                                    batch.mapNotNull { entry ->
                                         val change = entry.jsonObject
                                         val value = change["value"] as? JsonObject
                                         val operation = change["headers"]?.jsonObject?.text("operation")
@@ -1324,8 +1327,7 @@ class SyncedTable(
                                             else -> null
                                         }
                                     }
-                                    if (deletes.isNotEmpty()) pendingDeletes.update { it + deletes }
-                                }
+                                } else emptyList()
                                 val unresolved = mutableSetOf<String>()
                                 val changedRoots = batch.mapNotNullTo(mutableSetOf()) { entry ->
                                     val change = entry.jsonObject
@@ -1348,10 +1350,16 @@ class SyncedTable(
                                         if (unresolved.remove(id)) changedRoots += row.text("parent_id").ifEmpty { id }
                                     }
                                 }
+                                val loadedReplies = pages.value.filterValues { it.loaded }.keys.filterIsInstance<PageScope.Replies>()
+                                // A deletion of a row outside the materialized range can still affect a saved window.
+                                val dirty = loadedReplies.filter { it.rootId in changedRoots || unresolved.any { id -> id in deletes } }
+                                    .mapTo(mutableSetOf()) { it.rootId }
+                                replyRevisions.update { revisions ->
+                                    revisions + dirty.associateWith { (revisions[it] ?: 0) + 1 }
+                                }
+                                if (deletes.isNotEmpty()) pendingDeletes.update { it + deletes }
                                 if (accepting.value) acceptSnapshot(materializedRows)
-                                saveRepliesCache(changedRoots.filterTo(mutableSetOf()) {
-                                    pages.value[PageScope.Replies(it)]?.loaded == true
-                                })
+                                saveRepliesCache(dirty)
                                 readers.value.forEach { reader ->
                                     val before = reader.history.value
                                     reader.history.update { it?.applyChanges(batch) }
