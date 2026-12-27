@@ -8,6 +8,8 @@ import android.os.Bundle
 import androidx.browser.auth.AuthTabIntent
 import androidx.browser.customtabs.CustomTabsClient
 import androidx.browser.customtabs.CustomTabsIntent
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
 import io.ktor.client.HttpClient
 import io.ktor.client.plugins.timeout
 import io.ktor.client.statement.bodyAsText
@@ -45,18 +47,20 @@ internal class AndroidReauth(
     private class Pending(val request: ReauthRequest, val result: CompletableDeferred<ReauthCallback>)
 
     private val pending = AtomicReference<Pending?>(null)
+    private var closed = false
 
     fun close() {
+        closed = true
         pending.getAndSet(null)?.result?.cancel()
     }
 
     private fun checkLogin() {
-        if (!currentLogin() || activity.isFinishing || activity.isDestroyed) throw CancellationException("Login changed")
+        if (closed || !currentLogin() || activity.isFinishing || activity.isDestroyed) throw CancellationException("Login changed")
     }
 
     /** App Links で受け取った URI を渡す。待っている再認証の `state` と合えば真。 */
     fun deliver(uri: String): Boolean {
-        if (!currentLogin()) return false
+        if (closed || !currentLogin()) return false
         val current = pending.get() ?: return false
         val callback = ReauthCallbacks.parse(uri, current.request) ?: return false
         return current.result.complete(callback)
@@ -75,6 +79,9 @@ internal class AndroidReauth(
         stage(LoginStage.Discovery)
         val discovery = discover()
         checkLogin()
+        // Discovery may finish while the user is in another app. Returning from an already
+        // launched Auth Tab, on the other hand, can legitimately precede onStart.
+        if (!activity.canLaunchAuthentication()) throw CancellationException("Window hidden")
         val request =
             ReauthRequest.create(
                 authorizationEndpoint = discovery.text("authorization_endpoint")
@@ -179,6 +186,10 @@ internal class AndroidReauth(
         return BrowserAuthorization(endpoint, result)
     }
 }
+
+internal fun Activity.canLaunchAuthentication(): Boolean =
+    !isFinishing && !isDestroyed &&
+        (this as? LifecycleOwner)?.lifecycle?.currentState?.isAtLeast(Lifecycle.State.STARTED) != false
 
 internal suspend fun readOidcDiscovery(http: HttpClient, issuer: String): JsonObject =
     http.loginGet("${issuer.trimEnd('/')}/.well-known/openid-configuration", {

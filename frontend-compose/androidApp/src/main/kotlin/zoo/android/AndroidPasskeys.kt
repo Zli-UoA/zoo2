@@ -40,7 +40,7 @@ internal class AndroidPasskeys(
         evaluate(PasskeyJson.unlockRequest(rpId, slots))
 
     private suspend fun evaluate(requestJson: String): PrfResult = withContext(Dispatchers.Main.immediate) {
-        if (!current()) throw CancellationException("Login changed")
+        if (!current() || !activity.canLaunchAuthentication()) throw CancellationException("Window changed")
         val response =
             try {
                 manager.getCredential(activity, GetCredentialRequest(listOf(GetPublicKeyCredentialOption(requestJson))))
