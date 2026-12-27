@@ -48,6 +48,8 @@ fun isMember(rows: List<Row>, channelId: String, userId: String) =
     rows.any { it.text("channel_id") == channelId && it.text("user_id") == userId }
 
 interface Platform {
+    /** 会話の同期と保存データの変換を直列に実行する。指定がなければセッションの実行環境を使う。 */
+    val messageDispatcher: kotlinx.coroutines.CoroutineDispatcher? get() = null
     val messageTranslationEnabled: Boolean get() = false
     val messageEncryption: MessageEncryption? get() = null
 

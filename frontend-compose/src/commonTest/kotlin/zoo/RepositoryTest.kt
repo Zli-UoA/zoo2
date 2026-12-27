@@ -1969,6 +1969,7 @@ class RepositoryTest {
         val written = mutableMapOf<String, String>()
         val platform =
             object : Platform by FakePlatform() {
+                override val messageDispatcher = StandardTestDispatcher(testScheduler)
                 override suspend fun readCache(key: String) =
                     if (":v3:" in key) JsonArray(listOf(cached)).toString() else null
 
@@ -2001,9 +2002,16 @@ class RepositoryTest {
             // 最初のページが届く前: 控えの行を残し、空の `[]` を書かない。
             assertEquals(listOf(cached), table.replicatedRows.value)
             assertTrue(written.isEmpty())
+            val before = table.messageBatch.value
+            assertEquals(listOf(cached), before.rows)
+            assertFalse(before.pages[PageScope.Main]?.loaded == true)
             release.complete(Unit)
-            table.rows.first { rows -> rows.any { it.text("id") == "m001" } }
-            assertEquals(listOf("m001"), table.rows.value.map { it.text("id") })
+            val page = table.messageBatch.first { it.pages[PageScope.Main]?.loaded == true }
+            assertTrue(page.revision > before.revision)
+            assertEquals(listOf("m001"), page.rows.map { it.text("id") })
+            assertEquals(page.confirmed, page.rows)
+            assertEquals("m001", page.pages.getValue(PageScope.Main).oldest?.second)
+            assertNull(page.cachedMainPage)
         } finally {
             table.close()
             http.close()

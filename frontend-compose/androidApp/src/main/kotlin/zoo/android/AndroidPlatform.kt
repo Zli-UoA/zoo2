@@ -182,6 +182,8 @@ internal class AndroidPlatform(
     val folders: AccountFolders = AccountFolders(context, ShareAccount(base, userId)),
     val startupPins: ChannelPinState? = null,
 ) : Platform {
+    override val messageDispatcher = Dispatchers.Default.limitedParallelism(1)
+
     /** E2EE の端末（#359）。ログインしたあとに設定する。 */
     override var messageEncryption: zoo.MessageEncryption? = null
     private val screen get() = screens.current ?: throw CancellationException("Screen closed")
