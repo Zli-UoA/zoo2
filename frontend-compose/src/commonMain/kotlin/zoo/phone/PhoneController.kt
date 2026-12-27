@@ -217,6 +217,8 @@ class PhoneController(
     var dmWaiting by mutableStateOf(false); private set
     private var read: Job? = null
     private var readAgain = false
+    private var screenReaders = 0
+    private var sessionRead = false
     private var sipEpoch = 0
     private var callEpoch = 0
     private var sip: PhoneMedia? = null
@@ -243,24 +245,55 @@ class PhoneController(
     private suspend fun api(path: String, method: String = "GET", body: Row? = null) = withTimeout(15_000) { request(path, method, body) }
     private fun path(id: String) = "/api/sip/lines/${id.encodeURLPathPart()}"
 
-    fun refresh(force: Boolean = false) {
+    /** The session owns startup and post-write reads. Visible settings windows share one additional read. */
+    fun refresh(force: Boolean = false) = refreshLines(force, session = true)
+
+    suspend fun readLinesForScreen() {
+        screenReaders++
+        try {
+            refreshLines(force = false, session = false)
+            read?.join()
+        } finally {
+            if (--screenReaders == 0 && !sessionRead) {
+                val last = read
+                read = null
+                last?.cancel()
+                loading = false
+            }
+        }
+    }
+
+    private fun refreshLines(force: Boolean, session: Boolean) {
         if (!lifetime.isActive) return
-        if (read?.isActive == true) { if (force) readAgain = true; return }
+        if (read?.isActive == true) {
+            if (session) sessionRead = true
+            if (force) readAgain = true
+            return
+        }
+        sessionRead = session
         loading = true; loadError = false
-        read = scope.launch {
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            val owner = coroutineContext.job
             try {
                 do {
                     readAgain = false
                     val result = api("/api/sip/lines").jsonObject
                     ensureActive()
+                    if (read !== owner) return@launch
+                    // An accepted write invalidates a read which started before the write.
+                    if (readAgain) continue
                     enabled = result.flag("enabled"); lines = result["lines"]?.rows().orEmpty(); loaded = true
                     registration.lineId?.let { id -> if (lines.none { it.text("id") == id && it.flag("can_connect") }) disconnectSip() }
                 } while (readAgain)
-            } catch (_: TimeoutCancellationException) { loadError = true }
+            } catch (_: TimeoutCancellationException) { if (read === owner) loadError = true }
             catch (cancel: CancellationException) { throw cancel }
-            catch (_: Exception) { loadError = true }
-            finally { loading = false; read = null }
+            catch (_: Exception) { if (read === owner) loadError = true }
+            finally {
+                if (read === owner) { loading = false; read = null; sessionRead = false }
+            }
         }
+        read = job
+        job.start()
     }
     fun save(id: String?, body: Row, done: () -> Unit) {
         if (writing || !lifetime.isActive) return
