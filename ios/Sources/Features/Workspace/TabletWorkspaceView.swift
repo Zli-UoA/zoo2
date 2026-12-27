@@ -15,7 +15,7 @@ struct TabletWorkspaceView: View {
             Divider()
             switch workspace.selectedTab {
             case .home:
-                NavigationStack {
+                NavigationStack(path: $workspace.homePath) {
                     HomeView(store: workspace.home, workspace: workspace, isActive: scenePhase == .active,
                              noticesCovered: homeCovered)
                         .safeAreaInset(edge: .top, spacing: 0) { CallBanner(workspace: workspace) }

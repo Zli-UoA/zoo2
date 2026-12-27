@@ -2,6 +2,8 @@ import SwiftUI
 
 struct ReactionPicker: View {
     let workspace: WorkspaceStore
+    /// アカウントのスタンプ（`:@ユーザー名:`）を選べるか。ホームの投稿ではサーバーが受け付けないので出さない（Web と同じ）。
+    var includesAccounts = true
     let select: (String) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var search = ""
@@ -41,7 +43,7 @@ struct ReactionPicker: View {
     }
 
     private var accounts: [EmojiAccount] {
-        guard !query.isEmpty || category == .accounts else { return [] }
+        guard includesAccounts, !query.isEmpty || category == .accounts else { return [] }
         let name = query.trimmingCharacters(in: CharacterSet(charactersIn: ":@"))
         return workspace.emojiAccounts.filter {
             name.isEmpty || $0.username.localizedCaseInsensitiveContains(name) || $0.display_name.localizedCaseInsensitiveContains(name)
@@ -56,7 +58,7 @@ struct ReactionPicker: View {
             VStack(spacing: 0) {
                 if query.isEmpty || category == .kitchen {
                     Picker("スタンプの種類", selection: $category) {
-                        ForEach(Category.allCases, id: \.self) { category in
+                        ForEach(Category.allCases.filter { includesAccounts || $0 != .accounts }, id: \.self) { category in
                             Text(category.rawValue).tag(category)
                         }
                     }.pickerStyle(.segmented)
@@ -127,7 +129,7 @@ struct ReactionPicker: View {
                                 Button("スタンプ一覧を更新") { Task { await workspace.loadEmojis(force: true) } }
                             }
                         }
-                        if let error = workspace.emojiAccountError, category == .accounts || !query.isEmpty {
+                        if includesAccounts, let error = workspace.emojiAccountError, category == .accounts || !query.isEmpty {
                             Section {
                                 Text(error).font(.callout)
                                 Button("アカウント一覧を再読み込み") { Task { await workspace.loadEmojiAccounts() } }

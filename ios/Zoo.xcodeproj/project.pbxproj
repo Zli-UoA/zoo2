@@ -8,6 +8,7 @@
 
 /* Begin PBXBuildFile section */
 		826EF8E79D50C9109D0779D0 /* HomeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 93D9582C45138D6C69D42F34 /* HomeView.swift */; };
+		DC9E02D2A161F05025333E20 /* HomeActions.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5CB848301F05BD3F8E79DCC /* HomeActions.swift */; };
 		41BE03C3F6F36332D06DCCCB /* HomeStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9A593193869D241EEFF23B2 /* HomeStore.swift */; };
 		B9855B203EB11C893B6068AE /* HomeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6C4DA6F054380C7F49B24CF9 /* HomeTests.swift */; };
 		5560E19B792403ADED131B01 /* PreviewHome.swift in Sources */ = {isa = PBXBuildFile; fileRef = 130BEEBE8F57A3D19BEFBEFA /* PreviewHome.swift */; };
@@ -388,6 +389,7 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		E5CB848301F05BD3F8E79DCC /* HomeActions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomeActions.swift; sourceTree = "<group>"; };
 		93D9582C45138D6C69D42F34 /* HomeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomeView.swift; sourceTree = "<group>"; };
 		C9A593193869D241EEFF23B2 /* HomeStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomeStore.swift; sourceTree = "<group>"; };
 		6C4DA6F054380C7F49B24CF9 /* HomeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomeTests.swift; sourceTree = "<group>"; };
@@ -1227,6 +1229,7 @@
 			isa = PBXGroup;
 			children = (
 				C9A593193869D241EEFF23B2 /* HomeStore.swift */,
+				E5CB848301F05BD3F8E79DCC /* HomeActions.swift */,
 				93D9582C45138D6C69D42F34 /* HomeView.swift */,
 			);
 			path = Home;
@@ -1802,6 +1805,7 @@
 				8D9D625E1F822561387B9C18 /* HomeClient.swift in Sources */,
 				C54744C27A5582317E02AF74 /* InboxStore.swift in Sources */,
 				826EF8E79D50C9109D0779D0 /* HomeView.swift in Sources */,
+				DC9E02D2A161F05025333E20 /* HomeActions.swift in Sources */,
 				41BE03C3F6F36332D06DCCCB /* HomeStore.swift in Sources */,
 				47A69642EDF547839597D353 /* InboxView.swift in Sources */,
 				9B1C8F73EE8ED592041BDEF5 /* IncomingCall.swift in Sources */,

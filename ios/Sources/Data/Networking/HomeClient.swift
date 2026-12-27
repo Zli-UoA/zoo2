@@ -1,43 +1,112 @@
 import Foundation
 
-struct RemoteAccount: Decodable, Sendable {
-    let id: String
-    let user_name: String
-    let display_name: String
-    let summary: String
-    let emojis: [HomeEmoji]?
-    var avatar: HomeAvatar? = nil
-}
-
-/// ホーム（ActivityPub）のタイムラインの取得。Web・Android と同じ `/api/home` を使う。
+/// ホーム（ActivityPub）の取得と操作。Web・Android と同じ `/api/home`・`/api/activitypub` を使う。
 @MainActor
 protocol HomeClient: Sendable {
-    func remoteAccount(actor: String) async throws -> RemoteAccount
-    /// 先頭（`before` が `nil`）または `before` より前の 50 件。
-    func homeTimeline(_ timeline: HomeTimelineKind, before: String?) async throws -> [HomePost]
+    /// 先頭（`before` が `nil`）または `before` より前の 50 件。`author` を渡すと、その投稿者のページ（`timeline=social`）。
+    func homeTimeline(_ timeline: HomeTimelineKind, author: String?, before: String?) async throws -> [HomePost]
     /// 表示中の行（最大 100 件）の編集・削除・公開範囲の変更を、1 回の要求で確かめる。
-    func homeEntries(_ ids: [String], timeline: HomeTimelineKind) async throws -> [HomePost]
+    func homeEntries(_ ids: [String], timeline: HomeTimelineKind, author: String?) async throws -> [HomePost]
+    /// 投稿とその返信・返信先（`/api/home/{id}/thread`）。
+    func homeThread(_ id: String) async throws -> [HomePost]
+    func createHomePost(_ draft: HomeDraft) async throws
+    func editHomePost(id: String, content: String) async throws
+    func deleteHomePost(id: String) async throws
+    func setHomeReaction(postID: String, reaction: String, emojiID: String?, remove: Bool) async throws
+    func setHomeRepost(postID: String, remove: Bool) async throws
+    /// ActivityPub の配送が使えるか（`/api/activitypub/status`）。
+    func homeFederationEnabled() async throws -> Bool
+    func setHomeFollow(actor: String, remove: Bool) async throws
+    func searchHomeAccounts(_ query: String) async throws -> [HomeAccount]
+    func homeAccount(actor: String) async throws -> HomeAccount
 }
 
 extension NativeChatClient {
-    func remoteAccount(actor: String) async throws -> RemoteAccount {
-        let data = try await api.data("api/activitypub/accounts", query: ["actor": actor])
-        return try JSONDecoder().decode(RemoteAccount.self, from: data)
-    }
-
-    func homeTimeline(_ timeline: HomeTimelineKind, before: String?) async throws -> [HomePost] {
-        var query = ["timeline": timeline.rawValue]
+    func homeTimeline(_ timeline: HomeTimelineKind, author: String?, before: String?) async throws -> [HomePost] {
+        var query = ["timeline": author == nil ? timeline.rawValue : HomeTimelineKind.social.rawValue]
+        if let author { query["author"] = author }
         if let before { query["before"] = before }
         return try JSONDecoder().decode([HomePost].self, from: await api.data("api/home", query: query))
     }
 
-    func homeEntries(_ ids: [String], timeline: HomeTimelineKind) async throws -> [HomePost] {
+    func homeEntries(_ ids: [String], timeline: HomeTimelineKind, author: String?) async throws -> [HomePost] {
         guard !ids.isEmpty else { return [] }
         // 長いリモート ID を含むので、URL ではなく JSON の本文で送る。
-        let data = try await api.data("api/home/entries", method: "POST", body: [
-            "entries": .array(ids.prefix(100).map(JSONValue.string)), "timeline": .string(timeline.rawValue),
-        ])
+        var body: [String: JSONValue] = [
+            "entries": .array(ids.prefix(100).map(JSONValue.string)),
+            "timeline": .string(author == nil ? timeline.rawValue : HomeTimelineKind.social.rawValue),
+        ]
+        if let author { body["author"] = .string(author) }
+        let data = try await api.data("api/home/entries", method: "POST", body: body)
         return try JSONDecoder().decode([HomePost].self, from: data)
+    }
+
+    func homeThread(_ id: String) async throws -> [HomePost] {
+        try JSONDecoder().decode([HomePost].self, from: await homeData([id, "thread"]))
+    }
+
+    func createHomePost(_ draft: HomeDraft) async throws {
+        var body: [String: JSONValue] = [
+            "content": .string(draft.content), "visibility": .string(draft.visibility.rawValue), "apub": .bool(draft.apub),
+        ]
+        if let reply = draft.inReplyTo { body["in_reply_to"] = .string(reply) }
+        _ = try await api.data("api/home", method: "POST", body: body)
+    }
+
+    func editHomePost(id: String, content: String) async throws {
+        _ = try await homeData([id], method: "PATCH", body: ["content": .string(content)])
+    }
+
+    func deleteHomePost(id: String) async throws {
+        _ = try await homeData([id], method: "DELETE")
+    }
+
+    func setHomeReaction(postID: String, reaction: String, emojiID: String?, remove: Bool) async throws {
+        var body: [String: JSONValue] = ["post_id": .string(postID), "reaction": .string(reaction)]
+        if let emojiID { body["emoji_id"] = .string(emojiID) }
+        _ = try await api.data("api/activitypub/reactions", method: remove ? "DELETE" : "POST", body: body)
+    }
+
+    func setHomeRepost(postID: String, remove: Bool) async throws {
+        _ = try await api.data("api/activitypub/reposts", method: remove ? "DELETE" : "POST", body: ["post_id": .string(postID)])
+    }
+
+    func homeFederationEnabled() async throws -> Bool {
+        struct Status: Decodable { let enabled: Bool }
+        return try JSONDecoder().decode(Status.self, from: await api.data("api/activitypub/status")).enabled
+    }
+
+    func setHomeFollow(actor: String, remove: Bool) async throws {
+        _ = try await api.data("api/activitypub/follows", method: remove ? "DELETE" : "POST", body: ["actor": .string(actor)])
+    }
+
+    func searchHomeAccounts(_ query: String) async throws -> [HomeAccount] {
+        try JSONDecoder().decode([HomeAccount].self, from: await api.data("api/activitypub/search", query: ["q": query]))
+    }
+
+    func homeAccount(actor: String) async throws -> HomeAccount {
+        try JSONDecoder().decode(HomeAccount.self, from: await api.data("api/activitypub/accounts", query: ["actor": actor]))
+    }
+
+    /// `/api/home/{id}...`。連合の投稿の ID は URL なので、`/` を含めて 1 つのパスの区切りとして符号化する。
+    private func homeData(_ segments: [String], method: String = "GET", body: [String: JSONValue]? = nil) async throws -> Data {
+        var request = try await api.request("api/home", method: method, body: body)
+        guard let url = request.url, var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+            throw ZooError.invalidConfiguration
+        }
+        var allowed = CharacterSet.urlPathAllowed
+        allowed.remove("/")
+        for segment in segments {
+            guard !segment.isEmpty, segment != ".", segment != "..", let encoded = segment.addingPercentEncoding(withAllowedCharacters: allowed) else {
+                throw ZooError.invalidResponse
+            }
+            parts.percentEncodedPath += "/" + encoded
+        }
+        guard let finalURL = parts.url else { throw ZooError.invalidConfiguration }
+        request.url = finalURL
+        let (data, response) = try await api.transport.send(request)
+        try HTTPTransport.check(data, response)
+        return data
     }
 }
 

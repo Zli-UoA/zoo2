@@ -63,6 +63,8 @@ final class WorkspaceStore {
     /// ホーム（ActivityPub）のタイムライン。`/api/home/live` の接続は通知と共有する（`homeLive`）。
     let home: HomeStore
     let homeLive: HomeLiveHub
+    /// ホームの全ての一覧で共有する、書き込み中の投稿。
+    let homePending: HomePendingPosts
     let channelNotifications: ChannelNotifications
     let threads: ChannelThreads
     let search: GlobalSearchStore
@@ -85,7 +87,10 @@ final class WorkspaceStore {
         pendingCapture = nil
         switch screen {
         case "01-channels", "17-channels-theme-topics": selectedTab = .channels
-        case "18-home", "21-remote-profile": selectedTab = .home
+        case "18-home", "21-remote-profile", "23-home-composer": selectedTab = .home
+        case "22-home-thread":
+            selectedTab = .home
+            homePath = [.post(PreviewChatClient.homePosts(.home, userID: user.id)[0].id)]
         case "19-home-hidden": selectedTab = .channels
         case "20-home-setting":
             selectedTab = .profile
@@ -265,6 +270,52 @@ final class WorkspaceStore {
     var dmPath: [ChatRoute] = [] {
         didSet { releaseClosedConversations(oldValue) }
     }
+    /// ホームで開いた投稿・投稿者のページ。
+    var homePath: [HomeDestination] = []
+    /// 一覧から開いた投稿と、開いた画面（`HomeDestination.id`）。その画面だけが、スレッドを取るまで本文を先に出す。
+    @ObservationIgnored var homePostHandoff: (destination: UUID, post: HomePost)?
+    /// フォロー・解除の世代。積んだ画面とホームのタイムラインは、変わったら読み込んだ履歴を捨てる（Android と同じ）。
+    private(set) var homeViewRevision = 0
+    /// 最後に消したホームの投稿。積んだ画面とホームのタイムラインからもすぐ外す。
+    private(set) var homeDeletion: (postID: String, serial: Int)?
+
+    func homeFollowChanged() -> Int {
+        // 見られる投稿が変わるので、受け渡し待ちの投稿も捨てる。
+        homePostHandoff = nil
+        homeViewRevision += 1
+        return homeViewRevision
+    }
+
+    /// 消した画面は、返した世代を自分の一覧に控えて、自分の通知では二重に外さない。
+    @discardableResult
+    func homePostDeleted(_ postID: String) -> Int {
+        if homePostHandoff?.post.id == postID { homePostHandoff = nil }
+        let serial = (homeDeletion?.serial ?? 0) + 1
+        homeDeletion = (postID, serial)
+        return serial
+    }
+    /// サーバーで ActivityPub の連合が有効か。アカウントごとに一度だけ取り、投稿画面を開くたびには取り直さない。
+    /// 取れなかったときは控えず、次に投稿画面を開いたときに取り直す。
+    @ObservationIgnored private var homeFederation: Bool?
+    @ObservationIgnored private var homeFederationTask: Task<Bool?, Never>?
+
+    /// 取れなかったときは `nil`（「サーバーで無効」とは区別する）。
+    func homeFederationEnabled() async -> Bool? {
+        if let homeFederation { return homeFederation }
+        let task = homeFederationTask ?? Task { [weak self, client] in
+            do { return try await client.homeFederationEnabled() } catch {
+                if case ZooError.expiredSession = error { self?.onExpiredSession?() }
+                return nil
+            }
+        }
+        homeFederationTask = task
+        let value = await task.value
+        // 終了後は控えない。待っている間に始まった別の取得は消さない。
+        guard active else { return nil }
+        if homeFederationTask == task { homeFederationTask = nil }
+        if let value { homeFederation = value }
+        return value
+    }
     var publicProfile: PublicProfile?
     var profileLoadRequest: UUID?
     var profileLoadError: String?
@@ -334,8 +385,10 @@ final class WorkspaceStore {
         // 「ホームを表示」がオフなら、連合の通知も最初から取らない。
         inbox.setFederationEnabled(HomeVisibilityPreference.isVisible(in: recentEmojiDefaults))
         self.inbox = inbox
+        let homePending = HomePendingPosts()
+        self.homePending = homePending
         home = HomeStore(client: client, userID: user.id, server: client.serverURL, live: homeLive,
-                         defaults: recentEmojiDefaults)
+                         defaults: recentEmojiDefaults, sharedPending: homePending)
         channelNotifications = ChannelNotifications(client: client, userID: user.id)
         threads = ChannelThreads(client: client)
         search = GlobalSearchStore(client: client)
@@ -1408,6 +1461,11 @@ final class WorkspaceStore {
         return await openMessage(channelID: target.channelID, messageID: target.messageID)
     }
 
+    /// ホームの投稿の `#チャンネル` から開く。取得中に別のタブへ移ったら、遅れて届いた応答でタブを奪わない。
+    func openHomeChannelLink(channelID: String, messageID: String) async -> Bool {
+        await openMessage(channelID: channelID, messageID: messageID, requiredVisit: tabVisit)
+    }
+
     func openInboxMessage(channelID: String, messageID: String?) async -> Bool {
         guard selectedTab == .notifications else { return false }
         return await openMessage(channelID: channelID, messageID: messageID, requiredVisit: tabVisit)
@@ -1546,6 +1604,9 @@ final class WorkspaceStore {
     func shutdown() {
         active = false
         appSurfaces.shutdown()
+        homeFederationTask?.cancel()
+        homeFederationTask = nil
+        homeFederation = nil
         if #available(iOS 27.0, *) { ZooSentMessageStore.shared.clear(in: self) }
         destinationGeneration = UUID()
         channelGeneration = UUID()
@@ -1601,6 +1662,8 @@ final class WorkspaceStore {
         dmPath = []
         profileTab = nil
         profileSettingsShown = false
+        homePath = []
+        homePostHandoff = nil
         publicProfile = nil
         profileLoadRequest = nil
         profileLoadError = nil

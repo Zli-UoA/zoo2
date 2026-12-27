@@ -5,18 +5,65 @@ import Foundation
 extension PreviewChatClient {
     static let homeRemoteActor = "https://example.invalid/users/hana"
 
-    func remoteAccount(actor: String) async throws -> RemoteAccount {
-        RemoteAccount(id: actor, user_name: "hana", display_name: "はな", summary: "友達の @alice と一緒に活動しています。", emojis: [])
-    }
-
-    func homeTimeline(_ timeline: HomeTimelineKind, before: String?) async throws -> [HomePost] {
+    func homeTimeline(_ timeline: HomeTimelineKind, author: String?, before: String?) async throws -> [HomePost] {
         guard before == nil else { return [] }
-        return Self.homePosts(timeline, userID: currentUser.id)
+        let posts = Self.homePosts(author == nil ? timeline : .home, userID: currentUser.id)
+        guard let author else { return posts }
+        return posts.filter { $0.user_id == author }.map { post in
+            var post = post
+            post.entry_id = nil
+            post.reposted_by = nil
+            return post
+        }
     }
 
-    func homeEntries(_ ids: [String], timeline: HomeTimelineKind) async throws -> [HomePost] {
+    func homeEntries(_ ids: [String], timeline: HomeTimelineKind, author: String?) async throws -> [HomePost] {
         let wanted = Set(ids)
         return Self.homePosts(timeline, userID: currentUser.id).filter { wanted.contains($0.entryID) }
+    }
+
+    /// 開いた投稿を含むスレッド。返信から開いても、返信先までさかのぼり、根から深さ順に並べる（`homeThread` の契約と同じ）。
+    func homeThread(_ id: String) async throws -> [HomePost] {
+        let posts = Self.homePosts(.home, userID: currentUser.id)
+        let byID = Dictionary(posts.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        guard var root = byID[id] else { throw ZooError.rejected(404, "") }
+        while let parent = root.parent_id.flatMap({ byID[$0] }) { root = parent }
+        var thread: [HomePost] = []
+        var seen = Set<String>()
+        // リノートの行は同じ投稿を指すので、1 回だけ並べる。
+        func append(_ post: HomePost, depth: Int) {
+            guard seen.insert(post.id).inserted else { return }
+            var post = post
+            post.entry_id = nil
+            post.reposted_by = nil
+            post.tree_depth = depth
+            thread.append(post)
+            for reply in posts where reply.parent_id == post.id { append(reply, depth: depth + 1) }
+        }
+        append(root, depth: 0)
+        return thread
+    }
+
+    func createHomePost(_ draft: HomeDraft) async throws {}
+    func editHomePost(id: String, content: String) async throws {}
+    func deleteHomePost(id: String) async throws {}
+    func setHomeReaction(postID: String, reaction: String, emojiID: String?, remove: Bool) async throws {}
+    func setHomeRepost(postID: String, remove: Bool) async throws {}
+    func homeFederationEnabled() async throws -> Bool { true }
+    func setHomeFollow(actor: String, remove: Bool) async throws {}
+
+    func searchHomeAccounts(_ query: String) async throws -> [HomeAccount] {
+        [HomeAccount(id: Self.homeRemoteActor, user_name: "hana@example.invalid", display_name: "はな", remote: true)]
+    }
+
+    func homeAccount(actor: String) async throws -> HomeAccount {
+        if actor == Self.homeRemoteActor {
+            var account = HomeAccount(id: actor, user_name: "hana@example.invalid", display_name: "はな", remote: true)
+            account.summary = "友達の @alice と一緒に活動しています。"
+            account.following = true
+            return account
+        }
+        return HomeAccount(id: actor, user_name: "sakura", display_name: "さくら", remote: false)
     }
 
     private static func ago(_ seconds: TimeInterval) -> String { Date(timeIntervalSinceNow: -seconds).ISO8601Format() }

@@ -96,7 +96,7 @@ SSEは未確定バッチの64MiBまたは10,000イベント超過でフォール
 | 公開チャンネルへの参加 | `POST /api/channels/{id}/join` |
 | アプリ内通知 | `GET /api/shapes/notifications`、`GET /api/activitypub/notifications` |
 | 通知の既読 | `POST /api/notifications/read`、`POST /api/notifications/read-all` |
-| ホームの連合先プロフィール | 投稿者名を押したときに `GET /api/activitypub/accounts?actor=…` を 1 回呼び、表示名と自己紹介で同じ絵文字を利用する。閉じると取得をキャンセルする。アバターや絵文字の取得時に連合画像プロキシ（`/api/activitypub/emoji-images/{id}`）が 404・410 を返した場合は、プロフィールを開いている間、失敗から 30 秒後に再試行する。プロキシが 502 とエラーコード `unsupported_federated_image` を返した場合や、画像をデコードできない場合、画像がサイズ上限を超えた場合は、キャッシュ項目が残る限り再試行しない |
+| ホームの連合先プロフィール | 投稿者名・アカウント・アイコンを押すと投稿者のページを開き、見えている間だけ `GET /api/activitypub/accounts?actor=…` を呼ぶ（取得中の要求は 1 回にまとめ、ライブ通知では 30 秒に 1 回まで取り直す）。表示名と自己紹介で同じ絵文字を利用する。見えなくなると取得をキャンセルする。アバターや絵文字の取得時に連合画像プロキシ（`/api/activitypub/emoji-images/{id}`）が 404・410 を返した場合は、プロフィールを開いている間、失敗から 30 秒後に再試行する。プロキシが 502 とエラーコード `unsupported_federated_image` を返した場合や、画像をデコードできない場合、画像がサイズ上限を超えた場合は、キャッシュ項目が残る限り再試行しない |
 | 公開プロフィールの表示・編集 | `GET /api/activitypub/profile`、`PUT /api/activitypub/profile` |
 | 送信・返信 | `POST /api/messages` |
 | 編集・削除 | `PATCH /api/messages/{id}`、`DELETE /api/messages/{id}` |
