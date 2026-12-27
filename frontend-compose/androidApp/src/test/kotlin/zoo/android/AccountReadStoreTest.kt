@@ -156,6 +156,45 @@ class AccountReadStoreTest {
         }
     }
 
+    @Test fun adminReentryWaitsForSaveAndAnOlderWindowCannotOverwriteIt() = runTest {
+        val oldStarted = CompletableDeferred<Unit>()
+        val oldRelease = CompletableDeferred<Unit>()
+        val saveRelease = CompletableDeferred<Unit>()
+        val currentStarted = CompletableDeferred<Unit>()
+        val currentRelease = CompletableDeferred<Unit>()
+        var count = 0
+        HttpClient(MockEngine {
+            if (++count == 1) {
+                oldStarted.complete(Unit)
+                oldRelease.await()
+                respond("""{"enabled":false}""")
+            } else {
+                currentStarted.complete(Unit)
+                currentRelease.await()
+                respond("""{"enabled":true}""")
+            }
+        }).use { http ->
+            val api = api(http)
+            val entry = restart().entry(AdminResource, AdminRead.Posting)
+            suspend fun read() = entry.readLatest(api, {}) { it.value.toString() }
+            val old = async { read() }
+            oldStarted.await()
+            val saving = async(start = CoroutineStart.UNDISPATCHED) { entry.change(0) { saveRelease.await() } }
+            val reopened = async(start = CoroutineStart.UNDISPATCHED) { read() }
+            assertEquals(1, count)
+            saveRelease.complete(Unit)
+            assertEquals(1L, saving.await()?.first)
+            currentStarted.await()
+            oldRelease.complete(Unit)
+            currentRelease.complete(Unit)
+            val result = reopened.await()
+            assertEquals(1L to """{"enabled":true}""", result)
+            assertEquals(result, old.await())
+            assertNull(entry.change(0) { error("stale write") })
+            assertNull(entry.value)
+        }
+    }
+
     @Test fun incompatibleVersionAndCorruptEntryLeaveOtherKeysReadable() = runTest {
         fun resource(version: Int) = object : ReadResource<String, TopicRegistry>("test",
             object : ReadCodec<TopicRegistry> by ThemeTopics.codec { override val version = version }) {
