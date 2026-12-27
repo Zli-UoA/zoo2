@@ -1,5 +1,14 @@
 package zoo.android.ui
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.indication
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.material3.ripple
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.util.lerp
+import kotlinx.coroutines.flow.first
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -271,6 +280,7 @@ fun ConversationInput(
     channelComposer: Boolean = false,
     composerHint: String? = null,
     postReply: Boolean = false,
+    reducedMotion: Boolean = false,
 ) {
     val state = input.current()
     val conversationStyle = channelComposer || postReply
@@ -288,6 +298,27 @@ fun ConversationInput(
         if (interactive && state.focusRequest != 0) focusRequester.requestFocus()
     }
     var focused by remember { mutableStateOf(false) }
+    val waiting = conversationStyle && !state.live && !focused && value.composition == null &&
+        !state.hasAttachments && state.files.isEmpty()
+    val canAttach = conversationStyle && !state.live && (channelComposer || state.postAttachmentsAvailable)
+    val targetExpansion = if (waiting) 0f else 1f
+    val expansion = if (conversationStyle && !reducedMotion) animateFloatAsState(targetExpansion,
+        tween(ChannelConversationDesign.composerMotionMillis), label = "Composer expansion") else null
+    if (conversationStyle && focused && interactive) {
+        val ime = WindowInsets.ime
+        val density = LocalDensity.current
+        val focus = LocalFocusManager.current
+        val current by rememberUpdatedState(value)
+        // 物理キーボードだけの編集では、IME が見えないことを理由にフォーカスを外さない。
+        LaunchedEffect(state.draftKey, ime, density) {
+            val visible = snapshotFlow { ime.getBottom(density) > 0 }
+            do {
+                visible.first { it }
+                visible.first { !it }
+            } while (current.composition != null || !current.selection.collapsed)
+            focus.clearFocus()
+        }
+    }
     var suggestionsVisible by remember { mutableStateOf(false) }
     // 旧画面から復元した下書きでも、会話は本文を残して通常の高さで開く。
     val full = state.expanded && !conversationStyle
@@ -297,7 +328,7 @@ fun ConversationInput(
     var localToolbarOpen by remember { mutableStateOf(false) }
     val toolbarOpen = persistedToolbar?.open ?: localToolbarOpen
     val setToolbarOpen = persistedToolbar?.setOpen ?: { localToolbarOpen = it }
-    val toolbarVisible = toolbarOpen && showTools && !state.live
+    val toolbarVisible = toolbarOpen && showTools && !state.live && !waiting
     // AndroidShell と一覧がシステムバーと IME の領域を確保する。ここでは入力面の外の余白だけを足す。
     val edge = ChannelConversationDesign.composerInset
     val surfaceInset = if (conversationStyle) Modifier.padding(start = edge, end = edge, bottom = edge) else Modifier
@@ -312,19 +343,23 @@ fun ConversationInput(
         val completion = composerCompletion(value, focused, state.mentionCandidates, suggestionsVisible, change)
         val highlightTransformation = remember(colors) { ComposerHighlightTransformation(colors) }
         val field: @Composable (Modifier) -> Unit = { placement ->
+            val presses = if (conversationStyle) remember { MutableInteractionSource() } else null
             BasicTextField(
                 enabled = interactive,
                 value = value,
+                interactionSource = presses,
                 onValueChange = change,
                 modifier = placement.focusRequester(focusRequester).onFocusChanged { focused = it.isFocused }
                     .then(completion.keys)
+                    .then(if (waiting && presses != null) Modifier.clip(CircleShape)
+                        .indication(presses, ripple(color = colors.inputText)) else Modifier)
                     .then(if (conversationStyle) Modifier.heightIn(min = AndroidControlSize.target) else Modifier)
                     .padding(horizontal = if (conversationStyle) ChannelConversationDesign.composerTextInset else 12.dp, vertical = 8.dp),
                 textStyle = LocalTextStyle.current.copy(color = colors.inputText, fontSize = entryTextSize, lineHeight = entryLineHeight),
                 cursorBrush = SolidColor(colors.inputText),
                 visualTransformation = highlightTransformation,
                 minLines = 1,
-                maxLines = if (full) Int.MAX_VALUE else if (showTools) 6 else 1,
+                maxLines = if (full) Int.MAX_VALUE else if (showTools && !waiting) 6 else 1,
                 decorationBox = { inner ->
                     Box(contentAlignment = if (full) Alignment.TopStart else Alignment.CenterStart) {
                         if (state.text.isEmpty()) Text(
@@ -376,7 +411,7 @@ fun ConversationInput(
                     }
                 },
                 {
-                    Column(Modifier.fillMaxWidth().padding(bottom = AndroidControlSize.inputEdgeInset)) {
+                    if (!waiting) Column(Modifier.fillMaxWidth().padding(bottom = AndroidControlSize.inputEdgeInset)) {
                         CharacterCount(state.text, state.characterLimit, colors)
                         if (state.files.isNotEmpty()) {
                             Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp)
@@ -418,10 +453,10 @@ fun ConversationInput(
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 if (conversationStyle && !state.live) {
-                                    val attachments = channelComposer || state.postAttachmentsAvailable
-                                    Box(Modifier.weight(1f)) {
+                                    val leading = if (canAttach && !toolbarVisible) AndroidControlSize.target else 0.dp
+                                    Box(Modifier.weight(1f).padding(start = leading)) {
                                         ComposerToolGroup(colors, value, change, toolbarVisible, setToolbarOpen,
-                                            focusRequester, onTool, files = attachments, photos = attachments, channel = channelComposer)
+                                            focusRequester, onTool, files = false, photos = canAttach, channel = true)
                                     }
                                 } else if (toolbarVisible) {
                                     ComposerButton(UiIcon.Close, androidLabel("composer.hideFormatting", "書式設定を閉じる"),
@@ -459,15 +494,28 @@ fun ConversationInput(
                         }
                     }
                 },
+                {
+                    // 待機中も編集中も同じボタンを左端に置き、フォーカスと読み上げを一つに保つ。
+                    if (canAttach && !toolbarVisible) {
+                        ComposerButton(UiIcon.Add, androidLabel("attachments.add", "ファイルを添付"), colors) {
+                            onTool(InputTool.Attach)
+                        }
+                    }
+                },
             ),
         ) { slots, constraints ->
             val (surfaceSlot, noticesSlot, suggestionsSlot, editorSlot, controlsSlot) = slots
+            val attachSlot = slots[5]
             val available = constraints.copy(minWidth = 0, minHeight = 0)
             fun List<Measurable>.measureWithin(height: Int, fill: Boolean = false) =
                 singleOrNull()?.measure(available.copy(minHeight = if (fill) height else 0, maxHeight = height))
             fun spaceAfter(height: Int, used: Int) =
                 if (height == Constraints.Infinity) height else (height - used).coerceAtLeast(0)
 
+            val attach = attachSlot.measureWithin(available.maxHeight)
+            val inset = AndroidControlSize.inputEdgeInset.roundToPx()
+            val progress = expansion?.value ?: targetExpansion
+            val leading = if (attach == null) 0 else lerp(attach.width + inset, 0, progress)
             val controls = controlsSlot.measureWithin(available.maxHeight)
             var remaining = spaceAfter(available.maxHeight, controls?.height ?: 0)
             // Keep room for the editor even when recipient warnings take multiple lines.
@@ -486,25 +534,35 @@ fun ConversationInput(
                 suggestions = measureSuggestions(spaceAfter(remaining, editorMinimum))
                 editor = editorSlot.measureWithin(spaceAfter(remaining, suggestions?.height ?: 0), fill = true)
             } else {
-                editor = editorSlot.measureWithin(remaining)
-                suggestions = measureSuggestions(spaceAfter(remaining, editor?.height ?: 0))
+                editor = editorSlot.single().measure(available.copy(
+                    maxWidth = (available.maxWidth - leading).coerceAtLeast(0), maxHeight = remaining))
+                suggestions = measureSuggestions(spaceAfter(remaining, editor.height))
             }
             suggestionsVisible = suggestions != null
 
-            val placed = listOfNotNull(suggestions, notices, editor)
-            val usedHeight = placed.sumOf { it.height } + (controls?.height ?: 0)
+            val editorHeight = editor?.height ?: 0
+            val compactHeight = maxOf(editorHeight, AndroidControlSize.target.roundToPx() + 2 * inset)
+            val rowHeight = controls?.height ?: (AndroidControlSize.target.roundToPx() + inset)
+            val contentHeight = lerp(compactHeight, editorHeight + rowHeight, progress)
+            val usedHeight = (suggestions?.height ?: 0) + (notices?.height ?: 0) + contentHeight
             val layoutHeight = usedHeight.coerceIn(constraints.minHeight, constraints.maxHeight)
             // トレイの上角から入力面の色がのぞかないよう、背景はトレイの下端から描く。
             val inputTop = suggestions?.height ?: 0
             val surface = surfaceSlot.single().measure(Constraints.fixed(constraints.maxWidth, layoutHeight - inputTop))
             layout(constraints.maxWidth, layoutHeight) {
                 surface.placeRelative(0, inputTop)
-                var y = 0
-                placed.forEach {
-                    it.placeRelative(0, y)
-                    y += it.height
+                suggestions?.placeRelative(0, 0)
+                notices?.placeRelative(0, inputTop)
+                val top = inputTop + (notices?.height ?: 0)
+                editor?.placeRelative(leading, top + lerp((compactHeight - editorHeight) / 2, 0, progress))
+                if (progress == 1f) controls?.placeRelative(0, layoutHeight - rowHeight)
+                else if (progress > .5f) controls?.placeRelativeWithLayer(0, layoutHeight - rowHeight) {
+                    alpha = 2f * progress - 1f
                 }
-                controls?.placeRelative(0, layoutHeight - controls.height)
+                if (attach != null) {
+                    val center = top + (compactHeight - attach.height) / 2
+                    attach.placeRelative(inset, lerp(center, layoutHeight - inset - attach.height, progress))
+                }
             }
         }
     }
@@ -553,15 +611,19 @@ internal fun ComposerToolGroup(
                     channel = channel) { onTool(InputTool.Attach) }
                 if (photos) ComposerButton(UiIcon.Photo, androidLabel("android.post.selectPhotos", "写真を選択"), colors,
                     channel = channel) { onTool(InputTool.Photos) }
+                @Composable fun EmojiAction() {
+                    ComposerButton(UiIcon.Emoji, androidLabel("reactions.tabEmoji", "絵文字"), colors, channel = channel) {
+                        if (value.composition != null) change(value.copy(composition = null))
+                        onTool(InputTool.Emoji)
+                    }
+                }
+                if (channel) EmojiAction()
                 ComposerButton(UiIcon.Format, androidLabel("composer.showFormatting", "書式設定を表示する"),
                     colors, Modifier.testTag("format-toggle"), channel = channel) {
                     setFormatting(true)
                     focus.requestFocus()
                 }
-                ComposerButton(UiIcon.Emoji, androidLabel("reactions.tabEmoji", "絵文字"), colors, channel = channel) {
-                    if (value.composition != null) change(value.copy(composition = null))
-                    onTool(InputTool.Emoji)
-                }
+                if (!channel) EmojiAction()
             }
         }
     }

@@ -204,9 +204,11 @@ class PredictiveBackTest {
                 if (it == AndroidUiAction.LoadOlderMessages) historyRequests++
             }, backGesture = gesture, backPreview = { parent }) { _, _ -> }
         }
+        ui.onNodeWithText("親の下書き").performClick()
         val exposedSend = ui.onNodeWithContentDescription("送信").fetchSemanticsNode().boundsInRoot.center
         ui.runOnIdle { navigation.thread = "root" }
         ui.onNodeWithText("# Team").assertIsDisplayed()
+        ui.onNodeWithText("返信の下書き").performClick()
         ui.runOnIdle {
             dispatcher.dispatchOnBackStarted(BackEventCompat(720f, 0f, 0f, BackEventCompat.EDGE_RIGHT))
             dispatcher.dispatchOnBackProgressed(BackEventCompat(500f, 0f, 0.6f, BackEventCompat.EDGE_RIGHT))
@@ -226,6 +228,7 @@ class PredictiveBackTest {
         } finally {
             ui.mainClock.autoAdvance = true
         }
+        ui.onNodeWithText("親の下書き").performClick()
         ui.onNodeWithContentDescription("送信").performClick()
         assertEquals(listOf<String?>(null), sent)
     }

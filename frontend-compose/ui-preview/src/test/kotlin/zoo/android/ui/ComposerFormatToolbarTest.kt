@@ -60,24 +60,43 @@ class ComposerFormatToolbarTest {
                 draft = InputState()
                 actions.clear()
             }
-            val buttons = listOf("ファイルを添付", "写真を選択", "書式設定を表示する", "絵文字", "送信").map {
+            val editor = ui.onNode(hasSetTextAction()).assertIsNotFocused()
+            val add = ui.onNodeWithContentDescription("ファイルを添付")
+            val plus = add.assertTouchWidthIsEqualTo(48.dp).assertTouchHeightIsEqualTo(48.dp)
+                .fetchSemanticsNode().touchBoundsInRoot
+            val collapsed = ui.onNodeWithTag("composer-surface").fetchSemanticsNode().boundsInRoot
+            check(plus.right <= editor.fetchSemanticsNode().touchBoundsInRoot.left)
+            ui.onNodeWithContentDescription("送信").assertDoesNotExist()
+            ui.onNodeWithContentDescription("写真を選択").assertDoesNotExist()
+            ui.onNodeWithTag("format-toggle").assertDoesNotExist()
+            ui.onNodeWithContentDescription("絵文字").assertDoesNotExist()
+            add.performTouchInput { click(Offset(right - 1f, centerY)) }
+            editor.assertIsNotFocused().performClick()
+            val buttons = listOf("ファイルを添付", "写真を選択", "絵文字", "書式設定を表示する", "送信").map {
                 ui.onNodeWithContentDescription(it).assertIsDisplayed().assertHasClickAction()
                     .assertTouchWidthIsEqualTo(48.dp).assertTouchHeightIsEqualTo(48.dp)
             }
             val send = buttons.last().assertIsNotEnabled()
             val initial = send.fetchSemanticsNode().boundsInRoot
-            val editor = ui.onNode(hasSetTextAction())
-            editor.performClick().performTextInput("準備できました")
+            val expanded = ui.onNodeWithTag("composer-surface").fetchSemanticsNode().boundsInRoot
+            val moved = add.fetchSemanticsNode().touchBoundsInRoot
+            check(expanded.height > collapsed.height && plus.left == moved.left)
+            check(editor.fetchSemanticsNode().boundsInRoot.bottom <= moved.top)
+            check(buttons.all { it.fetchSemanticsNode().touchBoundsInRoot.top == moved.top })
+            buttons.zipWithNext().forEach { (left, right) ->
+                check(left.fetchSemanticsNode().touchBoundsInRoot.right <= right.fetchSemanticsNode().touchBoundsInRoot.left)
+            }
+            editor.performTextInput("準備できました")
             buttons[0].performTouchInput { click(Offset(right - 1f, centerY)) }
             buttons[1].performTouchInput { click(Offset(left + 1f, centerY)) }
             editor.assertIsFocused().assertTextContains("準備できました")
-            buttons[3].assertIsEnabled().performClick()
-            buttons[2].performClick()
+            buttons[2].assertIsEnabled().performClick()
+            buttons[3].performClick()
             ui.onNodeWithTag("format-toolbar").assertIsDisplayed()
             assertEquals(initial, send.assertIsEnabled().fetchSemanticsNode().boundsInRoot)
             ui.onNodeWithTag("format-close").performClick()
             send.performClick()
-            ui.runOnIdle { assertEquals(listOf(InputTool.Attach, InputTool.Photos, InputTool.Emoji, InputTool.Send), actions) }
+            ui.runOnIdle { assertEquals(listOf(InputTool.Attach, InputTool.Attach, InputTool.Photos, InputTool.Emoji, InputTool.Send), actions) }
         }
     }
 

@@ -84,9 +84,9 @@ class ActivityPubComposerSampleTest {
         // 投稿返信の送信契約は本文のみ。会話と同じ操作列に、使えない添付操作を置かない。
         ui.onNodeWithContentDescription("ファイルを添付").assertDoesNotExist()
         ui.onNodeWithContentDescription("写真を選択").assertDoesNotExist()
+        val field = ui.onNode(hasSetTextAction()).performClick()
         ui.onNodeWithContentDescription("絵文字").assertIsEnabled()
         val send = ui.onNodeWithContentDescription("送信").assertIsNotEnabled()
-        val field = ui.onNode(hasSetTextAction())
         field.performTextInput("会場の準備ができました")
         send.assertIsEnabled().assertTouchWidthIsEqualTo(48.dp)
         field.assertTextContains("会場の準備ができました")
@@ -96,7 +96,7 @@ class ActivityPubComposerSampleTest {
 
     @Test
     @Config(qualifiers = "ja-rJP-w320dp-h700dp-xhdpi")
-    fun postAndReplyOfferTheSameToolsWhenAttachmentHandlingIsAvailable() {
+    fun postAndExpandedReplyOfferTheSameToolsWhenAttachmentHandlingIsAvailable() {
         val root = TimelineItem("one", "はる", "展示の準備", "10:00")
         val input = InputState("あした", postAttachmentsAvailable = true)
         val actions = mutableListOf<AndroidUiAction>()
@@ -109,9 +109,17 @@ class ActivityPubComposerSampleTest {
         }
         for (isReply in listOf(false, true)) {
             ui.runOnIdle { reply = isReply }
-            val tools = hasAnyAncestor(hasTestTag("post-tools"))
-            val buttons = listOf("ファイルを添付", "写真を選択", "書式設定を表示する", "絵文字").map {
-                ui.onNode(tools and hasContentDescription(it)).assertIsDisplayed()
+            if (isReply) {
+                ui.onNodeWithText("あした").assertIsDisplayed()
+                ui.onNodeWithContentDescription("送信").assertDoesNotExist()
+                ui.onNode(hasSetTextAction()).performClick()
+            }
+            val labels = if (isReply) listOf("ファイルを添付", "写真を選択", "絵文字", "書式設定を表示する")
+                else listOf("ファイルを添付", "写真を選択", "書式設定を表示する", "絵文字")
+            val buttons = labels.map {
+                val target = if (isReply) hasContentDescription(it)
+                    else hasAnyAncestor(hasTestTag("post-tools")) and hasContentDescription(it)
+                ui.onNode(target).assertIsDisplayed()
                     .assertTouchWidthIsEqualTo(48.dp).assertTouchHeightIsEqualTo(48.dp)
             }
             buttons.zipWithNext().forEach { (left, right) ->
@@ -125,10 +133,10 @@ class ActivityPubComposerSampleTest {
             ui.runOnIdle { actions.clear() }
             buttons[0].performClick()
             buttons[1].performClick()
-            buttons[2].performClick()
+            buttons[labels.indexOf("書式設定を表示する")].performClick()
             ui.onNodeWithTag("format-toolbar").assertIsDisplayed()
             ui.onNodeWithTag("format-close").performClick()
-            buttons[3].performClick()
+            buttons[labels.indexOf("絵文字")].performClick()
             ui.runOnIdle {
                 assertEquals(listOf(AndroidUiAction.UseInputTool(InputTool.Attach), AndroidUiAction.SystemPhotos,
                     AndroidUiAction.UseInputTool(InputTool.Emoji)),

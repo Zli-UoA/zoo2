@@ -1031,6 +1031,7 @@ private fun RenderAndroidScreen(
                 }
                 TimelineWithInput(listOf(screen.root) + screen.replies, screen.input, colors, dispatch,
                     noticeReads = screen.noticeReads.takeIf { foreground }, posts = true, hideComposer = screen.root.readOnlyPost,
+                    reducedMotion = interaction.reducedMotion,
                     composerHint = androidLabel("home.replyTo", "${screen.root.author}さんに返信", "name" to screen.root.author))
             }
             is AndroidScreen.EditEntry -> {
@@ -2535,7 +2536,7 @@ fun ColumnScope.TimelineWithInput(
                 onRetryFile = { dispatch(AndroidUiAction.RetryFile(it)) },
                 onRemoveFile = { dispatch(AndroidUiAction.RemoveFile(it)) },
                 onToggleFileSensitive = { dispatch(AndroidUiAction.ToggleFileSensitive(it)) },
-                channelComposer = channelComposer, composerHint = composerHint, postReply = posts)
+                channelComposer = channelComposer, composerHint = composerHint, postReply = posts, reducedMotion = reducedMotion)
     }) { children, constraints ->
         val editor = children[1].measure(
             constraints.copy(minHeight = 0, maxHeight = (constraints.maxHeight - headerOverlayHeight.roundToPx()).coerceAtLeast(0)),
