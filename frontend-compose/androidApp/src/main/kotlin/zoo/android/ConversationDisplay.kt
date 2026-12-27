@@ -75,17 +75,15 @@ internal data class ConversationRestore(
     val prepared: PreparedConversation? = null,
 )
 
-internal suspend fun AndroidPlatform.restoreConversation(
+private suspend fun AndroidPlatform.restoreConversation(
     channel: String, slot: ConversationSlot, mapper: ConversationRowMapper? = null,
 ): ConversationRestore {
     val saved = readConversation(channel, slot) ?: return ConversationRestore(null)
-    return withContext(Dispatchers.Default) {
-        if (slot is ConversationSlot.Focus || slot is ConversationSlot.Unread) {
-            ConversationRestore(saved, history = decodeDisplayHistory(saved.raw))
-        } else {
-            val rows = runCatching { decodeCachedMessagePage(saved.raw).first }.getOrDefault(emptyList())
-            ConversationRestore(saved, rows, prepared = mapper?.prepare(rows))
-        }
+    return if (slot is ConversationSlot.Focus || slot is ConversationSlot.Unread) {
+        ConversationRestore(saved, history = decodeDisplayHistory(saved.raw))
+    } else {
+        val rows = runCatching { decodeCachedMessagePage(saved.raw).first }.getOrDefault(emptyList())
+        ConversationRestore(saved, rows, prepared = mapper?.prepare(rows))
     }
 }
 
@@ -99,12 +97,20 @@ internal fun conversationRestore(
         if (!visible || channel == null || table == null || slot == null) {
             return@LaunchedEffect
         }
-        platform.observeConversationWindow(channel, slot, protect || slot !is ConversationSlot.Unread) {
-            if (result == null) {
+        // 保存窓の保護と読み出しの間、読み出しと行の変換の間で、描画中のメインを待たない。
+        val needsRestore = result == null
+        val revision = platform.conversationRevision(channel)
+        withContext(Dispatchers.Default) {
+            platform.observeConversationWindow(channel, slot, protect || slot !is ConversationSlot.Unread) {
+                if (!needsRestore) return@observeConversationWindow
                 val restored = platform.restoreConversation(channel, slot, mapper)
-                result = restored
-                if (previews != null && restored.prepared != null) {
-                    for (url in restored.prepared.initialLinks(restored.rows, slot, restored.saved?.viewport)) {
+                val links = if (previews == null) emptyList() else
+                    restored.prepared?.initialLinks(restored.rows, slot, restored.saved?.viewport).orEmpty()
+                withContext(Dispatchers.Main.immediate) publish@ {
+                    // 変換中に閲覧権限が失われた窓は本文にもカードにも使わない。
+                    if (platform.conversationRevision(channel) != revision) return@publish
+                    result = restored
+                    if (previews != null) for (url in links) {
                         previews.saved(previews.summalyEndpoint.value, url)
                     }
                 }

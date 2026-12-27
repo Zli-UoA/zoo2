@@ -608,15 +608,17 @@ internal class AndroidPlatform(
         runCatching { cache.db.transaction { generation(id) } }.getOrNull() ?: -1L
     }
 
+    internal fun conversationRevision(channel: String): Long = displayReadRevisions[channel] ?: 0L
+
     suspend fun readConversation(channel: String, slot: ConversationSlot): SavedConversation? {
-        val revision = displayReadRevisions[channel] ?: 0L
+        val revision = conversationRevision(channel)
         return conversationReads.read(ConversationReadKey(channel, slot, revision)) {
             when (slot) {
                 ConversationSlot.Main, is ConversationSlot.Replies -> cache.readBaseConversation(channel, slot)
                 is ConversationSlot.Focus -> cache.readFocusedConversation(channel, slot)
                 else -> cache.readConversation(channel, slot)
             }
-        }?.takeIf { (displayReadRevisions[channel] ?: 0L) == revision }
+        }?.takeIf { conversationRevision(channel) == revision }
     }
 
     suspend fun writeConversation(
