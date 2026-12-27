@@ -71,12 +71,13 @@ private val timelines = listOf("home" to "ホーム", "local" to "ローカル",
 
 @Composable
 internal fun HomeControls(
-    timeline: String?, openZap: (() -> Unit)?, colors: AndroidColors, dispatch: (AndroidUiAction) -> Unit,
+    timeline: String?, openZap: (() -> Unit)?, colors: AndroidColors,
+    onSelect: (String) -> Unit, dispatch: (AndroidUiAction) -> Unit,
 ) {
     TopPageControls(timelines.indexOfFirst { it.first == timeline }, colors, tabs = {
         timelines.forEach { (id, title) ->
             TopPageTab(androidLabel("home.timelineLabels.$id", title), id == timeline, colors) {
-                dispatch(AndroidUiAction.SelectTimeline(id))
+                onSelect(id)
             }
         }
     }) {

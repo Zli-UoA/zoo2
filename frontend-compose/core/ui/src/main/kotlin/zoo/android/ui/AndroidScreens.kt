@@ -1406,7 +1406,7 @@ fun HomePage(
     }
     val drawScope = rememberCoroutineScope()
     CollapsingHeader(forceVisible = screen.posts.isEmpty(), sharedState = headerState, header = {
-        HomeControls(screen.timeline, screen.openZap, colors, dispatch)
+        HomeControls(screen.timeline, screen.openZap, colors, selectTimeline, dispatch)
     }) { headerHeight, headerVisible ->
         val density = LocalDensity.current
         val visibleHeaderHeight = if (headerVisible) headerHeight else 0.dp
