@@ -368,7 +368,7 @@ data class PageState(
 
 /**
  * 1 回の反映を終えた時点の会話。確定行に楽観更新を混ぜず、表示する行とページの端を同時に渡す。
- * 同期世代内の変更も revision で識別する。変更のない行や範囲はコピーしない。
+ * revision は行と表示範囲の版。ページの通信中フラグだけが変わるときは、本文を変換し直さない。
  */
 class MessageBatch internal constructor(
     val generation: Int,
@@ -644,7 +644,7 @@ class SyncedTable(
     val messageBatch = batches.asStateFlow()
 
     /** セッション上で同期、取り直し、楽観更新を確定した箇所からだけ呼ぶ。 */
-    private fun publishMessages() {
+    private fun publishMessages(loadingOnly: Boolean = false) {
         if (!onDemand) return
         val previous = batches.value
         val confirmed = serverRows.value
@@ -653,7 +653,9 @@ class SyncedTable(
         if (!rowsChanged && previous.pages === pages.value && previous.cachedMainPage === cachedPage.value &&
             previous.generation == generation.value) return
         val displayed = if (rowsChanged) mergePending(confirmed, pending) else previous.rows
-        batches.value = MessageBatch(generation.value, previous.revision + 1, confirmed, displayed,
+        val revision = if (loadingOnly && !rowsChanged && previous.cachedMainPage === cachedPage.value &&
+            previous.generation == generation.value) previous.revision else previous.revision + 1
+        batches.value = MessageBatch(generation.value, revision, confirmed, displayed,
             pages.value, cachedPage.value, pending)
         visibleRows.value = displayed
     }
@@ -827,7 +829,7 @@ class SyncedTable(
         if (current.loading || (current.loaded && !current.hasOlder)) return false
         if (requested.value.none { it.scope == scope }) requested.update { it + Requested(scope, null) }
         pages.update { it + (scope to current.copy(loading = true)) }
-        publishMessages()
+        publishMessages(loadingOnly = true)
         val epoch = refetchEpoch
         val firstReplies = (scope as? PageScope.Replies)?.rootId?.takeUnless { current.loaded }
         if (firstReplies != null) liveRepliesAfterEmpty.update { it + (firstReplies to EmptyReplyPage()) }
@@ -879,12 +881,12 @@ class SyncedTable(
             return true
         } catch (e: CancellationException) {
             if (epoch == refetchEpoch) pages.update { it + (scope to current) }
-            publishMessages()
+            publishMessages(loadingOnly = true)
             throw e
         } catch (_: Exception) {
             if (epoch == refetchEpoch) {
                 pages.update { it + (scope to current) }
-                publishMessages()
+                publishMessages(loadingOnly = true)
                 if (scope == PageScope.Main && !current.loaded) initialPageFailure.value = true
             }
             return false

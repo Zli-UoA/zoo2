@@ -70,6 +70,7 @@ internal class BoundConversation(
     val store: ConversationStore<ConversationSnapshot>,
     val view: ConversationState<ConversationSnapshot>,
     val parent: ConversationSnapshot?,
+    val currentWindow: Boolean,
 )
 
 @Composable
@@ -94,8 +95,8 @@ internal fun bindConversation(
     val view by store.state.collectChannelState()
     val key = target.threadId?.let { "${target.channelId}:$it" } ?: target.channelId
     val outgoing by remember(state, key) { derivedStateOf(structuralEqualityPolicy()) { state.outgoingFor(key) } }
-    val input = remember(store, batch, window, appearance, read, outgoing, writable, failed) {
-        val known = target.threadId?.let { snapshot?.item(it) } != null || view.body?.hasThreadRoot == true
+    val input = remember(store, batch.revision, window, appearance, read, outgoing, writable, failed) {
+        val known = view.body?.hasThreadRoot ?: (target.threadId?.let { snapshot?.item(it) } != null)
         PrepareConversation(batch, window, appearance, read, outgoing.takeUnless { window.unreadOpen && window.thread == null }.orEmpty(),
             snapshot?.prepared, writable, known, failed)
     }
@@ -115,5 +116,5 @@ internal fun bindConversation(
         if (!visible || body == null || appearance.encrypted) return@LaunchedEffect
         for (url in body.initialLinks) session.previews.saved(session.previews.summalyEndpoint.value, url)
     }
-    return BoundConversation(store, view, snapshot)
+    return BoundConversation(store, view, snapshot, body != null && body.window === window && body.appearance === appearance)
 }

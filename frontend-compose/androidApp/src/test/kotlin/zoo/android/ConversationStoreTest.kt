@@ -32,6 +32,7 @@ class ConversationStoreTest {
 
     private class Input(
         override val revision: Long, override val writable: Boolean = true,
+        override val positionReady: Boolean = true, override val knownRoot: Boolean = false,
         val prepare: suspend () -> Body,
     ) : ConversationInput<Body> {
         override val generation = 1
@@ -61,6 +62,23 @@ class ConversationStoreTest {
         store.dispatch(ConversationIntent.Send)
         assertFalse(store.state.value.canSend)
         assertTrue(sent.isEmpty())
+    }
+
+    @Test fun aKnownThreadCanSendDuringRestoreWithoutPublishingAnEmptyListOrReplayingTheSend() = runTest {
+        val store = ConversationStore<Body>(backgroundScope, target, actions, StandardTestDispatcher(testScheduler))
+        store.update(Input(1, positionReady = false, knownRoot = true) { Body("") })
+        runCurrent()
+        assertEquals(BodyStatus.Loading, store.state.value.status)
+        assertNull(store.state.value.body)
+        store.dispatch(ConversationIntent.Send)
+        store.update(Input(1, knownRoot = true) { Body("saved") })
+        runCurrent()
+        assertEquals("saved", store.state.value.body?.message)
+        store.update(Input(2, writable = false, knownRoot = true) { Body("saved") })
+        store.dispatch(ConversationIntent.Send)
+        runCurrent()
+        assertEquals(listOf(target), sent)
+        assertFalse(store.state.value.canSend)
     }
 
     @Test fun independentVisitsDoNotReplaySendOrRestoreARevokedWindow() = runTest {

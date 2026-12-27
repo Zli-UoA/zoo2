@@ -2043,6 +2043,7 @@ class RepositoryTest {
     @Test
     fun onDemandOlderPageContinuesFromTheOldestRowAndStopsWhenItIsNotFull() = runTest {
         val platform = FakePlatform()
+        val releaseOlder = CompletableDeferred<Unit>()
         val subsets = mutableListOf<Map<String, String>>()
         val http =
             HttpClient(
@@ -2052,7 +2053,10 @@ class RepositoryTest {
                         p["subset__where"] != null -> {
                             subsets += p.entries().associate { it.key to it.value.first() }
                             // サーバーの並び（created_at DESC, id DESC）で返す。最古の行は最後の m100。
-                            val rows = if (subsets.size == 1) (100 until 150).reversed().map(::message) else listOf(message(1))
+                            val rows = if (subsets.size == 1) (100 until 150).reversed().map(::message) else {
+                                releaseOlder.await()
+                                listOf(message(1))
+                            }
                             respond(snapshot(rows), headers = protocolHeaders())
                         }
                         p["offset"] == "now" ->
@@ -2069,7 +2073,13 @@ class RepositoryTest {
             assertTrue(first.hasOlder)
             // 最古の行は、先頭の行（m149）ではなく、最後の行 m100。
             assertEquals("2026-11-01T00:01:40Z" to "m100", first.oldest)
-            assertTrue(table.loadOlder(PageScope.Main))
+            val displayed = table.messageBatch.value
+            val older = async { table.loadOlder(PageScope.Main) }
+            val loading = table.messageBatch.first { it.pages[PageScope.Main]?.loading == true }
+            assertEquals(displayed.revision, loading.revision)
+            releaseOlder.complete(Unit)
+            assertTrue(older.await())
+            assertTrue(table.messageBatch.value.revision > displayed.revision)
             val second = subsets[1]
             assertTrue(second.getValue("subset__where").contains("created_at < \$1 OR (created_at = \$1 AND id < \$2)"))
             val bound = Json.parseToJsonElement(second.getValue("subset__params")).jsonObject

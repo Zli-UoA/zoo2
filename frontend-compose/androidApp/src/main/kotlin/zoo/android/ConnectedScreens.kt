@@ -537,8 +537,8 @@ internal fun ConnectedScreens(
         }
         root?.let(state::withOperationStatus)
     }
-    val currentDisplay = body != null && body.batch === batch && body.window.history === viewingHistory &&
-        body.window.savedBase == showSavedBase && body.window.fromDisk == historyFromDisk
+    val currentDisplay = conversation?.currentWindow == true && body?.batch?.revision == batch?.revision
+    val sendEnabled = canPost && conversation?.view?.canSend == true
     LaunchedEffect(unreadWindow, viewingUnreadWindow) {
         if (viewingUnreadWindow && unreadWindow == null) unreadVisit.id = null
     }
@@ -975,7 +975,7 @@ internal fun ConnectedScreens(
         return
     }
     // スレッドは既定で通常入力欄を出し、返信送信で自動参加・アーカイブ自動再Openを行う（親が削除済み・投稿権限なし/管理者のみ投稿の非管理者は不可）。
-    val canReplyInThread = threadCanReopen
+    val canReplyInThread = sendEnabled && threadRoot != null
     // チャンネル一覧は、チャンネル・メンバー・未読・ピン・スレッドが変わったときだけ作り直す（下書きの入力では作り直さない）。
     val notifications = key(session) { session.repo.notifications.rows.collectAsState() }
     // 通知の更新でほかの画面を再描画せず、一覧を表示するときだけ件数を集計する。
@@ -1008,7 +1008,7 @@ internal fun ConnectedScreens(
         )
     }
     val (syncedJoinedIds, candidates, postCandidates) = rememberComposerMembers(session, channelId, state)
-    fun conversationInput() = if (viewingUnreadWindow) InputState() else state.input(channelId.orEmpty(), canPost,
+    fun conversationInput() = if (viewingUnreadWindow) InputState() else state.input(channelId.orEmpty(), sendEnabled,
         candidates, sensitiveChannel = channel?.flag("is_nsfw") == true, notices = conversationNotices,
         typing = typingLine.takeIf { currentThread == null })
     fun threadInput() = state.input("$channelId:$currentThread", canReplyInThread, candidates,
@@ -1377,14 +1377,16 @@ internal fun ConnectedScreens(
         }
     }
     // 全画面の PDF・HTML が会話を覆っている間は、見ていない新着を既読にしない（閉じたら、その時点の表示位置から報告し直す）。
-    val readEnabled = currentDisplay && screen is AndroidScreen.Conversation && !showSavedBase && !viewingUnreadWindow && member && env.online &&
+    // 新着の変換中に進行中の既読送信を取り消さない。次の候補は確定した表示の版と照合する。
+    val readEnabled = conversation?.currentWindow == true && screen is AndroidScreen.Conversation &&
+        !showSavedBase && !viewingUnreadWindow && member && joined && env.online &&
         env.visible && env.focused && !documentCovering && !zapCovering && readPositionsVerified && currentReadPosition != null && mainPageReady &&
         (historyReadContinuous || viewingHistory == null && unreadPositioned &&
             !unreadPositionPending && !unreadHistoryOutsideWindow)
     LaunchedEffect(session, channelId, messageTable, store, readEnabled) {
         if (!readEnabled || channelId == null || messageTable == null || store == null) return@LaunchedEffect
         store.state.combine(messageTable.messageBatch) { view, latest ->
-            val snapshot = view.body?.takeIf { it.batch === latest } ?: return@combine null
+            val snapshot = view.body?.takeIf { it.batch.revision == latest.revision } ?: return@combine null
             val id = view.readThrough ?: return@combine null
             snapshot.confirmedTime(id)?.let { id to it }
         }.distinctUntilChanged()
@@ -1392,7 +1394,8 @@ internal fun ConnectedScreens(
                 val (id, timestamp) = cursor ?: return@collect
                 try {
                     session.markChannelRead(channelId, id, timestamp, onReadStart = freezeVisitRead) {
-                        navigation.visible && navigation.channelId == channelId && navigation.thread == null
+                        navigation.visible && navigation.channelId == channelId && navigation.thread == null &&
+                            store.state.value.readThrough == id && channelId !in session.repo.channelsWithoutAccess.value
                     }
                 } catch (e: CancellationException) {
                     throw e
