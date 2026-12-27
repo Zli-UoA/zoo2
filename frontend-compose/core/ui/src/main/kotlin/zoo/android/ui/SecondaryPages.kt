@@ -627,7 +627,7 @@ private fun PostChannelSelector(
                 .imePadding().padding(horizontal = PostComposerDesign.inset).testTag("post-channel-sheet")) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(label, Modifier.weight(1f), fontSize = 17.sp, fontWeight = AndroidWeights.emphasis)
-                    MaterialIconAction(UiIcon.Close, androidLabel("android.common.close", "閉じる"), colors.foreground,
+                    MaterialIconAction(UiIcon.Close, androidLabel("common.close", "閉じる"), colors.foreground,
                         { onExpandedChange(false) }, modifier = Modifier.focusRequester(closeFocus))
                 }
                 SearchInput(query, { query = it }, androidLabel("globalSearch.filters.searchChannels", "チャンネル名で探す"),
