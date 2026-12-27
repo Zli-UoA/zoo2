@@ -118,8 +118,17 @@ fun rememberTimelineImage(media: TimelineMedia?, revealed: Boolean = true): Imag
         var needsAccessReload by remember { mutableStateOf(denied) }
         LaunchedEffect(rowVisible, online) {
             if (media == null) return@LaunchedEffect
+            val attachmentId = media.attachmentId
+            val recheckAccess = rowVisible && online && attachmentId?.let(isDenied) == true
+            if (recheckAccess) {
+                needsAccessReload = true
+                bitmap = null
+                // 権限の確認で拒否状態が解除されても、進行中の画像取得は続ける。
+                val loaded = load(media)
+                bitmap = loaded?.takeUnless { isDenied(attachmentId) }
+            }
             var first = true
-            snapshotFlow { media.attachmentId?.let(isDenied) == true }.collectLatest { blocked ->
+            snapshotFlow { attachmentId?.let(isDenied) == true }.collectLatest { blocked ->
                 val opening = first
                 first = false
                 if (blocked) {
@@ -128,6 +137,7 @@ fun rememberTimelineImage(media: TimelineMedia?, revealed: Boolean = true): Imag
                     return@collectLatest
                 }
                 if (!rowVisible) return@collectLatest
+                if (opening && recheckAccess) return@collectLatest
                 if (opening && bitmap != null && media.attachmentId == null) return@collectLatest
 
                 val prefetching = !isRevealed.value
