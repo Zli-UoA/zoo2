@@ -91,9 +91,17 @@ internal class StartupChannels(context: Context, account: ShareAccount) {
     val saved = cache.channels()
     // The shared startup snapshot is built off the main thread before publication. Its first
     // frame must already have folders, thread counts and readable titles, even without an inbox.
-    val rowsById = saved.channels.associateBy { it.text("id") }
     val initialLanguage = appLocale(context)
-    val initialIndex = StartupIndex(saved.sections(account, initialLanguage, translate = context.localeText(initialLanguage)))
+    private val initialLabels = context.localeText(initialLanguage)
+    val rowsById by lazy { saved.channels.associateBy { it.text("id") } }
+    val initialIndex by lazy { StartupIndex(saved.sections(account, initialLanguage, translate = initialLabels)) }
+
+    suspend fun prepareDisplay() {
+        withContext(startupDisplayDispatcher) {
+            rowsById
+            initialIndex
+        }
+    }
 
     /** サーバー確認済みの行とは区別したまま、最初の Shape の表示にも同じ一覧を渡す。 */
     fun repository(config: Config, platform: Platform, http: HttpClient, scope: CoroutineScope): Repository {
@@ -260,7 +268,7 @@ internal class AndroidChannelCache(private val context: Context, private val acc
 
     suspend fun conversation(
         channel: Row, title: String, users: Map<String, Row>, locale: String,
-        scope: CoroutineScope? = null, translate: (String) -> String,
+        scope: CoroutineScope? = null, snapshot: CachedChannelList? = null, translate: (String) -> String,
     ): AndroidScreen.Conversation {
         val id = channel.text("id")
         val saved = withContext(Dispatchers.IO) { cache.readBaseConversation(id, ConversationSlot.Main) }
@@ -271,7 +279,8 @@ internal class AndroidChannelCache(private val context: Context, private val acc
         val date = androidTimestampFormatter("yyyy/MM/dd", locale)
         val encrypted = withContext(Dispatchers.IO) { isEncrypted(channel) }
         val withBoundary = conversationEntries(rows, users, locale, translate, encrypted, date)
-        val position = withContext(Dispatchers.IO) { readPositions()?.get(id) }
+        val positions = if (snapshot != null) snapshot.readPositions else withContext(Dispatchers.IO) { readPositions() }
+        val position = positions?.get(id)
         val firstUnread = firstUnreadRow(rows.asSequence(), position, account.userId)
         val unreadId = firstUnread.takeUnless {
             unreadHistoryOutsideWindow(feed?.second, position?.copy(hasUnread = position.hasUnread || firstUnread != null))
@@ -290,7 +299,8 @@ internal class AndroidChannelCache(private val context: Context, private val acc
 
     suspend fun openConversation(
         channel: Row, title: String, users: Map<String, Row>, locale: String,
-        threadId: String?, focusedMessage: String?, linkedThreadId: String?, viewportScope: CoroutineScope, translate: (String) -> String,
+        threadId: String?, focusedMessage: String?, linkedThreadId: String?, viewportScope: CoroutineScope,
+        snapshot: CachedChannelList? = null, translate: (String) -> String,
     ): AndroidScreen? {
         if (threadId != null && focusedMessage == threadId) {
             val cachedThread = thread(channel, threadId, title, users, locale, viewportScope, translate)
@@ -304,7 +314,7 @@ internal class AndroidChannelCache(private val context: Context, private val acc
             return focusedConversation(channel, focusedMessage, title, users, locale, viewportScope, translate)
         }
         return if (threadId != null) thread(channel, threadId, title, users, locale, viewportScope, translate)
-        else conversation(channel, title, users, locale, viewportScope, translate)
+        else conversation(channel, title, users, locale, viewportScope, snapshot, translate)
     }
 
     suspend fun focusedConversation(

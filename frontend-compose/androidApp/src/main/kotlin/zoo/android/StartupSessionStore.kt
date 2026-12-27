@@ -37,7 +37,7 @@ internal sealed interface StartupSessionIntent {
 
 internal interface StartupSessions<C : Any, R : Any> {
     /** The session owns the exchange. This window owns only its wait and the cache reads. */
-    suspend fun restore(publish: (C) -> Unit): R?
+    suspend fun restore(previous: C?, publish: (C) -> Unit): R?
     fun failure(cause: Exception?): StartupFailure
     suspend fun waitForRetry(failure: StartupFailure, delayedRetryUsed: Boolean, retry: (Boolean) -> Unit)
     suspend fun ended(running: R): String
@@ -100,7 +100,7 @@ internal class StartupSessionStore<C : Any, R : Any>(
 
     private suspend fun restore(request: Long) {
         try {
-            val running = sessions.restore { value ->
+            val running = sessions.restore(state.value.cache) { value ->
                 if (sessions.validCache(value, null)) machine.dispatch(Event.Cached(request, value))
             }
             currentCoroutineContext().ensureActive()
@@ -120,7 +120,10 @@ internal class StartupSessionStore<C : Any, R : Any>(
         val before = state.value
         if (before.phase != StartupPhase.Waiting || !before.visible) throw CancellationException()
         machine.dispatch(Event.Login)
-        val request = state.value.request
+        val accepted = state.value
+        if (accepted.phase != StartupPhase.SigningIn || accepted.request != before.request + 1)
+            throw CancellationException()
+        val request = accepted.request
         try {
             val running = open()
             currentCoroutineContext().ensureActive()

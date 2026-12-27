@@ -42,7 +42,8 @@ internal data class StartupPageState(
 ) {
     /** Never carry a different visit's body through the first composition of a destination. */
     fun forDisplay(next: StartupDestination, shown: Boolean, source: StartupHomeSource?): StartupPageState {
-        val keepDetail = next == destination && (next.post == null || home === source)
+        val keepDetail = next == destination && (next.post == null || home === source) &&
+            (next.channel == null || visible && shown)
         return copy(destination = next, visible = shown, home = source,
             timeline = timeline?.takeIf { it.source === source }, detail = detail.takeIf { keepDetail })
     }

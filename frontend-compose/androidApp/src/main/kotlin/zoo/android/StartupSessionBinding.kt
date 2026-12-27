@@ -50,7 +50,9 @@ internal class StartupSessionBinding(
         return !actual.ended.isCompleted && cache.account == ShareAccount(config.apiBaseUrl, config.userId)
     }
 
-    override suspend fun restore(publish: (StartupSnapshot) -> Unit): RunningSession? {
+    override suspend fun restore(
+        previous: StartupSnapshot?, publish: (StartupSnapshot) -> Unit,
+    ): RunningSession? {
         attempt = null
         try {
             // Hiding the Activity only detaches the waiter. A single-use token may still be rotating.
@@ -61,11 +63,18 @@ internal class StartupSessionBinding(
             attempt = progress
             val channels = progress.channels.await()
             if (channels != null && sessions.acceptsStartupCache(progress)) {
+                channels.prepareDisplay()
                 val account = channels.folders.account
+                if (!sessions.acceptsStartupCache(progress)) return result.await()
                 val images = sessions.imagesFor(account)
-                publish(StartupSnapshot(progress, channels, images))
-                val home = withContext(Dispatchers.IO) { readSavedHomeDisplay(activity, account) }
-                if (!result.isCancelled || sessions.canRestore) publish(StartupSnapshot(progress, channels, images, home))
+                // A network retry can reuse the same channel snapshot. Keep its rendered home and scroll.
+                val existing = previous?.takeIf { it.channels === channels && validCache(it, null) }?.home
+                publish(StartupSnapshot(progress, channels, images, existing))
+                if (existing == null) {
+                    val home = withContext(Dispatchers.IO) { readSavedHomeDisplay(activity, account) }
+                    if (!result.isCancelled || sessions.canRestore)
+                        publish(StartupSnapshot(progress, channels, images, home))
+                }
             }
             return result.await()
         } finally {

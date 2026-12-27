@@ -2,8 +2,10 @@ package zoo.android
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
@@ -13,13 +15,15 @@ import kotlinx.coroutines.yield
 class StartupSessionStoreTest {
     private class Source : StartupSessions<String, String> {
         val reads = mutableListOf<(String) -> Unit>()
+        val previousCaches = mutableListOf<String?>()
         val results = mutableListOf<CompletableDeferred<String?>>()
         val end = CompletableDeferred<String>()
         var owner = "first"
         var connected = mutableListOf<String>()
         var retry: ((Boolean) -> Unit)? = null
 
-        override suspend fun restore(publish: (String) -> Unit): String? {
+        override suspend fun restore(previous: String?, publish: (String) -> Unit): String? {
+            previousCaches += previous
             reads += publish
             val result = CompletableDeferred<String?>()
             results += result
@@ -59,6 +63,7 @@ class StartupSessionStoreTest {
         retry(false)
         yield()
         assertEquals(3, source.reads.size)
+        assertEquals("first", source.previousCaches.last())
         source.owner = "second"
         source.results.last().complete("second")
         yield()
@@ -95,5 +100,16 @@ class StartupSessionStoreTest {
         assertEquals(1, source.reads.size)
         assertEquals(StartupPhase.Connected, store.state.value.phase)
         store.close()
+    }
+
+    @Test fun aClosedWindowCannotLaunchAnOldSignInCallback() = runTest {
+        val source = Source()
+        val store = StartupSessionStore(backgroundScope, source)
+        store.dispatch(StartupSessionIntent.Visibility(true))
+        yield()
+        source.results.single().complete(null)
+        yield()
+        store.close()
+        assertFailsWith<CancellationException> { store.login { error("Closed window launched authorization") } }
     }
 }
