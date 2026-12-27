@@ -585,8 +585,8 @@ internal class AndroidPlatform(
     }
 
     suspend fun writeConversation(
-        channel: String, slot: ConversationSlot, generation: Long, raw: String?, position: ConversationViewport?,
-    ) = withContext(Dispatchers.IO) { cache.writeConversation(channel, slot, generation, raw, position) }
+        channel: String, slot: ConversationSlot, generation: Long, raw: String?, position: ConversationViewport?, live: Boolean = false,
+    ) = withContext(Dispatchers.IO) { cache.writeConversation(channel, slot, generation, raw, position, live) }
 
     suspend fun discardSavedMessage(channel: String, id: String, generation: Long) =
         withContext(Dispatchers.IO) { cache.discardMessage(channel, id, generation) }

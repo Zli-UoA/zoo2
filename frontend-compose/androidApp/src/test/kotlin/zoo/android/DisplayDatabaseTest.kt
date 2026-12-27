@@ -137,6 +137,28 @@ class DisplayDatabaseTest {
         assertEquals(listOf("next"), decodeCachedMessagePage(assertNotNull(reopened.readBaseConversation("c", slot)).raw).first.map { it.text("id") })
     }
 
+    @Test fun positionOnlyReturnToLiveReopensAtLatest() {
+        val cache = DisplayCache(context, user)
+        cache.write(rooms, """[{"id":"c","channel_name":"general","is_dm":false,"encrypted":false}]""")
+        val epoch = cache.db.transaction { generation("c") }!!
+        val main = ConversationSlot.Main
+        val oldPosition = ConversationViewport("m", 12, false)
+        val latest = """{"rows":[{"channel_id":"c","id":"latest"}]}"""
+        val tail = ConversationViewport(null, 0, true)
+        cache.writeConversation("c", ConversationSlot.Resume(null), epoch, raw, oldPosition)
+        cache.writeConversation("c", main, epoch, latest, null)
+        assertFalse(cache.writeConversation("c", main, epoch, null, oldPosition, live = true))
+        assertTrue(cache.writeConversation("c", main, epoch, null, tail))
+        assertEquals(oldPosition, cache.readBaseConversation("c", main)?.viewport)
+
+        assertTrue(cache.writeConversation("c", main, epoch, null, tail, live = true))
+        cache.db.close(erase = false)
+        val saved = assertNotNull(DisplayCache(context, user).readBaseConversation("c", main))
+        assertEquals(main, saved.slot)
+        assertEquals(tail, saved.viewport)
+        assertEquals(listOf("latest"), decodeCachedMessagePage(saved.raw).first.map { it.text("id") })
+    }
+
     @Test fun replyFocusWithItsParentAtTheTopReplacesDeletedReplies() {
         val cache = DisplayCache(context, user)
         cache.write(rooms, """[{"id":"c","channel_name":"general","is_dm":false,"encrypted":false}]""")

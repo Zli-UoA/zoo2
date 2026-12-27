@@ -371,15 +371,24 @@ internal class DisplayCache(context: Context, private val account: ShareAccount)
 
     fun writeConversation(
         channel: String, slot: ConversationSlot, expected: Long, raw: String?,
-        position: ConversationViewport?,
+        position: ConversationViewport?, live: Boolean = false,
     ): Boolean {
         val key = conversationKey(channel, slot)
         return runCatching {
             db.transaction {
                 if (blocked(channel) || generation(channel) != expected) return@transaction false
-                if (raw == null) return@transaction position?.let {
-                    saveViewport(key, it, clearMissing = slot is ConversationSlot.Focus || slot is ConversationSlot.Replies)
-                } == true
+                val resume = when (slot) {
+                    ConversationSlot.Main -> ConversationSlot.Resume(null)
+                    is ConversationSlot.Replies -> ConversationSlot.Resume(slot.root)
+                    else -> null
+                }
+                if (raw == null) {
+                    val savedPosition = position?.let {
+                        saveViewport(key, it, clearMissing = slot is ConversationSlot.Focus || slot is ConversationSlot.Replies)
+                    }
+                    if (live && savedPosition == true && resume != null) delete(conversationKey(channel, resume))
+                    return@transaction savedPosition != null
+                }
                 val candidate = position ?: viewport(key)
                 val window = conversationWindow(channel, slot, key, raw, key in viewing, candidate)
                 if (window == null || blockedTargets(window.targets).isNotEmpty()) {
@@ -388,10 +397,7 @@ internal class DisplayCache(context: Context, private val account: ShareAccount)
                 }
                 put(window)
                 // A position confirmed in the live range supersedes its resume window.
-                if (position != null && (window.anchor != null || window.followTail) &&
-                    (slot is ConversationSlot.Replies || slot == ConversationSlot.Main)
-                ) {
-                    val resume = ConversationSlot.Resume((slot as? ConversationSlot.Replies)?.root)
+                if (position != null && (window.anchor != null || window.followTail) && resume != null) {
                     delete(conversationKey(channel, resume))
                 }
                 true

@@ -209,14 +209,16 @@ internal class DisplayDatabase private constructor(
             }
         }
 
-        fun saveViewport(id: String, position: ConversationViewport, clearMissing: Boolean = false): Boolean {
+        // Null means no write, false means the missing anchor was cleared.
+        fun saveViewport(id: String, position: ConversationViewport, clearMissing: Boolean = false): Boolean? {
             val found = position.followTail || position.messageId?.let {
                 scalar("SELECT 1 FROM window_members WHERE entity_id=? AND window_id=?", it, id) != null
             } == true
-            if (!found && !clearMissing) return false
-            return update("UPDATE windows SET anchor_id=?, anchor_px=?, follow_tail=? WHERE id=?",
+            if (!found && !clearMissing) return null
+            val updated = update("UPDATE windows SET anchor_id=?, anchor_px=?, follow_tail=? WHERE id=?",
                 arrayOf<Any?>(position.messageId.takeIf { found }, if (found) position.offset else 0,
                     found && position.followTail, id)) > 0
+            return if (updated) found else null
         }
 
         fun read(id: String): String? {

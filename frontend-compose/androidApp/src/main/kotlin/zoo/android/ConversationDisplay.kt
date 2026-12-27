@@ -153,7 +153,7 @@ internal fun persistConversationViewport(
         }
         val changedBody = body?.takeUnless { it == lastBody[slot] }
         if (changedBody != null || viewport != null) {
-            val saved = platform.writeConversation(channelId, slot, epoch, changedBody, position)
+            val saved = platform.writeConversation(channelId, slot, epoch, changedBody, position, live = body != null)
             if (saved && changedBody != null) {
                 lastBody[slot] = changedBody
                 if (slot is ConversationSlot.Resume) lastBody.remove(positionSlot)
