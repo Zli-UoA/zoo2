@@ -5,6 +5,9 @@ import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.test.*
@@ -53,6 +56,34 @@ class TimelineMediaLayoutTest {
             1f,
         )
         assertEquals(before, following.getUnclippedBoundsInRoot())
+    }
+
+    @Test
+    fun existingReactionUsesTheUpdatedMessageAndRespectsPendingChanges() {
+        val mine = TimelineReaction("⭐", "⭐", "1", selected = true)
+        val saved = TimelineItem("message", "はる", "予定", "10:00", canReact = true, reactions = listOf(mine))
+        val updated = saved.copy(reactions = listOf(mine, TimelineReaction("👏", "👏", "1", selected = false)))
+        var entry by mutableStateOf(saved)
+        val actions = mutableListOf<AndroidUiAction>()
+        val colors = AndroidColors(false)
+        ui.setContent {
+            val dispatch: (AndroidUiAction) -> Unit = if (entry == saved) {
+                { error("更新前の操作先が残っています") }
+            } else {
+                { actions.add(it) }
+            }
+            Column { TimelineWithInput(listOf(entry), InputState(), colors, dispatch) }
+        }
+        val star = ui.onNodeWithText("⭐")
+        star.assertIsSelected()
+        ui.runOnIdle { entry = updated }
+        ui.onNodeWithText("👏").assertIsDisplayed()
+        star.performClick()
+        ui.runOnIdle {
+            assertEquals(listOf(AndroidUiAction.ActOnEntry(updated, EntryOperation.React, mine.value, removeReaction = true)), actions)
+            entry = updated.copy(operationStatus = mapOf(EntryOperation.React to EntryOperationStatus.Sending))
+        }
+        star.assertIsNotEnabled()
     }
 
     @Test

@@ -540,14 +540,18 @@ internal fun TimelineReactions(
     entry: TimelineItem, colors: AndroidColors, showAdd: Boolean, dispatch: (AndroidUiAction) -> Unit,
 ) {
     val sending = entry.operationStatus[EntryOperation.React] == EntryOperationStatus.Sending
+    // 別の絵文字の追加で既存のボタンを作り直さず、タップ時には最新の投稿を渡す。
+    val currentEntry by rememberUpdatedState(entry)
+    val currentDispatch by rememberUpdatedState(dispatch)
     FlowRow(
         Modifier.fillMaxWidth().padding(top = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         entry.reactions.forEach { reaction ->
-            TimelineReactionChip(reaction.copy(canToggle = entry.canReact && !sending && reaction.canToggle), colors) {
-                dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.React, reaction.value, reaction.imageId, removeReaction = reaction.selected))
+            val chip = if (reaction.canToggle && (!entry.canReact || sending)) reaction.copy(canToggle = false) else reaction
+            TimelineReactionChip(chip, colors) {
+                currentDispatch(AndroidUiAction.ActOnEntry(currentEntry, EntryOperation.React, reaction.value, reaction.imageId, removeReaction = reaction.selected))
             }
         }
         if (showAdd && entry.canReact) {
