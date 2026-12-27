@@ -64,6 +64,7 @@ internal class StartupInputStore(
     owner: CoroutineScope,
     private val account: ShareAccount?,
     private val actions: StartupInputActions,
+    initial: StartupInputs = StartupInputs(),
 ) : Store<StartupInputs, StartupInputIntent> {
     private sealed interface Event {
         class Intent(val value: StartupInputIntent, val queued: StartupAction? = null) : Event
@@ -77,7 +78,7 @@ internal class StartupInputStore(
     }
 
     private var reading: Job? = null
-    private val machine = StateMachine(owner, StartupInputs(), { it }, ::reduce) { effect, send ->
+    private val machine = StateMachine(owner, initial, { it }, ::reduce) { effect, send ->
         when (effect) {
             is Effect.Read -> {
                 reading?.cancel()

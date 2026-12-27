@@ -10,6 +10,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.yield
 import zoo.android.ui.AndroidUiAction
+import zoo.android.ui.InputState
 import zoo.android.ui.InputTool
 import zoo.android.ui.TopPage
 
@@ -75,5 +76,24 @@ class StartupInputStoreTest {
         assertEquals("入力中", store.state.value.draft("room").text)
         assertTrue(store.state.value.pending.isEmpty())
         store.close()
+    }
+
+    @Test fun recreationRetainsAcceptedSendsAndEditsOnlyForTheOriginalLogin() {
+        val window = StartupWindowInputs()
+        val login = PushBinding.Identity(account.server, account.userId, "binding")
+        val accepted = StartupAction.Send("room", "送信", "once")
+        val inputs = StartupInputs(target = first, drafts = mapOf("room" to InputState(text = "続き")),
+            pending = listOf(accepted, StartupAction.Screen(1, AndroidUiAction.ComposePost)))
+        window.retain(account, login, inputs)
+        assertEquals(StartupInputs(), window.forLogin(account, login.copy(binding = "new-login")))
+        assertEquals(StartupInputs(), window.forLogin(account.copy(userId = "b"), login))
+        val restored = window.forLogin(account, login)
+        assertNull(restored.target)
+        assertEquals("続き", restored.draft("room").text)
+        assertEquals(accepted, restored.pending.single())
+        window.clearPending()
+        assertEquals(StartupInputs(), window.forLogin(account, login))
+        window.retain(account, login, inputs.copy(consumed = true))
+        assertEquals(StartupInputs(), window.forLogin(account, login))
     }
 }

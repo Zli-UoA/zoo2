@@ -4,6 +4,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.viewModels
 import androidx.activity.compose.setContent
 import androidx.activity.compose.BackHandler
 import androidx.activity.result.contract.ActivityResultContracts
@@ -84,6 +85,7 @@ internal class ViewIntentHistory {
 
 class MainActivity : ConversationHostActivity() {
     private val networkLifecycle = NetworkLifecycleObserver()
+    private val retainedInputs by viewModels<StartupWindowInputs>()
     private var unbackedKeysPrompt by mutableStateOf<UnbackedKeysPrompt?>(null)
 
     private suspend fun confirmUnbackedKeys(count: Int): Boolean {
@@ -305,6 +307,7 @@ class MainActivity : ConversationHostActivity() {
                     screen.reauth = null
                     screen.passkey = null
                     cancelFileRequests()
+                    retainedInputs.clearPending()
                     navigation.reset(topPage(navigation.current.path).path())
                     homeScroll.clear()
                     pendingDestination = null
@@ -353,15 +356,19 @@ class MainActivity : ConversationHostActivity() {
         val inputStore = remember(startupChannels) {
             val snapshot = startupChannels
             val account = startupAccount
+            val initial = sessionState.cache?.let { retainedInputs.forLogin(it.account, it.attempt.identity) } ?: StartupInputs()
             StartupInputStore(scope, account, object : StartupInputActions {
                 override suspend fun readDraft(channel: String) = withContext(Dispatchers.IO) {
                     val owner = requireNotNull(account)
+                    if (snapshot?.initialIndex?.channels?.containsKey(channel) != true)
+                        return@withContext SavedStartupDraft("", null)
                     SavedStartupDraft(readSavedDraft(this@MainActivity, owner, channel),
                         readSavedRecoveredSend(this@MainActivity, owner, channel))
                 }
 
                 override fun current(target: StartupInputTarget) =
-                    sessionStore.state.value.running == null && navigation.visible && navigation.visitId == target.visit &&
+                    sessionStore.state.value.running == null && sessionStore.state.value.visible &&
+                        navigation.visible && navigation.visitId == target.visit &&
                         navigation.thread == target.thread && sessionStore.state.value.cache?.channels === snapshot &&
                         sessionStore.state.value.cache?.let { sessions.acceptsStartupCache(it.attempt) } != false
 
@@ -387,9 +394,18 @@ class MainActivity : ConversationHostActivity() {
                         appText(if (sessionStore.state.value.phase == StartupPhase.Restoring) "android.message.retryAfterConnect" else "android.message.retryAfterReconnect"),
                         android.widget.Toast.LENGTH_SHORT).show()
                 }
-            })
+            }, initial)
         }
-        DisposableEffect(inputStore) { onDispose { inputStore.close() } }
+        DisposableEffect(inputStore) {
+            val cache = sessionState.cache
+            if (cache != null) retainedInputs.clearPending()
+            onDispose {
+                if (isChangingConfigurations && cache != null && sessions.acceptsStartupCache(cache.attempt)) {
+                    retainedInputs.retain(cache.account, cache.attempt.identity, inputStore.state.value)
+                }
+                inputStore.close()
+            }
+        }
         val accepting = current == null && navigation.visible && sessionState.visible
         SideEffect {
             latestInputs = inputStore
@@ -417,10 +433,14 @@ class MainActivity : ConversationHostActivity() {
         val shareListSource = startupChannels?.saved
         val cachedDestinations = if (incoming != null && cachedAccount != null && cachedAccount == shareAccount &&
             shareListSource != null && (current == null || !sameShareLogin)) {
-            val sections by produceState(emptyList<ChannelSection>(), shareListSource, cachedAccount, language) {
-                value = withContext(Dispatchers.IO) { cachedShareDestinations(cachedAccount, language, shareListSource) }
+            key(shareListSource, cachedAccount, language) {
+                val sections by produceState(emptyList<ChannelSection>(), sessionState.visible) {
+                    if (sessionState.visible && value.isEmpty()) {
+                        value = withContext(Dispatchers.IO) { cachedShareDestinations(cachedAccount, language, shareListSource) }
+                    }
+                }
+                sections
             }
-            sections
         } else emptyList()
         val windowDark = current?.platform?.env?.dark ?: dark
         DisposableEffect(windowDark) {
@@ -470,17 +490,18 @@ class MainActivity : ConversationHostActivity() {
             LocalEmbedPolicy provides rememberEmbedPolicy(current?.session?.previews?.embedPolicy, startupAccount?.server),
         ) {
         if (current == null) {
-            if (showOfflinePicker && incoming != null && cachedAccount != null && cachedDestinations.isNotEmpty()) {
+            if (showOfflinePicker && cachedAccount != null && cachedDestinations.isNotEmpty()) {
                 val selected = pendingDestination?.takeIf { it.share === incoming }
-                LaunchedEffect(selected, cachedDestinations) {
+                LaunchedEffect(selected, cachedDestinations, sessionState.visible) {
+                    if (!sessionStore.state.value.visible) return@LaunchedEffect
                     val channelId = selected?.channelId ?: return@LaunchedEffect
                     val channels = startupChannels ?: return@LaunchedEffect
-                    val channel = channels.saved.channels.firstOrNull { it.text("id") == channelId } ?: return@LaunchedEffect
+                    val channel = channels.rowsById[channelId] ?: return@LaunchedEffect
                     val (append, saved) = withContext(Dispatchers.IO) {
                         channels.cache.prepareOfflineShare(channel, incoming) to
                             readSavedDraft(this@MainActivity, cachedAccount, channelId)
                     }
-                    if (pendingDestination !== selected) return@LaunchedEffect
+                    if (pendingDestination !== selected || !sessionStore.state.value.visible) return@LaunchedEffect
                     pendingDestination = null
                     if (shared !== incoming || selected.account != cachedAccount || channels !== sessionStore.state.value.cache?.channels || sessionStore.state.value.running != null ||
                         !incoming.sameLogin(this@MainActivity, cachedAccount) ||
@@ -511,7 +532,8 @@ class MainActivity : ConversationHostActivity() {
                             allowSelection = cachedAccount != null,
                             channelsOnly = showOfflinePicker,
                         ) { channelId ->
-                            if (cachedAccount != null && shared === incoming && pendingDestination?.share !== incoming) {
+                            if (cachedAccount != null && shared === incoming && sessionStore.state.value.visible &&
+                                pendingDestination?.share !== incoming) {
                                 pendingDestination = PendingShareDestination(incoming, cachedAccount, channelId)
                             }
                         }
