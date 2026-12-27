@@ -81,14 +81,16 @@ private fun rememberMessageNoticeReads(
     return if (windowFocused && channelId != null && ready &&
         env.online && env.visible && env.focused && !showFullCall && state.overlay == null &&
         state.mediaPreview == null && state.forwardingId == null && state.confirmingEncryptDm == null) {
-        val rows by session.repo.notifications.connectionRows.collectChannelState()
+        val rows = session.repo.notifications.connectionRows.collectChannelState().value ?: return null
         val federated = session.activityPubNotifications.items
-        remember(session, channelId, rows, federated) {
-            rows?.let {
-                MessageNoticeReads(messageNoticeIds(it, federated, session.config.userId, channelId),
-                    session.notificationInbox::viewedIds)
-            }
+        val visit = remember(session, state.navigation.visitId, channelId) { Any() }
+        val input = remember(visit, FeedRef(rows), FeedRef(federated)) {
+            val user = session.config.userId
+            FeedInput<Map<String, Set<String>>> { messageNoticeIds(rows, federated, user, channelId) }
         }
+        // 準備中は以前の通知と同期中の行を混ぜない。遷移やフォーカスの喪失で購読を閉じる。
+        val prepared = rememberPreparedFeed(visit, input)?.takeIf { it.input === input } ?: return null
+        remember(prepared) { MessageNoticeReads(prepared.content, session.notificationInbox::viewedIds) }
     } else null
 }
 
