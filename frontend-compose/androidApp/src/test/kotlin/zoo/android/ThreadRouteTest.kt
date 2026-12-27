@@ -1,9 +1,12 @@
 package zoo.android
 
 import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertNull
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import zoo.PageScope
+import zoo.linkedThread
 
 class ThreadRouteTest {
     @Test
@@ -12,6 +15,25 @@ class ThreadRouteTest {
         assertFalse(canPreviewLiveConversation(PageScope.Replies("root"), fromUnreadWindow = false))
         assertFalse(canPreviewLiveConversation(null, fromUnreadWindow = true))
         assertTrue(canPreviewLiveConversation(null, fromUnreadWindow = false))
+    }
+
+    @Test
+    fun explicitThreadLinkKeepsItsFocusBeforeTheTargetArrives() {
+        val navigation = NavigationHistory("/channels/room")
+        val parentLink = "/channels/room?message=root&thread=root&open=1"
+        navigation.openNotification(parentLink)
+        assertEquals("root", navigation.thread)
+        assertEquals("root", threadFocusMessage(focusMessageId(parentLink), navigation.thread,
+            linkedThread(parentLink), parent = "", showingFocus = false))
+
+        val replyLink = "/channels/room?message=reply&thread=root&open=2"
+        navigation.navigate(replyLink)
+        assertEquals("reply", threadFocusMessage(focusMessageId(replyLink), navigation.thread,
+            linkedThread(replyLink), parent = null, showingFocus = false))
+
+        // The same parent message in the channel route does not focus a manually opened thread.
+        assertNull(threadFocusMessage("root", "root", linkedThread("/channels/room?message=root"),
+            parent = "", showingFocus = false))
     }
 
     /** 一覧・リンクから開いたスレッド（`?thread=`）を閉じたら、履歴の現在位置をチャンネル本体に置き換える（戻ったときに開き直さない）。 */

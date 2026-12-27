@@ -454,7 +454,9 @@ internal fun ConnectedScreens(
     val focusIsInMain = focusWindow?.scope == PageScope.Main || (focusMessage != null && rows.any {
         it.text("id") == focusMessage && it.text("parent_id").isEmpty()
     })
-    val canResumeReplies = canResume || (unreadVisit.id == null && focusIsInMain)
+    val linkedThreadId = remember(env.path) { linkedThread(env.path) }
+    val canResumeReplies = canResume ||
+        (unreadVisit.id == null && focusIsInMain && linkedThreadId != currentThread)
     val discardResumeMessage: suspend (SavedConversation, String) -> Unit = { saved, id ->
         if (channelId != null) platform.discardSavedMessage(channelId, id, saved.generation)
     }
@@ -748,9 +750,8 @@ internal fun ConnectedScreens(
         cachedRoot = cachedBaseRows.any { it.text("id") == currentThread },
         loadingFailed = { threadLoadFailed = it })
     val positionSlot = displayedConversationSlot(baseSlot, focusSlot, focusWindow, viewingHistory, viewingUnreadWindow)
-    val threadFocus = focusMessage.takeIf {
-        currentThread != null && (focusParent == currentThread || positionSlot is ConversationSlot.Focus)
-    }
+    val threadFocus = threadFocusMessage(focusMessage, currentThread, linkedThreadId, focusParent,
+        positionSlot is ConversationSlot.Focus)
     var lastCachedViewport by remember(messageTable, navigation.visitId, channelId, positionSlot, generation) {
         mutableStateOf<ConversationViewport?>(null)
     }
@@ -1896,6 +1897,12 @@ private val ListDetailWindowWidth = AndroidLayout.listDetailMinWidth + AndroidLa
  * スレッドを閉じるとき、履歴の現在位置をチャンネル本体に置き換えるか。返信の通知（`message` の親がスレッド）や、
  * 一覧・リンクから開いたスレッド（`?thread=`）が経路に残っていると、別の画面から戻ったときに閉じたスレッドが開き直す。
  */
+internal fun threadFocusMessage(
+    message: String?, thread: String?, linkedThread: String?, parent: String?, showingFocus: Boolean,
+): String? = message.takeIf {
+    thread != null && (linkedThread == thread || parent == thread || showingFocus)
+}
+
 internal fun closingThreadLeavesRoute(path: String, thread: String, focusParent: String?): Boolean =
     focusParent == thread || linkedThread(path) == thread
 
