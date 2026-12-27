@@ -64,6 +64,39 @@ class GlobalSearchControllerTest {
             .toString()
 
     @Test
+    fun hiddenWindowResumesOnlyTheInterruptedCursorAndKeepsItsFirstPage() = runTest {
+        val cursors = mutableListOf<String?>()
+        val session = app { request ->
+            val cursor = request.url.parameters["cursor"]
+            cursors += cursor
+            when {
+                cursor == null -> respond(page(listOf("one"), "next", "2025-12"))
+                cursors.size == 2 -> awaitCancellation()
+                else -> respond(page(listOf("one", "two"), null, "2024-12"))
+            }
+        }
+        val search = GlobalSearchController(session, initiallyVisible = false)
+        search.search("会議")
+        runCurrent()
+        assertTrue(cursors.isEmpty())
+        search.setVisible(true)
+        runCurrent()
+        search.loadOlder()
+        runCurrent()
+        search.setVisible(false)
+        runCurrent()
+        assertEquals(listOf(null, "next"), cursors)
+        assertEquals(listOf("one"), search.items.map { it.text("id") })
+        search.setVisible(true)
+        search.setVisible(true)
+        runCurrent()
+        assertEquals(listOf(null, "next", "next"), cursors)
+        assertEquals(listOf("one", "two"), search.items.map { it.text("id") })
+        assertFalse(search.loadingOlder || search.error)
+        session.close()
+    }
+
+    @Test
     fun deletedMessageAndItsAttachmentsStayOutOfLaterSearchResponses() = runTest {
         val hits = kotlinx.serialization.json.JsonArray(listOf(
             obj("id" to "parent", "kind" to "message", "channel_id" to "c"),
