@@ -255,6 +255,12 @@ class AndroidPushTest {
         assertEquals(Color.GREEN, bitmap.getPixel(87, 127))
         assertEquals(Color.TRANSPARENT, bitmap.getPixel(88, 64))
         assertEquals("Alice", notice.extras.getCharSequence(Notification.EXTRA_TITLE).toString())
+        val item = manager.activeNotifications.single()
+        manager.notify(item.tag, item.id, notice.withPushError(context, context.appText("notifications.readError")))
+        load()
+        val failed = manager.activeNotifications.single().notification
+        assertNull(failed.displayedImage())
+        assertNull(failed.displayedImage(expanded = true))
         manager.cancelAll()
         load()
         assertTrue(manager.activeNotifications.isEmpty())
@@ -442,6 +448,31 @@ class AndroidPushTest {
                 manager.cancelAll()
             }
         }
+    }
+
+    @Suppress("DEPRECATION")
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    @Test fun failedReactionReadReplacesBothCustomViewsWithoutAnActiveSession() = runBlocking {
+        val binding = PushBinding(context).bind("https://zoo.example", user)
+        showPushNotification(context, data(binding) + mapOf(
+            "notificationType" to "reaction", "actor" to "Alice", "channelName" to "開発",
+            "body" to "展示の予定", "reaction" to "👏",
+        ))
+        val original = manager.activeNotifications.single().notification
+        assertNotNull(original.contentView)
+        assertNotNull(original.bigContentView)
+        val read = shadowOf(original.actions.single().actionIntent).savedIntent
+        receivePushAction(context, read, savedPushLogin(context, user)) {
+            MockEngine { respond("{}", HttpStatusCode.ServiceUnavailable) }
+        }
+        val failed = manager.activeNotifications.single().notification
+        val error = context.appText("notifications.readError")
+        assertEquals(error, failed.extras.getCharSequence(Notification.EXTRA_TEXT))
+        assertEquals(error, failed.extras.getCharSequence(Notification.EXTRA_BIG_TEXT))
+        assertNull(failed.contentView)
+        assertNull(failed.bigContentView)
+        assertEquals(original.actions.single().actionIntent, failed.actions.single().actionIntent)
+        assertTrue(failed.flags and Notification.FLAG_ONLY_ALERT_ONCE != 0)
     }
 
     @Test fun removedNotificationShowsTheUnsentDraftPrivatelyOnFailure() = runBlocking {

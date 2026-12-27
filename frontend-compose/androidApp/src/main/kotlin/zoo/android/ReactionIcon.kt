@@ -110,7 +110,7 @@ internal suspend fun applyCachedReaction(
     synchronized(PushBinding.lock) {
         val manager = context.getSystemService(NotificationManager::class.java)
         val current = manager.activeNotifications.firstOrNull { it.tag == tag && it.id == 0 }?.notification ?: return
-        if (current.extras.getString(REACTION_LABEL) != key) return
+        if (current.hasPushError() || current.extras.getString(REACTION_LABEL) != key) return
         val title = current.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString() ?: return
         val updated = Notification.Builder.recoverBuilder(context, current)
             .reactionContent(title.removePrefix("${reactionLabel(key)}  "),

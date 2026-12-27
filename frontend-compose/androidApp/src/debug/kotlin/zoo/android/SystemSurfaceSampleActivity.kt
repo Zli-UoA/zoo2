@@ -196,6 +196,8 @@ class SystemSurfaceSampleActivity : ComponentActivity() {
             }
             "single" -> manager.notify(7200, notice(0, "mention", avatar))
             "reaction" -> manager.notify(7200, notice(0, "reaction", null))
+            "read-error" -> manager.notify(7200, notice(0, "reaction", null)
+                .withPushError(this, appText("notifications.readError")))
             else -> {
                 manager.notify(7200, notice(0, "mention", avatar))
                 manager.notify(7201, notice(1, "channel_message", second, shortcut = true))
