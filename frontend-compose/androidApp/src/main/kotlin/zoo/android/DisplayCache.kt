@@ -702,10 +702,9 @@ internal class DisplayCache(context: Context, private val account: ShareAccount)
     }
 
     fun delete(key: String) {
-        if (!hasLegacySource(key) && !retiredShapeKey(key)) return
         db.transaction {
             delete(key)
-            removeLegacyAfterCommit(key)
+            if (hasLegacySource(key) || retiredShapeKey(key)) removeLegacyAfterCommit(key)
         }
     }
 

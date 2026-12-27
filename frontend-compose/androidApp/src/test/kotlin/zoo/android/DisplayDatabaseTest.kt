@@ -832,6 +832,8 @@ class DisplayDatabaseTest {
             db.transaction { put(DisplayWindow.messages("oldest", "c", page, false, false)) }
             trace += "-- trim"
             db.transaction { put(DisplayWindow.messages("latest", "c", page, false, false)) }
+            assertEquals(listOf("DELETE FROM windows WHERE id='oldest'"),
+                trace.dropWhile { it != "-- trim" }.filter { it.startsWith("DELETE FROM windows") })
             java.io.File("build/display-$removed.sql").writeText(trace.joinToString("\n"))
             assertNull(db.transaction { read("oldest") })
             assertNotNull(db.transaction { read("latest") })
