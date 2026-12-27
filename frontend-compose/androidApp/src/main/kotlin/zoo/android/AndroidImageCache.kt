@@ -44,22 +44,33 @@ internal class AndroidImageCache(
         }
     }
 
-    private val client = OkHttpClient.Builder()
-        .dispatcher(Dispatcher().apply { maxRequestsPerHost = FOREGROUND_IMAGE_PARALLELISM })
-        .apply(configure)
-        .followRedirects(false)
-        .followSslRedirects(false)
-        .build()
-    private val http = HttpClient(OkHttp) {
-        followRedirects = false
-        engine {
-            preconfigured = client
-            config { dispatcher(client.dispatcher) }
+    private val client = lazy {
+        OkHttpClient.Builder()
+            .dispatcher(Dispatcher().apply { maxRequestsPerHost = FOREGROUND_IMAGE_PARALLELISM })
+            .apply(configure)
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .build()
+    }
+    private val http = lazy {
+        HttpClient(OkHttp) {
+            val transport = client.value
+            followRedirects = false
+            engine {
+                preconfigured = transport
+                config { dispatcher(transport.dispatcher) }
+            }
+            install(HttpTimeout) {
+                requestTimeoutMillis = timeoutMillis
+                socketTimeoutMillis = minOf(timeoutMillis, 90_000)
+            }
         }
-        install(HttpTimeout) {
-            requestTimeoutMillis = timeoutMillis
-            socketTimeoutMillis = minOf(timeoutMillis, 90_000)
-        }
+    }
+
+    @Synchronized
+    private fun networkClient(): HttpClient {
+        check(!closed)
+        return http.value
     }
 
     suspend fun cachedAttachmentPreview(cacheKey: String): ByteArray? = withContext(Dispatchers.IO) {
@@ -101,7 +112,7 @@ internal class AndroidImageCache(
         try {
             val stored = disk.read(key, limit)
             val bytes = if (stored != null && !refresh) stored.bytes else
-                loadPublicImage(http, request.url, limit, restrictOrigin = request.proxied,
+                loadPublicImage(networkClient(), request.url, limit, restrictOrigin = request.proxied,
                     noStore = signed, conditional = stored, withHostSlot = ::withHostSlot,
                     redirectRoute = redirectRoute, push = push) { entry -> disk.write(key, token, entry) }
             if (!disk.isCurrent(key, token)) throw ImageHttpFailure(403)
@@ -116,9 +127,11 @@ internal class AndroidImageCache(
         if (closed) return
         closed = true
         release(bodyDirectory, disk)
-        http.close()
-        client.connectionPool.evictAll()
-        client.dispatcher.executorService.shutdown()
+        if (http.isInitialized()) http.value.close()
+        if (client.isInitialized()) {
+            client.value.connectionPool.evictAll()
+            client.value.dispatcher.executorService.shutdown()
+        }
     }
 
     companion object {
