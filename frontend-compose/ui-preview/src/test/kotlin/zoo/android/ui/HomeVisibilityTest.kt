@@ -172,7 +172,8 @@ class HomeVisibilityTest {
                 }, language = "ja") { _, _ -> }
             }
         }
-        val homeTab = ui.onNode(hasText("ホーム") and SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Tab))
+        val homeLabel = if (rail) hasText("ホーム") else hasContentDescription("ホーム")
+        val homeTab = ui.onNode(homeLabel and SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Tab))
         homeTab.assertDoesNotExist()
         val hiddenHome = ui.onNode(hasText(sampleSettingLabel("home.title")) and hasClickAction())
         hiddenHome.performScrollTo().assertIsDisplayed().performClick()
@@ -426,9 +427,13 @@ class HomeVisibilityTest {
             capture("navigation-$layout-editor-$theme")
         }
         ui.runOnIdle { detail = false }
-        ui.onNodeWithText("Bubble").assertDoesNotExist()
-        val channels = ui.onNodeWithText("チャンネル").fetchSemanticsNode().boundsInRoot
-        val home = ui.onNodeWithText("ホーム").fetchSemanticsNode().boundsInRoot
+        fun tab(label: String) = ui.onNode(
+            (if (rail) hasText(label) else hasContentDescription(label)) and
+                SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Tab),
+        )
+        tab("Bubble").assertDoesNotExist()
+        val channels = tab("チャンネル").fetchSemanticsNode().boundsInRoot
+        val home = tab("ホーム").fetchSemanticsNode().boundsInRoot
         check(if (rail) channels.top < home.top else channels.left < home.left)
         ui.onNodeWithText("Bubble Chat").performScrollTo().assertIsDisplayed()
         ui.onNodeWithText("非表示のタブを開く").assertIsDisplayed()

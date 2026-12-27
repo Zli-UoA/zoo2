@@ -113,10 +113,10 @@ class AndroidSamplesTest {
         }
         val tab = SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Tab)
         ui.onNodeWithText("前回の投稿").assertIsDisplayed()
-        ui.onNode(tab and hasText("チャンネル")).performClick().assertIsSelected()
+        ui.onNode(tab and hasContentDescription("チャンネル")).performClick().assertIsSelected()
         ui.onNodeWithText("自動ログインを中止").assertDoesNotExist()
-        ui.onNode(tab and hasText("通知")).performClick().assertIsSelected()
-        ui.onNode(tab and hasText("ホーム")).performClick().assertIsSelected()
+        ui.onNode(tab and hasContentDescription("通知")).performClick().assertIsSelected()
+        ui.onNode(tab and hasContentDescription("ホーム")).performClick().assertIsSelected()
         ui.onNodeWithText("前回の投稿").assertIsDisplayed()
     }
 
@@ -147,6 +147,30 @@ class AndroidSamplesTest {
     @Config(qualifiers = "ja-rJP-w600dp-h760dp-xhdpi")
     fun railNavigationNotificationBadge() = captureNotificationBadge("rail")
 
+    @Test
+    @Config(qualifiers = "ja-rJP-w640dp-h300dp-xhdpi")
+    fun shortNavigationRailScrollsToTheLastDestination() {
+        var selected by mutableStateOf(TopPage.Home)
+        ui.setContent { AndroidShell(selected, false, { selected = it }) {} }
+        val settings = ui.onNode(hasText("設定") and hasAnyAncestor(hasTestTag("navigation-rail")))
+        settings.performScrollTo().assertIsDisplayed().performClick().assertIsSelected()
+    }
+
+    @Test
+    @Config(qualifiers = "ja-rJP-w320dp-h640dp-xhdpi")
+    fun bottomNavigationUsesTheShellInsetsOnce() {
+        ui.setContent { AndroidShell(TopPage.Home, false, {}) {} }
+        val content = ui.activity.findViewById<View>(android.R.id.content)
+        ui.runOnIdle {
+            content.dispatchApplyWindowInsets(android.view.WindowInsets.Builder()
+                .setInsets(android.view.WindowInsets.Type.navigationBars(), android.graphics.Insets.of(16, 0, 0, 48))
+                .build())
+        }
+        val bar = ui.onNodeWithTag("navigation-bar").fetchSemanticsNode().boundsInRoot
+        assertEquals(16f, bar.left)
+        assertEquals(content.height - 48f, bar.bottom)
+    }
+
     private fun captureNotificationBadge(layout: String) {
         var count by mutableStateOf(0)
         var dark by mutableStateOf(false)
@@ -167,12 +191,15 @@ class AndroidSamplesTest {
             ui.runOnIdle { dark = night }
             for ((unread, text) in listOf(3 to "3", 99 to "99", 100 to "99+", 0 to "")) {
                 ui.runOnIdle { count = unread }
-                val tab = ui.onNodeWithText("通知").assertHasClickAction()
+                val tab = if (layout == "rail") ui.onNodeWithText("通知") else ui.onNodeWithContentDescription("通知")
+                tab.assertHasClickAction()
+                val name = if (layout == "rail") emptyList() else listOf("通知")
                 if (unread == 0) {
-                    tab.assert(SemanticsMatcher.keyNotDefined(SemanticsProperties.ContentDescription))
+                    if (name.isEmpty()) tab.assert(SemanticsMatcher.keyNotDefined(SemanticsProperties.ContentDescription))
+                    else tab.assertContentDescriptionEquals(*name.toTypedArray())
                     ui.onNodeWithText("99+", useUnmergedTree = true).assertDoesNotExist()
                 } else {
-                    tab.assertContentDescriptionEquals("未読通知 $unread 件")
+                    tab.assertContentDescriptionEquals(*(name + "未読通知 $unread 件").toTypedArray())
                     ui.onNodeWithText(text, useUnmergedTree = true).assertIsDisplayed()
                 }
                 if (unread != 99) capture("navigation-$layout-$unread-${if (night) "dark" else "light"}")
@@ -181,6 +208,78 @@ class AndroidSamplesTest {
         if (layout == "bottom") {
             ui.runOnIdle { largeText = true; count = 100 }
             capture("navigation-bottom-100-large-dark")
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "ja-rJP-w320dp-h640dp-xhdpi")
+    fun captureExpressiveNavigationAt320dp() = captureExpressiveNavigation(320)
+
+    @Test
+    @Config(qualifiers = "ja-rJP-w411dp-h891dp-xhdpi")
+    fun captureExpressiveNavigationAt411dp() = captureExpressiveNavigation(411)
+
+    @Test
+    @Config(qualifiers = "ja-rJP-w840dp-h760dp-xhdpi")
+    fun captureExpressiveNavigationAt840dp() = captureExpressiveNavigation(840)
+
+    private fun captureExpressiveNavigation(width: Int) {
+        val wide = width == 840
+        val post = TimelineItem("post", "みずき", "明日の展示に向けて準備中です。", "11:00")
+        val channels = AndroidScreen.Channels(listOf(ChannelSection("参加中", listOf(
+            ChannelItem("design", "展示の準備"), ChannelItem("general", "全体連絡"),
+        ))))
+        val screens = mapOf(
+            TopPage.Home to AndroidScreen.Home(listOf(post), timeline = "home"),
+            TopPage.Channels to channels,
+            TopPage.Search to AndroidScreen.Search(SearchScreenState("", "", GlobalSearchType.All)),
+            TopPage.Notifications to AndroidScreen.Notifications(listOf(
+                InboxItem("notice", listOf(InboxActor("mizu", "みずき")), "リアクション", post.body, "11:00", false),
+            )),
+            TopPage.Bubble to AndroidScreen.Bubble(listOf(post), InputState(live = true), listOf("みずき", "はる")),
+            TopPage.Settings to AndroidScreen.Settings(sampleSettings()),
+        )
+        var screen by mutableStateOf(screens.getValue(TopPage.Home))
+        var dark by mutableStateOf(false)
+        ui.setContent {
+            CompositionLocalProvider(LocalUnreadNotificationCount provides { 3 }) {
+                AndroidScreens(screen, dark, true, dispatch = { action ->
+                    when (action) {
+                        is AndroidUiAction.Navigate -> screen = screens.getValue(action.page)
+                        is AndroidUiAction.OpenChannel -> screen = AndroidScreen.Conversation(
+                            action.id, "展示の準備", "", listOf(post), InputState(),
+                        )
+                        else -> Unit
+                    }
+                }, sidebar = channels.takeIf { wide }) { _, _ -> }
+            }
+        }
+        assertEquals(1f, ui.density.fontScale)
+        val nav = hasTestTag(if (wide) "navigation-rail" else "navigation-bar")
+        val tab = hasAnyAncestor(nav) and SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Tab)
+        val tabs = ui.onAllNodes(tab).assertCountEquals(6).fetchSemanticsNodes()
+        if (!wide) {
+            val bounds = tabs.map { it.boundsInRoot }
+            assertEquals(1, bounds.map { it.width }.distinct().size)
+            for (rect in bounds) {
+                check(rect.width >= 96 && rect.height >= 96) { "48dp 未満のタブ: $rect" }
+            }
+        }
+        for ((night, theme) in listOf(false to "light", true to "dark")) {
+            ui.runOnIdle { dark = night }
+            for (page in TopPage.entries) {
+                val label = if (wide) hasText(page.title) else hasContentDescription(page.title)
+                ui.onNode(tab and label).assertIsDisplayed().performClick().assertIsSelected()
+                if (!wide) ui.onNode(tab and hasText(page.title)).assertDoesNotExist()
+                capture("expressive-nav-$width-${page.name.lowercase()}-$theme")
+                if (page == TopPage.Channels && wide) {
+                    ui.onNodeWithText("展示の準備").performClick()
+                    ui.onNodeWithTag("channel-list-pane").assertIsDisplayed()
+                    ui.onNodeWithText(post.body).assertIsDisplayed()
+                    ui.onNode(tab and label).assertIsSelected()
+                    capture("expressive-nav-$width-conversation-$theme")
+                }
+            }
         }
     }
 
@@ -791,11 +890,11 @@ class AndroidSamplesTest {
                 }
                 if (name == "channels") {
                     // Full-text search is a tab of its own; the channel list keeps only its channel finder.
-                    ui.onAllNodesWithContentDescription("検索").assertCountEquals(0)
-                    ui.onNode(isSelectable() and hasText("検索")).assertIsNotSelected().assertHasClickAction()
+                    ui.onAllNodesWithContentDescription("検索").assertCountEquals(1)
+                    ui.onNode(isSelectable() and hasContentDescription("検索")).assertIsNotSelected().assertHasClickAction()
                 }
                 if (name == "search") {
-                    ui.onNode(isSelectable() and hasText("検索")).assertIsSelected()
+                    ui.onNode(isSelectable() and hasContentDescription("検索")).assertIsSelected()
                     ui.onNodeWithText("暗号化されたチャンネルは検索の対象外です。").assertIsDisplayed()
                     // Terms are marked in the snippet's text and in file names, but not inside code.
                     fun marked(prefix: String) = ui.onNode(hasText(prefix, substring = true), useUnmergedTree = true)
@@ -988,7 +1087,7 @@ class AndroidSamplesTest {
         ui.onNodeWithText("はる").assertDoesNotExist()
         dm.performSemanticsAction(SemanticsActions.Expand)
         ui.onNodeWithText("はる").assertIsDisplayed()
-        ui.onNode(isSelectable() and hasText("検索")).performClick()
+        ui.onNode(isSelectable() and hasContentDescription("検索")).performClick()
         ui.runOnIdle { screen = searchResults }
         ui.onNodeWithTag("global-search-field").performTextReplacement("会議")
         ui.onNodeWithTag("search-scope-all").assertIsSelected()

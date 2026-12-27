@@ -1104,7 +1104,7 @@ private fun RenderAndroidScreen(
             } else if (!detailColors.rail && screen is AndroidScreen.Channels) {
                 // 下部タブを一覧と一緒に残し、会話の開閉中に一覧の高さを変えない。
                 Column(Modifier.weight(1f).fillMaxWidth()) { body(colors) }
-                BottomNavigationRow(TopPage.Channels, colors) { dispatch(AndroidUiAction.Navigate(it)) }
+                AppNavigationBar(TopPage.Channels, colors) { dispatch(AndroidUiAction.Navigate(it)) }
             } else body(colors)
         }
         return
@@ -1208,7 +1208,7 @@ private fun ChatPanes(
                 }
                 val safe = WindowInsets.safeDrawing.asPaddingValues()
                 val width = this@BoxWithConstraints.maxWidth - safe.calculateLeftPadding(direction) - safe.calculateRightPadding(direction)
-                val split = rail && sidebar != null && width >= AndroidLayout.railWidth + AndroidLayout.listDetailMinWidth
+                val split = rail && sidebar != null && width >= AndroidLayout.listDetailMinWindowWidth
                 AndroidShell(null, dark, {
                     if (it != TopPage.Channels || page !is AndroidScreen.Channels) railNavigation++
                     dispatch(AndroidUiAction.Navigate(it))

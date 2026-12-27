@@ -123,7 +123,7 @@ class ScreenTransitionTest {
         })))
         ui.setContent { AndroidScreens(settings, false, true, {}) { _, _ -> } }
         val title = ui.onNode(hasText("設定") and SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading))
-        val tab = ui.onNode(hasText("設定") and isSelectable())
+        val tab = ui.onNode(hasContentDescription("設定") and isSelectable())
         val expanded = title.getUnclippedBoundsInRoot().top
         val bottom = tab.getUnclippedBoundsInRoot()
 
@@ -661,7 +661,7 @@ class ScreenTransitionTest {
             ui.onNodeWithText("一覧の行").performTouchInput {
                 click(androidx.compose.ui.geometry.Offset(12f, centerY))
             }
-            ui.onNodeWithText("ホーム").performClick()
+            ui.onNodeWithContentDescription("ホーム").performClick()
             assertEquals(listOf(AndroidUiAction.Back, AndroidUiAction.OpenChannel("team"), AndroidUiAction.Navigate(TopPage.Home)), actions)
         } finally {
             ui.mainClock.autoAdvance = true

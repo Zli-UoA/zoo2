@@ -7,6 +7,26 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
+/** 画面全体の幅でナビとチャンネル一覧の配置を決める。 */
+object AndroidLayout {
+    val railMinWidth = 600.dp
+    val expandedRailMinWidth = 840.dp
+    /** レールを含めた表示幅。 */
+    val listDetailMinWindowWidth = 840.dp
+    val listPaneWidth = 320.dp
+}
+
+internal object NavigationRailDesign {
+    // Material 3 1.4.0 の折りたたみ幅と展開時の最小幅。
+    val collapsedWidth = 96.dp
+    val expandedWidth = 220.dp
+    val collapsedItemHeight = 64.dp
+    val collapsedItemGap = 4.dp
+    val logoSize = 32.dp
+    val logoInset = 32.dp
+    val logoGap = 40.dp
+}
+
 internal object PageHeaderDesign {
     val minHeight = 56.dp
     val inset = 16.dp

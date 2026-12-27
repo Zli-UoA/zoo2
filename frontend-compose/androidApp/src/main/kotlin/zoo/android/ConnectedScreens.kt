@@ -1340,7 +1340,7 @@ internal fun ConnectedScreens(
     SyncChannelDrafts(session, state, channels, syncedJoinedIds, env.online, channelId)
     // 幅の広い画面では、会話・スレッドの横にもチャンネル一覧を出す（AndroidScreens の ChatPanes が幅で決める）。
     val wideWindow = navigation.conversation == null &&
-        androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp.dp >= ListDetailWindowWidth
+        androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp.dp >= AndroidLayout.listDetailMinWindowWidth
     val listBeside = wideWindow && (screen is AndroidScreen.Conversation || screen is AndroidScreen.Thread ||
         screen is AndroidScreen.OpeningConversation)
     val sidebar = if (listBeside || (wideWindow && screen is AndroidScreen.Channels)) {
@@ -1890,8 +1890,6 @@ internal fun EncryptDmConfirmDialog(
 
 private const val MAX_RECENT_EMOJIS = 24
 
-/** チャンネル一覧と会話を並べる画面の幅（AndroidLayout の基準とレールの幅の和）。 */
-private val ListDetailWindowWidth = AndroidLayout.listDetailMinWidth + AndroidLayout.railWidth
 internal fun threadFocusMessage(
     message: String?, thread: String?, linkedThread: String?, parent: String?, showingFocus: Boolean,
 ): String? = message.takeIf {
