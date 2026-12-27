@@ -269,6 +269,11 @@ class ChannelUnreadOnlyTest {
             .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
         val title = layouts.single()
         (0 until title.lineCount).forEach { assertFalse(title.isLineEllipsized(it)) }
+        val bar = hasAnyAncestor(hasTestTag("navigation-bar"))
+        for (page in TopPage.entries) {
+            ui.onNode(bar and hasContentDescription(page.title)).assertIsDisplayed().assertHasClickAction()
+                .assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp)
+        }
         assertEqualFilterTargets()
         listOf("すべて", "未読", "スレッド").forEach { label ->
             val layout = mutableListOf<TextLayoutResult>()

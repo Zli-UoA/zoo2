@@ -609,6 +609,8 @@ fun AndroidScreens(
     pageState: SaveableStateHolder = rememberSaveableStateHolder(),
     /** 幅の広い画面で、会話の横に並べるチャンネル一覧。 */
     sidebar: AndroidScreen.Channels? = null,
+    /** 表示中のチャンネル一覧が使う共有取得を保持し、一覧が消えたときに解放する。 */
+    retainChannelList: (() -> (() -> Unit))? = null,
     themeTopicFolderState: ThemeTopicFolderState? = null,
     /** チャンネル一覧のスクロール位置。会話ごとの保存状態の外（呼び出し側）で持つ。 */
     channelListState: LazyListState = rememberLazyListState(),
@@ -701,7 +703,7 @@ fun AndroidScreens(
             }
         }
       ChatPanes(screen, sidebar, dark, language, dispatch, interaction.reducedMotion,
-          backGesture, destination, previewLayer) { pageScreen, detailColors, railNavigation ->
+          backGesture, destination, previewLayer, retainChannelList) { pageScreen, detailColors, railNavigation ->
         val render: @Composable (AndroidScreen, Boolean) -> Unit = { visibleScreen, interactive ->
             val id = visibleScreen.routeKey()
             val active = id == currentRoute
@@ -1139,6 +1141,7 @@ private fun ChatPanes(
     screen: AndroidScreen, list: AndroidScreen.Channels?, dark: Boolean, language: String?,
     dispatch: (AndroidUiAction) -> Unit, reduced: Boolean, gesture: BackGesture?, preview: AndroidScreen?,
     previewLayer: @Composable (AndroidScreen, ChatPane?) -> Unit,
+    retainChannelList: (() -> (() -> Unit))?,
     content: @Composable (AndroidScreen, ChatPane?, Int) -> Unit,
 ) {
     val direction = androidx.compose.ui.platform.LocalLayoutDirection.current
@@ -1219,6 +1222,12 @@ private fun ChatPanes(
                     val paneWidth = width - LocalNavigationRailTargetWidth.current
                     val split = rail && sidebar != null && width >= AndroidLayout.listDetailMinWindowWidth &&
                         paneWidth >= AndroidLayout.listPaneWidth + 1.dp + AndroidLayout.detailPaneMinWidth
+                    if (!outgoing && (page is AndroidScreen.Channels || split) && retainChannelList != null) {
+                        DisposableEffect(retainChannelList) {
+                            val release = retainChannelList()
+                            onDispose { release() }
+                        }
+                    }
                     Row(Modifier.fillMaxSize()) {
                         if (split) {
                             BoxWithConstraints {

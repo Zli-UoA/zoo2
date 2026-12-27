@@ -742,9 +742,47 @@ class ScreenTransitionTest {
 
     @Test
     @Config(qualifiers = "en-w840dp-h760dp-xhdpi")
+    fun returningToATabUsesTheCurrentRailWidthOnTheFirstFrame() {
+        val home = AndroidScreen.Home(listOf(TimelineItem("post", "Alice", "Saved home post", "")))
+        val settings = AndroidScreen.Settings(emptyList())
+        var screen by mutableStateOf<AndroidScreen>(home)
+        ui.setContent { AndroidScreens(screen, false, true, {}) { _, _ -> } }
+        val rail = ui.onNodeWithTag("navigation-rail")
+        fun width() = rail.getUnclippedBoundsInRoot().let { it.right - it.left }
+        val expanded = width()
+        ui.runOnIdle { screen = settings }
+        ui.onNodeWithTag("navigation-rail-toggle").performClick()
+        val collapsed = width()
+        assertTrue(collapsed < expanded)
+
+        ui.mainClock.autoAdvance = false
+        try {
+            ui.runOnIdle { screen = home }
+            repeat(12) {
+                ui.mainClock.advanceTimeByFrame()
+                if (ui.onAllNodesWithText("Saved home post").fetchSemanticsNodes().isNotEmpty()) {
+                    assertEquals("home frame $it", collapsed, width())
+                }
+            }
+            ui.onNodeWithText("Saved home post").assertIsDisplayed()
+            ui.mainClock.advanceTimeBy(500)
+            assertEquals(collapsed, width())
+        } finally {
+            ui.mainClock.autoAdvance = true
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "en-w840dp-h760dp-xhdpi")
     fun railMeasuresTranslatedLabelsAndChangesThePaneOncePerToggle() {
         var longLabel by mutableStateOf(false)
         var largeText by mutableStateOf(false)
+        var retainedLists = 0
+        val retainList = {
+            retainedLists++
+            val release: () -> Unit = { retainedLists-- }
+            release
+        }
         val title = "Notifications and announcements for this workspace"
         ui.setContent {
             val density = LocalDensity.current
@@ -762,6 +800,7 @@ class ScreenTransitionTest {
                     AndroidScreen.Conversation("team", "Team", "", emptyList(), InputState(text = "My draft")),
                     false, true, {}, language = "en",
                     sidebar = AndroidScreen.Channels(emptyList()),
+                    retainChannelList = retainList,
                 ) { _, _ -> }
             }
         }
@@ -775,11 +814,13 @@ class ScreenTransitionTest {
         val notifications = ui.onNode(railTag and hasText("Notifications"), useUnmergedTree = true)
         assertEquals(home.getUnclippedBoundsInRoot().left, notifications.getUnclippedBoundsInRoot().left)
         list.assertIsDisplayed()
+        ui.runOnIdle { assertEquals(1, retainedLists) }
         ui.runOnIdle { longLabel = true }
         ui.onNode(railTag and hasText(title), useUnmergedTree = true).assertIsDisplayed()
         val expanded = railWidth()
         assertTrue("翻訳に合わせて広がる", expanded > narrow)
         list.assertDoesNotExist()
+        ui.runOnIdle { assertEquals(0, retainedLists) }
         ui.runOnIdle { largeText = true }
         assertTrue("メイン領域を確保する", railWidth() < 400.dp)
         ui.runOnIdle { largeText = false }
@@ -794,6 +835,7 @@ class ScreenTransitionTest {
                     ui.onAllNodesWithTag("channel-list-pane").fetchSemanticsNodes().isNotEmpty()
                 }
                 assertEquals(visible, frames.last())
+                ui.runOnIdle { assertEquals(if (visible) 1 else 0, retainedLists) }
                 assertTrue("一覧の表示がアニメーション中に繰り返し変わらない: $frames",
                     frames.zipWithNext().count { (a, b) -> a != b } <= 1)
             }

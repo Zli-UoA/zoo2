@@ -1341,22 +1341,18 @@ internal fun ConnectedScreens(
     // 幅の広い画面では、会話・スレッドの横にもチャンネル一覧を出す（AndroidScreens の ChatPanes が幅で決める）。
     val wideWindow = navigation.conversation == null &&
         androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp.dp >= AndroidLayout.listDetailMinWindowWidth
-    val listBeside = wideWindow && (screen is AndroidScreen.Conversation || screen is AndroidScreen.Thread ||
-        screen is AndroidScreen.OpeningConversation)
-    val sidebar = if (listBeside || (wideWindow && screen is AndroidScreen.Channels)) {
+    val conversationScreen = screen is AndroidScreen.Conversation || screen is AndroidScreen.Thread ||
+        screen is AndroidScreen.OpeningConversation
+    val sidebar = if (wideWindow && (conversationScreen || screen is AndroidScreen.Channels)) {
         (screen as? AndroidScreen.Channels ?: channelList()).copy(
             selected = currentThread ?: channelId,
-            openChannelId = channelId.takeIf { listBeside },
+            openChannelId = channelId.takeIf { conversationScreen },
         )
     } else null
     // 全画面の PDF・HTML が会話や一覧を覆っている間は、裏の画面のための取得（参加中のスレッド・入力中）を止め、閉じたら再開する。
     val documentCovering = state.documentPreview != null
-    // One session owns the poll, even when multiple windows show the list.
-    val showingChannels = (screen is AndroidScreen.Channels || listBeside) && navigation.visible && !documentCovering
-    DisposableEffect(session, showingChannels) {
-        val release = if (showingChannels) session.retainJoinedThreads() else null
-        onDispose { release?.invoke() }
-    }
+    // AndroidScreens は一覧を実際に表示する間だけ、セッションの共有取得を保持する。
+    val retainChannelList = remember(session) { session::retainJoinedThreads }
     // 入力中（Web の useTyping）。会話かスレッドを表示していて、書き込めるときだけ送受信する。
     val typingScope = when (screen) {
         is AndroidScreen.Conversation -> channelId?.let { it to null }
@@ -1591,6 +1587,7 @@ internal fun ConnectedScreens(
                         channelListFilter = channelListFilter, collapsedThreadChannelSections = collapsedThreadChannelSections,
                         dispatch = dispatch,
                         language = env.locale, interaction = state.interaction.snapshot(), pageState = pageState, sidebar = sidebar,
+                        retainChannelList = retainChannelList.takeIf { navigation.visible && !documentCovering },
                         themeTopicFolderState = platform.folders.expansion,
                         homeScroll = homeTimeline to homeListScroll,
                         homeHeader = homeScroll.header(homeAccountKey, homeTimeline),

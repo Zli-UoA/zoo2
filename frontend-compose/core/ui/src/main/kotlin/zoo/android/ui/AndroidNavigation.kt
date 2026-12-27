@@ -33,6 +33,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.key
+import androidx.compose.runtime.saveable.LocalSaveableStateRegistry
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -112,68 +113,72 @@ internal fun AppNavigationRail(
     onSelect: (TopPage) -> Unit,
 ) {
     val target = if (expanded) WideNavigationRailValue.Expanded else WideNavigationRailValue.Collapsed
-    val state = rememberWideNavigationRailState(target)
-    LaunchedEffect(target) {
-        // Compose のアニメーション倍率を標準 state と WideNavigationRail が参照する。
-        if (target != state.targetValue) {
-            if (expanded) state.expand() else state.collapse()
-        }
-    }
     val operation = if (expanded) androidLabel("androidTabs.railCollapse", "ナビゲーションを閉じる")
         else androidLabel("androidTabs.railExpand", "ナビゲーションを開く")
     val status = if (expanded) androidLabel("androidTabs.railExpanded", "展開済み")
         else androidLabel("androidTabs.railCollapsed", "折りたたみ済み")
     val arrowRotation = if (expanded == (LocalLayoutDirection.current == LayoutDirection.Ltr)) 0f else 180f
     val labelStyle = expandedRailLabelStyle()
-    WideNavigationRail(
-        modifier = Modifier.widthIn(max = expandedWidth).testTag("navigation-rail"),
-        state = state,
-        colors = WideNavigationRailDefaults.colors(containerColor = colors.quietSurface),
-        windowInsets = WindowInsets(0, 0, 0, 0),
-    ) {
-        val itemColors = WideNavigationRailItemDefaults.colors(
-            selectedIconColor = colors.foreground,
-            selectedTextColor = colors.foreground,
-            selectedIndicatorColor = colors.headerLight,
-            unselectedIconColor = colors.secondary,
-            unselectedTextColor = colors.secondary,
-        )
-        // 1.4.0 はスクロール領域を持たない。標準レールに一列として渡し、展開幅も列の最大幅に使う。
-        Column(
-            Modifier.width(if (expanded) expandedWidth else NavigationRailDesign.collapsedWidth)
-                .verticalScroll(rememberScrollState()),
-        ) {
-            Row(Modifier.padding(start = NavigationRailDesign.headerInset, bottom = NavigationRailDesign.headerGap),
-                horizontalArrangement = Arrangement.spacedBy(NavigationRailDesign.headerGap),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                UiIconButton(
-                    UiIcon.ChevronLeft, operation, colors.foreground,
-                    action = { onExpandedChange(!expanded) },
-                    modifier = Modifier.testTag("navigation-rail-toggle")
-                        .semantics { stateDescription = status }.rotate(arrowRotation),
-                )
-                if (expanded) ZooBadge(colors, Modifier.size(NavigationRailDesign.logoSize))
+    val scroll = rememberScrollState()
+    // 保存する開閉状態はアプリ側に一つだけ持ち、標準 state は現在の選択で初期化する。
+    CompositionLocalProvider(LocalSaveableStateRegistry provides null) {
+        val state = rememberWideNavigationRailState(target)
+        LaunchedEffect(target) {
+            // Compose のアニメーション倍率を標準 state と WideNavigationRail が参照する。
+            if (target != state.targetValue) {
+                if (expanded) state.expand() else state.collapse()
             }
-            Column(verticalArrangement = if (expanded) Arrangement.Top else Arrangement.spacedBy(NavigationRailDesign.collapsedItemGap)) {
-                for (page in navigationPages()) key(page) {
-                    val title = androidLabel(page.translationKey, page.title)
-                    WideNavigationRailItem(
-                        selected = page == selected,
-                        onClick = { onSelect(page) },
-                        icon = { NavigationIcon(page, colors) },
-                        label = if (expanded) {
-                            {
-                                Text(title, Modifier.widthIn(max = expandedWidth - NavigationRailDesign.itemChromeWidth),
-                                    style = labelStyle, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                            }
-                        } else null,
-                        railExpanded = expanded,
-                        modifier = if (expanded) Modifier.heightIn(min = AndroidControlSize.target)
-                        else Modifier.fillMaxWidth().heightIn(min = NavigationRailDesign.collapsedItemHeight)
-                            .semantics { contentDescription = title },
-                        colors = itemColors,
+        }
+        WideNavigationRail(
+            modifier = Modifier.widthIn(max = expandedWidth).testTag("navigation-rail"),
+            state = state,
+            colors = WideNavigationRailDefaults.colors(containerColor = colors.quietSurface),
+            windowInsets = WindowInsets(0, 0, 0, 0),
+        ) {
+            val itemColors = WideNavigationRailItemDefaults.colors(
+                selectedIconColor = colors.foreground,
+                selectedTextColor = colors.foreground,
+                selectedIndicatorColor = colors.headerLight,
+                unselectedIconColor = colors.secondary,
+                unselectedTextColor = colors.secondary,
+            )
+            // 1.4.0 はスクロール領域を持たない。標準レールに一列として渡し、展開幅も列の最大幅に使う。
+            Column(
+                Modifier.width(if (expanded) expandedWidth else NavigationRailDesign.collapsedWidth)
+                    .verticalScroll(scroll),
+            ) {
+                Row(Modifier.padding(start = NavigationRailDesign.headerInset, bottom = NavigationRailDesign.headerGap),
+                    horizontalArrangement = Arrangement.spacedBy(NavigationRailDesign.headerGap),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    UiIconButton(
+                        UiIcon.ChevronLeft, operation, colors.foreground,
+                        action = { onExpandedChange(!expanded) },
+                        modifier = Modifier.testTag("navigation-rail-toggle")
+                            .semantics { stateDescription = status }.rotate(arrowRotation),
                     )
+                    if (expanded) ZooBadge(colors, Modifier.size(NavigationRailDesign.logoSize))
+                }
+                Column(verticalArrangement = if (expanded) Arrangement.Top else Arrangement.spacedBy(NavigationRailDesign.collapsedItemGap)) {
+                    for (page in navigationPages()) key(page) {
+                        val title = androidLabel(page.translationKey, page.title)
+                        WideNavigationRailItem(
+                            selected = page == selected,
+                            onClick = { onSelect(page) },
+                            icon = { NavigationIcon(page, colors) },
+                            label = if (expanded) {
+                                {
+                                    Text(title, Modifier.widthIn(max = expandedWidth - NavigationRailDesign.itemChromeWidth),
+                                        style = labelStyle, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                }
+                            } else null,
+                            railExpanded = expanded,
+                            modifier = if (expanded) Modifier.heightIn(min = AndroidControlSize.target)
+                            else Modifier.fillMaxWidth().heightIn(min = NavigationRailDesign.collapsedItemHeight)
+                                .semantics { contentDescription = title },
+                            colors = itemColors,
+                        )
+                    }
                 }
             }
         }
