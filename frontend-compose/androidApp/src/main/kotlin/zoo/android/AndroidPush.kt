@@ -746,7 +746,7 @@ internal suspend fun enrichPushNotification(
         }
         if (current.notification.extras.getString(PUSH_RENDER) != posted.render) {
             if (Build.VERSION.SDK_INT < 30 || icon == null) return@synchronized
-            val updated = current.notification.withEarlierAvatar(context, posted.render, icon) ?: return@synchronized
+            val updated = current.notification.withMessageAvatar(context, posted.render, icon) ?: return@synchronized
             try { manager.notify(posted.tag, 0, updated) } catch (_: SecurityException) { }
             return@synchronized
         }

@@ -108,7 +108,8 @@ private fun Notification.renderMessages(context: Context, messages: List<Message
         .setConversationTitle(original.conversationTitle)
     val activeSession = AndroidNotifications.active?.token
     // 展開時に Android は各投稿の Person から画像を読む。非公開に変わった会話では全件から除く。
-    if (hideAvatars) builder.setLargeIcon(null as Bitmap?)
+    // 既読で残った最後の投稿に画像が届く場合も、本文と同じ送信者を使う。
+    builder.setLargeIcon(latest.senderPerson?.icon.takeUnless { hideAvatars })
     timeline.forEach { message ->
         if (activeSession == null || message.extras.getString(READ_SESSION) != activeSession) message.clearSessionAction()
         if (hideAvatars) message.extras.remove(PUSH_RENDER)
@@ -121,7 +122,7 @@ private fun Notification.renderMessages(context: Context, messages: List<Message
     if (changed) {
         builder.setSmallIcon(notificationSmallIcon(latest.extras.getString(PUSH_KIND)))
             .setContentIntent(latest.extras.getParcelable<PendingIntent>(OPEN))
-            .setDeleteIntent(null).setLargeIcon(latest.senderPerson?.icon.takeUnless { hideAvatars })
+            .setDeleteIntent(null)
             .setContentText(latest.text).setWhen(latest.timestamp)
     }
     val result = builder.setStyle(style).setOnlyAlertOnce(!alert)
@@ -146,9 +147,9 @@ private fun Notification.renderMessages(context: Context, messages: List<Message
 
 // 同じ通知に新着が加わっても、取得中だった画像は元の投稿にだけ反映する。
 @RequiresApi(30)
-internal fun Notification.withEarlierAvatar(context: Context, render: String, avatar: Bitmap): Notification? {
+internal fun Notification.withMessageAvatar(context: Context, render: String, avatar: Bitmap): Notification? {
     val messages = conversationMessages()
-    val target = messages.dropLast(1).find { it.extras.getString(PUSH_RENDER) == render } ?: return null
+    val target = messages.find { it.extras.getString(PUSH_RENDER) == render } ?: return null
     val person = target.senderPerson ?: return null
     val updated = Message(target.text, target.timestamp, person.toBuilder().setIcon(Icon.createWithBitmap(avatar)).build())
         .apply { extras.putAll(target.extras) }

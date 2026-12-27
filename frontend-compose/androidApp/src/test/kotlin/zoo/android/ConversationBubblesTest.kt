@@ -279,6 +279,19 @@ class ConversationBubblesTest {
         val remaining = manager.activeNotifications.single().notification.conversationMessages()
         assertEquals(listOf("Alice", "Carol"), remaining.map { it.text.toString() })
         assertEquals(listOf(true, false), remaining.map { it.senderPerson?.icon != null })
+        // 新着だけを既読にすると、まだ画像を待っている Carol が再び最後の投稿になる。
+        push("Dana")
+        val latest = manager.activeNotifications.single().notification.conversationMessages().last()
+        showPushNotification(context, mapOf(
+            "notificationType" to "notification_read", "userId" to user, "binding" to binding,
+            "notificationIds" to latest.noticeId,
+        ))
+        enrichPushNotification(context, third) { _, _ -> image }
+        val retained = manager.activeNotifications.single().notification
+        assertEquals("Carol", retained.conversationMessages().last().text.toString())
+        assertNotNull(retained.conversationMessages().last().senderPerson?.icon)
+        assertNotNull(retained.getLargeIcon())
+        assertTrue(retained.flags and Notification.FLAG_ONLY_ALERT_ONCE != 0)
         store.syncConversations(binding, mapOf(channel to ConversationKind.Hidden))
         assertTrue(manager.activeNotifications.isEmpty())
         enrichPushNotification(context, third) { _, _ -> image }
