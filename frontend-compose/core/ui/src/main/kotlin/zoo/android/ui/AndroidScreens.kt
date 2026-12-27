@@ -595,11 +595,11 @@ class BackGesture {
     }
 
     internal fun previewing(screen: AndroidScreen?) {
-        previewRoute = screen?.routeKey()
+        previewRoute = screen?.motionRouteKey()
     }
 
     internal fun releaseFor(screen: AndroidScreen) =
-        if (releasedRoute == screen.routeKey()) releasedProgress else 0f
+        if (releasedRoute == screen.motionRouteKey()) releasedProgress else 0f
     val active by derivedStateOf { progress.value != 0f }
 }
 
@@ -686,8 +686,9 @@ fun AndroidScreens(
         LocalThemeTopicFolderState provides themeTopicFolderState,
     ) {
         val currentRoute by rememberUpdatedState(screen.routeKey())
+        val currentMotionRoute = screen.motionRouteKey()
         val destination = if (!interaction.reducedMotion && backGesture?.active == true) {
-            backPreview()?.takeIf { it.routeKey() != currentRoute }
+            backPreview()?.takeIf { it.motionRouteKey() != currentMotionRoute }
         } else null
         val previewLayer: @Composable (AndroidScreen, ChatPane?) -> Unit = { preview, detailColors ->
             if (backGesture != null) Box(Modifier.fillMaxSize().then(inactivePage)) {
@@ -754,10 +755,10 @@ fun AndroidScreens(
             else pageScreen.motionRouteKey()) { rememberUpdatedState(pageScreen) }
         val transition = key(railNavigation) { updateTransition(route, label = "Android screen") }
         // 中断時の currentState は開きかけの画面を指すため、直近の遷移完了時の画面を覚えておく。
-        var settledRoute by remember { mutableStateOf(pageScreen.routeKey()) }
+        var settledRoute by remember { mutableStateOf(pageScreen.motionRouteKey()) }
         val settled = !transition.isRunning && transition.currentState == transition.targetState
         if (settled) {
-            SideEffect { settledRoute = pageScreen.routeKey() }
+            SideEffect { settledRoute = pageScreen.motionRouteKey() }
         }
         val direction = if (layoutDirection == androidx.compose.ui.unit.LayoutDirection.Ltr) 1 else -1
         val from = transition.segment.initialState.value
@@ -767,14 +768,14 @@ fun AndroidScreens(
         val returning = chat && from.chatDepth() > to.chatDepth() &&
             (transition.isRunning || transition.currentState != transition.targetState)
         // 指を離した位置と向きは、履歴の更新後もこの遷移が終わるまで保つ。
-        val released = remember(from.routeKey(), to.routeKey()) { backGesture?.releaseFor(to) ?: 0f }
+        val released = remember(from.motionRouteKey(), to.motionRouteKey()) { backGesture?.releaseFor(to) ?: 0f }
         val settingsRelease = released.takeIf { from.isSettingsDetailOf(to) } ?: 0f
         val settingsPreview = destination != null &&
             (pageScreen is AndroidScreen.Settings || pageScreen.isSettingsDetailOf(destination))
         // 設定の子画面が退出中でも、現在の設定画面から戻り先をプレビューできる。
         val preview = destination?.takeIf {
             ((settingsPreview && (settingsRelease != 0f || settled)) ||
-                (settledRoute == currentRoute && !transition.isRunning)) &&
+                (settledRoute == currentMotionRoute && !transition.isRunning)) &&
                 (detailColors == null || it.chatDepth() >= 0)
         }
         // 進捗だけの変化は描画レイヤーで扱う。設定では現在の画面だけを動かす。
@@ -834,7 +835,7 @@ fun AndroidScreens(
                             homeDetailTransition(opening, direction, postRelease)
                         released != 0f -> EnterTransition.None togetherWith ExitTransition.None
                         // 遷移の途中で戻ると、元の画面が下に残っている。手前の画面だけを消す。
-                        settledRoute == target.routeKey() && source.routeKey() != settledRoute ->
+                        settledRoute == target.motionRouteKey() && source.motionRouteKey() != settledRoute ->
                             EnterTransition.None togetherWith fadeOut(tween(90))
                         opening || closing -> detailTransition(opening, layoutDirection)
                         else -> EnterTransition.None togetherWith ExitTransition.None
@@ -968,9 +969,9 @@ private fun AndroidScreen.pageStateKey(externalHomeViewport: Boolean): String =
     if (this is AndroidScreen.Thread && visitId.isNotEmpty()) "$THREAD_VISIT_STATE_PREFIX$visitId:${root.id}"
     else if (this is AndroidScreen.Home && externalHomeViewport) "home" else routeKey()
 
-// 投稿へのリンクでは、読み込み後に履歴の表示範囲が変わる。同じ会話を表示する移動は続ける。
+// 通常・未読・リンク先の履歴で保存位置が変わっても、同じ会話として移動を続ける。
 private fun AndroidScreen.motionRouteKey() =
-    if (this is AndroidScreen.Conversation && !hideComposer) "channel:$id" else routeKey()
+    if (this is AndroidScreen.Conversation) "channel:$id" else routeKey()
 
 @Composable
 private fun RenderAndroidScreen(
