@@ -400,11 +400,13 @@ function Picker({
 
 export function ZeeeLink({
   note,
+  paused,
   canWrite,
   disabled,
   onUnlink,
 }: {
   note: NoteDetail;
+  paused: boolean;
   canWrite: boolean;
   disabled: boolean;
   onUnlink: (version: number) => Promise<void>;
@@ -418,9 +420,9 @@ export function ZeeeLink({
   return (
     <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border p-3 text-sm">
       <p role="status" className="min-w-0 flex-1 basis-56">
-        {failed ? t("notes.zeeeFailed") : t("notes.zeeeLinked")}
+        {paused ? t("notes.zeeePrivate") : failed ? t("notes.zeeeFailed") : t("notes.zeeeLinked")}
       </p>
-      <OpenZeee page={page_id} />
+      {paused ? null : <OpenZeee page={page_id} />}
       {canWrite ? (
         <Button
           size="sm"

@@ -59,10 +59,12 @@ import {
 import { acquireNotesStore, type NotesStoreError } from "./notesStore";
 import { deriveSupportedChannelNotesCapabilities } from "./noteAccess";
 import { useNotesNavigationGuard } from "./useNotesNavigationGuard";
+import { isDesktopSession } from "../../../lib/desktop";
 import { ZeeeImportButton, ZeeeLink } from "./ZeeeNotes";
 
 export interface ChannelNotesScreenProps {
   channelName?: string;
+  isPublicChannel?: boolean;
   channelId: string;
   userId: string;
   apiBaseUrl: string;
@@ -564,6 +566,7 @@ function CreateGuardBanner({
 
 export function ChannelNotesScreen({
   channelName,
+  isPublicChannel = false,
   channelId,
   userId,
   apiBaseUrl,
@@ -617,6 +620,7 @@ export function ChannelNotesScreen({
     isMember,
     isArchived,
   });
+  const web = !isDesktopSession();
   const effectiveCanWrite = canWrite && !snapshot.accessRevoked;
   const canSubmitWrite = effectiveCanWrite && !isEncryptionChecking;
   const saving = isNotesDraftSaving(draft) || isNotesReorderSaving(reorder);
@@ -765,13 +769,13 @@ export function ChannelNotesScreen({
       ? viewedActiveNoteId
       : undefined;
   useEffect(() => {
-    if (!linkedNoteId) return;
+    if (!web || !isPublicChannel || !linkedNoteId) return;
     // Zeee のバックグラウンド更新には Shape 通知がない。詳細表示中だけ既存の共有リクエストを使う。
     const timer = window.setInterval(() => {
       if (document.visibilityState === "visible") void store.loadActiveDetail(linkedNoteId);
     }, 60_000);
     return () => window.clearInterval(timer);
-  }, [store, linkedNoteId]);
+  }, [store, linkedNoteId, web, isPublicChannel]);
 
   useEffect(() => {
     return store.attachVisibilityRefresh({
@@ -1314,10 +1318,11 @@ export function ChannelNotesScreen({
           </div>
         ) : null}
         <h2 className="break-words text-lg font-semibold">{activeDetail.title}</h2>
-        {activeDetail.zeee ? (
+        {web && activeDetail.zeee ? (
           <ZeeeLink
             key={JSON.stringify([serializeNotesScopeKey(scope), activeDetail.id])}
             note={activeDetail}
+            paused={!isPublicChannel}
             canWrite={effectiveCanWrite}
             disabled={detailActionDisabled || isMembershipSyncing}
             onUnlink={async (version) => {
@@ -1357,14 +1362,16 @@ export function ChannelNotesScreen({
             <Button onClick={startCreate} disabled={createBlocked || isEncryptionChecking}>
               {t("notes.newNote")}
             </Button>
-            <ZeeeImportButton
-              api={api}
-              channelId={channelId}
-              channelName={channelName}
-              key={serializeNotesScopeKey(scope)}
-              disabled={createBlocked || isEncryptionChecking || isMembershipSyncing}
-              onImport={importZeee}
-            />
+            {web && isPublicChannel ? (
+              <ZeeeImportButton
+                api={api}
+                channelId={channelId}
+                channelName={channelName}
+                key={serializeNotesScopeKey(scope)}
+                disabled={createBlocked || isEncryptionChecking || isMembershipSyncing}
+                onImport={importZeee}
+              />
+            ) : null}
             {snapshot.activeOrderIds.length > 1 ? (
               <Button
                 variant="outline"

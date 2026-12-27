@@ -210,9 +210,10 @@ async fn authorize_link(
     channel: &str,
     issuer: &str,
 ) -> Result<Identity, AppError> {
-    if authorize(tx, user, channel, true).await?.is_dm {
+    let target = authorize(tx, user, channel, true).await?;
+    if target.is_dm || target.is_private {
         return Err(AppError::Forbidden(
-            "Zeee sync is unavailable in DMs".into(),
+            "Zeee sync requires a public channel".into(),
         ));
     }
     identity(tx, user, issuer).await

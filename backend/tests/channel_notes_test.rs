@@ -258,6 +258,31 @@ async fn zeee_sync_uses_the_linked_identity_and_never_overwrites_a_detached_note
     };
     let read =
         || async { request(&app, "GET", &note, &owner, Value::Null).await.1["data"].clone() };
+    // The owner remains a member, but making the channel private pauses Zeee access.
+    toasty::sql::statement("UPDATE channels SET is_private=true WHERE id=$1")
+        .bind(channel.as_str())
+        .exec(&mut db.clone())
+        .await?;
+    let before = server.received_requests().await.unwrap().len();
+    for (method, path, payload) in [
+        ("POST", format!("{channel_path}/zeee-oauth"), Value::Null),
+        ("GET", import.clone(), Value::Null),
+        ("POST", import.clone(), json!({"page_id":page_id})),
+    ] {
+        assert_eq!(
+            request(&app, method, &path, &owner, payload).await.0,
+            StatusCode::FORBIDDEN
+        );
+    }
+    due().await;
+    client.sync_due(&db).await?;
+    assert_eq!(server.received_requests().await.unwrap().len(), before);
+    assert_eq!(read().await["content"], "# Original");
+    assert_eq!(read().await["zeee"]["failed"], true);
+    toasty::sql::statement("UPDATE channels SET is_private=false WHERE id=$1")
+        .bind(channel.as_str())
+        .exec(&mut db.clone())
+        .await?;
     toasty::sql::statement("UPDATE channel_notes SET deleted_at=now() WHERE id=$1")
         .bind(id)
         .exec(&mut db.clone())

@@ -236,6 +236,7 @@ function NotesStoryHarness({
     <div className="h-[720px] min-w-0 flex-1 bg-background">
       <ChannelNotesScreen
         channelName="development"
+        isPublicChannel
         channelId={channelId}
         userId={userId}
         apiBaseUrl={apiBaseUrl}

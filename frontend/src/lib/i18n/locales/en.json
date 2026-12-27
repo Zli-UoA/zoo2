@@ -55,6 +55,7 @@
     "zeeeDuplicate": "This page is already synced to this channel.",
     "zeeeLimit": "Choose a page with a title of 1–200 characters and up to 100,000 characters of content.",
     "zeeeUnavailable": "Could not connect to Zeee. Check the page and integration settings, then try again.",
+    "zeeePrivate": "Sync is paused in private channels. The last copy is shown.",
     "zeeeLinked": "Syncing from Zeee. Edit the page in Zeee.",
     "zeeeFailed": "Sync failed. Showing the last successful copy. Zoo will retry automatically.",
     "zeeeUnlink": "Stop sync",

@@ -15,6 +15,12 @@ import { resetAllNotesCreateGuards } from "./notesCreateGuard";
 import { resetAllNotesStores } from "./notesStore";
 import { ChannelNotesScreen, type ChannelNotesScreenProps } from "./ChannelNotesScreen";
 
+const desktopSession = vi.hoisted(() => vi.fn(() => false));
+vi.mock("../../../lib/desktop", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../lib/desktop")>()),
+  isDesktopSession: desktopSession,
+}));
+
 const navGuardMock = vi.hoisted(() => ({
   showConfirmDialog: false,
   proceed: vi.fn(),
@@ -108,6 +114,7 @@ function renderNotes(overrides: Partial<ChannelNotesScreenProps> = {}) {
   const onNavigateNote = overrides.onNavigateNote ?? vi.fn();
   const props: ChannelNotesScreenProps = {
     channelId: "ch-1",
+    isPublicChannel: true,
     userId: "user-1",
     apiBaseUrl: "https://zoo.example",
     api,
@@ -132,6 +139,7 @@ function renderNotes(overrides: Partial<ChannelNotesScreenProps> = {}) {
 }
 
 afterEach(() => {
+  desktopSession.mockReset();
   resetAllNotesStores();
   resetAllNotesCreateGuards();
   navGuardMock.showConfirmDialog = false;
@@ -166,7 +174,8 @@ describe("ChannelNotesScreen", () => {
       makeDetail("n3", { title: input.title.trim(), content: input.content, position: 2 }),
     );
     const onNavigateNote = vi.fn();
-    renderNotes({ api: makeMockApi({ createNote }), onNavigateNote });
+    renderNotes({ api: makeMockApi({ createNote }), onNavigateNote, isPublicChannel: false });
+    expect(screen.queryByRole("button", { name: "Import from Zeee" })).toBeNull();
 
     await waitFor(() => expect(screen.getByText("Deploy Runbook")).toBeTruthy());
 
@@ -192,6 +201,13 @@ describe("ChannelNotesScreen", () => {
       ),
     );
     await waitFor(() => expect(onNavigateNote).toHaveBeenCalledWith("n3", { internal: true }));
+  });
+
+  it("keeps ordinary notes available without Zeee controls on desktop", async () => {
+    desktopSession.mockReturnValue(true);
+    renderNotes();
+    await screen.findByRole("button", { name: "New note" });
+    expect(screen.queryByRole("button", { name: "Import from Zeee" })).toBeNull();
   });
 
   it("allows disconnecting even when the Zeee catalogue is unavailable", async () => {
@@ -474,6 +490,24 @@ describe("ChannelNotesScreen", () => {
     finish(makeDetail("linked"));
     await waitFor(() => expect(onNavigateNote).toHaveBeenCalledWith("linked", { internal: true }));
     expect(linkZeee).toHaveBeenCalledWith("ch-1", page, expect.anything());
+  });
+
+  it("explains a paused sync in a private channel and keeps unlink available", async () => {
+    renderNotes({
+      isPublicChannel: false,
+      selectedNoteId: "n1",
+      api: makeMockApi({
+        getNote: async () =>
+          makeDetail("n1", {
+            content: "Last copy",
+            zeee: { page_id: "00000000-0000-4000-8000-000000000001", failed: true },
+          }),
+      }),
+    });
+    await screen.findByText("Last copy");
+    expect(screen.getByText(/Sync is paused in private channels/)).toBeTruthy();
+    expect(screen.queryByRole("link", { name: "Open Zeee" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Stop sync" })).toBeTruthy();
   });
 
   it("keeps the last copy on sync errors, then unlocks local editing on confirmed unlink", async () => {

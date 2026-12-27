@@ -55,6 +55,7 @@
     "zeeeDuplicate": "呢個頁面已經同步到呢個頻道。",
     "zeeeLimit": "請揀標題有 1 至 200 個字元、內文唔超過 100,000 個字元嘅頁面。",
     "zeeeUnavailable": "連接唔到 Zeee。請檢查頁面同整合設定再試。",
+    "zeeePrivate": "私人頻道已暫停同步。依家顯示上次取得嘅內容。",
     "zeeeLinked": "正喺度從 Zeee 自動同步。請喺 Zeee 編輯。",
     "zeeeFailed": "同步失敗。而家顯示上次同步嘅內容，系統會自動再試。",
     "zeeeUnlink": "停止同步",

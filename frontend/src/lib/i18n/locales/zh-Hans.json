@@ -55,6 +55,7 @@
     "zeeeDuplicate": "此页面已同步到此频道。",
     "zeeeLimit": "请选择标题为 1 至 200 个字符且正文不超过 100,000 个字符的页面。",
     "zeeeUnavailable": "Zeee 连接失败。请检查页面和集成设置后重试。",
+    "zeeePrivate": "私密频道已暂停同步。当前显示上次获取的内容。",
     "zeeeLinked": "正在从 Zeee 自动同步。请在 Zeee 中编辑。",
     "zeeeFailed": "同步失败。当前显示上次同步的内容，系统会自动重试。",
     "zeeeUnlink": "停止同步",

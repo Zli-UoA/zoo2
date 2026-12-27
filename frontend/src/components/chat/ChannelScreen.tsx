@@ -614,6 +614,7 @@ export function ChannelScreen({
                   <div className="min-h-0 flex-1">
                     <ChannelNotesScreen
                       channelName={channel?.channel_name}
+                      isPublicChannel={channel?.is_private === false}
                       key={channelId}
                       channelId={channelId}
                       userId={currentUserId ?? ""}
