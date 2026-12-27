@@ -177,6 +177,18 @@ PR とマージキューでは、次の順で検証を選びます。
 | App・Bot | イベント定義は Rust SDK と Backend、共通 SDK は GitHub Bot・MCP・認証、E2EE 専用 SDK は Wasm を使うサンプル Bot で検証します。Zoobot は実際に起動する App API と DB の変更も対象です。 |
 | 共通設定と SFU | ルートの Cargo 設定は Rust と Wasm の利用先を選びます。SFU は PR とキューの両方で Go の検証を実行し、キューの必須判定にも含めます。 |
 
+### iOS の検証と画面撮影
+
+`ci-ios.yaml` は PR、マージキュー、main への push で変更ファイルを調べ、該当するジョブを実行します。
+
+- `check` は iOS 向け XCFramework の生成とビルド環境・配布設定を検証します。`crates/zoo-crypto/`、Rust のツールチェーンや Cargo の設定の差分には、この検証が必要です。
+- `capture` はアプリをビルドし、固定データで主要画面を撮影します。画面・資産のほか、権限、ランタイム設定、RPC や Swift との FFI 境界、撮影用の設定を対象にします。
+- アプリの `Sources`・`Shared`・`WatchShared`・`CallActivityShared`、`ios/Tests/`、`ios/project.yml`、共通 RPC、暗号コアや FFI の変更では `ZooTests` を実行します。撮影も必要なら同じランナーを使います。単体テストだけを選んだ場合と `ci-ios.yaml` を変更した場合は、専用の `unit` ジョブで実行します。
+
+Swift ソースでは、ファイルの先頭から空行・単純な `import`・行コメントが続く範囲で、行数を変えずにコメントを書き換えたと確かめられれば、その差分を検証対象から外します。判定できない Swift 差分は通常どおり扱います。`ci-ios.yaml` や選別規則の変更、手動実行、空または取得できない差分ではすべての検証を選びます。撮影と単体テストは YAML のステップを共有するので、ジョブ内の設定の変更でも両方を検証します。
+
+PR は更新のたびに差分全体を調べるため、新しい実行で古い実行を取り消せます。main への push は push 前後の差分で選別し、実行ごとに別の並行実行グループを使います。後続の push が来ても、待機中の検証や撮影を取りこぼさずに済みます。
+
 ## Wasm パッケージの再利用
 
 `.github/actions/crypto-wasm` をフロント・OIDC・E2EE・SDKで共有します。生成済みのJS・型定義・Wasmを、暗号コアとバインディングのソース、Cargo manifest／lock、build script、Cargo設定、Rust toolchain、action本体のハッシュで保存します。同じ入力のキャッシュがあればRustのセットアップ、Cargoキャッシュの展開、wasm-bindgenのインストール、コンパイルをすべて省きます。別入力への部分一致では復元せず、キャッシュがない場合だけビルドします。復元したパッケージも必要な3ファイルが空でないことを検証します。小さい生成物はPRでも保存でき、GitHubのキャッシュスコープによりmainへは持ち込みません。Rustの検証自体はCI Cryptoで維持します。

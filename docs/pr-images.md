@@ -7,7 +7,7 @@ CI が撮った画像の成果物から、main と違う画像を PR のコメ�
 | source | 成果物 | 撮影 | 比較元（main の push） |
 | --- | --- | --- | --- |
 | `android` | `zoo-android-test-reports`（`ui-preview/build/reports/android-ui/` と `androidApp/build/reports/ui/`） | `ci-android.yaml` | `CI Android` |
-| `ios` | `zoo-ios-screenshots` | `ci-ios.yaml` の `capture`（シミュレーター。`ios/Scripts/capture-screens.sh`） | `ci-ios.yaml`（main への push でも `capture` を動かす） |
+| `ios` | `zoo-ios-screenshots` | `ci-ios.yaml` の `capture`（シミュレーター。`ios/Scripts/capture-screens.sh`） | `ci-ios.yaml` の main push のうち、最新の適格な撮影成果物（`zoo-ios-screenshots-<試行番号>`） |
 | `web` | `zoo-web-screenshots` | `ci-frontend.yaml` の `browser-test`（ビルドした Storybook の `Pages/*` を Playwright の chromium で撮る。`frontend/scripts/capture-storybook-screens.mjs`） | `ci-frontend.yaml`（`baselineWorkflow`） |
 
 Web の PR の実行は `pr-ci.yaml`（`name: CI`）が `ci-frontend.yaml` を呼ぶので、source の `workflow` は `CI` です。`CI` は main の push では動かないため、比較元は `baselineWorkflow`（`ci-frontend.yaml`）の main への push から探します。Web の画像は固定データの Story だけから撮るので、バックエンドは要りません。従来の画像名は `SCREENS` に残し、登録した Story が見つからないときは失敗します。
@@ -16,7 +16,7 @@ Web の PR の実行は `pr-ci.yaml`（`name: CI`）が `ci-frontend.yaml` を�
 
 1. 対象の workflow（`CI Android`、`iOSビルド環境の検証`、`CI`）が PR で終わると、`workflow_run` で `PR images` の `publish` が起動します。
 2. その実行の成果物を zip のまま読み、設定の `paths` の下の PNG を取り出します。
-3. 既定ブランチへの push で成功した同じ workflow の実行のうち、PR の実行より前に始まり、有効期限内の撮影成果物を持つ最新の実行を比較元にします。成果物が見つかるまで、実行一覧を最大5ページ（1ページ10件、計50件）探します。PR の実行は main とのマージ結果を撮るためです。SHA-256 が違う画像は画素も比べ、変更・追加・削除・変更なしに分けます。比較元が見つからないときは、すべてを追加として扱います。どちらかで PNG でないか、大きさの上限を超えた画像は「比較対象外」として名前だけを出し、変更・追加・削除には数えません。比較対象外の画像だけがある場合も、コメントで名前を伝えます。撮影の実行が成功していない（テストの失敗など）ときは、撮影が途中で止まった可能性があるため、削除は判定せず、件数を「未判定」と表示します。撮影できた画像に差分がなくても「main との差分はありません」とは書かず、判定したのが撮影できた画像だけであることを示します。
+3. PR の実行より前に始まった、既定ブランチへの push のうち、有効期限内の撮影成果物を持つ最新の実行を比較元にします。Android と Web は成功した実行を対象にします。iOS は成功または失敗で完了した実行ごとに、最新の試行から順に撮影成果物を探します。失敗したジョブだけを再実行した場合、同じ実行の前の試行で撮影した画像を使えます。再実行で撮影に成功した場合は、新しい画像を優先します。試行番号がない旧形式の成果物は、再実行していない場合に使います。成果物が見つかるまで、実行一覧を最大5ページ（1ページ10件、計50件）探します。PR の実行は main とのマージ結果を撮るためです。SHA-256 が違う画像は画素も比べ、変更・追加・削除・変更なしに分けます。比較元が見つからないときは、すべてを追加として扱います。どちらかで PNG でないか、大きさの上限を超えた画像は「比較対象外」として名前だけを出し、変更・追加・削除には数えません。比較対象外の画像だけがある場合も、コメントで名前を伝えます。撮影の実行が成功していない（テストの失敗など）ときは、撮影が途中で止まった可能性があるため、削除は判定せず、件数を「未判定」と表示します。撮影できた画像に差分がなくても「main との差分はありません」とは書かず、判定したのが撮影できた画像だけであることを示します。
 4. 変更と追加の画像を、上限（`maxImages`、40 枚）まで `ci-pr-images` ブランチの `pr/<PR番号>/<source>/<日付>-<実行ID>-<試行>/` に置きます。変更は main の画像（`before/`）も置きます。
 5. PR に1つのコメント（`<!-- pr-images -->` の付いた `github-actions[bot]` のコメント）を作り、以後の実行はそのコメントを更新します。コメントは source ごとの区切り（`<!-- pr-images:<key>:start -->` 〜 `end`）を持ち、実行した source の部分だけを置き換えます。
 6. PR 本文の末尾にテンプレートどおりの「CI の画像」の欄（`<!-- pr-images-link:start -->` 〜 `end`、`.github/pull_request_template.md` の末尾）があれば、その中をコメントへのリンクに置き換えます。コードフェンス内の例は除外し、欄内がテンプレートの案内文か既存のリンクの場合だけ更新します。印は単独の行にあるものだけを数え、開始と終了が1組に決まらない本文と、欄のない本文（テンプレートを使う前の PR など）は変えません。画像のコメントを貼らなかったとき（main と同じ画像だけのとき）は、リンクも入りません。リンクの更新に失敗しても、貼った画像は有効なままで、警告だけを出します。
@@ -25,6 +25,8 @@ Web の PR の実行は `pr-ci.yaml`（`name: CI`）が `ci-frontend.yaml` を�
 差分も比較対象外の画像もなく、まだコメントがない PR には、何もしません。前に貼った PR で差分がなくなったら、その部分を「差分はありません」に更新します。
 
 単独ビューア専用ファイルや Web 専用翻訳キーだけの変更で Android の撮影を省いた場合、既存の Android 欄に省略を表示し、前の実行の Android 画像を取り除きます。辞書検査だけのレポートは `zoo-android-dictionary-test-reports` に保存します。画像を収録していない main の成果物は比較元から外し、条件を満たす直近の撮影済み実行と比較します。
+
+iOS の最新の PR 実行で撮影を省いた場合も、既存の iOS 欄に省略を表示し、前の iOS 画像を取り除きます。省略の判定には、その試行の `zoo-ios-captures-skipped-<試行番号>` を使います。
 
 `ci-pr-images` ブランチは、main と共通の履歴を持たない（orphan）ブランチです。画像は `https://github.com/<owner>/<repo>/blob/ci-pr-images/<path>?raw=true` で直接参照します。パスは実行ごとに変わるので、古い画像のキャッシュは表示されません。
 

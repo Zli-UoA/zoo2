@@ -128,7 +128,10 @@ function fakeGitHub({pr = {}, comments = [], branch = null, artifacts = {}, zips
   const pull = {number: 7, state: 'open', body: '', head: {sha: 'a'.repeat(40), repo: {full_name: 'Zli-UoA/zoo2'}}, ...pr};
   state.pull = pull;
   const github = {
-    paginate: async (fn, params) => (await fn(params)).data,
+    paginate: async (fn, params) => {
+      const {data} = await fn(params);
+      return data.artifacts ?? data;
+    },
     rest: {
       pulls: {
         get: async ({pull_number}) => ({headers: {etag: '"v1"'}, data: {...pull, number: pull_number, state: pull_number === pull.number ? pull.state : 'closed'}}),
@@ -136,7 +139,7 @@ function fakeGitHub({pr = {}, comments = [], branch = null, artifacts = {}, zips
         update: async ({body}) => { if (forbid) throw Object.assign(new Error('Resource not accessible'), {status: 403}); pull.body = body; },
       },
       actions: {
-        listWorkflowRunArtifacts: async ({run_id, name}) => ({data: {artifacts: (artifacts[run_id] ?? []).filter(a => a.name === name)}}),
+        listWorkflowRunArtifacts: async ({run_id, name}) => ({data: {artifacts: (artifacts[run_id] ?? []).filter(a => name === undefined || a.name === name)}}),
         downloadArtifact: async ({artifact_id}) => ({data: zips[artifact_id]}),
         listWorkflowRuns: async ({page = 1, per_page}) => ({
           data: {workflow_runs: baselineRuns.slice((page - 1) * per_page, page * per_page)},
@@ -240,6 +243,28 @@ test('a viewer-only run replaces the previous Android images and keeps the iOS s
   assert.deepEqual([...state.branch.files.keys()], ['README.md']);
 });
 
+test('iOS removes the previous images only for a capture-skip marker from the current attempt', async () => {
+  const name = 'iOSビルド環境の検証';
+  const pr = {head: {sha: runPayload().head_sha, repo: {full_name: 'Zli-UoA/zoo2'}}};
+  const {github, state} = fakeGitHub({
+    pr,
+    artifacts: {100: [artifact(1, 'zoo-ios-screenshots')],
+      101: [artifact(2, 'zoo-ios-captures-skipped-1'), artifact(3, 'zoo-ios-captures-skipped-3')]},
+    zips: {1: zip([{name: 'home.png', data: png('original')}])},
+    baselineRuns: [],
+  });
+  await publish({github, context: context(runPayload({name})), core: core(), config});
+  pr.head.sha = 'b'.repeat(40);
+  const next = runPayload({name, id: 101, head_sha: pr.head.sha});
+  await publish({github, context: context({...next, run_attempt: 2, conclusion: 'failure'}), core: core(), config});
+  assert.match(state.comments[0].body, /home\.png/);
+  await publish({github, context: context({...next, run_attempt: 3}), core: core(), config});
+  assert.equal(state.comments.length, 1);
+  assert.match(state.comments[0].body, /iOS の画面撮影を省略しました/);
+  assert.doesNotMatch(state.comments[0].body, /home\.png/);
+  assert.deepEqual([...state.branch.files.keys()], ['README.md']);
+});
+
 test('publish does nothing for forks, stale heads, missing artifacts or no differences', async () => {
   for (const [run, options, reason] of [
     [runPayload({head_repository: {full_name: 'someone/zoo2'}}), {}, /fork/],
@@ -289,6 +314,11 @@ test('the baseline comes from the latest successful main run with captures acros
     zips: {1: androidZip({'home.png': 'new'}), 3: androidZip({'home.png': 'old'}), 4: androidZip({'home.png': 'older'}),
       6: zip([{name: 'androidApp/build/reports/tests/index.html', data: Buffer.from('translation tests')}])},
   });
+  const list = github.rest.actions.listWorkflowRuns;
+  github.rest.actions.listWorkflowRuns = params => {
+    assert.equal(params.status, 'success');
+    return list(params);
+  };
   await publish({github, context: context(runPayload()), core: core(), config});
   assert.match(state.comments[0].body, /\/actions\/runs\/889/);
   assert.match(state.comments[0].body, /変更 1・追加 0/);
@@ -431,6 +461,34 @@ test('images excluded on either side are reported by name, even when nothing els
   assert.match(body, /変更 0・追加 0・削除 0・変更なし 1/);
   assert.match(body, /比較できた画像に、main との差分はありません/);
   assert.doesNotMatch(body, /\nmain との差分はありません/);
+});
+
+test('iOS uses the newest usable capture within a main run after a partial or full rerun', async () => {
+  const iosArtifact = 'zoo-ios-screenshots';
+  for (const [attempt, conclusion, captures, expected] of [
+    [3, 'success', [{...artifact(4, `${iosArtifact}-2`), expired: true}], 'first capture'],
+    [2, 'failure', [artifact(3, `${iosArtifact}-2`)], 'second capture'],
+  ]) {
+    const {github, state} = fakeGitHub({
+      baselineRuns: [[905, 'success', 2], [904, 'cancelled', 2], [903, conclusion, attempt], [902, 'success', 1]]
+        .map(([id, conclusion, run_attempt]) => ({id, run_number: id, conclusion, run_attempt, html_url: `https://github.com/x/actions/runs/${id}`})),
+      artifacts: {100: [artifact(1, iosArtifact)], 905: [artifact(4, 'zoo-ios-captures-skipped-2'), artifact(4, iosArtifact)],
+        904: [artifact(4, `${iosArtifact}-2`)], 903: [artifact(2, `${iosArtifact}-1`), ...captures],
+        902: [artifact(4, iosArtifact)]},
+      zips: Object.fromEntries(['new', 'first capture', 'second capture', 'wrong run'].map((label, index) =>
+        [index + 1, zip([{name: 'home.png', data: png(label)}])])),
+    });
+    const list = github.rest.actions.listWorkflowRuns;
+    github.rest.actions.listWorkflowRuns = params => {
+      assert.equal(params.status, 'completed');
+      return list(params);
+    };
+    const result = await publish({github, context: context(runPayload({name: 'iOSビルド環境の検証'})), core: core(), config});
+    assert.equal(result.posted, 7);
+    assert.match(state.comments[0].body, /\/actions\/runs\/903/);
+    const before = [...state.branch.files].find(([path]) => path.endsWith('/before/home.png'))?.[1];
+    assert.deepEqual(state.blobs.get(before), png(expected));
+  }
 });
 
 test('iOS and Web read PNGs at the artifact root and Web compares with ci-frontend', () => {
