@@ -72,7 +72,7 @@ internal fun Modifier.startConversationEditing(
     editor: ConversationEditor, value: TextFieldValue, interactive: Boolean,
     focusRequester: FocusRequester, change: (TextFieldValue) -> Unit,
 ): Modifier {
-    if (!interactive) return this
+    if (!interactive) return semantics { editableText = value.annotatedString }
     return focusRequester(focusRequester)
         .onFocusChanged { if (it.isFocused) editor.beginEditing() }
         .semantics {

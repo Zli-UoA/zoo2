@@ -57,6 +57,7 @@ import androidx.compose.ui.input.key.isMetaPressed
 import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.isAltPressed
 import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.input.key.type
@@ -333,6 +334,8 @@ fun ConversationInput(
                     .padding(horizontal = ChannelConversationDesign.composerTextInset, vertical = 8.dp),
                     contentAlignment = Alignment.CenterStart) {
                     Text(state.text.ifEmpty { composerHint ?: androidLabel("messages.compose", "メッセージを送信") },
+                        // 下書きの読み上げと選択は入力操作を持つ外側で一度だけ提供する。
+                        modifier = if (state.text.isEmpty()) Modifier else Modifier.clearAndSetSemantics {},
                         color = if (state.text.isEmpty()) colors.inputHint else colors.inputText,
                         fontSize = entryTextSize, lineHeight = entryLineHeight,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
