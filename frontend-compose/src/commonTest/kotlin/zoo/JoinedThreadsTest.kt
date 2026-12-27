@@ -7,6 +7,7 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.*
 
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class JoinedThreadsTest {
     private fun thread(id: String, channel: String = "c1", replies: Int = 1, archived: Boolean = false) = buildJsonObject {
         put("id", id); put("channel_id", channel); put("content", "root $id"); put("reply_count", replies)
@@ -148,6 +149,36 @@ class JoinedThreadsTest {
         assertTrue(threads.loaded)
         assertEquals(listOf("t1"), threads.threads.map { it.id })
         assertTrue(threads.error)
+    }
+
+    @Test fun clearingAnExpandedListStopsBothContinuationAndLateRetry() = runTest {
+        for (fail in listOf(false, true)) {
+            val requests = mutableListOf<String>()
+            val gate = CompletableDeferred<Unit>()
+            val threads = JoinedThreads { path ->
+                requests += path
+                when (requests.size) {
+                    1 -> page(thread("one"), next = "a")
+                    2 -> page(thread("two"), next = "b")
+                    else -> {
+                        gate.await()
+                        if (fail) error("disconnected")
+                        page(thread("old"), next = "a")
+                    }
+                }
+            }
+            threads.refresh()
+            threads.loadMore()
+            val refreshing = launch { threads.refresh() }
+            runCurrent()
+            threads.clear()
+            gate.complete(Unit)
+            refreshing.join()
+            threads.retry()
+            assertEquals(listOf("/api/threads", "/api/threads?before=a", "/api/threads?through=b"), requests)
+            assertTrue(threads.threads.isEmpty())
+            assertFalse(threads.loaded || threads.loading || threads.error || threads.hasMore)
+        }
     }
 
     @Test fun aCachedEmptyListIsAvailableWithoutAnAppendCursor() = runTest {
