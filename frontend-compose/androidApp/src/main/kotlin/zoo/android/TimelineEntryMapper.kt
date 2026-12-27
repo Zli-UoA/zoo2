@@ -36,8 +36,9 @@ internal fun conversationEntries(
     }
     return displayed.map { row ->
         val item = entry(row)
-        val participants = byParent[item.id]
-        if (item.replyCount > 0 && !participants.isNullOrEmpty()) item.copy(replyParticipants = participants.values.toList())
+        // 親の本文を再利用した時も、返信の削除やページ切り替えで範囲外になった参加者は残さない。
+        val participants = if (item.replyCount > 0) byParent[item.id]?.values?.toList().orEmpty() else emptyList()
+        if (participants != item.replyParticipants) item.copy(replyParticipants = participants)
         else item
     }
 }

@@ -59,11 +59,21 @@ internal fun focusMessageId(path: String): String? {
 @Composable
 internal fun <T> StateFlow<T>.collectChannelState(): State<T> = key(this) { collectAsState() }
 
-private data class ConversationEntryDisplay(
+private class ConversationEntryDisplay(
     val displayed: List<Row>,
     val synchronized: List<Row>,
     val entries: List<TimelineItem>,
-)
+) {
+    private val index by lazy(LazyThreadSafetyMode.NONE) {
+        displayed.indices.associateBy { displayed[it].text("id") }
+    }
+
+    fun unchanged(row: Row): TimelineItem? {
+        val i = index[row.text("id")] ?: return null
+        if (row != displayed[i]) return null
+        return entries[i]
+    }
+}
 
 private class ParentConversationDisplay {
     var last: ConversationEntryDisplay? = null
@@ -576,11 +586,13 @@ internal fun ConnectedScreens(
     val showingParent = currentThread == null
     // 購読側が保存行を先に返しても、位置の復元待ちに同じ本文をメインスレッドで変換しない。
     val display = remember(parentDisplay, showingParent, displayedOrder, ordered, awaitingViewport) {
-        parentDisplay.last?.takeIf { it.displayed == displayedOrder && it.synchronized == ordered }
+        val previous = parentDisplay.last
+        previous?.takeIf { it.displayed == displayedOrder && it.synchronized == ordered }
             ?.let { return@remember it }
         if (awaitingViewport) return@remember null
         ConversationEntryDisplay(displayedOrder, ordered,
             conversationEntries(displayedOrder, ordered, usersById, session.config.apiBaseUrl) { row ->
+                previous?.unchanged(row)?.let { return@conversationEntries it }
                 val decrypted = if (row.present("ciphertext"))
                     decryptedEntries[row] ?: DecryptedBody(notice = "common.loading")
                 else null
