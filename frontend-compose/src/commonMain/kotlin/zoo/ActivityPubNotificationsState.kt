@@ -16,6 +16,9 @@ class ActivityPubNotificationsState(
     private var loadedItems by mutableStateOf<List<Row>>(emptyList())
     val items: List<Row> get() = if (enabled) loadedItems else emptyList()
 
+    private var showingSaved = false
+    private var restoreAttempted = false
+
     private var loadedUnreadCount by mutableStateOf(0)
     val unreadCount: Int get() = if (enabled) loadedUnreadCount else 0
 
@@ -46,6 +49,7 @@ class ActivityPubNotificationsState(
     }
     private var generation = 0
     private var started = false
+    private var startedOnline = false
     private var deferred = false
     private val pendingReads = mutableSetOf<String>()
     private var request: Job? = null
@@ -55,7 +59,8 @@ class ActivityPubNotificationsState(
     private val updates = CoalescedRefresh(app.scope, allowed = { !closed && enabled && app.env.visible && app.env.online }) { refresh().join() }
 
     fun ensureLoaded() {
-        if (!started && enabled) refresh()
+        if (enabled && (!started || !startedOnline && app.env.online && app.env.visible) &&
+            request?.isActive != true) refresh()
     }
 
     fun refresh(): Job {
@@ -68,13 +73,18 @@ class ActivityPubNotificationsState(
         return app.scope.launch(start = CoroutineStart.LAZY) {
             do {
                 deferred = false
-                fetch(append = false, ticket = ticket)
+                restore(ticket)
+                if (app.env.online && app.env.visible) {
+                    startedOnline = true
+                    fetch(append = false, ticket = ticket)
+                }
             } while (deferred && !closed && enabled && app.env.visible && app.env.online)
         }.also { request = it; it.start() }
     }
 
     fun loadMore() {
-        if (closed || !enabled || loadedNextCursor == null || loadingHead || loadingMore) return
+        if (closed || !enabled || !app.env.visible || !app.env.online ||
+            loadedNextCursor == null || loadingHead || loadingMore) return
         val running = request?.takeIf { it.isActive }
         if (running != null) {
             if (queuedMore?.isActive != true) queuedMore = app.scope.launch {
@@ -92,8 +102,21 @@ class ActivityPubNotificationsState(
         }.also { request = it; it.start() }
     }
 
+    private suspend fun restore(ticket: Int) {
+        if (restoreAttempted) return
+        val saved = app.platform.readActivityPubDisplay(ActivityPubDisplay.notifications)
+        if (ticket != generation) return
+        restoreAttempted = true
+        if (!saved.containsKey("items")) return
+        loadedItems = saved.array("items").rows()
+        loadedUnreadCount = saved["unread_count"]?.jsonPrimitive?.intOrNull ?: 0
+        showingSaved = true
+        loadingHead = false
+    }
+
     private suspend fun fetch(append: Boolean, ticket: Int) {
         try {
+            val diskGeneration = app.platform.activityPubDisplayGeneration()
             val readsAtStart = readRevision
             val suffix = if (append) loadedNextCursor?.let { "?before=${it.encodeURLParameter()}" }.orEmpty() else ""
             val response = app.api.request("/api/activitypub/notifications$suffix").objectOrEmpty()
@@ -106,8 +129,9 @@ class ActivityPubNotificationsState(
             ).objectOrEmpty()["items"]?.rows().orEmpty()
             if (ticket != generation) return
             val updates = (incoming + checked).associateBy { it.text("id") }
-            val retained = loadedItems
-            val latest = retained.associateBy { it.text("id") }
+            val retained = if (showingSaved) loadedItems.filter { it.text("id") in updates } else loadedItems
+            val firstAfterRestore = showingSaved
+            val latest = if (showingSaved) emptyMap() else retained.associateBy { it.text("id") }
             val cursor = response.text("next_cursor").takeIf { it.isNotEmpty() }
             loadedItems = (if (append) retained + incoming.filterNot { row -> retained.any { it.text("id") == row.text("id") } }
                 else incoming + (if (cursor != null) retained.filterNot { it.text("id") in headIds } else emptyList()))
@@ -127,7 +151,7 @@ class ActivityPubNotificationsState(
                     loadedNextCursor = cursor
                     if (cursor == null) gap = null
                 }
-            } else if (cursor == null || retained.isEmpty()) {
+            } else if (firstAfterRestore || cursor == null || retained.isEmpty()) {
                 loadedNextCursor = cursor
                 gap = null
             } else if (retained.none { it.text("id") in headIds }) {
@@ -138,17 +162,45 @@ class ActivityPubNotificationsState(
             }
             if (append || loadedNextCursor == null) loadedAppendError = false
             loadError = false
+            showingSaved = false
+            if (!append) {
+                val count = response["unread_count"]?.jsonPrimitive?.intOrNull ?: 0
+                val snapshot = obj("items" to ActivityPubDisplay.rows(incoming, 100), "unread_count" to count)
+                app.platform.saveActivityPubDisplay(ActivityPubDisplay.notifications, snapshot, diskGeneration)
+            }
         } catch (e: CancellationException) {
             throw e
-        } catch (_: Exception) {
+        } catch (failure: Exception) {
             if (ticket == generation) {
                 if (append) loadedAppendError = true else loadError = true
+                if (!append && (failure as? ApiException)?.status in listOf(403, 404)) {
+                    loadedItems = emptyList()
+                    loadedUnreadCount = 0
+                    loadedNextCursor = null
+                    gap = null
+                    showingSaved = false
+                    app.platform.revokeActivityPubDisplay(setOf(ActivityPubDisplay.notifications))
+                }
             }
         } finally {
             if (ticket == generation) {
                 if (append) loadingMore = false else loadingHead = false
             }
         }
+    }
+
+    fun discardPost(id: String) {
+        val removed = loadedItems.filter { it.text("post_id") == id || it.text("target_post_id") == id }
+        if (removed.isEmpty()) return
+        generation++
+        request?.cancel()
+        request = null
+        queuedMore?.cancel()
+        queuedMore = null
+        loadingHead = false
+        loadingMore = false
+        loadedItems = loadedItems - removed.toSet()
+        loadedUnreadCount = (loadedUnreadCount - removed.count { !it.flag("is_read") }).coerceAtLeast(0)
     }
 
     internal fun acknowledge(ids: Set<String>) {
@@ -210,6 +262,8 @@ class ActivityPubNotificationsState(
         // 取得済みの通知・件数・続きの位置を捨てる。オンに戻したときは読み込み中から取り直し、古い一覧を混ぜない。
         loadedItems = emptyList()
         loadedUnreadCount = 0
+        showingSaved = false
+        restoreAttempted = true
         loadedNextCursor = null
         loadError = false
         loadedAppendError = false
@@ -219,6 +273,7 @@ class ActivityPubNotificationsState(
         gap = null
         pendingReads.clear()
         started = false
+        startedOnline = false
     }
 
     fun invalidate() {

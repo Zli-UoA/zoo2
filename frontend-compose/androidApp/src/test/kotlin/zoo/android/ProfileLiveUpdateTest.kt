@@ -65,8 +65,23 @@ class ProfileLiveUpdateTest {
         val activity = controller.get()
         val config = zoo.Config("https://zoo.test", "/api/shapes", "me", false)
         val platform = testAndroidPlatform(activity, http, config)
+        val display = DisplayCache(activity, ShareAccount(config.apiBaseUrl, config.userId))
+        val generation = display.activityPubGeneration()
+        display.writeActivityPub(ActivityPubDisplay.profile(actor),
+            """{"id":"$actor","display_name":"保存済みの名前","remote":true}""", generation)
+        display.writeActivityPub(ActivityPubDisplay.profilePosts(actor),
+            """{"actor":"$actor","posts":[{"id":"saved","content":"保存済みの投稿"}]}""", generation)
+        platform.online(false)
         val transport = object : Platform by platform {
             override suspend fun headers() = emptyMap<String, String>()
+            override suspend fun activityPubDisplayGeneration() = display.activityPubGeneration()
+            override suspend fun readCache(key: String) = display.read(key)
+            override suspend fun writeActivityPubDisplay(
+                key: String, value: String, generation: Long, unavailable: Set<String>,
+            ): Boolean {
+                display.writeActivityPub(key, value, generation, unavailable)
+                return true
+            }
         }
         val session = Session(Repository(config, transport, http, backgroundScope, synchronize = false), backgroundScope, platform.env)
         val phone = AndroidPhoneHost(activity, session, http) {}
@@ -80,8 +95,16 @@ class ProfileLiveUpdateTest {
                 AndroidScreens(screen, false, true, dispatch = {}, language = "ja") { _, _ -> }
             }
             ui.waitForIdle()
+            ui.onNodeWithText("保存済みの名前").assertIsDisplayed()
+            ui.onNodeWithText("保存済みの投稿").assertIsDisplayed()
+            assertEquals(0, accounts)
+            assertEquals(0, pages)
+            ui.runOnIdle {
+                platform.online(true)
+                session.update(platform.env)
+            }
+            ui.waitForIdle()
             runCurrent()
-            ui.onNodeWithText("投稿者").assertIsDisplayed()
             // 初回の応答を待つ間に複数の更新が届いても、読み込みをやり直さない。
             ui.runOnIdle { repeat(3) { state.homeInvalidated(HomeLive.Refresh.Change) } }
             ui.waitForIdle()

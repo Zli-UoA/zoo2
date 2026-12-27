@@ -281,6 +281,10 @@ class MainActivity : ConversationHostActivity() {
         var savedHomeDisplay by remember { mutableStateOf<SavedHomeDisplay?>(null) }
         var startupChannels by remember { mutableStateOf<StartupChannels?>(null) }
         val startupAccount by remember { derivedStateOf { startupChannels?.folders?.account } }
+        var startupPost by remember { mutableStateOf<Pair<ShareAccount, String>?>(null) }
+        LaunchedEffect(startupAccount) {
+            if (startupAccount != null && startupPost?.first != startupAccount) startupPost = null
+        }
         val startupActions = remember(startupAccount) { mutableStateListOf<StartupAction>() }
         val cachedLinkPreviews = remember(startupAccount) { mutableStateMapOf<String, PreviewData?>() }
         val restoreLinkPreview = remember(startupAccount) {
@@ -384,6 +388,12 @@ class MainActivity : ConversationHostActivity() {
         }
         LaunchedEffect(current, launchIntent) {
             if (current != null) {
+                val account = ShareAccount(current.session.config.apiBaseUrl, current.session.config.userId)
+                val savedPost = startupPost?.takeIf { it.first == account }?.second
+                startupPost = null
+                if (launchIntent == null && savedPost != null) {
+                    contentLink = ContentAppLink.Post(savedPost, endpoint(account.server, "/home/posts/${savedPost.encodeURLParameter()}"))
+                }
                 launchIntent?.let { intent ->
                     if (intent.action == Intent.ACTION_VIEW) {
                         val workspace = Uri.parse(current.session.config.apiBaseUrl)
@@ -687,6 +697,8 @@ class MainActivity : ConversationHostActivity() {
                 error = restoreError,
                 homeScroll = homeScroll,
                 startupChannels = startupChannels,
+                startupPostId = startupPost?.takeIf { it.first == startupAccount }?.second,
+                openStartupPost = { id -> startupPost = startupAccount?.let { account -> id?.let { account to it } } },
                 channelListFilterState = channelListFilterState, collapsedThreadSections = collapsedThreadSections, threadId = navigation.thread,
                 focusedMessage = focusMessageId(navigation.current.path),
                 linkedThreadId = zoo.linkedThread(navigation.current.path),

@@ -123,7 +123,9 @@ private fun rememberPostNoticeReads(
 
 @Composable
 internal fun ProfileEffects(state: ConnectedScreenState, env: Environment) {
-    if (state.overlay != "profile" || !env.online || !env.visible) return
+    if (state.overlay != "profile") return
+    LaunchedEffect(state, state.feedScreenRevision) { state.restoreFeedDisplay() }
+    if (!state.feedDisplayReady || !env.online || !env.visible) return
     // 停止中に再構成されず、visible の変化を観測できない場合も取得を止めて再開する。
     val owner = LocalLifecycleOwner.current
     val id = state.profile.text("id")
@@ -867,9 +869,12 @@ internal fun ConnectedScreens(
                 SelectionItem(it.text("user_id"), author(it), isUserName = true)
             }
     }
+    LaunchedEffect(state.overlay, state.feedScreenRevision) {
+        if (state.overlay == "post") state.restoreFeedDisplay()
+    }
     LaunchedEffect(state.overlay, state.openedPostId, state.postRevision,
-        state.feedScreenRevision, state.postReloadRequest, env.online, env.visible) {
-        if (env.online && env.visible) state.reloadActivePost()
+        state.feedScreenRevision, state.postReloadRequest, state.feedDisplayReady, env.online, env.visible) {
+        if (state.feedDisplayReady && env.online && env.visible) state.reloadActivePost(revalidate = true)
     }
     ProfileEffects(state, env)
     // 前回のピン留めを端末の控えから先に出す。オフラインでも、同期を待たずにピンの節が出る。
@@ -903,7 +908,7 @@ internal fun ConnectedScreens(
         if (route == "/bubble" && env.online && env.visible) state.bubble.run()
     }
     LaunchedEffect(route, env.visible, env.online) {
-        if (route == "/notifications" && env.online && env.visible) session.activityPubNotifications.ensureLoaded()
+        if (route == "/notifications" && env.visible) session.activityPubNotifications.ensureLoaded()
     }
     val homeOpen = route == "/home" && state.overlay == null && !showFullCall && !zap.visible && state.documentPreview == null
     val homeStartup = homeStartupEffects(state, session, platform, savedHomeDisplay?.home, restoredHomeImages,
@@ -2154,7 +2159,7 @@ private fun homeStartupEffects(
             if (online) state.resumeHome()
         }
     }
-    val homeFeedOpen = (homeRoute && homeSelectionRestored) || state.overlay == "profile"
+    val homeFeedOpen = (homeRoute && homeSelectionRestored) || state.overlay in setOf("profile", "post")
     DisposableEffect(state, homeFeedOpen, visible) {
         val unsubscribe = if (visible && homeFeedOpen) {
             session.homeLive.subscribeWithReason(state::homeInvalidated)

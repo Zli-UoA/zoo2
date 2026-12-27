@@ -67,13 +67,65 @@ class QuoteNavigationTest {
         val state = ConnectedScreenState(session, platform, phone.controller, startupHome = zoo.SavedHome("home", listOf(post)))
         try {
             state.resumeHome()
-            runCurrent()
+            state.home.awaitUpdate()
             assertEquals(listOf(post), state.home.posts)
             assertEquals(1, homeGets)
             state.homeInvalidated(zoo.HomeLive.Refresh.Resume)
-            runCurrent()
+            state.home.awaitUpdate()
             assertEquals(emptyList<zoo.Row>(), state.home.posts)
             assertEquals(2, homeGets)
+        } finally {
+            state.close()
+            phone.close()
+            session.close()
+            http.close()
+        }
+    }
+
+    @Test
+    fun restoredNotificationOpensOfflineThreadAndReconnectDropsForbiddenContent() = runTest {
+        val paths = mutableListOf<String>()
+        val http = HttpClient(MockEngine(MockEngineConfig().apply {
+            dispatcher = StandardTestDispatcher(testScheduler)
+            addHandler { request ->
+                val path = request.url.encodedPath
+                if (!path.startsWith("/api/home/")) awaitCancellation()
+                paths += path
+                respond("{}", HttpStatusCode.Forbidden, headersOf(HttpHeaders.ContentType, "application/json"))
+            }
+        }))
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        val config = zoo.Config("https://restored.test", "/api/shapes", "me", false)
+        val platform = testAndroidPlatform(activity, http, config)
+        platform.online(false)
+        val transport = object : Platform by platform {
+            override suspend fun headers() = emptyMap<String, String>()
+        }
+        val session = Session(Repository(config, transport, http, backgroundScope, synchronize = false), backgroundScope, platform.env)
+        val phone = AndroidPhoneHost(activity, session, http) {}
+        val state = ConnectedScreenState(session, platform, phone.controller)
+        val thread = zoo.ActivityPubDisplay.thread("saved")
+        val epoch = platform.activityPubDisplayGeneration()
+        try {
+            platform.writeActivityPubDisplay(thread, """{"posts":[{"id":"saved","content":"保存済み本文"}]}""", epoch)
+            platform.writeActivityPubDisplay(zoo.ActivityPubDisplay.notifications,
+                """{"unread_count":1,"items":[{"id":"notice","kind":"like","post_id":"saved","actor_id":"someone"}]}""", epoch)
+            session.activityPubNotifications.refresh().join()
+            val notice = session.notificationInbox.snapshot().single()
+            assertEquals("post:saved", notice.target)
+            state.dispatch(AndroidUiAction.OpenNotification(assertNotNull(notice.target)),
+                AndroidScreen.Notifications(emptyList()), null, emptyList(), null, null) {}
+            state.restoreFeedDisplay()
+            assertEquals("保存済み本文", state.postDetailEntries(emptyMap()).single().body)
+            assertTrue(paths.isEmpty())
+
+            platform.online(true)
+            session.update(platform.env.copy(path = "/notifications"))
+            state.reloadActivePost()
+            assertEquals(listOf("/api/home/saved/thread"), paths)
+            assertTrue(state.postDetail.isEmpty())
+            assertNull(platform.readCache(thread))
+            assertNull(platform.readCache(zoo.ActivityPubDisplay.notifications))
         } finally {
             state.close()
             phone.close()

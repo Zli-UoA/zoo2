@@ -32,7 +32,7 @@ class ActivityPubNotificationsStateTest {
         override fun day(timestamp: String) = timestamp
     }
 
-    private fun TestScope.app(handler: MockRequestHandler): Session {
+    private fun TestScope.app(platform: Platform = Browser(), handler: MockRequestHandler): Session {
         val http =
             HttpClient(MockEngine) {
                 engine {
@@ -43,13 +43,62 @@ class ActivityPubNotificationsStateTest {
         return Session(
             Repository(
                 Config("https://zoo.test", "/shapes", "alice", false, txidMode = "none"),
-                Browser(),
+                platform,
                 http,
                 backgroundScope,
             ),
             backgroundScope,
             Environment(),
         )
+    }
+
+    @Test
+    fun restoredHeadIsReplacedByOneAuthoritativeResponse() = runTest {
+        val ready = CompletableDeferred<Unit>()
+        val key = ActivityPubDisplay.notifications
+        var saved = """{"items":[{"id":"saved","kind":"like","post_id":"p"}],"unread_count":1}"""
+        val platform = object : Platform by Browser() {
+            override suspend fun readCache(key: String) = saved.takeIf { key == ActivityPubDisplay.notifications }
+            override suspend fun writeActivityPubDisplay(
+                key: String, value: String, generation: Long, unavailable: Set<String>,
+            ): Boolean {
+                assertEquals(ActivityPubDisplay.notifications, key)
+                saved = value
+                return true
+            }
+        }
+        var requests = 0
+        val app = app(platform) { request ->
+            if (request.url.encodedPath != "/api/activitypub/notifications") awaitCancellation()
+            requests++
+            ready.await()
+            respond("""{"items":[],"unread_count":0}""", headers = headersOf(HttpHeaders.ContentType, "application/json"))
+        }
+        val state = ActivityPubNotificationsState(app) { {} }
+        try {
+            app.env = app.env.copy(online = false)
+            state.ensureLoaded()
+            runCurrent()
+            assertEquals("saved", state.items.single().text("id"))
+            assertEquals(1, state.unreadCount)
+            assertEquals(0, requests)
+            assertNull(state.nextCursor)
+
+            app.env = app.env.copy(online = true)
+            state.ensureLoaded()
+            state.ensureLoaded()
+            runCurrent()
+            assertEquals(1, requests)
+            assertEquals("saved", state.items.single().text("id"))
+            ready.complete(Unit)
+            runCurrent()
+            assertTrue(state.items.isEmpty())
+            assertEquals(0, state.unreadCount)
+            assertTrue(platform.readActivityPubDisplay(key).array("items").rows().isEmpty())
+        } finally {
+            state.close()
+            app.close()
+        }
     }
 
     @Test

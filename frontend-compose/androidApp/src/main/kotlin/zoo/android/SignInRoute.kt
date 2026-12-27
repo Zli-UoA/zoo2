@@ -28,6 +28,8 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 import zoo.DecodedImageCache
 import zoo.PreviewData
+import zoo.Row
+import zoo.nested
 import zoo.text
 import zoo.android.ui.*
 
@@ -59,6 +61,8 @@ internal fun SignInRoute(
     threadId: String? = null,
     focusedMessage: String? = null,
     linkedThreadId: String? = null,
+    startupPostId: String? = null,
+    openStartupPost: (String?) -> Unit = {},
 ) {
     val startupAccount = startupChannels?.folders?.account
     val cachedChannelPageState = key(startupAccount) { rememberSaveableStateHolder() }
@@ -170,6 +174,46 @@ internal fun SignInRoute(
     val startupHome = savedHomeDisplay?.home
     val startupTimeline = startupHome?.timeline
     val accountKey = startupAccount?.let { (base, userId) -> accountCacheDirectory(context, base, userId).name }
+    val mapper = remember(startupAccount, language, savedHomeDisplay, mediaName) {
+        startupAccount?.let { account ->
+            TimelineEntryMapper(account.server, account.userId,
+                { androidFormatTimestamp(it, "HH:mm", language) },
+                { androidFormatTimestamp(it, "yyyy/MM/dd", language) },
+                instanceColors = savedHomeDisplay?.instanceColors.orEmpty(), mediaName = mediaName)
+        }
+    }
+    fun timelineEntries(rows: List<Row>): List<TimelineItem> {
+        if (mapper == null) return emptyList()
+        val interactions = postInteractionIndex(rows)
+        return rows.map { mapper.entry(it, cachedChannels?.users.orEmpty(), parentDisplay = interactions::get) }
+            .distinctBy(TimelineItem::entryKey)
+    }
+
+    if (startupPostId != null && channelCache != null && !editing) {
+        val entries by key(channelCache, startupPostId) {
+            produceState(emptyList<TimelineItem>(), startupHome, mapper, cachedChannels) {
+                val saved = withContext(Dispatchers.IO) { channelCache.post(startupPostId) }
+                val rows = saved.ifEmpty {
+                    startupHome?.posts.orEmpty().filter { it.nested("post").ifEmpty { it }.text("id") == startupPostId }
+                }
+                value = timelineEntries(rows).map {
+                    it.copy(readOnlyPost = true, editable = false, canReact = false, canRepost = false,
+                        canQuoteRenote = false)
+                }
+            }
+        }
+        val root = entries.firstOrNull { it.id == startupPostId }
+        val screen = if (root == null) AndroidScreen.PostLoading(online = restoring, failed = false, parent = selectedPage)
+        else AndroidScreen.Post(root, entries.filter { it !== root }, InputState(), online = false, parent = selectedPage)
+        BackHandler { openStartupPost(null) }
+        CompositionLocalProvider(LocalTimelineImage provides loadCachedImage, LocalCachedTimelineImage provides cachedImage) {
+            AndroidScreens(screen, dark, foreground = false, dispatch = {
+                if (it == AndroidUiAction.Back) openStartupPost(null) else dispatch(it)
+            }, language = language) { _, _ -> }
+        }
+        return
+    }
+
     val startupHeader = if (accountKey != null && startupTimeline != null) {
         homeScroll.header(accountKey, startupTimeline)
     } else null
@@ -184,8 +228,7 @@ internal fun SignInRoute(
         dark = dark, language = language,
         homeHeader = startupHeader.takeIf { selectedPage == TopPage.Home && channelId == null && !loginRequired && !editing },
         onSelect = selectPage,
-        // 同じ投稿へのリアクションは一覧で1行にまとまるため、未読の通知IDを数える。
-        unreadNotificationCount = remember(cachedNotifications) { cachedNotifications.items.sumOf { it.unreadIds.size } },
+        unreadNotificationCount = cachedNotifications.unreadCount,
         cachedLinkPreviews = cachedLinkPreviews,
         restoreLinkPreview = restoreLinkPreview,
         label = { key, args -> translateDictionary(dictionary, language, key, args.toMap()) },
@@ -255,12 +298,16 @@ internal fun SignInRoute(
                     )
                 }
             } else if (selectedPage == TopPage.Notifications) {
-                NotificationPage(
-                    cachedNotifications.items, foreground = false, colors, nextCursor = null,
-                    loadAvatar = { url -> loadCachedImage(TimelineMedia(url, "", TimelineMediaKind.Image, url = url)) },
-                    loadReactions = {}, onViewed = {}, onOpen = {}, loadMore = {},
-                    loadFailed = false, retry = {}, respond = { _, _, _ -> }, sessionActions = sessionActions,
-                )
+                cachedChannelPageState.SaveableStateProvider("notifications") {
+                    NotificationPage(
+                        cachedNotifications.items, foreground = false, colors, nextCursor = null,
+                        loadAvatar = { url -> loadCachedImage(TimelineMedia(url, "", TimelineMediaKind.Image, url = url)) },
+                        loadReactions = {}, onViewed = {}, onOpen = { path ->
+                            if (path.startsWith("post:")) openStartupPost(path.removePrefix("post:"))
+                        }, loadMore = {}, loadFailed = false, retry = {}, respond = { _, _, _ -> },
+                        sessionActions = sessionActions,
+                    )
+                }
             } else if (selectedPage == TopPage.Search) {
                 val search = SearchScreenState(searchText, "", searchType, awaitingSession = true)
                 SearchPage(AndroidScreen.Search(search), colors, dispatch, sessionActions)
@@ -274,22 +321,7 @@ internal fun SignInRoute(
                     toggle = { _, _ -> },
                     sessionActions = sessionActions?.let { actions -> { _, _ -> actions() } })
             } else {
-                val posts = remember(startupHome, startupAccount, cachedChannels, language, savedHomeDisplay) {
-                    val account = startupAccount
-                    if (account == null) emptyList() else {
-                        val mapper = TimelineEntryMapper(
-                            account.server, account.userId,
-                            { androidFormatTimestamp(it, "HH:mm", language) },
-                            { androidFormatTimestamp(it, "yyyy/MM/dd", language) },
-                            instanceColors = savedHomeDisplay?.instanceColors.orEmpty(),
-                            mediaName = mediaName,
-                        )
-                        val rows = startupHome?.posts.orEmpty()
-                        val interactions = postInteractionIndex(rows)
-                        rows.map { mapper.entry(it, cachedChannels?.users.orEmpty(), parentDisplay = interactions::get) }
-                            .distinctBy(TimelineItem::entryKey)
-                    }
-                }
+                val posts = remember(startupHome, mapper, cachedChannels) { timelineEntries(startupHome?.posts.orEmpty()) }
                 val scroll = remember(homeScroll, accountKey, startupTimeline) {
                     if (accountKey == null || startupTimeline == null) null else homeScroll.open(accountKey, startupTimeline)
                 }

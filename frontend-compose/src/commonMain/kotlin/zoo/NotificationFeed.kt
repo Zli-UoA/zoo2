@@ -48,7 +48,10 @@ private fun Row.federatedMirrorKey(): String? {
 }
 
 /** Count unread rows without building, sorting or grouping the inbox. */
-fun ActivityPubNotificationsState.unifiedUnreadCount(notifications: List<Row>): Int {
+fun ActivityPubNotificationsState.unifiedUnreadCount(notifications: List<Row>): Int =
+    unifiedUnreadCount(notifications, items, unreadCount)
+
+fun unifiedUnreadCount(notifications: List<Row>, items: List<Row>, unreadCount: Int): Int {
     if (unreadCount == 0 || items.isEmpty()) return unreadCount + notifications.count { !it.flag("is_read") }
     val unreadMirrors = mutableSetOf<String>()
     var channelUnread = 0

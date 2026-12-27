@@ -46,6 +46,7 @@ class StartupHomeTest {
     fun reconnectLoadsTheUncachedTimelineAfterCancellingThePreviousGet() = runTest {
         val requests = mutableListOf<String>()
         var cancelled = false
+        val started = kotlinx.coroutines.CompletableDeferred<Unit>()
         val http = HttpClient(MockEngine) {
             engine {
                 dispatcher = StandardTestDispatcher(testScheduler)
@@ -54,6 +55,7 @@ class StartupHomeTest {
                     val timeline = checkNotNull(request.url.parameters["timeline"])
                     requests += timeline
                     if (timeline == "home") {
+                        started.complete(Unit)
                         try { awaitCancellation() } finally { cancelled = true }
                     }
                     respond("""[{"id":"local-post"}]""")
@@ -74,7 +76,7 @@ class StartupHomeTest {
         val state = ConnectedScreenState(session, platform, phone.controller)
         try {
             state.home.refresh()
-            runCurrent()
+            started.await()
             assertEquals(listOf("home"), requests)
 
             session.env = session.env.copy(online = false)
@@ -87,7 +89,7 @@ class StartupHomeTest {
             session.env = session.env.copy(online = true)
             state.resumeHome()
             state.resumeHome()
-            runCurrent()
+            state.home.awaitUpdate()
             assertEquals(listOf("home", "local"), requests)
             assertEquals(listOf(obj("id" to "local-post")), state.home.posts)
         } finally {

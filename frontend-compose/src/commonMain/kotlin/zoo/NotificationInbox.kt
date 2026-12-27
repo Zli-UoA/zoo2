@@ -191,8 +191,9 @@ fun cachedNotificationDisplays(
     people: List<Row>,
     translate: (String, Map<String, String>) -> String,
     time: (String) -> String,
+    federated: List<Row> = emptyList(),
 ): List<NotificationDisplay> = notificationDisplays(
-    unifiedNotificationFeed(notifications, emptyList(), false).entries.associateBy { it.key },
+    unifiedNotificationFeed(notifications, federated, false).entries.associateBy { it.key },
     people, translate, time,
 )
 

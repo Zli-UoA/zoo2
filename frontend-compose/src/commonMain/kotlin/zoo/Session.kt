@@ -130,9 +130,9 @@ class Session(
         scope.launch(start = CoroutineStart.UNDISPATCHED) { homeTimelineDiskCache.clear() }
     }
 
-    internal fun saveHomeTimelineWindow(timeline: String, window: List<Row>) {
+    internal fun saveHomeTimelineWindow(timeline: String, window: List<Row>, generation: Long, unavailable: Set<String> = emptySet()) {
         if (homeTimelines.limit > 0) scope.launch(start = CoroutineStart.UNDISPATCHED) {
-            homeTimelineDiskCache.replace(timeline, window)
+            homeTimelineDiskCache.replace(timeline, window, generation, unavailable)
         }
     }
 
@@ -141,6 +141,9 @@ class Session(
 
     fun clearNavigationCache() {
         homeTimelines.clear()
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            platform.revokeActivityPubDisplay(setOf(ActivityPubDisplay.audience))
+        }
         clearHomeTimelineDiskCache()
         val limit = repo.navigationCacheLimit
         repo.navigationCacheLimit = 0
@@ -149,7 +152,12 @@ class Session(
     }
 
     fun setNavigationCacheLimit(limit: Int) {
-        if (limit == 0) clearHomeTimelineDiskCache()
+        if (limit == 0) {
+            scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                platform.revokeActivityPubDisplay(setOf(ActivityPubDisplay.audience))
+            }
+            clearHomeTimelineDiskCache()
+        }
         homeTimelines.limit = limit.coerceIn(0, 16)
         repo.navigationCacheLimit = limit
     }

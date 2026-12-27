@@ -131,7 +131,7 @@ class HomeTimeline(
         val cursor = window.retryBefore ?: window.posts.lastOrNull()?.let(::key) ?: return
         loadingNewNotes = true
         newNotesError = false
-        loadOlderPage(cursor, onFailure = { newNotesError = true }) { firstPage ->
+        loadOlderPage(cursor, onFailure = { newNotesError = true }) { firstPage, diskGeneration ->
             var page = firstPage
             var pending = window
             var requestedCursor = cursor
@@ -173,7 +173,7 @@ class HomeTimeline(
                 pending = pending.copy(posts = merged, hasMore = canPage,
                     pendingLimit = pending.pendingLimit + added.size, retryBefore = null)
                 nextWindow = pending
-                app.saveHomeTimelineWindow(timeline, merged)
+                app.saveHomeTimelineWindow(timeline, merged, diskGeneration)
                 if (joinsVisiblePosts || exhausted) {
                     applyNewNotes()
                     return@loadOlderPage
@@ -238,6 +238,27 @@ class HomeTimeline(
             showingSavedHead = true
             loading = false
         }
+    }
+
+    private var restoredProfileDisk = false
+
+    suspend fun restoreProfileDisplay() {
+        val actor = actorId ?: return
+        if (restoredProfileDisk || posts.isNotEmpty() || app.homeTimelines.limit == 0) return
+        val revision = generation
+        val saved = app.platform.readActivityPubDisplay(ActivityPubDisplay.profilePosts(actor))
+        if (generation != revision || posts.isNotEmpty()) return
+        restoredProfileDisk = true
+        posts = saved.array("posts").rows()
+        showingSavedHead = posts.isNotEmpty()
+        if (showingSavedHead) loading = false
+    }
+
+    private suspend fun saveProfileDisplay(diskGeneration: Long, unavailable: Set<String> = emptySet()) {
+        val actor = actorId ?: return
+        if (app.homeTimelines.limit == 0) return
+        val value = obj("actor" to actor, "posts" to ActivityPubDisplay.rows(posts, 1_000))
+        app.platform.saveActivityPubDisplay(ActivityPubDisplay.profilePosts(actor), value, diskGeneration, unavailable)
     }
 
     fun select(value: String) {
@@ -306,6 +327,7 @@ class HomeTimeline(
         refreshJob =
             scope.launch {
                 error = false
+                val diskGeneration = app.platform.activityPubDisplayGeneration()
                 try {
                     val fetchHead = includeHead || posts.isEmpty() || postId != null || atTop && pendingHead
                     val head = if (!fetchHead) emptyList() else if (postId != null)
@@ -325,6 +347,7 @@ class HomeTimeline(
                         catch (_: Exception) { checkedSuccessfully = false }
                     }
                     if (version == generation) {
+                        val unavailable = unavailablePosts(complete, headIds, check, checked, checkedSuccessfully)
                         val headApplied = !retain || postId != null || complete || atTop || posts.any { key(it) in headIds }
                         val merged = if (retain && postId == null)
                             mergeHomeWindow(posts, head, if (complete) posts.map(::key) else if (checkedSuccessfully) check else emptyList(), checked, fetchHead && atTop || complete)
@@ -379,7 +402,9 @@ class HomeTimeline(
                         if (posts.isEmpty() && nextWindow == null) app.homeTimelines.removeEntry(cacheKey)
                         if (fetchHead && (headApplied || holdNewNotes)) {
                             showingSavedHead = false
-                            if (actorId == null && postId == null) app.saveHomeTimelineWindow(timeline, nextWindow?.posts ?: posts)
+                            if (actorId == null && postId == null) {
+                                app.saveHomeTimelineWindow(timeline, nextWindow?.posts ?: posts, diskGeneration, unavailable)
+                            }
                             pendingHead = false
                             checkedAt = kotlin.time.Clock.System.now().toEpochMilliseconds()
                             validatedIds = headIds
@@ -389,6 +414,12 @@ class HomeTimeline(
                         }
                         if (checkedSuccessfully) validatedIds = validatedIds + check
                         viewportError = !checkedSuccessfully
+                        if (actorId != null && (fetchHead || check.isNotEmpty() && checkedSuccessfully)) {
+                            saveProfileDisplay(diskGeneration, unavailable)
+                        } else if (actorId == null && postId == null && !(fetchHead && (headApplied || holdNewNotes)) &&
+                            check.isNotEmpty() && checkedSuccessfully) {
+                            app.saveHomeTimelineWindow(timeline, nextWindow?.posts ?: posts, diskGeneration, unavailable)
+                        }
                     }
                     if (actorId != null && fetchHead && retain && posts.size > 50 && !hasMore && !olderError) {
                         try {
@@ -404,8 +435,10 @@ class HomeTimeline(
                     throw e
                 } catch (cause: Exception) {
                     if (version == generation) {
-                        if ((postId != null || actorId != null) && (cause as? ApiException)?.status in listOf(403, 404)) {
+                        if ((postId != null || actorId != null) && (cause as? ApiException)?.status in listOf(403, 404, 410)) {
                             discardWindow()
+                            val target = actorId?.let(ActivityPubDisplay::actor) ?: postId?.let(ActivityPubDisplay::post)
+                            if (target != null) app.platform.revokeActivityPubDisplay(setOf(target))
                         }
                         error = true
                     }
@@ -419,6 +452,21 @@ class HomeTimeline(
                     }
                 }
             }
+    }
+
+    private fun unavailablePosts(
+        complete: Boolean, headIds: Set<String>, check: List<String>, checked: List<Row>, checkedSuccessfully: Boolean,
+    ): Set<String> {
+        // Evict a direct post's saved copies when this scope no longer returns it.
+        // A missing renote does not establish the original's visibility.
+        if (!complete && (!checkedSuccessfully || check.isEmpty())) return emptySet()
+        val missing = if (complete) emptySet() else check.toSet() - checked.map(::key).toSet()
+        return posts.mapNotNullTo(mutableSetOf()) { row ->
+            val id = row.nested("post").ifEmpty { row }.text("id")
+            val entry = key(row)
+            id.takeIf { it.isNotBlank() && it == entry && (if (complete) entry !in headIds else entry in missing) }
+                ?.let(ActivityPubDisplay::post)
+        }
     }
 
     fun reloadAfterAudienceChange() {
@@ -465,7 +513,7 @@ class HomeTimeline(
         if (loading || loadingOlder || updating || (!hasMore && !olderError) || posts.isEmpty()) return
         val cursor = key(posts.last())
         error = false
-        loadOlderPage(cursor, onFailure = { olderError = true }) { page ->
+        loadOlderPage(cursor, onFailure = { olderError = true }) { page, diskGeneration ->
             if (posts.lastOrNull()?.let(::key) != cursor) return@loadOlderPage
             val known = posts.map(::key).toSet()
             val added = page.filterNot { key(it) in known }
@@ -474,20 +522,24 @@ class HomeTimeline(
                 if (window.posts.lastOrNull()?.let(::key) != cursor) window
                 else window.copy(posts = (window.posts + added).distinctBy(::key), hasMore = page.size == 50)
             }
-            if (added.isNotEmpty() && actorId == null && postId == null) app.saveHomeTimelineWindow(timeline, nextWindow?.posts ?: posts)
+            if (added.isNotEmpty() && postId == null) {
+                if (actorId == null) app.saveHomeTimelineWindow(timeline, nextWindow?.posts ?: posts, diskGeneration)
+                else saveProfileDisplay(diskGeneration)
+            }
             validatedIds = validatedIds + page.map(::key)
             hasMore = page.size == 50 && added.isNotEmpty()
             olderError = false
         }
     }
 
-    private fun loadOlderPage(cursor: String, onFailure: () -> Unit = {}, accept: suspend (List<Row>) -> Unit) {
+    private fun loadOlderPage(cursor: String, onFailure: () -> Unit = {}, accept: suspend (List<Row>, Long) -> Unit) {
         val version = generation
         loadingOlder = true
         olderJob = scope.launch {
             try {
+                val diskGeneration = app.platform.activityPubDisplayGeneration()
                 val page = app.api.request(path(50, cursor)).rows()
-                if (version == generation) accept(page)
+                if (version == generation) accept(page, diskGeneration)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {

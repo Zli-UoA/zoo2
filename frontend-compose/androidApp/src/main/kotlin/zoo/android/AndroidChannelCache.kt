@@ -15,6 +15,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -26,6 +27,7 @@ import zoo.crypto.decryptCachedMessages
 internal data class CachedNotifications(
     val items: List<InboxItem> = emptyList(),
     val mentions: Map<String, Int> = emptyMap(),
+    val unreadCount: Int = 0,
 )
 
 internal data class CachedChannelList(
@@ -130,10 +132,25 @@ internal class AndroidChannelCache(private val context: Context, private val acc
         val notifications = rows("notifications")
         val dateTime = DateTimeFormatter.ofPattern("yyyy/MM/dd HH:mm", Locale.forLanguageTag(locale))
             .withZone(ZoneId.systemDefault())
-        val items = cachedNotificationDisplays(notifications, rows("users"), translate) { timestamp ->
+        val saved = activityPubSnapshot(ActivityPubDisplay.notifications)
+        val federated = saved.array("items").rows()
+        val items = cachedNotificationDisplays(notifications, rows("users"), translate, { timestamp ->
             timestampMillis(timestamp)?.let { dateTime.format(Instant.ofEpochMilli(it)) } ?: timestamp
-        }.map { it.copy(target = null, followActor = null, followActivity = null, reactionContext = null).inboxItem() }
-        return CachedNotifications(items, unreadMentionsByChannel(notifications))
+        }, federated).map {
+            it.copy(target = it.target?.takeIf { path -> path.startsWith("post:") },
+                followActor = null, followActivity = null, reactionContext = null).inboxItem()
+        }
+        val unread = (saved["unread_count"] as? JsonPrimitive)?.intOrNull ?: 0
+        return CachedNotifications(items, unreadMentionsByChannel(notifications),
+            unifiedUnreadCount(notifications, federated, unread))
+    }
+
+    private fun activityPubSnapshot(key: String): Row = runCatching {
+        cache.read(key)?.let { json.parseToJsonElement(it).objectOrEmpty() } ?: obj()
+    }.getOrDefault(obj())
+
+    fun post(id: String): List<Row> {
+        return activityPubSnapshot(ActivityPubDisplay.thread(id)).array("posts").rows()
     }
 
     private fun isEncrypted(channel: Row): Boolean =
