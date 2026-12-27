@@ -250,6 +250,39 @@ class ConversationBubblesTest {
         assertEquals(listOf("older"), retained.conversationMessages().map { it.text.toString() })
     }
 
+    @Test fun delayedPushAvatarUpdatesOnlyItsMessageWhileItIsStillVisible() = kotlinx.coroutines.test.runTest {
+        val channel = UUID.randomUUID().toString()
+        store.syncConversations(binding, mapOf(channel to ConversationKind.Channel))
+        fun push(author: String) = assertNotNull(showPushNotification(context, mapOf(
+            "userId" to user, "binding" to binding, "notificationType" to "channel_message",
+            "actor" to author, "body" to author, "avatarUrl" to "https://zoo.test/$author.png",
+            "tag" to "zoo-${UUID.randomUUID()}", "url" to "/channels/$channel?message=${UUID.randomUUID()}",
+        )))
+        val first = push("Alice")
+        val second = push("Bob")
+        val third = push("Carol")
+        val image = android.graphics.Bitmap.createBitmap(16, 16, android.graphics.Bitmap.Config.ARGB_8888)
+        enrichPushNotification(context, first) { _, _ -> image }
+        val stack = manager.activeNotifications.single().notification
+        val messages = stack.conversationMessages()
+        assertEquals(listOf("Alice", "Bob", "Carol"), messages.map { it.text.toString() })
+        assertEquals(listOf(true, false, false), messages.map { it.senderPerson?.icon != null })
+        assertTrue(stack.flags and Notification.FLAG_ONLY_ALERT_ONCE != 0)
+        assertNull(stack.getLargeIcon())
+        showPushNotification(context, mapOf(
+            "notificationType" to "notification_read", "userId" to user, "binding" to binding,
+            "notificationIds" to messages[1].noticeId,
+        ))
+        enrichPushNotification(context, second) { _, _ -> image }
+        val remaining = manager.activeNotifications.single().notification.conversationMessages()
+        assertEquals(listOf("Alice", "Carol"), remaining.map { it.text.toString() })
+        assertEquals(listOf(true, false), remaining.map { it.senderPerson?.icon != null })
+        store.syncConversations(binding, mapOf(channel to ConversationKind.Hidden))
+        assertTrue(manager.activeNotifications.isEmpty())
+        enrichPushNotification(context, third) { _, _ -> image }
+        assertTrue(manager.activeNotifications.isEmpty())
+    }
+
     @Test fun aQuietPostCannotReplayTheSoundOfAnUnreadMention() {
         manager.createNotificationChannel(android.app.NotificationChannel(
             "zoo.channel_messages", "Posts", NotificationManager.IMPORTANCE_LOW))

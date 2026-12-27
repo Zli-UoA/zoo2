@@ -105,16 +105,9 @@ internal fun notificationBody(row: Row, translate: (String, String) -> String): 
 }
 
 // The public version must not inherit messages, names, images, extras or actions.
-internal fun messageNotification(context: Context, channel: String, row: Row, summary: Boolean = false): Notification.Builder {
+internal fun messageNotification(context: Context, channel: String, row: Row): Notification.Builder {
     val kind = row.text("notification_type")
-    val icon = when {
-        summary -> works.zli.zoo.R.drawable.ic_notification
-        kind == "mention" -> works.zli.zoo.R.drawable.ic_notification_mention
-        kind == "reply" -> works.zli.zoo.R.drawable.ic_notification_reply
-        else -> works.zli.zoo.R.drawable.ic_notification
-    }
     return zooNotification(context, channel)
-        .setSmallIcon(icon)
         .setVisibility(Notification.VISIBILITY_PRIVATE)
         .setPublicVersion(zooNotification(context, channel).setContentTitle("Zoo").setShowWhen(false).build())
         .setCategory(if (kind == "reaction") Notification.CATEGORY_SOCIAL else Notification.CATEGORY_MESSAGE)

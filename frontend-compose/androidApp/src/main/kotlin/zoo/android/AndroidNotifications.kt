@@ -360,8 +360,10 @@ internal class AndroidNotifications(
         val decrypted = prior?.getString(PUSH_DECRYPTED_BODY)
         val body = decrypted ?: notificationBody(row) { key, name -> app.t(key, "actor" to name) }
         val sensitive = isSensitive(row)
-        val avatar = if (sensitive) null else avatars[notificationAvatar(row)]
         val conversation = binding?.let { store.conversation(ConversationTarget(it, row.text("channel_id"))) }
+        val hideAvatars = sensitive || conversation == ConversationKind.Hidden ||
+            row.nested("display_data").nested("channel").flag("encrypted") || app.isEncryptedChannel(row.text("channel_id"))
+        val avatar = if (hideAvatars) null else avatars[notificationAvatar(row)]
         val image = if (conversation != null || sensitive || suppressPicture) null else previewImage(row)
         val pictureId = image?.text("id")?.takeIf {
             !app.attachmentLinks.isDenied(it) && pictureVersions[it] == app.attachmentLinks.accessVersion(it)
@@ -422,7 +424,7 @@ internal class AndroidNotifications(
                 val hidden = sensitive || reactionHidden(row)
                 val label = if (hidden) "" else manager.activeNotifications.firstOrNull { it.tag == tag && it.id == 0 }
                     ?.notification?.extras?.getString(REACTION_LABEL)?.takeIf { it.isNotEmpty() } ?: reactionKey(row)
-                builder.reactionIcon(row, label)
+                builder.reactionIcon(row, label, error ?: latest ?: body)
                 // An empty label also prevents a delayed push from restoring a hidden reaction.
                 if (label.isNotBlank() || hidden) builder.addExtras(Bundle().apply { putString(REACTION_LABEL, label) })
                 if (label.isCustomReaction()) app.scope.launch {
@@ -438,7 +440,7 @@ internal class AndroidNotifications(
                 builder.conversation(context, binding, row, avatar, hidden, groupTitle = groupTitle)
             }
             try {
-                val child = builder.build().withUnread(context, current, newPost, token)
+                val child = builder.build().withUnread(context, current, newPost, token, hideAvatars)
                 child.extras.putString(PUSH_KIND, kind)
                 child.extras.putString(PUSH_TITLE, conversationName(row) ?: notificationActor(row))
                 val sender = notificationSender(row, child.extras.getString(REACTION_LABEL))
@@ -454,7 +456,7 @@ internal class AndroidNotifications(
             } catch (_: SecurityException) { /* Permission may be revoked while building the notification. */ }
         }
         if (refreshSummary) updateSummaries()
-        if (!sensitive && kind != "reaction") loadAvatar(row)
+        if (!hideAvatars && kind != "reaction") loadAvatar(row)
         if (error == null && image != null) loadPicture(image.text("id"))
     }
 
@@ -519,7 +521,7 @@ internal class AndroidNotifications(
                     val bytes = app.image(url)
                     avatarSlots.withPermit {
                         withContext(avatarDispatcher) {
-                            decodeOrientedBitmap(bytes, maxEdge = 256)
+                            decodeOrientedBitmap(bytes, maxEdge = SENDER_ICON_EDGE)
                         }
                     }
                 }

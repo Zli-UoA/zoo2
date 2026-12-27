@@ -6,6 +6,8 @@ import android.app.Notification.MessagingStyle.Message
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.drawable.Icon
 import android.os.Build
 import android.os.Bundle
 import androidx.annotation.RequiresApi
@@ -15,6 +17,8 @@ private const val OPEN = "zoo.open"
 private const val READ_SESSION = "zoo.read.session"
 private const val READ = "zoo.read"
 private const val MAX_MESSAGES = 10
+// 10件の送信者画像をまとめても、ARGB_8888 の画素は合計 360 KiB 以内に収める。
+internal const val SENDER_ICON_EDGE = 96
 
 internal fun NotificationManager.messageExtras(user: String, id: String): Bundle? {
     for (item in activeNotifications) {
@@ -47,6 +51,7 @@ internal fun Notification.conversationMessages(): List<Message> {
 
 internal fun Notification.withUnread(
     context: Context, previous: Notification?, newPost: Boolean = false, session: String? = null,
+    hideAvatars: Boolean = false,
 ): Notification {
     if (Build.VERSION.SDK_INT < 30) return this
     val id = extras.getString(CONVERSATION_NOTICE) ?: return this
@@ -60,6 +65,7 @@ internal fun Notification.withUnread(
         putString(READ_SESSION, session ?: this@withUnread.extras.getString(READ_SESSION))
         copyReceipt(this@withUnread.extras)
         val source = this@withUnread.extras
+        putString(PUSH_RENDER, source.getString(PUSH_RENDER))
         putString(PUSH_ACTION_RENDER, source.getString(PUSH_ACTION_RENDER) ?: source.getString(PUSH_RENDER))
         putBoolean(PUSH_REPLIED, source.getBoolean(PUSH_REPLIED))
         putString(REPLY_TARGET, source.getString(REPLY_TARGET))
@@ -69,7 +75,7 @@ internal fun Notification.withUnread(
     val fresh = messages.put(id, incoming) == null
     val ordered = messages.values.sortedBy { it.timestamp }
     val latest = if (ordered.last() === incoming) this else previous ?: this
-    return latest.renderMessages(context, ordered, arrival = incoming.takeIf { newPost && fresh && previous != null })
+    return latest.renderMessages(context, ordered, hideAvatars, arrival = incoming.takeIf { newPost && fresh && previous != null })
 }
 
 private fun Bundle.copyReceipt(source: Bundle) {
@@ -79,7 +85,7 @@ private fun Bundle.copyReceipt(source: Bundle) {
 
 @RequiresApi(30)
 @Suppress("DEPRECATION")
-private fun Notification.renderMessages(context: Context, messages: List<Message>, arrival: Message? = null): Notification {
+private fun Notification.renderMessages(context: Context, messages: List<Message>, hideAvatars: Boolean = false, arrival: Message? = null): Notification {
     val manager = context.getSystemService(NotificationManager::class.java)
     fun Message.delivery() = extras.getString(DELIVERY)!!
     val channels = messages.map { it.delivery() }.distinct().associateWith { manager.getNotificationChannel(it) }
@@ -100,18 +106,20 @@ private fun Notification.renderMessages(context: Context, messages: List<Message
     val style = MessagingStyle(original.user).setGroupConversation(original.isGroupConversation)
         .setConversationTitle(original.conversationTitle)
     val activeSession = AndroidNotifications.active?.token
-    // Only the latest sender needs an avatar. Do not carry old images into a redacted update.
+    // 展開時に Android は各投稿の Person から画像を読む。非公開に変わった会話では全件から除く。
+    if (hideAvatars) builder.setLargeIcon(null as Bitmap?)
     timeline.forEach { message ->
         if (activeSession == null || message.extras.getString(READ_SESSION) != activeSession) message.clearSessionAction()
+        if (hideAvatars) message.extras.remove(PUSH_RENDER)
         val sender = message.senderPerson
-        if (message === latest || sender?.icon == null) style.addMessage(message)
+        if (!hideAvatars || sender?.icon == null) style.addMessage(message)
         else style.addMessage(Message(message.text, message.timestamp, sender.toBuilder().setIcon(null).build())
             .apply { extras.putAll(message.extras) })
     }
     val changed = latest.noticeId != extras.getString(CONVERSATION_NOTICE)
     if (changed) {
         builder.setContentIntent(latest.extras.getParcelable<PendingIntent>(OPEN))
-            .setDeleteIntent(null).setLargeIcon(null as android.graphics.Bitmap?)
+            .setDeleteIntent(null).setLargeIcon(latest.senderPerson?.icon.takeUnless { hideAvatars })
             .setContentText(latest.text).setWhen(latest.timestamp)
     }
     val result = builder.setStyle(style).setOnlyAlertOnce(!alert)
@@ -131,6 +139,17 @@ private fun Notification.renderMessages(context: Context, messages: List<Message
         result.extras.putBoolean(PUSH_REPLIED, latest.extras.getBoolean(PUSH_REPLIED))
     }
     return result
+}
+
+// 同じ通知に新着が加わっても、取得中だった画像は元の投稿にだけ反映する。
+@RequiresApi(30)
+internal fun Notification.withEarlierAvatar(context: Context, render: String, avatar: Bitmap): Notification? {
+    val messages = conversationMessages()
+    val target = messages.dropLast(1).find { it.extras.getString(PUSH_RENDER) == render } ?: return null
+    val person = target.senderPerson ?: return null
+    val updated = Message(target.text, target.timestamp, person.toBuilder().setIcon(Icon.createWithBitmap(avatar)).build())
+        .apply { extras.putAll(target.extras) }
+    return renderMessages(context, messages.map { if (it === target) updated else it })
 }
 
 internal fun NotificationManager.removeMessages(context: Context, tag: String, current: Notification, ids: Set<String>) {

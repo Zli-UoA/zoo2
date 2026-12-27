@@ -159,18 +159,14 @@ class AndroidPushTest {
     @Test fun channelPostsIdentifyTheSenderConversationAndReasonForDelivery() {
         val binding = PushBinding(context).bind("https://zoo.example", user)
         context.getSharedPreferences("preferences", Context.MODE_PRIVATE).edit().putString("locale", "ja").commit()
-        for ((kind, icon) in mapOf(
-            "channel_message" to R.drawable.ic_notification,
-            "mention" to R.drawable.ic_notification_mention,
-            "reply" to R.drawable.ic_notification_reply,
-        )) {
+        for (kind in listOf("channel_message", "mention", "reply")) {
             manager.cancelAll()
             showPushNotification(context, data(binding) + mapOf(
                 "notificationType" to kind, "actor" to "Alice", "channelName" to "開発", "body" to "10時に集合",
                 "channelId" to channel, "senderId" to "stable",
             ), sentTime = 1700000000000L)
             val notice = manager.activeNotifications.single().notification
-            assertEquals(icon, notice.smallIcon.resId)
+            assertEquals(R.drawable.ic_notification, notice.smallIcon.resId)
             assertNull(notice.extras.getCharSequence(Notification.EXTRA_SUB_TEXT))
             assertEquals(Notification.CATEGORY_MESSAGE, notice.category)
             assertEquals(1700000000000L, notice.`when`)
@@ -184,6 +180,7 @@ class AndroidPushTest {
         }
     }
 
+    @Suppress("DEPRECATION")
     @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
     @Test fun reactionShowsEmojiAndActorAboveTheOriginalPostEvenWithAnOlderServer() {
         val binding = PushBinding(context).bind("https://zoo.example", user)
@@ -198,11 +195,25 @@ class AndroidPushTest {
             assertNull(notice.extras.getCharSequence(Notification.EXTRA_SUB_TEXT))
             assertNull(notice.actions.single().remoteInputs)
             assertEquals(Notification.CATEGORY_SOCIAL, notice.category)
-            assertEquals(Notification.BigTextStyle::class.java.name, notice.extras.getString(Notification.EXTRA_TEMPLATE))
-            assertEquals(emoji == "👏", notice.getLargeIcon() != null)
-            assertNull(notice.publicVersion.getLargeIcon())
+            val template = if (emoji == "👏") Notification.DecoratedCustomViewStyle::class else Notification.BigTextStyle::class
+            assertEquals(template.java.name, notice.extras.getString(Notification.EXTRA_TEMPLATE))
+            assertNull(notice.getLargeIcon())
+            for (expanded in listOf(false, true)) {
+                assertEquals(emoji == "👏", notice.displayedImage(expanded) != null)
+                assertNull(notice.publicVersion.displayedImage(expanded))
+                if (emoji == "👏") {
+                    val content = assertNotNull(if (expanded) notice.bigContentView else notice.contentView)
+                    val view = content.apply(context, android.widget.FrameLayout(context))
+                    assertEquals("Alice · #開発", view.findViewById<android.widget.TextView>(R.id.reaction_title).text.toString())
+                    val text = view.findViewById<android.widget.TextView>(R.id.reaction_body)
+                    assertEquals("展示の予定", text.text.toString())
+                    assertEquals(if (expanded) 5 else 1, text.maxLines)
+                    assertEquals(emoji, view.findViewById<android.widget.ImageView>(R.id.reaction_image).contentDescription)
+                }
+            }
+            if (emoji != "👏") assertEquals("展示の予定", notice.extras.getCharSequence(Notification.EXTRA_BIG_TEXT).toString())
             assertEquals(if (emoji == ":party:") ":party:  Alice · #開発" else "Alice · #開発", notice.extras.getCharSequence(Notification.EXTRA_TITLE).toString())
-            assertEquals("展示の予定", notice.extras.getCharSequence(Notification.EXTRA_BIG_TEXT).toString())
+            assertEquals("展示の予定", notice.extras.getCharSequence(Notification.EXTRA_TEXT).toString())
         }
     }
 
@@ -231,8 +242,9 @@ class AndroidPushTest {
         val load = assertNotNull(update)
         load()
         val notice = manager.activeNotifications.single().notification
-        val icon = assertNotNull(notice.getLargeIcon())
-        val bitmap = (icon.loadDrawable(context) as android.graphics.drawable.BitmapDrawable).bitmap
+        val bitmap = assertNotNull(notice.displayedImage())
+        assertTrue(bitmap.sameAs(notice.displayedImage(expanded = true)))
+        assertTrue(notice.flags and Notification.FLAG_ONLY_ALERT_ONCE != 0)
         assertEquals(128 to 128, bitmap.width to bitmap.height)
         assertEquals(Color.TRANSPARENT, bitmap.getPixel(39, 64))
         assertEquals(Color.GREEN, bitmap.getPixel(40, 0))
@@ -244,7 +256,8 @@ class AndroidPushTest {
         assertTrue(manager.activeNotifications.isEmpty())
         showPushNotification(context, payload + ("e2ee" to "encrypted")) { fail("Encrypted reactions must skip the cache") }
         val hidden = manager.activeNotifications.single().notification
-        assertNull(hidden.getLargeIcon())
+        assertNull(hidden.displayedImage())
+        assertNull(hidden.displayedImage(expanded = true))
         assertTrue(hidden.extras.getString(REACTION_LABEL).isNullOrEmpty())
     }
 
@@ -526,7 +539,7 @@ class AndroidPushTest {
         assertNull(posted.imageUrl)
         val notice = manager.activeNotifications.single().notification
         assertNull(notice.actions.single().remoteInputs)
-        assertEquals(R.drawable.ic_notification_mention, notice.smallIcon.resId)
+        assertEquals(R.drawable.ic_notification, notice.smallIcon.resId)
         assertNull(notice.extras.getCharSequence(Notification.EXTRA_SUB_TEXT))
         assertEquals(Notification.MessagingStyle::class.java.name, notice.extras.getString(Notification.EXTRA_TEMPLATE))
         assertEquals("新しいメッセージ", notice.extras.getCharSequence(Notification.EXTRA_TEXT).toString())

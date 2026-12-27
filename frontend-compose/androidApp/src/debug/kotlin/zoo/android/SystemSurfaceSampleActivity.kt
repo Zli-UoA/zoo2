@@ -2,12 +2,18 @@ package zoo.android
 
 import android.app.*
 import androidx.activity.ComponentActivity
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.SystemBarStyle
 import zoo.android.ui.*
 import android.content.*
 import android.os.Bundle
+import android.os.Build
+import android.graphics.Bitmap
+import androidx.core.graphics.drawable.toBitmap
 import androidx.core.content.FileProvider
 import kotlinx.serialization.json.JsonArray
 import java.io.File
@@ -17,6 +23,13 @@ import zoo.obj
 class SystemSurfaceSampleActivity : ComponentActivity() {
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
+        if (intent.action == "zoo.sample.SHADE") {
+            lifecycleScope.launch {
+                captureShade(intent.getStringExtra("state") ?: "overview")
+                finish()
+            }
+            return
+        }
         if (intent.action == "zoo.sample.CONVERSATION") {
             val entries = listOf(TimelineItem("1", "はる", "明日の展示は10時からです。", "10:00"))
             setContent {
@@ -107,10 +120,84 @@ class SystemSurfaceSampleActivity : ComponentActivity() {
                         "reactions" to JsonArray(listOf(obj("user_id" to "haru", "emoji" to "👏")))))
                 val body = notificationBody(row) { _, actor -> "${actor}さんがリアクションしました" }
                 manager.notify(7100 + index, messageNotification(this, "sample", row)
-                    .apply { if (kind == "reaction") reactionIcon(row, reactionKey(row)) }
-                    .setGroup("sample.$kind").setContentText(body).setStyle(notificationStyle(row, body, "自分", null)).build())
+                    .setGroup("sample.$kind").setContentText(body).setStyle(notificationStyle(row, body, "自分", null))
+                    .apply { if (kind == "reaction") reactionIcon(row, reactionKey(row), body) }.build())
             }
         }
         finish()
+    }
+
+    private suspend fun captureShade(mode: String) {
+        val manager = getSystemService(NotificationManager::class.java)
+        val channel = "sample.shade"
+        manager.createNotificationChannel(NotificationChannel(channel, "通知の見本", NotificationManager.IMPORTANCE_DEFAULT)
+            .apply { setSound(null, null) })
+        for (id in 7200..7205) manager.cancel(id)
+        if (mode == "clear") return
+        val launch = Intent(this, SystemSurfaceSampleActivity::class.java).setAction("zoo.sample.CONVERSATION")
+        val open = PendingIntent.getActivity(this, 0, launch, PendingIntent.FLAG_IMMUTABLE)
+        val clear = PendingIntent.getActivity(this, 1, Intent(this, SystemSurfaceSampleActivity::class.java)
+            .setAction("zoo.sample.SHADE").putExtra("state", "clear"), PendingIntent.FLAG_IMMUTABLE)
+        val now = System.currentTimeMillis()
+        val avatar = getDrawable(android.R.drawable.sym_def_app_icon)!!.toBitmap(96, 96)
+        val second = getDrawable(android.R.drawable.ic_menu_gallery)!!.toBitmap(96, 96)
+        fun notice(index: Int, kind: String, image: Bitmap?, previous: Notification? = null,
+                   group: String? = null, shortcut: Boolean = false, room: String = "開発"): Notification {
+            val author = if (index == 1) "あおい" else "はる"
+            val body = when (index) {
+                1 -> "参加者に地図を送りました。"
+                3 -> "ありがとうございます。"
+                4 -> "会場の準備ができました。"
+                else -> "明日の展示は10時からです。"
+            }
+            val channelId = if (room == "開発") "sample-dev" else "sample-event"
+            val row = obj("created_at" to java.time.Instant.ofEpochMilli(now + index).toString(),
+                "actor_id" to author, "channel_id" to channelId, "notification_type" to kind,
+                "display_data" to obj("actor" to obj("display_name" to author),
+                    "channel" to obj("channel_name" to room)))
+            val builder = messageNotification(this, channel, row).setContentIntent(open)
+                .setContentText(body).setStyle(notificationStyle(row, body, "自分", image)).setGroup(group)
+                .addAction(Notification.Action.Builder(null, "既読にする", clear).build())
+            if (kind == "reaction") builder.reactionIcon(row, "👏", body) else builder.setLargeIcon(image)
+            if (shortcut && Build.VERSION.SDK_INT >= 30) {
+                builder.addExtras(Bundle().apply { putString(CONVERSATION_NOTICE, "sample-$index") })
+                builder.attachConversation(this, ConversationTarget("sample", channelId), launch, row,
+                    ConversationKind.Channel, image, false)
+            }
+            return builder.build().withUnread(this, previous)
+        }
+        when (mode) {
+            "conversation" -> {
+                val earlier = notice(0, "mention", avatar, shortcut = true)
+                manager.notify(7200, notice(1, "channel_message", second, earlier, shortcut = true))
+            }
+            "series" -> {
+                val first = notice(0, "mention", avatar, shortcut = true)
+                manager.notify(7200, first)
+                delay(1800)
+                val next = notice(1, "channel_message", second, first, shortcut = true)
+                manager.notify(7200, next)
+                delay(1600)
+                manager.notify(7200, notice(3, "reply", avatar, next, shortcut = true))
+                delay(1600)
+                manager.notify(7204, notice(4, "mention", avatar, shortcut = true, room = "展示"))
+                delay(1600)
+                manager.notify(7205, notice(2, "reaction", null))
+            }
+            "group" -> {
+                val group = "sample.mentions"
+                manager.notify(7201, notice(0, "mention", avatar, group = group))
+                manager.notify(7202, notice(1, "mention", second, group = group))
+                manager.notify(7203, zooNotification(this, channel).conversationSummary(group, "#開発", 2,
+                    listOf("はる: 明日の展示は10時からです。", "あおい: 参加者に地図を送りました。"), open).build())
+            }
+            "single" -> manager.notify(7200, notice(0, "mention", avatar))
+            "reaction" -> manager.notify(7200, notice(0, "reaction", null))
+            else -> {
+                manager.notify(7200, notice(0, "mention", avatar))
+                manager.notify(7201, notice(1, "channel_message", second, shortcut = true))
+                manager.notify(7202, notice(2, "reaction", null))
+            }
+        }
     }
 }
