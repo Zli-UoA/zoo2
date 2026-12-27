@@ -10,6 +10,22 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.test.*
 
 class ActivityPubNotificationsStateTest {
+    @Test
+    fun displayRowsKeepThePrefixThatFitsInFourMiBOfUtf8() = runTest {
+        val first = obj("content" to "a".repeat(2_097_152))
+        val second = obj("content" to ("猫".repeat(699_040) + "b"))
+        val trailing = obj("content" to "c")
+        val rows = listOf(first, second, trailing)
+        val dispatcher = StandardTestDispatcher(testScheduler)
+
+        val fitted = ActivityPubDisplay.rows(rows, 100, dispatcher)
+        assertEquals(listOf(first, second), fitted.toList())
+        assertEquals(4_194_304, fitted.toString().encodeToByteArray().size)
+        assertEquals(listOf(first), ActivityPubDisplay.rows(rows, 1, dispatcher).toList())
+        val larger = obj("content" to (second.text("content") + "猫"))
+        assertEquals(listOf(first), ActivityPubDisplay.rows(listOf(first, larger, trailing), 100, dispatcher).toList())
+    }
+
     private class Browser : Platform {
         override suspend fun headers() = emptyMap<String, String>()
 
