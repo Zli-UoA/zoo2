@@ -215,6 +215,11 @@ internal data class ConversationRows(
     val historicalThreadParent: Row?, val threadFromUnreadWindow: Boolean,
 )
 
+internal fun showCachedRepliesForParentLink(
+    thread: String?, linkedThread: String?, linkedMessage: String?, focusMessage: String?, rows: List<Row>,
+): Boolean = thread != null && linkedThread == thread && linkedMessage == thread &&
+    (focusMessage == thread || rows.any { it.text("id") == thread && it.present("deleted_at") })
+
 internal fun conversationRows(
     rows: List<Row>, cachedBaseRows: List<Row>, currentThread: String?, unreadOpen: Boolean,
     viewingHistory: MessageHistoryWindow?, parentHistory: MessageHistoryWindow?, unreadWindow: MessageHistoryWindow?,
@@ -249,8 +254,9 @@ internal fun conversationRows(
             ) + historyRows
         }
     } else if (showSavedBase) {
-        val deletedIds = rows.asSequence().filter { it.present("deleted_at") }.map { it.text("id") }.toSet()
-        cachedBaseRows.filterNot { it.text("id") in deletedIds }
+        val deletedRows = rows.asSequence().filter { it.present("deleted_at") }.associateBy { it.text("id") }
+        // The thread still needs its parent's deletion marker even though no deleted body is rendered.
+        cachedBaseRows.map { deletedRows[it.text("id")] ?: it }
     } else if (missingThreadParent != null) {
         rows + missingThreadParent
     } else if (focusMessage != null && online && !liveFocusCovered && !cachedFocusCovered && currentThread != focusMessage) {

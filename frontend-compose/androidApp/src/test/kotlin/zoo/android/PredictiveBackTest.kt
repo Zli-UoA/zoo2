@@ -58,6 +58,8 @@ import zoo.Session
 import zoo.Platform
 import zoo.shapeCacheKey
 import zoo.text
+import zoo.present
+
 import io.ktor.http.encodedPath
 import zoo.android.phone.AndroidPhoneHost
 import zoo.android.ui.*
@@ -683,52 +685,63 @@ class PredictiveBackTest {
 
     @Test fun parentLinkShowsCachedRepliesUntilTheLivePageIsConfirmed() {
         var online by mutableStateOf(false)
-        var live by mutableStateOf(false)
+        var page by mutableStateOf(zoo.PageState())
         var deleted by mutableStateOf(false)
         val root = zoo.obj("id" to "root", "created_at" to "01")
         val cachedReply = zoo.obj("id" to "cached", "parent_id" to "root", "created_at" to "02")
         val liveReply = zoo.obj("id" to "live", "parent_id" to "root", "created_at" to "03")
         val keptReply = zoo.obj("id" to "kept", "parent_id" to "root", "created_at" to "04")
-        val tombstone = kotlinx.serialization.json.JsonObject(cachedReply + ("deleted_at" to
-            kotlinx.serialization.json.JsonPrimitive("03")))
+        fun deletedMarker(row: Row): Row = kotlinx.serialization.json.JsonObject(
+            row + ("deleted_at" to kotlinx.serialization.json.JsonPrimitive("03")))
         val slot = ConversationSlot.Replies("root")
         val cached = listOf(root, cachedReply, keptReply)
         val saved = SavedConversation("", zoo.ConversationViewport("cached", 23, false), slot, 1L)
         activity.setContent {
             val rows = when {
-                live -> listOf(root, liveReply)
-                deleted -> listOf(root, tombstone)
+                page.loaded -> listOf(deletedMarker(root), liveReply)
+                deleted -> listOf(deletedMarker(root), deletedMarker(cachedReply))
                 else -> emptyList()
             }
+            val focus = "root".takeUnless { deleted }
             val resume = resumeConversation(null, slot, "visit", ConversationRestore(saved, cached),
-                cached, rows, zoo.PageState(loaded = live), online, visible = true, enabled = false,
+                cached, rows, page, online, visible = true, enabled = false,
                 onDeleted = { _, _ -> error("The parent link must not try to restore the saved reply") },
-                showCachedBodyBeforeSync = true)
-            val entries = conversationRows(rows, cached, "root", false, resume.window, null, null,
-                resume.showCachedRows, false, "root", online, live, false).displayedOrder.map {
-                TimelineItem(it.text("id"), "Alice", it.text("id"), "12:00")
-            }
-            val first = entries.firstOrNull()
-            if (first != null) {
-                AndroidScreens(AndroidScreen.Thread("Room", first, entries.drop(1), InputState(),
-                    focusMessage = "root", focusRequest = "message=root&thread=root"),
+                showCachedBodyBeforeSync = showCachedRepliesForParentLink("root", "root", "root", focus, rows))
+            val display = conversationRows(rows, cached, "root", false, resume.window, null, null,
+                resume.showCachedRows, false, focus, online, page.loaded, false)
+            val visibleRoot = display.displayedOrder.firstOrNull { it.text("id") == "root" }
+            val deletedRoot = display.displayed.any { it.text("id") == "root" && it.present("deleted_at") }
+            if (visibleRoot != null || deletedRoot) {
+                val replies = display.displayedOrder.filter { it.text("parent_id") == "root" }.map {
+                    TimelineItem(it.text("id"), "Alice", it.text("id"), "12:00")
+                }
+                val parent = TimelineItem("root", "Alice", if (deletedRoot) "削除された親" else "元の親本文", "12:00")
+                AndroidScreens(AndroidScreen.Thread("Room", parent, replies, InputState(),
+                    focusMessage = focus, focusRequest = focus?.let { "message=root&thread=root" }),
                     dark = false, foreground = true, dispatch = {}) { _, _ -> }
             }
         }
-        ui.onNodeWithTag("timeline-entry-root").assertIsDisplayed()
+        ui.onNodeWithText("元の親本文").assertIsDisplayed()
         ui.onNodeWithTag("timeline-entry-cached").assertIsDisplayed()
-        ui.runOnIdle { online = true }
+        ui.runOnIdle { online = true; page = zoo.PageState(loading = true) }
         ui.onNodeWithTag("timeline-entry-cached").assertIsDisplayed()
         ui.runOnIdle { deleted = true }
-        ui.onNodeWithTag("timeline-entry-root").assertIsDisplayed()
-        ui.onNodeWithTag("timeline-entry-kept").assertIsDisplayed()
-        ui.onNodeWithTag("timeline-entry-cached").assertDoesNotExist()
-        ui.runOnIdle { live = true }
-        ui.onNodeWithTag("timeline-entry-root").assertIsDisplayed()
+        fun assertCachedRepliesUnderDeletedParent() {
+            ui.onNodeWithText("削除された親").assertIsDisplayed()
+            ui.onNodeWithText("元の親本文").assertDoesNotExist()
+            ui.onNodeWithTag("timeline-entry-kept").assertIsDisplayed()
+            ui.onNodeWithTag("timeline-entry-cached").assertDoesNotExist()
+        }
+        assertCachedRepliesUnderDeletedParent()
+        ui.runOnIdle { page = zoo.PageState() } // The reply request failed.
+        assertCachedRepliesUnderDeletedParent()
+        ui.runOnIdle { page = zoo.PageState(loaded = true) }
+        ui.onNodeWithText("削除された親").assertIsDisplayed()
         ui.onNodeWithTag("timeline-entry-live").assertIsDisplayed()
+        ui.onNodeWithTag("timeline-entry-kept").assertDoesNotExist()
         ui.onNodeWithTag("timeline-entry-cached").assertDoesNotExist()
-        ui.runOnIdle { online = false; live = false }
-        ui.onNodeWithTag("timeline-entry-cached").assertDoesNotExist()
+        ui.runOnIdle { online = false; page = zoo.PageState(); deleted = false }
+        ui.onNodeWithTag("timeline-entry-kept").assertDoesNotExist()
     }
 
     @Test fun synchronizedHistoryKeepsThePositionReadInTheCachedList() {

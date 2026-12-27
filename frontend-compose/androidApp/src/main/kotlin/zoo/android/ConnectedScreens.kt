@@ -382,10 +382,8 @@ internal fun ConnectedScreens(
     val channelDetails = channel?.let { state.channelHeaderDetails(it, member, encrypted, notificationLevel, memberCount) }
     var focusFailed by remember(messageTable, env.path) { mutableStateOf(false) }
     val unreadVisit = navigation.current.rememberUnreadVisit(messageTable)
-    val linkedMessage = remember(env.path) { focusMessageId(env.path) }?.takeIf {
-        !focusFailed
-    }
-    val (focusMessage, focusRequest) = unreadVisit.liveFocus(env.path, linkedMessage)
+    val linkedMessage = remember(env.path) { focusMessageId(env.path) }
+    val (focusMessage, focusRequest) = unreadVisit.liveFocus(env.path, linkedMessage.takeUnless { focusFailed })
     val currentReadPosition = session.channelReadPositions[channelId]
     var visitReadPosition by remember(session, channelId) { mutableStateOf<ChannelReadPosition?>(null) }
     var unreadPositioned by remember(session, channelId) { mutableStateOf(false) }
@@ -455,8 +453,7 @@ internal fun ConnectedScreens(
         it.text("id") == focusMessage && it.text("parent_id").isEmpty()
     })
     val linkedThreadId = remember(env.path) { linkedThread(env.path) }
-    val showParentLinkReplies = currentThread != null && linkedThreadId == currentThread &&
-        focusMessage == currentThread && rows.none { it.text("id") == currentThread && it.present("deleted_at") }
+    val showParentLinkReplies = showCachedRepliesForParentLink(currentThread, linkedThreadId, linkedMessage, focusMessage, rows)
     val canResumeReplies = canResume ||
         (unreadVisit.id == null && focusIsInMain && linkedThreadId != currentThread)
     val discardResumeMessage: suspend (SavedConversation, String) -> Unit = { saved, id ->
@@ -763,7 +760,7 @@ internal fun ConnectedScreens(
         is ConversationSlot.Unread -> unreadRestore?.saved?.viewport
         else -> {
             val saved = baseRestore?.saved?.viewport.takeIf {
-                if (currentThread == null) focusRequest == null else threadFocus == null
+                if (currentThread == null) focusRequest == null else threadFocus == null && !showParentLinkReplies
             }
             val synchronizedRows = displayedRows.takeIf { resumedHistory != null && viewingHistory === resumedHistory }
             restoreCachedViewport(saved, lastCachedViewport, synchronizedRows)
