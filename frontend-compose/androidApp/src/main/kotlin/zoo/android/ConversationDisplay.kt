@@ -64,6 +64,7 @@ internal data class ResumedConversation(
 internal fun resumeConversation(
     messageTable: SyncedTable?, baseSlot: ConversationSlot, visitId: String, restore: ConversationRestore?,
     cachedRows: List<Row>, rows: List<Row>, basePage: PageState?, online: Boolean, visible: Boolean, enabled: Boolean,
+    onDeleted: suspend (SavedConversation, String) -> Unit,
 ): ResumedConversation {
     val root = (baseSlot as? ConversationSlot.Replies)?.root
     val restoreReader = remember(messageTable, baseSlot) { SyncedTable.HistoryReader() }
@@ -94,7 +95,10 @@ internal fun resumeConversation(
             try {
                 historyFailed = false
                 val restored = messageTable.openMessageHistory(resumeTarget, restoreReader,
-                    onMissingAnchor = { useSavedBase = false })
+                    onMissingAnchor = {
+                        useSavedBase = false
+                        restore.saved?.let { onDeleted(it, resumeTarget.text("id")) }
+                    })
                 if (restored == null) historyFailed = true
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -121,7 +125,10 @@ internal fun persistConversationViewport(
         if (!visible || channelId == null || messageTable == null || restore == null) return@LaunchedEffect
         val epoch = messageTable.displayCacheGeneration(generation) ?: return@LaunchedEffect
         val position = viewport ?: initialViewport
-        val slot = if (resumedHistory != null && positionSlot !is ConversationSlot.Focus && positionSlot !is ConversationSlot.Unread)
+        val deepMain = positionSlot == ConversationSlot.Main && basePage?.loaded == true &&
+            withContext(Dispatchers.Default) { mainViewportOutsideLatest(replicated, position) }
+        val slot = if (deepMain || resumedHistory != null &&
+            positionSlot !is ConversationSlot.Focus && positionSlot !is ConversationSlot.Unread)
             ConversationSlot.Resume((positionSlot as? ConversationSlot.Replies)?.root) else positionSlot
         if (historyFromDisk || showSavedBase) {
             val cachedSlot = if (showSavedBase) restore.saved?.slot ?: positionSlot else positionSlot
@@ -140,16 +147,18 @@ internal fun persistConversationViewport(
                 positionSlot == ConversationSlot.Main && resumedHistory != null && position != null ->
                     encodeDisplayMain(resumedHistory.rows, resumedHistory.displayPage, position)
                 positionSlot == ConversationSlot.Main && basePage?.loaded == true && position != null ->
-                    encodeDisplayMain(replicated, basePage, position)
+                    encodeDisplayMain(replicated, basePage, if (deepMain) position else position.copy(messageId = null))
                 else -> null
             }
         }
         val changedBody = body?.takeUnless { it == lastBody[slot] }
         if (changedBody != null || viewport != null) {
-            platform.writeConversation(channelId, slot, epoch, changedBody, position)
-            if (changedBody != null) {
+            val saved = platform.writeConversation(channelId, slot, epoch, changedBody, position)
+            if (saved && changedBody != null) {
                 lastBody[slot] = changedBody
                 if (slot is ConversationSlot.Resume) lastBody.remove(positionSlot)
+            } else if (!saved) {
+                lastBody.remove(slot)
             }
         }
     }
@@ -337,5 +346,18 @@ internal fun LoadConversationThread(
         if (!threadFromUnreadWindow) table.rows.first { rows -> rows.any { it.text("id") == thread } }
         val replies = PageScope.Replies(thread)
         if (table.pageStates.value[replies]?.loaded != true) table.loadOlder(replies)
+    }
+}
+
+@Composable
+internal fun ReturnToLiveAfterHistorySend(
+    table: SyncedTable?, focusRequest: String?, thread: String?,
+    hasHistoryWindow: Boolean, showSavedBase: Boolean, lastSend: String?,
+    returnToLive: () -> Unit,
+) {
+    val browsingHistory = hasHistoryWindow || showSavedBase
+    val sendWhenOpened = remember(table, focusRequest, thread, browsingHistory) { lastSend }
+    LaunchedEffect(lastSend, browsingHistory, focusRequest) {
+        if (browsingHistory && lastSend != null && lastSend != sendWhenOpened) returnToLive()
     }
 }

@@ -451,11 +451,14 @@ internal fun ConnectedScreens(
     val viewingUnreadWindow = unreadVisit.id != null && navigation.thread == null
     val basePage = pageStates[currentThread?.let(PageScope::Replies) ?: PageScope.Main]
     val canResume = focusMessage == null && focusRequest == null && unreadVisit.id == null
+    val discardResumeMessage: suspend (SavedConversation, String) -> Unit = { saved, id ->
+        if (channelId != null) platform.discardSavedMessage(channelId, id, saved.generation)
+    }
     val mainResume = resumeConversation(messageTable, ConversationSlot.Main, navigation.visitId, mainRestore,
-        mainRestore?.rows.orEmpty(), rows, mainPage, env.online, env.visible && currentThread == null, canResume)
+        mainRestore?.rows.orEmpty(), rows, mainPage, env.online, env.visible && currentThread == null, canResume, discardResumeMessage)
     val resume = if (currentThread == null) mainResume else
         resumeConversation(messageTable, baseSlot, navigation.visitId, repliesRestore,
-            cachedBaseRows, rows, basePage, env.online, env.visible, canResume)
+            cachedBaseRows, rows, basePage, env.online, env.visible, canResume, discardResumeMessage)
     val resumedHistory = resume.window
     val showSavedBase = resume.showCachedRows
     val viewingHistory = focusWindow?.takeIf { window ->
@@ -1301,12 +1304,10 @@ internal fun ConnectedScreens(
         is AndroidScreen.Thread -> screen.input.lastSend
         else -> null
     }
-    val sendWhenHistoryOpened = remember(messageTable, focusRequest, currentThread, viewingHistory != null) { historySend }
-    LaunchedEffect(historySend, viewingHistory != null, focusRequest) {
-        if (viewingHistory != null && historySend != null && historySend != sendWhenHistoryOpened) {
-            if (resumedHistory != null) resume.finish()
-            else if (focusRequest != null) navigation.replace(route)
-        }
+    ReturnToLiveAfterHistorySend(messageTable, focusRequest, currentThread,
+        viewingHistory != null, showSavedBase, historySend) {
+        if (resumedHistory != null || showSavedBase) resume.finish()
+        else if (focusRequest != null) navigation.replace(route)
     }
     val openHashtag = remember(state, openBubbleChannel) {
         { id: String ->
