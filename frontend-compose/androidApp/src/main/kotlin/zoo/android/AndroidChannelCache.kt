@@ -217,14 +217,20 @@ internal class AndroidChannelCache(private val context: Context, private val acc
         channelId: String, saved: SavedConversation?, scope: CoroutineScope?,
     ): ((ConversationViewport) -> Unit)? {
         if (saved == null || scope == null) return null
-        val latest = AtomicReference(saved.viewport)
+        return saveViewport(saved.viewport, scope) { position ->
+            cache.writeConversation(channelId, saved.slot, saved.generation, null, position)
+        }
+    }
+
+    private fun saveViewport(
+        initial: ConversationViewport?, scope: CoroutineScope, write: (ConversationViewport) -> Unit,
+    ): (ConversationViewport) -> Unit {
+        val latest = AtomicReference(initial)
         val writes = Mutex()
         return { position ->
             if (latest.getAndSet(position) != position) scope.launch(Dispatchers.IO) {
                 writes.withLock {
-                    if (latest.get() == position) {
-                        cache.writeConversation(channelId, saved.slot, saved.generation, null, position)
-                    }
+                    if (latest.get() == position) write(position)
                 }
             }
         }
@@ -285,12 +291,9 @@ internal class AndroidChannelCache(private val context: Context, private val acc
         val window = decodeDisplayHistory(saved.raw) ?: return null
         val focus = target.takeIf { window.rows.any { row -> row.text("id") == target } } ?: return null
         val rememberViewport = if (saved.slot is ConversationSlot.Replies) {
-            { position: ConversationViewport ->
-                viewportScope.launch(Dispatchers.IO) {
-                    cache.saveInferredFocusViewport(channel.text("id"), ConversationSlot.Focus(target),
-                        saved.slot, saved.generation, position)
-                }
-                Unit
+            saveViewport(saved.viewport, viewportScope) { position ->
+                cache.saveInferredFocusViewport(channel.text("id"), ConversationSlot.Focus(target),
+                    saved.slot, saved.generation, position)
             }
         } else saveViewport(channel.text("id"), saved, viewportScope)
         return when (val scope = window.scope) {
