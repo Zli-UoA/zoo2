@@ -2,7 +2,7 @@
 
 作り直しブランチの描画は [新しい Compose 実キャプチャ](android-rebuild-samples.md) を参照する。
 
-**デザインモック**は画面を作るときの参照画像。**Compose 実キャプチャ**は API 35 の Robolectric でテストデータを使ってアプリの部品を描画したもの。複数のモックで同じ画面が登場する場合、チャンネル名・入力欄・アイコン操作は下の個別サンプルを優先する。
+**デザインモック**は画面を作るときの参照画像。**Compose 実キャプチャ**は撮影条件の記載がない限り API 35 の Robolectric でテストデータを使ってアプリの部品を描画したもの。複数のモックで同じ画面が登場する場合、チャンネル名・入力欄・アイコン操作は下の個別サンプルを優先する。
 
 ## トップと子画面
 
@@ -44,6 +44,28 @@
 [Bubble・設定のモック](images/android-design/reference/bubble-settings.png) · [投稿詳細・会話・スレッドのモック](images/android-design/reference/detail.png) · [初回のチャンネル一覧とスレッドの比較](images/android-design/agreed-comparison.png)
 
 初回比較には2行だった頃のチャンネル一覧が含まれる。
+
+## ActivityPub の投稿と返信
+
+Android 16 のエミュレーターで固定データを表示した。文字は100%。投稿作成では連携先のボタンが幅360dpで操作列の上、720dpで同じ列に入る。連携先の候補だけをスクロールし、検索欄はキーボードのすぐ上に残す。
+
+| 画面と操作 | 360dp | 720dp |
+| --- | --- | --- |
+| ホーム | [ライト](images/android-design/rebuild/activitypub-home-light.png)・[ダーク](images/android-design/rebuild/activitypub-home-dark.png) | [ライト](images/android-design/rebuild/activitypub-home-wide-light.png)・[ダーク](images/android-design/rebuild/activitypub-home-wide-dark.png) |
+| 投稿作成 | [ライト](images/android-design/rebuild/activitypub-new-light.png)・[ダーク](images/android-design/rebuild/activitypub-new-dark.png) | [ライト](images/android-design/rebuild/activitypub-new-wide-light.png)・[ダーク](images/android-design/rebuild/activitypub-new-wide-dark.png) |
+| 連携先の選択 | [ライト](images/android-design/rebuild/activitypub-menu-light.png)・[ダーク](images/android-design/rebuild/activitypub-menu-dark.png) | [ライト](images/android-design/rebuild/activitypub-menu-wide-light.png)・[ダーク](images/android-design/rebuild/activitypub-menu-wide-dark.png) |
+| 連携先の検索と Gboard | [ライト](images/android-design/rebuild/activitypub-menu-ime-light.png)・[ダーク](images/android-design/rebuild/activitypub-menu-ime-dark.png) | — |
+| 連携先を選択後 | [ライト](images/android-design/rebuild/activitypub-selected-light.png)・[ダーク](images/android-design/rebuild/activitypub-selected-dark.png) | — |
+| 引用と添付 | [ライト](images/android-design/rebuild/activitypub-quote-light.png)・[ダーク](images/android-design/rebuild/activitypub-quote-dark.png) | [ライト](images/android-design/rebuild/activitypub-quote-wide-light.png)・[ダーク](images/android-design/rebuild/activitypub-quote-wide-dark.png) |
+| 引用と Gboard | [ライト](images/android-design/rebuild/activitypub-quote-ime-light.png)・[ダーク](images/android-design/rebuild/activitypub-quote-ime-dark.png) | — |
+| 写真の添付 | [ライト](images/android-design/rebuild/activitypub-attachment-light.png)・[ダーク](images/android-design/rebuild/activitypub-attachment-dark.png) | [ライト](images/android-design/rebuild/activitypub-attachment-wide-light.png)・[ダーク](images/android-design/rebuild/activitypub-attachment-wide-dark.png) |
+| 添付と Gboard | [ライト](images/android-design/rebuild/activitypub-attachment-ime-light.png)・[ダーク](images/android-design/rebuild/activitypub-attachment-ime-dark.png) | — |
+| 写真を上へ送った後の操作列 | [ライト](images/android-design/rebuild/activitypub-attachment-tools-light.png)・[ダーク](images/android-design/rebuild/activitypub-attachment-tools-dark.png) | — |
+| 説明の入力と Gboard | [ライト](images/android-design/rebuild/activitypub-description-ime-light.png)・[ダーク](images/android-design/rebuild/activitypub-description-ime-dark.png) | — |
+| 投稿の返信 | [ライト](images/android-design/rebuild/activitypub-reply-light.png)・[ダーク](images/android-design/rebuild/activitypub-reply-dark.png) | [ライト](images/android-design/rebuild/activitypub-reply-wide-light.png)・[ダーク](images/android-design/rebuild/activitypub-reply-wide-dark.png) |
+| 返信と Gboard | [ライト](images/android-design/rebuild/activitypub-reply-ime-light.png)・[ダーク](images/android-design/rebuild/activitypub-reply-ime-dark.png) | — |
+
+連携先を選ぶとシートが閉じ、投稿欄にチャンネル名が出る。添付の写真を上へスクロールすると、説明とセンシティブ指定を操作できる。鉛筆を押すと画像の説明が開く。返信先の名前は本文を入力すると消える。
 
 ## チャンネルヘッダーと入力欄
 
