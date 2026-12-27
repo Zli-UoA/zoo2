@@ -124,12 +124,12 @@ class ActivityPubHomeGestureTest {
             assertEquals(originalTop, item.getUnclippedBoundsInRoot().top)
 
             ui.onNodeWithContentDescription("新しい投稿").performClick()
-            ui.onNodeWithTag("post-body").performTextInput("展示の下書き")
+            ui.onNode(hasSetTextAction()).performTextInput("展示の下書き")
             ui.onNodeWithContentDescription("戻る").performClick()
             home.assertIsSelected()
             assertEquals(originalTop, item.getUnclippedBoundsInRoot().top)
             ui.onNodeWithContentDescription("新しい投稿").performClick()
-            ui.onNodeWithTag("post-body").assertTextContains("展示の下書き")
+            ui.onNode(hasSetTextAction()).assertTextContains("展示の下書き")
         } finally {
             controller.pause().stop().destroy()
             phone.close()
