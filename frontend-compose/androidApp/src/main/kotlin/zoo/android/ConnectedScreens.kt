@@ -1317,14 +1317,19 @@ internal fun ConnectedScreens(
         channel != null && awaitingViewport -> AndroidScreen.OpeningConversation(
             currentThread?.let { "thread:$it" } ?: "channel:$channelId", conversationTitle, env.online)
         channel != null && (threadRoot != null || deletedRoot) -> {
-          // 暗号化の境目は、スレッドの画面に出す親と返信の中で決める。
-          val thread = withEncryptionBoundary(
-              listOf(threadRoot ?: TimelineItem(currentThread.orEmpty(), "", session.t("threads.rootDeleted"), "")) +
-                  // Under a deleted parent the thread is read-only (as Web): no edits, deletes or reactions.
-                  messages.filter { it.id in threadReplies }.map {
-                      if (threadRoot == null) it.copy(editable = false, canReact = false, canRepost = false) else it
-                  },
-              rowsById, encrypted, session::t)
+          // 入力やカードの更新で全チャンネルの行を絞り直さず、送信待ちの返信だけを後から合わせる。
+          val (root, replies) = remember(currentThread, threadRoot, threadReplies, messages, rowsById, encrypted, session, env.locale) {
+              val entries = buildList {
+                  add(threadRoot ?: TimelineItem(currentThread.orEmpty(), "", session.t("threads.rootDeleted"), ""))
+                  for (item in messages) if (item.id in threadReplies) {
+                      // 親が削除されたスレッドの返信は読み取り専用。
+                      add(if (threadRoot == null) item.copy(editable = false, canReact = false, canRepost = false) else item)
+                  }
+              }
+              // 暗号化の境目は、画面に出す親と返信の中で決める。
+              val thread = withEncryptionBoundary(entries, rowsById, encrypted, session::t)
+              thread.first() to thread.drop(1)
+          }
           val threadHeaderAction = when {
             !member || threadRoot == null || channel.present("archive_at") -> null
             // 参加状態が未取得の間は、再Openだけを実行しないよう、静的なアーカイブ表記にする。
@@ -1348,8 +1353,8 @@ internal fun ConnectedScreens(
           }
           AndroidScreen.Thread(
             conversationTitle,
-            thread.first(),
-            state.withOutgoing("$channelId:$currentThread", thread.drop(1)),
+            root,
+            state.withOutgoing("$channelId:$currentThread", replies),
             threadInput(), threadFocus,
             focusRequest = focusRequest.takeIf { threadFocus != null },
             visitId = historyEntry.id,
