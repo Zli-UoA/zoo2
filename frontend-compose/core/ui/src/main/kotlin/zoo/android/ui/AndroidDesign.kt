@@ -199,6 +199,7 @@ internal object ChannelConversationDesign {
     val composerInset = 8.dp
     val toolDiameter = 40.dp
     val composerTextInset = 16.dp
+    const val composerMotionMillis = 180
     const val scrollMotionMillis = 180
 }
 

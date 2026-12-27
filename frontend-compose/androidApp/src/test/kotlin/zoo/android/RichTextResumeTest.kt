@@ -5,6 +5,7 @@ import androidx.activity.compose.setContent
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performSemanticsAction
@@ -189,8 +190,12 @@ class RichTextResumeTest {
             // 閲覧できない会話へ移動しても、別の暗号化会話で入力中の下書きを失わない。
             ui.runOnIdle { navigation.navigate("/channels/other") }
             ui.onNode(hasSetTextAction()).performTextInput("端末内だけの下書き")
+            val draft = ui.onNodeWithText("端末内だけの下書き")
+            draft.assertIsDisplayed()
             ui.runOnIdle { navigation.navigate("/channels/dev") }
-            ui.onNodeWithText("端末内だけの下書き").assertIsDisplayed()
+            // 閲覧できない会話を履歴から除いた後、元の入力欄が再び画面に現れるまで待つ。
+            ui.waitUntil(5_000) { ui.runOnIdle { navigation.channelId == "other" } && draft.isDisplayed() }
+            draft.assertIsDisplayed()
             ui.runOnIdle { assertEquals("other", navigation.channelId) }
         } finally {
             unbind()

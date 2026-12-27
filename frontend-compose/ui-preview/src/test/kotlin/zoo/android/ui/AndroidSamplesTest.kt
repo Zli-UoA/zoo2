@@ -794,6 +794,7 @@ class AndroidSamplesTest {
                     ui.onNodeWithTag("conversation-timeline").assertIsDisplayed()
                 }
                 if (name == "conversation" || name == "composer") {
+                    ui.onNode(hasSetTextAction()).performSemanticsAction(SemanticsActions.RequestFocus).assertIsFocused()
                     val send = ui.onNodeWithContentDescription("送信")
                     send.assertTouchWidthIsEqualTo(48.dp).assertTouchHeightIsEqualTo(48.dp)
                     val bounds = send.fetchSemanticsNode().touchBoundsInRoot
