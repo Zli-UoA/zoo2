@@ -157,6 +157,7 @@ import kotlin.math.roundToInt
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 enum class EntryOperation { Forward, Edit, Delete, React, Repost, QuoteRenote, Attachment, AttachmentPreview, Link, Media, Quote }
@@ -2020,6 +2021,38 @@ private fun ChannelThreadRow(
 
 private const val ConversationEndKey = "conversation:end"
 
+/** The first layout already has a scroll request from composition. Confirm it without measuring twice. */
+private class TimelinePlacement(private val scroll: LazyListState) {
+    private data class Request(val index: Int, val offset: Int, val previousLayout: LazyListLayoutInfo)
+
+    private var pending: Request? = null
+
+    fun clear() {
+        pending = null
+    }
+
+    fun request(index: Int, offset: Int = 0) {
+        if (pending?.let { it.index == index && it.offset == offset } == true) return
+        pending = Request(index, offset, scroll.layoutInfo)
+        scroll.requestScrollToItem(index, offset)
+    }
+
+    suspend fun complete(index: Int, offset: Int = 0, requireVisible: Boolean = false) {
+        val request = pending
+        if (request != null && request.index == index && request.offset == offset) {
+            snapshotFlow {
+                val layout = scroll.layoutInfo
+                layout !== request.previousLayout && layout.totalItemsCount > 0 &&
+                    (!requireVisible || layout.visibleItemsInfo.any { it.index == index })
+            }.first { it }
+            if (pending === request) clear()
+        } else {
+            clear()
+            scroll.scrollToItem(index, offset)
+        }
+    }
+}
+
 /**
  * 末尾の目印 (高さ 0) だけが表示範囲の下に残っているか。目印の直前の行が下端に揃うと、目印は表示範囲に
  * 入らず `canScrollForward` が真のまま残る。そこで末尾へのスクロールを要求すると同じ位置に戻り、
@@ -2135,6 +2168,7 @@ fun ColumnScope.TimelineWithInput(
 ) {
     val previewPosition = LocalPreviewPosition.current
     val scroll = rememberLazyListState()
+    val placement = remember(scroll) { TimelinePlacement(scroll) }
     val scrollScope = rememberCoroutineScope()
     val endIndex = if (allowThreads) entries.size else entries.lastIndex
     var latestButtonHeight by remember {
@@ -2232,7 +2266,7 @@ fun ColumnScope.TimelineWithInput(
     val restoredIndex = if (restorePending && !followEnd && (!focusPending || savedViewport == null)) {
         entries.indexOfFirst { it.entryKey == restoredAnchor || it.id == restoredAnchor }
     } else -1
-    val unreadIndex = entries.indexOfFirst { it.unreadDivider != null }
+    val unreadIndex = remember(entries) { entries.indexOfFirst { it.unreadDivider != null } }
     val unreadKey = entries.getOrNull(unreadIndex)?.entryKey
     // 下端の行から最新までの件数は、描画中の行の位置と項目数だけで求める（一覧を走査しない）。
     // 項目は [見出し] + メッセージ + [末尾の目印 (allowThreads)] の順で、見出しは下の件数に関係しない。
@@ -2246,16 +2280,19 @@ fun ColumnScope.TimelineWithInput(
     }
     var viewport by remember { mutableStateOf<Pair<Float, Float>?>(null) }
     var unreadBounds by remember(unreadKey) { mutableStateOf<Pair<Float, Float>?>(null) }
-    val visibleUnreadRow = scroll.layoutInfo.visibleItemsInfo.any { it.key == unreadKey }
     val headerHeightPx = with(density) { headerOverlayHeight.toPx() }
     val focusOffset = if (historicalWindow && !focusEnd) {
         initialViewport?.takeIf { it.messageId == focusMessage }?.offset ?: -headerHeightPx.roundToInt()
     } else 0
-    val unreadDividerVisible = visibleUnreadRow && viewport?.let { (top, bottom) ->
-        unreadBounds?.let { (dividerTop, dividerBottom) ->
-            dividerTop >= top + headerHeightPx && dividerBottom <= bottom
+    val unreadDividerVisible by remember(scroll, unreadKey, headerHeightPx) {
+        derivedStateOf {
+            unreadKey != null && viewport?.let { (top, bottom) ->
+                unreadBounds?.let { (dividerTop, dividerBottom) ->
+                    dividerTop >= top + headerHeightPx && dividerBottom <= bottom
+                }
+            } == true && scroll.layoutInfo.visibleItemsInfo.any { it.key == unreadKey }
         }
-    } == true
+    }
     var seenUnreadKey by rememberSaveable { mutableStateOf<String?>(null) }
     LaunchedEffect(unreadKey, unreadDividerVisible, overlayInput, unreadPositionPending) {
         if (unreadDividerVisible && !overlayInput && !unreadPositionPending) seenUnreadKey = unreadKey
@@ -2279,21 +2316,22 @@ fun ColumnScope.TimelineWithInput(
     SideEffect {
         if (waitingForPosition) {
             firstLayoutRequested = false
+            placement.clear()
         } else if (entries.isNotEmpty() && !input.expanded) {
             // Prime the list before it is measured or exposed at a different position.
             // The effect below completes the request before enabling read reporting.
             when {
                 !firstLayoutRequested && savedViewport != null && restoredIndex >= 0 ->
-                    scroll.requestScrollToItem(restoredIndex, restoredOffset)
-                focusPending && focusedIndex >= 0 ->
-                    scroll.requestScrollToItem(focusedIndex, requestedFocusOffset)
+                    placement.request(restoredIndex, restoredOffset)
+                !firstLayoutRequested && focusPending && focusedIndex >= 0 ->
+                    placement.request(focusedIndex, requestedFocusOffset)
                 !firstLayoutRequested && shouldPositionUnread ->
-                    scroll.requestScrollToItem(unreadIndex, -with(density) { headerOverlayHeight.roundToPx() })
+                    placement.request(unreadIndex, -with(density) { headerOverlayHeight.roundToPx() })
                 !firstLayoutRequested && restoredIndex >= 0 ->
                     scroll.requestScrollToItem(restoredIndex, restoredOffset)
                 !firstLayoutRequested && (savedViewport?.followTail == true ||
                     allowThreads && (!positioned || followEnd || restorePending)) ->
-                    scroll.requestScrollToItem(endIndex)
+                    placement.request(endIndex)
             }
             firstLayoutRequested = true
         }
@@ -2313,6 +2351,7 @@ fun ColumnScope.TimelineWithInput(
         if (!headerMeasured || input.expanded || entries.isEmpty()) return@LaunchedEffect
         when {
             active && input.lastSend != null && input.lastSend != followedSend -> {
+                placement.clear()
                 followedSend = input.lastSend
                 if (focusRequest != null || threadParentId == null) openedTarget = focusRequest
                 restorePending = false
@@ -2325,7 +2364,7 @@ fun ColumnScope.TimelineWithInput(
                 return@LaunchedEffect
             }
             savedViewport != null && restoredIndex >= 0 -> {
-                scroll.scrollToItem(restoredIndex, restoredOffset)
+                placement.complete(restoredIndex, restoredOffset)
                 restorePending = false
                 openedTarget = focusRequest
                 consumedVisit = visitId
@@ -2336,7 +2375,8 @@ fun ColumnScope.TimelineWithInput(
                 followEnd = false
                 // Complete the layout before the read observer can see this request as handled.
                 automaticLinkPosition = threadParentId != null && focusRequest != null
-                scroll.scrollToItem(focusedIndex, requestedFocusOffset)
+                placement.request(focusedIndex, requestedFocusOffset)
+                placement.complete(focusedIndex, requestedFocusOffset, requireVisible = !focusEnd)
                 if (focusEnd) {
                     followEnd = !historicalWindow
                     consumedVisit = visitId
@@ -2349,7 +2389,7 @@ fun ColumnScope.TimelineWithInput(
             shouldPositionUnread -> {
                 restorePending = false
                 followEnd = false
-                scroll.scrollToItem(unreadIndex, -with(density) { headerOverlayHeight.roundToPx() })
+                placement.complete(unreadIndex, -with(density) { headerOverlayHeight.roundToPx() })
                 consumedVisit = visitId
                 followEnd = !historicalWindow && scroll.reachedEnd(allowThreads)
                 positioned = true
@@ -2372,7 +2412,7 @@ fun ColumnScope.TimelineWithInput(
             }
             focusMessage == null && (allowThreads || savedViewport?.followTail == true) &&
                 !positioned && (!unreadPositionPending || savedViewport?.followTail == false) -> {
-                scroll.scrollToItem(endIndex)
+                placement.complete(endIndex)
                 if (!allowUnreadReposition || savedViewport?.followTail == false) consumedVisit = visitId
                 followEnd = !historicalWindow
                 positioned = true
@@ -2441,6 +2481,7 @@ fun ColumnScope.TimelineWithInput(
     val currentVisit by rememberUpdatedState(visitId)
     val cancelPendingJump by rememberUpdatedState(cancelUnreadJump)
     val waitingWithCachedHistory by rememberUpdatedState(unreadPositionPending && showPendingHistory)
+    val requestedFocus by rememberUpdatedState(focusRequest)
     FollowHistoryDuringIme(scroll, entries, imeInsets, input.expanded, followEnd && liveWindow, focusRequest,
         focusRequest != null && openedTarget != focusRequest)
 
@@ -2450,7 +2491,8 @@ fun ColumnScope.TimelineWithInput(
         var wasScrolling = false
         snapshotFlow { Triple(scroll.isScrollInProgress, scroll.layoutInfo, (followEnd && liveWindow) to (expanded || resizing)) }
             .collect { (scrolling, layout, tracking) ->
-                if (tracking.second) return@collect
+                // A new link takes priority over tail following while its position is being applied.
+                if (tracking.second || requestedFocus?.let { it != openedTarget } == true) return@collect
                 if (scrolling) {
                     wasScrolling = true
                     consumedVisit = currentVisit
