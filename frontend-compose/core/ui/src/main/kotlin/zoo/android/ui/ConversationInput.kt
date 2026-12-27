@@ -272,6 +272,7 @@ fun ConversationInput(
     hideIdleHandle: Boolean = false,
     canResize: Boolean = true,
     onResizeChanged: (Boolean) -> Unit = {},
+    composerHint: String? = null,
 ) {
     val state = input.current()
     // 再接続時は通信とメニューを閉じる。未編集の原文は同じ下書きに限って残す。
@@ -338,7 +339,7 @@ fun ConversationInput(
                 maxLines = if (adjustable) Int.MAX_VALUE else if (showTools) 6 else 1,
                 decorationBox = { inner ->
                     Box {
-                        if (state.text.isEmpty()) Text(if (state.live) androidLabel("android.composer.liveHint", "入力中の内容を参加者に共有") else androidLabel("messages.compose", "メッセージを送信"), color = colors.inputHint, fontSize = 16.sp)
+                        if (state.text.isEmpty()) Text(if (state.live) androidLabel("android.composer.liveHint", "入力中の内容を参加者に共有") else composerHint ?: androidLabel("messages.compose", "メッセージを送信"), color = colors.inputHint, fontSize = 16.sp)
                         inner()
                     }
                 },
@@ -566,15 +567,25 @@ private fun SendAction(state: InputState, colors: AndroidColors, onTool: (InputT
 
 /** Slack モバイル風の書式行。操作行の代わりに出し、選択範囲へ MFM の記法を入れる。IME 変換中は呼び出し側が無効にする。 */
 @Composable
-private fun ComposerFormatRow(colors: AndroidColors, enabled: Boolean, modifier: Modifier, onFormat: (ComposerFormat) -> Unit) {
+internal fun ComposerFormatRow(
+    colors: AndroidColors, enabled: Boolean, modifier: Modifier,
+    standardButtons: Boolean = false, onFormat: (ComposerFormat) -> Unit,
+) {
     val label = androidLabel("composer.formatting", "書式設定")
     Row(
         modifier.testTag("format-toolbar").horizontalScroll(rememberScrollState()).semantics { contentDescription = label },
         verticalAlignment = Alignment.CenterVertically,
     ) {
         ComposerFormat.entries.forEach { format ->
-            UiIconButton(format.icon(), androidLabel(format.titleKey, format.titleFallback), colors.inputText,
-                { onFormat(format) }, enabled = enabled, modifier = Modifier.testTag("format-${format.name}"))
+            val description = androidLabel(format.titleKey, format.titleFallback)
+            val target = Modifier.testTag("format-${format.name}")
+            if (standardButtons) {
+                MaterialIconAction(format.icon(), description, colors.inputText,
+                    { onFormat(format) }, enabled = enabled, modifier = target)
+            } else {
+                UiIconButton(format.icon(), description, colors.inputText,
+                    { onFormat(format) }, enabled = enabled, modifier = target)
+            }
         }
     }
 }

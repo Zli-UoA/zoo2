@@ -2,6 +2,7 @@ package zoo.android.ui
 
 import android.icu.text.CompactDecimalFormat
 import androidx.compose.foundation.Canvas
+import androidx.compose.material3.IconButton
 import androidx.compose.foundation.background
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.clickable
@@ -193,6 +194,26 @@ fun UiIconButton(
                     fontSize = AndroidControlSize.postToolbarCountText, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
+    }
+}
+
+/** Standard Material action with a Zoo glyph and an explicit accessible label. */
+@Composable
+internal fun MaterialIconAction(
+    icon: UiIcon,
+    label: String,
+    color: Color,
+    action: () -> Unit,
+    enabled: Boolean = true,
+    iconSize: Dp = AndroidControlSize.icon,
+    modifier: Modifier = Modifier,
+) {
+    IconButton(
+        onClick = action,
+        enabled = enabled,
+        modifier = modifier.size(AndroidControlSize.target).semantics { contentDescription = label },
+    ) {
+        UiGlyph(icon, color, iconSize)
     }
 }
 

@@ -418,7 +418,8 @@ class ConversationScrollTest {
         val field = ui.onNode(hasSetTextAction())
         field.performTextInput("@a")
         ui.waitUntil(5_000) { ui.onAllNodesWithText("@alice").fetchSemanticsNodes().isNotEmpty() }
-        ui.onNodeWithTag("completion-tray").assertWidthIsEqualTo(360.dp)
+        val editor = ui.onNodeWithTag("post-body-surface").getUnclippedBoundsInRoot()
+        ui.onNodeWithTag("completion-tray").assertWidthIsEqualTo(editor.right - editor.left)
         ui.onNodeWithTag("post-actions").assertIsDisplayed().assertHeightIsAtLeast(48.dp)
         field.assertIsDisplayed().assertHeightIsAtLeast(25.dp)
         ui.onNodeWithText("@anna").performScrollTo().performClick()
