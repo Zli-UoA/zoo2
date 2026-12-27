@@ -87,7 +87,6 @@ class ScreenTransitionTest {
         val home = AndroidScreen.Home(emptyList(), openZap = {})
         val pages = listOf(
             home to "ホーム", channels to "チャンネル",
-            AndroidScreen.Search(SearchScreenState("", "", GlobalSearchType.All)) to "検索",
             AndroidScreen.Notifications(emptyList()) to "通知",
             AndroidScreen.Bubble(emptyList(), InputState(), listOf("Alice")) to "Bubble",
         )
@@ -120,6 +119,9 @@ class ScreenTransitionTest {
                 Triple(bar.top, bar.height, text.left to text.center.y)
             }
             assertEquals(headers.toString(), 1, headers.distinct().size)
+            ui.runOnIdle { screen = AndroidScreen.Search(SearchScreenState("", "", GlobalSearchType.All)) }
+            ui.onNodeWithTag("top-page-header").assertDoesNotExist()
+            ui.onNodeWithTag("global-search-field").assertIsDisplayed()
         }
     }
 

@@ -131,9 +131,6 @@ fun ColumnScope.SearchPage(
     sessionActions: (@Composable () -> Unit)? = null,
 ) {
     val state = screen.state
-    val title = androidLabel("globalSearch.title", "検索")
-    TopPageHeader(title, colors)
-    sessionActions?.invoke()
 
     val positionKey = with(state.filters) {
         if (state.directory != null) "${state.directory}\n${state.text.trim()}"
@@ -165,6 +162,7 @@ fun ColumnScope.SearchPage(
                 dispatch(AndroidUiAction.SearchMessages(it))
             }
         }
+        sessionActions?.invoke()
         LazyColumn(
             Modifier.fillMaxSize().testTag("global-search-results"),
             displayedScroll,
