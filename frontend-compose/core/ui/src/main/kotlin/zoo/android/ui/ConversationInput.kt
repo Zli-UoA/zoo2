@@ -303,7 +303,7 @@ fun ConversationInput(
     val surfaceInset = if (conversationStyle) Modifier.padding(start = edge, end = edge, bottom = edge) else Modifier
     val surface = if (conversationStyle) Modifier.background(colors.inputSurface, MaterialTheme.shapes.extraLarge)
         else Modifier.background(colors.inputSurface)
-    BoxWithConstraints(modifier.fillMaxWidth().then(surfaceInset), contentAlignment = Alignment.BottomCenter) {
+    Box(modifier.fillMaxWidth().then(surfaceInset), contentAlignment = Alignment.BottomCenter) {
         val change: (TextFieldValue) -> Unit = {
             fieldValue = it
             if (it.text != state.text) textChanged(it.text)
