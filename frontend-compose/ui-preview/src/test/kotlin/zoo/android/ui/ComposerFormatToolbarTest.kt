@@ -100,6 +100,49 @@ class ComposerFormatToolbarTest {
         }
     }
 
+    @Test fun sendFromWaitingRowUsesTheCurrentDraftAndDoesNotStartEditing() {
+        var draft by mutableStateOf(InputState("  "))
+        val sent = mutableListOf<String>()
+        val parent = TimelineItem("p", "はる", "会場の準備", "12:00")
+        var page by mutableStateOf(0)
+        ui.setContent {
+            val screen = when (page) {
+                0 -> AndroidScreen.Conversation("dev", "準備", "", listOf(parent), draft)
+                1 -> AndroidScreen.Thread("準備", parent, emptyList(), draft)
+                else -> AndroidScreen.Post(parent, emptyList(), draft)
+            }
+            AndroidScreens(screen, dark = false, foreground = true, language = "ja", dispatch = {
+                if (it == AndroidUiAction.UseInputTool(InputTool.Send)) {
+                    sent += draft.text
+                    draft = draft.copy(canSend = false)
+                }
+            }) { _, _ -> }
+        }
+        val send = ui.onNodeWithContentDescription("送信")
+        val field = ui.onNode(hasSetTextAction())
+        send.assertDoesNotExist()
+        for (index in 0..2) {
+            ui.runOnIdle { page = index; draft = InputState("準備中", characterLimit = 2) }
+            send.assertIsNotEnabled()
+            ui.runOnIdle { draft = draft.copy(text = "🌸$index") }
+            val target = send.assertIsEnabled().assertTouchWidthIsEqualTo(48.dp).assertTouchHeightIsEqualTo(48.dp)
+                .fetchSemanticsNode().touchBoundsInRoot
+            check(field.fetchSemanticsNode().touchBoundsInRoot.right <= target.left)
+            if (index < 2) {
+                val add = ui.onNodeWithContentDescription("ファイルを添付").fetchSemanticsNode().touchBoundsInRoot
+                assertEquals(add.top, target.top)
+                check(add.right <= field.fetchSemanticsNode().touchBoundsInRoot.left)
+            }
+            send.performTouchInput { click(Offset(left + 1f, centerY)) }
+            send.assertIsNotEnabled().performTouchInput { click() }
+            field.assertIsNotFocused()
+            ui.runOnIdle { assertEquals(index + 1, sent.size); assertEquals("🌸$index", sent.last()) }
+        }
+        ui.runOnIdle { page = 0; draft = InputState(hasAttachments = true, files = listOf("file" to "展示.png")) }
+        send.assertIsEnabled().performClick()
+        ui.runOnIdle { assertEquals(listOf("🌸0", "🌸1", "🌸2", ""), sent) }
+    }
+
     @Test fun openingTheToolbarOffersFormattingAndClosingRestoresActions() {
         show()
         ui.onNodeWithTag("format-toolbar").assertDoesNotExist()

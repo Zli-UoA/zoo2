@@ -111,8 +111,11 @@ class ActivityPubComposerSampleTest {
             ui.runOnIdle { reply = isReply }
             if (isReply) {
                 ui.onNodeWithText("あした").assertIsDisplayed()
-                ui.onNodeWithContentDescription("送信").assertDoesNotExist()
+                val send = ui.onNodeWithContentDescription("送信").assertIsEnabled()
+                val position = send.fetchSemanticsNode().touchBoundsInRoot
+                ui.onNodeWithContentDescription("写真を選択").assertDoesNotExist()
                 ui.onNode(hasSetTextAction()).performClick()
+                assertEquals(position.right, send.fetchSemanticsNode().touchBoundsInRoot.right)
             }
             val labels = if (isReply) listOf("ファイルを添付", "写真を選択", "絵文字", "書式設定を表示する")
                 else listOf("ファイルを添付", "写真を選択", "書式設定を表示する", "絵文字")

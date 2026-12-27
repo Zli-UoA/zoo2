@@ -1,6 +1,7 @@
 package zoo.android.ui
 
-import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.updateTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.indication
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -31,6 +32,7 @@ import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
@@ -51,6 +53,8 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -66,6 +70,7 @@ import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.Measurable
 import androidx.compose.ui.layout.Placeable
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -300,10 +305,14 @@ fun ConversationInput(
     var focused by remember { mutableStateOf(false) }
     val waiting = conversationStyle && !state.live && !focused && value.composition == null &&
         !state.hasAttachments && state.files.isEmpty()
-    val canAttach = conversationStyle && !state.live && (channelComposer || state.postAttachmentsAvailable)
-    val targetExpansion = if (waiting) 0f else 1f
-    val expansion = if (conversationStyle && !reducedMotion) animateFloatAsState(targetExpansion,
-        tween(ChannelConversationDesign.composerMotionMillis), label = "Composer expansion") else null
+    val separateSend = conversationStyle && !state.live
+    val canAttach = separateSend && (channelComposer || state.postAttachmentsAvailable)
+    val sendWithDraft = separateSend && state.text.isNotBlank()
+    val expansion = if (conversationStyle && !reducedMotion) {
+        val transition = updateTransition(waiting, label = "Conversation composer")
+        transition.animateFloat(transitionSpec = { tween(ChannelConversationDesign.composerMotionMillis) },
+            label = "Composer expansion") { if (it) 0f else 1f }
+    } else null
     if (conversationStyle && focused && interactive) {
         val ime = WindowInsets.ime
         val density = LocalDensity.current
@@ -400,8 +409,18 @@ fun ConversationInput(
                     completion.Panel(colors, suggestionsVisible)
                 },
                 {
+                    // 展開後の幅で組んだ長い本文が、移動中に右端の送信へ重ならないようにする。
+                    val revealText = if (waiting || expansion == null) Modifier else Modifier.drawWithContent {
+                        val reserved = (if (canAttach && !toolbarVisible) 1 else 0) + (if (sendWithDraft) 1 else 0)
+                        val hidden = reserved * (AndroidControlSize.target + AndroidControlSize.inputEdgeInset).toPx() *
+                            (1f - expansion.value)
+                        if (hidden == 0f) drawContent()
+                        else if (layoutDirection == LayoutDirection.Ltr) {
+                            clipRect(right = size.width - hidden) { this@drawWithContent.drawContent() }
+                        } else clipRect(left = hidden) { this@drawWithContent.drawContent() }
+                    }
                     Row(
-                        Modifier.fillMaxWidth()
+                        Modifier.fillMaxWidth().then(revealText)
                             .padding(horizontal = if (showTools) 0.dp else AndroidControlSize.inputEdgeInset),
                         verticalAlignment = if (full) Alignment.Top else Alignment.CenterVertically,
                     ) {
@@ -454,7 +473,7 @@ fun ConversationInput(
                             ) {
                                 if (conversationStyle && !state.live) {
                                     val leading = if (canAttach && !toolbarVisible) AndroidControlSize.target else 0.dp
-                                    Box(Modifier.weight(1f).padding(start = leading)) {
+                                    Box(Modifier.weight(1f).padding(start = leading, end = AndroidControlSize.target)) {
                                         ComposerToolGroup(colors, value, change, toolbarVisible, setToolbarOpen,
                                             focusRequester, onTool, files = false, photos = canAttach, channel = true)
                                     }
@@ -489,7 +508,7 @@ fun ConversationInput(
                                         }
                                     }
                                 }
-                                SendAction(state, colors, onTool, conversationStyle)
+                                if (!separateSend) SendAction(state, colors, onTool, conversationStyle)
                             }
                         }
                     }
@@ -502,10 +521,16 @@ fun ConversationInput(
                         }
                     }
                 },
+                {
+                    if (separateSend && (!waiting || sendWithDraft)) {
+                        SendAction(state, colors, onTool, channelComposer = true)
+                    }
+                },
             ),
         ) { slots, constraints ->
             val (surfaceSlot, noticesSlot, suggestionsSlot, editorSlot, controlsSlot) = slots
             val attachSlot = slots[5]
+            val sendSlot = slots[6]
             val available = constraints.copy(minWidth = 0, minHeight = 0)
             fun List<Measurable>.measureWithin(height: Int, fill: Boolean = false) =
                 singleOrNull()?.measure(available.copy(minHeight = if (fill) height else 0, maxHeight = height))
@@ -513,9 +538,10 @@ fun ConversationInput(
                 if (height == Constraints.Infinity) height else (height - used).coerceAtLeast(0)
 
             val attach = attachSlot.measureWithin(available.maxHeight)
+            val send = sendSlot.measureWithin(available.maxHeight)
             val inset = AndroidControlSize.inputEdgeInset.roundToPx()
-            val progress = expansion?.value ?: targetExpansion
-            val leading = if (attach == null) 0 else lerp(attach.width + inset, 0, progress)
+            val leading = if (attach == null) 0 else attach.width + inset
+            val trailing = if (send == null || !sendWithDraft) 0 else send.width + inset
             val controls = controlsSlot.measureWithin(available.maxHeight)
             var remaining = spaceAfter(available.maxHeight, controls?.height ?: 0)
             // Keep room for the editor even when recipient warnings take multiple lines.
@@ -534,8 +560,9 @@ fun ConversationInput(
                 suggestions = measureSuggestions(spaceAfter(remaining, editorMinimum))
                 editor = editorSlot.measureWithin(spaceAfter(remaining, suggestions?.height ?: 0), fill = true)
             } else {
+                val reserved = if (waiting) leading + trailing else 0
                 editor = editorSlot.single().measure(available.copy(
-                    maxWidth = (available.maxWidth - leading).coerceAtLeast(0), maxHeight = remaining))
+                    maxWidth = (available.maxWidth - reserved).coerceAtLeast(0), maxHeight = remaining))
                 suggestions = measureSuggestions(spaceAfter(remaining, editor.height))
             }
             suggestionsVisible = suggestions != null
@@ -543,26 +570,37 @@ fun ConversationInput(
             val editorHeight = editor?.height ?: 0
             val compactHeight = maxOf(editorHeight, AndroidControlSize.target.roundToPx() + 2 * inset)
             val rowHeight = controls?.height ?: (AndroidControlSize.target.roundToPx() + inset)
-            val contentHeight = lerp(compactHeight, editorHeight + rowHeight, progress)
+            val expandedHeight = editorHeight + rowHeight
+            val contentHeight = if (waiting) compactHeight else expandedHeight
             val usedHeight = (suggestions?.height ?: 0) + (notices?.height ?: 0) + contentHeight
             val layoutHeight = usedHeight.coerceIn(constraints.minHeight, constraints.maxHeight)
             // トレイの上角から入力面の色がのぞかないよう、背景はトレイの下端から描く。
             val inputTop = suggestions?.height ?: 0
             val surface = surfaceSlot.single().measure(Constraints.fixed(constraints.maxWidth, layoutHeight - inputTop))
             layout(constraints.maxWidth, layoutHeight) {
-                surface.placeRelative(0, inputTop)
+                // 親の一覧と本文は目的の大きさで一度だけ測る。途中の値を読むのは配置と描画だけ。
+                val progress = expansion?.value ?: if (waiting) 0f else 1f
+                val offset = contentHeight - lerp(compactHeight, expandedHeight, progress)
+                if (offset == 0 || surface.height == 0) surface.placeRelative(0, inputTop)
+                else surface.placeRelativeWithLayer(0, inputTop) {
+                    transformOrigin = TransformOrigin(0.5f, 1f)
+                    scaleY = (surface.height - offset).coerceAtLeast(0).toFloat() / surface.height
+                }
                 suggestions?.placeRelative(0, 0)
-                notices?.placeRelative(0, inputTop)
-                val top = inputTop + (notices?.height ?: 0)
-                editor?.placeRelative(leading, top + lerp((compactHeight - editorHeight) / 2, 0, progress))
-                if (progress == 1f) controls?.placeRelative(0, layoutHeight - rowHeight)
-                else if (progress > .5f) controls?.placeRelativeWithLayer(0, layoutHeight - rowHeight) {
-                    alpha = 2f * progress - 1f
+                notices?.placeRelative(0, inputTop + offset)
+                val top = inputTop + offset + (notices?.height ?: 0)
+                editor?.placeRelative(lerp(leading, 0, progress), top + lerp((compactHeight - editorHeight) / 2, 0, progress))
+                fun Placeable.placeTool(x: Int, y: Int, alwaysVisible: Boolean = false) {
+                    if (alwaysVisible || progress == 1f) placeRelative(x, y)
+                    else if (progress > .5f) placeRelativeWithLayer(x, y) { alpha = 2f * progress - 1f }
                 }
-                if (attach != null) {
-                    val center = top + (compactHeight - attach.height) / 2
-                    attach.placeRelative(inset, lerp(center, layoutHeight - inset - attach.height, progress))
+                fun buttonTop(button: Placeable): Int {
+                    val center = layoutHeight - compactHeight + (compactHeight - button.height) / 2
+                    return lerp(center, layoutHeight - inset - button.height, progress)
                 }
+                controls?.placeTool(0, layoutHeight - rowHeight)
+                attach?.placeRelative(inset, buttonTop(attach))
+                send?.placeTool(constraints.maxWidth - inset - send.width, buttonTop(send), sendWithDraft)
             }
         }
     }

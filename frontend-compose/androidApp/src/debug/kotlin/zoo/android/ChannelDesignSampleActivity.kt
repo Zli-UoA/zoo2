@@ -44,15 +44,17 @@ class ChannelDesignSampleActivity : ConversationHostActivity() {
             var emoji by remember { mutableStateOf(false) }
             var picking by remember { mutableStateOf(false) }
             var attachments by rememberSaveable { mutableStateOf(0) }
+            val sent = remember { mutableStateListOf<TimelineItem>() }
             val files = List(attachments) { "sample-$it" to "展示資料${it + 1}.png" }
             val reply = intent.action == "zoo.sample.POST_REPLY"
             val input = InputState(text = draft, selection = selection, files = files,
-                hasAttachments = files.isNotEmpty(), postAttachmentsAvailable = reply)
+                hasAttachments = files.isNotEmpty(), lastSend = sent.lastOrNull()?.id,
+                postAttachmentsAvailable = reply && intent.getBooleanExtra("allowReplyPhotos", true))
             val screen = when (intent.action) {
-                "zoo.sample.CHANNEL_THREAD" -> AndroidScreen.Thread("試作展示室", entries.first(), entries.drop(1), input)
+                "zoo.sample.CHANNEL_THREAD" -> AndroidScreen.Thread("試作展示室", entries.first(), entries.drop(1) + sent, input)
                 // 画像を選べる場合の返信の試作。選択した件数だけを反映し、送信はしない。
-                "zoo.sample.POST_REPLY" -> AndroidScreen.Post(entries.first(), entries.drop(1).take(3), input)
-                else -> AndroidScreen.Conversation("exhibit", "試作展示室", "", entries, input,
+                "zoo.sample.POST_REPLY" -> AndroidScreen.Post(entries.first(), entries.drop(1).take(3) + sent, input)
+                else -> AndroidScreen.Conversation("exhibit", "試作展示室", "", entries + sent, input,
                     canCall = true, channelDetails = ChannelHeaderDetails(visibility = UiIcon.ChannelHash,
                         visibilityLabel = "公開チャンネル", topic = "展示用の試作品と進捗", memberCount = "8 人",
                         canAddMember = true, notificationLevel = "メンション"))
@@ -77,6 +79,14 @@ class ChannelDesignSampleActivity : ConversationHostActivity() {
                     AndroidUiAction.SystemPhotos -> pick(photos = true)
                     is AndroidUiAction.UseInputTool -> when (action.tool) {
                         InputTool.Emoji -> emoji = true
+                        // 撮影用の一覧だけを更新し、外部には送らない。
+                        InputTool.Send -> if (draft.isNotBlank() || attachments > 0) {
+                            sent += TimelineItem("sample-send-${sent.size}", "自分", draft.ifBlank { "添付資料" },
+                                "10:29", authorId = "me")
+                            draft = ""
+                            selection = null
+                            attachments = 0
+                        }
                         InputTool.Attach, InputTool.Photos -> pick(photos = reply || action.tool == InputTool.Photos)
                         else -> Unit
                     }
