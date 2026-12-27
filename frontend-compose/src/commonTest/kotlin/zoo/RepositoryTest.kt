@@ -785,6 +785,78 @@ class RepositoryTest {
     }
 
     @Test
+    fun prefetchStartsAfterReadConfirmationWithoutWaitingForTheReadPositionWrite() = runTest {
+        val responseArrives = CompletableDeferred<Unit>()
+        val platform = FakePlatform()
+        val writeCompletes = CompletableDeferred<Unit>()
+        platform.writeGate = writeCompletes
+        val target = "predicted"
+        val coldOpen = "foreground"
+        val requested = mutableListOf<String>()
+        val http = HttpClient(MockEngine) {
+            engine {
+                dispatcher = StandardTestDispatcher(testScheduler)
+                addHandler { request ->
+                    when (request.url.encodedPath) {
+                        "/api/channel-read-states" -> {
+                            responseArrives.await()
+                            respond("""[{"channel_id":"$target","has_unread":true},{"channel_id":"$coldOpen","has_unread":true}]""")
+                        }
+                        "/api/shapes/messages" -> {
+                            if (request.url.parameters["subset__where"] == null) awaitCancellation()
+                            requested += request.url.parameters["channel_id"]!!
+                            respond(snapshot(listOf(message(1))), headers = protocolHeaders())
+                        }
+                        else -> respond("", HttpStatusCode.NotFound)
+                    }
+                }
+            }
+        }
+        val repo = Repository(config, platform, http, backgroundScope)
+        val session = Session(repo, backgroundScope, Environment(path = "/channels/$coldOpen"))
+        val members = androidx.compose.runtime.mutableStateOf(emptySet<String>())
+        val foregroundReady = androidx.compose.runtime.mutableStateOf(false)
+        val prefetch = launch {
+            session.prefetchConversations({ members.value }) {
+                foregroundReady.value && session.channelReadPositionsChecked
+            }
+        }
+        fun settle() {
+            runCurrent()
+            Snapshot.sendApplyNotifications()
+            runCurrent()
+        }
+        try {
+            session.start()
+            settle()
+            assertTrue(requested.isEmpty())
+
+            responseArrives.complete(Unit)
+            settle()
+            assertTrue(session.hasVerifiedReadPositions)
+            assertTrue(requested.isEmpty())
+
+            members.value = setOf(target, coldOpen)
+            settle()
+            assertTrue(requested.isEmpty(), "表示中の会話の準備ができるまで待つ")
+            foregroundReady.value = true
+            settle()
+            assertEquals(listOf(target), requested)
+            val window = shapeCacheKey(repo.config, "messages", mapOf("channel_id" to target), onDemand = true)
+            assertNull(platform.cache[window], "保存完了は読み取り完了とは別に扱う")
+            assertNull(platform.cache[channelReadPositionsCacheKey(repo.config)])
+
+            writeCompletes.complete(Unit)
+            settle()
+            assertNotNull(platform.cache[window])
+            assertNotNull(platform.cache[channelReadPositionsCacheKey(repo.config)])
+        } finally {
+            prefetch.cancelAndJoin()
+            session.close()
+        }
+    }
+
+    @Test
     fun successfulReadPollRechecksPrefetchFreshnessEvenWhenUnreadStateIsUnchanged() = runTest {
         val members = (1..40).map { "channel-$it" }.toSet()
         val expected = (1..30).map { "channel-$it" }.toSet()

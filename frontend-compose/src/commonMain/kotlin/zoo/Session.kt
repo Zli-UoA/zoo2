@@ -973,6 +973,8 @@ class Session(
                             channelReadPositionsAvailable = true
                             hasVerifiedReadPositions = true
                             channelReadPollRevision++
+                            // 確認済みの既読位置は、端末への保存を待たず先読みの条件に使う。
+                            channelReadPositionsChecked = true
                             if (changed) persistChannelReadPositions(revision)
                         }
                     }
