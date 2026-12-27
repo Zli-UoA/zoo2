@@ -3,6 +3,11 @@ package zoo.android
 import androidx.compose.runtime.*
 import java.time.LocalDate
 import java.time.ZoneId
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOf
 import zoo.*
 import zoo.android.ui.*
 import zoo.conversation.*
@@ -73,12 +78,36 @@ internal class BoundConversation(
     val currentWindow: Boolean,
 )
 
+/**
+ * 通常の訪問は同期と保存位置を直接受け取る。差分が届くたびに Compose の次のフレームを待たない。
+ * リンク・未読・過去の履歴は各 HistoryReader が決めた範囲に限定する。
+ */
+internal fun baseConversationWindows(
+    batches: StateFlow<MessageBatch>, saved: StateFlow<ConversationRestore?>, useSaved: Flow<Boolean>,
+    thread: String?, parent: MessageHistoryWindow?, online: Boolean,
+): Flow<Pair<MessageBatch, ConversationWindow>> {
+    val scope = thread?.let(PageScope::Replies) ?: PageScope.Main
+    return combine(batches, saved, useSaved) { batch, restore, enabled ->
+        val viewport = restore?.saved?.viewport
+        val fromCache = if (!enabled || restore?.rows.isNullOrEmpty()) false else {
+            val coverage = ResumeCoverage(thread, viewport?.messageId, batch.rows, batch.pages[scope])
+            !coverage.confirmed || !coverage.anchorCovered
+        }
+        batch to ConversationWindow(thread, restore, null, parent, null, unreadOpen = false,
+            savedBase = fromCache, fromDisk = false, focus = null, online = online, liveFocusCovered = false,
+            cachedFocusCovered = false, viewport = viewport)
+    }.distinctUntilChanged { (oldBatch, old), (newBatch, new) ->
+        oldBatch.revision == newBatch.revision && old.restore === new.restore && old.savedBase == new.savedBase
+    }
+}
+
 @Composable
 internal fun bindConversation(
     state: ConnectedScreenState, session: Session, table: SyncedTable, target: ConversationTarget,
     batch: MessageBatch, window: ConversationWindow, appearance: ConversationAppearance,
     read: ChannelReadPosition?, writable: Boolean, failed: Boolean, visible: Boolean,
     focusRequest: String?, unreadVisit: String?, cryptoRevision: Long,
+    baseSource: StateFlow<ConversationRestore?>?, useSavedBase: Boolean,
 ): BoundConversation {
     val parent = remember(state, session, table, target.visitId, appearance.encrypted, cryptoRevision) { ParentWindow() }
     val snapshot = parent.last?.takeIf { it.appearance === appearance }
@@ -95,13 +124,23 @@ internal fun bindConversation(
     val view by store.state.collectChannelState()
     val key = target.threadId?.let { "${target.channelId}:$it" } ?: target.channelId
     val outgoing by remember(state, key) { derivedStateOf(structuralEqualityPolicy()) { state.outgoingFor(key) } }
-    val input = remember(store, batch.revision, window, appearance, read, outgoing, writable, failed) {
-        val known = view.body?.hasThreadRoot ?: (target.threadId?.let { snapshot?.item(it) } != null)
-        PrepareConversation(batch, window, appearance, read, outgoing.takeUnless { window.unreadOpen && window.thread == null }.orEmpty(),
-            snapshot?.prepared, writable, known, failed)
+    val useSaved by rememberUpdatedState(useSavedBase)
+    val source = if (baseSource != null) {
+        remember(store, baseSource, window.parent, window.online) {
+            baseConversationWindows(table.messageBatch, baseSource, snapshotFlow { useSaved },
+                target.threadId, window.parent, window.online)
+        }
+    } else remember(store, batch.revision, window) { flowOf(batch to window) }
+    LaunchedEffect(store, visible, source, appearance, read, outgoing, writable, failed) {
+        if (!visible) return@LaunchedEffect
+        source.collect { (latest, selected) ->
+            val known = store.state.value.body?.hasThreadRoot ?: (target.threadId?.let { snapshot?.item(it) } != null)
+            store.update(PrepareConversation(latest, selected, appearance, read,
+                outgoing.takeUnless { selected.unreadOpen && selected.thread == null }.orEmpty(),
+                snapshot?.prepared, writable, known, failed))
+        }
     }
     SideEffect {
-        if (visible) store.update(input)
         if (target.threadId == null && view.body != null && !window.unreadOpen) parent.last = view.body
     }
     val body = view.body
@@ -116,5 +155,11 @@ internal fun bindConversation(
         if (!visible || body == null || appearance.encrypted) return@LaunchedEffect
         for (url in body.initialLinks) session.previews.saved(session.previews.summalyEndpoint.value, url)
     }
-    return BoundConversation(store, view, snapshot, body != null && body.window === window && body.appearance === appearance)
+    val currentWindow = body != null && body.appearance === appearance && if (baseSource == null) {
+        body.window === window
+    } else {
+        body.window.restore === window.restore && body.window.history == null &&
+            body.window.savedBase == window.savedBase && body.window.parent === window.parent
+    }
+    return BoundConversation(store, view, snapshot, currentWindow)
 }

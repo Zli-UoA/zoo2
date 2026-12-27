@@ -398,9 +398,11 @@ internal fun ConnectedScreens(
     var unreadPositioned by remember(session, messageTable, historyEntry.id) { mutableStateOf(false) }
     val currentThread = navigation.thread.takeUnless { channelDenied }
     val baseSlot = currentThread?.let(ConversationSlot::Replies) ?: ConversationSlot.Main
-    val mainRestore = conversationRestore(platform, messageTable, channelId, ConversationSlot.Main, env.visible)
-    val repliesRestore = conversationRestore(platform, messageTable, channelId,
+    val mainSource = conversationRestore(platform, messageTable, channelId, ConversationSlot.Main, env.visible)
+    val repliesSource = conversationRestore(platform, messageTable, channelId,
         baseSlot.takeIf { it is ConversationSlot.Replies }, env.visible)
+    val mainRestore by mainSource.collectChannelState()
+    val repliesRestore by repliesSource.collectChannelState()
     val baseRestore = if (currentThread == null) mainRestore else repliesRestore
     val cachedBaseRows = baseRestore?.rows.orEmpty()
     val mainPage = pageStates[PageScope.Main]
@@ -424,12 +426,12 @@ internal fun ConnectedScreens(
     val savedReadCursor = (if (unreadPositioned) currentReadPosition else visitReadPosition ?: currentReadPosition)?.cursor
     val unreadSlot = ConversationSlot.Unread(savedReadCursor)
     val focusSlot = focusMessage?.let(ConversationSlot::Focus)
-    val focusRestore = conversationRestore(platform, messageTable, channelId, focusSlot, env.visible)
-    val unreadRestore = conversationRestore(platform, messageTable, channelId,
+    val focusRestore by conversationRestore(platform, messageTable, channelId, focusSlot, env.visible).collectChannelState()
+    val unreadRestore by conversationRestore(platform, messageTable, channelId,
         unreadSlot.takeIf {
             currentReadPosition != null && (currentThread == null || unreadVisit.id != null) && focusSlot == null
         }, env.visible,
-        protect = unreadVisit.id != null)
+        protect = unreadVisit.id != null).collectChannelState()
     val savedFocus = focusRestore?.history
     val savedUnread = unreadRestore?.history
     var verifiedLiveFocus by remember(messageTable, focusRequest) { mutableStateOf(false) }
@@ -522,7 +524,10 @@ internal fun ConnectedScreens(
         }
         bindConversation(state, session, messageTable, ConversationTarget(navigation.visitId, channelId, currentThread),
             batch, window, appearance, visitRead, canPost, messageSyncFailed || initialMessagePageFailed, env.visible,
-            focusRequest, unreadVisit.id, cryptoChanges)
+            focusRequest, unreadVisit.id, cryptoChanges,
+            baseSource = if (canResume && viewingHistory == null && !showThreadLinkReplies) {
+                if (currentThread == null) mainSource else repliesSource
+            } else null, useSavedBase = resume.useSavedBase)
     } else null
     val store = conversation?.store
     val body = conversation?.view?.body

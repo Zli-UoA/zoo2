@@ -6,6 +6,8 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -114,18 +116,18 @@ private suspend fun AndroidPlatform.restoreConversation(
 internal fun conversationRestore(
     platform: AndroidPlatform, table: SyncedTable?, channel: String?, slot: ConversationSlot?,
     visible: Boolean, protect: Boolean = true,
-): ConversationRestore? = key(platform, table, channel, slot) {
-    var result by remember { mutableStateOf<ConversationRestore?>(null) }
+): StateFlow<ConversationRestore?> = key(platform, table, channel, slot) {
+    val result = remember { MutableStateFlow<ConversationRestore?>(null) }
     LaunchedEffect(visible, protect) {
         if (!visible || channel == null || table == null || slot == null) return@LaunchedEffect
-        val needsRestore = result == null
+        val needsRestore = result.value == null
         val revision = platform.conversationRevision(channel)
         withContext(Dispatchers.Default) {
             platform.observeConversationWindow(channel, slot, protect || slot !is ConversationSlot.Unread) {
                 if (!needsRestore) return@observeConversationWindow
                 val restored = platform.restoreConversation(channel, slot)
                 withContext(Dispatchers.Main.immediate) {
-                    if (platform.conversationRevision(channel) == revision) result = restored
+                    if (platform.conversationRevision(channel) == revision) result.value = restored
                 }
             }
         }
@@ -137,9 +139,21 @@ internal data class ResumedConversation(
     val reader: SyncedTable.HistoryReader,
     val window: MessageHistoryWindow?,
     val showCachedRows: Boolean,
+    val useSavedBase: Boolean,
     val historyFailed: Boolean,
     val finish: () -> Unit,
 )
+
+/** 保存位置の有無と親の到着を、履歴取得と表示変換で同じ条件で判定する。 */
+internal class ResumeCoverage(
+    root: String?, restoredAnchor: String?, rows: List<Row>, basePage: PageState?,
+) {
+    val confirmed = basePage?.loaded == true && (root == null || rows.any { it.text("id") == root })
+    val anchorCovered = restoredAnchor == null || rows.any {
+        it.text("id") == restoredAnchor && !it.present("deleted_at") &&
+            (restoredAnchor == root || pageCovers(basePage?.oldest, it.text("created_at"), restoredAnchor))
+    }
+}
 
 @Composable
 internal fun resumeConversation(
@@ -158,11 +172,9 @@ internal fun resumeConversation(
     var useSavedBase by remember(messageTable, visitId, baseSlot) { mutableStateOf(true) }
     val restoredAnchor = restore?.saved?.viewport?.messageId
     val resumeTarget = cachedRows.firstOrNull { it.text("id") == restoredAnchor }
-    val baseConfirmed = basePage?.loaded == true && (root == null || rows.any { it.text("id") == root })
-    val anchorCovered = restoredAnchor == null || rows.any {
-        it.text("id") == restoredAnchor && !it.present("deleted_at") &&
-            (restoredAnchor == root || pageCovers(basePage?.oldest, it.text("created_at"), restoredAnchor))
-    }
+    val coverage = remember(root, restoredAnchor, rows, basePage) { ResumeCoverage(root, restoredAnchor, rows, basePage) }
+    val baseConfirmed = coverage.confirmed
+    val anchorCovered = coverage.anchorCovered
     val canResumeBase = enabled && useSavedBase && !showCachedBodyBeforeSync
     val resumedHistory = restoreReader.window.collectChannelState().value.takeIf { canResumeBase }
     val needsCachedBody = if (showCachedBodyBeforeSync) !baseConfirmed else enabled && (!baseConfirmed || !anchorCovered)
@@ -175,7 +187,7 @@ internal fun resumeConversation(
             return@LaunchedEffect
         }
         if (!canResumeBase || !baseConfirmed || !online || !visible || restore == null) return@LaunchedEffect
-        if (anchorCovered || resumeTarget == null) {
+        if (anchorCovered || resumeTarget == null || restore.saved == null) {
             useSavedBase = false
         } else if (restoreReader.window.value == null && messageTable != null) {
             // The saved row is now outside the current live page. Reuse the bounded history request
@@ -196,7 +208,7 @@ internal fun resumeConversation(
         }
     }
     val coroutineScope = rememberCoroutineScope()
-    return ResumedConversation(restoreReader, resumedHistory, showSavedBase, historyFailed) {
+    return ResumedConversation(restoreReader, resumedHistory, showSavedBase, useSavedBase, historyFailed) {
         useSavedBase = false
         restoreReader.clear()
         val epoch = messageTable?.displayCacheGeneration(messageTable.pageGeneration.value) ?: restore?.saved?.generation
