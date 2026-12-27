@@ -15,6 +15,7 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.test.*
 import kotlinx.serialization.json.*
@@ -2589,6 +2590,60 @@ class RepositoryTest {
             assertEquals(1, maximumReplacementLiveCalls)
         } finally {
             app.close()
+        }
+    }
+
+    @Test
+    fun completedReplyPagesAreSavedWithoutAViewportObserver() = runTest {
+        val writes = Channel<List<String>>(Channel.UNLIMITED)
+        val platform = object : Platform by FakePlatform() {
+            override suspend fun saveReplyDisplay(
+                channel: String, root: String, raw: String, generation: Long, isCurrent: () -> Boolean,
+            ) {
+                if (isCurrent()) writes.send(decodeCachedMessagePage(raw).first.map { it.text("id") })
+            }
+        }
+        val root = obj("id" to "root", "channel_id" to "channel-a", "created_at" to "000")
+        fun entry(row: Row): String = obj("key" to row.text("id"), "value" to row,
+            "headers" to obj("operation" to "insert")).toString()
+        fun reply(index: Int): String = entry(obj(
+            "id" to "r$index", "channel_id" to "channel-a", "parent_id" to "root",
+            "created_at" to index.toString().padStart(3, '0'),
+        ))
+        var pages = 0
+        val http = HttpClient(MockEngine { request ->
+            val params = request.url.parameters
+            val where = params["subset__where"]
+            when {
+                where?.startsWith("parent_id IS NULL") == true ->
+                    respond(snapshot(listOf(entry(root))), headers = protocolHeaders())
+                where?.startsWith("parent_id =") == true -> {
+                    val rows = when (++pages) {
+                        1 -> (100 downTo 51).map(::reply)
+                        2 -> (50 downTo 1).map(::reply)
+                        else -> error("Unexpected reply page")
+                    }
+                    respond(snapshot(rows), headers = protocolHeaders(offset = "${pages + 1}_0"))
+                }
+                params["live"] == "true" || params["live_sse"] == "true" -> awaitCancellation()
+                else -> respond("""[{"headers":{"control":"up-to-date"}}]""", headers = protocolHeaders())
+            }
+        })
+        val table = SyncedTable("messages", config, platform, http, backgroundScope,
+            mapOf("channel_id" to "channel-a"), options.copy(liveSse = false), onDemand = true)
+        try {
+            table.rows.first { rows -> rows.any { it.text("id") == "root" } }
+            val scope = PageScope.Replies("root")
+            suspend fun savedPage(size: Int) = withContext(Dispatchers.Default) {
+                withTimeout(5_000) { writes.receiveAsFlow().first { it.size >= size } }
+            }
+            assertTrue(table.loadOlder(scope))
+            assertEquals(listOf("root") + (100 downTo 51).map { "r$it" }, savedPage(51))
+            assertTrue(table.loadOlder(scope))
+            assertEquals(listOf("root") + (100 downTo 1).map { "r$it" }, savedPage(101))
+        } finally {
+            table.close()
+            http.close()
         }
     }
 
