@@ -238,12 +238,11 @@ class HomeTimeline(
     }
 
     private suspend fun restoreDiskWindow() {
-        if (postId != null || actorId != null || app.homeTimelines.limit == 0 || posts.isNotEmpty()) return
+        if (postId != null || actorId != null || posts.isNotEmpty()) return
         val selected = timeline
         val generationAtRead = generation
         val cached = app.homeTimelineDiskCache.read(selected)
-        if (generation == generationAtRead && timeline == selected && posts.isEmpty() && cached.isNotEmpty() &&
-            app.homeTimelines.limit > 0) {
+        if (generation == generationAtRead && timeline == selected && posts.isEmpty() && cached.isNotEmpty()) {
             posts = cached
             showingSavedHead = true
             loading = false
@@ -254,7 +253,7 @@ class HomeTimeline(
 
     suspend fun restoreProfileDisplay() {
         val actor = actorId ?: return
-        if (restoredProfileDisk || posts.isNotEmpty() || app.homeTimelines.limit == 0) return
+        if (restoredProfileDisk || posts.isNotEmpty()) return
         val revision = generation
         val saved = app.platform.readActivityPubDisplay(ActivityPubDisplay.profilePosts(actor))
         if (generation != revision || posts.isNotEmpty()) return
@@ -266,7 +265,6 @@ class HomeTimeline(
 
     private suspend fun saveProfileDisplay(diskGeneration: Long, unavailable: Set<String> = emptySet()) {
         val actor = actorId ?: return
-        if (app.homeTimelines.limit == 0) return
         val value = obj("actor" to actor, "posts" to ActivityPubDisplay.rows(posts, 1_000, displayDispatcher))
         app.platform.saveActivityPubDisplay(ActivityPubDisplay.profilePosts(actor), value, diskGeneration, unavailable, displayDispatcher)
     }

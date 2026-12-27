@@ -166,6 +166,47 @@ class HomeRefreshStateTest {
         } finally { feed.close(); app.close(); http.close() }
     }
 
+    @Test fun profilePostsPersistAndRestoreWithTheMemoryCacheOff() = runTest {
+        val post = obj("id" to "saved", "content" to "Saved profile post")
+        val disk = mutableMapOf<String, String>()
+        val platform = object : Platform by TestPlatform() {
+            override suspend fun readCache(key: String) = disk[key]
+            override suspend fun writeActivityPubDisplay(key: String, value: String, generation: Long,
+                unavailable: Set<String>): Boolean {
+                disk[key] = value
+                return true
+            }
+        }
+        HttpClient(MockEngine(MockEngineConfig().apply {
+            dispatcher = StandardTestDispatcher(testScheduler)
+            addHandler { respond(JsonArray(listOf(post)).toString()) }
+        })).use { http ->
+            val config = Config("https://zoo.test", "/shapes", "alice", false)
+            fun session() = Session(Repository(config, platform, http, backgroundScope, synchronize = false),
+                backgroundScope, Environment()).also { it.setNavigationCacheLimit(0) }
+            val app = session()
+            val feed = HomeTimeline(app, backgroundScope, actorId = "author")
+            try {
+                feed.refresh()
+                runCurrent()
+                feed.awaitUpdate()
+                assertEquals(listOf(post), feed.posts)
+            } finally {
+                feed.close()
+                app.close()
+            }
+            val reopened = session()
+            val offline = HomeTimeline(reopened, backgroundScope, actorId = "author")
+            try {
+                offline.restoreProfileDisplay()
+                assertEquals(listOf(post), offline.posts)
+            } finally {
+                offline.close()
+                reopened.close()
+            }
+        }
+    }
+
     @Test
     fun aNewSessionCanReadItsPublicHeadBeforeTheFirstNetworkResponse() = runTest {
         val disk = mutableMapOf<String, String>()

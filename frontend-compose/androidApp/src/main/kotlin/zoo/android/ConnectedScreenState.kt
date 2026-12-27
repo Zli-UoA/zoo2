@@ -1486,7 +1486,7 @@ internal class ConnectedScreenState(
                 val id = profile.text("id")
                 val cached = app.platform.readActivityPubDisplay(ActivityPubDisplay.profile(id))
                 if (revision != feedScreenRevision) return
-                if (cached.text("id") == id && platform.navigationCacheLimit > 0) {
+                if (cached.text("id") == id) {
                     profile = JsonObject(profile + cached)
                 }
                 profileTimeline?.restoreProfileDisplay()
@@ -1690,11 +1690,9 @@ internal class ConnectedScreenState(
         }
         if (!isCurrent()) return
         profile = JsonObject(person + account)
-        if (platform.navigationCacheLimit > 0) {
-            // The account endpoint owns profile text; don't persist an optimistic follow action.
-            val display = JsonObject((account - "following") + ("id" to JsonPrimitive(id)))
-            app.platform.saveActivityPubDisplay(ActivityPubDisplay.profile(id), display, diskGeneration)
-        }
+        // The account endpoint owns profile text; don't persist an optimistic follow action.
+        val display = JsonObject((account - "following") + ("id" to JsonPrimitive(id)))
+        app.platform.saveActivityPubDisplay(ActivityPubDisplay.profile(id), display, diskGeneration)
         if (!isCurrent()) return
         if (id !in pendingFollows && followRevisions[id] == followRevision) {
             if (!profile.flag("remote") || id == app.config.userId) followStates.remove(id)
