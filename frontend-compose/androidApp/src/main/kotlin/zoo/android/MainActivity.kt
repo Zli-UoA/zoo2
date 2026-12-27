@@ -340,15 +340,23 @@ class MainActivity : ConversationHostActivity() {
         val loginGeneration = sessions.generation
         BackHandler(current == null && navigation.canGoBack) { navigation.back() }
         val cachedLinkPreviews = remember(startupChannels) { mutableStateMapOf<String, PreviewData?>() }
-        val restoreLinkPreview = remember(startupChannels) {
+        val previews = remember(startupChannels) {
             val account = startupAccount
-            val load: suspend (String) -> Unit = { url ->
-                if (account != null && !cachedLinkPreviews.containsKey(url)) {
-                    val preview = withContext(Dispatchers.IO) { readSavedLinkPreview(this@MainActivity, account, url) }
-                    cachedLinkPreviews[url] = preview
+            StartupLinkPreviews(cachedLinkPreviews) { url ->
+                withContext(Dispatchers.IO) { readSavedLinkPreview(this@MainActivity, requireNotNull(account), url) }
+            }
+        }
+        val restoreLinkPreview = remember(previews, sessionState.visible, navigation.visitId) {
+            val visit = navigation.visitId
+            val restore: suspend (String) -> Unit = { url ->
+                previews.restore(url) {
+                    val latest = sessionStore.state.value
+                    val cache = latest.cache
+                    latest.visible && latest.running == null && navigation.visitId == visit &&
+                        cache != null && cache.channels === startupChannels && sessions.acceptsStartupCache(cache.attempt)
                 }
             }
-            load
+            restore
         }
         val startupPage = topPage(navigation.current.path)
         val startupChannelId = navigation.channelId?.takeIf(String::isNotBlank)

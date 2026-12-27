@@ -157,7 +157,8 @@ internal fun ActivityEntryStore.bind(
             // DM call invites may resolve after open() returns. Check the original window again then.
             val navigate: (String) -> Unit = { path ->
                 if (state.value.revision == request.entry.revision && sessions.active.value === current &&
-                    !current.ended.isCompleted && window.state.value.running === current && navigation.visitId == visit) {
+                    !current.ended.isCompleted && window.state.value.running === current &&
+                    window.state.value.visible && navigation.visible && navigation.visitId == visit) {
                     link = null
                     navigation.openNotification(path)
                 }
