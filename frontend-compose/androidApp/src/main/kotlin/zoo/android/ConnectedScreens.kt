@@ -259,13 +259,21 @@ internal fun ConnectedScreens(
     val canResume = focusMessage == null && focusRequest == null && unreadVisit.id == null
     val confirmedChannels = if (messageTable != null) session.repo.channels.connectionRows.collectChannelState().value else null
     val confirmedMembers = if (messageTable != null) session.repo.members.connectionRows.collectChannelState().value else null
-    val confirmedChannel = remember(confirmedChannels, channelId) { confirmedChannels?.find { it.text("id") == channelId } }
-    val joined = remember(confirmedMembers, channelId, session) {
-        confirmedMembers?.any { it.text("channel_id") == channelId && it.text("user_id") == session.config.userId } == true
+    // 再接続で名簿を取り直す間も、表示中の会話の操作メニューは直前の行から組み立てる。
+    // 新しい名簿が届いたら、参加の取り消しやチャンネルの削除を優先する。
+    val confirmedChannel = remember(ListRef(confirmedChannels), channelId) {
+        confirmedChannels?.find { it.text("id") == channelId }
     }
-    val policy = confirmedChannel?.channelPolicy(session.config.userId, session.canAdminister, encrypted)
-    val canInteract = env.online && !viewingUnreadWindow && member && policy?.canParticipate(joined) == true
-    val canPost = canInteract && policy.allowsPosting
+    val actionMembers = confirmedMembers ?: listedMembers
+    val displayedMember = channelId != null && remember(ListRef(actionMembers), channelId, session) {
+        actionMembers.any { it.text("channel_id") == channelId && it.text("user_id") == session.config.userId }
+    }
+    val joined = confirmedMembers != null && displayedMember
+    val policy = (if (confirmedChannels == null) channel else confirmedChannel)
+        ?.channelPolicy(session.config.userId, session.canAdminister, encrypted)
+    val canInteract = env.online && !channelDenied && !viewingUnreadWindow && policy?.canParticipate(displayedMember) == true
+    // 送信・再開・入力中の通知は両方の表が追いついてから。送信直前にも sendConversation で照合する。
+    val canPost = canInteract && confirmedChannel != null && joined && member && policy.allowsPosting
 
     // 暗号ストアが変わったら（解錠、鍵の受信、鍵バックアップの取り込み）、表示中の行を復号し直す。
     val encryption = platform.messageEncryption

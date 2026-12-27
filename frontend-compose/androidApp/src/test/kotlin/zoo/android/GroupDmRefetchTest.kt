@@ -8,8 +8,11 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import io.ktor.client.HttpClient
@@ -74,9 +77,12 @@ class GroupDmRefetchTest {
         }
         val platform = testAndroidPlatform(activity, http, config)
         val navigation = NavigationHistory("/channels/group", conversation = "group")
+        val messageCache = shapeCacheKey(config, "messages", mapOf("channel_id" to "group"), onDemand = true)
         val transport = object : Platform by platform {
             override suspend fun headers() = emptyMap<String, String>()
-            override suspend fun readCache(key: String): String? = null
+            override suspend fun readCache(key: String) = if (key == messageCache)
+                """[{"id":"before","channel_id":"group","user_id":"me","content":"前の投稿","created_at":"2026-12-01T00:00:00Z"}]"""
+            else null
         }
         val repo = Repository(config, transport, http, scope,
             initialChannels = listOf(obj("id" to "group", "is_dm" to true, "channel_name" to "dm:group:test")),
@@ -126,6 +132,13 @@ class GroupDmRefetchTest {
             ui.onNodeWithText("Alice, Bob").assertIsDisplayed()
             ui.onNodeWithText(draft).assertIsDisplayed()
             send.assertIsNotEnabled()
+            ui.waitUntil(5_000) {
+                dispatcher.scheduler.runCurrent()
+                ui.onAllNodesWithText("前の投稿").fetchSemanticsNodes().isNotEmpty()
+            }
+            ui.onNodeWithText("前の投稿").performTouchInput { longClick() }
+            ui.onNodeWithText(session.t("messages.edit")).assertIsDisplayed()
+            ui.runOnIdle { activity.onBackPressedDispatcher.onBackPressed() }
             rejoined.complete(Unit)
             dispatcher.scheduler.runCurrent()
             ui.onNodeWithText(draft).assertIsDisplayed()
