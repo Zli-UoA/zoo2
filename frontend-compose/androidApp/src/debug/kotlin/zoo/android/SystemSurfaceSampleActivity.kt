@@ -8,6 +8,7 @@ import androidx.activity.SystemBarStyle
 import zoo.android.ui.*
 import android.content.*
 import android.os.Bundle
+import android.view.MotionEvent
 import androidx.core.content.FileProvider
 import kotlinx.serialization.json.JsonArray
 import java.io.File
@@ -15,8 +16,26 @@ import zoo.obj
 
 /** Debug-only fixture for capturing Android-owned surfaces with non-personal sample data. */
 class SystemSurfaceSampleActivity : ComponentActivity() {
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        if (intent.action == "zoo.sample.CHANNEL_PERFORMANCE" && event.actionMasked == MotionEvent.ACTION_UP) {
+            markChannelSample("touch")
+        }
+        return super.dispatchTouchEvent(event)
+    }
+
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
+        if (intent.action == "zoo.sample.CHANNEL_PERFORMANCE") {
+            showChannelPerformanceSample(
+                seed = intent.getBooleanExtra("seed", false),
+                rich = intent.getBooleanExtra("rich", false),
+                delayMillis = intent.getIntExtra("delayMs", 0).coerceIn(0, 3_000).toLong(),
+                prepared = intent.getBooleanExtra("prepared", false),
+                connected = intent.getBooleanExtra("connected", false),
+                homePosts = intent.getIntExtra("homePosts", 80).coerceIn(0, 200),
+            )
+            return
+        }
         if (intent.action == "zoo.sample.CONVERSATION") {
             val entries = listOf(TimelineItem("1", "はる", "明日の展示は10時からです。", "10:00"))
             setContent {
