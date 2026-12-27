@@ -118,6 +118,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.layoutId
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInParent
@@ -805,8 +806,39 @@ fun AndroidScreens(
         // 背後で移動中の画面を終点に飛ばさない。
         val conversation = transition.animateChatLayer(1, released != 0f && from.chatDepth() == 1)
         val thread = transition.animateChatLayer(2, released != 0f && from.chatDepth() == 2)
+        // 1ペインの一覧だけは、会話の背後で LazyColumn の構成と最終寸法を保つ。
+        // アカウントの切り替え、他のタブへの移動、レール表示では破棄する。
+        val keepList = detailColors != null && !detailColors.rail
+        val listPreview = (preview as? AndroidScreen.Channels)?.takeIf { keepList }
+        val channelList = if (keepList) {
+            var last by remember(channelListState) { mutableStateOf<AndroidScreen.Channels?>(null) }
+            if (pageScreen is AndroidScreen.Channels) SideEffect { last = pageScreen }
+            pageScreen as? AndroidScreen.Channels ?: listPreview ?: last
+        } else null
         Box {
-            if (preview != null && backGesture != null) {
+            if (channelList != null) {
+                val current = pageScreen is AndroidScreen.Channels
+                val shown = current || listPreview != null || (!settled && from is AndroidScreen.Channels)
+                val background = if (shown) Modifier.drawWithContent {
+                    drawContent()
+                    val covered = maxOf(conversation.value, thread.value).coerceIn(0f, 1f)
+                    val progress = if (listPreview != null && backGesture != null) backGesture.progress.value else released
+                    if (covered > 0f) drawRect(Color.Black, alpha = BackMotion.previewScrim * covered *
+                        (1f - kotlin.math.abs(progress)))
+                } else Modifier.layout { _, _ -> layout(0, 0) {} }
+                Box(background) {
+                    // 戻る操作中は一覧を二重に作らず、キャンセル時に元の位置へ書き戻さない。
+                    val scroll = if (listPreview != null) remember(channelListState) { channelListState.previewCopy() }
+                        else channelListState
+                    CompositionLocalProvider(
+                        LocalChannelListState provides scroll,
+                        LocalHomeRowVisible provides if (shown) null else false,
+                    ) {
+                        render(channelList, current)
+                    }
+                }
+            }
+            if (preview != null && listPreview == null && backGesture != null) {
                 previewLayer(preview, detailColors)
             }
             transition.AnimatedContent(
@@ -851,6 +883,10 @@ fun AndroidScreens(
                 },
             ) { state ->
                 val page = state.value
+                if (keepList && page is AndroidScreen.Channels) {
+                    Spacer(Modifier.fillMaxSize())
+                    return@AnimatedContent
+                }
                 // フレームごとの読み取りは描画レイヤーだけ。戻り先の一覧と下部バーは固定する。
                 val layer = page.chatDepth()
                 // 連続して戻ると、先に退出し始めたスレッドもまだ画面上に残っている。

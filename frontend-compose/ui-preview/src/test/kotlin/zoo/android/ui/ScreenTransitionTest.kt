@@ -284,6 +284,9 @@ class ScreenTransitionTest {
     fun ordinaryChatNavigationShowsIntermediateFramesAndRestoresTheParent() {
         val rooms = List(24) { index -> ChannelItem("c$index", if (index == 14) "一覧の行" else "room $index") }
         val channels = AndroidScreen.Channels(listOf(ChannelSection("参加中", rooms)))
+        val updated = channels.copy(sections = listOf(ChannelSection("参加中", rooms.map {
+            if (it.id == "c14") it.copy(title = "改名した行") else it
+        })))
         val listScroll = androidx.compose.foundation.lazy.LazyListState(12, 16)
         val entries = (1..42).map { TimelineItem("m$it", "Alice", "message $it", "12:00", replyCount = 1) }
         val root = entries[26]
@@ -296,13 +299,15 @@ class ScreenTransitionTest {
                     screen = when (action) {
                         is AndroidUiAction.OpenChannel -> conversation
                         is AndroidUiAction.OpenThread -> thread
-                        AndroidUiAction.Back -> if (screen is AndroidScreen.Thread) conversation else channels
+                        AndroidUiAction.Back -> if (screen is AndroidScreen.Thread) conversation else updated
                         else -> screen
                     }
                 }
             }, channelListState = listScroll) { _, _ -> }
         }
-        fun position(text: String) = ui.onNodeWithText(text, useUnmergedTree = true).fetchSemanticsNode().positionInRoot
+        // 退出中のヘッダーは未結合のツリーで追う。背面にある一覧の「スレッド」タブは除く。
+        fun pageText(text: String) = hasText(text) and !hasAnyAncestor(hasTestTag("channel-filter-JoinedThreads"))
+        fun position(text: String) = ui.onNode(pageText(text), useUnmergedTree = true).fetchSemanticsNode().positionInRoot
         val view = ui.activity.findViewById<View>(android.R.id.content)
         val listPosition = position("一覧の行")
         val captures = System.getenv("ZOO_NAV_CAPTURE_DIR")?.let { java.io.File(it) }
@@ -322,20 +327,24 @@ class ScreenTransitionTest {
                             }
                         } finally { bitmap.recycle() }
                     }
-                    ui.onAllNodesWithText(text, useUnmergedTree = true).fetchSemanticsNodes().singleOrNull()?.positionInRoot
+                    ui.onAllNodes(pageText(text), useUnmergedTree = true).fetchSemanticsNodes().singleOrNull()?.positionInRoot
                 }
             } finally { ui.mainClock.autoAdvance = true }
         }
         val opening = frames("open-channel", "Team") { ui.onNodeWithText("一覧の行").performClick() }
         val channelHeader = position("Team")
+        ui.onNodeWithText("一覧の行").assertDoesNotExist()
         val row = position(root.body)
         ui.onNodeWithText(root.body).performTouchInput { click() }
+        ui.onNodeWithTag("channel-filter-JoinedThreads").assertDoesNotExist()
+        ui.onNodeWithText("一覧の行", useUnmergedTree = true).assertIsNotDisplayed()
         val threadHeader = position("スレッド")
         val closingThread = frames("close-thread", "スレッド") { ui.onNodeWithContentDescription("戻る").performClick() }
         assertEquals(row, position(root.body))
         ui.onNodeWithText("親の下書き").assertIsDisplayed()
         val closingChannel = frames("close-channel", "Team") { ui.onNodeWithContentDescription("戻る").performClick() }
-        assertEquals(listPosition, position("一覧の行"))
+        ui.onNodeWithText("一覧の行").assertDoesNotExist()
+        assertEquals(listPosition, position("改名した行"))
         for ((label, positions, resting) in listOf(
             Triple("open-channel", opening, channelHeader),
             Triple("close-thread", closingThread, threadHeader),
