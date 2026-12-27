@@ -387,10 +387,12 @@ internal fun ConnectedScreens(
         session.tCount("android.channel.memberCount", channelMembers.size)
     } else null
     val channelDetails = channel?.let { state.channelHeaderDetails(it, member, encrypted, notificationLevel, memberCount) }
-    var focusFailed by remember(messageTable, env.path) { mutableStateOf(false) }
-    val unreadVisit = navigation.current.rememberUnreadVisit(messageTable)
+    val historyEntry = navigation.current
+    var focusFailed by remember(messageTable, historyEntry.id) { mutableStateOf(false) }
+    val unreadVisit = historyEntry.rememberUnreadVisit(messageTable)
     val linkedMessage = remember(env.path) { focusMessageId(env.path) }
-    val (focusMessage, focusRequest) = unreadVisit.liveFocus(env.path, linkedMessage.takeUnless { focusFailed })
+    val (focusMessage, routeFocus) = unreadVisit.liveFocus(env.path, linkedMessage.takeUnless { focusFailed })
+    val focusRequest = routeFocus?.let { "${historyEntry.id}:$it" }
     val currentReadPosition = session.channelReadPositions[channelId]
     var visitReadPosition by remember(session, channelId) { mutableStateOf<ChannelReadPosition?>(null) }
     var unreadPositioned by remember(session, channelId) { mutableStateOf(false) }
@@ -1257,7 +1259,7 @@ internal fun ConnectedScreens(
                 sensitiveChannel = channel.flag("is_nsfw"), notices = conversationNotices + listOfNotNull(threadNotice),
                 typing = typingLine, canTranslate = canTranslate), threadFocus,
             focusRequest = focusRequest.takeIf { threadFocus != null },
-            visitId = navigation.visitId,
+            visitId = historyEntry.id,
             historicalWindow = viewingHistory != null,
             returnToLatest = resume.finish.takeIf { resumedHistory != null || (showSavedBase && resume.historyFailed) },
             lockedTitle = channel.isDmChannel() && encrypted,
@@ -1269,7 +1271,8 @@ internal fun ConnectedScreens(
             loadOlder = viewingHistory == null && !showSavedBase && pageStates[PageScope.Replies(currentThread.orEmpty())]?.let { it.hasOlder && !it.loading } == true,
             historyReady = !env.online || showSavedBase || viewingHistory != null ||
                 pageStates[PageScope.Replies(currentThread.orEmpty())]?.loaded == true,
-            initialViewport = initialViewport,
+            // 新しいリンクは、以前に同じ返信を開いたときの位置よりリンク先を優先する。
+            initialViewport = initialViewport.takeIf { threadFocus == null || historyEntry.restored },
             onViewport = rememberViewport,
           )
         }
@@ -1595,6 +1598,7 @@ internal fun ConnectedScreens(
                     // PDF が覆っている間は前面として扱わない（既読位置の報告・通知の閲覧済みを止める）。
                     AndroidScreens(screen, env.dark, env.visible && env.focused && !documentCovering && !zapCovering, channelListState = channelListState,
                         backGesture = backGesture, backPreview = ::backPreview, searchPosition = searchPosition,
+                        historyEntryIds = navigation.entryIds,
                         channelListFilter = channelListFilter, collapsedThreadChannelSections = collapsedThreadChannelSections,
                         dispatch = dispatch,
                         language = env.locale, interaction = state.interaction.snapshot(), pageState = pageState, sidebar = sidebar,

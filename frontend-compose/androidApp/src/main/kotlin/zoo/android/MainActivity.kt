@@ -475,6 +475,7 @@ class MainActivity : ConversationHostActivity() {
         fun connected(running: RunningSession) {
             if (running.ended.isCompleted) return
             val account = ShareAccount(running.session.config.apiBaseUrl, running.session.config.userId)
+            navigation.bindAccount(account)
             if (startupAccount != account) {
                 savedHomeDisplay = null
                 restoredImages = null
@@ -509,6 +510,7 @@ class MainActivity : ConversationHostActivity() {
                 stages = attempt.stages
                 val channels = attempt.channels.await()
                 val account = channels?.folders?.account
+                account?.let(navigation::bindAccount)
                 if (startupAccount != account) {
                     restoredImages = sessions.imagesFor(account)
                     savedHomeDisplay = null

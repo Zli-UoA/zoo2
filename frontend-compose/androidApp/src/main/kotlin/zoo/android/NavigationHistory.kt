@@ -22,6 +22,8 @@ internal class NavigationHistory(initialPath: String = "/home", val conversation
     data class Entry(
         val path: String,
         val state: Row,
+        val id: String = java.util.UUID.randomUUID().toString(),
+        val restored: Boolean = false,
         val origin: Origin? = null,
         private val latestRequest: MutableState<String?> = mutableStateOf(null),
     ) {
@@ -37,12 +39,53 @@ internal class NavigationHistory(initialPath: String = "/home", val conversation
     }
 
     companion object {
+        private const val savedHistoryVersion = "entries-v1"
+        private const val savedEntryLimit = 32
+        private val topLevelPaths = setOf("/", "/home", "/search", "/notifications", "/bubble", "/settings")
+
         val Saver = listSaver<NavigationHistory, String>(
-            save = { history -> history.entries.map { it.path.substringBefore('?') }
-                .filter { it in setOf("/", "/home", "/search", "/notifications", "/bubble", "/settings") } },
-            restore = { paths -> NavigationHistory(paths.firstOrNull() ?: "/home").apply {
-                paths.drop(1).forEach { navigate(it) }
-            } },
+            save = { history ->
+                val entries = history.entries.takeLast(savedEntryLimit)
+                val account = history.account?.takeIf {
+                    entries.any { channelIdFromPath(it.path) != null && focusMessageId(it.path) != null }
+                }
+                buildList {
+                    add(savedHistoryVersion)
+                    add(account?.server.orEmpty())
+                    add(account?.userId.orEmpty())
+                    for (item in entries) {
+                        val base = item.path.substringBefore('?')
+                        val path = when {
+                            base in topLevelPaths -> base
+                            account != null && channelIdFromPath(item.path) != null -> item.path
+                            else -> continue
+                        }
+                        add(path)
+                        add(item.id)
+                        add(item.unreadVisit().latestRequest.orEmpty())
+                    }
+                }
+            },
+            restore = { saved ->
+                if (saved.firstOrNull() != savedHistoryVersion) {
+                    NavigationHistory(saved.firstOrNull() ?: "/home").apply {
+                        saved.drop(1).forEach { navigate(it) }
+                    }
+                } else {
+                    val savedEntries = saved.drop(3).chunked(3).filter { it.size == 3 }
+                    NavigationHistory(savedEntries.firstOrNull()?.first() ?: "/home").apply {
+                        account = saved[1].takeIf { it.isNotEmpty() }?.let { ShareAccount(it, saved[2]) }
+                        if (savedEntries.isNotEmpty()) {
+                            entries.clear()
+                            savedEntries.forEachIndexed { index, (path, id, latest) ->
+                                entries += Entry(path, JsonObject(emptyMap()), id = id, restored = true,
+                                    latestRequest = mutableStateOf(latest.ifEmpty { null })).atIndex(index)
+                            }
+                            thread = linkedThread(current.path)
+                        }
+                    }
+                }
+            },
         )
     }
 
@@ -50,6 +93,15 @@ internal class NavigationHistory(initialPath: String = "/home", val conversation
     val current: Entry get() = entries.last()
     val previous: Entry? get() = entries.getOrNull(entries.lastIndex - 1)
     val canGoBack: Boolean get() = entries.size > 1
+    val entryIds by derivedStateOf { entries.map(Entry::id).toSet() }
+    private var account: ShareAccount? = null
+
+    // 復元した会話の URL は、保存したアカウントでだけ使う。
+    fun bindAccount(account: ShareAccount) {
+        if (this.account != null && this.account != account) reset(topPage(current.path).path())
+        this.account = account
+    }
+
     val channelId get() = channelIdFromPath(current.path)
     var thread by mutableStateOf(linkedThread(initialPath))
     var notificationNavigation by mutableIntStateOf(0)
@@ -74,7 +126,7 @@ internal class NavigationHistory(initialPath: String = "/home", val conversation
         if (targetThread != null || current.path.substringBefore('?') != path.substringBefore('?')) thread = targetThread
     }
 
-    // 復元した履歴では revision が再び 0 から始まる。保存済みの会話位置と照合するときは履歴も区別する。
+    // 非同期処理の結果は遷移ごとに照合する。戻っても同じ値を使う Entry.id とは別に持つ。
     private val historyId = java.util.UUID.randomUUID()
     val visitId get() = "$historyId:$revision"
 
@@ -86,7 +138,7 @@ internal class NavigationHistory(initialPath: String = "/home", val conversation
 
     fun navigate(path: String, state: Row = JsonObject(emptyMap())): Entry {
         if (conversation != null && channelIdFromPath(path) != conversation) return current
-        if (path == current.path) return current
+        if (path == current.path && focusMessageId(path) == null) return current
         changePath(path)
         revision++
         return entry(path, state, entries.size).also { entries.add(it) }

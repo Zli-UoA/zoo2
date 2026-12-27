@@ -19,6 +19,7 @@ import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.unit.dp
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -148,6 +149,51 @@ class ConversationScrollTest {
         ui.waitForIdle()
         ui.runOnIdle { screen = link.copy(visitId = "second-link") }
         ui.onNodeWithTag("timeline-entry-e31").assertIsDisplayed()
+    }
+
+    @Test
+    fun returningFromSettingsKeepsTheReplyLinkPositionAfterStateRestoration() {
+        val link = AndroidScreen.Thread("開発", entries.first(), entries.drop(1), InputState(),
+            focusMessage = "e31", focusRequest = "link:same", visitId = "original-link", historicalWindow = true)
+        val restoration = StateRestorationTester(ui)
+        var screen: AndroidScreen by mutableStateOf(link)
+        restoration.setContent { AndroidScreens(screen, false, true, dispatch = {}) { _, _ -> } }
+        ui.onNodeWithTag("timeline-entry-e31").assertIsDisplayed()
+        ui.onNodeWithTag("conversation-timeline").performScrollToIndex(0)
+        ui.onNodeWithTag("timeline-entry-e1").assertIsDisplayed()
+        val parent = ui.onNodeWithTag("timeline-entry-e1")
+        val savedTop = parent.fetchSemanticsNode().boundsInRoot.top
+        ui.runOnIdle { screen = AndroidScreen.Settings(emptyList()) }
+        ui.waitForIdle()
+        restoration.emulateSavedInstanceStateRestore()
+        ui.runOnIdle { screen = link }
+        parent.assertIsDisplayed()
+        assertEquals(savedTop, parent.fetchSemanticsNode().boundsInRoot.top, 1f)
+        ui.runOnIdle { screen = link.copy(historicalWindow = false, focusMessage = null, focusRequest = null) }
+        ui.waitForIdle()
+        ui.runOnIdle { screen = link.copy(historicalWindow = false) }
+        parent.assertIsDisplayed()
+        ui.onNodeWithTag("timeline-entry-e31").assertDoesNotExist()
+    }
+
+    @Test
+    fun returningToAnEarlierReplyLinkKeepsItsPositionAfterAnotherVisitToTheSameThread() {
+        val link = AndroidScreen.Thread("開発", entries.first(), entries.drop(1), InputState(),
+            focusMessage = "e31", focusRequest = "link:same", visitId = "first-link")
+        var screen: AndroidScreen by mutableStateOf(link)
+        ui.setContent { AndroidScreens(screen, false, true, dispatch = {}) { _, _ -> } }
+        ui.onNodeWithTag("timeline-entry-e31").assertIsDisplayed()
+        ui.onNodeWithTag("conversation-timeline").performScrollToIndex(0)
+        ui.onNodeWithTag("timeline-entry-e1").assertIsDisplayed()
+        ui.runOnIdle { screen = channel }
+        ui.waitForIdle()
+        ui.runOnIdle { screen = link.copy(visitId = "second-link") }
+        ui.onNodeWithTag("timeline-entry-e31").assertIsDisplayed()
+        ui.runOnIdle { screen = channel }
+        ui.waitForIdle()
+        ui.runOnIdle { screen = link }
+        ui.onNodeWithTag("timeline-entry-e1").assertIsDisplayed()
+        ui.onNodeWithTag("timeline-entry-e31").assertDoesNotExist()
     }
 
     @Test

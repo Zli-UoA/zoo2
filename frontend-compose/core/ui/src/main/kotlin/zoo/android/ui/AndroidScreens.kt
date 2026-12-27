@@ -622,6 +622,7 @@ fun AndroidScreens(
     homeHeader: CollapsingHeaderState? = null,
     backGesture: BackGesture? = null,
     backPreview: () -> AndroidScreen? = { null },
+    historyEntryIds: Set<String>? = null,
     photo: @Composable (RecentPhoto, Modifier) -> Unit,
 ) {
     val layoutDirection = androidx.compose.ui.platform.LocalLayoutDirection.current
@@ -651,11 +652,14 @@ fun AndroidScreens(
     }
     pageState.SaveableStateProvider("screen-history") {
         var recentRoutes by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
-        val route = screen.routeKey()
-        LaunchedEffect(pageState, route) {
+        val route = screen.pageStateKey()
+        LaunchedEffect(pageState, route, historyEntryIds) {
             val updated = recentRoutes.filterNot { it == route } + route
-            val retained = updated.takeLast(32)
-            updated.dropLast(retained.size).forEach(pageState::removeState)
+            val retained = updated.filter { key ->
+                !key.startsWith(THREAD_VISIT_STATE_PREFIX) || historyEntryIds == null ||
+                    key.removePrefix(THREAD_VISIT_STATE_PREFIX).substringBefore(':') in historyEntryIds
+            }.takeLast(32)
+            updated.filterNot { it in retained }.forEach(pageState::removeState)
             recentRoutes = ArrayList(retained)
         }
     }
@@ -705,7 +709,7 @@ fun AndroidScreens(
             val id = visibleScreen.routeKey()
             val active = id == currentRoute
             val acceptInput by rememberUpdatedState(interactive)
-            pageState.SaveableStateProvider(id) {
+            pageState.SaveableStateProvider(visibleScreen.pageStateKey()) {
                 CompositionLocalProvider(
                     LocalPageInteractive provides (active && interactive),
                     LocalPageActive provides active,
@@ -926,6 +930,13 @@ private fun AndroidScreen.routeKey(): String = when (this) {
     is AndroidScreen.Directory -> "directory:$title:${scopeId.orEmpty()}"
     else -> this::class.simpleName.orEmpty()
 }
+
+private const val THREAD_VISIT_STATE_PREFIX = "thread-visit:"
+
+// 同じ親を開いた別の履歴項目には、リンク処理やスクロール位置を引き継がない。
+private fun AndroidScreen.pageStateKey(): String =
+    if (this is AndroidScreen.Thread && visitId.isNotEmpty()) "$THREAD_VISIT_STATE_PREFIX$visitId:${root.id}"
+    else routeKey()
 
 // 投稿へのリンクでは、読み込み後に履歴の表示範囲が変わる。同じ会話を表示する移動は続ける。
 private fun AndroidScreen.motionRouteKey() =
@@ -2122,13 +2133,8 @@ fun ColumnScope.TimelineWithInput(
     LaunchedEffect(scroll) {
         snapshotFlow { scroll.isScrollInProgress }.collect { if (it) drags++ }
     }
-    // Routes keep scroll state for back navigation. A thread link is handled only within its visit.
-    var openedTarget by if (threadParentId != null) {
-        remember(visitId) { mutableStateOf<String?>(null) }
-    } else {
-        rememberSaveable { mutableStateOf<String?>(null) }
-    }
-    var automaticLinkPosition by remember(visitId) { mutableStateOf(false) }
+    var openedTarget by rememberSaveable { mutableStateOf<String?>(null) }
+    var automaticLinkPosition by rememberSaveable { mutableStateOf(false) }
     val emptyUnreadHistory = historicalWindow && focusRequest != null && focusMessage == null && entries.isEmpty()
     val readyToPage = positioned && (focusRequest == null || openedTarget == focusRequest)
     val atTop by remember(historicalWindow) {
