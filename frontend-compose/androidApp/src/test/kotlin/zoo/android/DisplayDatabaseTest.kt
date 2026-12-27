@@ -81,6 +81,7 @@ class DisplayDatabaseTest {
         }
 
         reopened.revokeActivityPub(setOf(ActivityPubDisplay.post(id)), initial)
+        assertNull(legacy.read(legacyLocal))
         for (key in listOf(home, legacyLocal, profilePosts, thread, notifications)) assertNull(reopened.read(key))
         assertNotNull(reopened.read(profile))
         reopened.writeActivityPub(thread, snapshots.getValue(thread), initial)
@@ -534,7 +535,9 @@ class DisplayDatabaseTest {
         cache.write(messages, raw)
         cache.write(notices, """[{"id":"n","channel_id":"c"}]""")
         cache.write(home, """{"timeline":"home","posts":[{"quote":{"post":{"channel_id":"c"}}}]}""")
+        legacy.write(messages, raw)
         cache.revoke(setOf("c"))
+        assertNull(legacy.read(messages))
         legacy.write(messages, raw)
         // The channels writer finishes before membership has confirmed re-entry.
         cache.write(rooms, """[{"id":"other"},{"id":"c"}]""")
@@ -744,9 +747,57 @@ class DisplayDatabaseTest {
         // Leave the legacy file untouched: no migration mark exists for the fallback itself.
         cache.write(key, empty)
         db.transaction { put(DisplayWindow.messages("next", "c", raw, false, false)) }
-        assertNull(cache.read(key))
         assertNotNull(legacy.read(zoo.legacyStartupHomeCacheKey))
+        assertNull(cache.read(zoo.homeTimelineCacheKey("local")))
+        assertNotNull(legacy.read(zoo.legacyStartupHomeCacheKey))
+        assertNull(cache.read(key))
+        assertNull(legacy.read(zoo.legacyStartupHomeCacheKey))
         assertNull(cache.read(zoo.legacyStartupHomeCacheKey))
+    }
+
+    @Test fun migrationRollsBackEvictionsWhenTheSourceCannotFitAndRetriesAfterSpaceIsFreed() {
+        val trace = mutableListOf<String>()
+        val db = DisplayDatabase.open(context, user, budget = 128) { sql, args ->
+            trace += traceSql(sql, args)
+        }
+        val cache = DisplayCache(context, user)
+        val key = instanceColorsCacheKey
+        val source = """{"host":"${"x".repeat(69)}"}"""
+        val cold = """{"other":"cached"}"""
+        legacy.write(key, source)
+        legacy.write("unrecognized", "keep")
+        val other = user.copy(userId = "other")
+        val otherLegacy = AccountCache(accountCacheDirectory(context, other.server, other.userId))
+        otherLegacy.write(key, """{"host":"other account"}""")
+        db.transaction {
+            put(DisplayWindow.projection("resident", "v1\n", "p".repeat(77)))
+            put(DisplayWindow.snapshot("cold", "colors", zoo.json.parseToJsonElement(cold), { false }))
+        }
+
+        trace += "-- full"
+        assertNull(cache.read(key))
+        trace += "-- free"
+        assertEquals(source, legacy.read(key))
+        db.transaction {
+            assertNull(meta("m:$key"))
+            assertEquals(cold, read("cold"))
+            delete("resident")
+        }
+        trace += "-- retry"
+        assertEquals(source, cache.read(key))
+        trace += "-- restored"
+        assertEquals(source, cache.read(key))
+        trace += "-- end"
+        java.io.File("build/display-migration.sql").writeText(trace.joinToString("\n"))
+
+        assertNull(legacy.read(key))
+        legacy.write(key, """{"host":"older"}""") // Simulate a file left behind after committing.
+        assertEquals(source, cache.read(key))
+        assertNull(legacy.read(key))
+        assertNull(cache.read("unrecognized"))
+        cache.delete("unrecognized")
+        assertEquals("keep", legacy.read("unrecognized"))
+        assertEquals("""{"host":"other account"}""", otherLegacy.read(key))
     }
 
     /** Replay the exact bound statements on the large host SQLite fixtures. Synthetic data only. */
