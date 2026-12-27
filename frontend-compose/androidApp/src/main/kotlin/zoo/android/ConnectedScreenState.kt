@@ -570,6 +570,8 @@ internal class ConnectedScreenState(
     private var postDetailRevision by mutableIntStateOf(-1)
     private var openedQuoteSourceId: String? = null
     private var quoteDetailReadOnly by mutableStateOf(false)
+    private var confirmedQuoteSourceId: String? = null
+    private var directPostDenied = false
     val postPending: Boolean get() = postDetailRevision != postRevision
     var postReloadRequest by mutableIntStateOf(0)
         private set
@@ -1497,8 +1499,9 @@ internal class ConnectedScreenState(
                 // when the current entry point is a quote.
                 val saved = app.platform.readActivityPubDisplay(ActivityPubDisplay.thread(id)).array("posts").rows()
                 if (revision != feedScreenRevision) return
-                if (saved.any { it.postId() == id }) {
+                if (!directPostDenied && saved.any { it.postId() == id }) {
                     val known = postDetail.firstOrNull { it.postId() == id }
+                    confirmedQuoteSourceId = null
                     postDetail = when {
                         openedQuoteSourceId != null -> saved
                         known == null || postDetail.size > 1 -> postDetail.ifEmpty { saved }
@@ -1540,29 +1543,40 @@ internal class ConnectedScreenState(
             // Some originals are visible only through the quote. Revalidate the
             // source and use only the embedded post that the server still returns.
             val quoted = if (failure.status == 404 && quoteSourceId != null) {
-                // Direct access has been denied. The quote source must confirm
-                // its own access before any of the previous body can be shown.
-                postDetail = emptyList()
+                // Keep only a body already confirmed via this same source while checking it again.
+                directPostDenied = true
+                if (confirmedQuoteSourceId != quoteSourceId) postDetail = emptyList()
                 quoteDetailReadOnly = true
                 app.platform.revokeActivityPubDisplay(setOf(ActivityPubDisplay.thread(id)))
                 if (!isCurrent()) return
                 app.removeCachedHomeDetail("post:$id")
-                app.removeCachedHomeDetail(quoteDetailKey(quoteSourceId, id))
                 try {
                     val row = app.api.request("/api/home/${quoteSourceId.encodeURLParameter()}").jsonObject
                     val post = row.nested("post").ifEmpty { row }
                     post.nested("quote").nested("post").takeIf {
                         post.text("id") == quoteSourceId && it.text("id") == id
                     }
-                } catch (sourceFailure: ApiException) {
-                    if (sourceFailure.status != 403 && sourceFailure.status != 404) throw sourceFailure
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (sourceFailure: Exception) {
+                    if (isCurrent()) {
+                        postDetail = emptyList()
+                        confirmedQuoteSourceId = null
+                        app.removeCachedHomeDetail(quoteDetailKey(quoteSourceId, id))
+                    }
+                    if (sourceFailure !is ApiException || sourceFailure.status !in setOf(403, 404)) throw sourceFailure
                     null
                 }
             } else null
             if (isCurrent()) {
-                if (quoted == null) closeUnavailablePost(id, screen, failure.status)
-                else {
+                if (quoted == null) {
+                    postDetail = emptyList()
+                    confirmedQuoteSourceId = null
+                    quoteSourceId?.let { app.removeCachedHomeDetail(quoteDetailKey(it, id)) }
+                    closeUnavailablePost(id, screen, failure.status)
+                } else {
                     quoteDetailReadOnly = true
+                    confirmedQuoteSourceId = quoteSourceId
                     postDetail = listOf(obj("post" to quoted))
                     app.cacheHomeDetail(quoteDetailKey(requireNotNull(quoteSourceId), id), postDetail)
                     postDetailRevision = revision
@@ -1575,6 +1589,8 @@ internal class ConnectedScreenState(
                 closeUnavailablePost(id, screen)
             } else {
                 quoteDetailReadOnly = false
+                confirmedQuoteSourceId = null
+                directPostDenied = false
                 postDetail = detail
                 app.cacheHomeDetail("post:$id", detail)
                 postDetailRevision = revision
@@ -3606,7 +3622,10 @@ internal class ConnectedScreenState(
                 openedPostId = previous.id
                 openedQuoteSourceId = previous.quoteSourceId
                 val detailKey = previous.quoteSourceId?.let { quoteDetailKey(it, previous.id) } ?: "post:${previous.id}"
-                postDetail = app.cachedHomeDetail(detailKey).ifEmpty { app.cachedHomeDetail("post:${previous.id}") }
+                val cached = app.cachedHomeDetail(detailKey)
+                confirmedQuoteSourceId = previous.quoteSourceId?.takeIf { cached.isNotEmpty() }
+                directPostDenied = confirmedQuoteSourceId != null
+                postDetail = cached.ifEmpty { app.cachedHomeDetail("post:${previous.id}") }
                 quoteDetailReadOnly = previous.quoteSourceId != null
                 postDetailRevision = -1
                 replyDraft = previous.draft
@@ -3665,6 +3684,8 @@ internal class ConnectedScreenState(
         openedPostId = null
         openedQuoteSourceId = null
         quoteDetailReadOnly = false
+        confirmedQuoteSourceId = null
+        directPostDenied = false
         postLoadFailed = false
         replyLastSend = null
         postDetail = emptyList()

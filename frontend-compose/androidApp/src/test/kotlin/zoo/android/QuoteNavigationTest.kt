@@ -466,6 +466,8 @@ class QuoteNavigationTest {
         val requests = mutableListOf<String>()
         var threadAvailable = false
         var sourceUnavailable = false
+        var checking: CompletableDeferred<Unit>? = null
+        var respondToCheck: CompletableDeferred<Unit>? = null
         val http = HttpClient(MockEngine { request ->
             val path = request.url.encodedPath
             val headers = headersOf(HttpHeaders.ContentType, "application/json")
@@ -477,8 +479,12 @@ class QuoteNavigationTest {
                 "/api/home/${originalId.encodeURLParameter()}/thread" ->
                     if (threadAvailable) respond("[${original}]", headers = headers)
                     else respond("{}", HttpStatusCode.NotFound, headers)
-                "/api/home/source" -> if (sourceUnavailable) respond("{}", HttpStatusCode.ServiceUnavailable, headers)
+                "/api/home/source" -> {
+                    checking?.complete(Unit)
+                    respondToCheck?.await()
+                    if (sourceUnavailable) respond("{}", HttpStatusCode.ServiceUnavailable, headers)
                     else respond(source.toString(), headers = headers)
+                }
                 else -> error("Unexpected request: $path")
             }
         })
@@ -590,8 +596,21 @@ class QuoteNavigationTest {
             state.restoreFeedDisplay()
             assertEquals("Original", state.postDetailEntries(emptyMap()).single().body)
             threadAvailable = false
-            sourceUnavailable = true
             state.reloadActivePost()
+            val waiting = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            checking = waiting
+            respondToCheck = release
+            sourceUnavailable = true
+            val rechecking = launch { state.reloadActivePost(revalidate = true) }
+            waiting.await()
+            try {
+                assertEquals("Original", state.postDetailEntries(emptyMap()).single().body)
+                assertTrue(state.postDetailEntries(emptyMap()).single().readOnlyPost)
+            } finally {
+                release.complete(Unit)
+            }
+            rechecking.join()
             assertTrue(state.postDetail.isEmpty())
             assertTrue(state.postLoadFailed)
             assertTrue(platform.readActivityPubDisplay(zoo.ActivityPubDisplay.thread(originalId)).isEmpty())
