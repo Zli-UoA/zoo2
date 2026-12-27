@@ -358,9 +358,7 @@ internal fun ConnectedScreens(
     }
     val previewService by session.previews.summalyEndpoint.collectAsState()
     val usersById = remember(users) { users.associateBy { it.text("id") } }
-    val mentionProfiles = remember(session.accountProfiles) {
-        session.accountProfiles.associateBy { it.text("username") }
-    }
+    val mentionProfiles = session.mentionProfiles
     val mentionUsernames = remember(users) { users.map { it.text("user_name") }.toSet() }
     val encrypted = channel?.let { session.isEncryptedChannel(it.text("id")) } == true
     val notificationLevel = channelId?.let { channelNotificationLevel(notificationSettings, it) }
@@ -1286,20 +1284,9 @@ internal fun ConnectedScreens(
     val pickerOpen = insertingEmoji || reaction != null
     val allowAccountEmoji = reaction == null || screen !is AndroidScreen.Home &&
         screen !is AndroidScreen.Post && screen !is AndroidScreen.Profile
-    val usesAccountProfiles = when (screen) {
-        is AndroidScreen.Conversation, is AndroidScreen.Thread, is AndroidScreen.Notifications,
-        is AndroidScreen.Home, is AndroidScreen.Post, is AndroidScreen.Profile, is AndroidScreen.Bubble -> true
-        else -> pickerOpen && allowAccountEmoji
-    }
-    LaunchedEffect(session, env.online, env.visible, usesAccountProfiles) {
-        if (!env.online || !env.visible || !usesAccountProfiles) return@LaunchedEffect
-        // Share the directory with the picker and stop refreshing when this screen is hidden.
-        while (true) {
-            session.loadAccountProfiles()
-            delay(60_000)
-        }
-    }
-    LoadScreenEmojiAndColors(session, state, screen, env, pickerOpen)
+    val retryEmoji = rememberScreenResources(session, state, screen,
+        env.visible && env.online && !documentCovering && !zapCovering && state.mediaPreview == null && !showFullCall,
+        pickerOpen, allowAccountEmoji)
     val loadImage = rememberScreenImageLoader(session, platform, screen is AndroidScreen.Home, restoredHomeImages)
     val previewRequest = rememberPagePreviewRequest(session, screen, previewService.takeIf {
         env.online && env.visible && !documentCovering && !zapCovering && state.mediaPreview == null && !showFullCall
@@ -1479,7 +1466,7 @@ internal fun ConnectedScreens(
             recentCategory = session.t("reactions.recent"),
             customLoading = session.workspaceEmojiLoading,
             customError = session.workspaceEmojiError,
-            retryCustom = { session.scope.launch { session.loadWorkspaceEmojis(force = true) } },
+            retryCustom = retryEmoji,
             loadKitchen = emojiCatalog::kitchen,
             prefetchCustomImages = { images ->
                 val urls = images.mapNotNull { normalizedImageSource(session.config.apiBaseUrl, it)?.toString() }.distinct()
@@ -1580,39 +1567,6 @@ internal fun ConnectedScreens(
             confirmButton = { DialogAction(label, if (archive == "archive") UiIcon.Archive else UiIcon.Refresh) { state.archiveChannel(channel, archive) } },
             dismissButton = { DialogAction(session.t("common.cancel"), UiIcon.Close) { state.overlay = "channel-settings" } },
         )
-    }
-}
-
-@Composable
-private fun LoadScreenEmojiAndColors(
-    session: Session, state: ConnectedScreenState, screen: AndroidScreen, env: Environment, pickerOpen: Boolean,
-) {
-    val needsWorkspaceEmoji = when (screen) {
-        is AndroidScreen.Home -> screen.posts.any { it.needsWorkspaceEmoji }
-        is AndroidScreen.Profile -> screen.posts.any { it.needsWorkspaceEmoji }
-        is AndroidScreen.Post -> screen.root.needsWorkspaceEmoji || screen.replies.any { it.needsWorkspaceEmoji }
-        is AndroidScreen.Thread -> screen.root.needsWorkspaceEmoji || screen.replies.any { it.needsWorkspaceEmoji }
-        is AndroidScreen.Conversation -> screen.entries.any { it.needsWorkspaceEmoji }
-        is AndroidScreen.Bubble -> screen.entries.any { it.needsWorkspaceEmoji }
-        is AndroidScreen.Search -> screen.state.results.any { it.needsWorkspaceEmoji }
-        else -> false
-    }
-    val canLoadEmoji = env.online && env.visible
-    val pickerEmojiDemand by rememberUpdatedState(pickerOpen)
-    val entryEmojiDemand by rememberUpdatedState(needsWorkspaceEmoji)
-    LaunchedEffect(session, state, canLoadEmoji) {
-        if (!canLoadEmoji) return@LaunchedEffect
-        snapshotFlow { Triple(pickerEmojiDemand, entryEmojiDemand, state.linkEmojiDemandVersion) }.collect { (picker, entries, _) ->
-            if (picker || entries || state.linkEmojiDemandCount > 0) {
-                try { session.loadWorkspaceEmojis() }
-                catch (cancelled: CancellationException) { throw cancelled }
-                catch (_: Exception) { /* Keep shortcode fallbacks if the catalog is unavailable. */ }
-            }
-        }
-    }
-    val instanceHosts = instanceHosts(screen)
-    LaunchedEffect(instanceHosts, env.online, env.visible) {
-        if (env.online && env.visible) state.loadInstanceColors(instanceHosts)
     }
 }
 
@@ -1786,24 +1740,6 @@ private fun rememberConversationDay(context: Context): State<Pair<ZoneId, LocalD
         value = currentConversationDay()
         awaitDispose { context.unregisterReceiver(receiver) }
     }
-
-internal fun instanceHosts(screen: AndroidScreen): List<String> {
-    val posts = when (screen) {
-        is AndroidScreen.Home -> screen.posts
-        is AndroidScreen.Profile -> screen.posts
-        is AndroidScreen.Post -> listOf(screen.root) + screen.replies
-        else -> return emptyList()
-    }
-    return buildSet {
-        fun collect(entry: TimelineItem) {
-            entry.postHeader?.takeIf { it.remoteServer && it.channel == null }?.server?.let { add(it) }
-        }
-        for (entry in posts) {
-            collect(entry)
-            if (screen !is AndroidScreen.Post) entry.replyTo?.post?.let(::collect)
-        }
-    }.sorted()
-}
 
 /** 投稿の詳細を重ねて開いた下の画面のタブ（会話の投稿リンクから開いたらチャンネル、ホームから開いたらホーム）。 */
 internal fun postParentTab(route: String, searching: Boolean, inChannel: Boolean): TopPage = when {

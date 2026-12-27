@@ -258,8 +258,23 @@ class Session(
             standardChecked = now
         } finally { standardMutex.unlock() }
     }
-    var accountProfiles by mutableStateOf<List<Row>>(emptyList())
-        private set
+    private class AccountDirectory(val rows: List<Row>) {
+        val byUsername = rows.associateBy { it.text("username") }
+    }
+    private var accountDirectory by mutableStateOf(AccountDirectory(emptyList()))
+    val accountProfiles get() = accountDirectory.rows
+    val mentionProfiles get() = accountDirectory.byUsername
+
+    // 参加者の名前と画像を更新する間隔はアカウントごとに 1 分。最後の画面が離れたら取得も止める。
+    val accountProfileUpdates: SharedFlow<Unit> by lazy {
+        flow {
+            while (currentCoroutineContext().isActive) {
+                loadAccountProfiles()
+                emit(Unit)
+                delay(60_000)
+            }
+        }.shareIn(scope, SharingStarted.WhileSubscribed())
+    }
     private var accountProfilesChecked = 0L
     private val accountProfilesMutex = kotlinx.coroutines.sync.Mutex()
     suspend fun loadAccountProfiles(force: Boolean = false) {
@@ -268,11 +283,20 @@ class Session(
             val now = kotlin.time.Clock.System.now().toEpochMilliseconds()
             if (!force && accountProfilesChecked != 0L && now - accountProfilesChecked < 60_000) return
             accountProfilesChecked = now
-            try { accountProfiles = api.request("/api/emoji-accounts").jsonObject.getValue("accounts").jsonArray.rows() }
-            catch (e: CancellationException) { accountProfilesChecked = 0L; throw e }
+            try {
+                val result = api.request("/api/emoji-accounts")
+                val previous = accountDirectory
+                accountDirectory = withContext(platform.dataDispatcher ?: activityPubDisplayDispatcher) {
+                    val rows = result.jsonObject.getValue("accounts").jsonArray.rows()
+                    if (rows == previous.rows) previous else AccountDirectory(rows)
+                }
+            } catch (e: CancellationException) {
+                accountProfilesChecked = 0L
+                throw e
+            }
             catch (e: Exception) {
                 // 通信に失敗しても、表示済みのメンションから名前やアバターを外さない。
-                if (e is ApiException && e.status in listOf(401, 403)) accountProfiles = emptyList()
+                if (e is ApiException && e.status in listOf(401, 403)) accountDirectory = AccountDirectory(emptyList())
             }
         } finally { accountProfilesMutex.unlock() }
     }
