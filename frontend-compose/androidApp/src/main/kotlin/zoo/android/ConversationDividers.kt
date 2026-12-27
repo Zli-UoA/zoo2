@@ -104,8 +104,7 @@ internal fun firstUnreadRow(
 
 internal fun unreadHistoryOutsideWindow(page: PageState?, position: ChannelReadPosition?): Boolean {
     if (position?.hasUnread != true) return false
-    if (page?.loaded != true) return true
-    if (!page.hasOlder) return false
-    val oldest = page.oldest?.first?.let(::timestampMillis) ?: return true
-    return oldest > position.timestamp
+    val oldest = page?.oldest?.first?.takeIf { page.hasOlder }?.let(::timestampMillis)
+    return zoo.domain.ReadCoverage(page?.loaded == true, page?.hasOlder == true, oldest)
+        .missingUnreadStart(position.hasUnread, position.timestamp)
 }

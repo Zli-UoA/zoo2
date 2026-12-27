@@ -207,12 +207,20 @@ internal fun channelSections(
     )
 }
 
+internal fun Row.channelPolicy(userId: String? = null, isAdmin: Boolean = false, knownEncrypted: Boolean = false) =
+    zoo.domain.ChannelPolicy(
+        deleted = present("deleted_at"), archived = present("archive_at"),
+        encrypted = knownEncrypted || indicatesEncryption(), managersOnly = text("posting_policy") == "managers",
+        manager = userId != null && canManage(this, userId, isAdmin),
+    )
+
 internal fun Row.allowsPosting(userId: String, isAdmin: Boolean) =
-    text("posting_policy") != "managers" || canManage(this, userId, isAdmin)
+    channelPolicy(userId, isAdmin).allowsPosting
 
 internal fun shareChannelAvailable(channel: Row, members: List<Row>, userId: String): Boolean =
-    !channel.present("deleted_at") && !channel.present("archive_at") &&
-        members.any { it.text("channel_id") == channel.text("id") && it.text("user_id") == userId }
+    channel.channelPolicy(userId, false).canParticipate(
+        members.any { it.text("channel_id") == channel.text("id") && it.text("user_id") == userId },
+    )
 
 /** 同期途中は参加行や encrypted より先に edm: が届く。旧 ID の履歴もある場合は edm: を優先する。 */
 internal fun encryptedDmsByPeer(channels: List<Row>, userId: String, encryptedIds: Set<String> = emptySet()): Map<String, String> =

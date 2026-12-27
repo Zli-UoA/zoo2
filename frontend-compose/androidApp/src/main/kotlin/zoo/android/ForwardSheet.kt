@@ -8,11 +8,12 @@ import zoo.*
 import zoo.android.ui.*
 
 internal fun forwardChannelAvailable(channel: Row, knownEncrypted: Boolean): Boolean =
-    !channel.present("deleted_at") && !channel.indicatesEncryption() && !knownEncrypted
+    channel.channelPolicy(knownEncrypted = knownEncrypted).allowsForwarding
 
 internal fun forwardDestination(channel: Row, encrypted: Set<String>, userId: String, isAdmin: Boolean): Boolean =
-    forwardChannelAvailable(channel, channel.text("id") in encrypted) && !channel.present("archive_at") &&
-        channel.allowsPosting(userId, isAdmin)
+    channel.channelPolicy(userId, isAdmin, channel.text("id") in encrypted).run {
+        allowsForwarding && !archived && allowsPosting
+    }
 
 internal fun Session.forwardDestination(channel: Row, encrypted: Set<String>) =
     forwardDestination(channel, encrypted, config.userId, canAdminister)

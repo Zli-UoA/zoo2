@@ -13,7 +13,8 @@ data class ChannelPolicy(
 ) {
     val allowsPosting get() = !managersOnly || manager
     val allowsForwarding get() = !deleted && !encrypted
-    fun canPost(member: Boolean) = member && !deleted && !archived && allowsPosting
+    fun canParticipate(member: Boolean) = member && !deleted && !archived
+    fun canPost(member: Boolean) = canParticipate(member) && allowsPosting
 }
 
 /** 既読位置より古い端まで連続して取得できているか。保存済みの範囲だけでは既読を送らない。 */
