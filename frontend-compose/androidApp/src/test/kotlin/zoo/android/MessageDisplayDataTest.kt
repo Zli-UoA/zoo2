@@ -1,5 +1,7 @@
 package zoo.android
 
+import zoo.pageCovers
+
 import kotlin.test.Test
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue

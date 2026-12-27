@@ -114,7 +114,10 @@ interface Platform {
     suspend fun forgetJoinedThread(id: String) {}
     suspend fun writeCache(key: String, value: String)
     suspend fun channelGeneration(id: String): Long = 0
-    suspend fun saveChannel(key: String, value: String, generation: Long) = writeCache(key, value)
+    suspend fun saveChannel(key: String, value: String, generation: Long, deleted: Set<String> = emptySet()): Boolean {
+        writeCache(key, value)
+        return true
+    }
     suspend fun revokeChannels(ids: Set<String>) {}
     suspend fun showChannel(id: String, visible: Boolean) {}
 

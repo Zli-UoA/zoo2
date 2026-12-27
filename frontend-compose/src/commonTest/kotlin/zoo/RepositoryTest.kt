@@ -1738,16 +1738,36 @@ class RepositoryTest {
             assertEquals("edited", updated.rows.last().text("content"))
             assertEquals(latestRows, table.rows.value)
             assertEquals(latestPage, table.pageStates.value)
+            val fromDeletedAnchor = assertIs<MessageHistoryWindow>(table.unreadWindow(
+                "2026-11-01T00:01:40.123456Z", "self",
+                viewport = obj("id" to "m103", "created_at" to "2026-11-01T00:01:43Z"), savedBoundary = "m101",
+            ))
+            assertEquals("m101", fromDeletedAnchor.targetId)
+            assertEquals(listOf("m101", "m102"), fromDeletedAnchor.rows.takeLast(2).map { it.text("id") })
+            assertEquals(7, snapshots.value.size)
             boundaryAvailable = false
             assertEquals(
                 UnreadWindowResult.Unavailable,
                 table.unreadWindow("2026-11-01T00:01:40.123456Z", "self"),
             )
-            assertEquals(3, snapshots.value.size)
+            assertEquals(7, snapshots.value.size)
         } finally {
             table.close()
             http.close()
         }
+    }
+
+    @Test
+    fun repliesFollowingTheTailKeepTheNewestFifty() {
+        val root = obj("id" to "root")
+        val replies = (1..60).map { index ->
+            obj("id" to "r$index", "parent_id" to "root", "created_at" to index.toString().padStart(2, '0'))
+        }
+        val raw = assertNotNull(encodeDisplayReplies(listOf(root) + replies, "root",
+            PageState(loaded = true, oldest = "01" to "r1"), null, followTail = true))
+        val (rows, coverage) = decodeCachedMessagePage(raw)
+        assertEquals(listOf("root") + (60 downTo 11).map { "r$it" }, rows.map { it.text("id") })
+        assertTrue(coverage?.hasOlder == true)
     }
 
     @Test
@@ -1810,6 +1830,15 @@ class RepositoryTest {
             assertEquals((23..126).map { "m" + it.toString().padStart(3, '0') }, expanded.rows.map { it.text("id") })
             assertSame(window, bubble.window.value)
             detach()
+            val focus = assertNotNull(decodeDisplayHistory(expanded.encodeDisplayHistory()))
+            assertEquals(50, focus.rows.size)
+            assertTrue(focus.rows.any { it.text("id") == "m100" })
+            val retained = assertNotNull(decodeDisplayHistory(expanded.encodeDisplayHistory("m075")))
+            assertEquals((50..99).map { "m" + it.toString().padStart(3, '0') }, retained.rows.map { it.text("id") })
+            assertEquals(timestamp to "m050", retained.olderCursor)
+            assertEquals(timestamp to "m099", retained.newerCursor)
+            assertEquals("m100", retained.targetId)
+            assertEquals(PageScope.Replies("root"), retained.scope)
             assertFalse(expanded.hasOlder || expanded.hasNewer)
             assertEquals(latest, table.rows.value)
 
@@ -1825,6 +1854,12 @@ class RepositoryTest {
                 assertEquals(1, clauses.count { "id >= " in it })
             }
             assertTrue("id > " in captured.last().getValue("subset__where"))
+            var confirmedMissing = false
+            val deleted = obj("id" to "m999", "created_at" to timestamp, "parent_id" to "root")
+            assertNull(table.openMessageHistory(deleted, onMissingAnchor = { confirmedMissing = true }))
+            assertTrue(confirmedMissing)
+            assertEquals(expanded, table.messageHistory.value)
+
         } finally {
             table.close()
             http.close()
@@ -2553,6 +2588,77 @@ class RepositoryTest {
             assertEquals(1, maximumReplacementLiveCalls)
         } finally {
             app.close()
+        }
+    }
+
+    @Test
+    fun replyLookupCanPublishATombstoneBeforeTheRefetchedRepliesPage() = runTest {
+        val invalidate = CompletableDeferred<Unit>()
+        val mainRequested = CompletableDeferred<Unit>()
+        val replacementMain = CompletableDeferred<Unit>()
+        val deleted = CompletableDeferred<Unit>()
+        val reply = message(2).replace("\"parent_id\":null", "\"parent_id\":\"m001\"")
+        val tombstone = reply.replace("\"parent_id\":", "\"deleted_at\":\"2026-11-01T00:00:03Z\",\"parent_id\":")
+        val ready = """{"headers":{"control":"up-to-date"}}"""
+        var handle = "old"
+        var offset = 1
+        val http = HttpClient(MockEngine) {
+            engine {
+                dispatcher = StandardTestDispatcher(testScheduler)
+                addHandler { request ->
+                    val params = request.url.parameters
+                    val headers = protocolHeaders(handle, "${++offset}_0", "c$offset")
+                    when {
+                        params["subset__where"]?.startsWith("parent_id IS NULL") == true -> {
+                            if (handle == "new") {
+                                mainRequested.complete(Unit)
+                                replacementMain.await()
+                            }
+                            respond(snapshot(listOf(message(1))), headers = headers)
+                        }
+                        params["subset__where"]?.startsWith("id =") == true -> {
+                            deleted.await()
+                            respond(snapshot(listOf(tombstone)), headers = headers)
+                        }
+                        params["subset__where"]?.startsWith("parent_id =") == true -> {
+                            if (handle == "new") awaitCancellation()
+                            respond(snapshot(listOf(reply)), headers = headers)
+                        }
+                        params["live"] == "true" || params["live_sse"] == "true" -> {
+                            if (handle == "new") awaitCancellation()
+                            invalidate.await()
+                            handle = "new"
+                            respond("[]", HttpStatusCode.Conflict, headersOf("electric-handle", "new"))
+                        }
+                        else -> respond("[$ready]", headers = headers)
+                    }
+                }
+            }
+        }
+        val table = SyncedTable("messages", config, FakePlatform(), http, backgroundScope,
+            mapOf("channel_id" to "channel-a"), options, onDemand = true)
+        try {
+            runCurrent()
+            val replies = PageScope.Replies("m001")
+            assertTrue(table.loadOlder(replies))
+            assertTrue(table.rows.value.any { it.text("id") == "m002" })
+            invalidate.complete(Unit)
+            withTimeout(1_000) { mainRequested.await() }
+            assertFalse(table.pageStates.value[replies]?.loaded == true)
+            // Queue the lookup behind Main and ahead of the refetch's Replies request.
+            val lookup = async { table.lookupMessage("m002") }
+            runCurrent()
+            replacementMain.complete(Unit)
+            runCurrent()
+            assertTrue(table.pageStates.value[PageScope.Main]?.loaded == true)
+            deleted.complete(Unit)
+            assertTrue(withTimeout(1_000) { lookup.await() }.getOrThrow())
+            runCurrent()
+            assertTrue(table.rows.value.any { it.text("id") == "m002" && it.present("deleted_at") })
+            assertFalse(table.pageStates.value[replies]?.loaded == true)
+        } finally {
+            table.close()
+            http.close()
         }
     }
 

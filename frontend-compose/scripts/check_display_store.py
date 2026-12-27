@@ -164,6 +164,56 @@ def trace_cases(db, path):
     return counts
 
 
+def conversation_cases(db, path):
+    source = SOURCE.parents[5] / "build" / "display-conversation.sql"
+    if not source.exists():
+        raise SystemExit("Run :androidApp:testDebugUnitTest --tests '*DisplayDatabaseTest' --rerun first")
+    setup, save, read, position, missing, main_setup, main_rollover, return_live, delete_setup, delete_message, _ = [
+        section.strip().splitlines()
+        for section in re.split(r"^-- (?:save|read|position|missing|main-setup|main-rollover|return-to-live|remove-other-message|delete-message|end)$", source.read_text(), flags=re.M)
+    ]
+    db.execute("UPDATE kv_meta SET value=0 WHERE key='bytes'")
+    replay(db, setup)
+    db.commit()
+    counts = []
+    for name, statements, max_visits in (
+        ("conversation save", save, 45),
+        ("conversation read", read, 20),
+        ("viewport update", position, 12),
+        ("missing conversation", missing, 8),
+        ("main rollover", main_rollover, 100),
+        ("return to live", return_live, 100),
+        ("delete message", delete_message, 100),
+    ):
+        if name == "main rollover":
+            replay(db, main_setup)
+            db.commit()
+        ticks = []
+        db.execute("BEGIN IMMEDIATE")
+        db.set_progress_handler(lambda: ticks.append(1), 1)
+        replay(db, statements)
+        db.set_progress_handler(None, 0)
+        db.rollback()
+        scans = scan_counts(path, statements)
+        assert scans[1] <= max_visits, (name, scans, max_visits)
+        print(name, "SQL", len(statements), "VM", len(ticks), "loops / visits", scans)
+        if name == "viewport update":
+            selects = [sql for sql in statements if sql.startswith("SELECT 1 FROM window_members")]
+            assert len(selects) == 1
+            plan = db.execute("EXPLAIN QUERY PLAN " + selects[0]).fetchall()
+            assert "SEARCH" in plan[0][3] and "reverse_members" in plan[0][3], plan
+            print(plan[0][3])
+        counts.extend([len(statements), len(ticks), *scans])
+        for concurrency in (1, 8):
+            timing(path, concurrency, statements)
+        if name in ("conversation save", "main rollover", "return to live"):
+            replay(db, statements)
+            if name == "return to live":
+                replay(db, delete_setup)
+            db.commit()
+    return counts
+
+
 def timing(path, clients, statements=None):
     barrier = threading.Barrier(clients)
     def runner(_):
@@ -209,7 +259,7 @@ if __name__ == "__main__":
             db = sqlite3.connect(path)
             db.execute("PRAGMA foreign_keys=ON")
             fixture(db, size)
-            counts = measure(db) + trace_cases(db, path)
+            counts = measure(db) + trace_cases(db, path) + conversation_cases(db, path)
             if previous:
                 assert all(y <= x * 1.1 + 5 for x, y in zip(previous, counts))
             previous = counts

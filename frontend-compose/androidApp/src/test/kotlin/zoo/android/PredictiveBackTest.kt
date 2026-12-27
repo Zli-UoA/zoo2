@@ -58,6 +58,8 @@ import zoo.Session
 import zoo.Platform
 import zoo.shapeCacheKey
 import zoo.text
+import zoo.present
+
 import io.ktor.http.encodedPath
 import zoo.android.phone.AndroidPhoneHost
 import zoo.android.ui.*
@@ -679,6 +681,115 @@ class PredictiveBackTest {
         ui.onNodeWithText("SIP").assertIsDisplayed()
         ui.runOnIdle { showingSettings = false }
         assertEquals(top, resultTop())
+    }
+
+    @Test fun parentLinkShowsCachedRepliesUntilTheLivePageIsConfirmed() {
+        var online by mutableStateOf(false)
+        var page by mutableStateOf(zoo.PageState())
+        var deleted by mutableStateOf(false)
+        val root = zoo.obj("id" to "root", "created_at" to "01")
+        val cachedReply = zoo.obj("id" to "cached", "parent_id" to "root", "created_at" to "02")
+        val liveReply = zoo.obj("id" to "live", "parent_id" to "root", "created_at" to "03")
+        val keptReply = zoo.obj("id" to "kept", "parent_id" to "root", "created_at" to "04")
+        fun deletedMarker(row: Row): Row = kotlinx.serialization.json.JsonObject(
+            row + ("deleted_at" to kotlinx.serialization.json.JsonPrimitive("03")))
+        val slot = ConversationSlot.Replies("root")
+        val cached = listOf(root, cachedReply, keptReply)
+        val saved = SavedConversation("", zoo.ConversationViewport("cached", 23, false), slot, 1L)
+        activity.setContent {
+            val rows = when {
+                page.loaded -> listOf(deletedMarker(root), liveReply)
+                deleted -> listOf(deletedMarker(root), deletedMarker(cachedReply))
+                else -> emptyList()
+            }
+            val focus = "root".takeUnless { deleted }
+            val resume = resumeConversation(null, slot, "visit", ConversationRestore(saved, cached),
+                cached, rows, page, online, visible = true, enabled = false,
+                onDeleted = { _, _ -> error("The parent link must not try to restore the saved reply") },
+                showCachedBodyBeforeSync = showCachedRepliesForParentLink("root", "root", "root", focus, rows))
+            val display = conversationRows(rows, cached, "root", false, resume.window, null, null,
+                resume.showCachedRows, false, focus, online, page.loaded, false)
+            val visibleRoot = display.displayedOrder.firstOrNull { it.text("id") == "root" }
+            val deletedRoot = display.displayed.any { it.text("id") == "root" && it.present("deleted_at") }
+            if (visibleRoot != null || deletedRoot) {
+                val replies = display.displayedOrder.filter { it.text("parent_id") == "root" }.map {
+                    TimelineItem(it.text("id"), "Alice", it.text("id"), "12:00")
+                }
+                val parent = TimelineItem("root", "Alice", if (deletedRoot) "削除された親" else "元の親本文", "12:00")
+                AndroidScreens(AndroidScreen.Thread("Room", parent, replies, InputState(),
+                    focusMessage = focus, focusRequest = focus?.let { "message=root&thread=root" }),
+                    dark = false, foreground = true, dispatch = {}) { _, _ -> }
+            }
+        }
+        ui.onNodeWithText("元の親本文").assertIsDisplayed()
+        ui.onNodeWithTag("timeline-entry-cached").assertIsDisplayed()
+        ui.runOnIdle { online = true; page = zoo.PageState(loading = true) }
+        ui.onNodeWithTag("timeline-entry-cached").assertIsDisplayed()
+        ui.runOnIdle { deleted = true }
+        fun assertCachedRepliesUnderDeletedParent() {
+            ui.onNodeWithText("削除された親").assertIsDisplayed()
+            ui.onNodeWithText("元の親本文").assertDoesNotExist()
+            ui.onNodeWithTag("timeline-entry-kept").assertIsDisplayed()
+            ui.onNodeWithTag("timeline-entry-cached").assertDoesNotExist()
+        }
+        assertCachedRepliesUnderDeletedParent()
+        ui.runOnIdle { page = zoo.PageState() } // The reply request failed.
+        assertCachedRepliesUnderDeletedParent()
+        ui.runOnIdle { page = zoo.PageState(loaded = true) }
+        ui.onNodeWithText("削除された親").assertIsDisplayed()
+        ui.onNodeWithTag("timeline-entry-live").assertIsDisplayed()
+        ui.onNodeWithTag("timeline-entry-kept").assertDoesNotExist()
+        ui.onNodeWithTag("timeline-entry-cached").assertDoesNotExist()
+        ui.runOnIdle { online = false; page = zoo.PageState(); deleted = false }
+        ui.onNodeWithTag("timeline-entry-kept").assertDoesNotExist()
+    }
+
+    @Test fun synchronizedHistoryKeepsThePositionReadInTheCachedList() {
+        val entries = (1..40).map { TimelineItem("e$it", "Alice", "message $it", "12:00") }
+        val rows = entries.map { zoo.obj("id" to it.id) }
+        val saved = zoo.ConversationViewport("e15", 0, false)
+        var synchronized by mutableStateOf(false)
+        var cachedPosition: zoo.ConversationViewport? = null
+        var restoredPosition: zoo.ConversationViewport? = null
+        activity.setContent {
+            val initial = restoreCachedViewport(saved, cachedPosition, rows.takeIf { synchronized })
+            val screen = AndroidScreen.Conversation("team", "Team", "", entries, InputState(),
+                historicalWindow = synchronized, hideComposer = false, initialViewport = initial,
+                onViewport = { if (synchronized) restoredPosition = it else cachedPosition = it })
+            AndroidScreens(screen, dark = false, foreground = true, dispatch = {}) { _, _ -> }
+        }
+        ui.onNodeWithText("message 15").assertIsDisplayed()
+        ui.onNodeWithTag("conversation-timeline").performScrollToNode(hasText("message 31"))
+        val position = ui.runOnIdle {
+            assertNotNull(cachedPosition).also { assertNotEquals(saved.messageId, it.messageId) }
+        }
+        ui.runOnIdle { synchronized = true }
+        ui.runOnIdle {
+            assertEquals(position.copy(followTail = false), restoredPosition)
+        }
+        assertEquals(saved, restoreCachedViewport(saved, position, rows.take(20)))
+    }
+
+    @Test fun sendingFromTheSavedFallbackShowsTheConfirmedMessageInLiveHistory() {
+        var showSavedBase by mutableStateOf(true)
+        var sent by mutableStateOf<String?>(null)
+        var confirmed by mutableStateOf(false)
+        val cached = TimelineItem("old", "Alice", "保存した履歴", "12:00")
+        val latest = TimelineItem("latest", "Alice", "最新の会話", "12:01")
+        val posted = TimelineItem("sent", "本人", "確認済みの投稿", "12:02")
+        activity.setContent {
+            ReturnToLiveAfterHistorySend(null, null, null, false, showSavedBase, sent) {
+                showSavedBase = false
+            }
+            val messages = if (showSavedBase) listOf(cached) else listOf(latest) + listOfNotNull(posted.takeIf { confirmed })
+            AndroidScreens(AndroidScreen.Conversation("team", "Team", "", messages, InputState(lastSend = sent)),
+                dark = false, foreground = true, dispatch = {}) { _, _ -> }
+        }
+        ui.onNodeWithText("保存した履歴").assertIsDisplayed()
+        ui.runOnIdle { sent = "send-1" }
+        ui.onNodeWithText("最新の会話").assertIsDisplayed()
+        ui.runOnIdle { confirmed = true }
+        ui.onNodeWithText("確認済みの投稿").assertIsDisplayed()
     }
 
     @Test fun settingsDetailReturnsToSettingsWithoutPoppingTheTab() {

@@ -2,6 +2,10 @@ package zoo.android
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertIs
+import kotlin.test.assertNull
+import kotlinx.coroutines.runBlocking
+import zoo.android.ui.AndroidScreen
 import kotlin.test.assertTrue
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -83,8 +87,41 @@ class AndroidChannelCacheTest {
             ]}""",
         )
         val channel = zoo.obj("id" to "dm", "is_dm" to true, "channel_name" to "dm:peer:viewer")
-        val conversation = AndroidChannelCache(context, account).conversation(channel, "はる", emptyMap(), "ja", context.localeText("ja"))
+        val conversation = AndroidChannelCache(context, account).conversation(channel, "はる", emptyMap(), "ja", translate = context.localeText("ja"))
         assertTrue(conversation.entries.isEmpty())
+    }
+
+    @Test
+    fun startupParentLinkUsesCachedRepliesWithoutRestoringTheirAnchor() = runBlocking {
+        val context = RuntimeEnvironment.getApplication()
+        val account = ShareAccount("https://parent-link.test", "me")
+        val store = DisplayCache(context, account)
+        val config = zoo.Config(account.server, "/api/shapes", account.userId, false)
+        val channel = zoo.obj("id" to "room", "channel_name" to "Room", "is_private" to false,
+            "is_dm" to false, "encrypted" to false)
+        store.write(shapeCacheKey(config, "channels"), "[$channel]")
+        val epoch = checkNotNull(store.db.transaction { generation("room") })
+        val root = """{"id":"root","channel_id":"room","content":"親投稿"}"""
+        val reply = """{"id":"reply","channel_id":"room","parent_id":"root","content":"保存した返信"}"""
+        val position = zoo.ConversationViewport("reply", 23, false)
+        assertTrue(store.writeConversation("room", ConversationSlot.Replies("root"), epoch,
+            """{"rows":[$root,$reply]}""", position))
+        assertTrue(store.writeConversation("room", ConversationSlot.Focus("root"), epoch,
+            """{"rows":[$root],"history":{"anchor":["01","root"],"target":"root","keys":["root"],"unread":[]}}""", null))
+
+        val cache = AndroidChannelCache(context, account)
+        val linked = assertIs<AndroidScreen.Thread>(cache.openConversation(channel, "Room", emptyMap(), "ja",
+            "root", "root", "root", this) { it })
+        assertEquals("root", linked.focusMessage)
+        assertNull(linked.initialViewport)
+        assertNull(linked.onViewport)
+        assertEquals(listOf("保存した返信"), linked.replies.map { it.body })
+
+        val ordinary = assertIs<AndroidScreen.Thread>(cache.openConversation(channel, "Room", emptyMap(), "ja",
+            "root", "root", null, this) { it })
+        assertEquals(position, ordinary.initialViewport)
+        store.revoke(setOf("room"))
+        assertNull(cache.openConversation(channel, "Room", emptyMap(), "ja", "root", "root", "root", this) { it })
     }
 
     @Test

@@ -70,7 +70,8 @@ internal class NavigationHistory(initialPath: String = "/home", val conversation
     )
 
     private fun changePath(path: String) {
-        if (current.path.substringBefore('?') != path.substringBefore('?')) thread = linkedThread(path)
+        val targetThread = linkedThread(path)
+        if (targetThread != null || current.path.substringBefore('?') != path.substringBefore('?')) thread = targetThread
     }
 
     // 復元した履歴では revision が再び 0 から始まる。保存済みの会話位置と照合するときは履歴も区別する。

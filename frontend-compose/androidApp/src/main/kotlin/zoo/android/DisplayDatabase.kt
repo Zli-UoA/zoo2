@@ -5,6 +5,7 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import java.io.File
 import java.util.UUID
+import zoo.ConversationViewport
 
 internal const val DISPLAY_BUDGET = 64L * 1024 * 1024
 
@@ -34,6 +35,8 @@ internal class DisplayDatabase private constructor(
     }
 
     val viewing = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    // Accessed within transaction(), which serializes viewers that share an account.
+    val scopedViewers = mutableMapOf<String, Int>()
     private val login = UUID.randomUUID().toString()
     private val pending = File("$file.purge")
     @Volatile private var closed = false
@@ -173,7 +176,7 @@ internal class DisplayDatabase private constructor(
         }
 
         fun delete(id: String) {
-            mark(id)
+            if (!id.startsWith("conversation:")) mark(id)
             val size = scalar("SELECT bytes FROM windows WHERE id=?", id)?.toLong() ?: return
             execute("DELETE FROM windows WHERE id=?", arrayOf<Any?>(id))
             increment("bytes", -size)
@@ -185,6 +188,37 @@ internal class DisplayDatabase private constructor(
 
         fun pin(id: String, visible: Boolean) {
             execute("UPDATE windows SET protected=? WHERE id=? AND protected<>1", arrayOf<Any?>(if (visible) 2 else 0, id))
+        }
+
+        fun viewport(id: String): ConversationViewport? =
+            query("SELECT anchor_id, anchor_px, follow_tail FROM windows WHERE id=?", arrayOf(id)).use { cursor ->
+                if (!cursor.moveToFirst()) return@use null
+                val anchor = cursor.getString(0)
+                val follow = cursor.getInt(2) == 1
+                if (anchor == null && !follow) null else ConversationViewport(anchor, cursor.getInt(1), follow)
+            }
+
+        private fun update(sql: String, args: Array<out Any?>): Int {
+            trace?.invoke(sql, args)
+            return db.compileStatement(sql).use { statement ->
+                args.forEachIndexed { index, value ->
+                    android.database.DatabaseUtils.bindObjectToProgram(statement, index + 1,
+                        if (value is Boolean) if (value) 1 else 0 else value)
+                }
+                statement.executeUpdateDelete()
+            }
+        }
+
+        // Null means no write, false means the missing anchor was cleared.
+        fun saveViewport(id: String, position: ConversationViewport, clearMissing: Boolean = false): Boolean? {
+            val found = position.followTail || position.messageId?.let {
+                scalar("SELECT 1 FROM window_members WHERE entity_id=? AND window_id=?", it, id) != null
+            } == true
+            if (!found && !clearMissing) return null
+            val updated = update("UPDATE windows SET anchor_id=?, anchor_px=?, follow_tail=? WHERE id=?",
+                arrayOf<Any?>(position.messageId.takeIf { found }, if (found) position.offset else 0,
+                    found && position.followTail, id)) > 0
+            return if (updated) found else null
         }
 
         fun read(id: String): String? {
