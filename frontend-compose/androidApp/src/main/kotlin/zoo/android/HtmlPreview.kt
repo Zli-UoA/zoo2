@@ -16,7 +16,7 @@ private class HtmlDisplay(val source: String, val encoded: String)
 @Composable
 internal fun HtmlPreview(
     session: Session, attachments: AndroidPlatform.Attachments, source: DocumentSource,
-    type: String, dark: Boolean, active: Boolean, dismiss: () -> Unit,
+    type: String, dark: Boolean, active: Boolean, allowed: () -> Boolean, dismiss: () -> Unit,
 ) {
     var original by remember(session, source) { mutableStateOf<ByteArray?>(null) }
     val pageScroll = remember(source) { android.graphics.Point() }
@@ -37,10 +37,12 @@ internal fun HtmlPreview(
         }
     }) { action ->
         if (action == PreviewAction.Dismiss) dismiss()
+        if (action == PreviewAction.RetryDecryption) (source as? DocumentSource.Decrypting)?.retry?.invoke()
         if (action == PreviewAction.Save || action == PreviewAction.Share) {
             val bytes = original ?: return@rememberDocumentPreview
             session.run("html-export:$action:${System.identityHashCode(source)}") {
                 try {
+                    if (!allowed()) return@run
                     if (action == PreviewAction.Share) attachments.shareFile(bytes, source.name, "text/html")
                     else attachments.saveToDownloads(bytes, source.name, "text/html")
                 } catch (cancelled: CancellationException) { throw cancelled }
@@ -55,7 +57,7 @@ internal fun HtmlPreview(
     val retryFetch = (source as? DocumentSource.Decrypting)?.retry
     HtmlViewer(source.name, dark, page?.source, frame.failed || retryFetch != null, original != null,
         { dispatch(PreviewAction.Dismiss) }, { dispatch(PreviewAction.Share) }, { dispatch(PreviewAction.Save) },
-        retry = retryFetch ?: { dispatch(PreviewAction.Retry) }, active = active) {
+        retry = { dispatch(if (retryFetch != null) PreviewAction.RetryDecryption else PreviewAction.Retry) }, active = active) {
         if (page != null) key(attempt) { HtmlPage(page.encoded, pageScroll) { dispatch(PreviewAction.RenderFailed) } }
     }
 }

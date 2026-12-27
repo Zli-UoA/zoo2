@@ -14,7 +14,7 @@ import kotlinx.coroutines.ensureActive
 import zoo.mvi.ScreenStore
 import zoo.mvi.Store
 
-internal enum class PreviewAction { Retry, RenderFailed, Save, Share, OpenOriginal, Dismiss }
+internal enum class PreviewAction { Retry, RetryDecryption, RenderFailed, Save, Share, OpenOriginal, Dismiss }
 internal data class PreviewIntent(val attempt: Long, val action: PreviewAction)
 internal data class PreviewFrame<T>(
     val visible: Boolean = false, val attempt: Long = 0, val content: T? = null, val failed: Boolean = false,

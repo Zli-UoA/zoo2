@@ -201,8 +201,12 @@ internal fun DocumentPreview(
     openExternally: ((DocumentSource.Signed) -> Unit)? = null,
     dismiss: () -> Unit,
 ) {
+    val attachmentId = (source as? DocumentSource.Signed)?.attachmentId
+    val version = remember(session, source) { attachmentId?.let(session.attachmentLinks::accessVersion) }
+    fun allowed() = attachmentId == null || (!session.attachmentLinks.isDenied(attachmentId) &&
+        session.attachmentLinks.accessVersion(attachmentId) == version)
     source.htmlType?.let { type ->
-        HtmlPreview(session, attachments, source, type, dark, active, dismiss)
+        HtmlPreview(session, attachments, source, type, dark, active, ::allowed, dismiss)
         return
     }
     val context = LocalContext.current
@@ -248,21 +252,23 @@ internal fun DocumentPreview(
             return null
         }
     }
+    val saveKey = "pdf-save:${System.identityHashCode(source)}"
+    val shareKey = "pdf-share:${System.identityHashCode(source)}"
     val save = {
         val fetched = file
         // 画面を閉じても写し終えるまでファイルを残すよう、押した時点で持ち主に加わる（閉じたあとなら取り直す）。
         val held = fetched?.takeIf { source is DocumentSource.Signed && it.retain() }
         when (source) {
             // 表示のために取得したファイルがあれば、それを保存先へ写す（取り直さない）。まだ無いときだけ署名付き URL から保存する。
-            is DocumentSource.Signed -> if (held != null) session.run {
-                try { attachments.saveToDownloads(held.file, source.name, "application/pdf") }
+            is DocumentSource.Signed -> if (held != null) session.run(saveKey) {
+                try { if (allowed()) attachments.saveToDownloads(held.file, source.name, "application/pdf") }
                 catch (cancelled: CancellationException) { throw cancelled }
                 catch (_: Exception) { session.toast = session.t("attachments.downloadError") }
                 finally { withContext(NonCancellable + Dispatchers.IO) { held.release() } }
             } else session.attachmentLinks.download(
-                zoo.obj("id" to source.attachmentId, "file_name" to source.name), save = attachments::downloadAttachment,
+                zoo.obj("id" to source.attachmentId, "file_name" to source.name), save = { url, name -> if (allowed()) attachments.downloadAttachment(url, name) },
             )
-            is DocumentSource.Decrypted -> session.run {
+            is DocumentSource.Decrypted -> session.run(saveKey) {
                 try { attachments.saveToDownloads(source.bytes, source.name, "application/pdf") }
                 catch (cancelled: CancellationException) { throw cancelled }
                 catch (_: Exception) { session.toast = session.t("attachments.downloadError") }
@@ -277,15 +283,15 @@ internal fun DocumentPreview(
     val downloaded = file
     val share: () -> Unit = {
         val held = downloaded?.takeIf { it.retain() }
-        session.run {
+        session.run(shareKey) {
             try {
                 when {
-                    held != null -> try { attachments.shareFile(held.file, source.name, "application/pdf") } finally { withContext(NonCancellable + Dispatchers.IO) { held.release() } }
+                    held != null -> try { if (allowed()) attachments.shareFile(held.file, source.name, "application/pdf") } finally { withContext(NonCancellable + Dispatchers.IO) { held.release() } }
                     source is DocumentSource.Decrypted -> attachments.shareFile(source.bytes, source.name, "application/pdf")
                     source is DocumentSource.Signed -> {
                         val fetched = downloadPdf(session.attachmentLinks.get(source.attachmentId),
                             withContext(Dispatchers.IO) { DocumentPreviewFiles.directory(context.cacheDir) })
-                        try { attachments.shareFile(fetched, source.name, "application/pdf") } finally { withContext(NonCancellable + Dispatchers.IO) { fetched.delete() } }
+                        try { if (allowed()) attachments.shareFile(fetched, source.name, "application/pdf") } finally { withContext(NonCancellable + Dispatchers.IO) { fetched.delete() } }
                     }
                 }
             } catch (cancelled: CancellationException) { throw cancelled }
@@ -296,8 +302,8 @@ internal fun DocumentPreview(
         release = { pages -> previewCleanup { pages.close() } }) { action ->
         when (action) {
             PreviewAction.Dismiss -> dismiss()
-            PreviewAction.Save -> save()
-            PreviewAction.Share -> share()
+            PreviewAction.Save -> if (allowed() && saveKey !in session.pending) save()
+            PreviewAction.Share -> if (allowed() && shareKey !in session.pending) share()
             else -> Unit
         }
     }
