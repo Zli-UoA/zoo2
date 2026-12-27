@@ -27,6 +27,8 @@ internal data class FeedVisit(
     }
 }
 
+internal data class ProfileImage(val url: String, val online: Boolean)
+
 internal data class FeedState(
     val visit: FeedVisit, val visible: Boolean, val online: Boolean, val focused: Boolean,
     val rows: FeedRows?, val avatar: String?, val follow: FollowState?, val notices: PostNotices?,
@@ -34,7 +36,9 @@ internal data class FeedState(
 ) {
     private val composer get() = (editor as? FeedEditor.Compose)?.channels
 
-    fun requests() = if (visible && online && visit.page == FeedPage.Profile) setOfNotNull(avatar) else emptySet()
+    // Android の画像取得はオフライン時に端末の控えだけを使う。再接続時に未取得の画像を再試行する。
+    fun requests() = if (visible && visit.page == FeedPage.Profile && avatar != null)
+        setOf(ProfileImage(avatar, online)) else emptySet()
 
     private fun currentRows(state: ConnectedScreenState) = rows?.takeIf {
         it.source === when (visit.page) {

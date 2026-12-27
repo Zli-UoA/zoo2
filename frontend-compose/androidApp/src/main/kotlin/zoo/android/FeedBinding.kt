@@ -234,8 +234,8 @@ internal fun rememberFeedBinding(
         val input = feedEditor(visit, session, state, env.online, parent, channels, mentions)
         val frame = FeedState(visit, visible, env.online, focused, rows, avatarUrl, state.followState, notices,
             input, appearance.readOnly)
-        val store = rememberScreenStore<FeedState, FeedIntent, String>(
-            visit, frame, FeedState::requests, { url ->
+        val store = rememberScreenStore<FeedState, FeedIntent, ProfileImage>(
+            visit, frame, FeedState::requests, { (url) ->
                 if (avatar == null) {
                     val bitmap = try { session.imageBitmap(url) }
                     catch (cancelled: CancellationException) { throw cancelled }
