@@ -31,6 +31,7 @@ private class PhoneDraft(val line: SipLine) {
     var password by mutableStateOf("")
     var number by mutableStateOf(line.number)
     val members = line.members.toMutableStateList()
+    val selected by derivedStateOf { members.toSet() }
     val phones = line.phones.toMutableStateList()
 
     fun submission() = SipSubmission(SipLine(line.id, line.shared, name, number, line.path, domain, username,
@@ -126,7 +127,7 @@ internal fun SipRoute(app: Session, controller: PhoneController, users: List<Row
                         Text(app.t("sip.membersHelp"), color = colors.secondary)
                         val available = state.directory.members
                         for ((id, label) in available) {
-                            SipToggle(label, id in editor.members, editable, colors) {
+                            SipToggle(label, id in editor.selected, editable, colors) {
                                 if (it) editor.members.add(id) else editor.members.remove(id)
                             }
                         }

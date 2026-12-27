@@ -42,6 +42,20 @@ class SipStoreTest {
         store.close()
     }
 
+    @Test fun deletingAnotherLineKeepsTheUnsubmittedDraft() = runTest {
+        val rows = flowOf(sipDirectory(listOf(shared), emptyList(), true))
+        val store = SipStore(backgroundScope, true, frame, { rows }, {}) { _, done -> done() }
+        store.display(frame)
+        runCurrent()
+        store.dispatch(store.command(SipIntent.Edit(null)))
+        val draft = assertNotNull(store.state.value.editor)
+        store.dispatch(store.command(SipIntent.Delete("shared")))
+        store.dispatch(store.command(SipIntent.Confirm("shared")))
+        assertNull(store.state.value.deleting)
+        assertSame(draft, store.state.value.editor)
+        store.close()
+    }
+
     @Test fun personalScreenCanConnectButCannotEditSharedLinesOrReplayDialOnResume() = runTest {
         val active = frame.copy(registration = SipRegistration("shared", "ready"))
         val intents = mutableListOf<SipIntent>()

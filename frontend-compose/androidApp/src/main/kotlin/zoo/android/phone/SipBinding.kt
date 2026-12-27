@@ -97,7 +97,8 @@ internal fun rememberSipBinding(
     }
     DisposableEffect(store) { onDispose { store.close() } }
     SideEffect { store.display(input) }
-    val state by key(store) { store.state.collectAsState() }
+    val published by key(store) { store.state.collectAsState() }
+    val state = published.display(input)
     val visit = state.visit
     val operation = state.operation
     return SipBinding(state) { intent ->

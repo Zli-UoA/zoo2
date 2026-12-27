@@ -50,6 +50,13 @@ internal data class SipState(
     val canDial get() = !shared && frame.visible && frame.online && frame.registration.status == "ready" &&
         !frame.busy && !frame.inCall && directory.line(frame.registration.lineId)?.connect == true
     fun manages(line: SipLine?) = line != null && line.shared == shared && line.manage
+
+    // The first rendered buttons belong to the visit that SideEffect will activate after composition.
+    fun display(next: SipFrame): SipState = when {
+        frame == next -> this
+        frame.visible == next.visible && frame.online == next.online -> copy(frame = next)
+        else -> copy(frame = next, visit = visit + 1, refresh = refresh + 1, ready = false)
+    }
 }
 
 internal sealed interface SipIntent {
@@ -72,7 +79,7 @@ private sealed interface SipEvent {
     data class Display(val frame: SipFrame) : SipEvent
     data class Directory(val visit: Long, val directory: SipDirectory) : SipEvent
     data class Loaded(val refresh: Long) : SipEvent
-    data class Written(val operation: Long) : SipEvent
+    data class Written(val operation: Long, val deleted: String?) : SipEvent
     data class Command(val value: SipCommand) : SipEvent
 }
 
@@ -86,10 +93,8 @@ private fun reduceSip(state: SipState, event: SipEvent): Transition<SipState, Si
     fun perform(action: SipIntent) = Transition(state, SipEffect.Perform(state.operation, action))
     when (event) {
         is SipEvent.Display -> {
-            val changed = state.frame.visible != event.frame.visible || state.frame.online != event.frame.online
-            if (!changed) return Transition(state.copy(frame = event.frame))
-            val next = state.copy(frame = event.frame, visit = state.visit + 1, refresh = state.refresh + 1, ready = false)
-            return Transition(next, SipEffect.Read(next, observe = true))
+            val next = state.display(event.frame)
+            return Transition(next, if (next.visit == state.visit) null else SipEffect.Read(next, observe = true))
         }
         is SipEvent.Directory -> {
             if (state.visit != event.visit || !state.frame.visible) return ignore()
@@ -103,7 +108,8 @@ private fun reduceSip(state: SipState, event: SipEvent): Transition<SipState, Si
         is SipEvent.Loaded -> return if (state.refresh == event.refresh && state.frame.visible)
             Transition(state.copy(ready = true)) else ignore()
         is SipEvent.Written -> return if (state.operation == event.operation)
-            Transition(state.copy(editor = null, deleting = null, operation = state.operation + 1)) else ignore()
+            Transition(state.copy(editor = state.editor?.takeIf { event.deleted != null && it.id != event.deleted },
+                deleting = null, operation = state.operation + 1)) else ignore()
         is SipEvent.Command -> if (event.value.visit != state.visit || event.value.operation != state.operation ||
             !state.frame.visible) return ignore()
     }
@@ -168,7 +174,9 @@ internal class SipStore(
                     send(SipEvent.Loaded(next.refresh))
                 }
             }
-            is SipEffect.Perform -> perform(effect.action) { send(SipEvent.Written(effect.operation)) }
+            is SipEffect.Perform -> perform(effect.action) {
+                send(SipEvent.Written(effect.operation, (effect.action as? SipIntent.Confirm)?.id))
+            }
         }
     }
     override val state = machine.state
