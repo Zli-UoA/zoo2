@@ -211,8 +211,11 @@ private fun IntegrationField(field: EntryCardField, colors: AndroidColors, modif
 
 @Composable
 private fun SummalyCard(card: EntryCard, colors: AndroidColors, open: ((String) -> Unit)?) {
-    val url = card.url?.let({ zoo.publicUrlString(it) })
-    val host = url?.let { android.net.Uri.parse(it).host }.orEmpty()
+    val url = remember(card.url) { card.url?.let { zoo.publicUrlString(it) } }
+    val host = remember(url) { url?.let { android.net.Uri.parse(it).host }.orEmpty() }
+    val site = remember(card.caption, host) {
+        listOf(card.caption, host).filter { it.isNotBlank() }.distinctBy { it.lowercase() }.joinToString(" · ")
+    }
     val shape = RoundedCornerShape(12.dp)
     val openArticleLabel = androidLabel("android.post.openArticle", "記事を開く")
     Column(Modifier.fillMaxWidth().clip(shape).background(colors.background).border(1.dp, colors.inputBoundary, shape)
@@ -228,7 +231,7 @@ private fun SummalyCard(card: EntryCard, colors: AndroidColors, open: ((String) 
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                 UiGlyph(UiIcon.External, colors.secondary, 14.dp)
-                Text(listOf(card.caption, host).filter { it.isNotBlank() }.distinctBy { it.lowercase() }.joinToString(" · "),
+                Text(site,
                     color = colors.secondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             Text(card.title.ifBlank { host }, color = if (url != null && open != null) colors.link else colors.foreground,

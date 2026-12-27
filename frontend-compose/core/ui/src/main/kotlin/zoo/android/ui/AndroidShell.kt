@@ -44,7 +44,8 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-internal val LocalHeaderCoverage = staticCompositionLocalOf<(State<Float>) -> Unit> { {} }
+// 画面ごとにヘッダーの通知先が変わっても、退場中の一覧や会話の行まで再構成しない。
+internal val LocalHeaderCoverage = compositionLocalOf<(State<Float>) -> Unit> { {} }
 
 val LocalAndroidTranslation = staticCompositionLocalOf<(String, Array<out Pair<String, String>>) -> String> {
     { key, _ -> key }

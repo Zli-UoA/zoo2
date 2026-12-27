@@ -126,6 +126,48 @@ class Session(
 ) {
     internal val homeTimelines = HomeTimelineCache()
     internal val homeTimelineDiskCache = HomeTimelineDiskCache(repo.platform)
+    private val displayReads = SharedReadRequests<Pair<String, Long>, JsonElement>(scope)
+
+    private suspend fun readDisplay(path: String, revision: Long): JsonElement =
+        displayReads.read(path to revision) { api.request(path) }
+
+    /** Share a GET within the same account and display revision. The caller publishes its typed window. */
+    suspend fun readActivityPub(path: String, displayGeneration: Long): JsonElement {
+        require(path == "/api/home" || path.startsWith("/api/home?") || path.startsWith("/api/home/") ||
+            path.startsWith("/api/activitypub/"))
+        return readDisplay(path, displayGeneration)
+    }
+
+    private val publicProfileWrite = Mutex()
+    private var publicProfileRevision = 0L
+
+    /** 編集画面を開き直したとき、保存前に始めた GET の内容を新しい初期値にしない。 */
+    suspend fun readPublicProfile(): Row {
+        while (true) {
+            val revision = publicProfileWrite.withLock { publicProfileRevision }
+            val profile = readDisplay("/api/activitypub/profile", revision).jsonObject
+            if (publicProfileWrite.withLock { revision == publicProfileRevision }) return profile
+        }
+    }
+
+    suspend fun savePublicProfile(name: String, summary: String): Row = publicProfileWrite.withLock {
+        val saved = api.request("/api/activitypub/profile", "PUT",
+            obj("display_name" to name, "summary" to summary)).jsonObject
+        publicProfileRevision++
+        saved
+    }
+
+    private val pinRevision = MutableStateFlow(0L)
+
+    suspend fun readChannelPins(): JsonElement = readDisplay("/api/channel-pins", pinRevision.value)
+
+    suspend fun setChannelPinned(channelId: String, pinned: Boolean): JsonElement {
+        val response = if (pinned) api.request("/api/channel-pins", "POST", obj("channel_id" to channelId))
+            else api.request("/api/channel-pins/${channelId.encodeURLParameter()}", "DELETE")
+        // 応答に並びがなく取り直すときは、書き込みより前の GET を引き継がない。
+        pinRevision.update { it + 1 }
+        return response
+    }
 
     internal fun clearHomeTimelineDiskCache() {
         scope.launch(start = CoroutineStart.UNDISPATCHED) { homeTimelineDiskCache.clear() }
@@ -154,7 +196,9 @@ class Session(
 
     fun setNavigationCacheLimit(limit: Int) {
         homeTimelines.limit = limit.coerceIn(0, 16)
+        if (repo.navigationCacheLimit == homeTimelines.limit) return
         repo.navigationCacheLimit = limit
+        navigationCacheRevision++
     }
 
     fun cachedHomeDetail(key: String): List<Row> =
@@ -461,15 +505,17 @@ class Session(
         ready: () -> Boolean,
     ) {
         val plans = snapshotFlow {
-            val members = if (env.online && env.visible) memberIds() else emptySet()
+            // 確認の失敗・タイムアウトでも一覧は復元するが、古い未読だけで購読を始めない。
+            val members = if (env.online && env.visible && hasVerifiedReadPositions && repo.navigationCacheLimit > 0)
+                memberIds() else emptySet()
             val active = activeChannel()
             val inMemory = (repo.navigationCacheLimit / 2).coerceAtLeast(1)
             val targets = if (members.isNotEmpty() && ready()) {
                 prefetchTargets(recentConversationIds, channelReadPositions) { id -> id != active && id in members }
             } else emptyList()
             // 既読状態が同じ応答でも、保存から時間が経った控えは取り直せるようにする。
-            channelReadPollRevision to PrefetchPlan(targets, members, active, inMemory)
-        }.map { (_, plan) -> plan }
+            Triple(channelReadPollRevision, navigationCacheRevision, PrefetchPlan(targets, members, active, inMemory))
+        }.map { it.third }
         runPrefetches(plans, needsPrefetch = { repo.canPrefetchChannel(it.channelId, it.unreadSince) }) { id, unreadSince, keepInMemory ->
             repo.prefetchChannel(id, unreadSince, keepInMemory, activeChannel)
         }
@@ -965,6 +1011,8 @@ class Session(
                             channelReadPositionsAvailable = true
                             hasVerifiedReadPositions = true
                             channelReadPollRevision++
+                            // 確認済みの既読位置は、端末への保存を待たず先読みの条件に使う。
+                            channelReadPositionsChecked = true
                             if (changed) persistChannelReadPositions(revision)
                         }
                     }
@@ -1234,6 +1282,7 @@ class Session(
         get() = homeLiveState.value
 
     fun close() {
+        displayReads.close()
         if (translationClient.isInitialized()) translations.close()
         if (homeLiveState.isInitialized()) homeLiveState.value.close()
         notificationReads.close()

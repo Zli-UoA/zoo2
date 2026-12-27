@@ -81,6 +81,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.mutableStateOf
@@ -159,6 +160,7 @@ import kotlin.math.roundToInt
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 enum class EntryOperation { Forward, Edit, Delete, React, Repost, QuoteRenote, Attachment, AttachmentPreview, Link, Media, Quote }
@@ -365,7 +367,7 @@ sealed interface AndroidScreen {
         val retry: (() -> Unit)? = null,
     ) : AndroidScreen
     /** [parent] はレールで選択中にするタブ（投稿を開いた元の画面のタブ）。 */
-    data class PostLoading(val online: Boolean, val failed: Boolean, val parent: TopPage = TopPage.Home) : AndroidScreen
+    data class PostLoading(val online: Boolean, val failed: Boolean, val parent: TopPage = TopPage.Home, val id: String? = null) : AndroidScreen
     /** [parent] はレールで選択中にするタブ（会話の投稿リンクから開いたらチャンネル）。 */
     data class Post(
         val root: TimelineItem, val replies: List<TimelineItem>, val input: InputState,
@@ -571,8 +573,9 @@ private val LocalConversationPreview = staticCompositionLocalOf<ConversationPrev
 private val LocalPreviewPosition = staticCompositionLocalOf<ConversationPosition?> { null }
 private val LocalPreviewHeader = staticCompositionLocalOf<ConversationHeaderPosition?> { null }
 
-internal val LocalPageInteractive = staticCompositionLocalOf { true }
-internal val LocalPageActive = staticCompositionLocalOf { true }
+// 遷移の開始と終了で変わる。入力や既読判定など、状態を読む箇所だけを再構成する。
+internal val LocalPageInteractive = compositionLocalOf { true }
+internal val LocalPageActive = compositionLocalOf { true }
 
 // 退出中も画面は描く。下の画面へのタップの通り抜けと、開始済みの操作の確定を防ぐ。
 private val inactivePage = Modifier.clearAndSetSemantics {}
@@ -587,14 +590,20 @@ private val inactivePage = Modifier.clearAndSetSemantics {}
 class BackGesture {
     val progress = Animatable(0f)
     private var previewRoute: String? = null
-    var releasedProgress by mutableFloatStateOf(0f)
+    private var releasedRoute: String? = null
+    internal var releasedProgress by mutableFloatStateOf(0f)
+
+    fun release() {
+        releasedRoute = previewRoute
+        releasedProgress = progress.value
+    }
 
     internal fun previewing(screen: AndroidScreen?) {
-        previewRoute = screen?.routeKey()
+        previewRoute = screen?.motionRouteKey()
     }
 
     internal fun releaseFor(screen: AndroidScreen) =
-        if (previewRoute == screen.routeKey()) releasedProgress else 0f
+        if (releasedRoute == screen.motionRouteKey()) releasedProgress else 0f
     val active by derivedStateOf { progress.value != 0f }
 }
 
@@ -656,7 +665,7 @@ fun AndroidScreens(
     }
     pageState.SaveableStateProvider("screen-history") {
         var recentRoutes by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
-        val route = screen.pageStateKey()
+        val route = screen.pageStateKey(homeScroll != null)
         LaunchedEffect(pageState, route, historyEntryIds) {
             val updated = recentRoutes.filterNot { it == route } + route
             val retained = updated.filter { key ->
@@ -681,8 +690,11 @@ fun AndroidScreens(
         LocalThemeTopicFolderState provides themeTopicFolderState,
     ) {
         val currentRoute by rememberUpdatedState(screen.routeKey())
+        // 退出中の画面に新しいコールバックを配り直さず、操作時に有効な経路と処理を参照する。
+        val currentDispatch by rememberUpdatedState(dispatch)
+        val currentMotionRoute = screen.motionRouteKey()
         val destination = if (!interaction.reducedMotion && backGesture?.active == true) {
-            backPreview()?.takeIf { it.routeKey() != currentRoute }
+            backPreview()?.takeIf { it.motionRouteKey() != currentMotionRoute }
         } else null
         val previewLayer: @Composable (AndroidScreen, ChatPane?) -> Unit = { preview, detailColors ->
             if (backGesture != null) Box(Modifier.fillMaxSize().then(inactivePage)) {
@@ -692,6 +704,11 @@ fun AndroidScreens(
                         androidx.compose.foundation.ScrollState(searchPosition.scopeScroll.value))
                 }
                 val previewHome = remember(homeScroll) { homeScroll?.let { it.first to it.second.previewCopy() } }
+                val previewHomeHeader = remember(homeHeader, preview) {
+                    homeHeader?.takeIf { preview is AndroidScreen.Home }?.let { header ->
+                        CollapsingHeaderState().apply { height = header.height; visible = header.visible }
+                    }
+                }
                 CompositionLocalProvider(
                     LocalPageInteractive provides false,
                     LocalPageActive provides false,
@@ -702,7 +719,7 @@ fun AndroidScreens(
                     LocalChannelListState provides remember(channelListState) { channelListState.previewCopy() },
                 ) {
                     RenderAndroidScreen(preview, dark, false, {}, language, interaction, { 0f }, { null }, {},
-                        false, previewHome, null, { _, _ -> }, detailColors)
+                        false, previewHome, previewHomeHeader, { _, _ -> }, detailColors)
                 }
                 Box(Modifier.matchParentSize().pointerInput(Unit) { detectTapGestures {} }.drawBehind {
                     drawRect(Color.Black, alpha = BackMotion.previewScrim * (1f - kotlin.math.abs(backGesture.progress.value)))
@@ -715,7 +732,7 @@ fun AndroidScreens(
             val id = visibleScreen.routeKey()
             val active = id == currentRoute
             val acceptInput by rememberUpdatedState(interactive)
-            pageState.SaveableStateProvider(visibleScreen.pageStateKey()) {
+            pageState.SaveableStateProvider(visibleScreen.pageStateKey(homeScroll != null)) {
                 CompositionLocalProvider(
                     LocalPageInteractive provides (active && interactive),
                     LocalPageActive provides active,
@@ -725,7 +742,7 @@ fun AndroidScreens(
                         RenderAndroidScreen(visibleScreen, dark, foreground && active,
                             { action ->
                                 if (id == currentRoute && (acceptInput || action == AndroidUiAction.LoadOlderMessages)) {
-                                    dispatch(action)
+                                    currentDispatch(action)
                                 }
                             },
                             language, interaction, remoteAudioLevel, loadNotificationAvatar, loadNotificationReactions,
@@ -740,13 +757,14 @@ fun AndroidScreens(
         }
         // 読み込み完了や新着で画面データが変わっても、同じ経路の移動は中断しない。
         // 遷移元は離れる直前の内容を保持する。
-        val route = key(pageScreen.motionRouteKey()) { rememberUpdatedState(pageScreen) }
+        val route = key(if (pageScreen is AndroidScreen.Home) pageScreen.pageStateKey(homeScroll != null)
+            else pageScreen.motionRouteKey()) { rememberUpdatedState(pageScreen) }
         val transition = key(railNavigation) { updateTransition(route, label = "Android screen") }
         // 中断時の currentState は開きかけの画面を指すため、直近の遷移完了時の画面を覚えておく。
-        var settledRoute by remember { mutableStateOf(pageScreen.routeKey()) }
+        var settledRoute by remember { mutableStateOf(pageScreen.motionRouteKey()) }
         val settled = !transition.isRunning && transition.currentState == transition.targetState
         if (settled) {
-            SideEffect { settledRoute = pageScreen.routeKey() }
+            SideEffect { settledRoute = pageScreen.motionRouteKey() }
         }
         val direction = if (layoutDirection == androidx.compose.ui.unit.LayoutDirection.Ltr) 1 else -1
         val from = transition.segment.initialState.value
@@ -756,20 +774,21 @@ fun AndroidScreens(
         val returning = chat && from.chatDepth() > to.chatDepth() &&
             (transition.isRunning || transition.currentState != transition.targetState)
         // 指を離した位置と向きは、履歴の更新後もこの遷移が終わるまで保つ。
-        val released = remember(from.routeKey(), to.routeKey()) { backGesture?.releaseFor(to) ?: 0f }
+        val released = remember(from.motionRouteKey(), to.motionRouteKey()) { backGesture?.releaseFor(to) ?: 0f }
         val settingsRelease = released.takeIf { from.isSettingsDetailOf(to) } ?: 0f
         val settingsPreview = destination != null &&
             (pageScreen is AndroidScreen.Settings || pageScreen.isSettingsDetailOf(destination))
         // 設定の子画面が退出中でも、現在の設定画面から戻り先をプレビューできる。
         val preview = destination?.takeIf {
             ((settingsPreview && (settingsRelease != 0f || settled)) ||
-                (settledRoute == currentRoute && !transition.isRunning)) &&
+                (settledRoute == currentMotionRoute && !transition.isRunning)) &&
                 (detailColors == null || it.chatDepth() >= 0)
         }
         // 進捗だけの変化は描画レイヤーで扱う。設定では現在の画面だけを動かす。
         val previewMotion = if (preview == null || backGesture == null) Modifier else Modifier.graphicsLayer {
             translationX = size.width * BackMotion.travelFraction * backGesture.progress.value
         }
+        val postRelease = released.takeIf { from.isHomeDetailOf(to) } ?: 0f
         if (pageScreen.routeKey() == currentRoute) SideEffect {
             backGesture?.previewing(if (detailColors != null && destination?.chatDepth() == -1) destination else preview)
         }
@@ -818,9 +837,11 @@ fun AndroidScreens(
                                 targetContentZIndex = if (target is AndroidScreen.Settings) -2f else -1f
                             } using null
                         }
+                        target.isHomeDetailOf(source) || source.isHomeDetailOf(target) ->
+                            homeDetailTransition(opening, direction, postRelease)
                         released != 0f -> EnterTransition.None togetherWith ExitTransition.None
                         // 遷移の途中で戻ると、元の画面が下に残っている。手前の画面だけを消す。
-                        settledRoute == target.routeKey() && source.routeKey() != settledRoute ->
+                        settledRoute == target.motionRouteKey() && source.motionRouteKey() != settledRoute ->
                             EnterTransition.None togetherWith fadeOut(tween(90))
                         opening || closing -> detailTransition(opening, layoutDirection)
                         else -> EnterTransition.None togetherWith ExitTransition.None
@@ -837,7 +858,12 @@ fun AndroidScreens(
                 val settingsOffset = remember(this.transition.targetState == EnterExitState.PostExit) {
                     settingsRelease.takeIf { page.routeKey() == from.routeKey() } ?: 0f
                 }
-                val motion = if (settingsOffset != 0f) {
+                val postOffset = remember(this.transition.targetState == EnterExitState.PostExit) {
+                    postRelease.takeIf { page.routeKey() == from.routeKey() } ?: 0f
+                }
+                val motion = if (postOffset != 0f) Modifier.graphicsLayer {
+                    translationX = size.width * BackMotion.travelFraction * postOffset
+                } else if (settingsOffset != 0f) {
                     // slideOutHorizontally は、指を離した位置から残りの距離だけ動かす。
                     Modifier.graphicsLayer { translationX = size.width * BackMotion.travelFraction * settingsOffset }
                 } else if (settingsPreview && state == route) previewMotion else if (!chat) Modifier else {
@@ -868,7 +894,7 @@ fun AndroidScreens(
                     drawContent()
                     drawRect(Color.Black, alpha = settingsScrim.value)
                 }
-                Box(motion.then(scrim)) { key(page.routeKey()) { render(page, !(returning && page is AndroidScreen.Conversation)) } }
+                Box(motion.then(scrim)) { key(page.pageStateKey(homeScroll != null)) { render(page, !(returning && page is AndroidScreen.Conversation)) } }
             }
         }
       }
@@ -919,10 +945,14 @@ private fun AndroidScreen.isDetailOf(parent: AndroidScreen): Boolean = when (thi
         (parent is AndroidScreen.SettingsDetail && parent.settingsId == "account")
     is AndroidScreen.SettingsDetail -> parent is AndroidScreen.Settings || parent is AndroidScreen.ChannelSettings ||
         (parent is AndroidScreen.SettingsDetail && parent.settingsId != null && settingsParent(settingsId) == parent.settingsId)
-    is AndroidScreen.Post -> parent is AndroidScreen.Home || parent is AndroidScreen.Conversation || parent is AndroidScreen.Profile
+    is AndroidScreen.Post, is AndroidScreen.PostLoading -> parent is AndroidScreen.Home || parent is AndroidScreen.Conversation || parent is AndroidScreen.Profile
     is AndroidScreen.NewPost, is AndroidScreen.Profile -> parent is AndroidScreen.Home
     else -> false
 }
+
+private fun AndroidScreen.isHomeDetailOf(parent: AndroidScreen) =
+    parent is AndroidScreen.Home && (this is AndroidScreen.NewPost || this is AndroidScreen.Post ||
+        this is AndroidScreen.PostLoading || this is AndroidScreen.Profile)
 
 private fun AndroidScreen.routeKey(): String = when (this) {
     is AndroidScreen.Home -> "home:$timeline"
@@ -930,6 +960,7 @@ private fun AndroidScreen.routeKey(): String = when (this) {
     is AndroidScreen.OpeningConversation -> key
     is AndroidScreen.Thread -> "thread:${root.id}"
     is AndroidScreen.Post -> "post:${root.id}"
+    is AndroidScreen.PostLoading -> id?.let { "post:$it" } ?: "post-loading"
     is AndroidScreen.Profile -> if (postsPending && posts.isEmpty()) "profile-loading:$id" else "profile:$id"
     is AndroidScreen.ChannelSettings -> if (notificationsOnly) "channel-notifications:$id" else "channel-settings:$id"
     is AndroidScreen.SettingsDetail -> "settings-detail:${settingsId ?: title}"
@@ -940,13 +971,13 @@ private fun AndroidScreen.routeKey(): String = when (this) {
 private const val THREAD_VISIT_STATE_PREFIX = "thread-visit:"
 
 // 同じ親を開いた別の履歴項目には、リンク処理やスクロール位置を引き継がない。
-private fun AndroidScreen.pageStateKey(): String =
+private fun AndroidScreen.pageStateKey(externalHomeViewport: Boolean): String =
     if (this is AndroidScreen.Thread && visitId.isNotEmpty()) "$THREAD_VISIT_STATE_PREFIX$visitId:${root.id}"
-    else routeKey()
+    else if (this is AndroidScreen.Home && externalHomeViewport) "home" else routeKey()
 
-// 投稿へのリンクでは、読み込み後に履歴の表示範囲が変わる。同じ会話を表示する移動は続ける。
+// 通常・未読・リンク先の履歴で保存位置が変わっても、同じ会話として移動を続ける。
 private fun AndroidScreen.motionRouteKey() =
-    if (this is AndroidScreen.Conversation && !hideComposer) "channel:$id" else routeKey()
+    if (this is AndroidScreen.Conversation) "channel:$id" else routeKey()
 
 @Composable
 private fun RenderAndroidScreen(
@@ -995,7 +1026,7 @@ private fun RenderAndroidScreen(
         when (screen) {
             is AndroidScreen.Home -> HomePage(if (foreground) screen else screen.copy(noticeReads = null, onCachedMediaDrawn = null), colors, dispatch,
                 scroll = homeScroll?.takeIf { it.first == screen.timeline }?.second ?: rememberLazyListState(),
-                headerState = homeHeader, foreground = foreground)
+                headerState = homeHeader, foreground = foreground, reducedMotion = interaction.reducedMotion)
             is AndroidScreen.Channels -> ChannelPage(screen, colors, dispatch, reducedMotion = interaction.reducedMotion)
             is AndroidScreen.Notifications -> NotificationPage(screen.items, foreground, colors,
                 nextCursor = screen.nextCursor, loadAvatar = loadNotificationAvatar, loadReactions = loadNotificationReactions,
@@ -1145,6 +1176,19 @@ private fun AnimatedContentTransitionScope<*>.detailTransition(
     return (fadeIn(tween(160)) + slide) togetherWith ExitTransition.KeepUntilTransitionsFinished
 }
 
+private fun AnimatedContentTransitionScope<*>.homeDetailTransition(opening: Boolean, direction: Int, release: Float): androidx.compose.animation.ContentTransform =
+    if (opening) {
+        (slideInHorizontally(tween(BackMotion.openMillis, easing = EaseInOutSine)) { it * direction }
+            togetherWith ExitTransition.KeepUntilTransitionsFinished) using null
+    } else {
+        // 戻り先を固定し、手前の画面だけを指を離した位置から画面端まで送る。
+        val travel = if (release == 0f) direction.toFloat() else kotlin.math.sign(release) - release * BackMotion.travelFraction
+        val slide = slideOutHorizontally(tween(BackMotion.closeMillis, easing = LinearOutSlowInEasing)) {
+            (it * travel).roundToInt()
+        }
+        (EnterTransition.None togetherWith slide).apply { targetContentZIndex = -1f } using null
+    }
+
 private data class ChatPane(val colors: AndroidColors, val split: Boolean, val rail: Boolean)
 
 private fun AndroidScreen.opensConversationFrom(parent: AndroidScreen) =
@@ -1277,6 +1321,27 @@ fun LoginRequiredPage(colors: AndroidColors, actions: @Composable () -> Unit) {
     }
 }
 
+private val homeTimelineLabels = listOf("home" to "ホーム", "local" to "ローカル", "social" to "ソーシャル")
+private val homeTimelineIds = homeTimelineLabels.map { it.first }
+
+@Composable
+private fun rememberFeedOffset(timeline: String?, reducedMotion: Boolean): State<Float> {
+    var previous by remember { mutableStateOf(timeline) }
+    val direction = if (androidx.compose.ui.platform.LocalLayoutDirection.current == LayoutDirection.Ltr) 1 else -1
+    val offset = remember(timeline, reducedMotion) {
+        val from = homeTimelineIds.indexOf(previous)
+        val to = homeTimelineIds.indexOf(timeline)
+        // キャッシュ済みの一覧は直ちに描画し、取得や位置の復元をアニメーションに依存させない。
+        Animatable(if (!reducedMotion && from >= 0 && to >= 0 && from != to)
+            direction * (to - from).compareTo(0) * BackMotion.feedTravelFraction else 0f)
+    }
+    SideEffect { previous = timeline }
+    LaunchedEffect(offset) {
+        if (offset.value != 0f) offset.animateTo(0f, tween(SelectionTrackDesign.motionMillis, easing = LinearOutSlowInEasing))
+    }
+    return offset.asState()
+}
+
 @Composable
 fun HomePage(
     screen: AndroidScreen.Home,
@@ -1286,7 +1351,12 @@ fun HomePage(
     scroll: LazyListState = rememberLazyListState(),
     headerState: CollapsingHeaderState? = null,
     foreground: Boolean = true,
+    reducedMotion: Boolean = false,
 ) {
+    val selectTimeline: (String) -> Unit = { id ->
+        if (id != screen.timeline) dispatch(AndroidUiAction.SelectTimeline(id))
+    }
+    val feedOffset = rememberFeedOffset(screen.timeline, reducedMotion)
     var newNotesAnchor by remember(scroll, screen.timeline) { mutableStateOf<Pair<Any, Int>?>(null) }
     var previousPostKeys by remember(scroll, screen.timeline) { mutableStateOf<Set<String>>(emptySet()) }
     val canScrollToNewNotes by rememberUpdatedState(screen.newNoteCount > 0 && !screen.loadingNewNotes)
@@ -1338,30 +1408,37 @@ fun HomePage(
     }) { headerHeight, headerVisible ->
         val density = LocalDensity.current
         val visibleHeaderHeight = if (headerVisible) headerHeight else 0.dp
+        // ボタンはフィードを切り替えても同じ位置に残る。再計測前も覆われた行を既読にしない。
         var newNotesHeight by remember { mutableStateOf(0.dp) }
         Box(Modifier.fillMaxSize().nestedScroll(newerScroll).drawWithContent {
             drawContent()
             screen.onCachedMediaDrawn?.let { onDrawn -> drawScope.launch { onDrawn() } }
         }) {
-            Timeline(
-                screen.posts, colors, Modifier.fillMaxSize(), dispatch, posts = true, showReplyContext = true,
-                noticeReads = screen.noticeReads,
-                noticeTopInset = if (screen.newNoteCount > 0) newNotesHeight else 0.dp,
-                topContentPadding = headerHeight,
-                headerOverlayHeight = visibleHeaderHeight,
-                homeForeground = foreground,
-                onVisibleHomePosts = screen.onVisiblePosts,
-                loadOlder = if (screen.loadOlder) { { dispatch(AndroidUiAction.LoadOlderPosts) } } else null,
-                scroll = if (screen.posts.isEmpty()) rememberLazyListState() else scroll,
-                header = if (!hasListHeader) null else ({
-                    Column {
-                        sessionActions?.invoke()
-                        if (showError) {
-                            TimelineLoadError(colors) { dispatch(AndroidUiAction.RetryTimeline) }
-                        }
-                    }
-                }),
-            )
+            val feedSwipe = screen.timeline?.let { Modifier.swipeSelection(homeTimelineIds, it, selectTimeline) } ?: Modifier
+            Box(Modifier.fillMaxSize().clipToBounds().then(feedSwipe).testTag("home-timeline")) {
+                key(screen.timeline) {
+                    Timeline(
+                        screen.posts, colors, Modifier.fillMaxSize().graphicsLayer { translationX = size.width * feedOffset.value }, dispatch,
+                        posts = true, showReplyContext = true,
+                        noticeReads = screen.noticeReads,
+                        noticeTopInset = if (screen.newNoteCount > 0) newNotesHeight else 0.dp,
+                        topContentPadding = headerHeight,
+                        headerOverlayHeight = visibleHeaderHeight,
+                        homeForeground = foreground,
+                        onVisibleHomePosts = screen.onVisiblePosts,
+                        loadOlder = if (screen.loadOlder) { { dispatch(AndroidUiAction.LoadOlderPosts) } } else null,
+                        scroll = if (screen.posts.isEmpty()) rememberLazyListState() else scroll,
+                        header = if (!hasListHeader) null else ({
+                            Column {
+                                sessionActions?.invoke()
+                                if (showError) {
+                                    TimelineLoadError(colors) { dispatch(AndroidUiAction.RetryTimeline) }
+                                }
+                            }
+                        }),
+                    )
+                }
+            }
             if (screen.newNoteCount > 0) {
                 if (screen.loadingNewNotes) {
                     LoadingBar(colors.accent, Modifier.align(Alignment.TopCenter).padding(top = visibleHeaderHeight))
@@ -1521,7 +1598,8 @@ fun ColumnScope.ThreadPage(
         Text("# ${screen.channelName}", Modifier.weight(1f, fill = false),
             color = colors.secondary, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
-    TimelineWithInput(listOf(screen.root) + screen.replies, screen.input, colors, dispatch,
+    val entries = remember(screen.root, screen.replies) { listOf(screen.root) + screen.replies }
+    TimelineWithInput(entries, screen.input, colors, dispatch,
         focusMessage = screen.focusMessage,
         focusRequest = screen.focusRequest,
         threadParentId = screen.root.id,
@@ -2012,6 +2090,38 @@ private fun ChannelThreadRow(
 
 private const val ConversationEndKey = "conversation:end"
 
+/** The first layout already has a scroll request from composition. Confirm it without measuring twice. */
+private class TimelinePlacement(private val scroll: LazyListState) {
+    private data class Request(val index: Int, val offset: Int, val previousLayout: LazyListLayoutInfo)
+
+    private var pending: Request? = null
+
+    fun clear() {
+        pending = null
+    }
+
+    fun request(index: Int, offset: Int = 0) {
+        if (pending?.let { it.index == index && it.offset == offset } == true) return
+        pending = Request(index, offset, scroll.layoutInfo)
+        scroll.requestScrollToItem(index, offset)
+    }
+
+    suspend fun complete(index: Int, offset: Int = 0, requireVisible: Boolean = false) {
+        val request = pending
+        if (request != null && request.index == index && request.offset == offset) {
+            snapshotFlow {
+                val layout = scroll.layoutInfo
+                layout !== request.previousLayout && layout.totalItemsCount > 0 &&
+                    (!requireVisible || layout.visibleItemsInfo.any { it.index == index })
+            }.first { it }
+            if (pending === request) clear()
+        } else {
+            clear()
+            scroll.scrollToItem(index, offset)
+        }
+    }
+}
+
 /**
  * 末尾の目印 (高さ 0) だけが表示範囲の下に残っているか。目印の直前の行が下端に揃うと、目印は表示範囲に
  * 入らず `canScrollForward` が真のまま残る。そこで末尾へのスクロールを要求すると同じ位置に戻り、
@@ -2129,6 +2239,7 @@ fun ColumnScope.TimelineWithInput(
 ) {
     val previewPosition = LocalPreviewPosition.current
     val scroll = rememberLazyListState()
+    val placement = remember(scroll) { TimelinePlacement(scroll) }
     val scrollScope = rememberCoroutineScope()
     val endIndex = if (allowThreads) entries.size else entries.lastIndex
     var latestButtonHeight by remember {
@@ -2190,7 +2301,11 @@ fun ColumnScope.TimelineWithInput(
     val restoredOffset = remember {
         previewPosition?.offset ?: savedViewport?.offset ?: scroll.firstVisibleItemScrollOffset
     }
-    var followEnd by rememberSaveable { mutableStateOf(false) }
+    // 保存した末尾を表示中は、既読位置の確定前でもカードや画像の高さの変化に追従する。
+    // 未読への移動は確定時に行うため、ここでは positioned や consumedVisit を進めない。
+    var followEnd by rememberSaveable {
+        mutableStateOf(savedViewport?.followTail == true && !historicalWindow && unreadPositionPending && showPendingHistory)
+    }
     val preview = LocalConversationPreview.current
     if (preview != null && conversationRoute != null) {
         DisposableEffect(preview, conversationRoute, scroll) {
@@ -2222,7 +2337,7 @@ fun ColumnScope.TimelineWithInput(
     val restoredIndex = if (restorePending && !followEnd && (!focusPending || savedViewport == null)) {
         entries.indexOfFirst { it.entryKey == restoredAnchor || it.id == restoredAnchor }
     } else -1
-    val unreadIndex = entries.indexOfFirst { it.unreadDivider != null }
+    val unreadIndex = remember(entries) { entries.indexOfFirst { it.unreadDivider != null } }
     val unreadKey = entries.getOrNull(unreadIndex)?.entryKey
     // 下端の行から最新までの件数は、描画中の行の位置と項目数だけで求める（一覧を走査しない）。
     // 項目は [見出し] + メッセージ + [末尾の目印 (allowThreads)] の順で、見出しは下の件数に関係しない。
@@ -2236,16 +2351,19 @@ fun ColumnScope.TimelineWithInput(
     }
     var viewport by remember { mutableStateOf<Pair<Float, Float>?>(null) }
     var unreadBounds by remember(unreadKey) { mutableStateOf<Pair<Float, Float>?>(null) }
-    val visibleUnreadRow = scroll.layoutInfo.visibleItemsInfo.any { it.key == unreadKey }
     val headerHeightPx = with(density) { headerOverlayHeight.toPx() }
     val focusOffset = if (historicalWindow && !focusEnd) {
         initialViewport?.takeIf { it.messageId == focusMessage }?.offset ?: -headerHeightPx.roundToInt()
     } else 0
-    val unreadDividerVisible = visibleUnreadRow && viewport?.let { (top, bottom) ->
-        unreadBounds?.let { (dividerTop, dividerBottom) ->
-            dividerTop >= top + headerHeightPx && dividerBottom <= bottom
+    val unreadDividerVisible by remember(scroll, unreadKey, headerHeightPx) {
+        derivedStateOf {
+            unreadKey != null && viewport?.let { (top, bottom) ->
+                unreadBounds?.let { (dividerTop, dividerBottom) ->
+                    dividerTop >= top + headerHeightPx && dividerBottom <= bottom
+                }
+            } == true && scroll.layoutInfo.visibleItemsInfo.any { it.key == unreadKey }
         }
-    } == true
+    }
     var seenUnreadKey by rememberSaveable { mutableStateOf<String?>(null) }
     LaunchedEffect(unreadKey, unreadDividerVisible, unreadPositionPending) {
         if (unreadDividerVisible && !unreadPositionPending) seenUnreadKey = unreadKey
@@ -2269,21 +2387,22 @@ fun ColumnScope.TimelineWithInput(
     SideEffect {
         if (waitingForPosition) {
             firstLayoutRequested = false
+            placement.clear()
         } else if (entries.isNotEmpty()) {
             // Prime the list before it is measured or exposed at a different position.
             // The effect below completes the request before enabling read reporting.
             when {
                 !firstLayoutRequested && savedViewport != null && restoredIndex >= 0 ->
-                    scroll.requestScrollToItem(restoredIndex, restoredOffset)
-                focusPending && focusedIndex >= 0 ->
-                    scroll.requestScrollToItem(focusedIndex, requestedFocusOffset)
+                    placement.request(restoredIndex, restoredOffset)
+                !firstLayoutRequested && focusPending && focusedIndex >= 0 ->
+                    placement.request(focusedIndex, requestedFocusOffset)
                 !firstLayoutRequested && shouldPositionUnread ->
-                    scroll.requestScrollToItem(unreadIndex, -with(density) { headerOverlayHeight.roundToPx() })
+                    placement.request(unreadIndex, -with(density) { headerOverlayHeight.roundToPx() })
                 !firstLayoutRequested && restoredIndex >= 0 ->
                     scroll.requestScrollToItem(restoredIndex, restoredOffset)
                 !firstLayoutRequested && (savedViewport?.followTail == true ||
                     allowThreads && (!positioned || followEnd || restorePending)) ->
-                    scroll.requestScrollToItem(endIndex)
+                    placement.request(endIndex)
             }
             firstLayoutRequested = true
         }
@@ -2303,6 +2422,7 @@ fun ColumnScope.TimelineWithInput(
         if (!headerMeasured || entries.isEmpty()) return@LaunchedEffect
         when {
             active && input.lastSend != null && input.lastSend != followedSend -> {
+                placement.clear()
                 followedSend = input.lastSend
                 if (focusRequest != null || threadParentId == null) openedTarget = focusRequest
                 restorePending = false
@@ -2315,7 +2435,7 @@ fun ColumnScope.TimelineWithInput(
                 return@LaunchedEffect
             }
             savedViewport != null && restoredIndex >= 0 -> {
-                scroll.scrollToItem(restoredIndex, restoredOffset)
+                placement.complete(restoredIndex, restoredOffset)
                 restorePending = false
                 openedTarget = focusRequest
                 consumedVisit = visitId
@@ -2326,7 +2446,8 @@ fun ColumnScope.TimelineWithInput(
                 followEnd = false
                 // Complete the layout before the read observer can see this request as handled.
                 automaticLinkPosition = threadParentId != null && focusRequest != null
-                scroll.scrollToItem(focusedIndex, requestedFocusOffset)
+                placement.request(focusedIndex, requestedFocusOffset)
+                placement.complete(focusedIndex, requestedFocusOffset, requireVisible = !focusEnd)
                 if (focusEnd) {
                     followEnd = !historicalWindow
                     consumedVisit = visitId
@@ -2339,7 +2460,7 @@ fun ColumnScope.TimelineWithInput(
             shouldPositionUnread -> {
                 restorePending = false
                 followEnd = false
-                scroll.scrollToItem(unreadIndex, -with(density) { headerOverlayHeight.roundToPx() })
+                placement.complete(unreadIndex, -with(density) { headerOverlayHeight.roundToPx() })
                 consumedVisit = visitId
                 followEnd = !historicalWindow && scroll.reachedEnd(allowThreads)
                 positioned = true
@@ -2362,7 +2483,7 @@ fun ColumnScope.TimelineWithInput(
             }
             focusMessage == null && (allowThreads || savedViewport?.followTail == true) &&
                 !positioned && (!unreadPositionPending || savedViewport?.followTail == false) -> {
-                scroll.scrollToItem(endIndex)
+                placement.complete(endIndex)
                 if (!allowUnreadReposition || savedViewport?.followTail == false) consumedVisit = visitId
                 followEnd = !historicalWindow
                 positioned = true
@@ -2431,6 +2552,7 @@ fun ColumnScope.TimelineWithInput(
     val currentVisit by rememberUpdatedState(visitId)
     val cancelPendingJump by rememberUpdatedState(cancelUnreadJump)
     val waitingWithCachedHistory by rememberUpdatedState(unreadPositionPending && showPendingHistory)
+    val requestedFocus by rememberUpdatedState(focusRequest)
     FollowHistoryDuringIme(scroll, entries, imeInsets, followEnd && liveWindow, focusRequest,
         focusRequest != null && openedTarget != focusRequest)
 
@@ -2440,6 +2562,7 @@ fun ColumnScope.TimelineWithInput(
         var wasScrolling = false
         snapshotFlow { Triple(scroll.isScrollInProgress, scroll.layoutInfo, followEnd && liveWindow) }
             .collect { (scrolling, layout, _) ->
+                if (requestedFocus?.let { it != openedTarget } == true) return@collect
                 if (scrolling) {
                     wasScrolling = true
                     consumedVisit = currentVisit
@@ -2814,6 +2937,8 @@ private fun Timeline(
             }
         }
     }
+    // 会話の既読判定は上の NoticeTimer が担当する。前面に出入りするたびに行を作り直さない。
+    val postNoticeReads = noticeReads.takeIf { showReplyContext }
     WithHeaderBringIntoView(headerOverlayHeight) { inheritedBringIntoView ->
         val viewportModifier = if (homeForeground == null) modifier else modifier.onGloballyPositioned { coordinates ->
             val origin = coordinates.positionInRoot()
@@ -2877,7 +3002,7 @@ private fun Timeline(
                     entry.unreadDivider?.let { ConversationDivider(it, colors, unread = true, labelModifier = unreadDividerModifier) }
                     Column(
                         Modifier.fillMaxWidth().testTag("timeline-entry-${entry.id}")
-                            .then(if (showReplyContext) postNoticeModifier(entry, noticeReads, scroll,
+                            .then(if (showReplyContext) postNoticeModifier(entry, postNoticeReads, scroll,
                                 headerOverlayHeight + noticeTopInset, menuTarget != null, parent, homeViewport) else Modifier)
                             .then(if (replyLabel != null) Modifier.semantics { stateDescription = replyLabel } else Modifier)
                             .then(if (sending || awaitingSync) Modifier.semantics {

@@ -153,7 +153,7 @@ class HomeTimeline(
                             if (attempts < MAX_NEW_NOTE_PAGE_REQUESTS) {
                                 requestedCursor = previous
                                 attempts++
-                                page = app.api.request(path(50, requestedCursor)).rows()
+                                page = app.readActivityPub(path(50, requestedCursor), diskGeneration).rows()
                                 continue
                             }
                         }
@@ -186,7 +186,7 @@ class HomeTimeline(
                     if (attempts >= MAX_NEW_NOTE_PAGE_REQUESTS) return@loadOlderPage
                     requestedCursor = key(merged.last())
                     attempts++
-                    page = app.api.request(path(50, requestedCursor)).rows()
+                    page = app.readActivityPub(path(50, requestedCursor), diskGeneration).rows()
                 }
             } finally {
                 // One compare-and-write for the whole series, including a successfully fetched partial range.
@@ -340,8 +340,8 @@ class HomeTimeline(
                 try {
                     val fetchHead = includeHead || posts.isEmpty() || postId != null || atTop && pendingHead
                     val head = if (!fetchHead) emptyList() else if (postId != null)
-                        app.api.request("/api/home/${postId.encodeURLParameter()}/thread").rows()
-                    else app.api.request(path(50, "")).rows()
+                        app.readActivityPub("/api/home/${postId.encodeURLParameter()}/thread", diskGeneration).rows()
+                    else app.readActivityPub(path(50, ""), diskGeneration).rows()
                     val headIds = head.map(::key).toSet()
                     val complete = fetchHead && postId == null && head.size < 50
                     val check = if (retain && postId == null && !complete) visibleIds.filterNot { it in headIds } else emptyList()
@@ -432,7 +432,7 @@ class HomeTimeline(
                     }
                     if (actorId != null && fetchHead && retain && posts.size > 50 && !hasMore && !olderError) {
                         try {
-                            val next = app.api.request(path(1, key(posts.last()))).rows()
+                            val next = app.readActivityPub(path(1, key(posts.last())), diskGeneration).rows()
                             if (version == generation) hasMore = next.isNotEmpty()
                         } catch (e: CancellationException) {
                             throw e
@@ -547,7 +547,7 @@ class HomeTimeline(
         olderJob = scope.launch {
             try {
                 val diskGeneration = app.platform.activityPubDisplayGeneration()
-                val page = app.api.request(path(50, cursor)).rows()
+                val page = app.readActivityPub(path(50, cursor), diskGeneration).rows()
                 if (version == generation) accept(page, diskGeneration)
             } catch (e: CancellationException) {
                 throw e

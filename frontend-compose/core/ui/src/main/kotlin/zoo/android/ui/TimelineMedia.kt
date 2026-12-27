@@ -18,6 +18,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -28,6 +29,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -105,22 +107,22 @@ internal val LocalHomeRowVisible = compositionLocalOf<Boolean?> { null }
 
 @Composable
 fun rememberTimelineImage(media: TimelineMedia?, revealed: Boolean = true): ImageBitmap? {
-    media?.localImage?.let { return it.takeIf { revealed } }
+    if (media == null) return null
+    media.localImage?.let { return it.takeIf { revealed } }
     val isDenied = LocalAttachmentImageDenied.current
-    val denied = media?.attachmentId?.let(isDenied) == true
+    val denied = media.attachmentId?.let(isDenied) == true
     val cached = LocalCachedTimelineImage.current
     val load = LocalTimelineImage.current
     val loadWithPreview = LocalTimelineImageWithPreview.current
     val retry = LocalTimelineImageRetry.current
     val rowVisible = LocalHomeRowVisible.current != false
     val online = LocalTimelineImageOnline.current
-    val initial = remember(media, cached, denied) { if (denied) null else media?.let(cached) }
+    val initial = remember(media, cached, denied) { if (denied) null else cached(media) }
     val isRevealed = rememberUpdatedState(revealed)
     return key(media, load, loadWithPreview, retry, isDenied) {
         var bitmap by remember { mutableStateOf(initial) }
         var needsAccessReload by remember { mutableStateOf(denied) }
         LaunchedEffect(rowVisible, online) {
-            if (media == null) return@LaunchedEffect
             val attachmentId = media.attachmentId
             val recheckAccess = rowVisible && online && attachmentId?.let(isDenied) == true
             if (recheckAccess) {
@@ -370,14 +372,18 @@ private fun ChannelImageStrip(
         val single = images.size == 1
         val limitWidth = if (single) maxWidth else (maxWidth - 24.dp).coerceAtLeast(maxWidth / 2)
         val limitHeight = if (single) 220.dp else 160.dp
-        val sizes = images.associate { image ->
-            val ratio = image.imageAspectRatio ?: decodedRatios[image.key] ?: image.aspect
-            val height = (limitWidth / ratio).coerceAtMost(limitHeight)
-            val minimum = if (image.sensitive) AndroidControlSize.target + 8.dp else 0.dp
-            image.key to DpSize(
-                (height * ratio).coerceAtLeast(minimum).coerceAtMost(limitWidth),
-                height.coerceAtLeast(minimum),
-            )
+        val sizes by remember(images, decodedRatios, limitWidth, limitHeight) {
+            derivedStateOf(structuralEqualityPolicy()) {
+                images.associate { image ->
+                    val ratio = image.imageAspectRatio ?: decodedRatios[image.key] ?: image.aspect
+                    val height = (limitWidth / ratio).coerceAtMost(limitHeight)
+                    val minimum = if (image.sensitive) AndroidControlSize.target + 8.dp else 0.dp
+                    image.key to DpSize(
+                        (height * ratio).coerceAtLeast(minimum).coerceAtMost(limitWidth),
+                        height.coerceAtLeast(minimum),
+                    )
+                }
+            }
         }
         val tile: @Composable (TimelineMedia) -> Unit = { image ->
             val size = sizes.getValue(image.key)
@@ -385,7 +391,9 @@ private fun ChannelImageStrip(
                 image, colors, Modifier.size(size.width, size.height).clip(RoundedCornerShape(8.dp)),
                 contentScale = ContentScale.Fit, imageAlignment = Alignment.TopStart,
                 onImageRatio = if (image.imageAspectRatio == null && !image.sensitive) {
-                    { decodedRatios[image.key] = it }
+                    { ratio ->
+                        if ((decodedRatios[image.key] ?: image.aspect) != ratio) decodedRatios[image.key] = ratio
+                    }
                 } else null,
                 showSensitiveToggle = showSensitiveToggle,
                 open = open?.let { { it(image) } },
@@ -439,7 +447,8 @@ private fun MediaFrame(
     val loaded = rememberTimelineImage(media.takeUnless { video }, revealed = !hidden)
     val bitmap = loaded.takeUnless { hidden }
     if (bitmap != null && onImageRatio != null) {
-        SideEffect { onImageRatio(bitmap.width.toFloat() / bitmap.height) }
+        val ratio = remember(bitmap) { bitmap.width.toFloat() / bitmap.height }
+        SideEffect { onImageRatio(ratio) }
     }
     val denied = media.attachmentId?.let(LocalAttachmentImageDenied.current) == true
     val placeholder = rememberMediaBlurHash(media.blurhash.takeIf { bitmap == null && !denied })

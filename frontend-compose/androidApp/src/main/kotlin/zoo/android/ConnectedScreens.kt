@@ -59,6 +59,26 @@ internal fun focusMessageId(path: String): String? {
 @Composable
 internal fun <T> StateFlow<T>.collectChannelState(): State<T> = key(this) { collectAsState() }
 
+private class ConversationEntryDisplay(
+    val displayed: List<Row>,
+    val synchronized: List<Row>,
+    val entries: List<TimelineItem>,
+) {
+    private val index by lazy(LazyThreadSafetyMode.NONE) {
+        displayed.indices.associateBy { displayed[it].text("id") }
+    }
+
+    fun unchanged(row: Row): TimelineItem? {
+        val i = index[row.text("id")] ?: return null
+        if (row != displayed[i]) return null
+        return entries[i]
+    }
+}
+
+private class ParentConversationDisplay {
+    var last: ConversationEntryDisplay? = null
+}
+
 @Composable
 private fun conversationTable(
     session: Session, navigation: NavigationHistory, channelId: String?, closeBubble: () -> Unit,
@@ -380,7 +400,6 @@ internal fun ConnectedScreens(
         session.accountProfiles.associateBy { it.text("username") }
     }
     val mentionUsernames = remember(users) { users.map { it.text("user_name") }.toSet() }
-    val posts = state.home.posts.map { state.entry(it, usersById) }
     val encrypted = channel?.let { session.isEncryptedChannel(it.text("id")) } == true
     val notificationLevel = channelId?.let { channelNotificationLevel(notificationSettings, it) }
     val memberCount = if (channel != null && (channelMembers.isNotEmpty() || !membershipsLoading && syncedChannel != null)) {
@@ -398,9 +417,25 @@ internal fun ConnectedScreens(
     var unreadPositioned by remember(session, channelId) { mutableStateOf(false) }
     val currentThread = navigation.thread.takeUnless { channelDenied }
     val baseSlot = currentThread?.let(ConversationSlot::Replies) ?: ConversationSlot.Main
-    val mainRestore = conversationRestore(platform, messageTable, channelId, ConversationSlot.Main, env.visible)
+    val localDay by rememberConversationDay(context)
+    val viewingUnreadWindow = unreadVisit.id != null && navigation.thread == null
+    val canPost = env.online && channel != null && member && !viewingUnreadWindow && !channel.present("archive_at")
+    val restoreMapper = remember(state, messageTable, usersById, encrypted, canPost, state.workspaceEmojiIndex,
+        env.locale, localDay.first) {
+        if (encrypted || messageTable == null) null else {
+            val names = TimelineMediaKind.entries.associateWith { kind ->
+                translatedTimelineMediaName(kind) { session.t(it) }
+            }
+            val mapper = TimelineEntryMapper(session.config.apiBaseUrl, session.config.userId,
+                androidTimestampFormatter("HH:mm", env.locale), androidTimestampFormatter("yyyy/MM/dd", env.locale),
+                state.workspaceEmojiIndex, mediaName = names::getValue)
+            ConversationRowMapper(mapper, usersById, canPost, session.t("sync.user"))
+        }
+    }
+    val mainRestore = conversationRestore(platform, messageTable, channelId, ConversationSlot.Main, env.visible,
+        mapper = restoreMapper)
     val repliesRestore = conversationRestore(platform, messageTable, channelId,
-        baseSlot.takeIf { it is ConversationSlot.Replies }, env.visible)
+        baseSlot.takeIf { it is ConversationSlot.Replies }, env.visible, mapper = restoreMapper)
     val baseRestore = if (currentThread == null) mainRestore else repliesRestore
     val cachedBaseRows = baseRestore?.rows.orEmpty()
     val mainPage = pageStates[PageScope.Main]
@@ -434,6 +469,9 @@ internal fun ConnectedScreens(
         }, env.visible,
         protect = unreadVisit.id != null)
     val savedFocus = focusRestore?.history
+    val awaitingViewport = messageTable != null && env.visible && (baseRestore == null ||
+        (focusSlot != null && focusRestore == null) ||
+        (savedFocus?.scope as? PageScope.Replies)?.rootId?.let { it != currentThread } == true)
     val savedUnread = unreadRestore?.history
     var verifiedLiveFocus by remember(messageTable, focusRequest) { mutableStateOf(false) }
     var unreadCacheRejected by remember(messageTable, unreadSlot) { mutableStateOf(false) }
@@ -455,7 +493,6 @@ internal fun ConnectedScreens(
     LaunchedEffect(focusWindow?.scope) {
         (focusWindow?.scope as? PageScope.Replies)?.rootId?.let { navigation.thread = it }
     }
-    val viewingUnreadWindow = unreadVisit.id != null && navigation.thread == null
     val basePage = pageStates[currentThread?.let(PageScope::Replies) ?: PageScope.Main]
     val canResume = focusMessage == null && focusRequest == null && unreadVisit.id == null
     val focusIsInMain = focusWindow?.scope == PageScope.Main || (focusMessage != null && rows.any {
@@ -488,7 +525,6 @@ internal fun ConnectedScreens(
     } ?: unreadWindow.takeIf { viewingUnreadWindow } ?: resumedHistory
     val historyFromDisk = viewingHistory != null && (viewingHistory === savedFocus || viewingHistory === savedUnread)
     val activeHistoryReader = if (viewingHistory === resumedHistory && resumedHistory != null) resume.reader else reader
-    val canPost = env.online && channel != null && member && !viewingUnreadWindow && !channel.present("archive_at")
 
     // 暗号ストアが変わったら（解錠、鍵の受信、鍵バックアップの取り込み）、表示中の行を復号し直す。
     val encryption = platform.messageEncryption
@@ -498,7 +534,8 @@ internal fun ConnectedScreens(
     val detector = remember(session) { TranslationDetector() }
     fun entry(row: Row, decrypted: DecryptedBody?): TimelineItem {
         val data = if (decrypted != null) JsonObject(row + ("content" to JsonPrimitive(decrypted.body.orEmpty()))) else row
-        val item = state.entry(data, usersById,
+        val prepared = repliesRestore?.prepared?.find(restoreMapper, row) ?: mainRestore?.prepared?.find(restoreMapper, row)
+        val item = prepared?.also { state.rememberEntry(row, it) } ?: state.entry(data, usersById,
             if (decrypted != null) emptyList() else displayAttachments(row),
             displayReactions(row), writable = canPost, allowPreview = !encrypted)
         val allowlist = decrypted?.mentions?.let { zoo.allowedMentionNames(it, usersById) }
@@ -540,15 +577,34 @@ internal fun ConnectedScreens(
         }
     }
     LaunchedEffect(state, rows) { state.forgetSearchPreviews(rows) }
-    val messageEntries = remember(displayedOrder, ordered, usersById, encrypted, channel, canPost, canTranslate,
-        decryptedEntries, session.workspaceEmojis, env.locale) {
-        conversationEntries(displayedOrder, ordered, usersById, session.config.apiBaseUrl) { row ->
-            val decrypted = if (row.present("ciphertext"))
-                decryptedEntries[row] ?: DecryptedBody(notice = "common.loading")
-            else null
-            entry(row, decrypted)
-        }
+    // スレッドを表示している間、同じ購読の親会話の表示用モデルを一つだけ保持する。
+    // 表示権限、復号結果、時刻表示に関係する入力が変わったら作り直す。
+    val parentDisplay = remember(state, messageTable, usersById, encrypted, channel, canPost, canTranslate,
+        decryptedEntries, cryptoChanges, session.workspaceEmojis, env.locale, localDay.first) {
+        ParentConversationDisplay()
     }
+    val showingParent = currentThread == null
+    // 購読側が保存行を先に返しても、位置の復元待ちに同じ本文をメインスレッドで変換しない。
+    val display = remember(parentDisplay, showingParent, displayedOrder, ordered, awaitingViewport) {
+        val previous = parentDisplay.last
+        previous?.takeIf { it.displayed == displayedOrder && it.synchronized == ordered }
+            ?.let { return@remember it }
+        if (awaitingViewport) return@remember null
+        ConversationEntryDisplay(displayedOrder, ordered,
+            conversationEntries(displayedOrder, ordered, usersById, session.config.apiBaseUrl) { row ->
+                previous?.unchanged(row)?.let { return@conversationEntries it }
+                val decrypted = if (row.present("ciphertext"))
+                    decryptedEntries[row] ?: DecryptedBody(notice = "common.loading")
+                else null
+                entry(row, decrypted)
+            })
+    }
+    // 返信が合流した時は親と返信を含む同じ同期範囲を戻り先でも使える。
+    if (display != null && (showingParent || displayedOrder === ordered)) {
+        // ActivityPub 投稿の見た目や返信元の操作状態は、別画面からも更新される。
+        SideEffect { parentDisplay.last = display.takeUnless { it.entries.any { entry -> entry.postHeader != null } } }
+    }
+    val messageEntries = display?.entries.orEmpty()
     val messages by remember(state, messageEntries) {
         derivedStateOf(structuralEqualityPolicy()) { messageEntries.map(state::withOperationStatus) }
     }
@@ -580,10 +636,13 @@ internal fun ConnectedScreens(
         if (threadDetail.text("id") == currentThread) threadDetail.present("thread_archive_at")
         else rowsById[currentThread]?.present("thread_archive_at") == true
     val mainOldest = pageStates[PageScope.Main]?.oldest
-    val conversationEntries = displayedRows.filter { row ->
-        row.text("parent_id").isEmpty() && (viewingHistory != null || showSavedBase || mainOldest == null ||
-            pageCovers(mainOldest, row.text("created_at"), row.text("id")))
-    }.map { it.text("id") }.toSet()
+    val useStoredWindow = viewingHistory != null || showSavedBase
+    val conversationEntries = remember(displayedRows, useStoredWindow, mainOldest) {
+        displayedRows.asSequence().filter { row ->
+            row.text("parent_id").isEmpty() && (useStoredWindow || mainOldest == null ||
+                pageCovers(mainOldest, row.text("created_at"), row.text("id")))
+        }.map { it.text("id") }.toSet()
+    }
     val readPositionsVerified = session.hasVerifiedReadPositions
     val awaitingInitialRead = env.online && (member || membershipsLoading) &&
         !readPositionsVerified && !session.channelReadPositionsChecked
@@ -597,7 +656,9 @@ internal fun ConnectedScreens(
     }
     var visibleReadThrough by remember(session, channelId) { mutableStateOf<String?>(null) }
     val onReadThrough = remember(session, channelId) { { id: String? -> visibleReadThrough = id } }
-    val threadRoot = messages.find { it.id == currentThread }
+    val threadRoot = currentThread?.let { id ->
+        remember(messages, id) { messages.find { it.id == id } }
+    }
     // 参加済み・未参加・未取得を区別する（未取得の間は再Openだけを出さず、送信で参加する可能性も案内する）。
     val threadMembership = threadDetail.text("membership")
     val threadNotJoined = threadMembership in setOf("none", "left")
@@ -615,10 +676,14 @@ internal fun ConnectedScreens(
         else -> session.t("android.thread.archivedNotice")
     }
     val repliesOldest = currentThread?.let { pageStates[PageScope.Replies(it)]?.oldest }
-    val threadReplies = displayedRows.filter { row ->
-        row.text("parent_id") == currentThread && (viewingHistory != null || showSavedBase || repliesOldest == null ||
-            pageCovers(repliesOldest, row.text("created_at"), row.text("id")))
-    }.map { it.text("id") }.toSet()
+    val threadReplies = currentThread?.let { id ->
+        remember(displayedRows, id, useStoredWindow, repliesOldest) {
+            displayedRows.asSequence().filter { row ->
+                row.text("parent_id") == id && (useStoredWindow || repliesOldest == null ||
+                    pageCovers(repliesOldest, row.text("created_at"), row.text("id")))
+            }.map { it.text("id") }.toSet()
+        }
+    }.orEmpty()
     val route = env.path.substringBefore('?')
     ObserveAdminRole(session, state, route, env)
     val emptyGeneration = remember { MutableStateFlow(0) }
@@ -673,15 +738,18 @@ internal fun ConnectedScreens(
             slowInitialHistory = true
         }
     }
-    val memberChannelIds = remember(memberships, session) {
-        memberships.filter { it.text("user_id") == session.config.userId }.map { it.text("channel_id") }.toSet()
-    }
-    val prefetchReady by rememberUpdatedState(channelId to ((channelId == null || mainPageReady) && session.channelReadPositionsChecked))
-    val prefetchMembers by rememberUpdatedState(memberChannelIds)
     LaunchedEffect(session, channelId) { channelId?.let(session::noteConversationVisit) }
-    if (navigation.conversation == null) LaunchedEffect(session) {
-        session.prefetchConversations({ prefetchMembers }, { navigation.channelId }) {
-            navigation.visible && prefetchReady == (navigation.channelId to true)
+    if (navigation.conversation == null && navigation.visible) {
+        // 一覧の復元には保存済みの参加情報を使えるが、先読みは今の接続で確認できた範囲に限る。
+        val confirmed by session.repo.members.connectionRows.collectChannelState()
+        val prefetchMembers by rememberUpdatedState(remember(confirmed, session) {
+            syncedJoinedChannels(confirmed, session.config.userId).orEmpty()
+        })
+        val prefetchReady by rememberUpdatedState(channelId to (channelId == null || mainPageReady))
+        LaunchedEffect(session, navigation) {
+            session.prefetchConversations({ prefetchMembers }, { navigation.channelId }) {
+                prefetchReady == (navigation.channelId to true)
+            }
         }
     }
     val historyFetchFailed = messageSyncFailed || initialMessagePageFailed
@@ -702,7 +770,6 @@ internal fun ConnectedScreens(
     val unreadId = if (viewingUnreadWindow) unreadWindow?.targetId else firstUnreadInWindow.takeUnless {
         unreadHistoryOutsideWindow(visiblePage, visitHistoryPosition)
     }
-    val localDay by rememberConversationDay(context)
     val conversationWindow = remember(messages, conversationEntries, rowsById, encrypted, session) {
         withEncryptionBoundary(messages.filter { it.id in conversationEntries }, rowsById, encrypted, session::t)
     }
@@ -710,7 +777,7 @@ internal fun ConnectedScreens(
         state.withOutgoing(channelId, conversationWindow) else conversationWindow
     val conversationMessages = remember(conversationWithOutgoing, unreadId, env.locale, localDay, session) {
         withConversationDividers(
-            conversationWithOutgoing, unreadId, platform::day, session::dayLabel, session.t("messages.new"),
+            conversationWithOutgoing, unreadId, localDay.first, session::dayLabel, session.t("messages.new"),
         )
     }
     val focusRow = focusMessage?.let { id -> rows.firstOrNull { it.text("id") == id } ?: rowsById[id] }
@@ -790,9 +857,6 @@ internal fun ConnectedScreens(
             saveViewport(position)
         }
     }
-    val awaitingViewport = messageTable != null && env.visible && (baseRestore == null ||
-        (focusSlot != null && focusRestore == null) ||
-        (savedFocus?.scope as? PageScope.Replies)?.rootId?.let { it != currentThread } == true)
     val call = phone.call.takeIf { navigation.conversation == null }
     val callChannelId = call?.target ?: channelId
     val dmPeer = memberships.filter { it.text("channel_id") == callChannelId && it.text("user_id") != session.config.userId }
@@ -906,8 +970,8 @@ internal fun ConnectedScreens(
         }
     }
     // 再試行も同じ効果の中で読む。編集画面を離れたら取得を取り消し、結果を編集欄に書かない。
-    LaunchedEffect(state.overlay, env.online, state.publicProfileAttempt) {
-        if (state.overlay == "public-profile" && env.online && state.publicProfile == null) state.loadPublicProfile()
+    LaunchedEffect(state.overlay, state.feedScreenRevision, env.online, env.visible, state.publicProfileAttempt) {
+        if (state.overlay == "public-profile" && env.online && env.visible && state.publicProfile == null) state.loadPublicProfile()
     }
     LaunchedEffect(state.overlay, env.online) {
         if (state.overlay == "search-engine" && env.online) session.searchPreferences.ensureLoaded()
@@ -1044,11 +1108,17 @@ internal fun ConnectedScreens(
     }
     RecordConversationShortcut(context, session, channelId, channel, member, conversationTitle, encrypted)
     val postReads = rememberPostNoticeReads(session, state, env, route, showFullCall || zapCovering, notifications)
-    fun homeScreen(reads: MessageNoticeReads? = null) = AndroidScreen.Home(state.withOutgoing("/home", posts, newestFirst = true), state.home.timeline, state.home.canLoadOlder,
+    // ホームを表示するか、戻る操作でプレビューするときだけ投稿を表示用に変換する。
+    fun homeScreen(reads: MessageNoticeReads? = null): AndroidScreen.Home {
+        val posts = state.home.posts.map { state.entry(it, usersById) }
+        return AndroidScreen.Home(
+            state.withOutgoing("/home", posts, newestFirst = true), state.home.timeline, state.home.canLoadOlder,
             noticeReads = reads, newNoteCount = state.home.newNoteCount, loadingNewNotes = state.home.loadingNewNotes,
             newNotesError = state.home.newNotesError, loadFailed = state.home.error || state.home.olderError, online = env.online,
             openZap = { zap.open() },
-            onVisiblePosts = homeStartup.onVisiblePosts, onCachedMediaDrawn = homeStartup.onCachedMediaDrawn)
+            onVisiblePosts = homeStartup.onVisiblePosts, onCachedMediaDrawn = homeStartup.onCachedMediaDrawn,
+        )
+    }
     val (syncedJoinedIds, candidates, postCandidates) = rememberComposerMembers(session, channelId, state)
     fun conversationInput() = if (viewingUnreadWindow) InputState() else state.input(channelId.orEmpty(), canPost,
         candidates, sensitiveChannel = channel?.flag("is_nsfw") == true, notices = conversationNotices,
@@ -1210,7 +1280,7 @@ internal fun ConnectedScreens(
             // 投稿の編集は、開いた下の画面のタブ（チャンネルの投稿の詳細からならチャンネル）を選択中にする。
             parent = if (state.editingPost) postParent else TopPage.Channels)
         state.overlay == "post" && state.postDetail.isNotEmpty() -> postScreen(state, usersById, env, postParent, postReads, postCandidates)
-        state.overlay == "post" -> AndroidScreen.PostLoading(env.online, state.postLoadFailed, postParent)
+        state.overlay == "post" -> AndroidScreen.PostLoading(env.online, state.postLoadFailed, postParent, id = state.openedPostId)
         state.overlay in setOf("theme", "language", "navigation-tabs", "notifications", "search-engine", "navigation-cache", "attachment-cache", "call-audio") -> state.settingsDetail(env, notificationOptions)
         searching -> state.searchScreen(usersById, channels, memberships, deniedChannels)
         route == "/home" -> homeScreen(postReads)

@@ -5,26 +5,68 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.withContext
 import zoo.*
+import zoo.android.ui.TimelineItem
+
+/** 同じ表示条件の復元結果を使う。リアクションだけが変わった行は差分を反映する。 */
+internal class PreparedConversation(
+    private val mapper: ConversationRowMapper,
+    private val entries: Map<String, Pair<Row, TimelineItem>>,
+) {
+    fun find(current: ConversationRowMapper?, row: Row): TimelineItem? {
+        if (current !== mapper) return null
+        val saved = entries[row.text("id")] ?: return null
+        if (saved.first == row) return saved.second
+        // 保存済みの本文を表示中に、同期でリアクションだけが更新された場合。
+        val before = saved.first["display_data"] as? Row ?: return null
+        val after = row["display_data"] as? Row ?: return null
+        if (before["reactions"] == after["reactions"] || before - "reactions" != after - "reactions" ||
+            saved.first - "display_data" != row - "display_data") return null
+        return mapper.updateReactions(saved.second, row)
+    }
+}
+
+/** セッションや操作状態を参照せず、SQLite の復号済み JSON から通常のメッセージだけを変換する。 */
+internal class ConversationRowMapper(
+    private val mapper: TimelineEntryMapper,
+    private val users: Map<String, Row>,
+    private val writable: Boolean,
+    private val unknownAuthor: String,
+) {
+    fun updateReactions(item: TimelineItem, row: Row) = mapper.updateReactions(item, displayReactions(row), users)
+
+    fun prepare(rows: List<Row>): PreparedConversation = PreparedConversation(this, buildMap {
+        for (row in rows) {
+            // 暗号文と投稿は現在の鍵、別画面での操作などが必要。
+            if (row.present("ciphertext") || row.present("epoch") || row.present("deleted_at") ||
+                row.present("visibility") || row.nested("post").isNotEmpty()) continue
+            val item = mapper.entry(row, users, displayAttachments(row), displayReactions(row), writable,
+                unknownAuthor = unknownAuthor)
+            put(item.id, row to item)
+        }
+    })
+}
 
 internal data class ConversationRestore(
     val saved: SavedConversation?, val rows: List<Row> = emptyList(), val history: MessageHistoryWindow? = null,
+    val prepared: PreparedConversation? = null,
 )
 
-private suspend fun AndroidPlatform.restoreConversation(channel: String, slot: ConversationSlot): ConversationRestore {
+internal suspend fun AndroidPlatform.restoreConversation(
+    channel: String, slot: ConversationSlot, mapper: ConversationRowMapper? = null,
+): ConversationRestore {
     val saved = readConversation(channel, slot) ?: return ConversationRestore(null)
     return withContext(Dispatchers.Default) {
         if (slot is ConversationSlot.Focus || slot is ConversationSlot.Unread) {
             ConversationRestore(saved, history = decodeDisplayHistory(saved.raw))
         } else {
             val rows = runCatching { decodeCachedMessagePage(saved.raw).first }.getOrDefault(emptyList())
-            ConversationRestore(saved, rows)
+            ConversationRestore(saved, rows, prepared = mapper?.prepare(rows))
         }
     }
 }
@@ -32,23 +74,15 @@ private suspend fun AndroidPlatform.restoreConversation(channel: String, slot: C
 @Composable
 internal fun conversationRestore(
     platform: AndroidPlatform, table: SyncedTable?, channel: String?, slot: ConversationSlot?,
-    visible: Boolean, protect: Boolean = true,
+    visible: Boolean, protect: Boolean = true, mapper: ConversationRowMapper? = null,
 ): ConversationRestore? = key(platform, table, channel, slot) {
     var result by remember { mutableStateOf<ConversationRestore?>(null) }
     LaunchedEffect(visible, protect) {
         if (!visible || channel == null || table == null || slot == null) {
             return@LaunchedEffect
         }
-        if (slot is ConversationSlot.Unread && !protect) {
-            if (result == null) result = platform.restoreConversation(channel, slot)
-            return@LaunchedEffect
-        }
-        withContext(NonCancellable) { platform.showConversation(channel, slot, true) }
-        try {
-            if (result == null) result = platform.restoreConversation(channel, slot)
-            awaitCancellation()
-        } finally {
-            withContext(NonCancellable) { platform.showConversation(channel, slot, false) }
+        platform.observeConversationWindow(channel, slot, protect || slot !is ConversationSlot.Unread) {
+            if (result == null) result = platform.restoreConversation(channel, slot, mapper)
         }
     }
     result

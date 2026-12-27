@@ -183,9 +183,12 @@ internal class AccountReadStore private constructor(
             val context = currentCoroutineContext()
             val request = synchronized(this@AccountReadStore) {
                 observers.add(publish)
-                flight ?: CoroutineScope(context + lifetime).async(start = CoroutineStart.LAZY) {
-                    fetch(api)
-                }.also { flight = it }
+                flight ?: run {
+                    val requestedRevision = revision
+                    CoroutineScope(context + lifetime).async(start = CoroutineStart.LAZY) {
+                        fetch(api, requestedRevision)
+                    }.also { flight = it }
+                }
             }
             return try {
                 request.await()
@@ -200,7 +203,7 @@ internal class AccountReadStore private constructor(
             }
         }
 
-        private suspend fun fetch(api: ZooApi): ReadResult<D>? {
+        private suspend fun fetch(api: ZooApi, requestedRevision: Long): ReadResult<D>? {
             var reusable = resource.policy == CachePolicy.Default
             val display = try {
                 codec.decode(api.request(path, onNoStore = { reusable = false }))
@@ -209,15 +212,21 @@ internal class AccountReadStore private constructor(
             } catch (_: Exception) {
                 return null
             }
-            return publish(display, reusable)
+            return publishIfCurrent(display, reusable, requestedRevision) {}
         }
 
         /** 書き込みの応答も GET と同じ表示・保存と失効の経路を通す。 */
-        suspend fun publish(display: D, reusable: Boolean, transient: (D?) -> Unit = {}): ReadResult<D> {
+        suspend fun publish(display: D, reusable: Boolean, transient: (D?) -> Unit = {}): ReadResult<D> =
+            checkNotNull(publishIfCurrent(display, reusable, null, transient))
+
+        private suspend fun publishIfCurrent(
+            display: D, reusable: Boolean, requestedRevision: Long?, transient: (D?) -> Unit,
+        ): ReadResult<D>? {
             val job = currentCoroutineContext().job
             val accepted = synchronized(this@AccountReadStore) {
                 job.ensureActive()
                 lifetime.ensureActive()
+                if (requestedRevision != null && requestedRevision != revision) return null
                 // no-store でも画面の値が途切れないよう、呼び出し元への引き渡しと共有値の失効を同時に公開する。
                 Snapshot.withMutableSnapshot {
                     transient(display.takeUnless { reusable })

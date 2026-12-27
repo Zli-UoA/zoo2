@@ -4,6 +4,16 @@ import kotlin.test.*
 
 class MfmParserTest {
     @Test
+    fun ordinaryParagraphKeepsMarkupAndBlankLinesWhenSplittingHeadings() {
+        val content = "\r\n**展示**\r\n\r\nhttps://example.test\r"
+        assertEquals(
+            listOf(MessageHeadingBlock("\n**展示**\n\nhttps://example.test\n")),
+            messageHeadingBlocks(content),
+        )
+        assertTrue(messageHeadingBlocks("").isEmpty())
+    }
+
+    @Test
     fun formattingRetainsEmbeddedFunctionsAsChildren() {
         val outer = parseInline("**before $[spin inner] after**").single()
         assertEquals("bold", outer.kind)

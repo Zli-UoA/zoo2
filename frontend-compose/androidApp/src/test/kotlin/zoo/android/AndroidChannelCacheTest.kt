@@ -3,8 +3,12 @@ package zoo.android
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import zoo.android.ui.AndroidScreen
 import kotlin.test.assertTrue
 import org.junit.runner.RunWith
@@ -100,6 +104,7 @@ class AndroidChannelCacheTest {
         val channel = zoo.obj("id" to "room", "channel_name" to "Room", "is_private" to false,
             "is_dm" to false, "encrypted" to false)
         store.write(shapeCacheKey(config, "channels"), "[$channel]")
+        store.write(shapeCacheKey(config, "channel_users"), """[{"user_id":"me","channel_id":"room"}]""")
         val epoch = checkNotNull(store.db.transaction { generation("room") })
         val root = """{"id":"root","channel_id":"room","content":"親投稿"}"""
         val reply = """{"id":"reply","channel_id":"room","parent_id":"root","content":"保存した返信"}"""
@@ -120,6 +125,23 @@ class AndroidChannelCacheTest {
         val ordinary = assertIs<AndroidScreen.Thread>(cache.openConversation(channel, "Room", emptyMap(), "ja",
             "root", "root", null, this) { it })
         assertEquals(position, ordinary.initialViewport)
+        assertNull(cache.openConversation(channel, "Room", emptyMap(), "ja", "root", "missing", "root", this) { it })
+        val startup = StartupChannels(context, account)
+        val navigation = NavigationHistory("/channels")
+        navigation.openChannelThread("room", "root")
+        val visit = navigation.visitId
+        val load = StartupConversationLoad(visit, startup, "ja", this, "room", "root", "reply", "root") { it }
+        val window = assertNotNull(load.forVisit(visit, startup, "ja"))
+        val prepared = assertIs<AndroidScreen.Thread>(withTimeout(5_000) { window.filterNotNull().first() })
+        assertEquals("reply", prepared.focusMessage)
+        assertEquals("保存した返信", prepared.replies.single().body)
+        val otherAccount = StartupChannels(context, account.copy(userId = "other"))
+        assertNull(load.forVisit(visit, otherAccount, "ja"))
+        navigation.back()
+        assertNull(load.forVisit(navigation.visitId, startup, "ja"))
+        navigation.openChannelThread("room", "root")
+        assertNull(load.forVisit(navigation.visitId, startup, "ja"))
+        load.cancel()
         store.revoke(setOf("room"))
         assertNull(cache.openConversation(channel, "Room", emptyMap(), "ja", "root", "root", "root", this) { it })
     }

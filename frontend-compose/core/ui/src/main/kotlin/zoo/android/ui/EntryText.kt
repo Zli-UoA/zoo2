@@ -516,6 +516,7 @@ private data class ChannelLinkState(
 
 @Composable
 private fun rememberEntryEmojiImages(codes: Collection<String>, emoji: Map<String, TimelineMedia>): Map<String, ImageBitmap> {
+    if (codes.isEmpty()) return emptyMap()
     val loader = LocalTimelineImage.current
     val cached = LocalCachedTimelineImage.current
     val kitchenImage = LocalKitchenReactionImage.current
@@ -551,6 +552,11 @@ internal fun DisplayName(
         if (emoji.isEmpty()) emptyList() else
             Regex(emoji.keys.sortedByDescending(String::length).joinToString("|", transform = Regex::escape))
                 .findAll(name).toList()
+    }
+    if (matches.isEmpty()) {
+        Text(name, modifier, color = color, fontSize = fontSize, fontWeight = fontWeight,
+            lineHeight = lineHeight, maxLines = maxLines, overflow = TextOverflow.Ellipsis)
+        return
     }
     val images = rememberEntryEmojiImages(matches.map { it.value }.distinct(), emoji)
     val text = buildAnnotatedString {
@@ -589,6 +595,12 @@ internal fun EntryBody(
             channelLinks?.let { found -> { url: String, _: Boolean -> found[url] } }
         formatEntry(body, emoji.keys, highlight, links, SpanStyle(fontWeight = AndroidWeights.label),
             allowedMentions, mentionProfiles, mentionUsernames, linkColor = mentionColors.link, hashtags = hashtags, channelLink = lookup, remoteHost = remoteHost)
+    }
+    // リンクやインライン画像などの注釈がない本文には、装飾用のレイアウト結果は不要。
+    if (formatted == AnnotatedString(formatted.text)) {
+        Text(formatted.text, color = color, fontSize = fontSize, lineHeight = lineHeight,
+            maxLines = maxLines, overflow = TextOverflow.Ellipsis)
+        return
     }
     val codes = remember(formatted) {
         entryEmojiCodes(formatted)

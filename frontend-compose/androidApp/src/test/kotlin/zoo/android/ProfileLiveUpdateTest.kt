@@ -96,7 +96,8 @@ class ProfileLiveUpdateTest {
                 val screen = profileScreen(session, state, emptyMap(), platform.env, TopPage.Home, null)
                 AndroidScreens(screen, false, true, dispatch = {}, language = "ja") { _, _ -> }
             }
-            ui.waitForIdle()
+            // アカウントと投稿は順に端末から復元する。片方だけで描画が止まることがある。
+            ui.waitUntil(5000) { state.feedDisplayReady }
             ui.onNodeWithText("保存済みの名前").assertIsDisplayed()
             ui.onNodeWithText("保存済みの投稿").assertIsDisplayed()
             assertEquals(0, accounts)

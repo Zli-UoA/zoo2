@@ -24,6 +24,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 import zoo.DecodedImageCache
@@ -63,6 +64,7 @@ internal fun SignInRoute(
     linkedThreadId: String? = null,
     startupPostId: String? = null,
     openStartupPost: (String?) -> Unit = {},
+    startupWindow: StateFlow<AndroidScreen?>? = null,
 ) {
     val startupAccount = startupChannels?.folders?.account
     val cachedChannelPageState = key(startupAccount) { rememberSaveableStateHolder() }
@@ -305,7 +307,8 @@ internal fun SignInRoute(
                         language = language, colors = colors, loadImage = loadCachedImage, cachedImage = cachedImage,
                         pageState = cachedChannelPageState, sessionActions = sessionActions,
                         channelListFilterState = channelListFilterState, collapsedThreadSections = collapsedThreadSections,
-                        threadId = threadId, focusedMessage = focusedMessage, linkedThreadId = linkedThreadId, restoring = restoring,
+                        threadId = threadId, focusedMessage = focusedMessage, linkedThreadId = linkedThreadId,
+                        restoring = restoring, startupWindow = startupWindow,
                     )
                 }
             } else if (selectedPage == TopPage.Notifications) {
@@ -398,15 +401,17 @@ private fun ColumnScope.CachedChannels(
     focusedMessage: String?,
     linkedThreadId: String?,
     restoring: Boolean,
+    startupWindow: StateFlow<AndroidScreen?>?,
 ) {
     val translate = LocalAndroidTranslation.current
     val account = startup?.folders?.account
     val cache = startup?.cache
     val saved = startup?.saved
-    val sections = remember(saved, account, language, mentions) {
-        if (account == null) emptyList() else saved?.sections(account, language, mentions) { translate(it, emptyArray()) }.orEmpty()
-    }
     if (channelId == null) {
+        val sections = remember(saved, account, language, mentions) {
+            if (account == null) emptyList()
+            else saved?.sections(account, language, mentions) { translate(it, emptyArray()) }.orEmpty()
+        }
         CompositionLocalProvider(LocalTimelineImage provides loadImage, LocalCachedTimelineImage provides cachedImage,
             LocalThemeTopicFolderState provides startup?.folders?.expansion) {
             pageState.SaveableStateProvider("cached-channel-list") {
@@ -417,7 +422,10 @@ private fun ColumnScope.CachedChannels(
             }
         }
     } else {
-        val selectedChannel = sections.asSequence().flatMap { it.channels.asSequence() }.firstOrNull { it.id == channelId }
+        val selectedChannel = remember(saved, account, channelId, language) {
+            if (account == null) null
+            else saved?.selectedChannel(account, channelId, language) { translate(it, emptyArray()) }
+        }
         val row = selectedChannel?.let { selected -> saved?.channels?.firstOrNull { it.text("id") == selected.id } }
         val users = saved?.users.orEmpty()
         val initial = remember(cache, channelId, selectedChannel, row, language) {
@@ -427,7 +435,9 @@ private fun ColumnScope.CachedChannels(
                     translate(it, emptyArray())
                 })
         }
-        val screen by key(cache, channelId, threadId, focusedMessage, linkedThreadId, language, row) {
+        val screen by if (startupWindow != null) key(startupWindow) {
+            startupWindow.collectAsState()
+        } else key(cache, channelId, threadId, focusedMessage, linkedThreadId, language, row) {
             val viewportScope = rememberCoroutineScope()
             produceState<AndroidScreen?>(null, cache, row, users) {
                 if (cache != null && row != null) value = withContext(Dispatchers.IO) {
@@ -437,26 +447,31 @@ private fun ColumnScope.CachedChannels(
                 }
             }
         }
-        CompositionLocalProvider(LocalTimelineImage provides loadImage, LocalCachedTimelineImage provides cachedImage) {
-            val author = androidLabel("members.you", "自分")
-            val pending = startupSends.filter { it.channelId == channelId }.map { it.timelineItem(author) }
-            // A separate placeholder lets the restored timeline use its saved viewport on its first layout.
-            when (val restored = screen) {
-                is AndroidScreen.Thread -> ThreadPage(restored, colors, dispatch, settingsAvailable = false)
-                is AndroidScreen.Conversation -> ConversationPage(
-                    restored.copy(input = draft, entries = restored.entries + pending, allowUnreadReposition = false),
-                    colors, dispatch, back = { dispatch(AndroidUiAction.Back) },
-                )
-                else -> if (threadId == null && focusedMessage == null) {
-                    ConversationPage(initial.copy(input = draft, entries = pending, allowUnreadReposition = false),
-                        colors, dispatch, back = { dispatch(AndroidUiAction.Back) })
-                } else OpeningConversationPage(
-                    AndroidScreen.OpeningConversation(
-                        threadId?.let { "thread:$it" } ?: "channel:$channelId",
-                        selectedChannel?.title ?: androidLabel("channels.title", "チャンネル"), restoring,
-                    ),
-                    colors, back = { dispatch(AndroidUiAction.Back) },
-                )
+        CompositionLocalProvider(
+            LocalTimelineImage provides loadImage,
+            LocalCachedTimelineImage provides cachedImage,
+        ) {
+            key(channelId, threadId, focusedMessage, linkedThreadId) {
+                val author = androidLabel("members.you", "自分")
+                val pending = startupSends.filter { it.channelId == channelId }.map { it.timelineItem(author) }
+                // A separate placeholder lets the restored timeline use its saved viewport on its first layout.
+                when (val restored = screen) {
+                    is AndroidScreen.Thread -> ThreadPage(restored, colors, dispatch, settingsAvailable = false)
+                    is AndroidScreen.Conversation -> ConversationPage(
+                        restored.copy(input = draft, entries = restored.entries + pending, allowUnreadReposition = false),
+                        colors, dispatch, back = { dispatch(AndroidUiAction.Back) },
+                    )
+                    else -> if (threadId == null && focusedMessage == null) {
+                        ConversationPage(initial.copy(input = draft, entries = pending, allowUnreadReposition = false),
+                            colors, dispatch, back = { dispatch(AndroidUiAction.Back) })
+                    } else OpeningConversationPage(
+                        AndroidScreen.OpeningConversation(
+                            threadId?.let { "thread:$it" } ?: "channel:$channelId",
+                            selectedChannel?.title ?: androidLabel("channels.title", "チャンネル"), restoring,
+                        ),
+                        colors, back = { dispatch(AndroidUiAction.Back) },
+                    )
+                }
             }
         }
     }

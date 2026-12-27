@@ -698,7 +698,7 @@ internal class ConnectedScreenState(
         publicProfileFailed = false
         val screen = feedScreenRevision
         try {
-            val profile = app.api.request("/api/activitypub/profile").jsonObject
+            val profile = app.readPublicProfile()
             // 編集欄はチャンネルの作成・編集と共用なので、読み込みを始めた編集画面を開いている間だけ書き込む。
             if (!publicProfileEditorIsCurrent(screen)) return
             publicProfile = profile
@@ -1071,9 +1071,13 @@ internal class ConnectedScreenState(
             mediaName,
         )
         val entry = mapper.entry(row, users, attachments, reactions, writable, allowPreview, app.t("sync.user"), parentDisplay = ::knownParentDisplay)
+        rememberEntry(row, entry)
+        return withOperationStatus(entry)
+    }
+
+    fun rememberEntry(row: Row, entry: TimelineItem) {
         app.noteUnknownEmojis(row.nested("display_data").nested("emojis").keys)
         if (entry.postHeader == null) searchPreviewLinks.remember(row, entry.link.takeUnless { row.present("deleted_at") })
-        return withOperationStatus(entry)
     }
 
     fun postDetailEntries(users: Map<String, Row>): List<TimelineItem> = postDetail.map { row ->
@@ -1522,7 +1526,7 @@ internal class ConnectedScreenState(
         val diskGeneration = app.platform.activityPubDisplayGeneration()
         if (!isCurrent()) return
         val detail = try {
-            app.api.request("/api/home/${id.encodeURLParameter()}/thread").rows()
+            app.readActivityPub("/api/home/${id.encodeURLParameter()}/thread", diskGeneration).rows()
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: ApiException) {
@@ -1678,7 +1682,7 @@ internal class ConnectedScreenState(
         if (!isCurrent()) return
         profileAccountLoadFailed = false
         val account = try {
-            app.api.request("/api/activitypub/accounts?actor=${id.encodeURLParameter()}").jsonObject
+            app.readActivityPub("/api/activitypub/accounts?actor=${id.encodeURLParameter()}", diskGeneration).jsonObject
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (failure: Exception) {
             if (failure is ApiException && failure.status in setOf(403, 404, 410) && isCurrent()) {
@@ -1825,7 +1829,7 @@ internal class ConnectedScreenState(
     }
 
     suspend fun refreshPins() {
-        channelPinState(app.api.request("/api/channel-pins"))?.let { adoptPins(it) }
+        channelPinState(app.readChannelPins())?.let { adoptPins(it) }
     }
 
     /** 応答を採用する。並行した取得や書き込みの応答が前後しても、古い版で巻き戻さない。 */
@@ -1858,8 +1862,7 @@ internal class ConnectedScreenState(
         app.scope.launch {
             try {
                 pinWriteLock.withLock {
-                    val response = if (pinned) app.api.request("/api/channel-pins", "POST", obj("channel_id" to channelId))
-                        else app.api.request("/api/channel-pins/${channelId.encodeURLParameter()}", "DELETE")
+                    val response = app.setChannelPinned(channelId, pinned)
                     val state = channelPinState(response)
                     if (state != null) adoptPins(state) else refreshPins()
                 }
@@ -2809,8 +2812,7 @@ internal class ConnectedScreenState(
                     try {
                         val sentName = channelName
                         val sentSummary = channelDescription
-                        val saved = app.api.request("/api/activitypub/profile", "PUT",
-                            obj("display_name" to sentName, "summary" to sentSummary)).jsonObject
+                        val saved = app.savePublicProfile(sentName, sentSummary)
                         // 応答を待つ間に別の画面へ移ったら（開き直した編集画面も含む）、共用の編集欄には書き込まない。
                         if (!publicProfileEditorIsCurrent(screen)) return@request
                         publicProfile = saved

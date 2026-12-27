@@ -136,6 +136,26 @@ class AccountReadStoreTest {
         }
     }
 
+    @Test fun settingsSavedWhileReadIsRunningSurviveTheOlderResponse() = runTest {
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        HttpClient(MockEngine {
+            started.complete(Unit)
+            release.await()
+            respond(response)
+        }).use { http ->
+            val entry = restart().entry(ThemeTopics, Unit)
+            val read = async { entry.refresh(api(http)) }
+            started.await()
+            val edited = TopicRegistry(listOf(ThemeTopic("ops_", "運用")))
+            entry.publish(edited, reusable = true)
+            release.complete(Unit)
+            assertNull(read.await())
+            assertEquals(edited, entry.value)
+            assertEquals(edited, restart().entry(ThemeTopics, Unit).value)
+        }
+    }
+
     @Test fun incompatibleVersionAndCorruptEntryLeaveOtherKeysReadable() = runTest {
         fun resource(version: Int) = object : ReadResource<String, TopicRegistry>("test",
             object : ReadCodec<TopicRegistry> by ThemeTopics.codec { override val version = version }) {

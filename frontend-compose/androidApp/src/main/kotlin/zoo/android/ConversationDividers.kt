@@ -1,5 +1,8 @@
 package zoo.android
 
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
 import zoo.ChannelReadPosition
 import zoo.PageState
 import zoo.Row
@@ -14,28 +17,34 @@ private const val MESSAGE_GROUP_GAP_MS = 5 * 60 * 1000L
 internal fun withConversationDividers(
     entries: List<TimelineItem>,
     unreadId: String?,
-    day: (String) -> String,
+    zone: ZoneId,
     dateLabel: (String) -> String,
     unreadLabel: String,
 ): List<TimelineItem> {
-    var previousDay: String? = null
+    var previousDay: LocalDate? = null
+    var previousTimestamp: String? = null
     var previousAuthor: String? = null
     var previousTime: Long? = null
     return entries.map { entry ->
         val timestamp = entry.createdAt
-        val currentDay = timestamp.takeIf { it.isNotBlank() }?.let(day)
-        val sameDay = currentDay != null && currentDay == previousDay
-        val author = entry.authorId.takeIf { it.isNotBlank() }
         val time = timestampMillis(timestamp)
+        val currentDay = time?.let { Instant.ofEpochMilli(it).atZone(zone).toLocalDate() }
+        val sameDay = if (currentDay != null) currentDay == previousDay
+            else timestamp.isNotBlank() && timestamp == previousTimestamp
+        val author = entry.authorId.takeIf { it.isNotBlank() }
         val gap = time?.let { current -> previousTime?.let { current - it } }
         val unreadDivider = unreadLabel.takeIf { entry.id == unreadId }
         val continuesGroup = sameDay && unreadDivider == null && entry.divider == null &&
             author != null && author == previousAuthor && gap != null && gap in 0..MESSAGE_GROUP_GAP_MS
         previousDay = currentDay
+        previousTimestamp = timestamp
         previousAuthor = author
         previousTime = time
-        entry.copy(
-            dateDivider = if (currentDay != null && !sameDay) dateLabel(timestamp) else null,
+        val dateDivider = if (timestamp.isNotBlank() && !sameDay) dateLabel(timestamp) else null
+        if (dateDivider == entry.dateDivider && unreadDivider == entry.unreadDivider &&
+            continuesGroup == entry.continuesGroup) entry
+        else entry.copy(
+            dateDivider = dateDivider,
             unreadDivider = unreadDivider,
             continuesGroup = continuesGroup,
         )

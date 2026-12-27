@@ -2,10 +2,15 @@ package zoo.android.ui
 
 import android.graphics.Bitmap
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CompletableDeferred
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -20,6 +25,34 @@ class TimelineMediaLayoutTest {
     private val images = List(6) { index ->
         TimelineMedia("key-$index", "photo-$index", TimelineMediaKind.Image,
             imageAspectRatio = if (index == 0) 0.5f else 2f)
+    }
+
+    @Test
+    fun channelReservesTheAttachmentAspectRatioBeforeDecode() {
+        val image = images[1]
+        val decoding = CompletableDeferred<androidx.compose.ui.graphics.ImageBitmap>()
+        ui.setContent {
+            CompositionLocalProvider(LocalTimelineImage provides { decoding.await() }) {
+                Column(Modifier.width(240.dp)) {
+                    TimelineWithInput(listOf(
+                        TimelineItem("photo", "はる", "会場の写真", "10:00", media = listOf(image)),
+                        TimelineItem("following", "あおい", "次の投稿", "10:01"),
+                    ), InputState(), AndroidColors(false), dispatch = {})
+                }
+            }
+        }
+        val following = ui.onNodeWithText("次の投稿")
+        ui.onNodeWithText(image.name).assertIsDisplayed()
+        val before = following.getUnclippedBoundsInRoot()
+        decoding.complete(Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888).asImageBitmap())
+        ui.waitUntil(5_000) { ui.onAllNodesWithContentDescription(image.name).fetchSemanticsNodes().isNotEmpty() }
+        val imageBounds = ui.onNodeWithContentDescription(image.name).getUnclippedBoundsInRoot()
+        assertEquals(
+            (imageBounds.right - imageBounds.left).value / 2f,
+            (imageBounds.bottom - imageBounds.top).value,
+            1f,
+        )
+        assertEquals(before, following.getUnclippedBoundsInRoot())
     }
 
     @Test
