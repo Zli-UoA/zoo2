@@ -579,11 +579,8 @@ class SyncedTable(
         MutableStateFlow(source.value).also { output ->
             tableScope.launch {
                 combine(source, optimistic) { rows, pending ->
-                    val merged = rows.associateBy(::rowKey).toMutableMap()
-                    pending.forEach { (key, row) ->
-                        if (row == null) merged.remove(key) else merged[key] = row
-                    }
-                    merged.values.toList()
+                    // 通常の同期結果はそのまま表示に渡す。送信待ちがある場合だけ一覧を作り直す。
+                    if (pending.isEmpty()) rows else withContext(messageContext) { mergePending(rows, pending) }
                 }.collect { output.value = it }
             }
         }
