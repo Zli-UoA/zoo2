@@ -1,8 +1,12 @@
 package zoo.android
 
+import android.app.Activity
 import android.content.Context
 import android.graphics.Bitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.respond
 import java.io.ByteArrayOutputStream
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -10,14 +14,23 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 import kotlin.test.assertSame
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonArray
 import okhttp3.mockwebserver.MockResponse
 import okio.Buffer
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import zoo.DecodedImageCache
+import zoo.Platform
+import zoo.Repository
+import zoo.Session
+import zoo.android.phone.AndroidPhoneHost
 import zoo.homeTimelineCacheKey
 import zoo.homePreferenceKey
 import zoo.homeTimelinePreferencePrefix
@@ -28,6 +41,64 @@ import zoo.android.ui.TimelineMediaKind
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class StartupHomeTest {
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
+    fun reconnectLoadsTheUncachedTimelineAfterCancellingThePreviousGet() = runTest {
+        val requests = mutableListOf<String>()
+        var cancelled = false
+        val http = HttpClient(MockEngine) {
+            engine {
+                dispatcher = StandardTestDispatcher(testScheduler)
+                addHandler { request ->
+                    if (request.url.encodedPath != "/api/home") return@addHandler respond("[]")
+                    val timeline = checkNotNull(request.url.parameters["timeline"])
+                    requests += timeline
+                    if (timeline == "home") {
+                        try { awaitCancellation() } finally { cancelled = true }
+                    }
+                    respond("""[{"id":"local-post"}]""")
+                }
+            }
+        }
+        val activity = Robolectric.buildActivity(Activity::class.java).setup()
+        val config = zoo.Config("https://zoo.test", "/api/shapes", "me", false)
+        val platform = testAndroidPlatform(activity.get(), http, config)
+        val transport = object : Platform by platform {
+            override suspend fun headers() = emptyMap<String, String>()
+            override suspend fun readCache(key: String): String? = null
+            override suspend fun writeCache(key: String, value: String) {}
+        }
+        val session = Session(Repository(config, transport, http, backgroundScope, synchronize = false),
+            backgroundScope, platform.env)
+        val phone = AndroidPhoneHost(activity.get(), session, http) {}
+        val state = ConnectedScreenState(session, platform, phone.controller)
+        try {
+            state.home.refresh()
+            runCurrent()
+            assertEquals(listOf("home"), requests)
+
+            session.env = session.env.copy(online = false)
+            state.home.select("local")
+            runCurrent()
+            assertTrue(cancelled)
+            assertEquals(listOf("home"), requests)
+            assertTrue(state.home.posts.isEmpty())
+
+            session.env = session.env.copy(online = true)
+            state.resumeHome()
+            state.resumeHome()
+            runCurrent()
+            assertEquals(listOf("home", "local"), requests)
+            assertEquals(listOf(obj("id" to "local-post")), state.home.posts)
+        } finally {
+            state.close()
+            phone.close()
+            session.close()
+            http.close()
+            activity.pause().stop().destroy()
+        }
+    }
+
     @Test
     fun startupReadsTheSelectedTimelineOnlyFromTheSavedAccount() {
         val context = RuntimeEnvironment.getApplication()
