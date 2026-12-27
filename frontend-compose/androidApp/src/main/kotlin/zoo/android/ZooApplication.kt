@@ -261,6 +261,7 @@ internal class AndroidSessions(private val app: Application) {
             val platform = AndroidPlatform(
                 app, http, auth, connection.base, userId, { logout(auth) }, screens,
                 folders = initial.folders, startupPins = initial.saved.pins,
+                dataDispatcher = Dispatchers.Default.limitedParallelism(2),
             )
             platform.visible(screens.visible)
             val config = Config(

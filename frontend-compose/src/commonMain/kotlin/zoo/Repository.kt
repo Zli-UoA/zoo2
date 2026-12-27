@@ -66,6 +66,9 @@ class ZooApi(val config: Config, val platform: Platform, private val http: HttpC
         /** 応答のステータスと ETag を受け取る。 */
         onResponse: ((status: Int, etag: String?) -> Unit)? = null,
     ): JsonElement {
+        val decoding = platform.dataDispatcher ?: EmptyCoroutineContext
+        // 権限を再確認する beforeSend と送信の間に、本文の変換や別スレッドの待ちを挟まない。
+        val encoded = body?.let { withContext(decoding) { it.toString() } }
         val auth = platform.headers() + extraHeaders
         beforeSend?.invoke()
         val (response, raw) =
@@ -77,12 +80,12 @@ class ZooApi(val config: Config, val platform: Platform, private val http: HttpC
                             auth.forEach { (key, value) -> append(key, value) }
                             if (ifNoneMatch != null) append("If-None-Match", ifNoneMatch)
                         }
-                        if (body != null) {
+                        if (encoded != null) {
                             contentType(ContentType.Application.Json)
-                            setBody(body.toString())
+                            setBody(encoded)
                         }
                     }
-                result to result.bodyAsText()
+                result to withContext(decoding) { result.bodyAsText() }
             } catch (failure: Throwable) {
                 // Wasm fetch rejects with kotlin.Error. Feature effects catch Exception;
                 // letting an Error escape cancels the composition before cached rows paint.
@@ -98,12 +101,14 @@ class ZooApi(val config: Config, val platform: Platform, private val http: HttpC
             throw ApiException(
                 response.status.value,
                 try {
-                    json.parseToJsonElement(raw) as? JsonObject
+                    withContext(decoding) { json.parseToJsonElement(raw) as? JsonObject }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
                 } catch (_: Exception) {
                     null
                 },
             )
-        return if (raw.isBlank()) JsonNull else json.parseToJsonElement(raw)
+        return withContext(decoding) { if (raw.isBlank()) JsonNull else json.parseToJsonElement(raw) }
     }
 
     /**
@@ -133,7 +138,12 @@ class ZooApi(val config: Config, val platform: Platform, private val http: HttpC
             while (true) {
                 val line = source.readUTF8Line(65_536) ?: break
                 if (line.isEmpty()) {
-                    if (data.isNotEmpty()) event(name, json.parseToJsonElement(data.toString()).jsonObject)
+                    if (data.isNotEmpty()) {
+                        val row = withContext(platform.dataDispatcher ?: EmptyCoroutineContext) {
+                            json.parseToJsonElement(data.toString()).jsonObject
+                        }
+                        event(name, row)
+                    }
                     name = "message"; data.clear()
                 } else if (line.startsWith("event:")) name = line.substringAfter(':').trim()
                 else if (line.startsWith("data:")) {
@@ -546,7 +556,8 @@ class SyncedTable(
 ) {
     private val tableScope =
         CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext[Job]))
-    private val messageContext = if (onDemand) platform.messageDispatcher ?: EmptyCoroutineContext else EmptyCoroutineContext
+    private val messageContext = (if (onDemand) platform.messageDispatcher else platform.dataDispatcher)
+        ?: EmptyCoroutineContext
     private val serverRows = MutableStateFlow(initialRows)
     val replicatedRows: StateFlow<List<Row>> = serverRows.asStateFlow()
     private val navigationCache = MutableStateFlow<CachedFeed?>(null)
@@ -1152,7 +1163,9 @@ class SyncedTable(
                         cachedPage.value = cache.page
                         publishMessages()
                     } else {
-                        serverRows.value = json.parseToJsonElement(raw).jsonArray.map { it.jsonObject }
+                        serverRows.value = withContext(messageContext) {
+                            json.parseToJsonElement(raw).jsonArray.map { it.jsonObject }
+                        }
                         listSnapshot?.value = serverRows.value
                     }
                     loading.value = false
@@ -1231,7 +1244,8 @@ class SyncedTable(
                     try {
                         if (persist) {
                             if (!onDemand) {
-                                platform.writeCache(cacheKey, JsonArray(queued.rows).toString())
+                                val raw = withContext(messageContext) { JsonArray(queued.rows).toString() }
+                                platform.writeCache(cacheKey, raw)
                                 continue
                             }
                             val (snapshot, encoded, newestOtherMessageAt) = withContext(messageContext) {
@@ -1326,12 +1340,12 @@ class SyncedTable(
                     publishMessages()
                     saveMainCache()
                 } else {
-                    successfulSnapshot.value = rows.toList()
+                    successfulSnapshot.value = rows
                     // 今の接続で追いついたあとの変更だけ反映する（再接続中は null のまま）。
                     connectionSnapshot.update { synced -> if (synced != null) successfulSnapshot.value else null }
                     // 応答の状態は行を渡す前に更新されるので、ここで読む位置は、いま受け入れた行の位置。
                     acceptedOffset.value = source.status.value.offset
-                    snapshots.trySend(CachedFeed(rows.toList()))
+                    snapshots.trySend(CachedFeed(rows))
                 }
             }
             // 同じ一括応答の行とページ境界を受理する際に、Main で全行をリストに戻さない。
@@ -1355,6 +1369,8 @@ class SyncedTable(
                             (message.jsonObject["headers"]?.jsonObject?.get("txids") as? JsonArray)
                                 ?.map { it.jsonPrimitive.content }.orEmpty()
                         }
+                        // 通常の Shape はここで不変の一覧を用意し、受理と保存の両方へ同じ参照を渡す。
+                        val fullRows = if (!onDemand && materialized.isUpToDate) materialized.currentRows else null
                         val changes = if (onDemand && changed) {
                             MessageChanges(materialized.currentValue, serverRows.value, batch, persist, subset)
                         } else null
@@ -1435,8 +1451,8 @@ class SyncedTable(
                                 }
                                 if (accepting.value && upToDate && !changed) acceptSnapshot(receivedRows())
                                 if (upToDate || (accepting.value && changed)) acceptTxids()
-                            } else if (materialized.isUpToDate) {
-                                acceptSnapshot(materialized.currentRows)
+                            } else if (fullRows != null) {
+                                acceptSnapshot(fullRows)
                                 acceptTxids()
                             }
                         }
@@ -1447,13 +1463,11 @@ class SyncedTable(
                         connectionSnapshot.value = null
                     },
                 )
-            materialized.subscribe { change ->
+            materialized.subscribe {
                 val failure = materialized.error
                 if (failure != null) {
                     reportShapeError(failure)
                     loading.value = false
-                } else if (!onDemand && materialized.isUpToDate) {
-                    acceptSnapshot(change.rows)
                 }
             }
             subscribed.complete(Unit)
@@ -1474,7 +1488,7 @@ class SyncedTable(
                     if (!onDemand) {
                         val epoch = refetchEpoch
                         val rows = try {
-                            materialized.awaitRows()
+                            withContext(messageContext) { materialized.awaitRows() }
                         } catch (cancelled: CancellationException) {
                             throw cancelled
                         } catch (_: Exception) {
@@ -1541,10 +1555,13 @@ class SyncedTable(
                 }
             } else null
             try {
-                materialized.awaitRows()
+                val initial = withContext(messageContext) {
+                    val value = materialized.awaitValue()
+                    if (onDemand) null else value to value.values.toList()
+                }
                 initialSyncCompleted.value = true
-                if (!onDemand) {
-                    acceptSnapshot(materialized.currentRows)
+                if (initial != null) {
+                    if (materialized.currentValue === initial.first) acceptSnapshot(initial.second)
                     markConnectionSynced()
                 }
                 awaitCancellation()

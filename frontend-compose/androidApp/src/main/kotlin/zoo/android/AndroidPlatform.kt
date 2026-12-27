@@ -191,6 +191,7 @@ internal class AndroidPlatform(
     private val screens: SessionScreens<ActivityActions>,
     val folders: AccountFolders = AccountFolders(context, ShareAccount(base, userId)),
     val startupPins: ChannelPinState? = null,
+    override val dataDispatcher: kotlinx.coroutines.CoroutineDispatcher? = null,
 ) : Platform {
     override val messageDispatcher = Dispatchers.Default.limitedParallelism(1)
 
@@ -306,7 +307,7 @@ internal class AndroidPlatform(
             images.resizeAttachmentCache(sizeMiB * BytesPerMiB)
         }
     }
-    private val dictionaries = mutableMapOf<String, Row>()
+    private val dictionaries = java.util.concurrent.ConcurrentHashMap<String, Row>()
 
     /** アカウント単位の、端末だけに置く入力の状態（会話の下書き、最近使った絵文字）。ログアウトで消す。 */
     private val accountInput = accountInputPreferences(context, cacheDirectory)
@@ -819,8 +820,9 @@ internal class AndroidPlatform(
     }
 
     override fun translate(key: String, args: Map<String, String>): String {
-        val dictionary = dictionaries.getOrPut(env.locale) { readAndroidDictionary(context, env.locale) }
-        return translateDictionary(dictionary, env.locale, key, args)
+        val locale = env.locale
+        val dictionary = dictionaries.getOrPut(locale) { readAndroidDictionary(context, locale) }
+        return translateDictionary(dictionary, locale, key, args)
     }
 
     private fun format(timestamp: String, pattern: String) = androidFormatTimestamp(timestamp, pattern, env.locale)

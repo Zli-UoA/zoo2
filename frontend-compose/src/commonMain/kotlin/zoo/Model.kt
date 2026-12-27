@@ -50,6 +50,8 @@ fun isMember(rows: List<Row>, channelId: String, userId: String) =
 interface Platform {
     /** 会話の同期と保存データの変換を直列に実行する。指定がなければセッションの実行環境を使う。 */
     val messageDispatcher: kotlinx.coroutines.CoroutineDispatcher? get() = null
+    /** チャンネル一覧などの共有購読と、HTTP の本文を変換する。UI の処理は呼び出し元に戻す。 */
+    val dataDispatcher: kotlinx.coroutines.CoroutineDispatcher? get() = null
     val messageTranslationEnabled: Boolean get() = false
     val messageEncryption: MessageEncryption? get() = null
 

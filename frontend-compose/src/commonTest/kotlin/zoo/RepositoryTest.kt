@@ -1166,7 +1166,10 @@ class RepositoryTest {
                 }
             }
         }
-        val table = SyncedTable("channel_users", config, FakePlatform(), http, backgroundScope, streamOptions = options)
+        val platform = object : Platform by FakePlatform() {
+            override val dataDispatcher = StandardTestDispatcher(testScheduler)
+        }
+        val table = SyncedTable("channel_users", config, platform, http, backgroundScope, streamOptions = options)
         try {
             val synced = table.connectionRows.first { it != null }
             assertEquals(listOf("private"), synced?.map { it.text("channel_id") })
