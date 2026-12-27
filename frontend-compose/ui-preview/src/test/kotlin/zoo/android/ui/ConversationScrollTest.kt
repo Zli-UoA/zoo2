@@ -107,6 +107,16 @@ class ConversationScrollTest {
     }
 
     @Test
+    fun reopeningAReplyLinkRestoresItsSavedParentPosition() {
+        val screen = AndroidScreen.Thread("開発", entries.first(), entries.drop(1), InputState(),
+            focusMessage = "e31", historicalWindow = true,
+            initialViewport = zoo.ConversationViewport("e1", 13, false))
+        ui.setContent { AndroidScreens(screen, false, true, dispatch = {}) { _, _ -> } }
+        ui.onNodeWithTag("timeline-entry-e1").assertIsDisplayed()
+        ui.onNodeWithTag("timeline-entry-e31").assertDoesNotExist()
+    }
+
+    @Test
     fun lateThreadTargetBeatsTheSavedReplyWhenBothRowsArrive() {
         var screen by mutableStateOf(AndroidScreen.Thread("開発", entries.first(), emptyList(), InputState(),
             initialViewport = zoo.ConversationViewport("e15", 0, false), historyReady = false))

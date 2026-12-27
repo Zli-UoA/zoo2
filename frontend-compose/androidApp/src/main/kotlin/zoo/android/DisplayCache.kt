@@ -505,7 +505,10 @@ internal class DisplayCache(context: Context, private val account: ShareAccount)
                 zoo.json.parseToJsonElement(stored).jsonObject.text("focus_parent") == slot.root &&
                 (windowVersion(focusKey) ?: 0) >= replyHistoryGeneration(key)
             val position = (if (separatePosition) viewport(focusKey) else focused?.viewport)?.takeIf { candidate ->
-                candidate.followTail || decodeDisplayHistory(raw)?.rows?.any { it.text("id") == candidate.messageId } == true
+                candidate.followTail || decodeDisplayHistory(raw)?.let { history ->
+                    history.threadRoot?.text("id") == candidate.messageId ||
+                        history.rows.any { it.text("id") == candidate.messageId }
+                } == true
             }
             saved.copy(raw = raw, viewport = position ?: saved.viewport?.takeIf { it.messageId == focus.target })
         }

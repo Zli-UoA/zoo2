@@ -1497,8 +1497,11 @@ fun ColumnScope.ThreadPage(
         Text("# ${screen.channelName}", Modifier.weight(1f, fill = false),
             color = colors.secondary, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
+    val restoringParent = screen.historicalWindow && screen.initialViewport?.messageId == screen.root.id
     TimelineWithInput(listOf(screen.root) + screen.replies, screen.input, colors, dispatch,
-        focusMessage = screen.focusMessage, focusRequest = screen.focusRequest, hideIdleHandle = true, historyReady = screen.historyReady, reducedMotion = reducedMotion,
+        focusMessage = screen.focusMessage.takeUnless { restoringParent },
+        focusRequest = screen.focusRequest.takeUnless { restoringParent },
+        hideIdleHandle = true, historyReady = screen.historyReady, reducedMotion = reducedMotion,
         noticeReads = screen.noticeReads.takeIf { foreground },
         historicalWindow = screen.historicalWindow,
         hideComposer = !settingsAvailable,

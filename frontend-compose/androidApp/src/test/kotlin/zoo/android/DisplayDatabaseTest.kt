@@ -354,6 +354,14 @@ class DisplayDatabaseTest {
         val focused = assertNotNull(reopened.readFocusedConversation("c", ConversationSlot.Focus("r69")))
         assertEquals(focusPosition, focused.viewport)
         assertEquals("Edited reply", decodeDisplayHistory(focused.raw)?.rows?.single { it.text("id") == "r69" }?.text("content"))
+        val parentPosition = ConversationViewport("root", 13, false)
+        assertNotNull(screen.onViewport).invoke(parentPosition)
+        coroutineContext.job.children.toList().joinAll()
+        val reopenedLink = assertIs<zoo.android.ui.AndroidScreen.Thread>(
+            AndroidChannelCache(context, user).openConversation(channel, "general", emptyMap(), "en",
+                null, "r69", null, this) { it })
+        assertEquals(parentPosition, reopenedLink.initialViewport)
+        assertTrue(reopenedLink.replies.any { it.body == "Edited reply" })
         assertEquals(position, reopened.readConversation("c", ConversationSlot.Replies("root"))?.viewport)
         assertNull(reopened.readFocusedConversation("other", ConversationSlot.Focus("r69")))
         assertNull(DisplayCache(context, user.copy(userId = "other"))
