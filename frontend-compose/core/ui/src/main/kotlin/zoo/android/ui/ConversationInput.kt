@@ -3,13 +3,7 @@ package zoo.android.ui
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.updateTransition
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.indication
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.material3.ripple
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.util.lerp
-import kotlinx.coroutines.flow.first
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -293,18 +287,15 @@ fun ConversationInput(
     val translation = state.translation.takeUnless { channelComposer }
     val controls = remember(state.draftKey, translation?.key) { DraftControls() }
     val translationScope = key(translation?.key) { rememberCoroutineScope() }
-    var fieldValue by remember { mutableStateOf(TextFieldValue(state.text, state.selection ?: TextRange(state.text.length))) }
+    var fieldValue by remember(state.draftKey) { mutableStateOf(TextFieldValue(state.text, state.selection ?: TextRange(state.text.length))) }
     val value = if (fieldValue.text == state.text && (state.selection == null || fieldValue.selection == state.selection)) {
         fieldValue
     } else TextFieldValue(state.text, state.selection ?: TextRange(state.text.length))
     val focusRequester = remember { FocusRequester() }
     val interactive = LocalPageInteractive.current
-    LaunchedEffect(state.focusRequest) {
-        if (interactive && state.focusRequest != 0) focusRequester.requestFocus()
-    }
     var focused by remember { mutableStateOf(false) }
-    val waiting = conversationStyle && !state.live && !focused && value.composition == null &&
-        !state.hasAttachments && state.files.isEmpty()
+    val editor = rememberConversationEditor(state, conversationStyle, interactive, focusRequester, value, focused)
+    val waiting = editor.waiting
     val separateSend = conversationStyle && !state.live
     val canAttach = separateSend && (channelComposer || state.postAttachmentsAvailable)
     val sendWithDraft = separateSend && state.text.isNotBlank()
@@ -313,21 +304,6 @@ fun ConversationInput(
         transition.animateFloat(transitionSpec = { tween(ChannelConversationDesign.composerMotionMillis) },
             label = "Composer expansion") { if (it) 0f else 1f }
     } else null
-    if (conversationStyle && focused && interactive) {
-        val ime = WindowInsets.ime
-        val density = LocalDensity.current
-        val focus = LocalFocusManager.current
-        val current by rememberUpdatedState(value)
-        // 物理キーボードだけの編集では、IME が見えないことを理由にフォーカスを外さない。
-        LaunchedEffect(state.draftKey, ime, density) {
-            val visible = snapshotFlow { ime.getBottom(density) > 0 }
-            do {
-                visible.first { it }
-                visible.first { !it }
-            } while (current.composition != null || !current.selection.collapsed)
-            focus.clearFocus()
-        }
-    }
     var suggestionsVisible by remember { mutableStateOf(false) }
     // 旧画面から復元した下書きでも、会話は本文を残して通常の高さで開く。
     val full = state.expanded && !conversationStyle
@@ -350,25 +326,30 @@ fun ConversationInput(
             if (state.selection != it.selection) onSelection(it.selection)
         }
         val completion = composerCompletion(value, focused, state.mentionCandidates, suggestionsVisible, change)
-        val highlightTransformation = remember(colors) { ComposerHighlightTransformation(colors) }
         val field: @Composable (Modifier) -> Unit = { placement ->
-            val presses = if (conversationStyle) remember { MutableInteractionSource() } else null
-            BasicTextField(
+            if (editor.waiting) {
+                Box(placement.heightIn(min = AndroidControlSize.target).clip(CircleShape)
+                    .startConversationEditing(editor, value, interactive, focusRequester, change)
+                    .padding(horizontal = ChannelConversationDesign.composerTextInset, vertical = 8.dp),
+                    contentAlignment = Alignment.CenterStart) {
+                    Text(state.text.ifEmpty { composerHint ?: androidLabel("messages.compose", "メッセージを送信") },
+                        color = if (state.text.isEmpty()) colors.inputHint else colors.inputText,
+                        fontSize = entryTextSize, lineHeight = entryLineHeight,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            } else BasicTextField(
                 enabled = interactive,
                 value = value,
-                interactionSource = presses,
                 onValueChange = change,
-                modifier = placement.focusRequester(focusRequester).onFocusChanged { focused = it.isFocused }
+                modifier = placement.then(editor.focusOnPlacement).focusRequester(focusRequester).onFocusChanged { focused = it.isFocused }
                     .then(completion.keys)
-                    .then(if (waiting && presses != null) Modifier.clip(CircleShape)
-                        .indication(presses, ripple(color = colors.inputText)) else Modifier)
                     .then(if (conversationStyle) Modifier.heightIn(min = AndroidControlSize.target) else Modifier)
                     .padding(horizontal = if (conversationStyle) ChannelConversationDesign.composerTextInset else 12.dp, vertical = 8.dp),
                 textStyle = LocalTextStyle.current.copy(color = colors.inputText, fontSize = entryTextSize, lineHeight = entryLineHeight),
                 cursorBrush = SolidColor(colors.inputText),
-                visualTransformation = highlightTransformation,
+                visualTransformation = remember(colors) { ComposerHighlightTransformation(colors) },
                 minLines = 1,
-                maxLines = if (full) Int.MAX_VALUE else if (showTools && !waiting) 6 else 1,
+                maxLines = if (full) Int.MAX_VALUE else if (showTools) 6 else 1,
                 decorationBox = { inner ->
                     Box(contentAlignment = if (full) Alignment.TopStart else Alignment.CenterStart) {
                         if (state.text.isEmpty()) Text(
