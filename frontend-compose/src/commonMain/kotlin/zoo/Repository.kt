@@ -618,10 +618,16 @@ class SyncedTable(
     private var streamReady = CompletableDeferred<ShapeStream>()
     private var acceptNow: () -> Unit = {}
     private var saveMainCache: () -> Unit = {}
-    private val liveRepliesAfterEmpty = MutableStateFlow(emptyMap<String, Set<String>>())
+    private data class EmptyReplyPage(
+        val snapshot: SnapshotMetadata? = null,
+        val inserts: Map<String, JsonElement> = emptyMap(),
+    )
+    private val liveRepliesAfterEmpty = MutableStateFlow(emptyMap<String, EmptyReplyPage>())
 
-    private fun acceptedReplyRows(rows: List<Row>, root: String, liveIds: Set<String>?): List<Row> =
-        liveIds?.let { ids -> rows.filter { it.text("id") == root || it.text("id") in ids } } ?: rows
+    private fun acceptedReplyRows(rows: List<Row>, root: String, emptyPage: EmptyReplyPage?): List<Row> =
+        emptyPage?.let { tracked ->
+            rows.filter { it.text("id") == root || it.text("id") in tracked.inserts }
+        } ?: rows
 
     private var saveRepliesCache: (Set<String>) -> Unit = {}
 
@@ -772,7 +778,7 @@ class SyncedTable(
         pages.update { it + (scope to current.copy(loading = true)) }
         val epoch = refetchEpoch
         val firstReplies = (scope as? PageScope.Replies)?.rootId?.takeUnless { current.loaded }
-        if (firstReplies != null) liveRepliesAfterEmpty.update { it + (firstReplies to emptySet()) }
+        if (firstReplies != null) liveRepliesAfterEmpty.update { it + (firstReplies to EmptyReplyPage()) }
         try {
             val idleTimeout = INITIAL_MESSAGE_PAGE_IDLE_TIMEOUT_MILLIS.takeIf { scope == PageScope.Main && !current.loaded }
             val snapshot = fetchSubset(pageSubset(scope, current.oldest), idleTimeout)
@@ -781,6 +787,12 @@ class SyncedTable(
             val values = snapshot.data.mapNotNull { it.jsonObject["value"] as? JsonObject }
             val oldest = values.lastOrNull()?.let { it.text("created_at") to it.text("id") } ?: current.oldest
             if (firstReplies != null && snapshot.data.isEmpty()) {
+                liveRepliesAfterEmpty.update { tracked ->
+                    val pending = tracked[firstReplies] ?: return@update tracked
+                    tracked + (firstReplies to EmptyReplyPage(snapshot.metadata, pending.inserts.filterValues { change ->
+                        !historyChangeInSnapshot(change, snapshot.metadata)
+                    }))
+                }
                 val access = displayCacheGeneration(epoch)
                 if (access != null) {
                     val channel = params.getValue("channel_id")
@@ -1284,17 +1296,19 @@ class SyncedTable(
                             if (changed) {
                                 // Subset snapshots also publish inserts. Only stream inserts extend an empty first page.
                                 if (liveRepliesAfterEmpty.value.isNotEmpty() && batch.none { control(it) == "subset-end" }) {
-                                    val inserted = batch.mapNotNull { entry ->
+                                    for (entry in batch) {
                                         val message = entry.jsonObject
-                                        val row = message["value"] as? JsonObject
-                                        row?.takeIf { message["headers"]?.jsonObject?.text("operation") == "insert" }
-                                    }
-                                    for (row in inserted) {
+                                        if (message["headers"]?.jsonObject?.text("operation") != "insert") continue
+                                        val row = message["value"] as? JsonObject ?: continue
                                         val parent = row.text("parent_id")
                                         val id = row.text("id")
-                                        if (parent.isNotEmpty() && id.isNotEmpty()) liveRepliesAfterEmpty.update { tracked ->
-                                            val ids = tracked[parent] ?: return@update tracked
-                                            tracked + (parent to (ids + id).toList().takeLast(MESSAGE_PAGE_SIZE * 2).toSet())
+                                        if (parent.isEmpty() || id.isEmpty()) continue
+                                        liveRepliesAfterEmpty.update { tracked ->
+                                            val emptyPage = tracked[parent] ?: return@update tracked
+                                            if (emptyPage.snapshot?.let { historyChangeInSnapshot(entry, it) } == true) return@update tracked
+                                            val inserts = (emptyPage.inserts + (id to entry)).toList()
+                                                .takeLast(MESSAGE_PAGE_SIZE * 2).toMap()
+                                            tracked + (parent to emptyPage.copy(inserts = inserts))
                                         }
                                     }
                                 }

@@ -2683,6 +2683,9 @@ class RepositoryTest {
         }
         val root = """{"key":"root","value":{"id":"root","channel_id":"channel-a","created_at":"000"},"headers":{"operation":"insert"}}"""
         val isolated = """{"key":"other","value":{"id":"other","channel_id":"channel-a","parent_id":"root","created_at":"001"},"headers":{"operation":"insert"}}"""
+        val replayed = """{"key":"replayed","value":{"id":"replayed","channel_id":"channel-a","parent_id":"root","created_at":"001"},"headers":{"operation":"insert","lsn":"99","txids":[45]}}"""
+        val empty = snapshot(emptyList()).replace("\"xmin\":\"1\"", "\"xmin\":\"50\"")
+            .replace("\"xmax\":\"1\"", "\"xmax\":\"90\"")
         val live = """{"key":"live","value":{"id":"live","channel_id":"channel-a","parent_id":"root","created_at":"002"},"headers":{"operation":"insert","lsn":"100","txids":[100]}}"""
         val http = HttpClient(MockEngine { request ->
             val params = request.url.parameters
@@ -2691,14 +2694,14 @@ class RepositoryTest {
                 where?.startsWith("parent_id IS NULL") == true -> respond(snapshot(listOf(root)), headers = protocolHeaders())
                 where?.startsWith("parent_id =") == true -> if (++replyRequests == 1) {
                     respond("{}", HttpStatusCode.BadRequest, protocolHeaders(offset = "1_0"))
-                } else respond(snapshot(emptyList()), headers = protocolHeaders(offset = "2_0"))
+                } else respond(empty, headers = protocolHeaders(offset = "2_0"))
                 where != null -> respond(snapshot(listOf(isolated)), headers = protocolHeaders(offset = "3_0"))
                 params["offset"] in setOf("-1", "now") ->
                     respond("""[{"headers":{"control":"up-to-date"}}]""", headers = protocolHeaders())
                 params["offset"] == "4_0" -> awaitCancellation()
                 else -> {
                     insert.await()
-                    respond("[$live]", headers = protocolHeaders(offset = "4_0", cursor = "live"))
+                    respond("[$replayed,$live]", headers = protocolHeaders(offset = "4_0", cursor = "live"))
                 }
             }
         })
