@@ -104,22 +104,22 @@ internal val LocalHomeRowVisible = compositionLocalOf<Boolean?> { null }
 
 @Composable
 fun rememberTimelineImage(media: TimelineMedia?, revealed: Boolean = true): ImageBitmap? {
-    media?.localImage?.let { return it.takeIf { revealed } }
+    if (media == null) return null
+    media.localImage?.let { return it.takeIf { revealed } }
     val isDenied = LocalAttachmentImageDenied.current
-    val denied = media?.attachmentId?.let(isDenied) == true
+    val denied = media.attachmentId?.let(isDenied) == true
     val cached = LocalCachedTimelineImage.current
     val load = LocalTimelineImage.current
     val loadWithPreview = LocalTimelineImageWithPreview.current
     val retry = LocalTimelineImageRetry.current
     val rowVisible = LocalHomeRowVisible.current != false
     val online = LocalTimelineImageOnline.current
-    val initial = remember(media, cached, denied) { if (denied) null else media?.let(cached) }
+    val initial = remember(media, cached, denied) { if (denied) null else cached(media) }
     val isRevealed = rememberUpdatedState(revealed)
     return key(media, load, loadWithPreview, retry, isDenied) {
         var bitmap by remember { mutableStateOf(initial) }
         var needsAccessReload by remember { mutableStateOf(denied) }
         LaunchedEffect(rowVisible, online) {
-            if (media == null) return@LaunchedEffect
             val attachmentId = media.attachmentId
             val recheckAccess = rowVisible && online && attachmentId?.let(isDenied) == true
             if (recheckAccess) {

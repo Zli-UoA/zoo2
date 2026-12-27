@@ -76,6 +76,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.mutableStateOf
@@ -570,8 +571,9 @@ private val LocalConversationPreview = staticCompositionLocalOf<ConversationPrev
 private val LocalPreviewPosition = staticCompositionLocalOf<ConversationPosition?> { null }
 private val LocalPreviewHeader = staticCompositionLocalOf<ConversationHeaderPosition?> { null }
 
-internal val LocalPageInteractive = staticCompositionLocalOf { true }
-internal val LocalPageActive = staticCompositionLocalOf { true }
+// 遷移の開始と終了で変わる。入力や既読判定など、状態を読む箇所だけを再構成する。
+internal val LocalPageInteractive = compositionLocalOf { true }
+internal val LocalPageActive = compositionLocalOf { true }
 
 // 退出中も画面は描く。下の画面へのタップの通り抜けと、開始済みの操作の確定を防ぐ。
 private val inactivePage = Modifier.clearAndSetSemantics {}
