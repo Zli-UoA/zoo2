@@ -3143,44 +3143,9 @@ private fun Timeline(
                                         fontSize = metadataTextSize,
                                     )
                                 }
-                                EntryBlocks(entry.richContent.blocks, colors, entryTextSize, entry.emoji)
-                                entry.attachments.forEach { (id, name) ->
-                                    TimelineAttachmentRow(
-                                        name, colors, confirmed,
-                                        size = entry.attachmentSizes[id]?.takeIf { it.toLongOrNull() != null }?.let(::attachmentSize),
-                                        sensitive = id in entry.sensitiveAttachments,
-                                        preview = { dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.AttachmentPreview, id)) },
-                                        download = { dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.Attachment, id)) },
-                                    )
-                                }
-                                TimelineMediaGroup(entry.media, colors, apub = posts) { media ->
-                                    if (confirmed) dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.Media, media.key))
-                                }
-                                entry.quote?.let { quote ->
-                                    TimelineQuoteCard(quote, colors,
-                                        open = { if (confirmed) dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.Quote)) },
-                                        openMedia = {
-                                            if (confirmed) dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.Media, it.key, quotedMedia = true))
-                                        })
-                                }
-                                val forwardedMessage = LocalForwardedMessage.current
-                                entry.forwardedIds.forEach { id ->
-                                    key(id) {
-                                        if (forwardedMessage == null) {
-                                            ForwardNotice(androidLabel("channelLink.loadFailed", "リンク先を読み込めませんでした"), colors)
-                                        } else {
-                                            forwardedMessage(id, colors, if (confirmed) { openMenu } else null)
-                                        }
-                                    }
-                                }
-                                entry.channelLinks.forEach { url ->
-                                    ChannelLinkCard(url, colors, menu = { if (confirmed) openMenu() })
-                                }
-                                entry.postLinks.forEach { (url, id) ->
-                                    PostLinkCard(url, id, colors) { dispatch(AndroidUiAction.OpenPost(id)) }
-                                }
-                                EntryLinkPreview(entry, colors, scroll.takeIf { conversationPreviews }) { url ->
-                                    dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.Link, url))
+                                if (entry.hasEmbeddedContent()) {
+                                    TimelineEmbeddedContent(entry, colors, posts, confirmed,
+                                        scroll.takeIf { conversationPreviews }, openMenu, dispatch)
                                 }
                                 if (entry.reactions.isNotEmpty()) {
                                     TimelineReactions(entry, colors, showAdd = showAddReaction, dispatch = dispatch)
@@ -3249,6 +3214,57 @@ internal fun WithHeaderBringIntoView(headerOverlayHeight: Dp, content: @Composab
         }
     }
     CompositionLocalProvider(LocalBringIntoViewSpec provides bringIntoView) { content(inheritedBringIntoView) }
+}
+
+// 本文だけの行では、添付や転送の操作、リンクの監視に使う構成を作らない。
+private fun TimelineItem.hasEmbeddedContent() = richContent.blocks.isNotEmpty() || attachments.isNotEmpty() ||
+    media.isNotEmpty() || quote != null || forwardedIds.isNotEmpty() || channelLinks.isNotEmpty() ||
+    postLinks.isNotEmpty() || link != null || linkCard != null
+
+@Composable
+private fun TimelineEmbeddedContent(
+    entry: TimelineItem, colors: AndroidColors, posts: Boolean, confirmed: Boolean,
+    conversationScroll: LazyListState?, openMenu: () -> Unit, dispatch: (AndroidUiAction) -> Unit,
+) {
+    EntryBlocks(entry.richContent.blocks, colors, entryTextSize, entry.emoji)
+    entry.attachments.forEach { (id, name) ->
+        TimelineAttachmentRow(
+            name, colors, confirmed,
+            size = entry.attachmentSizes[id]?.takeIf { it.toLongOrNull() != null }?.let(::attachmentSize),
+            sensitive = id in entry.sensitiveAttachments,
+            preview = { dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.AttachmentPreview, id)) },
+            download = { dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.Attachment, id)) },
+        )
+    }
+    TimelineMediaGroup(entry.media, colors, apub = posts) { media ->
+        if (confirmed) dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.Media, media.key))
+    }
+    entry.quote?.let { quote ->
+        TimelineQuoteCard(quote, colors,
+            open = { if (confirmed) dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.Quote)) },
+            openMedia = {
+                if (confirmed) dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.Media, it.key, quotedMedia = true))
+            })
+    }
+    val forwardedMessage = if (entry.forwardedIds.isEmpty()) null else LocalForwardedMessage.current
+    entry.forwardedIds.forEach { id ->
+        key(id) {
+            if (forwardedMessage == null) {
+                ForwardNotice(androidLabel("channelLink.loadFailed", "リンク先を読み込めませんでした"), colors)
+            } else {
+                forwardedMessage(id, colors, if (confirmed) { openMenu } else null)
+            }
+        }
+    }
+    entry.channelLinks.forEach { url ->
+        ChannelLinkCard(url, colors, menu = { if (confirmed) openMenu() })
+    }
+    entry.postLinks.forEach { (url, id) ->
+        PostLinkCard(url, id, colors) { dispatch(AndroidUiAction.OpenPost(id)) }
+    }
+    EntryLinkPreview(entry, colors, conversationScroll) { url ->
+        dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.Link, url))
+    }
 }
 
 private enum class MessagePart { Card, Replies }

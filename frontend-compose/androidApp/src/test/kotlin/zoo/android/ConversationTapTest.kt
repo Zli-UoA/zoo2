@@ -38,13 +38,16 @@ class ConversationTapTest {
         val root = TimelineItem("root", "Alice", "資料です", "12:00", attachments = listOf("file" to "sample.pdf"))
         val failed = TimelineItem("local", "Bob", "未送信", "12:01", delivery = EntryDelivery.Failed)
         val actions = mutableListOf<AndroidUiAction>()
+        val conversation = AndroidScreen.Conversation("team", "Team", "", listOf(root, failed), InputState())
         var screen by mutableStateOf<AndroidScreen>(
-            AndroidScreen.Conversation("team", "Team", "", listOf(root, failed), InputState())
+            conversation.copy(entries = listOf(root.copy(attachments = emptyList()), failed))
         )
         controller.get().setContent {
             AndroidScreens(screen, dark = false, foreground = true, dispatch = { actions += it }, language = "ja") { _, _ -> }
         }
         ui.onNodeWithText(failed.body).performTouchInput { click() }
+        ui.onNodeWithText("sample.pdf").assertDoesNotExist()
+        ui.runOnIdle { screen = conversation }
         ui.onNodeWithText("sample.pdf").performTouchInput { click() }
         ui.runOnIdle {
             assertEquals(listOf(AndroidUiAction.ActOnEntry(root, EntryOperation.AttachmentPreview, "file")),
