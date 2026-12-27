@@ -267,7 +267,13 @@ class AndroidSamplesTest {
             for (page in TopPage.entries) {
                 val label = if (wide) hasText(page.title) else hasContentDescription(page.title)
                 ui.onNode(tab and label).assertIsDisplayed().performClick().assertIsSelected()
-                if (!wide) ui.onNode(tab and hasText(page.title)).assertDoesNotExist()
+                if (!wide) {
+                    ui.onNodeWithTag("navigation-label-${page.name}", useUnmergedTree = true)
+                        .assertTextEquals(page.title).assertIsDisplayed()
+                } else if (page == TopPage.Home) {
+                    ui.onNode(hasAnyAncestor(nav) and hasText("新しい投稿")).assertDoesNotExist()
+                    ui.onNodeWithContentDescription("新しい投稿").assertHasClickAction().assertIsDisplayed()
+                }
                 capture("expressive-nav-$width-${page.name.lowercase()}-$theme")
                 if (page == TopPage.Channels && wide) {
                     ui.onNodeWithText("展示の準備").performClick()

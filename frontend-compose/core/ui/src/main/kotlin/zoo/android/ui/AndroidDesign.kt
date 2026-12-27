@@ -17,18 +17,24 @@ object AndroidLayout {
     internal val detailPaneMinWidth = 296.dp
 }
 
+internal object NavigationBarDesign {
+    val minimumLabel = 10.sp
+}
+
 internal object NavigationRailDesign {
     // Material 3 1.4.0 のレール寸法と横並びの項目の余白。
     val collapsedWidth = 96.dp
-    val expandedMinWidth = 220.dp
+    val expandedMinWidth = 156.dp
     val expandedMaxWidth = 360.dp
-    val itemChromeWidth = AndroidControlSize.icon + 80.dp
     const val maxWindowFraction = 0.4f
-    val collapsedItemHeight = 64.dp
-    val collapsedItemGap = 4.dp
+    val collapsedItemHeight = 48.dp
     val logoSize = 32.dp
-    val headerInset = 24.dp
-    val headerGap = 12.dp
+    val headerInset = 8.dp
+    val headerGap = 4.dp
+    // 標準 Drawer 項目の余白（始端16dp、末尾24dp、アイコンと文字の間12dp）。
+    val itemChromeWidth = AndroidControlSize.icon + 52.dp + headerGap * 2
+    // 1.4.0 が確保する上端44dpを開閉列に使い、48dpの操作領域の残りと行間を足す。
+    val contentInset = 8.dp
 }
 
 internal object PageHeaderDesign {

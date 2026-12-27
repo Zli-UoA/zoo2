@@ -1,6 +1,7 @@
 package zoo.android.ui
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
@@ -11,9 +12,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.NavigationDrawerItem
+import androidx.compose.material3.NavigationDrawerItemDefaults
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
@@ -64,6 +68,8 @@ internal fun AppNavigationBar(selected: TopPage, colors: AndroidColors, onSelect
     ) {
         val itemColors = ShortNavigationBarItemDefaults.colors(
             selectedIconColor = colors.foreground,
+            selectedTextColor = colors.foreground,
+            unselectedTextColor = colors.secondary,
             selectedIndicatorColor = colors.headerLight,
             unselectedIconColor = colors.secondary,
         )
@@ -73,7 +79,18 @@ internal fun AppNavigationBar(selected: TopPage, colors: AndroidColors, onSelect
                 selected = page == selected,
                 onClick = { onSelect(page) },
                 icon = { NavigationIcon(page, colors) },
-                label = null,
+                label = {
+                    // 読み上げは項目の名前と通知件数にまとめ、表示用の文字を重ねて読ませない。
+                    Box(Modifier.clearAndSetSemantics { }) {
+                        Text(title, Modifier.testTag("navigation-label-${page.name}"),
+                            style = MaterialTheme.typography.labelMedium.copy(localeList = LocalTextStyle.current.localeList),
+                            autoSize = TextAutoSize.StepBased(
+                                minFontSize = NavigationBarDesign.minimumLabel,
+                                maxFontSize = MaterialTheme.typography.labelMedium.fontSize,
+                            ),
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                },
                 modifier = Modifier.semantics { contentDescription = title },
                 colors = itemColors,
             )
@@ -129,56 +146,60 @@ internal fun AppNavigationRail(
                 if (expanded) state.expand() else state.collapse()
             }
         }
-        WideNavigationRail(
-            modifier = Modifier.widthIn(max = expandedWidth).testTag("navigation-rail"),
-            state = state,
-            colors = WideNavigationRailDefaults.colors(containerColor = colors.quietSurface),
-            windowInsets = WindowInsets(0, 0, 0, 0),
-        ) {
-            val itemColors = WideNavigationRailItemDefaults.colors(
-                selectedIconColor = colors.foreground,
-                selectedTextColor = colors.foreground,
-                selectedIndicatorColor = colors.headerLight,
-                unselectedIconColor = colors.secondary,
-                unselectedTextColor = colors.secondary,
-            )
-            // 1.4.0 はスクロール領域を持たない。標準レールに一列として渡し、展開幅も列の最大幅に使う。
-            Column(
-                Modifier.width(if (expanded) expandedWidth else NavigationRailDesign.collapsedWidth)
-                    .verticalScroll(scroll),
+        // 標準レールの上端の余白を開閉列に使う。下だけをスクロールし、両状態で開閉操作を残す。
+        Box(Modifier.testTag("navigation-rail")) {
+            WideNavigationRail(
+                modifier = Modifier.widthIn(max = expandedWidth),
+                state = state,
+                colors = WideNavigationRailDefaults.colors(containerColor = colors.quietSurface),
+                windowInsets = WindowInsets(0, 0, 0, 0),
             ) {
-                Row(Modifier.padding(start = NavigationRailDesign.headerInset, bottom = NavigationRailDesign.headerGap),
-                    horizontalArrangement = Arrangement.spacedBy(NavigationRailDesign.headerGap),
+                val railColors = WideNavigationRailItemDefaults.colors(
+                    selectedIconColor = colors.foreground, selectedIndicatorColor = colors.headerLight,
+                    unselectedIconColor = colors.secondary,
+                )
+                val drawerColors = NavigationDrawerItemDefaults.colors(
+                    selectedContainerColor = colors.headerLight,
+                    selectedIconColor = colors.foreground, selectedTextColor = colors.foreground,
+                    unselectedIconColor = colors.secondary, unselectedTextColor = colors.secondary,
+                )
+                Column(
+                    Modifier.width(if (expanded) expandedWidth else NavigationRailDesign.collapsedWidth)
+                        .padding(top = NavigationRailDesign.contentInset).verticalScroll(scroll),
+                ) {
+                    for (page in navigationPages()) key(page) {
+                        val title = androidLabel(page.translationKey, page.title)
+                        if (expanded) {
+                            NavigationDrawerItem(
+                                selected = page == selected, onClick = { onSelect(page) },
+                                icon = { NavigationIcon(page, colors) },
+                                label = { Text(title, style = labelStyle, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+                                modifier = Modifier.padding(horizontal = NavigationRailDesign.headerGap),
+                                colors = drawerColors,
+                            )
+                        } else {
+                            WideNavigationRailItem(
+                                selected = page == selected, onClick = { onSelect(page) },
+                                icon = { NavigationIcon(page, colors) }, label = null, railExpanded = false,
+                                modifier = Modifier.fillMaxWidth().heightIn(min = NavigationRailDesign.collapsedItemHeight)
+                                    .semantics { contentDescription = title },
+                                colors = railColors,
+                            )
+                        }
+                    }
+                }
+            }
+            Box(Modifier.matchParentSize()) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = NavigationRailDesign.headerInset),
+                    horizontalArrangement = if (expanded) Arrangement.SpaceBetween else Arrangement.Center,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    UiIconButton(
-                        UiIcon.ChevronLeft, operation, colors.foreground,
-                        action = { onExpandedChange(!expanded) },
+                    if (expanded) ZooBadge(colors, Modifier.size(NavigationRailDesign.logoSize))
+                    MaterialIconAction(
+                        UiIcon.ChevronLeft, operation, colors.foreground, action = { onExpandedChange(!expanded) },
                         modifier = Modifier.testTag("navigation-rail-toggle")
                             .semantics { stateDescription = status }.rotate(arrowRotation),
                     )
-                    if (expanded) ZooBadge(colors, Modifier.size(NavigationRailDesign.logoSize))
-                }
-                Column(verticalArrangement = if (expanded) Arrangement.Top else Arrangement.spacedBy(NavigationRailDesign.collapsedItemGap)) {
-                    for (page in navigationPages()) key(page) {
-                        val title = androidLabel(page.translationKey, page.title)
-                        WideNavigationRailItem(
-                            selected = page == selected,
-                            onClick = { onSelect(page) },
-                            icon = { NavigationIcon(page, colors) },
-                            label = if (expanded) {
-                                {
-                                    Text(title, Modifier.widthIn(max = expandedWidth - NavigationRailDesign.itemChromeWidth),
-                                        style = labelStyle, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                }
-                            } else null,
-                            railExpanded = expanded,
-                            modifier = if (expanded) Modifier.heightIn(min = AndroidControlSize.target)
-                            else Modifier.fillMaxWidth().heightIn(min = NavigationRailDesign.collapsedItemHeight)
-                                .semantics { contentDescription = title },
-                            colors = itemColors,
-                        )
-                    }
                 }
             }
         }
