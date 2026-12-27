@@ -124,7 +124,6 @@ class QuoteNavigationTest {
             val observing = backgroundScope.launch { state.observeActivePost() }
             firstStarted.await()
             repeat(4) { state.homeInvalidated(zoo.HomeLive.Refresh.Change) }
-            androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
             assertEquals(1, requests)
             assertEquals(0, cancelled)
             finish.complete(Unit)

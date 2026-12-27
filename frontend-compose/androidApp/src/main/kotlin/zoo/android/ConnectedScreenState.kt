@@ -95,17 +95,17 @@ internal class ConnectedScreenState(
     val home = HomeTimeline(app, app.scope, startupHome = startupHome, deferNewNotes = true)
     private var homeNeedsLiveRefresh = false
 
-    private var postLiveRevision by mutableIntStateOf(0)
+    private val postLiveRevision = kotlinx.coroutines.flow.MutableStateFlow(0)
 
     suspend fun observeActivePost() {
-        // snapshotFlow keeps the final revision while a refresh is still in flight.
-        snapshotFlow { postLiveRevision }.collect { reloadActivePost(revalidate = true) }
+        // Keep only the latest revision while the request is in flight.
+        postLiveRevision.collect { reloadActivePost(revalidate = true) }
     }
 
     fun homeInvalidated(reason: HomeLive.Refresh) {
         if (overlay == "post") {
             homeNeedsLiveRefresh = true
-            if (reason == HomeLive.Refresh.Change) postLiveRevision++
+            if (reason == HomeLive.Refresh.Change) postLiveRevision.update { it + 1 }
         } else if (overlay == "profile") {
             homeNeedsLiveRefresh = true
             // 復帰時は ProfileEffects がアカウントと投稿を取得する。
