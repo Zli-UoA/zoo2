@@ -355,6 +355,7 @@ sealed interface AndroidScreen {
         val returnToLatest: (() -> Unit)? = null,
         val initialViewport: ConversationViewport? = null,
         val onViewport: ((ConversationViewport) -> Unit)? = null,
+        val visitId: String = "",
     ) : AndroidScreen
     data class OpeningConversation(
         val key: String, val title: String, val online: Boolean, val failed: Boolean = false,
@@ -1501,6 +1502,7 @@ fun ColumnScope.ThreadPage(
         focusMessage = screen.focusMessage,
         focusRequest = screen.focusRequest,
         threadParentId = screen.root.id,
+        visitId = screen.visitId,
         hideIdleHandle = true, historyReady = screen.historyReady, reducedMotion = reducedMotion,
         noticeReads = screen.noticeReads.takeIf { foreground },
         historicalWindow = screen.historicalWindow,
@@ -2120,7 +2122,13 @@ fun ColumnScope.TimelineWithInput(
     LaunchedEffect(scroll) {
         snapshotFlow { scroll.isScrollInProgress }.collect { if (it) drags++ }
     }
-    var openedTarget by rememberSaveable { mutableStateOf<String?>(null) }
+    // Routes keep scroll state for back navigation. A thread link is handled only within its visit.
+    var openedTarget by if (threadParentId != null) {
+        remember(visitId) { mutableStateOf<String?>(null) }
+    } else {
+        rememberSaveable { mutableStateOf<String?>(null) }
+    }
+    var automaticLinkPosition by remember(visitId) { mutableStateOf(false) }
     val emptyUnreadHistory = historicalWindow && focusRequest != null && focusMessage == null && entries.isEmpty()
     val readyToPage = positioned && (focusRequest == null || openedTarget == focusRequest)
     val atTop by remember(historicalWindow) {
@@ -2139,7 +2147,7 @@ fun ColumnScope.TimelineWithInput(
             adjacentPage?.invoke()
         }
     }
-    var jumpRequest by remember { mutableStateOf<String?>(null) }
+    var jumpRequest by remember(visitId) { mutableStateOf<String?>(null) }
     var jumpIntensity by remember { mutableFloatStateOf(0f) }
     LaunchedEffect(jumpRequest, focusRequest, reducedMotion) {
         jumpIntensity = 0f
@@ -2266,14 +2274,14 @@ fun ColumnScope.TimelineWithInput(
         }
     }
     val active = LocalPageActive.current
-    LaunchedEffect(active, input.expanded, input.lastSend, focusRequest, focusedIndex, entries.isNotEmpty(),
+    LaunchedEffect(active, visitId, input.expanded, input.lastSend, focusRequest, focusedIndex, entries.isNotEmpty(),
         restoredIndex, historyReady, headerMeasured, unreadPositionPending, unreadIndex, seekUnread) {
         if (seenFocusRequest != focusRequest) {
             seenFocusRequest = focusRequest
-            if (focusRequest != null) {
+            if (focusRequest != null && openedTarget != focusRequest) {
                 followedSend = input.lastSend
                 followEnd = false
-            } else if (threadParentId == null) {
+            } else if (focusRequest == null && threadParentId == null) {
                 openedTarget = null
             }
         }
@@ -2281,12 +2289,13 @@ fun ColumnScope.TimelineWithInput(
         when {
             active && input.lastSend != null && input.lastSend != followedSend -> {
                 followedSend = input.lastSend
-                openedTarget = focusRequest
+                if (focusRequest != null || threadParentId == null) openedTarget = focusRequest
                 restorePending = false
                 consumedVisit = visitId
                 followEnd = true
                 positioned = true
                 scroll.requestScrollToItem(endIndex)
+                automaticLinkPosition = false
                 onUnreadPositioned?.invoke()
                 return@LaunchedEffect
             }
@@ -2301,6 +2310,7 @@ fun ColumnScope.TimelineWithInput(
                 restorePending = false
                 followEnd = false
                 // Complete the layout before the read observer can see this request as handled.
+                automaticLinkPosition = threadParentId != null && focusRequest != null
                 scroll.scrollToItem(focusedIndex, requestedFocusOffset)
                 if (focusEnd) {
                     followEnd = !historicalWindow
@@ -2375,20 +2385,19 @@ fun ColumnScope.TimelineWithInput(
     val liveWindow by rememberUpdatedState(!historicalWindow)
     val viewportEntries by rememberUpdatedState(remember(entries) { entries.associateBy(TimelineItem::entryKey) })
     val reportViewport by rememberUpdatedState(onViewport)
-    var userScrolled by remember(focusRequest) { mutableStateOf(false) }
-    val viewportScroll = remember(focusRequest) {
+    val viewportScroll = remember(visitId) {
         object : NestedScrollConnection {
             override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
-                if (source == NestedScrollSource.UserInput && consumed.y != 0f) userScrolled = true
+                if (source == NestedScrollSource.UserInput && consumed.y != 0f) automaticLinkPosition = false
                 return Offset.Zero
             }
         }
     }
-    LaunchedEffect(scroll, active, onViewport != null, focusRequest) {
+    LaunchedEffect(scroll, active, onViewport != null, focusRequest, visitId) {
         if (!active || onViewport == null) return@LaunchedEffect
         snapshotFlow {
             // The automatic link jump can leave the parent as the first visible row in a short thread.
-            if (threadParentId != null && (focusRequest != null || openedTarget != null) && !userScrolled) {
+            if (automaticLinkPosition && !(liveWindow && followEnd)) {
                 return@snapshotFlow null
             }
             if (scroll.isScrollInProgress || expanded || resizing || restorePending ||
@@ -2507,6 +2516,7 @@ fun ColumnScope.TimelineWithInput(
                         } else scrollScope.launch {
                             followEnd = true
                             scroll.scrollToItem(endIndex)
+                            automaticLinkPosition = false
                         }
                     }
                 }

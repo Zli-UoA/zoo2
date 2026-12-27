@@ -1257,6 +1257,7 @@ internal fun ConnectedScreens(
                 sensitiveChannel = channel.flag("is_nsfw"), notices = conversationNotices + listOfNotNull(threadNotice),
                 typing = typingLine, canTranslate = canTranslate), threadFocus,
             focusRequest = focusRequest.takeIf { threadFocus != null },
+            visitId = navigation.visitId,
             historicalWindow = viewingHistory != null,
             returnToLatest = resume.finish.takeIf { resumedHistory != null || (showSavedBase && resume.historyFailed) },
             lockedTitle = channel.isDmChannel() && encrypted,
