@@ -292,7 +292,7 @@ internal fun ConnectedScreens(
         ConnectedScreenState(session, platform, phone, savedHomeDisplay?.home, savedHomeDisplay?.instanceColors.orEmpty(),
             startupChannelDrafts, startupActions.orEmpty().filterIsInstance<StartupAction.Send>(),
             startupRecoveredSends = startupRecoveredSends, navigation = navigation, searchScope = searchScope,
-            attachments = platform.attachments(source))
+            attachments = platform.attachments(source), startupHomeTimeline = savedHomeDisplay?.timeline)
     }
     val homeTimeline = state.home.timeline
     val homeAccountKey = accountCacheDirectory(activityContext, session.config.apiBaseUrl, session.config.userId).name

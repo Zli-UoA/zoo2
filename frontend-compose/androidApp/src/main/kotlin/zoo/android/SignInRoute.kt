@@ -172,7 +172,7 @@ internal fun SignInRoute(
         }
     }
     val startupHome = savedHomeDisplay?.home
-    val startupTimeline = startupHome?.timeline
+    val startupTimeline = savedHomeDisplay?.timeline
     val accountKey = startupAccount?.let { (base, userId) -> accountCacheDirectory(context, base, userId).name }
     val mapper = remember(startupAccount, language, savedHomeDisplay, mediaName) {
         startupAccount?.let { account ->
@@ -341,7 +341,7 @@ internal fun SignInRoute(
                     LocalCachedTimelineImage provides cachedImage,
                 ) {
                     HomePage(
-                        AndroidScreen.Home(posts, startupHome?.timeline),
+                        AndroidScreen.Home(posts, startupTimeline),
                         colors,
                         dispatch = dispatch,
                         scroll = scroll ?: rememberLazyListState(),

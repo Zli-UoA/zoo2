@@ -126,7 +126,7 @@ class RichTextResumeTest {
         }
         val marker = "詳細はこちら"
         val body = "$marker #開発チーム @alice @bob https://resume.zoo.test/channels/dev https://example.org/a/long-article"
-        val saved = SavedHomeDisplay(SavedHome("home", listOf(obj("id" to "post", "content" to body,
+        val saved = SavedHomeDisplay("home", SavedHome("home", listOf(obj("id" to "post", "content" to body,
             "visibility" to "public", "user_id" to "alice", "user_name" to "投稿者"))), emptyMap())
         val homeScroll = HomeScrollState()
         val share = ShareDestinationListState()

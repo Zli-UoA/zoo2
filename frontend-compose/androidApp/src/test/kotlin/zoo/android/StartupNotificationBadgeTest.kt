@@ -4,6 +4,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.*
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -81,6 +82,17 @@ class StartupNotificationBadgeTest {
 
     }
 
+    @Test fun startupHomeShowsTheSelectedTimelineBeforeAnyWindowHasBeenSaved() {
+        val account = ShareAccount("https://startup.test", "me")
+        val preference = zoo.homePreferenceKey(account.server, account.userId, zoo.homeTimelinePreferencePrefix)
+        activity.getSharedPreferences("preferences", android.content.Context.MODE_PRIVATE).edit()
+            .putString("${account.server}:${account.userId}:$preference", "local")
+            .putInt("navigation-cache-limit", 0).commit()
+
+        showStartup(restoring = true, page = TopPage.Home)
+        ui.onNodeWithText("ローカル").assertIsDisplayed().assertIsSelected()
+    }
+
     private fun showStartup(restoring: Boolean, page: TopPage = TopPage.Settings) {
         val account = ShareAccount("https://startup.test", "me")
         val config = zoo.Config(account.server, "/api/shapes", account.userId, false)
@@ -102,11 +114,13 @@ class StartupNotificationBadgeTest {
         cache.write(shapeCacheKey(config, "channel_users"), """[{"channel_id":"room","user_id":"me"}]""")
         val startup = StartupChannels(activity, account)
         val scroll = HomeScrollState()
+        val savedHome = if (page == TopPage.Home) readSavedHomeDisplay(activity, account) else null
         activity.setContent {
             val navigation = remember { NavigationHistory(page.path()) }
             var postId by remember { mutableStateOf<String?>(null) }
             SignInRoute(
-                dark = false, language = "ja", restoring = restoring, savedHomeDisplay = null,
+                dark = false, language = "ja", restoring = restoring,
+                savedHomeDisplay = savedHome,
                 selectedPage = topPage(navigation.current.path), selectPage = { navigation.navigate(it.path()) },
                 channelId = navigation.channelId,
                 dispatch = {

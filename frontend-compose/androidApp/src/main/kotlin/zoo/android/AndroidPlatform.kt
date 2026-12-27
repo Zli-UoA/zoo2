@@ -90,23 +90,22 @@ internal fun accountImageDirectory(context: android.content.Context, base: Strin
     context.noBackupFilesDir.resolve("image-cache/${AttachmentImageDiskCache.digest("$base:$user")}/images")
 
 internal data class SavedHomeDisplay(
+    val timeline: String,
     val home: SavedHome?,
     val instanceColors: Map<String, Int>,
 )
 
 internal fun readSavedHomeDisplay(context: android.content.Context, account: ShareAccount): SavedHomeDisplay {
-    val home = runCatching { readSavedHomeForAccount(context, account) }.getOrNull()
-    val colors = runCatching { readInstanceColors(context, account) }.getOrDefault(emptyMap())
-    return SavedHomeDisplay(home, colors)
-}
-
-private fun readSavedHomeForAccount(context: android.content.Context, account: ShareAccount): SavedHome? {
     val (base, userId) = account
     val prefs = context.getSharedPreferences("preferences", android.content.Context.MODE_PRIVATE)
     val preference = homePreferenceKey(base, userId, homeTimelinePreferencePrefix)
     val timeline = savedHomeTimeline(prefs.getString("$base:$userId:$preference", "").orEmpty())
-    val cache = DisplayCache(context, account)
-    return readSavedHome(timeline, cache.read(homeTimelineCacheKey(timeline)) ?: cache.read(legacyStartupHomeCacheKey))
+    val home = runCatching {
+        val cache = DisplayCache(context, account)
+        readSavedHome(timeline, cache.read(homeTimelineCacheKey(timeline)) ?: cache.read(legacyStartupHomeCacheKey))
+    }.getOrNull()
+    val colors = runCatching { readInstanceColors(context, account) }.getOrDefault(emptyMap())
+    return SavedHomeDisplay(timeline, home, colors)
 }
 
 internal const val instanceColorsCacheKey = "activitypub-instance-colors"

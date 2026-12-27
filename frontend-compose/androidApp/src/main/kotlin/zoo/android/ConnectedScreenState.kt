@@ -90,9 +90,10 @@ internal class ConnectedScreenState(
     val navigation: NavigationHistory = NavigationHistory(),
     searchScope: kotlinx.coroutines.CoroutineScope = app.scope,
     val attachments: AndroidPlatform.Attachments = platform.attachments(),
+    startupHomeTimeline: String? = null,
 ) {
     val globalSearch = GlobalSearchController(app, searchScope)
-    val home = HomeTimeline(app, app.scope, startupHome = startupHome, deferNewNotes = true)
+    val home = HomeTimeline(app, app.scope, startupHome = startupHome, deferNewNotes = true, startupTimeline = startupHomeTimeline)
     private var homeNeedsLiveRefresh = false
 
     private val postLiveRevision = kotlinx.coroutines.flow.MutableStateFlow(0)

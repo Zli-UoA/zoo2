@@ -18,10 +18,11 @@ class HomeTimeline(
     startupHome: SavedHome? = null,
     private val deferNewNotes: Boolean = false,
     private val displayDispatcher: CoroutineDispatcher = Dispatchers.Default,
+    startupTimeline: String? = null,
 ) {
     private val initialPost = postId?.let { app.homeTimelines.takePost(it) }
     private val settingsKey = homePreferenceKey(app, homeTimelinePreferencePrefix)
-    var timeline by mutableStateOf(startupHome?.timeline ?: "home")
+    var timeline by mutableStateOf(startupTimeline ?: startupHome?.timeline ?: "home")
         private set
 
     var posts by mutableStateOf(startupHome?.posts ?: listOfNotNull(initialPost))
