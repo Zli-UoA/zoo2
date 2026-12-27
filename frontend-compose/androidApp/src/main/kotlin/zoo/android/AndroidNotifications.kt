@@ -16,11 +16,25 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.collectLatest
 import zoo.*
+import zoo.android.ui.ConversationBubbleDesign
 
 internal const val READ_CHANNEL = "zoo.notification.channel"
 internal const val READ_MESSAGE = "zoo.notification.message"
 
 internal const val READ_ROOT_AT = "zoo.notification.rootAt"
+
+internal data class NotificationAvatar(val sender: Bitmap, val shortcut: Bitmap)
+
+internal fun decodeNotificationAvatar(bytes: ByteArray): NotificationAvatar {
+    // デコーダーは 2 の累乗で間引く。96px を指定すると 256px や 512px の画像が
+    // 64px になるので、従来の上限で一度だけ読み、用途ごとに縮小する。
+    val source = decodeOrientedBitmap(bytes, maxEdge = 256)
+    val edge = maxOf(source.width, source.height)
+    fun thumbnail(limit: Int): Bitmap = if (edge <= limit) source else Bitmap.createScaledBitmap(
+        source, (source.width * limit / edge).coerceAtLeast(1), (source.height * limit / edge).coerceAtLeast(1), true,
+    )
+    return NotificationAvatar(thumbnail(SENDER_ICON_EDGE), thumbnail(ConversationBubbleDesign.adaptiveIconSizePx))
+}
 
 private fun Row.rootAt(): Long? =
     if (text("notification_type") in setOf("reaction", "reply")) null
@@ -92,7 +106,7 @@ internal class AndroidNotifications(
     private val shown = mutableMapOf<String, Row>()
     private val removedChildren = mutableSetOf<String>()
     private val errors = mutableMapOf<String, String>()
-    private val avatars = linkedMapOf<String, Bitmap>()
+    private val avatars = linkedMapOf<String, NotificationAvatar>()
     private val avatarJobs = mutableMapOf<String, Job>()
     private val pictures = linkedMapOf<String, Bitmap?>()
     private val pendingPictures = linkedSetOf<String>()
@@ -363,7 +377,8 @@ internal class AndroidNotifications(
         val conversation = binding?.let { store.conversation(ConversationTarget(it, row.text("channel_id"))) }
         val hideAvatars = sensitive || conversation == ConversationKind.Hidden ||
             row.nested("display_data").nested("channel").flag("encrypted") || app.isEncryptedChannel(row.text("channel_id"))
-        val avatar = if (hideAvatars) null else avatars[notificationAvatar(row)]
+        val images = if (hideAvatars) null else avatars[notificationAvatar(row)]
+        val avatar = images?.sender
         val image = if (conversation != null || sensitive || suppressPicture) null else previewImage(row)
         val pictureId = image?.text("id")?.takeIf {
             !app.attachmentLinks.isDenied(it) && pictureVersions[it] == app.attachmentLinks.accessVersion(it)
@@ -438,7 +453,7 @@ internal class AndroidNotifications(
                 val groupTitle = if (!hidden && conversation == ConversationKind.Group) {
                     app.groupShortcutTitle(row.text("channel_id"))
                 } else null
-                builder.conversation(context, binding, row, avatar, hidden, groupTitle = groupTitle)
+                builder.conversation(context, binding, row, images?.shortcut, hidden, groupTitle = groupTitle)
             }
             try {
                 val child = builder.build().withUnread(context, current, newPost, token, hideAvatars)
@@ -521,7 +536,7 @@ internal class AndroidNotifications(
                     val bytes = app.image(url)
                     avatarSlots.withPermit {
                         withContext(avatarDispatcher) {
-                            decodeOrientedBitmap(bytes, maxEdge = SENDER_ICON_EDGE)
+                            decodeNotificationAvatar(bytes)
                         }
                     }
                 }

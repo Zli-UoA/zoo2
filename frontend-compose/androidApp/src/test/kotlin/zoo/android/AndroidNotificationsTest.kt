@@ -1052,6 +1052,20 @@ class AndroidNotificationsTest {
     private fun message(notification: Notification): Bundle =
         notification.extras.getParcelableArray(Notification.EXTRA_MESSAGES)!!.single() as Bundle
 
+    @Test @Config(sdk = [35])
+    fun directMessageIconsKeepTheirResolutionWithoutEnlargingTheSenderInEveryMessage() {
+        for (edge in listOf(256, 512)) {
+            val avatar = decodeNotificationAvatar(png(edge, edge))
+            assertEquals(108, avatar.shortcut.width)
+            assertEquals(108, avatar.shortcut.height)
+            assertEquals(96, avatar.sender.width)
+            assertEquals(96, avatar.sender.height)
+        }
+        val small = decodeNotificationAvatar(png(48, 24))
+        assertEquals(48, small.sender.width)
+        assertTrue(small.shortcut === small.sender)
+    }
+
     @Test fun successfulAvatarUpdatesTheIconAndPreservesTheMessage() = runTest {
         val f = Fixture(backgroundScope, StandardTestDispatcher(testScheduler))
         try {
