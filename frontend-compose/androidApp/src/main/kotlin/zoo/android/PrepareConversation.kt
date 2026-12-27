@@ -106,7 +106,7 @@ internal class ConversationSnapshot(
     val firstUnread: String?,
     val latestOther: Long?,
     val initialLinks: List<String>,
-    val changed: List<Pair<Row, TimelineItem>>,
+    val changed: List<PreparedEntry>,
     val forgotten: List<Row>,
     val dividers: ConversationDividers?,
     private val confirmed: Map<String, Long>,
@@ -150,14 +150,14 @@ internal class PrepareConversation(
         val restored = window.restore?.prepared?.takeIf { window.restore !== reusable?.window?.restore }
         val prior = superseded?.takeIf { it.appearance === appearance }?.prepared ?: restored ?: reusable?.prepared ?: parent
         val prepared = appearance.plain.prepare(selected, prior)
-        val changed = mutableListOf<Pair<Row, TimelineItem>>()
+        val changed = mutableListOf<PreparedEntry>()
         val special = mutableMapOf<String, TimelineItem>()
         for (row in selected) {
             currentCoroutineContext().ensureActive()
             val item = prepared.find(appearance.plain, row) ?: appearance.special(row, prepared.mapper).also {
                 special[row.text("id")] = it
             }
-            if (reusable?.rowsById?.get(row.text("id")) != row) changed += row to item
+            if (reusable?.rowsById?.get(row.text("id")) != row) changed += PreparedEntry(row, item)
         }
         val mapped = conversationEntries(selected, rows.ordered, appearance.plain.users, appearance.base) { row ->
             special[row.text("id")] ?: checkNotNull(prepared.find(appearance.plain, row))

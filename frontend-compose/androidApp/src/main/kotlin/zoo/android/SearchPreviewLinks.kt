@@ -3,12 +3,26 @@ package zoo.android
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.setValue
+import zoo.android.ui.TimelineItem
 import zoo.PreviewData
 import zoo.Row
 import zoo.flag
+import zoo.nested
 import zoo.text
 import zoo.present
 import zoo.timestampMillis
+
+/** 表示行の準備中に必要な絵文字と検索用の更新日時を取り出し、受理した結果だけを索引に反映する。 */
+internal class PreparedEntry(row: Row, item: TimelineItem) {
+    val emojiNames = row.nested("display_data").nested("emojis").keys
+    val preview = if (item.postHeader == null) SearchPreviewUpdate(row, item.link) else null
+}
+
+internal class SearchPreviewUpdate(message: Row, link: String?) {
+    val key = message.text("channel_id") to message.text("id")
+    val url = link?.takeUnless { message.present("deleted_at") || message.present("ciphertext") }
+    val version = url?.let { revision(message) }
+}
 
 /** Keep URLs already classified from full messages, even after their channel subscription closes. */
 internal class SearchPreviewLinks(private val limit: Int = 512) {
@@ -17,10 +31,11 @@ internal class SearchPreviewLinks(private val limit: Int = 512) {
     private val links = linkedMapOf<Pair<String, String>, Link>()
     private var generation by mutableLongStateOf(0L)
 
-    fun remember(message: Row, url: String?) {
-        val key = message.text("channel_id") to message.text("id")
+    fun remember(update: SearchPreviewUpdate) {
+        val key = update.key
         val previous = links.remove(key)
-        val revision = revision(message)
+        val revision = update.version
+        val url = update.url
         if (url == null || key.first.isBlank() || key.second.isBlank() || revision == null) {
             if (previous != null) generation++
             return

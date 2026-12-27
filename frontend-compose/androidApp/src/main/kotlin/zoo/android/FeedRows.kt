@@ -44,7 +44,7 @@ internal class FeedResources(entries: List<TimelineItem>, includeParents: Boolea
 internal class FeedRows(
     val appearance: FeedAppearance, val source: List<Row>, val entries: List<TimelineItem>,
     val byKey: Map<String, FeedRow>, val parents: Map<String, TimelineItem>,
-    val root: TimelineItem?, val replies: List<TimelineItem>, val changed: List<FeedRow>,
+    val root: TimelineItem?, val replies: List<TimelineItem>, val changed: List<PreparedEntry>,
     val newNoteCount: Int, val resources: FeedResources,
 ) {
     val byId = parents + entries.associateBy { it.id }
@@ -79,7 +79,7 @@ internal class FeedRowsInput(
 
         val byKey = LinkedHashMap<String, FeedRow>(rows.size)
         val parents = mutableMapOf<String, TimelineItem>()
-        val changed = mutableListOf<FeedRow>()
+        val changed = mutableListOf<PreparedEntry>()
         val entries = rows.map { row ->
             currentCoroutineContext().ensureActive()
             val data = row.nested("post").ifEmpty { row }
@@ -94,8 +94,9 @@ internal class FeedRowsInput(
             val result = FeedRow(row, parent, plain, item)
             byKey[key] = result
             item.replyTo?.post?.let { parents[it.id] = it }
-            if (!unchanged && (item.postHeader == null || row.nested("display_data").nested("emojis").isNotEmpty())) {
-                changed += result
+            if (!unchanged) {
+                val update = PreparedEntry(row, item)
+                if (update.preview != null || update.emojiNames.isNotEmpty()) changed += update
             }
             item
         }
@@ -150,7 +151,7 @@ internal fun rememberFeedRows(
     if (rows.isEmpty() || result == null) return null
     if (enabled && result.input === source) {
         LaunchedEffect(result) {
-            for (entry in result.content.changed) state.rememberEntry(entry.source, entry.shown)
+            result.content.changed.forEach(state::rememberEntry)
         }
     }
     return result.content

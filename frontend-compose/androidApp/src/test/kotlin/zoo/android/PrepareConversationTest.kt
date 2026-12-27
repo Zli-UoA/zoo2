@@ -64,7 +64,7 @@ class PrepareConversationTest {
         val pending = TimelineItem("pending", "me", "sending", "", delivery = EntryDelivery.Sending)
         val restored = prepare(batch(second, reply, first), saved = saved, pending = listOf(pending)).prepare(null)
         assertEquals(position, restored.window.viewport)
-        assertSame(initial.find(appearance.plain, first), restored.changed.first { it.first == first }.second)
+        assertSame(initial.find(appearance.plain, first), restored.prepared.find(appearance.plain, first))
         assertEquals(listOf("first", "second", "pending"), restored.entries.map { it.id })
         assertEquals("messages.new", restored.item("second")?.unreadDivider)
         assertNull(restored.confirmedTime("pending"))
@@ -76,7 +76,7 @@ class PrepareConversationTest {
         assertSame(restored.item("first"), updated.item("first"))
         assertEquals("updated", updated.item("second")?.body)
         assertEquals("00:02", updated.item("second")?.time)
-        assertEquals("second", updated.changed.single().second.id)
+        assertEquals("second", updated.changed.single().preview?.key?.second)
     }
 
     @Test fun leavingTheSavedRangeUsesTheLatestReceivedRowsWithoutWaitingForAnotherSync() = runTest {

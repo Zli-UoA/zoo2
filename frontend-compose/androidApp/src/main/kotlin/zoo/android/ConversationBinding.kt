@@ -157,7 +157,7 @@ internal fun bindConversation(
     LaunchedEffect(store, body) {
         if (body == null || target.channelId in session.repo.channelsWithoutAccess.value) return@LaunchedEffect
         state.forgetSearchPreviews(body.forgotten)
-        for ((row, item) in body.changed) state.rememberEntry(row, item)
+        body.changed.forEach(state::rememberEntry)
         state.reconcileOutgoing(body.batch.confirmed)
     }
     // 最初の配置と並行して端末内のカードだけを読む。通信は表示範囲を確認してから開始する。
