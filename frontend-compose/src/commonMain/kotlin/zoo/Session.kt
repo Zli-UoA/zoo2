@@ -122,6 +122,7 @@ class Session(
     private val restoredBitmaps: DecodedImageCache? = null,
     initialReadPositions: Map<String, ChannelReadPosition>? = null,
     initialJoinedThreads: List<JoinedThread>? = null,
+    private val activityPubDisplayDispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) {
     internal val homeTimelines = HomeTimelineCache()
     internal val homeTimelineDiskCache = HomeTimelineDiskCache(repo.platform)
@@ -575,7 +576,7 @@ class Session(
     var target by mutableStateOf<String?>(null)
     private val assetClient = HttpClient()
     val assets = mutableMapOf<String, JsonElement>()
-    val activityPubNotifications by lazy { ActivityPubNotificationsState(this) }
+    val activityPubNotifications by lazy { ActivityPubNotificationsState(this, activityPubDisplayDispatcher) }
     internal val notificationReads = NotificationReadQueue(this)
     val previews = PreviewLoader(this)
     val attachmentLinks = AttachmentLinks(this)
