@@ -516,6 +516,8 @@ class AdminSettingsTest {
                     if (night) ui.runOnUiThread { activity.onBackPressedDispatcher.onBackPressed() }
                     else ui.onNodeWithContentDescription(app.t("home.back")).performClick()
                     ui.onNodeWithText(app.t("slackImport.history")).assertIsDisplayed()
+                    // 次の配色も、取り込み先の設定で畳んだ見出しを展開してから撮影する。
+                    if (!night) ui.onRoot().performTouchInput { swipeDown() }
                 }
             }
         }
