@@ -681,6 +681,28 @@ class PredictiveBackTest {
         assertEquals(top, resultTop())
     }
 
+    @Test fun sendingFromTheSavedFallbackShowsTheConfirmedMessageInLiveHistory() {
+        var showSavedBase by mutableStateOf(true)
+        var sent by mutableStateOf<String?>(null)
+        var confirmed by mutableStateOf(false)
+        val cached = TimelineItem("old", "Alice", "保存した履歴", "12:00")
+        val latest = TimelineItem("latest", "Alice", "最新の会話", "12:01")
+        val posted = TimelineItem("sent", "本人", "確認済みの投稿", "12:02")
+        activity.setContent {
+            ReturnToLiveAfterHistorySend(null, null, null, false, showSavedBase, sent) {
+                showSavedBase = false
+            }
+            val messages = if (showSavedBase) listOf(cached) else listOf(latest) + listOfNotNull(posted.takeIf { confirmed })
+            AndroidScreens(AndroidScreen.Conversation("team", "Team", "", messages, InputState(lastSend = sent)),
+                dark = false, foreground = true, dispatch = {}) { _, _ -> }
+        }
+        ui.onNodeWithText("保存した履歴").assertIsDisplayed()
+        ui.runOnIdle { sent = "send-1" }
+        ui.onNodeWithText("最新の会話").assertIsDisplayed()
+        ui.runOnIdle { confirmed = true }
+        ui.onNodeWithText("確認済みの投稿").assertIsDisplayed()
+    }
+
     @Test fun settingsDetailReturnsToSettingsWithoutPoppingTheTab() {
         val navigation = NavigationHistory().apply { navigate("/settings") }
         val http = HttpClient(MockEngine { awaitCancellation() })

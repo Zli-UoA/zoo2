@@ -41,6 +41,62 @@ class ConversationScrollTest {
     private val channel = AndroidScreen.Conversation("dev", "開発", "", entries, InputState())
 
     @Test
+    fun savedViewportWinsOnFirstLayoutAndStaysWhenCachedRowsAreReplaced() {
+        var screen by mutableStateOf(channel.copy(
+            entries = entries.subList(7, 30), initialViewport = zoo.ConversationViewport("e15", 0, false),
+            historyReady = false, unreadPositionPending = true, showPendingHistory = true,
+        ))
+        ui.setContent { AndroidScreens(screen, false, true, dispatch = {}) { _, _ -> } }
+        val anchor = ui.onNodeWithTag("timeline-entry-e15")
+        fun top() = anchor.assertIsDisplayed().fetchSemanticsNode().boundsInRoot.top
+        val first = top()
+        ui.runOnIdle {
+            val current = entries.map { if (it.id == "e15") it.copy(body = "Updated 15") else it }
+            screen = screen.copy(entries = current, historyReady = true, unreadPositionPending = false,
+                onUnreadPositioned = {})
+        }
+        assertEquals(first, top(), 1f)
+        ui.onNodeWithText("Updated 15").assertIsDisplayed()
+        ui.onNodeWithTag("timeline-entry-e40").assertDoesNotExist()
+    }
+
+    @Test
+    fun reopeningUnreadHistoryUsesItsOwnViewportInsteadOfJumpingToTheBoundary() {
+        var screen by mutableStateOf(channel)
+        ui.setContent { AndroidScreens(screen, false, true, dispatch = {}) { _, _ -> } }
+        ui.onNodeWithTag("timeline-entry-e40").assertIsDisplayed()
+        ui.runOnIdle {
+            screen = channel.copy(entries = entries.take(30), historicalWindow = true,
+                focusMessage = "e1", focusRequest = "unread:restored", initialViewport = zoo.ConversationViewport("e18", 0, false))
+        }
+        ui.onNodeWithTag("timeline-entry-e18").assertIsDisplayed()
+        ui.onNodeWithTag("timeline-entry-e1").assertDoesNotExist()
+    }
+
+    @Test
+    fun savedTailDoesNotSkipTheUnreadDivider() {
+        val unread = entries[10].copy(unreadDivider = "未読")
+        val screen = channel.copy(entries = entries.map { if (it.id == unread.id) unread else it },
+            initialViewport = zoo.ConversationViewport(null, 0, true), onUnreadPositioned = {})
+        ui.setContent { AndroidScreens(screen, false, true, dispatch = {}) { _, _ -> } }
+        ui.onNodeWithTag("timeline-entry-e11").assertIsDisplayed()
+        ui.onNodeWithTag("timeline-entry-e40").assertDoesNotExist()
+    }
+
+    @Test
+    fun newLinkToSavedHistoryOpensTheRequestedPost() {
+        var screen by mutableStateOf(channel.copy(historicalWindow = true, focusMessage = "e18", focusRequest = "link:first"))
+        ui.setContent { AndroidScreens(screen, false, true, dispatch = {}) { _, _ -> } }
+        ui.onNodeWithTag("timeline-entry-e18").assertIsDisplayed()
+        ui.runOnIdle {
+            screen = screen.copy(focusMessage = "e2", focusRequest = "link:second",
+                initialViewport = zoo.ConversationViewport("e18", 0, false))
+        }
+        ui.onNodeWithTag("timeline-entry-e2").assertIsDisplayed()
+        ui.onNodeWithTag("timeline-entry-e18").assertDoesNotExist()
+    }
+
+    @Test
     fun translatingFromAnOpenSheetSurvivesDisposalOfTheSelectedRow() {
         var loads = 0
         val last = entries.last().copy(translation = MessageTranslation("v1", "en", { false }, { loads++; "Message 40" }))
