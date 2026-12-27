@@ -28,6 +28,7 @@ import androidx.compose.material3.ProvideTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -303,6 +304,9 @@ fun interface LinkPreviewRequest {
 val LocalLinkPreviewRequest =
     androidx.compose.runtime.compositionLocalOf<LinkPreviewRequest?> { null }
 
+// 最新のメッセージに追従している会話だけが、末尾の目印の位置を渡す。
+internal val LocalFollowingEnd = androidx.compose.runtime.compositionLocalOf<Int?> { null }
+
 @Composable
 internal fun EntryLinkPreview(
     entry: TimelineItem, colors: AndroidColors, conversationScroll: LazyListState?, open: (String) -> Unit,
@@ -340,6 +344,20 @@ internal fun EntryLinkPreview(
     }
     val card = entry.linkCard ?: remember(url, preview, entry.attachedImageUrls) {
         preview?.let { summalyCard(url, it, entry.attachedImageUrls) }
+    }
+    if (conversationScroll != null) {
+        val end = LocalFollowingEnd.current
+        val shown = remember(conversationScroll, entry.entryKey, url) { mutableStateOf(card) }
+        SideEffect {
+            // 配置結果を観測してから末尾に戻すと、カードが伸びた1フレームだけ本文が下にずれる。
+            if (shown.value != card) {
+                shown.value = card
+                if (end != null && !conversationScroll.isScrollInProgress &&
+                    conversationScroll.layoutInfo.visibleItemsInfo.any { it.key == entry.entryKey }) {
+                    conversationScroll.requestScrollToItem(end)
+                }
+            }
+        }
     }
     TimelineLinkPreview(url, card, colors, open)
 }

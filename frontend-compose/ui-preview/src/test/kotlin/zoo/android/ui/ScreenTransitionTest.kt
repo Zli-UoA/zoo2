@@ -242,7 +242,7 @@ class ScreenTransitionTest {
         val entries = (1..35).map { index ->
             val link = when (index) {
                 20 -> olderUrl
-                35 -> visibleUrl
+                34 -> visibleUrl
                 else -> null
             }
             TimelineItem("message-$index", "Alice", "Message $index", "12:00", link = link)
@@ -261,12 +261,31 @@ class ScreenTransitionTest {
                 loading -= url
             }
         }
+        val previews = androidx.compose.runtime.mutableStateMapOf<String, zoo.PreviewData?>()
         ui.setContent {
-            CompositionLocalProvider(LocalLinkPreviewRequest provides LinkPreviewRequest { url, _ -> load(url) }) {
+            CompositionLocalProvider(
+                LocalSavedLinkPreviews provides previews,
+                LocalLinkPreviewRequest provides LinkPreviewRequest { url, _ -> load(url) },
+            ) {
                 AndroidScreens(screen, false, true, {}) { _, _ -> }
             }
         }
         ui.waitUntil(5_000) { visibleUrl in loading }
+        fun top(message: String) = ui.onNodeWithText(message).assertIsDisplayed().fetchSemanticsNode().positionInRoot.y
+        val latest = top("Message 35")
+        ui.mainClock.autoAdvance = false
+        try {
+            ui.runOnIdle {
+                androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot {
+                    previews[visibleUrl] = zoo.PreviewData("Saved card", "Description", "", "", "Example")
+                }
+            }
+            ui.mainClock.advanceTimeByFrame()
+            ui.onNodeWithText("Saved card").assertIsDisplayed()
+            assertEquals(latest, top("Message 35"))
+        } finally {
+            ui.mainClock.autoAdvance = true
+        }
         ui.runOnIdle {
             assertEquals(setOf(visibleUrl), seen)
             androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot { screen = thread }
@@ -278,6 +297,9 @@ class ScreenTransitionTest {
         }
         ui.onNodeWithTag("conversation-timeline").performScrollToNode(hasText("Message 20"))
         ui.waitUntil(5_000) { olderUrl in loading }
+        val reading = top("Message 20")
+        ui.runOnIdle { previews[olderUrl] = zoo.PreviewData("Older card", "", "", "", "Example") }
+        assertEquals(reading, top("Message 20"))
     }
 
     @Test

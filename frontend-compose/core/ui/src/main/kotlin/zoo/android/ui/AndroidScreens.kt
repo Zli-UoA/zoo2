@@ -2638,25 +2638,29 @@ fun ColumnScope.TimelineWithInput(
                     ChannelLoadingIndicator(colors, loadingDetail)
                 }
             } else if (maxHeight > 0.dp && entries.isNotEmpty()) {
-                Timeline(entries, colors, Modifier.fillMaxSize().testTag("conversation-timeline")
-                    .then(if (threadParentId != null) Modifier.nestedScroll(viewportScroll) else Modifier)
-                    .onGloballyPositioned {
-                        val top = it.positionInRoot().y
-                        viewport = top to (top + it.size.height)
-                    }, dispatch, posts = posts,
-                    swipeReply = swipeReply, allowThreads = allowThreads, scroll = scroll, topContentPadding = topContentPadding,
-                    conversationPreviews = conversationPreviews,
-                    // A thread without a jump starts at its parent without a positioning request.
-                    noticeReads = noticeReads.takeIf { historyReady && !focusPending && (positioned || !allowThreads) && !restorePending &&
-                        !unreadPositionPending && !seekUnread },
-                    bottomContentPadding = if (returnToLatest != null) latestButtonHeight else 0.dp,
-                    headerOverlayHeight = headerOverlayHeight, endAnchor = allowThreads,
-                    focusMessage = focusMessage.takeIf { jumpRequest == focusRequest },
-                    focusIntensity = { jumpIntensity },
-                    unreadDividerModifier = Modifier.onGloballyPositioned {
-                        val top = it.positionInRoot().y
-                        unreadBounds = top to (top + it.size.height)
-                    })
+                val follow = active && allowThreads && followEnd && liveWindow && !focusPending &&
+                    !restorePending && !seekUnread && !unreadPositionPending
+                CompositionLocalProvider(LocalFollowingEnd provides endIndex.takeIf { follow }) {
+                    Timeline(entries, colors, Modifier.fillMaxSize().testTag("conversation-timeline")
+                        .then(if (threadParentId != null) Modifier.nestedScroll(viewportScroll) else Modifier)
+                        .onGloballyPositioned {
+                            val top = it.positionInRoot().y
+                            viewport = top to (top + it.size.height)
+                        }, dispatch, posts = posts,
+                        swipeReply = swipeReply, allowThreads = allowThreads, scroll = scroll, topContentPadding = topContentPadding,
+                        conversationPreviews = conversationPreviews,
+                        // A thread without a jump starts at its parent without a positioning request.
+                        noticeReads = noticeReads.takeIf { historyReady && !focusPending && (positioned || !allowThreads) && !restorePending &&
+                            !unreadPositionPending && !seekUnread },
+                        bottomContentPadding = if (returnToLatest != null) latestButtonHeight else 0.dp,
+                        headerOverlayHeight = headerOverlayHeight, endAnchor = allowThreads,
+                        focusMessage = focusMessage.takeIf { jumpRequest == focusRequest },
+                        focusIntensity = { jumpIntensity },
+                        unreadDividerModifier = Modifier.onGloballyPositioned {
+                            val top = it.positionInRoot().y
+                            unreadBounds = top to (top + it.size.height)
+                        })
+                }
                 val canJumpToLoadedUnread = !unreadPositionPending && unreadIndex >= 0 && !unreadDividerVisible
                 val showUnreadAction = jumpToUnread != null || canJumpToLoadedUnread || unreadJumpOffline
                 if (allowThreads && showUnreadAction) {
