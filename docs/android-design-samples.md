@@ -45,6 +45,24 @@
 
 初回比較には2行だった頃のチャンネル一覧が含まれる。
 
+## ActivityPub のホームと投稿作成
+
+ホームでは既存の「ホーム」「ローカル」「ソーシャル」を一続きの帯に置き、投稿と帯の左右端を揃える。タップと一覧の左右スワイプは同じ選択を更新する。切り替え先の一覧をすぐ表示し、横に短く移動させる。フィードごとの表示位置を復元する。ホームから投稿作成・投稿詳細・プロフィールを開くと、手前の画面が横から入る。戻るときは手前の画面が横に出て、下のホームは同じ位置に留まる。
+
+投稿作成では公開範囲と連合配信をヘッダー右上のアイコンで操作する。紐づけは下部左側のトーナルボタンから開く。幅が足りないときや書式表示中は直上に移る。選択シートで候補を名前で絞り込み、長い名前は折り返して表示する。引用リノートは引用元をカードで示し、投稿詳細の返信欄は相手の名前を入力ヒントに表示する。本文欄はフォーカス中も枠線のない面で表示する。本文欄は画面の残り高さまで広がり、長文は欄内でスクロールする。キーボードの上では写真・書式・絵文字を左の面にまとめ、投稿ボタンを右端に置く。左右の面は高さと中心を揃え、操作領域は48dp以上を確保する。文字数表示がないときは、操作面の上下に同じ余白を置く。Aaを押すと、操作行で太字やリンクなどの書式を選べる。添付があるときは本文との間に8dpの余白を置く。写真の縦横比と複数枚の並びは投稿詳細と揃える。
+
+| 状態 | ライト | ダーク |
+| --- | --- | --- |
+| ホーム | [約411dp・文字100%](images/android-design/rebuild/activitypub-home-light.png) | [約411dp・文字100%](images/android-design/rebuild/activitypub-home-dark.png) |
+| 投稿作成 | [約411dp・文字100%](images/android-design/rebuild/activitypub-composer-light.png) | [約411dp・文字100%](images/android-design/rebuild/activitypub-composer-dark.png) |
+| 紐づけシート | [約411dp・文字100%](images/android-design/rebuild/activitypub-menu-light.png) | [約411dp・文字100%](images/android-design/rebuild/activitypub-menu-dark.png) |
+| 引用・添付とGboard | [約411dp・文字100%](images/android-design/rebuild/activitypub-quote-ime-light.png) | [約411dp・文字100%](images/android-design/rebuild/activitypub-quote-ime-dark.png) |
+| 返信とGboard | [約411dp・文字100%](images/android-design/rebuild/activitypub-reply-ime-light.png) | [約411dp・文字100%](images/android-design/rebuild/activitypub-reply-ime-dark.png) |
+| 添付 | [約411dp・文字100%](images/android-design/rebuild/activitypub-attachment-light.png) | [約411dp・文字100%](images/android-design/rebuild/activitypub-attachment-dark.png) |
+| 添付とGboard | [約411dp・文字100%](images/android-design/rebuild/activitypub-attachment-ime-light.png) | [約411dp・文字100%](images/android-design/rebuild/activitypub-attachment-ime-dark.png) |
+
+[320dp・文字200%・IMEインセットを再現](images/android-design/rebuild/activitypub-compose-long-ime-320-large-light.png) · [書式](images/android-design/rebuild/activitypub-compose-format-light.png) · [公開範囲](images/android-design/rebuild/activitypub-compose-audience-dark.png)
+
 ## チャンネルヘッダーと入力欄
 
 ![チャンネルで入力中の画面](images/android-design/rebuild/conversation-light.png)
