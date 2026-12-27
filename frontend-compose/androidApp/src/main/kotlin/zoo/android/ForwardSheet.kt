@@ -27,8 +27,15 @@ internal fun forwardContent(base: String, channelId: String, source: Row, commen
     comment.trim().takeIf(String::isNotEmpty)?.let { append('\n').append(it) }
 }
 
+// 参照元が開いた履歴の窓にしかない場合もある。新しい購読はせず、届いている削除や暗号化を優先する。
+internal fun forwardSourceAvailable(message: Row, replicated: List<Row>): Boolean {
+    val latest = replicated.find { it.text("id") == message.text("id") } ?: message
+    return !latest.present("deleted_at") && !latest.present("ciphertext") &&
+        latest.text("parent_id") == message.text("parent_id")
+}
+
 // 転送先の会話を開かず、下書きにも触れずに通常の投稿を1件送る。
-private suspend fun Session.sendForward(id: String, from: String, to: String, content: String) {
+private suspend fun Session.sendForward(id: String, from: String, to: String, content: String, message: Row) {
     api.request("/api/messages", "POST", obj("id" to id, "channel_id" to to, "content" to content), beforeSend = {
         val channels = checkNotNull(repo.channels.synchronizedRows.value)
         val members = checkNotNull(repo.members.synchronizedRows.value)
@@ -37,7 +44,7 @@ private suspend fun Session.sendForward(id: String, from: String, to: String, co
         val encrypted = forwardEncryptedIds(listOf(source, destination))
         check(env.online && from !in repo.channelsWithoutAccess.value && to !in repo.channelsWithoutAccess.value)
         check(currentEncryptionRecords == EncryptionRecords.Loaded)
-        check(forwardChannelAvailable(source, from in encrypted))
+        check(forwardChannelAvailable(source, from in encrypted) && forwardSourceAvailable(message, repo.cachedMessages(from)))
         check(shareChannelAvailable(destination, members, config.userId))
         check(forwardDestination(destination, encrypted))
         check(!destination.supersededDm(config.userId, encryptedDmsByPeer(channels, config.userId, encryptedChannelIds(channels))))
@@ -86,17 +93,18 @@ internal fun ForwardSheet(
     val store = remember(session, from, message) {
         forwardStore(owner, submit = { draft, id, complete ->
             val to = requireNotNull(draft.destination)
-            val content = forwardContent(config.apiBaseUrl, from, latest, draft.comment)
+            val original = latest
+            val content = forwardContent(config.apiBaseUrl, from, original, draft.comment)
             val key = "forward:$from:$message:$to"
             if (!active || !isCurrent() || !session.env.online || content.codePointCount() > 40_000 ||
-                latest.present("deleted_at") || key in session.pending) {
+                !forwardSourceAvailable(original, emptyList()) || key in session.pending) {
                 complete(false)
             } else {
                 val title = selectedTitle
                 // 投稿の寿命は訪問から分離する。旧画面の完了で次の転送シートを閉じない。
                 session.run(key) {
                     try {
-                        session.sendForward(id, from, to, content)
+                        session.sendForward(id, from, to, content, original)
                         session.toast = session.t("messages.forwardedTo", "channel" to title)
                         complete(true)
                     } catch (cancelled: CancellationException) { throw cancelled }

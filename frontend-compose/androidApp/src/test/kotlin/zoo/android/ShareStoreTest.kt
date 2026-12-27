@@ -97,6 +97,14 @@ class ShareStoreTest {
         assertEquals(1, completed)
     }
 
+    @Test fun aDeletionOrEncryptionDuringAuthenticationPreventsForwarding() {
+        val source = obj("id" to "message", "parent_id" to "thread")
+        assertTrue(forwardSourceAvailable(source, emptyList()))
+        assertFalse(forwardSourceAvailable(source, listOf(obj("id" to "message", "parent_id" to "thread", "deleted_at" to "now"))))
+        assertFalse(forwardSourceAvailable(source, listOf(obj("id" to "message", "parent_id" to "thread", "ciphertext" to "opaque"))))
+        assertFalse(forwardSourceAvailable(source, listOf(obj("id" to "message", "parent_id" to "new-thread"))))
+    }
+
     @Test fun membershipAndPostingRightsAreCheckedAgainForTheSelectedChannel() {
         val channel = obj("id" to "room", "channel_name" to "general")
         val joined = listOf(obj("user_id" to "me", "channel_id" to "room"))

@@ -274,6 +274,7 @@ internal fun HandleIncomingShare(
     receivedWithoutSession: Boolean, finishShare: () -> Unit, zap: ZapPresentation, unreadVisit: UnreadVisit,
     visible: Boolean = session.env.visible,
 ) {
+    val visit = state.navigation.visitId
     val currentVisit by rememberUpdatedState(unreadVisit)
     val currentFinish by rememberUpdatedState(finishShare)
     val allowed by rememberUpdatedState(visible)
@@ -284,10 +285,9 @@ internal fun HandleIncomingShare(
     val store = remember(state, incoming) {
         incomingShareStore(owner, session.t("android.share.openFailed"), receive = { choice ->
             val operation = currentCoroutineContext()
-            val visit = state.navigation.visitId
             val channel = choice.channel
             fun valid() = operation.isActive && session.scope.isActive && allowed &&
-                state.navigation.visitId == visit && channel !in session.repo.channelsWithoutAccess.value &&
+                state.navigation.visitId == choice.visit && channel !in session.repo.channelsWithoutAccess.value &&
                 choice.direct?.available(context, account) != false
             fun destination(): Row? {
                 val rooms = session.repo.channels.rows.value
@@ -336,13 +336,13 @@ internal fun HandleIncomingShare(
         currentCoroutineContext().ensureActive()
         initial = false
         if (explicit != null) {
-            store.dispatch(ShareIntent.Select(ShareChoice(explicit.channel, explicit)))
+            store.dispatch(ShareIntent.Select(ShareChoice(explicit.channel, explicit, visit)))
         } else {
             incoming.cancelDirect()
             if (pendingDestination?.share === incoming) {
                 consumeDestination()
                 if (pendingDestination.account == account) {
-                    store.dispatch(ShareIntent.Select(ShareChoice(pendingDestination.channelId)))
+                    store.dispatch(ShareIntent.Select(ShareChoice(pendingDestination.channelId, visit = visit)))
                 }
             }
         }
@@ -351,7 +351,7 @@ internal fun HandleIncomingShare(
         IncomingShareSheet(language, incoming, destinations, dark, picker.opening != null || initial, picker.error,
             { store.dispatch(ShareIntent.Cancel) }, state = shareList) { id ->
             if (allowed && (id == null || currentDestinations.any { section -> section.channels.any { it.id == id } })) {
-                store.dispatch(ShareIntent.Select(ShareChoice(id)))
+                store.dispatch(ShareIntent.Select(ShareChoice(id, visit = visit)))
             }
         }
     }

@@ -44,7 +44,9 @@ internal fun shareDestination(
         !it.supersededDm(user, encryptedDmsByPeer(channels, user, encrypted))
 }
 
-internal class ShareChoice(val channel: String?, val direct: ConversationTarget? = null)
+internal class ShareChoice(
+    val channel: String?, val direct: ConversationTarget? = null, val visit: String? = null,
+)
 internal data class SharePicker(
     val opening: ShareChoice? = null, val error: String? = null, val finished: Boolean = false,
 )
