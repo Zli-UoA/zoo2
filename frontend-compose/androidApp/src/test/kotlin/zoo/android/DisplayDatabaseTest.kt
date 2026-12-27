@@ -15,6 +15,7 @@ import zoo.PageScope
 import zoo.PageState
 import zoo.decodeCachedMessagePage
 import zoo.decodeDisplayHistory
+import zoo.encodeDisplayHistory
 import zoo.encodeDisplayReplies
 import zoo.obj
 import zoo.text
@@ -264,6 +265,31 @@ class DisplayDatabaseTest {
         assertNull(reopened.readConversation("c", replies))
     }
 
+    @Test fun focusedReplyReopensWithItsParentWithoutAnOrdinaryReplyWindow() = runBlocking {
+        val cache = DisplayCache(context, user)
+        val channel = obj("id" to "c", "channel_name" to "general", "is_dm" to false, "encrypted" to false)
+        cache.write(rooms, "[$channel]")
+        val root = obj("id" to "root", "channel_id" to "c", "created_at" to "01", "content" to "Parent")
+        val reply = obj("id" to "r2", "channel_id" to "c", "parent_id" to "root", "created_at" to "02",
+            "content" to "Focused reply")
+        val history = assertNotNull(decodeDisplayHistory(
+            """{"rows":[$reply],"history":{"anchor":["02","r2"],"target":"r2","parent":"root","keys":["r2"],"unread":[]}}"""))
+        val epoch = cache.db.transaction { generation("c") }!!
+        assertTrue(cache.writeConversation("c", ConversationSlot.Focus("r2"), epoch,
+            history.encodeDisplayHistory(threadRoot = root), null))
+        cache.db.close(erase = false)
+
+        val offline = AndroidChannelCache(context, user)
+        assertNull(offline.thread(channel, "root", "general", emptyMap(), "en") { it })
+        val screen = assertIs<zoo.android.ui.AndroidScreen.Thread>(
+            offline.focusedConversation(channel, "r2", "general", emptyMap(), "en", this) { it })
+        assertEquals("Parent", screen.root.body)
+        assertEquals(listOf("Focused reply"), screen.replies.map { it.body })
+        assertEquals("r2", screen.focusMessage)
+        DisplayCache(context, user).revoke(setOf("c"))
+        assertNull(offline.focusedConversation(channel, "r2", "general", emptyMap(), "en", this) { it })
+    }
+
     @Test fun authoritativeMainReplacesRowsEvenWhenTheSavedAnchorIsGone() {
         val cache = DisplayCache(context, user)
         cache.write(rooms, """[{"id":"c","channel_name":"general","is_dm":false,"encrypted":false}]""")
@@ -383,6 +409,15 @@ class DisplayDatabaseTest {
         assertEquals(listOf("root"), rows.map { it.text("id") })
         assertTrue("opaque" in saved.raw)
         assertNull(coverage)
+        val focus = ConversationSlot.Focus("r")
+        val encryptedReply = """{"id":"r","channel_id":"c","parent_id":"root","ciphertext":$cipher}"""
+        assertTrue(cache.writeConversation("c", focus, epoch,
+            """{"rows":[$root,$encryptedReply],"history":{"anchor":["time","r"],"target":"r","parent":"root","keys":["r"],"unread":[]}}""",
+            null))
+        val encryptedFocus = assertNotNull(cache.readConversation("c", focus))
+        val focusRoot = assertNotNull(decodeDisplayHistory(encryptedFocus.raw)?.threadRoot)
+        assertEquals("root", focusRoot.text("id"))
+        assertFalse("private-marker" in encryptedFocus.raw)
         cache.writeConversation("c", ConversationSlot.Focus("r"), epoch,
             """{"rows":[$reply],"history":{"anchor":["time","r"],"target":"r","parent":"root","keys":["r"],"unread":[]}}""",
             ConversationViewport("r", 7, false))

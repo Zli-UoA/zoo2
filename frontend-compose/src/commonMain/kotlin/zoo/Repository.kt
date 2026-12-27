@@ -202,6 +202,7 @@ data class MessageHistoryWindow internal constructor(
     internal val unreadKeys: Set<String> = emptySet(),
     internal val snapshots: Map<String, SnapshotMetadata> = emptyMap(),
     private val restoredTarget: String? = null,
+    val threadRoot: Row? = null,
 ) : UnreadWindowResult {
     val rows: List<Row> = records.values.toList()
     val isUnread: Boolean get() = readerId != null
@@ -236,15 +237,21 @@ data class MessageHistoryWindow internal constructor(
 }
 
 /** A bounded slice of a displayed history, with the tuple cursors needed on either side. */
-fun MessageHistoryWindow.encodeDisplayHistory(viewportId: String? = null): String {
+fun MessageHistoryWindow.encodeDisplayHistory(viewportId: String? = null, threadRoot: Row? = null): String {
     val ordered = records.entries.toList()
     val center = ordered.indexOfFirst { it.value.text("id") == viewportId }.takeIf { it >= 0 }
         ?: ordered.indexOfFirst { it.value.text("id") == targetId }.coerceAtLeast(0)
     val start = (center - MESSAGE_PAGE_SIZE / 2).coerceIn(0, (ordered.size - MESSAGE_PAGE_SIZE).coerceAtLeast(0))
     val retained = ordered.drop(start).take(MESSAGE_PAGE_SIZE)
     fun Row.cursor() = text("created_at") to text("id")
+    val root = threadRoot?.takeIf {
+        it.text("id") == (scope as? PageScope.Replies)?.rootId &&
+            it.text("parent_id").isEmpty() && !it.present("deleted_at")
+    }
     return buildJsonObject {
-        put("rows", JsonArray(retained.map { it.value }))
+        // Keep the parent in rows so it passes through the same projection and
+        // reverse member index as the replies.
+        put("rows", JsonArray(listOfNotNull(root) + retained.map { it.value }))
         put("history", buildJsonObject {
             fun tuple(name: String, cursor: Pair<String, String>?) {
                 cursor?.let { put(name, JsonArray(listOf(JsonPrimitive(it.first), JsonPrimitive(it.second)))) }
@@ -269,7 +276,13 @@ fun decodeDisplayHistory(raw: String): MessageHistoryWindow? = runCatching {
         require(it.size == 2)
         it[0].jsonPrimitive.content to it[1].jsonPrimitive.content
     }
-    val rows = body.getValue("rows").jsonArray
+    val parent = history.text("parent")
+    val allRows = body.getValue("rows").jsonArray
+    val root = allRows.firstOrNull()?.jsonObject?.takeIf {
+        parent.isNotEmpty() && it.text("id") == parent &&
+            it.text("parent_id").isEmpty() && !it.present("deleted_at")
+    }
+    val rows = if (root == null) allRows else allRows.drop(1)
     val keys = history.getValue("keys").jsonArray
     require(rows.size == keys.size && rows.size <= MESSAGE_PAGE_SIZE)
     val records = keys.zip(rows).associate { (key, row) -> key.jsonPrimitive.content to row.jsonObject }
@@ -277,11 +290,12 @@ fun decodeDisplayHistory(raw: String): MessageHistoryWindow? = runCatching {
     val target = history.text("target").takeIf(String::isNotEmpty)
     MessageHistoryWindow(
         history.text("cursor").takeIf(String::isNotEmpty),
-        history.text("parent").takeIf(String::isNotEmpty)?.let(PageScope::Replies) ?: PageScope.Main,
+        parent.takeIf(String::isNotEmpty)?.let(PageScope::Replies) ?: PageScope.Main,
         requireNotNull(tuple("anchor")),
         history.text("reader").takeIf(String::isNotEmpty), tuple("before"), tuple("after"), records,
         history.getValue("unread").jsonArray.map { it.jsonPrimitive.content }.toSet(),
         restoredTarget = target,
+        threadRoot = root,
     )
 }.getOrNull()
 

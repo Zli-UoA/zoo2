@@ -298,9 +298,12 @@ internal class AndroidChannelCache(private val context: Context, private val acc
                 )
             }
             is PageScope.Replies -> {
-                val root = thread(channel, scope.rootId, title, users, locale, translate = translate)?.root ?: return null
+                val root = window.threadRoot?.let {
+                    conversationEntries(listOf(it), channel, users, locale, translate).single()
+                } ?: thread(channel, scope.rootId, title, users, locale, translate = translate)?.root ?: return null
                 AndroidScreen.Thread(title, root, conversationEntries(window.rows, channel, users, locale, translate),
                     InputState(), focusMessage = focus, historicalWindow = true,
+                    lockedTitle = channel.isDmChannel() && isEncrypted(channel),
                     onViewport = rememberViewport)
             }
         }

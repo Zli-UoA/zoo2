@@ -460,7 +460,7 @@ internal fun ConnectedScreens(
         it.text("id") == focusMessage && it.text("parent_id").isEmpty()
     })
     val linkedThreadId = remember(env.path) { linkedThread(env.path) }
-    val showParentLinkReplies = showCachedRepliesForParentLink(currentThread, linkedThreadId, linkedMessage, focusMessage, rows)
+    val showThreadLinkReplies = showCachedRepliesForThreadLink(currentThread, linkedThreadId, linkedMessage, focusMessage, rows)
     val canResumeReplies = canResume ||
         (unreadVisit.id == null && focusIsInMain && linkedThreadId != currentThread)
     val discardResumeMessage: suspend (SavedConversation, String) -> Unit = { saved, id ->
@@ -471,7 +471,7 @@ internal fun ConnectedScreens(
     val resume = if (currentThread == null) mainResume else
         resumeConversation(messageTable, baseSlot, navigation.visitId, repliesRestore,
             cachedBaseRows, rows, basePage, env.online, env.visible, canResumeReplies, discardResumeMessage,
-            showCachedBodyBeforeSync = showParentLinkReplies)
+            showCachedBodyBeforeSync = showThreadLinkReplies)
     val resumedHistory = resume.window
     val showSavedBase = resume.showCachedRows
     val viewingHistory = focusWindow?.takeIf { window ->
@@ -767,7 +767,7 @@ internal fun ConnectedScreens(
         is ConversationSlot.Unread -> unreadRestore?.saved?.viewport
         else -> {
             val saved = baseRestore?.saved?.viewport.takeIf {
-                if (currentThread == null) focusRequest == null else threadFocus == null && !showParentLinkReplies
+                if (currentThread == null) focusRequest == null else threadFocus == null && !showThreadLinkReplies
             }
             val synchronizedRows = displayedRows.takeIf { resumedHistory != null && viewingHistory === resumedHistory }
             restoreCachedViewport(saved, lastCachedViewport, synchronizedRows)
@@ -777,7 +777,7 @@ internal fun ConnectedScreens(
         initialViewport, viewingHistory, resumedHistory, liveHistory, basePage, generation,
         baseRestore, showSavedBase, historyFromDisk, viewingUnreadWindow, env.visible)
     val rememberViewport: (ConversationViewport) -> Unit = { position ->
-        if (!showSavedBase || !showParentLinkReplies) {
+        if (!showSavedBase || !showThreadLinkReplies) {
             if (showSavedBase) lastCachedViewport = position
             saveViewport(position)
         }

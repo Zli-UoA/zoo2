@@ -31,6 +31,11 @@ class ThreadRouteTest {
         assertEquals("reply", threadFocusMessage(focusMessageId(replyLink), navigation.thread,
             linkedThread(replyLink), parent = null, showingFocus = false))
 
+        assertTrue(showCachedRepliesForThreadLink(navigation.thread, linkedThread(replyLink),
+            focusMessageId(replyLink), "reply", emptyList()))
+        assertFalse(showCachedRepliesForThreadLink(navigation.thread, "another-root",
+            focusMessageId(replyLink), "reply", emptyList()))
+
         // The same parent message in the channel route does not focus a manually opened thread.
         assertNull(threadFocusMessage("root", "root", linkedThread("/channels/room?message=root"),
             parent = "", showingFocus = false))

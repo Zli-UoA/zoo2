@@ -160,7 +160,10 @@ internal fun persistConversationViewport(
         }
         val body = withContext(Dispatchers.Default) {
             when {
-                positionSlot is ConversationSlot.Focus -> viewingHistory?.encodeDisplayHistory()
+                positionSlot is ConversationSlot.Focus -> viewingHistory?.let { window ->
+                    val rootId = (window.scope as? PageScope.Replies)?.rootId
+                    window.encodeDisplayHistory(threadRoot = replicated.firstOrNull { it.text("id") == rootId })
+                }
                 positionSlot is ConversationSlot.Unread -> viewingHistory?.encodeDisplayHistory(position?.messageId)
                 positionSlot is ConversationSlot.Replies && resumedHistory != null ->
                     encodeDisplayReplies(replicated.filter { it.text("id") == positionSlot.root } + resumedHistory.rows,
@@ -215,10 +218,11 @@ internal data class ConversationRows(
     val historicalThreadParent: Row?, val threadFromUnreadWindow: Boolean,
 )
 
-internal fun showCachedRepliesForParentLink(
+internal fun showCachedRepliesForThreadLink(
     thread: String?, linkedThread: String?, linkedMessage: String?, focusMessage: String?, rows: List<Row>,
-): Boolean = thread != null && linkedThread == thread && linkedMessage == thread &&
-    (focusMessage == thread || rows.any { it.text("id") == thread && it.present("deleted_at") })
+): Boolean = thread != null && linkedThread == thread && linkedMessage != null &&
+    (focusMessage == linkedMessage || linkedMessage == thread &&
+        rows.any { it.text("id") == thread && it.present("deleted_at") })
 
 internal fun conversationRows(
     rows: List<Row>, cachedBaseRows: List<Row>, currentThread: String?, unreadOpen: Boolean,
@@ -250,6 +254,7 @@ internal fun conversationRows(
             PageScope.Main -> historyRows
             is PageScope.Replies -> listOfNotNull(
                 rows.firstOrNull { it.text("id") == scope.rootId }
+                    ?: viewingHistory.threadRoot
                     ?: cachedBaseRows.firstOrNull { it.text("id") == scope.rootId },
             ) + historyRows
         }
