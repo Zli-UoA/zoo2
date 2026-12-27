@@ -65,6 +65,7 @@ internal fun Notification.withUnread(
         putString(READ_SESSION, session ?: this@withUnread.extras.getString(READ_SESSION))
         copyReceipt(this@withUnread.extras)
         val source = this@withUnread.extras
+        putString(PUSH_KIND, source.getString(PUSH_KIND))
         putString(PUSH_RENDER, source.getString(PUSH_RENDER))
         putString(PUSH_ACTION_RENDER, source.getString(PUSH_ACTION_RENDER) ?: source.getString(PUSH_RENDER))
         putBoolean(PUSH_REPLIED, source.getBoolean(PUSH_REPLIED))
@@ -118,7 +119,8 @@ private fun Notification.renderMessages(context: Context, messages: List<Message
     }
     val changed = latest.noticeId != extras.getString(CONVERSATION_NOTICE)
     if (changed) {
-        builder.setContentIntent(latest.extras.getParcelable<PendingIntent>(OPEN))
+        builder.setSmallIcon(notificationSmallIcon(latest.extras.getString(PUSH_KIND)))
+            .setContentIntent(latest.extras.getParcelable<PendingIntent>(OPEN))
             .setDeleteIntent(null).setLargeIcon(latest.senderPerson?.icon.takeUnless { hideAvatars })
             .setContentText(latest.text).setWhen(latest.timestamp)
     }
@@ -132,6 +134,7 @@ private fun Notification.renderMessages(context: Context, messages: List<Message
     result.extras.putString(CONVERSATION_NOTICE, latest.noticeId)
     result.extras.copyReceipt(latest.extras)
     if (changed) {
+        result.extras.putString(PUSH_KIND, latest.extras.getString(PUSH_KIND))
         result.extras.remove(PUSH_RENDER)
         result.extras.putString(REPLY_TARGET, latest.extras.getString(REPLY_TARGET))
         result.extras.putBoolean(PUSH_ROOT, latest.extras.getBoolean(PUSH_ROOT))

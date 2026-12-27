@@ -160,7 +160,10 @@ class SystemSurfaceSampleActivity : ComponentActivity() {
                 .addAction(Notification.Action.Builder(null, "既読にする", clear).build())
             if (kind == "reaction") builder.reactionIcon(row, "👏", body) else builder.setLargeIcon(image)
             if (shortcut && Build.VERSION.SDK_INT >= 30) {
-                builder.addExtras(Bundle().apply { putString(CONVERSATION_NOTICE, "sample-$index") })
+                builder.addExtras(Bundle().apply {
+                    putString(CONVERSATION_NOTICE, "sample-$index")
+                    putString(PUSH_KIND, kind)
+                })
                 builder.attachConversation(this, ConversationTarget("sample", channelId), launch, row,
                     ConversationKind.Channel, image, false)
             }

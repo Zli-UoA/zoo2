@@ -792,7 +792,7 @@ internal fun refreshPushSummary(
     val title = latest.extras.getString(PUSH_TITLE) ?: return
     val lines = ordered.takeLast(5).mapNotNull { it.value.extras.getString(PUSH_LINE) }
     val row = obj("notification_type" to latest.extras.getString(PUSH_KIND))
-    val summary = messageNotification(context, latest.channelId, row)
+    val summary = messageNotification(context, latest.channelId, row, summary = true)
         .setWhen(latest.`when`)
         .conversationSummary(group, title, children.size, lines, latest.contentIntent)
         // FCM updates must not drop the synchronized renderer's group dismissal action.

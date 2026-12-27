@@ -241,12 +241,14 @@ class ConversationBubblesTest {
         val merged = manager.activeNotifications.single().notification
         assertEquals(listOf(mention, latest), merged.conversationMessages().map { it.noticeId })
         assertEquals("zoo.mentions", merged.channelId)
+        assertEquals(works.zli.zoo.R.drawable.ic_notification, merged.smallIcon.resId)
         showPushNotification(context, mapOf(
             "userId" to user, "binding" to binding, "notificationType" to "notification_read",
             "notificationIds" to latest,
         ))
         val retained = manager.activeNotifications.single().notification
         assertEquals(mention, retained.extras.getString(CONVERSATION_NOTICE))
+        assertEquals(works.zli.zoo.R.drawable.ic_notification_mention, retained.smallIcon.resId)
         assertEquals(listOf("older"), retained.conversationMessages().map { it.text.toString() })
     }
 

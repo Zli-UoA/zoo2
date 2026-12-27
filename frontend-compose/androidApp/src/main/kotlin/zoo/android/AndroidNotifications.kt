@@ -384,6 +384,7 @@ internal class AndroidNotifications(
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
             .setAutoCancel(true)
             .setExtras(Bundle().apply {
+                putString(PUSH_KIND, kind)
                 putString(READ_CHANNEL, row.text("channel_id"))
                 render?.let { putString(PUSH_ACTION_RENDER, it) }
                 if (replied) putBoolean(PUSH_REPLIED, true)
@@ -441,7 +442,6 @@ internal class AndroidNotifications(
             }
             try {
                 val child = builder.build().withUnread(context, current, newPost, token, hideAvatars)
-                child.extras.putString(PUSH_KIND, kind)
                 child.extras.putString(PUSH_TITLE, conversationName(row) ?: notificationActor(row))
                 val sender = notificationSender(row, child.extras.getString(REACTION_LABEL))
                 child.extras.putString(PUSH_LINE, "$sender: ${latest ?: body}")

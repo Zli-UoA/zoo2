@@ -159,14 +159,18 @@ class AndroidPushTest {
     @Test fun channelPostsIdentifyTheSenderConversationAndReasonForDelivery() {
         val binding = PushBinding(context).bind("https://zoo.example", user)
         context.getSharedPreferences("preferences", Context.MODE_PRIVATE).edit().putString("locale", "ja").commit()
-        for (kind in listOf("channel_message", "mention", "reply")) {
+        for ((kind, icon) in mapOf(
+            "channel_message" to R.drawable.ic_notification,
+            "mention" to R.drawable.ic_notification_mention,
+            "reply" to R.drawable.ic_notification_reply,
+        )) {
             manager.cancelAll()
             showPushNotification(context, data(binding) + mapOf(
                 "notificationType" to kind, "actor" to "Alice", "channelName" to "開発", "body" to "10時に集合",
                 "channelId" to channel, "senderId" to "stable",
             ), sentTime = 1700000000000L)
             val notice = manager.activeNotifications.single().notification
-            assertEquals(R.drawable.ic_notification, notice.smallIcon.resId)
+            assertEquals(icon, notice.smallIcon.resId)
             assertNull(notice.extras.getCharSequence(Notification.EXTRA_SUB_TEXT))
             assertEquals(Notification.CATEGORY_MESSAGE, notice.category)
             assertEquals(1700000000000L, notice.`when`)
@@ -539,7 +543,7 @@ class AndroidPushTest {
         assertNull(posted.imageUrl)
         val notice = manager.activeNotifications.single().notification
         assertNull(notice.actions.single().remoteInputs)
-        assertEquals(R.drawable.ic_notification, notice.smallIcon.resId)
+        assertEquals(R.drawable.ic_notification_mention, notice.smallIcon.resId)
         assertNull(notice.extras.getCharSequence(Notification.EXTRA_SUB_TEXT))
         assertEquals(Notification.MessagingStyle::class.java.name, notice.extras.getString(Notification.EXTRA_TEMPLATE))
         assertEquals("新しいメッセージ", notice.extras.getCharSequence(Notification.EXTRA_TEXT).toString())
