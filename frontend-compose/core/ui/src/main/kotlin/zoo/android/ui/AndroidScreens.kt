@@ -1025,7 +1025,8 @@ private fun RenderAndroidScreen(
                     dispatch(AndroidUiAction.RetryPost)
                 }
                 TimelineWithInput(listOf(screen.root) + screen.replies, screen.input, colors, dispatch,
-                    noticeReads = screen.noticeReads.takeIf { foreground }, posts = true, canResize = false, hideComposer = screen.root.readOnlyPost)
+                    noticeReads = screen.noticeReads.takeIf { foreground }, posts = true, canResize = false, hideComposer = screen.root.readOnlyPost,
+                    composerHint = androidLabel("home.replyTo", "${screen.root.author}さんに返信", "name" to screen.root.author))
             }
             is AndroidScreen.EditEntry -> {
                 PageHeader(androidLabel("messages.edit", "編集"), colors, onBack = back)
@@ -2068,6 +2069,7 @@ fun ColumnScope.TimelineWithInput(
     initialViewport: ConversationViewport? = null,
     onViewport: ((ConversationViewport) -> Unit)? = null,
     threadParentId: String? = null,
+    composerHint: String? = null,
 ) {
     val previewPosition = LocalPreviewPosition.current
     val scroll = rememberLazyListState()
@@ -2493,7 +2495,7 @@ fun ColumnScope.TimelineWithInput(
                 onRemoveFile = { dispatch(AndroidUiAction.RemoveFile(it)) },
                 onToggleFileSensitive = { dispatch(AndroidUiAction.ToggleFileSensitive(it)) },
                 hideIdleHandle = hideIdleHandle, canResize = canResize,
-                onResizeChanged = { resizing = it })
+                onResizeChanged = { resizing = it }, composerHint = composerHint)
         }
     }) { children, constraints ->
         val editor = children[1].measure(
@@ -2785,7 +2787,9 @@ private fun Timeline(
         LazyColumn(viewportModifier, state = scroll, contentPadding = PaddingValues(top = topContentPadding, bottom = bottomContentPadding)) {
             if (header != null) item(key = "timeline-header") { header() }
             itemsIndexed(entries, key = { _, item -> item.entryKey }) { index, item ->
-                if (showReplyContext && index > 0) HorizontalDivider(color = colors.inputBoundary)
+                if (showReplyContext && index > 0) {
+                    HorizontalDivider(Modifier.padding(horizontal = ReplyDesign.postInset), color = colors.inputBoundary)
+                }
                 TimelineGroup(item, colors, showReplyContext, inheritedBringIntoView,
                     post = { entry, repost, content ->
                         if (homeForeground == null) {

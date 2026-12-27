@@ -308,32 +308,42 @@ private fun ApubImageGrid(images: List<TimelineMedia>, colors: AndroidColors, op
     }
     var decodedRatio by remember(single) { mutableStateOf<Float?>(null) }
     val imageRatio = knownRatio ?: decodedRatio
-    val ratio = if (single == null) 16f / 9f else (imageRatio ?: single.aspect).coerceIn(3f / 4f, 16f / 9f)
+    ApubPhotoGrid(images.size, imageRatio, Modifier.padding(top = 6.dp).testTag("apub-image-grid")) { index, frame ->
+        val image = images[index]
+        key(image.key) {
+            MediaFrame(image, colors, frame,
+                contentScale = if (single != null && imageRatio == null) ContentScale.Fit else ContentScale.Crop,
+                onImageRatio = if (single != null && knownRatio == null && !fixedFrame && !image.sensitive) ({ decodedRatio = it }) else null,
+                more = if (index == 3) images.size - 4 else 0,
+                open = open?.let { { it(image) } })
+        }
+    }
+}
+
+/** 写真の縦横比と組み方を、投稿表示と投稿前のプレビューで共有する。 */
+@Composable
+internal fun ApubPhotoGrid(
+    count: Int,
+    singleRatio: Float?,
+    modifier: Modifier = Modifier,
+    tile: @Composable (Int, Modifier) -> Unit,
+) {
+    val ratio = if (count == 1) (singleRatio?.takeIf { it.isFinite() && it > 0f } ?: 4f / 3f)
+        .coerceIn(3f / 4f, 16f / 9f) else 16f / 9f
     val gap = 2.dp
-    Box(Modifier.padding(top = 6.dp).fillMaxWidth().aspectRatio(ratio)
-        .clip(RoundedCornerShape(8.dp)).testTag("apub-image-grid")) {
-        if (single != null) {
-            MediaFrame(single, colors, Modifier.matchParentSize(),
-                contentScale = if (imageRatio == null) ContentScale.Fit else ContentScale.Crop,
-                onImageRatio = if (knownRatio == null && !fixedFrame && !single.sensitive) ({ decodedRatio = it }) else null,
-                open = open?.let { { it(single) } })
+    Box(modifier.fillMaxWidth().aspectRatio(ratio).clip(RoundedCornerShape(8.dp))) {
+        if (count == 1) {
+            tile(0, Modifier.matchParentSize())
         } else {
             Row(Modifier.matchParentSize(), horizontalArrangement = Arrangement.spacedBy(gap)) {
-                val columns = when (images.size) {
+                val columns = when (count) {
                     2 -> listOf(listOf(0), listOf(1))
                     3 -> listOf(listOf(0), listOf(1, 2))
                     else -> listOf(listOf(0, 2), listOf(1, 3))
                 }
                 columns.forEach { column ->
                     Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(gap)) {
-                        column.forEach { index ->
-                            val image = images[index]
-                            key(image.key) {
-                                MediaFrame(image, colors, Modifier.weight(1f).fillMaxWidth(),
-                                    more = if (index == 3) images.size - 4 else 0,
-                                    open = open?.let { { it(image) } })
-                            }
-                        }
+                        column.forEach { index -> tile(index, Modifier.weight(1f).fillMaxWidth()) }
                     }
                 }
             }

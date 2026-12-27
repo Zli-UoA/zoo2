@@ -1195,7 +1195,11 @@ internal fun ConnectedScreens(
                 InputState(state.postDraft, mentionCandidates = postCandidates, canSend = env.online && !state.saving && state.postSettingsReady &&
                     !channelPending && !state.federationPending && state.postFiles.canSend(state.postDraft), selection = state.postSelection),
                 state.recent, state.photosOpen, state.postVisibility.takeIf { state.postSettingsReady },
-                state.postFiles.items.map { RecentPhoto(it.file.text("id"), it.name, it.failed, it.description, it.sensitive) },
+                state.postFiles.items.map { draft ->
+                    val ratio = draft.uploaded?.let { row -> timelineAttachmentMedia(row) { draft.name } }?.imageAspectRatio
+                        ?: draft.bitmap?.let { bitmap -> bitmap.width.toFloat() / bitmap.height }
+                    RecentPhoto(draft.file.text("id"), draft.name, draft.failed, draft.description, draft.sensitive, aspectRatio = ratio)
+                },
                 state.federatePost.takeIf { state.postSettingsReady && (state.federationAvailable || state.federationPending) }, quoting = state.quoteDraft,
                 channels = postChannels,
                 channelId = state.postChannelId,
