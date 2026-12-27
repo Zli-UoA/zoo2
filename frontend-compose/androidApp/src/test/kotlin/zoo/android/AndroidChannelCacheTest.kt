@@ -5,7 +5,6 @@ import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
-import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -25,7 +24,7 @@ import zoo.timestampMillis
 @Config(sdk = [35], manifest = Config.NONE)
 class AndroidChannelCacheTest {
     @Test
-    fun startupHeaderUsesOnlyKnownVisibilityFromTheAccountCache() {
+    fun startupHeaderUsesOnlyKnownVisibilityFromTheAccountCache() = runBlocking {
         val context = RuntimeEnvironment.getApplication()
         val account = ShareAccount("https://zoo.test", "viewer")
         val config = zoo.Config(account.server, "/api/shapes", account.userId, false)
@@ -77,7 +76,7 @@ class AndroidChannelCacheTest {
     }
 
     @Test
-    fun legacyPlaintextDmIsNotRestored() {
+    fun legacyPlaintextDmIsNotRestored() = runBlocking {
         val context = RuntimeEnvironment.getApplication()
         val account = ShareAccount("https://zoo.test", "viewer")
         val config = zoo.Config(account.server, "/api/shapes", account.userId, false)
@@ -130,24 +129,26 @@ class AndroidChannelCacheTest {
         val navigation = NavigationHistory("/channels")
         navigation.openChannelThread("room", "root")
         val visit = navigation.visitId
-        val load = StartupConversationLoad(visit, startup, "ja", this, "room", "root", "reply", "root") { it }
-        val window = assertNotNull(load.forVisit(visit, startup, "ja"))
-        val prepared = assertIs<AndroidScreen.Thread>(withTimeout(5_000) { window.filterNotNull().first() })
+        val target = StartupDestination(visit, zoo.android.ui.TopPage.Channels, "room", "root", "reply", "root", null)
+        val reader = StartupCacheReader(startup, "ja") { key, _ -> key }
+        val pages = StartupPageStore(this, StartupPageState(target, true, null), reader) {}
+        pages.display(target, true, null)
+        val prepared = assertIs<AndroidScreen.Thread>(withTimeout(5_000) {
+            pages.state.first { it.detail != null }.detail?.screen
+        })
         assertEquals("reply", prepared.focusMessage)
         assertEquals("保存した返信", prepared.replies.single().body)
-        val otherAccount = StartupChannels(context, account.copy(userId = "other"))
-        assertNull(load.forVisit(visit, otherAccount, "ja"))
         navigation.back()
-        assertNull(load.forVisit(navigation.visitId, startup, "ja"))
         navigation.openChannelThread("room", "root")
-        assertNull(load.forVisit(navigation.visitId, startup, "ja"))
-        load.cancel()
+        pages.display(target.copy(visit = navigation.visitId), true, null)
+        assertNull(pages.state.value.detail)
+        pages.close()
         store.revoke(setOf("room"))
         assertNull(cache.openConversation(channel, "Room", emptyMap(), "ja", "root", "root", "root", this) { it })
     }
 
     @Test
-    fun normalAccountSnapshotsSupplyChannelListAndMessages() {
+    fun normalAccountSnapshotsSupplyChannelListAndMessages() = runBlocking {
         val context = RuntimeEnvironment.getApplication()
         val account = ShareAccount("https://zoo.test", "me")
         val config = zoo.Config(account.server, "/api/shapes", account.userId, false)

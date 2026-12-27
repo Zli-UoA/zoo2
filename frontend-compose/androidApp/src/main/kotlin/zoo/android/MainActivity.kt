@@ -289,22 +289,6 @@ class MainActivity : ConversationHostActivity() {
         var savedHomeDisplay by remember { mutableStateOf<SavedHomeDisplay?>(null) }
         var startupChannels by remember { mutableStateOf<StartupChannels?>(null) }
         val startupAccount by remember { derivedStateOf { startupChannels?.folders?.account } }
-        var startupConversation by remember { mutableStateOf<StartupConversationLoad?>(null) }
-        val translate = LocalAndroidTranslation.current
-        fun prepareStartupConversation(channels: StartupChannels) {
-            val channel = navigation.channelId ?: return
-            startupConversation?.cancel()
-            val path = navigation.current.path
-            startupConversation = StartupConversationLoad(navigation.visitId, channels, language, scope,
-                channel, navigation.thread, focusMessageId(path), linkedThread(path)) { translate(it, emptyArray()) }
-        }
-        val startupWindow = startupConversation?.forVisit(navigation.visitId, startupChannels, language)
-        SideEffect {
-            if (startupConversation?.forVisit(navigation.visitId, startupChannels, language) == null || active != null) {
-                startupConversation?.cancel()
-                startupConversation = null
-            }
-        }
         var startupPost by remember { mutableStateOf<Pair<ShareAccount, String>?>(null) }
         LaunchedEffect(startupAccount) {
             if (startupAccount != null && startupPost?.first != startupAccount) startupPost = null
@@ -550,7 +534,6 @@ class MainActivity : ConversationHostActivity() {
                         navigation.thread = target.threadId
                         navigation.navigate(channelLinkDestination(target, target.threadId,
                             kotlin.time.Clock.System.now().toEpochMilliseconds()))
-                        prepareStartupConversation(channels)
                         viewIntents.consume(pending)
                         launchIntent = null
                     }
@@ -704,14 +687,10 @@ class MainActivity : ConversationHostActivity() {
                     when (action) {
                         is AndroidUiAction.Navigate -> navigation.navigate(action.page.path())
                         is AndroidUiAction.OpenChannel -> {
-                            val visit = navigation.visitId
                             navigation.navigate("/channels/${action.id.encodeURLParameter()}")
-                            if (visit != navigation.visitId) startupChannels?.let(::prepareStartupConversation)
                         }
                         is AndroidUiAction.OpenChannelThread -> {
-                            val visit = navigation.visitId
                             navigation.openChannelThread(action.channelId, action.threadId)
-                            if (visit != navigation.visitId) startupChannels?.let(::prepareStartupConversation)
                         }
                         AndroidUiAction.Back -> navigation.back()
                         is AndroidUiAction.TextChanged -> {
@@ -762,7 +741,7 @@ class MainActivity : ConversationHostActivity() {
                 error = restoreError,
                 homeScroll = homeScroll,
                 startupChannels = startupChannels,
-                startupWindow = startupWindow,
+                visit = navigation.visitId,
                 startupPostId = startupPost?.takeIf { it.first == startupAccount }?.second,
                 openStartupPost = { id -> startupPost = startupAccount?.let { account -> id?.let { account to it } } },
                 channelListFilterState = channelListFilterState, collapsedThreadSections = collapsedThreadSections, threadId = navigation.thread,
