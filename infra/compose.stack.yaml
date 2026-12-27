@@ -145,6 +145,7 @@ services:
       OIDC_CLIENT_ID:
       OIDC_JWKS_URL:
       ZEEE_OAUTH_CLIENT_ID:
+      # Kubernetes Secret zoo2-zeee, key ZEEE_TOKEN_ENCRYPTION_KEY.
       ZEEE_TOKEN_ENCRYPTION_KEY:
       HOME_IMAGE_LEGACY_WRITES_DRAINED:
       # Slack エクスポートの取り込み (docs/slack-import.md)

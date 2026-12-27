@@ -558,40 +558,58 @@ async fn zeee_sync_uses_the_linked_identity_and_never_overwrites_a_detached_note
     );
     server.verify().await;
     server.reset().await;
-    let rotating = std::sync::Arc::new(tokio::sync::Notify::new());
-    let notify = rotating.clone();
-    Mock::given(path("/oauth2/token")).and(body_string_contains("refresh_token=next"))
-        .respond_with(move |_: &wiremock::Request| {
-            notify.notify_one();
-            ResponseTemplate::new(200).set_delay(std::time::Duration::from_millis(350))
-                .set_body_json(json!({"access_token":"fresh","refresh_token":"late","token_type":"Bearer","expires_in":3600}))
-        }).expect(1).mount(&server).await;
+    let disconnect_during_refresh =
+        async |source: &str, revoked: &str, response: ResponseTemplate| -> anyhow::Result<()> {
+            let rotating = std::sync::Arc::new(tokio::sync::Notify::new());
+            let notify = rotating.clone();
+            Mock::given(path("/oauth2/token"))
+                .and(body_string_contains(format!("refresh_token={source}")))
+                .respond_with(move |_: &wiremock::Request| {
+                    notify.notify_one();
+                    response
+                        .clone()
+                        .set_delay(std::time::Duration::from_millis(350))
+                })
+                .expect(1)
+                .mount(&server)
+                .await;
+            toasty::sql::statement(
+                "UPDATE zeee_oauth_accounts SET expires_at=now()
+             WHERE identity_id IN (SELECT id FROM user_identities WHERE user_id=$1)",
+            )
+            .bind(owner.as_str())
+            .exec(&mut db.clone())
+            .await?;
+            Mock::given(path("/oauth2/revoke"))
+                .and(body_string_contains(format!("token={revoked}")))
+                .respond_with(ResponseTemplate::new(200))
+                .expect(1)
+                .mount(&server)
+                .await;
+            let (listing, disconnected) =
+                tokio::join!(request(&app, "GET", &import, &owner, Value::Null), async {
+                    tokio::time::timeout(std::time::Duration::from_secs(5), rotating.notified())
+                        .await
+                        .unwrap();
+                    request(&app, "DELETE", "/api/zeee/oauth", &owner, Value::Null).await
+                });
+            assert_eq!(listing.0, StatusCode::FORBIDDEN);
+            assert_eq!(disconnected.0, StatusCode::OK);
+            assert_eq!(disconnected.1["revocation_confirmed"], false);
+            assert_eq!(
+                request(&app, "GET", &import, &owner, Value::Null).await.0,
+                StatusCode::FORBIDDEN
+            );
+            Ok(())
+        };
     Mock::given(path("/oauth2/userinfo"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({"sub":subject})))
         .mount(&server)
         .await;
-    toasty::sql::statement("UPDATE zeee_oauth_accounts SET expires_at=now() WHERE identity_id IN (SELECT id FROM user_identities WHERE user_id=$1)")
-        .bind(owner.as_str()).exec(&mut db).await?;
-    Mock::given(path("/oauth2/revoke"))
-        .and(body_string_contains("token=late"))
-        .respond_with(ResponseTemplate::new(200))
-        .expect(1)
-        .mount(&server)
-        .await;
-    let (listing, disconnected) =
-        tokio::join!(request(&app, "GET", &import, &owner, Value::Null), async {
-            tokio::time::timeout(std::time::Duration::from_secs(5), rotating.notified())
-                .await
-                .unwrap();
-            request(&app, "DELETE", "/api/zeee/oauth", &owner, Value::Null).await
-        });
-    assert_eq!(listing.0, StatusCode::FORBIDDEN);
-    assert_eq!(disconnected.0, StatusCode::OK);
-    assert_eq!(disconnected.1["revocation_confirmed"], false);
-    assert_eq!(
-        request(&app, "GET", &import, &owner, Value::Null).await.0,
-        StatusCode::FORBIDDEN
-    );
+    let refreshed = ResponseTemplate::new(200).set_body_json(json!({
+        "access_token": "fresh", "refresh_token": "late", "token_type": "Bearer", "expires_in": 3600
+    }));
+    disconnect_during_refresh("next", "late", refreshed).await?;
     server.verify().await;
     server.reset().await;
 
@@ -642,6 +660,7 @@ async fn zeee_sync_uses_the_linked_identity_and_never_overwrites_a_detached_note
         (200, "", Some((202, false))),
         (200, "", Some((503, false))),
         (200, "", Some((200, true))),
+        (200, "", None),
     ] {
         let (_, start) = request(
             &app,
@@ -670,7 +689,7 @@ async fn zeee_sync_uses_the_linked_identity_and_never_overwrites_a_detached_note
         );
         let ready = toasty::sql::query("SELECT note_id FROM channel_note_zeee_links WHERE note_id=$1 AND next_sync_at<=now() AND attempt IS NULL AND failed")
             .bind(new_id).exec(&mut db.clone()).await?;
-        assert_eq!(ready.len(), usize::from(revoke_status.is_some()));
+        assert_eq!(ready.len(), usize::from(expected.is_empty()));
         if let Some((code, cancel)) = revoke_status {
             let revoked = Mock::given(path("/oauth2/revoke"))
                 .and(body_string_contains("token=current"))
@@ -719,6 +738,12 @@ async fn zeee_sync_uses_the_linked_identity_and_never_overwrites_a_detached_note
         server.verify().await;
         server.reset().await;
     }
+
+    // A throttled refresh leaves the old token usable. Disconnect cannot
+    // revoke it directly while the refresh worker holds the credentials.
+    disconnect_during_refresh("current", "current", ResponseTemplate::new(429)).await?;
+    server.verify().await;
+    server.reset().await;
 
     // A different account in the AuthZ browser session cannot authorize this identity.
     let (_, start) = request(

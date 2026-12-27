@@ -514,6 +514,11 @@ impl Client {
                     )
                     .await?;
                     tx.commit().await?;
+                    // Disconnect or reauthorization removed the only place to
+                    // restore a token that AuthZ did not consume.
+                    if reusable && rows.is_empty() {
+                        self.revoke(&old.refresh_token).await;
+                    }
                     return Err(if rows.is_empty() {
                         account_required()
                     } else {
