@@ -1,9 +1,9 @@
 import SwiftUI
+import ZooCore
 
-enum AppearancePreference: String {
-    static let key = "zoo.appearance"
-    case system, light, dark
+typealias AppearancePreference = ZooCore.AppearancePreference
 
+extension AppearancePreference {
     var colorScheme: ColorScheme? {
         switch self {
         case .system: nil
@@ -13,18 +13,16 @@ enum AppearancePreference: String {
     }
 }
 
-
 struct ProfileView: View {
     let workspace: WorkspaceStore
     let session: AppSession
     /// このプロフィールを開いたタブ（iPhone）。iPad は `nil`。設定の表示は、今のプロフィールの持ち主だけが読み書きする。
     var owner: WorkspaceTab? = nil
-    @State private var showZap = false
     /// 公開プロフィールは ActivityPub の機能なので、「ホームを表示」がオフなら出さない。
     @AppStorage(HomeVisibilityPreference.key) private var homeVisible = true
 
-    private var profile: PublicProfile? { workspace.publicProfile }
-    private var loadError: String? { workspace.profileLoadError }
+    private var profile: PublicProfile? { workspace.profile.state.profile }
+    private var loadError: String? { workspace.profile.state.loadError }
 
     private var user: Person { workspace.people[workspace.user.id] ?? workspace.user }
     private var server: URL? { try? ConnectionSettings.secureURL(workspace.client.serverURL) }
@@ -50,7 +48,10 @@ struct ProfileView: View {
                 if let profile {
                     LabeledContent("表示名", value: profile.name)
                     if !profile.summary.isEmpty { Text(profile.summary).textSelection(.enabled) }
-                    Button("公開プロフィールを編集") { workspace.presentedSheet = .profile }
+                    Button("公開プロフィールを編集") {
+                        workspace.profile.send(action: .edit)
+                        workspace.presentedSheet = .profile
+                    }
                         .accessibilityIdentifier("profile-edit")
                 } else if loadError == nil {
                     ProgressView("読み込み中…").frame(maxWidth: .infinity)
@@ -66,7 +67,7 @@ struct ProfileView: View {
             }
             Section {
                 if workspace.client is NativeChatClient {
-                    Button { showZap = true } label: {
+                    Button { workspace.profile.send(action: .showCatalog(true)) } label: {
                         Label("ZAP", systemImage: "square.grid.2x2")
                     }
                     .accessibilityIdentifier("workspace-zap")
@@ -91,57 +92,42 @@ struct ProfileView: View {
             ProfileSettingsView(session: session, webSettings: server?.appending(path: "settings"))
                 .safeAreaInset(edge: .top, spacing: 0) { CallBanner(workspace: workspace) }
         }
-        .fullScreenCover(isPresented: $showZap) {
+        .fullScreenCover(isPresented: Binding(
+            get: { workspace.profile.state.showingCatalog },
+            set: { workspace.profile.send(action: .showCatalog($0)) }
+        )) {
             if let client = workspace.client as? NativeChatClient { ZapCatalogView(api: client.api, user: user, workspace: workspace) }
         }
-        .task(id: homeVisible) { if homeVisible { await load() } }
-        .refreshable { if homeVisible { await load() } }
-    }
-
-    private func load() async {
-        let request = UUID()
-        workspace.profileLoadRequest = request
-        workspace.profileLoadError = nil
-        do {
-            let value = try await workspace.client.publicProfile()
-            guard workspace.profileLoadRequest == request, !Task.isCancelled else { return }
-            workspace.publicProfile = value
-        } catch {
-            guard workspace.profileLoadRequest == request, !Task.isCancelled else { return }
-            if case ZooError.expiredSession = error { workspace.report(error) }
-            else { workspace.profileLoadError = "公開プロフィールを読み込めませんでした。" }
-        }
+        .task(id: homeVisible) { if homeVisible { await workspace.profile.load() } }
+        .refreshable { if homeVisible { await workspace.profile.load() } }
     }
 }
 
 struct ProfileEditor: View {
-    let workspace: WorkspaceStore
-    let saved: (PublicProfile) -> Void
-    @State private var draft: PublicProfile
-    @State private var saving = false
-    @State private var error: String?
+    let store: ProfileStore
     @Environment(\.dismiss) private var dismiss
-
-    init(profile: PublicProfile, workspace: WorkspaceStore, saved: @escaping (PublicProfile) -> Void) {
-        self.workspace = workspace
-        self.saved = saved
-        _draft = State(initialValue: profile)
-    }
+    private var saving: Bool { store.state.saving }
 
     var body: some View {
         NavigationStack {
             AppForm {
                 Section {
-                    TextField("表示名", text: $draft.display_name, prompt: Text(draft.default_display_name))
+                    TextField("表示名", text: Binding(
+                        get: { store.state.draft?.display_name ?? "" },
+                        set: { store.send(action: .setName($0)) }
+                    ), prompt: Text(store.state.draft?.default_display_name ?? ""))
                         .accessibilityIdentifier("profile-name")
                 } header: { Text("公開する表示名") } footer: {
                     Text("100文字以内。空欄にするとチャットの表示名を使用します。")
                 }
                 Section {
-                    TextField("自己紹介", text: $draft.summary, axis: .vertical)
+                    TextField("自己紹介", text: Binding(
+                        get: { store.state.draft?.summary ?? "" },
+                        set: { store.send(action: .setSummary($0)) }
+                    ), axis: .vertical)
                         .lineLimit(3...10).accessibilityIdentifier("profile-summary")
                 } header: { Text("自己紹介") } footer: { Text("1,000文字以内。") }
-                if let error { Text(error).foregroundStyle(.red) }
+                if let error = store.state.saveError { Text(error).foregroundStyle(.red) }
             }
             .disabled(saving)
             .navigationTitle("公開プロフィールを編集")
@@ -151,25 +137,14 @@ struct ProfileEditor: View {
                     AppCloseButton { dismiss() }.disabled(saving)
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("保存") { saving = true }
-                        .disabled(!draft.canSave || saving)
+                    Button("保存") { store.send(action: .save) }
+                        .disabled(store.state.draft?.canSave != true || saving)
                         .accessibilityIdentifier("profile-save")
                 }
             }
             .interactiveDismissDisabled(saving)
-            .task(id: saving) {
-                guard saving else { return }
-                do {
-                    let value = try await workspace.client.updatePublicProfile(name: draft.display_name, summary: draft.summary)
-                    try Task.checkCancellation()
-                    saved(value)
-                    dismiss()
-                } catch {
-                    guard !Task.isCancelled else { return }
-                    if case ZooError.expiredSession = error { workspace.report(error) }
-                    else { self.error = "保存できませんでした。もう一度お試しください。" }
-                }
-                saving = false
+            .onChange(of: store.state.draft == nil) { _, finished in
+                if finished { dismiss() }
             }
         }
     }
@@ -177,22 +152,26 @@ struct ProfileEditor: View {
 
 private struct ProfileSettingsView: View {
     let session: AppSession
-    @State private var showZap = false
     let webSettings: URL?
     @State private var confirmingLogout = false
-    @State private var enabling = false
-    @AppStorage(AppearancePreference.key) private var appearance = AppearancePreference.system
-    @AppStorage(HomeVisibilityPreference.key) private var homeVisible = true
+    private var settings: SettingsStore { session.settings }
+    private var push: SettingsStore.State { settings.state }
 
     var body: some View {
         AppForm {
             Section {
-                Picker("テーマ", selection: $appearance) {
+                Picker("テーマ", selection: Binding(
+                    get: { settings.state.appearance },
+                    set: { settings.send(action: .setAppearance($0)) }
+                )) {
                     Text("システムに合わせる").tag(AppearancePreference.system)
                     Text("ライト").tag(AppearancePreference.light)
                     Text("ダーク").tag(AppearancePreference.dark)
                 }
-                Toggle("ホームを表示", isOn: $homeVisible)
+                Toggle("ホームを表示", isOn: Binding(
+                    get: { settings.state.homeVisible },
+                    set: { settings.send(action: .setHomeVisible($0)) }
+                ))
                     .accessibilityIdentifier("home-visible-toggle")
             } header: {
                 Text("表示")
@@ -201,23 +180,23 @@ private struct ProfileSettingsView: View {
             }
             if let workspace = session.workspace, workspace.calls.channel == nil,
                workspace.calls.invitations.isEmpty, workspace.systemCalls?.isManagingCall != true {
-                MicrophoneTestSection(workspace: workspace).id(workspace.user.id)
+                MicrophoneTestSection(settings: settings, workspace: workspace).id(workspace.user.id)
             }
             Section("プッシュ通知") {
-                Text(session.notifications.status)
-                if session.notifications.enabled {
-                    if session.notifications.canSendTest {
-                        Button("テスト通知を送る") { Task { await session.notifications.sendTest() } }
-                            .disabled(session.notifications.sendingTest)
+                Text(push.status)
+                if push.enabled {
+                    if push.canSendTest {
+                        Button("テスト通知を送る") { settings.send(action: .testPush) }
+                            .disabled(push.sendingTest)
                             .accessibilityIdentifier("send-test-push")
                     }
-                    if let result = session.notifications.testStatus { Text(result) }
-                    if session.notifications.registrationFailed {
-                        Button("通知の登録を再試行") { enabling = true }.disabled(enabling)
+                    if let result = push.testStatus { Text(result) }
+                    if push.registrationFailed {
+                        Button("通知の登録を再試行") { settings.send(action: .enablePush) }.disabled(push.enabling)
                     }
-                    Button("通知を無効にする") { session.notifications.disable() }
+                    Button("通知を無効にする") { settings.send(action: .disablePush) }
                 } else {
-                    Button("通知を有効にする") { enabling = true }.disabled(enabling)
+                    Button("通知を有効にする") { settings.send(action: .enablePush) }.disabled(push.enabling)
                 }
                 if let url = URL(string: UIApplication.openNotificationSettingsURLString) {
                     Link("iOSの通知設定を開く", destination: url)
@@ -238,7 +217,7 @@ private struct ProfileSettingsView: View {
                     }
                 }
             }
-            SiriSettingsSection(workspace: session.workspace)
+            SiriSettingsSection(workspace: session.workspace, settings: settings)
             if let webSettings {
                 Section {
                     Link("Web版の設定を開く", destination: webSettings)
@@ -267,14 +246,12 @@ private struct ProfileSettingsView: View {
         }
         .navigationTitle("設定")
         .navigationBarTitleDisplayMode(.inline)
-        .task(id: enabling) {
-            if enabling { await session.notifications.enable(); enabling = false }
-        }
     }
 }
 
 /// マイク入力のピークだけを表示し、録音や送信はしない。
 private struct MicrophoneTestSection: View {
+    let settings: SettingsStore
     let workspace: WorkspaceStore
     @Environment(\.scenePhase) private var scenePhase
     private var test: CallMicrophoneTest { workspace.calls.microphoneTest }
@@ -283,16 +260,15 @@ private struct MicrophoneTestSection: View {
         Section("通話") {
             Button(test.running ? "テストを終了" : "マイクをテスト") {
                 if test.running {
-                    test.stop()
-                } else if scenePhase == .active, workspace.calls.channel == nil,
-                          workspace.calls.invitations.isEmpty, workspace.systemCalls?.isManagingCall != true {
-                    test.start()
+                    settings.send(action: .stopMicrophone)
+                } else if scenePhase == .active {
+                    settings.send(action: .startMicrophone)
                 }
             }
             if test.running { ProgressView("マイクの入力レベル", value: test.level, total: 1) }
             if let failure = test.failure { Text(failure).foregroundStyle(.secondary) }
         }
-        .onDisappear { test.stop() }
-        .onChange(of: scenePhase) { _, phase in if phase == .background { test.stop() } }
+        .onDisappear { settings.send(action: .stopMicrophone) }
+        .onChange(of: scenePhase) { _, phase in if phase == .background { settings.send(action: .stopMicrophone) } }
     }
 }

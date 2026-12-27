@@ -1,3 +1,4 @@
+import ZooCore
 import AVFAudio
 import SwiftUI
 @preconcurrency import WebRTC
@@ -45,10 +46,7 @@ struct ChannelCallButton: View {
 
 struct CallBanner: View {
     let workspace: WorkspaceStore
-    @State private var joinTask: Task<Void, Never>?
-    @State private var joinID = UUID()
-    @State private var joining = false
-    @State private var declining = false
+    @State private var incoming = IncomingControls()
     private var calls: CallStore { workspace.calls }
     var body: some View {
         VStack(spacing: 0) {
@@ -79,30 +77,18 @@ struct CallBanner: View {
                             Label("\(workspace.people[invite.inviter_id]?.name ?? "メンバー")から通話", systemImage: "phone.fill")
                             Spacer()
                             Button("拒否") {
-                                joinID = UUID()
-                                joinTask?.cancel()
-                                joining = false
-                                if workspace.systemCalls?.decline(invite) != true {
-                                    declining = true
-                                    Task { await calls.decline(invite); declining = false }
-                                }
-                            }.disabled(declining).buttonStyle(.glass).accessibilityIdentifier("incoming-call-decline")
+                                incoming.decline(system: { workspace.systemCalls?.decline(invite) == true },
+                                                 reject: { await calls.decline(invite) })
+                            }.disabled(incoming.declining).buttonStyle(.glass).accessibilityIdentifier("incoming-call-decline")
                             Button("参加") {
-                                if workspace.systemCalls?.answer(invite) == true { return }
-                                let operation = UUID()
-                                joinID = operation
-                                joining = true
-                                joinTask = Task {
-                                    defer { if joinID == operation { joining = false; joinTask = nil } }
-                                    do {
-                                        let channel = try await workspace.client.channel(id: invite.channel_id)
-                                        try Task.checkCancellation()
-                                        guard joinID == operation, calls.invitations.contains(where: { $0.id == invite.id }),
-                                              (ZooDate.parse(invite.expires_at) ?? .distantPast) > .now else { return }
-                                        calls.start(channel: channel, invitationID: invite.id)
-                                    } catch { if !Task.isCancelled { workspace.report(error) } }
-                                }
-                            }.disabled(joining || declining).buttonStyle(.glassProminent)
+                                incoming.answer(system: { workspace.systemCalls?.answer(invite) == true },
+                                                load: { try await workspace.client.channel(id: invite.channel_id) },
+                                                current: {
+                                                    calls.invitations.contains { $0.id == invite.id } &&
+                                                    (ZooDate.parse(invite.expires_at) ?? .distantPast) > .now
+                                                }, join: { calls.start(channel: $0, invitationID: invite.id) },
+                                                report: { workspace.report($0) })
+                            }.disabled(incoming.joining || incoming.declining).buttonStyle(.glassProminent)
                                 .tint(AppDesign.primary).foregroundStyle(AppDesign.primaryForeground)
                                 .accessibilityIdentifier("incoming-call-answer")
                         }
@@ -119,7 +105,7 @@ struct CallBanner: View {
                 }
             }
         }
-        .onDisappear { joinID = UUID(); joinTask?.cancel(); joinTask = nil; joining = false }
+        .onDisappear { incoming.cancel() }
     }
 }
 
@@ -128,21 +114,8 @@ struct CallView: View {
     let workspace: WorkspaceStore
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
-    @State private var sheet: CallSheet?
     /// 横向きの全画面で拡大して見ている映像タイルの ID。
     @State private var fullScreenTileID: String?
-
-    /// 招待・通信状況・参加者は、Android と同じくメニューから開くシートにする。
-    private enum CallSheet: Identifiable {
-        case invite(Channel), connection, participants
-        var id: String {
-            switch self {
-            case .invite(let channel): "invite-\(channel.id)"
-            case .connection: "connection"
-            case .participants: "participants"
-            }
-        }
-    }
 
     private var status: String {
         // 音声が通じているときだけ人数を出す。接続中・再接続中・失敗は、その状態を残す（人数は併記）。
@@ -200,18 +173,16 @@ struct CallView: View {
                     ToolbarItem(placement: .primaryAction) { menu(channel) }
                 }
             }
-            .sheet(item: $sheet) { sheet in
+            .sheet(item: $store.sheet) { sheet in
                 switch sheet {
-                case .invite(let channel): CallInviteView(store: store, workspace: workspace, channel: channel)
+                case .invite:
+                    if let channel = store.channel { CallInviteView(store: store, workspace: workspace, channel: channel) }
                 case .connection: CallConnectionSheet(store: store)
                 case .participants: CallParticipantsSheet(store: store, workspace: workspace)
                 }
             }
-            .onChange(of: store.ready) { _, ready in
-                if !ready { sheet = nil }
-            }
             .onChange(of: store.channel == nil) { _, ended in
-                if ended { sheet = nil; fullScreenTileID = nil }
+                if ended { fullScreenTileID = nil }
             }
             // 着信が届いたら全画面を閉じ、縦向きへ戻して応答の操作を見えるようにする。
             .onChange(of: store.invitations.count) { old, new in
@@ -269,7 +240,7 @@ struct CallView: View {
         return VStack(spacing: 12) {
             CallControlsLayout(spacing: 16) {
                 if let channel = store.channel, !channel.is_dm {
-                    CallToggle(title: "招待", systemImage: "person.badge.plus") { sheet = .invite(channel) }
+                    CallToggle(title: "招待", systemImage: "person.badge.plus") { store.sheet = .invite }
                         .disabled(!store.ready)
                         .accessibilityLabel("メンバーを招待")
                         .accessibilityIdentifier("call-invite")
@@ -303,9 +274,9 @@ struct CallView: View {
 
     private func menu(_ channel: Channel) -> some View {
         Menu {
-            Button("参加者", systemImage: "person.2") { sheet = .participants }
+            Button("参加者", systemImage: "person.2") { store.sheet = .participants }
                 .accessibilityIdentifier("call-participants")
-            Button("通信状況", systemImage: "waveform.path.ecg") { sheet = .connection }
+            Button("通信状況", systemImage: "waveform.path.ecg") { store.sheet = .connection }
                 .accessibilityIdentifier("call-diagnostics")
             // 自分のタイルが小さくて右上のボタンを押しにくい画面でも切り替えられるよう、メニューにも置く（Android と同じ）。
             if store.cameraSwitchable, !store.changingCamera {

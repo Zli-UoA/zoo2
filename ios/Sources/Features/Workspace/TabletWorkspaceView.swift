@@ -1,4 +1,5 @@
 import SwiftUI
+import ZooCore
 
 struct TabletWorkspaceView: View {
     @Bindable var workspace: WorkspaceStore
@@ -60,7 +61,7 @@ struct TabletWorkspaceView: View {
 
     private func destination(_ title: String, symbol: String, tab: WorkspaceTab) -> some View {
         Button {
-            workspace.selectedTab = tab
+            workspace.navigation.send(action: .selectTab(tab))
         } label: {
             VStack(spacing: 6) {
                 Image(systemName: symbol).font(.title3)

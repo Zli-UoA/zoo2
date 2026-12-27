@@ -1,0 +1,22 @@
+[
+  {"command":"ls", "expect":{"name":"channels"}},
+  {"command":"do", "action":"openConversation", "input":{"channelID":"11111111-1111-4111-8111-111111111111"}, "expect":{"name":"conversation"}},
+  {"command":"do", "action":"openThread", "input":{"parentID":"22222222-2222-4222-8222-222222222222","focusComposer":true}, "expect":{"name":"thread","state":{"focusComposer":true}}},
+  {"command":"do", "action":"selectTab", "input":{"tab":"search"}, "expect":{"name":"search", "state":{"phase":"idle"}}},
+  {"command":"do", "action":"setText", "input":{"text":"会議 資料"}, "expect":{"state":{"phase":"idle","text":"会議 資料"}}},
+  {"command":"do", "action":"submit", "expect":{"state":{"phase":"loaded","searchedUntil":"2026-04"}}},
+  {"command":"do", "action":"openResult", "input":{"rowID":"message-77777777-7777-4777-8777-777777777777"},
+   "expect":{"name":"thread","tab":"channels","state":{"channelID":"11111111-1111-4111-8111-111111111111","parentID":"22222222-2222-4222-8222-222222222222","focusedMessageID":"77777777-7777-4777-8777-777777777777","focusComposer":false}}},
+  {"command":"do", "action":"selectTab", "input":{"tab":"directMessages"}, "expect":{"name":"directMessages"}},
+  {"command":"do", "action":"openConversation", "input":{"channelID":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"}, "expect":{"name":"conversation","tab":"directMessages"}},
+  {"command":"do", "action":"selectTab", "input":{"tab":"channels"}, "expect":{"name":"thread","state":{"parentID":"22222222-2222-4222-8222-222222222222"}}},
+  {"command":"do", "action":"goBack", "expect":{"name":"conversation","state":{"focusedMessageID":null}}},
+  {"command":"do", "action":"openThread", "input":{"parentID":"preview-m1","focusComposer":false}, "expect":{"name":"thread","state":{"parentID":"preview-m1","focusedMessageID":null}}},
+  {"command":"do", "action":"goBack", "expect":{"name":"conversation"}},
+  {"command":"do", "action":"openThread", "input":{"parentID":"22222222-2222-4222-8222-222222222222","focusComposer":false}, "expect":{"name":"thread","state":{"focusedMessageID":null}}},
+  {"command":"do", "action":"goBack", "expect":{"name":"conversation"}},
+  {"command":"do", "action":"goBack", "expect":{"name":"channels"}},
+  {"command":"do", "action":"selectTab", "input":{"tab":"search"}, "expect":{"state":{"phase":"loaded","text":"会議 資料"}}},
+  {"command":"do", "action":"selectKind", "input":{"kind":"files"}, "expect":{"state":{"phase":"loaded","kind":"files"}}},
+  {"command":"do", "action":"openResult", "input":{"rowID":"file-preview-f1"}, "expect":{"name":"conversation","state":{"focusedMessageID":"22222222-2222-4222-8222-222222222222"}}}
+]

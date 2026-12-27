@@ -1,0 +1,21 @@
+[
+  {"command":"do","action":"selectTab","input":{"tab":"directMessages"},"expect":{"name":"directMessages","state":{"recipientIDs":[]}}},
+  {"command":"do","action":"openSelfDM","expect":{"name":"conversation","state":{"channel":{"channel_name":"dm:me:me"}}}},
+  {"command":"do","action":"goBack","expect":{"name":"directMessages","actions":{"openSelfDM":null}}},
+  {"command":"do","action":"toggleRecipient","input":{"personID":"bot"},"expect":{"state":{"recipientIDs":["bot"]}}},
+  {"command":"do","action":"setDMEncryption","input":{"encrypted":true},"expect":{"state":{"recipientIDs":[]}}},
+  {"command":"do","action":"toggleRecipient","input":{"personID":"bot"},"expect":{"error":"画面にない対象です。"}},
+  {"command":"do","action":"searchRecipients","input":{"text":"さくら"},"expect":{"choices":{"toggleRecipient":{"personID":["sakura"]}}}},
+  {"command":"do","action":"toggleRecipient","input":{"personID":"sakura"},"expect":{"state":{"recipientIDs":["sakura"]}}},
+  {"command":"do","action":"startDM","expect":{"name":"confirmDMEncryption","actions":{"startDM":null,"selectTab":null,"openPush":null}}},
+  {"command":"do","action":"selectTab","input":{"tab":"channels"},"expect":{"name":"confirmDMEncryption","error":"現在の画面では使えない操作です。"}},
+  {"command":"do","action":"cancelDMEncryption","expect":{"name":"directMessages","state":{"recipientIDs":["sakura"],"encrypted":true}}},
+  {"command":"do","action":"startDM","expect":{"name":"confirmDMEncryption"}},
+  {"command":"do","action":"confirmDMEncryption","expect":{"name":"conversation","state":{"channel":{"id":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa","channel_name":"edm:me:sakura","is_dm":true,"encrypted":true}}}},
+  {"command":"do","action":"leaveChannel","expect":{"name":"directMessages","state":{"recipientIDs":[],"encrypted":false}}},
+  {"command":"do","action":"toggleRecipient","input":{"personID":"sakura"},"expect":{"state":{"recipientIDs":["sakura"]}}},
+  {"command":"do","action":"startDM","expect":{"name":"conversation","state":{"channel":{"id":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa","encrypted":true}}}},
+  {"command":"do","action":"goBack","expect":{"name":"directMessages","state":{"recipientIDs":[],"encrypted":false}}},
+  {"command":"do","action":"toggleRecipient","input":{"personID":"me"},"expect":{"state":{"recipientIDs":["me"]}}},
+  {"command":"do","action":"startDM","expect":{"name":"conversation","state":{"channel":{"channel_name":"dm:me:me"}}}}
+]

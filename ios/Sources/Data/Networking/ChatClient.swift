@@ -1,13 +1,11 @@
 import Foundation
 import UIKit
+import ZooCore
 
 @MainActor
-protocol ChatClient: InboxClient, HomeClient, CallClient, TypingClient, GlobalSearchClient, AppInvokeClient {
+protocol ChatClient: DirectoryClient, EmojiCatalogClient, InboxClient, HomeClient, CallClient, TypingClient, GlobalSearchClient, ProfileClient, AppInvokeClient {
     var accountProfileURL: URL? { get }
-    func publicProfile() async throws -> PublicProfile
-    func updatePublicProfile(name: String, summary: String) async throws -> PublicProfile
     func channels() async throws -> [Channel]
-    func joinedThreads(before: String?, through: String?) async throws -> ChannelThreadPage
     func channel(id: String) async throws -> Channel
     /// 同じチャンネルに参加している人（`scope=shared`）。
     func people() async throws -> [Person]
@@ -15,22 +13,14 @@ protocol ChatClient: InboxClient, HomeClient, CallClient, TypingClient, GlobalSe
     func peopleSnapshot() async throws -> (people: [Person], fresh: Bool)
     /// 全ユーザー。DM 作成・メンバー追加など、全員が必要な画面だけで使う。
     func allPeople() async throws -> [Person]
-    /// `fresh` が偽のときは、オフラインのため保存済みの名簿を返している。
-    func directorySnapshot() async throws -> (people: [Person], fresh: Bool)
     /// 全ユーザーの保存済み名簿。共有ユーザーだけの `cachedPeople()` とは別に持つ。
     func cachedDirectory() async throws -> [Person]?
     func person(id: String) async throws -> Person
-    func channelPins(allowOfflineFallback: Bool) async throws -> ChannelPins
-    func observeChannelPinChanges(receive: @MainActor () -> Void) async throws
-    func setChannelPinned(id: String, pinned: Bool, expectedVersion: Int64) async throws -> ChannelPins
     /// テーマトピック（チャンネルのカテゴリ）。オフラインのときは保存済みの一覧を返す。
     func themeTopics() async throws -> ThemeTopicRegistry
-    func members(channelID: String) async throws -> [ChannelMembership]
     func channelNotificationSettings(id: String) async throws -> ChannelNotificationSettings
     func setChannelNotificationSettings(id: String, level: ChannelNotificationLevel) async throws -> Envelope<ChannelNotificationSettings>
     func observeChannelNotificationSettings(receive: @MainActor (ChannelNotificationSnapshot) -> Void) async throws
-    /// `boundary` が真のときは最初の未読の位置も返す（50 件より古い未読へ移動するときだけ使う。保存済みの値は使わない）。
-    func readState(channelID: String, allowCached: Bool, boundary: Bool) async throws -> ChannelReadState
     func attachmentURL(id: String) async throws -> URL
     /// アプリが付けたファイル（`app_attachments`）の、署名つきの取得 URL。押したときだけ呼ぶ。
     func appFileURL(id: String) async throws -> URL
@@ -54,9 +44,6 @@ protocol ChatClient: InboxClient, HomeClient, CallClient, TypingClient, GlobalSe
     func addReaction(messageID: String, emoji: String) async throws -> MessageReaction
     func removeReaction(messageID: String, emoji: String) async throws
     func emojis() async throws -> [WorkspaceEmoji]
-    /// 一覧が `etag` から変わっていなければ `nil`（304）。
-    func emojiCatalog(ifNoneMatch etag: String?) async throws -> EmojiCatalogResponse?
-    func emojiAccounts() async throws -> [EmojiAccount]
     func upload(_ attachment: DraftAttachment, channelID: String) async throws -> String
     /// 暗号化チャンネルの添付の暗号文を上げ、添付の ID を返す。
     func uploadEncrypted(_ ciphertext: Data, channelID: String) async throws -> String
@@ -64,20 +51,7 @@ protocol ChatClient: InboxClient, HomeClient, CallClient, TypingClient, GlobalSe
     func edit(id: String, content: String) async throws -> Message
     func delete(id: String) async throws
     func markRead(channelID: String, messageID: String) async throws
-    func markChannelRead(channelID: String) async throws -> ChannelReadState
-    func createChannel(id: String, name: String, description: String, isPrivate: Bool, encrypted: Bool) async throws -> Channel
-    func updateChannel(id: String, name: String?, description: String) async throws -> Channel
-    func archiveChannel(id: String) async throws -> Channel
-    func unarchiveChannel(id: String) async throws -> Channel
-    func leaveChannel(id: String) async throws
-    func addChannelMember(id: String, userID: String) async throws
-    func removeChannelMember(id: String, userID: String) async throws
-    /// `participants` が false のとき、参加者一覧を付けない（参加状態だけを読む。ヘッダーの操作の判定用）。
-    func threadDetails(id: String, participants: Bool) async throws -> ThreadDetails
-    func changeThread(id: String, action: ThreadAction) async throws -> ThreadDetails
-    func directMessage(userIDs: [String], encrypted: Bool) async throws -> Channel
     func dmMemberships() async throws -> [ChannelMembership]
-    func joinChannel(id: String) async throws
 }
 
 struct CachedWorkspace: Sendable {

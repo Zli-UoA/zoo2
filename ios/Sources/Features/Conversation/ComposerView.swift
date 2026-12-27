@@ -26,7 +26,7 @@ struct ComposerView: View {
     private var key: String { store.draftKey(parentID) }
     private var draft: Binding<String> {
         Binding(get: { store.drafts[key] ?? "" }, set: {
-            store.drafts[key] = $0
+            store.composer.send(action: .change($0, parentID: parentID))
             store.typing.activity(store.canPost && !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, parentID: parentID)
         })
     }

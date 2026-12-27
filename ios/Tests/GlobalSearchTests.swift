@@ -1,6 +1,7 @@
 import Foundation
 import Synchronization
 import Testing
+import ZooCore
 @testable import Zoo
 
 @MainActor
@@ -51,16 +52,14 @@ struct GlobalSearchTests {
         let workspace = WorkspaceStore(client: harness.client,
             user: Person(id: Self.userID, user_name: "test", display_name: "利用者"), recentEmojiDefaults: nil)
         let search = workspace.search
-        search.text = "会議"
-        search.submit()
-        await search.inflight?.value
-        try #require(search.items.count == 1)
+        search.send(action: .setText("会議"))
+        await search.send(action: .submit)?.value
+        try #require(search.state.items.count == 1)
         workspace.revokeChannel(Self.channelID)
-        #expect(search.items.isEmpty)
+        #expect(search.state.items.isEmpty)
         workspace.shutdown()
-        #expect(search.text.isEmpty && search.items.isEmpty && search.phase == .idle)
-        search.submit()
-        #expect(search.inflight == nil)
+        #expect(search.state.text.isEmpty && search.state.items.isEmpty && search.state.phase == .idle)
+        #expect(search.send(action: .submit) == nil)
     }
 
     @Test("暗号化を観測した会話は検索済みと遅い応答から除外し、会話画面は維持する", arguments: [false, true])
@@ -94,30 +93,40 @@ struct GlobalSearchTests {
         let workspace = try #require(app.workspace)
         let client = try #require(workspace.client as? NativeChatClient)
         workspace.addAndOpen(channel)
+        let conversation = workspace.conversation(for: channel)
+        workspace.selectedTab = .search
         let search = workspace.search
-        search.text = "会議"; search.submit()
-        await search.inflight?.value
-        try #require(search.items.count == 2)
+        search.send(action: .setText("会議"))
+        await search.send(action: .submit)?.value
+        try #require(search.state.items.count == 2)
         var request: Task<Void, Never>?
         if pending {
-            search.loadOlder()
-            request = try #require(search.inflight)
-            let completion = Task { await request?.value; started.continuation.finish() }
+            let older = try #require(search.send(action: .loadOlder))
+            request = older
+            let completion = Task { await older.value; started.continuation.finish() }
             defer { completion.cancel() }
             var iterator = started.stream.makeAsyncIterator()
             try #require(await iterator.next() != nil)
         }
         defer { request?.cancel() }
-        _ = try await client.channel(id: Self.channelID)
-        #expect(search.items.isEmpty)
+        if pending {
+            _ = try await client.channel(id: Self.channelID)
+        } else {
+            let item = try #require(search.state.items.first)
+            let opening = try #require(search.send(action: .openResult(rowID: item.rowID)))
+            await opening.value
+        }
+        #expect(workspace.selectedTab == .search)
+        #expect(conversation.channel.encrypted == true && !conversation.canPost)
+        #expect(workspace.channels.first { $0.id == Self.channelID }?.encrypted == true)
+        #expect(search.state.items.isEmpty)
         #expect(workspace.channelPath == [.channel(Self.channelID)])
         #expect(client.sync?.isRevoked(Self.channelID) == false)
         release.continuation.finish()
         await request?.value
-        #expect(search.items.isEmpty)
-        search.submit()
-        await search.inflight?.value
-        #expect(search.items.isEmpty)
+        #expect(search.state.items.isEmpty)
+        await search.send(action: .submit)?.value
+        #expect(search.state.items.isEmpty)
     }
 
     @Test("検索の期限を超えたら遅い応答で結果を戻さない")
@@ -127,16 +136,16 @@ struct GlobalSearchTests {
         defer { client.release() }
         #expect(GlobalSearchStore.timeout == .seconds(20))
         let search = GlobalSearchStore(client: client, timeout: .milliseconds(20))
-        search.text = "会議"; search.submit()
-        let request = search.inflight
-        for _ in 0..<100 where search.isSearching { try await Task.sleep(for: .milliseconds(10)) }
+        search.send(action: .setText("会議"))
+        let request = search.send(action: .submit)
+        for _ in 0..<100 where search.state.isSearching { try await Task.sleep(for: .milliseconds(10)) }
         try #require(client.response != nil)
-        #expect(search.phase == .failed("検索できませんでした。"))
+        #expect(search.state.phase == .failed && search.state.error == "検索できませんでした。")
         client.release()
         await request?.value
         #expect(client.returned)
-        #expect(search.items.isEmpty)
-        #expect(search.phase == .failed("検索できませんでした。"))
+        #expect(search.state.items.isEmpty)
+        #expect(search.state.phase == .failed && search.state.error == "検索できませんでした。")
     }
 
     @Test("検索中の認証切れをワークスペースへ伝えて結果を捨てる")
@@ -149,10 +158,10 @@ struct GlobalSearchTests {
         defer { workspace.shutdown() }
         var expired = 0
         workspace.onExpiredSession = { expired += 1 }
-        workspace.search.text = "会議"; workspace.search.submit()
-        await workspace.search.inflight?.value
+        workspace.search.send(action: .setText("会議"))
+        await workspace.search.send(action: .submit)?.value
         #expect(expired == 1)
-        #expect(workspace.search.text.isEmpty && workspace.search.items.isEmpty)
+        #expect(workspace.search.state.text.isEmpty && workspace.search.state.items.isEmpty)
     }
 
     @Test("続きを読んでいる最中の再実行は二重に取得しない")
@@ -167,16 +176,15 @@ struct GlobalSearchTests {
             return (200, [:], Self.page([Self.messageJSON("m\(n)")], next: n < 3 ? "c\(n)" : nil))
         }
         let search = store(harness)
-        search.text = "a"
-        search.submit()
-        await search.inflight?.value
-        search.loadOlder()
-        search.loadOlder()
-        search.loadOlder()
+        search.send(action: .setText("a"))
+        await search.send(action: .submit)?.value
+        let older = search.send(action: .loadOlder)
+        search.send(action: .loadOlder)
+        search.send(action: .loadOlder)
         gate.continuation.yield(())
-        await search.inflight?.value
+        await older?.value
         #expect(count.withLock { $0 } == 2)
-        #expect(search.items.count == 2)
+        #expect(search.state.items.count == 2)
     }
 
     @Test("語や種類を変えると前の取得を取り消し、古い応答の結果を捨てる")
@@ -199,22 +207,20 @@ struct GlobalSearchTests {
         }
         var iterator = started.stream.makeAsyncIterator()
         let search = store(harness)
-        search.text = "old"
-        search.submit()
-        let stale = search.inflight
+        search.send(action: .setText("old"))
+        let stale = search.send(action: .submit)
         Task { await stale?.value; if !begun.withLock({ $0.contains("old") }) { started.continuation.finish() } }
         // 旧い要求が通信を始めてから、語を変える。
         try #require(await iterator.next() == "old")
-        search.text = "new"
-        search.submit()
-        let fresh = search.inflight
+        search.send(action: .setText("new"))
+        let fresh = search.send(action: .submit)
         Task { await fresh?.value; if !begun.withLock({ $0.contains("new") }) { started.continuation.finish() } }
         try #require(await iterator.next() == "new")
-        await search.inflight?.value
+        await fresh?.value
         gate.continuation.yield(())
         await stale?.value
-        #expect(search.items.map(\.id) == ["fresh"])
-        #expect(search.phase == .loaded)
+        #expect(search.state.items.map(\.id) == ["fresh"])
+        #expect(search.state.phase == .loaded)
     }
 
     @Test("失敗後は再試行で読み直し、続きの失敗では読んだ結果を残す")
@@ -228,20 +234,16 @@ struct GlobalSearchTests {
             return (200, [:], Self.page([Self.messageJSON("m\(n)")], next: n == 2 ? "c" : nil))
         }
         let search = store(harness)
-        search.text = "a"
-        search.submit()
-        await search.inflight?.value
-        guard case .failed = search.phase else { Issue.record("失敗になっていない"); return }
-        search.retry()
-        await search.inflight?.value
-        #expect(search.phase == .loaded && search.items.map(\.id) == ["m2"])
-        search.loadOlder()
-        await search.inflight?.value
-        guard case .failed = search.phase else { Issue.record("続きの失敗になっていない"); return }
-        #expect(search.items.map(\.id) == ["m2"])
-        search.retry()
-        await search.inflight?.value
-        #expect(search.phase == .loaded && search.items.map(\.id) == ["m2", "m4"])
+        search.send(action: .setText("a"))
+        await search.send(action: .submit)?.value
+        guard case .failed = search.state.phase else { Issue.record("失敗になっていない"); return }
+        await search.send(action: .retry)?.value
+        #expect(search.state.phase == .loaded && search.state.items.map(\.id) == ["m2"])
+        await search.send(action: .loadOlder)?.value
+        guard case .failed = search.state.phase else { Issue.record("続きの失敗になっていない"); return }
+        #expect(search.state.items.map(\.id) == ["m2"])
+        await search.send(action: .retry)?.value
+        #expect(search.state.phase == .loaded && search.state.items.map(\.id) == ["m2", "m4"])
     }
 
     private static func tokyo() -> Calendar {
@@ -281,22 +283,19 @@ struct GlobalSearchTests {
             return (200, [:], Self.page([Self.messageJSON("m1")]))
         }
         let search = store(harness)
-        search.text = "会議"
-        search.submit()
-        await search.inflight?.value
+        search.send(action: .setText("会議"))
+        await search.send(action: .submit)?.value
         var filters = SearchFilters()
         filters.senders = ["u1", "u2"]
         filters.channels = ["c1"]
         filters.involvingMe = true
         filters.excludeBots = true
-        search.setFilters(filters)
-        await search.inflight?.value
+        await search.send(action: .setFilters(filters))?.value
         let sent = try #require(requests.withLock { $0.last })
         #expect(sent["user_id"] == "u1,u2" && sent["channel_id"] == "c1")
         #expect(sent["involving_me"] == "true" && sent["exclude_bots"] == "true")
         #expect(requests.withLock { $0.count } == 2 && requests.withLock { $0[0]["user_id"] } == nil)
-        search.setFilters(SearchFilters())
-        await search.inflight?.value
+        await search.send(action: .resetFilters)?.value
         #expect(requests.withLock { $0.count } == 3 && requests.withLock { $0[2]["involving_me"] } == nil)
     }
 
@@ -313,17 +312,16 @@ struct GlobalSearchTests {
             return (200, [:], Self.page([Self.messageJSON("m1")]))
         }
         let search = store(harness)
-        search.text = "a"
-        search.submit()
-        let request = search.inflight
+        search.send(action: .setText("a"))
+        let request = search.send(action: .submit)
         Task { await request?.value; started.continuation.finish() }
         var iterator = started.stream.makeAsyncIterator()
         // 通信が始まってから、権限を失う。
         try #require(await iterator.next() != nil)
         search.revokeChannel(Self.channelID)
         gate.continuation.yield(())
-        await search.inflight?.value
-        #expect(search.phase == .loaded && search.items.isEmpty)
+        await request?.value
+        #expect(search.state.phase == .loaded && search.state.items.isEmpty)
     }
 
     @Test("取得済みの同じ語を明示的に送信すると取り直す")
@@ -333,11 +331,9 @@ struct GlobalSearchTests {
         let calls = Mutex(0)
         harness.stub { _ in calls.withLock { $0 += 1 }; return (200, [:], Self.page([Self.messageJSON("m1")])) }
         let search = store(harness)
-        search.text = "a"
-        search.submit()
-        await search.inflight?.value
-        search.submit()
-        await search.inflight?.value
-        #expect(calls.withLock { $0 } == 2 && search.items.count == 1)
+        search.send(action: .setText("a"))
+        await search.send(action: .submit)?.value
+        await search.send(action: .submit)?.value
+        #expect(calls.withLock { $0 } == 2 && search.state.items.count == 1)
     }
 }

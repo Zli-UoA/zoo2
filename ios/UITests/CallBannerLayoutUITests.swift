@@ -35,7 +35,9 @@ final class CallBannerLayoutUITests: XCTestCase {
         XCTAssertEqual(app.staticTexts["call-diagnostics-heartbeat-failures"].label, "0")
         XCTAssertEqual(app.staticTexts["call-diagnostics-ice"].label, "-")
         XCTAssertTrue(app.staticTexts["call-diagnostics-no-peers"].exists)
-        app.buttons["閉じる"].tap()
+        let diagnostics = app.navigationBars["通信状況"]
+        diagnostics.buttons["閉じる"].tap()
+        XCTAssertTrue(diagnostics.waitForNonExistence(timeout: 5))
         app.buttons["call-end"].tap()
         XCTAssertTrue(app.buttons["active-call"].waitForNonExistence(timeout: 5))
     }

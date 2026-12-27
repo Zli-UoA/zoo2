@@ -1,0 +1,21 @@
+[
+  {"command":"do","action":"openConversation","input":{"channelID":"11111111-1111-4111-8111-111111111111"},"expect":{"name":"conversation"}},
+  {"command":"do","action":"markRead","input":{"messageID":"preview-m1"},"expect":{"state":{"readThrough":"preview-m1"}}},
+  {"command":"do","action":"goBack","expect":{"state":{"unreadIDs":[]}}},
+  {"command":"do","action":"reopenLastChannel","expect":{"state":{"channelID":"11111111-1111-4111-8111-111111111111"}}},
+  {"command":"do","action":"loadMembers","expect":{"state":{"joined":true}}},
+  {"command":"do","action":"goBack","expect":{"name":"channels"}},
+  {"command":"do","action":"refreshDirectory","expect":{"state":{"unreadIDs":[]}}},
+  {"command":"do","action":"browseChannels","input":{"text":"雑談","includeArchived":false},"expect":{"name":"channels"}},
+  {"command":"do","action":"openListedChannel","input":{"channelID":"public"},"expect":{"actions":{"markRead":null,"setDraft":null,"sendMessage":null}}},
+  {"command":"do","action":"joinChannel","expect":{"state":{"joined":true}}},
+  {"command":"do","action":"setDraft","input":{"text":"下書き"},"expect":{"state":{"draft":"下書き"}}},
+  {"command":"do","action":"addAttachment","input":{"name":"資料.pdf"},"expect":{"state":{"canSend":true}}},
+  {"command":"do","action":"leaveChannel","expect":{"name":"channels"}},
+  {"command":"do","action":"openListedChannel","input":{"channelID":"public"},"expect":{"name":"conversation","state":{"draft":"","files":[],"joined":false},"actions":{"markRead":null}}},
+  {"command":"do","action":"joinChannel","expect":{"state":{"joined":true}}},
+  {"command":"do","action":"goBack","expect":{"name":"channels"}},
+  {"command":"do","action":"filterConversations","input":{"text":"general","unreadOnly":false},"expect":{"state":{"channelIDs":["11111111-1111-4111-8111-111111111111"]}}},
+  {"command":"do","action":"openConversation","input":{"channelID":"11111111-1111-4111-8111-111111111111"},"expect":{"name":"conversation"}},
+  {"command":"do","action":"forwardMessage","input":{"channelID":"public","messageID":"22222222-2222-4222-8222-222222222222","comment":"確認"},"expect":{"name":"conversation"}}
+]

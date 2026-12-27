@@ -1,0 +1,20 @@
+[
+  {"command":"do","action":"selectTab","input":{"tab":"profile"},"expect":{"name":"profile"}},
+  {"command":"do","action":"openSettings","expect":{"name":"settings","state":{"appearance":"system","enabled":false}}},
+  {"command":"do","action":"setAppearance","input":{"appearance":"dark"},"expect":{"state":{"appearance":"dark"}}},
+  {"command":"do","action":"enablePush","expect":{"state":{"enabled":true}}},
+  {"command":"do","action":"testPush","expect":{"state":{"testStatus":"この端末でテスト通知を受信しました。"}}},
+  {"command":"do","action":"disablePush","expect":{"state":{"enabled":false},"actions":{"testPush":null}}},
+  {"command":"do","action":"startMicrophone","expect":{"state":{"microphoneRunning":true}}},
+  {"command":"do","action":"stopMicrophone","expect":{"state":{"microphoneRunning":false}}},
+  {"command":"do","action":"startMicrophone","expect":{"state":{"microphoneRunning":true}}},
+  {"command":"do","action":"goBack","expect":{"name":"profile"}},
+  {"command":"do","action":"openSettings","expect":{"state":{"microphoneRunning":false}}},
+  {"command":"do","action":"beginLogout","expect":{"name":"logout","state":{"unbackedSessions":1}}},
+  {"command":"do","action":"cancelLogout","expect":{"name":"settings"}},
+  {"command":"do","action":"beginLogout","expect":{"name":"logout"}},
+  {"command":"do","action":"confirmLogout","expect":{"name":"login","actions":{"selectTab":null}}},
+  {"command":"do","action":"login","expect":{"name":"channels","tab":"channels"}},
+  {"command":"do","action":"selectTab","input":{"tab":"profile"},"expect":{"name":"profile"}},
+  {"command":"do","action":"openSettings","expect":{"state":{"appearance":"dark"}}}
+]

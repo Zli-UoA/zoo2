@@ -1,33 +1,15 @@
 import Foundation
+import ZooCore
 
-struct ShortcutRecipient: Identifiable, Hashable, Sendable {
-    let id: String
-    let personID: String
-    let name: String
-    let username: String
-    /// 名簿どうしで表示名が食い違うときの、もう一方の名前。名前での検索にだけ使い、宛先は人物ごとに 1 件のまま保つ。
-    var aliases: [String] = []
-
-    func matches(_ text: String) -> Bool {
-        let query = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        return !query.isEmpty && ([name, username] + aliases).contains {
-            $0.range(of: query, options: [.caseInsensitive, .widthInsensitive], locale: .current) != nil
-        }
-    }
-
-    func exactlyMatches(_ text: String) -> Bool {
-        let query = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        return !query.isEmpty && ([name, username] + aliases).contains {
-            $0.compare(query, options: [.caseInsensitive, .widthInsensitive], locale: .current) == .orderedSame
-        }
-    }
-}
+typealias ShortcutRecipient = ZooCore.ShortcutRecipient
 
 @MainActor
-struct ShortcutActions {
+struct ShortcutActions: ShortcutHost {
+    private typealias Flow = ShortcutFlow<Self>
+    private var flow: Flow { Flow(host: self) }
     let workspace: WorkspaceStore
 
-    private func check() throws {
+    func check() throws {
         try Task.checkCancellation()
         guard workspace.active, !workspace.user.is_deactivated else { throw ZooError.expiredSession }
     }
@@ -54,7 +36,7 @@ struct ShortcutActions {
             // 旧版で保存したショートカットなど、全件名簿がまだ保存されていないときは、取得を試みる（失敗したら共有ユーザーで続ける）。
             if workspace.directory == nil, stored == nil { stored = try? await workspace.client.directorySnapshot().people }
             let directory = workspace.directory ?? stored.map { Dictionary($0.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first }) } ?? workspace.people
-            let merged = mergedCandidates(directory: Array(directory.values), shared: Array(workspace.people.values))
+            let merged = Flow.mergedCandidates(directory: Array(directory.values), shared: Array(workspace.people.values))
             return try recipients(in: merged.people, aliases: merged.aliases)
         }
         if requiresCurrent {
@@ -66,25 +48,11 @@ struct ShortcutActions {
             return try recipients(in: Array(directory.values))
         }
         if let directory = try await workspace.client.cachedDirectory() {
-            let merged = mergedCandidates(directory: directory, shared: try await workspace.client.cachedPeople() ?? [])
+            let merged = Flow.mergedCandidates(directory: directory, shared: try await workspace.client.cachedPeople() ?? [])
             return try recipients(in: merged.people, aliases: merged.aliases)
         }
         let people = try await workspace.client.allPeople()
         return try recipients(in: people)
-    }
-
-    /// どちらが新しいか分からないため上書きせず、名前が食い違う行は両方を候補に残す（一意と断定せず選択を求める）。
-    private func mergedCandidates(directory: [Person], shared: [Person]) -> (people: [Person], aliases: [String: [String]]) {
-        var merged = directory
-        var aliases: [String: [String]] = [:]
-        let known = Dictionary(directory.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        for person in shared {
-            guard let other = known[person.id] else { merged.append(person); continue }
-            // 人物 ID は 1 件に保ち、食い違う名前は検索用の別名にだけ残す。
-            if other.name != person.name { aliases[person.id, default: []].append(person.name) }
-            if other.user_name != person.user_name { aliases[person.id, default: []].append(person.user_name) }
-        }
-        return (merged, aliases)
     }
 
     /// 選択済みの宛先 ID で引く。名簿にいない ID は、現在のアカウントのものであれば相手を個別に取得して候補に加える
@@ -151,82 +119,72 @@ struct ShortcutActions {
         return person
     }
 
-    private func directMessage(to recipient: ShortcutRecipient) async throws -> Channel {
-        let person = try await resolve(recipient)
+    func directMessage(to person: Person) async throws -> Channel {
         let channel = try await workspace.client.directMessage(userIDs: [person.id])
         try check()
         guard channel.is_dm, channel.deleted_at == nil, channel.archive_at == nil else {
             throw ZooError.auth("この会話は利用できません。")
         }
-        return channel
+        return workspace.syncObservedChannel(channel)
     }
 
-    nonisolated static func validateMessage(_ content: String) throws {
-        guard !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, content.unicodeScalars.count <= 40_000 else {
-            throw ZooError.auth("メッセージは1文字以上、40,000文字以内で入力してください。")
-        }
-    }
+    nonisolated static func validateMessage(_ content: String) throws { try Flow.validateMessage(content) }
 
     @discardableResult
     func send(_ content: String, to recipient: ShortcutRecipient) async throws -> Message {
-        try Self.validateMessage(content)
-        let generations = workspace.channelRevocationGenerations
-        let channel = workspace.syncObservedChannel(try await directMessage(to: recipient))
-        guard workspace.isChannelAccessCurrent(channel.id, since: generations) else { throw CancellationError() }
-        guard channel.canPost else { throw ZooError.auth("暗号化された会話にはSiriから送信できません。") }
-        let message: Message
+        try await flow.send(content, to: recipient)
+    }
+
+    func draft(_ content: String, to recipient: ShortcutRecipient?) async throws {
+        try await flow.draft(content, to: recipient)
+    }
+
+    func call(_ recipient: ShortcutRecipient, requiresLiveActivity: Bool = false) async throws {
+        try await flow.call(recipient, requiresLiveActivity: requiresLiveActivity)
+    }
+
+    var channelRevocationGenerations: [String: UUID] { workspace.channelRevocationGenerations }
+    var busyCalling: Bool { workspace.calls.channel != nil || workspace.systemCalls?.isManagingCall == true }
+
+    func isChannelAccessCurrent(_ id: String, since generations: [String: UUID]) -> Bool {
+        workspace.isChannelAccessCurrent(id, since: generations)
+    }
+    func openChannel(_ channel: Channel) { workspace.addAndOpen(channel) }
+
+    func post(_ content: String, channel: Channel) async throws -> Message {
         do {
-            message = try await workspace.client.send(id: UUID().uuidString.lowercased(), channelID: channel.id,
-                                              content: content, parentID: nil, attachmentIDs: [], sensitiveAttachmentIDs: [])
+            return try await workspace.client.send(id: UUID().uuidString.lowercased(), channelID: channel.id,
+                content: content, parentID: nil, attachmentIDs: [], sensitiveAttachmentIDs: [])
         } catch {
             workspace.report(error)
             throw error
         }
-        // サーバーで成立した送信を失敗に変えず、ログアウト後の画面遷移だけを抑止する。
-        if !Task.isCancelled, workspace.isChannelAccessCurrent(channel.id, since: generations) { workspace.addAndOpen(channel) }
-        return message
     }
 
-    func draft(_ content: String, to recipient: ShortcutRecipient?) async throws {
-        try check()
-        guard content.unicodeScalars.count <= 40_000 else {
-            throw ZooError.auth("メッセージは40,000文字以内で入力してください。")
-        }
-        guard let recipient else {
-            // 下書きスキーマは画面での編集に引き継ぐため、未指定の宛先をSiriで聞き返さない。
-            if let sheet = workspace.presentedSheet {
-                if content.isEmpty { return }
-                guard case .draftDirectMessage(let existing) = sheet, existing.isEmpty || existing == content else {
-                    throw ZooError.auth("入力中の画面があります。Zooで内容を確認してください。")
-                }
-                if existing == content { return }
+    func beginDraft(_ content: String) throws {
+        // 下書きスキーマは画面での編集に引き継ぐため、未指定の宛先をSiriで聞き返さない。
+        if let sheet = workspace.presentedSheet {
+            if content.isEmpty { return }
+            guard case .draftDirectMessage(let existing) = sheet, existing.isEmpty || existing == content else {
+                throw ZooError.auth("入力中の画面があります。Zooで内容を確認してください。")
             }
-            workspace.selectedTab = .directMessages
-            workspace.presentedSheet = .draftDirectMessage(content)
-            return
+            if existing == content { return }
         }
-        let channel = workspace.syncObservedChannel(try await directMessage(to: recipient))
-        guard channel.canPost else { throw ZooError.auth("この会話には下書きを作成できません。") }
-        let conversation = workspace.conversation(for: channel)
-        let key = conversation.draftKey(nil)
-        let existing = conversation.drafts[key] ?? ""
-        guard content.isEmpty || existing.isEmpty || existing == content else {
-            throw ZooError.auth("入力中の下書きがあります。Zooで内容を確認してください。")
-        }
-        if !content.isEmpty { conversation.drafts[key] = content }
-        workspace.addAndOpen(channel)
+        workspace.selectedTab = .directMessages
+        workspace.presentedSheet = .draftDirectMessage(content)
     }
 
-    func call(_ recipient: ShortcutRecipient, requiresLiveActivity: Bool = false) async throws {
-        try check()
-        guard workspace.calls.channel == nil, workspace.systemCalls?.isManagingCall != true else {
-            throw ZooError.auth("別の通話や着信を終了してから、もう一度お試しください。")
-        }
-        let generations = workspace.channelRevocationGenerations
-        let channel = workspace.syncObservedChannel(try await directMessage(to: recipient))
-        guard workspace.isChannelAccessCurrent(channel.id, since: generations) else { throw CancellationError() }
-        workspace.addAndOpen(channel)
+    func draftText(in channel: Channel) -> String {
+        let conversation = workspace.conversation(for: channel)
+        return conversation.drafts[conversation.draftKey(nil)] ?? ""
+    }
+
+    func writeDraft(_ content: String, in channel: Channel) async throws {
+        let conversation = workspace.conversation(for: channel)
+        conversation.drafts[conversation.draftKey(nil)] = content
+    }
+
+    func startCall(_ channel: Channel, requiresLiveActivity: Bool) async throws {
         try await workspace.calls.startAndWait(channel: channel, requiresLiveActivity: requiresLiveActivity)
-        try check()
     }
 }

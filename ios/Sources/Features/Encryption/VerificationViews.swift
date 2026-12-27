@@ -1,3 +1,4 @@
+import ZooCore
 import SwiftUI
 import ZooCrypto
 
@@ -59,11 +60,26 @@ private struct SasEntryView: View {
     let name: String
     let verification: E2eeVerification
 
-    @State private var scanning = false
-    @State private var scanNotice: String?
-    @State private var cameraUnavailable = false
+    @State private var model = EncryptionVerification()
 
-    private var phase: SasPhase { entry.view.phase }
+    private var phase: EncryptionVerification.Phase {
+        switch entry.view.phase {
+        case .requested: .requested
+        case .incoming: .incoming
+        case .chooseMethod: .chooseMethod
+        case .qrScanned: .qrScanned
+        case .qrConfirm: .qrConfirm
+        case .exchanging: .exchanging
+        case .compare: .compare
+        case .confirmed: .confirmed
+        case .done: .done
+        case .cancelled: .cancelled
+        }
+    }
+
+    private func send(_ action: EncryptionVerification.Action) async {
+        await model.send(action: action, id: entry.id, phase: phase, service: verification)
+    }
 
     var body: some View {
         VStack(spacing: 16) {
@@ -72,47 +88,45 @@ private struct SasEntryView: View {
                 title("\(name) さんの承認を待っています")
                 note("相手の端末に検証の要求を送りました。相手が受け入れると、QR か絵文字で確かめられます。")
                 methodChoices
-                button("中止する", role: .cancel) { await verification.cancel(entry.id) }
+                button("中止する", role: .cancel) { await send(.cancel) }
             case .incoming:
                 title("\(name) さんが検証を求めています")
                 note("互いの画面に同じ絵文字が出るかを見比べて、相手の鍵を確かめます。対面や通話など、チャンネルの外で相手と画面を見比べられるときに受け入れてください。")
-                button("受け入れる", primary: true) { await verification.accept(entry.id) }
-                button("断る", role: .cancel) { await verification.cancel(entry.id) }
+                button("受け入れる", primary: true) { await send(.accept) }
+                button("断る", role: .cancel) { await send(.cancel) }
             case .chooseMethod:
                 title("検証の方法を選んでください")
                 methodChoices
-                button("中止する", role: .cancel) { await verification.cancel(entry.id) }
+                button("中止する", role: .cancel) { await send(.cancel) }
             case .qrScanned:
                 title("\(name) さんの確認を待っています…")
                 ProgressView()
-                button("中止する", role: .cancel) { await verification.cancel(entry.id) }
+                button("中止する", role: .cancel) { await send(.cancel) }
             case .qrConfirm:
                 title("\(name) さんの端末で QR を読み取りましたか？")
                 note("読み取ったと答えると、ログインし直して本人確認をしてから、相手の鍵を検証済みとして保存します。")
-                button("読み取った", primary: true) { await verification.confirmQrScanned(entry.id) }
-                button("読み取っていない", role: .cancel) { await verification.cancel(entry.id) }
+                button("読み取った", primary: true) { await send(.confirmQR) }
+                button("読み取っていない", role: .cancel) { await send(.cancel) }
             case .exchanging:
                 title("鍵を交換しています…")
                 ProgressView()
-                button("中止する", role: .cancel) { await verification.cancel(entry.id) }
+                button("中止する", role: .cancel) { await send(.cancel) }
             case .compare:
                 title("\(name) さんと絵文字を見比べてください")
                 note("相手の画面に、同じ絵文字が同じ順に並んでいるかを確かめてください。「一致する」を押すと、ログインし直して本人確認をしてから、相手の鍵を検証済みとして保存します。")
                 emoji
-                button("一致する", primary: true) { await verification.confirm(entry.id) }
-                button("一致しない", role: .destructive) { await verification.mismatch(entry.id) }
+                button("一致する", primary: true) { await send(.confirm) }
+                button("一致しない", role: .destructive) { await send(.mismatch) }
             case .confirmed:
                 title("相手の確認を待っています…")
                 ProgressView()
-                button("中止する", role: .cancel) { await verification.cancel(entry.id) }
+                button("中止する", role: .cancel) { await send(.cancel) }
             case .done:
                 done
             case .cancelled:
                 title("検証を中止しました")
                 note(cancelText)
-                button("閉じる") { await verification.dismiss(entry.id) }
-            default:
-                EmptyView()
+                button("閉じる") { await send(.dismiss) }
             }
             if let error = entry.error { Text(errorText(error)).font(.footnote).foregroundStyle(.red).multilineTextAlignment(.center) }
         }
@@ -125,33 +139,30 @@ private struct SasEntryView: View {
 
     /// QR（自分の QR を見せる、相手の QR を読み取る）と、絵文字で検証する、の選び方。
     @ViewBuilder private var methodChoices: some View {
-        if scanning {
-            if cameraUnavailable {
+        if model.scanning {
+            if model.cameraUnavailable {
                 note("カメラを使えません。iOS の設定でカメラを許可するか、絵文字で検証してください。")
             } else {
                 QrScannerView(onScan: { bytes in
-                    Task {
-                        let accepted = await verification.scanQr(entry.id, bytes: bytes)
-                        if accepted { scanning = false; scanNotice = nil } else { scanNotice = "今の検証の QR ではありません。相手の画面の QR を読み取ってください。" }
-                    }
-                }, onUnavailable: { cameraUnavailable = true })
+                    Task { await send(.scan(bytes)) }
+                }, onUnavailable: { Task { await send(.cameraUnavailable) } })
                 .frame(height: 260)
                 .clipShape(RoundedRectangle(cornerRadius: 12))
                 .accessibilityLabel("相手の QR を読み取るカメラ")
             }
-            if let scanNotice { Text(scanNotice).font(.footnote).foregroundStyle(.orange) }
-            button("QR を表示に戻す") { scanning = false; scanNotice = nil }
+            if let scanNotice = model.scanNotice { Text(scanNotice).font(.footnote).foregroundStyle(.orange) }
+            button("QR を表示に戻す") { await send(.stopScan) }
         } else {
             if let bytes = entry.view.qrCode {
                 QrCodeImage(bytes: bytes)
                 note("相手の端末で、この QR を読み取ってください。")
             }
             if entry.view.canScanQrCode {
-                button("相手の QR を読み取る", primary: true) { scanning = true; cameraUnavailable = false }
+                button("相手の QR を読み取る", primary: true) { await send(.startScan) }
             }
         }
         if entry.view.canStartSas {
-            button("絵文字で検証する") { scanning = false; await verification.startSas(entry.id) }
+            button("絵文字で検証する") { await send(.startSas) }
         }
     }
 
@@ -174,13 +185,13 @@ private struct SasEntryView: View {
         case .saved:
             title("\(name) さんを検証しました")
             note("\(name) さんの鍵を検証済みとして保存しました。この鍵が変わったら、再検証するまで鍵を配りません。")
-            button("閉じる", primary: true) { await verification.dismiss(entry.id) }
+            button("閉じる", primary: true) { await send(.dismiss) }
         case .reauth:
             note("本人確認ができなかったため、検証を保存できませんでした。ログインし直して保存してください。")
-            Button("保存し直す") { verification.retrySave(entry.id) }.buttonStyle(.borderedProminent)
+            Button("保存し直す") { Task { await send(.retrySave) } }.buttonStyle(.borderedProminent)
         case .failed:
             note("検証を保存できませんでした。")
-            Button("保存し直す") { verification.retrySave(entry.id) }.buttonStyle(.borderedProminent)
+            Button("保存し直す") { Task { await send(.retrySave) } }.buttonStyle(.borderedProminent)
         case .idle, .saving:
             title("検証を保存しています…")
             ProgressView()
@@ -221,11 +232,8 @@ private struct SasEntryView: View {
 struct VerifyUsersView: View {
     let workspace: WorkspaceStore
     let verification: E2eeVerification
-    @State private var error: String?
-    @State private var states: [String: E2eeVerification.UserVerificationState] = [:]
+    @State private var model = VerificationDirectory()
     @State private var reverifying: Person?
-    @State private var failedStates: Set<String> = []
-    @State private var stateRequests: [String: UUID] = [:]
 
     private var people: [Person] {
         workspace.directoryPeople.filter { $0.id != workspace.user.id && !$0.is_bot && !$0.is_deactivated }
@@ -234,21 +242,21 @@ struct VerifyUsersView: View {
 
     var body: some View {
         List {
-            if let error { Section { Text(error).foregroundStyle(.red).font(.subheadline) } }
+            if let error = model.error { Section { Text(error).foregroundStyle(.red).font(.subheadline) } }
             Section {
                 ForEach(people) { person in
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(person.name)
                             Text("@\(person.user_name)").font(.caption).foregroundStyle(.secondary)
-                            if failedStates.contains(person.id) {
+                            if model.failures.contains(person.id) {
                                 Text("検証状態を取得できませんでした").font(.caption).foregroundStyle(.red)
                                 Button("再読み込み") { Task { await reloadState(person.id) } }
                             }
-                            if let state = states[person.id] { Label(label(state), systemImage: symbol(state)).font(.caption).foregroundStyle(color(state)) }
+                            if let state = model.states[person.id] { Label(label(state), systemImage: symbol(state)).font(.caption).foregroundStyle(color(state)) }
                         }
                         Spacer()
-                        if states[person.id] == .needsReverification {
+                        if model.states[person.id] == .needsReverification {
                             Button("再検証") { reverifying = person }.buttonStyle(.bordered)
                                 .accessibilityIdentifier("reverify-\(person.id)")
                         }
@@ -267,27 +275,13 @@ struct VerifyUsersView: View {
         .navigationBarTitleDisplayMode(.inline)
         .sheet(item: $reverifying) { person in
             ReverifySheet(person: person, verification: verification) {
-                states[person.id] = nil
                 Task { await reloadState(person.id) }
             }
         }
     }
 
     private func reloadState(_ id: String) async {
-        let requestID = UUID()
-        stateRequests[id] = requestID
-        states[id] = nil
-        failedStates.remove(id)
-        do {
-            let state = try await verification.state(of: id)
-            guard !Task.isCancelled, stateRequests[id] == requestID else { return }
-            states[id] = state
-            failedStates.remove(id)
-        } catch {
-            guard !Task.isCancelled, stateRequests[id] == requestID else { return }
-            states[id] = nil
-            failedStates.insert(id)
-        }
+        await model.refresh(id, service: verification)
     }
 
     private func label(_ state: E2eeVerification.UserVerificationState) -> String {
@@ -317,15 +311,7 @@ struct VerifyUsersView: View {
     }
 
     private func start(_ person: Person) async {
-        error = nil
-        do {
-            try await verification.request(userID: person.id)
-            workspace.presentedSheet = .verification
-        } catch E2eeStoreError.sendNeedsUnlock {
-            error = "この端末は解錠していないため、検証できません。設定の「暗号化」で解錠してください。"
-        } catch {
-            self.error = "検証の要求を送れませんでした。"
-        }
+        if await model.request(person.id, service: verification) != nil { workspace.presentedSheet = .verification }
     }
 }
 
@@ -335,10 +321,10 @@ private struct ReverifySheet: View {
     let verification: E2eeVerification
     let finished: () -> Void
     @Environment(\.dismiss) private var dismiss
-    @State private var fingerprint: String?
+    @State private var model = VerificationFingerprint()
     @State private var confirmed = false
-    @State private var error: String?
-    @State private var busy = false
+    private var fingerprint: String? { model.fingerprint }
+    private var error: String? { model.error }
 
     var body: some View {
         NavigationStack {
@@ -362,39 +348,20 @@ private struct ReverifySheet: View {
             .navigationTitle("再検証")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("閉じる") { dismiss() } } }
-            .disabled(busy)
+            .disabled(model.busy)
             .task { await loadFingerprint() }
         }
     }
 
     private func loadFingerprint() async {
-        busy = true
         confirmed = false
-        fingerprint = nil
-        defer { busy = false }
-        do {
-            fingerprint = try await verification.masterKeyFingerprint(of: person.id)
-            error = nil
-        } catch {
-            self.error = "相手の鍵を取得できませんでした。通信を確認して再取得してください。"
-        }
+        await model.load(person.id, service: verification)
     }
 
     private func accept() async {
-        guard let fingerprint else { return }
-        busy = true
-        defer { busy = false }
-        do {
-            try await verification.reverify(person.id, expectedFingerprint: fingerprint)
+        if await model.accept(person.id, confirmed: confirmed, service: verification) {
             finished()
             dismiss()
-        } catch ZooError.invalidResponse {
-            error = "確認の画面に出した鍵から、相手の鍵が変わりました。もう一度、確かめてください。"
-            self.fingerprint = nil
-            confirmed = false
-            await loadFingerprint()
-        } catch {
-            self.error = "受け入れを保存できませんでした。本人確認ができなかったか、通信に失敗しました。"
-        }
+        } else if fingerprint == nil { await loadFingerprint() }
     }
 }

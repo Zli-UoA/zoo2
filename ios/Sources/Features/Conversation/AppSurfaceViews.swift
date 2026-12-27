@@ -130,7 +130,7 @@ struct AppEphemeralView: View {
                             HStack {
                                 Text("\(surface.name) · あなただけに表示").font(.caption.weight(.medium))
                                 Spacer()
-                                Button("閉じる") { Task { await workspace.appSurfaces.dismiss(surface.id) } }
+                                Button("閉じる") { Task { await workspace.appSurfaces.send(action: .dismiss(surface.id)) } }
                                     .font(.caption).accessibilityIdentifier("app-ephemeral-close")
                             }
                             AppSurfaceContent(surface: surface, workspace: workspace)

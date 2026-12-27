@@ -1,4 +1,5 @@
 import Foundation
+import ZooCore
 
 struct MessageFeedRequest: Equatable, Sendable {
     var parentID: String? = nil
@@ -12,109 +13,13 @@ struct MessageFeedRequest: Equatable, Sendable {
     var key: String { parentID ?? "root" }
 }
 
-/// 取得したい窓と、取得しておきたい投稿。ページ送り・スレッドの開閉では購読を張り直さず、この需要だけを変える。
-@MainActor final class MessageFeedDemand: Equatable {
-    struct Window: Equatable { var parentID: String?; var limit: Int }
-    private(set) var windows: [String: Window] = [:]
-    private(set) var focusIDs: Set<String> = []
-    /// 表示中のスレッド（親投稿）。nil は本流。
-    private(set) var activeParentID: String?
-    private(set) var revision = 0
-    /// 現在のフォーカス先（取り直しの対象はこれと表示中の親だけ）。
-    private var currentFocusID: String?
-    struct HistoryTarget: Equatable { var id: String; var createdAt: String }
-    /// 最新の窓とは別に保持する、50 件より古い位置（最初の未読）の前後。nil は最新の窓だけ。
-    private(set) var historyTarget: HistoryTarget?
-    private(set) var historyGeneration = 0
-    private(set) var historyOlderRequests = 0
-    private(set) var historyNewerRequests = 0
+typealias MessageFeedDemand = ZooCore.MessageFeedDemand
+typealias MessageHistoryInfo = ZooCore.MessageHistoryInfo
+typealias MessageWindow = ZooCore.MessageWindow
 
-    /// 変更の通知は購読ごとに作り直す（終了済みのストリームを次の購読へ持ち越さない）。窓の件数と指定は保持する。
-    private var continuation: AsyncStream<Void>.Continuation?
-    /// 現在の通知の列の持ち主。終了する購読は、自分が作った列だけを閉じる。
-    private(set) var subscriptionID = UUID()
-
-    nonisolated static func == (lhs: MessageFeedDemand, rhs: MessageFeedDemand) -> Bool { lhs === rhs }
-
-    init(limit: Int = 50, parentID: String? = nil, focusID: String? = nil) {
-        activeParentID = parentID
-        currentFocusID = focusID
-        windows[parentID ?? "root"] = Window(parentID: parentID, limit: limit)
-        if parentID != nil { windows["root"] = Window(parentID: nil, limit: limit) }
-        if let focusID { focusIDs.insert(focusID) }
-        if let parentID { focusIDs.insert(parentID) }
-    }
-
+extension MessageFeedDemand {
     convenience init(_ request: MessageFeedRequest) {
         self.init(limit: request.limit, parentID: request.parentID, focusID: request.focusID)
-    }
-
-    var activeKey: String { activeParentID ?? "root" }
-
-    /// 購読を始めるたびに新しい通知の列を作る。前の列は終了させる。
-    func subscribe() -> AsyncStream<Void> {
-        continuation?.finish()
-        let (stream, continuation) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
-        self.continuation = continuation
-        subscriptionID = UUID()
-        return stream
-    }
-
-    /// 窓の件数を増やす（減らさない）。
-    func want(parentID: String?, limit: Int) {
-        let key = parentID ?? "root"
-        if let current = windows[key], current.limit >= limit { return }
-        windows[key] = Window(parentID: parentID, limit: limit)
-        changed()
-    }
-
-    func activate(parentID: String?, limit: Int, focusID: String?) {
-        var touched = false
-        if activeParentID != parentID { activeParentID = parentID; touched = true }
-        let key = parentID ?? "root"
-        if (windows[key]?.limit ?? 0) < limit { windows[key] = Window(parentID: parentID, limit: limit); touched = true }
-        // 取得済みの投稿は取り直さないため、以前のフォーカス先は残すが、取り直しの対象は prune で絞る。
-        currentFocusID = focusID
-        var ids = Set([focusID, parentID].compactMap { $0 })
-        ids.formUnion(focusIDs)
-        if ids != focusIDs { focusIDs = ids; touched = true }
-        if touched { changed() }
-    }
-
-    /// 指定の投稿の前後を、最新の窓とは別に取得する。取得は読み取り中の購読を張り直さず、需要として行う。
-    func openHistory(id: String, createdAt: String) {
-        historyGeneration += 1
-        historyTarget = HistoryTarget(id: id, createdAt: createdAt)
-        historyOlderRequests = 0; historyNewerRequests = 0
-        changed()
-    }
-
-    func closeHistory() {
-        guard historyTarget != nil else { return }
-        historyTarget = nil
-        changed()
-    }
-
-    /// 履歴の端へ 1 ページ進める（過去側・最新側）。
-    func requestHistoryPage(older: Bool) {
-        guard historyTarget != nil else { return }
-        if older { historyOlderRequests += 1 } else { historyNewerRequests += 1 }
-        changed()
-    }
-
-    /// 同期の取り直し後は、本流と表示中のスレッドの窓だけを取り直す。
-    func prune() {
-        windows = windows.filter { $0.key == "root" || $0.key == activeKey }
-        focusIDs = Set([currentFocusID, activeParentID].compactMap { $0 })
-    }
-
-    /// 読み取りの開始直前に、届いていた需要を取りこぼさないよう起こす。
-    func nudge() { continuation?.yield() }
-    private func changed() { revision += 1; continuation?.yield() }
-    /// 自分の購読（`subscribe` の直後の `subscriptionID`）の列だけを閉じる。後から始まった購読の列は閉じない。
-    func finish(_ id: UUID) {
-        guard id == subscriptionID else { return }
-        continuation?.finish(); continuation = nil
     }
 }
 
@@ -165,13 +70,6 @@ struct MessageFeedSnapshot: Sendable {
     var historyGeneration = 0
 }
 
-struct MessageHistoryInfo: Sendable, Equatable {
-    var hasOlder: Bool
-    var hasNewer: Bool
-    var olderDone: Int
-    var newerDone: Int
-}
-
 /// 最新の窓と離れて保持する履歴の範囲（両端を含む）。端の先に続きがあるかを持つ。
 struct MessageHistory: Sendable, Equatable {
     var oldestDate: String
@@ -180,14 +78,6 @@ struct MessageHistory: Sendable, Equatable {
     var newestID: String
     var hasOlder = true
     var hasNewer = true
-}
-
-struct MessageWindow: Codable, Sendable, Equatable {
-    var parentID: String?
-    var limit = 0
-    var hasMore = true
-    var oldestDate: String?
-    var oldestID: String?
 }
 
 struct SnapshotBoundary: Codable, Sendable, Equatable {

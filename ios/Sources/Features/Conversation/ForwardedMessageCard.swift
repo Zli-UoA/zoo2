@@ -57,8 +57,8 @@ struct ForwardedMessageCard: View {
 
 extension WorkspaceStore {
     func canForward(to channel: Channel) -> Bool {
-        active && joinedChannelIDs.contains(channel.id) && channel.canPost &&
-        (channel.posting_policy == "members" || channel.canManage(by: user)) && !linkChannelEncrypted(channel)
+        active && channel.canReceiveForward(by: user, joined: joinedChannelIDs.contains(channel.id)) &&
+        !linkChannelEncrypted(channel)
     }
 
     func forwardURL(in store: ConversationStore, messageID: String) -> URL? {

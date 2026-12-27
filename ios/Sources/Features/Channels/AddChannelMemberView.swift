@@ -1,4 +1,5 @@
 import SwiftUI
+import ZooCore
 
 struct AddChannelMemberView: View {
     let channel: Channel
@@ -9,11 +10,7 @@ struct AddChannelMemberView: View {
     @State private var error: String?
 
     private var candidates: [Person] {
-        let members = Set((workspace.channelMembers[channel.id] ?? []).map(\.id))
-        return workspace.directoryPeople.filter {
-            !members.contains($0.id) && !$0.is_bot && !$0.is_deactivated &&
-            (search.isEmpty || $0.name.localizedStandardContains(search) || $0.user_name.localizedStandardContains(search))
-        }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        DirectoryFilter.candidates(workspace.directoryPeople, excluding: workspace.channelMembers[channel.id] ?? [], search: search)
     }
 
     var body: some View {

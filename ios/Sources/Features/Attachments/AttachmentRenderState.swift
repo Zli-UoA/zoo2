@@ -1,3 +1,4 @@
+import ZooCore
 import ImageIO
 import PDFKit
 import SwiftUI
@@ -7,11 +8,14 @@ final class AttachmentRenderState {
     let id = UUID()
     let attachment: MessageAttachment
     let saveState = AttachmentSaveState()
-    var revealed = false
+    private let visibility = ChatAttachmentVisibility()
+    var revealed: Bool {
+        get { visibility.revealed }
+        set { visibility.send(action: .reveal(newValue)) }
+    }
     var url: URL?
     var error: String?
-    var retry = 0
-    var automaticRetryUsed = false
+    var retry: Int { visibility.retry }
     var image: UIImage?
     var pdfThumbnail: UIImage?
     var videoThumbnail: UIImage?
@@ -27,7 +31,7 @@ final class AttachmentRenderState {
         pdfThumbnail = nil
         videoThumbnail = nil
         error = nil
-        retry += 1
+        visibility.send(action: .retry)
     }
 
     func load(workspace: WorkspaceStore, channelID: String) async {
@@ -36,7 +40,7 @@ final class AttachmentRenderState {
             error = "この種類のファイルは開けません。"
             return
         }
-        guard attachment.is_sensitive != true || revealed,
+        guard visibility.canLoad(sensitive: attachment.is_sensitive == true),
               url == nil, image == nil, pdfThumbnail == nil, error == nil else { return }
         if let loadTask { await loadTask.value; return }
         let request = UUID()
@@ -74,8 +78,7 @@ final class AttachmentRenderState {
             } catch {
                 guard !Task.isCancelled, let self, self.generation == request else { return }
                 if case ZooError.expiredSession = error { workspace?.report(error) }
-                else if attachment.isImage, !self.automaticRetryUsed {
-                    self.automaticRetryUsed = true
+                else if self.visibility.shouldRetry(image: attachment.isImage) {
                     self.retryLoading()
                     return
                 }

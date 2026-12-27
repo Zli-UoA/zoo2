@@ -2,6 +2,7 @@
 import Foundation
 import ZooCrypto
 import Observation
+import ZooCore
 
 @Observable @MainActor
 final class PreviewTestControl {
@@ -56,8 +57,8 @@ final class PreviewChatClient: ChatClient {
     func setTyping(channelID: String, parentID: String?, sessionID: UUID, active: Bool) async throws {}
 
     let serverURL = "https://ui.test.invalid"
-    static let channelID = "11111111-1111-4111-8111-111111111111"
-    static let messageID = "22222222-2222-4222-8222-222222222222"
+    static let channelID = SearchFixture.channelID
+    static let messageID = SearchFixture.messageID
     let currentUser = Person(id: "33333333-3333-4333-8333-333333333333", user_name: "you", display_name: "あなた")
     var previewProfile = PublicProfile(display_name: "", default_display_name: "あなた", summary: "")
     private let colleague = Person(id: "44444444-4444-4444-8444-444444444444", user_name: "sakura", display_name: "さくら", avatar_url: "https://ui.test.invalid/stamp.png")
@@ -643,7 +644,8 @@ final class PreviewChatClient: ChatClient {
         return ChannelThreadPage(items: rows, next_cursor: nil)
     }
     func search(q: String, type: GlobalSearchKind, cursor: String?, limit: Int, filters: SearchRequestFilters) async throws -> SearchPage {
-        try await previewSearch(q: q, type: type, cursor: cursor)
+        let fixture = SearchFixture(unjoined: ProcessInfo.processInfo.arguments.contains("--uitesting-unjoined-search"))
+        return try await fixture.search(q: q, type: type, cursor: cursor, limit: limit, filters: filters)
     }
     func channel(id: String) async throws -> Channel {
         guard let value = allChannels.first(where: { $0.id == id }) else { throw ZooError.rejected(404, "チャンネルがありません。") }

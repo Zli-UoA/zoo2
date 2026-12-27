@@ -1,0 +1,22 @@
+[
+  {"command":"do","action":"selectTab","input":{"tab":"profile"},"expect":{"name":"profile"}},
+  {"command":"do","action":"openSettings","expect":{"name":"settings"}},
+  {"command":"do","action":"prepareEncryption","input":{"passkey":true},"expect":{"state":{"encryption":{"step":"recovery"}}}},
+  {"command":"do","action":"saveEncryption","input":{"confirmed":true},"expect":{"state":{"encryption":{"status":"unlocked"}}}},
+  {"command":"do","action":"replaceRecovery","expect":{"state":{"encryption":{"step":"unlockSlot"}}}},
+  {"command":"do","action":"unlockSlot","input":{"method":"passkey"},"expect":{"state":{"encryption":{"step":"recovery"}}}},
+  {"command":"do","action":"cancelRecovery","expect":{"state":{"encryption":{"step":null}},"actions":{"saveRecovery":null}}},
+  {"command":"do","action":"beginRevocation","input":{"scope":"full","removing":[],"sessionsRevoked":true},"expect":{"state":{"encryption":{"step":"unlockRevocation"}}}},
+  {"command":"do","action":"abandonRevocation","expect":{"state":{"encryption":{"step":null}}}},
+  {"command":"do","action":"requestVerification","expect":{"state":{"encryption":{"verification":"requested"}}}},
+  {"command":"do","action":"startScan","expect":{"state":{"encryption":{"scanning":true}}}},
+  {"command":"do","action":"stopScan","expect":{"state":{"encryption":{"scanning":false}}}},
+  {"command":"do","action":"cancelVerification","expect":{"state":{"encryption":{"verification":"cancelled"}}}},
+  {"command":"do","action":"dismissVerification","expect":{"state":{"encryption":{"verification":null}}}},
+  {"command":"do","action":"loadFingerprint","expect":{"state":{"encryption":{"fingerprintLoaded":true}}}},
+  {"command":"do","action":"reverifyUser","input":{"confirmed":false},"expect":{"state":{"encryption":{"verified":"trustedOnFirstUse"}}}},
+  {"command":"do","action":"reverifyUser","input":{"confirmed":true},"expect":{"state":{"encryption":{"verified":"verified"}}}},
+  {"command":"do","action":"requestVerification","expect":{"state":{"encryption":{"verification":"requested"}}}},
+  {"command":"do","action":"verificationQRRead","expect":{"state":{"encryption":{"verification":"qrConfirm"}}}},
+  {"command":"do","action":"confirmVerificationQR","expect":{"state":{"encryption":{"verification":"done","verified":"verified"}}}}
+]

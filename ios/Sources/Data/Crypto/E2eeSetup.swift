@@ -1,3 +1,4 @@
+import ZooCore
 import Foundation
 import ZooCrypto
 
@@ -65,16 +66,8 @@ enum E2eeStatus: Equatable {
     case unlocked
 }
 
-enum LockReason: Equatable {
-    /// まだ解錠していない（新しい端末）。
-    case new
-    /// 解錠済みの端末が、初回設定の途中で止まったのを見つけた。SSSS を開け直して続ける。
-    case resume
-    /// 暗号ストアの鍵とサーバーの鍵が違う（失効のあとか、改ざん）。
-    case mismatch
-}
+typealias LockReason = EncryptionAccess.LockReason
 
-/// [E2eeSetup.unlock] の結果。
 struct UnlockResult {
     /// 開けた SSSS（続きの保存に使う）。
     let session: SetupSession

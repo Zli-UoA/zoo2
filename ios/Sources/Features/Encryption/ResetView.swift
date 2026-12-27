@@ -1,3 +1,4 @@
+import ZooCore
 import SwiftUI
 
 /// E2EE のリセット（docs/e2ee.md の「失効の手順」。解錠できないとき）。マスター鍵と暗号化の鍵をすべて作り直す。
@@ -6,25 +7,22 @@ struct ResetView: View {
     let e2ee: E2eeController
     @Environment(\.dismiss) private var dismiss
 
-    private enum Phase { case warning, devices, key(ResetHandle), running, done, failed(String) }
-
-    @State private var phase = Phase.warning
+    @State private var model = EncryptionReset<E2eeController>()
     @State private var understood = false
     @State private var authzDone = false
-    @State private var devices: [OwnDevice] = []
     @State private var selected = Set<String>()
     @State private var devicesChecked = false
     /// 端末の一覧を読めなかった（失敗を、「ほかの端末はありません」として進めない）。
-    @State private var devicesError = false
+    private var devicesError: Bool { model.devicesError }
     @State private var savedKey = false
-    @State private var busy = false
+    private var busy: Bool { model.busy }
 
-    private var others: [OwnDevice] { devices.filter { $0.device_id != e2ee.currentDeviceID } }
+    private var others: [OwnDevice] { model.devices.filter { $0.device_id != e2ee.currentDeviceID } }
 
     var body: some View {
         NavigationStack {
             Form {
-                switch phase {
+                switch model.phase {
                 case .warning: warning
                 case .devices: deviceStep
                 case .key(let reset): keyStep(reset)
@@ -41,7 +39,12 @@ struct ResetView: View {
                             Text("保存が済んでいる場合は、画面を閉じて「リカバリーキーで解錠」から、控えた新しいキーでリセットを続けられます。最初からやり直すと、そのキーが使えなくなる場合があります。")
                             Button("閉じて控えたキーで解錠する") { dismiss() }
                         }
-                        Button("最初からやり直す", role: .destructive) { savedKey = false; devicesChecked = false; phase = .warning }
+                        Button("最初からやり直す", role: .destructive) {
+                            savedKey = false
+                            devicesChecked = false
+                            selected.removeAll()
+                            Task { await model.send(action: .restart, service: e2ee) }
+                        }
                     }
                 }
             }
@@ -88,7 +91,11 @@ struct ResetView: View {
             Toggle("自分の端末を確かめ、見覚えのない端末は削除に選びました", isOn: $devicesChecked).disabled(devicesError)
         }
         Section {
-            Button("次へ：新しいリカバリーキー") { Task { await begin() } }.disabled(!devicesChecked || devicesError)
+            Button("次へ：新しいリカバリーキー") {
+                savedKey = false
+                Task { await model.send(action: .prepare(checked: devicesChecked, removing: selected), service: e2ee) }
+            }
+            .disabled(!devicesChecked || devicesError)
         }
     }
 
@@ -100,49 +107,16 @@ struct ResetView: View {
             Toggle("安全な場所に控えました", isOn: $savedKey)
         }
         Section {
-            Button("リセットを実行する", role: .destructive) { Task { await run(reset) } }.disabled(!savedKey)
-                .accessibilityIdentifier("reset-run")
+            Button("リセットを実行する", role: .destructive) {
+                Task { await model.send(action: .save(confirmed: savedKey), service: e2ee) }
+            }
+            .disabled(!savedKey)
+            .accessibilityIdentifier("reset-run")
         }
     }
 
     private func loadDevices() async {
-        busy = true
-        defer { busy = false }
-        do { devices = try await e2ee.ownDevices(); devicesError = false }
-        catch { devicesError = true; devicesChecked = false }
-        phase = .devices
-    }
-
-    private func begin() async {
-        busy = true
-        defer { busy = false }
-        do {
-            // 選んだ端末を削除してから、新しい鍵を作る（選択を確かめるまで保存しない）。
-            for id in selected { try await e2ee.removeDevice(id); selected.remove(id) }
-        } catch {
-            phase = .failed("端末を削除できませんでした。通信を確かめて、もう一度試してください。")
-            return
-        }
-        do {
-            let reset = try await e2ee.beginReset()
-            // 新しいキーごとに、控えたかを確かめ直す（前のキーの確認を引き継がない）。
-            savedKey = false
-            phase = .key(reset)
-        } catch { phase = .failed("新しいリカバリーキーを準備できませんでした。通信を確かめて、もう一度試してください。") }
-    }
-
-    private func run(_ reset: ResetHandle) async {
-        busy = true
-        defer { busy = false }
-        phase = .running
-        do {
-            try await e2ee.completeReset(reset)
-            phase = .done
-        } catch E2eeSetupError.conflict {
-            e2ee.refreshStatus()
-            phase = .failed("別の端末が先にリセットしました。画面を閉じて、状態を確かめてください。")
-        } catch {
-            phase = .failed("本人確認ができなかったか、通信に失敗しました。もう一度試してください。")
-        }
+        await model.send(action: .checkDevices(understood: understood, sessionsRevoked: authzDone), service: e2ee)
+        if devicesError { devicesChecked = false }
     }
 }

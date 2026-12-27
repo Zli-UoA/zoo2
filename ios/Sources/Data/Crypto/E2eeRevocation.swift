@@ -1,14 +1,10 @@
+import ZooCore
 import Foundation
 import Observation
 import ZooCrypto
 
 /// 失効の範囲（docs/e2ee.md の失効の表）。
-enum RevocationScopeChoice: String, Equatable, CaseIterable {
-    /// 端末だけ（マスター鍵と SSSS 鍵は残す）。
-    case deviceOnly = "device_only"
-    /// パスキー、リカバリーキー、SSSS 鍵のどれかが漏れた（マスター鍵と SSSS 鍵も作り直す）。
-    case full
-}
+typealias RevocationScopeChoice = EncryptionScope
 
 /// 失効の画面に出す、進み具合と一覧（秘密鍵を含まない）。
 struct RevocationSummary: Equatable {

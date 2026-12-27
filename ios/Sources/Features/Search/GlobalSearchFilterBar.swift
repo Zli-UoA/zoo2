@@ -1,9 +1,10 @@
 import SwiftUI
+import ZooCore
 
 /// Web の検索と同じ絞り込み（送信者・チャンネル・期間・自分が参加中・ボットを除く）。
 struct SearchFilterBar: View {
     let workspace: WorkspaceStore
-    @Bindable var search: GlobalSearchStore
+    let search: GlobalSearchStore
     @State private var picker: Picker?
 
     enum Picker: String, Identifiable {
@@ -12,13 +13,13 @@ struct SearchFilterBar: View {
     }
 
     private func update(_ change: (inout SearchFilters) -> Void) {
-        var next = search.filters
+        var next = search.state.filters
         change(&next)
-        search.setFilters(next)
+        search.send(action: .setFilters(next))
     }
 
     var body: some View {
-        let filters = search.filters
+        let filters = search.state.filters
         VStack(alignment: .leading, spacing: 8) {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
@@ -43,7 +44,7 @@ struct SearchFilterBar: View {
                     .accessibilityAddTraits(filters.excludeBots ? .isSelected : [])
                     .accessibilityIdentifier("global-search-filter-nobots")
                     if filters.isActive {
-                        Button("条件をリセット") { search.setFilters(SearchFilters()) }
+                        Button("条件をリセット") { search.send(action: .resetFilters) }
                             .font(.subheadline).padding(.horizontal, 6)
                             .accessibilityIdentifier("global-search-filter-reset")
                     }
@@ -93,17 +94,17 @@ struct SearchFilterBar: View {
         Menu {
             ForEach(GlobalSearchKind.allCases) { kind in
                 Button {
-                    search.select(kind)
+                    search.send(action: .selectKind(kind))
                 } label: {
-                    if search.kind == kind { Label(kind.title, systemImage: "checkmark") } else { Text(kind.title) }
+                    if search.state.kind == kind { Label(kind.title, systemImage: "checkmark") } else { Text(kind.title) }
                 }
             }
         } label: {
-            chipLabel(search.kind.title, active: search.kind != .all, symbol: search.kind == .files ? "doc" : "text.bubble")
+            chipLabel(search.state.kind.title, active: search.state.kind != .all, symbol: search.state.kind == .files ? "doc" : "text.bubble")
         }
         .buttonStyle(.plain)
         .accessibilityLabel("検索する種類")
-        .accessibilityValue(search.kind.title)
+        .accessibilityValue(search.state.kind.title)
         .accessibilityIdentifier("global-search-kind")
     }
 
@@ -111,14 +112,7 @@ struct SearchFilterBar: View {
         Menu {
             ForEach(SearchPeriod.allCases) { period in
                 Button {
-                    update {
-                        $0.period = period
-                        if period == .custom {
-                            let today = Calendar.current.startOfDay(for: Date())
-                            $0.customEnd = today
-                            $0.customAfter = Calendar.current.date(byAdding: .day, value: -6, to: today) ?? today
-                        }
-                    }
+                    search.send(action: .selectPeriod(period))
                 } label: {
                     if filters.period == period { Label(period.title, systemImage: "checkmark") } else { Text(period.title) }
                 }
@@ -139,7 +133,7 @@ struct SearchFilterBar: View {
                            displayedComponents: .date)
             }
             .font(.subheadline)
-            if filters.hasReversedDays() {
+            if search.state.hasReversedDays {
                 Text("開始日は終了日と同じか、それより前にしてください。").font(.caption).foregroundStyle(.red)
             }
         }
@@ -147,7 +141,7 @@ struct SearchFilterBar: View {
     }
 
     private var senderItems: [SearchSelectionItem] {
-        workspace.directoryPeople.filter { !$0.is_deactivated || search.filters.senders.contains($0.id) }
+        workspace.directoryPeople.filter { !$0.is_deactivated || search.state.filters.senders.contains($0.id) }
             .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
             .map { person in
                 SearchSelectionItem(id: person.id, title: person.id == workspace.user.id ? "\(person.name)（自分）" : person.name,

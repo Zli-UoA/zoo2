@@ -1,19 +1,7 @@
 import Foundation
+import ZooCore
 
-/// ホーム（ActivityPub）のタイムラインの種類。Web・Android と同じ 3 つ。
-enum HomeTimelineKind: String, CaseIterable, Identifiable, Sendable {
-    case home, local, social
-
-    var id: String { rawValue }
-
-    var title: String {
-        switch self {
-        case .home: "ホーム"
-        case .local: "ローカル"
-        case .social: "ソーシャル"
-        }
-    }
-}
+typealias HomeTimelineKind = ZooCore.HomeTimelineKind
 
 /// 投稿・表示名に使うカスタム絵文字（`/api/home` の `emojis`・`actor_emojis`）。
 struct HomeEmoji: Codable, Hashable, Sendable {
@@ -134,7 +122,7 @@ struct HomeParentPost: Codable, Hashable, Sendable {
 }
 
 /// `/api/home`・`/api/home/entries` の 1 行。通常の投稿とリポストは `entry_id` で区別する。
-struct HomePost: Codable, Hashable, Identifiable, Sendable {
+struct HomePost: Codable, Hashable, Identifiable, HomeTimelineEntry {
     let id: String
     var user_id: String
     var user_name: String
@@ -267,38 +255,6 @@ struct HomePost: Codable, Hashable, Identifiable, Sendable {
         display.attachments = attachments
         return Message(id: "home-\(id)", user_id: "", channel_id: channelID ?? "", content: content,
                        created_at: createdAt, display_data: display)
-    }
-}
-
-/// タイムラインの窓の更新。Web の `mergeTimelineWindow` と同じ規則で、読み込み済みの履歴は取り直さず、
-/// 確認した範囲（先頭と `checkedIDs`）にない行だけを消す。
-enum HomeTimelineMerge {
-    static func merge(current: [HomePost], head: [HomePost], checkedIDs: [String], checked: [HomePost],
-                      atTop: Bool) -> [HomePost] {
-        let headIDs = Set(head.map(\.entryID))
-        let lastOverlap = current.lastIndex { headIDs.contains($0.entryID) }
-        let replaceHead = atTop || lastOverlap != nil
-        let history: ArraySlice<HomePost> = if replaceHead {
-            lastOverlap.map { current[($0 + 1)...] } ?? []
-        } else { current[...] }
-        let checkedSet = Set(checkedIDs)
-        var updates: [String: HomePost] = [:]
-        for entry in head + checked { updates[entry.entryID] = entry }
-        var seen: Set<String> = []
-        var result: [HomePost] = []
-        for entry in (replaceHead ? head : []) + Array(history) {
-            let id = entry.entryID
-            if seen.contains(id) || (checkedSet.contains(id) && updates[id] == nil) { continue }
-            seen.insert(id)
-            result.append(updates[id] ?? entry)
-        }
-        return result
-    }
-
-    /// 前回の先頭と重なるまでの新着の件数。履歴に切れ目があっても、先頭に対して数える。
-    static func newCount(head: [HomePost], previous: [HomePost]) -> Int {
-        let known = Set(previous.map(\.entryID))
-        return head.firstIndex { known.contains($0.entryID) } ?? head.count
     }
 }
 

@@ -1,3 +1,4 @@
+import ZooCore
 import SwiftUI
 import ZooCrypto
 
@@ -9,41 +10,34 @@ struct RevocationView: View {
     let devices: [OwnDevice]
     @Environment(\.dismiss) private var dismiss
 
-    private enum Phase: Equatable {
-        case intro, unlock, newKey(String), running(String), done(RevocationSummary), failed(String)
-    }
-
-    @State private var phase = Phase.intro
+    @State private var model = EncryptionRevocation<NativeRevocation>()
+    private var service: NativeRevocation { NativeRevocation(e2ee: e2ee, revocation: revocation) }
     @State private var scope = RevocationScopeChoice.deviceOnly
     @State private var selected = Set<String>()
     @State private var authzDone = false
     @State private var recoveryInput = ""
     @State private var savedKey = false
-    @State private var busy = false
-    @State private var resuming = false
-    @State private var pending: RevocationSummary?
     @State private var dropped = false
-    @State private var unlocked: UnlockedSecretStorage?
 
     private var others: [OwnDevice] { devices.filter { $0.device_id != e2ee.currentDeviceID } }
 
     var body: some View {
         NavigationStack {
             Form {
-                if dropped, phase == .intro {
+                if dropped, model.phase == .intro {
                     Section("途中だった失効を破棄しました") {
                         Text("この端末を作り直したため、途中だった失効の記録を捨てました。解錠したうえで、失効を最初からやり直してください。")
                         Button("確認しました") { e2ee.acknowledgeRevocationDropped(); dropped = false }
                     }
                 }
-                if let pending, phase == .intro {
+                if let pending = model.pending, model.phase == .intro {
                     Section("終わっていない失効があります") {
-                        Text("途中で止まった失効があります（\(stageName(pending.stage))まで保存済み）。続けるか、捨ててやり直してください。")
-                        Button("続ける") { resuming = true; phase = .unlock }
-                        Button("捨ててやり直す", role: .destructive) { Task { await abandon() } }
+                        Text("途中で止まった失効があります（\(service.stageName(pending.stage))まで保存済み）。続けるか、捨ててやり直してください。")
+                        Button("続ける") { send(.resume) }
+                        Button("捨ててやり直す", role: .destructive) { send(.abandon) }
                     }
                 }
-                switch phase {
+                switch model.phase {
                 case .intro: intro
                 case .unlock: unlock
                 case .newKey(let key): newKey(key)
@@ -55,10 +49,10 @@ struct RevocationView: View {
             .navigationTitle("失効")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("閉じる") { dismiss() } } }
-            .disabled(busy)
-            .interactiveDismissDisabled(busy)
+            .disabled(model.busy)
+            .interactiveDismissDisabled(model.busy)
             .task {
-                pending = try? revocation.savedSummary()
+                await model.send(action: .load, service: service)
                 dropped = e2ee.revocationWasDropped
             }
         }
@@ -93,7 +87,7 @@ struct RevocationView: View {
             Text("漏れたものを持つ人が、ログインしたままにならないよう、AuthZ の「セキュリティ」と「サービス接続」の画面（Web 版）で、ほかのセッションとトークンを先に取り消してください。")
         }
         Section {
-            Button("次へ：暗号化を開け直す") { resuming = false; phase = .unlock }
+            Button("次へ：暗号化を開け直す") { send(.begin(scope: scope, removing: selected, eligible: Set(others.map(\.id)), sessionsRevoked: authzDone)) }
                 .disabled(!authzDone || (scope == .deviceOnly && selected.isEmpty))
                 .accessibilityIdentifier("revocation-next")
         }
@@ -103,10 +97,10 @@ struct RevocationView: View {
         Section("暗号化を開け直す") {
             Text("鍵を作り直すために、パスキーかリカバリーキーで暗号化を開けます。")
                 .font(.footnote).foregroundStyle(.secondary)
-            Button("パスキーで開ける") { Task { await open(.passkey(e2ee.passkeys, rpID: e2ee.rpID)) } }
+            Button("パスキーで開ける") { send(.unlock(.passkey(e2ee.passkeys, rpID: e2ee.rpID))) }
             TextField("リカバリーキー", text: $recoveryInput, axis: .vertical)
                 .textInputAutocapitalization(.never).autocorrectionDisabled()
-            Button("リカバリーキーで開ける") { Task { await open(.recovery(recoveryInput)) } }
+            Button("リカバリーキーで開ける") { send(.unlock(.recovery(recoveryInput))) }
                 .disabled(recoveryInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
     }
@@ -120,7 +114,7 @@ struct RevocationView: View {
             Toggle("安全な場所に控えました", isOn: $savedKey)
         }
         Section {
-            Button("失効を実行する") { Task { await execute() } }.disabled(!savedKey)
+            Button("失効を実行する") { send(.save(confirmed: savedKey)) }.disabled(!savedKey)
                 .accessibilityIdentifier("revocation-run")
         }
     }
@@ -138,82 +132,65 @@ struct RevocationView: View {
     @ViewBuilder private func failed(_ message: String) -> some View {
         Section("失効を続けられません") {
             Text(message)
-            Button("もう一度試す") {
-                // 保存した失効があれば続ける。なければ（解錠に失敗しただけなど）、新しく始める。
-                resuming = (try? revocation.savedSummary()) != nil
-                phase = .unlock
-            }
-            Button("捨ててやり直す", role: .destructive) { Task { await abandon() } }
+            Button("もう一度試す") { send(.retry) }
+            Button("捨ててやり直す", role: .destructive) { send(.abandon) }
         }
     }
 
-    // MARK: 手順
+    private func send(_ action: EncryptionRevocation<NativeRevocation>.Action) {
+        // 新しいキーを控えたかは毎回確かめる。
+        switch action {
+        case .unlock, .abandon: savedKey = false
+        default: break
+        }
+        Task { await model.send(action: action, service: service) }
+    }
+}
 
-    private func open(_ method: UnlockMethod) async {
-        busy = true
-        defer { busy = false }
-        do {
-            let opened = try await revocation.openStorage(method)
-            unlocked = opened
-            if resuming {
-                let summary = try revocation.resume(unlocked: opened)
-                if summary.scope == "full", !summary.reached("secret_storage_saved") { phase = .newKey(try newKey()) }
-                else { await execute() }
-                return
+private struct NativeRevocation: RevocationService {
+    let e2ee: E2eeController
+    let revocation: E2eeRevocation
+
+    func saved() throws -> RevocationSummary? { try revocation.savedSummary() }
+
+    func prepare(method: UnlockMethod, resume: Bool, scope: EncryptionScope, deleting ids: [String]) async throws -> Bool {
+        let opened = try await revocation.openStorage(method)
+        if resume {
+            let summary = try revocation.resume(unlocked: opened)
+            return summary.scope == "full" && !summary.reached("secret_storage_saved")
+        }
+        // 保存済みの失効がある場合や記録が読めない場合、端末だけを先に削除しない。
+        guard try saved() == nil else { throw RevocationError.pending }
+        guard ids.isEmpty || e2ee.currentDeviceID.map({ current in
+            !ids.contains { $0.lowercased() == current.lowercased() }
+        }) == true else { throw ZooError.invalidResponse }
+        try await revocation.deleteDevices(ids)
+        _ = try await revocation.begin(scope: scope, deletedDevices: ids, unlocked: opened)
+        return scope == .full
+    }
+
+    func newRecoveryKey() throws -> String { try revocation.newRecoveryKey() }
+    func abandon() throws { try revocation.abandon() }
+    func needsRestart(_ error: Error) -> Bool {
+        if case ZooCryptoError.RevocationRestart = error { return true }
+        return false
+    }
+
+    func execute(progress: @escaping @MainActor (String) -> Void) async throws -> RevocationSummary {
+        var attempts = 0
+        while true {
+            let token = try await e2ee.reauthenticate()
+            do {
+                let summary = try await revocation.run(reauth: token) { progress(stageName($0.stage) + "まで保存しました…") }
+                e2ee.refreshStatus()
+                return summary
+            } catch E2eeSetupError.reauthRequired where attempts < 1 {
+                attempts += 1
             }
-            // 保存済みの失効があるのに、端末だけを先に削除しない（`begin` が拒むときには、削除が済んでいる）。
-            if (try? revocation.savedSummary()) != nil { throw RevocationError.pending }
-            try await revocation.deleteDevices(Array(selected))
-            _ = try await revocation.begin(scope: scope, deletedDevices: Array(selected), unlocked: opened)
-            if scope == .full { phase = .newKey(try newKey()) } else { await execute() }
-        } catch ZooCryptoError.RevocationRestart {
-            // 全範囲を、SSSS の保存の前に止めていた。最初からやり直す。
-            try? revocation.abandon()
-            pending = nil
-            phase = .failed("SSSS を保存する前に止まっていたため、最初からやり直してください。")
-        } catch {
-            phase = .failed(describe(error))
         }
     }
 
-    private func execute() async {
-        busy = true
-        defer { busy = false }
-        phase = .running("鍵を作り直して保存しています…")
-        do {
-            var token: String
-            var attempts = 0
-            while true {
-                token = try await e2ee.reauthenticate()
-                do {
-                    let summary = try await revocation.run(reauth: token) { phase = .running(stageName($0.stage) + "まで保存しました…") }
-                    phase = .done(summary)
-                    e2ee.refreshStatus()
-                    return
-                } catch E2eeSetupError.reauthRequired where attempts < 1 {
-                    attempts += 1
-                }
-            }
-        } catch {
-            phase = .failed(describe(error))
-        }
-    }
-
-    /// 新しいリカバリーキーを作る。新しいキーごとに、控えたかを確かめ直す。
-    private func newKey() throws -> String {
-        savedKey = false
-        return try revocation.newRecoveryKey()
-    }
-
-    private func abandon() async {
-        savedKey = false
-        try? revocation.abandon()
-        pending = nil
-        resuming = false
-        phase = .intro
-    }
-
-    private func stageName(_ stage: String) -> String {
+    func stageName(_ stage: String) -> String {
         switch stage {
         case "prepared": "準備"
         case "secret_storage_saved": "暗号化の鍵の保存"
@@ -225,7 +202,7 @@ struct RevocationView: View {
         }
     }
 
-    private func describe(_ error: any Error) -> String {
+    func describe(_ error: any Error) -> String {
         switch error {
         case RevocationError.conflict: "別の端末の失効と入り混じりました。捨ててやり直してください。"
         case RevocationError.pending: "終わっていない失効があります。続けるか、捨ててからやり直してください。"

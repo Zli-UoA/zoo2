@@ -1,18 +1,7 @@
 import Foundation
+import ZooCore
 
-struct PublicProfile: Codable, Equatable, Sendable {
-    var display_name: String
-    let default_display_name: String
-    var summary: String
-
-    var name: String { display_name.isEmpty ? default_display_name : display_name }
-
-    var canSave: Bool {
-        let name = display_name.trimmingCharacters(in: .whitespacesAndNewlines)
-        return name.unicodeScalars.count <= 100 && !name.unicodeScalars.contains { $0.properties.generalCategory == .control }
-            && summary.unicodeScalars.count <= 1000 && !summary.contains("\0")
-    }
-}
+typealias PublicProfile = ZooCore.PublicProfile
 
 extension NativeChatClient {
     var accountProfileURL: URL? {

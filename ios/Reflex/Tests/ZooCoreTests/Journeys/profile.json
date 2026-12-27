@@ -1,0 +1,18 @@
+[
+  {"command":"do","action":"selectTab","input":{"tab":"profile"},"expect":{"state":{"profile":{"default_display_name":"あなた"}}}},
+  {"command":"do","action":"editProfile","expect":{"name":"profileEditor","actions":{"selectTab":null}}},
+  {"command":"do","action":"setName","input":{"text":"改行\n不可"},"expect":{"actions":{"saveProfile":null}}},
+  {"command":"do","action":"cancelEdit","expect":{"name":"profile","state":{"draft":null}}},
+  {"command":"do","action":"editProfile","expect":{"name":"profileEditor"}},
+  {"command":"do","action":"setName","input":{"text":"  花 "},"expect":{"state":{"draft":{"display_name":"  花 "}}}},
+  {"command":"do","action":"setSummary","input":{"text":"こんにちは"},"expect":{"state":{"draft":{"summary":"こんにちは"}}}},
+  {"command":"do","action":"saveProfile","expect":{"name":"profile","state":{"profile":{"display_name":"花","summary":"こんにちは"}}}},
+  {"command":"do","action":"reloadProfile","expect":{"state":{"profile":{"display_name":"花"}}}},
+  {"command":"do","action":"openZap","expect":{"name":"zapCatalog","state":{"loaded":true}}},
+  {"command":"do","action":"openApp","input":{"id":"00000000-0000-4000-8000-000000000001"},"expect":{"name":"zapApp","state":{"running":false,"app":{"name":"予定ボード"}}}},
+  {"command":"do","action":"consent","expect":{"state":{"running":true},"actions":{"consent":null}}},
+  {"command":"do","action":"goBack","expect":{"name":"zapCatalog"}},
+  {"command":"do","action":"closeZap","expect":{"name":"profile"}},
+  {"command":"do","action":"receiveSurface","expect":{"name":"appModal","state":{"name":"日程の確認"}}},
+  {"command":"do","action":"dismissSurface","expect":{"name":"profile"}}
+]

@@ -1,10 +1,10 @@
 import Foundation
 
-enum SearchPeriod: String, CaseIterable, Identifiable, Sendable {
+public enum SearchPeriod: String, CaseIterable, Identifiable, Codable, Sendable {
     case anytime, last7, last30, last365, custom
 
-    var id: String { rawValue }
-    var title: String {
+    public var id: String { rawValue }
+    public var title: String {
         switch self {
         case .anytime: "指定なし"
         case .last7: "過去 7 日間"
@@ -13,7 +13,7 @@ enum SearchPeriod: String, CaseIterable, Identifiable, Sendable {
         case .custom: "日付を指定"
         }
     }
-    var days: Int? {
+    public var days: Int? {
         switch self {
         case .last7: 7
         case .last30: 30
@@ -24,15 +24,15 @@ enum SearchPeriod: String, CaseIterable, Identifiable, Sendable {
 }
 
 /// サーバーへ送る絞り込み。期間は検索の開始時に決め、続きのページでも同じ値を送る。
-struct SearchRequestFilters: Equatable, Sendable {
-    var userIDs: [String] = []
-    var channelIDs: [String] = []
-    var excludeBots = false
-    var involvingMe = false
-    var after: String?
-    var before: String?
+public struct SearchRequestFilters: Equatable, Sendable {
+    public var userIDs: [String] = []
+    public var channelIDs: [String] = []
+    public var excludeBots = false
+    public var involvingMe = false
+    public var after: String?
+    public var before: String?
 
-    var queryItems: [String: String] {
+    public var queryItems: [String: String] {
         var query: [String: String] = [:]
         if !userIDs.isEmpty { query["user_id"] = userIDs.joined(separator: ",") }
         if !channelIDs.isEmpty { query["channel_id"] = channelIDs.joined(separator: ",") }
@@ -45,28 +45,40 @@ struct SearchRequestFilters: Equatable, Sendable {
 }
 
 /// 画面で選ぶ絞り込み（Web の検索と同じ項目）。
-struct SearchFilters: Equatable, Sendable {
+public struct SearchFilters: Equatable, Codable, Sendable {
     /// サーバーの `MAX_FILTER_IDS`。
-    static let maximumSelection = 20
+    public static let maximumSelection = 20
 
-    var senders: [String] = []
-    var channels: [String] = []
-    var period: SearchPeriod = .anytime
-    var customAfter = Date()
-    var customEnd = Date()
-    var involvingMe = false
-    var excludeBots = false
+    public var senders: [String] = []
+    public var channels: [String] = []
+    public var period: SearchPeriod = .anytime
+    public var customAfter: Date
+    public var customEnd: Date
+    public var involvingMe = false
+    public var excludeBots = false
 
-    var isActive: Bool {
+    public init(now: Date = Date()) {
+        customAfter = now
+        customEnd = now
+    }
+
+    public var selectionError: String? {
+        if senders.count > Self.maximumSelection || channels.count > Self.maximumSelection {
+            return "送信者とチャンネルはそれぞれ \(Self.maximumSelection) 件まで指定できます。"
+        }
+        return nil
+    }
+
+    public var isActive: Bool {
         !senders.isEmpty || !channels.isEmpty || period != .anytime || involvingMe || excludeBots
     }
 
     /// 開始日が終了日より後だと検索できない。
-    func hasReversedDays(calendar: Calendar = .current) -> Bool {
+    public func hasReversedDays(calendar: Calendar = .current) -> Bool {
         period == .custom && calendar.startOfDay(for: customAfter) > calendar.startOfDay(for: customEnd)
     }
 
-    func resolved(now: Date = Date(), calendar: Calendar = .current) -> SearchRequestFilters {
+    public func resolved(now: Date = Date(), calendar: Calendar = .current) -> SearchRequestFilters {
         var request = SearchRequestFilters(userIDs: Array(senders.prefix(Self.maximumSelection)),
                                            channelIDs: Array(channels.prefix(Self.maximumSelection)),
                                            excludeBots: excludeBots, involvingMe: involvingMe)
@@ -84,7 +96,7 @@ struct SearchFilters: Equatable, Sendable {
     }
 
     /// 端末の暦の日の 0 時を、オフセット付きの RFC 3339 で表す（UTC の日付で区切ると、日本の 0〜9 時が前日に入るため）。
-    static func timestamp(_ date: Date, calendar: Calendar) -> String {
+    public static func timestamp(_ date: Date, calendar: Calendar) -> String {
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime]
         formatter.timeZone = calendar.timeZone

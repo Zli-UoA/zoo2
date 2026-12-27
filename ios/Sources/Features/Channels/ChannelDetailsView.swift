@@ -80,7 +80,7 @@ struct ChannelDetailsView: View {
                     Section {
                         if let level = notifications.level(for: channel.id) {
                             Picker("通知", selection: Binding(get: { notifications.level(for: channel.id) ?? level }, set: { value in
-                                Task { await notifications.save(value, channelID: channel.id) }
+                                Task { await notifications.send(action: .save(value, channelID: channel.id)) }
                             })) {
                                 ForEach(ChannelNotificationLevel.allCases, id: \.self) { level in
                                     Text(level.title).tag(level)
@@ -95,7 +95,7 @@ struct ChannelDetailsView: View {
                         if notifications.saving.contains(channel.id) { ProgressView("保存中…") }
                         if let error = notifications.errors[channel.id] {
                             Text(error).foregroundStyle(.red)
-                            Button("通知設定を再読み込み") { Task { await notifications.load(channel.id) } }
+                            Button("通知設定を再読み込み") { Task { await notifications.send(action: .load(channel.id)) } }
                         }
                         if let error = notifications.syncError { Text(error).foregroundStyle(.secondary) }
                     } header: {
@@ -103,7 +103,7 @@ struct ChannelDetailsView: View {
                     } footer: {
                         Text("既定ではメンション・参加中スレッドの返信・DM・リアクションを通知します。ミュート中も、自分宛てやチャンネル全体への明示メンションと不在着信は届きます。暗号化された会話でもすべてのメッセージを選べます。端末で復号できる場合は通知に本文が表示されます。")
                     }
-                    .task { await notifications.load(channel.id) }
+                    .task { await notifications.send(action: .load(channel.id)) }
                 }
                 if channel.canAdminister(by: workspace.user) {
                     Section("チャンネルの管理") {

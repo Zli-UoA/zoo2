@@ -1,3 +1,4 @@
+import ZooCore
 import Foundation
 import Observation
 import ZooCrypto
@@ -98,7 +99,7 @@ struct SasEntry: Identifiable, Equatable {
 /// 検証の状態機械と鍵は zoo-crypto（`SasVerification`）にあり、ここは届いたメッセージを渡し、返ったメッセージを
 /// 暗号化して to-device で送る。処理と送信は 1 つずつ順に行う（同じ相手への `mac` と `done` の順を守る）。
 @Observable @MainActor
-final class E2eeVerification {
+final class E2eeVerification: VerificationService {
     private(set) var trustRevision = 0
     /// 期限（10 分）。これより古い未処理のメッセージは捨てる。
     static let timeoutMs: UInt64 = 10 * 60 * 1000
@@ -159,15 +160,11 @@ final class E2eeVerification {
     // MARK: - 相手の検証状態と再検証
 
     /// 他のユーザーの検証状態。
-    enum UserVerificationState: Equatable {
-        /// 自分のユーザー署名鍵で署名した（検証済み）。
-        case verified
-        /// 初めて見たときに信頼した（TOFU。検証はしていない）。
-        case trustedOnFirstUse
-        /// マスター鍵が変わった、など。再検証するまで、鍵を配らない。
-        case needsReverification
-        /// 暗号化を設定していない、署名が不正、解錠が要る、など。
-        case unavailable
+    typealias UserVerificationState = VerificationTrust
+
+    func needsUnlock(_ error: Error) -> Bool {
+        if case E2eeStoreError.sendNeedsUnlock = error { return true }
+        return false
     }
 
     /// 相手の検証状態を読む。初めて見た相手には TOFU のピンを置く（配布先の判定と同じ。最大 3 回、競合を読み直す）。

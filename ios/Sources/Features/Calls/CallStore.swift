@@ -1,3 +1,4 @@
+import ZooCore
 import AVFAudio
 import AVFoundation
 import Foundation
@@ -39,7 +40,8 @@ final class CallStore {
     private var activeCallsGeneration = UUID()
     private var revokedChannelIDs: Set<String> = []
     private var withheldInvitations: [CallInvitation] = []
-    private(set) var ready = false
+    private var controls = CallControls()
+    var ready: Bool { controls.state.ready }
     private(set) var peerStates: [String: CallPeerState] = [:]
     private(set) var heartbeatRetrying = false
     /// 最後に heartbeat が成功した時刻と、その後の連続失敗回数（通信状況の表示用）。
@@ -51,9 +53,9 @@ final class CallStore {
     private var retryMuted = false
     private var retrySpeaker = false
     private(set) var diagnostics: [CallPeerDiagnostics] = []
-    private(set) var muted = false
-    private(set) var speakerEnabled = false
-    private(set) var changingMute = false
+    var muted: Bool { controls.state.muted }
+    var speakerEnabled: Bool { controls.state.speakerEnabled }
+    var changingMute: Bool { controls.state.changingMute }
     private(set) var invitations: [CallInvitation] = []
     private(set) var unsupportedInvitations: [CallInvitation] = []
     @ObservationIgnored private var invitationRun = UUID()
@@ -66,19 +68,19 @@ final class CallStore {
     private var submittedInvitations: [CallInvitation] = []
     private var invitationsSeenWhileSending: Set<String> = []
     private var cancelledInvitationExpirations: [String: Date] = [:]
-    private(set) var inviting = false
-    private(set) var cancellingInvitations: Set<String> = []
-    private(set) var invitationError: String?
-    private(set) var invitationNotice: String?
-    private(set) var maxParticipants = 6
+    var inviting: Bool { controls.state.inviting }
+    var cancellingInvitations: Set<String> { controls.state.cancellingInvitations }
+    var invitationError: String? { controls.state.invitationError }
+    var invitationNotice: String? { controls.state.invitationNotice }
+    var maxParticipants: Int { controls.state.maxParticipants }
     /// 部屋の方式（`mesh` / `sfu`）。SFU の部屋では映像を送らない。
-    private(set) var roomMode = "mesh"
-    private(set) var cameraOn = false
-    private(set) var cameraFront = true
+    var roomMode: String { controls.state.roomMode }
+    var cameraOn: Bool { controls.state.cameraOn }
+    var cameraFront: Bool { controls.state.cameraFront }
     /// 要求した向きのカメラを開けずに前のカメラへ戻したら、その通話の間は切り替えを出さない（押すたびに映像が途切れるため。Android と同じ）。
-    private(set) var cameraSwitchFailed = false
-    private(set) var changingCamera = false
-    private(set) var cameraError: String?
+    var cameraSwitchFailed: Bool { controls.state.cameraSwitchFailed }
+    var changingCamera: Bool { controls.state.changingCamera }
+    var cameraError: String? { controls.state.cameraError }
     /// 映像の transceiver・送るカメラ・段階が変わるたびに増える（`videoTiles` の再計算用）。
     private(set) var videoRevision = 0
     @ObservationIgnored private var cameraTask: Task<Void, Never>?
@@ -89,7 +91,14 @@ final class CallStore {
     @ObservationIgnored private var stateLockHeld = false
     @ObservationIgnored private var stateWaiters: [CheckedContinuation<Void, Never>] = []
     var error: String?
-    var showingCall = false
+    var showingCall: Bool {
+        get { controls.state.showingCall }
+        set { controls.send(action: .present(newValue)) }
+    }
+    var sheet: CallControls.Sheet? {
+        get { controls.state.sheet }
+        set { controls.send(action: .sheet(newValue)) }
+    }
     @ObservationIgnored var canStart: ((Bool) -> Bool)?
     @ObservationIgnored var onWillStart: (() -> Void)?
     @ObservationIgnored var onExpiredSession: (() -> Void)?
@@ -129,15 +138,8 @@ final class CallStore {
     }
 
     var connectionStatus: String {
-        guard ready else { return "接続中" }
-        if heartbeatRetrying { return "通信を確認中" }
-        let remote = participants.filter { $0.id != sessionID }
-        guard !remote.isEmpty else { return "参加者を待機中" }
-        let states = remote.map { peerStates[$0.id] ?? .connecting }
-        if states.allSatisfy({ $0 == .connected }) { return "通話中" }
-        if states.contains(.reconnecting) { return "音声を再接続中" }
-        if states.contains(.failed) { return "音声の接続に失敗" }
-        return "音声を接続中"
+        let peers = participants.filter { $0.id != sessionID }.map { (peerStates[$0.id] ?? .connecting).rawValue }
+        return controls.connectionStatus(retrying: heartbeatRetrying, peers: peers)
     }
 
     func refreshDiagnostics() async {
@@ -235,8 +237,8 @@ final class CallStore {
         let callID = UUID()
         let session = callID.uuidString.lowercased()
         self.channel = channel; sessionID = session
-        muted = initialMuted; speakerEnabled = initialSpeaker
-        error = nil; retryChannel = nil; showingCall = true
+        controls.send(action: .start(channelID: channel.id, direct: channel.is_dm, muted: initialMuted, speaker: initialSpeaker))
+        error = nil; retryChannel = nil
         connectTimer.start()
         let prepareSystemCall = systemAudio ? nil : self.prepareSystemCall
         let usesSystemAudio = systemAudio || prepareSystemCall != nil
@@ -283,7 +285,7 @@ final class CallStore {
                         (engine as? NativeCallMedia)?.systemAudio = usesSystemAudio
                         // 申告（`?video=1`）と同じ値で送受信する。
                         (engine as? NativeCallMedia)?.videoEnabled = CallSdpPacking.isAvailable
-                        roomMode = room.mode ?? "mesh"
+                        controls.receive(.room(room.mode ?? "mesh"))
                         engine.setVideoObserver { [weak self] in
                             guard let self, sessionID == session else { return }
                             videoRevision &+= 1
@@ -325,13 +327,12 @@ final class CallStore {
                             let kind = String($0.prefix(while: { $0 != ":" })).lowercased()
                             return ["stun", "turn", "turns"].contains(kind) ? kind.uppercased() : nil
                         })).sorted()
-                        maxParticipants = min(6, max(1, room.max_participants))
                         for pending in early {
                             try await receive(pending, session: session)
                             guard sessionID == session, !Task.isCancelled else { throw CancellationError() }
                         }
                         early = []
-                        ready = true
+                        controls.receive(.ready(capacity: room.max_participants))
                         timeout?.cancel(); timeout = nil
                         // CallKitの応答完了で音声セッションが有効になるため、入室と音声接続を分ける。
                         onReady?()
@@ -379,9 +380,8 @@ final class CallStore {
             participants.removeAll { $0.id == id }
             peerStates[id] = nil
         case .modeChanged(let mode):
-            roomMode = mode
             // SFU の部屋では映像を送らない。サーバーも同じトランザクションで映像の状態をオフにする。
-            if mode == "sfu", cameraOn || changingCamera { stopCamera(notify: false) }
+            if controls.receive(.room(mode)) == .stopCamera { stopCamera(notify: false) }
         default: break
         }
         try await media?.handle(event)
@@ -389,8 +389,12 @@ final class CallStore {
 
     // MARK: - 映像（docs/calls.md「ビデオと画面共有」）
 
-    var qualityLimit: CallQualityLevel = .high {
-        didSet { media?.setQualityLimit(qualityLimit) }
+    var qualityLimit: CallQualityLevel {
+        get { CallQualityLevel(rawValue: controls.state.quality) ?? .high }
+        set {
+            controls.send(action: .quality(newValue.rawValue))
+            media?.setQualityLimit(newValue)
+        }
     }
     /// カメラのボタンを使えるか。mesh の部屋で、映像に対応した通話だけ。
     var videoAvailable: Bool { ready && roomMode != "sfu" && media?.videoAvailable == true }
@@ -420,27 +424,35 @@ final class CallStore {
     }
 
     func toggleCamera() {
-        if cameraOn || changingCamera { stopCamera() } else { startCamera(front: cameraFront) }
+        let wasOn = cameraOn
+        let available = videoAvailable
+        switch controls.send(action: .toggleCamera(available: available)) {
+        case .startCamera(let front): startCamera(front: front)
+        case .stopCamera: stopCamera(notify: wasOn)
+        default: break
+        }
     }
 
     /// 前面と背面のカメラを切り替える。オフのときは、次に使う向きだけを変える。
     func switchCamera() {
-        guard cameraOn else { cameraFront.toggle(); return }
-        startCamera(front: !cameraFront)
+        let available = cameraSwitchable
+        if case .startCamera(let front) = controls.send(action: .switchCamera(available: available)) {
+            startCamera(front: front)
+        }
     }
 
     /// カメラの起動と切り替えは 1 本のキューで順に処理する。
     private func startCamera(front: Bool) {
         guard videoAvailable, let channel, let session = sessionID, let media else { return }
-        cameraError = nil
-        changingCamera = true
         let previous = cameraTask
         cameraTask = Task { [weak self] in
             await previous?.value
             guard let self, sessionID == session, !Task.isCancelled else { return }
-            defer { if sessionID == session { changingCamera = false } }
+            defer { if sessionID == session, !Task.isCancelled { controls.receive(.cameraSettled) } }
             guard await cameraPermission() else {
-                if sessionID == session { cameraError = "カメラの使用が許可されていません。設定でカメラへのアクセスを許可してください。" }
+                if sessionID == session, !Task.isCancelled {
+                    controls.receive(.cameraFailed("カメラの使用が許可されていません。設定でカメラへのアクセスを許可してください。", switching: false))
+                }
                 return
             }
             guard sessionID == session, !Task.isCancelled, videoAvailable else { return }
@@ -450,13 +462,14 @@ final class CallStore {
             } catch {
                 guard sessionID == session, !(error is CancellationError) else { return }
                 guard switching else {
-                    cameraError = error as? CallCameraError == .notFound ? "カメラが見つかりませんでした。" : "カメラを開始できませんでした。"
+                    guard !Task.isCancelled else { return }
+                    let message = error as? CallCameraError == .notFound ? "カメラが見つかりませんでした。" : "カメラを開始できませんでした。"
+                    controls.receive(.cameraFailed(message, switching: false))
                     return
                 }
                 // 待つ間にカメラをオフにした・退出したら、前のカメラへ戻さない（戻すと送信が再開する）。
                 guard !Task.isCancelled, cameraOn else { return }
-                cameraError = "カメラを切り替えられませんでした"
-                cameraSwitchFailed = true
+                controls.receive(.cameraFailed("カメラを切り替えられませんでした", switching: true))
                 // 前のカメラへ戻す。戻せなければカメラを止める。
                 do {
                     try await media.setCamera(true, front: cameraFront)
@@ -464,27 +477,23 @@ final class CallStore {
                     if Task.isCancelled || !cameraOn || sessionID != session { try? await media.setCamera(false, front: true) }
                 } catch {
                     guard sessionID == session, !(error is CancellationError) else { return }
-                    stopCamera()
+                    if !Task.isCancelled, cameraOn { toggleCamera() }
                 }
                 return
             }
             guard sessionID == session, !Task.isCancelled else { return }
             // 開始のときは要求と違う向きで始めることがある。実際に開いた向きを、切り替え先と戻し先の基準にする。
-            cameraFront = media.openedCameraFront ?? front
-            guard !cameraOn else { return }
-            cameraOn = true
+            controls.receive(.cameraStarted(front: media.openedCameraFront ?? front))
+            guard !switching else { return }
             sendVideoState(channelID: channel.id, session: session)
         }
     }
 
     /// 止めるときはキューを待たずに送信を止める。
-    private func stopCamera(notify: Bool = true) {
+    private func stopCamera(notify: Bool) {
         cameraTask?.cancel(); cameraTask = nil
-        changingCamera = false
-        let wasOn = cameraOn
-        cameraOn = false
         if let media { Task { try? await media.setCamera(false, front: true) } }
-        guard notify, wasOn, let channel, let session = sessionID else { return }
+        guard notify, let channel, let session = sessionID else { return }
         sendVideoState(channelID: channel.id, session: session)
     }
 
@@ -594,15 +603,15 @@ final class CallStore {
     }
 
     func toggleMute() {
-        guard ready, !changingMute, let channel, let session = sessionID else { return }
-        muted.toggle(); media?.mute(muted); changingMute = true
-        onMutedChanged?(muted)
-        let value = muted
+        guard let channel, let session = sessionID,
+              case .mute(let value) = controls.send(action: .toggleMute) else { return }
+        media?.mute(value)
+        onMutedChanged?(value)
         mutation = Task { [weak self] in
             guard let self else { return }
             do {
                 try await sendMute(channelID: channel.id, session: session, value: value)
-                if sessionID == session { changingMute = false }
+                if sessionID == session { controls.receive(.muteApplied) }
             } catch { if !Task.isCancelled { fail(error, session: session) } }
         }
     }
@@ -634,8 +643,11 @@ final class CallStore {
     }
 
     func toggleSpeaker() {
-        guard ready else { return }
-        do { try media?.speaker(!speakerEnabled); speakerEnabled.toggle() }
+        guard case .speaker(let value) = controls.send(action: .toggleSpeaker) else { return }
+        do {
+            try media?.speaker(value)
+            controls.receive(.speakerApplied(value))
+        }
         catch { self.error = "音声の出力先を変更できませんでした。" }
     }
 
@@ -659,15 +671,13 @@ final class CallStore {
         signals?.finish(); signals = nil
         media?.close(); media = nil
         liveActivity?.finish(); liveActivity = nil
-        channel = nil; participants = []; ready = false; muted = false; speakerEnabled = false; changingMute = false
+        channel = nil; participants = []
+        controls.send(action: .finish)
         peerStates = [:]; diagnostics = []; iceServerKinds = []; heartbeatRetrying = false; retryChannel = nil
         lastHeartbeatAt = nil; heartbeatFailures = 0; microphoneState = nil
         cameraTask?.cancel(); cameraTask = nil
-        qualityLimit = .high
-        roomMode = "mesh"; cameraOn = false; cameraFront = true; cameraSwitchFailed = false; changingCamera = false; cameraError = nil
         pendingVideoState = nil; sendingVideoState = false
         retryMuted = false; retrySpeaker = false
-        inviting = false; cancellingInvitations = []; invitationError = nil; invitationNotice = nil
         submittedInvitations = []; invitationsSeenWhileSending = []
         if let oldChannel, let oldSession {
             onFinished?()
@@ -902,45 +912,40 @@ final class CallStore {
     }
 
     func invitationSlots(at date: Date = .now) -> Int {
-        max(0, maxParticipants - participants.count - Set(pendingOutgoing(at: date).map(\.invitee_id)).count)
+        controls.slots(participants: participants.count, pending: Set(pendingOutgoing(at: date).map(\.invitee_id)))
     }
 
     func invitationCandidates(members: [Person], at date: Date = .now) -> [Person] {
-        guard ready, channel?.is_dm == false else { return [] }
-        let unavailable = Set(participants.map(\.user_id) + pendingOutgoing(at: date).map(\.invitee_id) + [userID])
-        return members.filter { !$0.is_bot && !$0.is_deactivated && !unavailable.contains($0.id) }
+        let people = members.filter { !$0.is_bot && !$0.is_deactivated }
+        let ids = controls.candidates(members: people.map(\.id), userID: userID,
+                                      present: participants.map(\.user_id), pending: pendingOutgoing(at: date).map(\.invitee_id))
+        return people.filter { ids.contains($0.id) }
     }
 
     func invite(userIDs: Set<String>, members: [Person], channelID: String) async -> Bool {
-        guard active, ready, !inviting, let channel, channel.id == channelID, !channel.is_dm,
-              let session = sessionID else { return false }
+        guard active, channel?.id == channelID, let session = sessionID else { return false }
         let candidates = Set(invitationCandidates(members: members).map(\.id))
-        guard !userIDs.isEmpty, userIDs.isSubset(of: candidates), userIDs.count <= invitationSlots() else {
-            invitationError = "参加者や空き人数が変わりました。招待するメンバーを選び直してください。"
+        let slots = invitationSlots()
+        guard case .invite(let ids) = controls.send(action: .invite(userIDs, candidates: candidates, slots: slots)) else {
             return false
         }
-        inviting = true; invitationError = nil; invitationNotice = nil
         invitationsSeenWhileSending = []
         submittedInvitations.removeAll { (ZooDate.parse($0.expires_at) ?? .distantPast) <= .now }
-        defer { if sessionID == session { inviting = false } }
+        defer { if sessionID == session { controls.receive(.invitationSettled) } }
         do {
-            let created = try await client.inviteToCall(channelID: channelID, userIDs: userIDs.sorted())
+            let created = try await client.inviteToCall(channelID: channelID, userIDs: ids)
             guard active, sessionID == session, !Task.isCancelled else { return false }
-            guard !created.isEmpty else {
-                invitationError = "招待できませんでした。満員、参加済み、または呼び出し中の可能性があります。"
-                return false
-            }
+            controls.receive(.invited(created.count, requested: ids.count))
+            guard !created.isEmpty else { return false }
             // Shapeが遅れても取り消せるように返却IDを保持する。応答前に観測済みの招待は復活させない。
             submittedInvitations += created.filter { !invitationsSeenWhileSending.contains($0.id) }.map {
                 CallInvitation(id: $0.id, channel_id: channelID, inviter_id: userID, invitee_id: $0.invitee_id,
                                status: "pending", expires_at: Date.now.addingTimeInterval(30).ISO8601Format())
             }
-            invitationNotice = created.count == userIDs.count ? "\(created.count)人に招待を送りました。" :
-                "\(created.count)人に招待を送りました。残りのメンバーは満員、参加済み、または呼び出し中のため招待できませんでした。"
             return true
         } catch {
             guard active, sessionID == session, !Task.isCancelled else { return false }
-            invitationError = "招待を送れませんでした。接続を確認して、もう一度お試しください。"
+            controls.receive(.invitationFailed)
             if case ZooError.expiredSession = error { onExpiredSession?() }
             return false
         }
@@ -948,11 +953,11 @@ final class CallStore {
 
     func cancelInvitation(_ invitation: CallInvitation) async {
         guard active, ready, invitation.channel_id == channel?.id, invitation.inviter_id == userID,
-              !cancellingInvitations.contains(invitation.id), let session = sessionID else { return }
-        cancellingInvitations.insert(invitation.id); invitationError = nil
-        defer { if sessionID == session { cancellingInvitations.remove(invitation.id) } }
+              let session = sessionID,
+              case .cancelInvitation(let id) = controls.send(action: .cancelInvitation(invitation.id)) else { return }
+        defer { if sessionID == session { controls.receive(.cancellationSettled(id)) } }
         do {
-            try await client.cancelCallInvitation(id: invitation.id)
+            try await client.cancelCallInvitation(id: id)
             guard active else { return }
             // 取消APIより遅れて届くpending行で、終了した呼び出しを再表示しない。
             cancelledInvitationExpirations = cancelledInvitationExpirations.filter { $0.value > .now }
@@ -962,7 +967,7 @@ final class CallStore {
             withheldInvitations.removeAll { $0.id == invitation.id }
         } catch {
             guard active, sessionID == session, !Task.isCancelled else { return }
-            invitationError = "呼び出しを取り消せませんでした。もう一度お試しください。"
+            controls.receive(.cancellationFailed)
             if case ZooError.expiredSession = error { onExpiredSession?() }
         }
     }

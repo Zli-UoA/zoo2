@@ -1,4 +1,5 @@
 import Foundation
+import ZooCore
 
 @MainActor
 final class WatchCompanionService {
@@ -8,7 +9,7 @@ final class WatchCompanionService {
     private let calls: SystemCallController
     private weak var workspace: WorkspaceStore?
     private var sessionID = UUID()
-    private var performingAction = false
+    private let controls = WatchControls()
     private var refreshTask: Task<Void, Never>?
     private var refreshID = UUID()
 
@@ -39,19 +40,7 @@ final class WatchCompanionService {
         guard let workspace, workspace.active else { return WatchSnapshot() }
         let notices = workspace.inbox.entries.prefix(10).map { entry in
             let actor = entry.actorName ?? entry.actorIDs.first.flatMap { workspace.people[$0]?.name } ?? "メンバー"
-            let title: String
-            switch entry.kind {
-            case "dm": title = "ダイレクトメッセージ"
-            case "mention": title = "メンション"
-            case "reply": title = "返信"
-            case "channel_message": title = "チャンネルのメッセージ"
-            case "reaction", "like": title = "リアクション"
-            case "missed_call": title = "不在着信"
-            case "follow_request": title = "フォロー申請"
-            case "follow_accepted": title = "フォローが承認されました"
-            case "repost": title = "リポスト"
-            default: title = "通知"
-            }
+            let title = WatchControls.title(for: entry.kind)
             // Watchには本文や認証情報を複製せず、通知の種類と送信者だけを渡す。
             return WatchNotice(id: entry.id, title: title, detail: String(actor.prefix(80)),
                                date: entry.createdAt, unread: entry.isUnread)
@@ -81,20 +70,10 @@ final class WatchCompanionService {
             return WatchReply(snapshot: current)
         }
         let current = snapshot()
-        guard let context = current.sessionID, request.sessionID == context,
-              let call = current.call, request.callID == call.id else {
-            return WatchReply(snapshot: current, error: "通話の状態が変わりました。再読み込みしてください。")
-        }
-        guard !performingAction else {
-            return WatchReply(snapshot: current, error: "前の操作を処理中です。")
-        }
-        performingAction = true
-        defer { performingAction = false }
-        do {
+        let error = await controls.perform(requestSession: request.sessionID, requestCall: request.callID,
+                                           session: current.sessionID, call: current.call?.id) {
             try await calls.performWatchAction(request)
-            return WatchReply(snapshot: snapshot())
-        } catch {
-            return WatchReply(snapshot: snapshot(), error: "操作できませんでした。iPhoneで通話の状態を確認してください。")
         }
+        return WatchReply(snapshot: snapshot(), error: error)
     }
 }

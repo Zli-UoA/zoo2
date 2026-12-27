@@ -45,8 +45,8 @@ struct CreateChannelView: View {
                 guard submitting else { return }
                 defer { submitting = false }
                 do {
-                    let channel = try await workspace.client.createChannel(id: id, name: name.trimmingCharacters(in: .whitespacesAndNewlines),
-                                                                           description: description, isPrivate: isPrivate, encrypted: isPrivate && encrypted)
+                    let channel = try await workspace.channelDirectory.send(creation: .channel(
+                        id: id, name: name, description: description, isPrivate: isPrivate, encrypted: encrypted))
                     try Task.checkCancellation()
                     workspace.addAndOpen(channel)
                     dismiss()

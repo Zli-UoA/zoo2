@@ -212,6 +212,29 @@ Push Notifications の機能設定が必要です。Debug は APNs のサンド�
 暗号メッセージの鍵解錠には Associated Domains と AuthZ の AASA が必要です。
 本番設定は [ネイティブ認証とプッシュ通知の配備](docs/native-auth-push.md) を参照してください。
 
+### シミュレーターを使わずにアプリの操作を確かめる
+
+macOS でリポジトリのルートから実行します。次の例では、検索で返信を開き、スレッドに添付付きで投稿してから会話に戻ります。投稿先は CLI 内の固定データです。
+
+```sh
+swift test --package-path ios/Reflex
+swift run --package-path ios/Reflex zoo-reflex <<'EOF'
+ls
+do selectTab {"tab":"search"}
+do setText {"text":"会議"}
+do submit
+do openResult {"rowID":"message-77777777-7777-4777-8777-777777777777"}
+do setDraft {"text":"こちらも確認してください"}
+do addAttachment {"name":"資料.pdf"}
+do sendMessage
+do goBack
+EOF
+```
+
+CLI は起動ごとに固定データから始まります。各行に対して、現在の画面名 `name`、表示状態 `state`、操作と入力の型 `actions` を JSON で返します。ID を指定する操作では、選べる値を `choices` で確認できます。入力に誤りがあれば、画面を変えずに `error` を返します。
+
+[操作シナリオ](Reflex/Tests/ZooCoreTests/Journeys/)には、ホームの表示設定と投稿の読み込み、チャンネルの管理、DM、通知、通話と着信、暗号化、プロフィール、ZAP、SiriやWatchからの操作、ログアウトと再ログインの例もあります。実行範囲とテストの追加方法は[Reflexの設計](docs/architecture.md#reflex)を参照してください。
+
 ## 利用できる機能
 
 - ログイン、保存済みセッションの復元、トークン更新、ログアウト。
