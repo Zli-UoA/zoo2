@@ -338,7 +338,9 @@ class MainActivity : ConversationHostActivity() {
         val restoredImages = sessionState.cache?.images
         val savedHomeDisplay = sessionState.cache?.home
         val loginGeneration = sessions.generation
-        BackHandler(current == null && navigation.canGoBack) { navigation.back() }
+        BackHandler(current == null && (navigation.canGoBack || navigation.thread != null)) {
+            navigation.backFromStartup()
+        }
         val cachedLinkPreviews = remember(startupChannels) { mutableStateMapOf<String, PreviewData?>() }
         val previews = remember(startupChannels) {
             val account = startupAccount
@@ -392,7 +394,10 @@ class MainActivity : ConversationHostActivity() {
                         is AndroidUiAction.OpenChannelThread -> if (snapshot?.initialIndex?.channels?.containsKey(action.channelId) == true) {
                             navigation.openChannelThread(action.channelId, action.threadId)
                         }
-                        AndroidUiAction.Back -> navigation.back()
+                        is AndroidUiAction.OpenThread -> if (navigation.channelId in snapshot?.initialIndex?.channels.orEmpty()) {
+                            navigation.thread = action.id
+                        }
+                        AndroidUiAction.Back -> navigation.backFromStartup()
                         else -> Unit
                     }
                 }

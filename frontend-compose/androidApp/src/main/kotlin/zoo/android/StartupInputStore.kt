@@ -156,6 +156,9 @@ internal class StartupInputStore(
                 when (val action = intent.action) {
                     is AndroidUiAction.Navigate, is AndroidUiAction.OpenChannel, is AndroidUiAction.OpenChannelThread,
                     AndroidUiAction.Back -> Transition(state, Effect.Navigate(action))
+                    // 保存済みの返信は接続を待たずに開く。再接続時の操作としては残さない。
+                    is AndroidUiAction.OpenThread -> if (account != null && channel != null && target.thread == null &&
+                        action.id.isNotBlank()) Transition(state, Effect.Navigate(action)) else Transition(state)
                     is AndroidUiAction.TextChanged -> Transition(edit { it.copy(text = action.text) })
                     is AndroidUiAction.SelectInput -> if (channel != null && state.saved == null && channel !in state.drafts)
                         Transition(state) else Transition(edit { it.copy(selection = action.range) })

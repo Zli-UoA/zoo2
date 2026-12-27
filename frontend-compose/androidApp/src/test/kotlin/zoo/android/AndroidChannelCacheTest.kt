@@ -140,8 +140,14 @@ class AndroidChannelCacheTest {
         assertEquals("保存した返信", prepared.replies.single().body)
         navigation.back()
         navigation.openChannelThread("room", "root")
-        pages.display(target.copy(visit = navigation.visitId), true, null)
+        // 会話内で返信を開いた場合は、直前にリンクで開いた本文の位置を引き継がない。
+        pages.display(target.copy(visit = navigation.visitId, linkedThread = null, focus = "older-message"), true, null)
         assertNull(pages.state.value.detail)
+        val reopened = assertIs<AndroidScreen.Thread>(withTimeout(5_000) {
+            pages.state.first { it.detail != null }.detail?.screen
+        })
+        assertNull(reopened.focusMessage)
+        assertEquals(position, reopened.initialViewport)
         pages.close()
         store.revoke(setOf("room"))
         assertNull(cache.openConversation(channel, "Room", emptyMap(), "ja", "root", "root", "root", this) { it })

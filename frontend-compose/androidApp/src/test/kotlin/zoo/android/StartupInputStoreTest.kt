@@ -29,7 +29,8 @@ class StartupInputStoreTest {
         }
         override fun current(target: StartupInputTarget) = active
         override fun canQueue(channel: String) = active
-        override fun navigate(action: AndroidUiAction) = Unit
+        val navigation = mutableListOf<AndroidUiAction>()
+        override fun navigate(action: AndroidUiAction) { navigation += action }
         override fun unavailable() = error("Unexpected operation")
     }
 
@@ -75,6 +76,23 @@ class StartupInputStoreTest {
         store.dispatch(StartupInputIntent.Action(next, send))
         assertEquals("入力中", store.state.value.draft("room").text)
         assertTrue(store.state.value.pending.isEmpty())
+        store.close()
+    }
+
+    @Test fun cachedThreadOpensImmediatelyWithoutReplayingTheTapAfterReconnect() = runTest {
+        val source = Source()
+        val store = StartupInputStore(backgroundScope, account, source)
+        val open = AndroidUiAction.OpenThread("root")
+        val thread = first.copy(thread = "root")
+        store.dispatch(StartupInputIntent.Display(first))
+        store.dispatch(StartupInputIntent.Action(first, open))
+        store.dispatch(StartupInputIntent.Display(thread))
+        store.dispatch(StartupInputIntent.Action(first, open))
+        store.dispatch(StartupInputIntent.Action(thread, AndroidUiAction.OpenThread("reply")))
+        store.dispatch(StartupInputIntent.Display(null))
+        store.dispatch(StartupInputIntent.Action(first, open))
+        assertEquals(listOf<AndroidUiAction>(open), source.navigation)
+        assertTrue(store.forAccount(account)!!.pending.isEmpty())
         store.close()
     }
 

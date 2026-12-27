@@ -63,6 +63,7 @@ internal class StartupCacheReader(
             val row = startup.rowsById[id] ?: return@withContext null
             if (selected == null) return@withContext null
             cache.openConversation(row, selected.title, saved.users, language,
-                target.thread, target.focus, target.linkedThread, viewport, saved, ::label)
+                target.thread, target.focus.takeIf { target.thread == null || target.thread == target.linkedThread },
+                target.linkedThread, viewport, saved, ::label)
         }
 }
