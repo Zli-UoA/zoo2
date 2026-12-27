@@ -6,6 +6,7 @@ import io.ktor.client.engine.mock.*
 import io.ktor.http.*
 import kotlin.test.*
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.*
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
@@ -25,6 +26,8 @@ class PublicProfileEditTest {
      */
     @Test fun aSaveResponseIsNotAppliedToAReopenedEditor() = runTest {
         val saved = CompletableDeferred<Unit>()
+        val reopened = CompletableDeferred<Unit>()
+        var reads = 0
         val engine = MockEngine(MockEngineConfig().apply {
             dispatcher = StandardTestDispatcher(testScheduler)
             addHandler { request ->
@@ -35,7 +38,10 @@ class PublicProfileEditTest {
                         saved.await()
                         respond("""{"display_name":"Saved","summary":"Saved bio"}""", headers = json)
                     }
-                    else -> respond("""{"display_name":"Haru","summary":"Bio"}""", headers = json)
+                    else -> {
+                        if (++reads > 1) reopened.await()
+                        respond("""{"display_name":"Haru","summary":"Bio"}""", headers = json)
+                    }
                 }
             }
         })
@@ -54,29 +60,46 @@ class PublicProfileEditTest {
             // 保存の応答を待つ間に閉じて、開き直す。
             state.overlay = null
             dispatch(AndroidUiAction.OpenSetting("public-profile"))
+            val load = launch { state.loadPublicProfile() }
+            runCurrent()
+            assertEquals(1, reads)
             saved.complete(Unit)
             runCurrent()
+            assertEquals(2, reads)
             assertNull(state.publicProfile)
             assertEquals("", state.channelName)
             assertFalse(state.publicProfileSaved)
 
             // 開き直した画面の読み込みは入る。
-            state.loadPublicProfile()
+            reopened.complete(Unit)
+            load.join()
             assertEquals("Haru", state.channelName)
             assertEquals("Bio", state.channelDescription)
         }
     }
 
-    /** 読み込みを待つ間に書き始めた欄は、届いた値で上書きしない（書いていない欄は読み込んだ値で始める）。 */
-    @Test fun aLateLoadDoesNotOverwriteTypedFields() = runTest {
+    @Test fun aSharedLoadDoesNotOverwriteTypedFieldsWhenOneReaderLeaves() = runTest {
+        var reads = 0
+        val release = CompletableDeferred<Unit>()
         val engine = MockEngine(MockEngineConfig().apply {
             dispatcher = StandardTestDispatcher(testScheduler)
-            addHandler { respond("""{"display_name":"Haru","summary":"Bio"}""", headers = headersOf(HttpHeaders.ContentType, "application/json")) }
+            addHandler {
+                if (it.url.encodedPath != "/api/activitypub/profile") return@addHandler respond("[]")
+                reads++
+                release.await()
+                respond("""{"display_name":"Haru","summary":"Bio"}""", headers = headersOf(HttpHeaders.ContentType, "application/json"))
+            }
         })
         withState(engine) { state ->
             state.dispatch(AndroidUiAction.OpenSetting("public-profile"), AndroidScreen.Settings(emptyList()), null, emptyList(), null, null) {}
+            val old = launch { state.loadPublicProfile() }
+            val active = launch { state.loadPublicProfile() }
+            runCurrent()
+            old.cancel()
             state.dispatch(AndroidUiAction.ChannelNameChanged("Typed"), AndroidScreen.Settings(emptyList()), null, emptyList(), null, null) {}
-            state.loadPublicProfile()
+            release.complete(Unit)
+            active.join()
+            assertEquals(1, reads)
             assertEquals("Typed", state.channelName)
             assertEquals("Bio", state.channelDescription)
             assertNotNull(state.publicProfile)

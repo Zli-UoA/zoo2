@@ -940,8 +940,8 @@ internal fun ConnectedScreens(
         }
     }
     // 再試行も同じ効果の中で読む。編集画面を離れたら取得を取り消し、結果を編集欄に書かない。
-    LaunchedEffect(state.overlay, env.online, state.publicProfileAttempt) {
-        if (state.overlay == "public-profile" && env.online && state.publicProfile == null) state.loadPublicProfile()
+    LaunchedEffect(state.overlay, state.feedScreenRevision, env.online, env.visible, state.publicProfileAttempt) {
+        if (state.overlay == "public-profile" && env.online && env.visible && state.publicProfile == null) state.loadPublicProfile()
     }
     LaunchedEffect(state.overlay, env.online) {
         if (state.overlay == "search-engine" && env.online) session.searchPreferences.ensureLoaded()
