@@ -20,7 +20,6 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlin.math.abs
 import kotlinx.coroutines.*
-
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import zoo.android.phone.MicrophoneIntent
@@ -73,6 +72,7 @@ internal fun MicrophoneTest(colors: AndroidColors, prepare: suspend () -> Unit, 
         onDispose { owner.lifecycle.removeObserver(observer) }
     }
     val state by key(store) { store.state.collectAsState() }
+    val revision = state.revision
     val testing = state.testing
     val failed = state.failed
     val title = if (testing) androidLabel("call.stopMic", "テストを終了") else androidLabel("call.checkMic", "マイクをテスト")
@@ -80,7 +80,7 @@ internal fun MicrophoneTest(colors: AndroidColors, prepare: suspend () -> Unit, 
         else androidLabel("call.micLevel", "マイクの入力レベル")
     Box(Modifier.fillMaxWidth().settingsSegment(colors)) {
         LabeledRow(title, detail, colors, Modifier.heightIn(min = SettingsDesign.rowHeight).clickable(role = Role.Button) {
-            store.dispatch(MicrophoneIntent.Toggle(state.revision))
+            store.dispatch(MicrophoneIntent.Toggle(revision))
         })
         if (testing) LinearProgressIndicator(progress = { state.level }, modifier = Modifier.align(Alignment.BottomCenter))
     }

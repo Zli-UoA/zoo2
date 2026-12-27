@@ -37,6 +37,7 @@ class CallStoreTest {
         store.display(frame)
         runCurrent()
         assertEquals("current", store.state.value.roster?.name)
+        assertEquals(listOf(true, false, true), watches)
         old.complete(Unit)
         runCurrent()
         store.dispatch(stale)
@@ -46,6 +47,7 @@ class CallStoreTest {
         store.send(CallIntent.Float)
         assertEquals(listOf<CallIntent>(CallIntent.Back, CallIntent.Float), actions)
         store.close()
+        assertEquals(listOf(true, false, true, false), watches)
         store.send(CallIntent.End)
         assertEquals(2, actions.size)
     }

@@ -12,10 +12,14 @@ import zoo.phone.PhoneController
 
 internal val phoneDisplayDispatcher = Dispatchers.Default.limitedParallelism(2)
 
+private val ConnectedScreenState.callVisit get() = "${navigation.visitId}:$feedScreenRevision"
+
 private fun PhoneController.frame(
-    navigation: NavigationHistory, overlay: String?, env: Environment, presentation: Int,
+    window: ConnectedScreenState, env: Environment, presentation: Int,
     fullScreenAllowed: Boolean?, pip: Boolean,
 ): CallFrame {
+    val navigation = window.navigation
+    val overlay = window.overlay
     val main = navigation.conversation == null
     val current = call.takeIf { main }
     val audio = if (current?.status == "active" || overlay == "call" || overlay == "call-audio")
@@ -28,7 +32,7 @@ private fun PhoneController.frame(
         CallStatus(roomConnected, micTrackState, heartbeatAgeSeconds, heartbeatFailures, iceServerKinds,
             participants.size, inviteBusy, inviteError)
     }
-    return CallFrame(navigation.visitId, navigation.channelId, overlay, presentation, main && env.visible,
+    return CallFrame(window.callVisit, navigation.channelId, overlay, presentation, main && env.visible,
         env.online, current, main && error, main && roomFull, pip, fullScreenAllowed, audio, video, status)
 }
 
@@ -58,7 +62,7 @@ private class CallActions(
     fun current(frame: CallFrame): Boolean {
         val navigation = window.navigation
         return phone.isOpen && app.scope.isActive && navigation.conversation == null && navigation.visible && app.env.visible &&
-            frame.visit == navigation.visitId && frame.overlay == window.overlay && frame.channel == navigation.channelId &&
+            frame.visit == window.callVisit && frame.overlay == window.overlay && frame.channel == navigation.channelId &&
             frame.presentation == presentation && frame.call?.id == phone.call?.id && frame.call?.status == phone.call?.status
     }
 
@@ -108,7 +112,7 @@ internal fun rememberCallBinding(
     presentation: Int, fullScreenAllowed: Boolean?, openIncoming: (() -> Unit)?,
     openPip: ((String) -> Unit)?, videoView: () -> View?, background: () -> Unit,
 ): CallBinding {
-    val frame = phone.frame(window.navigation, window.overlay, env, presentation, fullScreenAllowed, openPip != null)
+    val frame = phone.frame(window, env, presentation, fullScreenAllowed, openPip != null)
     val scope = rememberCoroutineScope()
     val actions by rememberUpdatedState(CallActions(app, phone, window, presentation, openIncoming, openPip, background))
     val store = remember(window, phone) {

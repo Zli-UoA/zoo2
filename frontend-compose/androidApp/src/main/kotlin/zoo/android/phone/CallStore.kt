@@ -57,6 +57,7 @@ internal data class CallState(
     val roster: CallRoster? = null,
 ) {
     val full: Boolean get() = frame.call != null && (!minimized || frame.call.status == "incoming" || frame.error)
+    val watching get() = diagnostics && frame.visible && full
     val read: CallRead? get() = frame.call?.takeIf { frame.visible && it.kind != "sip" }?.let {
         CallRead(it.id, it.status, it.target, it.kind, it.peerUserId, full)
     }
@@ -69,8 +70,11 @@ internal data class CallState(
         return copy(
             frame = next, revision = if (newTarget) revision + 1 else revision,
             minimized = !changed && minimized,
-            diagnostics = diagnostics && !changed && next.visible,
-            roster = roster.takeUnless { changed || next.call?.peerUserId != frame.call?.peerUserId },
+            diagnostics = diagnostics && !changed,
+            roster = roster.takeUnless {
+                changed || next.call?.peerUserId != frame.call?.peerUserId ||
+                    next.call?.kind == "channel" && next.call.status != frame.call?.status
+            },
         )
     }
 }
@@ -114,7 +118,7 @@ private data class Effect(
 private fun Model.update(state: CallState, action: CallIntent? = null): Transition<Model, Effect> {
     val changed = subscribed != state.read
     val next = Model(state, if (changed) generation + 1 else generation, state.read)
-    val refresh = changed || this.state.diagnostics != state.diagnostics
+    val refresh = changed || this.state.watching != state.watching
     return Transition(next, if (refresh || action != null) Effect(changed, next, action) else null)
 }
 
@@ -148,7 +152,7 @@ private fun reduce(model: Model, event: Event): Transition<Model, Effect> {
             state.full && active && frame.video?.available == true
         CallIntent.ExitFullscreen -> call != null && frame.video?.fullscreen == true
         is CallIntent.Quality -> state.full && frame.video?.available == true && !frame.video.sfu
-        is CallIntent.Invite, is CallIntent.CancelInvite -> state.full && active && call?.kind == "channel" &&
+        is CallIntent.Invite, is CallIntent.CancelInvite -> state.full && active && call.kind == "channel" &&
             frame.online && frame.status?.inviting == false
         is CallIntent.Setting -> !state.full && frame.overlay == "call" &&
             (intent.id != "incoming-screen" || frame.fullScreenAllowed != null)
@@ -174,8 +178,8 @@ internal class CallStore(
                 launch { observe(read).collect { send(Event.Prepared(read, next.generation, it)) } }
             }
         }
-        if (watching != next.state.diagnostics) {
-            watching = next.state.diagnostics
+        if (watching != next.state.watching) {
+            watching = next.state.watching
             watch(watching)
         }
         effect.action?.let { action ->
