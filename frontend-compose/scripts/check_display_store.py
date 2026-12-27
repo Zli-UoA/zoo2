@@ -339,6 +339,43 @@ def reply_lookup_cases(db, path):
     return counts
 
 
+def empty_reply_cases(db, path):
+    source = SOURCE.parents[5] / "build" / "display-reply-empty.sql"
+    setup, empty, _, stale, _ = [
+        section.strip().splitlines()
+        for section in re.split(r"^-- (?:empty|emptied|stale|end)$", source.read_text(), flags=re.M)
+    ]
+    # The preceding fixture uses the same account keys. Keep unrelated history to preserve the skew.
+    for sql in setup:
+        match = re.match(r"INSERT INTO windows VALUES \(('(?:[^']|'')*'),", sql)
+        if match:
+            db.execute("DELETE FROM windows WHERE id=" + match[1])
+    db.execute("DELETE FROM kv_meta")
+    db.execute("INSERT INTO kv_meta VALUES ('bytes',0),('clock',0),('committed_version',0),('login_generation','fixture')")
+    db.execute("INSERT INTO kv_meta SELECT 'reply-history:unrelated:' || id, '1' FROM windows WHERE id GLOB '[0-9]*'")
+    replay(db, setup)
+    db.commit()
+    counts = []
+    for name, statements, max_visits in (
+        ("reply empty", empty, 200),
+        ("reply stale focus", stale, 20),
+    ):
+        for sql in statements:
+            if sql.startswith("SELECT"):
+                plan = db.execute("EXPLAIN QUERY PLAN " + sql).fetchall()
+                assert all("SEARCH" in row[3] for row in plan), plan
+        scans = scan_counts(path, statements)
+        assert scans[1] <= max_visits, (name, scans, max_visits)
+        print(name, "SQL", len(statements), "loops / visits", scans)
+        counts.extend([len(statements), *scans])
+        for concurrency in (1, 8):
+            timing(path, concurrency, statements)
+        if name == "reply empty":
+            replay(db, statements)
+            db.commit()
+    return counts
+
+
 def timing(path, clients, statements=None):
     barrier = threading.Barrier(clients)
     def runner(_):
@@ -388,6 +425,7 @@ if __name__ == "__main__":
             counts += activitypub_cases(db, path)
             counts += migration_cases(db, path)
             counts += reply_lookup_cases(db, path)
+            counts += empty_reply_cases(db, path)
             if previous:
                 assert all(y <= x * 1.1 + 5 for x, y in zip(previous, counts))
             previous = counts
