@@ -1231,13 +1231,21 @@ internal class ConnectedScreenState(
 
     private val startupSendOrder = StartupSendOrder(startupSends)
 
+    private fun startupDestination(send: StartupAction.Send): Row? {
+        if (send.channelId in app.repo.channelsWithoutAccess.value) return null
+        val member = currentJoinedChannels()?.contains(send.channelId) == true
+        return syncedChannelRows.value?.firstOrNull { it.text("id") == send.channelId }
+            ?.takeIf { it.channelPolicy(app.config.userId, app.canAdminister).canPost(member) }
+    }
+
     suspend fun replaySend(send: StartupAction.Send) {
         try {
             // A cached channel can have changed its encryption setting since it was last opened.
             val channel = withTimeoutOrNull(10_000) {
-                val channels = syncedChannelRows.filterNotNull().first()
+                syncedChannelRows.filterNotNull().first()
+                if (currentJoinedChannels() == null) app.repo.members.connectionRows.filterNotNull().first()
                 snapshotFlow { platform.env.online }.first { it }
-                channels.firstOrNull { it.text("id") == send.channelId && !it.present("archive_at") && !it.present("deleted_at") }
+                startupDestination(send)
             }
             if (channel == null) {
                 // 今の一覧で送信先を確認できなかった（DM かもしれない）。戻した本文は、確認できるまで端末に書かない。
@@ -1253,7 +1261,9 @@ internal class ConnectedScreenState(
                 restoreUnsentMessage(send)
                 return
             }
-            sendRestored(send, channel)
+            // 保存の待機中に参加状態や投稿権限が失効することがある。
+            val latest = startupDestination(send)
+            if (latest == null) restoreUnsentMessage(send) else sendRestored(send, latest)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {

@@ -1719,7 +1719,7 @@ class RestoredSendReconnectTest {
         }
         val send = StartupAction.Send("room", "起動中の本文", id = "startup", reusesId = false)
         val synced = kotlinx.coroutines.flow.MutableStateFlow<List<kotlinx.serialization.json.JsonObject>?>(listOf(dm))
-        withState(engine, startupSends = listOf(send), startupDrafts = mapOf("room" to InputState()),
+        withState(engine, joinedNow = { setOf("room") }, startupSends = listOf(send), startupDrafts = mapOf("room" to InputState()),
             confirmed = null, syncedChannels = synced) { platform, state ->
             var flushes = 0
             platform.flushInputHook = { flushes++; false }
@@ -1954,7 +1954,7 @@ class RestoredSendReconnectTest {
         val send = checkNotNull(captureStartupAction(sendTool, 0, "room", "戻す本文", recovered)) as StartupAction.Send
         assertEquals("original", send.id)
         val synced = kotlinx.coroutines.flow.MutableStateFlow<List<kotlinx.serialization.json.JsonObject>?>(listOf(room))
-        withState(engine, startupSends = listOf(send), startupDrafts = mapOf("room" to InputState()),
+        withState(engine, joinedNow = { setOf("room") }, startupSends = listOf(send), startupDrafts = mapOf("room" to InputState()),
             startupRecovered = recovered.values.toMap(), confirmed = null, syncedChannels = synced) { platform, state ->
             state.replaySend(send)
             assertEquals(listOf("original"), sent)
@@ -2145,6 +2145,18 @@ class RestoredSendReconnectTest {
             override suspend fun headers() = headers()
             override suspend fun readEncryptionHistory(key: String): String? = history[key]
             override suspend fun writeEncryptionHistory(key: String, value: String) { history[key] = value }
+        }
+    }
+
+    @Test fun revokedStartupDestinationReturnsTheDraftWithoutSending() = runTest {
+        val sent = mutableListOf<String>()
+        val send = StartupAction.Send("room", "未送信")
+        val synced = kotlinx.coroutines.flow.MutableStateFlow<List<kotlinx.serialization.json.JsonObject>?>(listOf(room))
+        withState(recordingEngine(sent), joinedNow = { emptySet() }, startupSends = listOf(send),
+            confirmed = null, syncedChannels = synced) { _, state ->
+            state.replaySend(send)
+            assertEquals("未送信", state.draftText("room"))
+            assertTrue(sent.isEmpty())
         }
     }
 
