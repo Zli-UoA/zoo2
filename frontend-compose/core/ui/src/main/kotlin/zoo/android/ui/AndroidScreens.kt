@@ -2521,7 +2521,10 @@ fun ColumnScope.TimelineWithInput(
         }
         if (hideComposer) Spacer(Modifier.height(0.dp))
         else ConversationInput(input, colors, { dispatch(AndroidUiAction.TextChanged(it)) },
-                { dispatch(AndroidUiAction.UseInputTool(it)) },
+                { tool ->
+                    if (posts && tool == InputTool.Photos) dispatch(AndroidUiAction.SystemPhotos)
+                    else dispatch(AndroidUiAction.UseInputTool(tool))
+                },
                 onSelection = { dispatch(AndroidUiAction.SelectInput(it)) },
                 onRetryFile = { dispatch(AndroidUiAction.RetryFile(it)) },
                 onRemoveFile = { dispatch(AndroidUiAction.RemoveFile(it)) },

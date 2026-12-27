@@ -94,6 +94,49 @@ class ActivityPubComposerSampleTest {
     }
 
     @Test
+    @Config(qualifiers = "ja-rJP-w320dp-h700dp-xhdpi")
+    fun postAndReplyOfferTheSameToolsWhenAttachmentHandlingIsAvailable() {
+        val root = TimelineItem("one", "はる", "展示の準備", "10:00")
+        val input = InputState("あした", postAttachmentsAvailable = true)
+        val actions = mutableListOf<AndroidUiAction>()
+        var reply by mutableStateOf(false)
+        var dark by mutableStateOf(false)
+        ui.setContent {
+            val page = if (reply) AndroidScreen.Post(root, emptyList(), input)
+                else AndroidScreen.NewPost(input, emptyList(), false, visibility = "public")
+            AndroidScreens(page, dark, true, language = "ja", dispatch = { actions += it }) { _, _ -> }
+        }
+        for (isReply in listOf(false, true)) {
+            ui.runOnIdle { reply = isReply }
+            val tools = hasAnyAncestor(hasTestTag("post-tools"))
+            val buttons = listOf("ファイルを添付", "写真を選択", "書式設定を表示する", "絵文字").map {
+                ui.onNode(tools and hasContentDescription(it)).assertIsDisplayed()
+                    .assertTouchWidthIsEqualTo(48.dp).assertTouchHeightIsEqualTo(48.dp)
+            }
+            buttons.zipWithNext().forEach { (left, right) ->
+                check(left.fetchSemanticsNode().touchBoundsInRoot.right <= right.fetchSemanticsNode().touchBoundsInRoot.left)
+            }
+            val kind = if (isReply) "reply" else "post"
+            for ((night, theme) in listOf(false to "light", true to "dark")) {
+                ui.runOnIdle { dark = night }
+                capture("activitypub-tools-$kind-$theme")
+            }
+            ui.runOnIdle { actions.clear() }
+            buttons[0].performClick()
+            buttons[1].performClick()
+            buttons[2].performClick()
+            ui.onNodeWithTag("format-toolbar").assertIsDisplayed()
+            ui.onNodeWithTag("format-close").performClick()
+            buttons[3].performClick()
+            ui.runOnIdle {
+                assertEquals(listOf(AndroidUiAction.UseInputTool(InputTool.Attach), AndroidUiAction.SystemPhotos,
+                    AndroidUiAction.UseInputTool(InputTool.Emoji)),
+                    actions.filter { it is AndroidUiAction.UseInputTool || it == AndroidUiAction.SystemPhotos })
+            }
+        }
+    }
+
+    @Test
     fun lightComposer() {
         captureComposer(dark = false, suffix = "light", menuCapture = true)
     }

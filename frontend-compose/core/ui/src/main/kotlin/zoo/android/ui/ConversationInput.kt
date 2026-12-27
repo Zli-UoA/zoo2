@@ -19,6 +19,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontFamily
@@ -99,6 +100,8 @@ data class InputState(val text: String = "", val expanded: Boolean = false, val 
     val characterLimit: Int = 40_000,
     val translation: DraftTranslation? = null,
     val draftKey: String? = translation?.key,
+    /** 投稿の下書きごとに端末ファイルと写真を受け取れる場合だけ有効にする。 */
+    val postAttachmentsAvailable: Boolean = false,
 ) : TimelineInput {
     override fun current() = this
 }
@@ -414,10 +417,15 @@ fun ConversationInput(
                                 Modifier.fillMaxWidth().padding(horizontal = AndroidControlSize.inputEdgeInset),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                if (toolbarVisible) {
-                                    // 操作行をその場で書式行に切り替える。フォーカスと選択範囲、IME 変換は入力欄に残す。
+                                if (conversationStyle && !state.live) {
+                                    val attachments = channelComposer || state.postAttachmentsAvailable
+                                    Box(Modifier.weight(1f)) {
+                                        ComposerToolGroup(colors, value, change, toolbarVisible, setToolbarOpen,
+                                            focusRequester, onTool, files = attachments, photos = attachments, channel = channelComposer)
+                                    }
+                                } else if (toolbarVisible) {
                                     ComposerButton(UiIcon.Close, androidLabel("composer.hideFormatting", "書式設定を閉じる"),
-                                        colors, Modifier.testTag("format-close"), active = true, channel = conversationStyle) {
+                                        colors, Modifier.testTag("format-close"), active = true, channel = false) {
                                         setToolbarOpen(false)
                                         focusRequester.requestFocus()
                                     }
@@ -427,32 +435,18 @@ fun ConversationInput(
                                         focusRequester.requestFocus()
                                     }
                                 } else {
-                                    // 横幅が足りない場合も送信は右端に残す。
                                     Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()),
                                         verticalAlignment = Alignment.CenterVertically) {
                                         if (!state.live) {
-                                            if (channelComposer) {
-                                                ComposerButton(UiIcon.Add, androidLabel("attachments.add", "ファイルを添付"), colors) {
-                                                    onTool(InputTool.Attach)
-                                                }
-                                                ComposerButton(UiIcon.Photo, androidLabel("android.post.selectPhotos", "写真を選択"), colors) {
-                                                    onTool(InputTool.Photos)
-                                                }
-                                            } else if (!postReply) {
-                                                UiIconButton(UiIcon.Attach, androidLabel("android.composer.attach", "添付"), colors.inputText,
-                                                    { onTool(InputTool.Attach) })
-                                            }
+                                            UiIconButton(UiIcon.Attach, androidLabel("android.composer.attach", "添付"), colors.inputText,
+                                                { onTool(InputTool.Attach) })
                                             ComposerButton(UiIcon.Format, androidLabel("composer.showFormatting", "書式設定を表示する"),
-                                                colors, Modifier.testTag("format-toggle"), channel = conversationStyle) {
+                                                colors, Modifier.testTag("format-toggle"), channel = false) {
                                                 setToolbarOpen(true)
                                                 focusRequester.requestFocus()
                                             }
                                             ComposerButton(UiIcon.Emoji, androidLabel("reactions.tabEmoji", "絵文字"), colors,
-                                                enabled = conversationStyle || value.composition == null, channel = conversationStyle) {
-                                                // 変換中の本文と選択位置を保ち、絵文字を挿入する前に IME の変換区間だけを確定する。
-                                                if (value.composition != null) change(value.copy(composition = null))
-                                                onTool(InputTool.Emoji)
-                                            }
+                                                enabled = value.composition == null, channel = false) { onTool(InputTool.Emoji) }
                                         }
                                         translation?.let { draft ->
                                             DraftTranslationButtons(controls, draft, value.text,
@@ -516,6 +510,63 @@ fun ConversationInput(
     }
 }
 
+/** 投稿作成・返信・会話の同じ操作を同じ順で並べる。選択と IME 変換は本文の所有者に戻す。 */
+@Composable
+internal fun ComposerToolGroup(
+    colors: AndroidColors,
+    value: TextFieldValue,
+    change: (TextFieldValue) -> Unit,
+    formatting: Boolean,
+    setFormatting: (Boolean) -> Unit,
+    focus: FocusRequester,
+    onTool: (InputTool) -> Unit,
+    files: Boolean,
+    photos: Boolean,
+    modifier: Modifier = Modifier,
+    channel: Boolean = false,
+    newPost: Boolean = false,
+) {
+    val background = if (newPost) colors.inputSurface else colors.settingsIconSurface
+    Box(modifier.testTag("post-tools")) {
+        if (!channel) {
+            Spacer(Modifier.matchParentSize().padding(vertical = CompactTextActionDesign.surfaceInset)
+                .testTag("post-tools-surface").background(background, CircleShape))
+        }
+        Row(
+            Modifier.heightIn(min = AndroidControlSize.target)
+                .then(if (formatting) Modifier.fillMaxWidth() else Modifier.horizontalScroll(rememberScrollState())),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (formatting) {
+                ComposerButton(UiIcon.Close, androidLabel("composer.hideFormatting", "書式設定を閉じる"),
+                    colors, Modifier.testTag("format-close"), active = true, channel = channel) {
+                    setFormatting(false)
+                    focus.requestFocus()
+                }
+                ComposerFormatRow(colors, enabled = value.composition == null, Modifier.weight(1f), standardButtons = true) { format ->
+                    val edit = applyComposerFormat(value.text, value.selection, format)
+                    change(TextFieldValue(edit.text, edit.selection))
+                    focus.requestFocus()
+                }
+            } else {
+                if (files) ComposerButton(UiIcon.Add, androidLabel("attachments.add", "ファイルを添付"), colors,
+                    channel = channel) { onTool(InputTool.Attach) }
+                if (photos) ComposerButton(UiIcon.Photo, androidLabel("android.post.selectPhotos", "写真を選択"), colors,
+                    channel = channel) { onTool(InputTool.Photos) }
+                ComposerButton(UiIcon.Format, androidLabel("composer.showFormatting", "書式設定を表示する"),
+                    colors, Modifier.testTag("format-toggle"), channel = channel) {
+                    setFormatting(true)
+                    focus.requestFocus()
+                }
+                ComposerButton(UiIcon.Emoji, androidLabel("reactions.tabEmoji", "絵文字"), colors, channel = channel) {
+                    if (value.composition != null) change(value.copy(composition = null))
+                    onTool(InputTool.Emoji)
+                }
+            }
+        }
+    }
+}
+
 private fun Modifier.composerAction(label: String) =
     size(AndroidControlSize.target).semantics { contentDescription = label }
         .wrapContentSize().size(ChannelConversationDesign.toolDiameter)
@@ -526,8 +577,8 @@ private fun ComposerButton(
     enabled: Boolean = true, active: Boolean = false, channel: Boolean = true, onClick: () -> Unit,
 ) {
     if (!channel) {
-        UiIconButton(icon, label, colors.inputText, onClick, enabled = enabled, modifier = modifier,
-            fill = if (active) colors.suggestionSelected else Color.Transparent)
+        MaterialIconAction(icon, label, colors.inputText, onClick, enabled = enabled,
+            iconSize = AndroidControlSize.compactIcon, modifier = modifier)
         return
     }
     val palette = MaterialTheme.colorScheme

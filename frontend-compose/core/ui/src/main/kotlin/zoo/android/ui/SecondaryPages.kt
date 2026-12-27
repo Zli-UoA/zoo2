@@ -10,7 +10,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.rememberScrollState
@@ -332,7 +331,8 @@ internal fun NewPostPage(
                 (textMeasurer.measure(channelValue, labelStyle, maxLines = 1).size.width +
                     textMeasurer.measure(postLabel, labelStyle, maxLines = 1).size.width).toDp()
             }
-            val controlWidth = AndroidControlSize.target * 3 + design.actionGap * 3 +
+            val toolCount = if (input.postAttachmentsAvailable) 4 else 3
+            val controlWidth = AndroidControlSize.target * toolCount + design.actionGap * 3 +
                 CompactTextActionDesign.horizontalInset * 4 + AndroidControlSize.inlineIcon * 2 +
                 AndroidControlSize.icon + AndroidControlSize.postToolbarCountGap * 2
             val inline = showChannel && !formatting && textWidth + controlWidth <= maxWidth - design.inset * 2
@@ -350,37 +350,23 @@ internal fun NewPostPage(
                     horizontalArrangement = Arrangement.spacedBy(design.actionGap),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Box((if (formatting) Modifier.weight(1f) else Modifier).fillMaxHeight().testTag("post-tools")) {
-                        Box(Modifier.matchParentSize().padding(vertical = CompactTextActionDesign.surfaceInset)
-                            .testTag("post-tools-surface")) {
-                            Surface(Modifier.fillMaxSize(), shape = CircleShape, color = colors.inputSurface) {}
-                        }
-                        Row(Modifier.fillMaxHeight(), verticalAlignment = Alignment.CenterVertically) {
-                            if (formatting) {
-                                MaterialIconAction(UiIcon.Close, androidLabel("composer.hideFormatting", "書式設定を閉じる"), colors.inputText,
-                                    { formatting = false; focusRequester.requestFocus() },
-                                    modifier = Modifier.testTag("format-close").drawBehind {
-                                        drawCircle(colors.suggestionSelected,
-                                            radius = size.minDimension / 2 - CompactTextActionDesign.surfaceInset.toPx())
-                                    })
-                                ComposerFormatRow(colors, enabled = value.composition == null, Modifier.weight(1f), standardButtons = true) { format ->
-                                    val edit = applyComposerFormat(value.text, value.selection, format)
-                                    change(TextFieldValue(edit.text, edit.selection))
-                                    focusRequester.requestFocus()
+                    Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.CenterStart) {
+                        ComposerToolGroup(
+                            colors, value, change, formatting, { formatting = it }, focusRequester,
+                            onTool = { tool ->
+                                // 新規投稿の写真は既存の「最近の写真」とシステム選択を維持する。
+                                val action = when {
+                                    tool != InputTool.Photos -> AndroidUiAction.UseInputTool(tool)
+                                    input.postAttachmentsAvailable -> AndroidUiAction.SystemPhotos
+                                    else -> AndroidUiAction.UseInputTool(InputTool.Attach)
                                 }
-                            } else {
-                                MaterialIconAction(UiIcon.Attach, androidLabel("android.post.photo", "写真"), colors.inputText,
-                                    { dispatch(AndroidUiAction.UseInputTool(InputTool.Attach)) }, iconSize = AndroidControlSize.postToolbarIcon)
-                                MaterialIconAction(UiIcon.Format, androidLabel("composer.showFormatting", "書式設定を表示する"), colors.inputText,
-                                    { formatting = true; focusRequester.requestFocus() },
-                                    iconSize = AndroidControlSize.postToolbarIcon, modifier = Modifier.testTag("format-toggle"))
-                                MaterialIconAction(UiIcon.Emoji, androidLabel("reactions.tabEmoji", "絵文字"), colors.inputText,
-                                    { dispatch(AndroidUiAction.UseInputTool(InputTool.Emoji)) }, iconSize = AndroidControlSize.postToolbarIcon)
-                            }
-                        }
+                                dispatch(action)
+                            },
+                            files = input.postAttachmentsAvailable, photos = true,
+                            modifier = Modifier.fillMaxHeight(), newPost = true,
+                        )
                     }
                     if (inline) channelSelector()
-                    if (!formatting) Spacer(Modifier.weight(1f))
                     val enabled = input.canSend && input.text.codePointCount(0, input.text.length) <= 1000 &&
                         (input.text.isNotBlank() || screen.attached.isNotEmpty())
                     Button(
