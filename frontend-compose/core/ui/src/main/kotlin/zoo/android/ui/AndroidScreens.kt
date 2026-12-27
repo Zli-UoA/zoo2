@@ -2638,8 +2638,10 @@ fun ColumnScope.TimelineWithInput(
                     ChannelLoadingIndicator(colors, loadingDetail)
                 }
             } else if (maxHeight > 0.dp && entries.isNotEmpty()) {
+                // 既読位置を待つ間も、保存済みの末尾を追っていればカードの伸縮に合わせる。
+                // 未読への移動が決まったときは、その配置を優先する。
                 val follow = active && allowThreads && followEnd && liveWindow && !focusPending &&
-                    !restorePending && !seekUnread && !unreadPositionPending
+                    !restorePending && !seekUnread && !shouldPositionUnread
                 CompositionLocalProvider(LocalFollowingEnd provides endIndex.takeIf { follow }) {
                     Timeline(entries, colors, Modifier.fillMaxSize().testTag("conversation-timeline")
                         .then(if (threadParentId != null) Modifier.nestedScroll(viewportScroll) else Modifier)

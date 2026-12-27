@@ -247,9 +247,14 @@ class ScreenTransitionTest {
             }
             TimelineItem("message-$index", "Alice", "Message $index", "12:00", link = link)
         }
-        val conversation = AndroidScreen.Conversation("team", "Team", "", entries, InputState())
+        val conversation = AndroidScreen.Conversation(
+            "team", "Team", "", entries, InputState(),
+            initialViewport = zoo.ConversationViewport(null, 0, true),
+        )
         val thread = AndroidScreen.Thread("Team", entries.last().copy(link = null), emptyList(), InputState())
-        var screen by mutableStateOf<AndroidScreen>(conversation)
+        var screen by mutableStateOf<AndroidScreen>(
+            conversation.copy(unreadPositionPending = true, showPendingHistory = true),
+        )
         val loading = CopyOnWriteArraySet<String>()
         val seen = CopyOnWriteArraySet<String>()
         val load: suspend (String) -> Unit = { url ->
@@ -282,6 +287,15 @@ class ScreenTransitionTest {
             }
             ui.mainClock.advanceTimeByFrame()
             ui.onNodeWithText("Saved card").assertIsDisplayed()
+            assertEquals(latest, top("Message 35"))
+            ui.runOnIdle {
+                androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot {
+                    screen = conversation
+                    previews[visibleUrl] = zoo.PreviewData("Updated card", "", "", "", "Example")
+                }
+            }
+            ui.mainClock.advanceTimeByFrame()
+            ui.onNodeWithText("Updated card").assertIsDisplayed()
             assertEquals(latest, top("Message 35"))
         } finally {
             ui.mainClock.autoAdvance = true
