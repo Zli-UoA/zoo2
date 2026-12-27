@@ -434,10 +434,15 @@ internal fun ConnectedScreens(
             val names = TimelineMediaKind.entries.associateWith { kind ->
                 translatedTimelineMediaName(kind) { session.t(it) }
             }
-            val mapper = TimelineEntryMapper(session.config.apiBaseUrl, session.config.userId,
-                androidTimestampFormatter("HH:mm", env.locale), androidTimestampFormatter("yyyy/MM/dd", env.locale),
-                state.workspaceEmojiIndex, mediaName = names::getValue)
-            ConversationRowMapper(mapper, usersById, canPost, session.t("sync.user"))
+            val base = session.config.apiBaseUrl
+            val user = session.config.userId
+            val locale = env.locale
+            val emoji = state.workspaceEmojiIndex
+            val day = androidTimestampFormatter("yyyy/MM/dd", locale)
+            ConversationRowMapper(usersById, canPost, session.t("sync.user")) { parse ->
+                TimelineEntryMapper(base, user,
+                    androidTimestampFormatter("HH:mm", locale, parse), day, emoji, mediaName = names::getValue)
+            }
         }
     }
     val mainRestore = conversationRestore(platform, messageTable, channelId, ConversationSlot.Main, env.visible,
@@ -698,19 +703,20 @@ internal fun ConnectedScreens(
     ObserveAdminRole(session, state, route, env)
     val emptyGeneration = remember { MutableStateFlow(0) }
     val generation by (messageTable?.pageGeneration ?: emptyGeneration).collectChannelState()
+    val restoredTimes = mainRestore?.prepared?.timestamps.orEmpty()
     val firstUnreadInWindow = remember(ordered, mainOldest, visitRead, session.config.userId) {
         firstUnreadRow(
             ordered.asSequence().filter {
                 it.text("parent_id").isEmpty() &&
                     (mainOldest == null || pageCovers(mainOldest, it.text("created_at"), it.text("id")))
             },
-            visitRead, session.config.userId,
+            visitRead, session.config.userId, restoredTimes,
         )
     }
     val latestOtherTimestamp = remember(ordered, session.config.userId) {
         ordered.asSequence()
             .filter { it.text("parent_id").isEmpty() && it.text("user_id") != session.config.userId }
-            .mapNotNull { timestampMillis(it.text("created_at")) }
+            .mapNotNull { restoredTimes.millis(it.text("created_at")) }
             .maxOrNull()
     }
     val visitHistoryPosition = visitRead?.let { it.copy(hasUnread = it.hasUnread || firstUnreadInWindow != null) }
@@ -791,7 +797,7 @@ internal fun ConnectedScreens(
     // 返信の読み込み中は親が1件だけの範囲が届く。戻る先が必要になるまで親の全範囲を
     // その1件で置き換えず、直前に表示した区切りを戻る操作のプレビューにも使う。
     val conversationMessages by remember(conversationWithOutgoing, unreadId, dividers) {
-        lazy(LazyThreadSafetyMode.NONE) { dividers.applyTo(conversationWithOutgoing, unreadId) }
+        lazy(LazyThreadSafetyMode.NONE) { dividers.applyTo(conversationWithOutgoing, unreadId, restoredTimes) }
     }
     val focusRow = focusMessage?.let { id -> rows.firstOrNull { it.text("id") == id } ?: rowsById[id] }
     val focusParent = focusRow?.text("parent_id")

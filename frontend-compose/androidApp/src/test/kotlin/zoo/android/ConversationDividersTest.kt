@@ -23,12 +23,28 @@ class ConversationDividersTest {
     }
 
     @Test
-    fun theNewReadBoundaryFindsTheFirstUnreadRow() {
-        val position = ChannelReadPosition(checkNotNull(timestampMillis("2026-11-01T15:00:00Z")), true)
-        assertEquals("unread", firstUnreadRow(sequenceOf(
-            zoo.obj("id" to "read", "user_id" to "peer", "created_at" to "2026-11-01T15:00:00Z"),
-            zoo.obj("id" to "unread", "user_id" to "peer", "created_at" to "2026-11-01T15:01:00Z"),
-        ), position, "me"))
+    fun theNewReadBoundaryFindsTheFirstUnreadRowEvenWhenTheSavedTimestampWasCorrected() {
+        val readTime = "2026-11-01T23:59:00+09:00"
+        val position = ChannelReadPosition(checkNotNull(timestampMillis(readTime)), true)
+        fun row(id: String, time: String) = zoo.obj("id" to id, "user_id" to "peer", "created_at" to time)
+        val read = row("read", readTime)
+        val old = row("unread", readTime)
+        val source = ConversationRowMapper(emptyMap(), true, "不明") { parse ->
+            TimelineEntryMapper("https://zoo.example", "me", androidTimestampFormatter("HH:mm", "ja", parse),
+                { "" }, mediaName = { "画像" })
+        }
+        val saved = source.prepare(listOf(read, old))
+        val corrected = "2026-11-02T00:00:00+09:00"
+        val unread = firstUnreadRow(sequenceOf(read, row("unread", corrected)), position, "me", saved.timestamps)
+        assertEquals("unread", unread)
+
+        val cache = ConversationDividers(ZoneId.of("Asia/Tokyo"), { it.take(10) }, "新着")
+        val entries = listOf(read, old).map { checkNotNull(saved.find(source, it)) }
+        cache.applyTo(entries, null, saved.timestamps)
+        val updated = cache.applyTo(listOf(entries.first(), entries.last().copy(createdAt = corrected)),
+            unread, saved.timestamps)
+        assertEquals("2026-11-02", updated.last().dateDivider)
+        assertEquals("新着", updated.last().unreadDivider)
     }
 
     @Test

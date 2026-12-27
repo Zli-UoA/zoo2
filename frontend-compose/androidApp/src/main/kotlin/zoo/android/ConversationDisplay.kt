@@ -15,7 +15,9 @@ import zoo.android.ui.TimelineItem
 
 /** 同じ表示条件の復元結果を使う。リアクションだけが変わった行は差分を反映する。 */
 internal class PreparedConversation(
-    private val mapper: ConversationRowMapper,
+    private val source: ConversationRowMapper,
+    private val mapper: TimelineEntryMapper,
+    val timestamps: Map<String, Long>,
     private val entries: Map<String, Pair<Row, TimelineItem>>,
 ) {
     // 端末にあるカードの読み出しだけを初回の行配置と並行させる。通信は表示範囲が決まってから。
@@ -37,7 +39,7 @@ internal class PreparedConversation(
     }
 
     fun find(current: ConversationRowMapper?, row: Row): TimelineItem? {
-        if (current !== mapper) return null
+        if (current !== source) return null
         val saved = entries[row.text("id")] ?: return null
         if (saved.first == row) return saved.second
         // 保存済みの本文を表示中に、同期でリアクションだけが更新された場合。
@@ -45,29 +47,36 @@ internal class PreparedConversation(
         val after = row["display_data"] as? Row ?: return null
         if (before["reactions"] == after["reactions"] || before - "reactions" != after - "reactions" ||
             saved.first - "display_data" != row - "display_data") return null
-        return mapper.updateReactions(saved.second, row)
+        return mapper.updateReactions(saved.second, displayReactions(row), source.users)
     }
 }
 
 /** セッションや操作状態を参照せず、SQLite の復号済み JSON から通常のメッセージだけを変換する。 */
 internal class ConversationRowMapper(
-    private val mapper: TimelineEntryMapper,
-    private val users: Map<String, Row>,
+    val users: Map<String, Row>,
     private val writable: Boolean,
     private val unknownAuthor: String,
+    private val createMapper: (parse: (String) -> Long?) -> TimelineEntryMapper,
 ) {
-    fun updateReactions(item: TimelineItem, row: Row) = mapper.updateReactions(item, displayReactions(row), users)
-
-    fun prepare(rows: List<Row>): PreparedConversation = PreparedConversation(this, buildMap {
-        for (row in rows) {
-            // 暗号文と投稿は現在の鍵、別画面での操作などが必要。
-            if (row.present("ciphertext") || row.present("epoch") || row.present("deleted_at") ||
-                row.present("visibility") || row.nested("post").isNotEmpty()) continue
-            val item = mapper.entry(row, users, displayAttachments(row), displayReactions(row), writable,
-                unknownAuthor = unknownAuthor)
-            put(item.id, row to item)
+    fun prepare(rows: List<Row>): PreparedConversation {
+        // 表示時刻に使ったミリ秒をこの保存範囲の既読判定と日付区切りでも使う。
+        // 同じIDでも日時が訂正されるため、キーは変換前の日時そのものにする。
+        val timestamps = HashMap<String, Long>(rows.size)
+        val mapper = createMapper { raw ->
+            timestamps[raw] ?: timestampMillis(raw)?.also { timestamps[raw] = it }
         }
-    })
+        val entries = buildMap {
+            for (row in rows) {
+                // 暗号文と投稿は現在の鍵、別画面での操作などが必要。
+                if (row.present("ciphertext") || row.present("epoch") || row.present("deleted_at") ||
+                    row.present("visibility") || row.nested("post").isNotEmpty()) continue
+                val item = mapper.entry(row, users, displayAttachments(row), displayReactions(row), writable,
+                    unknownAuthor = unknownAuthor)
+                put(item.id, row to item)
+            }
+        }
+        return PreparedConversation(this, mapper, timestamps, entries)
+    }
 }
 
 internal data class ConversationRestore(

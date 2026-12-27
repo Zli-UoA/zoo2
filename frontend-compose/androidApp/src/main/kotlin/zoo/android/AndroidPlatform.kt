@@ -58,10 +58,12 @@ internal fun androidFormatTimestamp(timestamp: String, pattern: String, locale: 
         timestamp
     }
 
-internal fun androidTimestampFormatter(pattern: String, locale: String): (String) -> String {
+internal fun androidTimestampFormatter(
+    pattern: String, locale: String, parse: (String) -> Long? = ::timestampMillis,
+): (String) -> String {
     val formatter = androidDateTimeFormatter(pattern, locale)
     return { timestamp ->
-        timestampMillis(timestamp)?.let { formatter.format(Instant.ofEpochMilli(it)) } ?: timestamp
+        parse(timestamp)?.let { formatter.format(Instant.ofEpochMilli(it)) } ?: timestamp
     }
 }
 

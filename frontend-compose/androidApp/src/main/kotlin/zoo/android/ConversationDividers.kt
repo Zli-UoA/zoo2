@@ -13,6 +13,9 @@ import zoo.timestampMillis
 // Same adjacent-message gap as the Web channel feed.
 private const val MESSAGE_GROUP_GAP_MS = 5 * 60 * 1000L
 
+internal fun Map<String, Long>.millis(timestamp: String): Long? =
+    get(timestamp) ?: timestampMillis(timestamp)
+
 /** Preserve message keys and scroll indexes when a divider appears or older history is prepended. */
 internal fun withConversationDividers(
     entries: List<TimelineItem>,
@@ -34,8 +37,7 @@ internal class ConversationDividers(
     private val dateLabel: (String) -> String,
     private val unreadLabel: String,
 ) {
-    private class Stamp(val timestamp: String, zone: ZoneId) {
-        val time = timestampMillis(timestamp)
+    private class Stamp(val timestamp: String, zone: ZoneId, val time: Long?) {
         val day = time?.let { Instant.ofEpochMilli(it).atZone(zone).toLocalDate() }
     }
 
@@ -48,11 +50,13 @@ internal class ConversationDividers(
 
     private var previous = emptyMap<String, Boundary>()
 
-    fun applyTo(entries: List<TimelineItem>, unreadId: String?): List<TimelineItem> {
+    fun applyTo(
+        entries: List<TimelineItem>, unreadId: String?, restoredTimes: Map<String, Long> = emptyMap(),
+    ): List<TimelineItem> {
         val next = HashMap<String, Boundary>(entries.size)
         var before: Boundary? = null
         val result = entries.map { entry ->
-            val boundary = boundary(entry, before, entry.id == unreadId)
+            val boundary = boundary(entry, before, entry.id == unreadId, restoredTimes)
             next[entry.entryKey] = boundary
             before = boundary
             val unread = unreadLabel.takeIf { boundary.unread }
@@ -65,7 +69,9 @@ internal class ConversationDividers(
         return result
     }
 
-    private fun boundary(entry: TimelineItem, before: Boundary?, unread: Boolean): Boundary {
+    private fun boundary(
+        entry: TimelineItem, before: Boundary?, unread: Boolean, restoredTimes: Map<String, Long>,
+    ): Boundary {
         val timestamp = entry.createdAt
         val old = previous[entry.entryKey]
         val separated = entry.divider != null
@@ -74,7 +80,8 @@ internal class ConversationDividers(
             old.separated == separated && old.unread == unread &&
             old.previousTimestamp == prior?.timestamp && old.previousAuthor == before?.author) return old
 
-        val stamp = old?.stamp?.takeIf { it.timestamp == timestamp } ?: Stamp(timestamp, zone)
+        val stamp = old?.stamp?.takeIf { it.timestamp == timestamp }
+            ?: Stamp(timestamp, zone, restoredTimes.millis(timestamp))
         val sameDay = if (stamp.day != null) stamp.day == prior?.day
             else timestamp.isNotBlank() && timestamp == prior?.timestamp
         val gap = stamp.time?.let { current -> prior?.time?.let { current - it } }
@@ -85,11 +92,13 @@ internal class ConversationDividers(
     }
 }
 
-internal fun firstUnreadRow(rows: Sequence<Row>, position: ChannelReadPosition?, userId: String): String? {
+internal fun firstUnreadRow(
+    rows: Sequence<Row>, position: ChannelReadPosition?, userId: String, restoredTimes: Map<String, Long> = emptyMap(),
+): String? {
     if (position == null) return null
     return rows.firstOrNull {
         it.text("user_id") != userId &&
-            (timestampMillis(it.text("created_at")) ?: Long.MIN_VALUE) > position.timestamp
+            (restoredTimes.millis(it.text("created_at")) ?: Long.MIN_VALUE) > position.timestamp
     }?.text("id")
 }
 

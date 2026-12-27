@@ -21,7 +21,7 @@ class MessageDisplayDataTest {
         val row = obj("id" to "m", "content" to "地図 https://example.org/map", "display_data" to data)
         val mapper = TimelineEntryMapper("https://zoo.example", "me", { "12:00" }, { "2026/04/10" },
             mediaName = { "画像" })
-        fun conditions(writable: Boolean) = ConversationRowMapper(mapper, emptyMap(), writable, "不明")
+        fun conditions(writable: Boolean) = ConversationRowMapper(emptyMap(), writable, "不明") { mapper }
         val active = conditions(true)
         val prepared = active.prepare(listOf(row))
         val restored = assertNotNull(prepared.find(active, row))
@@ -54,7 +54,7 @@ class MessageDisplayDataTest {
             obj("id" to "$id", "content" to "地図 https://example.org/$id",
                 "ciphertext" to "opaque".takeIf { id == 7 }, "deleted_at" to "removed".takeIf { id == 8 })
         }
-        val prepared = ConversationRowMapper(mapper, emptyMap(), true, "不明").prepare(rows)
+        val prepared = ConversationRowMapper(emptyMap(), true, "不明") { mapper }.prepare(rows)
         fun urls(vararg ids: Int) = ids.map { "https://example.org/$it" }
         assertEquals(urls(5, 6, 9, 10, 11, 12), prepared.initialLinks(rows, ConversationSlot.Main, null))
         assertEquals(urls(1, 2, 3, 4, 5, 6), prepared.initialLinks(rows, ConversationSlot.Replies("root"), null))
