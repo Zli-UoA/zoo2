@@ -168,9 +168,9 @@ def conversation_cases(db, path):
     source = SOURCE.parents[5] / "build" / "display-conversation.sql"
     if not source.exists():
         raise SystemExit("Run :androidApp:testDebugUnitTest --tests '*DisplayDatabaseTest' --rerun first")
-    setup, save, read, position, missing, main_setup, main_rollover, _ = [
+    setup, save, read, position, missing, main_setup, main_rollover, return_live, delete_setup, delete_message, _ = [
         section.strip().splitlines()
-        for section in re.split(r"^-- (?:save|read|position|missing|main-setup|main-rollover|end)$", source.read_text(), flags=re.M)
+        for section in re.split(r"^-- (?:save|read|position|missing|main-setup|main-rollover|return-to-live|remove-other-message|delete-message|end)$", source.read_text(), flags=re.M)
     ]
     db.execute("UPDATE kv_meta SET value=0 WHERE key='bytes'")
     replay(db, setup)
@@ -182,6 +182,8 @@ def conversation_cases(db, path):
         ("viewport update", position, 12),
         ("missing conversation", missing, 8),
         ("main rollover", main_rollover, 100),
+        ("return to live", return_live, 100),
+        ("delete message", delete_message, 100),
     ):
         if name == "main rollover":
             replay(db, main_setup)
@@ -204,8 +206,10 @@ def conversation_cases(db, path):
         counts.extend([len(statements), len(ticks), *scans])
         for concurrency in (1, 8):
             timing(path, concurrency, statements)
-        if name == "conversation save":
+        if name in ("conversation save", "main rollover", "return to live"):
             replay(db, statements)
+            if name == "return to live":
+                replay(db, delete_setup)
             db.commit()
     return counts
 

@@ -444,8 +444,10 @@ internal class DisplayCache(context: Context, private val account: ShareAccount)
         runCatching { db.transaction { pin(key, visible) } }
     }
 
-    private fun DisplayDatabase.Tx.removeMessageWindows(ids: Set<String>) {
-        ids.flatMapTo(mutableSetOf(), ::referringTo).forEach(::delete)
+    private fun DisplayDatabase.Tx.removeMessageWindows(ids: Set<String>, replacing: String? = null) {
+        val windows = ids.flatMapTo(mutableSetOf(), ::referringTo)
+        if (replacing != null) windows.remove(replacing)
+        windows.forEach(::delete)
     }
 
     fun discardMessage(channel: String, id: String, expected: Long) {
@@ -456,12 +458,17 @@ internal class DisplayCache(context: Context, private val account: ShareAccount)
         }
     }
 
-    private fun DisplayDatabase.Tx.saveLatestMain(channel: String, latest: DisplayWindow, raw: String) {
+    private fun DisplayDatabase.Tx.saveLatestMain(
+        channel: String, latest: DisplayWindow, raw: String, deleted: Set<String>,
+    ) {
         val (rows, page) = decodeCachedMessagePage(raw)
         val present = rows.filterNot { it.present("deleted_at") }.mapTo(mutableSetOf()) { it.text("id") }
         fun covers(row: Row): Boolean = page != null &&
             (!page.hasOlder || pageCovers(page.oldest, row.text("created_at"), row.text("id")))
-        fun removed(rows: List<Row>) = rows.any { it.text("id") !in present && covers(it) }
+        fun removed(rows: List<Row>) = rows.any {
+            val id = it.text("id")
+            id in deleted || id !in present && covers(it)
+        }
 
         val resume = ConversationSlot.Resume(null)
         val resumeKey = conversationKey(channel, resume)
@@ -514,13 +521,13 @@ internal class DisplayCache(context: Context, private val account: ShareAccount)
                 if (revoked.isNotEmpty()) revokeTargets(revoked, replacing = key)
             }
             if (channel != null && deleted.isNotEmpty()) {
-                removeMessageWindows(deleted)
+                removeMessageWindows(deleted, replacing = key)
             }
             val window = project(key, value, channel != null && key in viewing)
             if (blockedTargets(window.targets).isNotEmpty()) {
                 delete(key)
             } else if (channel != null) {
-                saveLatestMain(channel, window, value)
+                saveLatestMain(channel, window, value, deleted)
             } else {
                 put(window)
             }

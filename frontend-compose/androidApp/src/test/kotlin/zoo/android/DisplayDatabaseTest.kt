@@ -118,6 +118,39 @@ class DisplayDatabaseTest {
         assertNull(saved.viewport)
     }
 
+    @Test fun confirmedDeletionReplacesMainWithoutLosingASurvivingAnchor() {
+        val cache = DisplayCache(context, user)
+        cache.write(rooms, """[{"id":"c","channel_name":"general","is_dm":false,"encrypted":false}]""")
+        val epoch = cache.db.transaction { generation("c") }!!
+        val main = ConversationSlot.Main
+        val focus = ConversationSlot.Focus("removed")
+        val replies = ConversationSlot.Replies("removed")
+        val kept = """{"id":"keep","channel_id":"c","created_at":"02"}"""
+        val removed = """{"id":"removed","channel_id":"c","created_at":"01","content":"old body"}"""
+        val position = ConversationViewport("keep", 17, false)
+        assertTrue(cache.writeConversation("c", main, epoch, """{"rows":[$removed,$kept]}""", position))
+        assertTrue(cache.writeConversation("c", focus, epoch,
+            """{"rows":[$removed],"history":{"anchor":["01","removed"],"target":"removed","keys":["removed"],"unread":[]}}""", null))
+        assertTrue(cache.writeConversation("c", replies, epoch, """{"rows":[$removed]}""", null))
+
+        assertTrue(cache.write(messages, """{"rows":[$kept]}""", epoch, deleted = setOf("removed")))
+        val saved = assertNotNull(cache.readBaseConversation("c", main))
+        assertEquals(position, saved.viewport)
+        assertEquals(listOf("keep"), decodeCachedMessagePage(saved.raw).first.map { it.text("id") })
+        assertNull(cache.readConversation("c", focus))
+        assertNull(cache.readConversation("c", replies))
+
+        val replacement = """{"rows":[{"id":"next","channel_id":"c","created_at":"03"}],"has_older":true,"oldest_time":"03","oldest_id":"next"}"""
+        assertTrue(cache.write(messages, replacement, epoch, deleted = setOf("keep")))
+        val latest = assertNotNull(cache.readBaseConversation("c", main))
+        assertEquals(main, latest.slot)
+        assertNull(latest.viewport)
+        assertEquals(listOf("next"), decodeCachedMessagePage(latest.raw).first.map { it.text("id") })
+        cache.revoke(setOf("c"))
+        assertNull(cache.readBaseConversation("c", main))
+        assertFalse(cache.write(messages, replacement, epoch))
+    }
+
     @Test fun latestMainKeepsAnOutOfRangePositionUntilDeletionIsConfirmed() {
         val cache = DisplayCache(context, user)
         cache.write(rooms, """[{"id":"c","channel_name":"general","is_dm":false,"encrypted":false}]""")
@@ -231,7 +264,18 @@ class DisplayDatabaseTest {
         cache.writeConversation("room", main, epoch, prior, ConversationViewport("main-1", 8, false))
         trace += "-- main-rollover"
         cache.write(mainKey, newest, epoch)
+        trace += "-- return-to-live"
+        assertTrue(cache.writeConversation("room", main, epoch, null,
+            ConversationViewport(null, 0, true), live = true))
+        trace += "-- remove-other-message"
+        val position = ConversationViewport("main-3", 9, false)
+        assertTrue(cache.writeConversation("room", main, epoch, null, position))
+        trace += "-- delete-message"
+        val afterDelete = zoo.encodeDisplayMain(mainRows.drop(2),
+            PageState(true, hasOlder = true, oldest = "03" to "main-3"), ConversationViewport(null, 0, true))
+        assertTrue(cache.write(mainKey, afterDelete, epoch, deleted = setOf("main-2")))
         trace += "-- end"
+        assertEquals(position, cache.readBaseConversation("room", main)?.viewport)
         assertEquals(ConversationViewport(ids[25], 16, false), cache.readConversation("room", slot)?.viewport)
         java.io.File("build/display-conversation.sql").writeText(trace.joinToString("\n"))
         db.close(erase = true)
