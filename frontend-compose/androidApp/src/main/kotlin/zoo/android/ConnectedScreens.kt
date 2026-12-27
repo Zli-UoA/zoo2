@@ -451,6 +451,10 @@ internal fun ConnectedScreens(
     val viewingUnreadWindow = unreadVisit.id != null && navigation.thread == null
     val basePage = pageStates[currentThread?.let(PageScope::Replies) ?: PageScope.Main]
     val canResume = focusMessage == null && focusRequest == null && unreadVisit.id == null
+    val focusIsInMain = focusWindow?.scope == PageScope.Main || (focusMessage != null && rows.any {
+        it.text("id") == focusMessage && it.text("parent_id").isEmpty()
+    })
+    val canResumeReplies = canResume || (unreadVisit.id == null && focusIsInMain)
     val discardResumeMessage: suspend (SavedConversation, String) -> Unit = { saved, id ->
         if (channelId != null) platform.discardSavedMessage(channelId, id, saved.generation)
     }
@@ -458,7 +462,7 @@ internal fun ConnectedScreens(
         mainRestore?.rows.orEmpty(), rows, mainPage, env.online, env.visible && currentThread == null, canResume, discardResumeMessage)
     val resume = if (currentThread == null) mainResume else
         resumeConversation(messageTable, baseSlot, navigation.visitId, repliesRestore,
-            cachedBaseRows, rows, basePage, env.online, env.visible, canResume, discardResumeMessage)
+            cachedBaseRows, rows, basePage, env.online, env.visible, canResumeReplies, discardResumeMessage)
     val resumedHistory = resume.window
     val showSavedBase = resume.showCachedRows
     val viewingHistory = focusWindow?.takeIf { window ->
@@ -743,15 +747,16 @@ internal fun ConnectedScreens(
     LoadConversationThread(messageTable, currentThread, env.online, env.visible, threadRetry, threadFromUnreadWindow,
         cachedRoot = cachedBaseRows.any { it.text("id") == currentThread },
         loadingFailed = { threadLoadFailed = it })
-    val positionSlot = when {
-        viewingUnreadWindow -> ConversationSlot.Unread(viewingHistory?.cursor)
-        focusWindow != null -> focusSlot ?: baseSlot
-        else -> baseSlot
+    val positionSlot = displayedConversationSlot(baseSlot, focusSlot, focusWindow, viewingHistory, viewingUnreadWindow)
+    val threadFocus = focusMessage.takeIf {
+        currentThread != null && (focusParent == currentThread || positionSlot is ConversationSlot.Focus)
     }
     val initialViewport = when (positionSlot) {
         is ConversationSlot.Focus -> null
         is ConversationSlot.Unread -> unreadRestore?.saved?.viewport
-        else -> baseRestore?.saved?.viewport.takeIf { focusRequest == null }
+        else -> baseRestore?.saved?.viewport.takeIf {
+            if (currentThread == null) focusRequest == null else threadFocus == null
+        }
     }
     val rememberViewport = persistConversationViewport(platform, messageTable, channelId, positionSlot,
         initialViewport, viewingHistory, resumedHistory, liveHistory, basePage, generation,
@@ -1199,7 +1204,6 @@ internal fun ConnectedScreens(
                       if (threadRoot == null) it.copy(editable = false, canReact = false, canRepost = false) else it
                   },
               rowsById, encrypted, session::t)
-          val threadFocus = focusMessage.takeIf { it == currentThread || focusParent == currentThread }
           val threadHeaderAction = when {
             !member || threadRoot == null || channel.present("archive_at") -> null
             // 参加状態が未取得の間は、再Openだけを実行しないよう、静的なアーカイブ表記にする。

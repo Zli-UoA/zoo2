@@ -91,9 +91,19 @@ class DisplayDatabaseTest {
         reopened.writeConversation("c", resume, epoch, reply, near)
         assertEquals(viewport, reopened.readConversation("c", replies)?.viewport)
         assertEquals(near, reopened.readBaseConversation("c", replies)?.viewport)
-        reopened.writeConversation("c", replies, epoch, reply, viewport)
+        // A link to the parent remains in the route after opening its ordinary Replies window.
+        val rootFocus = ConversationSlot.Focus("root")
+        val rootHistory = """{"rows":[$root],"history":{"anchor":["01","root"],"target":"root","keys":["root"],"unread":[]}}"""
+        val rootPosition = ConversationViewport("root", 23, false)
+        assertTrue(reopened.writeConversation("c", rootFocus, epoch, rootHistory, rootPosition))
+        val parentLink = assertNotNull(decodeDisplayHistory(rootHistory))
+        val slot = displayedConversationSlot(replies, rootFocus, parentLink, displayedHistory = null, viewingUnread = false)
+        assertTrue(reopened.writeConversation("c", slot, epoch, null, near, live = true))
+        assertEquals(rootPosition, reopened.readConversation("c", rootFocus)?.viewport)
+        assertEquals(focus, displayedConversationSlot(replies, focus, history, history, viewingUnread = false))
+        assertEquals(replies, displayedConversationSlot(replies, rootFocus, parentLink, history, viewingUnread = false))
         assertNull(reopened.readConversation("c", resume))
-        assertEquals(viewport, reopened.readBaseConversation("c", replies)?.viewport)
+        assertEquals(near, reopened.readBaseConversation("c", replies)?.viewport)
 
         reopened.revoke(setOf("c"))
         for (slot in listOf(main, replies, focus, unread)) assertNull(reopened.readConversation("c", slot))

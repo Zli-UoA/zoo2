@@ -110,6 +110,15 @@ internal fun resumeConversation(
     return ResumedConversation(restoreReader, resumedHistory, showSavedBase, historyFailed) { useSavedBase = false }
 }
 
+internal fun displayedConversationSlot(
+    base: ConversationSlot, focus: ConversationSlot.Focus?, focusWindow: MessageHistoryWindow?,
+    displayedHistory: MessageHistoryWindow?, viewingUnread: Boolean,
+): ConversationSlot = when {
+    viewingUnread -> ConversationSlot.Unread(displayedHistory?.cursor)
+    focus != null && focusWindow != null && displayedHistory === focusWindow -> focus
+    else -> base
+}
+
 @Composable
 internal fun persistConversationViewport(
     platform: AndroidPlatform, messageTable: SyncedTable?, channelId: String?, positionSlot: ConversationSlot,
