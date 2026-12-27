@@ -1738,16 +1738,36 @@ class RepositoryTest {
             assertEquals("edited", updated.rows.last().text("content"))
             assertEquals(latestRows, table.rows.value)
             assertEquals(latestPage, table.pageStates.value)
+            val fromDeletedAnchor = assertIs<MessageHistoryWindow>(table.unreadWindow(
+                "2026-11-01T00:01:40.123456Z", "self",
+                viewport = obj("id" to "m103", "created_at" to "2026-11-01T00:01:43Z"), savedBoundary = "m101",
+            ))
+            assertEquals("m101", fromDeletedAnchor.targetId)
+            assertEquals(listOf("m101", "m102"), fromDeletedAnchor.rows.takeLast(2).map { it.text("id") })
+            assertEquals(7, snapshots.value.size)
             boundaryAvailable = false
             assertEquals(
                 UnreadWindowResult.Unavailable,
                 table.unreadWindow("2026-11-01T00:01:40.123456Z", "self"),
             )
-            assertEquals(3, snapshots.value.size)
+            assertEquals(7, snapshots.value.size)
         } finally {
             table.close()
             http.close()
         }
+    }
+
+    @Test
+    fun repliesFollowingTheTailKeepTheNewestFifty() {
+        val root = obj("id" to "root")
+        val replies = (1..60).map { index ->
+            obj("id" to "r$index", "parent_id" to "root", "created_at" to index.toString().padStart(2, '0'))
+        }
+        val raw = assertNotNull(encodeDisplayReplies(listOf(root) + replies, "root",
+            PageState(loaded = true, oldest = "01" to "r1"), null, followTail = true))
+        val (rows, coverage) = decodeCachedMessagePage(raw)
+        assertEquals(listOf("root") + (60 downTo 11).map { "r$it" }, rows.map { it.text("id") })
+        assertTrue(coverage?.hasOlder == true)
     }
 
     @Test
@@ -1831,6 +1851,12 @@ class RepositoryTest {
                 assertEquals(1, clauses.count { "id >= " in it })
             }
             assertTrue("id > " in captured.last().getValue("subset__where"))
+            var confirmedMissing = false
+            val deleted = obj("id" to "m999", "created_at" to timestamp, "parent_id" to "root")
+            assertNull(table.openMessageHistory(deleted, onMissingAnchor = { confirmedMissing = true }))
+            assertTrue(confirmedMissing)
+            assertEquals(expanded, table.messageHistory.value)
+
         } finally {
             table.close()
             http.close()

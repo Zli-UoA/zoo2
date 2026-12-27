@@ -428,14 +428,16 @@ fun encodeDisplayMain(rows: List<Row>, page: PageState, viewport: ConversationVi
     )).encode()
 }
 
-fun encodeDisplayReplies(rows: List<Row>, rootId: String, page: PageState, viewportId: String?): String? {
+fun encodeDisplayReplies(
+    rows: List<Row>, rootId: String, page: PageState, viewportId: String?, followTail: Boolean = false,
+): String? {
     val root = rows.firstOrNull { it.text("id") == rootId && it.text("parent_id").isEmpty() } ?: return null
     if (root.present("deleted_at")) return null
     val ordered = rows.filter { it.text("parent_id") == rootId && !it.present("deleted_at") &&
         pageCovers(page.oldest, it.text("created_at"), it.text("id")) }.sortedWith(::compareNewestFirst)
     // Replies open at their root. Keep the older edge when there is no viewport yet.
     val anchor = ordered.indexOfFirst { it.text("id") == viewportId }
-    val start = if (anchor < 0) (ordered.size - MESSAGE_PAGE_SIZE).coerceAtLeast(0)
+    val start = if (followTail) 0 else if (anchor < 0) (ordered.size - MESSAGE_PAGE_SIZE).coerceAtLeast(0)
         else (anchor - MESSAGE_PAGE_SIZE / 2).coerceIn(0, (ordered.size - MESSAGE_PAGE_SIZE).coerceAtLeast(0))
     val retained = ordered.drop(start).take(MESSAGE_PAGE_SIZE)
     val oldest = retained.lastOrNull()?.let { it.text("created_at") to it.text("id") } ?: page.oldest
@@ -771,16 +773,22 @@ class SyncedTable(
             else -> return null
         }
         val anchor = viewport?.takeIf { savedBoundary == target.text("id") } ?: target
-        return openHistory(anchor, PageScope.Main, reader, cursor, readerId,
-            boundary = target.text("created_at") to target.text("id"))
+        val boundary = target.text("created_at") to target.text("id")
+        var missingAnchor = false
+        val history = openHistory(anchor, PageScope.Main, reader, cursor, readerId, boundary,
+            onMissingAnchor = { missingAnchor = true })
+        return if (missingAnchor && anchor !== target && epoch == refetchEpoch) {
+            openHistory(target, PageScope.Main, reader, cursor, readerId, boundary)
+        } else history
     }
 
     suspend fun openMessageHistory(
         target: Row, reader: HistoryReader = defaultReader, focusedId: String? = null,
+        onMissingAnchor: suspend () -> Unit = {},
     ): MessageHistoryWindow? {
         if (!onDemand || !synchronize || target.present("deleted_at")) return null
         val scope = target.text("parent_id").takeIf { it.isNotEmpty() }?.let(PageScope::Replies) ?: PageScope.Main
-        return openHistory(target, scope, reader, focusedId = focusedId)
+        return openHistory(target, scope, reader, focusedId = focusedId, onMissingAnchor = onMissingAnchor)
     }
 
     private data class HistoryPage(val records: Map<String, Row>, val next: Pair<String, String>?, val metadata: SnapshotMetadata) {
@@ -839,6 +847,7 @@ class SyncedTable(
         readerId: String? = null,
         boundary: Pair<String, String>? = null,
         focusedId: String? = null,
+        onMissingAnchor: suspend () -> Unit = {},
     ): MessageHistoryWindow? {
         val anchor = target.text("created_at") to target.text("id")
         if (anchor.first.isEmpty() || anchor.second.isEmpty()) return null
@@ -861,6 +870,10 @@ class SyncedTable(
                 restoredTarget = focusedId ?: boundary?.second?.takeIf { alternateAnchor },
             )
             val required = if (alternateAnchor || focusedId != null) anchor.second else window.targetId
+            if ((readerId == null || alternateAnchor) && window.rows.none { it.text("id") == anchor.second }) {
+                onMissingAnchor()
+                return null
+            }
             if (window.targetId == null || window.rows.none { it.text("id") == required }) return null
             reader.history.value = window
             // StateFlow can retain the previous equal window. Paging checks its anchor by identity.

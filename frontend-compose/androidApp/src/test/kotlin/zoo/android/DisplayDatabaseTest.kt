@@ -103,6 +103,21 @@ class DisplayDatabaseTest {
         assertNull(reopened.readConversation("c", replies))
     }
 
+    @Test fun authoritativeMainReplacesRowsEvenWhenTheSavedAnchorIsGone() {
+        val cache = DisplayCache(context, user)
+        cache.write(rooms, """[{"id":"c","channel_name":"general","is_dm":false,"encrypted":false}]""")
+        val epoch = cache.db.transaction { generation("c") }!!
+        val slot = ConversationSlot.Main
+        val position = ConversationViewport("m", 12, false)
+        val replacement = """{"rows":[{"id":"next","channel_id":"c","content":"new body"}]}"""
+        cache.write(messages, raw, epoch)
+        cache.writeConversation("c", slot, epoch, null, position)
+        cache.write(messages, replacement, epoch)
+        val saved = assertNotNull(cache.readConversation("c", slot))
+        assertEquals(listOf("next"), decodeCachedMessagePage(saved.raw).first.map { it.text("id") })
+        assertNull(saved.viewport)
+    }
+
     @Test fun scopedProjectionNeverPersistsPlaintextOrCursorsForOmittedEncryptedRows() {
         val cache = DisplayCache(context, user)
         cache.write(rooms, """[{"id":"c","encrypted":true}]""")
