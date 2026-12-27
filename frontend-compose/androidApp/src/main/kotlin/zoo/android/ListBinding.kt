@@ -165,6 +165,15 @@ internal class ListBinding(
     }
 }
 
+/** 戻る先が会話やプロフィールの場合は、隠れた一覧のために行を作らない。 */
+private fun ListHost.previewsList(channel: Row?): Boolean {
+    val overlay = visit.overlay
+    if (visit.thread != null || overlay in setOf("thread-members", "members", "add-member", "edit-entry")) return false
+    if (overlay in setOf("post", "profile") && !state.returnsToBaseScreen) return false
+    if (overlay != null) return channel == null && env.path.substringBefore('?') == "/"
+    return state.navigation.current.origin?.overlay == null && state.navigation.previous?.path?.substringBefore('?') == "/"
+}
+
 @Composable
 internal fun rememberListBinding(
     session: Session, platform: AndroidPlatform, state: ConnectedScreenState, data: ListData,
@@ -173,12 +182,14 @@ internal fun rememberListBinding(
     channel: Row?, title: String, channelMembers: List<Row>, member: Boolean, memberCount: String?,
     encrypted: Boolean, notificationLevel: String?, threadCanReopen: Boolean,
     startupList: StartupChannelRows? = null,
+    backPreviewActive: Boolean = false,
 ): ListBinding {
     val host = ListHost(session, platform, state, data, env, visible)
     val pane = remember(state) { ChannelListPane() }
     // 復元中に受けた作成・一覧操作は最初のフレームから届く。分割時だけ実測を待つ。
     val listRoot = env.path.substringBefore('?') == "/" && host.visit.overlay == null
-    val channels = rememberChannelList(host, listRoot || pane.visible, themeTopics, filter, startupList)
+    val preview = backPreviewActive && host.previewsList(channel)
+    val channels = rememberChannelList(host, listRoot || pane.visible, themeTopics, filter, startupList, preview)
     val search = rememberSearchPage(host, startupSearchInput)
     val directory = rememberDirectoryPage(host, channel, bubbleParticipants)
     val context = ChannelContext(channel, title, channelMembers, users, member, memberCount, encrypted, notificationLevel,

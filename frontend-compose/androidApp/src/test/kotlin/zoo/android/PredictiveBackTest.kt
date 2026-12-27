@@ -382,21 +382,17 @@ class PredictiveBackTest {
 
     @Test fun mentionsUpdateTheChannelListOnlyWhenItIsShown() {
         val config = zoo.Config("https://channel-back.test", "/api/shapes", "me", false)
+        val requests = AtomicInteger()
         val http = HttpClient(MockEngine { request ->
             if (request.url.encodedPath == "/api/threads") {
+                requests.incrementAndGet()
                 respond("{}", HttpStatusCode.InternalServerError,
                     headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()))
             } else awaitCancellation()
         })
         val platform = testAndroidPlatform(activity, http, config)
-        val listReads = AtomicInteger()
         val transport = object : Platform by platform {
             override suspend fun headers() = emptyMap<String, String>()
-
-            override fun translate(key: String, args: Map<String, String>): String {
-                if (key == "channelPins.title") listReads.incrementAndGet()
-                return platform.translate(key, args)
-            }
         }
         val navigation = NavigationHistory("/")
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -420,21 +416,29 @@ class PredictiveBackTest {
             ui.waitUntil(5_000) { runCatching { error.fetchSemanticsNode() }.isSuccess }
             ui.onNodeWithTag("channel-filter-JoinedThreads").performClick()
             error.assertIsDisplayed()
+            ui.onNodeWithTag("channel-filter-All").performClick()
+            ui.onNodeWithText("Team").assertIsDisplayed()
             ui.runOnIdle { navigation.navigate("/channels/team") }
             ui.onNodeWithTag("channel-filter-JoinedThreads").assertDoesNotExist()
-            val readsBeforeMention = listReads.get()
+            val readsBeforeMention = requests.get()
             val mention = obj("id" to "notice", "notification_type" to "mention", "channel_id" to "team", "is_read" to "false")
             val notifications = repository.notifications
             ui.runOnIdle {
                 scope.launch { notifications.write(session.api, "/test-notification", "POST", row = mention) }
             }
             ui.waitUntil(5_000) { notifications.rows.value.contains(mention) }
-            ui.runOnIdle { assertEquals(readsBeforeMention, listReads.get()) }
+            val mentionLabel = "Team, ${session.t("notifications.mentionContext")}, ${session.t("notifications.unreadStatus")} 1"
+            val badge = ui.onNodeWithContentDescription(mentionLabel, useUnmergedTree = true)
+            badge.assertDoesNotExist()
+            assertEquals(readsBeforeMention, requests.get())
 
             swipe(0.85f)
+            ui.waitUntil(5_000) { runCatching { badge.fetchSemanticsNode() }.isSuccess }
+            badge.assertIsDisplayed()
             ui.onNodeWithTag("threads-error", useUnmergedTree = true).assertIsDisplayed()
-            assertTrue(listReads.get() > readsBeforeMention)
+            assertEquals(readsBeforeMention, requests.get())
             ui.runOnIdle { dispatcher.onBackPressed() }
+            badge.assertIsDisplayed()
             error.assertIsDisplayed()
         } finally {
             phone.close()

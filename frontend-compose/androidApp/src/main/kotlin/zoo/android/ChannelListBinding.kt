@@ -106,7 +106,7 @@ internal class ChannelListPage(
 @Composable
 internal fun rememberChannelList(
     host: ListHost, shown: Boolean, topics: List<ThemeTopic>, filter: MutableState<ChannelListFilter>,
-    startupList: StartupChannelRows?,
+    startupList: StartupChannelRows?, preview: Boolean,
 ): ChannelListPage {
     val session = host.session
     val state = host.state
@@ -138,8 +138,11 @@ internal fun rememberChannelList(
                 set(value) = tabStore.dispatch(value)
         }
     }
-    val input = if (visible) channelListInput(host) else null
-    val (prepared, dispatch) = rememberListRows(host, visible, input, initial = startupList?.initial(host)) { current, intent ->
+    // 戻るジェスチャーの間は既存の行だけを更新し、スレッドの取得と操作は確定後に開始する。
+    val projecting = visible || host.visible && preview
+    val input = if (projecting) channelListInput(host) else null
+    val (prepared, dispatch) = rememberListRows(host, projecting, input, initial = startupList?.initial(host)) { current, intent ->
+        if (!visible) return@rememberListRows
         val action = (intent as? ListIntent.Action)?.value ?: return@rememberListRows
         when (action) {
             AndroidUiAction.LoadMoreThreads, AndroidUiAction.RetryThreads -> {
