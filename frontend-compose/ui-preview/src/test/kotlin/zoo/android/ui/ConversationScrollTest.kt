@@ -107,13 +107,37 @@ class ConversationScrollTest {
     }
 
     @Test
-    fun reopeningAReplyLinkRestoresItsSavedParentPosition() {
-        val screen = AndroidScreen.Thread("開発", entries.first(), entries.drop(1), InputState(),
-            focusMessage = "e31", historicalWindow = true,
-            initialViewport = zoo.ConversationViewport("e1", 13, false))
+    fun reopeningAReplyLinkRestoresItsSavedParentPositionThroughLiveHandoff() {
+        val positions = mutableListOf<zoo.ConversationViewport>()
+        var screen by mutableStateOf(AndroidScreen.Thread("開発", entries.first(), entries.drop(1), InputState(),
+            focusMessage = "e31", focusRequest = "link:saved", historicalWindow = true,
+            initialViewport = zoo.ConversationViewport("e1", 13, false), onViewport = { positions.add(it) }))
         ui.setContent { AndroidScreens(screen, false, true, dispatch = {}) { _, _ -> } }
         ui.onNodeWithTag("timeline-entry-e1").assertIsDisplayed()
         ui.onNodeWithTag("timeline-entry-e31").assertDoesNotExist()
+        ui.runOnIdle {
+            screen = screen.copy(historicalWindow = false, initialViewport = null, focusMessage = null, focusRequest = null)
+        }
+        ui.onNodeWithTag("timeline-entry-e1").assertIsDisplayed()
+        ui.runOnIdle { screen = screen.copy(focusMessage = "e31", focusRequest = "link:saved") }
+        ui.onNodeWithTag("timeline-entry-e1").assertIsDisplayed()
+        ui.onNodeWithTag("timeline-entry-e31").assertDoesNotExist()
+        ui.runOnIdle { screen = screen.copy(focusMessage = "e31", focusRequest = "notification:new") }
+        ui.onNodeWithTag("timeline-entry-e31").assertIsDisplayed()
+        ui.runOnIdle { assertTrue(positions.isEmpty()) }
+        ui.onNodeWithTag("conversation-timeline").performTouchInput { swipeDown() }
+        ui.runOnIdle { assertTrue(positions.isNotEmpty()) }
+    }
+
+    @Test
+    fun shortReplyLinkDoesNotSaveTheAutomaticParentPosition() {
+        val positions = mutableListOf<zoo.ConversationViewport>()
+        val screen = AndroidScreen.Thread("開発", entries.first(), entries.subList(1, 2), InputState(),
+            focusMessage = "e2", focusRequest = "search:first", onViewport = { positions.add(it) })
+        ui.setContent { AndroidScreens(screen, false, true, dispatch = {}) { _, _ -> } }
+        ui.onNodeWithTag("timeline-entry-e1").assertIsDisplayed()
+        ui.onNodeWithTag("timeline-entry-e2").assertIsDisplayed()
+        ui.runOnIdle { assertTrue(positions.isEmpty()) }
     }
 
     @Test
