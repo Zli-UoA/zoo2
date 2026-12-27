@@ -486,7 +486,7 @@ class E2eeSetupTest {
             val reader = openReader()
             try {
                 val snapshot = buildJsonObject { put("rows", JsonArray(listOf(root, reply))) }.toString()
-                val rows = decodeCachedMessageRows(snapshot)
+                val rows = decodeCachedMessagePage(snapshot).first
                 val expected = listOf("会話の本文", "スレッドの返信")
                 assertEquals(BackupUploadResult.Done(1), sender.setup.uploadKeyBackup())
                 val initial = CompletableDeferred<List<DecryptedBody>>()
@@ -510,11 +510,11 @@ class E2eeSetupTest {
                 val later = message("00000000-0000-4000-8000-0000000000d3", rootId, "復元後に届く返信")
                 assertEquals("復元後に届く返信", reader.decrypt(later).body)
                 val reentered = openReader()
-                assertEquals(expected, decodeCachedMessageRows(snapshot).map { reentered.decrypt(it).body })
+                assertEquals(expected, decodeCachedMessagePage(snapshot).first.map { reentered.decrypt(it).body })
                 receiver.restart()
                 assertIs<E2eeStatus.Unlocked>(receiver.setup.runStartupCheck())
                 val reopened = openReader()
-                assertEquals(expected, decodeCachedMessageRows(snapshot).map { reopened.decrypt(it).body })
+                assertEquals(expected, decodeCachedMessagePage(snapshot).first.map { reopened.decrypt(it).body })
                 assertEquals(3, server.backupReads)
             } finally {
                 lifetime.cancel()
