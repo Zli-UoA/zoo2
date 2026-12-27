@@ -1,6 +1,7 @@
 package zoo.android.ui
 
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.style.TextDecoration
@@ -28,6 +29,18 @@ class EntryTextTest {
             mentionStyle = style, mentionUsernames = setOf("Bob.k"))
         assertEquals(listOf("@Bob.k", "@HERE", "@Channel"), text.spanStyles.filter { it.item == style }
             .map { text.text.substring(it.start, it.end) })
+    }
+
+    @Test
+    fun plainMessagesKeepPunctuationAndStillHighlightSearchTerms() {
+        val body = "会議は 12 時です。資料は届きましたか？"
+        assertEquals(AnnotatedString(body), formatEntry(body))
+
+        val style = SpanStyle(background = Color.Yellow)
+        val highlighted = formatEntry(body, highlight = EntryHighlight(listOf("資料"), style))
+        assertEquals(body, highlighted.text)
+        val hit = highlighted.spanStyles.single { it.item == style }
+        assertEquals("資料", highlighted.text.substring(hit.start, hit.end))
     }
 
     @Test
