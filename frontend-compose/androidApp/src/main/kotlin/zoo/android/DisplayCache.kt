@@ -585,21 +585,37 @@ internal class DisplayCache(context: Context, private val account: ShareAccount)
         return saved
     }
 
-    fun activityPubGeneration(): Long = runCatching { db.transaction { displayGeneration() } }.getOrNull() ?: -1
+    fun activityPubGeneration(): Long = runCatching { db.transaction { displayVersion() } }.getOrNull() ?: -1
 
     fun writeActivityPub(key: String, raw: String, expected: Long, unavailable: Set<String> = emptySet()) {
         val saved = runCatching {
             db.transaction {
-                if (displayGeneration() != expected) return@transaction false
-                revokeDisplay(unavailable)
-                if (unavailable.isNotEmpty()) discardUnindexedHome()
+                if (expected < 0 || supersededDisplay(key, expected)) return@transaction false
+                val canWrite = displayGeneration() <= expected
+                discardUnavailable(unavailable, expected)
+                if (!canWrite) return@transaction false
                 val window = project(key, raw)
                 if (blockedTargets(window.targets).isEmpty()) put(window) else delete(key)
                 true
             }
         }.getOrNull()
         if (saved == true && !key.startsWith(ActivityPubDisplay.prefix)) old.delete(key)
-        if (saved == null && unavailable.isNotEmpty()) revokeActivityPub(unavailable, expected)
+        if (saved == null && unavailable.isNotEmpty()) {
+            try {
+                db.transaction {
+                    if (expected >= 0 && !supersededDisplay(key, expected)) discardUnavailable(unavailable, expected)
+                }
+            } catch (_: Exception) {
+                db.close(erase = true)
+            }
+        }
+    }
+
+    private fun DisplayDatabase.Tx.discardUnavailable(targets: Set<String>, expected: Long) {
+        val confirmed = targets.filterNotTo(mutableSetOf()) { hasNewerPostDisplay(it, expected) }
+        if (confirmed.isEmpty()) return
+        revokeDisplay(confirmed)
+        discardUnindexedHome()
     }
 
     private fun DisplayDatabase.Tx.discardUnindexedHome() {
@@ -614,7 +630,7 @@ internal class DisplayCache(context: Context, private val account: ShareAccount)
     fun revokeActivityPub(targets: Set<String>, expected: Long?) {
         try {
             db.transaction {
-                if (expected != null && displayGeneration() != expected) return@transaction
+                if (expected != null && displayGeneration() > expected) return@transaction
                 revokeDisplay(targets)
                 if (ActivityPubDisplay.revokesHome(targets)) discardUnindexedHome()
             }

@@ -178,12 +178,27 @@ internal class DisplayDatabase private constructor(
 
         fun displayGeneration(): Long = meta("display_generation")?.toLong() ?: 0L
 
+        fun displayVersion(): Long = meta("committed_version")!!.toLong()
+
+        fun supersededDisplay(key: String, expected: Long): Boolean =
+            (key != zoo.ActivityPubDisplay.notifications &&
+                (scalar("SELECT committed_version FROM windows WHERE id=?", key)?.toLong() ?: 0) > expected) ||
+                (meta("apub_audience_version")?.toLong() ?: 0) > expected
+
+        fun hasNewerPostDisplay(target: String, expected: Long): Boolean = scalar(
+            "SELECT 1 FROM dependencies AS d INDEXED BY reverse_targets CROSS JOIN windows w ON w.id=d.window_id " +
+                "WHERE d.target=? AND w.committed_version>CAST(? AS INTEGER) AND w.id<>? LIMIT 1",
+            target, expected.toString(), zoo.ActivityPubDisplay.notifications,
+        ) != null
+
         fun revokeDisplay(targets: Set<String>) {
             if (targets.isEmpty()) return
             targets.flatMapTo(mutableSetOf()) {
                 references("SELECT window_id FROM dependencies WHERE target=?", it)
             }.forEach(::delete)
-            set("display_generation", increment("committed_version").toString())
+            val version = increment("committed_version").toString()
+            set("display_generation", version)
+            if (zoo.ActivityPubDisplay.audience in targets) set("apub_audience_version", version)
         }
 
         fun delete(id: String) {

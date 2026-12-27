@@ -229,7 +229,7 @@ def activitypub_cases(db, path):
         ("activitypub save", save, 25),
         ("activitypub read", read, 12),
         ("activitypub revoke", revoke, 25),
-        ("activitypub stale and missing", stale, 8),
+        ("activitypub stale and missing", stale, 27),
     ):
         for sql in statements:
             if not sql.startswith("SELECT"):

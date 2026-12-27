@@ -94,6 +94,23 @@ class DisplayDatabaseTest {
         assertNull(DisplayCache(context, user).read(thread))
     }
 
+    @Test fun staleHomeWriteStillRevokesUnavailablePostUnlessNewerDisplayConfirmsIt() {
+        val cache = DisplayCache(context, user)
+        val key = zoo.homeTimelineCacheKey("home")
+        val lost = ActivityPubDisplay.thread("lost")
+        val kept = ActivityPubDisplay.thread("kept")
+        val initial = cache.activityPubGeneration()
+        cache.writeActivityPub(lost, """{"posts":[{"id":"lost"}]}""", initial)
+        val request = cache.activityPubGeneration()
+        cache.revokeActivityPub(setOf(ActivityPubDisplay.actor("unrelated")), null)
+        cache.writeActivityPub(kept, """{"posts":[{"id":"kept"}]}""", cache.activityPubGeneration())
+        cache.writeActivityPub(key, """{"timeline":"home","posts":[{"id":"late"}]}""", request,
+            setOf(ActivityPubDisplay.post("lost"), ActivityPubDisplay.post("kept")))
+        assertNull(cache.read(key))
+        assertNull(cache.read(lost))
+        assertNotNull(cache.read(kept))
+    }
+
     @Test fun recordsActivityPubQueriesForBudgetReplay() {
         val trace = mutableListOf<String>()
         val account = user.copy(userId = "fixture")
@@ -105,8 +122,9 @@ class DisplayDatabaseTest {
         val notifications = ActivityPubDisplay.notifications
         val notice = obj("id" to "n", "post_id" to id)
         val initial = cache.activityPubGeneration()
+        val otherId = "https://remote.test/posts/other"
         val unrelated = zoo.homeTimelineCacheKey("social")
-        cache.writeActivityPub(unrelated, """{"timeline":"social","posts":[]}""", initial)
+        cache.writeActivityPub(unrelated, """{"timeline":"social","posts":[{"id":"$otherId"}]}""", initial)
         trace += "-- save"
         cache.writeActivityPub(thread, """{"posts":[$post]}""", initial)
         cache.writeActivityPub(notifications, """{"items":[$notice],"unread_count":1}""", initial)
@@ -115,7 +133,8 @@ class DisplayDatabaseTest {
         trace += "-- revoke"
         cache.revokeActivityPub(setOf(ActivityPubDisplay.post(id)), initial)
         trace += "-- stale"
-        cache.writeActivityPub(thread, """{"posts":[$post]}""", initial)
+        cache.writeActivityPub(thread, """{"posts":[$post]}""", initial,
+            setOf(ActivityPubDisplay.post(id), ActivityPubDisplay.post(otherId)))
         assertNull(cache.read(thread))
         trace += "-- end"
         assertNotNull(cache.read(unrelated))
