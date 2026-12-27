@@ -76,17 +76,18 @@ class ScreenTransitionTest {
         }
     }
 
-    @Test fun bottomTabsKeepHeaderPositions() = checkHeaders()
+    @Test fun bottomTabsKeepTopActionsReachable() = checkHeaders()
 
     @Test
     @Config(qualifiers = "ja-rJP-w1024dp-h768dp-xhdpi")
-    fun railKeepsHeaderPositions() = checkHeaders()
+    fun railKeepsTopActionsReachable() = checkHeaders()
 
     private fun checkHeaders() {
         val channels = AndroidScreen.Channels(emptyList())
-        val home = AndroidScreen.Home(emptyList(), openZap = {})
+        var zapCount = 0
+        val home = AndroidScreen.Home(emptyList(), openZap = { zapCount++ })
+        val actions = mutableListOf<AndroidUiAction>()
         val pages = listOf(
-            home to "ホーム", channels to "チャンネル",
             AndroidScreen.Notifications(emptyList()) to "通知",
             AndroidScreen.Bubble(emptyList(), InputState(), listOf("Alice")) to "Bubble",
         )
@@ -95,7 +96,7 @@ class ScreenTransitionTest {
         ui.setContent {
             val density = LocalDensity.current
             CompositionLocalProvider(LocalDensity provides Density(density.density, if (large) 2f else 1f)) {
-                AndroidScreens(screen, dark = large, foreground = true, dispatch = {}, sidebar = channels) { _, _ -> }
+                AndroidScreens(screen, dark = large, foreground = true, dispatch = { actions += it }, sidebar = channels) { _, _ -> }
             }
         }
         for (expanded in listOf(false, true)) {
@@ -105,14 +106,8 @@ class ScreenTransitionTest {
                 val bar = ui.onNodeWithTag("top-page-header").fetchSemanticsNode().boundsInRoot
                 val text = ui.onNode(hasText(title) and hasAnyAncestor(hasTestTag("top-page-header")),
                     useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
-                val action = when (page) {
-                    home -> "ユーザーを検索"
-                    channels -> "チャンネルを作成"
-                    is AndroidScreen.Bubble -> "参加者"
-                    else -> null
-                }
-                if (action != null) {
-                    val button = ui.onNodeWithContentDescription(action).fetchSemanticsNode().boundsInRoot
+                if (page is AndroidScreen.Bubble) {
+                    val button = ui.onNodeWithContentDescription("参加者").fetchSemanticsNode().boundsInRoot
                     assertEquals(bar.center.y, button.center.y, 0.5f)
                     assertEquals(4f * ui.density.density, bar.right - button.right, 0.5f)
                 }
@@ -122,8 +117,34 @@ class ScreenTransitionTest {
             ui.runOnIdle { screen = AndroidScreen.Search(SearchScreenState("", "", GlobalSearchType.All)) }
             ui.onNodeWithTag("top-page-header").assertDoesNotExist()
             ui.onNodeWithTag("global-search-field").assertIsDisplayed()
+            ui.runOnIdle { screen = channels }
+            ui.onNodeWithTag("top-page-header").assertDoesNotExist()
+            for ((label, expected) in listOf("チャンネルを探す" to AndroidUiAction.Browse,
+                "チャンネルを作成" to AndroidUiAction.CreateChannel)) {
+                topAction(label).performClick()
+                ui.runOnIdle { assertEquals(expected, actions.last()) }
+            }
+            for (timeline in listOf(null, "home")) {
+                ui.runOnIdle { screen = home.copy(timeline = timeline) }
+                ui.onNodeWithTag("top-page-header").assertDoesNotExist()
+                val search = topAction("ユーザーを検索")
+                if (timeline != null) {
+                    val last = ui.onNode(hasText("ソーシャル") and isSelectable())
+                    assertTrue(last.getUnclippedBoundsInRoot().right <= search.getUnclippedBoundsInRoot().left)
+                    last.performClick()
+                    ui.runOnIdle { assertEquals(AndroidUiAction.SelectTimeline("social"), actions.last()) }
+                }
+                search.performClick()
+                ui.runOnIdle { assertEquals(AndroidUiAction.OpenSetting("people"), actions.last()) }
+                val previous = zapCount
+                topAction("ZAP").performClick()
+                ui.runOnIdle { assertEquals(previous + 1, zapCount) }
+            }
         }
     }
+
+    private fun topAction(label: String) = ui.onNodeWithContentDescription(label).assertIsDisplayed()
+        .assertTouchWidthIsEqualTo(48.dp).assertTouchHeightIsEqualTo(48.dp)
 
     @Test
     fun settingsTitleCollapsesAndExpandsWhileBottomTabsStayInPlace() {

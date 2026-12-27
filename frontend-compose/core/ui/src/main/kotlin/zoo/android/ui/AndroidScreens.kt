@@ -1330,18 +1330,7 @@ fun HomePage(
     }
     val drawScope = rememberCoroutineScope()
     CollapsingHeader(forceVisible = screen.posts.isEmpty(), sharedState = headerState, header = {
-        Column(Modifier.background(colors.background)) {
-            TopPageHeader(androidLabel("home.title", "ホーム"), colors) {
-                screen.openZap?.let { UiIconButton(UiIcon.Zap, "ZAP", colors.foreground, it) }
-                UiIconButton(UiIcon.Search, androidLabel("home.userSearch", "ユーザーを検索"), colors.foreground,
-                    { dispatch(AndroidUiAction.OpenSetting("people")) })
-            }
-            if (screen.timeline != null) Row(Modifier.fillMaxWidth().selectableGroup()) {
-                for ((id, title) in listOf("home" to "ホーム", "local" to "ローカル", "social" to "ソーシャル")) {
-                    ScopeTab(androidLabel("home.timelineLabels.$id", title), id == screen.timeline, colors, Modifier.weight(1f)) { dispatch(AndroidUiAction.SelectTimeline(id)) }
-                }
-            }
-        }
+        HomeControls(screen.timeline, screen.openZap, colors, dispatch)
     }) { headerHeight, headerVisible ->
         val density = LocalDensity.current
         val visibleHeaderHeight = if (headerVisible) headerHeight else 0.dp
@@ -1613,13 +1602,13 @@ fun ColumnScope.ConversationPage(
 @Composable
 private fun ChannelListFilters(
     filter: ChannelListFilter, availableFilters: List<ChannelListFilter>, colors: AndroidColors, reducedMotion: Boolean,
+    modifier: Modifier,
     onSelect: (ChannelListFilter) -> Unit,
 ) {
     val design = ChannelListDesign
     val labelStyle = LocalTextStyle.current.copy(lineBreak = LineBreak.Heading, letterSpacing = TextUnit.Unspecified)
     Box(
-        Modifier.padding(horizontal = design.inset).fillMaxWidth()
-            .clip(design.filterTrackShape).background(colors.inputSurface),
+        modifier.clip(design.filterTrackShape).background(colors.inputSurface),
     ) {
         BoxWithConstraints(Modifier.matchParentSize()) {
             val width = maxWidth / ChannelListFilter.entries.size
@@ -1675,12 +1664,6 @@ fun ColumnScope.ChannelPage(
     }
     // 復元したフィルターが使えるようになるまで、全件を表示する。
     val filter = requestedFilter.takeIf { it in availableFilters } ?: ChannelListFilter.All
-    TopPageHeader(androidLabel("channels.title", "チャンネル"), colors) {
-        UiIconButton(UiIcon.Search, androidLabel("channels.browseTitle", "チャンネルを探す"), colors.foreground,
-            { dispatch(AndroidUiAction.Browse) })
-        UiIconButton(UiIcon.Add, androidLabel("channels.createTitle", "チャンネルを作成"), colors.foreground,
-            { dispatch(AndroidUiAction.CreateChannel) })
-    }
     val collapsedState: MutableState<ArrayList<String>> = LocalCollapsedChannelSections.current
         ?: rememberSaveable { mutableStateOf(arrayListOf<String>()) }
     val filteringThreads = filter == ChannelListFilter.JoinedThreads
@@ -1698,7 +1681,18 @@ fun ColumnScope.ChannelPage(
             scroll.requestScrollToItem(0)
         }
     }
-    ChannelListFilters(filter, availableFilters, colors, reducedMotion, ::selectFilter)
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = ChannelListDesign.inset, vertical = ChannelListDesign.filterPadding),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        ChannelListFilters(filter, availableFilters, colors, reducedMotion, Modifier.weight(1f), ::selectFilter)
+        TopPageAction(UiIcon.Search, androidLabel("channels.browseTitle", "チャンネルを探す"), colors) {
+            dispatch(AndroidUiAction.Browse)
+        }
+        TopPageAction(UiIcon.Add, androidLabel("channels.createTitle", "チャンネルを作成"), colors) {
+            dispatch(AndroidUiAction.CreateChannel)
+        }
+    }
     val swipeDirection = if (androidx.compose.ui.platform.LocalLayoutDirection.current == LayoutDirection.Ltr) 1 else -1
     val chooseFilter by rememberUpdatedState<(ChannelListFilter) -> Unit>(::selectFilter)
     val filterSwipe = Modifier.pointerInput(filter, availableFilters, swipeDirection) {
