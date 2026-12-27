@@ -194,7 +194,10 @@ class AdminSettingsTest {
         ui.onNodeWithContentDescription(app.t("attachments.retry")).performClick()
         waitForRequest(history, 3)
         val label = app.t("slackImport.cancel")
-        ui.onNode(hasText(label) and isEnabled() and hasClickAction()).performClick()
+        // 履歴の要求を受け付けてから、結果を表示するまで取り消しは無効。
+        val cancelUpload = hasText(label) and isEnabled() and hasClickAction()
+        ui.waitUntil(5000) { ui.onAllNodes(cancelUpload).fetchSemanticsNodes().isNotEmpty() }
+        ui.onNode(cancelUpload).performClick()
         ui.onNode(hasText(label) and hasClickAction() and hasAnyAncestor(isDialog())).performClick()
         waitForRequest("DELETE /api/admin/slack-imports/new")
         ui.waitUntil(5000) { !platform.slackUpload.running }
