@@ -129,7 +129,7 @@ internal class FeedRowsInput(
 internal fun rememberFeedRows(
     session: Session, state: ConnectedScreenState, platform: AndroidPlatform, users: Map<String, Row>,
     locale: String, visit: Any, rows: List<Row>, options: FeedOptions, enabled: Boolean,
-    rootId: String? = null, bubble: Boolean = false, pending: List<Row> = emptyList(),
+    rootId: String? = null, bubble: Boolean = false, pending: List<Row> = emptyList(), preview: Boolean = false,
 ): FeedRows? {
     val zone = ZoneId.systemDefault()
     val emoji = state.workspaceEmojiIndex
@@ -145,7 +145,7 @@ internal fun rememberFeedRows(
         FeedRef(cached), rootId, bubble, options.readOnly, FeedRef(options.operations), FeedRef(pending)) {
         FeedRowsInput(rows, appearance, options, home, profile, detail, cached, rootId, bubble, pending)
     }
-    val result = rememberPreparedFeed(visit to rows.isEmpty(), source.takeIf { enabled && rows.isNotEmpty() })
+    val result = rememberPreparedFeed(visit to rows.isEmpty(), source.takeIf { (enabled || preview) && rows.isNotEmpty() })
     // 許可がなくなった行を残さない。更新中は同じ訪問・閲覧世代の表示だけを維持する。
     if (rows.isEmpty() || result == null) return null
     if (enabled && result.input === source) {

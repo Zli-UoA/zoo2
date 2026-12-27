@@ -189,7 +189,9 @@ internal fun rememberFeedBinding(
     val showHome = route == "/home" || state.navigation.previous?.path?.substringBefore('?') == "/home"
     val homeRows = if (showHome) rememberFeedRows(session, state, platform, users, env.locale,
         Triple(state, state.home.timeline, state.home.accessRevision), state.home.posts, appearance,
-        visible && page == FeedPage.Home, pending = state.home.pendingPosts) else null
+        visible && page == FeedPage.Home, pending = state.home.pendingPosts,
+        // 設定を最初に開いても、戻り先の端末に保存した投稿を準備しておく。
+        preview = visible && page != FeedPage.Home && state.overlay == null) else null
     val home = if (showHome) {
         // スクロール位置の復元に使う新着数と本文は、同じ範囲のものを一度に反映する。
         val count = homeRows?.newNoteCount ?: if (state.home.posts.isEmpty()) state.home.pendingPosts.size else 0
