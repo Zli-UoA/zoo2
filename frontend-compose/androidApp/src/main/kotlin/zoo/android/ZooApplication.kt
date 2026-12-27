@@ -45,6 +45,9 @@ internal class AndroidSessions(private val app: Application) {
     private val actionLock = Mutex()
     val canRestore get() = actionLock.isLocked || sessions.current != null || loginStore.hasSession
 
+    fun acceptsStartupCache(attempt: RestoreProgress): Boolean =
+        logoutJob == null && binding.identity() == attempt.identity
+
     suspend fun pushAction(intent: android.content.Intent) {
         receivePushAction(app, intent, loginStore, actionLock, existing = {
             check(logoutJob == null)

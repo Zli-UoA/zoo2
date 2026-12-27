@@ -103,13 +103,15 @@ internal class ConnectedScreenState(
             profileAccountRevision++
             refreshActiveProfile()
         } else {
+            // The initial socket update covers changes between the first GET and subscription.
+            // HomeTimeline queues it behind an in-flight refresh.
             homeNeedsLiveRefresh = false
             home.refresh(retain = true)
         }
     }
 
     fun resumeHome() {
-        if (homeNeedsLiveRefresh || home.needsRefresh()) {
+        if (homeNeedsLiveRefresh || (!home.updating && home.needsRefresh())) {
             homeNeedsLiveRefresh = false
             home.refresh(retain = true)
         }

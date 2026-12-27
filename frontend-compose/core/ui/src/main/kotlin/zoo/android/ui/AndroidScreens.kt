@@ -87,6 +87,7 @@ import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -275,6 +276,8 @@ sealed interface AndroidScreen {
         val loadingNewNotes: Boolean = false, val newNotesError: Boolean = false,
         val openZap: (() -> Unit)? = null,
         val noticeReads: MessageNoticeReads? = null,
+        val onVisiblePosts: ((List<TimelineItem>) -> Unit)? = null,
+        val onCachedMediaDrawn: (() -> Unit)? = null,
     ) : AndroidScreen
     data class Channels(
         val sections: List<ChannelSection>, val moreThreads: Boolean = false,
@@ -921,7 +924,9 @@ private fun RenderAndroidScreen(
     }
     val body: @Composable ColumnScope.(AndroidColors) -> Unit = { colors ->
         when (screen) {
-            is AndroidScreen.Home -> HomePage(if (foreground) screen else screen.copy(noticeReads = null), colors, dispatch, scroll = homeScroll?.takeIf { it.first == screen.timeline }?.second ?: rememberLazyListState(), headerState = homeHeader)
+            is AndroidScreen.Home -> HomePage(if (foreground) screen else screen.copy(noticeReads = null, onCachedMediaDrawn = null), colors, dispatch,
+                scroll = homeScroll?.takeIf { it.first == screen.timeline }?.second ?: rememberLazyListState(),
+                headerState = homeHeader, foreground = foreground)
             is AndroidScreen.Channels -> ChannelPage(screen, colors, dispatch, reducedMotion = interaction.reducedMotion)
             is AndroidScreen.Notifications -> NotificationPage(screen.items, foreground, colors,
                 nextCursor = screen.nextCursor, loadAvatar = loadNotificationAvatar, loadReactions = loadNotificationReactions,
@@ -1228,6 +1233,7 @@ fun HomePage(
     sessionActions: (@Composable () -> Unit)? = null,
     scroll: LazyListState = rememberLazyListState(),
     headerState: CollapsingHeaderState? = null,
+    foreground: Boolean = true,
 ) {
     var newNotesAnchor by remember(scroll, screen.timeline) { mutableStateOf<Pair<Any, Int>?>(null) }
     var previousPostKeys by remember(scroll, screen.timeline) { mutableStateOf<Set<String>>(emptySet()) }
@@ -1274,6 +1280,7 @@ fun HomePage(
             newNotesAnchor = null
         }
     }
+    val drawScope = rememberCoroutineScope()
     CollapsingHeader(forceVisible = screen.posts.isEmpty(), sharedState = headerState, header = {
         Column(Modifier.background(colors.background)) {
             TopPageHeader(androidLabel("home.title", "ホーム"), colors) {
@@ -1291,13 +1298,18 @@ fun HomePage(
         val density = LocalDensity.current
         val visibleHeaderHeight = if (headerVisible) headerHeight else 0.dp
         var newNotesHeight by remember { mutableStateOf(0.dp) }
-        Box(Modifier.fillMaxSize().nestedScroll(newerScroll)) {
+        Box(Modifier.fillMaxSize().nestedScroll(newerScroll).drawWithContent {
+            drawContent()
+            screen.onCachedMediaDrawn?.let { onDrawn -> drawScope.launch { onDrawn() } }
+        }) {
             Timeline(
                 screen.posts, colors, Modifier.fillMaxSize(), dispatch, posts = true, showReplyContext = true,
                 noticeReads = screen.noticeReads,
                 noticeTopInset = if (screen.newNoteCount > 0) newNotesHeight else 0.dp,
                 topContentPadding = headerHeight,
                 headerOverlayHeight = visibleHeaderHeight,
+                homeForeground = foreground,
+                onVisibleHomePosts = screen.onVisiblePosts,
                 loadOlder = if (screen.loadOlder) { { dispatch(AndroidUiAction.LoadOlderPosts) } } else null,
                 scroll = if (screen.posts.isEmpty()) rememberLazyListState() else scroll,
                 header = if (!hasListHeader) null else ({
@@ -2465,19 +2477,22 @@ private data class TimelineMenuTarget(val itemKey: String, val parentId: String?
 private fun TimelineGroup(
     item: TimelineItem, colors: AndroidColors, showReplyContext: Boolean,
     inheritedBringIntoView: BringIntoViewSpec,
+    post: @Composable (TimelineItem, Boolean, @Composable () -> Unit) -> Unit,
     row: @Composable (TimelineItem, TimelinePosition) -> Unit,
-) = CompositionLocalProvider(LocalBringIntoViewSpec provides inheritedBringIntoView) {
+) = CompositionLocalProvider(
+    LocalBringIntoViewSpec provides inheritedBringIntoView,
+) {
     val reply = item.replyTo.takeIf { showReplyContext }
     if (reply != null) {
         item.repostedBy?.let {
             Box(Modifier.padding(horizontal = ReplyDesign.postInset, vertical = ReplyDesign.postBottom)) {
-                RepostAttribution(it, item.reposterAvatar, colors)
+                post(item, true) { RepostAttribution(it, item.reposterAvatar, colors) }
             }
         }
         if (reply.post != null) {
             key(reply.post.id) {
                 CompositionLocalProvider(LocalResolveChannelLinks provides false) {
-                    row(reply.post, TimelinePosition.Parent)
+                    post(reply.post, false) { row(reply.post, TimelinePosition.Parent) }
                 }
             }
         } else {
@@ -2494,7 +2509,7 @@ private fun TimelineGroup(
             }
         }
     }
-    row(item, if (reply == null) TimelinePosition.Single else TimelinePosition.Reply)
+    post(item, false) { row(item, if (reply == null) TimelinePosition.Single else TimelinePosition.Reply) }
 }
 
 @Composable
@@ -2519,19 +2534,22 @@ private fun NoticeTimer(entry: TimelineItem, reads: MessageNoticeReads, parent: 
 @Composable
 private fun postNoticeModifier(
     entry: TimelineItem, reads: MessageNoticeReads?, scroll: LazyListState, inset: Dp, menuOpen: Boolean, parent: Boolean,
+    viewport: Rect?,
 ): Modifier {
     if (reads == null || reads.byMessage[entry.id].isNullOrEmpty() || entry.notice != null || entry.delivery != null) return Modifier
     var bounds by remember(entry.id) { mutableStateOf<Rect?>(null) }
     val layout = scroll.layoutInfo
-    val top = with(LocalDensity.current) { inset.toPx() }
-    val bottom = (layout.viewportSize.height - layout.afterContentPadding).toFloat()
+    val origin = viewport?.top ?: 0f
+    val top = origin + with(LocalDensity.current) { inset.toPx() }
+    val bottom = origin + layout.viewportSize.height - layout.afterContentPadding
     val row = bounds
     if (!menuOpen && !scroll.isScrollInProgress && row != null && row.height > 0 && bottom > top &&
         minOf(bottom, row.bottom) - maxOf(top, row.top) >= minOf(row.height, bottom - top) - 0.5f) {
         NoticeTimer(entry, reads, parent)
     }
     return Modifier.onGloballyPositioned {
-        bounds = Rect(it.positionInParent(), Size(it.size.width.toFloat(), it.size.height.toFloat()))
+        val position = if (viewport == null) it.positionInParent() else it.positionInRoot()
+        bounds = Rect(position, Size(it.size.width.toFloat(), it.size.height.toFloat()))
     }
 }
 
@@ -2557,6 +2575,8 @@ private fun Timeline(
     footer: (@Composable () -> Unit)? = null,
     onViewport: ((List<String>, Boolean) -> Unit)? = null,
     conversationPreviews: Boolean = false,
+    homeForeground: Boolean? = null,
+    onVisibleHomePosts: ((List<TimelineItem>) -> Unit)? = null,
 ) {
     if (entries.isEmpty() && header == null) return
     var menuTarget by remember { mutableStateOf<TimelineMenuTarget?>(null) }
@@ -2600,13 +2620,21 @@ private fun Timeline(
             }) else null,
         )
     }
-    val visibleItems = scroll.layoutInfo.visibleItemsInfo
+    val coveredTop = with(LocalDensity.current) { (headerOverlayHeight + noticeTopInset).roundToPx() }
+    var homeViewport by remember(scroll) { mutableStateOf<Rect?>(null) }
+    val visibleHomePosts = remember(scroll) { androidx.compose.runtime.mutableStateMapOf<Any, TimelineItem>() }
+    val visibleHomeCallback by rememberUpdatedState(onVisibleHomePosts)
+    LaunchedEffect(visibleHomePosts, onVisibleHomePosts != null, homeForeground) {
+        if (homeForeground == true && onVisibleHomePosts != null) {
+            snapshotFlow { visibleHomePosts.values.distinct() }.collect { visibleHomeCallback?.invoke(it) }
+        }
+    }
     if (!showReplyContext && noticeReads != null && menuTarget == null && !scroll.isScrollInProgress) {
         val layout = scroll.layoutInfo
         val top = layout.viewportStartOffset + with(LocalDensity.current) { (headerOverlayHeight + noticeTopInset).roundToPx() }
         // The return-to-latest button overlays the bottom of unread history.
         val bottom = layout.viewportEndOffset - layout.afterContentPadding
-        for (item in visibleItems) {
+        for (item in layout.visibleItemsInfo) {
             val entry = entries.getOrNull(item.index - (if (header == null) 0 else 1)) ?: continue
             if (entry.entryKey != item.key || entry.notice != null || entry.delivery != null || item.size <= 0 ||
                 bottom <= top || minOf(bottom, item.offset + item.size) - maxOf(top, item.offset) < minOf(item.size, bottom - top)) continue
@@ -2614,14 +2642,20 @@ private fun Timeline(
         }
     }
     val lastEntry = entries.lastOrNull()?.entryKey
-    val tailVisible = lastEntry != null && visibleItems.lastOrNull()?.key == lastEntry
+    val tailVisible by remember(scroll, lastEntry) {
+        derivedStateOf { lastEntry != null && scroll.layoutInfo.visibleItemsInfo.lastOrNull()?.key == lastEntry }
+    }
     val requestOlder by rememberUpdatedState(loadOlder)
     LaunchedEffect(tailVisible, lastEntry, loadOlder != null) {
         if (tailVisible) requestOlder?.invoke()
     }
     if (onViewport != null) {
         val entryKeys = remember(entries) { entries.mapTo(HashSet(), TimelineItem::entryKey) }
-        val visibleIds = visibleItems.mapNotNull { (it.key as? String)?.takeIf(entryKeys::contains) }
+        val visibleIds by remember(scroll, entryKeys) {
+            derivedStateOf(structuralEqualityPolicy()) {
+                scroll.layoutInfo.visibleItemsInfo.mapNotNull { (it.key as? String)?.takeIf(entryKeys::contains) }
+            }
+        }
         val atTop = !scroll.canScrollBackward
         val callback by rememberUpdatedState(onViewport)
         LaunchedEffect(visibleIds, atTop) {
@@ -2632,11 +2666,44 @@ private fun Timeline(
         }
     }
     WithHeaderBringIntoView(headerOverlayHeight) { inheritedBringIntoView ->
-        LazyColumn(modifier, state = scroll, contentPadding = PaddingValues(top = topContentPadding, bottom = bottomContentPadding)) {
+        val viewportModifier = if (homeForeground == null) modifier else modifier.onGloballyPositioned { coordinates ->
+            val origin = coordinates.positionInRoot()
+            homeViewport = Rect(origin, Size(coordinates.size.width.toFloat(), coordinates.size.height.toFloat()))
+        }
+        LazyColumn(viewportModifier, state = scroll, contentPadding = PaddingValues(top = topContentPadding, bottom = bottomContentPadding)) {
             if (header != null) item(key = "timeline-header") { header() }
             itemsIndexed(entries, key = { _, item -> item.entryKey }) { index, item ->
                 if (showReplyContext && index > 0) HorizontalDivider(color = colors.inputBoundary)
-                TimelineGroup(item, colors, showReplyContext, inheritedBringIntoView) { entry, position ->
+                TimelineGroup(item, colors, showReplyContext, inheritedBringIntoView,
+                    post = { entry, repost, content ->
+                        if (homeForeground == null) {
+                            content()
+                        } else {
+                            val key = Triple(item.entryKey, entry.id, repost)
+                            var bounds by remember(key) { mutableStateOf<Rect?>(null) }
+                            val visible by remember(scroll, key, coveredTop, homeForeground) {
+                                derivedStateOf {
+                                    val viewport = homeViewport
+                                    homeForeground && viewport != null && bounds?.let { row ->
+                                        row.bottom > viewport.top + coveredTop &&
+                                            row.top < viewport.bottom - scroll.layoutInfo.afterContentPadding
+                                    } == true
+                                }
+                            }
+                            if (visible && onVisibleHomePosts != null) {
+                                DisposableEffect(key, entry) {
+                                    visibleHomePosts[key] = entry
+                                    onDispose { visibleHomePosts.remove(key) }
+                                }
+                            }
+                            Box(Modifier.fillMaxWidth().onGloballyPositioned { coordinates ->
+                                bounds = Rect(coordinates.positionInRoot(),
+                                    Size(coordinates.size.width.toFloat(), coordinates.size.height.toFloat()))
+                            }) {
+                                CompositionLocalProvider(LocalHomeRowVisible provides visible) { content() }
+                            }
+                        }
+                    }) { entry, position ->
                     val parent = position == TimelinePosition.Parent
                     val connected = position == TimelinePosition.Reply
                     val replyLabel = if (connected) {
@@ -2660,7 +2727,7 @@ private fun Timeline(
                     Column(
                         Modifier.fillMaxWidth().testTag("timeline-entry-${entry.id}")
                             .then(if (showReplyContext) postNoticeModifier(entry, noticeReads, scroll,
-                                headerOverlayHeight + noticeTopInset, menuTarget != null, parent) else Modifier)
+                                headerOverlayHeight + noticeTopInset, menuTarget != null, parent, homeViewport) else Modifier)
                             .then(if (replyLabel != null) Modifier.semantics { stateDescription = replyLabel } else Modifier)
                             .then(if (sending || awaitingSync) Modifier.semantics {
                                 stateDescription = if (sending) sendingLabel else sentLabel

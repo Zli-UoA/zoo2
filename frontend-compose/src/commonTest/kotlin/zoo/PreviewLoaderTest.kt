@@ -26,6 +26,76 @@ class PreviewLoaderTest {
         }
     }
 
+    @Test fun visiblePreviewBudgetExcludesSavedCardsAndAdmitsNewLinksOnScroll() = runTest {
+        var requests = 0
+        val platform = PublicPlatform {
+            requests++
+            obj("body" to obj("title" to "Preview $requests").toString()).toString()
+        }
+        val http = HttpClient(MockEngine { error("Unexpected API request") })
+        val app = Session(Repository(Config("https://zoo.test", "/shapes", "alice", false),
+            platform, http, backgroundScope, synchronize = false), backgroundScope, Environment())
+        val service = "https://summaly.test/url"
+        val urls = (1..22).map { "https://target.test/$it" }
+        try {
+            app.previews.load(service, urls.first())
+            app.previews.loadVisible(service, kotlinx.coroutines.flow.flowOf(urls), limit = 20)
+            assertEquals(21, requests)
+            assertNull(app.previews.cached(urls.last()))
+            app.previews.loadVisible(service, kotlinx.coroutines.flow.flowOf(listOf(urls[10], urls.last())), limit = 20)
+            assertEquals(22, requests)
+            assertNotNull(app.previews.cached(urls.last()))
+        } finally { app.close(); http.close() }
+    }
+
+    @Test fun movingTheViewportKeepsVisibleRequestsAndCancelsDepartedOnes() = runTest {
+        val firstResponse = CompletableDeferred<Unit>()
+        var requests = 0
+        var cancelled = 0
+        val platform = PublicPlatform {
+            try {
+                when (++requests) {
+                    1 -> firstResponse.await()
+                    2 -> awaitCancellation()
+                }
+                obj("body" to obj("title" to "Preview").toString()).toString()
+            } catch (failure: CancellationException) {
+                cancelled++
+                throw failure
+            }
+        }
+        val http = HttpClient(MockEngine { error("Unexpected API request") })
+        val app = Session(Repository(Config("https://zoo.test", "/shapes", "alice", false),
+            platform, http, backgroundScope, synchronize = false), backgroundScope, Environment())
+        val first = "https://target.test/first"
+        val second = "https://target.test/second"
+        val third = "https://target.test/third"
+        val visible = kotlinx.coroutines.flow.MutableStateFlow(listOf(first))
+        val observing = backgroundScope.launch { app.previews.loadVisible("https://summaly.test/url", visible, limit = 20) }
+        try {
+            runCurrent()
+            assertEquals(1, requests)
+            visible.value = listOf(first, second)
+            runCurrent()
+            assertEquals(1, requests)
+            assertEquals(0, cancelled)
+            firstResponse.complete(Unit)
+            runCurrent()
+            assertNotNull(app.previews.cached(first))
+            assertEquals(2, requests)
+            visible.value = listOf(first, third)
+            runCurrent()
+            assertEquals(1, cancelled)
+            assertEquals(3, requests)
+            assertNull(app.previews.cached(second))
+            assertNotNull(app.previews.cached(third))
+        } finally {
+            observing.cancelAndJoin()
+            app.close()
+            http.close()
+        }
+    }
+
     @Test fun sharesRequestsAcrossCardsAndKeepsTheSurvivingConsumer() = runTest {
         val gate = CompletableDeferred<Unit>()
         var requests = 0

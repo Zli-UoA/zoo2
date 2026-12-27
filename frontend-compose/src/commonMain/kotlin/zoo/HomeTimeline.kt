@@ -250,6 +250,9 @@ class HomeTimeline(
         deferred = false
         generation++
         refreshJob?.cancel()
+        refreshJob = null
+        updating = false
+        refreshing = false
         olderJob?.cancel()
         posts = emptyList()
         checkedAt = 0L

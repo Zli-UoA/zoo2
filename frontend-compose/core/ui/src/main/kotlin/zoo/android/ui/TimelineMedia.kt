@@ -14,6 +14,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -94,6 +95,11 @@ val LocalAttachmentImageDenied = staticCompositionLocalOf<(String) -> Boolean> {
 
 val LocalCachedTimelineImage = staticCompositionLocalOf<(TimelineMedia) -> ImageBitmap?> { { null } }
 
+val LocalTimelineImageOnline = compositionLocalOf { true }
+
+/** Home rows can be composed for prefetch or a navigation preview before entering the viewport. */
+internal val LocalHomeRowVisible = compositionLocalOf<Boolean?> { null }
+
 @Composable
 fun rememberTimelineImage(media: TimelineMedia?, revealed: Boolean = true): ImageBitmap? {
     media?.localImage?.let { return it.takeIf { revealed } }
@@ -103,34 +109,49 @@ fun rememberTimelineImage(media: TimelineMedia?, revealed: Boolean = true): Imag
     val load = LocalTimelineImage.current
     val loadWithPreview = LocalTimelineImageWithPreview.current
     val retry = LocalTimelineImageRetry.current
-    val initial = remember(media, cached) { if (denied) null else media?.let(cached) }
+    val rowVisible = LocalHomeRowVisible.current != false
+    val online = LocalTimelineImageOnline.current
+    val initial = remember(media, cached, denied) { if (denied) null else media?.let(cached) }
     val isRevealed = rememberUpdatedState(revealed)
-    return key(media, cached, load, loadWithPreview, retry, isDenied) {
+    return key(media, load, loadWithPreview, retry, isDenied) {
         var bitmap by remember { mutableStateOf(initial) }
-        LaunchedEffect(Unit) {
+        var needsAccessReload by remember { mutableStateOf(denied) }
+        LaunchedEffect(rowVisible, online) {
             if (media == null) return@LaunchedEffect
+            val attachmentId = media.attachmentId
+            val recheckAccess = rowVisible && online && attachmentId?.let(isDenied) == true
+            if (recheckAccess) {
+                needsAccessReload = true
+                bitmap = null
+                // 権限の確認で拒否状態が解除されても、進行中の画像取得は続ける。
+                val loaded = load(media)
+                bitmap = loaded?.takeUnless { isDenied(attachmentId) }
+            }
             var first = true
-            snapshotFlow { media.attachmentId?.let(isDenied) == true }.collectLatest { blocked ->
+            snapshotFlow { attachmentId?.let(isDenied) == true }.collectLatest { blocked ->
                 val opening = first
                 first = false
-                if (blocked && !opening) {
+                if (blocked) {
+                    needsAccessReload = true
                     bitmap = null
                     return@collectLatest
                 }
-                if (opening && initial != null && media.attachmentId == null) return@collectLatest
+                if (!rowVisible) return@collectLatest
+                if (opening && recheckAccess) return@collectLatest
+                if (opening && bitmap != null && media.attachmentId == null) return@collectLatest
 
                 val prefetching = !isRevealed.value
-                val loaded = if (opening && loadWithPreview != null) {
+                val loaded = if (opening && !needsAccessReload && loadWithPreview != null) {
                     loadWithPreview(media) { bitmap = it }
                 } else load(media)
                 bitmap = if (media.attachmentId?.let(isDenied) == true) null else loaded ?: bitmap
-                if (prefetching && bitmap == null && !blocked) {
+                if (prefetching && bitmap == null) {
                     snapshotFlow { isRevealed.value }.first { it }
                     bitmap = retry(media)
                 }
             }
         }
-        bitmap.takeUnless { denied }
+        (bitmap ?: initial.takeUnless { needsAccessReload }).takeUnless { denied }
     }
 }
 
@@ -277,8 +298,10 @@ internal fun TimelineMediaGroup(
 @Composable
 private fun ApubImageGrid(images: List<TimelineMedia>, colors: AndroidColors, open: ((TimelineMedia) -> Unit)?) {
     val single = images.singleOrNull()
+    // Keep the Home frame stable once it has been placed, including after a disk cache miss.
+    val fixedFrame = LocalHomeRowVisible.current != null
     val cachedImage = LocalCachedTimelineImage.current
-    val knownRatio = remember(single, cachedImage) {
+    val knownRatio = remember(single, cachedImage.takeUnless { fixedFrame }, fixedFrame) {
         single?.imageAspectRatio ?: single?.takeUnless { it.sensitive }?.let { media ->
             (media.localImage ?: cachedImage(media))?.let { it.width.toFloat() / it.height }
         }
@@ -292,7 +315,7 @@ private fun ApubImageGrid(images: List<TimelineMedia>, colors: AndroidColors, op
         if (single != null) {
             MediaFrame(single, colors, Modifier.matchParentSize(),
                 contentScale = if (imageRatio == null) ContentScale.Fit else ContentScale.Crop,
-                onImageRatio = if (knownRatio == null && !single.sensitive) ({ decodedRatio = it }) else null,
+                onImageRatio = if (knownRatio == null && !fixedFrame && !single.sensitive) ({ decodedRatio = it }) else null,
                 open = open?.let { { it(single) } })
         } else {
             Row(Modifier.matchParentSize(), horizontalArrangement = Arrangement.spacedBy(gap)) {
@@ -522,9 +545,12 @@ private val ReactionShape = RoundedCornerShape(9.dp)
 @Composable
 internal fun TimelineReactionChip(reaction: TimelineReaction, colors: AndroidColors, toggle: () -> Unit) {
     val kitchen = LocalKitchenReactionImage.current
+    val rowVisible = LocalHomeRowVisible.current != false
     val url = if (reaction.image == null && reaction.value.startsWith("kitchen:")) {
         key(reaction.value, kitchen) {
-            produceState<String?>(null) { value = kitchen(reaction.value) }.value
+            produceState<String?>(null, rowVisible) {
+                if (rowVisible && value == null) value = kitchen(reaction.value)
+            }.value
         }
     } else reaction.image
     val image = timelineIcon(url)

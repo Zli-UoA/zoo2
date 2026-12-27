@@ -9,6 +9,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.LocalDensity
@@ -36,6 +37,118 @@ import org.robolectric.annotation.GraphicsMode
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class HomeVisibilityTest {
     @get:Rule val ui = createAndroidComposeRule<ComponentActivity>()
+
+    @Test fun cachedPostPaintsBeforeMediaAndOnlyTheForegroundViewportLoads() {
+        val requests = mutableListOf<String>()
+        var foreground by mutableStateOf(false)
+        var downloadedImage by mutableStateOf<ImageBitmap?>(null)
+        val cachedAvatar = ImageBitmap(24, 24)
+        val posts = List(10) { index ->
+            val id = "cached-$index"
+            TimelineItem(id, "Alice", "Saved post $index", "12:00",
+                avatar = "https://image.test/avatar-$index",
+                media = listOf(TimelineMedia(id, id, TimelineMediaKind.Image, url = "https://image.test/$id")),
+                link = "https://article.test/$id")
+        }
+        ui.setContent {
+            val result = downloadedImage
+            CompositionLocalProvider(
+                LocalCachedTimelineImage provides { media ->
+                    cachedAvatar.takeIf { media.url == "https://image.test/avatar-0" }
+                },
+                LocalTimelineImage provides { media ->
+                    requests.add(media.key)
+                    result
+                },
+                LocalRestoreLinkPreview provides { url -> requests.add(url) },
+            ) {
+                AndroidScreens(AndroidScreen.Home(posts, timeline = "local"), false, foreground, dispatch = {}) { _, _ -> }
+            }
+        }
+        ui.onNodeWithText("Saved post 0").assertIsDisplayed()
+        ui.onNodeWithTag("timeline-avatar", useUnmergedTree = true).assertIsDisplayed()
+        val firstImage = ui.onAllNodesWithTag("apub-image-grid", useUnmergedTree = true).onFirst()
+        val initialBounds = firstImage.getUnclippedBoundsInRoot()
+        ui.runOnIdle {
+            assertEquals(emptyList<String>(), requests)
+            foreground = true
+        }
+        ui.runOnIdle {
+            assertEquals(listOf("cached-0", "https://article.test/cached-0"), requests.filter { it.endsWith("cached-0") }.sorted())
+            assertEquals(emptyList<String>(), requests.filter { it.endsWith("cached-9") })
+            assertEquals(emptyList<String>(), requests.filter { it.endsWith("avatar-0") || it.endsWith("avatar-9") })
+            downloadedImage = ImageBitmap(60, 80)
+        }
+        ui.onNodeWithContentDescription("cached-0", useUnmergedTree = true).assertIsDisplayed()
+        assertEquals(initialBounds, firstImage.getUnclippedBoundsInRoot())
+    }
+
+    @Test fun loadedAvatarRemainsOnHomeWhenCacheLookupAndConnectivityChange() {
+        var online by mutableStateOf(true)
+        val cached = { _: TimelineMedia -> null }
+        val image = ImageBitmap(24, 24)
+        val load: suspend (TimelineMedia) -> ImageBitmap? = { if (online) image else null }
+        val post = TimelineItem("cached", "Alice", "Saved post", "12:00", avatar = "https://image.test/avatar")
+        ui.setContent {
+            val initialLookup = if (online) cached else { _: TimelineMedia -> null }
+            CompositionLocalProvider(LocalTimelineImage provides load, LocalCachedTimelineImage provides initialLookup,
+                LocalTimelineImageOnline provides online) {
+                AndroidScreens(AndroidScreen.Home(listOf(post), timeline = "home"), false, online, dispatch = {}) { _, _ -> }
+            }
+        }
+        val avatar = ui.onNodeWithTag("timeline-avatar", useUnmergedTree = true)
+        avatar.assertIsDisplayed()
+        ui.runOnIdle { online = false }
+        avatar.assertIsDisplayed()
+    }
+
+    @Test fun missingCustomEmojiLoadsWhenTheVisiblePostReconnects() {
+        var online by mutableStateOf(false)
+        val image = ImageBitmap(24, 24)
+        val load: suspend (TimelineMedia) -> ImageBitmap? = { if (online) image else null }
+        val post = TimelineItem("emoji", "Alice", "Saved post :party:", "12:00",
+            emoji = mapOf(":party:" to TimelineMedia("emoji-image", "party", TimelineMediaKind.Image)))
+        ui.setContent {
+            CompositionLocalProvider(LocalTimelineImage provides load, LocalTimelineImageOnline provides online) {
+                AndroidScreens(AndroidScreen.Home(listOf(post), timeline = "home"), false, true, dispatch = {}) { _, _ -> }
+            }
+        }
+        val emoji = ui.onNodeWithContentDescription(":party:", useUnmergedTree = true)
+        emoji.assertDoesNotExist()
+        ui.runOnIdle { online = true }
+        emoji.assertIsDisplayed()
+    }
+
+    @Test fun aVisibleParentDoesNotLoadItsOffscreenReply() {
+        val requests = mutableListOf<String>()
+        val parent = TimelineItem("parent", "Parent", (1..42).joinToString("\n") { "Parent line $it" }, "12:00",
+            link = "https://article.test/parent")
+        val reply = TimelineItem("reply", "Reply", "Reply body", "12:01",
+            link = "https://article.test/reply", replyTo = ReplyParent(parent))
+        ui.setContent {
+            CompositionLocalProvider(LocalRestoreLinkPreview provides { requests.add(it) }) {
+                AndroidScreens(AndroidScreen.Home(listOf(reply), timeline = "home"), false, true, dispatch = {}) { _, _ -> }
+            }
+        }
+        ui.runOnIdle { assertEquals(listOf("https://article.test/parent"), requests.distinct()) }
+        ui.onNodeWithText("Reply body", useUnmergedTree = true).performScrollTo().assertIsDisplayed()
+        ui.runOnIdle {
+            assertEquals(listOf("https://article.test/parent", "https://article.test/reply"), requests.distinct())
+        }
+    }
+
+    @Test fun cachedPortraitUsesItsRatioInTheFirstHomeFrame() {
+        val bitmap = ImageBitmap(60, 80)
+        val post = TimelineItem("photo", "Author", "Saved photo", "12:00",
+            media = listOf(TimelineMedia("photo", "Portrait", TimelineMediaKind.Image)))
+        ui.setContent {
+            CompositionLocalProvider(LocalCachedTimelineImage provides { bitmap }) {
+                AndroidScreens(AndroidScreen.Home(listOf(post), timeline = "home"), false, true, dispatch = {}) { _, _ -> }
+            }
+        }
+        val frame = ui.onNodeWithTag("apub-image-grid", useUnmergedTree = true).getUnclippedBoundsInRoot()
+        check(kotlin.math.abs((frame.right - frame.left).value / (frame.bottom - frame.top).value - .75f) < .01f)
+    }
 
     @Test fun hiddenHomeCanBeShownAgainFromTheTabEditor() = restoreHomeFromEditor(rail = false)
 

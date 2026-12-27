@@ -44,6 +44,44 @@ import zoo.android.ui.InputState
 @Config(sdk = [35])
 class QuoteNavigationTest {
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test fun initialLiveSignalRechecksAHeadFetchedBeforeSubscription() = runTest {
+        val post = obj("id" to "saved", "content" to "Before subscription")
+        var homeGets = 0
+        val http = HttpClient(MockEngine(MockEngineConfig().apply {
+            dispatcher = StandardTestDispatcher(testScheduler)
+            addHandler { request ->
+                if (request.url.encodedPath != "/api/home") awaitCancellation()
+                homeGets++
+                respond(if (homeGets == 1) "[$post]" else "[]",
+                    headers = headersOf(HttpHeaders.ContentType, "application/json"))
+            }
+        }))
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        val config = zoo.Config("https://zoo.test", "/api/shapes", "me", false)
+        val platform = testAndroidPlatform(activity, http, config)
+        val transport = object : Platform by platform {
+            override suspend fun headers() = emptyMap<String, String>()
+        }
+        val session = Session(Repository(config, transport, http, backgroundScope, synchronize = false), backgroundScope, platform.env)
+        val phone = AndroidPhoneHost(activity, session, http) {}
+        val state = ConnectedScreenState(session, platform, phone.controller, startupHome = zoo.SavedHome("home", listOf(post)))
+        try {
+            state.resumeHome()
+            runCurrent()
+            assertEquals(listOf(post), state.home.posts)
+            assertEquals(1, homeGets)
+            state.homeInvalidated(zoo.HomeLive.Refresh.Resume)
+            runCurrent()
+            assertEquals(emptyList<zoo.Row>(), state.home.posts)
+            assertEquals(2, homeGets)
+        } finally {
+            state.close()
+            phone.close()
+            session.close()
+            http.close()
+        }
+    }
+
     @Test
     fun replyCompletedInAChannelIsNotRestoredAsADraft() = runTest {
         val sent = CompletableDeferred<Unit>()
