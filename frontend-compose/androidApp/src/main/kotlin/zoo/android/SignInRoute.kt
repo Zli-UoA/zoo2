@@ -7,6 +7,7 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import androidx.activity.compose.BackHandler
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.foundation.layout.*
@@ -80,7 +81,8 @@ internal fun SignInRoute(
     BackHandler(editing && !busy) { login.dispatch(SignInIntent.Edit(false)) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val lifecycleState by lifecycle.currentStateFlow.collectAsState()
-    val visible = lifecycleState.isAtLeast(Lifecycle.State.STARTED) && !editing && (restoring || retry != null)
+    val showCache = !editing && (restoring || retry != null)
+    val visible = lifecycleState.isAtLeast(Lifecycle.State.STARTED) && showCache
     val images by key(startupAccount, visible) {
         produceState<AndroidImageCache?>(null) {
             val account = startupAccount ?: return@produceState
@@ -141,7 +143,14 @@ internal fun SignInRoute(
         StartupPageStore(owner, StartupPageState(destination, visible, home), reader) { perform(it) }
     }
     DisposableEffect(pages) { onDispose { pages.close() } }
-    SideEffect { pages.display(destination, visible, home) }
+    // A stopped Activity can pause composition before another SideEffect runs. Detach reads immediately.
+    DisposableEffect(pages, lifecycle, destination, showCache, home) {
+        fun display() = pages.display(destination, showCache && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED), home)
+        val observer = LifecycleEventObserver { _, _ -> display() }
+        lifecycle.addObserver(observer)
+        display()
+        onDispose { lifecycle.removeObserver(observer) }
+    }
     val displayed by key(pages) { pages.state.collectAsState() }
     val page = displayed.forDisplay(destination, visible, home)
     val cachedNotifications = page.inbox?.notifications ?: CachedNotifications()
@@ -450,6 +459,13 @@ private fun rememberSignInStore(
         },
     )) { create(SignInState()) }
     DisposableEffect(store) { onDispose { store.close() } }
+    DisposableEffect(store, lifecycle) {
+        val observer = LifecycleEventObserver { source, _ ->
+            store.dispatch(SignInIntent.Visibility(source.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)))
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
     return store
 }
 

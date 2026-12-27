@@ -3,6 +3,7 @@ package zoo.android
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import zoo.mvi.StateMachine
 import zoo.mvi.Store
@@ -21,6 +22,7 @@ internal data class SignInState(
 )
 
 internal sealed interface SignInIntent {
+    data class Visibility(val shown: Boolean) : SignInIntent
     data class Edit(val open: Boolean) : SignInIntent
     data class Diagnostics(val open: Boolean) : SignInIntent
     data class Change(val field: Field, val text: String) : SignInIntent
@@ -48,22 +50,32 @@ internal class SignInStore(
     private val interactive: () -> Boolean,
     private val restoreDiagnostics: () -> String,
 ) : Store<SignInState, SignInIntent> {
-    private data class Model(val form: SignInState, val attempt: Long = 0)
+    private data class Model(val form: SignInState, val attempt: Long = 0, val visible: Boolean = false)
     private sealed interface Event {
         data class Loaded(val connection: LoginConnection) : Event
         data class Action(val intent: SignInIntent, val diagnostics: String) : Event
         data class Finished(val attempt: Long, val problem: SignInProblem?) : Event
     }
     private sealed interface Effect {
+        data class Settings(val visible: Boolean) : Effect
         data class Submit(val attempt: Long, val form: SignInState) : Effect
         data object Cancel : Effect
         data object Retry : Effect
         data class Copy(val diagnostics: String) : Effect
     }
 
+    private var settings: Job? = null
     private var login: Job? = null
     private val machine = StateMachine(owner, Model(initial), Model::form, ::reduce) { effect, send ->
         when (effect) {
+            is Effect.Settings -> {
+                settings?.cancel()
+                if (effect.visible) settings = launch {
+                    val connection = actions.load()
+                    ensureActive()
+                    send(Event.Loaded(connection))
+                }
+            }
             is Effect.Submit -> login = launch {
                 val problem = try {
                     actions.login(effect.form.connection, effect.form.portal)
@@ -79,15 +91,11 @@ internal class SignInStore(
         }
     }
 
-    private val load = if (initial.loaded) null else owner.launch { machine.dispatch(Event.Loaded(actions.load())) }
     override val state = machine.state
     override fun dispatch(intent: SignInIntent) {
-        if (interactive()) machine.dispatch(Event.Action(intent, restoreDiagnostics()))
+        if (intent is SignInIntent.Visibility || interactive()) machine.dispatch(Event.Action(intent, restoreDiagnostics()))
     }
-    override fun close() {
-        load?.cancel()
-        machine.close()
-    }
+    override fun close() = machine.close()
 
     private fun reduce(model: Model, event: Event): Transition<Model, Effect> {
         val form = model.form
@@ -100,10 +108,17 @@ internal class SignInStore(
                     portal = event.problem?.portal == true, diagnostics = event.problem?.diagnostics.orEmpty()))
             }
             is Event.Action -> {
-                if (form.busy) return if (event.intent == SignInIntent.Cancel)
-                    display(form.copy(busy = false), Effect.Cancel) else Transition(model)
+                val action = event.intent
+                if (action !is SignInIntent.Visibility) {
+                    if (!model.visible) return Transition(model)
+                    if (form.busy) return if (action == SignInIntent.Cancel)
+                        display(form.copy(busy = false), Effect.Cancel) else Transition(model)
+                }
                 val connection = form.connection
-                return when (val action = event.intent) {
+                return when (action) {
+                    is SignInIntent.Visibility -> if (action.shown == model.visible) Transition(model)
+                        else Transition(model.copy(visible = action.shown),
+                            if (form.loaded) null else Effect.Settings(action.shown))
                     is SignInIntent.Edit -> display(form.copy(editing = action.open))
                     is SignInIntent.Diagnostics -> display(form.copy(showDiagnostics = action.open))
                     is SignInIntent.Change -> {
@@ -121,8 +136,8 @@ internal class SignInStore(
                         connection.client.isBlank() -> display(form.copy(editing = true))
                         else -> {
                             val next = model.attempt + 1
-                            Transition(Model(form.copy(busy = true, error = "", portal = false, diagnostics = "",
-                                showDiagnostics = false), next), Effect.Submit(next, form))
+                            Transition(model.copy(form = form.copy(busy = true, error = "", portal = false, diagnostics = "",
+                                showDiagnostics = false), attempt = next), Effect.Submit(next, form))
                         }
                     }
                     SignInIntent.Cancel -> Transition(model)
