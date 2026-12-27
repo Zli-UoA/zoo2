@@ -6,9 +6,9 @@
 
 ## トップと子画面
 
-![最新のホーム](images/android-design/rebuild/home-media-light.png)
+![ホームのタイムライン切り替えとユーザー検索](images/android-design/rebuild/home-light.png)
 
-ホーム、チャンネル、検索、通知、Bubble のヘッダーは、[ライトとダークの実キャプチャ](android-rebuild-samples.md)で比較できる。タイトルの開始位置とロゴの中心、右端の操作の位置をそろえた。通知では背景の光が一覧の上端まで続く。設定にはスクロールで縮む大見出しを使う。
+[ライトとダークの実キャプチャ](android-rebuild-samples.md)では、ホームとチャンネル一覧は先頭のタブと右端の操作、検索は最初の入力欄を比べる。通知では背景の光が一覧の上端まで続く。設定にはスクロールで縮む大見出しを使う。
 
 | 画面 | Compose 実キャプチャ | 見る箇所 |
 | --- | --- | --- |
