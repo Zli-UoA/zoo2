@@ -21,6 +21,7 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
@@ -31,6 +32,7 @@ import zoo.Platform
 import zoo.Repository
 import zoo.Session
 import zoo.nested
+import zoo.readActivityPubDisplay
 import zoo.obj
 import zoo.text
 import zoo.android.phone.AndroidPhoneHost
@@ -67,13 +69,130 @@ class QuoteNavigationTest {
         val state = ConnectedScreenState(session, platform, phone.controller, startupHome = zoo.SavedHome("home", listOf(post)))
         try {
             state.resumeHome()
-            runCurrent()
+            state.home.awaitUpdate()
             assertEquals(listOf(post), state.home.posts)
             assertEquals(1, homeGets)
             state.homeInvalidated(zoo.HomeLive.Refresh.Resume)
-            runCurrent()
+            state.home.awaitUpdate()
             assertEquals(emptyList<zoo.Row>(), state.home.posts)
             assertEquals(2, homeGets)
+        } finally {
+            state.close()
+            phone.close()
+            session.close()
+            http.close()
+        }
+    }
+
+    @Test
+    fun liveDetailRefreshFinishesBeforeFollowingChangesAndStopsWhenClosed() = runTest {
+        var requests = 0
+        var cancelled = 0
+        val finish = CompletableDeferred<Unit>()
+        val firstStarted = CompletableDeferred<Unit>()
+        val secondStarted = CompletableDeferred<Unit>()
+        val http = HttpClient(MockEngine(MockEngineConfig().apply {
+            dispatcher = StandardTestDispatcher(testScheduler)
+            addHandler { request ->
+                if (request.url.encodedPath != "/api/home/saved/thread") awaitCancellation()
+                requests++
+                try {
+                    if (requests == 1) {
+                        firstStarted.complete(Unit)
+                        finish.await()
+                    } else {
+                        secondStarted.complete(Unit)
+                        awaitCancellation()
+                    }
+                } catch (failure: kotlinx.coroutines.CancellationException) {
+                    cancelled++
+                    throw failure
+                }
+                respond("""[{"id":"saved","content":"最新の投稿"}]""")
+            }
+        }))
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        val config = zoo.Config("https://live-detail.test", "/api/shapes", "me", false)
+        val platform = testAndroidPlatform(activity, http, config)
+        val transport = object : Platform by platform {
+            override suspend fun headers() = emptyMap<String, String>()
+        }
+        val session = Session(Repository(config, transport, http, backgroundScope, synchronize = false), backgroundScope, platform.env)
+        val phone = AndroidPhoneHost(activity, session, http) {}
+        val state = ConnectedScreenState(session, platform, phone.controller)
+        try {
+            state.dispatch(AndroidUiAction.OpenPost("saved"), AndroidScreen.Home(emptyList()), null, emptyList(), null, null) {}
+            val observing = backgroundScope.launch { state.observeActivePost() }
+            firstStarted.await()
+            repeat(4) { state.homeInvalidated(zoo.HomeLive.Refresh.Change) }
+            assertEquals(1, requests)
+            assertEquals(0, cancelled)
+            finish.complete(Unit)
+            secondStarted.await()
+            assertEquals("最新の投稿", state.postDetailEntries(emptyMap()).single().body)
+            state.closePost()
+            // The route key in ConnectedScreens cancels the observer when leaving the detail.
+            observing.cancel()
+            observing.join()
+            assertEquals(2, requests)
+            assertEquals(1, cancelled)
+        } finally {
+            state.close()
+            phone.close()
+            session.close()
+            http.close()
+        }
+    }
+
+    @Test
+    fun restoredNotificationOpensOfflineThreadAndReconnectDropsForbiddenContent() = runTest {
+        val paths = mutableListOf<String>()
+        val http = HttpClient(MockEngine(MockEngineConfig().apply {
+            dispatcher = StandardTestDispatcher(testScheduler)
+            addHandler { request ->
+                val path = request.url.encodedPath
+                if (path == "/api/activitypub/notifications/read") return@addHandler respond("{}")
+                if (!path.startsWith("/api/home/")) awaitCancellation()
+                paths += path
+                respond("{}", HttpStatusCode.Forbidden, headersOf(HttpHeaders.ContentType, "application/json"))
+            }
+        }))
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        val config = zoo.Config("https://restored.test", "/api/shapes", "me", false)
+        val platform = testAndroidPlatform(activity, http, config)
+        platform.online(false)
+        val transport = object : Platform by platform {
+            override suspend fun headers() = emptyMap<String, String>()
+        }
+        val session = Session(Repository(config, transport, http, backgroundScope, synchronize = false), backgroundScope, platform.env)
+        val phone = AndroidPhoneHost(activity, session, http) {}
+        val state = ConnectedScreenState(session, platform, phone.controller)
+        val thread = zoo.ActivityPubDisplay.thread("saved")
+        val epoch = platform.activityPubDisplayGeneration()
+        try {
+            platform.writeActivityPubDisplay(thread, """{"posts":[{"id":"saved","content":"保存済み本文"}]}""", epoch)
+            platform.writeActivityPubDisplay(zoo.ActivityPubDisplay.notifications,
+                """{"unread_count":1,"items":[{"id":"notice","kind":"like","post_id":"saved","actor_id":"someone"}]}""", epoch)
+            session.activityPubNotifications.refresh().join()
+            val notice = session.notificationInbox.snapshot().single()
+            assertEquals("post:saved", notice.target)
+            state.dispatch(AndroidUiAction.OpenNotification(assertNotNull(notice.target)),
+                AndroidScreen.Notifications(emptyList()), null, emptyList(), null, null) {}
+            state.restoreFeedDisplay()
+            assertEquals("保存済み本文", state.postDetailEntries(emptyMap()).single().body)
+            assertTrue(paths.isEmpty())
+
+            platform.online(true)
+            session.update(platform.env.copy(path = "/notifications"))
+            platform.revokeActivityPubDisplay(setOf(zoo.ActivityPubDisplay.actor("unrelated")))
+            session.activityPubNotifications.markRead(listOf("notice"))
+            val disk = platform.readActivityPubDisplay(zoo.ActivityPubDisplay.notifications)
+            assertEquals("0", disk.text("unread_count"))
+            state.reloadActivePost()
+            assertEquals(listOf("/api/home/saved/thread"), paths)
+            assertTrue(state.postDetail.isEmpty())
+            assertNull(platform.readCache(thread))
+            assertNull(platform.readCache(zoo.ActivityPubDisplay.notifications))
         } finally {
             state.close()
             phone.close()
@@ -326,6 +445,10 @@ class QuoteNavigationTest {
             assertTrue(fullPost.canRepost)
             assertTrue(fullPost.canQuoteRenote)
             assertNotNull(state.replyOptions(originalId))
+            state.dispatch(AndroidUiAction.OpenProfile(obj("id" to "https://social.example/users/author")),
+                AndroidScreen.Home(emptyList()), null, emptyList(), null, null) {}
+            state.closeProfile()
+            assertEquals("Original", state.postDetailEntries(emptyMap()).single().body)
 
             val channel = obj("id" to "encrypted-channel", "encrypted" to true)
             session.rememberEncryptedChannel(channel.text("id"))

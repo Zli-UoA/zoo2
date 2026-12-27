@@ -102,6 +102,51 @@ internal class DisplayWindow private constructor(
             visit(value, 0)
         }
 
+        fun activityPub(key: String, body: Row): DisplayWindow {
+            val targets = references(body).toMutableSet()
+            targets += ActivityPubDisplay.audience
+            if (key != ActivityPubDisplay.notifications) targets += ActivityPubDisplay.navigation
+            targets += key
+
+            fun add(field: String, row: Row, target: (String) -> String) {
+                row.text(field).takeIf { it.isNotBlank() }?.let { targets += target(it) }
+            }
+
+            fun post(row: Row) {
+                if (row.isEmpty()) return
+                require(!row.present("ciphertext") && !row.present("epoch"))
+                add("id", row, ActivityPubDisplay::post)
+                post(row.nested("parent"))
+                post(row.nested("quote").nested("post"))
+            }
+
+            when {
+                key == ActivityPubDisplay.notifications -> body.array("items").rows().forEach { row ->
+                    require(!row.present("ciphertext") && !row.present("epoch"))
+                    add("post_id", row, ActivityPubDisplay::post)
+                    add("target_post_id", row, ActivityPubDisplay::post)
+                }
+                key.startsWith(ActivityPubDisplay.profile("")) -> add("id", body, ActivityPubDisplay::actor)
+                else -> {
+                    body.text("actor").takeIf { it.isNotBlank() }?.let { targets += ActivityPubDisplay.actor(it) }
+                    body.array("posts").rows().forEach { row ->
+                        post(row.nested("post").ifEmpty { row })
+                    }
+                }
+            }
+            val safeBody = if (key == ActivityPubDisplay.notifications) {
+                val rows = body.array("items").rows().map { row ->
+                    // The notification DTO has no channel ID for a local post. Keep
+                    // its target but don't cache channel text without a dependency.
+                    if (row.text("post_id").let { it.isNotBlank() && publicUrl(it) == null }) {
+                        JsonObject(row - "content" - "content_emojis")
+                    } else row
+                }
+                JsonObject(body + ("items" to JsonArray(rows)))
+            } else body
+            return DisplayWindow(key, "activitypub", safeBody.toString(), targets)
+        }
+
         fun snapshot(
             key: String, name: String, value: JsonElement, denied: (String) -> Boolean,
             plain: Set<String> = emptySet(),
@@ -138,7 +183,6 @@ internal class DisplayWindow private constructor(
                 "joined-threads" -> json.parseToJsonElement(encodeJoinedThreads(
                     decodeJoinedThreads(value.toString()).filterNot { denied(it.channelId) },
                 ))
-                "home" -> value.jsonObject.also { require(it["posts"] is JsonArray && it.text("timeline").isNotBlank()) }
                 "emoji" -> value.jsonObject.also { require(it["emojis"] is JsonArray) }
                 "colors" -> value.jsonObject
                 else -> error("Unknown display projection")
@@ -164,6 +208,7 @@ internal class DisplayCache(context: Context, private val account: ShareAccount)
     private val positions = channelReadPositionsCacheKey(config)
     private val channels = shapeCacheKey(config, "channels")
     private val members = shapeCacheKey(config, "channel_users")
+    private val homeKeys = listOf("home", "local", "social").map(::homeTimelineCacheKey)
     private val shapes = listOf("channels", "users", "channel_users", "channel_notification_settings", "notifications")
         .associateBy { shapeCacheKey(config, it) }
 
@@ -179,7 +224,7 @@ internal class DisplayCache(context: Context, private val account: ShareAccount)
         joinedThreadsCacheKey -> "joined-threads"
         "emoji-catalog:v1:${account.server}:${account.userId}" -> "emoji"
         instanceColorsCacheKey -> "colors"
-        legacyStartupHomeCacheKey, homeTimelineCacheKey("home"), homeTimelineCacheKey("local"), homeTimelineCacheKey("social") -> "home"
+        legacyStartupHomeCacheKey, in homeKeys -> "home"
         else -> error("Unknown cache key")
     }
 
@@ -213,7 +258,9 @@ internal class DisplayCache(context: Context, private val account: ShareAccount)
         if (channel != null) return DisplayWindow.messages(key, channel, raw, restricted(channel), visible,
             viewport = viewport(key))
         val body = json.parseToJsonElement(raw)
+        if (key.startsWith(ActivityPubDisplay.prefix)) return DisplayWindow.activityPub(key, body.jsonObject)
         val scope = name(key)
+        if (scope == "home") return DisplayWindow.activityPub(key, body.jsonObject)
         val candidates = when (scope) {
             "channels" -> body.jsonArray.map { it.jsonObject.text("id") }
             "channel_users", "channel_notification_settings", "notifications", "joined-threads" ->
@@ -260,7 +307,8 @@ internal class DisplayCache(context: Context, private val account: ShareAccount)
             if (key == legacyStartupHomeCacheKey) {
                 // Both startup and connected Home use this fallback. A current slot's tombstone
                 // survives eviction and takes precedence even over an already imported fallback.
-                val fallback = saved ?: old.read(key) ?: return@transaction null
+                val fallback = saved ?: if (meta("m:$key") == null) old.read(key) else null
+                if (fallback == null) return@transaction null
                 val timeline = runCatching { json.parseToJsonElement(fallback).jsonObject.text("timeline") }.getOrNull()
                 if (timeline.isNullOrBlank() || meta("m:${homeTimelineCacheKey(timeline)}") != null) {
                     delete(key)
@@ -283,7 +331,7 @@ internal class DisplayCache(context: Context, private val account: ShareAccount)
                 }
                 return@transaction savedValue(saved)
             }
-            if (meta("m:$key") != null) return@transaction null
+            if (key.startsWith(ActivityPubDisplay.prefix) || meta("m:$key") != null) return@transaction null
             val raw = old.read(key) ?: return@transaction null
             val window = runCatching { project(key, raw, key in viewing) }.getOrNull()
             if (window == null || blockedTargets(window.targets).isNotEmpty()) {
@@ -535,6 +583,77 @@ internal class DisplayCache(context: Context, private val account: ShareAccount)
         } == true
         if (saved) old.delete(key)
         return saved
+    }
+
+    fun acknowledgeActivityPub(ids: Set<String>, allThroughVersion: Long?, knownUnread: Set<String> = emptySet()) {
+        runCatching {
+            db.transaction {
+                val key = ActivityPubDisplay.notifications
+                val version = windowVersion(key) ?: return@transaction
+                val raw = read(key) ?: return@transaction
+                val head = json.parseToJsonElement(raw).jsonObject
+                val updated = ActivityPubDisplay.acknowledge(head, ids,
+                    all = allThroughVersion != null && version <= allThroughVersion, knownUnread = knownUnread)
+                if (updated !== head) {
+                    val window = project(key, updated.toString())
+                    if (blockedTargets(window.targets).isEmpty()) put(window, retainedVersion = version)
+                }
+            }
+        }
+    }
+
+    fun activityPubGeneration(): Long = runCatching { db.transaction { displayVersion() } }.getOrNull() ?: -1
+
+    fun writeActivityPub(key: String, raw: String, expected: Long, unavailable: Set<String> = emptySet()) {
+        val saved = runCatching {
+            db.transaction {
+                if (expected < 0 || supersededDisplay(key, expected)) return@transaction false
+                val canWrite = displayGeneration() <= expected
+                discardUnavailable(unavailable, expected)
+                if (!canWrite) return@transaction false
+                val window = project(key, raw)
+                if (blockedTargets(window.targets).isEmpty()) put(window) else delete(key)
+                true
+            }
+        }.getOrNull()
+        if (saved == true && !key.startsWith(ActivityPubDisplay.prefix)) old.delete(key)
+        if (saved == null && unavailable.isNotEmpty()) {
+            try {
+                db.transaction {
+                    if (expected >= 0 && !supersededDisplay(key, expected)) discardUnavailable(unavailable, expected)
+                }
+            } catch (_: Exception) {
+                db.close(erase = true)
+            }
+        }
+    }
+
+    private fun DisplayDatabase.Tx.discardUnavailable(targets: Set<String>, expected: Long) {
+        val confirmed = targets.filterNotTo(mutableSetOf()) { hasNewerPostDisplay(it, expected) }
+        if (confirmed.isEmpty()) return
+        revokeDisplay(confirmed)
+        discardUnindexedHome()
+    }
+
+    private fun DisplayDatabase.Tx.discardUnindexedHome() {
+        // Home snapshots written before post IDs were indexed cannot participate
+        // in targeted revocation. Cover the three known slots and the old fallback.
+        for (key in homeKeys) {
+            if (meta("m:$key") == null || windowScope(key) == "home") delete(key)
+        }
+        delete(legacyStartupHomeCacheKey)
+    }
+
+    fun revokeActivityPub(targets: Set<String>, expected: Long?) {
+        try {
+            db.transaction {
+                if (expected != null && displayGeneration() > expected) return@transaction
+                revokeDisplay(targets)
+                if (ActivityPubDisplay.revokesHome(targets)) discardUnindexedHome()
+            }
+        } catch (_: Exception) {
+            db.close(erase = true)
+        }
     }
 
     fun delete(key: String) {

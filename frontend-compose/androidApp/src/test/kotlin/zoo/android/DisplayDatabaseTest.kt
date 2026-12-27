@@ -2,6 +2,7 @@ package zoo.android
 
 import kotlin.test.*
 import kotlinx.coroutines.*
+import zoo.ActivityPubDisplay
 import zoo.JoinedThreads
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -47,6 +48,155 @@ class DisplayDatabaseTest {
                 else -> android.database.DatabaseUtils.sqlEscapeString(value.toString())
             }
         }
+    }
+
+    @Test fun activityPubWindowsUseAccountAndPermissionGeneration() {
+        val cache = DisplayCache(context, user)
+        val initial = cache.activityPubGeneration()
+        val actor = "https://remote.test/users/author"
+        val id = "https://remote.test/posts/1"
+        val post = obj("id" to id, "content" to "post")
+        val home = zoo.homeTimelineCacheKey("home")
+        val profile = ActivityPubDisplay.profile(actor)
+        val profilePosts = ActivityPubDisplay.profilePosts(actor)
+        val thread = ActivityPubDisplay.thread(id)
+        val notifications = ActivityPubDisplay.notifications
+        val notice = obj("id" to "n", "target_post_id" to id)
+        val snapshots = mapOf(
+            home to """{"timeline":"home","posts":[$post]}""",
+            profile to obj("id" to actor, "summary" to "profile").toString(),
+            profilePosts to """{"actor":"$actor","posts":[$post]}""",
+            thread to """{"posts":[$post]}""",
+            notifications to """{"items":[$notice],"unread_count":1}""",
+        )
+        snapshots.forEach { (key, value) -> cache.writeActivityPub(key, value, initial) }
+        val legacyLocal = zoo.homeTimelineCacheKey("local")
+        legacy.write(legacyLocal, """{"timeline":"local","posts":[$post]}""")
+        cache.db.close(erase = false)
+        val reopened = DisplayCache(context, user)
+        for (key in snapshots.keys) {
+            assertNotNull(reopened.read(key))
+            assertNull(DisplayCache(context, user.copy(userId = "other")).read(key))
+            assertNull(DisplayCache(context, user.copy(server = "https://else.test")).read(key))
+        }
+
+        reopened.revokeActivityPub(setOf(ActivityPubDisplay.post(id)), initial)
+        for (key in listOf(home, legacyLocal, profilePosts, thread, notifications)) assertNull(reopened.read(key))
+        assertNotNull(reopened.read(profile))
+        reopened.writeActivityPub(thread, snapshots.getValue(thread), initial)
+        assertNull(reopened.read(thread))
+        reopened.writeActivityPub(thread, snapshots.getValue(thread), reopened.activityPubGeneration())
+        assertNotNull(reopened.read(thread))
+        reopened.revokeActivityPub(setOf(ActivityPubDisplay.actor(actor)), null)
+        assertNull(reopened.read(profile))
+
+        reopened.db.close(erase = true)
+        assertNull(DisplayCache(context, user).read(thread))
+    }
+
+    @Test fun staleHomeWriteStillRevokesUnavailablePostUnlessNewerDisplayConfirmsIt() {
+        val cache = DisplayCache(context, user)
+        val key = zoo.homeTimelineCacheKey("home")
+        val lost = ActivityPubDisplay.thread("lost")
+        val kept = ActivityPubDisplay.thread("kept")
+        val initial = cache.activityPubGeneration()
+        cache.writeActivityPub(lost, """{"posts":[{"id":"lost"}]}""", initial)
+        val request = cache.activityPubGeneration()
+        cache.revokeActivityPub(setOf(ActivityPubDisplay.actor("unrelated")), null)
+        cache.writeActivityPub(kept, """{"posts":[{"id":"kept"}]}""", cache.activityPubGeneration())
+        cache.writeActivityPub(key, """{"timeline":"home","posts":[{"id":"late"}]}""", request,
+            setOf(ActivityPubDisplay.post("lost"), ActivityPubDisplay.post("kept")))
+        assertNull(cache.read(key))
+        assertNull(cache.read(lost))
+        assertNotNull(cache.read(kept))
+        val olderFetch = cache.activityPubGeneration()
+        val newest = """{"timeline":"home","posts":[{"id":"newest"}]}"""
+        cache.writeActivityPub(key, newest, cache.activityPubGeneration())
+        cache.writeActivityPub(key, """{"timeline":"home","posts":[{"id":"older"}]}""", olderFetch)
+        assertEquals(newest, cache.read(key))
+    }
+
+    @Test fun individualReadDoesNotRefreshTheWindowDuringReadAll() {
+        val cache = DisplayCache(context, user)
+        val key = ActivityPubDisplay.notifications
+        val original = """{"items":[{"id":"one","is_read":false}],"unread_count":2}"""
+        cache.writeActivityPub(key, original, cache.activityPubGeneration())
+        val started = cache.activityPubGeneration()
+        cache.acknowledgeActivityPub(setOf("one"), null)
+        cache.acknowledgeActivityPub(setOf("one"), started)
+        assertTrue(assertNotNull(cache.read(key)).contains(""""unread_count":0"""))
+    }
+
+    @Test fun olderNotificationReadIsPersistedOnceWithoutRestoringAnInvalidatedWindow() {
+        val cache = DisplayCache(context, user)
+        val key = ActivityPubDisplay.notifications
+        val original = """{"items":[{"id":"head","is_read":false}],"unread_count":2}"""
+        cache.writeActivityPub(key, original, cache.activityPubGeneration())
+        repeat(2) { cache.acknowledgeActivityPub(setOf("older"), null, setOf("older")) }
+        cache.db.close(erase = false)
+
+        val reopened = DisplayCache(context, user)
+        val restored = assertNotNull(reopened.read(key))
+        assertTrue(restored.contains(""""unread_count":1"""))
+        assertTrue(restored.contains("""{"id":"head","is_read":false}"""))
+        reopened.revokeActivityPub(setOf(key), null)
+        reopened.acknowledgeActivityPub(setOf("older"), null, setOf("older"))
+        assertNull(reopened.read(key))
+    }
+
+    @Test fun notificationReadChangesOnlyRowsInTheCurrentAccountWindow() {
+        val key = ActivityPubDisplay.notifications
+        val current = DisplayCache(context, user)
+        val other = DisplayCache(context, user.copy(userId = "other"))
+        val original = """{"items":[{"id":"read","is_read":false}],"unread_count":1}"""
+        val refreshed = """{"items":[{"id":"read","is_read":false},{"id":"new","is_read":false}],"unread_count":2}"""
+        current.writeActivityPub(key, original, current.activityPubGeneration())
+        other.writeActivityPub(key, original, other.activityPubGeneration())
+        val readStarted = current.activityPubGeneration()
+        current.revokeActivityPub(setOf(ActivityPubDisplay.actor("irrelevant")), null)
+        current.writeActivityPub(key, refreshed, current.activityPubGeneration())
+        current.acknowledgeActivityPub(setOf("read"), readStarted)
+        val result = assertNotNull(current.read(key))
+        assertTrue(result.contains("""{"id":"read","is_read":true}"""))
+        assertTrue(result.contains("""{"id":"new","is_read":false}"""))
+        assertTrue(result.contains(""""unread_count":1"""))
+        assertEquals(original, other.read(key))
+        current.revokeActivityPub(setOf(key), null)
+        current.acknowledgeActivityPub(setOf("read"), readStarted)
+        assertNull(current.read(key))
+    }
+
+    @Test fun recordsActivityPubQueriesForBudgetReplay() {
+        val trace = mutableListOf<String>()
+        val account = user.copy(userId = "fixture")
+        val db = DisplayDatabase.open(context, account) { sql, args -> trace += traceSql(sql, args) }
+        val cache = DisplayCache(context, account)
+        val id = "https://remote.test/posts/1"
+        val post = obj("id" to id, "content" to "post")
+        val thread = ActivityPubDisplay.thread(id)
+        val notifications = ActivityPubDisplay.notifications
+        val notice = obj("id" to "n", "post_id" to id)
+        val initial = cache.activityPubGeneration()
+        val otherId = "https://remote.test/posts/other"
+        val unrelated = zoo.homeTimelineCacheKey("social")
+        cache.writeActivityPub(unrelated, """{"timeline":"social","posts":[{"id":"$otherId"}]}""", initial)
+        trace += "-- save"
+        cache.writeActivityPub(thread, """{"posts":[$post]}""", initial)
+        cache.writeActivityPub(notifications, """{"items":[$notice],"unread_count":1}""", initial)
+        trace += "-- read"
+        assertNotNull(cache.read(thread))
+        trace += "-- acknowledge"
+        cache.acknowledgeActivityPub(setOf("n"), null)
+        trace += "-- revoke"
+        cache.revokeActivityPub(setOf(ActivityPubDisplay.post(id)), initial)
+        trace += "-- stale"
+        cache.writeActivityPub(thread, """{"posts":[$post]}""", initial,
+            setOf(ActivityPubDisplay.post(id), ActivityPubDisplay.post(otherId)))
+        assertNull(cache.read(thread))
+        trace += "-- end"
+        assertNotNull(cache.read(unrelated))
+        db.close(erase = false)
+        java.io.File("build/display-activitypub.sql").writeText(trace.joinToString("\n"))
     }
 
     @Test fun conversationWindowsRestoreIndependentlyAndRejectOldGenerations() {

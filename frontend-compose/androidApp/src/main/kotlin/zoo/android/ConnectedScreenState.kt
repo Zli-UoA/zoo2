@@ -95,8 +95,18 @@ internal class ConnectedScreenState(
     val home = HomeTimeline(app, app.scope, startupHome = startupHome, deferNewNotes = true)
     private var homeNeedsLiveRefresh = false
 
+    private val postLiveRevision = kotlinx.coroutines.flow.MutableStateFlow(0)
+
+    suspend fun observeActivePost() {
+        // Keep only the latest revision while the request is in flight.
+        postLiveRevision.collect { reloadActivePost(revalidate = true) }
+    }
+
     fun homeInvalidated(reason: HomeLive.Refresh) {
-        if (overlay == "profile") {
+        if (overlay == "post") {
+            homeNeedsLiveRefresh = true
+            if (reason == HomeLive.Refresh.Change) postLiveRevision.update { it + 1 }
+        } else if (overlay == "profile") {
             homeNeedsLiveRefresh = true
             // 復帰時は ProfileEffects がアカウントと投稿を取得する。
             if (reason == HomeLive.Refresh.Resume) return
@@ -1434,6 +1444,7 @@ internal class ConnectedScreenState(
             }
             if (post) {
                 val deletedId = action.item.id
+                app.platform.revokeActivityPubDisplay(setOf(ActivityPubDisplay.post(deletedId)))
                 discardPost(deletedId)
                 if (openedPostId == deletedId) {
                     if (overlay == "post") closePost() else clearPost()
@@ -1447,6 +1458,7 @@ internal class ConnectedScreenState(
         postRevision++
         mediaPreview = null
         home.remove(id)
+        app.activityPubNotifications.discardPost(id)
         updateFeedHistory { item -> item.takeUnless { it is FeedOrigin.Post && it.id == id } }
         profileTimeline?.remove(id)
         postDetail = postDetail.mapNotNull { it.withoutUnavailableHomePost(id) }
@@ -1463,22 +1475,72 @@ internal class ConnectedScreenState(
         profileTimeline = id?.let { HomeTimeline(app, app.scope, actorId = it).apply { restoreCachedWindow() } }
     }
 
+    private var restoredFeedRevision by mutableIntStateOf(-1)
+    val feedDisplayReady: Boolean get() = restoredFeedRevision == feedScreenRevision
+
+    suspend fun restoreFeedDisplay() {
+        val revision = feedScreenRevision
+        if (feedDisplayReady) return
+        when (overlay) {
+            "profile" -> {
+                val id = profile.text("id")
+                val cached = app.platform.readActivityPubDisplay(ActivityPubDisplay.profile(id))
+                if (revision != feedScreenRevision) return
+                if (cached.text("id") == id && platform.navigationCacheLimit > 0) {
+                    profile = JsonObject(profile + cached)
+                }
+                profileTimeline?.restoreProfileDisplay()
+            }
+            "post" -> {
+                val id = openedPostId ?: return
+                if (platform.navigationCacheLimit > 0 && openedQuoteSourceId == null) {
+                    val saved = app.platform.readActivityPubDisplay(ActivityPubDisplay.thread(id)).array("posts").rows()
+                    if (revision != feedScreenRevision) return
+                    if (saved.any { it.postId() == id }) {
+                        val known = postDetail.firstOrNull { it.postId() == id }
+                        postDetail = if (known == null || postDetail.size > 1) postDetail.ifEmpty { saved }
+                        else mergeKnownPost(known, id, saved)
+                    }
+                }
+            }
+            else -> return
+        }
+        if (revision == feedScreenRevision) restoredFeedRevision = revision
+    }
+
+    private fun Row.postId() = nested("post").ifEmpty { this }.text("id")
+
+    private fun quoteDetailKey(source: String, id: String) = "quote:${source.length}:$source$id"
+
+    private fun mergeKnownPost(known: Row, id: String, cached: List<Row>): List<Row> {
+        val root = cached.firstOrNull { it.postId() == id }
+        val post = known.nested("post").ifEmpty { known }
+        val enriched = root?.let { JsonObject(it.nested("post").ifEmpty { it } + post) } ?: post
+        return listOf(enriched) + cached.filterNot { it === root }
+    }
+
     private suspend fun refreshOpenPost(id: String) {
         val revision = postRevision
         val screen = feedScreenRevision
         fun isCurrent() = overlay == "post" && openedPostId == id &&
             postRevision == revision && feedScreenRevision == screen
         val quoteSourceId = openedQuoteSourceId
+        val diskGeneration = app.platform.activityPubDisplayGeneration()
+        if (!isCurrent()) return
         val detail = try {
             app.api.request("/api/home/${id.encodeURLParameter()}/thread").rows()
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: ApiException) {
-            if (failure.status != 403 && failure.status != 404) throw failure
+            if (failure.status !in listOf(403, 404, 410)) throw failure
             if (!isCurrent()) return
             // Some originals are visible only through the quote. Revalidate the
             // source and use only the embedded post that the server still returns.
             val quoted = if (failure.status == 404 && quoteSourceId != null) {
+                app.platform.revokeActivityPubDisplay(setOf(ActivityPubDisplay.thread(id)))
+                if (!isCurrent()) return
+                app.removeCachedHomeDetail("post:$id")
+                app.removeCachedHomeDetail(quoteDetailKey(quoteSourceId, id))
                 try {
                     val row = app.api.request("/api/home/${quoteSourceId.encodeURLParameter()}").jsonObject
                     val post = row.nested("post").ifEmpty { row }
@@ -1491,41 +1553,54 @@ internal class ConnectedScreenState(
                 }
             } else null
             if (isCurrent()) {
-                if (quoted == null) closeUnavailablePost(id, failure.status)
+                if (quoted == null) closeUnavailablePost(id, screen, failure.status)
                 else {
                     quoteDetailReadOnly = true
                     postDetail = listOf(obj("post" to quoted))
+                    app.cacheHomeDetail(quoteDetailKey(requireNotNull(quoteSourceId), id), postDetail)
                     postDetailRevision = revision
                 }
             }
             return
         }
         if (isCurrent()) {
-            if (detail.isEmpty()) {
-                closeUnavailablePost(id)
+            if (detail.none { it.postId() == id }) {
+                closeUnavailablePost(id, screen)
             } else {
                 quoteDetailReadOnly = false
                 postDetail = detail
                 app.cacheHomeDetail("post:$id", detail)
                 postDetailRevision = revision
+                if (platform.navigationCacheLimit > 0) {
+                    val rows = ActivityPubDisplay.rows(detail, 1_000)
+                    val snapshot = obj("posts" to rows)
+                    // Detail page membership can change without a post being deleted.
+                    // Replace this thread; a missing reply alone is not proof of a 404.
+                    if (rows.rows().any { it.postId() == id }) {
+                        app.platform.saveActivityPubDisplay(ActivityPubDisplay.thread(id), snapshot, diskGeneration)
+                    } else {
+                        app.platform.revokeActivityPubDisplay(setOf(ActivityPubDisplay.thread(id)), diskGeneration)
+                    }
+                }
             }
         }
     }
 
-    private fun closeUnavailablePost(id: String, status: Int? = null) {
+    private suspend fun closeUnavailablePost(id: String, screen: Int, status: Int? = null) {
+        app.platform.revokeActivityPubDisplay(setOf(ActivityPubDisplay.post(id)))
         app.toast = app.t(when (status) {
             403 -> "common.errors.forbidden"
             404 -> "common.errors.notFound"
             else -> "home.postUnavailable"
         })
         discardPost(id)
-        closePost()
-        home.refresh(retain = true)
+        if (overlay == "post" && openedPostId == id && feedScreenRevision == screen) closePost()
+        if (platform.env.path == "/home") home.refresh(retain = true)
     }
 
-    suspend fun reloadActivePost() {
+    suspend fun reloadActivePost(revalidate: Boolean = false) {
         val id = openedPostId ?: return
-        if (overlay != "post" || postDetailRevision == postRevision) return
+        if (overlay != "post" || !revalidate && postDetailRevision == postRevision) return
         postLoadFailed = false
         try {
             refreshOpenPost(id)
@@ -1541,7 +1616,8 @@ internal class ConnectedScreenState(
         home.refresh(retain = true)
     }
 
-    private fun revalidateAfterUnfollow() {
+    private suspend fun revalidateAfterUnfollow() {
+        app.platform.revokeActivityPubDisplay(setOf(ActivityPubDisplay.audience))
         postRevision++
         profileTimeline?.let { timeline ->
             timeline.discardWindow()
@@ -1589,13 +1665,16 @@ internal class ConnectedScreenState(
         val id = person.text("id")
         val screen = feedScreenRevision
         val followRevision = followRevisions[id]
+        val diskGeneration = app.platform.activityPubDisplayGeneration()
         fun isCurrent() = overlay == "profile" && feedScreenRevision == screen && profile.text("id") == id
+        if (!isCurrent()) return
         profileAccountLoadFailed = false
         val account = try {
             app.api.request("/api/activitypub/accounts?actor=${id.encodeURLParameter()}").jsonObject
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (failure: Exception) {
-            if (failure is ApiException && failure.status in setOf(403, 404)) {
+            if (failure is ApiException && failure.status in setOf(403, 404, 410) && isCurrent()) {
+                app.platform.revokeActivityPubDisplay(setOf(ActivityPubDisplay.actor(id)))
                 followStates.remove(id)
                 updateFeedHistory { item -> item.takeUnless { it is FeedOrigin.Profile && it.account.text("id") == id } }
                 if (isCurrent()) {
@@ -1611,6 +1690,12 @@ internal class ConnectedScreenState(
         }
         if (!isCurrent()) return
         profile = JsonObject(person + account)
+        if (platform.navigationCacheLimit > 0) {
+            // The account endpoint owns profile text; don't persist an optimistic follow action.
+            val display = JsonObject((account - "following") + ("id" to JsonPrimitive(id)))
+            app.platform.saveActivityPubDisplay(ActivityPubDisplay.profile(id), display, diskGeneration)
+        }
+        if (!isCurrent()) return
         if (id !in pendingFollows && followRevisions[id] == followRevision) {
             if (!profile.flag("remote") || id == app.config.userId) followStates.remove(id)
             else followStates[id] = when {
@@ -3518,7 +3603,8 @@ internal class ConnectedScreenState(
             is FeedOrigin.Post -> {
                 openedPostId = previous.id
                 openedQuoteSourceId = previous.quoteSourceId
-                postDetail = app.cachedHomeDetail("post:${previous.id}")
+                val detailKey = previous.quoteSourceId?.let { quoteDetailKey(it, previous.id) } ?: "post:${previous.id}"
+                postDetail = app.cachedHomeDetail(detailKey).ifEmpty { app.cachedHomeDetail("post:${previous.id}") }
                 quoteDetailReadOnly = previous.quoteSourceId != null
                 postDetailRevision = -1
                 replyDraft = previous.draft
@@ -3556,12 +3642,12 @@ internal class ConnectedScreenState(
         clearPost()
         openedPostId = id
         openedQuoteSourceId = quoteSourceId
-        val cached = app.cachedHomeDetail("post:$id")
-        val cachedRoot = cached.firstOrNull { it.nested("post").ifEmpty { it }.text("id") == id }
+        val cached = if (quoteSourceId == null) app.cachedHomeDetail("post:$id") else emptyList()
         quoteDetailReadOnly = quoteSourceId != null
-        postDetail = if (known == null) cached else {
-            val root = cachedRoot?.let { row -> JsonObject(row.nested("post").ifEmpty { row } + known) } ?: known
-            listOf(if (quoteSourceId != null) obj("post" to root) else root) + cached.filterNot { it === cachedRoot }
+        postDetail = when {
+            known == null -> cached
+            quoteSourceId != null -> listOf(obj("post" to known))
+            else -> mergeKnownPost(known, id, cached)
         }
         replyFocusRequest = if (focusReply) 1 else 0
         overlay = "post"

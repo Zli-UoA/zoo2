@@ -118,6 +118,18 @@ class MainActivityAppLinkTest {
         restored.destroy()
     }
 
+    @Test fun launcherRestoresSavedPostAndExplicitLinkTakesPriority() {
+        val saved = ContentAppLink.Post("42", "$server/home/posts/42")
+        val controller = Robolectric.buildActivity(MainActivity::class.java, Intent(Intent.ACTION_MAIN)).create()
+        try {
+            assertEquals(saved, controller.get().takeContentLink(server, saved))
+            controller.newIntent(view("$server/home/posts/43"))
+            assertEquals(ContentAppLink.Post("43", "$server/home/posts/43"), controller.get().takeContentLink(server, saved))
+        } finally {
+            controller.destroy()
+        }
+    }
+
     @Test
     fun coldStartWaitsForLoginAndNewIntentOpensReplyOverThePreviousPost() = runTest {
         val controller = Robolectric.buildActivity(MainActivity::class.java, view("$server/home/posts/42")).create()

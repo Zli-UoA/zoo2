@@ -164,6 +164,8 @@ internal class DisplayDatabase private constructor(
             }
         }
 
+        fun windowScope(id: String): String? = scalar("SELECT scope FROM windows WHERE id=?", id)
+
         fun generation(target: String) = scalar(
             "SELECT target_generation FROM invalidation_marks WHERE target=?", target)?.toLong() ?: 0L
         fun blocked(target: String) = scalar("SELECT blocked FROM invalidation_marks WHERE target=?", target) == "1"
@@ -171,12 +173,39 @@ internal class DisplayDatabase private constructor(
         fun invalidate(target: String, block: Boolean = true) {
             execute("INSERT OR REPLACE INTO invalidation_marks VALUES (?,?,?)",
                 arrayOf<Any?>(target, generation(target) + 1, if (block) 1 else 0))
-            references("SELECT window_id FROM dependencies WHERE target=?", target).forEach(::delete)
-            increment("committed_version")
+            revokeDisplay(setOf(target))
+        }
+
+        fun displayGeneration(): Long = meta("display_generation")?.toLong() ?: 0L
+
+        fun displayVersion(): Long = meta("committed_version")!!.toLong()
+
+        fun windowVersion(key: String): Long? =
+            scalar("SELECT committed_version FROM windows WHERE id=?", key)?.toLong()
+
+        fun supersededDisplay(key: String, expected: Long): Boolean =
+            (key != zoo.ActivityPubDisplay.notifications &&
+                (windowVersion(key) ?: 0) > expected) ||
+                (meta("apub_audience_version")?.toLong() ?: 0) > expected
+
+        fun hasNewerPostDisplay(target: String, expected: Long): Boolean = scalar(
+            "SELECT 1 FROM dependencies AS d INDEXED BY reverse_targets CROSS JOIN windows w ON w.id=d.window_id " +
+                "WHERE d.target=? AND w.committed_version>CAST(? AS INTEGER) AND w.id<>? LIMIT 1",
+            target, expected.toString(), zoo.ActivityPubDisplay.notifications,
+        ) != null
+
+        fun revokeDisplay(targets: Set<String>) {
+            if (targets.isEmpty()) return
+            targets.flatMapTo(mutableSetOf()) {
+                references("SELECT window_id FROM dependencies WHERE target=?", it)
+            }.forEach(::delete)
+            val version = increment("committed_version").toString()
+            set("display_generation", version)
+            if (zoo.ActivityPubDisplay.audience in targets) set("apub_audience_version", version)
         }
 
         fun delete(id: String) {
-            if (!id.startsWith("conversation:")) mark(id)
+            if (!id.startsWith("conversation:") && !id.startsWith(zoo.ActivityPubDisplay.prefix)) mark(id)
             val size = scalar("SELECT bytes FROM windows WHERE id=?", id)?.toLong() ?: return
             execute("DELETE FROM windows WHERE id=?", arrayOf<Any?>(id))
             increment("bytes", -size)
@@ -244,7 +273,7 @@ internal class DisplayDatabase private constructor(
 
         private val version by lazy { increment("committed_version") }
 
-        fun put(window: DisplayWindow) = with(window) {
+        fun put(window: DisplayWindow, retainedVersion: Long? = null) = with(window) {
             require(blockedTargets(targets).isEmpty())
             val data = json.toByteArray()
             require(data.size <= budget)
@@ -252,10 +281,10 @@ internal class DisplayDatabase private constructor(
             delete(id)
             execute("INSERT INTO windows VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", arrayOf<Any?>(
                 id, scope, parent, first?.first, first?.second, last?.first, last?.second,
-                hasOlder, hasNewer, anchor, pixels, followTail, version, data.size, increment("clock"),
+                hasOlder, hasNewer, anchor, pixels, followTail, retainedVersion ?: version, data.size, increment("clock"),
                 if (startup) 1 else if (visible || pinned) 2 else 0))
             val now = System.currentTimeMillis()
-            val epoch = targets.singleOrNull()?.let(::generation) ?: version
+            val epoch = targets.singleOrNull()?.let(::generation) ?: retainedVersion ?: version
             // Keep each CursorWindow row below the platform limit even for large Shape snapshots.
             val chunkSize = 256 * 1024
             for (start in data.indices step chunkSize) {

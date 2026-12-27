@@ -122,6 +122,7 @@ class Session(
     private val restoredBitmaps: DecodedImageCache? = null,
     initialReadPositions: Map<String, ChannelReadPosition>? = null,
     initialJoinedThreads: List<JoinedThread>? = null,
+    private val activityPubDisplayDispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) {
     internal val homeTimelines = HomeTimelineCache()
     internal val homeTimelineDiskCache = HomeTimelineDiskCache(repo.platform)
@@ -130,9 +131,9 @@ class Session(
         scope.launch(start = CoroutineStart.UNDISPATCHED) { homeTimelineDiskCache.clear() }
     }
 
-    internal fun saveHomeTimelineWindow(timeline: String, window: List<Row>) {
+    internal fun saveHomeTimelineWindow(timeline: String, window: List<Row>, generation: Long, unavailable: Set<String> = emptySet()) {
         if (homeTimelines.limit > 0) scope.launch(start = CoroutineStart.UNDISPATCHED) {
-            homeTimelineDiskCache.replace(timeline, window)
+            homeTimelineDiskCache.replace(timeline, window, generation, unavailable)
         }
     }
 
@@ -141,6 +142,9 @@ class Session(
 
     fun clearNavigationCache() {
         homeTimelines.clear()
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            platform.revokeActivityPubDisplay(setOf(ActivityPubDisplay.navigation))
+        }
         clearHomeTimelineDiskCache()
         val limit = repo.navigationCacheLimit
         repo.navigationCacheLimit = 0
@@ -149,7 +153,12 @@ class Session(
     }
 
     fun setNavigationCacheLimit(limit: Int) {
-        if (limit == 0) clearHomeTimelineDiskCache()
+        if (limit == 0) {
+            scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                platform.revokeActivityPubDisplay(setOf(ActivityPubDisplay.navigation))
+            }
+            clearHomeTimelineDiskCache()
+        }
         homeTimelines.limit = limit.coerceIn(0, 16)
         repo.navigationCacheLimit = limit
     }
@@ -567,7 +576,7 @@ class Session(
     var target by mutableStateOf<String?>(null)
     private val assetClient = HttpClient()
     val assets = mutableMapOf<String, JsonElement>()
-    val activityPubNotifications by lazy { ActivityPubNotificationsState(this) }
+    val activityPubNotifications by lazy { ActivityPubNotificationsState(this, activityPubDisplayDispatcher) }
     internal val notificationReads = NotificationReadQueue(this)
     val previews = PreviewLoader(this)
     val attachmentLinks = AttachmentLinks(this)

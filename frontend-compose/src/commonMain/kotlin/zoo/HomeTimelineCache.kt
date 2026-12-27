@@ -143,18 +143,14 @@ internal class HomeTimelineDiskCache(private val platform: Platform) {
         }
     }
 
-    suspend fun replace(timeline: String, window: List<Row>) = lock.withLock {
+    suspend fun replace(
+        timeline: String, window: List<Row>, generation: Long = 0, unavailable: Set<String> = emptySet(),
+    ) = lock.withLock {
         if (timeline !in persistedHomeTimelines) return@withLock
-        val encoded = withContext(Dispatchers.Default) {
-            obj("timeline" to timeline, "posts" to JsonArray(window.distinctBy(HomeTimeline::key))).toString()
+        val record = withContext(Dispatchers.Default) {
+            obj("timeline" to timeline, "posts" to JsonArray(window.distinctBy(HomeTimeline::key)))
         }
-        try {
-            // Keep an explicit empty snapshot so a legacy window cannot reappear after an empty response.
-            platform.writeCache(homeTimelineCacheKey(timeline), encoded)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            // Rendering the fetched window does not depend on disk space.
-        }
+        // An explicit empty snapshot supersedes the legacy window too.
+        platform.saveActivityPubDisplay(homeTimelineCacheKey(timeline), record, generation, unavailable)
     }
 }

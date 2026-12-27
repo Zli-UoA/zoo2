@@ -32,7 +32,7 @@ class ActivityPubNotificationsStateTest {
         override fun day(timestamp: String) = timestamp
     }
 
-    private fun TestScope.app(handler: MockRequestHandler): Session {
+    private fun TestScope.app(platform: Platform = Browser(), handler: MockRequestHandler): Session {
         val http =
             HttpClient(MockEngine) {
                 engine {
@@ -43,13 +43,162 @@ class ActivityPubNotificationsStateTest {
         return Session(
             Repository(
                 Config("https://zoo.test", "/shapes", "alice", false, txidMode = "none"),
-                Browser(),
+                platform,
                 http,
                 backgroundScope,
             ),
             backgroundScope,
             Environment(),
         )
+    }
+
+    @Test
+    fun restorationDropsOnlyNotificationsForAPostDiscardedDuringTheRead() = runTest {
+        val readStarted = CompletableDeferred<Unit>()
+        val deliver = CompletableDeferred<Unit>()
+        val platform = object : Platform by Browser() {
+            override suspend fun readCache(key: String): String? {
+                if (key != ActivityPubDisplay.notifications) return null
+                val beforeRevocation = """{"items":[{"id":"reply","post_id":"reply-post","target_post_id":"deleted"},
+                    {"id":"like","post_id":"deleted"},
+                    {"id":"read","post_id":"deleted","is_read":true},
+                    {"id":"other","post_id":"kept"}],"unread_count":6}"""
+                readStarted.complete(Unit)
+                deliver.await()
+                return beforeRevocation
+            }
+        }
+        val app = app(platform) { awaitCancellation() }
+        app.env = app.env.copy(online = false)
+        val state = ActivityPubNotificationsState(app, StandardTestDispatcher(testScheduler)) { {} }
+        try {
+            val restoring = state.refresh()
+            readStarted.await()
+            state.discardPost("deleted")
+            deliver.complete(Unit)
+            restoring.join()
+            assertEquals(listOf("other"), state.items.map { it.text("id") })
+            assertEquals(4, state.unreadCount)
+        } finally {
+            state.close()
+            app.close()
+        }
+    }
+
+    @Test
+    fun restoredHeadIsReplacedByOneAuthoritativeResponse() = runTest {
+        val ready = CompletableDeferred<Unit>()
+        val key = ActivityPubDisplay.notifications
+        var saved = """{"items":[{"id":"saved","kind":"like","post_id":"p"}],"unread_count":1}"""
+        val platform = object : Platform by Browser() {
+            override suspend fun readCache(key: String) = saved.takeIf { key == ActivityPubDisplay.notifications }
+            override suspend fun writeActivityPubDisplay(
+                key: String, value: String, generation: Long, unavailable: Set<String>,
+            ): Boolean {
+                assertEquals(ActivityPubDisplay.notifications, key)
+                saved = value
+                return true
+            }
+        }
+        var requests = 0
+        val app = app(platform) { request ->
+            if (request.url.encodedPath != "/api/activitypub/notifications") awaitCancellation()
+            requests++
+            ready.await()
+            respond("""{"items":[],"unread_count":0}""", headers = headersOf(HttpHeaders.ContentType, "application/json"))
+        }
+        val state = ActivityPubNotificationsState(app, StandardTestDispatcher(testScheduler)) { {} }
+        try {
+            app.env = app.env.copy(online = false)
+            state.ensureLoaded()
+            runCurrent()
+            assertEquals("saved", state.items.single().text("id"))
+            assertEquals(1, state.unreadCount)
+            assertEquals(0, requests)
+            assertNull(state.nextCursor)
+
+            app.env = app.env.copy(online = true)
+            state.ensureLoaded()
+            state.ensureLoaded()
+            runCurrent()
+            assertEquals(1, requests)
+            assertEquals("saved", state.items.single().text("id"))
+            ready.complete(Unit)
+            runCurrent()
+            assertTrue(state.items.isEmpty())
+            assertEquals(0, state.unreadCount)
+            assertTrue(platform.readActivityPubDisplay(key).array("items").rows().isEmpty())
+        } finally {
+            state.close()
+            app.close()
+        }
+    }
+
+    @Test
+    fun confirmedReadActionsSurviveAnOfflineRestart() = runTest {
+        val key = ActivityPubDisplay.notifications
+        var saved = """{"items":[{"id":"one"},{"id":"two"}],"unread_count":2}"""
+        val platform = object : Platform by Browser() {
+            override suspend fun readCache(key: String) = saved.takeIf { key == ActivityPubDisplay.notifications }
+            override suspend fun acknowledgeActivityPubDisplay(ids: Set<String>, allThroughVersion: Long?, knownUnread: Set<String>) {
+                val head = json.parseToJsonElement(saved).objectOrEmpty()
+                saved = ActivityPubDisplay.acknowledge(head, ids, allThroughVersion != null, knownUnread).toString()
+            }
+
+            override suspend fun writeActivityPubDisplay(
+                key: String, value: String, generation: Long, unavailable: Set<String>,
+            ): Boolean {
+                saved = value
+                return true
+            }
+        }
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val app = app(platform) {
+            if (!it.url.encodedPath.endsWith("/read")) awaitCancellation()
+            respond("{}")
+        }
+        app.env = app.env.copy(online = false)
+        val state = ActivityPubNotificationsState(app, dispatcher) { {} }
+        state.refresh().join()
+        state.markRead(listOf("one"))
+        state.acknowledge(setOf("two"))
+        state.close()
+        val reopened = ActivityPubNotificationsState(app, dispatcher) { {} }
+        reopened.refresh().join()
+        assertEquals(0, reopened.unreadCount)
+        assertTrue(reopened.items.all { it.flag("is_read") })
+        assertTrue(platform.readActivityPubDisplay(key, dispatcher).array("items").rows().all { it.flag("is_read") })
+        reopened.close()
+        app.close()
+    }
+
+    @Test
+    fun displayJsonWorkUsesTheWorkerDispatcher() = runTest {
+        val work = ArrayDeque<Runnable>()
+        val dispatcher = object : CoroutineDispatcher() {
+            override fun dispatch(context: kotlin.coroutines.CoroutineContext, block: Runnable) {
+                work.addLast(block)
+            }
+        }
+        val key = ActivityPubDisplay.notifications
+        val platform = object : Platform by Browser() {
+            override suspend fun readCache(key: String) = """{"items":[]}"""
+            override suspend fun writeActivityPubDisplay(
+                key: String, value: String, generation: Long, unavailable: Set<String>,
+            ): Boolean = true
+        }
+        val read = async { platform.readActivityPubDisplay(key, dispatcher) }
+        runCurrent()
+        assertFalse(read.isCompleted)
+        work.removeFirst().run()
+        assertTrue(read.await().containsKey("items"))
+        val write = launch {
+            platform.saveActivityPubDisplay(key, obj("items" to kotlinx.serialization.json.JsonArray(emptyList())), 0, dispatcher = dispatcher)
+        }
+        runCurrent()
+        assertFalse(write.isCompleted)
+        work.removeFirst().run()
+        write.join()
     }
 
     @Test
@@ -123,7 +272,7 @@ class ActivityPubNotificationsStateTest {
                 )
             }
         }
-        val state = ActivityPubNotificationsState(app, subscribe = { {} })
+        val state = ActivityPubNotificationsState(app, StandardTestDispatcher(testScheduler), subscribe = { {} })
         state.ensureLoaded()
         state.ensureLoaded()
         runCurrent()
@@ -172,7 +321,7 @@ class ActivityPubNotificationsStateTest {
                 else respond("{\"items\":[{\"id\":\"retained\"}],\"unread_count\":3}")
             }
         }
-        val state = ActivityPubNotificationsState(app, subscribe = { {} })
+        val state = ActivityPubNotificationsState(app, StandardTestDispatcher(testScheduler), subscribe = { {} })
         state.ensureLoaded()
         runCurrent()
         reject = true
@@ -207,7 +356,7 @@ class ActivityPubNotificationsStateTest {
                 respond("{}", if (reject) HttpStatusCode.InternalServerError else HttpStatusCode.OK)
             } else respond("""{"items":[{"id":"one","is_read":false},{"id":"two","is_read":false}],"unread_count":2}""")
         }
-        val state = ActivityPubNotificationsState(app, subscribe = { {} })
+        val state = ActivityPubNotificationsState(app, StandardTestDispatcher(testScheduler), subscribe = { {} })
         state.ensureLoaded(); runCurrent()
         val first = backgroundScope.async { state.markRead(listOf("one")) }
         runCurrent(); first.await()
@@ -234,7 +383,7 @@ class ActivityPubNotificationsStateTest {
             if (calls == 1) try { finish.await() } catch (e: CancellationException) { cancelled = true; throw e }
             respond("""{"items":[{"id":"fresh","is_read":false}],"unread_count":1}""")
         }
-        val state = ActivityPubNotificationsState(app, subscribe = { {} })
+        val state = ActivityPubNotificationsState(app, StandardTestDispatcher(testScheduler), subscribe = { {} })
         state.ensureLoaded(); runCurrent()
         repeat(20) { state.refresh() }
         runCurrent()
@@ -268,7 +417,7 @@ class ActivityPubNotificationsStateTest {
                 else -> awaitCancellation()
             }
         }
-        val state = ActivityPubNotificationsState(app, subscribe = { {} })
+        val state = ActivityPubNotificationsState(app, StandardTestDispatcher(testScheduler), subscribe = { {} })
         try {
             state.ensureLoaded(); runCurrent(); state.loadMore(); runCurrent()
             assertEquals(102, state.items.size)
@@ -295,7 +444,7 @@ class ActivityPubNotificationsStateTest {
                 }
                 respond(obj("items" to items,"next_cursor" to cursor,"unread_count" to 350).toString())
             }
-            val state = ActivityPubNotificationsState(app, subscribe = { {} })
+            val state = ActivityPubNotificationsState(app, StandardTestDispatcher(testScheduler), subscribe = { {} })
             try {
                 state.ensureLoaded(); runCurrent()
                 state.loadMore(); runCurrent()
@@ -308,6 +457,30 @@ class ActivityPubNotificationsStateTest {
             } finally { state.close(); app.close() }
         }
     }
+    @Test fun headRefreshKeepsNewUnreadWhileReconcilingReadAcknowledgements() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        var calls = 0
+        val app = app { request ->
+            if (request.url.encodedPath != "/api/activitypub/notifications") awaitCancellation()
+            if (++calls == 1) respond("""{"items":[{"id":"one"},{"id":"two"}],"unread_count":2}""")
+            else {
+                gate.await()
+                respond("""{"items":[{"id":"new"},{"id":"one"},{"id":"two","is_read":true}],"unread_count":2}""")
+            }
+        }
+        val state = ActivityPubNotificationsState(app, StandardTestDispatcher(testScheduler)) { {} }
+        try {
+            state.refresh().join()
+            val refreshing = state.refresh()
+            runCurrent()
+            state.acknowledge(setOf("one", "two"))
+            gate.complete(Unit)
+            refreshing.join()
+            assertEquals(1, state.unreadCount)
+            assertEquals(listOf("new"), state.items.filterNot { it.flag("is_read") }.map { it.text("id") })
+        } finally { state.close(); app.close() }
+    }
+
     @Test fun aCompletedReadSurvivesAnUnrelatedInFlightHeadRefresh() = runTest {
         for (append in listOf(false,true)) {
         var delayed = false
@@ -318,12 +491,12 @@ class ActivityPubNotificationsStateTest {
                 "/api/activitypub/notifications" -> {
                     if(delayed && (request.url.parameters["before"]!=null)==append) gate.await()
                     val older=request.url.parameters["before"]!=null
-                    respond(obj("items" to kotlinx.serialization.json.JsonArray(listOf(obj("id" to if(older) "older" else "head", "is_read" to false))),"next_cursor" to if(older) "older" else "head","unread_count" to 2).toString())
+                    respond(obj("items" to kotlinx.serialization.json.JsonArray(listOf(obj("id" to if(older) "older" else "head", "is_read" to false))),"next_cursor" to if(older) "older" else "head","unread_count" to if (delayed && !older) 1 else 2).toString())
                 }
                 else -> awaitCancellation()
             }
         }
-        val state=ActivityPubNotificationsState(app,subscribe={ {} })
+        val state=ActivityPubNotificationsState(app, StandardTestDispatcher(testScheduler),subscribe={ {} })
         try {
             state.ensureLoaded();runCurrent();state.loadMore();runCurrent()
             delayed=true;if(append) state.loadMore() else state.refresh();runCurrent()
@@ -345,7 +518,7 @@ class ActivityPubNotificationsStateTest {
         }
         var subscriptions = 0
         var active = 0
-        val state = ActivityPubNotificationsState(app, subscribe = { subscriptions++; active++; { active-- } })
+        val state = ActivityPubNotificationsState(app, StandardTestDispatcher(testScheduler), subscribe = { subscriptions++; active++; { active-- } })
         try {
             state.ensureLoaded()
             runCurrent()
@@ -392,7 +565,7 @@ class ActivityPubNotificationsStateTest {
                 respond("{\"items\":[{\"id\":\"$id\",\"is_read\":false}],\"unread_count\":1,\"next_cursor\":\"$id\"}")
             }
         }
-        val state = ActivityPubNotificationsState(app, subscribe = { {} })
+        val state = ActivityPubNotificationsState(app, StandardTestDispatcher(testScheduler), subscribe = { {} })
         try {
             state.ensureLoaded()
             runCurrent()

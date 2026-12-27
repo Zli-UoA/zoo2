@@ -533,7 +533,8 @@ class RepositoryTest {
         }
         val lifetime = CoroutineScope(backgroundScope.coroutineContext + SupervisorJob(backgroundScope.coroutineContext[Job]))
         val repo = Repository(config, FakePlatform(), http, lifetime, synchronize = false)
-        val app = Session(repo, lifetime, Environment(homeVisible = false))
+        val app = Session(repo, lifetime, Environment(homeVisible = false),
+            activityPubDisplayDispatcher = StandardTestDispatcher(testScheduler))
         try {
             app.start()
             runCurrent()

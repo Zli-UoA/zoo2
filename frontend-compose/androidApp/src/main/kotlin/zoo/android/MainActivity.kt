@@ -229,14 +229,15 @@ class MainActivity : ConversationHostActivity() {
     }
 
     // 認証が終わるまで保留し、別サーバーのリンクは一度だけ外部ブラウザーに渡す。
-    internal fun takeContentLink(server: String?): ContentAppLink? {
-        val pending = launchIntent ?: return null
-        if (server == null || pending.action != Intent.ACTION_VIEW) return null
+    internal fun takeContentLink(server: String?, savedPost: ContentAppLink.Post? = null): ContentAppLink? {
+        if (server == null) return null
+        val pending = launchIntent ?: return savedPost
+        if (pending.action != Intent.ACTION_VIEW) return savedPost
         launchIntent = null
-        val url = pending.dataString ?: return null
-        if (url.length > 4096) return null
+        val url = pending.dataString ?: return savedPost
+        if (url.length > 4096) return savedPost
         viewIntents.consume(pending)
-        return parseContentAppLink(url, server)
+        return parseContentAppLink(url, server) ?: savedPost
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -281,6 +282,10 @@ class MainActivity : ConversationHostActivity() {
         var savedHomeDisplay by remember { mutableStateOf<SavedHomeDisplay?>(null) }
         var startupChannels by remember { mutableStateOf<StartupChannels?>(null) }
         val startupAccount by remember { derivedStateOf { startupChannels?.folders?.account } }
+        var startupPost by remember { mutableStateOf<Pair<ShareAccount, String>?>(null) }
+        LaunchedEffect(startupAccount) {
+            if (startupAccount != null && startupPost?.first != startupAccount) startupPost = null
+        }
         val startupActions = remember(startupAccount) { mutableStateListOf<StartupAction>() }
         val cachedLinkPreviews = remember(startupAccount) { mutableStateMapOf<String, PreviewData?>() }
         val restoreLinkPreview = remember(startupAccount) {
@@ -384,6 +389,13 @@ class MainActivity : ConversationHostActivity() {
         }
         LaunchedEffect(current, launchIntent) {
             if (current != null) {
+                val account = ShareAccount(current.session.config.apiBaseUrl, current.session.config.userId)
+                val savedPost = startupPost?.takeIf { it.first == account }?.second
+                startupPost = null
+                val restorePost = savedPost?.let {
+                    ContentAppLink.Post(it, endpoint(account.server, "/home/posts/${it.encodeURLParameter()}"))
+                }
+                var handled = false
                 launchIntent?.let { intent ->
                     if (intent.action == Intent.ACTION_VIEW) {
                         val workspace = Uri.parse(current.session.config.apiBaseUrl)
@@ -391,6 +403,7 @@ class MainActivity : ConversationHostActivity() {
                         if (launch != null) {
                             viewIntents.consume(intent)
                             contentLink = null
+                            handled = true
                             zap.open(launch)
                             return@let
                         }
@@ -398,20 +411,31 @@ class MainActivity : ConversationHostActivity() {
                             ZapLaunchLink.webGuide(it, works.zli.zoo.BuildConfig.REAUTH_HOST)
                         }
                         if (guide != null) {
-                            if (!viewIntents.openGuide(intent, guide, ::openExternalBrowser)) {
+                            if (viewIntents.openGuide(intent, guide, ::openExternalBrowser)) {
+                                contentLink = null
+                                handled = true
+                            } else {
                                 current.session.toast = current.session.t("android.login.reauth.browserUnavailable")
                             }
                             return@let
                         }
-                        contentLink = takeContentLink(current.session.config.apiBaseUrl)
                         return@let
                     }
-                    if (!current.phone.open(intent, navigation::openNotification) { callPresentation++ } &&
-                        !current.push.open(intent, current.notifications::dismissTag, navigation::openNotification)
+                    val navigateFromIntent: (String) -> Unit = {
+                        contentLink = null
+                        handled = true
+                        navigation.openNotification(it)
+                    }
+                    if (!current.phone.open(intent, navigateFromIntent) {
+                            contentLink = null
+                            handled = true
+                            callPresentation++
+                        } && !current.push.open(intent, current.notifications::dismissTag, navigateFromIntent)
                     ) {
-                        current.notifications.open(intent, navigation::openNotification)
+                        current.notifications.open(intent, navigateFromIntent)
                     }
                 }
+                if (!handled) takeContentLink(account.server, restorePost)?.let { contentLink = it }
                 launchIntent = null
             }
         }
@@ -687,6 +711,8 @@ class MainActivity : ConversationHostActivity() {
                 error = restoreError,
                 homeScroll = homeScroll,
                 startupChannels = startupChannels,
+                startupPostId = startupPost?.takeIf { it.first == startupAccount }?.second,
+                openStartupPost = { id -> startupPost = startupAccount?.let { account -> id?.let { account to it } } },
                 channelListFilterState = channelListFilterState, collapsedThreadSections = collapsedThreadSections, threadId = navigation.thread,
                 focusedMessage = focusMessageId(navigation.current.path),
                 linkedThreadId = zoo.linkedThread(navigation.current.path),

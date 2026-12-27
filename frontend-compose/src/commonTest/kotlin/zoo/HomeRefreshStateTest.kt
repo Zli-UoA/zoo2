@@ -349,12 +349,32 @@ class HomeRefreshStateTest {
                 }
             }
         }
+        val firstWrite = CompletableDeferred<Unit>()
+        val finalWrite = CompletableDeferred<Unit>()
+        var version = 0L
+        var saved: String? = null
+        val platform = object : Platform by TestPlatform() {
+            override suspend fun activityPubDisplayGeneration() = version
+            override suspend fun writeActivityPubDisplay(
+                key: String, value: String, generation: Long, unavailable: Set<String>,
+            ): Boolean {
+                val rows = readSavedHome("home", value).posts
+                if (generation == version) {
+                    saved = value
+                    version++
+                    firstWrite.complete(Unit)
+                }
+                if (rows.size > 100) finalWrite.complete(Unit)
+                return true
+            }
+        }
         val app = Session(Repository(Config("https://zoo.test", "/shapes", "alice", false),
-            TestPlatform(), http, backgroundScope, synchronize = false), backgroundScope, Environment())
+            platform, http, backgroundScope, synchronize = false), backgroundScope, Environment())
         val feed = HomeTimeline(app, backgroundScope, startupHome = SavedHome("home", visible), deferNewNotes = true)
         try {
             feed.refresh(retain = true)
             feed.awaitUpdate()
+            firstWrite.await()
             feed.scrollToNewNotes()
             runCurrent()
             assertTrue(feed.newNotesError)
@@ -368,6 +388,8 @@ class HomeRefreshStateTest {
             runCurrent()
             assertFalse(feed.newNotesError)
             assertEquals(head + missing + visible, feed.posts)
+            finalWrite.await()
+            assertEquals(feed.posts, readSavedHome("home", saved).posts)
             assertEquals(0, feed.newNoteCount)
             assertEquals(listOf("", "gone1", "gone1", "gone2", "gone3", "154", "104"), cursors)
         } finally { feed.close(); app.close(); http.close() }
@@ -641,7 +663,7 @@ class HomeRefreshStateTest {
             }
         }
         val app = Session(Repository(Config("https://zoo.test", "/shapes", "alice", false), TestPlatform(), http, backgroundScope, synchronize = false), backgroundScope, Environment())
-        val feed = HomeTimeline(app, backgroundScope, actorId = actor)
+        val feed = HomeTimeline(app, backgroundScope, actorId = actor, displayDispatcher = StandardTestDispatcher(testScheduler))
         try {
             feed.refresh(); runCurrent(); feed.older(); runCurrent()
             assertTrue(feed.olderError)
@@ -653,7 +675,7 @@ class HomeRefreshStateTest {
             assertEquals(listOf(null, "11", "11"), cursors)
             assertEquals((60 downTo 1).map(Int::toString), feed.posts.map(HomeTimeline::key))
             feed.close()
-            val reopened = HomeTimeline(app, backgroundScope, actorId = actor)
+            val reopened = HomeTimeline(app, backgroundScope, actorId = actor, displayDispatcher = StandardTestDispatcher(testScheduler))
             reopened.restoreCachedWindow()
             assertEquals(feed.posts, reopened.posts)
             assertFalse(reopened.canLoadOlder)
@@ -696,7 +718,7 @@ class HomeRefreshStateTest {
         }
         val app = Session(Repository(Config("https://zoo.test", "/shapes", "alice", false), TestPlatform(), http,
             backgroundScope, synchronize = false), backgroundScope, Environment())
-        val feed = HomeTimeline(app, backgroundScope, actorId = "https://example.org/users/alice")
+        val feed = HomeTimeline(app, backgroundScope, actorId = "https://example.org/users/alice", displayDispatcher = StandardTestDispatcher(testScheduler))
         try {
             feed.requestProfileRefresh(includeHead = true)
             runCurrent()
