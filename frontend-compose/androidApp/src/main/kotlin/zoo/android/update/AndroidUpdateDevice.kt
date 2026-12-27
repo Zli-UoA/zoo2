@@ -21,7 +21,7 @@ internal class AndroidUpdateDevice(private val context: Context) : UpdateDevice 
         val nextRequest = AtomicInteger(314)
     }
 
-    private val permissionRequest = nextRequest.getAndIncrement()
+    private var permissionRequest: Int? = null
     override val automatic get() = !BuildConfig.DEBUG
 
     // MainActivity が起動時に開いた端末設定を初回描画にも使う。復帰時は再取得する。
@@ -39,7 +39,9 @@ internal class AndroidUpdateDevice(private val context: Context) : UpdateDevice 
             launch { report(UpdateSignal.Service(false, false)) }
         }
         val permission = Shizuku.OnRequestPermissionResultListener { request, grant ->
-            if (request == permissionRequest) launch {
+            launch {
+                if (request != permissionRequest) return@launch
+                permissionRequest = null
                 val ready = grant == PackageManager.PERMISSION_GRANTED && shizukuReady()
                 report(UpdateSignal.Permission(ready, if (ready) "" else context.appText("android.update.permissionDenied")))
             }
@@ -65,9 +67,13 @@ internal class AndroidUpdateDevice(private val context: Context) : UpdateDevice 
 
     override fun grant(): String = try {
         check(Shizuku.pingBinder() && !Shizuku.isPreV11())
-        Shizuku.requestPermission(permissionRequest)
+        // 同じ画面を隠して再度要求した場合も、前の許可ダイアログの応答を受け取らない。
+        val request = nextRequest.getAndIncrement()
+        permissionRequest = request
+        Shizuku.requestPermission(request)
         ""
     } catch (_: Exception) {
+        permissionRequest = null
         context.appText("android.update.startShizukuFirst")
     }
 
