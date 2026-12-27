@@ -116,7 +116,7 @@ fun readSavedHome(timeline: String, raw: String?): SavedHome {
     return SavedHome(timeline, posts)
 }
 
-/** AccountCache supplies account isolation and atomic writes for each timeline window. */
+/** The platform supplies account isolation and persistence for each timeline window. */
 internal class HomeTimelineDiskCache(private val platform: Platform) {
     private val lock = Mutex()
 

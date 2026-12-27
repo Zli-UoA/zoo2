@@ -257,6 +257,50 @@ def activitypub_cases(db, path):
     return counts
 
 
+def migration_cases(db, path):
+    source = SOURCE.parents[5] / "build" / "display-migration.sql"
+    setup, full, free, retry, restored, _ = [
+        section.strip().splitlines()
+        for section in re.split(r"^-- (?:full|free|retry|restored|end)$", source.read_text(), flags=re.M)
+    ]
+    db.execute("DELETE FROM kv_meta")
+    db.execute("INSERT INTO kv_meta VALUES ('bytes',0),('clock',0),('committed_version',0),('login_generation','fixture')")
+    replay(db, setup)
+    db.commit()
+    counts = []
+    for name, statements, max_visits in (
+        ("migration without space", full, 25),
+        ("migration retry", retry, 15),
+        ("migration restored", restored, 12),
+    ):
+        for sql in statements:
+            if sql.startswith("SELECT"):
+                plan = db.execute("EXPLAIN QUERY PLAN " + sql).fetchall()
+                assert all("SEARCH" in row[3] for row in plan), plan
+                if "WHERE protected=0" in sql:
+                    assert "lru" in plan[0][3], plan
+        db.execute("BEGIN IMMEDIATE")
+        ticks = []
+        db.set_progress_handler(lambda: ticks.append(1), 1)
+        replay(db, statements)
+        db.set_progress_handler(None, 0)
+        db.rollback()
+        scans = scan_counts(path, statements)
+        assert scans[1] <= max_visits, (name, scans, max_visits)
+        print(name, "SQL", len(statements), "VM", len(ticks), "loops / visits", scans)
+        counts.extend([len(statements), len(ticks), *scans])
+        for concurrency in (1, 8):
+            timing(path, concurrency, statements)
+        if name == "migration without space":
+            assert db.execute("SELECT id FROM windows WHERE id='cold'").fetchone() == ("cold",)
+            replay(db, free)
+        elif name == "migration retry":
+            replay(db, statements)
+            assert db.execute("SELECT value FROM kv_meta WHERE key='m:activitypub-instance-colors'").fetchone() == ("1",)
+        db.commit()
+    return counts
+
+
 def timing(path, clients, statements=None):
     barrier = threading.Barrier(clients)
     def runner(_):
@@ -304,6 +348,7 @@ if __name__ == "__main__":
             fixture(db, size)
             counts = measure(db) + trace_cases(db, path) + conversation_cases(db, path)
             counts += activitypub_cases(db, path)
+            counts += migration_cases(db, path)
             if previous:
                 assert all(y <= x * 1.1 + 5 for x, y in zip(previous, counts))
             previous = counts

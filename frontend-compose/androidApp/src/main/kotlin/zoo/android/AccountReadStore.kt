@@ -132,7 +132,10 @@ internal class AccountReadStore private constructor(
         }
 
         private fun discard() {
-            if (db.transaction { delete(slot) } != null) cleanup()
+            db.transaction {
+                delete(slot)
+                afterCommit(::cleanup)
+            }
         }
 
         private fun restore(): D? {
@@ -141,11 +144,15 @@ internal class AccountReadStore private constructor(
                 return null
             }
             return try {
-                val restored = db.transaction {
+                db.transaction {
                     val current = read(slot)
-                    if (current == null && meta("m:$slot") != null) return@transaction null
+                    if (current == null && meta("m:$slot") != null) {
+                        afterCommit(::cleanup)
+                        return@transaction null
+                    }
                     val raw = current ?: oldReads.read(key)
                     val value = raw ?: legacyKey?.let(legacy::read) ?: return@transaction null
+                    afterCommit(::cleanup)
                     val display = try {
                         if (raw != null) require(value.startsWith(version))
                         codec.decode(Json.parseToJsonElement(if (raw == null) value else value.removePrefix(version)))
@@ -153,17 +160,18 @@ internal class AccountReadStore private constructor(
                         delete(slot)
                         return@transaction null
                     }
-                    if (current == null) put(DisplayWindow.projection(slot, version, codec.encode(display)))
+                    if (current == null) importWindow(DisplayWindow.projection(slot, version, codec.encode(display)))
                     display
                 }
-                if (db.transaction { meta("m:$slot") } != null) cleanup()
-                restored
             } catch (_: Exception) { null }
         }
 
         private fun write(display: D) {
             val window = DisplayWindow.projection(slot, version, codec.encode(display))
-            if (db.transaction { put(window) } != null) cleanup()
+            db.transaction {
+                put(window)
+                afterCommit(::cleanup)
+            }
         }
 
         /** 最後の利用者が離れたときだけ通信を中断する。 */
@@ -225,7 +233,7 @@ internal class AccountReadStore private constructor(
                         try {
                             if (reusable) write(display) else discard()
                         } catch (_: Exception) {
-                            runCatching { discard() }
+                            if (!reusable) runCatching { discard() }
                         }
                     }
                 }

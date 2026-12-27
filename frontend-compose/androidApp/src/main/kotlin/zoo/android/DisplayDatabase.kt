@@ -109,20 +109,37 @@ internal class DisplayDatabase private constructor(
         file.parentFile!!.mkdirs()
         if (pending.exists() && !purge()) return null
         val db = helper.writableDatabase
+        val tx = Tx(db)
         db.beginTransaction()
-        try {
-            val tx = Tx(db)
+        val result = try {
             if (tx.meta("login_generation") != login) return null
             val result = tx.block()
             if (closed || !tx.trim()) return null
             db.setTransactionSuccessful()
-            return result
+            result
         } finally {
             db.endTransaction()
         }
+        tx.finishCommit()
+        return result
     }
 
     inner class Tx(private val db: SQLiteDatabase) {
+        private val cleanup = mutableListOf<() -> Unit>()
+        private val imports = mutableSetOf<String>()
+
+        fun afterCommit(action: () -> Unit) {
+            cleanup += action
+        }
+
+        fun finishCommit() {
+            cleanup.forEach { runCatching(it) }
+        }
+
+        fun importWindow(window: DisplayWindow) {
+            put(window)
+            imports += window.id
+        }
         private fun execute(sql: String, args: Array<out Any?>) {
             trace?.invoke(sql, args)
             db.execSQL(sql, args)
@@ -303,6 +320,8 @@ internal class DisplayDatabase private constructor(
         fun trim(): Boolean {
             while (meta("bytes")!!.toLong() > budget) {
                 val victim = scalar("SELECT id FROM windows WHERE protected=0 ORDER BY accessed,id LIMIT 1") ?: return false
+                // Keep the source and its migration mark pending if the imported window cannot fit.
+                if (victim in imports) return false
                 delete(victim)
             }
             return true

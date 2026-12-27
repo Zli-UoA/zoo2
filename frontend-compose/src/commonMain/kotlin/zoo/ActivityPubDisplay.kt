@@ -39,12 +39,15 @@ object ActivityPubDisplay {
     }
 
     suspend fun rows(rows: List<Row>, limit: Int, dispatcher: CoroutineDispatcher = Dispatchers.Default): JsonArray = withContext(dispatcher) {
-        var remaining = 4 * 1024 * 1024
-        JsonArray(rows.asSequence().take(limit).takeWhile {
-            // Leave room for the window envelope and UTF-8 encoding.
-            remaining -= it.toString().length.coerceAtMost(4 * 1024 * 1024) * 3 + 2
-            remaining > 0
-        }.toList())
+        var remaining = 4 * 1024 * 1024 - 2 // Array brackets. The store budgets the whole window separately.
+        buildJsonArray {
+            for ((index, row) in rows.asSequence().take(limit).withIndex()) {
+                val separator = if (index == 0) 0 else 1
+                remaining -= row.toString().encodeToByteArray().size + separator
+                if (remaining < 0) break
+                add(row)
+            }
+        }
     }
 }
 

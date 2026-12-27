@@ -218,14 +218,37 @@ internal class DisplayCache(context: Context, private val account: ShareAccount)
     private fun channelFor(key: String): String? =
         key.substringAfterLast("[channel_id=", "").removeSuffix("]").takeIf { it.isNotBlank() && messageKey(it) == key }
 
-    private fun name(key: String) = shapes[key] ?: when (key) {
+    private fun name(key: String): String? = shapes[key] ?: when (key) {
         channelPinCacheKey(account.server, account.userId) -> "pins"
         positions -> "positions"
         joinedThreadsCacheKey -> "joined-threads"
         "emoji-catalog:v1:${account.server}:${account.userId}" -> "emoji"
         instanceColorsCacheKey -> "colors"
         legacyStartupHomeCacheKey, in homeKeys -> "home"
-        else -> error("Unknown cache key")
+        else -> null
+    }
+
+    private fun hasLegacySource(key: String) =
+        key != joinedThreadsCacheKey && (channelFor(key) != null || name(key) != null)
+
+    private fun retiredShapeKey(key: String): Boolean {
+        val channel = key.substringAfterLast("[channel_id=", "").removeSuffix("]")
+        return channel.isNotBlank() && listOf("messages", "attachments", "message_reactions").any {
+            key == shapeCacheKey(config, it, mapOf("channel_id" to channel))
+        }
+    }
+
+    private fun DisplayDatabase.Tx.removeLegacyAfterCommit(key: String) {
+        afterCommit { old.delete(key) }
+    }
+
+    private fun DisplayDatabase.Tx.removeSupersededHomeFile(key: String) {
+        if (key !in homeKeys) return
+        afterCommit {
+            val fallback = old.read(legacyStartupHomeCacheKey) ?: return@afterCommit
+            val timeline = json.parseToJsonElement(fallback).jsonObject.text("timeline")
+            if (homeTimelineCacheKey(timeline) == key) old.delete(legacyStartupHomeCacheKey)
+        }
     }
 
     private fun DisplayDatabase.Tx.rows(key: String) =
@@ -259,7 +282,7 @@ internal class DisplayCache(context: Context, private val account: ShareAccount)
             viewport = viewport(key))
         val body = json.parseToJsonElement(raw)
         if (key.startsWith(ActivityPubDisplay.prefix)) return DisplayWindow.activityPub(key, body.jsonObject)
-        val scope = name(key)
+        val scope = requireNotNull(name(key)) { "Unknown display key" }
         if (scope == "home") return DisplayWindow.activityPub(key, body.jsonObject)
         val candidates = when (scope) {
             "channels" -> body.jsonArray.map { it.jsonObject.text("id") }
@@ -297,9 +320,14 @@ internal class DisplayCache(context: Context, private val account: ShareAccount)
 
     private fun readStored(key: String, messageChannel: String?): SavedConversation? = try {
         val notifications = shapes[key] == "notifications"
-        if ((channelFor(key) != null || notifications) && db.transaction { meta("m:$channels") } == null) read(channels)
-        val result = db.transaction {
-            if (messageChannel != null && blocked(messageChannel)) return@transaction null
+        val channel = channelFor(key)
+        if ((channel != null || notifications) && db.transaction { meta("m:$channels") } == null) read(channels)
+        db.transaction {
+            if (channel != null && blocked(channel)) {
+                removeLegacyAfterCommit(key)
+                return@transaction null
+            }
+            val legacy by lazy { old.read(key) }
             fun savedValue(raw: String) = SavedConversation(
                 raw, messageChannel?.let { viewport(key) }, ConversationSlot.Main, messageChannel?.let(::generation) ?: 0L,
             )
@@ -307,22 +335,27 @@ internal class DisplayCache(context: Context, private val account: ShareAccount)
             if (key == legacyStartupHomeCacheKey) {
                 // Both startup and connected Home use this fallback. A current slot's tombstone
                 // survives eviction and takes precedence even over an already imported fallback.
-                val fallback = saved ?: if (meta("m:$key") == null) old.read(key) else null
-                if (fallback == null) return@transaction null
-                val timeline = runCatching { json.parseToJsonElement(fallback).jsonObject.text("timeline") }.getOrNull()
-                if (timeline.isNullOrBlank() || meta("m:${homeTimelineCacheKey(timeline)}") != null) {
-                    delete(key)
-                    return@transaction null
+                val fallback = saved ?: if (meta("m:$key") == null) legacy else null
+                if (fallback != null) {
+                    val timeline = runCatching { json.parseToJsonElement(fallback).jsonObject.text("timeline") }
+                        .getOrDefault("")
+                    val currentKey = homeTimelineCacheKey(timeline)
+                    if (currentKey !in homeKeys || meta("m:$currentKey") != null) {
+                        delete(key)
+                        removeLegacyAfterCommit(key)
+                        return@transaction null
+                    }
                 }
             }
             if (saved != null) {
+                if (hasLegacySource(key)) removeLegacyAfterCommit(key)
+                removeSupersededHomeFile(key)
                 if (key == positions) protectStartup(key)
                 if (notifications) {
                     val checked = project(key, saved)
                     if (checked.json != saved) put(checked)
                     return@transaction savedValue(checked.json)
                 }
-                val channel = channelFor(key)
                 if (channel != null && restricted(channel)) {
                     val checked = DisplayWindow.messages(key, channel, saved, restricted = true, visible = false,
                         viewport = viewport(key))
@@ -331,18 +364,29 @@ internal class DisplayCache(context: Context, private val account: ShareAccount)
                 }
                 return@transaction savedValue(saved)
             }
-            if (key.startsWith(ActivityPubDisplay.prefix) || meta("m:$key") != null) return@transaction null
-            val raw = old.read(key) ?: return@transaction null
-            val window = runCatching { project(key, raw, key in viewing) }.getOrNull()
+            if (!hasLegacySource(key)) return@transaction null
+            if (meta("m:$key") != null) {
+                removeLegacyAfterCommit(key)
+                removeSupersededHomeFile(key)
+                return@transaction null
+            }
+            val raw = legacy ?: return@transaction null
+            val window = try {
+                project(key, raw, key in viewing)
+            } catch (_: IllegalArgumentException) {
+                null
+            } catch (_: NoSuchElementException) {
+                null
+            }
+            removeLegacyAfterCommit(key)
             if (window == null || blockedTargets(window.targets).isNotEmpty()) {
                 delete(key)
                 return@transaction null
             }
-            put(window)
+            importWindow(window)
+            removeSupersededHomeFile(key)
             savedValue(window.json)
         }
-        if (result != null || db.transaction { meta("m:$key") } != null) old.delete(key)
-        result
     } catch (_: Exception) { null }
 
     private fun conversationKey(channel: String, slot: ConversationSlot): String {
@@ -548,7 +592,7 @@ internal class DisplayCache(context: Context, private val account: ShareAccount)
         isCurrent: () -> Boolean = { true },
     ): Boolean {
         val channel = channelFor(key)
-        val saved = db.transaction {
+        return db.transaction {
             if (!isCurrent()) return@transaction false
             if (channel != null && (blocked(channel) || expected != null && generation(channel) != expected))
                 return@transaction false
@@ -579,10 +623,9 @@ internal class DisplayCache(context: Context, private val account: ShareAccount)
             } else {
                 put(window)
             }
+            if (hasLegacySource(key)) removeLegacyAfterCommit(key)
             true
         } == true
-        if (saved) old.delete(key)
-        return saved
     }
 
     fun acknowledgeActivityPub(ids: Set<String>, allThroughVersion: Long?, knownUnread: Set<String> = emptySet()) {
@@ -613,10 +656,10 @@ internal class DisplayCache(context: Context, private val account: ShareAccount)
                 if (!canWrite) return@transaction false
                 val window = project(key, raw)
                 if (blockedTargets(window.targets).isEmpty()) put(window) else delete(key)
+                if (hasLegacySource(key)) removeLegacyAfterCommit(key)
                 true
             }
         }.getOrNull()
-        if (saved == true && !key.startsWith(ActivityPubDisplay.prefix)) old.delete(key)
         if (saved == null && unavailable.isNotEmpty()) {
             try {
                 db.transaction {
@@ -640,8 +683,10 @@ internal class DisplayCache(context: Context, private val account: ShareAccount)
         // in targeted revocation. Cover the three known slots and the old fallback.
         for (key in homeKeys) {
             if (meta("m:$key") == null || windowScope(key) == "home") delete(key)
+            removeLegacyAfterCommit(key)
         }
         delete(legacyStartupHomeCacheKey)
+        removeLegacyAfterCommit(legacyStartupHomeCacheKey)
     }
 
     fun revokeActivityPub(targets: Set<String>, expected: Long?) {
@@ -657,19 +702,23 @@ internal class DisplayCache(context: Context, private val account: ShareAccount)
     }
 
     fun delete(key: String) {
-        if (db.transaction { delete(key) } != null) old.delete(key)
+        db.transaction {
+            delete(key)
+            if (hasLegacySource(key) || retiredShapeKey(key)) removeLegacyAfterCommit(key)
+        }
     }
 
     private fun DisplayDatabase.Tx.pruneSidebar(ids: Set<String>) {
         if (ids.isEmpty()) return
         for (key in listOf(positions, joinedThreadsCacheKey)) {
-            val saved = read(key) ?: if (meta("m:$key") == null) old.read(key) else null
+            val saved = read(key) ?: if (key == positions && meta("m:$key") == null) old.read(key) else null
             if (saved == null) continue
             val window = runCatching {
-                DisplayWindow.snapshot(key, name(key), json.parseToJsonElement(saved), ids::contains)
+                DisplayWindow.snapshot(key, requireNotNull(name(key)), json.parseToJsonElement(saved), ids::contains)
             }.getOrNull()
             if (window == null || blockedTargets(window.targets).isNotEmpty()) delete(key)
             else if (window.json != saved || meta("m:$key") == null) put(window)
+            if (key == positions) removeLegacyAfterCommit(key)
         }
     }
 
@@ -697,12 +746,13 @@ internal class DisplayCache(context: Context, private val account: ShareAccount)
         ids.forEach { id ->
             invalidate(id)
             delete(messageKey(id))
+            removeLegacyAfterCommit(messageKey(id))
         }
         for (slot in listOf(channels, members)) {
             if (slot == replacing) continue
             val field = if (slot == channels) "id" else "channel_id"
             val kept = rows(slot).filterNot { it.text(field) in ids }
-            put(DisplayWindow.snapshot(slot, name(slot), JsonArray(kept), ids::contains))
+            put(DisplayWindow.snapshot(slot, requireNotNull(name(slot)), JsonArray(kept), ids::contains))
         }
     }
 
@@ -713,7 +763,6 @@ internal class DisplayCache(context: Context, private val account: ShareAccount)
                 pruneSidebar(ids)
                 revokeTargets(ids)
             }
-            ids.forEach { old.delete(messageKey(it)) }
         } catch (_: Exception) {
             db.close(erase = true)
         }
