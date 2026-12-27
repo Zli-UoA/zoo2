@@ -59,6 +59,49 @@ class ConversationDividersTest {
         assertEquals(entries.map { it.entryKey }, decorated.map { it.entryKey })
         assertEquals(listOf("2026-11-01", "2026-11-02", null), decorated.map { it.dateDivider })
         assertEquals(listOf(null, "New messages", null), decorated.map { it.unreadDivider })
+
+        // 同じ行でも時間帯・日付・言語が変われば、前の「今日」や未読ラベルを使わない。
+        val utc = ConversationDividers(ZoneId.of("UTC"), { "昨日" }, "新着")
+            .applyTo(decorated, "two")
+        assertEquals(listOf("昨日", null, null), utc.map { it.dateDivider })
+        assertEquals(listOf(null, "新着", null), utc.map { it.unreadDivider })
+    }
+
+    @Test
+    fun revisitingAfterAnUpdateKeepsTheNewBodyAndRecomputesOnlyAffectedBoundaries() {
+        val zone = ZoneId.of("UTC")
+        val labels = mutableListOf<String>()
+        val cache = ConversationDividers(zone, { labels.add(it); it.take(10) }, "New")
+        fun row(id: String, day: Int, minute: Int) = TimelineItem(
+            id, "Author", "Body", "", authorId = "u", createdAt = "2026-11-0${day}T12:0${minute}:00Z",
+        )
+        val a = row("a", 1, 1)
+        val b = row("b", 1, 2)
+        val c = row("c", 2, 0)
+        val d = row("d", 2, 1)
+        val original = listOf(a, b, c, d)
+        cache.applyTo(original, "b")
+        labels.clear()
+        val changed = cache.applyTo(listOf(a, b.copy(body = "Edited", reactionCount = 1), c, d), "b")
+        assertEquals("Edited", changed[1].body)
+        assertEquals(1L, changed[1].reactionCount)
+        assertTrue(labels.isEmpty())
+
+        val earlier = row("older", 1, 0)
+        val prepended = cache.applyTo(listOf(earlier) + original, "d")
+        assertEquals(listOf(earlier.createdAt), labels)
+        assertEquals(listOf("a", "b"), prepended.filter { it.continuesGroup }.map { it.id })
+        assertEquals("New", prepended.last().unreadDivider)
+        labels.clear()
+        val reordered = cache.applyTo(listOf(c, d, a, b), null)
+        assertEquals(listOf("2026-11-02", null, "2026-11-01", null), reordered.map { it.dateDivider })
+        assertEquals(listOf("d", "b"), reordered.filter { it.continuesGroup }.map { it.id })
+        val shortened = cache.applyTo(listOf(d, a, b.copy(divider = "Encryption")), null)
+        assertEquals(listOf("2026-11-02", "2026-11-01", null), shortened.map { it.dateDivider })
+        assertFalse(shortened.last().continuesGroup)
+        val changedTime = cache.applyTo(listOf(d, row("a", 2, 2), b), null)
+        assertEquals(listOf("2026-11-02", null, "2026-11-01"), changedTime.map { it.dateDivider })
+        assertTrue(changedTime[1].continuesGroup)
     }
 
     @Test

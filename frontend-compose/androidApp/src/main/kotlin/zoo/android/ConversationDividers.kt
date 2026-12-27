@@ -21,33 +21,67 @@ internal fun withConversationDividers(
     dateLabel: (String) -> String,
     unreadLabel: String,
 ): List<TimelineItem> {
-    var previousDay: LocalDate? = null
-    var previousTimestamp: String? = null
-    var previousAuthor: String? = null
-    var previousTime: Long? = null
-    return entries.map { entry ->
-        val timestamp = entry.createdAt
+    return ConversationDividers(zone, dateLabel, unreadLabel).applyTo(entries, unreadId)
+}
+
+/**
+ * 親会話の直近の表示範囲だけを保持する。日付の区切りは当該行と直前の行で決まり、
+ * 本文やリアクションは関係しない。並びや未読位置が変わっても、同じ日時は解析し直さない。
+ * 端末の日付・時間帯・言語が変わると呼び出し側で作り直す。
+ */
+internal class ConversationDividers(
+    private val zone: ZoneId,
+    private val dateLabel: (String) -> String,
+    private val unreadLabel: String,
+) {
+    private class Stamp(val timestamp: String, zone: ZoneId) {
         val time = timestampMillis(timestamp)
-        val currentDay = time?.let { Instant.ofEpochMilli(it).atZone(zone).toLocalDate() }
-        val sameDay = if (currentDay != null) currentDay == previousDay
-            else timestamp.isNotBlank() && timestamp == previousTimestamp
-        val author = entry.authorId.takeIf { it.isNotBlank() }
-        val gap = time?.let { current -> previousTime?.let { current - it } }
-        val unreadDivider = unreadLabel.takeIf { entry.id == unreadId }
-        val continuesGroup = sameDay && unreadDivider == null && entry.divider == null &&
-            author != null && author == previousAuthor && gap != null && gap in 0..MESSAGE_GROUP_GAP_MS
-        previousDay = currentDay
-        previousTimestamp = timestamp
-        previousAuthor = author
-        previousTime = time
-        val dateDivider = if (timestamp.isNotBlank() && !sameDay) dateLabel(timestamp) else null
-        if (dateDivider == entry.dateDivider && unreadDivider == entry.unreadDivider &&
-            continuesGroup == entry.continuesGroup) entry
-        else entry.copy(
-            dateDivider = dateDivider,
-            unreadDivider = unreadDivider,
-            continuesGroup = continuesGroup,
-        )
+        val day = time?.let { Instant.ofEpochMilli(it).atZone(zone).toLocalDate() }
+    }
+
+    // 前の行自体を参照すると古い表示範囲まで残るため、境界に必要な値だけを控える。
+    private class Boundary(
+        val stamp: Stamp, val author: String, val separated: Boolean, val unread: Boolean,
+        val previousTimestamp: String?, val previousAuthor: String?,
+        val dateDivider: String?, val continuesGroup: Boolean,
+    )
+
+    private var previous = emptyMap<String, Boundary>()
+
+    fun applyTo(entries: List<TimelineItem>, unreadId: String?): List<TimelineItem> {
+        val next = HashMap<String, Boundary>(entries.size)
+        var before: Boundary? = null
+        val result = entries.map { entry ->
+            val boundary = boundary(entry, before, entry.id == unreadId)
+            next[entry.entryKey] = boundary
+            before = boundary
+            val unread = unreadLabel.takeIf { boundary.unread }
+            if (entry.dateDivider == boundary.dateDivider && entry.unreadDivider == unread &&
+                entry.continuesGroup == boundary.continuesGroup) entry
+            else entry.copy(dateDivider = boundary.dateDivider, unreadDivider = unread,
+                continuesGroup = boundary.continuesGroup)
+        }
+        previous = next
+        return result
+    }
+
+    private fun boundary(entry: TimelineItem, before: Boundary?, unread: Boolean): Boundary {
+        val timestamp = entry.createdAt
+        val old = previous[entry.entryKey]
+        val separated = entry.divider != null
+        val prior = before?.stamp
+        if (old != null && old.stamp.timestamp == timestamp && old.author == entry.authorId &&
+            old.separated == separated && old.unread == unread &&
+            old.previousTimestamp == prior?.timestamp && old.previousAuthor == before?.author) return old
+
+        val stamp = old?.stamp?.takeIf { it.timestamp == timestamp } ?: Stamp(timestamp, zone)
+        val sameDay = if (stamp.day != null) stamp.day == prior?.day
+            else timestamp.isNotBlank() && timestamp == prior?.timestamp
+        val gap = stamp.time?.let { current -> prior?.time?.let { current - it } }
+        val continues = sameDay && !unread && !separated && entry.authorId.isNotBlank() &&
+            entry.authorId == before?.author && gap != null && gap in 0..MESSAGE_GROUP_GAP_MS
+        val date = if (timestamp.isNotBlank() && !sameDay) dateLabel(timestamp) else null
+        return Boundary(stamp, entry.authorId, separated, unread, prior?.timestamp, before?.author, date, continues)
     }
 }
 

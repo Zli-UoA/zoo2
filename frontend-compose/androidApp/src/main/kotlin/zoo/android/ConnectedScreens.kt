@@ -785,10 +785,13 @@ internal fun ConnectedScreens(
     }
     val conversationWithOutgoing = if (channelId != null && currentThread == null && !viewingUnreadWindow)
         state.withOutgoing(channelId, conversationWindow) else conversationWindow
-    val conversationMessages = remember(conversationWithOutgoing, unreadId, env.locale, localDay, session) {
-        withConversationDividers(
-            conversationWithOutgoing, unreadId, localDay.first, session::dayLabel, session.t("messages.new"),
-        )
+    val dividers = remember(state, messageTable, channelId, env.locale, localDay) {
+        ConversationDividers(localDay.first, session::dayLabel, session.t("messages.new"))
+    }
+    // 返信の読み込み中は親が1件だけの範囲が届く。戻る先が必要になるまで親の全範囲を
+    // その1件で置き換えず、直前に表示した区切りを戻る操作のプレビューにも使う。
+    val conversationMessages by remember(conversationWithOutgoing, unreadId, dividers) {
+        lazy(LazyThreadSafetyMode.NONE) { dividers.applyTo(conversationWithOutgoing, unreadId) }
     }
     val focusRow = focusMessage?.let { id -> rows.firstOrNull { it.text("id") == id } ?: rowsById[id] }
     val focusParent = focusRow?.text("parent_id")
