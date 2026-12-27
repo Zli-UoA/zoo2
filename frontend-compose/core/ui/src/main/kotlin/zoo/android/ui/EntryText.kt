@@ -134,6 +134,10 @@ private class EntryFormat(
     fun withoutLinks() = EntryFormat(emoji, mark, links = false, channelLink = null, mentionStyle = null, allowedMentions = emptySet(), mentionProfiles = emptyMap(), mentionUsernames = emptySet(), linkColor = linkColor)
 }
 
+// 文字・数字・空白・句読点だけの一行には MFM の開始記号もリンクもない。
+// 検索強調や独自絵文字がある場合は、本文の文字種によらず通常の解析を通す。
+private fun isPlainEntry(body: String) = body.all { it.isLetterOrDigit() || it in " 　、。！？,.!?" }
+
 internal fun formatEntry(
     body: String, emoji: Set<String> = emptySet(), highlight: EntryHighlight? = null, links: Boolean = true,
     mentionStyle: SpanStyle? = null, allowedMentions: Set<String>? = null,
@@ -143,7 +147,7 @@ internal fun formatEntry(
     hashtags: ChannelHashtags? = null,
     remoteHost: String? = null,
     channelLink: ((url: String, bare: Boolean) -> EntryChannelLink?)? = null,
-) = buildAnnotatedString {
+) = if (highlight == null && emoji.isEmpty() && isPlainEntry(body)) AnnotatedString(body) else buildAnnotatedString {
     val format = EntryFormat(emoji, highlight?.takeIf { it.terms.isNotEmpty() }, links, channelLink, mentionStyle, allowedMentions, mentionProfiles, mentionUsernames, linkColor, hashtags, remoteHost)
     messageHeadingBlocks(body).forEachIndexed { index, block ->
         if (index > 0) append('\n')
@@ -516,6 +520,7 @@ private data class ChannelLinkState(
 
 @Composable
 private fun rememberEntryEmojiImages(codes: Collection<String>, emoji: Map<String, TimelineMedia>): Map<String, ImageBitmap> {
+    if (codes.isEmpty()) return emptyMap()
     val loader = LocalTimelineImage.current
     val cached = LocalCachedTimelineImage.current
     val kitchenImage = LocalKitchenReactionImage.current
@@ -551,6 +556,11 @@ internal fun DisplayName(
         if (emoji.isEmpty()) emptyList() else
             Regex(emoji.keys.sortedByDescending(String::length).joinToString("|", transform = Regex::escape))
                 .findAll(name).toList()
+    }
+    if (matches.isEmpty()) {
+        Text(name, modifier, color = color, fontSize = fontSize, fontWeight = fontWeight,
+            lineHeight = lineHeight, maxLines = maxLines, overflow = TextOverflow.Ellipsis)
+        return
     }
     val images = rememberEntryEmojiImages(matches.map { it.value }.distinct(), emoji)
     val text = buildAnnotatedString {
@@ -589,6 +599,12 @@ internal fun EntryBody(
             channelLinks?.let { found -> { url: String, _: Boolean -> found[url] } }
         formatEntry(body, emoji.keys, highlight, links, SpanStyle(fontWeight = AndroidWeights.label),
             allowedMentions, mentionProfiles, mentionUsernames, linkColor = mentionColors.link, hashtags = hashtags, channelLink = lookup, remoteHost = remoteHost)
+    }
+    // リンクやインライン画像などの注釈がない本文には、装飾用のレイアウト結果は不要。
+    if (formatted == AnnotatedString(formatted.text)) {
+        Text(formatted.text, color = color, fontSize = fontSize, lineHeight = lineHeight,
+            maxLines = maxLines, overflow = TextOverflow.Ellipsis)
+        return
     }
     val codes = remember(formatted) {
         entryEmojiCodes(formatted)

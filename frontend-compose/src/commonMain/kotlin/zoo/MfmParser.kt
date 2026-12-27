@@ -242,7 +242,8 @@ private class MfmScanner(length: Int) {
                         end = stop + close.length
                         break
                     }
-                    val atom = if (token == null) atoms.matchAt(source, at) else null
+                    // URL・メンション・ハッシュタグ・絵文字の先頭でだけ正規表現を照合する。
+                    val atom = if (token == null && source[at] in "h@#:") atoms.matchAt(source, at) else null
                     val mayBeCustomEmoji = source[at] == ':' && customEmojis.isNotEmpty()
                     if (token == null && mayBeCustomEmoji && atom?.value?.startsWith(":@") != true) {
                         val shortcode = customEmojiShortcode.matchAt(source, at)?.value
@@ -369,6 +370,9 @@ data class MessageHeadingBlock(val content: String, val level: Int? = null)
 /** Heading markers only belong to root text, never to code or an MFM subtree. */
 fun messageHeadingBlocks(content: String): List<MessageHeadingBlock> {
     val normalized = content.replace("\r\n", "\n").replace('\r', '\n')
+    // 見出しのない本文は、呼び出し側で行うインライン解析とブロック解析をここで繰り返さない。
+    if (normalized.isEmpty()) return emptyList()
+    if ('#' !in normalized) return listOf(MessageHeadingBlock(normalized))
     val protectedRanges = BooleanArray(normalized.length)
     inlineSlices(normalized).filter { it.token.kind != "text" }.forEach { slice ->
         for (index in slice.start until slice.end) protectedRanges[index] = true
