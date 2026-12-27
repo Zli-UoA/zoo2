@@ -472,15 +472,48 @@ async fn zeee_sync_uses_the_linked_identity_and_never_overwrites_a_detached_note
     let (_, restored) = request(&app, "GET", &old_path, &owner, Value::Null).await;
     assert_eq!(restored["data"]["zeee"]["page_id"], page_id.to_string());
     set_deleted(true).await?;
+    // The detached copy occupies one slot. Pause an import after its first
+    // duplicate check, then let another request take the last slot.
+    toasty::sql::statement(
+        "INSERT INTO channel_notes(id,channel_id,title,content,position,created_user_id)
+         SELECT gen_random_uuid()::text,$1,'filler','body',n,$2 FROM generate_series(1,498)n",
+    )
+    .bind(channel.as_str())
+    .bind(owner.as_str())
+    .exec(&mut db.clone())
+    .await?;
     *response.lock().unwrap() = page("Replacement", "fresh");
-    let (first, second) = tokio::join!(import_page(), import_page());
-    let (success, conflict) = if first.0 == StatusCode::OK {
-        (first, second)
-    } else {
-        (second, first)
-    };
+    // Discard any notification from the preceding read.
+    let _ = requested.notified().now_or_never();
+    let pending = import_page();
+    tokio::pin!(pending);
+    tokio::select! {
+        biased;
+        _ = requested.notified() => {},
+        result = &mut pending => panic!("import finished before concurrent write: {result:?}"),
+    }
+    let success = import_page().await;
+    let conflict = pending.await;
     assert_eq!(success.0, StatusCode::OK);
+    assert_eq!(conflict.0, StatusCode::CONFLICT);
     assert_eq!(conflict.1["code"], "ZEEE_ALREADY_LINKED");
+    let other = Uuid::new_v4();
+    Mock::given(path("/page"))
+        .and(body_json(json!({"page_id":other})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "id":other, "title":"Other", "markdown":"different page"
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let (status, full) = request(&app, "POST", &import, &owner, json!({"page_id":other})).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(full["code"].is_null());
+    assert!(full["error"].as_str().unwrap().contains("500"));
+    toasty::sql::statement("DELETE FROM channel_notes WHERE channel_id=$1 AND title='filler'")
+        .bind(channel.as_str())
+        .exec(&mut db.clone())
+        .await?;
     let new_id = success.1["data"]["id"].as_str().unwrap();
     assert_ne!(old_id, new_id);
     set_deleted(false).await?;

@@ -265,6 +265,29 @@ fn already_linked() -> AppError {
     }
 }
 
+async fn ensure_not_linked(
+    tx: &mut toasty::Transaction<'_>,
+    channel: &str,
+    page_id: Uuid,
+    owner: &Identity,
+) -> Result<(), AppError> {
+    // Pending or disconnected accounts still follow the normal OAuth error path.
+    let linked = query(
+        tx,
+        "SELECT 'true'::text FROM channel_note_zeee_links l
+         JOIN channel_notes n ON n.id=l.note_id AND n.channel_id=l.channel_id
+         WHERE l.channel_id=$1 AND l.page_id=$2::text::uuid AND n.deleted_at IS NULL
+           AND EXISTS (SELECT FROM zeee_oauth_accounts WHERE identity_id=$3
+                       AND (credentials IS NOT NULL OR refreshing_until>now()))",
+        &[channel, &page_id.to_string(), &owner.id],
+    )
+    .await?;
+    if !linked.is_empty() {
+        return Err(already_linked());
+    }
+    Ok(())
+}
+
 pub(super) async fn import(
     State(state): State<AppState>,
     actor: AuthUser,
@@ -277,20 +300,7 @@ pub(super) async fn import(
     let mut tx = db.transaction().await?;
     let owner = authorize_link(&mut tx, &actor.id, &channel, &client.issuer).await?;
     // Preserve the conflict even if the source page is no longer available.
-    // Pending or disconnected accounts still follow the normal OAuth error path.
-    let linked = query(
-        &mut tx,
-        "SELECT 'true'::text FROM channel_note_zeee_links l
-         JOIN channel_notes n ON n.id=l.note_id AND n.channel_id=l.channel_id
-         WHERE l.channel_id=$1 AND l.page_id=$2::text::uuid AND n.deleted_at IS NULL
-           AND EXISTS (SELECT FROM zeee_oauth_accounts WHERE identity_id=$3
-                       AND (credentials IS NOT NULL OR refreshing_until>now()))",
-        &[&channel, &page_id.to_string(), &owner.id],
-    )
-    .await?;
-    if !linked.is_empty() {
-        return Err(already_linked());
-    }
+    ensure_not_linked(&mut tx, &channel, page_id, &owner).await?;
     tx.commit().await?;
     let input = client
         .read(&mut db, &owner, page_id)
@@ -310,7 +320,16 @@ pub(super) async fn import(
     if authorize_link(&mut tx, &actor.id, &channel, &client.issuer).await? != owner {
         return Err(account_required());
     }
-    let mut note = NoteResponse::from(insert(&mut tx, &actor.id, &channel, input).await?);
+    let mut note = match insert(&mut tx, &actor.id, &channel, input).await {
+        Ok(note) => NoteResponse::from(note),
+        Err(capacity @ AppError::Conflict(_)) => {
+            // A concurrent import of this page may have taken the last slot
+            // while we were reading Zeee. The channel write lock is held again.
+            ensure_not_linked(&mut tx, &channel, page_id, &owner).await?;
+            return Err(capacity);
+        }
+        Err(error) => return Err(error),
+    };
     // Replace a legacy soft-deleted link atomically. Lock the old note against
     // restoration and discard the previous worker's claim and failure state.
     let rows = query(
