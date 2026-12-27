@@ -874,7 +874,7 @@ internal fun ConnectedScreens(
     }
     LaunchedEffect(state.overlay, state.openedPostId, state.postRevision,
         state.feedScreenRevision, state.postReloadRequest, state.feedDisplayReady, env.online, env.visible) {
-        if (state.feedDisplayReady && env.online && env.visible) state.reloadActivePost(revalidate = true)
+        if (state.overlay == "post" && state.feedDisplayReady && env.online && env.visible) state.observeActivePost()
     }
     ProfileEffects(state, env)
     // 前回のピン留めを端末の控えから先に出す。オフラインでも、同期を待たずにピンの節が出る。

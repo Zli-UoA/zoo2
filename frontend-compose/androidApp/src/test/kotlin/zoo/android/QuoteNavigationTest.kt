@@ -21,6 +21,7 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
@@ -74,6 +75,67 @@ class QuoteNavigationTest {
             state.home.awaitUpdate()
             assertEquals(emptyList<zoo.Row>(), state.home.posts)
             assertEquals(2, homeGets)
+        } finally {
+            state.close()
+            phone.close()
+            session.close()
+            http.close()
+        }
+    }
+
+    @Test
+    fun liveDetailRefreshFinishesBeforeFollowingChangesAndStopsWhenClosed() = runTest {
+        var requests = 0
+        var cancelled = 0
+        val finish = CompletableDeferred<Unit>()
+        val firstStarted = CompletableDeferred<Unit>()
+        val secondStarted = CompletableDeferred<Unit>()
+        val http = HttpClient(MockEngine(MockEngineConfig().apply {
+            dispatcher = StandardTestDispatcher(testScheduler)
+            addHandler { request ->
+                if (request.url.encodedPath != "/api/home/saved/thread") awaitCancellation()
+                requests++
+                try {
+                    if (requests == 1) {
+                        firstStarted.complete(Unit)
+                        finish.await()
+                    } else {
+                        secondStarted.complete(Unit)
+                        awaitCancellation()
+                    }
+                } catch (failure: kotlinx.coroutines.CancellationException) {
+                    cancelled++
+                    throw failure
+                }
+                respond("""[{"id":"saved","content":"最新の投稿"}]""")
+            }
+        }))
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        val config = zoo.Config("https://live-detail.test", "/api/shapes", "me", false)
+        val platform = testAndroidPlatform(activity, http, config)
+        val transport = object : Platform by platform {
+            override suspend fun headers() = emptyMap<String, String>()
+        }
+        val session = Session(Repository(config, transport, http, backgroundScope, synchronize = false), backgroundScope, platform.env)
+        val phone = AndroidPhoneHost(activity, session, http) {}
+        val state = ConnectedScreenState(session, platform, phone.controller)
+        try {
+            state.dispatch(AndroidUiAction.OpenPost("saved"), AndroidScreen.Home(emptyList()), null, emptyList(), null, null) {}
+            val observing = backgroundScope.launch { state.observeActivePost() }
+            firstStarted.await()
+            repeat(4) { state.homeInvalidated(zoo.HomeLive.Refresh.Change) }
+            androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+            assertEquals(1, requests)
+            assertEquals(0, cancelled)
+            finish.complete(Unit)
+            secondStarted.await()
+            assertEquals("最新の投稿", state.postDetailEntries(emptyMap()).single().body)
+            state.closePost()
+            // The route key in ConnectedScreens cancels the observer when leaving the detail.
+            observing.cancel()
+            observing.join()
+            assertEquals(2, requests)
+            assertEquals(1, cancelled)
         } finally {
             state.close()
             phone.close()
@@ -378,6 +440,10 @@ class QuoteNavigationTest {
             assertTrue(fullPost.canRepost)
             assertTrue(fullPost.canQuoteRenote)
             assertNotNull(state.replyOptions(originalId))
+            state.dispatch(AndroidUiAction.OpenProfile(obj("id" to "https://social.example/users/author")),
+                AndroidScreen.Home(emptyList()), null, emptyList(), null, null) {}
+            state.closeProfile()
+            assertEquals("Original", state.postDetailEntries(emptyMap()).single().body)
 
             val channel = obj("id" to "encrypted-channel", "encrypted" to true)
             session.rememberEncryptedChannel(channel.text("id"))

@@ -95,10 +95,17 @@ internal class ConnectedScreenState(
     val home = HomeTimeline(app, app.scope, startupHome = startupHome, deferNewNotes = true)
     private var homeNeedsLiveRefresh = false
 
+    private var postLiveRevision by mutableIntStateOf(0)
+
+    suspend fun observeActivePost() {
+        // snapshotFlow keeps the final revision while a refresh is still in flight.
+        snapshotFlow { postLiveRevision }.collect { reloadActivePost(revalidate = true) }
+    }
+
     fun homeInvalidated(reason: HomeLive.Refresh) {
         if (overlay == "post") {
             homeNeedsLiveRefresh = true
-            if (reason == HomeLive.Refresh.Change) postRevision++
+            if (reason == HomeLive.Refresh.Change) postLiveRevision++
         } else if (overlay == "profile") {
             homeNeedsLiveRefresh = true
             // 復帰時は ProfileEffects がアカウントと投稿を取得する。
@@ -3597,7 +3604,7 @@ internal class ConnectedScreenState(
                 openedPostId = previous.id
                 openedQuoteSourceId = previous.quoteSourceId
                 val detailKey = previous.quoteSourceId?.let { quoteDetailKey(it, previous.id) } ?: "post:${previous.id}"
-                postDetail = app.cachedHomeDetail(detailKey)
+                postDetail = app.cachedHomeDetail(detailKey).ifEmpty { app.cachedHomeDetail("post:${previous.id}") }
                 quoteDetailReadOnly = previous.quoteSourceId != null
                 postDetailRevision = -1
                 replyDraft = previous.draft
