@@ -57,6 +57,46 @@ class ShareStoreTest {
         assertEquals(0, closed)
     }
 
+    @Test fun hiddenDirectoryStopsReadingAndALateResultCannotRestoreLostRights() = runTest {
+        val delayed = CompletableDeferred<Unit>()
+        val directory = ShareDirectory(backgroundScope)
+        var reads = 0
+        val request = ShareDirectoryRead {
+            if (++reads == 1) withContext(NonCancellable) {
+                delayed.await()
+                ShareTargets(channels = listOf("old" to "Previously writable"))
+            } else ShareTargets()
+        }
+        directory.display(request)
+        directory.display(request)
+        runCurrent()
+        directory.display(null)
+        runCurrent()
+        assertEquals(1, reads)
+        directory.display(request)
+        runCurrent()
+        delayed.complete(Unit)
+        runCurrent()
+        assertEquals(2, reads)
+        assertTrue(assertNotNull(directory.state.value.targets).channels.isEmpty())
+        directory.close()
+    }
+
+    @Test fun cancelledDirectShareReleasesThePickerForManualSelection() = runTest {
+        var completed = 0
+        val store = incomingShareStore(backgroundScope, "unavailable", {
+            if (it.channel == "old") throw kotlinx.coroutines.CancellationException()
+            null
+        }) { completed++ }
+        store.dispatch(ShareIntent.Select(ShareChoice("old")))
+        runCurrent()
+        assertNull(store.state.value.opening)
+        assertEquals("unavailable", store.state.value.error)
+        store.dispatch(ShareIntent.Select(ShareChoice("new")))
+        runCurrent()
+        assertEquals(1, completed)
+    }
+
     @Test fun membershipAndPostingRightsAreCheckedAgainForTheSelectedChannel() {
         val channel = obj("id" to "room", "channel_name" to "general")
         val joined = listOf(obj("user_id" to "me", "channel_id" to "room"))

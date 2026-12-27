@@ -4,14 +4,12 @@ import android.content.Context
 import androidx.compose.runtime.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import zoo.*
 import zoo.android.ui.ChannelSection
 import zoo.android.ui.ShareDestinationListState
@@ -27,22 +25,13 @@ internal fun IncomingShareRoute(
     consume: () -> Unit, receivedWithoutSession: Boolean, finish: () -> Unit, zap: ZapPresentation,
     unreadVisit: UnreadVisit, pins: List<String> = emptyList(),
 ) {
-    val config = session.config
-    val admin = session.canAdminister
-    // 履歴への暗号化の記録はセッションの所有スレッドで行う。
-    val encrypted = session.encryptedChannelIds(channels)
-    val read = remember(channels, users, members, env.locale, admin, encrypted, pins) { Any() }
     val showCached = loading && cached.any { it.channels.isNotEmpty() }
-    var prepared by remember(session, incoming) { mutableStateOf<List<ChannelSection>?>(null) }
-    rememberScreenStore<Any?, Nothing, Any>(incoming, read.takeIf { env.visible && !showCached },
-        { setOfNotNull(it) }, {
-            prepared = withContext(Dispatchers.Default) {
-                channelSections(channels, users, members, config.userId, env.locale, config.apiBaseUrl, pins,
-                    translate = { session.t(it) }, encryptedIds = encrypted,
-                    eligible = { it.allowsPosting(config.userId, admin) })
-            }
-        }) { _, _ -> }
-    HandleIncomingShare(session, state, incoming, if (showCached) cached else prepared ?: cached,
+    val encrypted = remember(session, channels) { session.encryptedChannelIds(channels) }
+    val prepared = key(incoming) {
+        rememberShareTargets(session, SharePurpose.Incoming, env.visible && !showCached, channels, members,
+            encrypted, users, pins)
+    }
+    HandleIncomingShare(session, state, incoming, prepared?.sections ?: cached,
         env.locale, env.dark, list, pending, consume, receivedWithoutSession, finish, zap, unreadVisit,
         visible = env.visible)
 }
@@ -84,7 +73,11 @@ internal fun incomingShareStore(
     when (intent) {
         is ShareIntent.Select -> launch {
             val error = try { receive(intent.target) }
-            catch (cancelled: CancellationException) { throw cancelled }
+            catch (cancelled: CancellationException) {
+                // Direct Share が Activity 側で取り消されても、同じ一覧で手動選択に戻れる。
+                dispatch(ShareIntent.Result(intent.target, failed))
+                throw cancelled
+            }
             catch (_: Exception) { failed }
             ensureActive()
             dispatch(ShareIntent.Result(intent.target, error))

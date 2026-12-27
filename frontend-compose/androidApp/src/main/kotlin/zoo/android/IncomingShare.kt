@@ -284,8 +284,10 @@ internal fun HandleIncomingShare(
     val store = remember(state, incoming) {
         incomingShareStore(owner, session.t("android.share.openFailed"), receive = { choice ->
             val operation = currentCoroutineContext()
+            val visit = state.navigation.visitId
             val channel = choice.channel
             fun valid() = operation.isActive && session.scope.isActive && allowed &&
+                state.navigation.visitId == visit && channel !in session.repo.channelsWithoutAccess.value &&
                 choice.direct?.available(context, account) != false
             fun destination(): Row? {
                 val rooms = session.repo.channels.rows.value

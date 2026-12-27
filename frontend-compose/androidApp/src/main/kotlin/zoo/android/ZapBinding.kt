@@ -61,28 +61,18 @@ internal fun ZapRoute(
     val me = session.config.userId
     val admin = session.canAdminister
     val displayName = usersById[me]?.let(::author).orEmpty()
-    val denied = if (env.visible) session.repo.channelsWithoutAccess.collectChannelState().value else emptySet()
     val records = if (env.visible) remember(session) { session.encryptionRecords() }
         .collectAsState(session.currentEncryptionRecords).value else EncryptionRecords.Loading
     val ciphertext = if (env.visible) session.repo.linkedMessages.channelsWithCiphertext.collectChannelState().value else emptySet()
     val encrypted = remember(session, channels, ciphertext, records) {
         if (records == EncryptionRecords.Loaded) session.encryptedChannelIds(channels) + ciphertext else emptySet()
     }
-    val read = remember(channels, memberships, admin, encrypted, denied) { Any() }
-    var choices by remember(session) { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
-    rememberScreenStore<Any?, Nothing, Any>(session, read.takeIf { records == EncryptionRecords.Loaded }, { setOfNotNull(it) }, {
-        choices = withContext(Dispatchers.Default) {
-            val joined = memberships.filter { it.text("user_id") == me }.mapTo(mutableSetOf()) { it.text("channel_id") }
-            channels.filter {
-                val id = it.text("id")
-                id !in denied && zapDestination(it, id in joined, me, admin, id in encrypted)
-            }.map { it.text("id") to it.text("channel_name") }.sortedBy { it.second }
-        }
-    }) { _, _ -> }
+    val choices = rememberShareTargets(session, SharePurpose.Zap, records == EncryptionRecords.Loaded,
+        channels, memberships, encrypted)?.channels.orEmpty()
     SessionTranslation(session) {
         key(session, launch?.requestId) {
             ZapDialog(session.api, env.dark, env.locale, displayName, launch,
-                choices.takeIf { records == EncryptionRecords.Loaded }.orEmpty(), visible = env.visible,
+                choices, visible = env.visible,
                 session = session, current = { zap.visible && zap.launch === launch && session.scope.isActive }) {
                 if (zap.launch === launch) zap.close()
             }

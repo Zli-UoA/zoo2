@@ -3,8 +3,6 @@ package zoo.android
 import androidx.compose.runtime.*
 import io.ktor.http.encodeURLParameter
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import zoo.*
 import zoo.android.ui.*
 
@@ -118,17 +116,9 @@ internal fun ForwardSheet(
         EncryptionRecords.Loaded -> forwardMessageView(session, source, linkedChannel(listOf(channel), from) ?: return, lists)
     }
     val encrypted = remember(session, channels, ciphertext, records) { session.forwardEncryptedIds(channels) }
-    val admin = session.canAdminister
     val locale = session.env.locale
-    val read = remember(channels, users, memberships, encrypted, locale, admin) { Any() }
-    var sections by remember { mutableStateOf<List<ChannelSection>>(emptyList()) }
-    rememberScreenStore<Any, Nothing, Any>(store, read, { setOf(it) }, {
-        sections = withContext(Dispatchers.Default) {
-            channelSections(channels, users, memberships, config.userId, locale, config.apiBaseUrl,
-                translate = { session.t(it) }, encryptedIds = encrypted,
-                eligible = { forwardDestination(it, encrypted, config.userId, admin) })
-        }
-    }) { _, _ -> }
+    val sections = rememberShareTargets(session, SharePurpose.Forward, visible, channels, memberships,
+        encrypted, users)?.sections.orEmpty()
     val destination = sections.firstNotNullOfOrNull { section -> section.channels.find { it.id == draft.destination } }
     if (destination == null) {
         ShareDestinationSheet(locale, "", 0, sections, colors, draft.busy, null,
