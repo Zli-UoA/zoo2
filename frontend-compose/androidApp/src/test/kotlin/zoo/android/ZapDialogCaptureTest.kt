@@ -94,6 +94,39 @@ class ZapDialogCaptureTest {
         }
     }
 
+    @Test fun destinationLostDuringAuthenticationNeverReceivesThePost() = kotlinx.coroutines.test.runTest {
+        val channel = "room" to "General"
+        var allowed = listOf(channel)
+        var posts = 0
+        val http = HttpClient(MockEngine) {
+            engine {
+                dispatcher = StandardTestDispatcher(testScheduler)
+                addHandler { posts++; respond("{}") }
+            }
+        }
+        val controller = Robolectric.buildActivity(ComponentActivity::class.java)
+        try {
+            val config = zoo.Config("https://zoo.test", "/api/shapes", "me", false)
+            val platform = testAndroidPlatform(controller.setup().get(), http, config)
+            val transport = object : Platform by platform {
+                override suspend fun headers(): Map<String, String> {
+                    allowed = emptyList()
+                    return emptyMap()
+                }
+            }
+            val api = ZooApi(config, transport, http)
+            val denied = assertFailsWith<IllegalStateException> {
+                sendZapShare(api, null, channel, "post", { true }, { allowed })
+            }
+            assertEquals("ZAP_PERMISSION_DENIED", denied.message)
+            assertTrue(allowed.isEmpty())
+            assertEquals(0, posts)
+        } finally {
+            controller.pause().stop().destroy()
+            http.close()
+        }
+    }
+
     private fun withCatalog(http: HttpClient, test: () -> Unit) {
         val controller = Robolectric.buildActivity(ComponentActivity::class.java)
         try {
