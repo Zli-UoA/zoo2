@@ -1540,6 +1540,10 @@ internal class ConnectedScreenState(
             // Some originals are visible only through the quote. Revalidate the
             // source and use only the embedded post that the server still returns.
             val quoted = if (failure.status == 404 && quoteSourceId != null) {
+                // Direct access has been denied. The quote source must confirm
+                // its own access before any of the previous body can be shown.
+                postDetail = emptyList()
+                quoteDetailReadOnly = true
                 app.platform.revokeActivityPubDisplay(setOf(ActivityPubDisplay.thread(id)))
                 if (!isCurrent()) return
                 app.removeCachedHomeDetail("post:$id")

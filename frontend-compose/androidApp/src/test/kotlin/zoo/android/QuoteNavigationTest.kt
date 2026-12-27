@@ -465,6 +465,7 @@ class QuoteNavigationTest {
             "quote" to obj("uri" to originalId, "post" to original))
         val requests = mutableListOf<String>()
         var threadAvailable = false
+        var sourceUnavailable = false
         val http = HttpClient(MockEngine { request ->
             val path = request.url.encodedPath
             val headers = headersOf(HttpHeaders.ContentType, "application/json")
@@ -476,7 +477,8 @@ class QuoteNavigationTest {
                 "/api/home/${originalId.encodeURLParameter()}/thread" ->
                     if (threadAvailable) respond("[${original}]", headers = headers)
                     else respond("{}", HttpStatusCode.NotFound, headers)
-                "/api/home/source" -> respond(source.toString(), headers = headers)
+                "/api/home/source" -> if (sourceUnavailable) respond("{}", HttpStatusCode.ServiceUnavailable, headers)
+                    else respond(source.toString(), headers = headers)
                 else -> error("Unexpected request: $path")
             }
         })
@@ -581,6 +583,18 @@ class QuoteNavigationTest {
             val localIntent = assertNotNull(shadowOf(activity).nextStartedActivity)
             assertEquals(Intent.ACTION_VIEW, localIntent.action)
             assertEquals("https://zoo.test/home/posts/source", localIntent.dataString)
+
+            state.closePost()
+            state.dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.Quote),
+                AndroidScreen.Home(listOf(entry)), null, emptyList(), null, null) {}
+            state.restoreFeedDisplay()
+            assertEquals("Original", state.postDetailEntries(emptyMap()).single().body)
+            threadAvailable = false
+            sourceUnavailable = true
+            state.reloadActivePost()
+            assertTrue(state.postDetail.isEmpty())
+            assertTrue(state.postLoadFailed)
+            assertTrue(platform.readActivityPubDisplay(zoo.ActivityPubDisplay.thread(originalId)).isEmpty())
         } finally {
             state.close()
             phone.close()
