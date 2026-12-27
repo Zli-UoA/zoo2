@@ -232,6 +232,14 @@ private fun rememberMessageNoticeReads(
 }
 
 @Composable
+private fun rememberTranslationDetector(
+    session: Session, locale: String, enabled: Boolean, deniedChannels: Set<String>, encrypted: Boolean,
+): TranslationDetector = key(session, locale, enabled, deniedChannels, encrypted) {
+    val scope = rememberCoroutineScope()
+    remember { TranslationDetector(scope) }
+}
+
+@Composable
 private fun translationAvailable(session: Session, channelId: String): Boolean {
     val records by remember(session) { session.encryptionRecords() }.collectAsState(session.currentEncryptionRecords)
     val synced by session.repo.channels.connectionRows.collectAsState()
@@ -531,10 +539,7 @@ internal fun ConnectedScreens(
     val cryptoChanges by (encryption?.changes ?: remember { kotlinx.coroutines.flow.MutableStateFlow(0L) }).collectAsState()
     val canTranslate = channelId != null && platform.messageTranslationEnabled && env.visible && env.online &&
         !encrypted && translationAvailable(session, channelId)
-    val detector = key(session, env.locale, platform.messageTranslationEnabled, deniedChannels, encrypted) {
-        val scope = rememberCoroutineScope()
-        remember { TranslationDetector(scope) }
-    }
+    val detector = rememberTranslationDetector(session, env.locale, platform.messageTranslationEnabled, deniedChannels, encrypted)
     fun entry(row: Row, decrypted: DecryptedBody?): TimelineItem {
         val data = if (decrypted != null) JsonObject(row + ("content" to JsonPrimitive(decrypted.body.orEmpty()))) else row
         val prepared = repliesRestore?.prepared?.find(restoreMapper, row) ?: mainRestore?.prepared?.find(restoreMapper, row)
@@ -1549,24 +1554,10 @@ internal fun ConnectedScreens(
         }
     }
     LoadScreenEmojiAndColors(session, state, screen, env, pickerOpen)
-    val previewLinks = when (screen) {
-        is AndroidScreen.Post -> listOf(screen.root) + screen.replies
-        is AndroidScreen.Profile -> screen.posts
-        else -> emptyList()
-    }.mapNotNull { it.link }.distinct().take(20)
-    val previewOwner = LocalLifecycleOwner.current
-    val previewsVisible = env.visible && !documentCovering && !zapCovering && state.mediaPreview == null && !showFullCall
-    val activePreviewService = previewService.takeIf { env.online }.orEmpty()
-    val homePreviews = screen is AndroidScreen.Home
-    val loadImage = rememberScreenImageLoader(session, platform, homePreviews, restoredHomeImages)
-    val previewRequest = rememberScreenPreviewRequest(session, previewOwner, homePreviews,
-        activePreviewService.takeIf { previewsVisible }.orEmpty())
-    LaunchedEffect(previewOwner, session, previewsVisible, activePreviewService, previewLinks) {
-        if (!previewsVisible || activePreviewService.isBlank() || previewLinks.isEmpty()) return@LaunchedEffect
-        previewOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            for (url in previewLinks) session.previews.load(activePreviewService, url)
-        }
-    }
+    val loadImage = rememberScreenImageLoader(session, platform, screen is AndroidScreen.Home, restoredHomeImages)
+    val previewRequest = rememberPagePreviewRequest(session, screen, previewService.takeIf {
+        env.online && env.visible && !documentCovering && !zapCovering && state.mediaPreview == null && !showFullCall
+    }.orEmpty())
     // ホームタブを非表示にしても、チャンネルの投稿リンクはプレビューできる。
     val linkedPosts = rememberPostPreviews(session, shown = true,
         active = env.visible && env.online, limit = platform.navigationCacheLimit)
@@ -2291,6 +2282,25 @@ private fun rememberScreenImageLoader(
             restored ?: timelineImage(session, media, onCached = onCached)
         }
     }
+}
+
+@Composable
+private fun rememberPagePreviewRequest(
+    session: Session, screen: AndroidScreen, service: String,
+): LinkPreviewRequest? {
+    val previewLinks = when (screen) {
+        is AndroidScreen.Post -> listOf(screen.root) + screen.replies
+        is AndroidScreen.Profile -> screen.posts
+        else -> emptyList()
+    }.mapNotNull { it.link }.distinct().take(20)
+    val previewOwner = LocalLifecycleOwner.current
+    LaunchedEffect(previewOwner, session, service, previewLinks) {
+        if (service.isBlank() || previewLinks.isEmpty()) return@LaunchedEffect
+        previewOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            for (url in previewLinks) session.previews.load(service, url)
+        }
+    }
+    return rememberScreenPreviewRequest(session, previewOwner, screen is AndroidScreen.Home, service)
 }
 
 @Composable
