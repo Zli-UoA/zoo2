@@ -58,7 +58,7 @@ private fun deviceTransition(state: DeviceCall, intent: DeviceIntent): Transitio
             else -> Transition(finish(), DeviceEffect.Send(DeviceControl.Answer))
         }
         is DeviceIntent.Action -> when {
-            !state.visible || state.visit != intent.visit -> Transition(state)
+            !state.visible || state.small || state.visit != intent.visit -> Transition(state)
             state.incoming && intent.control == DeviceControl.Answer && !state.unlocking ->
                 Transition(state.copy(unlocking = true), DeviceEffect.Unlock(state.visit))
             state.incoming && intent.control == DeviceControl.Dismiss ||

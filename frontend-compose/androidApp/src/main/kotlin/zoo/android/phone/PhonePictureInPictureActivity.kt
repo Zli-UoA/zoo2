@@ -82,6 +82,7 @@ class PhonePictureInPictureActivity : ComponentActivity() {
         }
         setContent {
             val state by surface.state.collectAsState()
+            val visit = state.visit
             val avatar = rememberCallImage(host.app, state.avatar, state.visible)
             val colors = AndroidColors(dark = true)
             BoxWithConstraints(Modifier.fillMaxSize().background(colors.background), contentAlignment = Alignment.Center) {
@@ -95,10 +96,10 @@ class PhonePictureInPictureActivity : ComponentActivity() {
                 ) {
                     Text(host.app.t("sip.status.active"), color = colors.foreground)
                     TextAction(host.app.t("androidPhone.expandCall"), colors, icon = UiIcon.Phone) {
-                        surface.dispatch(DeviceIntent.Action(state.visit, DeviceControl.Expand))
+                        surface.dispatch(DeviceIntent.Action(visit, DeviceControl.Expand))
                     }
                     TextAction(hangup, colors, style = TextActionStyle.Neutral, icon = UiIcon.PhoneOff) {
-                        surface.dispatch(DeviceIntent.Action(state.visit, DeviceControl.End))
+                        surface.dispatch(DeviceIntent.Action(visit, DeviceControl.End))
                     }
                 }
             }

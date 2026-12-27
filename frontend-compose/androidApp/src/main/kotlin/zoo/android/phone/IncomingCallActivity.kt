@@ -150,6 +150,7 @@ class IncomingCallActivity : ComponentActivity() {
         val language = phoneDictionaryLocale(this)
         setContent {
             val state by surface.state.collectAsState()
+            val visit = state.visit
             val avatar = rememberCallImage(host?.app, state.avatar, state.visible)
             val colors = AndroidColors(dark = true)
             val motion = android.provider.Settings.Global.getFloat(
@@ -162,8 +163,8 @@ class IncomingCallActivity : ComponentActivity() {
                         incomingChannel = state.channel),
                     colors, motion, { 0f }, dispatch = { action ->
                         when (action) {
-                            AndroidUiAction.Answer -> surface.dispatch(DeviceIntent.Action(state.visit, DeviceControl.Answer))
-                            AndroidUiAction.HangUp -> surface.dispatch(DeviceIntent.Action(state.visit, DeviceControl.Dismiss))
+                            AndroidUiAction.Answer -> surface.dispatch(DeviceIntent.Action(visit, DeviceControl.Answer))
+                            AndroidUiAction.HangUp -> surface.dispatch(DeviceIntent.Action(visit, DeviceControl.Dismiss))
                             else -> Unit
                         }
                     }, answerLabel = answerLabel, dismissLabel = dismissLabel,

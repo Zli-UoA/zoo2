@@ -19,6 +19,8 @@ class DeviceCallStoreTest {
         store.dispatch(DeviceIntent.Visible(false))
         store.dispatch(DeviceIntent.Visible(true))
         callbacks.single()(true)
+        store.dispatch(answer)
+        assertEquals(1, callbacks.size)
         assertTrue(sent.isEmpty())
         assertFalse(finished)
         store.dispatch(DeviceIntent.Action(store.state.value.visit, DeviceControl.Answer))
@@ -26,6 +28,24 @@ class DeviceCallStoreTest {
         callbacks.last()(true)
         assertTrue(sent.isEmpty())
         assertTrue(finished)
+        store.close()
+    }
+
+    @Test fun staleFullScreenControlsCannotEndTheCallAfterMovingToPipOrReturning() = runTest {
+        val sent = mutableListOf<DeviceControl>()
+        val store = DeviceCallStore(backgroundScope, DeviceCall("active", "Alice", false, true),
+            { true }, { emptyFlow() }, {}) { sent += it }
+        store.dispatch(DeviceIntent.Visible(true))
+        val oldButton = DeviceIntent.Action(store.state.value.visit, DeviceControl.End)
+        store.dispatch(DeviceIntent.Mode(true))
+        store.dispatch(oldButton)
+        store.dispatch(DeviceIntent.Visible(false))
+        store.dispatch(DeviceIntent.Mode(false))
+        store.dispatch(DeviceIntent.Visible(true))
+        store.dispatch(oldButton)
+        assertTrue(sent.isEmpty())
+        store.dispatch(DeviceIntent.Action(store.state.value.visit, DeviceControl.End))
+        assertEquals(listOf(DeviceControl.End), sent)
         store.close()
     }
 
