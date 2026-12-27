@@ -471,21 +471,23 @@ class DisplayDatabaseTest {
                 val id = "m${index.toString().padStart(2, '0')}"
                 obj("channel_id" to "c", "id" to id, "created_at" to id)
             }
-            val history = assertNotNull(decodeDisplayHistory("""{
+            fun history(reader: String) = assertNotNull(decodeDisplayHistory("""{
                 "rows":[${rows.joinToString(",")}],
                 "history":{"keys":[${rows.joinToString(",") { "\"${it.text("id")}\"" }}],
-                "anchor":["m00","m00"],"target":"m00","cursor":"before","reader":"me","unread":["m00"]}
+                "anchor":["m00","m00"],"target":"m00"$reader}
             }"""))
             val position = ConversationViewport("m49", 19, false)
-            platform.saveHistoryDisplay("c", history, null, false, position, epoch) { true }
+            platform.saveHistoryDisplay("c", history(""","cursor":"before","reader":"me","unread":["m00"]"""),
+                null, false, position, epoch) { true }
             assertEquals(position, cache.readConversation("c", ConversationSlot.Unread("before"))?.viewport)
 
             val resume = ConversationSlot.Resume(null)
-            platform.saveHistoryDisplay("c", history, null, true, position, epoch) { true }
+            val resumeHistory = history(""","unread":[]""")
+            platform.saveHistoryDisplay("c", resumeHistory, null, true, position, epoch) { true }
             assertEquals(position, cache.readConversation("c", resume)?.viewport)
             platform.discardConversation("c", resume, epoch)
             var current = true
-            platform.saveHistoryDisplay("c", history, null, true, position, epoch) { current.also { current = false } }
+            platform.saveHistoryDisplay("c", resumeHistory, null, true, position, epoch) { current.also { current = false } }
             assertNull(cache.readConversation("c", resume))
         } finally {
             http.close()
