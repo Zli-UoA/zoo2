@@ -149,7 +149,6 @@ private fun ChannelPanel(
         color = if (colors.dark) colors.settingsSurface else colors.settingsBackground,
         contentColor = colors.foreground,
         border = BorderStroke(ChannelPanelDesign.outline, colors.inputBoundary),
-        shadowElevation = ChannelPanelDesign.elevation,
     ) {
         Column(Modifier.verticalScroll(rememberScrollState()).padding(vertical = SettingsDesign.actionGap)) {
             Column(Modifier.padding(horizontal = SettingsDesign.inset).padding(bottom = SettingsDesign.inset),

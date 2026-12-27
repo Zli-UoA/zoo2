@@ -161,7 +161,6 @@ internal object SettingsSwitchDesign {
 
 internal object ChannelPanelDesign {
     val maxWidth = 480.dp
-    val elevation = 8.dp
     val outline = 1.dp
     val titleSize = 20.sp
     val summarySize = 14.sp
