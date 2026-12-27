@@ -71,15 +71,11 @@ internal data class ConversationTarget(val binding: String, val channel: String)
 
 @RequiresApi(30)
 private fun Context.adaptiveIcon(avatar: Bitmap?): IconCompat {
+    // ランチャーのアイコンは既に adaptive-icon。描画済みの外形をもう一度マスクしない。
+    if (avatar == null) return IconCompat.createWithResource(this, works.zli.zoo.R.mipmap.zoo_launcher)
     val size = ConversationBubbleDesign.adaptiveIconSizePx
     val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
-    val canvas = Canvas(bitmap)
-    if (avatar == null) {
-        applicationInfo.loadIcon(packageManager).apply {
-            setBounds(0, 0, bitmap.width, bitmap.height)
-            draw(canvas)
-        }
-    } else canvas.drawBitmap(avatar, null, android.graphics.Rect(0, 0, bitmap.width, bitmap.height), null)
+    Canvas(bitmap).drawBitmap(avatar, null, android.graphics.Rect(0, 0, size, size), null)
     return IconCompat.createWithAdaptiveBitmap(bitmap)
 }
 

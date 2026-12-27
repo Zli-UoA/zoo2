@@ -54,6 +54,18 @@ internal fun Notification.Builder.pushActions(
 
 internal fun Notification.hasPushError() = extras.containsKey(ACTION_ERROR)
 
+internal fun Notification.withPushError(context: Context, error: String): Notification =
+    Notification.Builder.recoverBuilder(context, this).setContentText(error).apply {
+        if (this@withPushError.extras.containsKey(CONVERSATION_NOTICE)) {
+            setSubText(error)
+        } else {
+            // recoverBuilder は以前のリアクションの本文を両方の表示に残す。
+            setCustomContentView(null)
+            setCustomBigContentView(null)
+            setStyle(Notification.BigTextStyle().bigText(error))
+        }
+    }.setOnlyAlertOnce(true).build().apply { extras.putBoolean(ACTION_ERROR, true) }
+
 // Both the receiver and the synchronized renderer own action state on Main.
 internal val pendingPushReplies = mutableSetOf<Pair<String, String>>()
 
@@ -247,14 +259,7 @@ internal suspend fun receivePushAction(
         if (active == null) return
         if (active.extras.getString(PUSH_ACTION_RENDER) == render &&
             AndroidNotifications.active?.pushFailed(account, id, sent, errorKey) == true) return
-        val error = context.appText(errorKey)
-        val updated = Notification.Builder.recoverBuilder(context, active)
-            .setContentText(error).apply {
-                if (active.extras.containsKey(CONVERSATION_NOTICE)) setSubText(error)
-                else setStyle(Notification.BigTextStyle().bigText(error))
-            }
-            .setOnlyAlertOnce(true).build()
-        updated.extras.putBoolean(ACTION_ERROR, true)
+        val updated = active.withPushError(context, context.appText(errorKey))
         if (sent) updated.extras.putBoolean(PUSH_REPLIED, true)
         if (sent || replyUnavailable) {
             updated.extras.remove(REPLY_TARGET)

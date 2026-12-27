@@ -241,13 +241,61 @@ class ConversationBubblesTest {
         val merged = manager.activeNotifications.single().notification
         assertEquals(listOf(mention, latest), merged.conversationMessages().map { it.noticeId })
         assertEquals("zoo.mentions", merged.channelId)
+        assertEquals(works.zli.zoo.R.drawable.ic_notification, merged.smallIcon.resId)
         showPushNotification(context, mapOf(
             "userId" to user, "binding" to binding, "notificationType" to "notification_read",
             "notificationIds" to latest,
         ))
         val retained = manager.activeNotifications.single().notification
         assertEquals(mention, retained.extras.getString(CONVERSATION_NOTICE))
+        assertEquals(works.zli.zoo.R.drawable.ic_notification_mention, retained.smallIcon.resId)
         assertEquals(listOf("older"), retained.conversationMessages().map { it.text.toString() })
+    }
+
+    @Test fun delayedPushAvatarUpdatesOnlyItsMessageWhileItIsStillVisible() = kotlinx.coroutines.test.runTest {
+        val channel = UUID.randomUUID().toString()
+        store.syncConversations(binding, mapOf(channel to ConversationKind.Channel))
+        fun push(author: String) = assertNotNull(showPushNotification(context, mapOf(
+            "userId" to user, "binding" to binding, "notificationType" to "channel_message",
+            "actor" to author, "body" to author, "avatarUrl" to "https://zoo.test/$author.png",
+            "tag" to "zoo-${UUID.randomUUID()}", "url" to "/channels/$channel?message=${UUID.randomUUID()}",
+        )))
+        val first = push("Alice")
+        val second = push("Bob")
+        val third = push("Carol")
+        val image = android.graphics.Bitmap.createBitmap(16, 16, android.graphics.Bitmap.Config.ARGB_8888)
+        enrichPushNotification(context, first) { _, _ -> image }
+        val stack = manager.activeNotifications.single().notification
+        val messages = stack.conversationMessages()
+        assertEquals(listOf("Alice", "Bob", "Carol"), messages.map { it.text.toString() })
+        assertEquals(listOf(true, false, false), messages.map { it.senderPerson?.icon != null })
+        assertTrue(stack.flags and Notification.FLAG_ONLY_ALERT_ONCE != 0)
+        assertNull(stack.getLargeIcon())
+        showPushNotification(context, mapOf(
+            "notificationType" to "notification_read", "userId" to user, "binding" to binding,
+            "notificationIds" to messages[1].noticeId,
+        ))
+        enrichPushNotification(context, second) { _, _ -> image }
+        val remaining = manager.activeNotifications.single().notification.conversationMessages()
+        assertEquals(listOf("Alice", "Carol"), remaining.map { it.text.toString() })
+        assertEquals(listOf(true, false), remaining.map { it.senderPerson?.icon != null })
+        // 新着だけを既読にすると、まだ画像を待っている Carol が再び最後の投稿になる。
+        push("Dana")
+        val latest = manager.activeNotifications.single().notification.conversationMessages().last()
+        showPushNotification(context, mapOf(
+            "notificationType" to "notification_read", "userId" to user, "binding" to binding,
+            "notificationIds" to latest.noticeId,
+        ))
+        enrichPushNotification(context, third) { _, _ -> image }
+        val retained = manager.activeNotifications.single().notification
+        assertEquals("Carol", retained.conversationMessages().last().text.toString())
+        assertNotNull(retained.conversationMessages().last().senderPerson?.icon)
+        assertNotNull(retained.getLargeIcon())
+        assertTrue(retained.flags and Notification.FLAG_ONLY_ALERT_ONCE != 0)
+        store.syncConversations(binding, mapOf(channel to ConversationKind.Hidden))
+        assertTrue(manager.activeNotifications.isEmpty())
+        enrichPushNotification(context, third) { _, _ -> image }
+        assertTrue(manager.activeNotifications.isEmpty())
     }
 
     @Test fun aQuietPostCannotReplayTheSoundOfAnUnreadMention() {
