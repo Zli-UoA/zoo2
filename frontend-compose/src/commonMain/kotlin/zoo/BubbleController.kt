@@ -3,6 +3,7 @@ package zoo
 import kotlin.time.TimeSource
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.*
@@ -29,9 +30,12 @@ fun shouldClearBubble(
 
 /** A single serialized writer owns seq and retries the latest value, never an old draft. */
 class BubbleController(private val app: Session) {
-    val input = MutableStateFlow("")
-    val entries = MutableStateFlow<List<Row>>(emptyList())
-    val sharing = MutableStateFlow(false)
+    private val draft = MutableStateFlow("")
+    private val rows = MutableStateFlow<List<Row>>(emptyList())
+    private val shared = MutableStateFlow(false)
+    val input = draft.asStateFlow()
+    val entries = rows.asStateFlow()
+    val sharing = shared.asStateFlow()
     private val session = app.platform.uuid()
     private val mutex = Mutex()
     private var seq = 0
@@ -39,9 +43,11 @@ class BubbleController(private val app: Session) {
     private var edited = TimeSource.Monotonic.markNow()
     private var revision = 0
     private var stoppedRevision = -1
+    private var visit = 0
+    private var reader: Job? = null
 
     fun edit(value: String) {
-        input.value = clampBubbleContent(value)
+        draft.value = clampBubbleContent(value)
         edited = TimeSource.Monotonic.markNow()
         revision++
     }
@@ -51,8 +57,9 @@ class BubbleController(private val app: Session) {
         stoppedRevision = revision
     }
 
-    private suspend fun write(value: String): Boolean =
+    private suspend fun write(value: String, ticket: Int): Boolean =
         mutex.withLock {
+            if (ticket != visit) return@withLock false
             try {
                 val body = buildJsonObject {
                     put("session_id", session)
@@ -76,9 +83,12 @@ class BubbleController(private val app: Session) {
                         JsonObject(app.platform.headers().mapValues { JsonPrimitive(it.value) }),
                     )
                 }
+                if (ticket != visit) return@withLock false
                 app.platform.invoke("bubbleExit", exit.toString())
+                if (ticket != visit) return@withLock false
                 val response =
                     withTimeout(5000) { app.api.request("/api/bubble", "POST", body).jsonObject }
+                if (ticket != visit) return@withLock false
                 response["server_time"]?.jsonPrimitive?.longOrNull?.let {
                     offset = it - (timestampMillis(app.platform.now()) ?: 0L)
                 }
@@ -95,13 +105,23 @@ class BubbleController(private val app: Session) {
             }
         }
 
+    /** 一覧の取得は表示中だけ1秒おき。送信は変更時だけ行い、200ms ごとに最新の入力へまとめる。 */
     suspend fun run(): Unit = coroutineScope {
+        val ticket = ++visit
+        // キャンセルできない古い読み取りが残っていても、前の訪問で入力した本文を再送しない。
+        reader?.let { previous ->
+            stoppedRevision = revision
+            rows.value = emptyList()
+            shared.value = false
+            previous.cancel()
+        }
+        reader = coroutineContext[Job]
         try {
             launch {
                 var confirmed: String? = null
                 var seenRevision = revision
                 var idle = false
-                while (isActive) {
+                while (isActive && visit == ticket) {
                     if (seenRevision != revision) {
                         seenRevision = revision
                         idle = false
@@ -111,13 +131,15 @@ class BubbleController(private val app: Session) {
                         if (idle || revision == stoppedRevision) ""
                         else input.value.takeIf { it.isNotBlank() }.orEmpty()
                     if (value != confirmed) {
-                        if (write(value)) {
+                        val accepted = write(value, ticket)
+                        if (!isActive || visit != ticket) break
+                        if (accepted) {
                             confirmed = value
-                            sharing.value = value.isNotEmpty() && stoppedRevision != revision &&
+                            shared.value = value.isNotEmpty() && stoppedRevision != revision &&
                                 edited.elapsedNow().inWholeMilliseconds < 15000 && input.value == value
                         } else {
                             confirmed = null
-                            sharing.value = false
+                            shared.value = false
                             delay(1000)
                         }
                     }
@@ -125,32 +147,38 @@ class BubbleController(private val app: Session) {
                 }
             }
             var succeeded = TimeSource.Monotonic.markNow()
-            while (isActive) {
+            while (isActive && visit == ticket) {
                 try {
-                    entries.value = withTimeout(5000) { app.api.request("/api/bubble").rows() }
+                    val page = withTimeout(5000) { app.api.request("/api/bubble").rows() }
+                    if (!isActive || ticket != visit) break
+                    rows.value = page
                     succeeded = TimeSource.Monotonic.markNow()
                 } catch (e: TimeoutCancellationException) {
-                    if (succeeded.elapsedNow().inWholeMilliseconds >= 15000)
-                        entries.value = emptyList()
+                    if (ticket == visit && succeeded.elapsedNow().inWholeMilliseconds >= 15000)
+                        rows.value = emptyList()
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {
-                    if (succeeded.elapsedNow().inWholeMilliseconds >= 15000)
-                        entries.value = emptyList()
+                    if (ticket == visit && succeeded.elapsedNow().inWholeMilliseconds >= 15000)
+                        rows.value = emptyList()
                 }
                 delay(1000)
             }
         } finally {
-            stoppedRevision = revision
-            sharing.value = false
-            entries.value = emptyList()
-            withContext(NonCancellable) {
-                withTimeoutOrNull(5000) {
-                    if (write(""))
-                        app.platform.invoke(
-                            "bubbleExit",
-                            obj("session" to session, "clear" to "true").toString(),
-                        )
+            // 離脱時のクリアが次の訪問の入力や keepalive を消さないよう、送信前後で世代を確認する。
+            if (visit == ticket) {
+                reader = null
+                stoppedRevision = revision
+                shared.value = false
+                rows.value = emptyList()
+                withContext(NonCancellable) {
+                    withTimeoutOrNull(5000) {
+                        if (write("", ticket) && ticket == visit)
+                            app.platform.invoke(
+                                "bubbleExit",
+                                obj("session" to session, "clear" to "true").toString(),
+                            )
+                    }
                 }
             }
         }
