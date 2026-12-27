@@ -5,6 +5,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import kotlin.test.assertNull
+import zoo.PreviewData
 import zoo.obj
 
 class SearchPreviewLinksTest {
@@ -23,6 +24,29 @@ class SearchPreviewLinksTest {
         assertNull(links.cached(fullMessage))
         links.remove("channel", "message")
         assertNull(links.cached(hit))
+    }
+
+    @Test
+    fun preparingCardsUsesOneSnapshotPerChannelAndNeverReadsTheCachesAgain() {
+        val links = SearchPreviewLinks()
+        val hits = listOf("one", "two").map {
+            obj("id" to it, "channel_id" to "room", "updated_at" to "2026-11-26T00:00:00Z")
+        }
+        hits.forEach { links.remember(it, "https://external.test/photo") }
+        var reads = 0
+        val card = PreviewData("画像", "", "", "", "")
+        val captured = links.snapshot(hits, {
+            reads++
+            listOf(hits.first(), obj("id" to "two", "updated_at" to "2026-11-26T00:01:00Z"))
+        }, { card })
+        links.remove("room", "one")
+        val resolve = captured.resolve()
+        assertEquals(card, resolve(hits.first())?.preview)
+        assertNull(resolve(hits.last()))
+        assertEquals(1, reads)
+        val latest = links.snapshot(hits, { hits }, { card })
+        assertTrue(latest.generation > captured.generation)
+        assertNull(latest.resolve()(hits.first()))
     }
 
     @Test
