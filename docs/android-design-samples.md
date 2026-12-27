@@ -24,7 +24,7 @@
 | チャンネルフォルダ | [フォルダー外の行と混在](images/android-design/rebuild/channels-folder-overview-light.png)・[未読ありで折りたたみ](images/android-design/rebuild/channels-folder-collapsed-unread-dark.png)・[スクロールした状態](images/android-design/rebuild/channels-folder-overview-scrolled-dark.png) | フォルダーの行だけをつなぎ、フォルダー外は同じ色と角丸の面を1チャンネルずつ置く。未読の会話があるフォルダーは、閉じてもフォルダー名の太さと読み上げで状態が分かる。 |
 | 文字拡大・分割表示 | 320dp・文字倍率200%（[日本語](images/android-design/rebuild/channels-320-large-text-dark.png)・[英語](images/android-design/rebuild/channels-320-large-text-en-light.png)）・[1024dp・会話と選択行](images/android-design/rebuild/channels-unread-only-tablet-light.png) | 狭い幅では長いタブラベルを折り返し、広い幅では会話と一覧を並べて選択行を丸い面で示す。 |
 | 通知バッジ | [下部ナビ](images/android-design/navigation-320-light.png)・[左レール](images/android-design/navigation-600-dark.png) | 未読3件と100件以上の表示 |
-| 840dp の一覧＋会話 | [ライト](images/android-design/navigation-840-conversation-light.png)・[ダーク](images/android-design/navigation-840-conversation-dark.png) | 展開レールはアイコンの横に名前を表示し、一覧と会話を並べる。 |
+| 840dp の一覧＋会話 | 展開（[ライト](images/android-design/navigation-840-conversation-light.png)・[ダーク](images/android-design/navigation-840-conversation-dark.png)）、折りたたみ（[ライト](images/android-design/navigation-840-conversation-collapsed-light.png)・[ダーク](images/android-design/navigation-840-conversation-collapsed-dark.png)） | 文字サイズ100%。左レールを開閉しても、一覧と会話を表示できる幅がある。 |
 | 通知 | [通知一覧](images/android-design/notifications.png) | 送信者、通知元、抜粋、未読表示 |
 | Bubble | [Bubble](images/android-design/bubble.png) | 初期状態では下部タブから開く。 |
 | 設定 | [設定トップ・表示と操作・テーマのライト／ダーク](android-rebuild-samples.md#設定の大見出しとグループカード) | 大見出し、角丸カード、スイッチと単一選択。 |
