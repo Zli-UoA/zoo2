@@ -115,6 +115,10 @@ internal class AndroidNotifications(
     private var closed = false
     private val actions = NotificationActions(
         shown = shown,
+        owner = app.scope,
+        session = token,
+        current = { !closed && active === this && app.scope.isActive &&
+            (binding == null || store.matches(binding, app.config.userId)) },
         request = { path, method, body, beforeSend -> app.api.request(path, method, body, beforeSend = beforeSend); Unit },
         uuid = app.platform::uuid,
         pushRender = { id ->
@@ -233,11 +237,12 @@ internal class AndroidNotifications(
 
     private fun canReply(row: Row): Boolean {
         val binding = store.identity().binding
-        if (binding != null && (binding to row.text("id")) in pendingPushReplies) return false
+        if (binding != null && pushReplyPending(binding, row.text("id"))) return false
         val id = row.text("channel_id")
         val channel = app.repo.channels.rows.value.find { it.text("id") == id }
         // 行の `encrypted` だけでなく、これまでに暗号化と確認したチャンネルも平文で返信しない。
-        return channel != null && !app.isEncryptedChannel(id) && !channel.present("archive_at") &&
+        return channel != null && id !in app.repo.channelsWithoutAccess.value &&
+            !app.isEncryptedChannel(id) && !channel.present("archive_at") &&
             replyParent(row) != null
     }
 
@@ -573,7 +578,7 @@ internal class AndroidNotifications(
     }
 
     fun open(intent: Intent, navigate: (String) -> Unit = app::navigate) {
-        if (intent.getStringExtra("session") != token) return
+        if (closed || active !== this || intent.getStringExtra("session") != token) return
         val row = shown[intent.getStringExtra("notification")] ?: return
         navigate("/channels/${row.text("channel_id")}?message=${row.text("message_id")}")
         dismiss(row.text("id"))
@@ -604,8 +609,10 @@ internal class AndroidNotifications(
     }
 
     suspend fun receive(intent: Intent) {
-        if (intent.getStringExtra("session") != token) return
+        if (closed || active !== this || intent.getStringExtra("session") != token) return
         val id = intent.getStringExtra("notification") ?: return
+        // A mutable RemoteInput can add extras, but cannot change the PendingIntent's original URI.
+        if (intent.data != Uri.parse("zoo-notification://$token/$id/${intent.action}")) return
         if (intent.action == "dismissGroup") {
             shown.values.filter { notificationGroup(it) == id }.map { it.text("id") }
                 .forEach { dismiss(it, refreshSummary = false) }
@@ -616,15 +623,17 @@ internal class AndroidNotifications(
             val tag = deliveryTag(shown.getValue(id))
             val ids = manager.activeNotifications.firstOrNull { it.id == 0 && it.tag == tag }
                 ?.notification?.conversationMessages().orEmpty().map { it.noticeId }
-            if (id in ids && ids.size > 1) {
-                actions.readConversation(id, ids) {
+            val tapped = ids.indexOf(id)
+            if (tapped > 0) {
+                val accepted = ids.take(tapped + 1)
+                actions.readConversation(id, accepted) {
                     synchronized(PushBinding.lock) {
                         // Only remove the posts that were visible before the request started.
                         val current = manager.activeNotifications.firstOrNull { it.id == 0 && it.tag == tag }
                         if (current == null) manager.cancel(tag, 0)
-                        else manager.removeMessages(context, tag, current.notification, ids.toSet())
+                        else manager.removeMessages(context, tag, current.notification, accepted.toSet())
                     }
-                    ids.forEach { dismiss(it, refreshSummary = false, cancel = false) }
+                    accepted.forEach { dismiss(it, refreshSummary = false, cancel = false) }
                 }
                 return
             }
@@ -636,6 +645,7 @@ internal class AndroidNotifications(
 
     fun close(preserveNotifications: Boolean = false) {
         closed = true
+        actions.close()
         observer.cancel()
         pictureAccessObserver.cancel()
         pictureVersions.clear()

@@ -460,7 +460,7 @@ class AndroidNotificationsTest {
     }
 
     @Test @Config(sdk = [35])
-    fun readingTheStackDoesNotDismissAPostDeliveredDuringTheRequest() = runTest {
+    fun readingTheStackExcludesArrivalsAfterTheTapAndDuringTheRequest() = runTest {
         val store = PushBinding(org.robolectric.RuntimeEnvironment.getApplication())
         val binding = store.bind("https://zoo.test", "me")
         val channel = java.util.UUID.randomUUID().toString()
@@ -481,12 +481,14 @@ class AndroidNotificationsTest {
             f.notifications.update(stack.take(1))
             f.notifications.update(stack)
             val action = f.rows().single().notification.actions.first().actionIntent
+            val queued = stack + row("queued", channel)
+            f.notifications.update(queued)
             val read = launch { f.notifications.receive(shadowOf(action).savedIntent) }
             assertEquals("""/api/notifications/read {"ids":["mention","post"]}""", started.await())
-            f.notifications.update(stack + row("later", channel))
+            f.notifications.update(queued + row("later", channel))
             finish.complete(Unit)
             read.join()
-            assertEquals(listOf("later"), f.rows().single().notification.conversationMessages().map { it.noticeId })
+            assertEquals(listOf("queued", "later"), f.rows().single().notification.conversationMessages().map { it.noticeId })
         } finally {
             finish.complete(Unit)
             f.close()
