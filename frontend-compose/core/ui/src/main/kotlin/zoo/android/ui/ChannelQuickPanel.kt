@@ -1,15 +1,14 @@
 package zoo.android.ui
 
-import androidx.compose.animation.AnimatedVisibility
+import android.view.WindowManager
 import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.rememberTransition
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
-import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -18,9 +17,14 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -30,6 +34,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
@@ -41,7 +51,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
@@ -59,6 +68,7 @@ data class ChannelHeaderDetails(
     val archived: Boolean = false,
 )
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun ConversationChannelHeader(
     screen: AndroidScreen.Conversation,
@@ -74,40 +84,59 @@ internal fun ConversationChannelHeader(
     val expanded = reveal.targetState
     val callLabel = androidLabel("call.start", "通話を開始")
     BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val density = LocalDensity.current
         var headerHeight by remember { mutableIntStateOf(0) }
-        Box(Modifier.onSizeChanged { headerHeight = it.height }) {
-            PageHeader(screen.name, colors, details.memberCount ?: screen.description,
-                onBack = back, locked = screen.lockedTitle, expanded = expanded,
-                onOpen = onToggle, paintBackground = false) {
-                if (screen.canCall) UiIconButton(UiIcon.Phone, callLabel, colors.foreground,
+        val toggleLabel = if (expanded) androidLabel("android.channel.closeQuickPanel", "チャンネルメニューを閉じる")
+            else androidLabel("android.channel.openQuickPanel", "チャンネルメニューを開く")
+        TopAppBar(
+            modifier = Modifier.onSizeChanged { headerHeight = it.height },
+            navigationIcon = {
+                MaterialIconAction(UiIcon.Back, androidLabel("home.back", "戻る"), colors.foreground, back)
+            },
+            title = {
+                PageHeaderTitle(screen.name, details.memberCount ?: screen.description, colors.foreground, colors.secondary,
+                    locked = screen.lockedTitle, onOpen = onToggle, openLabel = toggleLabel, expanded = expanded,
+                    modifier = Modifier.fillMaxWidth())
+            },
+            actions = {
+                if (screen.canCall) MaterialIconAction(UiIcon.Phone, callLabel, colors.foreground,
                     { dispatch(AndroidUiAction.StartCall) })
-            }
-        }
-        // ウィンドウは閉じ終わるまで維持する。開閉中に窓の高さを変えると本文の上で位置が跳ぶ。
+            },
+            windowInsets = WindowInsets(0, 0, 0, 0),
+            expandedHeight = maxOf(PageHeaderDesign.minHeight, with(LocalDensity.current) { (PageHeaderDesign.title * 2.4f).toDp() }),
+            colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
+        )
+        // 同じ窓をヘッダーの上端に固定する。閉じる途中で再度タップしても表示範囲だけを反転する。
         if (expanded || reveal.currentState || !reveal.isIdle) {
             val width = (maxWidth - SettingsDesign.inset * 2).coerceIn(0.dp, ChannelPanelDesign.maxWidth)
-            val height = (maxHeight - with(density) { headerHeight.toDp() } - ChannelPanelDesign.anchorGap * 2)
-                .coerceAtLeast(0.dp)
+            val height = maxHeight
             Popup(
                 alignment = Alignment.TopCenter,
-                offset = IntOffset(0, headerHeight + with(density) { ChannelPanelDesign.anchorGap.roundToPx() }),
                 onDismissRequest = onDismiss,
-                properties = PopupProperties(focusable = expanded),
+                // メニューは戻るキーを受け取るが、編集中の IME の接続先は本文のままにする。
+                properties = PopupProperties(flags = WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH or
+                    WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM, excludeFromSystemGesture = false),
             ) {
                 val duration = if (reducedMotion) 0 else ChannelPanelDesign.expansionMillis
-                val anchor = TransformOrigin(0.5f, 0f)
-                val scale = ChannelPanelDesign.collapsedScale
-                AnimatedVisibility(
-                    visibleState = reveal,
-                    modifier = Modifier.width(width).heightIn(max = height),
-                    enter = fadeIn(tween(duration)) + scaleIn(tween(duration), scale, anchor),
-                    exit = fadeOut(tween(duration)) + scaleOut(tween(duration), scale, anchor),
-                ) {
-                    ChannelPanel(screen, details, colors, callLabel) { action ->
-                        if (reveal.targetState) {
-                            onDismiss()
-                            dispatch(action)
+                val transition = rememberTransition(reveal, label = "Channel menu")
+                val progress = transition.animateFloat(transitionSpec = { tween(duration) }, label = "Menu reveal") {
+                    if (it) 1f else 0f
+                }
+                // 窓の外側で ACTION_DOWN を受けると、端からの戻るジェスチャーを取り消す前に閉じてしまう。
+                // 会話の範囲でタップが成立したときだけ閉じ、システムの戻る操作には端を譲る。
+                Box(Modifier.size(maxWidth, height), contentAlignment = Alignment.TopCenter) {
+                    Box(Modifier.matchParentSize().pointerInput(onDismiss) {
+                        detectTapGestures { onDismiss() }
+                    })
+                    Box(Modifier.width(width).heightIn(max = height).drawWithContent {
+                        val start = headerHeight.toFloat().coerceAtMost(size.height)
+                        val edge = start + (size.height - start) * progress.value
+                        clipRect(bottom = edge) { this@drawWithContent.drawContent() }
+                    }) {
+                        ChannelPanel(screen, details, colors, callLabel, onToggle) { action ->
+                            if (reveal.targetState) {
+                                onDismiss()
+                                dispatch(action)
+                            }
                         }
                     }
                 }
@@ -122,6 +151,7 @@ private fun ChannelPanel(
     details: ChannelHeaderDetails,
     colors: AndroidColors,
     callLabel: String,
+    onToggle: () -> Unit,
     dispatch: (AndroidUiAction) -> Unit,
 ) {
     val panelTitle = androidLabel("android.channel.quickPanel", "チャンネルメニュー")
@@ -130,17 +160,19 @@ private fun ChannelPanel(
         Modifier.fillMaxWidth().testTag("channel-quick-panel").semantics { paneTitle = panelTitle },
         shape = SettingsDesign.segmentShape(first = true, last = true),
         color = if (colors.dark) colors.settingsSurface else colors.settingsBackground,
+        contentColor = colors.foreground,
         border = BorderStroke(ChannelPanelDesign.outline, colors.inputBoundary),
-        shadowElevation = ChannelPanelDesign.elevation,
     ) {
         Column(Modifier.verticalScroll(rememberScrollState()).padding(vertical = SettingsDesign.actionGap)) {
-            Column(Modifier.padding(SettingsDesign.inset),
+            Column(Modifier.padding(horizontal = SettingsDesign.inset).padding(bottom = SettingsDesign.inset),
                 verticalArrangement = Arrangement.spacedBy(SettingsDesign.actionGap)) {
                 Row(
-                    Modifier.fillMaxWidth().semantics(mergeDescendants = true) {
-                        heading()
-                        if (details.visibilityLabel.isNotBlank()) stateDescription = details.visibilityLabel
-                    },
+                    Modifier.fillMaxWidth().heightIn(min = AndroidControlSize.target).clip(MaterialTheme.shapes.medium)
+                        .clickable(role = Role.Button, onClickLabel = androidLabel("android.channel.closeQuickPanel", "チャンネルメニューを閉じる"), onClick = onToggle)
+                        .semantics(mergeDescendants = true) {
+                            heading()
+                            if (details.visibilityLabel.isNotBlank()) stateDescription = details.visibilityLabel
+                        },
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(SettingsDesign.actionGap),
                 ) {
@@ -148,6 +180,7 @@ private fun ChannelPanel(
                     Text(screen.name, Modifier.weight(1f), color = colors.foreground,
                         fontSize = ChannelPanelDesign.titleSize, fontWeight = AndroidWeights.emphasis,
                         maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Box(Modifier.rotate(180f)) { UiGlyph(UiIcon.ExpandMore, colors.secondary, AndroidControlSize.inlineIcon) }
                 }
                 val summary = details.topic.ifBlank { screen.description }
                 if (summary.isNotBlank()) Text(summary, color = colors.secondary,

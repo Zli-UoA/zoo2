@@ -54,7 +54,7 @@ class ChannelSettingsCaptureTest {
     @get:Rule val ui = createEmptyComposeRule()
 
     private val panel = hasTestTag("channel-quick-panel")
-    private fun header() = ui.onNode(hasText("試作展示室") and hasClickAction())
+    private fun header() = ui.onNode(hasText("試作展示室") and hasClickAction() and !hasAnyAncestor(panel))
     private fun panelAction(text: String) = ui.onNode(hasText(text) and hasAnyAncestor(panel))
 
     private fun assertPanelActionsAligned(stacked: Boolean) {
@@ -245,7 +245,23 @@ class ChannelSettingsCaptureTest {
         header().performTouchInput { click() }
         ui.onNode(panel).assertIsDisplayed()
         composer.assertIsFocused().assertTextContains("明日の準備")
-        header().performClick()
+        // 閉じきる前に同じ名前を押しても、本文も入力のフォーカスも動かさない。
+        val panelTop = ui.onNode(panel).getUnclippedBoundsInRoot().top
+        val row = ui.onNodeWithTag("timeline-entry-sample-10")
+        val before = row.getUnclippedBoundsInRoot()
+        ui.mainClock.autoAdvance = false
+        try {
+            panelAction("試作展示室").performClick()
+            ui.mainClock.advanceTimeBy(64)
+            assertEquals(before, row.getUnclippedBoundsInRoot())
+            panelAction("試作展示室").performClick()
+        } finally {
+            ui.mainClock.autoAdvance = true
+        }
+        assertEquals(panelTop, ui.onNode(panel).getUnclippedBoundsInRoot().top)
+        assertEquals(before, row.getUnclippedBoundsInRoot())
+        composer.assertIsFocused().assertTextContains("明日の準備")
+        panelAction("試作展示室").performClick()
         ui.onNode(panel).assertDoesNotExist()
         composer.assertIsFocused().assertTextContains("明日の準備")
         header().performTouchInput { click() }

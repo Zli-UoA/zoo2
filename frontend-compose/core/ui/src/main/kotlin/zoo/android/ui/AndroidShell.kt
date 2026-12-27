@@ -21,6 +21,7 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
@@ -283,7 +284,6 @@ fun PageHeader(
     locked: Boolean = false,
     palette: PageHeaderPalette? = null,
     topLevel: Boolean = false,
-    expanded: Boolean? = null,
     actions: @Composable RowScope.() -> Unit = {},
 ) {
     val foreground = palette?.foreground ?: colors.foreground
@@ -306,40 +306,47 @@ fun PageHeader(
         if (onBack != null) {
             UiIconButton(UiIcon.Back, androidLabel("home.back", "戻る"), foreground, onBack)
         } else ZooBadge(colors, Modifier.size(PageHeaderDesign.badge))
-        val openSettingsLabel = when (expanded) {
-            true -> androidLabel("android.channel.closeQuickPanel", "チャンネルメニューを閉じる")
-            false -> androidLabel("android.channel.openQuickPanel", "チャンネルメニューを開く")
-            null -> androidLabel("android.channel.openSettings", "チャンネル設定を開く")
-        }
-        val titleAction = if (onOpen == null) Modifier else Modifier
-            .heightIn(min = AndroidControlSize.target)
-            .clickable(role = Role.Button, onClickLabel = openSettingsLabel, onClick = onOpen)
-        Row(
-            Modifier.weight(1f).then(titleAction),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            if (locked) UiGlyph(UiIcon.ChannelLockKeyhole, secondary, iconSize = AndroidControlSize.inlineIcon)
-            val encryptedLabel = androidLabel("e2ee.badge", "暗号化")
-            Column(Modifier.weight(1f).semantics { if (locked) stateDescription = encryptedLabel }) {
-                Text(title, color = foreground, fontSize = if (onOpen == null) PageHeaderDesign.title else 16.sp,
-                    lineHeight = if (topLevel) PageHeaderDesign.lineHeight else TextUnit.Unspecified,
-                    fontWeight = titleWeight, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                    autoSize = if (topLevel) {
-                        androidx.compose.foundation.text.TextAutoSize.StepBased(minFontSize = PageHeaderDesign.minimumTitle, maxFontSize = PageHeaderDesign.title)
-                    } else null)
-                if (!description.isNullOrEmpty()) {
-                    Text(description, color = secondary, fontSize = 13.sp, maxLines = 1,
-                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-                }
-            }
-            if (onOpen != null) Box(Modifier.rotate(if (expanded == true) 180f else 0f)) {
-                UiGlyph(if (expanded == null) UiIcon.Next else UiIcon.ExpandMore, secondary,
-                    iconSize = AndroidControlSize.inlineIcon)
-            }
-        }
+        PageHeaderTitle(title, description, foreground, secondary, locked, onOpen,
+            androidLabel("android.channel.openSettings", "チャンネル設定を開く"), Modifier.weight(1f),
+            topLevel = topLevel, titleWeight = titleWeight)
         // 48dp の操作領域自体に余白があるので、タブ間でボタンの間隔を変えない。
         if (topLevel) Row(verticalAlignment = Alignment.CenterVertically, content = actions) else actions()
+    }
+}
+
+@Composable
+internal fun PageHeaderTitle(
+    title: String, description: String?, foreground: Color, secondary: Color, locked: Boolean,
+    onOpen: (() -> Unit)?, openLabel: String, modifier: Modifier, expanded: Boolean? = null,
+    topLevel: Boolean = false, titleWeight: FontWeight = AndroidWeights.emphasis,
+) {
+    val titleAction = if (onOpen == null) Modifier else Modifier
+        .heightIn(min = AndroidControlSize.target)
+        .clip(MaterialTheme.shapes.medium)
+        .clickable(role = Role.Button, onClickLabel = openLabel, onClick = onOpen)
+    Row(
+        modifier.then(titleAction),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        if (locked) UiGlyph(UiIcon.ChannelLockKeyhole, secondary, iconSize = AndroidControlSize.inlineIcon)
+        val encryptedLabel = androidLabel("e2ee.badge", "暗号化")
+        Column(Modifier.weight(1f).semantics { if (locked) stateDescription = encryptedLabel }) {
+            Text(title, color = foreground, fontSize = if (onOpen == null) PageHeaderDesign.title else 16.sp,
+                lineHeight = if (topLevel) PageHeaderDesign.lineHeight else TextUnit.Unspecified,
+                fontWeight = titleWeight, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                autoSize = if (topLevel) {
+                    androidx.compose.foundation.text.TextAutoSize.StepBased(minFontSize = PageHeaderDesign.minimumTitle, maxFontSize = PageHeaderDesign.title)
+                } else null)
+            if (!description.isNullOrEmpty()) {
+                Text(description, color = secondary, fontSize = 13.sp, maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+            }
+        }
+        if (onOpen != null) Box(Modifier.rotate(if (expanded == true) 180f else 0f)) {
+            UiGlyph(if (expanded == null) UiIcon.Next else UiIcon.ExpandMore, secondary,
+                iconSize = AndroidControlSize.inlineIcon)
+        }
     }
 }
 
