@@ -686,6 +686,7 @@ class MainActivity : ConversationHostActivity() {
                 startupChannels = startupChannels,
                 channelListFilterState = channelListFilterState, collapsedThreadSections = collapsedThreadSections, threadId = navigation.thread,
                 focusedMessage = focusMessageId(navigation.current.path),
+                linkedThreadId = zoo.linkedThread(navigation.current.path),
                 restoredImages = restoredImages,
                 retry = if (canRestore && !restoring) ({
                     if (!restoring) {

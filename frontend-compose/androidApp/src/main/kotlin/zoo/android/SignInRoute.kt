@@ -58,6 +58,7 @@ internal fun SignInRoute(
     collapsedThreadSections: MutableState<ArrayList<String>>? = null,
     threadId: String? = null,
     focusedMessage: String? = null,
+    linkedThreadId: String? = null,
 ) {
     val startupAccount = startupChannels?.folders?.account
     val cachedChannelPageState = key(startupAccount) { rememberSaveableStateHolder() }
@@ -250,7 +251,7 @@ internal fun SignInRoute(
                         language = language, colors = colors, loadImage = loadCachedImage, cachedImage = cachedImage,
                         pageState = cachedChannelPageState, sessionActions = sessionActions,
                         channelListFilterState = channelListFilterState, collapsedThreadSections = collapsedThreadSections,
-                        threadId = threadId, focusedMessage = focusedMessage, restoring = restoring,
+                        threadId = threadId, focusedMessage = focusedMessage, linkedThreadId = linkedThreadId, restoring = restoring,
                     )
                 }
             } else if (selectedPage == TopPage.Notifications) {
@@ -352,6 +353,7 @@ private fun ColumnScope.CachedChannels(
     collapsedThreadSections: MutableState<ArrayList<String>>?,
     threadId: String?,
     focusedMessage: String?,
+    linkedThreadId: String?,
     restoring: Boolean,
 ) {
     val translate = LocalAndroidTranslation.current
@@ -382,14 +384,13 @@ private fun ColumnScope.CachedChannels(
                     translate(it, emptyArray())
                 })
         }
-        val screen by key(cache, channelId, threadId, focusedMessage, language, row) {
+        val screen by key(cache, channelId, threadId, focusedMessage, linkedThreadId, language, row) {
             val viewportScope = rememberCoroutineScope()
             produceState<AndroidScreen?>(null, cache, row, users) {
                 if (cache != null && row != null) value = withContext(Dispatchers.IO) {
                     val localized = { name: String -> translate(name, emptyArray()) }
-                    focusedMessage?.let { cache.focusedConversation(row, it, selectedChannel.title, users, language, viewportScope, localized) }
-                        ?: if (threadId != null) cache.thread(row, threadId, selectedChannel.title, users, language, viewportScope, localized)
-                        else cache.conversation(row, selectedChannel.title, users, language, viewportScope, localized)
+                    cache.openConversation(row, selectedChannel.title, users, language, threadId, focusedMessage,
+                        linkedThreadId, viewportScope, localized)
                 }
             }
         }

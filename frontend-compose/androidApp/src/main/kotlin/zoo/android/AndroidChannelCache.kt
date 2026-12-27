@@ -243,6 +243,22 @@ internal class AndroidChannelCache(private val context: Context, private val acc
         )
     }
 
+    fun openConversation(
+        channel: Row, title: String, users: Map<String, Row>, locale: String,
+        threadId: String?, focusedMessage: String?, linkedThreadId: String?, viewportScope: CoroutineScope, translate: (String) -> String,
+    ): AndroidScreen? {
+        if (threadId != null && focusedMessage == threadId) {
+            val cachedThread = thread(channel, threadId, title, users, locale, viewportScope, translate)
+            if (linkedThreadId != threadId) return cachedThread
+            if (cachedThread != null) {
+                return cachedThread.copy(focusMessage = focusedMessage, focusRequest = focusedMessage, initialViewport = null)
+            }
+        }
+        return focusedMessage?.let { focusedConversation(channel, it, title, users, locale, viewportScope, translate) }
+            ?: if (threadId != null) thread(channel, threadId, title, users, locale, viewportScope, translate)
+            else conversation(channel, title, users, locale, viewportScope, translate)
+    }
+
     fun focusedConversation(
         channel: Row, target: String, title: String, users: Map<String, Row>,
         locale: String, viewportScope: CoroutineScope, translate: (String) -> String,
