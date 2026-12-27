@@ -341,6 +341,7 @@ sealed interface AndroidScreen {
         val initialViewport: ConversationViewport? = null,
         val onViewport: ((ConversationViewport) -> Unit)? = null,
         val channelDetails: ChannelHeaderDetails = ChannelHeaderDetails(),
+        val awaitingViewport: Boolean = false,
     ) : AndroidScreen
     data class Thread(
         val channelName: String, val root: TimelineItem, val replies: List<TimelineItem>, val input: TimelineInput,
@@ -360,6 +361,7 @@ sealed interface AndroidScreen {
         val initialViewport: ConversationViewport? = null,
         val onViewport: ((ConversationViewport) -> Unit)? = null,
         val visitId: String = "",
+        val awaitingViewport: Boolean = false,
     ) : AndroidScreen
     data class OpeningConversation(
         val key: String, val title: String, val online: Boolean, val failed: Boolean = false,
@@ -1600,6 +1602,7 @@ fun ColumnScope.ThreadPage(
     }
     val entries = remember(screen.root, screen.replies) { listOf(screen.root) + screen.replies }
     TimelineWithInput(entries, screen.input, colors, dispatch,
+        awaitingViewport = screen.awaitingViewport,
         focusMessage = screen.focusMessage,
         focusRequest = screen.focusRequest,
         threadParentId = screen.root.id,
@@ -1671,6 +1674,7 @@ fun ColumnScope.ConversationPage(
         val loadEarlier = screen.loadEarlierHistory ?: loadOlder.takeIf { screen.loadOlder }
         TimelineWithInput(screen.entries, screen.input, colors, dispatch, swipeReply = interaction.swipeReply, allowThreads = true, focusMessage = screen.focusMessage, focusRequest = screen.focusRequest, historyReady = screen.historyReady, reducedMotion = interaction.reducedMotion,
             conversationRoute = route,
+            awaitingViewport = screen.awaitingViewport,
             initialViewport = screen.initialViewport,
             onViewport = screen.onViewport.takeIf { foreground },
             conversationPreviews = true,
@@ -2236,6 +2240,7 @@ fun ColumnScope.TimelineWithInput(
     onViewport: ((ConversationViewport) -> Unit)? = null,
     threadParentId: String? = null,
     composerHint: String? = null,
+    awaitingViewport: Boolean = false,
 ) {
     val previewPosition = LocalPreviewPosition.current
     val scroll = rememberLazyListState()
@@ -2294,20 +2299,21 @@ fun ColumnScope.TimelineWithInput(
     var seenFocusRequest by rememberSaveable { mutableStateOf<String?>(null) }
     var followedSend by rememberSaveable { mutableStateOf<String?>(null) }
     var anchor by rememberSaveable { mutableStateOf<String?>(null) }
-    val savedViewport = remember {
+    val savedViewport = remember(awaitingViewport) {
         initialViewport.takeIf { focusRequest == null && previewPosition == null && anchor == null && !positioned }
     }
-    val restoredAnchor = remember { previewPosition?.anchor ?: anchor ?: savedViewport?.messageId }
-    val restoredOffset = remember {
+    val restoredAnchor = remember(awaitingViewport) { previewPosition?.anchor ?: anchor ?: savedViewport?.messageId }
+    val restoredOffset = remember(awaitingViewport) {
         previewPosition?.offset ?: savedViewport?.offset ?: scroll.firstVisibleItemScrollOffset
     }
     // 保存した末尾を表示中は、既読位置の確定前でもカードや画像の高さの変化に追従する。
     // 未読への移動は確定時に行うため、ここでは positioned や consumedVisit を進めない。
-    var followEnd by rememberSaveable {
+    // ヘッダーだけが表示された段階では、復元対象の末尾追従を消費しない。
+    var followEnd by if (awaitingViewport) remember { mutableStateOf(false) } else rememberSaveable {
         mutableStateOf(savedViewport?.followTail == true && !historicalWindow && unreadPositionPending && showPendingHistory)
     }
     val preview = LocalConversationPreview.current
-    if (preview != null && conversationRoute != null) {
+    if (!awaitingViewport && preview != null && conversationRoute != null) {
         DisposableEffect(preview, conversationRoute, scroll) {
             onDispose {
                 preview.position = anchor?.takeUnless { followEnd }?.let {
@@ -2316,7 +2322,7 @@ fun ColumnScope.TimelineWithInput(
             }
         }
     }
-    var restorePending by remember { mutableStateOf(restoredAnchor != null && !followEnd) }
+    var restorePending by remember(awaitingViewport) { mutableStateOf(restoredAnchor != null && !followEnd) }
     // 最新への復帰や未読の先頭が消えたときは、末尾で要求を完了する。次のページの投稿には再移動しない。
     val focusEnd = allowThreads && focusRequest != null && focusMessage == null
     val restoringThreadParent = historicalWindow && threadParentId != null && initialViewport?.messageId == threadParentId
@@ -2376,7 +2382,7 @@ fun ColumnScope.TimelineWithInput(
         consumedVisit != visitId && (seekUnread || (!positioned && !restorePending))
     var firstLayoutRequested by remember { mutableStateOf(false) }
     val waitingForPosition = when {
-        !headerMeasured -> true
+        awaitingViewport || !headerMeasured -> true
         focusRequest != null -> focusPending && focusedIndex < 0 && restoredIndex < 0
         else -> (unreadPositionPending && !showPendingHistory && !firstLayoutRequested) ||
             (restorePending && restoredIndex < 0 && !historyReady && !shouldPositionUnread)
@@ -2408,7 +2414,7 @@ fun ColumnScope.TimelineWithInput(
         }
     }
     val active = LocalPageActive.current
-    LaunchedEffect(active, visitId, input.lastSend, focusRequest, focusedIndex, entries.isNotEmpty(),
+    LaunchedEffect(active, visitId, input.lastSend, awaitingViewport, focusRequest, focusedIndex, entries.isNotEmpty(),
         restoredIndex, historyReady, headerMeasured, unreadPositionPending, unreadIndex, seekUnread) {
         if (seenFocusRequest != focusRequest) {
             seenFocusRequest = focusRequest
@@ -2419,7 +2425,7 @@ fun ColumnScope.TimelineWithInput(
                 openedTarget = null
             }
         }
-        if (!headerMeasured || entries.isEmpty()) return@LaunchedEffect
+        if (awaitingViewport || !headerMeasured || entries.isEmpty()) return@LaunchedEffect
         when {
             active && input.lastSend != null && input.lastSend != followedSend -> {
                 placement.clear()
@@ -2558,7 +2564,8 @@ fun ColumnScope.TimelineWithInput(
 
     // Viewport, row height and item count can all change without user scrolling.
     // Only follow those changes while the reader is at the end or has just sent a message.
-    LaunchedEffect(scroll) {
+    LaunchedEffect(scroll, awaitingViewport) {
+        if (awaitingViewport) return@LaunchedEffect
         var wasScrolling = false
         snapshotFlow { Triple(scroll.isScrollInProgress, scroll.layoutInfo, followEnd && liveWindow) }
             .collect { (scrolling, layout, _) ->
