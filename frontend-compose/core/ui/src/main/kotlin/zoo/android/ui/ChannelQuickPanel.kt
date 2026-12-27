@@ -7,6 +7,8 @@ import androidx.compose.animation.core.rememberTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -37,6 +39,7 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
@@ -111,22 +114,29 @@ internal fun ConversationChannelHeader(
                 onDismissRequest = onDismiss,
                 // メニューは戻るキーを受け取るが、編集中の IME の接続先は本文のままにする。
                 properties = PopupProperties(flags = WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH or
-                    WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM),
+                    WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM, excludeFromSystemGesture = false),
             ) {
                 val duration = if (reducedMotion) 0 else ChannelPanelDesign.expansionMillis
                 val transition = rememberTransition(reveal, label = "Channel menu")
                 val progress = transition.animateFloat(transitionSpec = { tween(duration) }, label = "Menu reveal") {
                     if (it) 1f else 0f
                 }
-                Box(Modifier.width(width).heightIn(max = height).drawWithContent {
-                    val start = headerHeight.toFloat().coerceAtMost(size.height)
-                    val edge = start + (size.height - start) * progress.value
-                    clipRect(bottom = edge) { this@drawWithContent.drawContent() }
-                }) {
-                    ChannelPanel(screen, details, colors, callLabel, onToggle) { action ->
-                        if (reveal.targetState) {
-                            onDismiss()
-                            dispatch(action)
+                // 窓の外側で ACTION_DOWN を受けると、端からの戻るジェスチャーを取り消す前に閉じてしまう。
+                // 会話の範囲でタップが成立したときだけ閉じ、システムの戻る操作には端を譲る。
+                Box(Modifier.size(maxWidth, height), contentAlignment = Alignment.TopCenter) {
+                    Box(Modifier.matchParentSize().pointerInput(onDismiss) {
+                        detectTapGestures { onDismiss() }
+                    })
+                    Box(Modifier.width(width).heightIn(max = height).drawWithContent {
+                        val start = headerHeight.toFloat().coerceAtMost(size.height)
+                        val edge = start + (size.height - start) * progress.value
+                        clipRect(bottom = edge) { this@drawWithContent.drawContent() }
+                    }) {
+                        ChannelPanel(screen, details, colors, callLabel, onToggle) { action ->
+                            if (reveal.targetState) {
+                                onDismiss()
+                                dispatch(action)
+                            }
                         }
                     }
                 }
