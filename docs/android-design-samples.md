@@ -2,7 +2,7 @@
 
 作り直しブランチの描画は [新しい Compose 実キャプチャ](android-rebuild-samples.md) を参照する。
 
-**デザインモック**は画面を作るときの参照画像。**Compose 実キャプチャ**は撮影条件の記載がない限り API 35 の Robolectric でテストデータを使ってアプリの部品を描画したもの。複数のモックで同じ画面が登場する場合、チャンネル名・入力欄・アイコン操作は下の個別サンプルを優先する。
+**デザインモック**は画面を作るときの参照画像。**Compose 実キャプチャ**は撮影条件の記載がない限り API 35 の Robolectric でテストデータを使ってアプリの部品を描画したもの。複数のモックで同じ画面が登場する場合、チャンネル名・入力欄・アイコン操作は下の個別サンプルを優先する。 チャンネルの入力とメニュー、ActivityPub の連携先は Android 16 エミュレーターで撮影した。現行の操作は[設計規則](android-design.md)と実キャプチャを参照する。
 
 ## トップと子画面
 
@@ -18,7 +18,7 @@
 | 連合先のプロフィール | [ライト](images/android-design/rebuild/profile-light.png)・[ダーク](images/android-design/rebuild/profile-dark.png) | 表示名と自己紹介に同じ絵文字を表示し、ホストを省いたメンションを連合先へリンクする |
 | プロフィールの返信先 | [ライト](images/android-design/rebuild/profile-reply-attachments-light.png)・[ダーク](images/android-design/rebuild/profile-reply-attachments-dark.png) | 添付のみの親投稿と返信を縦線で接続。添付をタップするとプレビューが開く |
 | 会話の返信件数 | [ライト](images/android-design/rebuild/conversation-replies-light.png)・[ダーク](images/android-design/rebuild/conversation-replies-dark.png) | 返信順に3人のアバターを表示する例と、返信が未同期で件数と矢印だけを表示する例 |
-| チャンネル | [ライト](images/android-design/rebuild/channels-light.png)・[ダーク](images/android-design/rebuild/channels-dark.png) | 虫眼鏡でチャンネルを探し、＋でチャンネルを作成する。ヘッダーの下に等幅の「すべて」「未読」「スレッド」を並べる。公開は #、非公開は南京錠、暗号化は鍵穴のある南京錠で示す。 |
+| チャンネル | [ライト](images/android-design/rebuild/channels-light.png)・[ダーク](images/android-design/rebuild/channels-dark.png) | 虫眼鏡でチャンネルを探し、＋でチャンネルを作成する。「すべて」「未読」「スレッド」の右に操作を並べる。公開は #、非公開は南京錠、暗号化は鍵穴のある南京錠で示す。 |
 | チャンネル一覧の未読メンション | [ライト](images/android-design/rebuild/channels-mentions-light.png)・[ダーク](images/android-design/rebuild/channels-mentions-dark.png) | 「運営」は3件、「開発」は103件で、右端に「3」と「99+」を表示する。通常の未読だけがある「雑談」は太字で示す。 |
 | チャンネル一覧のスレッド | [600dp・参加中のスレッド](images/android-design/rebuild/channels-600-joined-threads-light.png)・[スレッド選択時](images/android-design/rebuild/channels-thread-selected-light.png)・[分割表示で該当なし](images/android-design/rebuild/channels-threads-empty-tablet-light.png) | 親チャンネルの下にスレッドを並べる。長いタイトルは末尾を省略し、返信数を右端に残す。 |
 | チャンネルフォルダ | [フォルダー外の行と混在](images/android-design/rebuild/channels-folder-overview-light.png)・[未読ありで折りたたみ](images/android-design/rebuild/channels-folder-collapsed-unread-dark.png)・[スクロールした状態](images/android-design/rebuild/channels-folder-overview-scrolled-dark.png) | フォルダーの行だけをつなぎ、フォルダー外は同じ色と角丸の面を1チャンネルずつ置く。未読の会話があるフォルダーは、閉じてもフォルダー名の太さと読み上げで状態が分かる。 |
@@ -35,8 +35,7 @@
 | メンション補完 | [ライト](images/android-design/rebuild/composer-mention-light.png)・[ダーク](images/android-design/rebuild/composer-mention-dark.png) | アバターまたは頭文字、ユーザー名、表示名を並べる。入力直後は先頭行に選択色を付けない |
 | チャンネル補完 | [ライト](images/android-design/rebuild/composer-channel-light.png)・[ダーク](images/android-design/rebuild/composer-channel-dark.png) | 日本語の直後の `#` から候補を絞り込む。上の角だけを丸めた枠の内側に余白を取り、閉じるボタンを省く |
 | 本文のチャンネル名 | [ライト](images/android-design/rebuild/channel-link-light.png)・[ダーク](images/android-design/rebuild/channel-link-dark.png) | 閲覧可能なチャンネル名をリンク色で表示する。未参加の公開チャンネルも対象になる。前後の括弧はタップ範囲に含めない。 |
-| メッセージの翻訳 | [ライト](images/android-design/rebuild/translation-message-light.png)・[ダーク](images/android-design/rebuild/translation-message-dark.png) | 本文の下に訳文と翻訳エンジン名を置き、原文だけの表示に戻せる |
-| 下書きの翻訳 | [ライト](images/android-design/rebuild/translation-draft-light.png)・[ダーク](images/android-design/rebuild/translation-draft-dark.png) | 入力欄の翻訳ボタンから訳先を選ぶ。日本語は文体ごとに選べる |
+| メッセージの翻訳 | [ライト](images/android-design/rebuild/translation-message-light.png)・[ダーク](images/android-design/rebuild/translation-message-dark.png) | 本文の下に訳文と翻訳エンジン名を置き、原文だけの表示に戻せる。会話とスレッドの入力欄に翻訳操作は置かない。 |
 | メッセージの転送 | [ライト](images/android-design/rebuild/forward-confirmation-light.png)・[ダーク](images/android-design/rebuild/forward-confirmation-dark.png) | 転送先、リンクのプレビュー、任意のコメントを確認して送信する |
 | 転送時の暗号化確認エラー | [ライト](images/android-design/rebuild/forward-encryption-error-light.png)・[ダーク](images/android-design/rebuild/forward-encryption-error-dark.png) | 転送先とコメントを保ったまま、端末の暗号化記録を読み直す。平文と確認できるまで転送できない |
 | スレッド内の転送カード | [ライト](images/android-design/forwarded-message-light.png)・[ダーク](images/android-design/forwarded-message-dark.png) | メッセージリンクと共通の抜粋と「メッセージが見つかりません」の案内 |
@@ -75,13 +74,13 @@ Android 16 のエミュレーターで固定データを表示した。文字は
 
 | 状態 | デザインモック | Compose 実キャプチャ |
 | --- | --- | --- |
-| チャンネルヘッダー | 名前の下に補助情報を一行で表示する。名前を押すとメニューが開き、「設定と詳細」から設定へ進む。 | [メニューと設定のライト・ダーク](android-rebuild-samples.md#チャンネルメニューと設定) |
-| 待機 → 入力中 | [入力の変化](images/android-design/reference/composer-focus.png)。タップで入力欄が広がり、上端のつまみはドラッグに追従する。 | [待機](images/android-design/channel-editor-idle.png)・[入力中](images/android-design/channel-editor-focused.png) |
-| 書式行 | 入力欄の下の操作行（添付・Aa・絵文字）を、その場で書式行に切り替える。左端に円形の閉じるボタン、続けて太字・斜体・取り消し線・リンク・引用・コード・コードブロック、右端に送信。 | 通常: [ライト](images/android-design/composer-actions-light.png)・[ダーク](images/android-design/composer-actions-dark.png) / 書式行: [ライト](images/android-design/composer-format-toolbar-light.png)・[ダーク](images/android-design/composer-format-toolbar-dark.png) |
-| 全画面入力 | [操作列と書式アイコン](images/android-design/reference/composer-fullscreen.png)。操作列は下端に置く。 | [全画面](images/android-design/channel-editor-expanded.png) |
+| チャンネルヘッダー | 名前の下に補助情報を一行で表示する。名前を押すと同じ上端からメニューが広がり、「設定と詳細」から設定へ進む。 | [メニューと設定のライト・ダーク](android-rebuild-samples.md#チャンネルメニューと設定) |
+| 待機 → 入力中 | 上段に本文、下段に操作をまとめる。IME を表示しても下に8dp空ける。 | [待機](images/android-design/channel-editor-idle.png)・[日本語入力中](images/android-design/channel-editor-focused.png) |
+| 書式行 | 入力欄の下の操作行（ファイル・写真・Aa・絵文字）を、その場で書式行に切り替える。左端に円形の閉じるボタン、続けて太字・斜体・取り消し線・リンク・引用・コード・コードブロック、右端に送信。 | 通常: [ライト](images/android-design/composer-actions-light.png)・[ダーク](images/android-design/composer-actions-dark.png) / 書式行: [ライト](images/android-design/composer-format-toolbar-light.png)・[ダーク](images/android-design/composer-format-toolbar-dark.png) |
+| 投稿と返信 | 使える操作をファイル・写真・書式・絵文字の順に並べる。画像ファイルを選ぶ新しい結線は含まない。 | [新規投稿](images/android-design/rebuild/activitypub-new-light.png)・[返信](images/android-design/rebuild/activitypub-reply-light.png) |
 | アイコン操作 | [投稿、送信、装飾](images/android-design/reference/icon-actions.png)。識別できる操作はアイコンで表示し、読み上げ名を付ける。 | [320dp ライト](images/android-design/primitives-320-light.png)・[320dp ダーク・文字倍率180%](images/android-design/primitives-320-large-text-dark.png)・[600dp ダーク](images/android-design/primitives-600-dark.png) |
 
-実キャプチャは OS のキーボードを含まない。指への追従、左スワイプ返信、長押し、触覚、スレッドに入るときと戻るときの動きは、静止画に加えて操作で確認する。
+Robolectric の画像には OS のキーボードが写らないため、入力中の状態はエミュレーターで確認する。指への追従、左スワイプ返信、長押し、触覚、スレッドに入るときと戻るときの動きは、静止画に加えて操作で確認する。
 
 ## 通話と端末連携
 
