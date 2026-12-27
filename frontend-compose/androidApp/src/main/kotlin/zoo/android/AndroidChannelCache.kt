@@ -42,7 +42,8 @@ internal data class CachedChannelList(
     val joinedThreads: List<JoinedThread>? = null,
 ) {
     fun sections(
-        account: ShareAccount, locale: String, mentions: Map<String, Int> = emptyMap(), translate: (String) -> String,
+        account: ShareAccount, locale: String, mentions: Map<String, Int> = emptyMap(),
+        onlyChannel: String? = null, translate: (String) -> String,
     ): List<ChannelSection> {
         val threads = joinedThreads.orEmpty().groupBy { it.channelId }
         return channelSections(
@@ -50,9 +51,14 @@ internal data class CachedChannelList(
             pins = pins?.ids.orEmpty(), mentions = mentions, encryptedIds = encryptedIds,
             hasUnread = { readPositions?.get(it)?.hasUnread == true },
             threads = { id -> threads[id].orEmpty().map { it.channelItem(translate) } },
+            eligible = { onlyChannel == null || it.text("id") == onlyChannel },
             translate = translate,
         )
     }
+
+    fun selectedChannel(account: ShareAccount, id: String, locale: String, translate: (String) -> String): ChannelItem? =
+        sections(account, locale, onlyChannel = id, translate = translate)
+            .firstNotNullOfOrNull { it.channels.firstOrNull() }
 }
 
 internal fun JoinedThread.channelItem(translate: (String) -> String) =
@@ -185,15 +191,15 @@ internal class AndroidChannelCache(private val context: Context, private val acc
 
     private fun conversationEntries(
         rows: List<Row>, channel: Row, users: Map<String, Row>, locale: String, translate: (String) -> String,
+        date: (String) -> String = androidTimestampFormatter("yyyy/MM/dd", locale),
     ): List<TimelineItem> {
         val encrypted = isEncrypted(channel)
         val decrypted = decryptCachedMessages(
             CryptoStoreFiles.android(context, account.server, account.userId), account.userId,
             rows.filter { it.present("ciphertext") },
         )
-        val date: (String) -> String = { androidFormatTimestamp(it, "yyyy/MM/dd", locale) }
         val mapper = TimelineEntryMapper(
-            account.server, account.userId, { androidFormatTimestamp(it, "HH:mm", locale) }, date,
+            account.server, account.userId, androidTimestampFormatter("HH:mm", locale), date,
             mediaName = { kind -> translatedTimelineMediaName(kind, translate) },
         )
         val unknownAuthor = translate("sync.user")
@@ -246,9 +252,9 @@ internal class AndroidChannelCache(private val context: Context, private val acc
         val rows = feed?.first.orEmpty().filter {
             it.text("channel_id") == id && it.text("parent_id").isEmpty() && !it.present("deleted_at")
         }.sortedWith(compareBy({ it.text("created_at") }, { it.text("id") }))
-        val date: (String) -> String = { androidFormatTimestamp(it, "yyyy/MM/dd", locale) }
+        val date = androidTimestampFormatter("yyyy/MM/dd", locale)
         val encrypted = isEncrypted(channel)
-        val withBoundary = conversationEntries(rows, channel, users, locale, translate)
+        val withBoundary = conversationEntries(rows, channel, users, locale, translate, date)
         val position = readPositions()?.get(id)
         val firstUnread = firstUnreadRow(rows.asSequence(), position, account.userId)
         val unreadId = firstUnread.takeUnless {
@@ -256,7 +262,7 @@ internal class AndroidChannelCache(private val context: Context, private val acc
         }
         return AndroidScreen.Conversation(
             id, title, channel.text("description"),
-            withConversationDividers(withBoundary, unreadId, date, date, translate("messages.new")),
+            withConversationDividers(withBoundary, unreadId, java.time.ZoneId.systemDefault(), date, translate("messages.new")),
             InputState(),
             lockedTitle = channel.isDmChannel() && encrypted,
             canCall = !channel.present("archive_at") && !encrypted,
@@ -278,9 +284,11 @@ internal class AndroidChannelCache(private val context: Context, private val acc
                     initialViewport = null, onViewport = null)
             }
         }
-        return focusedMessage?.let { focusedConversation(channel, it, title, users, locale, viewportScope, translate) }
-            ?: if (threadId != null) thread(channel, threadId, title, users, locale, viewportScope, translate)
-            else conversation(channel, title, users, locale, viewportScope, translate)
+        if (focusedMessage != null) {
+            return focusedConversation(channel, focusedMessage, title, users, locale, viewportScope, translate)
+        }
+        return if (threadId != null) thread(channel, threadId, title, users, locale, viewportScope, translate)
+        else conversation(channel, title, users, locale, viewportScope, translate)
     }
 
     fun focusedConversation(
@@ -298,11 +306,11 @@ internal class AndroidChannelCache(private val context: Context, private val acc
         } else saveViewport(channel.text("id"), saved, viewportScope)
         return when (val scope = window.scope) {
             PageScope.Main -> {
-                val date: (String) -> String = { androidFormatTimestamp(it, "yyyy/MM/dd", locale) }
-                val entries = conversationEntries(window.rows, channel, users, locale, translate)
+                val date = androidTimestampFormatter("yyyy/MM/dd", locale)
+                val entries = conversationEntries(window.rows, channel, users, locale, translate, date)
                 AndroidScreen.Conversation(
                     channel.text("id"), title, channel.text("description"),
-                    withConversationDividers(entries, null, date, date, translate("messages.new")),
+                    withConversationDividers(entries, null, java.time.ZoneId.systemDefault(), date, translate("messages.new")),
                     InputState(), lockedTitle = channel.isDmChannel() && isEncrypted(channel),
                     historicalWindow = true, focusMessage = focus, onViewport = rememberViewport,
                     channelDetails = cachedChannelHeader(channel, isEncrypted(channel), translate),

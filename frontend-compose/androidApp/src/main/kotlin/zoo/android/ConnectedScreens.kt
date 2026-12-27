@@ -719,7 +719,7 @@ internal fun ConnectedScreens(
         state.withOutgoing(channelId, conversationWindow) else conversationWindow
     val conversationMessages = remember(conversationWithOutgoing, unreadId, env.locale, localDay, session) {
         withConversationDividers(
-            conversationWithOutgoing, unreadId, platform::day, session::dayLabel, session.t("messages.new"),
+            conversationWithOutgoing, unreadId, localDay.first, session::dayLabel, session.t("messages.new"),
         )
     }
     val focusRow = focusMessage?.let { id -> rows.firstOrNull { it.text("id") == id } ?: rowsById[id] }
