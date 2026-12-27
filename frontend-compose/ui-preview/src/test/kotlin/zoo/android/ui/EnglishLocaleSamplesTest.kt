@@ -68,7 +68,8 @@ class EnglishLocaleSamplesTest {
                 ChannelItem("random", "random", unread = true))),
             ChannelSection("Direct messages", listOf(ChannelItem("dm", "mizuki", isUserName = true)), ChannelSectionKind.DirectMessages),
         ), moreThreads = true))
-        ui.onNodeWithText("Channels").assertIsDisplayed()
+        ui.onNodeWithContentDescription("Browse channels").assertIsDisplayed().assertHasClickAction()
+        ui.onNodeWithContentDescription("Create a channel").assertIsDisplayed().assertHasClickAction()
         ui.onNode(hasAnyAncestor(hasTestTag("navigation-bar")) and hasContentDescription("Channels"))
             .assertIsDisplayed().assertHasClickAction().assertIsSelected()
         ui.onAllNodesWithText("チャンネル", substring = true).assertCountEquals(0)
