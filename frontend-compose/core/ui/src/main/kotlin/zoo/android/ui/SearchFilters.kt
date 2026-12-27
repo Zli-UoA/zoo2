@@ -12,6 +12,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -102,11 +103,13 @@ internal fun SearchFilterRow(state: SearchFilterState, colors: AndroidColors, di
             dispatch(AndroidUiAction.ToggleSearchFilter(SearchFilterFlag.NoBots))
         }
         if (state.active) {
-            Box(Modifier.heightIn(min = AndroidControlSize.target).clickable(role = Role.Button) {
-                dispatch(AndroidUiAction.ResetSearchFilters)
-            }.testTag("search-filter-reset"), contentAlignment = Alignment.Center) {
-                ChipFace(androidLabel("globalSearch.filters.reset", "条件をリセット"), false, UiIcon.Close, colors, Modifier)
-            }
+            AssistChip(
+                onClick = { dispatch(AndroidUiAction.ResetSearchFilters) },
+                label = { Text(androidLabel("globalSearch.filters.reset", "条件をリセット")) },
+                modifier = Modifier.testTag("search-filter-reset"),
+                leadingIcon = { UiGlyph(UiIcon.Close, colors.secondary, iconSize = AndroidControlSize.inlineIcon) },
+                shape = CircleShape,
+            )
         }
     }
     if (state.from.isNotEmpty() || state.inChannels.isNotEmpty()) {

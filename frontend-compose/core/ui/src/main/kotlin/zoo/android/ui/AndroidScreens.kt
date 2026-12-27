@@ -139,8 +139,6 @@ import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.withSaveLayer
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.style.LineBreak
@@ -148,7 +146,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -1330,18 +1327,7 @@ fun HomePage(
     }
     val drawScope = rememberCoroutineScope()
     CollapsingHeader(forceVisible = screen.posts.isEmpty(), sharedState = headerState, header = {
-        Column(Modifier.background(colors.background)) {
-            TopPageHeader(androidLabel("home.title", "ホーム"), colors) {
-                screen.openZap?.let { UiIconButton(UiIcon.Zap, "ZAP", colors.foreground, it) }
-                UiIconButton(UiIcon.Search, androidLabel("home.userSearch", "ユーザーを検索"), colors.foreground,
-                    { dispatch(AndroidUiAction.OpenSetting("people")) })
-            }
-            if (screen.timeline != null) Row(Modifier.fillMaxWidth().selectableGroup()) {
-                for ((id, title) in listOf("home" to "ホーム", "local" to "ローカル", "social" to "ソーシャル")) {
-                    ScopeTab(androidLabel("home.timelineLabels.$id", title), id == screen.timeline, colors, Modifier.weight(1f)) { dispatch(AndroidUiAction.SelectTimeline(id)) }
-                }
-            }
-        }
+        HomeControls(screen.timeline, screen.openZap, colors, dispatch)
     }) { headerHeight, headerVisible ->
         val density = LocalDensity.current
         val visibleHeaderHeight = if (headerVisible) headerHeight else 0.dp
@@ -1611,50 +1597,6 @@ fun ColumnScope.ConversationPage(
 }
 
 @Composable
-private fun ChannelListFilters(
-    filter: ChannelListFilter, availableFilters: List<ChannelListFilter>, colors: AndroidColors, reducedMotion: Boolean,
-    onSelect: (ChannelListFilter) -> Unit,
-) {
-    val design = ChannelListDesign
-    val labelStyle = LocalTextStyle.current.copy(lineBreak = LineBreak.Heading, letterSpacing = TextUnit.Unspecified)
-    Box(
-        Modifier.padding(horizontal = design.inset).fillMaxWidth()
-            .clip(design.filterTrackShape).background(colors.inputSurface),
-    ) {
-        BoxWithConstraints(Modifier.matchParentSize()) {
-            val width = maxWidth / ChannelListFilter.entries.size
-            val motion = if (reducedMotion) snap() else tween<Float>(design.filterMotionMillis)
-            val position by animateFloatAsState(filter.ordinal.toFloat(), motion, label = "Channel filter position")
-            Box(Modifier.offset(x = width * position).width(width).fillMaxHeight().padding(design.filterPadding)
-                .background(colors.inputBoundary, design.filterSelectionShape))
-        }
-        Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).selectableGroup()) {
-            ChannelListFilter.entries.forEach { option ->
-                val label = when (option) {
-                    ChannelListFilter.All -> androidLabel("notifications.filterAll", "すべて")
-                    ChannelListFilter.Unread -> androidLabel("notifications.unreadStatus", "未読")
-                    ChannelListFilter.JoinedThreads -> androidLabel("android.channels.joinedThreads", "スレッド")
-                }
-                val selected = filter == option
-                val enabled = option in availableFilters
-                Box(
-                    Modifier.weight(1f).fillMaxHeight().heightIn(min = AndroidControlSize.target)
-                        .testTag(if (option == ChannelListFilter.Unread) "channel-unread-only" else "channel-filter-${option.name}")
-                        .clip(design.filterSelectionShape)
-                        .selectable(selected, enabled = enabled, role = Role.Tab, onClick = { onSelect(option) }),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(label, Modifier.fillMaxWidth().padding(design.filterPadding),
-                        color = if (enabled) colors.foreground else colors.secondary,
-                        fontSize = design.filterLabelSize, lineHeight = design.filterLabelLineHeight, style = labelStyle,
-                        fontWeight = if (selected) AndroidWeights.emphasis else AndroidWeights.label, textAlign = TextAlign.Center)
-                }
-            }
-        }
-    }
-}
-
-@Composable
 fun ColumnScope.ChannelPage(
     screen: AndroidScreen.Channels,
     colors: AndroidColors,
@@ -1675,12 +1617,6 @@ fun ColumnScope.ChannelPage(
     }
     // 復元したフィルターが使えるようになるまで、全件を表示する。
     val filter = requestedFilter.takeIf { it in availableFilters } ?: ChannelListFilter.All
-    TopPageHeader(androidLabel("channels.title", "チャンネル"), colors) {
-        UiIconButton(UiIcon.Search, androidLabel("channels.browseTitle", "チャンネルを探す"), colors.foreground,
-            { dispatch(AndroidUiAction.Browse) })
-        UiIconButton(UiIcon.Add, androidLabel("channels.createTitle", "チャンネルを作成"), colors.foreground,
-            { dispatch(AndroidUiAction.CreateChannel) })
-    }
     val collapsedState: MutableState<ArrayList<String>> = LocalCollapsedChannelSections.current
         ?: rememberSaveable { mutableStateOf(arrayListOf<String>()) }
     val filteringThreads = filter == ChannelListFilter.JoinedThreads
@@ -1698,7 +1634,7 @@ fun ColumnScope.ChannelPage(
             scroll.requestScrollToItem(0)
         }
     }
-    ChannelListFilters(filter, availableFilters, colors, reducedMotion, ::selectFilter)
+    ChannelControls(filter, availableFilters, colors, ::selectFilter, dispatch)
     val swipeDirection = if (androidx.compose.ui.platform.LocalLayoutDirection.current == LayoutDirection.Ltr) 1 else -1
     val chooseFilter by rememberUpdatedState<(ChannelListFilter) -> Unit>(::selectFilter)
     val filterSwipe = Modifier.pointerInput(filter, availableFilters, swipeDirection) {
