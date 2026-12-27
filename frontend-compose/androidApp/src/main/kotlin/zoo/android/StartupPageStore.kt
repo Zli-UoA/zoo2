@@ -8,6 +8,7 @@ import zoo.android.ui.AndroidScreen
 import zoo.android.ui.AndroidUiAction
 import zoo.android.ui.ChannelItem
 import zoo.android.ui.ChannelSection
+import zoo.android.ui.SelfDmPendingId
 import zoo.android.ui.TimelineItem
 import zoo.android.ui.TopPage
 import zoo.mvi.ScreenStore
@@ -25,7 +26,12 @@ internal data class StartupDestination(
 )
 
 internal class StartupHomeSource(val display: SavedHomeDisplay)
-internal class StartupIndex(val sections: List<ChannelSection>) {
+internal class StartupIndex(val connectedSections: List<ChannelSection>) {
+    // 「自分（メモ）」の作成行は接続直後の一覧から使う。復元中に開ける宛先は保存済みのものだけ。
+    val sections = connectedSections.map { section ->
+        if (section.channels.firstOrNull()?.id == SelfDmPendingId) section.copy(channels = section.channels.drop(1))
+        else section
+    }
     val channels: Map<String, ChannelItem> = sections.flatMap { it.channels }.associateBy { it.id }
 }
 internal class StartupInbox(val notifications: CachedNotifications, val index: StartupIndex)

@@ -45,7 +45,7 @@ internal data class CachedChannelList(
 ) {
     fun sections(
         account: ShareAccount, locale: String, mentions: Map<String, Int> = emptyMap(),
-        onlyChannel: String? = null, translate: (String) -> String,
+        onlyChannel: String? = null, includeSelfDmRow: Boolean = false, translate: (String) -> String,
     ): List<ChannelSection> {
         val threads = joinedThreads.orEmpty().groupBy { it.channelId }
         return channelSections(
@@ -54,7 +54,7 @@ internal data class CachedChannelList(
             hasUnread = { readPositions?.get(it)?.hasUnread == true },
             threads = { id -> threads[id].orEmpty().map { it.channelItem(translate) } },
             eligible = { onlyChannel == null || it.text("id") == onlyChannel },
-            translate = translate,
+            includeSelfDmRow = includeSelfDmRow, translate = translate,
         )
     }
 
@@ -94,7 +94,9 @@ internal class StartupChannels(context: Context, account: ShareAccount) {
     val initialLanguage = appLocale(context)
     private val initialLabels = context.localeText(initialLanguage)
     val rowsById by lazy { saved.channels.associateBy { it.text("id") } }
-    val initialIndex by lazy { StartupIndex(saved.sections(account, initialLanguage, translate = initialLabels)) }
+    val initialIndex by lazy {
+        StartupIndex(saved.sections(account, initialLanguage, includeSelfDmRow = true, translate = initialLabels))
+    }
 
     suspend fun prepareDisplay() {
         withContext(startupDisplayDispatcher) {

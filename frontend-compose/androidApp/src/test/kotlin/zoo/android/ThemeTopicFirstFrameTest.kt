@@ -175,11 +175,13 @@ class ThemeTopicFirstFrameTest {
             assertEquals(0, requests.get())
             ui.onNodeWithText("開発部").performClick()
             frame(true)
+            ui.onNodeWithText("自分（メモ）").assertDoesNotExist()
             ui.runOnIdle {
                 connected = true
                 androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
             }
             frame(true)
+            ui.onNodeWithText("自分（メモ）").assertIsDisplayed()
             threads.assertIsNotEnabled()
             ui.onNodeWithTag("channel-filter-All").assertIsSelected()
             ui.waitUntil(5000) { ui.mainClock.advanceTimeByFrame(); requests.get() == 1 }

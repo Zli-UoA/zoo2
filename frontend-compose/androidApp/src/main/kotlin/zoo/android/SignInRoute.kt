@@ -248,7 +248,7 @@ internal fun SignInRoute(
                 key(startupAccount) {
                     if (channelId == null && startupChannels != null && index != null) {
                         val restored = remember(startupChannels, index, language) {
-                            StartupChannelRows(startupChannels.saved, language, index.sections)
+                            StartupChannelRows(startupChannels.saved, language, index.connectedSections)
                         }
                         SideEffect { startupChannels.folders.startupList = restored }
                     }

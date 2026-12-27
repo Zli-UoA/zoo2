@@ -23,7 +23,7 @@ internal class StartupCacheReader(
     override suspend fun inbox(): StartupInbox = withContext(startupDisplayDispatcher) {
         val notifications = cache.notifications(language, saved.users.values, translate)
         val index = if (notifications.mentions.isEmpty() && startup.initialLanguage == language) startup.initialIndex
-        else StartupIndex(saved.sections(account, language, notifications.mentions, translate = ::label))
+        else StartupIndex(saved.sections(account, language, notifications.mentions, includeSelfDmRow = true, translate = ::label))
         StartupInbox(notifications, index)
     }
 
