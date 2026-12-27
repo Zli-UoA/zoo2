@@ -1,5 +1,14 @@
 package zoo.android
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -11,6 +20,7 @@ import zoo.array
 import zoo.flag
 import zoo.json
 import zoo.rows
+import zoo.Session
 import zoo.text
 
 /** サーバーで確定したピン留め（アーカイブ中を除いた位置順のチャンネル ID）と、その版。 */
@@ -18,6 +28,80 @@ internal data class ChannelPinState(val ids: List<String>, val version: Long)
 
 /** 応答待ちのピン留め・解除。応答が届くまで、確定した一覧の上に重ねて表示する。`id` は操作ごとに一意。 */
 internal data class PendingPin(val id: Long, val channelId: String, val pinned: Boolean)
+
+/** 読み込みは窓の表示中だけ。受理済みの変更と保存はセッションの寿命で順に完了する。 */
+internal class ChannelPins(private val session: Session, private val platform: AndroidPlatform) {
+    private val cacheKey = channelPinCacheKey(session.config.apiBaseUrl, session.config.userId)
+    private val writes = Mutex()
+    private val saves = Mutex()
+    private var cacheRead = platform.startupPins != null
+    private var saved = platform.startupPins
+    private var fromServer = false
+    private var sequence = 0L
+    private var confirmed by mutableStateOf(saved ?: ChannelPinState(emptyList(), 0L))
+    private var pending by mutableStateOf<List<PendingPin>>(emptyList())
+
+    fun snapshot() = confirmed.ids to pending
+    val ids get() = pinsWithPending(confirmed.ids, pending)
+
+    suspend fun restore() {
+        if (cacheRead || fromServer) return
+        val cached = try {
+            val raw = platform.readCache(cacheKey)
+            if (raw == null) null else withContext(Dispatchers.Default) { decodeChannelPinCache(raw) }
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) { null }
+        cacheRead = true
+        if (!fromServer && cached != null) {
+            confirmed = cached
+            saved = cached
+        }
+    }
+
+    suspend fun refresh() {
+        adopt(session.readChannelPins())
+    }
+
+    private suspend fun adopt(response: JsonElement): Boolean {
+        val state = withContext(Dispatchers.Default) { channelPinState(response) } ?: return false
+        // 初回は端末の控えより版が古くても、サーバーの応答を採用する。
+        if (fromServer && state.version < confirmed.version) return true
+        fromServer = true
+        confirmed = state
+        saves.withLock {
+            val latest = confirmed
+            if (latest == saved) return@withLock
+            try {
+                val raw = withContext(Dispatchers.Default) { encodeChannelPinCache(latest) }
+                platform.writeCache(cacheKey, raw)
+                saved = latest
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) {
+                // 保存に失敗しても表示は維持し、次の取得時にもう一度保存する。
+            }
+        }
+        return true
+    }
+
+    fun change(id: String, pinned: Boolean) {
+        if (!platform.env.online) {
+            session.toast = session.t("common.errors.network")
+            return
+        }
+        val operation = PendingPin(++sequence, id, pinned)
+        pending = pending + operation
+        session.scope.launch {
+            try {
+                writes.withLock {
+                    if (id in session.repo.channelsWithoutAccess.value) return@withLock
+                    if (!adopt(session.setChannelPinned(id, pinned))) refresh()
+                }
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { session.toast = session.t("common.errors.network") }
+            finally { pending = pending.filterNot { it.id == operation.id } }
+        }
+    }
+}
 
 /**
  * `GET /api/channel-pins` と書き込みの応答（`data`）から、表示する並びと版を取り出す。
