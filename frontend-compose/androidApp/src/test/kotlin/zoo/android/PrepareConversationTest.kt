@@ -6,6 +6,8 @@ import io.ktor.client.engine.mock.MockEngine
 import java.time.LocalDate
 import java.time.ZoneId
 import kotlin.test.*
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonObject
@@ -72,6 +74,21 @@ class PrepareConversationTest {
         assertEquals("updated", updated.item("second")?.body)
         assertEquals("00:02", updated.item("second")?.time)
         assertEquals("second", updated.changed.single().second.id)
+    }
+
+    @Test fun leavingTheSavedRangeUsesTheLatestReceivedRowsWithoutWaitingForAnotherSync() = runTest {
+        val saved = ConversationRestore(SavedConversation("", ConversationViewport("first", 17, false),
+            ConversationSlot.Main, 1), listOf(first))
+        val useSaved = MutableStateFlow(true)
+        val seen = mutableListOf<List<String>>()
+        baseConversationWindows(MutableStateFlow(batch(second, reply)), MutableStateFlow(saved), useSaved,
+            thread = null, parent = null, online = true).take(2).collect { (latest, window) ->
+            val body = PrepareConversation(latest, window, appearance, null, emptyList(), null,
+                writable = true, knownRoot = false, failed = false).prepare(null)
+            seen += body.entries.map { it.id }
+            useSaved.value = false
+        }
+        assertEquals(listOf(listOf("first"), listOf("second")), seen)
     }
 
     @Test fun deletingAParentKeepsOnlyItsOwnRepliesAndMakesThemReadOnly() = runTest {

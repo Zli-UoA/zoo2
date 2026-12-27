@@ -5,9 +5,11 @@ import java.time.LocalDate
 import java.time.ZoneId
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import zoo.*
 import zoo.android.ui.*
 import zoo.conversation.*
@@ -71,11 +73,18 @@ private class ParentWindow {
     var last: ConversationSnapshot? = null
 }
 
+/** 既読候補や変換中の印だけが変わっても、表示中の一覧は組み立て直さない。 */
+internal data class ConversationContent(
+    val body: ConversationSnapshot?, val status: BodyStatus, val canSend: Boolean,
+)
+
+private fun ConversationState<ConversationSnapshot>.content() = ConversationContent(body, status, canSend)
+
 internal class BoundConversation(
     val store: ConversationStore<ConversationSnapshot>,
-    val view: ConversationState<ConversationSnapshot>,
+    val view: ConversationContent,
     val parent: ConversationSnapshot?,
-    val currentWindow: Boolean,
+    val matchesWindow: Boolean,
 )
 
 /**
@@ -121,7 +130,8 @@ internal fun bindConversation(
             store.close()
         }
     }
-    val view by store.state.collectChannelState()
+    val observed = store.state.collectChannelState()
+    val view by remember(store) { derivedStateOf(structuralEqualityPolicy()) { observed.value.content() } }
     val key = target.threadId?.let { "${target.channelId}:$it" } ?: target.channelId
     val outgoing by remember(state, key) { derivedStateOf(structuralEqualityPolicy()) { state.outgoingFor(key) } }
     val useSaved by rememberUpdatedState(useSavedBase)
@@ -150,16 +160,19 @@ internal fun bindConversation(
         for ((row, item) in body.changed) state.rememberEntry(row, item)
         state.reconcileOutgoing(body.batch.confirmed)
     }
-    // 先読みは端末内のカードに限り、画面に表示した行の通信は従来の共有経路に任せる。
-    LaunchedEffect(store, visible, body?.initialLinks) {
-        if (!visible || body == null || appearance.encrypted) return@LaunchedEffect
-        for (url in body.initialLinks) session.previews.saved(session.previews.summalyEndpoint.value, url)
+    // 最初の配置と並行して端末内のカードだけを読む。通信は表示範囲を確認してから開始する。
+    LaunchedEffect(store, visible, appearance.encrypted) {
+        if (!visible || appearance.encrypted) return@LaunchedEffect
+        store.state.map { it.body?.initialLinks.orEmpty() }.distinctUntilChanged().collectLatest { urls ->
+            if (target.channelId in session.repo.channelsWithoutAccess.value) return@collectLatest
+            for (url in urls) session.previews.saved(session.previews.summalyEndpoint.value, url)
+        }
     }
-    val currentWindow = body != null && body.appearance === appearance && if (baseSource == null) {
+    val matchesWindow = body != null && body.appearance === appearance && if (baseSource == null) {
         body.window === window
     } else {
         body.window.restore === window.restore && body.window.history == null &&
             body.window.savedBase == window.savedBase && body.window.parent === window.parent
     }
-    return BoundConversation(store, view, snapshot, currentWindow)
+    return BoundConversation(store, view, snapshot, matchesWindow)
 }

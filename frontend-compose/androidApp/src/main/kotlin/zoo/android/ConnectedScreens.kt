@@ -542,7 +542,7 @@ internal fun ConnectedScreens(
         }
         root?.let(state::withOperationStatus)
     }
-    val currentDisplay = conversation?.currentWindow == true && body?.batch?.revision == batch?.revision
+    val currentDisplay = conversation?.matchesWindow == true && body?.batch?.revision == batch?.revision
     val sendEnabled = canPost && conversation?.view?.canSend == true
     LaunchedEffect(unreadWindow, viewingUnreadWindow) {
         if (viewingUnreadWindow && unreadWindow == null) unreadVisit.id = null
@@ -1383,7 +1383,7 @@ internal fun ConnectedScreens(
     }
     // 全画面の PDF・HTML が会話を覆っている間は、見ていない新着を既読にしない（閉じたら、その時点の表示位置から報告し直す）。
     // 新着の変換中に進行中の既読送信を取り消さない。次の候補は確定した表示の版と照合する。
-    val readEnabled = conversation?.currentWindow == true && screen is AndroidScreen.Conversation &&
+    val readEnabled = conversation?.matchesWindow == true && screen is AndroidScreen.Conversation &&
         !showSavedBase && !viewingUnreadWindow && member && joined && env.online &&
         env.visible && env.focused && !documentCovering && !zapCovering && readPositionsVerified && currentReadPosition != null && mainPageReady &&
         (historyReadContinuous || viewingHistory == null && unreadPositioned &&
