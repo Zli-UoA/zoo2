@@ -407,9 +407,25 @@ internal fun ConnectedScreens(
     var unreadPositioned by remember(session, channelId) { mutableStateOf(false) }
     val currentThread = navigation.thread.takeUnless { channelDenied }
     val baseSlot = currentThread?.let(ConversationSlot::Replies) ?: ConversationSlot.Main
-    val mainRestore = conversationRestore(platform, messageTable, channelId, ConversationSlot.Main, env.visible)
+    val localDay by rememberConversationDay(context)
+    val viewingUnreadWindow = unreadVisit.id != null && navigation.thread == null
+    val canPost = env.online && channel != null && member && !viewingUnreadWindow && !channel.present("archive_at")
+    val restoreMapper = remember(state, messageTable, usersById, encrypted, canPost, state.workspaceEmojiIndex,
+        env.locale, localDay.first) {
+        if (encrypted || messageTable == null) null else {
+            val names = TimelineMediaKind.entries.associateWith { kind ->
+                translatedTimelineMediaName(kind) { session.t(it) }
+            }
+            val mapper = TimelineEntryMapper(session.config.apiBaseUrl, session.config.userId,
+                androidTimestampFormatter("HH:mm", env.locale), androidTimestampFormatter("yyyy/MM/dd", env.locale),
+                state.workspaceEmojiIndex, mediaName = names::getValue)
+            ConversationRowMapper(mapper, usersById, canPost, session.t("sync.user"))
+        }
+    }
+    val mainRestore = conversationRestore(platform, messageTable, channelId, ConversationSlot.Main, env.visible,
+        mapper = restoreMapper)
     val repliesRestore = conversationRestore(platform, messageTable, channelId,
-        baseSlot.takeIf { it is ConversationSlot.Replies }, env.visible)
+        baseSlot.takeIf { it is ConversationSlot.Replies }, env.visible, mapper = restoreMapper)
     val baseRestore = if (currentThread == null) mainRestore else repliesRestore
     val cachedBaseRows = baseRestore?.rows.orEmpty()
     val mainPage = pageStates[PageScope.Main]
@@ -443,6 +459,9 @@ internal fun ConnectedScreens(
         }, env.visible,
         protect = unreadVisit.id != null)
     val savedFocus = focusRestore?.history
+    val awaitingViewport = messageTable != null && env.visible && (baseRestore == null ||
+        (focusSlot != null && focusRestore == null) ||
+        (savedFocus?.scope as? PageScope.Replies)?.rootId?.let { it != currentThread } == true)
     val savedUnread = unreadRestore?.history
     var verifiedLiveFocus by remember(messageTable, focusRequest) { mutableStateOf(false) }
     var unreadCacheRejected by remember(messageTable, unreadSlot) { mutableStateOf(false) }
@@ -464,7 +483,6 @@ internal fun ConnectedScreens(
     LaunchedEffect(focusWindow?.scope) {
         (focusWindow?.scope as? PageScope.Replies)?.rootId?.let { navigation.thread = it }
     }
-    val viewingUnreadWindow = unreadVisit.id != null && navigation.thread == null
     val basePage = pageStates[currentThread?.let(PageScope::Replies) ?: PageScope.Main]
     val canResume = focusMessage == null && focusRequest == null && unreadVisit.id == null
     val focusIsInMain = focusWindow?.scope == PageScope.Main || (focusMessage != null && rows.any {
@@ -497,7 +515,6 @@ internal fun ConnectedScreens(
     } ?: unreadWindow.takeIf { viewingUnreadWindow } ?: resumedHistory
     val historyFromDisk = viewingHistory != null && (viewingHistory === savedFocus || viewingHistory === savedUnread)
     val activeHistoryReader = if (viewingHistory === resumedHistory && resumedHistory != null) resume.reader else reader
-    val canPost = env.online && channel != null && member && !viewingUnreadWindow && !channel.present("archive_at")
 
     // 暗号ストアが変わったら（解錠、鍵の受信、鍵バックアップの取り込み）、表示中の行を復号し直す。
     val encryption = platform.messageEncryption
@@ -507,7 +524,8 @@ internal fun ConnectedScreens(
     val detector = remember(session) { TranslationDetector() }
     fun entry(row: Row, decrypted: DecryptedBody?): TimelineItem {
         val data = if (decrypted != null) JsonObject(row + ("content" to JsonPrimitive(decrypted.body.orEmpty()))) else row
-        val item = state.entry(data, usersById,
+        val prepared = repliesRestore?.prepared?.find(restoreMapper, row) ?: mainRestore?.prepared?.find(restoreMapper, row)
+        val item = prepared?.also { state.rememberEntry(row, it) } ?: state.entry(data, usersById,
             if (decrypted != null) emptyList() else displayAttachments(row),
             displayReactions(row), writable = canPost, allowPreview = !encrypted)
         val allowlist = decrypted?.mentions?.let { zoo.allowedMentionNames(it, usersById) }
@@ -549,7 +567,6 @@ internal fun ConnectedScreens(
         }
     }
     LaunchedEffect(state, rows) { state.forgetSearchPreviews(rows) }
-    val localDay by rememberConversationDay(context)
     // スレッドを表示している間、同じ購読の親会話の表示用モデルを一つだけ保持する。
     // 表示権限、復号結果、時刻表示に関係する入力が変わったら作り直す。
     val parentDisplay = remember(state, messageTable, usersById, encrypted, channel, canPost, canTranslate,
@@ -557,21 +574,25 @@ internal fun ConnectedScreens(
         ParentConversationDisplay()
     }
     val showingParent = currentThread == null
-    val display = remember(parentDisplay, showingParent, displayedOrder, ordered) {
-        parentDisplay.last?.takeIf { showingParent && it.displayed == displayedOrder && it.synchronized == ordered }
-            ?: ConversationEntryDisplay(displayedOrder, ordered,
-                conversationEntries(displayedOrder, ordered, usersById, session.config.apiBaseUrl) { row ->
-                    val decrypted = if (row.present("ciphertext"))
-                        decryptedEntries[row] ?: DecryptedBody(notice = "common.loading")
-                    else null
-                    entry(row, decrypted)
-                })
+    // 購読側が保存行を先に返しても、位置の復元待ちに同じ本文をメインスレッドで変換しない。
+    val display = remember(parentDisplay, showingParent, displayedOrder, ordered, awaitingViewport) {
+        parentDisplay.last?.takeIf { it.displayed == displayedOrder && it.synchronized == ordered }
+            ?.let { return@remember it }
+        if (awaitingViewport) return@remember null
+        ConversationEntryDisplay(displayedOrder, ordered,
+            conversationEntries(displayedOrder, ordered, usersById, session.config.apiBaseUrl) { row ->
+                val decrypted = if (row.present("ciphertext"))
+                    decryptedEntries[row] ?: DecryptedBody(notice = "common.loading")
+                else null
+                entry(row, decrypted)
+            })
     }
-    if (showingParent) {
+    // 返信が合流した時は親と返信を含む同じ同期範囲を戻り先でも使える。
+    if (display != null && (showingParent || displayedOrder === ordered)) {
         // ActivityPub 投稿の見た目や返信元の操作状態は、別画面からも更新される。
         SideEffect { parentDisplay.last = display.takeUnless { it.entries.any { entry -> entry.postHeader != null } } }
     }
-    val messageEntries = display.entries
+    val messageEntries = display?.entries.orEmpty()
     val messages by remember(state, messageEntries) {
         derivedStateOf(structuralEqualityPolicy()) { messageEntries.map(state::withOperationStatus) }
     }
@@ -824,9 +845,6 @@ internal fun ConnectedScreens(
             saveViewport(position)
         }
     }
-    val awaitingViewport = messageTable != null && env.visible && (baseRestore == null ||
-        (focusSlot != null && focusRestore == null) ||
-        (savedFocus?.scope as? PageScope.Replies)?.rootId?.let { it != currentThread } == true)
     val call = phone.call.takeIf { navigation.conversation == null }
     val callChannelId = call?.target ?: channelId
     val dmPeer = memberships.filter { it.text("channel_id") == callChannelId && it.text("user_id") != session.config.userId }

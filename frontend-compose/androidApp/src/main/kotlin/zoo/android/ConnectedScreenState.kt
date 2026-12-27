@@ -1084,9 +1084,13 @@ internal class ConnectedScreenState(
             mediaName,
         )
         val entry = mapper.entry(row, users, attachments, reactions, writable, allowPreview, app.t("sync.user"), parentDisplay = ::knownParentDisplay)
+        rememberEntry(row, entry)
+        return withOperationStatus(entry)
+    }
+
+    fun rememberEntry(row: Row, entry: TimelineItem) {
         app.noteUnknownEmojis(row.nested("display_data").nested("emojis").keys)
         if (entry.postHeader == null) searchPreviewLinks.remember(row, entry.link.takeUnless { row.present("deleted_at") })
-        return withOperationStatus(entry)
     }
 
     fun postDetailEntries(users: Map<String, Row>): List<TimelineItem> = postDetail.map { row ->
