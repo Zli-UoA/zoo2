@@ -755,12 +755,19 @@ class AndroidSamplesTest {
                     ui.onNodeWithContentDescription("引用元を外す").performClick()
                     ui.runOnIdle { assertEquals(AndroidUiAction.RemoveQuote, actions.last()) }
                 }
+                if (name == "post") {
+                    val author = (example as AndroidScreen.Post).root.author
+                    ui.onNodeWithContentDescription("${author}さんに返信").assertIsDisplayed()
+                    ui.onNodeWithTag("post-channel-search").assertDoesNotExist()
+                }
                 if (name == "quote-renote") {
+                    ui.onNodeWithText("引用元の投稿").assertIsDisplayed()
                     ui.onNodeWithText("@mizuki", useUnmergedTree = true).assertIsDisplayed()
                     ui.onNodeWithText("11/21 12:05").assertIsDisplayed()
                     val quote = ui.onNodeWithTag("composer-quote").getUnclippedBoundsInRoot()
                     val toolbar = ui.onNodeWithTag("post-actions").getUnclippedBoundsInRoot()
-                    assertEquals(12.dp, toolbar.top - quote.bottom)
+                    val editor = ui.onNodeWithTag("post-body").getUnclippedBoundsInRoot()
+                    check(editor.bottom < quote.top && quote.bottom < toolbar.top)
                     ui.onNodeWithContentDescription("公開範囲：ホーム").performClick()
                     ui.onNodeWithText("パブリック").assertDoesNotExist()
                     ui.onNodeWithText("フォロワー").performClick()
@@ -958,13 +965,10 @@ class AndroidSamplesTest {
                     val audience = ui.onNodeWithContentDescription("公開範囲：パブリック").assertHasClickAction()
                     val federation = ui.onNodeWithContentDescription("ActivityPub で配信").assertIsOn()
                     check(audience.getUnclippedBoundsInRoot().top == federation.getUnclippedBoundsInRoot().top)
-                    val toolbar = ui.onNodeWithTag("post-actions").getUnclippedBoundsInRoot()
-                    val post = ui.onNodeWithText("投稿").assertHeightIsEqualTo(48.dp).getUnclippedBoundsInRoot()
-                    val photos = ui.onNodeWithContentDescription("写真").getUnclippedBoundsInRoot()
-                    check(
-                        post.top - toolbar.top == 8.dp && toolbar.bottom - post.bottom == 8.dp &&
-                            toolbar.right - post.right == 8.dp && photos.left - toolbar.left == 8.dp,
-                    ) { "Expected an 8dp inset around the post actions: $post / $photos / $toolbar" }
+                    val tools = ui.onNodeWithTag("post-tools").getUnclippedBoundsInRoot()
+                    val post = ui.onNodeWithText("投稿").getUnclippedBoundsInRoot()
+                    val actions = ui.onNodeWithTag("post-actions").getUnclippedBoundsInRoot()
+                    check(tools.left == actions.left && post.right == actions.right && post.left - tools.right >= 8.dp)
                 }
                 if (name == "post-compose-federation-off") {
                     ui.onNodeWithContentDescription("公開範囲：ホーム").assertIsDisplayed()

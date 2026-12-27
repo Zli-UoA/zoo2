@@ -57,6 +57,27 @@ internal object SelectionTrackDesign {
     const val motionMillis = 180
 }
 
+internal object CompactTextActionDesign {
+    val horizontalInset = 12.dp
+    val surfaceInset = 4.dp
+    val labelSize = 14.sp
+}
+
+internal object PostComposerDesign {
+    val maxWidth = 640.dp
+    val inset = 16.dp
+    val gap = 12.dp
+    val destinationGap = 6.dp
+    val destinationTriggerWidth = 244.dp
+    val destinationSheetHeight = 560.dp
+    const val destinationFraction = 0.25f
+    const val attachmentFraction = 0.36f
+    val actionGap = 8.dp
+    val surfaceShape = RoundedCornerShape(20.dp)
+    val attachmentShape = RoundedCornerShape(16.dp)
+    val attachmentControlDiameter = 28.dp
+}
+
 internal object ChannelListDesign {
     val inset = 12.dp
     val rowInset = 12.dp

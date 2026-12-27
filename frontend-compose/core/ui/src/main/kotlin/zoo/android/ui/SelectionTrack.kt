@@ -104,7 +104,7 @@ internal fun <T> Modifier.swipeSelection(
         val forward = if (direction == LayoutDirection.Ltr) -1 else 1
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false)
-            if (down.position.x < left || down.position.x >= size.width - right) return@awaitEachGesture
+            val awayFromBackEdge = down.position.x >= left && down.position.x < size.width - right
             var drag = 0f
             // 子のスクロールや画像操作が先に触点を取った場合は確定しない。
             val start = awaitHorizontalTouchSlopOrCancellation(down.id) { change, overSlop ->
@@ -115,7 +115,8 @@ internal fun <T> Modifier.swipeSelection(
                 drag += change.positionChange().x
                 change.consume()
             }
-            if (released && abs(drag) >= distance) {
+            // OS が戻る操作を引き取らなかった端のドラッグも、投稿のタップには変換しない。
+            if (released && awayFromBackEdge && abs(drag) >= distance) {
                 val next = index + if (drag * forward > 0) 1 else -1
                 options.getOrNull(next)?.let(select)
             }
