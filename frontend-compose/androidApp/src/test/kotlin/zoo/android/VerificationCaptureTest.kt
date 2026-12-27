@@ -74,6 +74,23 @@ class VerificationCaptureTest {
         shadowOf(Looper.getMainLooper()).idle()
         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         root.draw(Canvas(bitmap))
+        // QR の生成は Default。最初の空の Canvas を撮らず、描画したコードを実際に読めた時点で撮影する。
+        if (entry.view.qrCode != null) {
+            val deadline = System.nanoTime() + 5_000_000_000L
+            val region = minOf(height, width * 5 / 4)
+            val pixels = IntArray(width * region)
+            while (true) {
+                bitmap.getPixels(pixels, 0, width, 0, 0, width, region)
+                val decoded = decodeQr(ByteArray(pixels.size) { pixels[it].toByte() }, width, region)
+                if (decoded != null) {
+                    kotlin.test.assertContentEquals(entry.view.qrCode, decoded)
+                    break
+                }
+                check(System.nanoTime() < deadline) { "QR が描画されていません" }
+                shadowOf(Looper.getMainLooper()).idleFor(16, java.util.concurrent.TimeUnit.MILLISECONDS)
+                root.draw(Canvas(bitmap))
+            }
+        }
         val directory = File(System.getProperty("zoo.uiScreenshotDir") ?: "build/reports/ui").apply { mkdirs() }
         val file = File(directory, "e2ee-verify-$name-${if (dark) "dark" else "light"}.png")
         file.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
