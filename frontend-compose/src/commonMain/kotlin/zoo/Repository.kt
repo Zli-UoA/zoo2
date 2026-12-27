@@ -662,7 +662,6 @@ class SyncedTable(
     private var refetchTargets = emptyList<Requested>()
     private var streamReady = CompletableDeferred<ShapeStream>()
     private var acceptNow: () -> Unit = {}
-    private var saveMainCache: () -> Unit = {}
     private data class EmptyReplyPage(
         val snapshot: SnapshotMetadata? = null,
         val inserts: Map<String, JsonElement> = emptyMap(),
@@ -850,7 +849,9 @@ class SyncedTable(
                 if (access != null) {
                     val channel = params.getValue("channel_id")
                     val root = serverRows.value.firstOrNull { it.text("id") == firstReplies }
-                    val raw = root?.let { encodeAcceptedReplies(listOf(it), firstReplies, PageState(loaded = true)) }
+                    val raw = root?.let {
+                        withContext(messageContext) { encodeAcceptedReplies(listOf(it), firstReplies, PageState(loaded = true)) }
+                    }
                     platform.confirmEmptyReplies(channel, firstReplies, raw, access) {
                         displayCacheGeneration(epoch) == access
                     }
@@ -1218,6 +1219,7 @@ class SyncedTable(
                 pendingTxids.clear()
             }
             val snapshots = Channel<CachedFeed>(Channel.CONFLATED)
+            var queuedMain: CachedFeed? = null
             val pendingDeletes = MutableStateFlow(emptySet<String>())
             // Keep the cached rows and their verified page coverage in the same write.
             val cacheWriter = launch {
@@ -1240,7 +1242,10 @@ class SyncedTable(
                                     .maxOrNull()
                                 Triple(retained, retained.encode(), latest)
                             }
-                            if (!platform.saveChannel(cacheKey, encoded, epoch, deleted)) continue
+                            if (!platform.saveChannel(cacheKey, encoded, epoch, deleted)) {
+                                if (queuedMain === queued) queuedMain = null
+                                continue
+                            }
                             pendingDeletes.update { it - deleted }
                             if (queued.rows === serverRows.value && queued.page == pages.value[PageScope.Main]) {
                                 navigationCache.value = snapshot.takeIf { encoded.length <= 2 * 1024 * 1024 }
@@ -1250,14 +1255,21 @@ class SyncedTable(
                     } catch (e: CancellationException) {
                         throw e
                     } catch (_: Exception) {
+                        if (queuedMain === queued) queuedMain = null
                         persistenceError.value = true
                     }
                 }
             }
-            saveMainCache = {
-                if (persist) pages.value[PageScope.Main]?.takeIf { it.loaded }?.let { page ->
-                    snapshots.trySend(CachedFeed(serverRows.value, page))
-                }
+            fun saveMainCache() {
+                val page = pages.value[PageScope.Main]?.takeIf { persist && it.loaded } ?: return
+                // 直後に届く up-to-date は、同じ行・同じ範囲の保存を繰り返さない。
+                // 範囲外の削除は、表示する行に変化がなくても保存窓から取り除く。
+                val previous = queuedMain
+                if (previous?.rows === serverRows.value && previous.page === page && pendingDeletes.value.isEmpty()) return
+                navigationCache.value = null
+                val next = CachedFeed(serverRows.value, page)
+                queuedMain = next
+                snapshots.trySend(next)
             }
             val repliesToSave = MutableStateFlow(emptySet<String>())
             val replyWrites = Channel<Unit>(Channel.CONFLATED)
@@ -1299,16 +1311,16 @@ class SyncedTable(
                 }
             }
             fun acceptSnapshot(rows: List<Row>) {
+                val before = serverRows.value
+                serverRows.value = rows
                 if (onDemand) {
                     cachedPage.value = null
-                    if (serverRows.value != rows) mainDisplayRevision.update { it + 1 }
+                    if (before !== serverRows.value) mainDisplayRevision.update { it + 1 }
                 }
-                serverRows.value = rows
                 listSnapshot?.value = rows
                 error.value = null
                 loading.value = false
                 if (onDemand) {
-                    navigationCache.value = null
                     publishMessages()
                     saveMainCache()
                 } else {
@@ -1567,7 +1579,6 @@ class SyncedTable(
                 ready.completeExceptionally(IllegalStateException("Shape stream closed"))
                 firstPage?.cancel()
                 acceptNow = {}
-                saveMainCache = {}
                 saveRepliesCache = {}
                 cacheWriter.cancel()
                 refetchWatcher.cancel()
