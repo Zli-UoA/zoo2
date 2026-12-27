@@ -97,6 +97,7 @@ class PhoneController(
     private val requestMicrophone: suspend () -> Unit = prepare,
 ) {
     private val lifetime = SupervisorJob(parent.coroutineContext[Job])
+    val isOpen: Boolean get() = lifetime.isActive
     private val scope = CoroutineScope(parent.coroutineContext + lifetime)
     var call by mutableStateOf<PhoneCall?>(null); private set
     var remoteAudioLevel by mutableFloatStateOf(0f); private set
@@ -148,6 +149,7 @@ class PhoneController(
     /** 最後に heartbeat が成功してからの秒数。通信状況を開いている間は 1 秒ごとに進める。 */
     var heartbeatAgeSeconds by mutableStateOf<Long?>(null); private set
     private var diagnosticsWatched = false
+    private val diagnosticsOwners = mutableSetOf<Any>()
     private var diagnosticsClock: Job? = null
     var outgoingInvites by mutableStateOf<List<Row>>(emptyList()); private set
     var inviteBusy by mutableStateOf(false); private set
@@ -914,7 +916,9 @@ class PhoneController(
         sendCallState(channel, session, epoch)
     }
     /** 通信状況のシートを開いたら true、閉じたら false。開いている間だけ、音声エンジンが 2 秒ごとに統計を送る。 */
-    fun watchDiagnostics(on: Boolean) {
+    fun watchDiagnostics(enabled: Boolean, owner: Any = this) {
+        if (enabled && lifetime.isActive) diagnosticsOwners += owner else diagnosticsOwners -= owner
+        val on = diagnosticsOwners.isNotEmpty()
         if (diagnosticsWatched == on) return
         diagnosticsWatched = on
         diagnosticsClock?.cancel(); diagnosticsClock = null
@@ -979,6 +983,10 @@ class PhoneController(
     }
     private fun finishCall() {
         val previous = call
+        diagnosticsOwners.clear()
+        diagnosticsWatched = false
+        diagnosticsClock?.cancel()
+        diagnosticsClock = null
         // つながる前に抜けた。失敗を先に送っていれば何もしない。
         connectTimer.abandon()?.let(::sendCallConnect)
         peerCandidates.clear()
