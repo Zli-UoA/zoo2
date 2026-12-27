@@ -336,11 +336,10 @@ class ChannelUnreadOnlyTest {
             ui.onNodeWithContentDescription(label).assertIsDisplayed()
                 .assertTouchWidthIsEqualTo(48.dp).assertTouchHeightIsEqualTo(48.dp).fetchSemanticsNode().boundsInRoot
         }
-        // 左右の余白と操作を除いた幅を3等分する。
-        val inset = with(ui.density) { 12.dp.toPx() }
-        assertEquals(list.left + inset, targets.first().left, 1f)
-        assertEquals(list.right - inset, actions.last().right, 1f)
-        assertEquals(actions.first().left, targets.last().right, 1f)
+        // ホームと同じく先頭からタブを並べ、右端の操作を独立させる。
+        assertEquals(list.left, targets.first().left, 1f)
+        assertEquals(list.right - with(ui.density) { 4.dp.toPx() }, actions.last().right, 1f)
+        assertEquals(actions.first().left, targets.last().right, 2f)
         val width = (actions.first().left - targets.first().left) / 3
         targets.forEach { assertEquals(width, it.width, 1f) }
         targets.zipWithNext().forEach { (left, right) -> assertEquals(left.right, right.left, 0f) }
