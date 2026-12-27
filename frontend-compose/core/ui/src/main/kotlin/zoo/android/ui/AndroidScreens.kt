@@ -1279,7 +1279,8 @@ private fun ChatPanes(
                     if (it != TopPage.Channels || page !is AndroidScreen.Channels) railNavigation++
                     dispatch(AndroidUiAction.Navigate(it))
                 }, language,
-                    section = TopPage.Channels, allowRail = allowRail, headerKey = page.routeKey()) { colors ->
+                    section = TopPage.Channels, allowRail = allowRail, headerKey = page.routeKey(),
+                    hasBottomBar = page is AndroidScreen.Channels) { colors ->
                     // レールのアニメーション中の実測値でペイン構成を切り替えると、ばねの揺れで一覧が出入りする。
                     val paneWidth = width - LocalNavigationRailTargetWidth.current
                     val split = rail && sidebar != null && width >= AndroidLayout.listDetailMinWindowWidth &&

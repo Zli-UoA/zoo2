@@ -147,7 +147,7 @@ internal fun AppNavigationRail(
             }
         }
         // 標準レールの上端の余白を開閉列に使う。下だけをスクロールし、両状態で開閉操作を残す。
-        Box(Modifier.testTag("navigation-rail")) {
+        Box(Modifier.bottomSurface(colors.quietSurface).testTag("navigation-rail")) {
             WideNavigationRail(
                 modifier = Modifier.widthIn(max = expandedWidth),
                 state = state,
