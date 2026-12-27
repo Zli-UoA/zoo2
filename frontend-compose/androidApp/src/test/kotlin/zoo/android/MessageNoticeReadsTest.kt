@@ -6,7 +6,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.activity.compose.setContent
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.assertIsDisplayed
 import org.robolectric.Robolectric
@@ -56,6 +61,13 @@ class MessageNoticeReadsTest {
         advance(800)
         assertTrue(viewed.isEmpty())
         ui.runOnIdle { foreground = true }
+        advance(100)
+        // 会話に戻ってもメニューで隠れたままなら、通知の既読待ちを再開しない。
+        ui.onNodeWithText("Team").performClick()
+        advance(800)
+        ui.onNodeWithTag("channel-quick-panel").assertIsDisplayed()
+        assertTrue(viewed.isEmpty())
+        ui.onNode(hasText("Team") and hasAnyAncestor(hasTestTag("channel-quick-panel"))).performClick()
         advance(800)
         assertEquals(listOf("mention"), viewed)
         ui.runOnIdle { ids = mapOf("root" to setOf("reaction"), "child" to setOf("reply")) }

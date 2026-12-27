@@ -1562,7 +1562,10 @@ fun ColumnScope.ConversationPage(
     val active = LocalPageActive.current
     val interactive = LocalPageInteractive.current
     val menu = remember(screen.id, screen.visitId, interactive) { MutableTransitionState(false) }
-    val expanded = menu.targetState || menu.currentState || !menu.isIdle
+    // 開閉中も既読の報告を止める。メニューの状態は報告先がある本文だけで読む。
+    val menuVisible by remember(menu) {
+        derivedStateOf { menu.targetState || menu.currentState || !menu.isIdle }
+    }
     CollapsingHeader(
         header = {
             ConversationChannelHeader(screen, colors, dispatch, back, menu,
@@ -1604,8 +1607,8 @@ fun ColumnScope.ConversationPage(
             historicalWindow = screen.historicalWindow,
             hideComposer = screen.hideComposer,
             onUnreadPositioned = screen.onUnreadPositioned,
-            noticeReads = screen.noticeReads.takeIf { foreground && !expanded },
-            onReadThrough = screen.onReadThrough.takeIf { foreground && !expanded && !screen.unreadHistoryIncomplete },
+            noticeReads = screen.noticeReads?.takeIf { foreground && !menuVisible },
+            onReadThrough = screen.onReadThrough?.takeIf { foreground && !screen.unreadHistoryIncomplete && !menuVisible },
             headerMeasured = headerHeight > 0.dp,
             topContentPadding = if (hasStatusAboveHistory) 0.dp else headerHeight,
             headerOverlayHeight = if (hasStatusAboveHistory) 0.dp else visibleHeaderHeight,
