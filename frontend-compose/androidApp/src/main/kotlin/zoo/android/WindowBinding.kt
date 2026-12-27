@@ -97,19 +97,22 @@ internal class WindowAction(
 @Composable
 internal fun rememberWindow(
     session: Session, state: ConnectedScreenState, env: Environment, route: String,
-    denied: Boolean, call: String?, searchVisible: Boolean,
+    denied: Boolean, call: String?, searchVisible: Boolean, contentVisible: Boolean,
 ): WindowBinding {
     val navigation = state.navigation
     val target = Destination(navigation.visitId, route, state.overlay, navigation.channelId, navigation.thread,
         state.feedScreenRevision, call)
-    val window = Window(target, env.visible, env.online, denied,
+    val window = Window(target, env.visible, env.online, denied, contentVisible = contentVisible,
         peopleQuery = if (state.overlay == "people") state.query else "",
         searchQuery = if (searchVisible && state.searchText.trim() != state.globalSearch.query) state.searchText else null)
     val store = rememberScreenStore<Window, WindowAction, WindowRead>(state, window, Window::subscriptions,
         { readWindow(session, state, it) }) { current, command ->
         // 画面切り替えのアニメーション中は、直前の画面から遅れて届く操作を受け付けない。
-        if (current.visible && current.target == command.target && navigation.visitId == command.target.visit &&
-            state.feedScreenRevision == command.target.feedRevision && navigation.thread == command.target.thread) {
+        val destination = command.target
+        if (current.visible && session.env.visible && navigation.visible && current.target == destination &&
+            navigation.visitId == destination.visit && navigation.thread == destination.thread &&
+            navigation.channelId == destination.channel && state.overlay == destination.overlay &&
+            state.feedScreenRevision == destination.feedRevision) {
             command.perform(command.action)
         }
     }

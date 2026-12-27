@@ -18,21 +18,25 @@ data class Window(
     val denied: Boolean,
     val peopleQuery: String = "",
     val searchQuery: String? = null,
+    val contentVisible: Boolean = visible,
 ) {
     fun subscriptions(): Set<WindowRead> = buildSet {
         add(WindowRead.SavedPins)
         add(WindowRead.PostSettings)
         if (!visible) return@buildSet
-        if (target.route == "/notifications") add(WindowRead.Notifications(online))
+        if (contentVisible && target.overlay == null && target.route == "/notifications") {
+            add(WindowRead.Notifications(online))
+        }
         if (!online) return@buildSet
         add(WindowRead.Pins(target.route))
         if (!denied && target.channel != null && target.thread != null) {
             add(WindowRead.Thread(target.channel, target.thread))
         }
-        when (target.overlay) {
-            "people" -> add(WindowRead.People(peopleQuery))
+        if (!contentVisible) return@buildSet
+        if (target.overlay == "people") add(WindowRead.People(peopleQuery))
+        if (target.route == "/bubble" && (target.overlay == null || target.overlay == "bubble-participants")) {
+            add(WindowRead.Bubble)
         }
-        if (target.route == "/bubble") add(WindowRead.Bubble)
         if (target.overlay == null && searchQuery != null) add(WindowRead.Search(searchQuery))
     }
 }

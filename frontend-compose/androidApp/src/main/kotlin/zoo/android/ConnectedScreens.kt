@@ -618,7 +618,8 @@ internal fun ConnectedScreens(
     val searching = globalSearchRoute(env.path) != null
     val listsVisible = env.visible && !showFullCall && !zap.visible && state.documentPreview == null && state.mediaPreview == null
     val fullTextSearchVisible = listsVisible && searching && state.overlay == null && state.searchDirectory == null
-    val windowStore = rememberWindow(session, state, env, route, channelDenied, call?.id, fullTextSearchVisible)
+    val windowStore = rememberWindow(session, state, env, route, channelDenied, call?.id,
+        searchVisible = fullTextSearchVisible, contentVisible = listsVisible)
     // チャンネル一覧のスクロール位置はアカウント単位で持つ（SIP 設定などで AndroidScreens が外れても保つ）。
     // Activity を作り直したとき（フォントサイズの変更など）も、保存した位置から戻す。
     // SIP・暗号化・更新設定では AndroidScreens が構成から外れるため、検索位置もここで保持する。

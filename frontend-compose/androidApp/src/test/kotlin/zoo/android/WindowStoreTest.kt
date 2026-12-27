@@ -16,7 +16,7 @@ class WindowStoreTest {
     private val tab = Destination("visit", "/bubble", null, null, null, 0, null)
     private val shown = Window(tab, visible = true, online = true, denied = false)
 
-    @Test fun changingAnOverlayKeepsTheUnderlyingSubscriptionAndHidingStopsNetworkReads() = runTest {
+    @Test fun bubbleKeepsReadingForParticipantsOnlyAndHidingStopsAllNetworkReads() = runTest {
         val active = mutableSetOf<WindowRead>()
         val started = mutableListOf<WindowRead>()
         val sends = mutableListOf<String>()
@@ -28,12 +28,18 @@ class WindowStoreTest {
         }) { current, text -> if (current.visible) sends += text }
         store.display(shown)
         runCurrent()
+        store.display(shown.copy(target = tab.copy(overlay = "bubble-participants")))
+        runCurrent()
+        assertTrue(WindowRead.Bubble in active)
         val people = shown.copy(target = tab.copy(overlay = "people"), peopleQuery = "A")
         store.display(people)
         runCurrent()
         store.display(people.copy(peopleQuery = "AB"))
         runCurrent()
-        assertEquals(setOf(WindowRead.Bubble, WindowRead.Pins("/bubble"), WindowRead.People("AB")), active)
+        assertEquals(setOf(WindowRead.Pins("/bubble"), WindowRead.People("AB")), active)
+        store.display(shown.copy(contentVisible = false))
+        runCurrent()
+        assertEquals(setOf<WindowRead>(WindowRead.Pins("/bubble")), active)
         assertEquals(1, started.count { it == WindowRead.Bubble })
         store.dispatch("one")
         store.dispatch("two")
