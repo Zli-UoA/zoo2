@@ -163,10 +163,8 @@ internal object ChannelPanelDesign {
     val maxWidth = 480.dp
     val elevation = 8.dp
     val outline = 1.dp
-    val anchorGap = 4.dp
     val titleSize = 20.sp
     val summarySize = 14.sp
-    const val collapsedScale = 0.96f
     const val expansionMillis = 180
 }
 

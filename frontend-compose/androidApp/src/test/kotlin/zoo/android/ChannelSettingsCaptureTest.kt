@@ -54,7 +54,7 @@ class ChannelSettingsCaptureTest {
     @get:Rule val ui = createEmptyComposeRule()
 
     private val panel = hasTestTag("channel-quick-panel")
-    private fun header() = ui.onNode(hasText("試作展示室") and hasClickAction())
+    private fun header() = ui.onNode(hasText("試作展示室") and hasClickAction() and !hasAnyAncestor(panel))
     private fun panelAction(text: String) = ui.onNode(hasText(text) and hasAnyAncestor(panel))
 
     private fun assertPanelActionsAligned(stacked: Boolean) {
@@ -245,7 +245,7 @@ class ChannelSettingsCaptureTest {
         header().performTouchInput { click() }
         ui.onNode(panel).assertIsDisplayed()
         composer.assertIsFocused().assertTextContains("明日の準備")
-        header().performClick()
+        panelAction("試作展示室").performClick()
         ui.onNode(panel).assertDoesNotExist()
         composer.assertIsFocused().assertTextContains("明日の準備")
         header().performTouchInput { click() }
