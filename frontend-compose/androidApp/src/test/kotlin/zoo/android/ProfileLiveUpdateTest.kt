@@ -72,6 +72,7 @@ class ProfileLiveUpdateTest {
             """{"id":"$actor","display_name":"保存済みの名前","remote":true}""", generation)
         display.writeActivityPub(ActivityPubDisplay.profilePosts(actor),
             """{"actor":"$actor","posts":[{"id":"saved","content":"保存済みの投稿"}]}""", generation)
+        val profileWrites = java.util.concurrent.atomic.AtomicInteger()
         platform.online(false)
         val transport = object : Platform by platform {
             override suspend fun headers() = emptyMap<String, String>()
@@ -81,6 +82,7 @@ class ProfileLiveUpdateTest {
                 key: String, value: String, generation: Long, unavailable: Set<String>,
             ): Boolean {
                 display.writeActivityPub(key, value, generation, unavailable)
+                if (key == ActivityPubDisplay.profile(actor)) profileWrites.incrementAndGet()
                 return true
             }
         }
@@ -154,9 +156,13 @@ class ProfileLiveUpdateTest {
                 assertEquals(before + 1, accounts)
             }
 
+            // HTTP の開始と保存完了は別。実スレッドでの JSON 変換中に仮想時計を進めると、
+            // 応答の保存後に始まる30秒の集約期間そのものを計測できない。
             val resumed = accounts
+            val writesBeforeChange = profileWrites.get()
             changeEnvironment { state.homeInvalidated(HomeLive.Refresh.Change) }
             assertEquals(resumed + 1, accounts)
+            ui.waitUntil(5_000) { profileWrites.get() > writesBeforeChange }
             changeEnvironment { repeat(3) { state.homeInvalidated(HomeLive.Refresh.Change) } }
             ui.mainClock.advanceTimeBy(29_000)
             runCurrent()
