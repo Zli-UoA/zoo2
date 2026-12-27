@@ -375,6 +375,87 @@ class QuoteNavigationTest {
         }
     }
 
+    @Test fun directThreadRestoresThroughQuoteAndDirectEntryWithMemoryCacheDisabled() = runTest {
+        val id = "https://social.example/notes/original"
+        val original = obj("id" to id, "apub" to true, "remote" to true, "visibility" to "public", "content" to "Direct body")
+        val reply = obj("id" to "reply", "parent_id" to id, "content" to "Saved reply")
+        val source = obj("id" to "source", "visibility" to "public", "quote" to obj("uri" to id, "post" to original))
+        var slow = false
+        val refreshing = CompletableDeferred<Unit>()
+        val allowResponse = CompletableDeferred<Unit>()
+        HttpClient(MockEngine { request ->
+            if (request.url.encodedPath != "/api/home/${id.encodeURLParameter()}/thread") awaitCancellation()
+            if (slow) {
+                refreshing.complete(Unit)
+                allowResponse.await()
+            }
+            respond("[$original,$reply]", headers = headersOf(HttpHeaders.ContentType, "application/json"))
+        }).use { http ->
+            val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+            val config = zoo.Config("https://zoo.test", "/api/shapes", "me", false)
+            val platform = testAndroidPlatform(activity, http, config)
+            platform.saveNavigationCacheLimit(0)
+            val transport = object : Platform by platform {
+                override suspend fun headers() = emptyMap<String, String>()
+            }
+            val session = Session(Repository(config, transport, http, backgroundScope, synchronize = false),
+                backgroundScope, platform.env)
+            val phone = AndroidPhoneHost(activity, session, http) {}
+            fun screen() = ConnectedScreenState(session, platform, phone.controller,
+                startupHome = zoo.SavedHome("home", listOf(source)))
+            fun openQuote(state: ConnectedScreenState) {
+                val entry = state.entry(source, emptyMap())
+                state.dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.Quote),
+                    AndroidScreen.Home(listOf(entry)), null, emptyList(), null, null) {}
+            }
+            try {
+                screen().also { state ->
+                    try {
+                        openQuote(state)
+                        state.reloadActivePost()
+                        assertEquals(listOf("Direct body", "Saved reply"), state.postDetail.map { it.text("content") })
+                    } finally { state.close() }
+                }
+                DisplayDatabase.open(activity, ShareAccount(config.apiBaseUrl, config.userId)).close(erase = false)
+                val reopened = testAndroidPlatform(activity, http, config)
+                reopened.online(false)
+                val offlineTransport = object : Platform by reopened {
+                    override suspend fun headers() = emptyMap<String, String>()
+                }
+                val restoredSession = Session(Repository(config, offlineTransport, http, backgroundScope, synchronize = false),
+                    backgroundScope, reopened.env)
+                val restoredPhone = AndroidPhoneHost(activity, restoredSession, http) {}
+                val restored = ConnectedScreenState(restoredSession, reopened, restoredPhone.controller,
+                    startupHome = zoo.SavedHome("home", listOf(source)))
+                try {
+                    openQuote(restored)
+                    restored.restoreFeedDisplay()
+                    assertEquals(listOf("Direct body", "Saved reply"), restored.postDetailEntries(emptyMap()).map { it.body })
+                    restored.closePost()
+                    restored.dispatch(AndroidUiAction.OpenPost(id), AndroidScreen.Home(emptyList()),
+                        null, emptyList(), null, null) {}
+                    restored.restoreFeedDisplay()
+                    assertEquals(listOf("Direct body", "Saved reply"), restored.postDetailEntries(emptyMap()).map { it.body })
+                    slow = true
+                    reopened.online(true)
+                    val reload = backgroundScope.launch { restored.reloadActivePost(revalidate = true) }
+                    refreshing.await()
+                    assertEquals(listOf("Direct body", "Saved reply"), restored.postDetailEntries(emptyMap()).map { it.body })
+                    allowResponse.complete(Unit)
+                    reload.join()
+                } finally {
+                    restored.close()
+                    restoredPhone.close()
+                    restoredSession.close()
+                }
+            } finally {
+                phone.close()
+                session.close()
+                activity.finish()
+            }
+        }
+    }
+
     @Test
     fun quoteOnlyOriginalStaysOpenWhenTheSourceStillGrantsAccess() = runTest {
         val originalId = "https://social.example/notes/original"
@@ -432,6 +513,7 @@ class QuoteNavigationTest {
             assertFalse(preview.canQuoteRenote)
             assertNull(state.replyOptions(originalId))
             assertEquals(listOf("/api/home/${originalId.encodeURLParameter()}/thread", "/api/home/source"), requests)
+            assertTrue(platform.readActivityPubDisplay(zoo.ActivityPubDisplay.thread(originalId)).isEmpty())
 
             threadAvailable = true
             state.closePost()

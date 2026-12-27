@@ -1493,13 +1493,16 @@ internal class ConnectedScreenState(
             }
             "post" -> {
                 val id = openedPostId ?: return
-                if (platform.navigationCacheLimit > 0 && openedQuoteSourceId == null) {
-                    val saved = app.platform.readActivityPubDisplay(ActivityPubDisplay.thread(id)).array("posts").rows()
-                    if (revision != feedScreenRevision) return
-                    if (saved.any { it.postId() == id }) {
-                        val known = postDetail.firstOrNull { it.postId() == id }
-                        postDetail = if (known == null || postDetail.size > 1) postDetail.ifEmpty { saved }
-                        else mergeKnownPost(known, id, saved)
+                // The thread key represents a successful direct read, even
+                // when the current entry point is a quote.
+                val saved = app.platform.readActivityPubDisplay(ActivityPubDisplay.thread(id)).array("posts").rows()
+                if (revision != feedScreenRevision) return
+                if (saved.any { it.postId() == id }) {
+                    val known = postDetail.firstOrNull { it.postId() == id }
+                    postDetail = when {
+                        openedQuoteSourceId != null -> saved
+                        known == null || postDetail.size > 1 -> postDetail.ifEmpty { saved }
+                        else -> mergeKnownPost(known, id, saved)
                     }
                 }
             }
@@ -1571,16 +1574,13 @@ internal class ConnectedScreenState(
                 postDetail = detail
                 app.cacheHomeDetail("post:$id", detail)
                 postDetailRevision = revision
-                if (platform.navigationCacheLimit > 0) {
-                    val rows = ActivityPubDisplay.rows(detail, 1_000)
-                    val snapshot = obj("posts" to rows)
-                    // Detail page membership can change without a post being deleted.
-                    // Replace this thread; a missing reply alone is not proof of a 404.
-                    if (rows.rows().any { it.postId() == id }) {
-                        app.platform.saveActivityPubDisplay(ActivityPubDisplay.thread(id), snapshot, diskGeneration)
-                    } else {
-                        app.platform.revokeActivityPubDisplay(setOf(ActivityPubDisplay.thread(id)), diskGeneration)
-                    }
+                val rows = ActivityPubDisplay.rows(detail, 1_000)
+                // Detail page membership can change without a post being deleted.
+                // A missing reply alone is not proof of a 404.
+                if (rows.rows().any { it.postId() == id }) {
+                    app.platform.saveActivityPubDisplay(ActivityPubDisplay.thread(id), obj("posts" to rows), diskGeneration)
+                } else {
+                    app.platform.revokeActivityPubDisplay(setOf(ActivityPubDisplay.thread(id)), diskGeneration)
                 }
             }
         }
