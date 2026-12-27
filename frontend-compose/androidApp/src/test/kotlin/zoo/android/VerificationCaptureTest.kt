@@ -2,7 +2,6 @@ package zoo.android
 
 import android.graphics.Bitmap
 import android.graphics.Canvas
-import android.os.Looper
 import android.view.View
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -11,14 +10,15 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import java.io.File
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
-import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import zoo.android.ui.AndroidColors
@@ -35,6 +35,8 @@ import zoo.crypto.ffi.VerificationMethod
 @Config(sdk = [35], qualifiers = "w360dp-h1100dp-xxhdpi", manifest = Config.NONE)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class VerificationCaptureTest {
+    @get:Rule val ui = createEmptyComposeRule()
+
     /** アプリと同じ Web の日本語の文言（`frontend/src/lib/i18n/locales/ja.json`）。 */
     private val labels: Map<String, String> = run {
         fun flatten(prefix: String, value: kotlinx.serialization.json.JsonElement): List<Pair<String, String>> = when (value) {
@@ -59,37 +61,42 @@ class VerificationCaptureTest {
         val controller = Robolectric.buildActivity(ComponentActivity::class.java)
         controller.get().setTheme(android.R.style.Theme_Material_Light_NoActionBar)
         val activity = controller.setup().get()
+        try {
+            capture(activity, name, dark, entry)
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
+    private fun capture(activity: ComponentActivity, name: String, dark: Boolean, entry: SasEntry) {
         val colors = AndroidColors(dark)
         activity.setContent {
             Column(Modifier.fillMaxSize().background(colors.quietSurface)) {
                 VerificationContent(entry, "Bob", colors, t, null, rememberCoroutineScope())
             }
         }
-        shadowOf(Looper.getMainLooper()).idle()
+        ui.waitForIdle()
         val root = activity.window.decorView
         val width = activity.resources.displayMetrics.widthPixels
         val height = activity.resources.displayMetrics.heightPixels
         root.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY))
         root.layout(0, 0, width, height)
-        shadowOf(Looper.getMainLooper()).idle()
+        ui.waitForIdle()
         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         root.draw(Canvas(bitmap))
         // QR の生成は Default。最初の空の Canvas を撮らず、描画したコードを実際に読めた時点で撮影する。
         if (entry.view.qrCode != null) {
-            val deadline = System.nanoTime() + 5_000_000_000L
             val region = minOf(height, width * 5 / 4)
             val pixels = IntArray(width * region)
-            while (true) {
-                bitmap.getPixels(pixels, 0, width, 0, 0, width, region)
-                val decoded = decodeQr(ByteArray(pixels.size) { pixels[it].toByte() }, width, region)
-                if (decoded != null) {
-                    kotlin.test.assertContentEquals(entry.view.qrCode, decoded)
-                    break
-                }
-                check(System.nanoTime() < deadline) { "QR が描画されていません" }
-                shadowOf(Looper.getMainLooper()).idleFor(16, java.util.concurrent.TimeUnit.MILLISECONDS)
+            var decoded: ByteArray? = null
+            ui.waitUntil(5_000) {
+                ui.waitForIdle()
                 root.draw(Canvas(bitmap))
+                bitmap.getPixels(pixels, 0, width, 0, 0, width, region)
+                decoded = decodeQr(ByteArray(pixels.size) { pixels[it].toByte() }, width, region)
+                decoded != null
             }
+            kotlin.test.assertContentEquals(entry.view.qrCode, decoded)
         }
         val directory = File(System.getProperty("zoo.uiScreenshotDir") ?: "build/reports/ui").apply { mkdirs() }
         val file = File(directory, "e2ee-verify-$name-${if (dark) "dark" else "light"}.png")
