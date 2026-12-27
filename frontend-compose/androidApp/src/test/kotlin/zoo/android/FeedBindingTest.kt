@@ -44,14 +44,18 @@ class FeedBindingTest {
         val parent = obj("id" to "parent", "content" to "original", "user_id" to "other", "visibility" to "public")
         val source = obj("id" to "reply", "user_id" to "me", "visibility" to "public", "content" to "mine",
             "parent_id" to "parent", "parent" to parent)
-        val state = ConnectedScreenState(session, platform, phone.controller, startupHome = SavedHome("home", listOf(source)))
+        val saved = SavedHome("home", listOf(source))
+        val state = ConnectedScreenState(session, platform, phone.controller, startupHome = saved)
         session.cacheHomeDetail("post:parent", listOf(obj("post" to parent, "display" to obj("reposted" to true))))
         lateinit var send: (AndroidUiAction) -> Unit
         var shown: AndroidScreen? = null
         try {
             controller.get().setContent {
+                val startup = rememberHomeStartup(state, session, platform, saved, null,
+                    homeOpen = state.overlay == null, uncovered = true,
+                    visible = platform.env.visible, online = platform.env.online, previewService = "")
                 val feed = rememberFeedBinding(session, state, platform, platform.env, "/home", emptyMap(), TopPage.Home,
-                    null, { FeedOptions() }, HomeStartup({}, null), active = true, covered = false, openZap = {})
+                    null, { FeedOptions() }, startup, active = true, covered = false, openZap = {})
                 val screen = checkNotNull(feed.screen)
                 val dispatch = feed.dispatcher { action ->
                     state.dispatch(action, screen, null, emptyList(), null, null) {}

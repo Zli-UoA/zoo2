@@ -5,6 +5,7 @@ import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.*
 import io.ktor.http.HttpMethod
 import io.ktor.http.encodedPath
+import java.time.ZoneOffset
 import kotlin.test.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.test.*
@@ -170,6 +171,52 @@ class FeedLifecycleTest {
             delayed.complete(Unit)
             store.close()
         }
+    }
+
+    @Test fun confirmedSendCapturesTheDraftBeforeItsFirstSuspensionAndOnlyClearsThatRevision() = runTest {
+        val submitted = CompletableDeferred<Unit>()
+        val done = CompletableDeferred<Unit>()
+        withSession({ awaitCancellation() }) { app ->
+            val reply = ReplyDraft()
+            reply.value = "accepted"
+            var sent: String? = null
+            app.acceptFeedSend request@ {
+                if (reply.value.isEmpty()) return@request
+                val version = reply.revision
+                sent = reply.value
+                submitted.await()
+                if (version == reply.revision) reply.value = ""
+                done.complete(Unit)
+            }
+            assertEquals("accepted", sent)
+            reply.value = "next"
+            submitted.complete(Unit)
+            done.await()
+            assertEquals("next", reply.value)
+        }
+    }
+
+    @Test fun unchangedPostsKeepTheirRowsButQuotePermissionsAndPendingCountFollowTheCurrentInput() = runTest {
+        val appearance = FeedAppearance("https://feed.test", "me", "ja", ZoneOffset.UTC,
+            { it }, emptyMap(), emptyMap(), emptyMap())
+        val parent = obj("id" to "parent", "user_id" to "me", "content" to "p", "visibility" to "public")
+        val own = obj("id" to "p", "content" to "text", "user_id" to "me", "visibility" to "public",
+            "parent" to parent, "parent_id" to "parent")
+        val first = listOf(own)
+        val next = listOf(obj("id" to "new", "visibility" to "public")) + first
+        fun input(posts: List<Row>, readOnly: Boolean = false) = FeedRowsInput(
+            posts, appearance, FeedOptions(readOnly = readOnly), posts, emptyList(), emptyList(),
+            emptyMap(), if (readOnly) "p" else null, false, next)
+        val previous = input(first).prepare(null)
+        assertEquals(1, previous.newNoteCount)
+        val current = input(next).prepare(previous)
+        assertEquals(0, current.newNoteCount)
+        assertSame(previous.entries.single(), current.entries.last())
+        val quote = input(first, readOnly = true).prepare(null)
+        val root = assertNotNull(quote.root)
+        assertFalse(root.editable)
+        assertFalse(root.canReact)
+        assertTrue(assertNotNull(root.replyTo?.post).readOnlyPost)
     }
 
     @Test fun replyDraftRetainsItsIdentityAcrossBackAndDistinguishesRetypedText() {
