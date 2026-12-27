@@ -751,16 +751,27 @@ internal fun ConnectedScreens(
     val threadFocus = focusMessage.takeIf {
         currentThread != null && (focusParent == currentThread || positionSlot is ConversationSlot.Focus)
     }
+    var lastCachedViewport by remember(messageTable, navigation.visitId, channelId, positionSlot, generation) {
+        mutableStateOf<ConversationViewport?>(null)
+    }
     val initialViewport = when (positionSlot) {
         is ConversationSlot.Focus -> null
         is ConversationSlot.Unread -> unreadRestore?.saved?.viewport
-        else -> baseRestore?.saved?.viewport.takeIf {
-            if (currentThread == null) focusRequest == null else threadFocus == null
+        else -> {
+            val saved = baseRestore?.saved?.viewport.takeIf {
+                if (currentThread == null) focusRequest == null else threadFocus == null
+            }
+            val synchronizedRows = displayedRows.takeIf { resumedHistory != null && viewingHistory === resumedHistory }
+            restoreCachedViewport(saved, lastCachedViewport, synchronizedRows)
         }
     }
-    val rememberViewport = persistConversationViewport(platform, messageTable, channelId, positionSlot,
+    val saveViewport = persistConversationViewport(platform, messageTable, channelId, positionSlot,
         initialViewport, viewingHistory, resumedHistory, liveHistory, basePage, generation,
         baseRestore, showSavedBase, historyFromDisk, viewingUnreadWindow, env.visible)
+    val rememberViewport: (ConversationViewport) -> Unit = { position ->
+        if (showSavedBase) lastCachedViewport = position
+        saveViewport(position)
+    }
     val awaitingViewport = messageTable != null && env.visible && (baseRestore == null ||
         (focusSlot != null && focusRestore == null) ||
         (savedFocus?.scope as? PageScope.Replies)?.rootId?.let { it != currentThread } == true)

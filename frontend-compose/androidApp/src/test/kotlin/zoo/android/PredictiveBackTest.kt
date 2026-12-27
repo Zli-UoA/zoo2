@@ -681,6 +681,32 @@ class PredictiveBackTest {
         assertEquals(top, resultTop())
     }
 
+    @Test fun synchronizedHistoryKeepsThePositionReadInTheCachedList() {
+        val entries = (1..40).map { TimelineItem("e$it", "Alice", "message $it", "12:00") }
+        val rows = entries.map { zoo.obj("id" to it.id) }
+        val saved = zoo.ConversationViewport("e15", 0, false)
+        var synchronized by mutableStateOf(false)
+        var cachedPosition: zoo.ConversationViewport? = null
+        var restoredPosition: zoo.ConversationViewport? = null
+        activity.setContent {
+            val initial = restoreCachedViewport(saved, cachedPosition, rows.takeIf { synchronized })
+            val screen = AndroidScreen.Conversation("team", "Team", "", entries, InputState(),
+                historicalWindow = synchronized, hideComposer = false, initialViewport = initial,
+                onViewport = { if (synchronized) restoredPosition = it else cachedPosition = it })
+            AndroidScreens(screen, dark = false, foreground = true, dispatch = {}) { _, _ -> }
+        }
+        ui.onNodeWithText("message 15").assertIsDisplayed()
+        ui.onNodeWithTag("conversation-timeline").performScrollToNode(hasText("message 31"))
+        val position = ui.runOnIdle {
+            assertNotNull(cachedPosition).also { assertNotEquals(saved.messageId, it.messageId) }
+        }
+        ui.runOnIdle { synchronized = true }
+        ui.runOnIdle {
+            assertEquals(position.copy(followTail = false), restoredPosition)
+        }
+        assertEquals(saved, restoreCachedViewport(saved, position, rows.take(20)))
+    }
+
     @Test fun sendingFromTheSavedFallbackShowsTheConfirmedMessageInLiveHistory() {
         var showSavedBase by mutableStateOf(true)
         var sent by mutableStateOf<String?>(null)

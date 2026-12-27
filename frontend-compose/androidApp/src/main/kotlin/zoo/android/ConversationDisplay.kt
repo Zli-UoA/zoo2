@@ -119,6 +119,14 @@ internal fun displayedConversationSlot(
     else -> base
 }
 
+internal fun restoreCachedViewport(
+    saved: ConversationViewport?, recent: ConversationViewport?, synchronizedRows: List<Row>?,
+): ConversationViewport? = recent?.takeIf { position ->
+    position.messageId != null && synchronizedRows?.any {
+        it.text("id") == position.messageId && !it.present("deleted_at")
+    } == true
+}?.copy(followTail = false) ?: saved
+
 @Composable
 internal fun persistConversationViewport(
     platform: AndroidPlatform, messageTable: SyncedTable?, channelId: String?, positionSlot: ConversationSlot,
