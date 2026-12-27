@@ -178,7 +178,9 @@ internal class AccountReadStore private constructor(
         suspend fun refresh(api: ZooApi, transient: MutableState<D?>? = null): ReadResult<D>? =
             refresh(api) { transient?.value = it }
 
-        suspend fun refresh(api: ZooApi, publish: (D?) -> Unit): ReadResult<D>? {
+        suspend fun refresh(
+            api: ZooApi, displayDispatcher: CoroutineDispatcher = Dispatchers.Default, publish: (D?) -> Unit,
+        ): ReadResult<D>? {
             require(api.config.apiBaseUrl == account.server && api.config.userId == account.userId)
             val context = currentCoroutineContext()
             val request = synchronized(this@AccountReadStore) {
@@ -186,7 +188,7 @@ internal class AccountReadStore private constructor(
                 flight ?: run {
                     val requestedRevision = revision
                     CoroutineScope(context + lifetime).async(start = CoroutineStart.LAZY) {
-                        fetch(api, requestedRevision)
+                        fetch(api, requestedRevision, displayDispatcher)
                     }.also { flight = it }
                 }
             }
@@ -203,10 +205,13 @@ internal class AccountReadStore private constructor(
             }
         }
 
-        private suspend fun fetch(api: ZooApi, requestedRevision: Long): ReadResult<D>? {
+        private suspend fun fetch(
+            api: ZooApi, requestedRevision: Long, displayDispatcher: CoroutineDispatcher,
+        ): ReadResult<D>? {
             var reusable = resource.policy == CachePolicy.Default
             val display = try {
-                codec.decode(api.request(path, onNoStore = { reusable = false }))
+                val result = api.request(path, onNoStore = { reusable = false })
+                withContext(displayDispatcher) { codec.decode(result) }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
