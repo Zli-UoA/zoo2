@@ -2189,6 +2189,10 @@
     "description": "このアカウントの画像を端末に保存します。上限を下げると、最近使っていない画像から削除します。オフにすると保存済みの画像を削除します。"
   },
   "androidTabs": {
+    "railExpand": "ナビゲーションを開く",
+    "railCollapse": "ナビゲーションを閉じる",
+    "railExpanded": "展開済み",
+    "railCollapsed": "折りたたみ済み",
     "reorder": "{{title}} の並べ替え",
     "reorderHint": "ハンドルを上下にドラッグして並べ替えます。",
     "title": "下部ナビゲーション",

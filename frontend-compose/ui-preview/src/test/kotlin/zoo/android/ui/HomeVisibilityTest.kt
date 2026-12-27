@@ -353,7 +353,7 @@ class HomeVisibilityTest {
         if (!rail) check(rowLayouts.single().lineCount > 1)
         check(rowLayouts.single().let { it.getLineEnd(it.lineCount - 1) == longLabel.length })
         val bounds = listOf("$longLabel の並べ替え", longLabel).map {
-            ui.onNodeWithContentDescription(it).assertIsDisplayed()
+            ui.onNode(hasContentDescription(it) and !hasAnyAncestor(hasTestTag("navigation-rail"))).assertIsDisplayed()
                 .assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp).fetchSemanticsNode().boundsInRoot
         }
         val labelBounds = label.fetchSemanticsNode().boundsInRoot

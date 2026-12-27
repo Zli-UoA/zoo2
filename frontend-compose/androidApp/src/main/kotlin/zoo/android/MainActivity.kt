@@ -34,6 +34,7 @@ import zoo.android.ui.LocalAndroidTranslation
 import zoo.android.ui.LocalEmbedPolicy
 import zoo.android.ui.rememberEmbedPolicy
 import zoo.android.ui.LocalNavigationTabs
+import zoo.android.ui.LocalNavigationRailPreference
 import zoo.android.ui.LocalUnreadNotificationCount
 import zoo.android.ui.ComposerFormatToolbarState
 import zoo.android.ui.LocalComposerFormatToolbar
@@ -602,8 +603,10 @@ class MainActivity : ConversationHostActivity() {
             }
         }
         val startupTabs = remember(current) { preferences.navigationTabs() }
+        val railPreference = rememberSaveable { mutableStateOf<Boolean?>(null) }
         CompositionLocalProvider(
             LocalNavigationTabs provides (current?.platform?.tabs ?: startupTabs),
+            LocalNavigationRailPreference provides railPreference,
             LocalEmbedPolicy provides rememberEmbedPolicy(current?.session?.previews?.embedPolicy, startupAccount?.server),
         ) {
         if (current == null) {

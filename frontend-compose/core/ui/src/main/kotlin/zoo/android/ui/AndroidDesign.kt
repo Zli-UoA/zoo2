@@ -14,17 +14,21 @@ object AndroidLayout {
     /** レールを含めた表示幅。 */
     val listDetailMinWindowWidth = 840.dp
     val listPaneWidth = 320.dp
+    internal val detailPaneMinWidth = 296.dp
 }
 
 internal object NavigationRailDesign {
-    // Material 3 1.4.0 の折りたたみ幅と展開時の最小幅。
+    // Material 3 1.4.0 のレール寸法と横並びの項目の余白。
     val collapsedWidth = 96.dp
-    val expandedWidth = 220.dp
+    val expandedMinWidth = 220.dp
+    val expandedMaxWidth = 360.dp
+    val itemChromeWidth = AndroidControlSize.icon + 80.dp
+    const val maxWindowFraction = 0.4f
     val collapsedItemHeight = 64.dp
     val collapsedItemGap = 4.dp
     val logoSize = 32.dp
-    val logoInset = 32.dp
-    val logoGap = 40.dp
+    val headerInset = 24.dp
+    val headerGap = 12.dp
 }
 
 internal object PageHeaderDesign {

@@ -2189,6 +2189,10 @@
     "description": "將呢個帳戶嘅圖片儲存喺部裝置。調低上限會先刪除最耐冇用嘅圖片。關閉會清除已儲存嘅圖片。"
   },
   "androidTabs": {
+    "railExpand": "展開導覽",
+    "railCollapse": "收埋導覽",
+    "railExpanded": "已展開",
+    "railCollapsed": "已收埋",
     "reorder": "重新排列{{title}}",
     "reorderHint": "上下拖曳手柄以重新排列分頁。",
     "title": "底部導覽",

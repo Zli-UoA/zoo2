@@ -17,6 +17,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
@@ -26,6 +27,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
@@ -205,7 +207,17 @@ fun AndroidShell(
             BoxWithConstraints(Modifier.fillMaxSize()) {
                 // 幅の広い画面では子画面にも左レールを出し、親のトップを選択中にする。
                 val rail = allowRail && maxWidth >= AndroidLayout.railMinWidth
-                val expandedRail = maxWidth >= AndroidLayout.expandedRailMinWidth
+                val preference = LocalNavigationRailPreference.current ?: rememberSaveable { mutableStateOf<Boolean?>(null) }
+                val expandedRail = preference.value ?: (maxWidth >= AndroidLayout.expandedRailMinWidth)
+                val safeInsets = WindowInsets.safeDrawing.asPaddingValues()
+                val direction = LocalLayoutDirection.current
+                val availableWidth = maxWidth - safeInsets.calculateLeftPadding(direction) - safeInsets.calculateRightPadding(direction)
+                val expandedRailWidth = if (rail) navigationRailExpandedWidth(availableWidth) else 0.dp
+                val targetRailWidth = when {
+                    !rail -> 0.dp
+                    expandedRail -> expandedRailWidth
+                    else -> NavigationRailDesign.collapsedWidth
+                }
                 Column(Modifier.fillMaxSize()
                     .then(if (background != null) Modifier.background(background) else Modifier.background(surface))
                 ) {
@@ -217,9 +229,11 @@ fun AndroidShell(
                         .consumeWindowInsets(WindowInsets.safeDrawing.only(WindowInsetsSides.Top))
                         .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
                     ) {
-                        if (rail) AppNavigationRail(section, expandedRail, colors, onSelect)
+                        if (rail) AppNavigationRail(section, expandedRail, expandedRailWidth, colors,
+                            onExpandedChange = { preference.value = it }, onSelect = onSelect)
                         Column(Modifier.weight(1f).fillMaxHeight()) {
                             CompositionLocalProvider(
+                                LocalNavigationRailTargetWidth provides targetRailWidth,
                                 LocalHeaderVisibility provides reportHeader,
                                 // Material の波紋は LocalContentColor を基準にする。独自の背景にもテーマの前景色を渡す。
                                 LocalContentColor provides colors.foreground,

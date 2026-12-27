@@ -152,7 +152,7 @@ class AndroidSamplesTest {
     fun shortNavigationRailScrollsToTheLastDestination() {
         var selected by mutableStateOf(TopPage.Home)
         ui.setContent { AndroidShell(selected, false, { selected = it }) {} }
-        val settings = ui.onNode(hasText("設定") and hasAnyAncestor(hasTestTag("navigation-rail")))
+        val settings = ui.onNode(hasContentDescription("設定") and hasAnyAncestor(hasTestTag("navigation-rail")))
         settings.performScrollTo().assertIsDisplayed().performClick().assertIsSelected()
     }
 
@@ -191,15 +191,12 @@ class AndroidSamplesTest {
             ui.runOnIdle { dark = night }
             for ((unread, text) in listOf(3 to "3", 99 to "99", 100 to "99+", 0 to "")) {
                 ui.runOnIdle { count = unread }
-                val tab = if (layout == "rail") ui.onNodeWithText("通知") else ui.onNodeWithContentDescription("通知")
-                tab.assertHasClickAction()
-                val name = if (layout == "rail") emptyList() else listOf("通知")
+                val tab = ui.onNodeWithContentDescription("通知").assertHasClickAction()
                 if (unread == 0) {
-                    if (name.isEmpty()) tab.assert(SemanticsMatcher.keyNotDefined(SemanticsProperties.ContentDescription))
-                    else tab.assertContentDescriptionEquals(*name.toTypedArray())
+                    tab.assertContentDescriptionEquals("通知")
                     ui.onNodeWithText("99+", useUnmergedTree = true).assertDoesNotExist()
                 } else {
-                    tab.assertContentDescriptionEquals(*(name + "未読通知 $unread 件").toTypedArray())
+                    tab.assertContentDescriptionEquals("通知", "未読通知 $unread 件")
                     ui.onNodeWithText(text, useUnmergedTree = true).assertIsDisplayed()
                 }
                 if (unread != 99) capture("navigation-$layout-$unread-${if (night) "dark" else "light"}")
@@ -278,6 +275,20 @@ class AndroidSamplesTest {
                     ui.onNodeWithText(post.body).assertIsDisplayed()
                     ui.onNode(tab and label).assertIsSelected()
                     capture("expressive-nav-$width-conversation-$theme")
+                    val toggle = ui.onNodeWithTag("navigation-rail-toggle")
+                    val status = SemanticsProperties.StateDescription
+                    toggle.assertContentDescriptionEquals("ナビゲーションを閉じる")
+                        .assert(SemanticsMatcher.expectValue(status, "展開済み")).performClick()
+                    toggle.assertContentDescriptionEquals("ナビゲーションを開く")
+                        .assert(SemanticsMatcher.expectValue(status, "折りたたみ済み"))
+                    TopPage.entries.forEach { ui.onNode(tab and hasContentDescription(it.title)).assertIsDisplayed() }
+                    ui.onNode(tab and hasContentDescription("通知")).assertContentDescriptionEquals("通知", "未読通知 3 件")
+                    ui.onNodeWithTag("channel-list-pane").assertIsDisplayed()
+                    ui.onNode(tab and hasContentDescription(page.title)).assertIsSelected()
+                    ui.onNode(tab and label).assertDoesNotExist()
+                    capture("expressive-nav-$width-conversation-collapsed-$theme")
+                    ui.onNode(tab and hasContentDescription("ホーム")).performClick().assertIsSelected()
+                    toggle.assertContentDescriptionEquals("ナビゲーションを開く").performClick()
                 }
             }
         }

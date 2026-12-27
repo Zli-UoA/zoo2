@@ -660,7 +660,9 @@ fun AndroidScreens(
     }
     val conversationPreview = remember(pageState) { ConversationPreview() }
     val collapsedChannelSections = rememberSaveable { mutableStateOf(arrayListOf<String>()) }
+    val railPreference = LocalNavigationRailPreference.current ?: rememberSaveable { mutableStateOf<Boolean?>(null) }
     CompositionLocalProvider(
+        LocalNavigationRailPreference provides railPreference,
         LocalHapticFeedback provides haptics,
         LocalChannelListState provides channelListState,
         LocalSearchPosition provides searchPosition,
@@ -1208,16 +1210,24 @@ private fun ChatPanes(
                 }
                 val safe = WindowInsets.safeDrawing.asPaddingValues()
                 val width = this@BoxWithConstraints.maxWidth - safe.calculateLeftPadding(direction) - safe.calculateRightPadding(direction)
-                val split = rail && sidebar != null && width >= AndroidLayout.listDetailMinWindowWidth
                 AndroidShell(null, dark, {
                     if (it != TopPage.Channels || page !is AndroidScreen.Channels) railNavigation++
                     dispatch(AndroidUiAction.Navigate(it))
                 }, language,
                     section = TopPage.Channels, allowRail = allowRail, headerKey = page.routeKey()) { colors ->
+                    // レールのアニメーション中の実測値でペイン構成を切り替えると、ばねの揺れで一覧が出入りする。
+                    val paneWidth = width - LocalNavigationRailTargetWidth.current
+                    val split = rail && sidebar != null && width >= AndroidLayout.listDetailMinWindowWidth &&
+                        paneWidth >= AndroidLayout.listPaneWidth + 1.dp + AndroidLayout.detailPaneMinWidth
                     Row(Modifier.fillMaxSize()) {
                         if (split) {
-                            Column(Modifier.width(AndroidLayout.listPaneWidth).fillMaxHeight().testTag("channel-list-pane")) {
-                                ChannelPage(sidebar, colors, dispatch, reducedMotion = reduced)
+                            BoxWithConstraints {
+                                // 折りたたみ中に一覧が戻っても、一時的に会話を狭くしない。
+                                val listWidth = (maxWidth - AndroidLayout.detailPaneMinWidth - 1.dp)
+                                    .coerceIn(0.dp, AndroidLayout.listPaneWidth)
+                                Column(Modifier.width(listWidth).fillMaxHeight().testTag("channel-list-pane")) {
+                                    ChannelPage(sidebar, colors, dispatch, reducedMotion = reduced)
+                                }
                             }
                             Box(Modifier.width(1.dp).fillMaxHeight().background(colors.inputBoundary))
                         }
