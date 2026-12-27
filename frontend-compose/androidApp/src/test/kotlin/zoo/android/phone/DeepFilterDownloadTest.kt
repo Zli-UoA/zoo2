@@ -71,7 +71,9 @@ class DeepFilterDownloadTest {
             assertNull(download.asset("denoise/dfn/fedcba9876543210/model.bin"))
             assertNull(download.asset("engine.js"))
             // 置いた版は、次に作ったときにも取得済みとして使う
-            assertEquals(DeepFilterStatus.Ready, DeepFilterDownload(dir, "https://zoo.example/", client(files), this).state.status)
+            val restored = DeepFilterDownload(dir, "https://zoo.example/", client(files), this)
+            restored.join()
+            assertEquals(DeepFilterStatus.Ready, restored.state.status)
         } finally { dir.deleteRecursively() }
     }
 
