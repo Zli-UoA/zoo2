@@ -31,7 +31,7 @@
 | 非表示タブの設定例 | [ライト](images/android-design/rebuild/navigation-bar-light.png)・[ダーク](images/android-design/rebuild/navigation-bar-dark.png) | チャンネルを先頭に移し、Bubble を隠した例。設定トップをスクロールすると「非表示のタブを開く」のグループに Bubble Chat が表示される。 |
 | 下部ナビゲーション | [ライト](images/android-design/rebuild/navigation-bar-editor-light.png)・[ダーク](images/android-design/rebuild/navigation-bar-editor-dark.png) | 行の先頭のハンドルをドラッグして順序を変え、右のスイッチで表示を切り替える。設定は末尾に固定する。「起動時に開くタブ」で表示中のタブを選ぶ。例では検索を選んだ。 |
 | 幅の広い画面 | [設定トップ（ライト）](images/android-design/rebuild/navigation-rail-light.png)・[設定トップ（ダーク）](images/android-design/rebuild/navigation-rail-dark.png)・[編集（ライト）](images/android-design/rebuild/navigation-rail-editor-light.png)・[編集（ダーク）](images/android-design/rebuild/navigation-rail-editor-dark.png) | 左のレールにも同じ表示と順序を反映する。編集中も設定を選択状態にする。 |
-| 投稿詳細・会話・スレッド | [会話](images/android-design/channel-editor-idle.png)・[スレッド](images/android-design/thread.png) | 子画面ではタブを隠し、入力操作は下に置く |
+| 投稿詳細・会話・スレッド | [投稿詳細](images/android-design/rebuild/post-light.png)・[会話](images/android-design/channel-editor-idle.png)・[スレッド](images/android-design/rebuild/thread-light.png) | 子画面ではタブを隠し、入力操作は下に置く |
 | メンション補完 | [ライト](images/android-design/rebuild/composer-mention-light.png)・[ダーク](images/android-design/rebuild/composer-mention-dark.png) | アバターまたは頭文字、ユーザー名、表示名を並べる。入力直後は先頭行に選択色を付けない |
 | チャンネル補完 | [ライト](images/android-design/rebuild/composer-channel-light.png)・[ダーク](images/android-design/rebuild/composer-channel-dark.png) | 日本語の直後の `#` から候補を絞り込む。上の角だけを丸めた枠の内側に余白を取り、閉じるボタンを省く |
 | 本文のチャンネル名 | [ライト](images/android-design/rebuild/channel-link-light.png)・[ダーク](images/android-design/rebuild/channel-link-dark.png) | 閲覧可能なチャンネル名をリンク色で表示する。未参加の公開チャンネルも対象になる。前後の括弧はタップ範囲に含めない。 |
@@ -46,7 +46,7 @@
 
 ## ActivityPub の投稿と返信
 
-Android 16 のエミュレーターで固定データを表示した。文字は100%。投稿作成では連携先のボタンが幅360dpで操作列の上、720dpで同じ列に入る。連携先の候補だけをスクロールし、検索欄はキーボードのすぐ上に残す。
+Android 16 のエミュレーターで固定データを表示した。文字は100%。360dp の返信の待機画面だけは Robolectric で撮影した。投稿作成では連携先のボタンが幅360dpで操作列の上、720dpで同じ列に入る。連携先の候補だけをスクロールし、検索欄はキーボードのすぐ上に残す。
 
 | 画面と操作 | 360dp | 720dp |
 | --- | --- | --- |
@@ -61,23 +61,23 @@ Android 16 のエミュレーターで固定データを表示した。文字は
 | 添付と Gboard | [ライト](images/android-design/rebuild/activitypub-attachment-ime-light.png)・[ダーク](images/android-design/rebuild/activitypub-attachment-ime-dark.png) | — |
 | 写真を上へ送った後の操作列 | [ライト](images/android-design/rebuild/activitypub-attachment-tools-light.png)・[ダーク](images/android-design/rebuild/activitypub-attachment-tools-dark.png) | — |
 | 説明の入力と Gboard | [ライト](images/android-design/rebuild/activitypub-description-ime-light.png)・[ダーク](images/android-design/rebuild/activitypub-description-ime-dark.png) | — |
-| 投稿の返信 | [ライト](images/android-design/rebuild/activitypub-reply-light.png)・[ダーク](images/android-design/rebuild/activitypub-reply-dark.png) | [ライト](images/android-design/rebuild/activitypub-reply-wide-light.png)・[ダーク](images/android-design/rebuild/activitypub-reply-wide-dark.png) |
-| 返信と Gboard | [ライト](images/android-design/rebuild/activitypub-reply-ime-light.png)・[ダーク](images/android-design/rebuild/activitypub-reply-ime-dark.png) | — |
+| 投稿の返信（待機中） | [ライト](images/android-design/rebuild/post-light.png)・[ダーク](images/android-design/rebuild/post-dark.png) | 以前の2段表示の例 [ライト](images/android-design/rebuild/activitypub-reply-wide-light.png)・[ダーク](images/android-design/rebuild/activitypub-reply-wide-dark.png) |
+| 画像を選べる返信の試作と Gboard | [ライト](images/android-design/reply-editor-focused-light.png)・[ダーク](images/android-design/reply-editor-focused-dark.png) | — |
 
 連携先を選ぶとシートが閉じ、投稿欄にチャンネル名が出る。添付の写真を上へスクロールすると、説明とセンシティブ指定を操作できる。鉛筆を押すと画像の説明が開く。返信先の名前は本文を入力すると消える。
 
 ## チャンネルヘッダーと入力欄
 
-![チャンネルで入力中の画面](images/android-design/rebuild/conversation-light.png)
+![チャンネルで入力を待つ画面](images/android-design/channel-editor-idle.png)
 
 古い未読が履歴の範囲外にある場合の、保存済み履歴と「未読へ移動」の表示。[ライト](images/android-design/channel-cached-history-light.png) · [ダーク](images/android-design/channel-cached-history-dark.png) · [未読付近の表示](images/android-design/channel-unread-window.png)
 
 | 状態 | デザインモック | Compose 実キャプチャ |
 | --- | --- | --- |
 | チャンネルヘッダー | 名前の下に補助情報を一行で表示する。名前を押すと同じ上端からメニューが広がり、「設定と詳細」から設定へ進む。 | [メニューと設定のライト・ダーク](android-rebuild-samples.md#チャンネルメニューと設定) |
-| 待機 → 入力中 | 上段に本文、下段に操作をまとめる。IME を表示しても下に8dp空ける。 | [待機](images/android-design/channel-editor-idle.png)・[日本語入力中](images/android-design/channel-editor-focused.png) |
-| 書式行 | 入力欄の下の操作行（ファイル・写真・Aa・絵文字）を、その場で書式行に切り替える。左端に円形の閉じるボタン、続けて太字・斜体・取り消し線・リンク・引用・コード・コードブロック、右端に送信。 | 通常: [ライト](images/android-design/composer-actions-light.png)・[ダーク](images/android-design/composer-actions-dark.png) / 書式行: [ライト](images/android-design/composer-format-toolbar-light.png)・[ダーク](images/android-design/composer-format-toolbar-dark.png) |
-| 投稿と返信 | 使える操作をファイル・写真・書式・絵文字の順に並べる。画像ファイルを選ぶ新しい結線は含まない。 | [新規投稿](images/android-design/rebuild/activitypub-new-light.png)・[返信](images/android-design/rebuild/activitypub-reply-light.png) |
+| 待機 → 入力中 | 1行の本文を押すと同じ＋が左下へ移り、上段に本文、下段に操作が並ぶ。入力面と IME の間は8dp空ける。 | [待機](images/android-design/channel-editor-idle.png)・[日本語入力中](images/android-design/channel-editor-focused.png)・[IME を閉じた後](images/android-design/channel-editor-draft.png) |
+| 書式行 | ＋、写真、絵文字、書式の操作列をその場で書式行に切り替える。左端に円形の閉じるボタン、続けて太字・斜体・取り消し線・リンク・引用・コード・コードブロック、右端に送信。 | 操作列 [ライト](images/android-design/rebuild/conversation-light.png)・[ダーク](images/android-design/rebuild/conversation-dark.png) / 書式行 [ライト](images/android-design/composer-format-toolbar-light.png)・[ダーク](images/android-design/composer-format-toolbar-dark.png) |
+| 投稿と返信 | 投稿詳細の返信は会話と同じ動きで展開する。画像を送れない返信では＋と写真を省く。独立した新規投稿画面は1行に縮めない。 | [新規投稿](images/android-design/rebuild/activitypub-new-light.png)・[返信](images/android-design/rebuild/post-light.png) |
 | アイコン操作 | [投稿、送信、装飾](images/android-design/reference/icon-actions.png)。識別できる操作はアイコンで表示し、読み上げ名を付ける。 | [320dp ライト](images/android-design/primitives-320-light.png)・[320dp ダーク・文字倍率180%](images/android-design/primitives-320-large-text-dark.png)・[600dp ダーク](images/android-design/primitives-600-dark.png) |
 
 Robolectric の画像には OS のキーボードが写らないため、入力中の状態はエミュレーターで確認する。指への追従、左スワイプ返信、長押し、触覚、スレッドに入るときと戻るときの動きは、静止画に加えて操作で確認する。
