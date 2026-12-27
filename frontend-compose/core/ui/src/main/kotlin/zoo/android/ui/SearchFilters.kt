@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
@@ -300,7 +301,7 @@ private fun SearchPeriodSheet(
     fun applyCustom() {
         if (!reversed && (after != null || end != null)) change(after, end?.let { shiftSearchDay(it, 1) })
     }
-    ActionSheet(colors, dismiss, Modifier.semantics { paneTitle = title }, skipPartial = true, maxWidth = Dp.Unspecified) {
+    SelectionSheet(colors, dismiss, Modifier.semantics { paneTitle = title }, maxWidth = Dp.Unspecified) { finish ->
         // 横向きや分割画面の低い画面でも「適用」まで届くよう、内容を縦にスクロールできるようにする。
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).selectableGroup()) {
             Text(title, color = colors.foreground, fontSize = 17.sp, fontWeight = AndroidWeights.emphasis)
@@ -308,14 +309,13 @@ private fun SearchPeriodSheet(
                 val chosen = if (custom) period == SearchPeriod.Custom else period == state.period
                 Row(
                     Modifier.fillMaxWidth().heightIn(min = AndroidControlSize.target)
-                        .clickable(role = Role.RadioButton) {
+                        .selectable(chosen, role = Role.RadioButton) {
                             when (period) {
                                 SearchPeriod.Custom -> custom = true
-                                SearchPeriod.Anytime -> { custom = false; change(null, null); dismiss() }
-                                else -> { custom = false; change(searchPeriodAfter(period, state.today), null); dismiss() }
+                                SearchPeriod.Anytime -> finish { change(null, null) }
+                                else -> finish { change(searchPeriodAfter(period, state.today), null) }
                             }
                         }
-                        .semantics { selected = chosen }
                         .testTag("search-period-${period.key}"),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -334,7 +334,7 @@ private fun SearchPeriodSheet(
                     color = colors.secondary, fontSize = 13.sp)
                 TextAction(androidLabel("globalSearch.filters.apply", "適用"), colors, enabled = !reversed && (after != null || end != null),
                     icon = UiIcon.Check, modifier = Modifier.padding(top = 8.dp).testTag("search-period-apply")) {
-                    applyCustom(); dismiss()
+                    finish { applyCustom() }
                 }
             }
             Spacer(Modifier.height(16.dp))

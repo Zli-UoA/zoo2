@@ -200,13 +200,15 @@ internal fun NewPostPage(
         }
     }
     val channelSelector: @Composable () -> Unit = {
-        PostChannelSelector(screen, colors, dispatch, none, loading, channelValue, currentChannel, channelSheetExpanded) { open ->
-            if (open) {
-                resumeBodyEditing = bodyFocused && ime.getBottom(density) > 0
-                if (resumeBodyEditing) keyboard?.hide()
-            }
-            channelSheetExpanded = open
+        PostChannelSelector(colors, channelValue, currentChannel, channelSheetExpanded) {
+            resumeBodyEditing = bodyFocused && ime.getBottom(density) > 0
+            if (resumeBodyEditing) keyboard?.hide()
+            channelSheetExpanded = true
         }
+    }
+    // 長いチャンネル名を選ぶとボタンが別の行に移る。シートは同じ位置で閉じきる。
+    if (showChannel && channelSheetExpanded) {
+        PostChannelSheet(screen, colors, dispatch, none, loading, currentChannel) { channelSheetExpanded = false }
     }
     // 添付プレビューをどこまでスクロールしていても、説明の入力欄をすぐに表示する。
     screen.attached.firstOrNull { it.id == describing }?.let { item ->
@@ -574,15 +576,13 @@ private fun ChannelEditorContent(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun PostChannelSelector(
-    screen: AndroidScreen.NewPost, colors: AndroidColors, dispatch: (AndroidUiAction) -> Unit,
-    none: String, loading: String, value: String, selected: SelectionItem?,
-    expanded: Boolean, onExpandedChange: (Boolean) -> Unit,
+    colors: AndroidColors, value: String, selected: SelectionItem?, expanded: Boolean, open: () -> Unit,
 ) {
     val label = androidLabel("home.channel", "連携先チャンネル")
     val menuState = if (expanded) androidLabel("androidTabs.railExpanded", "展開済み")
         else androidLabel("androidTabs.railCollapsed", "折りたたみ済み")
     FilledTonalButton(
-        onClick = { onExpandedChange(true) },
+        onClick = open,
         modifier = Modifier.widthIn(max = PostComposerDesign.destinationTriggerWidth)
             .semantics {
                 contentDescription = "$label：$value"
@@ -601,52 +601,55 @@ private fun PostChannelSelector(
             maxLines = 1, overflow = TextOverflow.Ellipsis)
         ExposedDropdownMenuDefaults.TrailingIcon(expanded)
     }
-    if (expanded) {
-        var query by rememberSaveable { mutableStateOf("") }
-        val listState = rememberLazyListState()
-        val shown = remember(screen.channels, query) {
-            val needle = query.trim().removePrefix("#").trimStart()
-            screen.channels.filter { it.unavailable == null && it.title.contains(needle, ignoreCase = true) }
-        }
-        val choose: (String?) -> Unit = { id ->
-            onExpandedChange(false)
-            dispatch(AndroidUiAction.SelectPostChannel(id))
-        }
-        ActionSheet(colors, dismiss = { onExpandedChange(false) }, modifier = Modifier.semantics { paneTitle = label }, skipPartial = true) {
-            val closeFocus = remember { FocusRequester() }
-            LaunchedEffect(Unit) { closeFocus.requestFocus() }
-            Column(Modifier.fillMaxWidth().heightIn(max = PostComposerDesign.destinationSheetHeight)
-                .padding(horizontal = PostComposerDesign.inset).testTag("post-channel-sheet")) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(label, Modifier.weight(1f), fontSize = 17.sp, fontWeight = AndroidWeights.emphasis)
-                    MaterialIconAction(UiIcon.Close, androidLabel("common.close", "閉じる"), colors.foreground,
-                        { onExpandedChange(false) }, modifier = Modifier.focusRequester(closeFocus))
-                }
-                LazyColumn(
-                    modifier = Modifier.weight(1f).selectableGroup().testTag("post-channel-options"),
-                    state = listState,
-                ) {
-                    item { PostChannelOption(none, selected == null && !screen.channelPending, colors) { choose(null) } }
-                    if (screen.channelPending) item {
-                        Text(loading, Modifier.padding(vertical = PostComposerDesign.gap), color = colors.secondary)
-                    }
-                    if (shown.isEmpty() && (!screen.channelPending || query.isNotBlank())) item {
-                        Text(androidLabel("globalSearch.filters.noMatches", "見つかりません"),
-                            Modifier.padding(vertical = PostComposerDesign.gap).testTag("post-channel-empty"),
-                            color = colors.secondary)
-                    }
-                    items(shown, key = { it.id }) { option ->
-                        PostChannelOption("#${option.title}", option.id == selected?.id, colors) { choose(option.id) }
-                    }
-                }
-                SearchInput(query, { text ->
-                    if (query != text) {
-                        query = text
-                        listState.requestScrollToItem(0)
-                    }
-                }, androidLabel("globalSearch.filters.searchChannels", "チャンネル名で探す"),
-                    colors, Modifier.padding(vertical = AndroidControlSize.postActionInset).testTag("post-channel-search"))
+}
+
+@Composable
+private fun PostChannelSheet(
+    screen: AndroidScreen.NewPost, colors: AndroidColors, dispatch: (AndroidUiAction) -> Unit,
+    none: String, loading: String, selected: SelectionItem?, dismiss: () -> Unit,
+) {
+    val label = androidLabel("home.channel", "連携先チャンネル")
+    var query by rememberSaveable { mutableStateOf("") }
+    val listState = rememberLazyListState()
+    val shown = remember(screen.channels, query) {
+        val needle = query.trim().removePrefix("#").trimStart()
+        screen.channels.filter { it.unavailable == null && it.title.contains(needle, ignoreCase = true) }
+    }
+    SelectionSheet(colors, dismiss = dismiss, modifier = Modifier.semantics { paneTitle = label }) { finish ->
+        fun choose(id: String?) = finish { dispatch(AndroidUiAction.SelectPostChannel(id)) }
+        val closeFocus = remember { FocusRequester() }
+        LaunchedEffect(Unit) { closeFocus.requestFocus() }
+        Column(Modifier.fillMaxWidth().heightIn(max = PostComposerDesign.destinationSheetHeight)
+            .padding(horizontal = PostComposerDesign.inset).testTag("post-channel-sheet")) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(label, Modifier.weight(1f), fontSize = 17.sp, fontWeight = AndroidWeights.emphasis)
+                MaterialIconAction(UiIcon.Close, androidLabel("common.close", "閉じる"), colors.foreground,
+                    { finish {} }, modifier = Modifier.focusRequester(closeFocus))
             }
+            LazyColumn(
+                modifier = Modifier.weight(1f).selectableGroup().testTag("post-channel-options"),
+                state = listState,
+            ) {
+                item { PostChannelOption(none, selected == null && !screen.channelPending, colors) { choose(null) } }
+                if (screen.channelPending) item {
+                    Text(loading, Modifier.padding(vertical = PostComposerDesign.gap), color = colors.secondary)
+                }
+                if (shown.isEmpty() && (!screen.channelPending || query.isNotBlank())) item {
+                    Text(androidLabel("globalSearch.filters.noMatches", "見つかりません"),
+                        Modifier.padding(vertical = PostComposerDesign.gap).testTag("post-channel-empty"),
+                        color = colors.secondary)
+                }
+                items(shown, key = { it.id }) { option ->
+                    PostChannelOption("#${option.title}", option.id == selected?.id, colors) { choose(option.id) }
+                }
+            }
+            SearchInput(query, { text ->
+                if (query != text) {
+                    query = text
+                    listState.requestScrollToItem(0)
+                }
+            }, androidLabel("globalSearch.filters.searchChannels", "チャンネル名で探す"),
+                colors, Modifier.padding(vertical = AndroidControlSize.postActionInset).testTag("post-channel-search"))
         }
     }
 }
