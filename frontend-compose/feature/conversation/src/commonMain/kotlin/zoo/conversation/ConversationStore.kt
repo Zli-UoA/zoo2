@@ -35,6 +35,7 @@ interface ConversationInput<B : ConversationBody> {
     val loaded: Boolean
     val failed: Boolean
     val writable: Boolean
+    val knownRoot: Boolean get() = false
     suspend fun prepare(previous: B?): B
 }
 
@@ -115,7 +116,9 @@ class ConversationStore<B : ConversationBody>(
                         input.generation == latest.generation && input.revision < latest.revision)) {
                     return Transition(model)
                 }
-                val updating = view.copy(updating = true, canSend = view.canSend && input.writable)
+                // 位置の復元中も宛先を確認できる入力欄は使える。送信時には最新の参加状態を再確認する。
+                val canSend = input.writable && (target.threadId == null || input.knownRoot)
+                val updating = view.copy(updating = true, canSend = canSend)
                 if (model.running != null) Transition(model.copy(view = updating, latest = input))
                 else Transition(Model(updating, input, input), Effect.Prepare(input, view.body))
             }

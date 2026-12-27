@@ -1111,6 +1111,9 @@ internal class ConnectedScreenState(
         }
     }
 
+    fun withOperationStatuses(entries: List<TimelineItem>): List<TimelineItem> =
+        if (operationStates.isEmpty()) entries else entries.map(::withOperationStatus)
+
     fun withOperationStatus(entry: TimelineItem): TimelineItem {
         val parent = entry.replyTo?.post
         if (operationStates.isEmpty() && entry.operationStatus.isEmpty() && parent?.operationStatus.isNullOrEmpty()) return entry
@@ -3103,12 +3106,27 @@ internal class ConnectedScreenState(
         }
     }
 
+    fun outgoingFor(key: String): List<TimelineItem> = outgoing.filter { it.destination == key }.map { it.entry }
+
     fun withOutgoing(key: String, entries: List<TimelineItem>, newestFirst: Boolean = false): List<TimelineItem> {
-        val pending = outgoing.filter { it.destination == key }.map { it.entry }
+        val pending = outgoingFor(key)
         if (pending.isEmpty()) return entries
         val ids = pending.map { it.id }.toSet()
         val confirmed = entries.filterNot { it.id in ids }
         return if (newestFirst) pending.asReversed() + confirmed else confirmed + pending
+    }
+
+    /** 送信の受け付け後は画面から離れても、既存のアカウント別キューが結果の照合を続ける。 */
+    fun sendConversation(target: zoo.domain.ConversationTarget, table: SyncedTable) {
+        val id = target.channelId
+        if (!platform.env.online || !navigation.visible || navigation.visitId != target.visitId ||
+            navigation.channelId != id || navigation.thread != target.threadId || id in app.repo.channelsWithoutAccess.value) return
+        val channel = app.repo.channels.connectionRows.value?.firstOrNull { it.text("id") == id } ?: return
+        val member = currentJoinedChannels()?.contains(id) == true
+        if (!channel.channelPolicy(app.config.userId, app.canAdminister).canPost(member)) return
+        val root = target.threadId
+        if (root != null && table.messageBatch.value.rows.any { it.text("id") == root && it.present("deleted_at") }) return
+        queueSend(false, id, if (root == null) id else "$id:$root", channel.flag("is_nsfw"))
     }
 
     private fun queueSend(

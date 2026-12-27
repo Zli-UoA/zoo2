@@ -12,11 +12,12 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.withContext
 import zoo.*
 import zoo.android.ui.TimelineItem
+import zoo.android.ui.MessageTranslation
 
 /** 同じ表示条件の復元結果を使う。リアクションだけが変わった行は差分を反映する。 */
 internal class PreparedConversation(
     private val source: ConversationRowMapper,
-    private val mapper: TimelineEntryMapper,
+    val mapper: TimelineEntryMapper,
     val timestamps: Map<String, Long>,
     private val entries: Map<String, Pair<Row, TimelineItem>>,
 ) {
@@ -58,9 +59,11 @@ internal class ConversationRowMapper(
     private val unknownAuthor: String,
     private val canForward: Boolean = false,
     private val mentionUsernames: Set<String> = emptySet(),
+    private val allowPreview: Boolean = true,
+    private val translation: (Row, TimelineItem) -> MessageTranslation? = { _, _ -> null },
     private val createMapper: (parse: (String) -> Long?) -> TimelineEntryMapper,
 ) {
-    fun prepare(rows: List<Row>): PreparedConversation {
+    fun prepare(rows: List<Row>, previous: PreparedConversation? = null): PreparedConversation {
         // 表示時刻に使ったミリ秒をこの保存範囲の既読判定と日付区切りでも使う。
         // 同じIDでも日時が訂正されるため、キーは変換前の日時そのものにする。
         val timestamps = HashMap<String, Long>(rows.size)
@@ -69,11 +72,19 @@ internal class ConversationRowMapper(
         }
         val entries = buildMap {
             for (row in rows) {
-                // 暗号文と投稿は現在の鍵、別画面での操作などが必要。
-                if (row.present("ciphertext") || row.present("epoch") || row.present("deleted_at") ||
+                if (!isPlaintextBeforeEncryption(row) || row.present("deleted_at") ||
                     row.present("visibility") || row.nested("post").isNotEmpty()) continue
-                val item = mapper.entry(row, users, displayAttachments(row), displayReactions(row), writable,
-                    unknownAuthor = unknownAuthor, canForward = canForward, mentionUsernames = mentionUsernames)
+                val reusable = previous?.find(this@ConversationRowMapper, row)
+                val item = if (reusable != null) {
+                    val raw = row.text("created_at")
+                    previous.timestamps[raw]?.let { timestamps[raw] = it }
+                    reusable
+                } else {
+                    val mapped = mapper.entry(row, users, displayAttachments(row), displayReactions(row), writable,
+                        allowPreview = allowPreview, unknownAuthor = unknownAuthor, canForward = canForward,
+                        mentionUsernames = mentionUsernames)
+                    translation(row, mapped)?.let { mapped.copy(translation = it) } ?: mapped
+                }
                 put(item.id, row to item)
             }
         }
@@ -81,49 +92,38 @@ internal class ConversationRowMapper(
     }
 }
 
-internal data class ConversationRestore(
+internal class ConversationRestore(
     val saved: SavedConversation?, val rows: List<Row> = emptyList(), val history: MessageHistoryWindow? = null,
-    val prepared: PreparedConversation? = null,
 )
 
 private suspend fun AndroidPlatform.restoreConversation(
-    channel: String, slot: ConversationSlot, mapper: ConversationRowMapper? = null,
+    channel: String, slot: ConversationSlot,
 ): ConversationRestore {
     val saved = readConversation(channel, slot) ?: return ConversationRestore(null)
     return if (slot is ConversationSlot.Focus || slot is ConversationSlot.Unread) {
         ConversationRestore(saved, history = decodeDisplayHistory(saved.raw))
     } else {
         val rows = runCatching { decodeCachedMessagePage(saved.raw).first }.getOrDefault(emptyList())
-        ConversationRestore(saved, rows, prepared = mapper?.prepare(rows))
+        ConversationRestore(saved, rows)
     }
 }
 
 @Composable
 internal fun conversationRestore(
     platform: AndroidPlatform, table: SyncedTable?, channel: String?, slot: ConversationSlot?,
-    visible: Boolean, protect: Boolean = true, mapper: ConversationRowMapper? = null, previews: PreviewLoader? = null,
+    visible: Boolean, protect: Boolean = true,
 ): ConversationRestore? = key(platform, table, channel, slot) {
     var result by remember { mutableStateOf<ConversationRestore?>(null) }
     LaunchedEffect(visible, protect) {
-        if (!visible || channel == null || table == null || slot == null) {
-            return@LaunchedEffect
-        }
-        // 保存窓の保護と読み出しの間、読み出しと行の変換の間で、描画中のメインを待たない。
+        if (!visible || channel == null || table == null || slot == null) return@LaunchedEffect
         val needsRestore = result == null
         val revision = platform.conversationRevision(channel)
         withContext(Dispatchers.Default) {
             platform.observeConversationWindow(channel, slot, protect || slot !is ConversationSlot.Unread) {
                 if (!needsRestore) return@observeConversationWindow
-                val restored = platform.restoreConversation(channel, slot, mapper)
-                val links = if (previews == null) emptyList() else
-                    restored.prepared?.initialLinks(restored.rows, slot, restored.saved?.viewport).orEmpty()
-                withContext(Dispatchers.Main.immediate) publish@ {
-                    // 変換中に閲覧権限が失われた窓は本文にもカードにも使わない。
-                    if (platform.conversationRevision(channel) != revision) return@publish
-                    result = restored
-                    if (previews != null) for (url in links) {
-                        previews.saved(previews.summalyEndpoint.value, url)
-                    }
+                val restored = platform.restoreConversation(channel, slot)
+                withContext(Dispatchers.Main.immediate) {
+                    if (platform.conversationRevision(channel) == revision) result = restored
                 }
             }
         }
