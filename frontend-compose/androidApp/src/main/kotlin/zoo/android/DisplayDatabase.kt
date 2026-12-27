@@ -180,9 +180,12 @@ internal class DisplayDatabase private constructor(
 
         fun displayVersion(): Long = meta("committed_version")!!.toLong()
 
+        fun windowVersion(key: String): Long? =
+            scalar("SELECT committed_version FROM windows WHERE id=?", key)?.toLong()
+
         fun supersededDisplay(key: String, expected: Long): Boolean =
             (key != zoo.ActivityPubDisplay.notifications &&
-                (scalar("SELECT committed_version FROM windows WHERE id=?", key)?.toLong() ?: 0) > expected) ||
+                (windowVersion(key) ?: 0) > expected) ||
                 (meta("apub_audience_version")?.toLong() ?: 0) > expected
 
         fun hasNewerPostDisplay(target: String, expected: Long): Boolean = scalar(

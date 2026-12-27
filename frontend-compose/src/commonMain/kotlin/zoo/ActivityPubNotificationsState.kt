@@ -52,14 +52,18 @@ class ActivityPubNotificationsState(
         app.platform.saveActivityPubDisplay(ActivityPubDisplay.notifications, value, head.generation, dispatcher = displayDispatcher)
     }
 
-    private suspend fun confirmSavedReads(ids: Set<String>, all: Boolean = false, knownUnread: Set<String> = emptySet()) {
-        val head = savedHead ?: return
-        val changed = head.rows.filter { !it.flag("is_read") && it.text("id") in ids }.mapTo(mutableSetOf()) { it.text("id") }
-        val outsideHead = knownUnread - head.rows.mapTo(mutableSetOf()) { it.text("id") }
-        savedHead = head.copy(rows = head.rows.map { row ->
-            if (all || row.text("id") in ids) JsonObject(row + ("is_read" to JsonPrimitive(true))) else row
-        }, count = if (all) 0 else (head.count - (changed + outsideHead).size).coerceAtLeast(0))
-        saveHead()
+    private suspend fun confirmSavedReads(
+        ids: Set<String>, allThroughVersion: Long? = null, knownUnread: Set<String> = emptySet(), allInMemory: Boolean = false,
+    ) {
+        val head = savedHead
+        if (head != null) {
+            val changed = head.rows.filter { !it.flag("is_read") && it.text("id") in ids }.mapTo(mutableSetOf()) { it.text("id") }
+            val outsideHead = knownUnread - head.rows.mapTo(mutableSetOf()) { it.text("id") }
+            savedHead = head.copy(rows = head.rows.map { row ->
+                if (allInMemory || row.text("id") in ids) JsonObject(row + ("is_read" to JsonPrimitive(true))) else row
+            }, count = if (allInMemory) 0 else (head.count - (changed + outsideHead).size).coerceAtLeast(0))
+        }
+        diskWrites.withLock { app.platform.acknowledgeActivityPubDisplay(ids, allThroughVersion) }
     }
 
     private var readRevision = 0
@@ -237,7 +241,10 @@ class ActivityPubNotificationsState(
 
     internal suspend fun acknowledge(ids: Set<String>) {
         val changed = loadedItems.filter { !it.flag("is_read") && it.text("id") in ids }.mapTo(mutableSetOf()) { it.text("id") }
-        if (changed.isEmpty()) return
+        if (changed.isEmpty()) {
+            diskWrites.withLock { app.platform.acknowledgeActivityPubDisplay(ids) }
+            return
+        }
         readRevision++
         loadedItems = loadedItems.map { if (it.text("id") in ids) JsonObject(it + ("is_read" to JsonPrimitive(true))) else it }
         loadedUnreadCount = (loadedUnreadCount - changed.size).coerceAtLeast(0)
@@ -254,7 +261,10 @@ class ActivityPubNotificationsState(
         val previousCount = loadedUnreadCount
         val epoch = visibilityEpoch
         loadedUnreadCount = if (ids == null) 0 else (loadedUnreadCount - changed.size).coerceAtLeast(0)
+        val headAtStart = savedHead
+        var allThroughVersion: Long? = null
         try {
+            if (ids == null) allThroughVersion = app.platform.activityPubDisplayGeneration()
             app.api.request("/api/activitypub/notifications/read", "POST", if (ids == null) obj() else obj("ids" to JsonArray(selected.map(::JsonPrimitive))))
         } catch (e: Exception) {
             // 書き込み中に隠して一覧を捨てたときは、古い件数を書き戻さない。
@@ -267,7 +277,10 @@ class ActivityPubNotificationsState(
         } finally { pendingReads.removeAll(selected) }
         if (epoch == visibilityEpoch) {
             readRevision++
-            confirmSavedReads(selected, all = ids == null, knownUnread = changed)
+            confirmSavedReads(selected, allThroughVersion, knownUnread = changed,
+                allInMemory = ids == null && savedHead === headAtStart)
+        } else {
+            diskWrites.withLock { app.platform.acknowledgeActivityPubDisplay(selected, allThroughVersion) }
         }
     }
 

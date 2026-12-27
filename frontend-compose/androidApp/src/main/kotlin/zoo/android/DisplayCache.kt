@@ -585,6 +585,23 @@ internal class DisplayCache(context: Context, private val account: ShareAccount)
         return saved
     }
 
+    fun acknowledgeActivityPub(ids: Set<String>, allThroughVersion: Long?) {
+        runCatching {
+            db.transaction {
+                val key = ActivityPubDisplay.notifications
+                val version = windowVersion(key) ?: return@transaction
+                val raw = read(key) ?: return@transaction
+                val head = json.parseToJsonElement(raw).jsonObject
+                val updated = ActivityPubDisplay.acknowledge(head, ids,
+                    all = allThroughVersion != null && version <= allThroughVersion)
+                if (updated !== head) {
+                    val window = project(key, updated.toString())
+                    if (blockedTargets(window.targets).isEmpty()) put(window)
+                }
+            }
+        }
+    }
+
     fun activityPubGeneration(): Long = runCatching { db.transaction { displayVersion() } }.getOrNull() ?: -1
 
     fun writeActivityPub(key: String, raw: String, expected: Long, unavailable: Set<String> = emptySet()) {

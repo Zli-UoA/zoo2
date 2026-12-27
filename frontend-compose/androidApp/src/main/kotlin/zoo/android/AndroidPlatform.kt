@@ -580,6 +580,9 @@ internal class AndroidPlatform(
         return true
     }
 
+    override suspend fun acknowledgeActivityPubDisplay(ids: Set<String>, allThroughVersion: Long?) =
+        withContext(Dispatchers.IO) { cache.acknowledgeActivityPub(ids, allThroughVersion) }
+
     override suspend fun revokeActivityPubDisplay(targets: Set<String>, generation: Long?) =
         withContext(Dispatchers.IO) { cache.revokeActivityPub(targets, generation) }
 

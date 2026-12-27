@@ -32,6 +32,7 @@ import zoo.Platform
 import zoo.Repository
 import zoo.Session
 import zoo.nested
+import zoo.readActivityPubDisplay
 import zoo.obj
 import zoo.text
 import zoo.android.phone.AndroidPhoneHost
@@ -150,6 +151,7 @@ class QuoteNavigationTest {
             dispatcher = StandardTestDispatcher(testScheduler)
             addHandler { request ->
                 val path = request.url.encodedPath
+                if (path == "/api/activitypub/notifications/read") return@addHandler respond("{}")
                 if (!path.startsWith("/api/home/")) awaitCancellation()
                 paths += path
                 respond("{}", HttpStatusCode.Forbidden, headersOf(HttpHeaders.ContentType, "application/json"))
@@ -182,6 +184,10 @@ class QuoteNavigationTest {
 
             platform.online(true)
             session.update(platform.env.copy(path = "/notifications"))
+            platform.revokeActivityPubDisplay(setOf(zoo.ActivityPubDisplay.actor("unrelated")))
+            session.activityPubNotifications.markRead(listOf("notice"))
+            val disk = platform.readActivityPubDisplay(zoo.ActivityPubDisplay.notifications)
+            assertEquals("0", disk.text("unread_count"))
             state.reloadActivePost()
             assertEquals(listOf("/api/home/saved/thread"), paths)
             assertTrue(state.postDetail.isEmpty())

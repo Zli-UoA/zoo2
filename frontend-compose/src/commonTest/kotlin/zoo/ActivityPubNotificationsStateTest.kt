@@ -107,6 +107,11 @@ class ActivityPubNotificationsStateTest {
         var saved = """{"items":[{"id":"one"},{"id":"two"}],"unread_count":2}"""
         val platform = object : Platform by Browser() {
             override suspend fun readCache(key: String) = saved.takeIf { key == ActivityPubDisplay.notifications }
+            override suspend fun acknowledgeActivityPubDisplay(ids: Set<String>, allThroughVersion: Long?) {
+                val head = json.parseToJsonElement(saved).objectOrEmpty()
+                saved = ActivityPubDisplay.acknowledge(head, ids, allThroughVersion != null).toString()
+            }
+
             override suspend fun writeActivityPubDisplay(
                 key: String, value: String, generation: Long, unavailable: Set<String>,
             ): Boolean {

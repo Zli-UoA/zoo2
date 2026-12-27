@@ -218,9 +218,9 @@ def activitypub_cases(db, path):
     source = SOURCE.parents[5] / "build" / "display-activitypub.sql"
     if not source.exists():
         raise SystemExit("Run :androidApp:testDebugUnitTest --tests '*DisplayDatabaseTest' --rerun first")
-    setup, save, read, revoke, stale, _ = [
+    setup, save, read, acknowledge, revoke, stale, _ = [
         section.strip().splitlines()
-        for section in re.split(r"^-- (?:save|read|revoke|stale|end)$", source.read_text(), flags=re.M)
+        for section in re.split(r"^-- (?:save|read|acknowledge|revoke|stale|end)$", source.read_text(), flags=re.M)
     ]
     replay(db, setup)
     db.commit()
@@ -228,6 +228,7 @@ def activitypub_cases(db, path):
     for name, statements, max_visits in (
         ("activitypub save", save, 25),
         ("activitypub read", read, 12),
+        ("activitypub acknowledge", acknowledge, 26),
         ("activitypub revoke", revoke, 25),
         ("activitypub stale and missing", stale, 27),
     ):
@@ -250,7 +251,7 @@ def activitypub_cases(db, path):
         counts.extend([len(statements), len(ticks), *scans])
         for concurrency in (1, 8):
             timing(path, concurrency, statements)
-        if name in ("activitypub save", "activitypub revoke"):
+        if name in ("activitypub save", "activitypub acknowledge", "activitypub revoke"):
             replay(db, statements)
             db.commit()
     return counts

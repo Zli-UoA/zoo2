@@ -4,7 +4,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.*
 
 /** Keys and dependencies for account-local ActivityPub display snapshots. */
 object ActivityPubDisplay {
@@ -19,6 +19,19 @@ object ActivityPubDisplay {
     private const val postPrefix = "apub-post:"
     fun post(id: String) = "$postPrefix$id"
     fun revokesHome(targets: Set<String>) = targets.any { it == audience || it == navigation || it.startsWith(postPrefix) }
+
+    /** Patch only rows still present in the authoritative stored head. */
+    fun acknowledge(head: Row, ids: Set<String>, all: Boolean): Row {
+        val rows = head.array("items").rows()
+        val count = (head["unread_count"] as? JsonPrimitive)?.intOrNull ?: 0
+        val unread = rows.filter { !it.flag("is_read") && (all || it.text("id") in ids) }.toSet()
+        if (unread.isEmpty() && (!all || count == 0)) return head
+        val updated = rows.map { row ->
+            if (row in unread) JsonObject(row + ("is_read" to JsonPrimitive(true))) else row
+        }
+        return JsonObject(head + obj("items" to JsonArray(updated),
+            "unread_count" to if (all) 0 else (count - unread.size).coerceAtLeast(0)))
+    }
 
     suspend fun rows(rows: List<Row>, limit: Int, dispatcher: CoroutineDispatcher = Dispatchers.Default): JsonArray = withContext(dispatcher) {
         var remaining = 4 * 1024 * 1024

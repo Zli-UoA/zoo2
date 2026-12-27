@@ -111,6 +111,28 @@ class DisplayDatabaseTest {
         assertNotNull(cache.read(kept))
     }
 
+    @Test fun notificationReadChangesOnlyRowsInTheCurrentAccountWindow() {
+        val key = ActivityPubDisplay.notifications
+        val current = DisplayCache(context, user)
+        val other = DisplayCache(context, user.copy(userId = "other"))
+        val original = """{"items":[{"id":"read","is_read":false}],"unread_count":1}"""
+        val refreshed = """{"items":[{"id":"read","is_read":false},{"id":"new","is_read":false}],"unread_count":2}"""
+        current.writeActivityPub(key, original, current.activityPubGeneration())
+        other.writeActivityPub(key, original, other.activityPubGeneration())
+        val readStarted = current.activityPubGeneration()
+        current.revokeActivityPub(setOf(ActivityPubDisplay.actor("irrelevant")), null)
+        current.writeActivityPub(key, refreshed, current.activityPubGeneration())
+        current.acknowledgeActivityPub(setOf("read"), readStarted)
+        val result = assertNotNull(current.read(key))
+        assertTrue(result.contains("""{"id":"read","is_read":true}"""))
+        assertTrue(result.contains("""{"id":"new","is_read":false}"""))
+        assertTrue(result.contains(""""unread_count":1"""))
+        assertEquals(original, other.read(key))
+        current.revokeActivityPub(setOf(key), null)
+        current.acknowledgeActivityPub(setOf("read"), readStarted)
+        assertNull(current.read(key))
+    }
+
     @Test fun recordsActivityPubQueriesForBudgetReplay() {
         val trace = mutableListOf<String>()
         val account = user.copy(userId = "fixture")
@@ -130,6 +152,8 @@ class DisplayDatabaseTest {
         cache.writeActivityPub(notifications, """{"items":[$notice],"unread_count":1}""", initial)
         trace += "-- read"
         assertNotNull(cache.read(thread))
+        trace += "-- acknowledge"
+        cache.acknowledgeActivityPub(setOf("n"), null)
         trace += "-- revoke"
         cache.revokeActivityPub(setOf(ActivityPubDisplay.post(id)), initial)
         trace += "-- stale"
