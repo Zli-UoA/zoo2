@@ -56,6 +56,8 @@ internal class ConversationRowMapper(
     val users: Map<String, Row>,
     private val writable: Boolean,
     private val unknownAuthor: String,
+    private val canForward: Boolean = false,
+    private val mentionUsernames: Set<String> = emptySet(),
     private val createMapper: (parse: (String) -> Long?) -> TimelineEntryMapper,
 ) {
     fun prepare(rows: List<Row>): PreparedConversation {
@@ -71,7 +73,7 @@ internal class ConversationRowMapper(
                 if (row.present("ciphertext") || row.present("epoch") || row.present("deleted_at") ||
                     row.present("visibility") || row.nested("post").isNotEmpty()) continue
                 val item = mapper.entry(row, users, displayAttachments(row), displayReactions(row), writable,
-                    unknownAuthor = unknownAuthor)
+                    unknownAuthor = unknownAuthor, canForward = canForward, mentionUsernames = mentionUsernames)
                 put(item.id, row to item)
             }
         }

@@ -90,6 +90,7 @@ internal class TimelineEntryMapper(
         row: Row, users: Map<String, Row>, attachments: List<Row> = emptyList(),
         reactions: List<Row> = emptyList(), writable: Boolean = false,
         allowPreview: Boolean = true, unknownAuthor: String = "Zoo", embeddedParent: Boolean = false,
+        canForward: Boolean = false, mentionUsernames: Set<String>? = null,
         parentDisplay: (String) -> Row? = { null },
     ): TimelineItem {
         val post = row.nested("post")
@@ -200,6 +201,9 @@ internal class TimelineEntryMapper(
             },
             editable = (writable || isPost) && data.text("user_id") == userId && !data.flag("remote"),
             canReact = writable || isPost,
+            canForward = canForward,
+            mentionsCurrentUser = mentionUsernames != null && bodyMentionsUser(body,
+                users[userId]?.text("user_name").orEmpty(), mentionUsernames, null, emoji.keys),
             reactionsKnown = !isPost || metadata["reactions"] is JsonArray,
             canQuoteRenote = isPost && canQuoteHomePost(data),
             canRepost = isPost && data.text("visibility") in setOf("public", "local", "unlisted"),

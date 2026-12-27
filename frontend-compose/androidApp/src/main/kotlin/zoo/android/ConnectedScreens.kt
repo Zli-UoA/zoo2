@@ -428,8 +428,9 @@ internal fun ConnectedScreens(
     val localDay by rememberConversationDay(context)
     val viewingUnreadWindow = unreadVisit.id != null && navigation.thread == null
     val canPost = env.online && channel != null && member && !viewingUnreadWindow && !channel.present("archive_at")
-    val restoreMapper = remember(state, messageTable, usersById, encrypted, canPost, state.workspaceEmojiIndex,
-        env.locale, localDay.first) {
+    val canForward = channel != null && forwardChannelAvailable(channel, encrypted)
+    val restoreMapper = remember(state, messageTable, usersById, encrypted, canPost, canForward, mentionUsernames,
+        state.workspaceEmojiIndex, env.locale, localDay.first) {
         if (encrypted || messageTable == null) null else {
             val names = TimelineMediaKind.entries.associateWith { kind ->
                 translatedTimelineMediaName(kind) { session.t(it) }
@@ -439,7 +440,7 @@ internal fun ConnectedScreens(
             val locale = env.locale
             val emoji = state.workspaceEmojiIndex
             val day = androidTimestampFormatter("yyyy/MM/dd", locale)
-            ConversationRowMapper(usersById, canPost, session.t("sync.user")) { parse ->
+            ConversationRowMapper(usersById, canPost, session.t("sync.user"), canForward, mentionUsernames) { parse ->
                 TimelineEntryMapper(base, user,
                     androidTimestampFormatter("HH:mm", locale, parse), day, emoji, mediaName = names::getValue)
             }
@@ -551,6 +552,9 @@ internal fun ConnectedScreens(
         val item = prepared?.also { state.rememberEntry(row, it) } ?: state.entry(data, usersById,
             if (decrypted != null) emptyList() else displayAttachments(row),
             displayReactions(row), writable = canPost, allowPreview = !encrypted)
+        // 復元時に作った平文の行には転送可否とメンションも入っている。
+        // 翻訳の操作を結び付ける必要がなければ、描画中に同じ行をコピーしない。
+        if (prepared != null && !canTranslate) return prepared
         val allowlist = decrypted?.mentions?.let { zoo.allowedMentionNames(it, usersById) }
         val entry = encryptedEntry(item, row, decrypted, encrypted, session::t)
         return entry.copy(
@@ -564,12 +568,12 @@ internal fun ConnectedScreens(
                 }, load = { session.translations.message(row, target) },
                     cachedSuggestion = { if (own) false else detector.cached(source) })
             } else null,
-            canForward = channel != null && forwardChannelAvailable(channel, encrypted) &&
+            canForward = canForward &&
                 !row.present("ciphertext") && !row.present("epoch") && !row.present("deleted_at"),
             allowedMentions = allowlist,
-            mentionsCurrentUser = (decrypted != null || zoo.isPlaintextBeforeEncryption(row)) &&
+            mentionsCurrentUser = prepared?.mentionsCurrentUser ?: ((decrypted != null || zoo.isPlaintextBeforeEncryption(row)) &&
                 bodyMentionsUser(entry.body, usersById[session.config.userId]?.text("user_name").orEmpty(),
-                    mentionUsernames, allowlist, entry.emoji.keys),
+                    mentionUsernames, allowlist, entry.emoji.keys)),
         )
     }
     val parentHistory = focusWindow?.takeIf { it.scope == PageScope.Main } ?: mainResume.window
