@@ -1411,7 +1411,8 @@ fun HomePage(
     }) { headerHeight, headerVisible ->
         val density = LocalDensity.current
         val visibleHeaderHeight = if (headerVisible) headerHeight else 0.dp
-        var newNotesHeight by remember(screen.timeline) { mutableStateOf(0.dp) }
+        // ボタンはフィードを切り替えても同じ位置に残る。再計測前も覆われた行を既読にしない。
+        var newNotesHeight by remember { mutableStateOf(0.dp) }
         Box(Modifier.fillMaxSize().nestedScroll(newerScroll).drawWithContent {
             drawContent()
             screen.onCachedMediaDrawn?.let { onDrawn -> drawScope.launch { onDrawn() } }
