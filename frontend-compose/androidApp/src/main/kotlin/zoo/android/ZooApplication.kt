@@ -100,12 +100,12 @@ internal class AndroidSessions(private val app: Application) {
         return images
     }
 
-    private suspend fun channelsFor(account: ShareAccount?): StartupChannels? {
+    private suspend fun channelsFor(account: ShareAccount?, prepared: StartupChannels? = null): StartupChannels? {
         if (startupChannels?.folders?.account != account) {
             val previous = startupChannels
             startupChannels = null
             if (previous != null) withContext(NonCancellable + Dispatchers.IO) { previous.folders.expire() }
-            startupChannels = account?.let { withContext(Dispatchers.IO) { StartupChannels(app, it) } }
+            startupChannels = prepared ?: account?.let { withContext(Dispatchers.IO) { StartupChannels(app, it) } }
         }
         return startupChannels
     }
@@ -114,10 +114,16 @@ internal class AndroidSessions(private val app: Application) {
         logoutJob?.join()
         actionLock.withLock { /* Wait for an action to persist its rotated token. */ }
         return sessions.acquire { attempt ->
-            val saved = withContext(Dispatchers.IO) { loginStore.load() }
-            val account = saved?.userId?.takeIf { it.isNotBlank() }?.let { ShareAccount(saved.connection.base, it) }
+            val firstStartup = startupChannels == null
+            val (saved, account, preparedChannels) = withContext(Dispatchers.IO) {
+                val login = loginStore.load()
+                val owner = login?.userId?.takeIf { it.isNotBlank() }?.let { ShareAccount(login.connection.base, it) }
+                // On a cold start, read both snapshots without queuing between them on the UI thread.
+                val prepared = owner?.takeIf { firstStartup }?.let { StartupChannels(app, it) }
+                Triple(login, owner, prepared)
+            }
             val bitmaps = imagesFor(account)
-            attempt.channels.complete(channelsFor(account))
+            attempt.channels.complete(channelsFor(account, preparedChannels))
             when {
                 saved == null -> { binding.forgetAll(); null }
                 connectivity.activeInternetNetwork() == null -> { attempt.offline = true; null }

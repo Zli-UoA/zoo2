@@ -16,6 +16,7 @@ import androidx.compose.material3.*
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
 import io.ktor.http.*
 import kotlinx.coroutines.*
 import zoo.*
@@ -183,6 +184,11 @@ class MainActivity : ConversationHostActivity() {
         val translator = AppTranslator(this)
         // ログイン前の画面や設定画面でも、表示言語の辞書で翻訳する。ログイン後は Session の翻訳に置き換える。
         val preferences = getSharedPreferences("preferences", MODE_PRIVATE)
+        val sessions = (application as ZooApplication).sessions
+        // 共有は画面の接続後に復元する。保存済みログインのない画面が接続前に復元を始めると、
+        // 受け取り時のログイン識別子を先に消してしまう。それ以外は初回描画と並行して復元する。
+        val initialRestore = lifecycleScope.async(start = CoroutineStart.LAZY) { sessions.restore() }
+        if (shared == null) initialRestore.start()
         setContent {
             // 書式ツールバーの開閉は端末に保存する。既定は閉。
             var formatToolbarOpen by remember { mutableStateOf(preferences.getBoolean(ComposerFormatToolbarPreference, false)) }
@@ -195,7 +201,7 @@ class MainActivity : ConversationHostActivity() {
             CompositionLocalProvider(
                 LocalAndroidTranslation provides { key, args -> translator.t(key, *args) },
                 LocalComposerFormatToolbar provides formatToolbar,
-            ) { AndroidApp() }
+            ) { AndroidApp(initialRestore) }
         }
         // A first draw is queued before any update bookkeeping opens disk-backed stores.
         window.decorView.postOnAnimation {
@@ -257,7 +263,7 @@ class MainActivity : ConversationHostActivity() {
     }
 
     @Composable
-    private fun AndroidApp() {
+    private fun AndroidApp(initialRestore: Deferred<Pair<RestoreProgress, Deferred<RunningSession?>>>) {
         var active by remember { mutableStateOf<RunningSession?>(null) }
         // 通常起動時だけ保存したタブを使う。
         val preferences = remember { getSharedPreferences("preferences", MODE_PRIVATE) }
@@ -283,6 +289,22 @@ class MainActivity : ConversationHostActivity() {
         var savedHomeDisplay by remember { mutableStateOf<SavedHomeDisplay?>(null) }
         var startupChannels by remember { mutableStateOf<StartupChannels?>(null) }
         val startupAccount by remember { derivedStateOf { startupChannels?.folders?.account } }
+        var startupConversation by remember { mutableStateOf<StartupConversationLoad?>(null) }
+        val translate = LocalAndroidTranslation.current
+        fun prepareStartupConversation(channels: StartupChannels) {
+            val channel = navigation.channelId ?: return
+            startupConversation?.cancel()
+            val path = navigation.current.path
+            startupConversation = StartupConversationLoad(navigation.visitId, channels, language, scope,
+                channel, navigation.thread, focusMessageId(path), linkedThread(path)) { translate(it, emptyArray()) }
+        }
+        val startupWindow = startupConversation?.forVisit(navigation.visitId, startupChannels, language)
+        SideEffect {
+            if (startupConversation?.forVisit(navigation.visitId, startupChannels, language) == null || active != null) {
+                startupConversation?.cancel()
+                startupConversation = null
+            }
+        }
         var startupPost by remember { mutableStateOf<Pair<ShareAccount, String>?>(null) }
         LaunchedEffect(startupAccount) {
             if (startupAccount != null && startupPost?.first != startupAccount) startupPost = null
@@ -507,7 +529,7 @@ class MainActivity : ConversationHostActivity() {
             var stages: List<LoginStage> = listOf(LoginStage.SavedSession)
             val connectivity = getSystemService(android.net.ConnectivityManager::class.java)
             try {
-                val (attempt, result) = sessions.restore()
+                val (attempt, result) = if (restoreAttempt == 0) initialRestore.await() else sessions.restore()
                 stages = attempt.stages
                 val channels = attempt.channels.await()
                 val account = channels?.folders?.account
@@ -516,6 +538,18 @@ class MainActivity : ConversationHostActivity() {
                     restoredImages = sessions.imagesFor(account)
                     savedHomeDisplay = null
                     if (startupAccount != null) navigation.reset(topPage(navigation.current.path).path())
+                }
+                val pending = launchIntent
+                if (channels != null && pending?.action == Intent.ACTION_VIEW && sessions.acceptsStartupCache(attempt)) {
+                    val target = pending.dataString?.let { cachedChannelLink(it, channels.folders.account, channels.saved) }
+                    if (target != null) {
+                        navigation.thread = target.threadId
+                        navigation.navigate(channelLinkDestination(target, target.threadId,
+                            kotlin.time.Clock.System.now().toEpochMilliseconds()))
+                        prepareStartupConversation(channels)
+                        viewIntents.consume(pending)
+                        launchIntent = null
+                    }
                 }
                 startupChannels = channels
                 val cachedHome = account?.let {
@@ -665,8 +699,16 @@ class MainActivity : ConversationHostActivity() {
                 dispatch = { action ->
                     when (action) {
                         is AndroidUiAction.Navigate -> navigation.navigate(action.page.path())
-                        is AndroidUiAction.OpenChannel -> navigation.navigate("/channels/${action.id.encodeURLParameter()}")
-                        is AndroidUiAction.OpenChannelThread -> navigation.openChannelThread(action.channelId, action.threadId)
+                        is AndroidUiAction.OpenChannel -> {
+                            val visit = navigation.visitId
+                            navigation.navigate("/channels/${action.id.encodeURLParameter()}")
+                            if (visit != navigation.visitId) startupChannels?.let(::prepareStartupConversation)
+                        }
+                        is AndroidUiAction.OpenChannelThread -> {
+                            val visit = navigation.visitId
+                            navigation.openChannelThread(action.channelId, action.threadId)
+                            if (visit != navigation.visitId) startupChannels?.let(::prepareStartupConversation)
+                        }
                         AndroidUiAction.Back -> navigation.back()
                         is AndroidUiAction.TextChanged -> {
                             updateStartupDraft { it.copy(text = action.text) }
@@ -716,6 +758,7 @@ class MainActivity : ConversationHostActivity() {
                 error = restoreError,
                 homeScroll = homeScroll,
                 startupChannels = startupChannels,
+                startupWindow = startupWindow,
                 startupPostId = startupPost?.takeIf { it.first == startupAccount }?.second,
                 openStartupPost = { id -> startupPost = startupAccount?.let { account -> id?.let { account to it } } },
                 channelListFilterState = channelListFilterState, collapsedThreadSections = collapsedThreadSections, threadId = navigation.thread,
