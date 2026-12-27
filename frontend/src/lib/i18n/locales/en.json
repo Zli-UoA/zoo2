@@ -46,6 +46,8 @@
     "zeeeManage": "Connect with AuthZ",
     "zeeeDisconnect": "Disconnect account",
     "zeeeRevocationUnknown": "Zoo disconnected this account but could not confirm revocation. Check your connected services in AuthZ.",
+    "zeeeDisconnected": "Zeee account disconnected.",
+    "zeeeExpired": "Authorization expired. Connect to Zeee again.",
     "zeeeDisconnectHelp": "Stop syncing this account across all channels. Saved notes remain and sync resumes when you reconnect.",
     "zeeeAccount": "Sign in to Zeee with your Zoo account and authorize ongoing access in AuthZ.",
     "zeeeLoading": "Loading…",

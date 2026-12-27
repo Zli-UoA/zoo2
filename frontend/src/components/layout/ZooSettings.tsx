@@ -2,6 +2,7 @@ import { SipPanel } from "../sip/SipPanel";
 import { useWorkspaceEmojis } from "../../lib/emoji/workspace";
 import { ExternalLink } from "../ui/external-link";
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { createChannelNotesApi } from "../../lib/api/channelNotes";
 import { createConfiguredApiClient } from "../../lib/api/client";
 import { useCollections } from "../../lib/electric/collections-context";
 import { Textarea } from "../ui/textarea";
@@ -86,7 +87,7 @@ export function ZooSettings() {
   // 古い `?tab=devices` も、ここで暗号化タブの端末のセクションに直す。
   const search = useMemo(() => normalizeSettingsSearch(rawSearch), [rawSearch]);
   const { config } = useCollections();
-  const { isAdmin, currentUserId } = useCurrentUser();
+  const { isAdmin, currentUserId, me } = useCurrentUser();
   const sip = useSip();
   const updateAvailable = useAppUpdateAvailable();
   const profileUrl = config.oidc
@@ -220,6 +221,9 @@ export function ZooSettings() {
                   <SettingsSection title="AuthZ" description={account}>
                     <ExternalLink href={profileUrl}>{t("auth.profile")}</ExternalLink>
                   </SettingsSection>
+                ) : null}
+                {me?.zeee_connected && !isDesktopSession() ? (
+                  <ZeeeAccountSettings key={currentUserId} />
                 ) : null}
                 {homeVisible ? <ActivityPubSettings key={currentUserId} /> : null}
                 {config.oidc ? (
@@ -428,6 +432,53 @@ export function ZooSettings() {
         </Tabs.Root>
       </div>
     </section>
+  );
+}
+
+function ZeeeAccountSettings() {
+  const { t } = useTranslation();
+  const { config } = useCollections();
+  const [open, setOpen] = useState(false);
+  const [pending, setPending] = useState(false);
+  const [result, setResult] = useState<"done" | "unknown" | "error" | null>(null);
+  const label = t("notes.zeeeDisconnect");
+  const help = t("notes.zeeeDisconnectHelp");
+  return (
+    <SettingsSection title="Zeee" description={help}>
+      {result === "done" || result === "unknown" ? (
+        <p role="status">
+          {result === "done" ? t("notes.zeeeDisconnected") : t("notes.zeeeRevocationUnknown")}
+        </p>
+      ) : (
+        <>
+          {result === "error" ? <p role="alert">{t("notes.zeeeUnavailable")}</p> : null}
+          <Button variant="outline" disabled={pending} onClick={() => setOpen(true)}>
+            {label}
+          </Button>
+          <ConfirmActionDialog
+            open={open}
+            onOpenChange={setOpen}
+            title={label}
+            description={help}
+            confirmLabel={label}
+            pending={pending}
+            onConfirm={async () => {
+              setPending(true);
+              try {
+                const api = createChannelNotesApi(createConfiguredApiClient(config));
+                const response = await api.disconnectZeee();
+                setResult(response.revocation_confirmed ? "done" : "unknown");
+              } catch {
+                setResult("error");
+              } finally {
+                setOpen(false);
+                setPending(false);
+              }
+            }}
+          />
+        </>
+      )}
+    </SettingsSection>
   );
 }
 

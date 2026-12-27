@@ -78,7 +78,12 @@ fn account_error(connected: bool) -> AppError {
 fn configured(client: Option<Extension<Client>>) -> Result<Client, AppError> {
     client
         .map(|Extension(client)| client)
-        .ok_or_else(|| AppError::ServiceUnavailable("Zeee sync is not configured".into()))
+        .ok_or_else(|| AppError::Coded {
+            status: StatusCode::SERVICE_UNAVAILABLE,
+            code: "ZEEE_READ_FAILED",
+            message: "Zeee sync is not configured".into(),
+            extra: Default::default(),
+        })
 }
 
 async fn identity(
@@ -100,6 +105,22 @@ async fn identity(
 }
 
 impl Client {
+    pub(crate) async fn connected(
+        &self,
+        tx: &mut toasty::Transaction<'_>,
+        actor: &str,
+    ) -> Result<bool, AppError> {
+        let rows = query(
+            tx,
+            "SELECT EXISTS (SELECT FROM zeee_oauth_accounts a WHERE a.identity_id=i.id
+             AND (a.credentials IS NOT NULL OR a.refreshing_until>now()))::text
+             FROM user_identities i WHERE i.user_id=$1 AND i.iss=$2 LIMIT 2",
+            &[actor, &self.issuer],
+        )
+        .await?;
+        Ok(rows.len() == 1 && rows[0] == true)
+    }
+
     pub fn from_env(config: &Config, role: ApiRole) -> anyhow::Result<Option<Self>> {
         use base64::{Engine, engine::general_purpose::STANDARD};
         let id = std::env::var("ZEEE_OAUTH_CLIENT_ID").unwrap_or_default();
@@ -134,6 +155,22 @@ impl Client {
         client_id: String,
         key: [u8; 32],
     ) -> anyhow::Result<Self> {
+        let url = reqwest::Url::parse(&issuer)?;
+        let loopback = url.host_str().is_some_and(|host| {
+            host == "localhost"
+                || host
+                    .trim_matches(['[', ']'])
+                    .parse::<std::net::IpAddr>()
+                    .is_ok_and(|ip| ip.is_loopback())
+        });
+        anyhow::ensure!(
+            (url.scheme() == "https" || (url.scheme() == "http" && loopback))
+                && url.username().is_empty()
+                && url.password().is_none()
+                && url.query().is_none()
+                && url.fragment().is_none(),
+            "Zeee requires an HTTPS OIDC_ISSUER (HTTP only on loopback)"
+        );
         let http = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(6))
@@ -255,7 +292,18 @@ pub(super) async fn import(
         return Err(already_linked());
     }
     tx.commit().await?;
-    let input = client.read(&mut db, &owner, page_id).await?;
+    let input = client
+        .read(&mut db, &owner, page_id)
+        .await
+        .map_err(|error| match error {
+            AppError::BadGateway(message) => AppError::Coded {
+                status: StatusCode::BAD_GATEWAY,
+                code: "ZEEE_READ_FAILED",
+                message,
+                extra: Default::default(),
+            },
+            other => other,
+        })?;
 
     // Never hold an authorization or note lock across the remote read.
     let mut tx = db.transaction().await?;
@@ -408,8 +456,10 @@ impl Client {
                     if self.refresh(&mut db, &job, attempt).await.is_err() {
                         // Keep the last good copy; the next claim retries the same page.
                         if toasty::sql::statement(
-                            "UPDATE channel_note_zeee_links SET failed=true \
-                         WHERE note_id=$1 AND attempt=$2::text::uuid AND NOT failed",
+                            "UPDATE channel_note_zeee_links SET failed=true,
+                             next_sync_at=statement_timestamp() + CASE WHEN failed
+                                 THEN interval '15 minutes' ELSE interval '2 minutes' END
+                             WHERE note_id=$1 AND attempt=$2::text::uuid",
                         )
                         .bind(job.note_id.as_str())
                         .bind(attempt)

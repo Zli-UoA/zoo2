@@ -237,6 +237,7 @@ function NotesStoryHarness({
       <ChannelNotesScreen
         channelName="development"
         isPublicChannel
+        zeeeEnabled
         channelId={channelId}
         userId={userId}
         apiBaseUrl={apiBaseUrl}

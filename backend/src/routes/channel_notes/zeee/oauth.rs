@@ -129,9 +129,9 @@ pub async fn callback(
     // Consume once before exchanging the code. A new start replaces the state hash.
     let row = query(
         &mut tx,
-        "SELECT json_build_object('id',identity_id,'pending',pending)::text
+        "SELECT json_build_object('id',identity_id,'pending',pending,'valid',pending_until>now())::text
          FROM zeee_oauth_accounts WHERE state_hash=$1
-         AND pending IS NOT NULL AND pending_until>now() FOR UPDATE",
+         AND pending IS NOT NULL FOR UPDATE",
         &[&digest],
     )
     .await?
@@ -148,15 +148,23 @@ pub async fn callback(
     )?)
     .map_err(|_| account_required())?;
     let back = Redirect::to(&format!("/channels/{}?notes=active", pending.channel));
+    let failure = |reason: &str| {
+        Redirect::to(&format!(
+            "/channels/{}?notes=active#zeee-{reason}",
+            pending.channel
+        ))
+    };
+    if row["valid"] != true {
+        return Ok(failure("expired"));
+    }
     let code = match (input.code, input.error.as_deref()) {
         (Some(code), None) if !code.is_empty() => code,
         (None, Some("access_denied")) => return Ok(back),
-        (None, Some("server_error" | "temporarily_unavailable")) => return Err(unavailable()),
-        _ => return Err(account_required()),
+        _ => return Ok(failure("unavailable")),
     };
     // Once the code is exchanged, finish saving or revoking the grant even if
     // the browser closes the callback request.
-    tokio::spawn(async move {
+    let result = tokio::spawn(async move {
         let id = row["id"].as_str().ok_or_else(account_required)?;
         let tokens = client
             .exchange(
@@ -167,6 +175,7 @@ pub async fn callback(
                     ("code_verifier", &pending.verifier),
                     ("redirect_uri", CALLBACK),
                 ],
+                None,
             )
             .await?;
         client
@@ -184,8 +193,15 @@ pub async fn callback(
             .await
     })
     .await
-    .map_err(|error| AppError::Internal(error.into()))??;
-    Ok(back)
+    .map_err(|error| AppError::Internal(error.into()))?;
+    Ok(match result {
+        Ok(()) => back,
+        Err(AppError::Coded {
+            code: "ZEEE_ACCOUNT_REQUIRED",
+            ..
+        }) => failure("account"),
+        Err(_) => failure("unavailable"),
+    })
 }
 
 pub async fn disconnect(
@@ -309,7 +325,12 @@ impl Client {
         serde_json::from_str(&decrypt(&self.key, value)?).map_err(|_| account_required())
     }
 
-    async fn exchange(&self, subject: &str, fields: &[(&str, &str)]) -> Result<Tokens, AppError> {
+    async fn exchange(
+        &self,
+        subject: &str,
+        fields: &[(&str, &str)],
+        mut rotation: Option<&mut bool>,
+    ) -> Result<Tokens, AppError> {
         let mut params = fields.to_vec();
         params.extend([
             ("client_id", self.client_id.as_ref()),
@@ -321,7 +342,15 @@ impl Client {
             .form(&params)
             .send()
             .await
-            .map_err(|_| unavailable())?;
+            .map_err(|error| {
+                if let Some(reusable) = rotation.as_deref_mut() {
+                    *reusable = error.is_connect();
+                }
+                unavailable()
+            })?;
+        if let Some(reusable) = rotation.as_deref_mut() {
+            *reusable = res.status() == reqwest::StatusCode::TOO_MANY_REQUESTS;
+        }
         let payload: Value = check_response(res)?
             .json()
             .await
@@ -343,7 +372,7 @@ impl Client {
                 return Err(account_required());
             }
         };
-        let verification = async {
+        let verify = || async {
             let info = self
                 .http
                 .get(format!("{}/oauth2/userinfo", self.issuer))
@@ -359,8 +388,21 @@ impl Client {
                 return Err(account_required());
             }
             Ok(())
+        };
+        let mut verification = verify().await;
+        if rotation.is_some() && matches!(verification, Err(AppError::BadGateway(_))) {
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+            verification = verify().await;
+            if matches!(verification, Err(AppError::BadGateway(_))) {
+                // Keep only the rotated refresh grant. Never expose the unverified
+                // access token, including to older workers reading the same row.
+                return Ok(Tokens {
+                    expires_in: 0,
+                    access_token: String::new(),
+                    ..tokens
+                });
+            }
         }
-        .await;
         if let Err(error) = verification {
             self.revoke(&tokens.refresh_token).await;
             return Err(error);
@@ -423,6 +465,7 @@ impl Client {
             .exec(&mut tx)
             .await?;
             tx.commit().await?;
+            let mut reusable = false;
             let result = self
                 .exchange(
                     &owner.sub,
@@ -430,20 +473,28 @@ impl Client {
                         ("grant_type", "refresh_token"),
                         ("refresh_token", &old.refresh_token),
                     ],
+                    Some(&mut reusable),
                 )
                 .await;
             let tokens = match result {
                 Ok(tokens) => tokens,
                 Err(error) => {
-                    tracing::warn!(
-                        "Zeee token rotation failed; reconnect to avoid reusing a refresh token"
-                    );
+                    if !reusable {
+                        tracing::warn!(
+                            "Zeee token rotation failed; reconnect to avoid reusing a refresh token"
+                        );
+                    }
+                    let restore = if reusable {
+                        row["value"].as_str().ok_or_else(account_required)?
+                    } else {
+                        ""
+                    };
                     let mut tx = db.transaction().await?;
                     let rows = query(
                         &mut tx,
-                        "UPDATE zeee_oauth_accounts SET refreshing_until=NULL
+                        "UPDATE zeee_oauth_accounts SET refreshing_until=NULL,credentials=NULLIF($3,'')
                          WHERE identity_id=$1 AND revision=$2::text::uuid RETURNING 'true'::text",
-                        &[&owner.id, rev],
+                        &[&owner.id, rev, restore],
                     )
                     .await?;
                     tx.commit().await?;
@@ -464,6 +515,9 @@ impl Client {
                 &[rev],
             )
             .await?;
+            if tokens.expires_in == 0 {
+                return Err(unavailable());
+            }
             return Ok(tokens.access_token);
         }
         Err(unavailable())

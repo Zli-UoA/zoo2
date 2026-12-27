@@ -46,6 +46,9 @@ async fn request(
         .await
         .unwrap();
     let status = response.status();
+    if let Some(location) = response.headers().get("location") {
+        return (status, json!(location.to_str().unwrap()));
+    }
     let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     (
         status,
@@ -68,6 +71,23 @@ async fn create_user(app: &Router, id: &str) -> String {
         StatusCode::OK
     );
     user_name
+}
+
+#[test]
+fn zeee_rejects_cleartext_remote_issuers() {
+    use backend::routes::channel_notes::zeee::Client;
+    let build = |issuer: &str| {
+        Client::new(
+            "https://example.org".into(),
+            issuer.into(),
+            "test".into(),
+            [0; 32],
+        )
+    };
+    assert!(build("http://127.0.0.1.example.org").is_err());
+    assert!(build("http://localhost@remote.example").is_err());
+    assert!(build("http://[::1]:8080").is_ok());
+    assert!(build("https://auth.example.org/api/auth").is_ok());
 }
 
 #[tokio::test]
@@ -127,6 +147,11 @@ async fn zeee_sync_uses_the_linked_identity_and_never_overwrites_a_detached_note
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{start}");
+    let viewer = request(&app, "GET", "/api/users/me", &owner, Value::Null)
+        .await
+        .1;
+    assert_eq!(viewer["zeee_enabled"], true);
+    assert_eq!(viewer["zeee_connected"], false);
     let auth = reqwest::Url::parse(start["authorize_url"].as_str().unwrap())?;
     let params = auth
         .query_pairs()
@@ -165,6 +190,12 @@ async fn zeee_sync_uses_the_linked_identity_and_never_overwrites_a_detached_note
         request(&app, "GET", &callback, &owner, Value::Null).await.0,
         StatusCode::FORBIDDEN
     );
+    assert_eq!(
+        request(&app, "GET", "/api/users/me", &owner, Value::Null)
+            .await
+            .1["zeee_connected"],
+        true
+    );
     Mock::given(path("/pages"))
         .and(body_json(json!({"query":"missing","cursor":null})))
         .respond_with(ResponseTemplate::new(403))
@@ -180,6 +211,26 @@ async fn zeee_sync_uses_the_linked_identity_and_never_overwrites_a_detached_note
     Mock::given(path("/pages"))
         .and(header("authorization", format!("Bearer {token}")))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({"pages":[{"id":page_id,"title":"Docs","author":"A"},{"id":Uuid::new_v4(),"title":"Other","author":"B"}],"cursor":null})))
+        .mount(&server)
+        .await;
+    Mock::given(path("/oauth2/token"))
+        .and(body_string_contains("refresh_token=rotate"))
+        .respond_with(ResponseTemplate::new(429))
+        .with_priority(1)
+        .up_to_n_times(1)
+        .expect(1)
+        .mount(&server)
+        .await;
+    assert_eq!(
+        request(&app, "GET", &import, &owner, Value::Null).await.0,
+        StatusCode::BAD_GATEWAY
+    );
+    Mock::given(path("/oauth2/userinfo"))
+        .and(header("authorization", format!("Bearer {token}")))
+        .respond_with(ResponseTemplate::new(503))
+        .with_priority(1)
+        .up_to_n_times(1)
+        .expect(1)
         .mount(&server)
         .await;
     // Drop the first search while AuthZ is exchanging its single-use refresh token.
@@ -279,6 +330,13 @@ async fn zeee_sync_uses_the_linked_identity_and_never_overwrites_a_detached_note
     assert_eq!(server.received_requests().await.unwrap().len(), before);
     assert_eq!(read().await["content"], "# Original");
     assert_eq!(read().await["zeee"]["failed"], true);
+    due().await;
+    client.sync_due(&db).await?;
+    let delayed = toasty::sql::query(
+        "SELECT note_id FROM channel_note_zeee_links WHERE note_id=$1 AND next_sync_at > now()+interval '14 minutes'",
+    ).bind(id).exec(&mut db.clone()).await?;
+    assert_eq!(delayed.len(), 1);
+    assert_eq!(server.received_requests().await.unwrap().len(), before);
     toasty::sql::statement("UPDATE channels SET is_private=false WHERE id=$1")
         .bind(channel.as_str())
         .exec(&mut db.clone())
@@ -407,7 +465,9 @@ async fn zeee_sync_uses_the_linked_identity_and_never_overwrites_a_detached_note
     let (_, catalogue) = request(&app, "GET", &import, &owner, Value::Null).await;
     assert_eq!(catalogue["data"]["pages"][0]["linked"], false);
     *response.lock().unwrap() = ResponseTemplate::new(503);
-    assert_eq!(import_page().await.0, StatusCode::BAD_GATEWAY);
+    let (status, failure) = import_page().await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY);
+    assert_eq!(failure["code"], "ZEEE_READ_FAILED");
     set_deleted(false).await?;
     let (_, restored) = request(&app, "GET", &old_path, &owner, Value::Null).await;
     assert_eq!(restored["data"]["zeee"]["page_id"], page_id.to_string());
@@ -498,10 +558,11 @@ async fn zeee_sync_uses_the_linked_identity_and_never_overwrites_a_detached_note
     server.reset().await;
 
     for (error, expected) in [
-        ("server_error", StatusCode::BAD_GATEWAY),
-        ("temporarily_unavailable", StatusCode::BAD_GATEWAY),
-        ("access_denied", StatusCode::SEE_OTHER),
-        ("invalid_request", StatusCode::FORBIDDEN),
+        ("expired", "#zeee-expired"),
+        ("server_error", "#zeee-unavailable"),
+        ("temporarily_unavailable", "#zeee-unavailable"),
+        ("access_denied", ""),
+        ("invalid_request", "#zeee-unavailable"),
     ] {
         let (_, start) = request(
             &app,
@@ -513,10 +574,16 @@ async fn zeee_sync_uses_the_linked_identity_and_never_overwrites_a_detached_note
         .await;
         let url = reqwest::Url::parse(start["authorize_url"].as_str().unwrap())?;
         let state = url.query_pairs().find(|(key, _)| key == "state").unwrap().1;
+        if error == "expired" {
+            toasty::sql::statement("UPDATE zeee_oauth_accounts SET pending_until=now() WHERE identity_id IN (SELECT id FROM user_identities WHERE user_id=$1)")
+                .bind(owner.as_str()).exec(&mut db.clone()).await?;
+        }
         let callback = format!("/api/zeee/oauth/callback?error={error}&state={state}");
+        let (status, location) = request(&app, "GET", &callback, &owner, Value::Null).await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
         assert_eq!(
-            request(&app, "GET", &callback, &owner, Value::Null).await.0,
-            expected
+            location,
+            format!("/channels/{channel}?notes=active{expected}")
         );
         assert_eq!(
             request(&app, "GET", &callback, &owner, Value::Null).await.0,
@@ -526,13 +593,13 @@ async fn zeee_sync_uses_the_linked_identity_and_never_overwrites_a_detached_note
     assert!(server.received_requests().await.unwrap().is_empty());
 
     for (status, expected, revoke_status) in [
-        (429, StatusCode::BAD_GATEWAY, None),
-        (503, StatusCode::BAD_GATEWAY, None),
-        (400, StatusCode::FORBIDDEN, None),
-        (200, StatusCode::SEE_OTHER, Some((200, false))),
-        (200, StatusCode::SEE_OTHER, Some((202, false))),
-        (200, StatusCode::SEE_OTHER, Some((503, false))),
-        (200, StatusCode::SEE_OTHER, Some((200, true))),
+        (429, "#zeee-unavailable", None),
+        (503, "#zeee-unavailable", None),
+        (400, "#zeee-account", None),
+        (200, "", Some((200, false))),
+        (200, "", Some((202, false))),
+        (200, "", Some((503, false))),
+        (200, "", Some((200, true))),
     ] {
         let (_, start) = request(
             &app,
@@ -553,9 +620,11 @@ async fn zeee_sync_uses_the_linked_identity_and_never_overwrites_a_detached_note
             .mount(&server)
             .await;
         let callback = format!("/api/zeee/oauth/callback?code=status&state={state}");
+        let (status, location) = request(&app, "GET", &callback, &owner, Value::Null).await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
         assert_eq!(
-            request(&app, "GET", &callback, &owner, Value::Null).await.0,
-            expected
+            location,
+            format!("/channels/{channel}?notes=active{expected}")
         );
         if let Some((code, cancel)) = revoke_status {
             let revoked = Mock::given(path("/oauth2/revoke"))
@@ -632,9 +701,11 @@ async fn zeee_sync_uses_the_linked_identity_and_never_overwrites_a_detached_note
         .mount(&server)
         .await;
     let callback = format!("/api/zeee/oauth/callback?code=other&state={state}");
+    let (status, location) = request(&app, "GET", &callback, &owner, Value::Null).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
     assert_eq!(
-        request(&app, "GET", &callback, &owner, Value::Null).await.0,
-        StatusCode::FORBIDDEN
+        location,
+        format!("/channels/{channel}?notes=active#zeee-account")
     );
     assert_eq!(
         request(&app, "GET", &import, &owner, Value::Null).await.0,

@@ -11,6 +11,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { useTranslation } from "react-i18next";
+import { toast } from "sonner";
 import { cn } from "cn";
 
 import {
@@ -23,6 +24,7 @@ import {
   type NoteDetail,
   type NoteSummary,
 } from "../../../lib/api/channelNotes";
+import { apiErrorCode } from "../../../lib/i18n/apiError";
 import { ApiError } from "../../../lib/api/client";
 import { getAuthSessionGeneration, subscribeAuthSessionEnded } from "../../../lib/auth";
 import { Button } from "../../ui/button";
@@ -65,6 +67,7 @@ import { ZeeeImportButton, ZeeeLink } from "./ZeeeNotes";
 export interface ChannelNotesScreenProps {
   channelName?: string;
   isPublicChannel?: boolean;
+  zeeeEnabled?: boolean;
   channelId: string;
   userId: string;
   apiBaseUrl: string;
@@ -567,6 +570,7 @@ function CreateGuardBanner({
 export function ChannelNotesScreen({
   channelName,
   isPublicChannel = false,
+  zeeeEnabled = false,
   channelId,
   userId,
   apiBaseUrl,
@@ -621,6 +625,23 @@ export function ChannelNotesScreen({
     isArchived,
   });
   const web = !isDesktopSession();
+  useEffect(() => {
+    if (!web) return;
+    const reason = window.location.hash;
+    if (!["#zeee-account", "#zeee-expired", "#zeee-unavailable"].includes(reason)) return;
+    window.history.replaceState(
+      window.history.state,
+      "",
+      window.location.pathname + window.location.search,
+    );
+    toast.error(
+      reason === "#zeee-expired"
+        ? t("notes.zeeeExpired")
+        : reason === "#zeee-account"
+          ? t("notes.zeeeAccount")
+          : t("notes.zeeeUnavailable"),
+    );
+  }, [web, t]);
   const effectiveCanWrite = canWrite && !snapshot.accessRevoked;
   const canSubmitWrite = effectiveCanWrite && !isEncryptionChecking;
   const saving = isNotesDraftSaving(draft) || isNotesReorderSaving(reorder);
@@ -769,13 +790,13 @@ export function ChannelNotesScreen({
       ? viewedActiveNoteId
       : undefined;
   useEffect(() => {
-    if (!web || !isPublicChannel || !linkedNoteId) return;
+    if (!isPublicChannel || !linkedNoteId) return;
     // Zeee のバックグラウンド更新には Shape 通知がない。詳細表示中だけ既存の共有リクエストを使う。
     const timer = window.setInterval(() => {
       if (document.visibilityState === "visible") void store.loadActiveDetail(linkedNoteId);
     }, 60_000);
     return () => window.clearInterval(timer);
-  }, [store, linkedNoteId, web, isPublicChannel]);
+  }, [store, linkedNoteId, isPublicChannel]);
 
   useEffect(() => {
     return store.attachVisibilityRefresh({
@@ -817,7 +838,11 @@ export function ChannelNotesScreen({
     try {
       note = await api.linkZeee(channelId, pageId, { signal });
     } catch (error) {
-      if (error instanceof ApiError && [400, 403, 404, 409, 422].includes(error.status)) {
+      if (
+        error instanceof ApiError &&
+        ([400, 403, 404, 409, 422].includes(error.status) ||
+          apiErrorCode(error) === "ZEEE_READ_FAILED")
+      ) {
         createGuard.finishKnown(token);
         throw error;
       }
@@ -1318,7 +1343,7 @@ export function ChannelNotesScreen({
           </div>
         ) : null}
         <h2 className="break-words text-lg font-semibold">{activeDetail.title}</h2>
-        {web && activeDetail.zeee ? (
+        {activeDetail.zeee ? (
           <ZeeeLink
             key={JSON.stringify([serializeNotesScopeKey(scope), activeDetail.id])}
             note={activeDetail}
@@ -1328,8 +1353,8 @@ export function ChannelNotesScreen({
             onUnlink={async (version) => {
               try {
                 const note = await api.unlinkZeee(channelId, activeDetail.id, version);
-                if ((store.activeDetails.get(note.id)?.version ?? 0) <= note.version)
-                  store.applyUpdatedNote(note);
+                const current = store.activeDetails.get(note.id);
+                if (current && current.version <= note.version) store.applyUpdatedNote(note);
               } catch (error) {
                 await store.loadActiveDetail(activeDetail.id, { force: true });
                 throw error;
@@ -1362,7 +1387,7 @@ export function ChannelNotesScreen({
             <Button onClick={startCreate} disabled={createBlocked || isEncryptionChecking}>
               {t("notes.newNote")}
             </Button>
-            {web && isPublicChannel ? (
+            {web && zeeeEnabled && isPublicChannel ? (
               <ZeeeImportButton
                 api={api}
                 channelId={channelId}

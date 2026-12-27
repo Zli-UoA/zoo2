@@ -9,10 +9,10 @@ import {
   type NoteSummary,
 } from "../../../lib/api/channelNotes";
 import { ApiError } from "../../../lib/api/client";
-import { notifyAuthSessionEnded } from "../../../lib/auth";
+import { getAuthSessionGeneration, notifyAuthSessionEnded } from "../../../lib/auth";
 import { createI18n } from "../../../lib/i18n";
 import { resetAllNotesCreateGuards } from "./notesCreateGuard";
-import { resetAllNotesStores } from "./notesStore";
+import { acquireNotesStore, resetAllNotesStores } from "./notesStore";
 import { ChannelNotesScreen, type ChannelNotesScreenProps } from "./ChannelNotesScreen";
 
 const desktopSession = vi.hoisted(() => vi.fn(() => false));
@@ -115,6 +115,7 @@ function renderNotes(overrides: Partial<ChannelNotesScreenProps> = {}) {
   const props: ChannelNotesScreenProps = {
     channelId: "ch-1",
     isPublicChannel: true,
+    zeeeEnabled: true,
     userId: "user-1",
     apiBaseUrl: "https://zoo.example",
     api,
@@ -203,12 +204,15 @@ describe("ChannelNotesScreen", () => {
     await waitFor(() => expect(onNavigateNote).toHaveBeenCalledWith("n3", { internal: true }));
   });
 
-  it("keeps ordinary notes available without Zeee controls on desktop", async () => {
-    desktopSession.mockReturnValue(true);
-    renderNotes();
-    await screen.findByRole("button", { name: "New note" });
-    expect(screen.queryByRole("button", { name: "Import from Zeee" })).toBeNull();
-  });
+  it.each([true, false])(
+    "keeps ordinary notes available when import is unavailable (desktop=%s)",
+    async (desktop) => {
+      desktopSession.mockReturnValue(desktop);
+      renderNotes({ zeeeEnabled: desktop });
+      await screen.findByRole("button", { name: "New note" });
+      expect(screen.queryByRole("button", { name: "Import from Zeee" })).toBeNull();
+    },
+  );
 
   it("allows disconnecting even when the Zeee catalogue is unavailable", async () => {
     const disconnectZeee = vi.fn().mockResolvedValue({ revocation_confirmed: true });
@@ -362,6 +366,20 @@ describe("ChannelNotesScreen", () => {
     );
   });
 
+  it("keeps the picker open when Zeee fails before note creation", async () => {
+    const linkZeee = vi
+      .fn()
+      .mockRejectedValue(new ApiError(502, "upstream", { code: "ZEEE_READ_FAILED" }));
+    renderNotes({ api: makeMockApi({ linkZeee }) });
+    fireEvent.click(await screen.findByRole("button", { name: "Import from Zeee" }));
+    fireEvent.click(await screen.findByRole("button", { name: /リリース手順/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Start sync" }));
+    await screen.findByText(/Could not connect to Zeee/);
+    expect((screen.getByRole("button", { name: "Start sync" }) as HTMLButtonElement).disabled).toBe(
+      false,
+    );
+  });
+
   it.each([502, 503])("requires list confirmation after an ambiguous Zeee %i", async (status) => {
     const linkZeee = vi.fn().mockRejectedValue(new ApiError(status, "upstream"));
     renderNotes({ api: makeMockApi({ linkZeee }) });
@@ -511,6 +529,7 @@ describe("ChannelNotesScreen", () => {
   });
 
   it("keeps the last copy on sync errors, then unlocks local editing on confirmed unlink", async () => {
+    desktopSession.mockReturnValue(true);
     const linked = makeDetail("n1", {
       version: 4,
       content: "Last copy",
@@ -537,6 +556,41 @@ describe("ChannelNotesScreen", () => {
     expect(unlinkZeee).toHaveBeenCalledWith("ch-1", "n1", 4);
     expect(screen.queryByText(/Sync failed/)).toBeNull();
     expect(screen.getByText("Last copy")).toBeTruthy();
+  });
+
+  it("ignores a late unlink response after deletion has been confirmed", async () => {
+    const linked = makeDetail("n1", {
+      zeee: { page_id: "00000000-0000-4000-8000-000000000001", failed: false },
+    });
+    let resolve!: (note: NoteDetail) => void;
+    const response = new Promise<NoteDetail>((done) => {
+      resolve = done;
+    });
+    const unlinkZeee = vi.fn(() => response);
+    const api = makeMockApi({ getNote: async () => linked, unlinkZeee });
+    const view = renderNotes({ selectedNoteId: "n1", api });
+    fireEvent.click(await screen.findByRole("button", { name: "Stop sync" }));
+    const dialog = await screen.findByRole("alertdialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Stop sync" }));
+    expect(unlinkZeee).toHaveBeenCalledOnce();
+    view.unmount();
+    const store = acquireNotesStore(
+      {
+        apiBaseUrl: "https://zoo.example",
+        authSessionGeneration: getAuthSessionGeneration(),
+        userId: "user-1",
+        channelId: "ch-1",
+      },
+      api,
+    );
+    expect(store.activeDetails.has("n1")).toBe(true);
+    store.applyDeletedNote("n1");
+    await act(async () => {
+      resolve(makeDetail("n1", { version: 2 }));
+      await response;
+    });
+    expect(store.activeDetails.has("n1")).toBe(false);
+    expect(store.activeSummaries.has("n1")).toBe(false);
   });
 
   it("refreshes a visible linked note, coalesces slow reads and stops polling after unlink", async () => {

@@ -179,6 +179,36 @@ export const GeneralWithLogout: Story = {
     },
   },
 };
+export const DisconnectZeee: Story = {
+  parameters: {
+    ...GeneralWithLogout.parameters,
+    msw: {
+      handlers: [
+        http.get("*/api/users/me", () =>
+          HttpResponse.json({
+            id: "user-alice",
+            user_name: "alice",
+            display_name: "Alice",
+            is_admin: false,
+            zeee_enabled: true,
+            zeee_connected: true,
+          }),
+        ),
+        http.delete("*/api/zeee/oauth", () =>
+          HttpResponse.json({ connected: false, revocation_confirmed: true }),
+        ),
+      ],
+    },
+  },
+  play: playForImplementation(async () => {
+    const name = "アカウント連携を解除";
+    await userEvent.click(await screen.findByRole("button", { name }));
+    const dialog = await screen.findByRole("alertdialog");
+    await userEvent.click(within(dialog).getByRole("button", { name }));
+    await expect(await screen.findByText("Zeee のアカウント連携を解除しました。")).toBeVisible();
+  }),
+};
+
 export const Apps: Story = {
   play: playForImplementation(async () => {
     await userEvent.click(await screen.findByRole("tab", { name: "ワークスペースと連携" }));

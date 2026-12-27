@@ -33,6 +33,8 @@ const DEFAULT_DEV_ADMIN_ID = "00000000-0000-0000-0000-000000000001";
  */
 interface MeResponse extends UserResponse {
   is_admin?: boolean;
+  zeee_enabled?: boolean;
+  zeee_connected?: boolean;
   avatar_url?: string | null;
 }
 
@@ -40,7 +42,7 @@ interface MeResponse extends UserResponse {
 export type CurrentUserProfile = Pick<
   UserRow,
   "id" | "user_name" | "display_name" | "avatar_url" | "created_at" | "updated_at"
->;
+> & { zeee_enabled?: boolean; zeee_connected?: boolean };
 
 /** 現在ユーザーの解決結果。プロフィールの最新値は `users` Shape から別途引く。 */
 export interface CurrentUserState {
@@ -98,6 +100,8 @@ export async function resolveCurrentUser(
       isAdmin: me.is_admin === true,
       me: {
         id: me.id,
+        zeee_enabled: me.zeee_enabled,
+        zeee_connected: me.zeee_connected,
         user_name: me.user_name,
         display_name: me.display_name,
         avatar_url: me.avatar_url ?? null,
