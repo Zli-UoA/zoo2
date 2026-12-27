@@ -6,6 +6,7 @@ import androidx.compose.runtime.*
 import io.ktor.http.encodeURLParameter
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
@@ -1639,8 +1640,10 @@ internal class ConnectedScreenState(
     }
 
     suspend fun searchPeople(term: String) {
-        people = if (term.isBlank()) emptyList()
+        val result = if (term.isBlank()) emptyList()
         else app.api.request("/api/activitypub/search?q=${term.encodeURLParameter()}").rows()
+        kotlinx.coroutines.currentCoroutineContext().ensureActive()
+        if (overlay == "people" && query == term) people = result
     }
 
     private fun openProfile(person: Row) {
@@ -1856,6 +1859,7 @@ internal class ConnectedScreenState(
             if (operation == null && failure.status in setOf(403, 404, 410)) joinedThreads.removeThread(id)
             throw failure
         }
+        if (operation == null) kotlinx.coroutines.currentCoroutineContext().ensureActive()
         if (navigation.thread == id) threadDetails = result.jsonObject.nested("data")
         if (operation == "leave") joinedThreads.removeThread(id)
         if (operation != null && refreshList) app.refreshJoinedThreads()

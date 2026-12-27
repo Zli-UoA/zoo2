@@ -122,22 +122,6 @@ private fun rememberPostNoticeReads(
 }
 
 @Composable
-internal fun ProfileEffects(state: ConnectedScreenState, env: Environment) {
-    if (state.overlay != "profile") return
-    LaunchedEffect(state, state.feedScreenRevision) { state.restoreFeedDisplay() }
-    if (!state.feedDisplayReady || !env.online || !env.visible) return
-    // 停止中に再構成されず、visible の変化を観測できない場合も取得を止めて再開する。
-    val owner = LocalLifecycleOwner.current
-    val id = state.profile.text("id")
-    LaunchedEffect(owner, state, id, state.feedScreenRevision, state.profileAccountRetry) {
-        owner.repeatOnLifecycle(Lifecycle.State.STARTED) { state.observeProfileAccount() }
-    }
-    LaunchedEffect(owner, state, id, state.postRevision, state.feedScreenRevision, state.profileReloadRequest) {
-        owner.repeatOnLifecycle(Lifecycle.State.STARTED) { state.refreshActiveProfile() }
-    }
-}
-
-@Composable
 internal fun profileScreen(
     session: Session, state: ConnectedScreenState, usersById: Map<String, Row>, env: Environment,
     postParent: TopPage, postReads: MessageNoticeReads?,
@@ -319,7 +303,6 @@ internal fun ConnectedScreens(
             consumeContentLink()
         }
     }
-    LaunchedEffect(state) { state.restorePostSettings() }
     val openChannelLink = remember(state) { { target: ChannelLinkTarget, parent: String? -> state.openChannelLink(target, parent) } }
     val linkLists = rememberChannelLinkLists(session, state::workspaceEmojiIndex, state::setLinkEmojiDemand)
     val channelLinks = rememberChannelLinks(session, linkLists, openChannelLink)
@@ -834,47 +817,7 @@ internal fun ConnectedScreens(
                 SelectionItem(it.text("user_id"), author(it), isUserName = true)
             }
     }
-    LaunchedEffect(state.overlay, state.feedScreenRevision) {
-        if (state.overlay == "post") state.restoreFeedDisplay()
-    }
-    LaunchedEffect(state.overlay, state.openedPostId, state.postRevision,
-        state.feedScreenRevision, state.postReloadRequest, state.feedDisplayReady, env.online, env.visible) {
-        if (state.overlay == "post" && state.feedDisplayReady && env.online && env.visible) state.observeActivePost()
-    }
     ProfileEffects(state, env)
-    // 前回のピン留めを端末の控えから先に出す。オフラインでも、同期を待たずにピンの節が出る。
-    LaunchedEffect(state) { state.loadCachedPins() }
-    LaunchedEffect(route, env.online, env.visible) {
-        if (env.online && env.visible) try { state.refreshPins() }
-        catch (cancelled: CancellationException) { throw cancelled }
-        catch (_: Exception) { }
-    }
-    LaunchedEffect(currentThread, env.online, env.visible) {
-        if (currentThread != null && env.online && env.visible) try { state.loadThread(currentThread) }
-        catch (cancelled: CancellationException) { throw cancelled }
-        catch (_: Exception) { session.toast = session.t("common.errors.network") }
-    }
-    LaunchedEffect(state.query, state.overlay, env.online) {
-        if (state.overlay == "people" && env.online) {
-            delay(300)
-            try { state.searchPeople(state.query) }
-            catch (cancelled: CancellationException) { throw cancelled }
-            catch (_: Exception) { session.toast = session.t("common.errors.network") }
-        }
-    }
-    // 再試行も同じ効果の中で読む。編集画面を離れたら取得を取り消し、結果を編集欄に書かない。
-    LaunchedEffect(state.overlay, state.feedScreenRevision, env.online, env.visible, state.publicProfileAttempt) {
-        if (state.overlay == "public-profile" && env.online && env.visible && state.publicProfile == null) state.loadPublicProfile()
-    }
-    LaunchedEffect(state.overlay, env.online) {
-        if (state.overlay == "search-engine" && env.online) session.searchPreferences.ensureLoaded()
-    }
-    LaunchedEffect(route, env.online, env.visible) {
-        if (route == "/bubble" && env.online && env.visible) state.bubble.run()
-    }
-    LaunchedEffect(route, env.visible, env.online) {
-        if (route == "/notifications" && env.visible) session.activityPubNotifications.ensureLoaded()
-    }
     val homeOpen = route == "/home" && state.overlay == null && !showFullCall && !zap.visible && state.documentPreview == null
     val homeStartup = homeStartupEffects(state, session, platform, savedHomeDisplay?.home, restoredHomeImages,
         route == "/home", homeOpen, env.visible, env.online, LocalLifecycleOwner.current,
@@ -893,12 +836,7 @@ internal fun ConnectedScreens(
         if (state.searchDirectory == null && state.searchText.trim() == search.query) search.refreshIfStale()
     }
     val fullTextSearchVisible = searching && state.overlay == null && state.searchDirectory == null
-    LaunchedEffect(fullTextSearchVisible, state.searchText) {
-        // Wait for typing to pause: each request may scan 12 months.
-        if (!fullTextSearchVisible || state.searchText.trim() == search.query) return@LaunchedEffect
-        delay(350)
-        search.search(state.searchText)
-    }
+    val windowStore = rememberWindow(session, state, env, route, channelDenied, call?.id, fullTextSearchVisible)
     LaunchedEffect(searching, search.query, search.type, search.filters) {
         // Keep the route restorable (back from an opened result) without adding history steps.
         val path = globalSearchPath(search.query, search.type, search.filters)
@@ -1436,7 +1374,7 @@ internal fun ConnectedScreens(
     val linkedPosts = rememberPostPreviews(session, shown = true,
         active = env.visible && env.online, limit = platform.navigationCacheLimit)
     val compactCall = callScreen?.takeIf { !showFullCall }
-    val dispatch: (AndroidUiAction) -> Unit = { action ->
+    val dispatch = windowStore.dispatcher { action ->
         when {
             action == AndroidUiAction.Back -> back()
             action == AndroidUiAction.MinimizeCall -> minimized = true
