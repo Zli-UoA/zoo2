@@ -289,55 +289,7 @@ internal class ConnectedScreenState(
     private val decryptedAttachments = zoo.DecryptedAttachmentCache()
 
     private fun openEncryptedAttachment(raw: String, preview: Boolean) {
-        val encryption = platform.messageEncryption ?: return
-        val info = runCatching { kotlinx.serialization.json.Json.parseToJsonElement(raw).jsonObject }.getOrNull() ?: return
-        val view = receivedAttachment(info)
-        if (view.blocked) { app.toast = app.t("e2ee.attachments.blocked"); return }
-        if ((info.text("size").toLongOrNull() ?: Long.MAX_VALUE) > MAX_ATTACHMENT_BYTES) {
-            app.toast = app.t("attachments.downloadError")
-            return
-        }
-        val name = view.name.ifBlank { "attachment" }
-        // PDF・HTML は押した時点で読み込み中のビューアーを開く。閉じたり別の添付を開いたりしたら取得を取り消し、移動先の画面を覆わない。
-        val html = info.text("mimetype").takeIf { preview && isHtmlAttachment(name, it) }
-        if (html != null && info.text("size").toLong() > MaxHtmlBytes) {
-            app.toast = app.t("attachments.previewLimit")
-            return
-        }
-        val pdf = preview && (isPdfAttachment(view.name) || view.mimetype == "application/pdf")
-        val pending = if (pdf || html != null) DocumentSource.Decrypting(name, html).also { documentPreview = it } else null
-        val job = app.scope.launch {
-            val bytes = try {
-                if (html == null) fetchEncryptedAttachment(app.api, encryption.attachmentCipher, info, decryptedAttachments)
-                else kotlinx.coroutines.withTimeoutOrNull(15_000) {
-                    fetchEncryptedAttachment(app.api, encryption.attachmentCipher, info, decryptedAttachments, MaxHtmlBytes)
-                } ?: run {
-                    if (pending != null && documentPreview === pending) {
-                        pending.retry = { openEncryptedAttachment(raw, preview = true) }
-                    }
-                    return@launch
-                }
-            } catch (cancelled: CancellationException) { throw cancelled }
-            catch (_: Exception) {
-                // 取得や照合の失敗。ハッシュが合わない場合も含むので、中身が変わったおそれを伝える。
-                if (pending != null && documentPreview === pending) documentPreview = null
-                app.toast = app.t("e2ee.attachments.decryptFailed")
-                return@launch
-            }
-            try {
-                when {
-                    // 置き換えで自分の取得を取り消さないよう、先に job を外す。
-                    pending != null -> if (documentPreview === pending) {
-                        pending.job = null
-                        documentPreview = DocumentSource.Decrypted(bytes, name, pending.htmlType)
-                    }
-                    preview -> attachments.previewFile(bytes, name, attachmentViewerType(view.name, view.mimetype))
-                    else -> attachments.saveFile(bytes, name, view.mimetype)
-                }
-            } catch (cancelled: CancellationException) { throw cancelled }
-            catch (_: Exception) { app.toast = app.t("attachments.downloadError") }
-        }
-        pending?.job = job
+        openEncryptedFile(app, platform, this, decryptedAttachments, raw, preview)
     }
 
     var feedScreenRevision by mutableIntStateOf(0)
@@ -370,7 +322,7 @@ internal class ConnectedScreenState(
     private val pinCacheLock = Mutex()
     /** 端末の控えに保存できた最後の状態。保存に失敗した状態は入れない（次の採用で保存し直す）。 */
     private var persistedPins: ChannelPinState? = platform.startupPins
-    private val pins: List<String> get() = pinsWithPending(confirmedPins.ids, pendingPins)
+    internal val pins: List<String> get() = pinsWithPending(confirmedPins.ids, pendingPins)
     private data class DmSelection(val members: Set<String>, val encrypted: Boolean)
     private val pendingDms = mutableStateMapOf<DmSelection, Row>()
 
@@ -3585,6 +3537,8 @@ internal class ConnectedScreenState(
     }
 
     fun close() {
+        documentPreview = null
+        mediaPreview = null
         waitingForSends?.cancel()
         flushRetry.cancel()
         home.close()

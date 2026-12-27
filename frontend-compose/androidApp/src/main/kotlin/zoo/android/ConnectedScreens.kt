@@ -76,26 +76,6 @@ private fun conversationTable(
 
 
 @Composable
-private fun RecordConversationShortcut(
-    context: Context, session: Session, channelId: String?, channel: Row?, member: Boolean,
-    conversationTitle: String, encrypted: Boolean,
-) {
-    LaunchedEffect(session, channelId, member, conversationTitle, channel?.flag("is_nsfw"), encrypted) {
-        if (channelId == null || !member || android.os.Build.VERSION.SDK_INT < 30) return@LaunchedEffect
-        val (rooms, members) = combine(session.repo.channels.connectionRows, session.repo.members.connectionRows, ::Pair)
-            .first { (rooms, members) -> rooms != null && members != null }
-        val room = rooms.orEmpty().find { it.text("id") == channelId } ?: return@LaunchedEffect
-        if (room == channel && shareChannelAvailable(room, members.orEmpty(), session.config.userId)) {
-            session.encryptionRecords().collect { records ->
-                context.recordConversation(ShareAccount(session.config.apiBaseUrl, session.config.userId), room,
-                    if (room.text("channel_name").startsWith("dm:group:", ignoreCase = true)) session.groupShortcutTitle(channelId)
-                    else conversationTitle, hidden = session.hideConversation(channelId, records))
-            }
-        }
-    }
-}
-
-@Composable
 private fun rememberPostNoticeReads(
     session: Session, state: ConnectedScreenState, env: Environment, route: String, covered: Boolean,
     notifications: State<List<Row>>,
@@ -444,11 +424,9 @@ internal fun ConnectedScreens(
     var unreadCacheRejected by remember(messageTable, unreadSlot) { mutableStateOf(false) }
     val unreadWindow = liveHistory?.takeIf { it.isUnread } ?: savedUnread.takeUnless { unreadCacheRejected }
     if (incoming != null) key(incoming, session) {
-        val showingCachedDestinations = (channelsLoading || membershipsLoading) && cachedShareDestinations.any { it.channels.isNotEmpty() }
-        val destinations = if (showingCachedDestinations) cachedShareDestinations
-            else state.channelSections(channels, usersById, memberships) { it.allowsPosting(session.config.userId, session.canAdminister) }
-        HandleIncomingShare(session, state, incoming, destinations, env.locale, env.dark, shareList,
-            pendingDestination, consumeDestination, shareReceivedWithoutSession, finishShare, zap, unreadVisit)
+        IncomingShareRoute(session, state, incoming, env, channels, usersById, memberships,
+            channelsLoading || membershipsLoading, cachedShareDestinations, shareList, pendingDestination,
+            consumeDestination, shareReceivedWithoutSession, finishShare, zap, unreadVisit, pins = state.pins)
     }
 
     fun openUnreadWindow() {
@@ -818,7 +796,7 @@ internal fun ConnectedScreens(
             else -> navigation.backFromContent(focusParent, state::backInHistory, background)
         }
     }
-    val verification = platform.e2ee?.sas?.entries?.collectAsState()?.value?.firstOrNull()
+    val verification = rememberVerification(platform, env.visible)
     val backGesture = ScreenBackHandler(
         navigation, state.overlay, viewingUnreadWindow,
         interceptBack = showFullCall || channelDenied || state.mediaPreview != null || state.documentPreview != null ||
@@ -828,7 +806,7 @@ internal fun ConnectedScreens(
         back = ::back,
     )
     val zapCovering = zap.visible
-    ConnectedZap(session, env, zap, usersById, channels, memberships)
+    ZapRoute(session, env, zap, usersById, channels, memberships)
     // 他のユーザーの検証（届いた要求と、自分から始めた検証）は、どの画面にいても前面に出す。設定の「暗号化」から
     // 始めた検証も出せるよう、画面を切り替える早期の return より前に置く。
     if (verification != null) VerificationHost(session, platform, verification)
@@ -843,7 +821,7 @@ internal fun ConnectedScreens(
     }
     if (!channelDenied && call == null && state.overlay == "encryption" && platform.e2ee != null) {
         pageState.SaveableStateProvider("encryption") {
-            SessionTranslation(session) { EncryptionRoute(session, platform, ::back, state::navigateTab) }
+            SessionTranslation(session) { EncryptionRoute(session, platform, ::back, state::navigateTab, visible = env.visible) }
         }
         return
     }
@@ -867,7 +845,7 @@ internal fun ConnectedScreens(
             else -> channel.text("channel_name")
         }
     }
-    RecordConversationShortcut(context, session, channelId, channel, member, conversationTitle, encrypted)
+    ShareShortcutBinding(context, session, channelId, channel, member, conversationTitle, encrypted, env.visible)
     val postReads = rememberPostNoticeReads(session, state, env, route, showFullCall || zapCovering, notifications)
     // ホームを表示するか、戻る操作でプレビューするときだけ投稿を表示用に変換する。
     fun homeScreen(reads: MessageNoticeReads? = null): AndroidScreen.Home {
@@ -1403,14 +1381,8 @@ internal fun ConnectedScreens(
                     LocalMentionProfiles provides mentionProfiles,
                     LocalMentionUsernames provides mentionUsernames,
                 ) {
-                    state.forwardingId?.let { id ->
-                        val source = rowsById[id]
-                        if (channel == null || source == null || body?.item(id)?.canForward != true) {
-                            LaunchedEffect(id) { state.forwardingId = null }
-                        } else key(session, channelId, id) {
-                            ForwardSheet(session, source, channel, channels, linkLists, memberships,
-                                dismiss = { state.forwardingId = null })
-                        }
+                    ForwardRoute(session, state, env, channel, channels, linkLists, memberships, rowsById) {
+                        body?.item(it)?.canForward == true
                     }
                     // PDF が覆っている間は前面として扱わない（既読位置の報告・通知の閲覧済みを止める）。
                     AndroidScreens(visibleScreen, env.dark, env.visible && env.focused && !documentCovering && !zapCovering, channelListState = channelListState,
@@ -1445,7 +1417,7 @@ internal fun ConnectedScreens(
             }
         }
     }
-    ConnectedMediaPreviews(session, state, env, channelDenied, showFullCall, channels, memberships, users)
+    MediaPreviewRoute(session, state, env, channelDenied, showFullCall, channels, memberships, users)
     calls.ErrorDialog()
     if (channelDenied) return
     // 最近使った絵文字（標準とカスタム）。アカウント単位で端末に残す（iOS と同じ）。
@@ -1488,7 +1460,6 @@ internal fun ConnectedScreens(
             }
             if (reaction != null) {
                 dismiss()
-                state.dispatch(reaction.copy(value = choice.value), screen, channel, rows, null, null, enableNotifications)
             } else {
                 val value = if (choice.value.startsWith("kitchen:")) ":kitchen_${choice.value.removePrefix("kitchen:")}:" else choice.value
                 state.insertText(screen, channelId.orEmpty(), value)
@@ -1534,27 +1505,7 @@ internal fun ConnectedScreens(
             dismissButton = { DialogAction(session.t("common.cancel"), UiIcon.Close) { state.leaveTarget = null } },
         )
     }
-    val confirmation = state.confirmingEncryptDm
-    if (confirmation is ConnectedScreenState.DmConfirmation.Existing &&
-        (confirmation.id != channelId || !member || channel == null || !state.canEncryptDm(channel, channelMembers, usersById))) {
-        LaunchedEffect(confirmation) { state.confirmingEncryptDm = null }
-    } else if (confirmation != null) {
-        EncryptDmConfirmDialog(
-            colors = AndroidColors(env.dark),
-            title = session.t("e2ee.convert.titleDm"),
-            description = session.t("e2ee.convert.description"),
-            points = listOf(
-                session.t("e2ee.convert.points.future"),
-                session.t("e2ee.convert.points.earlier"),
-                session.t("e2ee.convert.points.irreversible"),
-            ),
-            confirmLabel = session.t("e2ee.convert.confirm"),
-            cancelLabel = session.t("common.cancelShort"),
-            busy = state.saving,
-            onDismiss = { if (!state.saving) state.confirmingEncryptDm = null },
-            onConfirm = state::confirmEncryptDm,
-        )
-    }
+    EncryptionConfirmation(session, state, env, channelId, channel, member, channelMembers, usersById) { state.confirmEncryptDm() }
     val archive = state.overlay?.takeIf { it == "archive" || it == "unarchive" }
     if (archive != null && channel != null) {
         val label = if (archive == "archive") session.t("moderation.archive") else session.t("android.channel.unarchive")
@@ -1567,86 +1518,6 @@ internal fun ConnectedScreens(
             confirmButton = { DialogAction(label, if (archive == "archive") UiIcon.Archive else UiIcon.Refresh) { state.archiveChannel(channel, archive) } },
             dismissButton = { DialogAction(session.t("common.cancel"), UiIcon.Close) { state.overlay = "channel-settings" } },
         )
-    }
-}
-
-@Composable
-private fun ConnectedMediaPreviews(
-    session: Session, state: ConnectedScreenState, env: Environment, channelDenied: Boolean,
-    showFullCall: Boolean, channels: List<Row>, memberships: List<Row>, users: List<Row>,
-) {
-    val mediaSelection = state.mediaPreview.takeUnless { channelDenied }
-    // Observe the current Shapes so a change to channel visibility closes an open search image.
-    val canKeepMedia = remember(mediaSelection, channels, memberships, users) {
-        mediaSelection?.let(state::canKeepMediaPreview) ?: true
-    }
-    val videoSelected = mediaSelection?.selected?.kind == TimelineMediaKind.Video
-    // 前回の拒否が残っていても、新しく開いたときは権限を確認し直す。
-    val videoDenied = videoSelected && mediaSelection.selected.attachmentId?.let { id ->
-        val version = remember(session, mediaSelection) { session.attachmentLinks.accessVersion(id) }
-        version != session.attachmentLinks.accessVersion(id)
-    } == true
-    val keepViewer = (env.visible || videoSelected) && !showFullCall && canKeepMedia && !videoDenied
-    LaunchedEffect(mediaSelection, keepViewer, videoDenied) {
-        if (videoDenied) state.dismissDeniedVideo(mediaSelection)
-        else if (!keepViewer && state.mediaPreview === mediaSelection) state.mediaPreview = null
-    }
-    mediaSelection?.takeIf { keepViewer }?.let { selection ->
-        val target = selection.searchTarget
-        if (target?.messageId != null) {
-            LaunchedEffect(selection) {
-                session.repo.linkedMessages.observe(target.channelId, checkNotNull(target.messageId)).collect {
-                    state.dismissUnavailableSearchPreview(selection, it)
-                }
-            }
-        }
-        key(session, selection) {
-            val media = selection.selected
-            val dismiss = { state.mediaPreview = null }
-            val openOriginal: (TimelineMedia) -> Unit = { original ->
-                if (state.canKeepMediaPreview(selection)) {
-                    val id = original.attachmentId
-                    if (id != null) session.attachmentLinks.download(
-                        obj("id" to id, "file_name" to original.name),
-                        force = selection.searchTarget != null,
-                        save = state.attachments::downloadAttachment,
-                    ) else original.url?.let { url -> session.run { state.attachments.open(url) } }
-                } else dismiss()
-            }
-            if (media.kind == TimelineMediaKind.Image) {
-                CompositionLocalProvider(
-                    LocalTimelineImage provides remember(session) { { image -> timelineImage(session, image) } },
-                    LocalTimelineImageWithPreview provides remember(session) {
-                        { media, onCached -> timelineImage(session, media, onCached = onCached) }
-                    },
-                    LocalTimelineImageRetry provides remember(session) { { image -> timelineImage(session, image, retry = true) } },
-                    LocalAttachmentImageDenied provides remember(session) { session.attachmentLinks::isDenied },
-                    LocalCachedTimelineImage provides remember(session) { { image -> cachedTimelineImage(session, image) } },
-                    LocalAndroidTranslation provides { key, args -> session.t(key, *args) },
-                ) {
-                    TimelineImageViewer(selection, dismiss, openOriginal) { item, action ->
-                        requestTimelineImageExport(session, state.attachments, item, action) {
-                            state.canKeepMediaPreview(selection)
-                        }
-                    }
-                }
-            } else {
-                TimelineVideoPreview(session, media, AndroidColors(env.dark), dismiss) {
-                    openOriginal(media)
-                }
-            }
-        }
-    }
-    // 裏に回っている間・全画面の通話中も外さない（取得したファイルと閲覧位置を保ち、描画だけ止める）。
-    state.documentPreview?.takeUnless { channelDenied }?.let { source ->
-        key(source) {
-            CompositionLocalProvider(LocalAndroidTranslation provides { key, args -> session.t(key, *args) }) {
-                DocumentPreview(session, state.attachments, source, env.dark, active = env.visible && !showFullCall,
-                    openExternally = state::openPdfExternally) {
-                    state.documentPreview = null
-                }
-            }
-        }
     }
 }
 
@@ -1825,30 +1696,6 @@ private fun SyncChannelDrafts(
         // 通信が戻ったときは、画面に届く前の古い値を使わないよう、今の値を読み直す（再接続を始めた時点で null になっている）。
         val joined = syncedJoinedChannels(session.repo.members.connectionRows.value, session.config.userId)
         if (channels.isNotEmpty()) state.restorePendingSends(joined.orEmpty(), joined != null)
-    }
-}
-
-@Composable
-private fun ConnectedZap(session: Session, env: Environment, zap: ZapPresentation,
-    usersById: Map<String, Row>, channels: List<Row>, memberships: List<Row>) {
-    val zapLaunch = zap.launch
-    if (zap.visible) SessionTranslation(session) {
-        key(zapLaunch?.requestId) {
-            val displayName = usersById[session.config.userId]?.let(::author).orEmpty()
-            val shareChannels = remember(channels, memberships, session, session.canAdminister) {
-                val joined = memberships.filter { it.text("user_id") == session.config.userId }
-                    .mapTo(mutableSetOf()) { it.text("channel_id") }
-                channels.filter {
-                    it.text("id") in joined && !it.isDmChannel() && !it.flag("encrypted") &&
-                        it.text("archive_at").isBlank() && it.text("deleted_at").isBlank() &&
-                        (it.text("posting_policy") != "managers" || session.canAdminister ||
-                            it.text("created_user_id") == session.config.userId)
-                }.map { it.text("id") to it.text("channel_name") }.sortedBy { it.second }
-            }
-            ZapDialog(session.api, env.dark, env.locale, displayName, zapLaunch, shareChannels) {
-                zap.close()
-            }
-        }
     }
 }
 
