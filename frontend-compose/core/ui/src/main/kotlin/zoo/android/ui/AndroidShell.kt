@@ -180,6 +180,8 @@ fun AndroidShell(
     homeHeader: CollapsingHeaderState? = null,
     headerKey: String? = null,
     settingsSurface: Boolean = false,
+    /** 一覧の下部タブをペイン内で描く場合にも、下端の面を合わせる。 */
+    hasBottomBar: Boolean = selected != null,
     screen: @Composable ColumnScope.(AndroidColors) -> Unit,
 ) {
     val colors = remember(dark) { AndroidColors(dark) }
@@ -232,11 +234,12 @@ fun AndroidShell(
                         } else Modifier))
                     Row(Modifier.fillMaxSize()
                         .consumeWindowInsets(WindowInsets.safeDrawing.only(WindowInsetsSides.Top))
-                        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
+                        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
                     ) {
                         if (rail) AppNavigationRail(section, expandedRail, expandedRailWidth, colors,
                             onExpandedChange = { preference.value = it }, onSelect = onSelect)
-                        Column(Modifier.weight(1f).fillMaxHeight()) {
+                        Column(Modifier.weight(1f).fillMaxHeight()
+                            .bottomSurface(if (hasBottomBar && !rail) colors.quietSurface else surface)) {
                             CompositionLocalProvider(
                                 LocalNavigationRailTargetWidth provides targetRailWidth,
                                 LocalHeaderCoverage provides reportHeader,
@@ -252,6 +255,19 @@ fun AndroidShell(
             }
         }
     }
+}
+
+/** レールと本文の実幅ごとに直上の面を延ばす。下端の余白は各列で一度だけ取る。 */
+@Composable
+internal fun Modifier.bottomSurface(color: Color): Modifier {
+    val bars = WindowInsets.navigationBars
+    val ime = WindowInsets.ime
+    return drawBehind {
+        val height = bars.getBottom(this).toFloat().coerceAtMost(size.height)
+        if (height > 0f && ime.getBottom(this) == 0) {
+            drawRect(color, Offset(0f, size.height - height), Size(size.width, height))
+        }
+    }.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom))
 }
 
 class PageHeaderPalette(val background: Color) {
