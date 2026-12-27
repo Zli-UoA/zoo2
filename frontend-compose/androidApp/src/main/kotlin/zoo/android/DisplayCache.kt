@@ -58,13 +58,16 @@ internal class DisplayWindow private constructor(
         ): DisplayWindow {
             val value = zoo.json.parseToJsonElement(raw)
             val input = if (value is JsonArray) value else value.jsonObject.getValue("rows").jsonArray
-            val source = input.map { it.jsonObject }.filter { it.text("channel_id") == channel && !it.present("deleted_at") }
+            val channelRows = input.map { it.jsonObject }.filter { it.text("channel_id") == channel }
+            val source = channelRows.filterNot { it.present("deleted_at") }
             val encrypted = restricted || source.any { it["ciphertext"] is JsonObject || it.present("ciphertext") || it.present("epoch") }
             val rows = source.mapNotNull { row ->
                 require(row.text("id").isNotBlank())
                 if (encrypted) encryptedRow(row) else row
             }
-            val page = (value as? JsonObject)?.takeIf { rows.size == input.size }
+            val page = (value as? JsonObject)?.takeIf {
+                channelRows.size == input.size && rows.size == source.size
+            }
             val body = buildJsonObject {
                 put("rows", JsonArray(rows))
                 for (field in listOf("has_older", "oldest_id", "oldest_time")) {
@@ -463,7 +466,9 @@ internal class DisplayCache(context: Context, private val account: ShareAccount)
 
         // The current Main anchor may have fallen off the bounded newest page between UI writes.
         val position = viewport(latest.id)
-        if (latest.anchor == null && position?.messageId != null && page?.hasOlder == true && page.oldest != null) {
+        if (resumePosition == null && latest.anchor == null &&
+            position?.messageId != null && page?.hasOlder == true && page.oldest != null
+        ) {
             val previous = read(latest.id)
             if (previous != null) {
                 val oldRows = decodeCachedMessagePage(previous).first
