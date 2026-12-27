@@ -161,12 +161,13 @@ internal class AndroidEncryptionOperations(
                     val repo = session.repo
                     val channels = checkNotNull(repo.channels.synchronizedRows.value)
                     val members = checkNotNull(repo.members.synchronizedRows.value)
+                    val denied = repo.channelsWithoutAccess.value
                     val peers = withContext(Dispatchers.Default) {
-                        verificationPeers(session.config.userId, channels, members, emptyList(), repo.channelsWithoutAccess.value)
+                        verificationPeers(session.config.userId, channels, members, emptyList(), denied)
                     }
                     ensureCurrent()
                     check(channels === repo.channels.synchronizedRows.value && members === repo.members.synchronizedRows.value &&
-                        peers.any { it.first == command.user })
+                        denied === repo.channelsWithoutAccess.value && peers.any { it.first == command.user })
                     checkNotNull(manager.sas).request(command.user)
                     EncryptionResult.Done
                 }
@@ -204,6 +205,27 @@ internal fun rememberEncryptionPeers(session: Session, active: Boolean): List<Pa
     return if (active) peers else emptyList()
 }
 
+private class EncryptionApproval(
+    val target: ConnectedScreenState.DmConfirmation, val visit: String, val valid: Boolean,
+)
+private enum class ApprovalAction { Approve, Dismiss }
+
+private fun ConnectedScreenState.stillEligible(session: Session, target: ConnectedScreenState.DmConfirmation): Boolean {
+    val repo = session.repo
+    val users = repo.users.displayRows.value.associateBy { it.text("id") }
+    return when (target) {
+        is ConnectedScreenState.DmConfirmation.Create ->
+            target.targets == dmTargets && dmEncryptionOption(users) == true
+        is ConnectedScreenState.DmConfirmation.Existing -> {
+            if (target.id != navigation.channelId || target.id in repo.channelsWithoutAccess.value) return false
+            val channel = repo.channels.rows.value.find { it.text("id") == target.id } ?: return false
+            val members = repo.members.rows.value.filter { it.text("channel_id") == target.id }
+            members.any { it.text("user_id") == session.config.userId } && !channel.present("deleted_at") &&
+                canEncryptDm(channel, members, users)
+        }
+    }
+}
+
 @Composable
 internal fun EncryptionConfirmation(
     session: Session, state: ConnectedScreenState, env: Environment, channelId: String?, channel: Row?,
@@ -218,13 +240,17 @@ internal fun EncryptionConfirmation(
         is ConnectedScreenState.DmConfirmation.Existing ->
             target.id == channelId && member && channel != null && state.canEncryptDm(channel, channelMembers, usersById)
     }
-    val store = rememberScreenStore<Boolean, Boolean, Unit>(state to target, valid, { emptySet() }, {}) { current, confirm ->
-        if (state.confirmingEncryptDm !== target || state.navigation.visitId != visit || state.saving) return@rememberScreenStore
-        if (!confirm || !current) state.confirmingEncryptDm = null
-        else if (env.visible) onConfirm(target)
+    val frame = EncryptionApproval(target, visit, valid)
+    val store = rememberScreenStore<EncryptionApproval, ApprovalAction, Unit>(Triple(state, visit, target),
+        frame, { emptySet() }, {}) { current, action ->
+        if (state.confirmingEncryptDm !== current.target || state.navigation.visitId != current.visit ||
+            state.saving || !session.scope.isActive) return@rememberScreenStore
+        if (action == ApprovalAction.Dismiss || !current.valid || !state.stillEligible(session, current.target)) {
+            state.confirmingEncryptDm = null
+        } else if (env.visible) onConfirm(current.target)
     }
     if (!valid) {
-        SideEffect { store.dispatch(false) }
+        SideEffect { store.dispatch(ApprovalAction.Dismiss) }
         return
     }
     EncryptDmConfirmDialog(
@@ -233,6 +259,7 @@ internal fun EncryptionConfirmation(
         points = listOf(session.t("e2ee.convert.points.future"), session.t("e2ee.convert.points.earlier"),
             session.t("e2ee.convert.points.irreversible")),
         confirmLabel = session.t("e2ee.convert.confirm"), cancelLabel = session.t("common.cancelShort"),
-        busy = state.saving, onDismiss = { store.dispatch(false) }, onConfirm = { store.dispatch(true) },
+        busy = state.saving, onDismiss = { store.dispatch(ApprovalAction.Dismiss) },
+        onConfirm = { store.dispatch(ApprovalAction.Approve) },
     )
 }
