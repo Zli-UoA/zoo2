@@ -172,7 +172,11 @@ data class PreviewData(
     val icon: String,
     val site: String,
     val player: PreviewPlayer? = null,
-)
+    val sourceService: String = "",
+) {
+    // 起動直後や機内では設定の取得前でも、このアカウントで保存したカードを表示できる。
+    fun matches(service: String) = service.isBlank() || sourceService.isBlank() || sourceService == service
+}
 
 fun parsePreview(data: Row, url: String, policy: EmbedPolicy) =
     PreviewData(
@@ -191,6 +195,7 @@ fun parseSavedPreview(raw: String, url: String, policy: EmbedPolicy): PreviewDat
 
 private fun parseSavedPreview(data: Row, target: Url, policy: EmbedPolicy): PreviewData? =
     parsePreview(data, target.toString(), policy).takeIf { it.hasContentFor(target) }
+        ?.copy(sourceService = data.text("sourceService"))
 
 class PreviewLoader(private val app: Session, private val clock: TimeSource = TimeSource.Monotonic) {
     val embedPolicy = EmbedPolicy(app.config.apiBaseUrl, app.config.assetsBaseUrl)
@@ -199,7 +204,10 @@ class PreviewLoader(private val app: Session, private val clock: TimeSource = Ti
     private val uncheckedPlayers = mutableSetOf<String>()
     private val emptyResults = linkedMapOf<String, TimeMark>()
 
-    fun cached(url: String): PreviewData? = cache[url]
+    fun cached(url: String, service: String = summalyEndpoint.value): PreviewData? {
+        val card = cache[url] ?: publicUrlString(url)?.let { cache[it] }
+        return card?.takeIf { it.matches(service) }
+    }
 
     private fun store(url: String, data: PreviewData, playerChecked: Boolean = true) {
         order.remove(url)
@@ -273,7 +281,7 @@ class PreviewLoader(private val app: Session, private val clock: TimeSource = Ti
     }
 
     suspend fun restore(service: String, url: String): PreviewData? {
-        val restored = load("", url) ?: return null
+        val restored = saved(service, url) ?: return null
         return if (service.isBlank()) restored else load(service, url)
     }
 
@@ -295,7 +303,7 @@ class PreviewLoader(private val app: Session, private val clock: TimeSource = Ti
             var remaining = limit - requests.size
             for (url in urls) {
                 if (url in requests) continue
-                val saved = load("", url)
+                val saved = saved(service, url)
                 if (remaining <= 0 || (saved != null && url !in uncheckedPlayers)) continue
                 if (emptyResults["$service\n$url"]?.elapsedNow()?.let { it < 5.minutes } == true) continue
                 remaining--
@@ -304,23 +312,30 @@ class PreviewLoader(private val app: Session, private val clock: TimeSource = Ti
         }
     }
 
-    suspend fun load(service: String, url: String): PreviewData? {
+    /** Read a card without starting a network request, even if player metadata needs a refresh. */
+    suspend fun saved(service: String, url: String): PreviewData? = load(service, url, diskOnly = true)
+
+    suspend fun load(service: String, url: String): PreviewData? =
+        if (service.isBlank()) saved(summalyEndpoint.value, url) else load(service, url, diskOnly = false)
+
+    private suspend fun load(service: String, url: String, diskOnly: Boolean): PreviewData? {
         val target = publicUrl(url) ?: return null
         val normalizedUrl = target.toString()
-        val existing = cached(normalizedUrl)
-        if (existing != null && normalizedUrl !in uncheckedPlayers) return existing
-        val key = "$service\n$normalizedUrl"
+        val existing = cached(normalizedUrl, service)
+        if (existing != null && (diskOnly || normalizedUrl !in uncheckedPlayers)) return existing
+        val key = if (diskOnly) "disk\n$service\n$normalizedUrl" else "$service\n$normalizedUrl"
         if (emptyResults[key]?.elapsedNow()?.let { it < 5.minutes } == true) return existing
         val work = pending.getOrPut(key) {
             Work(app.scope.async {
-                if (service.isBlank()) {
-                    if (existing != null) return@async existing
+                if (diskOnly) {
                     return@async try {
                         val saved = app.platform.readLinkPreview(normalizedUrl)?.let {
                             json.parseToJsonElement(it).jsonObject
                         }
                         currentCoroutineContext().ensureActive()
                         val preview = saved?.let { parseSavedPreview(it, target, embedPolicy) }
+                            ?.takeIf { it.matches(service) }
+                            ?.let { if (it.sourceService.isEmpty()) it.copy(sourceService = service) else it }
                         if (preview == null) rememberEmpty(key)
                         else store(normalizedUrl, preview, preview.player != null || saved.flag("playerChecked"))
                         preview
@@ -330,7 +345,7 @@ class PreviewLoader(private val app: Session, private val clock: TimeSource = Ti
                         null
                     }
                 }
-                val previous = load("", normalizedUrl)
+                val previous = saved(service, normalizedUrl)
                 if (previous != null && normalizedUrl !in uncheckedPlayers) return@async previous
                 val revision = app.networkRevision
                 fun canFetch() = app.env.online && app.env.visible && revision == app.networkRevision
@@ -352,15 +367,18 @@ class PreviewLoader(private val app: Session, private val clock: TimeSource = Ti
                         val response = json.parseToJsonElement(raw).jsonObject
                         val body = response.text("body")
                         val fresh = parsePreview(json.parseToJsonElement(body).jsonObject, normalizedUrl, embedPolicy)
-                        val preview = if (previous != null && !fresh.copy(player = null).hasContentFor(target)) {
+                        val preview = (if (previous != null && !fresh.copy(player = null).hasContentFor(target)) {
                             previous.copy(player = fresh.player)
-                        } else fresh.takeIf { it.hasContentFor(target) }
+                        } else fresh.takeIf { it.hasContentFor(target) })?.copy(sourceService = service)
                         if (preview == null) {
                             currentCoroutineContext().ensureActive()
                             if (canFetch()) rememberEmpty(key)
                             return@async null
                         }
+                        currentCoroutineContext().ensureActive()
+                        if (!canFetch()) return@async previous
                         emptyResults.remove(key)
+                        emptyResults.remove("disk\n$service\n$normalizedUrl")
                         store(normalizedUrl, preview)
                         try {
                             app.platform.writeLinkPreview(
@@ -368,7 +386,7 @@ class PreviewLoader(private val app: Session, private val clock: TimeSource = Ti
                                 obj(
                                     "title" to preview.title, "description" to preview.description,
                                     "thumbnail" to preview.image, "icon" to preview.icon, "sitename" to preview.site,
-                                    "playerChecked" to true,
+                                    "playerChecked" to true, "sourceService" to service,
                                     "player" to preview.player?.let {
                                         obj("url" to it.url, "width" to it.width, "height" to it.height)
                                     },

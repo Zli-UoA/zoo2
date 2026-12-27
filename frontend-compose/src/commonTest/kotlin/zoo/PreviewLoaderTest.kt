@@ -220,11 +220,38 @@ class PreviewLoaderTest {
         try {
             assertEquals("Saved preview", app.previews.load("https://summaly.test/url", url)?.title)
             advanceTimeBy(30L * 24 * 60 * 60 * 1000)
-            assertEquals("Saved preview", app.previews.load("https://different.test/url", url)?.title)
+            assertEquals("Saved preview", app.previews.load("https://summaly.test/url", url)?.title)
             val restored = PreviewLoader(app).load("", url)
             assertEquals("Saved preview", restored?.title)
             assertEquals(PreviewPlayer(playerUrl, 1280, 720), restored?.player)
             assertEquals(1, requests)
+        } finally { app.close(); http.close() }
+    }
+
+    @Test fun sameOriginReusesTheNormalizedCardButServiceChangesDoNotExposeIt() = runTest {
+        var requests = 0
+        val platform = PublicPlatform {
+            obj("body" to obj("title" to "Card ${++requests}").toString()).toString()
+        }
+        val http = HttpClient(MockEngine { error("Unexpected API request") })
+        val app = Session(Repository(Config("https://zoo.test", "/shapes", "alice", false),
+            platform, http, backgroundScope, synchronize = false), backgroundScope, Environment())
+        val url = "https://target.test"
+        val first = "https://summaly.test/url"
+        val other = "https://different.test/url"
+        try {
+            assertEquals("Card 1", app.previews.load(first, url)?.title)
+            assertEquals("Card 1", app.previews.cached(url, first)?.title)
+            assertEquals("Card 1", app.previews.load(first, "$url/")?.title)
+            assertNull(app.previews.cached("$url/edited", first))
+            assertNull(app.previews.cached(url, other))
+            val restarted = PreviewLoader(app)
+            assertNull(restarted.saved(other, url))
+            assertEquals("Card 1", restarted.saved(first, url)?.title)
+            assertEquals(1, requests)
+            assertEquals("Card 2", restarted.load(other, url)?.title)
+            assertNull(restarted.cached(url, first))
+            assertEquals(2, requests)
         } finally { app.close(); http.close() }
     }
 

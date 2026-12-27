@@ -48,6 +48,21 @@ class MessageDisplayDataTest {
     }
 
     @Test
+    fun savedCardsUseTheInitialViewportAndSkipCiphertextAndDeletedRows() {
+        val mapper = TimelineEntryMapper("https://zoo.example", "me", { "" }, { "" }, mediaName = { "画像" })
+        val rows = (1..12).map { id ->
+            obj("id" to "$id", "content" to "地図 https://example.org/$id",
+                "ciphertext" to "opaque".takeIf { id == 7 }, "deleted_at" to "removed".takeIf { id == 8 })
+        }
+        val prepared = ConversationRowMapper(mapper, emptyMap(), true, "不明").prepare(rows)
+        fun urls(vararg ids: Int) = ids.map { "https://example.org/$it" }
+        assertEquals(urls(5, 6, 9, 10, 11, 12), prepared.initialLinks(rows, ConversationSlot.Main, null))
+        assertEquals(urls(1, 2, 3, 4, 5, 6), prepared.initialLinks(rows, ConversationSlot.Replies("root"), null))
+        assertEquals(urls(3, 4, 5, 6, 9, 10), prepared.initialLinks(rows, ConversationSlot.Main,
+            zoo.ConversationViewport("3", 0, false)))
+    }
+
+    @Test
     fun pageCoversATargetOnlyWhenTheOldestLoadedRowIsNotNewerThanIt() {
         assertFalse(pageCovers(null, "2026-11-01", "b"))
         assertTrue(pageCovers("2026-10-01" to "z", "2026-11-01", "b"))

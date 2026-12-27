@@ -441,9 +441,9 @@ internal fun ConnectedScreens(
         }
     }
     val mainRestore = conversationRestore(platform, messageTable, channelId, ConversationSlot.Main, env.visible,
-        mapper = restoreMapper)
+        mapper = restoreMapper, previews = session.previews)
     val repliesRestore = conversationRestore(platform, messageTable, channelId,
-        baseSlot.takeIf { it is ConversationSlot.Replies }, env.visible, mapper = restoreMapper)
+        baseSlot.takeIf { it is ConversationSlot.Replies }, env.visible, mapper = restoreMapper, previews = session.previews)
     val baseRestore = if (currentThread == null) mainRestore else repliesRestore
     val cachedBaseRows = baseRestore?.rows.orEmpty()
     val mainPage = pageStates[PageScope.Main]
@@ -1657,10 +1657,10 @@ internal fun ConnectedScreens(
                     LocalChannelHashtags provides hashtags,
                     LocalForwardedMessage provides forwardedMessage,
                     LocalPostPreviews provides linkedPosts,
-                    LocalSavedLinkPreviews provides cachedLinkPreviews,
-                    LocalCachedLinkPreview provides remember(session) { session.previews::cached },
-                    LocalRestoreLinkPreview provides remember(session) {
-                        { url: String -> session.previews.load("", url); Unit }
+                    LocalSavedLinkPreviews provides emptyMap(),
+                    LocalCachedLinkPreview provides rememberCachedLinkPreview(session, previewService, cachedLinkPreviews),
+                    LocalRestoreLinkPreview provides remember(session, previewService) {
+                        { url: String -> session.previews.saved(previewService, url); Unit }
                     },
                     LocalLinkPreviewRequest provides previewRequest,
                     LocalMentionProfiles provides mentionProfiles,
@@ -2282,6 +2282,13 @@ private fun rememberScreenImageLoader(
             restored ?: timelineImage(session, media, onCached = onCached)
         }
     }
+}
+
+@Composable
+private fun rememberCachedLinkPreview(
+    session: Session, service: String, startup: Map<String, PreviewData?>,
+): (String) -> PreviewData? = remember(session, service, startup) {
+    { url -> session.previews.cached(url, service) ?: startup[url]?.takeIf { it.matches(service) } }
 }
 
 @Composable

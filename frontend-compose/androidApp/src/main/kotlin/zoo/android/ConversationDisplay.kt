@@ -18,6 +18,24 @@ internal class PreparedConversation(
     private val mapper: ConversationRowMapper,
     private val entries: Map<String, Pair<Row, TimelineItem>>,
 ) {
+    // 端末にあるカードの読み出しだけを初回の行配置と並行させる。通信は表示範囲が決まってから。
+    fun initialLinks(rows: List<Row>, slot: ConversationSlot, viewport: ConversationViewport?): List<String> {
+        val anchor = viewport?.messageId?.let { id -> rows.indexOfFirst { it.text("id") == id } } ?: -1
+        val start = when {
+            viewport?.followTail == true -> (rows.size - INITIAL_ROWS).coerceAtLeast(0)
+            anchor >= 0 -> anchor
+            slot is ConversationSlot.Replies -> 0
+            else -> (rows.size - INITIAL_ROWS).coerceAtLeast(0)
+        }
+        return rows.subList(start, minOf(rows.size, start + INITIAL_ROWS))
+            .mapNotNull { entries[it.text("id")]?.second?.link }.distinct()
+    }
+
+    private companion object {
+        // 標準文字の本文だけの会話で初回に配置する行数。残りは各行の表示時に読む。
+        const val INITIAL_ROWS = 8
+    }
+
     fun find(current: ConversationRowMapper?, row: Row): TimelineItem? {
         if (current !== mapper) return null
         val saved = entries[row.text("id")] ?: return null
@@ -74,7 +92,7 @@ internal suspend fun AndroidPlatform.restoreConversation(
 @Composable
 internal fun conversationRestore(
     platform: AndroidPlatform, table: SyncedTable?, channel: String?, slot: ConversationSlot?,
-    visible: Boolean, protect: Boolean = true, mapper: ConversationRowMapper? = null,
+    visible: Boolean, protect: Boolean = true, mapper: ConversationRowMapper? = null, previews: PreviewLoader? = null,
 ): ConversationRestore? = key(platform, table, channel, slot) {
     var result by remember { mutableStateOf<ConversationRestore?>(null) }
     LaunchedEffect(visible, protect) {
@@ -82,7 +100,15 @@ internal fun conversationRestore(
             return@LaunchedEffect
         }
         platform.observeConversationWindow(channel, slot, protect || slot !is ConversationSlot.Unread) {
-            if (result == null) result = platform.restoreConversation(channel, slot, mapper)
+            if (result == null) {
+                val restored = platform.restoreConversation(channel, slot, mapper)
+                result = restored
+                if (previews != null && restored.prepared != null) {
+                    for (url in restored.prepared.initialLinks(restored.rows, slot, restored.saved?.viewport)) {
+                        previews.saved(previews.summalyEndpoint.value, url)
+                    }
+                }
+            }
         }
     }
     result
