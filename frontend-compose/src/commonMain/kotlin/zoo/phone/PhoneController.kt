@@ -211,7 +211,7 @@ class PhoneController(
             }
         }
     }
-    private var roomCapacity = 0
+    private var roomCapacity by mutableIntStateOf(0)
     private val outgoingDeadlines = mutableMapOf<String, TimeMark>()
     private var outgoingExpiry: Job? = null
     var dmWaiting by mutableStateOf(false); private set
@@ -229,7 +229,7 @@ class PhoneController(
     private var sipJob: Job? = null
     private var callJob: Job? = null
     private var heartbeat: Job? = null
-    private var sessionId: String? = null
+    private var sessionId by mutableStateOf<String?>(null)
     private var invite: Row? = null
     private var answeringInvite: String? = null
     private var setupExpiry: Job? = null
@@ -245,7 +245,7 @@ class PhoneController(
     private suspend fun api(path: String, method: String = "GET", body: Row? = null) = withTimeout(15_000) { request(path, method, body) }
     private fun path(id: String) = "/api/sip/lines/${id.encodeURLPathPart()}"
 
-    /** The session owns startup and post-write reads. Visible settings windows share one additional read. */
+    /** Visible settings windows share one read. An accepted write owns its follow-up read until completion. */
     fun refresh(force: Boolean = false) = refreshLines(force, session = true)
 
     suspend fun readLinesForScreen() {
