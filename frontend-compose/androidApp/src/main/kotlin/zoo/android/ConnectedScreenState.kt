@@ -1522,7 +1522,7 @@ internal class ConnectedScreenState(
         val diskGeneration = app.platform.activityPubDisplayGeneration()
         if (!isCurrent()) return
         val detail = try {
-            app.api.request("/api/home/${id.encodeURLParameter()}/thread").rows()
+            app.readActivityPub("/api/home/${id.encodeURLParameter()}/thread", diskGeneration).rows()
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: ApiException) {
@@ -1678,7 +1678,7 @@ internal class ConnectedScreenState(
         if (!isCurrent()) return
         profileAccountLoadFailed = false
         val account = try {
-            app.api.request("/api/activitypub/accounts?actor=${id.encodeURLParameter()}").jsonObject
+            app.readActivityPub("/api/activitypub/accounts?actor=${id.encodeURLParameter()}", diskGeneration).jsonObject
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (failure: Exception) {
             if (failure is ApiException && failure.status in setOf(403, 404, 410) && isCurrent()) {

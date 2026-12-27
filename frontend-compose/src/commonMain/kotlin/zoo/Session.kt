@@ -126,6 +126,14 @@ class Session(
 ) {
     internal val homeTimelines = HomeTimelineCache()
     internal val homeTimelineDiskCache = HomeTimelineDiskCache(repo.platform)
+    private val activityPubReads = SharedReadRequests<Pair<String, Long>, JsonElement>(scope)
+
+    /** Share a GET within the same account and display revision. The caller publishes its typed window. */
+    suspend fun readActivityPub(path: String, displayGeneration: Long): JsonElement {
+        require(path == "/api/home" || path.startsWith("/api/home?") || path.startsWith("/api/home/") ||
+            path.startsWith("/api/activitypub/"))
+        return activityPubReads.read(path to displayGeneration) { api.request(path) }
+    }
 
     internal fun clearHomeTimelineDiskCache() {
         scope.launch(start = CoroutineStart.UNDISPATCHED) { homeTimelineDiskCache.clear() }
@@ -1240,6 +1248,7 @@ class Session(
         get() = homeLiveState.value
 
     fun close() {
+        activityPubReads.close()
         if (translationClient.isInitialized()) translations.close()
         if (homeLiveState.isInitialized()) homeLiveState.value.close()
         notificationReads.close()
