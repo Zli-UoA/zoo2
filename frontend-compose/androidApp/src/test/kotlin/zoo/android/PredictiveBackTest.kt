@@ -775,6 +775,30 @@ class PredictiveBackTest {
         assertEquals(saved, restoreCachedViewport(saved, position, rows.take(20)))
     }
 
+    @Test fun sendingWhileRestoringAThreadReturnsToLiveWhenSavedHistoryAppears() {
+        var thread by mutableStateOf("first")
+        var waiting by mutableStateOf(true)
+        var sent by mutableStateOf("previous")
+        val returned = mutableListOf<String>()
+        activity.setContent {
+            ReturnToLiveAfterHistorySend(null, null, thread, hasHistoryWindow = false,
+                showSavedBase = !waiting, lastSend = sent, awaitingViewport = waiting) { returned += sent }
+        }
+        // 開く前の送信 ID だけでは、読んでいた履歴から移動しない。
+        ui.runOnIdle { waiting = false }
+        ui.runOnIdle {
+            assertTrue(returned.isEmpty())
+            thread = "second"
+            waiting = true
+        }
+        ui.runOnIdle { sent = "new" }
+        ui.runOnIdle {
+            assertTrue(returned.isEmpty())
+            waiting = false
+        }
+        ui.runOnIdle { assertEquals(listOf("new"), returned) }
+    }
+
     @Test fun sendingFromTheSavedFallbackShowsTheConfirmedMessageInLiveHistory() {
         var showSavedBase by mutableStateOf(true)
         var sent by mutableStateOf<String?>(null)

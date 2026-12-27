@@ -1348,13 +1348,14 @@ internal fun ConnectedScreens(
             else -> screen
         }
     } else screen
-    val historySend = when (screen) {
-        is AndroidScreen.Conversation -> screen.input.lastSend
-        is AndroidScreen.Thread -> screen.input.lastSend
+    val historyInput = when (visibleScreen) {
+        is AndroidScreen.Conversation -> visibleScreen.input
+        is AndroidScreen.Thread -> visibleScreen.input
         else -> null
     }
     ReturnToLiveAfterHistorySend(messageTable, focusRequest, currentThread,
-        viewingHistory != null, showSavedBase, historySend) {
+        viewingHistory != null, showSavedBase, historyInput?.lastSend,
+        awaitingViewport = awaitingViewport && historyInput != null) {
         if (resumedHistory != null || showSavedBase) resume.finish()
         else if (focusRequest != null) navigation.replace(route)
     }
