@@ -114,6 +114,7 @@ class AndroidChannelCacheTest {
             "root", "root", "root", this) { it })
         assertEquals("root", linked.focusMessage)
         assertNull(linked.initialViewport)
+        assertNull(linked.onViewport)
         assertEquals(listOf("保存した返信"), linked.replies.map { it.body })
 
         val ordinary = assertIs<AndroidScreen.Thread>(cache.openConversation(channel, "Room", emptyMap(), "ja",

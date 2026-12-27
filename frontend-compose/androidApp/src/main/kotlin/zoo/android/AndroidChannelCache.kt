@@ -251,7 +251,8 @@ internal class AndroidChannelCache(private val context: Context, private val acc
             val cachedThread = thread(channel, threadId, title, users, locale, viewportScope, translate)
             if (linkedThreadId != threadId) return cachedThread
             if (cachedThread != null) {
-                return cachedThread.copy(focusMessage = focusedMessage, focusRequest = focusedMessage, initialViewport = null)
+                return cachedThread.copy(focusMessage = focusedMessage, focusRequest = focusedMessage,
+                    initialViewport = null, onViewport = null)
             }
         }
         return focusedMessage?.let { focusedConversation(channel, it, title, users, locale, viewportScope, translate) }

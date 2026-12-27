@@ -684,9 +684,9 @@ class PredictiveBackTest {
     @Test fun parentLinkShowsCachedRepliesUntilTheLivePageIsConfirmed() {
         var online by mutableStateOf(false)
         var live by mutableStateOf(false)
-        val root = zoo.obj("id" to "root")
-        val cachedReply = zoo.obj("id" to "cached", "parent_id" to "root")
-        val liveReply = zoo.obj("id" to "live", "parent_id" to "root")
+        val root = zoo.obj("id" to "root", "created_at" to "01")
+        val cachedReply = zoo.obj("id" to "cached", "parent_id" to "root", "created_at" to "02")
+        val liveReply = zoo.obj("id" to "live", "parent_id" to "root", "created_at" to "03")
         val slot = ConversationSlot.Replies("root")
         val cached = listOf(root, cachedReply)
         val saved = SavedConversation("", zoo.ConversationViewport("cached", 23, false), slot, 1L)

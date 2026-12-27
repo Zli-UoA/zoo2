@@ -773,8 +773,10 @@ internal fun ConnectedScreens(
         initialViewport, viewingHistory, resumedHistory, liveHistory, basePage, generation,
         baseRestore, showSavedBase, historyFromDisk, viewingUnreadWindow, env.visible)
     val rememberViewport: (ConversationViewport) -> Unit = { position ->
-        if (showSavedBase) lastCachedViewport = position
-        saveViewport(position)
+        if (!showSavedBase || !showParentLinkReplies) {
+            if (showSavedBase) lastCachedViewport = position
+            saveViewport(position)
+        }
     }
     val awaitingViewport = messageTable != null && env.visible && (baseRestore == null ||
         (focusSlot != null && focusRestore == null) ||
