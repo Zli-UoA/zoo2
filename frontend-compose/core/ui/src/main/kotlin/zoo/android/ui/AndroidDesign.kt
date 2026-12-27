@@ -42,6 +42,21 @@ internal object PageHeaderDesign {
     val lineHeight = 28.sp
 }
 
+internal object SelectionTrackDesign {
+    val inset = PageHeaderDesign.inset
+    val topGap = 4.dp
+    val bottomGap = 8.dp
+    val labelSize = 14.sp
+    val labelLineHeight = 20.sp
+    val padding = 4.dp
+    val trackShape = RoundedCornerShape(20.dp)
+    val selectedShape = RoundedCornerShape(16.dp)
+    val maxWidth = 384.dp
+    val swipeDistance = 56.dp
+    val backEdge = 24.dp
+    const val motionMillis = 180
+}
+
 internal object ChannelListDesign {
     val inset = 12.dp
     val rowInset = 12.dp
@@ -112,6 +127,7 @@ object BackMotion {
     const val closeMillis = 210
     const val cancelMillis = 120
     const val travelFraction = 0.32f
+    const val feedTravelFraction = 0.14f
     const val previewScrim = 0.24f
 }
 

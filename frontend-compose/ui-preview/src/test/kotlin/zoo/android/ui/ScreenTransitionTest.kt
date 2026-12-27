@@ -7,6 +7,7 @@ import android.view.View
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.unit.dp
@@ -25,6 +26,7 @@ import java.util.concurrent.CopyOnWriteArraySet
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import kotlinx.coroutines.runBlocking
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -904,6 +906,106 @@ class ScreenTransitionTest {
             }
         } finally {
             frame.recycle()
+            ui.mainClock.autoAdvance = true
+        }
+    }
+
+    @Test
+    fun homeFeedAndDetailsMoveWithoutWaitingForData() {
+        val item = TimelineItem("ap", "はる", "保存済みの投稿", "")
+        val home = AndroidScreen.Home(listOf(item), "home")
+        val local = AndroidScreen.Home(listOf(item.copy(body = "ローカルの保存済み投稿")), "local")
+        val compose = AndroidScreen.NewPost(InputState(), emptyList(), false)
+        val pending = AndroidScreen.PostLoading(online = true, failed = false, id = item.id)
+        val post = AndroidScreen.Post(item.copy(body = "開いた投稿"), emptyList(), InputState())
+        val profile = AndroidScreen.Profile("プロフィールの表示名", "", emptyList(), id = "actor", postsPending = true)
+        var screen by mutableStateOf<AndroidScreen>(home)
+        var reduced by mutableStateOf(false)
+        val scroll = mapOf("home" to LazyListState(), "local" to LazyListState())
+        ui.setContent {
+            val feed = (screen as? AndroidScreen.Home)?.timeline ?: "home"
+            AndroidScreens(screen, false, true, {},
+                interaction = AndroidInteractionSettings(reducedMotion = reduced),
+                homeScroll = feed to scroll.getValue(feed)) { _, _ -> }
+        }
+        fun set(next: AndroidScreen, time: Long) {
+            ui.runOnIdle { androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot { screen = next } }
+            ui.mainClock.advanceTimeBy(time)
+        }
+        val cached = ui.onNodeWithText("ローカルの保存済み投稿")
+        ui.mainClock.autoAdvance = false
+        try {
+            set(local, 48)
+            cached.assertExists()
+            val feedStart = cached.getUnclippedBoundsInRoot().left
+            ui.mainClock.advanceTimeBy(240)
+            assertTrue(feedStart > cached.getUnclippedBoundsInRoot().left)
+            set(home, 300)
+
+            val editor = ui.onNodeWithTag("post-body")
+            set(compose, 96)
+            assertTrue(editor.getUnclippedBoundsInRoot().left > 80.dp)
+            ui.mainClock.advanceTimeBy(260)
+            assertTrue(editor.getUnclippedBoundsInRoot().left < 80.dp)
+            set(home, 300)
+
+            set(pending, 96)
+            val start = ui.onNodeWithText("投稿").getUnclippedBoundsInRoot().left
+            assertTrue(start > 80.dp)
+            set(post, 48)
+            val loaded = ui.onNodeWithText("投稿").getUnclippedBoundsInRoot().left
+            assertTrue(loaded < start)
+            ui.onNodeWithText("開いた投稿").assertExists()
+            set(home, 300)
+
+            val name = ui.onNodeWithText("プロフィールの表示名")
+            set(profile, 96)
+            assertTrue(name.getUnclippedBoundsInRoot().left > 80.dp)
+            set(home, 300)
+            ui.runOnIdle { reduced = true }
+            set(compose, 48)
+            assertTrue(editor.getUnclippedBoundsInRoot().left < 80.dp)
+        } finally {
+            ui.mainClock.autoAdvance = true
+        }
+    }
+
+    @Test
+    fun homeDetailBackPreviewCanCancelAndContinuesFromRelease() {
+        val home = AndroidScreen.Home(listOf(TimelineItem("ap", "はる", "戻り先の投稿", "")), "home")
+        val draft = AndroidScreen.NewPost(InputState("保存中の下書き"), emptyList(), false)
+        var screen by mutableStateOf<AndroidScreen>(draft)
+        val gesture = BackGesture()
+        ui.setContent {
+            AndroidScreens(screen, false, true, {}, backGesture = gesture, backPreview = { home }) { _, _ -> }
+        }
+        val editor = ui.onNodeWithTag("post-body")
+        val atRest = editor.getUnclippedBoundsInRoot().left
+        fun progress(value: Float) = ui.runOnIdle { runBlocking { gesture.progress.snapTo(value) } }
+        progress(.6f)
+        assertTrue(editor.getUnclippedBoundsInRoot().left > atRest + 40.dp)
+        progress(0f)
+        assertEquals(atRest, editor.getUnclippedBoundsInRoot().left)
+        editor.assertTextContains("保存中の下書き")
+
+        progress(.6f)
+        val release = editor.getUnclippedBoundsInRoot().left
+        ui.mainClock.autoAdvance = false
+        try {
+            ui.runOnIdle {
+                androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot {
+                    gesture.release()
+                    screen = home
+                }
+                runBlocking { gesture.progress.snapTo(0f) }
+            }
+            ui.mainClock.advanceTimeBy(48)
+            val continued = ui.onNodeWithTag("post-body", useUnmergedTree = true).getUnclippedBoundsInRoot().left
+            assertTrue("exit at $continued after release at $release", continued >= release)
+            ui.mainClock.advanceTimeBy(240)
+            editor.assertDoesNotExist()
+            ui.onNodeWithText("戻り先の投稿").assertIsDisplayed()
+        } finally {
             ui.mainClock.autoAdvance = true
         }
     }
