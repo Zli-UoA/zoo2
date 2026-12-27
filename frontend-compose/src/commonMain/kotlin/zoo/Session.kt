@@ -14,7 +14,10 @@ import kotlinx.serialization.json.*
 /** 先読みする未読チャンネルの上限。 */
 internal const val PREFETCH_UNREAD_LIMIT = 30
 /** 先読みする、最近開いた既読チャンネルの上限。 */
-internal const val PREFETCH_RECENT_LIMIT = 3
+internal const val PREFETCH_RECENT_LIMIT = 10
+// 表示中の1件と優先する未読を除いても、次に開きそうな既読を選べるだけの訪問順を持つ。
+// 保持するのは ID だけ。本文をメモリに残す設定とは独立している。
+private const val PREFETCH_VISIT_LIMIT = 1 + PREFETCH_UNREAD_LIMIT + PREFETCH_RECENT_LIMIT
 /** 先読みで同時に開く購読の数。 */
 internal const val PREFETCH_CONCURRENCY = 2
 
@@ -495,7 +498,7 @@ class Session(
     private var recentConversationIds by mutableStateOf<List<String>>(emptyList())
 
     fun noteConversationVisit(id: String) {
-        recentConversationIds = (listOf(id) + recentConversationIds.filterNot { it == id }).take(8)
+        recentConversationIds = (listOf(id) + recentConversationIds.filterNot { it == id }).take(PREFETCH_VISIT_LIMIT)
     }
 
     /** 未読のチャンネルを先に、次に最近開いた既読のチャンネルを先読みする（[prefetchTargets]・[runPrefetches]）。 */

@@ -38,12 +38,12 @@ class PrefetchTest {
     @Test
     fun limitsUnreadAndRecentSeparatelyAfterFilteringNonCandidates() {
         val positions = (1..40).associate { "u$it" to unread(it.toLong()) }
-        val recent = (1..5).map { "r$it" }
+        val recent = (1..13).map { "r$it" }
         val targets = prefetchTargets(recent, positions) { id -> id != "u1" && id != "r1" }
         val unreadTargets = targets.filter { it.unreadSince != null }
         assertEquals(PREFETCH_UNREAD_LIMIT, unreadTargets.size)
         assertEquals("u2", unreadTargets.first().channelId)
-        assertEquals(listOf("r2", "r3", "r4"), targets.filter { it.unreadSince == null }.map { it.channelId })
+        assertEquals((2..11).map { "r$it" }, targets.filter { it.unreadSince == null }.map { it.channelId })
     }
 
     @Test

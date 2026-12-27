@@ -908,6 +908,47 @@ class RepositoryTest {
     }
 
     @Test
+    fun recentVisitsYieldTenReadChannelsAfterTheActiveChannelAndThirtyUnreadChannels() = runTest {
+        val read = (1..12).map { "read-$it" }
+        val unread = (1..30).map { "unread-$it" }
+        val visits = read + read.first() + unread + "active"
+        val requested = mutableListOf<String>()
+        val http = HttpClient(MockEngine) {
+            engine {
+                dispatcher = StandardTestDispatcher(testScheduler)
+                addHandler { request ->
+                    when (request.url.encodedPath) {
+                        "/api/channel-read-states" -> respond(unread.joinToString(prefix = "[", postfix = "]") {
+                            """{"channel_id":"$it","has_unread":true}"""
+                        })
+                        "/api/shapes/messages" -> {
+                            if (request.url.parameters["subset__where"] == null) awaitCancellation()
+                            requested += request.url.parameters["channel_id"]!!
+                            respond(snapshot(listOf(message(1))), headers = protocolHeaders())
+                        }
+                        else -> respond("", HttpStatusCode.NotFound)
+                    }
+                }
+            }
+        }
+        val app = Session(Repository(config, FakePlatform(), http, backgroundScope), backgroundScope,
+            Environment(path = "/channels/active"))
+        visits.forEach(app::noteConversationVisit)
+        val members = visits.toSet()
+        val job = launch { app.prefetchConversations({ members }) { app.channelReadPositionsChecked } }
+        try {
+            app.start()
+            runCurrent()
+            Snapshot.sendApplyNotifications()
+            runCurrent()
+            assertEquals(unread.reversed() + read.first() + read.takeLast(9).reversed(), requested)
+        } finally {
+            job.cancelAndJoin()
+            app.close()
+        }
+    }
+
+    @Test
     fun successfulReadPollRechecksPrefetchFreshnessEvenWhenUnreadStateIsUnchanged() = runTest {
         val members = (1..40).map { "channel-$it" }.toSet()
         val expected = (1..30).map { "channel-$it" }.toSet()
