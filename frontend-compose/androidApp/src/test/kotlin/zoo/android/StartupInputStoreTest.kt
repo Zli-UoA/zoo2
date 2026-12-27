@@ -1,0 +1,79 @@
+package zoo.android
+
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.yield
+import zoo.android.ui.AndroidUiAction
+import zoo.android.ui.InputTool
+import zoo.android.ui.TopPage
+
+class StartupInputStoreTest {
+    private val account = ShareAccount("https://example.test", "a")
+    private val first = StartupInputTarget("first", 1, TopPage.Channels, "room", null)
+    private val send = AndroidUiAction.UseInputTool(InputTool.Send)
+
+    private class Source : StartupInputActions {
+        var active = true
+        val answers = mutableListOf<CompletableDeferred<SavedStartupDraft>>()
+        override suspend fun readDraft(channel: String): SavedStartupDraft {
+            val answer = CompletableDeferred<SavedStartupDraft>()
+            answers += answer
+            return withContext(NonCancellable) { answer.await() }
+        }
+        override fun current(target: StartupInputTarget) = active
+        override fun canQueue(channel: String) = active
+        override fun navigate(action: AndroidUiAction) = Unit
+        override fun unavailable() = error("Unexpected operation")
+    }
+
+    @Test fun recoveredSendAndSubsequentInputHaveASingleAccountBoundHandoff() = runTest {
+        val source = Source()
+        val store = StartupInputStore(backgroundScope, account, source)
+        store.dispatch(StartupInputIntent.Display(first))
+        yield()
+        source.answers.single().complete(SavedStartupDraft("復元", RecoveredSend("original", "復元", emptyList(), emptySet())))
+        yield()
+        assertEquals("復元", store.state.value.draft("room").text)
+        store.dispatch(StartupInputIntent.Action(first, send))
+        store.dispatch(StartupInputIntent.Action(first, send))
+        store.dispatch(StartupInputIntent.Action(first, AndroidUiAction.TextChanged("次")))
+        val handoff = checkNotNull(store.forAccount(account))
+        assertEquals(StartupAction.Send("room", "復元", "original", true), handoff.pending.single())
+        assertEquals("次", handoff.drafts.getValue("room").text)
+        assertNull(handoff.recovered.getValue("room"))
+        assertNull(store.forAccount(account.copy(userId = "b")))
+        store.dispatch(StartupInputIntent.Consumed)
+        store.dispatch(StartupInputIntent.Action(first, send))
+        assertNull(store.forAccount(account))
+        assertTrue(store.state.value.pending.isEmpty())
+        store.close()
+    }
+
+    @Test fun staleDraftAndHiddenOrRevokedSendsCannotAffectTheNextVisit() = runTest {
+        val source = Source()
+        val store = StartupInputStore(backgroundScope, account, source)
+        val next = first.copy(visit = "next", revision = 3)
+        store.dispatch(StartupInputIntent.Display(first))
+        yield()
+        store.dispatch(StartupInputIntent.Display(null))
+        store.dispatch(StartupInputIntent.Action(first, send))
+        store.dispatch(StartupInputIntent.Display(next))
+        yield()
+        store.dispatch(StartupInputIntent.Action(next, AndroidUiAction.TextChanged("入力中")))
+        source.answers[0].complete(SavedStartupDraft("以前", null))
+        source.answers[1].complete(SavedStartupDraft("保存済み", null))
+        yield()
+        store.dispatch(StartupInputIntent.Action(first, send))
+        source.active = false
+        store.dispatch(StartupInputIntent.Action(next, send))
+        assertEquals("入力中", store.state.value.draft("room").text)
+        assertTrue(store.state.value.pending.isEmpty())
+        store.close()
+    }
+}

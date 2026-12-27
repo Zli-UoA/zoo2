@@ -25,7 +25,6 @@ import zoo.android.phone.PhonePictureInPictureActivity
 import zoo.android.ui.AndroidColors
 import zoo.android.ui.AndroidUiAction
 import zoo.android.ui.InputState
-import zoo.android.ui.InputTool
 import zoo.android.ui.TopPage
 import zoo.android.ui.ChannelListFilter
 import zoo.android.ui.ChannelSection
@@ -293,7 +292,6 @@ class MainActivity : ConversationHostActivity() {
         LaunchedEffect(startupAccount) {
             if (startupAccount != null && startupPost?.first != startupAccount) startupPost = null
         }
-        val startupActions = remember(startupAccount) { mutableStateListOf<StartupAction>() }
         val cachedLinkPreviews = remember(startupAccount) { mutableStateMapOf<String, PreviewData?>() }
         val restoreLinkPreview = remember(startupAccount) {
             val account = startupAccount
@@ -305,44 +303,57 @@ class MainActivity : ConversationHostActivity() {
             }
             load
         }
-        val startupChannelDrafts = remember(startupAccount) { mutableStateMapOf<String, InputState>() }
-        // 起動画面で扱った、入力欄に戻した送信。接続後の画面へ引き継ぐ。
-        val startupRecoveredSends = remember(startupAccount) {
-            StartupRecoveredSends { channelId -> startupAccount?.let { readSavedRecoveredSend(this@MainActivity, it, channelId) } }
+        val startupPage = topPage(navigation.current.path)
+        val startupChannelId = navigation.channelId?.takeIf(String::isNotBlank)
+        val inputTarget = StartupInputTarget(navigation.visitId, navigation.revision, startupPage, startupChannelId, navigation.thread)
+        val inputStore = remember(startupChannels) {
+            val snapshot = startupChannels
+            val account = startupAccount
+            StartupInputStore(scope, account, object : StartupInputActions {
+                override suspend fun readDraft(channel: String) = withContext(Dispatchers.IO) {
+                    val owner = requireNotNull(account)
+                    SavedStartupDraft(readSavedDraft(this@MainActivity, owner, channel),
+                        readSavedRecoveredSend(this@MainActivity, owner, channel))
+                }
+
+                override fun current(target: StartupInputTarget) =
+                    active == null && navigation.visible && navigation.visitId == target.visit &&
+                        navigation.thread == target.thread && startupChannels === snapshot
+
+                override fun canQueue(channel: String) = !restoreOnReconnect &&
+                    snapshot?.initialIndex?.channels?.containsKey(channel) == true
+
+                override fun navigate(action: AndroidUiAction) {
+                    when (action) {
+                        is AndroidUiAction.Navigate -> navigation.navigate(action.page.path())
+                        is AndroidUiAction.OpenChannel -> if (snapshot?.initialIndex?.channels?.containsKey(action.id) == true) {
+                            navigation.navigate("/channels/${action.id.encodeURLParameter()}")
+                        }
+                        is AndroidUiAction.OpenChannelThread -> if (snapshot?.initialIndex?.channels?.containsKey(action.channelId) == true) {
+                            navigation.openChannelThread(action.channelId, action.threadId)
+                        }
+                        AndroidUiAction.Back -> navigation.back()
+                        else -> Unit
+                    }
+                }
+
+                override fun unavailable() {
+                    android.widget.Toast.makeText(this@MainActivity,
+                        appText(if (restoring) "android.message.retryAfterConnect" else "android.message.retryAfterReconnect"),
+                        android.widget.Toast.LENGTH_SHORT).show()
+                }
+            })
         }
-        var startupBubbleDraft by remember(startupAccount) { mutableStateOf(InputState()) }
-        var bubbleEditRevision by remember(startupAccount) { mutableStateOf<Long?>(null) }
+        DisposableEffect(inputStore) { onDispose { inputStore.close() } }
+        val accepting = active == null && navigation.visible
+        SideEffect { inputStore.dispatch(StartupInputIntent.Display(inputTarget.takeIf { accepting })) }
+        val inputs by key(inputStore) { inputStore.state.collectAsState() }
+        val latestInputs by rememberUpdatedState(inputStore)
         fun notifyUnsentStartupMessages() {
-            if (startupActions.any { it is StartupAction.Send }) {
+            if (latestInputs.state.value.pending.any { it is StartupAction.Send }) {
                 android.widget.Toast.makeText(this@MainActivity, appText("android.message.pendingNotSent"),
                     android.widget.Toast.LENGTH_LONG).show()
             }
-        }
-        val notifyCurrentUnsentMessages by rememberUpdatedState(::notifyUnsentStartupMessages)
-        var startupSearchText by remember(startupAccount) { mutableStateOf("") }
-        var startupSearchType by remember(startupAccount) { mutableStateOf(GlobalSearchType.All) }
-        val startupSearchRoute by rememberUpdatedState(
-            if (startupSearchText.isNotBlank() || startupSearchType != GlobalSearchType.All)
-                globalSearchPath(startupSearchText.trim(), startupSearchType)
-            else null,
-        )
-        val startupPage = topPage(navigation.current.path)
-        val startupChannelId = navigation.current.path.substringBefore('?').takeIf { it.startsWith("/channels/") }
-            ?.substringAfter("/channels/")?.decodeURLPart()?.takeIf(String::isNotBlank)
-        // 復元中の入力欄は、同じアカウントで保存した下書きから始める（接続後の会話と同じ本文）。
-        fun savedStartupDraft(channelId: String): String =
-            startupAccount?.let { readSavedDraft(this@MainActivity, it, channelId) }.orEmpty()
-        fun startupDraft(channelId: String): InputState =
-            startupChannelDrafts[channelId] ?: InputState(text = savedStartupDraft(channelId))
-        fun updateStartupDraft(channelId: String? = startupChannelId, update: (InputState) -> InputState) {
-            if (channelId != null) {
-                val previous = startupDraft(channelId)
-                val draft = update(previous)
-                startupRecoveredSends.edited(channelId, previous.text, draft.text)
-                // 保存した下書きを空にした・送ったときは、空の編集として残す（接続後に保存値を消す）。
-                if (draft.text.isEmpty() && savedStartupDraft(channelId).isEmpty()) startupChannelDrafts.remove(channelId)
-                else startupChannelDrafts[channelId] = draft
-            } else if (startupPage == TopPage.Bubble) startupBubbleDraft = update(startupBubbleDraft)
         }
         var restoredImages by remember { mutableStateOf<DecodedImageCache?>(null) }
         val homeScroll = rememberSaveable(saver = HomeScrollState.Saver) { HomeScrollState() }
@@ -546,7 +557,7 @@ class MainActivity : ConversationHostActivity() {
                 savedHomeDisplay = cachedHome.takeIf { sessions.acceptsStartupCache(attempt) }
                 val running = result.await()
                 if (running != null) {
-                    if (topPage(navigation.current.path) == TopPage.Search) startupSearchRoute?.let(navigation::replace)
+                    if (topPage(navigation.current.path) == TopPage.Search) latestInputs.state.value.searchRoute?.let(navigation::replace)
                     connected(running)
                 } else if (attempt.offline) {
                     failedRestoreNetwork = null
@@ -567,7 +578,7 @@ class MainActivity : ConversationHostActivity() {
             } finally {
                 canRestore = sessions.canRestore
                 if (!canRestore) {
-                    notifyCurrentUnsentMessages()
+                    notifyUnsentStartupMessages()
                     savedHomeDisplay = null
                     startupChannels = null
                     restoredImages = null
@@ -639,16 +650,19 @@ class MainActivity : ConversationHostActivity() {
                     val channelId = selected?.channelId ?: return@LaunchedEffect
                     val channels = startupChannels ?: return@LaunchedEffect
                     val channel = channels.saved.channels.firstOrNull { it.text("id") == channelId } ?: return@LaunchedEffect
-                    val append = withContext(Dispatchers.IO) { channels.cache.prepareOfflineShare(channel, incoming) }
+                    val (append, saved) = withContext(Dispatchers.IO) {
+                        channels.cache.prepareOfflineShare(channel, incoming) to
+                            readSavedDraft(this@MainActivity, cachedAccount, channelId)
+                    }
                     if (pendingDestination !== selected) return@LaunchedEffect
                     pendingDestination = null
                     if (shared !== incoming || selected.account != cachedAccount || channels !== startupChannels ||
                         !incoming.sameLogin(this@MainActivity, cachedAccount) ||
                         cachedDestinations.none { section -> section.channels.any { it.id == channelId } }) return@LaunchedEffect
-                    updateStartupDraft(channelId) { old ->
-                        val text = append(old.text)
-                        old.copy(text = text, selection = androidx.compose.ui.text.TextRange(text.length))
-                    }
+                    val old = inputStore.state.value.drafts[channelId] ?: InputState(text = saved)
+                    val text = append(old.text)
+                    inputStore.dispatch(StartupInputIntent.Shared(channelId,
+                        old.copy(text = text, selection = androidx.compose.ui.text.TextRange(text.length))))
                     navigation.navigate("/channels/${channelId.encodeURLParameter()}")
                     finishShare()
                 }
@@ -681,61 +695,18 @@ class MainActivity : ConversationHostActivity() {
             SignInRoute(
                 dark, language, restoring, savedHomeDisplay,
                 selectedPage = startupPage,
-                selectPage = { navigation.navigate(it.path()) },
+                selectPage = { inputStore.dispatch(StartupInputIntent.Action(inputTarget, AndroidUiAction.Navigate(it))) },
                 channelId = startupChannelId,
-                dispatch = { action ->
-                    when (action) {
-                        is AndroidUiAction.Navigate -> navigation.navigate(action.page.path())
-                        is AndroidUiAction.OpenChannel -> {
-                            navigation.navigate("/channels/${action.id.encodeURLParameter()}")
-                        }
-                        is AndroidUiAction.OpenChannelThread -> {
-                            navigation.openChannelThread(action.channelId, action.threadId)
-                        }
-                        AndroidUiAction.Back -> navigation.back()
-                        is AndroidUiAction.TextChanged -> {
-                            updateStartupDraft { it.copy(text = action.text) }
-                            if (startupPage == TopPage.Bubble) bubbleEditRevision = navigation.revision
-                        }
-                        is AndroidUiAction.SearchMessages -> startupSearchText = action.text
-                        is AndroidUiAction.SelectSearchType -> startupSearchType = action.type
-                        AndroidUiAction.SubmitSearch -> Unit
-                        is AndroidUiAction.SelectInput -> updateStartupDraft { it.copy(selection = action.range) }
-                        AndroidUiAction.UseInputTool(InputTool.Send) -> {
-                            if (startupPage == TopPage.Bubble) startupBubbleDraft = InputState()
-                            else if (startupAccount != null && startupChannelId != null && !restoreOnReconnect) {
-                                val text = startupDraft(startupChannelId).text
-                                captureStartupAction(action, navigation.revision, startupChannelId, text, startupRecoveredSends)?.let {
-                                    startupActions.add(it)
-                                    updateStartupDraft { InputState() }
-                                }
-                            }
-                        }
-                        AndroidUiAction.LoadOlderPosts, AndroidUiAction.LoadOlderMessages,
-                        is AndroidUiAction.ProfileViewport, is AndroidUiAction.ViewedNotification -> Unit
-                        else -> {
-                            val queued = startupAccount?.let {
-                                captureStartupAction(action, navigation.revision, startupChannelId, "")
-                            }
-                            if (queued != null) {
-                                startupActions.add(queued)
-                            } else {
-                                android.widget.Toast.makeText(this@MainActivity,
-                                    appText(if (restoring) "android.message.retryAfterConnect" else "android.message.retryAfterReconnect"),
-                                    android.widget.Toast.LENGTH_SHORT).show()
-                            }
-                        }
-                    }
-                },
+                dispatch = { inputStore.dispatch(StartupInputIntent.Action(inputTarget, it)) },
                 draft = when (startupPage) {
-                    TopPage.Channels -> (startupChannelId?.let(::startupDraft) ?: InputState())
-                        .copy(canSend = !restoreOnReconnect)
-                    TopPage.Bubble -> startupBubbleDraft
+                    TopPage.Channels -> (startupChannelId?.let(inputs::draft) ?: InputState())
+                        .copy(canSend = !restoreOnReconnect && startupChannelId in startupChannels?.initialIndex?.channels.orEmpty())
+                    TopPage.Bubble -> inputs.bubble
                     else -> InputState()
                 },
-                startupSends = startupActions.filterIsInstance<StartupAction.Send>(),
-                searchText = startupSearchText,
-                searchType = startupSearchType,
+                startupSends = inputs.pending.filterIsInstance<StartupAction.Send>(),
+                searchText = inputs.search,
+                searchType = inputs.searchType,
                 cachedLinkPreviews = cachedLinkPreviews,
                 restoreLinkPreview = restoreLinkPreview,
                 error = restoreError,
@@ -787,6 +758,10 @@ class MainActivity : ConversationHostActivity() {
                 platform.systemDark(systemDark)
                 current.session.update(platform.env)
             }
+            val handoff = inputStore.forAccount(ShareAccount(current.session.config.apiBaseUrl, current.session.config.userId))
+            // ConnectedScreens removes completed operations from this single queue. Recomposition
+            // and the separate input acknowledgement must not recreate it.
+            val startupActions = remember(current, inputStore) { handoff?.pending?.toMutableStateList() }
             ConnectedScreens(current.session, platform, current.phone.controller,
                 contentLink = contentLink,
                 consumeContentLink = { contentLink = null },
@@ -797,21 +772,13 @@ class MainActivity : ConversationHostActivity() {
                 savedHomeDisplay = savedHomeDisplay,
                 restoredHomeImages = restoredImages,
                 cachedLinkPreviews = cachedLinkPreviews,
-                startupActions = startupActions.takeIf {
-                    startupAccount == ShareAccount(current.session.config.apiBaseUrl, current.session.config.userId)
-                },
-                startupChannelDrafts = startupChannelDrafts.toMap(),
-                startupRecoveredSends = startupRecoveredSends.values.toMap(),
-                startupBubbleDraft = startupBubbleDraft.text,
-                shareStartupBubbleDraft = startupPage == TopPage.Bubble && bubbleEditRevision == navigation.revision,
-                startupSearchInput = startupSearchText.takeIf { startupPage == TopPage.Search && it.isNotEmpty() },
-                consumeStartupInputs = {
-                    startupChannelDrafts.clear()
-                    startupRecoveredSends.values.clear()
-                    startupBubbleDraft = InputState()
-                    startupSearchText = ""
-                    startupSearchType = GlobalSearchType.All
-                },
+                startupActions = startupActions,
+                startupChannelDrafts = handoff?.drafts.orEmpty(),
+                startupRecoveredSends = handoff?.recovered.orEmpty(),
+                startupBubbleDraft = handoff?.bubble?.text.orEmpty(),
+                shareStartupBubbleDraft = startupPage == TopPage.Bubble && handoff?.bubbleEdit == navigation.revision,
+                startupSearchInput = handoff?.search?.takeIf { startupPage == TopPage.Search && it.isNotEmpty() },
+                consumeStartupInputs = { inputStore.dispatch(StartupInputIntent.Consumed) },
                 homeScroll = homeScroll,
                 incoming = incoming,
                 shareList = shareList,

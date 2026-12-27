@@ -1,0 +1,177 @@
+package zoo.android
+
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
+import zoo.GlobalSearchType
+import zoo.android.ui.AndroidUiAction
+import zoo.android.ui.InputState
+import zoo.android.ui.InputTool
+import zoo.android.ui.TopPage
+import zoo.globalSearchPath
+import zoo.mvi.StateMachine
+import zoo.mvi.Store
+import zoo.mvi.Transition
+
+internal data class StartupInputTarget(
+    val visit: String, val revision: Long, val page: TopPage, val channel: String?, val thread: String?,
+)
+
+internal class SavedStartupDraft(val text: String, val recovered: RecoveredSend?)
+
+/** Edited drafts include intentional clears. Unchanged disk values need no write at handoff. */
+internal data class StartupInputs(
+    val target: StartupInputTarget? = null,
+    val saved: SavedStartupDraft? = null,
+    val drafts: Map<String, InputState> = emptyMap(),
+    val recovered: Map<String, RecoveredSend?> = emptyMap(),
+    val bubble: InputState = InputState(),
+    val bubbleEdit: Long? = null,
+    val search: String = "",
+    val searchType: GlobalSearchType = GlobalSearchType.All,
+    val pending: List<StartupAction> = emptyList(),
+    val consumed: Boolean = false,
+) {
+    fun draft(id: String) = drafts[id] ?: InputState(text = saved?.takeIf { target?.channel == id }?.text.orEmpty())
+
+    val searchRoute get() = if (search.isNotBlank() || searchType != GlobalSearchType.All)
+        globalSearchPath(search.trim(), searchType) else null
+
+    fun edit(id: String, next: InputState): StartupInputs {
+        val changed = next.text != draft(id).text
+        return copy(drafts = drafts + (id to next), recovered = if (changed) recovered + (id to null) else recovered)
+    }
+}
+
+internal sealed interface StartupInputIntent {
+    data class Display(val target: StartupInputTarget?) : StartupInputIntent
+    data class Action(val target: StartupInputTarget, val action: AndroidUiAction) : StartupInputIntent
+    data class Shared(val channel: String, val input: InputState) : StartupInputIntent
+    data object Consumed : StartupInputIntent
+}
+
+internal interface StartupInputActions {
+    suspend fun readDraft(channel: String): SavedStartupDraft
+    fun current(target: StartupInputTarget): Boolean
+    fun canQueue(channel: String): Boolean
+    fun navigate(action: AndroidUiAction)
+    fun unavailable()
+}
+
+/** Only the initiating visit can edit a destination. Accepted sends, unlike reads, survive tab changes. */
+internal class StartupInputStore(
+    owner: CoroutineScope,
+    private val account: ShareAccount?,
+    private val actions: StartupInputActions,
+) : Store<StartupInputs, StartupInputIntent> {
+    private sealed interface Event {
+        class Intent(val value: StartupInputIntent, val queued: StartupAction? = null) : Event
+        class Loaded(val target: StartupInputTarget, val draft: SavedStartupDraft) : Event
+    }
+
+    private sealed interface Effect {
+        class Read(val target: StartupInputTarget?) : Effect
+        class Navigate(val action: AndroidUiAction) : Effect
+        data object Unavailable : Effect
+    }
+
+    private var reading: Job? = null
+    private val machine = StateMachine(owner, StartupInputs(), { it }, ::reduce) { effect, send ->
+        when (effect) {
+            is Effect.Read -> {
+                reading?.cancel()
+                val target = effect.target
+                val channel = target?.channel
+                if (account != null && target != null && channel != null && target.thread == null) {
+                    reading = launch {
+                        val draft = actions.readDraft(channel)
+                        ensureActive()
+                        if (actions.current(target)) send(Event.Loaded(target, draft))
+                    }
+                }
+            }
+            is Effect.Navigate -> actions.navigate(effect.action)
+            Effect.Unavailable -> actions.unavailable()
+        }
+    }
+
+    override val state = machine.state
+    override fun close() = machine.close()
+
+    fun forAccount(connected: ShareAccount): StartupInputs? =
+        state.value.takeIf { connected == account && !it.consumed }
+
+    override fun dispatch(intent: StartupInputIntent) {
+        if (intent !is StartupInputIntent.Action) {
+            machine.dispatch(Event.Intent(intent))
+            return
+        }
+        val target = intent.target
+        val latest = state.value
+        if (latest.consumed || target != latest.target || !actions.current(target)) return
+        val channel = target.channel
+        val send = intent.action == AndroidUiAction.UseInputTool(InputTool.Send)
+        val queued = when {
+            account == null -> null
+            send && (channel == null || target.thread != null || !actions.canQueue(channel)) -> null
+            send && channel != null -> {
+                val original = if (channel in latest.recovered) latest.recovered[channel] else latest.saved?.recovered
+                captureStartupAction(intent.action, target.revision, channel, latest.draft(channel).text,
+                    StartupRecoveredSends { original })
+            }
+            else -> captureStartupAction(intent.action, target.revision, channel, "")
+        }
+        machine.dispatch(Event.Intent(intent, queued))
+    }
+
+    private fun reduce(state: StartupInputs, event: Event): Transition<StartupInputs, Effect> {
+        if (state.consumed) return Transition(state)
+        if (event is Event.Loaded) {
+            if (state.target != event.target || event.target.channel in state.drafts) return Transition(state)
+            return Transition(state.copy(saved = event.draft))
+        }
+        event as Event.Intent
+        return when (val intent = event.value) {
+            is StartupInputIntent.Display -> {
+                val next = intent.target
+                if (state.target == next) return Transition(state)
+                val load = next?.takeUnless { it.channel in state.drafts }
+                Transition(state.copy(target = next, saved = null), Effect.Read(load))
+            }
+            is StartupInputIntent.Shared -> Transition(state.edit(intent.channel, intent.input))
+            StartupInputIntent.Consumed -> Transition(StartupInputs(consumed = true), Effect.Read(null))
+            is StartupInputIntent.Action -> {
+                val target = intent.target
+                if (target != state.target) return Transition(state)
+                val channel = target.channel
+                val bubble = target.page == TopPage.Bubble
+                val search = target.page == TopPage.Search
+                fun edit(transform: (InputState) -> InputState) = when {
+                    bubble -> state.copy(bubble = transform(state.bubble), bubbleEdit = target.revision)
+                    channel != null && target.thread == null -> state.edit(channel, transform(state.draft(channel)))
+                    else -> state
+                }
+                when (val action = intent.action) {
+                    is AndroidUiAction.Navigate, is AndroidUiAction.OpenChannel, is AndroidUiAction.OpenChannelThread,
+                    AndroidUiAction.Back -> Transition(state, Effect.Navigate(action))
+                    is AndroidUiAction.TextChanged -> Transition(edit { it.copy(text = action.text) })
+                    is AndroidUiAction.SelectInput -> if (channel != null && state.saved == null && channel !in state.drafts)
+                        Transition(state) else Transition(edit { it.copy(selection = action.range) })
+                    is AndroidUiAction.SearchMessages -> Transition(if (search) state.copy(search = action.text) else state)
+                    is AndroidUiAction.SelectSearchType -> Transition(if (search) state.copy(searchType = action.type) else state)
+                    AndroidUiAction.UseInputTool(InputTool.Send) -> when {
+                        bubble -> Transition(state.copy(bubble = InputState()))
+                        event.queued is StartupAction.Send && channel != null -> Transition(
+                            state.edit(channel, InputState()).copy(pending = state.pending + event.queued))
+                        else -> Transition(state)
+                    }
+                    AndroidUiAction.SubmitSearch, AndroidUiAction.LoadOlderPosts, AndroidUiAction.LoadOlderMessages,
+                    is AndroidUiAction.ProfileViewport, is AndroidUiAction.ViewedNotification -> Transition(state)
+                    else -> if (event.queued == null) Transition(state, Effect.Unavailable)
+                        else Transition(state.copy(pending = state.pending + event.queued))
+                }
+            }
+        }
+    }
+}
