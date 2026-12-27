@@ -1121,6 +1121,7 @@ internal class ConnectedScreenState(
 
     fun withOperationStatus(entry: TimelineItem): TimelineItem {
         val parent = entry.replyTo?.post
+        if (operationStates.isEmpty() && entry.operationStatus.isEmpty() && parent?.operationStatus.isNullOrEmpty()) return entry
         val reply = if (parent == null) entry.replyTo else ReplyParent(parent.copy(
             operationStatus = operationStatuses(parent.id),
         ))
