@@ -3,10 +3,28 @@ package zoo.android
 import java.io.File
 import kotlin.test.Test
 import kotlin.test.assertTrue
+import kotlin.test.assertNull
+import kotlin.test.assertFalse
+import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.*
 import zoo.text
 
 class TranslationDetectorTest {
+    @Test
+    fun revisitsReuseBothOutcomesOnlyForTheSameSourceAndTarget() = runTest {
+        val detector = TranslationDetector(backgroundScope)
+        val source = TranslationDetector.Source("id", "v1", "明日の展示の準備ができました。", "en")
+        assertTrue(detector.suggest(source))
+        assertTrue(detector.cached(source) == true)
+        val japanese = source.copy(target = "ja")
+        assertNull(detector.cached(japanese))
+        assertFalse(detector.suggest(japanese))
+        assertTrue(detector.cached(japanese) == false)
+        assertNull(detector.cached(source.copy(text = "Edited")))
+        assertNull(detector.cached(source.copy(version = "v2")))
+        assertNull(TranslationDetector(backgroundScope).cached(source))
+    }
+
     @Test
     fun suggestionsStayWithinTheSharedWebCorpusLimits() {
         val corpus = Json.parseToJsonElement(File("../../client-types/fixtures/translation-detect-corpus.json").readText()).jsonArray

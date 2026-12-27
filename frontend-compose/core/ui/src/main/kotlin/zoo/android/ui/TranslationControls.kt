@@ -18,6 +18,7 @@ class MessageTranslation(
     val target: String,
     val suggest: suspend () -> Boolean,
     val load: suspend () -> String?,
+    val cachedSuggestion: () -> Boolean? = { null },
 )
 
 internal enum class TranslationVisibility { Idle, Expanded, Collapsed }
@@ -47,7 +48,10 @@ internal class TranslationDisplay {
 
 @Composable
 internal fun TranslationBelowBody(entry: TimelineItem, translation: MessageTranslation, display: TranslationDisplay?, show: () -> Unit, colors: AndroidColors) {
-    val suggestion by produceState(false, entry.body, translation.target) { value = translation.suggest() }
+    // 以前の判定があれば1回目の配置に含める。翻訳本文は利用者が要求するまで取得しない。
+    val suggestion = key(translation, entry.body) {
+        translation.cachedSuggestion() ?: produceState(false) { value = translation.suggest() }.value
+    }
     when (display?.visibility) {
         null, TranslationVisibility.Idle -> if (suggestion) TranslationLink(androidLabel("translation.suggest", "翻訳する"), colors, show)
         TranslationVisibility.Collapsed -> TranslationLink(androidLabel("translation.showTranslation", "翻訳を表示"), colors, show)

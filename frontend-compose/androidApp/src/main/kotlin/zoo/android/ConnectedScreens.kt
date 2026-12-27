@@ -531,7 +531,10 @@ internal fun ConnectedScreens(
     val cryptoChanges by (encryption?.changes ?: remember { kotlinx.coroutines.flow.MutableStateFlow(0L) }).collectAsState()
     val canTranslate = channelId != null && platform.messageTranslationEnabled && env.visible && env.online &&
         !encrypted && translationAvailable(session, channelId)
-    val detector = remember(session) { TranslationDetector() }
+    val detector = key(session, env.locale, platform.messageTranslationEnabled, deniedChannels, encrypted) {
+        val scope = rememberCoroutineScope()
+        remember { TranslationDetector(scope) }
+    }
     fun entry(row: Row, decrypted: DecryptedBody?): TimelineItem {
         val data = if (decrypted != null) JsonObject(row + ("content" to JsonPrimitive(decrypted.body.orEmpty()))) else row
         val prepared = repliesRestore?.prepared?.find(restoreMapper, row) ?: mainRestore?.prepared?.find(restoreMapper, row)
@@ -544,10 +547,12 @@ internal fun ConnectedScreens(
             translation = if (canTranslate && decrypted == null && row.text("channel_id") == channelId &&
                 !row.present("epoch") && !row.present("ciphertext") && !entry.richContent.hidesBody && entry.body.isNotBlank()) {
                 val target = translationTarget(env.locale)
-                MessageTranslation(row.text("updated_at"), target, suggest = {
-                    row.text("user_id") != session.config.userId && !translationTooLong(entry.body) &&
-                        detector.suggest(entry.id, entry.body, target)
-                }, load = { session.translations.message(row, target) })
+                val source = TranslationDetector.Source(entry.id, row.text("updated_at"), entry.body, target)
+                val own = row.text("user_id") == session.config.userId
+                MessageTranslation(source.version, target, suggest = {
+                    !own && !translationTooLong(entry.body) && detector.suggest(source)
+                }, load = { session.translations.message(row, target) },
+                    cachedSuggestion = { if (own) false else detector.cached(source) })
             } else null,
             canForward = channel != null && forwardChannelAvailable(channel, encrypted) &&
                 !row.present("ciphertext") && !row.present("epoch") && !row.present("deleted_at"),
@@ -580,7 +585,7 @@ internal fun ConnectedScreens(
     // スレッドを表示している間、同じ購読の親会話の表示用モデルを一つだけ保持する。
     // 表示権限、復号結果、時刻表示に関係する入力が変わったら作り直す。
     val parentDisplay = remember(state, messageTable, usersById, encrypted, channel, canPost, canTranslate,
-        decryptedEntries, cryptoChanges, session.workspaceEmojis, env.locale, localDay.first) {
+        decryptedEntries, cryptoChanges, session.workspaceEmojis, env.locale, localDay.first, detector) {
         ParentConversationDisplay()
     }
     val showingParent = currentThread == null

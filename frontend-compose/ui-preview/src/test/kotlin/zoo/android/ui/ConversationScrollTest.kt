@@ -247,6 +247,26 @@ class ConversationScrollTest {
     }
 
     @Test
+    fun revisitingAnAlreadyDetectedMessageKeepsTheActionWithoutFetchingTheTranslation() {
+        var decisions = 0
+        var translations = 0
+        val last = entries.last().copy(translation = MessageTranslation("v1", "en",
+            suggest = { decisions++; false }, load = { translations++; "Message 40" }, cachedSuggestion = { true }))
+        val screen = channel.copy(entries = entries.dropLast(1) + last)
+        ui.setContent { AndroidScreens(screen, false, true, dispatch = {}) { _, _ -> } }
+        val list = ui.onNodeWithTag("conversation-timeline")
+        ui.onNodeWithText("翻訳する").assertIsDisplayed()
+        list.performScrollToIndex(0)
+        ui.onNodeWithTag("timeline-entry-e40").assertDoesNotExist()
+        list.performScrollToIndex(entries.lastIndex)
+        ui.onNodeWithText("翻訳する").assertIsDisplayed()
+        ui.runOnIdle {
+            assertEquals(0, decisions)
+            assertEquals(0, translations)
+        }
+    }
+
+    @Test
     fun translatingFromAnOpenSheetSurvivesDisposalOfTheSelectedRow() {
         var loads = 0
         val last = entries.last().copy(translation = MessageTranslation("v1", "en", { false }, { loads++; "Message 40" }))
