@@ -165,6 +165,23 @@ class ListBindingTest {
         }
     }
 
+    @Test fun creationDoesNotDiscardTextEditedWhileWaitingForTheResponse() {
+        Window().use { window ->
+            window.act(AndroidUiAction.CreateChannel)
+            window.act(AndroidUiAction.ChannelNameChanged("開発"))
+            window.act(AndroidUiAction.SubmitChannel)
+            ui.waitUntil(5_000) { window.sent.isCompleted }
+            window.act(AndroidUiAction.ChannelDescriptionChanged("送信後の追記"))
+            window.reply.complete(Unit)
+            ui.waitUntil(5_000) { ui.waitForIdle(); !window.state.saving }
+            ui.runOnIdle {
+                val editor = assertIs<AndroidScreen.EditChannel>(window.binding.overlay)
+                assertEquals("送信後の追記", editor.description)
+                assertTrue(editor.canSubmit)
+            }
+        }
+    }
+
     @Test fun lateParticipantsCannotOverwriteAReopenedThreadWithTheSameId() {
         Window().use { window ->
             val old = window.openThread()

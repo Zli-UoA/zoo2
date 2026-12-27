@@ -29,7 +29,7 @@ internal data class ChannelEdit(
         return !channel.isDmChannel() && !channel.present("archive_at") && !channel.present("deleted_at") &&
             visit.channel !in session.repo.channelsWithoutAccess.value &&
             canManage(channel, session.config.userId, session.canAdminister) &&
-            (!session.isEncryptedChannel(channel.text("id")) || privateChannel)
+            (privateChannel || !channel.indicatesEncryption() && !session.isEncryptedChannel(channel.text("id")))
     }
 
     suspend fun save(session: Session) {
@@ -39,7 +39,12 @@ internal data class ChannelEdit(
             session.createChannel(JsonObject(payload + ("encrypted" to JsonPrimitive(encrypted))))
         } else {
             val id = checkNotNull(visit.channel)
-            session.repo.channels.write(session.api, "/api/channels/${id.encodeURLParameter()}", "PATCH", payload)
+            session.repo.channels.write(session.api, "/api/channels/${id.encodeURLParameter()}", "PATCH", payload,
+                beforeSend = {
+                    // 認証の待機中にも管理権限や公開範囲が変わりうる。送信先は受理済みの ID に固定する。
+                    val current = session.repo.channels.connectionRows.value?.firstOrNull { it.text("id") == id }
+                    check(validFor(current, session))
+                })
         }
     }
 }
@@ -120,7 +125,10 @@ private fun ListHost.canEncrypt(channel: Row): Boolean {
     val members = repo.members.connectionRows.value?.filter {
         it.text("channel_id") == visit.channel && !it.present("deleted_at")
     } ?: return false
-    val users = repo.users.connectionRows.value?.associateBy { it.text("id") } ?: return false
+    val recipients = members.mapTo(mutableSetOf()) { it.text("user_id") }
+    channel.text("channel_name").directDmPeer(me)?.let(recipients::add)
+    val users = repo.users.connectionRows.value?.asSequence()?.filter { it.text("id") in recipients }
+        ?.associateBy { it.text("id") } ?: return false
     return state.canEncryptDm(channel, members, users)
 }
 
@@ -198,7 +206,7 @@ private fun ListHost.settingAction(intent: ListIntent.Action, context: ChannelCo
                     val latest = liveChannel() ?: return
                     if (access(latest, context)?.permits(key) != true) return
                     if (key == "encrypt-dm" && !canEncrypt(latest)) return
-                    if (key == "channel-private" && session.isEncryptedChannel(latest.text("id"))) return
+                    if (key == "channel-private" && (latest.indicatesEncryption() || session.isEncryptedChannel(latest.text("id")))) return
                     if (key == "pin" || key == "unpin") {
                         val (confirmed, pending) = data.pins()
                         if ((id in pinsWithPending(confirmed, pending)) != (key == "unpin")) return

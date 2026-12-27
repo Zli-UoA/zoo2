@@ -104,6 +104,29 @@ class ConnectedSearchTest {
     }
 
     @Test
+    fun hidingTheUserDirectoryKeepsTheUnsubmittedInputAndDoesNotRunFullTextSearch() {
+        val requests = ConcurrentLinkedQueue<String>()
+        val http = HttpClient(MockEngine { request ->
+            if (request.url.encodedPath == "/api/search") requests.add(request.url.parameters["q"].orEmpty())
+            awaitCancellation()
+        })
+        Window(http).use { window ->
+            activity.setContent { window.Content() }
+            ui.onNodeWithTag("search-scope-users").performScrollTo().performClick()
+            field.performTextInput("@haru ")
+            val candidate = hasText("春野") and hasText("ユーザー · @haru")
+            awaitCandidate(candidate)
+            ui.runOnIdle { window.navigation.visible = false }
+            ui.mainClock.advanceTimeBy(500)
+            ui.runOnIdle { window.navigation.visible = true }
+            ui.mainClock.advanceTimeBy(500)
+            awaitCandidate(candidate)
+            field.assertTextContains("@haru ")
+            assertEquals(emptyList(), requests.toList())
+        }
+    }
+
+    @Test
     fun resetClearsOnlyTheFiltersAndRunsOneSearch() {
         val queries = ConcurrentLinkedQueue<Pair<String?, String?>>()
         val http = HttpClient(MockEngine { request ->
