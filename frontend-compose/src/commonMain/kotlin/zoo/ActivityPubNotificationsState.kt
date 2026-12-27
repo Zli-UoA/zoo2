@@ -128,18 +128,30 @@ class ActivityPubNotificationsState(
         }.also { request = it; it.start() }
     }
 
+    private var revokedWhileRestoring: MutableSet<String>? = null
+
     private suspend fun restore(ticket: Int) {
         if (restoreAttempted) return
-        val diskGeneration = app.platform.activityPubDisplayGeneration()
-        val saved = app.platform.readActivityPubDisplay(ActivityPubDisplay.notifications, displayDispatcher)
-        if (ticket != generation) return
-        restoreAttempted = true
-        if (!saved.containsKey("items")) return
-        loadedItems = saved.array("items").rows()
-        loadedUnreadCount = saved["unread_count"]?.jsonPrimitive?.intOrNull ?: 0
-        savedHead = SavedHead(loadedItems, loadedUnreadCount, diskGeneration)
-        showingSaved = true
-        loadingHead = false
+        val revoked = mutableSetOf<String>()
+        revokedWhileRestoring = revoked
+        try {
+            val diskGeneration = app.platform.activityPubDisplayGeneration()
+            val saved = app.platform.readActivityPubDisplay(ActivityPubDisplay.notifications, displayDispatcher)
+            if (ticket != generation) return
+            restoreAttempted = true
+            if (!saved.containsKey("items")) return
+            val (discarded, kept) = saved.array("items").rows().partition {
+                it.text("post_id") in revoked || it.text("target_post_id") in revoked
+            }
+            loadedItems = kept
+            val unread = saved["unread_count"]?.jsonPrimitive?.intOrNull ?: 0
+            loadedUnreadCount = (unread - discarded.count { !it.flag("is_read") }).coerceAtLeast(0)
+            savedHead = SavedHead(loadedItems, loadedUnreadCount, diskGeneration)
+            showingSaved = true
+            loadingHead = false
+        } finally {
+            if (revokedWhileRestoring === revoked) revokedWhileRestoring = null
+        }
     }
 
     private suspend fun fetch(append: Boolean, ticket: Int) {
@@ -225,6 +237,7 @@ class ActivityPubNotificationsState(
     }
 
     fun discardPost(id: String) {
+        revokedWhileRestoring?.add(id)
         val removed = loadedItems.filter { it.text("post_id") == id || it.text("target_post_id") == id }
         if (removed.isEmpty()) return
         generation++

@@ -53,6 +53,39 @@ class ActivityPubNotificationsStateTest {
     }
 
     @Test
+    fun restorationDropsOnlyNotificationsForAPostDiscardedDuringTheRead() = runTest {
+        val readStarted = CompletableDeferred<Unit>()
+        val deliver = CompletableDeferred<Unit>()
+        val platform = object : Platform by Browser() {
+            override suspend fun readCache(key: String): String? {
+                if (key != ActivityPubDisplay.notifications) return null
+                val beforeRevocation = """{"items":[{"id":"reply","post_id":"reply-post","target_post_id":"deleted"},
+                    {"id":"like","post_id":"deleted"},
+                    {"id":"read","post_id":"deleted","is_read":true},
+                    {"id":"other","post_id":"kept"}],"unread_count":6}"""
+                readStarted.complete(Unit)
+                deliver.await()
+                return beforeRevocation
+            }
+        }
+        val app = app(platform) { awaitCancellation() }
+        app.env = app.env.copy(online = false)
+        val state = ActivityPubNotificationsState(app, StandardTestDispatcher(testScheduler)) { {} }
+        try {
+            val restoring = state.refresh()
+            readStarted.await()
+            state.discardPost("deleted")
+            deliver.complete(Unit)
+            restoring.join()
+            assertEquals(listOf("other"), state.items.map { it.text("id") })
+            assertEquals(4, state.unreadCount)
+        } finally {
+            state.close()
+            app.close()
+        }
+    }
+
+    @Test
     fun restoredHeadIsReplacedByOneAuthoritativeResponse() = runTest {
         val ready = CompletableDeferred<Unit>()
         val key = ActivityPubDisplay.notifications
