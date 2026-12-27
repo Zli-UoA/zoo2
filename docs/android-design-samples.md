@@ -76,6 +76,8 @@
 | 投稿と返信 | 投稿詳細の返信は会話と同じ動きで展開する。画像を送れない返信では＋と写真を省く。独立した新規投稿画面は1行に縮めない。 | [新規投稿](images/android-design/rebuild/activitypub-compose-normal-light.png)・[投稿への返信](images/android-design/post-reply-focused-light.png)・[スレッドでの返信](images/android-design/thread-editor-focused-dark.png) |
 | アイコン操作 | [投稿、送信、装飾](images/android-design/reference/icon-actions.png)。識別できる操作はアイコンで表示し、読み上げ名を付ける。 | [320dp ライト](images/android-design/primitives-320-light.png)・[320dp ダーク・文字倍率180%](images/android-design/primitives-320-large-text-dark.png)・[600dp ダーク](images/android-design/primitives-600-dark.png) |
 
+絵文字シートを開いてキーボードが閉じると、添付や変換中の文字、範囲選択がない場合は[絵文字を挿入した下書きが1行に戻る](images/android-design/thread-emoji-inserted-dark.png)。本文をもう一度押すと、[絵文字の直後から入力を続けられる](images/android-design/thread-emoji-resumed-dark.png)。
+
 キーボードを含む会話、スレッド、投稿への返信は Android 16 エミュレーター（幅360dp、文字100%）で撮影した。デバッグ版の `ChannelDesignSampleActivity` は固定データで動き、送信操作は画面内の一覧だけに反映する。
 
 ```sh
