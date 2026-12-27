@@ -9,6 +9,7 @@ Androidの見た目を変更するときの基準。ポップアップの寸法�
 - ライト・ダークは端末のテーマ設定に追従できるようにする。Zooの黄色は主操作と選択状態に使う。黄色の光は設定以外のヘッダーを中心に使い、投稿と会話の本文面は無彩色にする。設定では大見出し、本文、上下左右のシステム余白に同じ無彩色の背景を使う。
 - ホーム・プロフィールの投稿グループ間を除き、項目間の区切り線を省き、余白と見出しでまとまりを示す。通知元や未読表示は通知で使う。通話やログインのように主操作が少ない画面では中央に内容幅のボタンを置く。
 - 下部タブは各トップに置く。初期順はホーム・チャンネル・検索・通知・Bubble・設定。レールにも同じ表示設定と順序を使い、設定は末尾に固定する。検索のタブは全文検索を開き、前回の語と種類を引き継ぐ。チャンネルの会話、スレッド、投稿詳細などの子画面はAndroidの戻る操作を使う。
+- 幅600dp未満では Material 3 の `ShortNavigationBar` にタブを等幅で並べ、アイコンを常時表示して名前を読み上げに渡す。幅600dp以上では `WideNavigationRail` を使う。初期状態は840dp未満で折りたたみ、840dp以上で展開する。先頭のボタンで開閉でき、選択した状態はルートや画面幅をまたいで保つ。折りたたみ時はアイコンを表示し、名前を読み上げに渡す。展開時はアイコン・名前・ヘッダーを先頭側にそろえ、実際の文字サイズと訳文に合わせて幅を決める。高さが足りない場合はレールをスクロールできる。
 - 6つのトップ画面では、ステータスバーの余白を `AndroidShell` で一度だけ確保する。ヘッダーの下に区切り線は置かない。通知では上部の光を一覧の上端までつなげる。ホームのタイムライン選択は共通の題名行の下に置く。
 - 下部ナビと幅600dp以上の左レールでは、通知アイコンに未読数を表示する。0件ではバッジを隠し、1〜99件は数字、100件以上は `99+` とする。読み上げには実際の件数を渡す。
 - 会話ヘッダーのチャンネル名・補助情報・下向きの矢印を一つの操作領域にする。一度押すと直下にチャンネルメニューが開き、外側を押すか戻る操作で閉じる。名前は16sp、補助情報は13spの通常ウェイトで、一行を超えたら末尾を省略する。通話ボタンは独立した操作領域に置く。
@@ -19,7 +20,7 @@ Androidの見た目を変更するときの基準。ポップアップの寸法�
 
 - 下部タブと左レールでトップ画面を切り替えるときは、最初のフレームから切り替え先だけを表示する。フェードは使わない。タブごとのスクロール位置や絞り込みは引き継ぐ。
 - チャンネル一覧から会話やスレッド、会話からスレッドを開くときは、親画面の上に手前の画面を横から重ねる（240ms）。会話を開き切る前にスレッドを開いた場合も、会話はその時点の位置から移動を続ける。戻るときは手前の画面を横に送り出す（210ms）。予測型の戻る操作を確定したら、指を離した位置から同じ向きに動かす。取り消したら元の位置に戻す（120ms）。スレッドから続けて2回戻るときも、退出中のスレッドを元の位置に戻さない。
-- 幅600dp以上では、一覧・会話・スレッドを行き来するときに左レールを固定する。画面幅が600dpをまたいで下部ナビと左レールが切り替わっても、会話のスクロール位置を保つ。2ペイン表示では一覧も固定し、会話とスレッドは右ペイン内だけで動かす。会話のヘッダーを隠したままスレッドを開いても、ステータスバーの背景はスレッドのヘッダーに合わせる。
+- 幅600dp以上では、一覧・会話・スレッドを行き来するときに左レールを固定する。画面幅が600dpをまたいで下部ナビと左レールが切り替わっても、会話のスクロール位置を保つ。幅840dp以上で開閉後のレールを引いても一覧と会話が収まる場合は、一覧も固定し、会話とスレッドは右ペイン内だけで動かす。会話に必要な幅が足りない場合は詳細を1ペインで表示し、レールのアニメーション中の幅によって一覧を出し入れしない。会話のヘッダーを隠したままスレッドを開いても、ステータスバーの背景はスレッドのヘッダーに合わせる。
 - 2ペイン表示から検索やホームへ戻るときは、プレビューも戻り先と同じ幅で表示する。チャンネル設定など画面全体が切り替わる場合は、一覧が消えても子画面への横移動を続ける。
 - 移動先が決まったら、退出する画面へのタップ、キー入力、IMEからの編集や送信を受け付けない。スレッドから親の会話に戻る途中に送信ボタンに触れても、親の下書きを送信しない。
 - 会話の読み込みが終わったり新着が届いたりしても、移動をやり直さない。ヘッダーと本文は一緒に動かし、親の下部ナビの高さと一覧の表示位置を保つ。動きを減らす設定では即座に切り替える。
@@ -114,7 +115,7 @@ Summalyの画像は周囲の余白と枠線を置かず、サイト名は1行、
 | 設定画面外側 / セクション間 | 16dp / 24dp | `SettingsDesign`。項目の間隔は2dp、カード群の外角は24dp、内側の角は4dp。設定トップのカテゴリ行は最小64dp、子画面の設定行は最小56dp。 |
 | 設定スイッチ | 52×32dp、切り替え120ms | `SettingsSwitchDesign`。操作と読み上げは行全体かスイッチ単体の一方にまとめ、最小48dpを確保する。オン・オフはすぐに反映し、つまみの位置・大きさと色は描画時に補間する。ダークテーマでは切り替え途中だけつまみに1dpの輪郭を付ける。 |
 | 背景付きアイコンボタン | 48dpの円 | `UiIconButton`。透明な補助ボタンと同じ操作領域 |
-| 下部タブ | 高さ60dp、選択の背景48×32dp | `AndroidShell`。タブ全体を操作領域にする |
+| 下部タブ | Material 3 の `ShortNavigationBarItem` の標準寸法 | `AndroidShell`。タブ全体を操作領域にする |
 | 操作の角丸 / 面の角丸 | 円とカプセル、入力は12dp、検索はカプセル | `AndroidAction`、`androidInputDecoration` |
 | 本文 | 17sp / 行高25sp | `ZooTheme.bodyMedium` |
 | 説明・日時 | 14sp / 行高20sp | `ZooTheme.bodySmall`、`PostTimestamp` |
@@ -270,7 +271,6 @@ APub、チャンネル、スレッドの本文に共通の MFM パーサーを�
 - [Android: Touch target size](https://support.google.com/accessibility/android/answer/7101858?hl=en): 最小48×48dp。独立した小ボタンには8dpの間隔を優先し、一覧の行は48dp以上の重ならない領域として扱う。
 - [Now in Android: Button](https://github.com/android/nowinandroid/blob/2982e63cb691ad49cd009aab43dc206fee6699c2/core/designsystem/src/main/kotlin/com/google/samples/apps/nowinandroid/core/designsystem/component/Button.kt): アプリのボタンを共通部品で所有し、状態と余白をまとめる構造。
 - [Element / Compound: TypographyTokens](https://github.com/element-hq/compound-android/blob/9f93a46deee4e0d6f4771f9001bdea2fc09d356d/compound/src/main/kotlin/io/element/android/compound/tokens/generated/TypographyTokens.kt): メッセンジャーの文字を役割別トークンとして管理する構造。Zooの本文17spは既存方針を維持する。
-- [Slack: Customize the mobile app](https://slack.com/help/articles/29788684062739-Customize-the-Slack-mobile-app): 主要な行き先をまとめる方針の参考。Zooの既存のラベル付きナビゲーションを維持する。Slackのpadding値の根拠には使わない。
 - [frontend-consistency](../.agents/skills/frontend-consistency/SKILL.md): 共通UI、翻訳、テーマ、配置先に応じたレイアウト。
 - [storybook-coverage](../.agents/skills/storybook-coverage/SKILL.md): 実部品の状態・操作を確認する方針。AndroidはComposeテストを使う。
 
@@ -311,7 +311,8 @@ Robolectric / API 35で実際のCompose部品を描画したキャプチャ。
 | ![待機時の一段入力](images/android-design/channel-editor-idle.png) | ![フォーカス後の入力と操作列](images/android-design/channel-editor-focused.png) | ![全画面の本文と下端のアイコン](images/android-design/channel-editor-expanded.png) |
 
 [320dpの下部ナビ（未読3件）](images/android-design/navigation-320-light.png)と
-[600dp・ダークの左レール（未読100件）](images/android-design/navigation-600-dark.png)も参照。
+[600dp・ダークの左レール（未読100件）](images/android-design/navigation-600-dark.png)、
+[840dpの展開レールと一覧＋会話](images/android-design/navigation-840-conversation-light.png)も参照。
 
 [320dp・明るいテーマ](images/android-design/primitives-320-light.png)、
 [320dp・文字倍率180%・暗いテーマ](images/android-design/primitives-320-large-text-dark.png)、

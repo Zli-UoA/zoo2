@@ -609,6 +609,8 @@ fun AndroidScreens(
     pageState: SaveableStateHolder = rememberSaveableStateHolder(),
     /** 幅の広い画面で、会話の横に並べるチャンネル一覧。 */
     sidebar: AndroidScreen.Channels? = null,
+    /** 表示中のチャンネル一覧が使う共有取得を保持し、一覧が消えたときに解放する。 */
+    retainChannelList: (() -> (() -> Unit))? = null,
     themeTopicFolderState: ThemeTopicFolderState? = null,
     /** チャンネル一覧のスクロール位置。会話ごとの保存状態の外（呼び出し側）で持つ。 */
     channelListState: LazyListState = rememberLazyListState(),
@@ -660,7 +662,9 @@ fun AndroidScreens(
     }
     val conversationPreview = remember(pageState) { ConversationPreview() }
     val collapsedChannelSections = rememberSaveable { mutableStateOf(arrayListOf<String>()) }
+    val railPreference = LocalNavigationRailPreference.current ?: rememberSaveable { mutableStateOf<Boolean?>(null) }
     CompositionLocalProvider(
+        LocalNavigationRailPreference provides railPreference,
         LocalHapticFeedback provides haptics,
         LocalChannelListState provides channelListState,
         LocalSearchPosition provides searchPosition,
@@ -699,7 +703,7 @@ fun AndroidScreens(
             }
         }
       ChatPanes(screen, sidebar, dark, language, dispatch, interaction.reducedMotion,
-          backGesture, destination, previewLayer) { pageScreen, detailColors, railNavigation ->
+          backGesture, destination, previewLayer, retainChannelList) { pageScreen, detailColors, railNavigation ->
         val render: @Composable (AndroidScreen, Boolean) -> Unit = { visibleScreen, interactive ->
             val id = visibleScreen.routeKey()
             val active = id == currentRoute
@@ -1104,7 +1108,7 @@ private fun RenderAndroidScreen(
             } else if (!detailColors.rail && screen is AndroidScreen.Channels) {
                 // 下部タブを一覧と一緒に残し、会話の開閉中に一覧の高さを変えない。
                 Column(Modifier.weight(1f).fillMaxWidth()) { body(colors) }
-                BottomNavigationRow(TopPage.Channels, colors) { dispatch(AndroidUiAction.Navigate(it)) }
+                AppNavigationBar(TopPage.Channels, colors) { dispatch(AndroidUiAction.Navigate(it)) }
             } else body(colors)
         }
         return
@@ -1137,6 +1141,7 @@ private fun ChatPanes(
     screen: AndroidScreen, list: AndroidScreen.Channels?, dark: Boolean, language: String?,
     dispatch: (AndroidUiAction) -> Unit, reduced: Boolean, gesture: BackGesture?, preview: AndroidScreen?,
     previewLayer: @Composable (AndroidScreen, ChatPane?) -> Unit,
+    retainChannelList: (() -> (() -> Unit))?,
     content: @Composable (AndroidScreen, ChatPane?, Int) -> Unit,
 ) {
     val direction = androidx.compose.ui.platform.LocalLayoutDirection.current
@@ -1208,16 +1213,30 @@ private fun ChatPanes(
                 }
                 val safe = WindowInsets.safeDrawing.asPaddingValues()
                 val width = this@BoxWithConstraints.maxWidth - safe.calculateLeftPadding(direction) - safe.calculateRightPadding(direction)
-                val split = rail && sidebar != null && width >= AndroidLayout.railWidth + AndroidLayout.listDetailMinWidth
                 AndroidShell(null, dark, {
                     if (it != TopPage.Channels || page !is AndroidScreen.Channels) railNavigation++
                     dispatch(AndroidUiAction.Navigate(it))
                 }, language,
                     section = TopPage.Channels, allowRail = allowRail, headerKey = page.routeKey()) { colors ->
+                    // レールのアニメーション中の実測値でペイン構成を切り替えると、ばねの揺れで一覧が出入りする。
+                    val paneWidth = width - LocalNavigationRailTargetWidth.current
+                    val split = rail && sidebar != null && width >= AndroidLayout.listDetailMinWindowWidth &&
+                        paneWidth >= AndroidLayout.listPaneWidth + 1.dp + AndroidLayout.detailPaneMinWidth
+                    if (!outgoing && (page is AndroidScreen.Channels || split) && retainChannelList != null) {
+                        DisposableEffect(retainChannelList) {
+                            val release = retainChannelList()
+                            onDispose { release() }
+                        }
+                    }
                     Row(Modifier.fillMaxSize()) {
                         if (split) {
-                            Column(Modifier.width(AndroidLayout.listPaneWidth).fillMaxHeight().testTag("channel-list-pane")) {
-                                ChannelPage(sidebar, colors, dispatch, reducedMotion = reduced)
+                            BoxWithConstraints {
+                                // 折りたたみ中に一覧が戻っても、一時的に会話を狭くしない。
+                                val listWidth = (maxWidth - AndroidLayout.detailPaneMinWidth - 1.dp)
+                                    .coerceIn(0.dp, AndroidLayout.listPaneWidth)
+                                Column(Modifier.width(listWidth).fillMaxHeight().testTag("channel-list-pane")) {
+                                    ChannelPage(sidebar, colors, dispatch, reducedMotion = reduced)
+                                }
                             }
                             Box(Modifier.width(1.dp).fillMaxHeight().background(colors.inputBoundary))
                         }

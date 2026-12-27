@@ -263,15 +263,17 @@ class ChannelUnreadOnlyTest {
                 AndroidScreens(AndroidScreen.Channels(sections), true, true, dispatch = {}, language = "ja") { _, _ -> }
             }
         }
-        // 文字を最大（2 倍）にしても、題名は縮めて省略しない。
-        // 下のナビゲーションの「チャンネル」は折り返すだけなので、どの「チャンネル」も省略されていないことを確かめる。
+        // 文字を最大（2 倍）にしても、題名の全文を表示する。
         val layouts = mutableListOf<TextLayoutResult>()
-        val titles = ui.onAllNodes(hasText("チャンネル"), useUnmergedTree = true)
-        titles.fetchSemanticsNodes().indices.forEach { index ->
-            titles[index].performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        ui.onNodeWithText("チャンネル", useUnmergedTree = true)
+            .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        val title = layouts.single()
+        (0 until title.lineCount).forEach { assertFalse(title.isLineEllipsized(it)) }
+        val bar = hasAnyAncestor(hasTestTag("navigation-bar"))
+        for (page in TopPage.entries) {
+            ui.onNode(bar and hasContentDescription(page.title)).assertIsDisplayed().assertHasClickAction()
+                .assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp)
         }
-        assertEquals(2, layouts.size)
-        layouts.forEach { layout -> (0 until layout.lineCount).forEach { assertFalse(layout.isLineEllipsized(it)) } }
         assertEqualFilterTargets()
         listOf("すべて", "未読", "スレッド").forEach { label ->
             val layout = mutableListOf<TextLayoutResult>()

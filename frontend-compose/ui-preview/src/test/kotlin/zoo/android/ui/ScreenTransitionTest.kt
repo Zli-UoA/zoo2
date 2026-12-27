@@ -8,12 +8,14 @@ import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.width
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.test.*
@@ -34,7 +36,12 @@ import org.robolectric.annotation.GraphicsMode
 @Config(sdk = [35], qualifiers = "ja-rJP-w360dp-h760dp-xhdpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class ScreenTransitionTest {
-    @get:Rule val ui = createAndroidComposeRule<ComponentActivity>()
+    private var durationScale = 1f
+    @get:Rule val ui = createAndroidComposeRule<ComponentActivity>(
+        effectContext = object : MotionDurationScale {
+            override val scaleFactor get() = durationScale
+        },
+    )
 
     @Test
     fun tabsShowTheFinalFrameImmediatelyAndRetainTheFilter() {
@@ -123,7 +130,7 @@ class ScreenTransitionTest {
         })))
         ui.setContent { AndroidScreens(settings, false, true, {}) { _, _ -> } }
         val title = ui.onNode(hasText("設定") and SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading))
-        val tab = ui.onNode(hasText("設定") and isSelectable())
+        val tab = ui.onNode(hasContentDescription("設定") and isSelectable())
         val expanded = title.getUnclippedBoundsInRoot().top
         val bottom = tab.getUnclippedBoundsInRoot()
 
@@ -582,7 +589,7 @@ class ScreenTransitionTest {
             }) { _, _ -> }
         }
         fun selectRailTab(label: String) =
-            ui.onNode(hasText(label) and hasAnyAncestor(hasTestTag("navigation-rail"))).performClick()
+            ui.onNode(hasContentDescription(label) and hasAnyAncestor(hasTestTag("navigation-rail"))).performClick()
         fun position(text: String) = ui.onNodeWithText(text).assertIsDisplayed().fetchSemanticsNode().positionInRoot
         ui.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("通知 32"))
         val noticePosition = position("通知 32")
@@ -661,7 +668,7 @@ class ScreenTransitionTest {
             ui.onNodeWithText("一覧の行").performTouchInput {
                 click(androidx.compose.ui.geometry.Offset(12f, centerY))
             }
-            ui.onNodeWithText("ホーム").performClick()
+            ui.onNodeWithContentDescription("ホーム").performClick()
             assertEquals(listOf(AndroidUiAction.Back, AndroidUiAction.OpenChannel("team"), AndroidUiAction.Navigate(TopPage.Home)), actions)
         } finally {
             ui.mainClock.autoAdvance = true
@@ -711,7 +718,7 @@ class ScreenTransitionTest {
     @Config(qualifiers = "ja-rJP-w1024dp-h768dp-xhdpi")
     fun resizingAcrossRailThresholdKeepsTheConversationPosition() {
         val messages = (1..80).map { TimelineItem("m$it", "Alice", "message $it", "12:00") }
-        val conversation = AndroidScreen.Conversation("team", "Team", "", messages, InputState())
+        val conversation = AndroidScreen.Conversation("team", "Team", "", messages, InputState(text = "保存済みの下書き"))
         var width by mutableStateOf(560.dp)
         ui.setContent {
             Box(Modifier.width(width)) {
@@ -722,12 +729,135 @@ class ScreenTransitionTest {
         ui.onNodeWithTag("conversation-timeline").performScrollToNode(hasText("message 30"))
         fun top() = ui.onNodeWithText("message 30").fetchSemanticsNode().boundsInRoot.top
         val before = top()
-        for (size in listOf(600.dp, 1024.dp, 560.dp)) {
+        for (size in listOf(599.dp, 600.dp, 839.dp, 840.dp, 1024.dp, 560.dp)) {
             ui.runOnIdle { width = size }
             if (size >= 600.dp) ui.onNodeWithTag("navigation-rail").assertExists()
             else ui.onNodeWithTag("navigation-rail").assertDoesNotExist()
+            if (size >= 840.dp) ui.onNodeWithTag("channel-list-pane").assertExists()
+            else ui.onNodeWithTag("channel-list-pane").assertDoesNotExist()
+            ui.onNodeWithText("保存済みの下書き").assertIsDisplayed()
             assertEquals(before, top())
         }
+    }
+
+    @Test
+    @Config(qualifiers = "en-w840dp-h760dp-xhdpi")
+    fun returningToATabUsesTheCurrentRailWidthOnTheFirstFrame() {
+        val home = AndroidScreen.Home(listOf(TimelineItem("post", "Alice", "Saved home post", "")))
+        val settings = AndroidScreen.Settings(emptyList())
+        var screen by mutableStateOf<AndroidScreen>(home)
+        ui.setContent { AndroidScreens(screen, false, true, {}) { _, _ -> } }
+        val rail = ui.onNodeWithTag("navigation-rail")
+        fun width() = rail.getUnclippedBoundsInRoot().let { it.right - it.left }
+        val expanded = width()
+        ui.runOnIdle { screen = settings }
+        ui.onNodeWithTag("navigation-rail-toggle").performClick()
+        val collapsed = width()
+        assertTrue(collapsed < expanded)
+
+        ui.mainClock.autoAdvance = false
+        try {
+            ui.runOnIdle { screen = home }
+            repeat(12) {
+                ui.mainClock.advanceTimeByFrame()
+                if (ui.onAllNodesWithText("Saved home post").fetchSemanticsNodes().isNotEmpty()) {
+                    assertEquals("home frame $it", collapsed, width())
+                }
+            }
+            ui.onNodeWithText("Saved home post").assertIsDisplayed()
+            ui.mainClock.advanceTimeBy(500)
+            assertEquals(collapsed, width())
+        } finally {
+            ui.mainClock.autoAdvance = true
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "en-w840dp-h760dp-xhdpi")
+    fun railMeasuresTranslatedLabelsAndChangesThePaneOncePerToggle() {
+        var longLabel by mutableStateOf(false)
+        var largeText by mutableStateOf(false)
+        var retainedLists = 0
+        val retainList = {
+            retainedLists++
+            val release: () -> Unit = { retainedLists-- }
+            release
+        }
+        val title = "Notifications and announcements for this workspace"
+        ui.setContent {
+            val density = LocalDensity.current
+            CompositionLocalProvider(
+                LocalAndroidTranslation provides { key, _ ->
+                    when {
+                        key == "notifications.title" -> if (longLabel) title else "Notifications"
+                        key == "home.title" -> "Home"
+                        else -> key
+                    }
+                },
+                LocalDensity provides if (largeText) Density(density.density, 2f) else density,
+            ) {
+                AndroidScreens(
+                    AndroidScreen.Conversation("team", "Team", "", emptyList(), InputState(text = "My draft")),
+                    false, true, {}, language = "en",
+                    sidebar = AndroidScreen.Channels(emptyList()),
+                    retainChannelList = retainList,
+                ) { _, _ -> }
+            }
+        }
+        val rail = ui.onNodeWithTag("navigation-rail")
+        val list = ui.onNodeWithTag("channel-list-pane")
+        val toggle = ui.onNodeWithTag("navigation-rail-toggle")
+        val railTag = hasAnyAncestor(hasTestTag("navigation-rail"))
+        fun railWidth() = rail.getUnclippedBoundsInRoot().let { it.right - it.left }
+        val narrow = railWidth()
+        val home = ui.onNode(railTag and hasText("Home"), useUnmergedTree = true)
+        val notifications = ui.onNode(railTag and hasText("Notifications"), useUnmergedTree = true)
+        assertEquals(home.getUnclippedBoundsInRoot().left, notifications.getUnclippedBoundsInRoot().left)
+        list.assertIsDisplayed()
+        ui.runOnIdle { assertEquals(1, retainedLists) }
+        ui.runOnIdle { longLabel = true }
+        ui.onNode(railTag and hasText(title), useUnmergedTree = true).assertIsDisplayed()
+        val expanded = railWidth()
+        assertTrue("翻訳に合わせて広がる", expanded > narrow)
+        list.assertDoesNotExist()
+        ui.runOnIdle { assertEquals(0, retainedLists) }
+        ui.runOnIdle { largeText = true }
+        assertTrue("メイン領域を確保する", railWidth() < 400.dp)
+        ui.runOnIdle { largeText = false }
+
+        val dispatch = SemanticsActions.OnClick
+        ui.mainClock.autoAdvance = false
+        try {
+            val (collapsedWidth, expandedWidth) = listOf(true, false).map { visible ->
+                toggle.performSemanticsAction(dispatch)
+                val frames = (1..30).map {
+                    ui.mainClock.advanceTimeByFrame()
+                    ui.onAllNodesWithTag("channel-list-pane").fetchSemanticsNodes().isNotEmpty()
+                }
+                assertEquals(visible, frames.last())
+                ui.runOnIdle { assertEquals(if (visible) 1 else 0, retainedLists) }
+                assertTrue("一覧の表示がアニメーション中に繰り返し変わらない: $frames",
+                    frames.zipWithNext().count { (a, b) -> a != b } <= 1)
+                ui.mainClock.advanceTimeBy(500)
+                railWidth()
+            }
+            assertTrue("折りたたみ幅は展開幅より小さい", collapsedWidth < expandedWidth)
+            ui.runOnIdle { durationScale = 0f }
+            toggle.performSemanticsAction(dispatch)
+            // フレームごとにセマンティクスを読み、標準レールの再レイアウトを反映する。
+            val widths = List(6) {
+                ui.mainClock.advanceTimeByFrame()
+                railWidth()
+            }
+            assertEquals("動きを無効にすると折りたたみ幅になる: $widths", collapsedWidth, widths.last())
+            ui.mainClock.advanceTimeBy(500)
+            assertEquals("静止後も折りたたみ幅を保つ", collapsedWidth, railWidth())
+            list.assertIsDisplayed()
+        } finally {
+            ui.mainClock.autoAdvance = true
+        }
+        ui.onNodeWithText("My draft").assertIsDisplayed()
+        ui.onNodeWithText("Team").assertIsDisplayed()
     }
 
     @Test

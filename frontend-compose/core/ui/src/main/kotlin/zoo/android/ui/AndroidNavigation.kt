@@ -1,0 +1,212 @@
+package zoo.android.ui
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.LocalTextStyle
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ShortNavigationBar
+import androidx.compose.material3.ShortNavigationBarArrangement
+import androidx.compose.material3.ShortNavigationBarItem
+import androidx.compose.material3.ShortNavigationBarItemDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.WideNavigationRail
+import androidx.compose.material3.WideNavigationRailDefaults
+import androidx.compose.material3.WideNavigationRailItem
+import androidx.compose.material3.WideNavigationRailItemDefaults
+import androidx.compose.material3.WideNavigationRailValue
+import androidx.compose.material3.rememberWideNavigationRailState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.key
+import androidx.compose.runtime.saveable.LocalSaveableStateRegistry
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
+
+@Composable
+internal fun AppNavigationBar(selected: TopPage, colors: AndroidColors, onSelect: (TopPage) -> Unit) {
+    ShortNavigationBar(
+        // 親の最大幅を利用する。最小幅も固定すると 1.4.0 の各項目がバーと同じ幅になる。
+        modifier = Modifier.testTag("navigation-bar"),
+        containerColor = colors.quietSurface,
+        arrangement = ShortNavigationBarArrangement.EqualWeight,
+        // AndroidShell がコンテンツとナビに共通の safeDrawing を適用する。
+        windowInsets = WindowInsets(0, 0, 0, 0),
+    ) {
+        val itemColors = ShortNavigationBarItemDefaults.colors(
+            selectedIconColor = colors.foreground,
+            selectedIndicatorColor = colors.headerLight,
+            unselectedIconColor = colors.secondary,
+        )
+        for (page in navigationPages()) key(page) {
+            val title = androidLabel(page.translationKey, page.title)
+            ShortNavigationBarItem(
+                selected = page == selected,
+                onClick = { onSelect(page) },
+                icon = { NavigationIcon(page, colors) },
+                label = null,
+                modifier = Modifier.semantics { contentDescription = title },
+                colors = itemColors,
+            )
+        }
+    }
+}
+
+// null は画面幅に応じる初期状態。ユーザーの選択はルートやウィンドウ幅をまたいで共有する。
+val LocalNavigationRailPreference = staticCompositionLocalOf<MutableState<Boolean?>?> { null }
+
+internal val LocalNavigationRailTargetWidth = staticCompositionLocalOf { 0.dp }
+
+@Composable
+private fun expandedRailLabelStyle() =
+    MaterialTheme.typography.labelLarge.copy(localeList = LocalTextStyle.current.localeList)
+
+@Composable
+internal fun navigationRailExpandedWidth(availableWidth: Dp): Dp {
+    val style = expandedRailLabelStyle()
+    val measurer = rememberTextMeasurer()
+    val labelWidth = navigationPages().maxOf { page ->
+        measurer.measure(androidLabel(page.translationKey, page.title), style, maxLines = 1).size.width
+    }
+    val desired = with(LocalDensity.current) { labelWidth.toDp() } + NavigationRailDesign.itemChromeWidth
+    val limit = (availableWidth * NavigationRailDesign.maxWindowFraction)
+        .coerceIn(NavigationRailDesign.expandedMinWidth, NavigationRailDesign.expandedMaxWidth)
+    return desired.coerceIn(NavigationRailDesign.expandedMinWidth, limit)
+}
+
+@Composable
+internal fun AppNavigationRail(
+    selected: TopPage?,
+    expanded: Boolean,
+    expandedWidth: Dp,
+    colors: AndroidColors,
+    onExpandedChange: (Boolean) -> Unit,
+    onSelect: (TopPage) -> Unit,
+) {
+    val target = if (expanded) WideNavigationRailValue.Expanded else WideNavigationRailValue.Collapsed
+    val operation = if (expanded) androidLabel("androidTabs.railCollapse", "ナビゲーションを閉じる")
+        else androidLabel("androidTabs.railExpand", "ナビゲーションを開く")
+    val status = if (expanded) androidLabel("androidTabs.railExpanded", "展開済み")
+        else androidLabel("androidTabs.railCollapsed", "折りたたみ済み")
+    val arrowRotation = if (expanded == (LocalLayoutDirection.current == LayoutDirection.Ltr)) 0f else 180f
+    val labelStyle = expandedRailLabelStyle()
+    val scroll = rememberScrollState()
+    // 保存する開閉状態はアプリ側に一つだけ持ち、標準 state は現在の選択で初期化する。
+    CompositionLocalProvider(LocalSaveableStateRegistry provides null) {
+        val state = rememberWideNavigationRailState(target)
+        LaunchedEffect(target) {
+            // Compose のアニメーション倍率を標準 state と WideNavigationRail が参照する。
+            if (target != state.targetValue) {
+                if (expanded) state.expand() else state.collapse()
+            }
+        }
+        WideNavigationRail(
+            modifier = Modifier.widthIn(max = expandedWidth).testTag("navigation-rail"),
+            state = state,
+            colors = WideNavigationRailDefaults.colors(containerColor = colors.quietSurface),
+            windowInsets = WindowInsets(0, 0, 0, 0),
+        ) {
+            val itemColors = WideNavigationRailItemDefaults.colors(
+                selectedIconColor = colors.foreground,
+                selectedTextColor = colors.foreground,
+                selectedIndicatorColor = colors.headerLight,
+                unselectedIconColor = colors.secondary,
+                unselectedTextColor = colors.secondary,
+            )
+            // 1.4.0 はスクロール領域を持たない。標準レールに一列として渡し、展開幅も列の最大幅に使う。
+            Column(
+                Modifier.width(if (expanded) expandedWidth else NavigationRailDesign.collapsedWidth)
+                    .verticalScroll(scroll),
+            ) {
+                Row(Modifier.padding(start = NavigationRailDesign.headerInset, bottom = NavigationRailDesign.headerGap),
+                    horizontalArrangement = Arrangement.spacedBy(NavigationRailDesign.headerGap),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    UiIconButton(
+                        UiIcon.ChevronLeft, operation, colors.foreground,
+                        action = { onExpandedChange(!expanded) },
+                        modifier = Modifier.testTag("navigation-rail-toggle")
+                            .semantics { stateDescription = status }.rotate(arrowRotation),
+                    )
+                    if (expanded) ZooBadge(colors, Modifier.size(NavigationRailDesign.logoSize))
+                }
+                Column(verticalArrangement = if (expanded) Arrangement.Top else Arrangement.spacedBy(NavigationRailDesign.collapsedItemGap)) {
+                    for (page in navigationPages()) key(page) {
+                        val title = androidLabel(page.translationKey, page.title)
+                        WideNavigationRailItem(
+                            selected = page == selected,
+                            onClick = { onSelect(page) },
+                            icon = { NavigationIcon(page, colors) },
+                            label = if (expanded) {
+                                {
+                                    Text(title, Modifier.widthIn(max = expandedWidth - NavigationRailDesign.itemChromeWidth),
+                                        style = labelStyle, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                }
+                            } else null,
+                            railExpanded = expanded,
+                            modifier = if (expanded) Modifier.heightIn(min = AndroidControlSize.target)
+                            else Modifier.fillMaxWidth().heightIn(min = NavigationRailDesign.collapsedItemHeight)
+                                .semantics { contentDescription = title },
+                            colors = itemColors,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NavigationIcon(page: TopPage, colors: AndroidColors) {
+    val count = if (page == TopPage.Notifications) LocalUnreadNotificationCount.current() else 0
+    val iconColor = LocalContentColor.current
+    BadgedBox(
+        badge = {
+            if (count > 0) {
+                val description = androidLabel(zoo.pluralKey("notifications.unread", count), "未読通知 $count 件",
+                    "count" to count.toString())
+                Badge(
+                    modifier = Modifier.clearAndSetSemantics { contentDescription = description },
+                    containerColor = colors.unread,
+                    contentColor = colors.background,
+                ) {
+                    val density = LocalDensity.current
+                    CompositionLocalProvider(LocalDensity provides Density(density.density, density.fontScale.coerceAtMost(1.2f))) {
+                        Text(if (count > 99) "99+" else count.toString(), maxLines = 1)
+                    }
+                }
+            }
+        },
+    ) {
+        UiGlyph(page.icon, iconColor)
+    }
+}

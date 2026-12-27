@@ -68,7 +68,9 @@ class EnglishLocaleSamplesTest {
                 ChannelItem("random", "random", unread = true))),
             ChannelSection("Direct messages", listOf(ChannelItem("dm", "mizuki", isUserName = true)), ChannelSectionKind.DirectMessages),
         ), moreThreads = true))
-        ui.onAllNodesWithText("Channels").assertCountEquals(2) // 見出しと下のタブ
+        ui.onNodeWithText("Channels").assertIsDisplayed()
+        ui.onNode(hasAnyAncestor(hasTestTag("navigation-bar")) and hasContentDescription("Channels"))
+            .assertIsDisplayed().assertHasClickAction().assertIsSelected()
         ui.onAllNodesWithText("チャンネル", substring = true).assertCountEquals(0)
         capture("en-channels")
     }

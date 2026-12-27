@@ -24,6 +24,7 @@
 | チャンネルフォルダ | [フォルダー外の行と混在](images/android-design/rebuild/channels-folder-overview-light.png)・[未読ありで折りたたみ](images/android-design/rebuild/channels-folder-collapsed-unread-dark.png)・[スクロールした状態](images/android-design/rebuild/channels-folder-overview-scrolled-dark.png) | フォルダーの行だけをつなぎ、フォルダー外は同じ色と角丸の面を1チャンネルずつ置く。未読の会話があるフォルダーは、閉じてもフォルダー名の太さと読み上げで状態が分かる。 |
 | 文字拡大・分割表示 | 320dp・文字倍率200%（[日本語](images/android-design/rebuild/channels-320-large-text-dark.png)・[英語](images/android-design/rebuild/channels-320-large-text-en-light.png)）・[1024dp・会話と選択行](images/android-design/rebuild/channels-unread-only-tablet-light.png) | 狭い幅では長いタブラベルを折り返し、広い幅では会話と一覧を並べて選択行を丸い面で示す。 |
 | 通知バッジ | [下部ナビ](images/android-design/navigation-320-light.png)・[左レール](images/android-design/navigation-600-dark.png) | 未読3件と100件以上の表示 |
+| 840dp の一覧＋会話 | 展開（[ライト](images/android-design/navigation-840-conversation-light.png)・[ダーク](images/android-design/navigation-840-conversation-dark.png)）、折りたたみ（[ライト](images/android-design/navigation-840-conversation-collapsed-light.png)・[ダーク](images/android-design/navigation-840-conversation-collapsed-dark.png)） | 文字サイズ100%。左レールを開閉しても、一覧と会話を表示できる幅がある。 |
 | 通知 | [通知一覧](images/android-design/notifications.png) | 送信者、通知元、抜粋、未読表示 |
 | Bubble | [Bubble](images/android-design/bubble.png) | 初期状態では下部タブから開く。 |
 | 設定 | [設定トップ・表示と操作・テーマのライト／ダーク](android-rebuild-samples.md#設定の大見出しとグループカード) | 大見出し、角丸カード、スイッチと単一選択。 |
@@ -79,6 +80,8 @@ OS の認証復帰、写真のアクセス許可、通知シェードは端末�
 設定は[現行のライト・ダークの実キャプチャ](android-rebuild-samples.md#設定の大見出しとグループカード)で確認できる。画面のテストデータと操作コールバックだけで描画する。
 
 手順とキャプチャの保存先は [現行のComposeキャプチャ一覧](android-rebuild-samples.md) を参照する。Android CIでも `ui-preview:testDebugUnitTest` を実行し、画像をテストレポートとともに保存する。
+
+ナビゲーションの全6タブを撮影するには、`frontend-compose` で `./gradlew -Pzoo.android=true -Pzoo.uiPreview=true :ui-preview:testDebugUnitTest --tests 'zoo.android.ui.AndroidSamplesTest.captureExpressiveNavigation*'` を実行する。標準文字サイズの411dp と840dp を明暗で撮影し、320dp でも狭幅を検証する。画像は `ui-preview/build/reports/android-ui/expressive-nav-*.png` に保存される。
 
 合意したデザインの変更があれば参照モックと操作説明も更新する。
 

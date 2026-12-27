@@ -2189,6 +2189,10 @@
     "description": "이 계정의 화상을 장치에 저장합니다. 한도를 낮추면 가장 오래 쓰지 않은 화상부터 삭제합니다. 끄면 저장된 화상을 삭제합니다."
   },
   "androidTabs": {
+    "railExpand": "탐색 차림표 펼치기",
+    "railCollapse": "탐색 차림표 접기",
+    "railExpanded": "펼쳐짐",
+    "railCollapsed": "접힘",
     "reorder": "{{title}} 순서 변경",
     "reorderHint": "손잡이를 위아래로 끌어 탭 순서를 바꾸십시오.",
     "title": "하단 탐색",
