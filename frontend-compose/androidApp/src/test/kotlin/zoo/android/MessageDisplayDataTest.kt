@@ -13,7 +13,7 @@ import zoo.pageCovers
 
 class MessageDisplayDataTest {
     @Test
-    fun restoredMessageKeepsItsMediaAndReactionsOnlyUntilTheRowOrDisplayConditionsChange() {
+    fun restoredMessageReflectsReactionChangesButRejectsOtherStaleContent() {
         val data = obj(
             "attachments" to JsonArray(listOf(obj("id" to "map", "content_type" to "image/png"))),
             "reactions" to JsonArray(listOf(obj("emoji" to "👍", "user_id" to "me"))),
@@ -29,6 +29,18 @@ class MessageDisplayDataTest {
         assertEquals("👍", restored.reactions.single().value)
         assertEquals("https://example.org/map", restored.link)
         assertTrue(restored.canReact)
+        val reactions = JsonArray(listOf(
+            obj("emoji" to "👍", "user_id" to "other"), obj("emoji" to "👍", "user_id" to "third"),
+            obj("emoji" to ":star:", "user_id" to "me"),
+        ))
+        val updated = JsonObject(row + obj("display_data" to JsonObject(data + obj("reactions" to reactions))))
+        val refreshed = assertNotNull(prepared.find(active, updated))
+        assertEquals(active.prepare(listOf(updated)).find(active, updated), refreshed)
+        assertEquals("2", refreshed.reactions.first().count)
+        assertFalse(refreshed.reactions.first().selected)
+        assertTrue(refreshed.needsWorkspaceEmoji)
+        assertNull(prepared.find(active, JsonObject(updated + obj("content" to "訂正"))))
+        assertNull(prepared.find(active, JsonObject(row + obj("display_data" to obj("reactions" to reactions)))))
         assertNull(prepared.find(conditions(false), row))
         assertNull(prepared.find(null, row))
         assertNull(prepared.find(active, JsonObject(row + obj("display_data" to obj()))))

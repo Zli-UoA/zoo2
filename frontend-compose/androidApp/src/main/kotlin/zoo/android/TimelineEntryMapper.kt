@@ -56,6 +56,36 @@ internal class TimelineEntryMapper(
     private fun dateTime(createdAt: String, time: String = timeLabel(createdAt)): String =
         listOf(dayLabel(createdAt).substringAfter('/'), time).filter { it.isNotBlank() }.joinToString(" ")
 
+    private fun reactionImages(values: List<String>, emoji: Map<String, TimelineMedia>) =
+        values.associateWith { emoji[it]?.url ?: workspaceEmojiIndex[it] }
+
+    /** 通常メッセージのリアクションだけが変わった場合にも、初回と同じ集約と画像解決を使う。 */
+    fun updateReactions(item: TimelineItem, reactions: List<Row>, users: Map<String, Row>): TimelineItem? {
+        // 未取得の絵文字があれば、本文や引用を含めて取得の要否を判定し直す。
+        if (item.needsWorkspaceEmoji) return null
+        val images = reactionImages(reactions.map { it.text("emoji") }, item.emoji)
+        val badges = messageReactions(reactions, users, images)
+        return item.copy(reactions = badges, needsWorkspaceEmoji = badges.hasMissingEmoji())
+    }
+
+    private fun List<TimelineReaction>.hasMissingEmoji() = any { it.image == null && isWorkspaceEmojiCandidate(it.value) }
+
+    private fun messageReactions(
+        reactions: List<Row>, users: Map<String, Row>, reactionEmoji: Map<String, String?>,
+    ): List<TimelineReaction> {
+        return reactions.groupBy { it.text("emoji") }.map { (value, rows) ->
+            val (label, image) = timelineReactionEmoji(base, value, reactionEmoji)
+            val accountName = accountEmojiName(value)
+            val reactionImage = if (accountName == null) image else {
+                val account = users.values.firstOrNull { it.text("user_name") == accountName }
+                account?.let { timelineAvatarUrl(base, it) }
+            }
+            val selected = rows.any { it.text("user_id") == userId }
+            TimelineReaction(value, label, rows.size.toString(), selected, reactionImage,
+                canToggle = timelineReactionCanToggle(value, selected, canReact = true, post = false))
+        }
+    }
+
     fun entry(
         row: Row, users: Map<String, Row>, attachments: List<Row> = emptyList(),
         reactions: List<Row> = emptyList(), writable: Boolean = false,
@@ -101,7 +131,7 @@ internal class TimelineEntryMapper(
         val reactionEmoji = if (allowPreview && !data.present("ciphertext")) {
             val values = if (isPost) metadata.array("reactions").rows().map { it.text("reaction") }
             else reactions.map { it.text("emoji") }
-            values.associateWith { emoji[it]?.url ?: workspaceEmojiIndex[it] }
+            reactionImages(values, emoji)
         } else emptyMap()
         val badges = if (isPost) metadata.array("reactions").rows().map {
             val value = it.text("reaction")
@@ -110,16 +140,7 @@ internal class TimelineEntryMapper(
             TimelineReaction(value, label, it.text("count"), it.flag("selected"),
                 timelineEmojiUrl(base, icon) ?: fallback, imageId(icon.text("image_id")),
                 canToggle = timelineReactionCanToggle(value, it.flag("selected"), it.text("can_react") != "false", post = true))
-        } else reactions.groupBy { it.text("emoji") }.map { (value, rows) ->
-            val (label, image) = timelineReactionEmoji(base, value, reactionEmoji)
-            val accountName = accountEmojiName(value)
-            val reactionImage = if (accountName == null) image else {
-                val account = users.values.firstOrNull { it.text("user_name") == accountName }
-                account?.let { timelineAvatarUrl(base, it) }
-            }
-            TimelineReaction(value, label, rows.size.toString(), rows.any { it.text("user_id") == userId },
-                reactionImage, canToggle = timelineReactionCanToggle(value, selected = rows.any { it.text("user_id") == userId }, canReact = true, post = false))
-        }
+        } else messageReactions(reactions, users, reactionEmoji)
         val fileRows = (attachments + metadata.array("attachments").rows()).distinctBy { it.text("id") }
         val attachmentMedia = if (allowPreview && !data.present("ciphertext")) fileRows.mapNotNull { timelineAttachmentMedia(it, mediaName) }
         else emptyList()
@@ -197,7 +218,7 @@ internal class TimelineEntryMapper(
             needsWorkspaceEmoji = allowPreview && !data.present("ciphertext") && (
                 ((!isPost || !data.flag("remote")) && (
                     hasMissingWorkspaceEmoji(visibleBody, emoji) || emojiBodies.any { hasMissingWorkspaceEmoji(it, emoji) } ||
-                        badges.any { it.image == null && isWorkspaceEmojiCandidate(it.value) }
+                        badges.hasMissingEmoji()
                 )) || (quote != null && !original.flag("remote") && hasMissingWorkspaceEmoji(quote.body, quote.emoji))
             ),
             emoji = emoji, attachedImageUrls = mediaUrls, avatar = timelineAvatarUrl(base, data, users[data.text("user_id")]),

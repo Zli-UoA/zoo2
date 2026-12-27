@@ -13,7 +13,7 @@ import kotlinx.coroutines.withContext
 import zoo.*
 import zoo.android.ui.TimelineItem
 
-/** 同じ表示条件で元の行が一致した時だけ、復元時に作った表示データを使う。 */
+/** 同じ表示条件の復元結果を使う。リアクションだけが変わった行は差分を反映する。 */
 internal class PreparedConversation(
     private val mapper: ConversationRowMapper,
     private val entries: Map<String, Pair<Row, TimelineItem>>,
@@ -21,7 +21,13 @@ internal class PreparedConversation(
     fun find(current: ConversationRowMapper?, row: Row): TimelineItem? {
         if (current !== mapper) return null
         val saved = entries[row.text("id")] ?: return null
-        return saved.second.takeIf { saved.first == row }
+        if (saved.first == row) return saved.second
+        // 保存済みの本文を表示中に、同期でリアクションだけが更新された場合。
+        val before = saved.first["display_data"] as? Row ?: return null
+        val after = row["display_data"] as? Row ?: return null
+        if (before["reactions"] == after["reactions"] || before - "reactions" != after - "reactions" ||
+            saved.first - "display_data" != row - "display_data") return null
+        return mapper.updateReactions(saved.second, row)
     }
 }
 
@@ -32,6 +38,8 @@ internal class ConversationRowMapper(
     private val writable: Boolean,
     private val unknownAuthor: String,
 ) {
+    fun updateReactions(item: TimelineItem, row: Row) = mapper.updateReactions(item, displayReactions(row), users)
+
     fun prepare(rows: List<Row>): PreparedConversation = PreparedConversation(this, buildMap {
         for (row in rows) {
             // 暗号文と投稿は現在の鍵、別画面での操作などが必要。
