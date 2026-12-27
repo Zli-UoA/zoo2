@@ -154,8 +154,9 @@ internal class TimelineEntryMapper(
         // このアプリのリンクは自分のデータから埋め込み、外へ送らないので、暗号化チャンネルでも出す。
         // 外部の URL のカードだけを Summaly で取得する。添付として出す画像の URL は、カードにしない。
         // 埋め込みの親は本文のリンクだけを有効にし、カードの取得・購読を増やさない。
-        val links = if (!embeddedParent && !richContent.hidesBody) messageLinks(body, base, quoteUri, mediaUrls)
-            else MessageLinks(emptyList(), null)
+        val links = if (!embeddedParent && !richContent.hidesBody && body.contains("http", ignoreCase = true)) {
+            messageLinks(body, base, quoteUri, mediaUrls)
+        } else MessageLinks(emptyList(), null)
         val url = links.external.takeIf { allowPreview && !data.present("ciphertext") }
 
         val createdAt = data.text("created_at")
