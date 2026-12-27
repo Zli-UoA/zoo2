@@ -2406,10 +2406,21 @@
     },
     "channel": {
       "unarchive": "アーカイブを解除",
-      "editNameDescription": "名前と説明を編集",
+      "information": "チャンネル情報",
       "notifyAllPosts": "すべての投稿",
       "notifyMentionsOnly": "メンション以外を通知しない",
       "openSettings": "チャンネル設定を開く",
+      "quickPanel": "チャンネルメニュー",
+      "openQuickPanel": "チャンネルメニューを開く",
+      "closeQuickPanel": "チャンネルメニューを閉じる",
+      "settingsAndDetails": "設定と詳細",
+      "publicChannel": "公開チャンネル",
+      "topic": "トピック",
+      "viewMembers": "メンバー一覧",
+      "personalSettings": "自分の設定",
+      "confirmActions": "確認が必要な操作",
+      "memberCount_one": "{{count}} 人",
+      "memberCount_other": "{{count}} 人",
       "create": "作成",
       "archivedNotice": "アーカイブ済み。履歴を閲覧できます。",
       "notifyAllPostsDetail": "通常のチャンネル投稿も届きます",
@@ -2729,7 +2740,13 @@
       "reloadHint": "件数を減らすと、古い画面に戻った際に再読み込みします。"
     },
     "search": {
-      "clear": "検索をクリア"
+      "clear": "検索をクリア",
+      "workspaceHint": "ワークスペースを検索",
+      "recent": "最近の検索",
+      "clearRecent": "履歴を消去",
+      "channels": "チャンネル",
+      "users": "ユーザー",
+      "contentResults": "メッセージとファイル"
     },
     "share": {
       "imageCount_one": "画像 {{count}} 件",

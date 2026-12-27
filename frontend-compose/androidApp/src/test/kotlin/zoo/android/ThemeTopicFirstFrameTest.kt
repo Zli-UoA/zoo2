@@ -44,30 +44,55 @@ import zoo.android.ui.*
 class ThemeTopicFirstFrameTest {
     @get:Rule val ui = createEmptyComposeRule()
 
-    @Test fun offlineSettingsOpensCachedChannelsWhenEveryOtherTabIsHidden() {
+    @Test fun offlineSettingsOpensCachedChannelsWithUnreadFilterAndJoinedThreads() {
         val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
         val activity = controller.get()
         val account = ShareAccount("https://offline.test", "me")
         val config = zoo.Config(account.server, "/api/shapes", account.userId, false)
         val cache = AccountCache(accountCacheDirectory(activity, account.server, account.userId))
-        cache.write(shapeCacheKey(config, "channels"), """[{"id":"c","channel_name":"offline_team"}]""")
-        cache.write(shapeCacheKey(config, "channel_users"), """[{"id":"m","channel_id":"c","user_id":"me"}]""")
-        val startup = StartupChannels(activity, account)
-        val tabs = NavigationTabs(hidden = (TopPage.entries - TopPage.Settings).toSet())
-        var page by mutableStateOf(tabs.initial())
-        val scroll = HomeScrollState()
+        cache.write(shapeCacheKey(config, "channels"),
+            """[{"id":"c","channel_name":"offline_team"},{"id":"read","channel_name":"offline_read"}]""")
+        cache.write(shapeCacheKey(config, "channel_users"),
+            """[{"channel_id":"c","user_id":"me"},{"channel_id":"read","user_id":"me"}]""")
+        cache.write(channelReadPositionsCacheKey(config), """{"c":{"timestamp":1,"unread":true},"read":{"timestamp":2,"unread":false}}""")
+        val display = DisplayCache(activity, account)
         try {
+            display.write(joinedThreadsCacheKey,
+                encodeJoinedThreads(listOf(JoinedThread("thread", "c", "", 17))))
+            val startup = StartupChannels(activity, account)
+            val tabs = NavigationTabs(hidden = (TopPage.entries - TopPage.Settings).toSet())
+            var page by mutableStateOf(tabs.initial())
+            val scroll = HomeScrollState()
+            val navigation = NavigationHistory("/")
             activity.setContent {
                 CompositionLocalProvider(LocalNavigationTabs provides tabs) {
-                    SignInRoute(false, "ja", false, null, page, { page = it }, null, {},
+                    SignInRoute(false, "ja", false, null, page, { page = it }, navigation.channelId,
+                        { action ->
+                            when (action) {
+                                is AndroidUiAction.OpenChannelThread -> navigation.openChannelThread(action.channelId, action.threadId)
+                                AndroidUiAction.Back -> navigation.back()
+                                else -> Unit
+                            }
+                        },
                         InputState(), emptyList(), "", GlobalSearchType.entries.first(), emptyMap(), {},
-                        "", scroll, startup, null, {}, "", { _, _ -> })
+                        "", scroll, startup, null, {}, "", { _, _ -> }, threadId = navigation.thread)
                 }
             }
             ui.onNodeWithText("チャンネル").performClick()
             ui.onNodeWithText("offline_team").assertIsDisplayed()
+            ui.onNodeWithText("offline_read").assertIsDisplayed()
+            ui.onNodeWithText("17").assertIsDisplayed()
+            ui.onNodeWithTag("channel-unread-only").performClick()
+            ui.onNodeWithText("offline_read").assertDoesNotExist()
+            ui.onNodeWithText("offline_team").assertIsDisplayed()
+            ui.onNodeWithText("17").performClick()
+            ui.onNodeWithText("オフラインです").assertIsDisplayed()
+            ui.onNodeWithText("offline_team").assertIsDisplayed()
+            ui.onNodeWithTag("channel-unread-only").assertDoesNotExist()
+            assertEquals("thread", linkedThread(navigation.current.path))
         } finally {
-            controller.pause().stop().destroy()
+            try { controller.pause().stop().destroy() }
+            finally { display.db.close(erase = false) }
         }
     }
 

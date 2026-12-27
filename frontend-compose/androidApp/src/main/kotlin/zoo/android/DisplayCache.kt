@@ -110,7 +110,12 @@ internal class DisplayWindow private constructor(
                     val pins = requireNotNull(decodeChannelPinCache(value.toString()))
                     zoo.json.parseToJsonElement(encodeChannelPinCache(pins.copy(ids = pins.ids.filterNot(denied))))
                 }
-                "positions" -> JsonObject(value.jsonObject.filterKeys { !denied(it) })
+                "positions" -> json.parseToJsonElement(encodeChannelReadPositions(
+                    decodeChannelReadPositions(value.toString()).filterKeys { !denied(it) },
+                ))
+                "joined-threads" -> json.parseToJsonElement(encodeJoinedThreads(
+                    decodeJoinedThreads(value.toString()).filterNot { denied(it.channelId) },
+                ))
                 "home" -> value.jsonObject.also { require(it["posts"] is JsonArray && it.text("timeline").isNotBlank()) }
                 "emoji" -> value.jsonObject.also { require(it["emojis"] is JsonArray) }
                 "colors" -> value.jsonObject
@@ -123,7 +128,7 @@ internal class DisplayWindow private constructor(
                 else -> references(body)
             }
             return DisplayWindow(key, name, body.toString(), targets,
-                startup = name in setOf("channels", "users", "channel_users", "pins"))
+                startup = name in setOf("channels", "users", "channel_users", "pins", "positions"))
         }
     }
 }
@@ -134,6 +139,7 @@ internal class DisplayCache(context: Context, private val account: ShareAccount)
     private val root = accountCacheDirectory(context, account.server, account.userId)
     private val old = AccountCache(root)
     private val history = AccountCache(context.noBackupFilesDir.resolve("e2ee-channel-history").resolve(root.name))
+    private val positions = channelReadPositionsCacheKey(config)
     private val channels = shapeCacheKey(config, "channels")
     private val members = shapeCacheKey(config, "channel_users")
     private val shapes = listOf("channels", "users", "channel_users", "channel_notification_settings", "notifications")
@@ -147,7 +153,8 @@ internal class DisplayCache(context: Context, private val account: ShareAccount)
 
     private fun name(key: String) = shapes[key] ?: when (key) {
         channelPinCacheKey(account.server, account.userId) -> "pins"
-        "zoo-channel-read-positions:v1:${account.server}:${account.userId}" -> "positions"
+        positions -> "positions"
+        joinedThreadsCacheKey -> "joined-threads"
         "emoji-catalog:v1:${account.server}:${account.userId}" -> "emoji"
         instanceColorsCacheKey -> "colors"
         legacyStartupHomeCacheKey, homeTimelineCacheKey("home"), homeTimelineCacheKey("local"), homeTimelineCacheKey("social") -> "home"
@@ -186,7 +193,7 @@ internal class DisplayCache(context: Context, private val account: ShareAccount)
         val scope = name(key)
         val candidates = when (scope) {
             "channels" -> body.jsonArray.map { it.jsonObject.text("id") }
-            "channel_users", "channel_notification_settings", "notifications" ->
+            "channel_users", "channel_notification_settings", "notifications", "joined-threads" ->
                 body.jsonArray.map { it.jsonObject.text("channel_id") }
             "pins" -> body.jsonObject.getValue("pins").jsonArray.map { it.jsonPrimitive.content }
             "positions" -> body.jsonObject.keys
@@ -232,6 +239,7 @@ internal class DisplayCache(context: Context, private val account: ShareAccount)
                 }
             }
             if (saved != null) {
+                if (key == positions) protectStartup(key)
                 if (notifications) {
                     val checked = project(key, saved)
                     if (checked.json != saved) put(checked)
@@ -266,22 +274,27 @@ internal class DisplayCache(context: Context, private val account: ShareAccount)
         runCatching { db.transaction { pin(messageKey(channel), visible) } }
     }
 
-    fun write(key: String, value: String, expected: Long? = null) {
+    fun write(key: String, value: String, expected: Long? = null, isCurrent: () -> Boolean = { true }) {
         val channel = channelFor(key)
         if (db.transaction {
+            if (!isCurrent()) return@transaction false
             if (channel != null && (blocked(channel) || expected != null && generation(channel) != expected))
                 return@transaction false
             if (key == channels || key == members) {
                 val next = json.parseToJsonElement(value).jsonArray.map { it.jsonObject }
-                val removed = if (key == channels) {
-                    rows(channels).map { it.text("id") }.toSet() -
+                val revoked = if (key == channels) {
+                    val removed = rows(channels).map { it.text("id") }.toSet() -
                         next.filterNot { it.present("deleted_at") }.map { it.text("id") }.toSet()
+                    pruneSidebar(removed)
+                    removed
                 } else {
                     val lost = syncedJoinedChannels(rows(members), account.userId).orEmpty() -
                         syncedJoinedChannels(next, account.userId).orEmpty()
-                    if (lost.isEmpty()) lost else lost - rows(channels).filter { it.readableAfterLeave() }.map { it.text("id") }.toSet()
+                    pruneSidebar(lost)
+                    if (lost.isEmpty()) lost else
+                        lost - rows(channels).filter { it.readableAfterLeave() }.map { it.text("id") }.toSet()
                 }
-                if (removed.isNotEmpty()) revokeTargets(removed, replacing = key)
+                if (revoked.isNotEmpty()) revokeTargets(revoked, replacing = key)
             }
             val window = project(key, value, channel != null && channel in viewing)
             if (blockedTargets(window.targets).isNotEmpty()) {
@@ -293,6 +306,39 @@ internal class DisplayCache(context: Context, private val account: ShareAccount)
 
     fun delete(key: String) {
         if (db.transaction { delete(key) } != null) old.delete(key)
+    }
+
+    private fun DisplayDatabase.Tx.pruneSidebar(ids: Set<String>) {
+        if (ids.isEmpty()) return
+        for (key in listOf(positions, joinedThreadsCacheKey)) {
+            val saved = read(key) ?: if (meta("m:$key") == null) old.read(key) else null
+            if (saved == null) continue
+            val window = runCatching {
+                DisplayWindow.snapshot(key, name(key), json.parseToJsonElement(saved), ids::contains)
+            }.getOrNull()
+            if (window == null || blockedTargets(window.targets).isNotEmpty()) delete(key)
+            else if (window.json != saved || meta("m:$key") == null) put(window)
+        }
+    }
+
+    fun forgetJoinedThread(id: String) {
+        try {
+            db.transaction {
+                val saved = read(joinedThreadsCacheKey)?.let(::decodeJoinedThreads) ?: return@transaction
+                val kept = saved.filterNot { it.id == id }
+                if (kept.size != saved.size) put(project(joinedThreadsCacheKey, encodeJoinedThreads(kept)))
+            }
+        } catch (_: Exception) {
+            db.close(erase = true)
+        }
+    }
+
+    fun forgetMemberships(ids: Set<String>) {
+        try {
+            db.transaction { pruneSidebar(ids) }
+        } catch (_: Exception) {
+            db.close(erase = true)
+        }
     }
 
     private fun DisplayDatabase.Tx.revokeTargets(ids: Set<String>, replacing: String? = null) {
@@ -311,7 +357,10 @@ internal class DisplayCache(context: Context, private val account: ShareAccount)
     fun revoke(ids: Set<String>) {
         if (ids.isEmpty()) return
         try {
-            db.transaction { revokeTargets(ids) }
+            db.transaction {
+                pruneSidebar(ids)
+                revokeTargets(ids)
+            }
             ids.forEach { old.delete(messageKey(it)) }
         } catch (_: Exception) {
             db.close(erase = true)

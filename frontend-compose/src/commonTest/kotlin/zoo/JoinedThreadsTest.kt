@@ -107,6 +107,32 @@ class JoinedThreadsTest {
         assertEquals(listOf("t1", "t2", "t3"), threads.threads.map { it.id })
     }
 
+    @Test fun cachedThreadsAreVisibleWhileSlowRefreshCannotBringBackARevokedChannel() = runTest {
+        val slow = CompletableDeferred<Unit>()
+        var departed = false
+        var persisted = emptyList<JoinedThread>()
+        val threads = JoinedThreads(
+            initial = listOf(JoinedThread("left", "c1", "", 1), JoinedThread("kept", "c2", "", 2)),
+            save = { rows, current -> if (current()) persisted = rows },
+            excluded = { it == "c1" && departed },
+        ) {
+            slow.await()
+            page(thread("left"), thread("kept", channel = "c2", replies = 3))
+        }
+        val refresh = launch { threads.refresh() }
+        runCurrent()
+        assertEquals(listOf("left", "kept"), threads.threads.map { it.id })
+        departed = true
+        threads.removeChannels(setOf("c1"))
+        slow.complete(Unit)
+        refresh.join()
+        assertEquals(listOf(JoinedThread("kept", "c2", "", 2)), threads.threads)
+        assertTrue(persisted.isEmpty())
+
+        threads.refresh()
+        assertEquals(listOf(JoinedThread("kept", "c2", "root kept", 3)), persisted)
+    }
+
     @Test fun onlyASuccessfulFetchMakesTheListAvailable() = runTest {
         var fail = true
         val threads = JoinedThreads { if (fail) throw IllegalStateException("offline") else page(thread("t1")) }
@@ -122,5 +148,14 @@ class JoinedThreadsTest {
         assertTrue(threads.loaded)
         assertEquals(listOf("t1"), threads.threads.map { it.id })
         assertTrue(threads.error)
+    }
+
+    @Test fun aCachedEmptyListIsAvailableWithoutAnAppendCursor() = runTest {
+        val threads = JoinedThreads(initial = emptyList()) { error("No page should be requested") }
+        threads.loadMore()
+        assertTrue(threads.loaded)
+        assertTrue(threads.threads.isEmpty())
+        assertFalse(threads.hasMore)
+        assertFalse(threads.error)
     }
 }

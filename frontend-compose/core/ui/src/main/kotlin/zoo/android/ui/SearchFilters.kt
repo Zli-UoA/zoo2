@@ -34,7 +34,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import zoo.GlobalSearchType
 import zoo.SearchPeriod
 import zoo.searchPeriodAfter
 import zoo.shiftSearchDay
@@ -78,15 +77,8 @@ enum class SearchFilterFlag { Mine, NoBots }
 /** Rows shown at once in a picker; more are found with its field (Web's `SHOWN`). */
 private const val SHOWN = 50
 
-/**
- * The row of filters under the field (Web's kinds and filter group without the period): the kind opens a
- * menu ("all" by default), the senders and channels a sheet with a field and checkboxes, "involving me"
- * and "exclude bots" switch on each tap.
- */
 @Composable
-internal fun SearchFilterRow(
-    state: SearchFilterState, type: GlobalSearchType, colors: AndroidColors, dispatch: (AndroidUiAction) -> Unit,
-) {
+internal fun SearchFilterRow(state: SearchFilterState, colors: AndroidColors, dispatch: (AndroidUiAction) -> Unit) {
     var open by rememberSaveable { mutableStateOf<SearchFilterField?>(null) }
     val fromLabel = androidLabel("globalSearch.filters.from", "送信者")
     val inLabel = androidLabel("globalSearch.filters.in", "チャンネル")
@@ -97,7 +89,6 @@ internal fun SearchFilterRow(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        TypeChip(type, colors) { dispatch(AndroidUiAction.SelectSearchType(it)) }
         FilterChip(summary(fromLabel, state.from, state.people), state.from.isNotEmpty(), UiIcon.Person, colors,
             Modifier.testTag("search-filter-from")) { open = SearchFilterField.From }
         FilterChip(summary(inLabel, state.inChannels, state.channels), state.inChannels.isNotEmpty(), UiIcon.Channels, colors,
@@ -184,37 +175,6 @@ private fun FilterChip(text: String, on: Boolean, icon: UiIcon, colors: AndroidC
         .semantics { selected = on },
         contentAlignment = Alignment.Center) {
         ChipFace(text, on, icon, colors, Modifier)
-    }
-}
-
-internal val GlobalSearchType.fallback: String
-    get() = when (this) {
-        GlobalSearchType.All -> "すべて"
-        GlobalSearchType.Messages -> "メッセージ"
-        GlobalSearchType.Files -> "ファイル"
-    }
-
-/**
- * The kind, as a chip showing the chosen one: "all" is the default and leaves it unfilled; the others fill
- * it like a filter in use. One kind at a time, so a menu instead of a sheet.
- */
-@Composable
-private fun TypeChip(type: GlobalSearchType, colors: AndroidColors, select: (GlobalSearchType) -> Unit) {
-    var expanded by remember { mutableStateOf(false) }
-    Box {
-        FilterChip(androidLabel(type.labelKey, type.fallback), type != GlobalSearchType.All, UiIcon.Document, colors,
-            Modifier.testTag("search-filter-type")) { expanded = true }
-        ZooDropdownMenu(colors, expanded, onDismissRequest = { expanded = false }) {
-            Column(Modifier.selectableGroup()) {
-                for (kind in GlobalSearchType.entries) {
-                    val chosen = kind == type
-                    MenuOption(androidLabel(kind.labelKey, kind.fallback), colors, chosen = chosen) {
-                        expanded = false
-                        if (!chosen) select(kind)
-                    }
-                }
-            }
-        }
     }
 }
 

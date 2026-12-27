@@ -78,11 +78,34 @@ internal suspend fun runPrefetches(
 
 data class ChannelReadPosition(val timestamp: Long, val hasUnread: Boolean, val cursor: String? = null)
 
-private fun Row.channelReadPosition() = ChannelReadPosition(
-    timestampMillis(text("last_read_at")) ?: Long.MIN_VALUE,
-    flag("has_unread"),
-    text("last_read_at").ifEmpty { null },
-)
+fun channelReadPositionsCacheKey(config: Config) =
+    "zoo-channel-read-positions:v1:${config.apiBaseUrl}:${config.userId}"
+
+fun decodeChannelReadPositions(raw: String): Map<String, ChannelReadPosition> =
+    json.parseToJsonElement(raw).jsonObject.mapNotNull { (id, value) ->
+        val position = value as? JsonObject ?: return@mapNotNull null
+        val timestamp = (position["timestamp"] as? JsonPrimitive)?.longOrNull ?: return@mapNotNull null
+        id to ChannelReadPosition(
+            timestamp, (position["unread"] as? JsonPrimitive)?.booleanOrNull == true,
+            (position["cursor"] as? JsonPrimitive)?.contentOrNull?.takeIf { timestampMillis(it) == timestamp },
+        )
+    }.toMap()
+
+fun encodeChannelReadPositions(positions: Map<String, ChannelReadPosition>): String = buildJsonObject {
+    positions.forEach { (id, position) ->
+        put(id, buildJsonObject {
+            put("timestamp", position.timestamp)
+            put("unread", position.hasUnread)
+            position.cursor?.let { put("cursor", it) }
+        })
+    }
+}.toString()
+
+private fun Row.channelReadPosition(): ChannelReadPosition {
+    val cursor = text("last_read_at")
+    val timestamp = timestampMillis(cursor)
+    return ChannelReadPosition(timestamp ?: Long.MIN_VALUE, flag("has_unread"), cursor.takeIf { timestamp != null })
+}
 
 fun channelIdFromPath(path: String): String? =
     path
@@ -97,6 +120,8 @@ class Session(
     val scope: CoroutineScope,
     initial: Environment,
     private val restoredBitmaps: DecodedImageCache? = null,
+    initialReadPositions: Map<String, ChannelReadPosition>? = null,
+    initialJoinedThreads: List<JoinedThread>? = null,
 ) {
     internal val homeTimelines = HomeTimelineCache()
     internal val homeTimelineDiskCache = HomeTimelineDiskCache(repo.platform)
@@ -388,7 +413,38 @@ class Session(
         toastController.setHovered(serial, hovered)
 
     var pending by mutableStateOf<Set<String>>(emptySet())
-    private val readPositionsCacheKey = "zoo-channel-read-positions:v1:${config.apiBaseUrl}:${config.userId}"
+    private val readPositionsCacheKey = channelReadPositionsCacheKey(config)
+    private val restoredReadPositions = initialReadPositions != null
+    private val sidebarChanges = MutableStateFlow(0L)
+    val joinedThreads = JoinedThreads(
+        initial = initialJoinedThreads,
+        save = { threads, isCurrent ->
+            platform.writeDisplayProjection(joinedThreadsCacheKey, encodeJoinedThreads(threads), isCurrent)
+        },
+        delete = platform::forgetJoinedThread,
+        excluded = repo::sidebarChannelExcluded,
+        request = { api.request(it) },
+    )
+
+    init {
+        repo.onSidebarChannelsChanged = { ids ->
+            sidebarChanges.value++
+            channelReadPositions = channelReadPositions - ids
+            if (ids.isNotEmpty()) joinedThreads.removeChannels(ids)
+        }
+    }
+    private var joinedThreadReaders by mutableIntStateOf(0)
+    private val joinedThreadChanges = MutableStateFlow(0L)
+
+    fun retainJoinedThreads(): () -> Unit {
+        joinedThreadReaders++
+        return { joinedThreadReaders-- }
+    }
+
+    fun refreshJoinedThreads() {
+        joinedThreadChanges.value++
+    }
+
     private var recentConversationIds by mutableStateOf<List<String>>(emptyList())
 
     fun noteConversationVisit(id: String) {
@@ -416,24 +472,23 @@ class Session(
         }
     }
 
-    private suspend fun persistChannelReadPositions() {
-        val data = buildJsonObject {
-            channelReadPositions.forEach { (id, position) ->
-                put(id, buildJsonObject {
-                    put("timestamp", position.timestamp)
-                    put("unread", position.hasUnread)
-                    position.cursor?.let { put("cursor", it) }
-                })
+    private suspend fun persistChannelReadPositions(revision: Long) {
+        try {
+            platform.writeDisplayProjection(readPositionsCacheKey, encodeChannelReadPositions(channelReadPositions)) {
+                sidebarChanges.value == revision
             }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Keep using the in-memory projection if the disk is unavailable.
         }
-        try { platform.writeCache(readPositionsCacheKey, data.toString()) }
-        catch (e: CancellationException) { throw e }
-        catch (_: Exception) { }
     }
 
     var channelReadPositionsChecked by mutableStateOf(false)
         private set
-    var channelReadPositions by mutableStateOf<Map<String, ChannelReadPosition>>(emptyMap())
+    var channelReadPositionsAvailable by mutableStateOf(restoredReadPositions)
+        private set
+    var channelReadPositions by mutableStateOf(initialReadPositions.orEmpty())
         private set
     private var channelReadPollRevision by mutableIntStateOf(0)
     private val channelReadMutex = Mutex()
@@ -444,6 +499,7 @@ class Session(
         channelId: String,
         messageId: String,
         timestamp: Long,
+        onReadStart: (ChannelReadPosition) -> Unit = {},
         viewingChannel: () -> Boolean = { this.channelId == channelId && thread == null },
     ) {
         channelReadMutex.withLock {
@@ -451,13 +507,18 @@ class Session(
             if (!hasVerifiedReadPositions || timestamp <= saved.timestamp) return@withLock
             if (!env.online || !env.visible || !env.focused) return@withLock
             if (!viewingChannel()) return@withLock
+            onReadStart(saved)
+            val revision = sidebarChanges.value
+            val connection = networkRevision
             val result = api.request(
                 "/api/channels/${channelId.encodeURLPathPart()}/read-state",
                 "POST",
                 obj("message_id" to messageId),
             ).jsonObject.getValue("data").jsonObject.channelReadPosition()
+            if (revision != sidebarChanges.value || connection != networkRevision || channelId !in channelReadPositions)
+                return@withLock
             channelReadPositions = channelReadPositions + (channelId to result)
-            persistChannelReadPositions()
+            persistChannelReadPositions(revision)
         }
     }
     private val roleLock = Mutex()
@@ -687,6 +748,7 @@ class Session(
         return bitmap
     }
 
+    private var sidebarReconnectRevision by mutableIntStateOf(0)
     internal var networkRevision by mutableIntStateOf(0)
         private set
 
@@ -707,6 +769,11 @@ class Session(
                     "chat"
                 else "sidebar"
         }
+        if (next.online && (reconnect || !old.online)) {
+            hasVerifiedReadPositions = false
+            channelReadPositionsChecked = false
+        }
+        if (reconnect && old.online && old.visible && next.online && next.visible) sidebarReconnectRevision++
         if (next.online && (reconnect || !old.online || (!old.visible && next.visible))) {
             if (inboxState.isInitialized()) notificationInbox.reset()
             networkRevision++
@@ -857,43 +924,70 @@ class Session(
                 "chat"
             else "sidebar"
         scope.launch {
-            try {
-                val cached = platform.readCache(readPositionsCacheKey)?.let { json.parseToJsonElement(it).jsonObject }
-                if (cached != null) channelReadMutex.withLock {
-                    channelReadPositions = cached.mapNotNull { (id, value) ->
-                        val position = value.jsonObject
-                        val timestamp = position["timestamp"]?.jsonPrimitive?.longOrNull ?: return@mapNotNull null
-                        id to ChannelReadPosition(
-                            timestamp, position["unread"]?.jsonPrimitive?.booleanOrNull == true,
-                            position["cursor"]?.jsonPrimitive?.contentOrNull,
-                        )
-                    }.toMap() + channelReadPositions
-                }
-            } catch (e: CancellationException) { throw e }
-            catch (_: Exception) { }
+            if (!restoredReadPositions) {
+                val revision = sidebarChanges.value
+                try {
+                    val cached = platform.readCache(readPositionsCacheKey)?.let(::decodeChannelReadPositions)
+                    if (cached != null && revision == sidebarChanges.value) {
+                        channelReadPositions = cached
+                        channelReadPositionsAvailable = true
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) { }
+            }
+            var readAttemptConnection = networkRevision
             pollWhileVisible(
                 snapshotFlow { env.online && env.visible },
+                changes = merge(
+                    snapshotFlow { sidebarReconnectRevision }.drop(1).map { Unit },
+                    sidebarChanges.drop(1).map { Unit },
+                ),
                 interval = 10_000,
-                onTimeout = { channelReadPositionsChecked = true },
+                onTimeout = {
+                    if (readAttemptConnection == networkRevision) channelReadPositionsChecked = true
+                },
             ) {
+                val connection = networkRevision
+                readAttemptConnection = connection
                 try {
                     channelReadMutex.withLock {
+                        val revision = sidebarChanges.value
                         val positions = api.request("/api/channel-read-states").rows()
+                            .filterNot { repo.sidebarChannelExcluded(it.text("channel_id")) }
                             .associate { it.text("channel_id") to it.channelReadPosition() }
-                        val changed = positions != channelReadPositions
-                        channelReadPositions = positions
-                        hasVerifiedReadPositions = true
-                        channelReadPollRevision++
-                        if (changed) persistChannelReadPositions()
+                        if (revision == sidebarChanges.value && connection == networkRevision) {
+                            val changed = !channelReadPositionsAvailable || positions != channelReadPositions
+                            channelReadPositions = positions
+                            channelReadPositionsAvailable = true
+                            hasVerifiedReadPositions = true
+                            channelReadPollRevision++
+                            if (changed) persistChannelReadPositions(revision)
+                        }
                     }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {
                     // Keep the last successful read positions while the network is unavailable.
                 }
-                channelReadPositionsChecked = true
+                if (connection == networkRevision) channelReadPositionsChecked = true
                 capabilities = json.parseToJsonElement(platform.invoke("capabilities")).jsonObject
                 false
+            }
+        }
+        scope.launch {
+            pollWhileVisible(
+                snapshotFlow { joinedThreadReaders > 0 && env.online && env.visible },
+                changes = merge(
+                    snapshotFlow { sidebarReconnectRevision }.drop(1).map { Unit },
+                    joinedThreadChanges.drop(1).map { Unit },
+                    sidebarChanges.drop(1).map { Unit },
+                ),
+                interval = 60_000,
+                attemptTimeout = 120_000,
+            ) {
+                joinedThreads.refresh()
+                true
             }
         }
         scope.launch { refreshAdmins() }

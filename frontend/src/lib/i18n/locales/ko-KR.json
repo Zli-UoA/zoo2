@@ -2406,10 +2406,21 @@
     },
     "channel": {
       "unarchive": "보관 해제",
-      "editNameDescription": "이름과 설명 편집",
+      "information": "채널 정보",
       "notifyAllPosts": "모든 게시물",
       "notifyMentionsOnly": "멘션만 알림",
       "openSettings": "채널 설정 열기",
+      "quickPanel": "채널 메뉴",
+      "openQuickPanel": "채널 메뉴 열기",
+      "closeQuickPanel": "채널 메뉴 닫기",
+      "settingsAndDetails": "설정 및 세부 정보",
+      "publicChannel": "공개 채널",
+      "topic": "주제",
+      "viewMembers": "모든 멤버 보기",
+      "personalSettings": "내 설정",
+      "confirmActions": "확인이 필요한 작업",
+      "memberCount_one": "멤버 {{count}}명",
+      "memberCount_other": "멤버 {{count}}명",
       "create": "만들기",
       "archivedNotice": "보관됨. 기록을 열람할 수 있습니다.",
       "notifyAllPostsDetail": "일반 채널 게시물도 알림을 받습니다",
@@ -2729,7 +2740,13 @@
       "reloadHint": "개수를 줄이면 오래된 화면으로 돌아갈 때 다시 불러옵니다."
     },
     "search": {
-      "clear": "검색 지우기"
+      "clear": "검색 지우기",
+      "workspaceHint": "워크스페이스 검색",
+      "recent": "최근 검색",
+      "clearRecent": "검색 기록 지우기",
+      "channels": "채널",
+      "users": "사용자",
+      "contentResults": "메시지 및 파일"
     },
     "share": {
       "imageCount_one": "이미지 {{count}}개",

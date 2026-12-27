@@ -407,19 +407,27 @@ class AndroidSamplesTest {
             filters = searchFilterChoices,
         ))
         val channelSettings = AndroidScreen.ChannelSettings("開発", listOf(
-            SettingsGroup("チャンネル", listOf(
-                SettingsEntry.Information("description", "Zoo の開発と通話のテストについて相談するチャンネルです。"),
-                SettingsEntry.Destination("members", "メンバー"),
-                SettingsEntry.Destination("add-member", "メンバーを追加"),
-                SettingsEntry.Destination("rename", "名前と説明を編集"),
-                SettingsEntry.Destination("archive", "アーカイブ"),
+            SettingsGroup("チャンネルの管理", listOf(
+                SettingsEntry.Destination("channel-info", "チャンネル情報", categoryIcon = UiIcon.ChannelHash),
+                SettingsEntry.Destination("members", "メンバー一覧", "8 人", UiIcon.Groups),
+                SettingsEntry.Destination("add-member", "メンバーを追加", categoryIcon = UiIcon.UserAdd),
             )),
-            SettingsGroup("通知", listOf(
+            SettingsGroup("自分の設定", listOf(
+                SettingsEntry.Destination("channel-notification-settings", "通知", "メンション", UiIcon.Bell),
+                SettingsEntry.Destination("pin", "ピン留め", categoryIcon = UiIcon.Pin),
+            )),
+            SettingsGroup("確認が必要な操作", listOf(
+                SettingsEntry.Confirmation("leave", "退出"),
+                SettingsEntry.Confirmation("archive", "アーカイブ", UiIcon.Archive),
+            )),
+        ))
+        val channelNotifications = AndroidScreen.ChannelSettings("開発", listOf(
+            SettingsGroup("", listOf(
                 SettingsEntry.Choice("notification:all", "すべての投稿", false, "通常のチャンネル投稿も届きます"),
                 SettingsEntry.Choice("notification:mentions", "メンション", true, "自分への返信やリアクションも届きます"),
                 SettingsEntry.Choice("notification:mute", "メンション以外を通知しない", false, "自分への明示的なメンションだけ届きます"),
             )),
-        ))
+        ), notificationsOnly = true)
         val gallery = galleryMap()
         val cases = listOf(
             "quote-renote" to AndroidScreen.NewPost(InputState("当日が楽しみです。"), emptyList(), false, "unlisted",
@@ -535,7 +543,16 @@ class AndroidSamplesTest {
                 }, FollowState.Follow, handle = "@haru@social.example", avatar = avatar, originalAvailable = true,
                 remoteHost = "social.example", nameEmojis = richPost.emoji),
             "directory" to AndroidScreen.Directory("チャンネルを探す", "", listOf(SelectionItem("dev", "開発"))),
-            "search-prompt" to AndroidScreen.Search(SearchScreenState("", "", GlobalSearchType.All)),
+            "search-prompt" to AndroidScreen.Search(SearchScreenState("", "", GlobalSearchType.All, recent = listOf(
+                RecentSearch("展示", GlobalSearchType.All),
+                RecentSearch("会場案内", GlobalSearchType.Messages),
+                RecentSearch("はる", GlobalSearchType.All, SearchDirectory.Users),
+            ))),
+            "search-candidates" to AndroidScreen.Search(SearchScreenState("展示", "展示", GlobalSearchType.All,
+                directory = SearchDirectory.Channels, candidates = listOf(
+                    SearchCandidate("exhibition", SearchDirectory.Channels, "展示準備"),
+                    SearchCandidate("venue", SearchDirectory.Channels, "展示会場", privateChannel = true),
+                ))),
             "search" to searchResults,
             "search-files" to AndroidScreen.Search(SearchScreenState("資料", "資料", GlobalSearchType.Files,
                 searchResults.state.results.filter { it.file }, loaded = true, searchedUntil = "2025-12")),
@@ -584,9 +601,15 @@ class AndroidSamplesTest {
                 LocalPostPreviews provides sharedPost, LocalTimelineImage provides { when (it.key) { "fixture-emoji" -> reactionEmoji; "photo" -> gallery; else -> avatar } }) {
                 AndroidScreens(screen, dark, foreground || screen is AndroidScreen.Call, dispatch = { action ->
                     actions.add(action)
+                    if (action is AndroidUiAction.SearchMessages) {
+                        val search = (screen as? AndroidScreen.Search)?.state
+                        if (search != null) screen = AndroidScreen.Search(search.copy(text = action.text, query = action.text))
+                    }
                     if (action == AndroidUiAction.UseInputTool(InputTool.Emoji)) emojiPicker = true
                     if (action == AndroidUiAction.OpenChannelSettings("dev")) {
                         screen = channelSettings
+                    } else if (action == AndroidUiAction.OpenSetting("channel-notification-settings")) {
+                        screen = channelNotifications
                     }
                 }, language = "ja", remoteAudioLevel = { .4f }, loadNotificationAvatar = { if (it == "fixture-emoji") reactionEmoji else avatar }) { item, modifier ->
                     if (item.id == "poster") androidx.compose.foundation.Image(gallery, item.label, modifier)
@@ -782,8 +805,7 @@ class AndroidSamplesTest {
                         }
                     check(marked("…次の会議") == listOf("会議", "資料")) { marked("…次の会議").toString() }
                     check(marked("会議資料_2026") == listOf("会議", "資料")) { marked("会議資料_2026").toString() }
-                    // The kind is the first filter: "all" by default, shown but not filled.
-                    ui.onNodeWithTag("search-filter-type").assertTextEquals("すべて").assertIsNotSelected()
+                    ui.onNodeWithTag("search-scope-all").assertTextEquals("すべて").assertIsSelected()
                         .assertHeightIsEqualTo(48.dp)
                     ui.onNodeWithText("運営 · スレッドの返信", useUnmergedTree = true).assertIsDisplayed()
                     ui.onNodeWithText("1.2 MB", useUnmergedTree = true).assertIsDisplayed()
@@ -793,7 +815,7 @@ class AndroidSamplesTest {
                     ui.onNodeWithTag("global-search-results").performScrollToIndex(0)
                 }
                 if (name == "search-files") {
-                    ui.onNodeWithTag("search-filter-type").assertTextEquals("ファイル").assertIsSelected()
+                    ui.onNodeWithTag("search-scope-files").assertTextEquals("ファイル").assertIsSelected()
                     ui.onNodeWithText("2025-12 まで検索しました").assertIsDisplayed()
                     ui.onNodeWithText("さらに古い結果を検索").assertDoesNotExist()
                 }
@@ -810,7 +832,7 @@ class AndroidSamplesTest {
                     ui.onNode(isToggleable() and hasText("ボットを除く")).assertIsOff()
                 }
                 if (name == "search-prompt") {
-                    ui.onNodeWithText("メッセージとファイルを検索").assertIsDisplayed()
+                    ui.onNodeWithContentDescription("ワークスペースを検索").assertIsDisplayed()
                     ui.onAllNodesWithText("さらに古い結果を検索").assertCountEquals(0)
                 }
                 if (name == "profile-follow-pending") {
@@ -969,11 +991,8 @@ class AndroidSamplesTest {
         ui.onNode(isSelectable() and hasText("検索")).performClick()
         ui.runOnIdle { screen = searchResults }
         ui.onNodeWithTag("global-search-field").performTextReplacement("会議")
-        ui.onNodeWithTag("search-filter-type").performClick()
-        ui.onNode(hasText("すべて") and isSelected()).assertExists()
-        captureMenu("search-type-menu")
-        ui.onNodeWithText("メッセージ").assertIsNotSelected().assertHeightIsAtLeast(48.dp).performClick()
-        ui.onNodeWithText("メッセージ").assertDoesNotExist()
+        ui.onNodeWithTag("search-scope-all").assertIsSelected()
+        ui.onNodeWithTag("search-scope-messages").assertIsNotSelected().assertHeightIsAtLeast(48.dp).performClick()
         ui.onNodeWithText("みずき", useUnmergedTree = true).performClick()
         ui.onNodeWithTag("global-search-results").performScrollToNode(hasText("さらに古い結果を検索"))
         ui.onNodeWithText("さらに古い結果を検索").performClick()
@@ -995,6 +1014,8 @@ class AndroidSamplesTest {
             screen = conversation
         }
         ui.onNodeWithText("開発").assertHasClickAction().performClick()
+        ui.onNodeWithText("設定と詳細").assertIsDisplayed().performClick()
+        ui.onNode(hasText("通知") and hasText("メンション")).performClick()
         for (label in listOf("すべての投稿", "メンション", "メンション以外を通知しない")) {
             ui.onNodeWithText(label).assertIsDisplayed()
         }

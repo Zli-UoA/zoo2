@@ -163,7 +163,7 @@ internal fun EncryptionRoute(
                         }
                         SettingsActionRow(session.t("android.encryption.restoreBackup"), UiIcon.Download, colors,
                             detail = session.t("settings.scopeDevice"), enabled = enabled) {
-                            perform { setup.importKeyBackup() }
+                            perform { setup.importKeyBackup(reloadCompletedVersion = true) }
                         }
                     }
                 }

@@ -2406,10 +2406,21 @@
     },
     "channel": {
       "unarchive": "Unarchive",
-      "editNameDescription": "Edit name and description",
+      "information": "Channel information",
       "notifyAllPosts": "All posts",
       "notifyMentionsOnly": "Only notify for mentions",
       "openSettings": "Open channel settings",
+      "quickPanel": "Channel menu",
+      "openQuickPanel": "Open channel menu",
+      "closeQuickPanel": "Close channel menu",
+      "settingsAndDetails": "Settings and details",
+      "publicChannel": "Public channel",
+      "topic": "Topic",
+      "viewMembers": "View all members",
+      "personalSettings": "My settings",
+      "confirmActions": "Actions requiring confirmation",
+      "memberCount_one": "{{count}} member",
+      "memberCount_other": "{{count}} members",
       "create": "Create",
       "archivedNotice": "Archived. You can still read the history.",
       "notifyAllPostsDetail": "You also get regular channel posts",
@@ -2729,7 +2740,13 @@
       "reloadHint": "With fewer entries, older screens reload when you go back to them."
     },
     "search": {
-      "clear": "Clear search"
+      "clear": "Clear search",
+      "workspaceHint": "Search workspace",
+      "recent": "Recent searches",
+      "clearRecent": "Clear history",
+      "channels": "Channels",
+      "users": "Users",
+      "contentResults": "Messages and files"
     },
     "share": {
       "imageCount_one": "{{count}} image",
