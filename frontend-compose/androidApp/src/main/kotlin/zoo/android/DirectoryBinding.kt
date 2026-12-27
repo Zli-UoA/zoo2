@@ -113,7 +113,7 @@ internal class DirectoryInput(
 
 @Composable
 private fun directoryInput(
-    host: ListHost, kind: DirectoryKind, channel: Row?, participants: List<SelectionItem>,
+    host: ListHost, kind: DirectoryKind, channel: Row?, participants: List<SelectionItem>, denied: Set<String>,
 ): DirectoryInput {
     val state = host.state
     val repo = host.repo
@@ -130,7 +130,6 @@ private fun directoryInput(
     val targets = if (dm) state.dmTargets else emptySet()
     val encrypted = dm && state.encryptedDm
     val pending = if (dm) remember(host.data) { derivedStateOf { host.data.pendingRows() } }.value else emptyList()
-    val denied by repo.channelsWithoutAccess.collectChannelState()
     val scope = when {
         roster -> host.visit.channel
         kind == DirectoryKind.Thread -> host.visit.thread
@@ -209,8 +208,9 @@ internal fun rememberDirectoryPage(
     host: ListHost, channel: Row?, participants: List<SelectionItem>,
 ): ListPage<AndroidScreen.Directory>? {
     val kind = DirectoryKind.entries.firstOrNull { it.route == host.visit.overlay } ?: return null
-    val visible = host.visible && host.visit.channel !in host.repo.channelsWithoutAccess.value
-    val input = if (visible) directoryInput(host, kind, channel, participants) else null
+    val denied by host.repo.channelsWithoutAccess.collectChannelState()
+    val visible = host.visible && host.visit.channel !in denied
+    val input = if (visible) directoryInput(host, kind, channel, participants, denied) else null
     val (prepared, dispatch) = rememberListRows(host, visible, input, act = host::directoryAction)
     val ready = prepared?.takeIf { it.input === input && input.current(host) }?.rows
     val dm = kind == DirectoryKind.Dm

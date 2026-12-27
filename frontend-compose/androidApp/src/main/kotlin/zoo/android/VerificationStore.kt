@@ -19,12 +19,12 @@ import zoo.mvi.Transition
 @Composable
 internal fun rememberVerification(platform: AndroidPlatform, visible: Boolean): SasEntry? {
     val controller = platform.e2ee?.sas ?: return null
-    var entry by remember(controller) { mutableStateOf(controller.entries.value.firstOrNull().takeIf { visible }) }
-    rememberScreenStore<Boolean, Nothing, Unit>(controller, visible,
-        { if (it) setOf(Unit) else emptySet() }, {
-            controller.entries.collect { entry = it.firstOrNull() }
-        }) { _, _ -> }
-    return if (visible) entry?.takeIf { it === controller.entries.value.firstOrNull() } else entry
+    var lastShown by remember(controller) { mutableStateOf<SasEntry?>(null) }
+    if (!visible) return lastShown
+    val entries by controller.entries.collectChannelState()
+    val entry = entries.firstOrNull()
+    SideEffect { lastShown = entry }
+    return entry
 }
 
 internal data class VerificationState(
