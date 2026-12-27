@@ -173,14 +173,28 @@ class AdminSettingsTest {
             }
         }
         fun waitForRequest(key: String, count: Int = 1) {
-            ui.waitUntil(5000) {
-                ui.waitForIdle()
-                requests.count { it == key } == count
+            try {
+                ui.waitUntil(5_000) {
+                    ui.waitForIdle()
+                    requests.count { it == key } == count
+                }
+            } catch (timeout: ComposeTimeoutException) {
+                throw AssertionError("Expected $key ($count). Requests so far: $requests", timeout)
+            }
+        }
+        val chooseFileLabel = app.t("slackImport.chooseFile")
+        val enabledFilePicker = ui.onNode(hasText(chooseFileLabel) and isEnabled() and hasClickAction())
+        fun uploadSelectedFile(failing: Boolean = false) {
+            // 履歴の再読み込みや取り消しが終わり、画面でファイルを選べるようになってから選択結果を渡す。
+            ui.waitUntil(5_000) { enabledFilePicker.isDisplayed() }
+            ui.runOnIdle {
+                failPut = failing
+                platform.uploadSlackExport(app, uri)
             }
         }
         val history = "GET /api/admin/slack-imports"
         waitForRequest(history)
-        ui.runOnIdle { platform.uploadSlackExport(app, uri) }
+        uploadSelectedFile()
         waitForRequest("PUT /export")
         ui.runOnIdle { open = false }
         ui.waitForIdle()
@@ -190,7 +204,7 @@ class AdminSettingsTest {
         ui.waitUntil(5_000) { ui.onNodeWithText("workspace.zip").isDisplayed() }
         ui.onNodeWithText(app.t("slackImport.uploading")).assertIsDisplayed()
         ui.onNodeWithText("new.zip").assertIsDisplayed()
-        ui.onNodeWithText(app.t("slackImport.chooseFile")).assertIsNotEnabled()
+        ui.onNodeWithText(chooseFileLabel).assertIsNotEnabled()
         ui.onNodeWithText(app.t("slackImport.title")).assertIsNotEnabled()
         ui.onNodeWithContentDescription(app.t("attachments.retry")).performClick()
         waitForRequest(history, 3)
@@ -208,7 +222,7 @@ class AdminSettingsTest {
         assertFalse(requests.any { it.endsWith("/uploaded") })
         ui.onNodeWithText(app.t("common.writeError")).assertDoesNotExist()
         finishUpload = CompletableDeferred<Unit>()
-        ui.runOnIdle { platform.uploadSlackExport(app, uri) }
+        uploadSelectedFile()
         waitForRequest("PUT /export", 2)
         ui.runOnIdle { open = false }
         ui.waitForIdle()
@@ -218,10 +232,7 @@ class AdminSettingsTest {
         assertEquals(4, requests.count { it == history })
         ui.runOnIdle { open = true }
         waitForRequest(history, 5)
-        ui.runOnIdle {
-            failPut = true
-            platform.uploadSlackExport(app, uri)
-        }
+        uploadSelectedFile(failing = true)
         waitForRequest(history, 6)
         ui.onNodeWithText(app.t("common.writeError")).assertIsDisplayed()
         assertEquals(1, requests.count { it.endsWith("/uploaded") })
