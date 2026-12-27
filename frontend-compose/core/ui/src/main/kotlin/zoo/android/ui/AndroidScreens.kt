@@ -1706,6 +1706,13 @@ fun ColumnScope.ChannelPage(
             }
         }
     }
+    // 未読の最初の子が入れ替わっても、見出しは全件表示の順を保つ。
+    val joinedEntries = remember(screen.sections, screen.themeTopics, sections) {
+        val joined = screen.sections.firstOrNull { it.kind == ChannelSectionKind.Joined }
+        val visible = sections.firstOrNull { it.kind == ChannelSectionKind.Joined }
+        if (joined == null || visible == null || screen.themeTopics.isEmpty()) emptyList()
+        else themeTopicFolders(joined.channels, screen.themeTopics, visible.channels)
+    }
     val hasJoinedThreads = filteringThreads && sections.any { section -> section.channels.any { it.threads.isNotEmpty() } }
     // スレッドだけに絞った結果が空でも、失敗した取得の再試行や次ページを開ける。
     val canShowThreads = filteringThreads || sections.any { section ->
@@ -1764,7 +1771,7 @@ fun ColumnScope.ChannelPage(
             }
             if (!expanded) return@forEach
             if (section.kind == ChannelSectionKind.Joined && screen.themeTopics.isNotEmpty()) {
-                themeTopicFolders(section.channels, screen.themeTopics).forEach { entry ->
+                joinedEntries.forEach { entry ->
                     when (entry) {
                         is ChannelListEntry.Channel -> channelRows(listOf(entry.channel))
                         is ChannelListEntry.Folder -> {

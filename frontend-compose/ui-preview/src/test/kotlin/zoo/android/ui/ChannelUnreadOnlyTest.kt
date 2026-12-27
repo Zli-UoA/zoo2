@@ -124,6 +124,36 @@ class ChannelUnreadOnlyTest {
     }
 
     @Test
+    fun filteringOutFirstChildrenDoesNotSwapFolders() {
+        val channels = listOf("展示-準備", "受付-当日", "記録-日誌", "受付-連絡", "展示-作品").mapIndexed { i, title ->
+            ChannelItem("c$i", title, unread = i >= 3)
+        }
+        val screen = AndroidScreen.Channels(
+            listOf(ChannelSection("参加中", channels)),
+            themeTopics = listOf("展示", "受付", "記録").map { ThemeTopic("$it-", it) },
+        )
+        ui.setContent { AndroidScreens(screen, false, true, dispatch = {}, language = "ja") { _, _ -> } }
+        val first = ui.onNodeWithText("展示")
+        val second = ui.onNodeWithText("受付")
+        fun checkOrder() {
+            check(first.getUnclippedBoundsInRoot().bottom <= second.getUnclippedBoundsInRoot().top)
+        }
+        second.performClick()
+        checkOrder()
+        ui.onNodeWithText("未読").performClick()
+        ui.onNodeWithText("記録").assertDoesNotExist()
+        ui.onNodeWithText("受付-連絡").assertIsDisplayed()
+        checkOrder()
+        val list = ui.onNodeWithTag("channel-list")
+        list.performTouchInput { swipeRight() }
+        ui.onNodeWithText("受付-当日").assertDoesNotExist()
+        ui.onNodeWithText("記録").assertIsDisplayed()
+        checkOrder()
+        list.performTouchInput { swipeLeft() }
+        checkOrder()
+    }
+
+    @Test
     fun switchesBetweenAllAndUnread() {
         var dark by mutableStateOf(false)
         var screen by mutableStateOf(AndroidScreen.Channels(sections))

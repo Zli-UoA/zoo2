@@ -26,19 +26,24 @@ internal sealed interface ChannelListEntry {
     data class Folder(val topic: ThemeTopic, val channels: List<ChannelItem>) : ChannelListEntry
 }
 
-internal fun themeTopicFolders(channels: List<ChannelItem>, topics: List<ThemeTopic>): List<ChannelListEntry> {
+internal fun themeTopicFolders(
+    channels: List<ChannelItem>, topics: List<ThemeTopic>, visible: List<ChannelItem> = channels,
+): List<ChannelListEntry> {
+    val visibleIds = if (visible === channels) null else visible.mapTo(hashSetOf()) { it.id }
     val longestFirst = topics.sortedByDescending { it.prefix.length }
     val folders = mutableMapOf<String, MutableList<ChannelItem>>()
     return buildList {
         for (channel in channels) {
             val topic = longestFirst.firstOrNull { channel.title.startsWith(it.prefix) }
             if (topic == null) {
-                add(ChannelListEntry.Channel(channel))
+                if (visibleIds == null || channel.id in visibleIds) add(ChannelListEntry.Channel(channel))
             } else {
-                folders.getOrPut(topic.prefix) {
+                val children = folders.getOrPut(topic.prefix) {
                     mutableListOf<ChannelItem>().also { add(ChannelListEntry.Folder(topic, it)) }
-                }.add(channel)
+                }
+                if (visibleIds == null || channel.id in visibleIds) children.add(channel)
             }
         }
+        removeAll { it is ChannelListEntry.Folder && it.channels.isEmpty() }
     }
 }
