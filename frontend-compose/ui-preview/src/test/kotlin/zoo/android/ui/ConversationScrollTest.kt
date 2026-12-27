@@ -97,6 +97,33 @@ class ConversationScrollTest {
     }
 
     @Test
+    fun openingTheThreadAtItsParentUsesTheExplicitTargetOnFirstLayout() {
+        val screen = AndroidScreen.Thread("開発", entries.first(), entries.drop(1), InputState(),
+            focusMessage = "e1", focusRequest = "message=e1&thread=e1&open=1",
+            initialViewport = zoo.ConversationViewport("e31", 0, false))
+        ui.setContent { AndroidScreens(screen, false, true, dispatch = {}) { _, _ -> } }
+        ui.onNodeWithTag("timeline-entry-e1").assertIsDisplayed()
+        ui.onNodeWithTag("timeline-entry-e31").assertDoesNotExist()
+    }
+
+    @Test
+    fun lateThreadTargetBeatsTheSavedReplyWhenBothRowsArrive() {
+        var screen by mutableStateOf(AndroidScreen.Thread("開発", entries.first(), emptyList(), InputState(),
+            initialViewport = zoo.ConversationViewport("e15", 0, false), historyReady = false))
+        ui.setContent { AndroidScreens(screen, false, true, dispatch = {}) { _, _ -> } }
+        ui.onNodeWithTag("timeline-entry-e15").assertDoesNotExist()
+        ui.runOnIdle {
+            screen = screen.copy(focusMessage = "e31", focusRequest = "link:reply")
+        }
+        ui.onNodeWithTag("timeline-entry-e31").assertDoesNotExist()
+        ui.runOnIdle {
+            screen = screen.copy(replies = entries.drop(1), historyReady = true)
+        }
+        ui.onNodeWithTag("timeline-entry-e31").assertIsDisplayed()
+        ui.onNodeWithTag("timeline-entry-e15").assertDoesNotExist()
+    }
+
+    @Test
     fun translatingFromAnOpenSheetSurvivesDisposalOfTheSelectedRow() {
         var loads = 0
         val last = entries.last().copy(translation = MessageTranslation("v1", "en", { false }, { loads++; "Message 40" }))

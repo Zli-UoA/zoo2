@@ -2127,7 +2127,9 @@ fun ColumnScope.TimelineWithInput(
         historyViewportIndex >= 0 -> historyViewportIndex
         else -> entries.indexOfFirst { it.id == focusMessage }
     }
-    val restoredIndex = if (restorePending && !followEnd) {
+    val focusPending = focusRequest != null && openedTarget != focusRequest
+    // A new target takes precedence over the disk position, while the back preview keeps its viewport.
+    val restoredIndex = if (restorePending && !followEnd && (!focusPending || savedViewport == null)) {
         entries.indexOfFirst { it.entryKey == restoredAnchor || it.id == restoredAnchor }
     } else -1
     val unreadIndex = entries.indexOfFirst { it.unreadDivider != null }
@@ -2160,7 +2162,6 @@ fun ColumnScope.TimelineWithInput(
     // その場合も確定は通知するが、表示位置は変えない。
     var consumedVisit by rememberSaveable { mutableStateOf<String?>(null) }
     val seekUnread = onUnreadPositioned != null
-    val focusPending = focusRequest != null && openedTarget != focusRequest
     val shouldPositionUnread = savedViewport?.followTail != false && focusRequest == null && focusMessage == null && !unreadPositionPending && unreadIndex >= 0 &&
         consumedVisit != visitId && (seekUnread || (!positioned && !restorePending))
     var firstLayoutRequested by remember { mutableStateOf(false) }
@@ -2182,7 +2183,7 @@ fun ColumnScope.TimelineWithInput(
             when {
                 !firstLayoutRequested && savedViewport != null && restoredIndex >= 0 ->
                     scroll.requestScrollToItem(restoredIndex, restoredOffset)
-                focusPending && focusedIndex >= 0 && !(savedViewport != null && restorePending) ->
+                focusPending && focusedIndex >= 0 ->
                     scroll.requestScrollToItem(focusedIndex, requestedFocusOffset)
                 !firstLayoutRequested && shouldPositionUnread ->
                     scroll.requestScrollToItem(unreadIndex, -with(density) { headerOverlayHeight.roundToPx() })
