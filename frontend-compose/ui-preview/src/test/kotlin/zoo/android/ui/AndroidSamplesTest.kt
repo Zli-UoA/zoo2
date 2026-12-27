@@ -1207,6 +1207,28 @@ class AndroidSamplesTest {
     }
 
     @Test
+    fun leavingCustomDatesShowsTheSelectedPeriodWhileTheSheetCloses() {
+        val actions = mutableListOf<AndroidUiAction>()
+        showSearchFilters(actions)
+        ui.onNodeWithTag("search-filter-period").performScrollTo().performClick()
+        ui.onNodeWithTag("search-period-custom").performClick()
+        ui.onNodeWithTag("search-period-after").assertIsDisplayed()
+        ui.mainClock.autoAdvance = false
+        try {
+            val anytime = ui.onNodeWithTag("search-period-anytime")
+            anytime.performClick()
+            ui.mainClock.advanceTimeByFrame()
+            anytime.assertIsSelected()
+            ui.onNodeWithTag("search-period-after").assertDoesNotExist()
+            assertEquals(listOf(AndroidUiAction.SelectSearchPeriod(null, null)),
+                actions.filterIsInstance<AndroidUiAction.SelectSearchPeriod>())
+        } finally {
+            ui.mainClock.autoAdvance = true
+        }
+        ui.onNodeWithTag("search-period-anytime").assertDoesNotExist()
+    }
+
+    @Test
     fun refreshingHomeKeepsNewNotesButtonAndPostInPlace() {
         val post = TimelineItem("cached", "はる", "取得済みの本文", "12:05")
         var loading by mutableStateOf(true)

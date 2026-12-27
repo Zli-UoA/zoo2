@@ -310,10 +310,10 @@ private fun SearchPeriodSheet(
                 Row(
                     Modifier.fillMaxWidth().heightIn(min = AndroidControlSize.target)
                         .selectable(chosen, role = Role.RadioButton) {
-                            when (period) {
-                                SearchPeriod.Custom -> custom = true
-                                SearchPeriod.Anytime -> finish { change(null, null) }
-                                else -> finish { change(searchPeriodAfter(period, state.today), null) }
+                            if (period == SearchPeriod.Custom) custom = true
+                            else finish {
+                                custom = false
+                                change(searchPeriodAfter(period, state.today), null)
                             }
                         }
                         .testTag("search-period-${period.key}"),
