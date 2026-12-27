@@ -310,7 +310,7 @@ def reply_lookup_cases(db, path):
     db.execute("DELETE FROM kv_meta")
     db.execute("INSERT INTO kv_meta VALUES ('bytes',0),('clock',0),('committed_version',0),('login_generation','fixture')")
     # The same reply ID appears across unrelated windows, outside this channel's key range.
-    db.execute("INSERT INTO window_members SELECT id, 1, 'r19' FROM windows WHERE id GLOB '[0-9]*' OR id='deep'")
+    db.execute("INSERT INTO window_members SELECT id, 1, 'r69' FROM windows WHERE id GLOB '[0-9]*' OR id='deep'")
     replay(db, setup)
     db.commit()
     counts = []
