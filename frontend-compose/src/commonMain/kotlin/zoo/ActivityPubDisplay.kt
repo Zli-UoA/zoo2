@@ -20,17 +20,22 @@ object ActivityPubDisplay {
     fun post(id: String) = "$postPrefix$id"
     fun revokesHome(targets: Set<String>) = targets.any { it == audience || it == navigation || it.startsWith(postPrefix) }
 
-    /** Patch only rows still present in the authoritative stored head. */
-    fun acknowledge(head: Row, ids: Set<String>, all: Boolean): Row {
+    /** Patch the stored head and count each confirmed older notification once per snapshot. */
+    fun acknowledge(head: Row, ids: Set<String>, all: Boolean, knownUnread: Set<String> = emptySet()): Row {
         val rows = head.array("items").rows()
         val count = (head["unread_count"] as? JsonPrimitive)?.intOrNull ?: 0
         val unread = rows.filter { !it.flag("is_read") && (all || it.text("id") in ids) }.toSet()
-        if (unread.isEmpty() && (!all || count == 0)) return head
+        val recorded = head.array("read_outside_head").mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.toSet()
+        val outside = if (all) emptySet() else (knownUnread intersect ids) - rows.map { it.text("id") }.toSet() - recorded
+        val applied = outside.take((count - unread.size).coerceAtLeast(0))
+        if (unread.isEmpty() && applied.isEmpty() && (!all || count == 0)) return head
         val updated = rows.map { row ->
             if (row in unread) JsonObject(row + ("is_read" to JsonPrimitive(true))) else row
         }
-        return JsonObject(head + obj("items" to JsonArray(updated),
-            "unread_count" to if (all) 0 else (count - unread.size).coerceAtLeast(0)))
+        val result = head + obj("items" to JsonArray(updated),
+            "unread_count" to if (all) 0 else (count - unread.size - applied.size).coerceAtLeast(0))
+        return JsonObject(if (applied.isEmpty()) result else
+            result + ("read_outside_head" to JsonArray((recorded + applied).map(::JsonPrimitive))))
     }
 
     suspend fun rows(rows: List<Row>, limit: Int, dispatcher: CoroutineDispatcher = Dispatchers.Default): JsonArray = withContext(dispatcher) {

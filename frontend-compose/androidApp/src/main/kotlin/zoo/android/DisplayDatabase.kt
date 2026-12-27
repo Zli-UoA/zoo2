@@ -273,7 +273,7 @@ internal class DisplayDatabase private constructor(
 
         private val version by lazy { increment("committed_version") }
 
-        fun put(window: DisplayWindow) = with(window) {
+        fun put(window: DisplayWindow, retainedVersion: Long? = null) = with(window) {
             require(blockedTargets(targets).isEmpty())
             val data = json.toByteArray()
             require(data.size <= budget)
@@ -281,10 +281,10 @@ internal class DisplayDatabase private constructor(
             delete(id)
             execute("INSERT INTO windows VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", arrayOf<Any?>(
                 id, scope, parent, first?.first, first?.second, last?.first, last?.second,
-                hasOlder, hasNewer, anchor, pixels, followTail, version, data.size, increment("clock"),
+                hasOlder, hasNewer, anchor, pixels, followTail, retainedVersion ?: version, data.size, increment("clock"),
                 if (startup) 1 else if (visible || pinned) 2 else 0))
             val now = System.currentTimeMillis()
-            val epoch = targets.singleOrNull()?.let(::generation) ?: version
+            val epoch = targets.singleOrNull()?.let(::generation) ?: retainedVersion ?: version
             // Keep each CursorWindow row below the platform limit even for large Shape snapshots.
             val chunkSize = 256 * 1024
             for (start in data.indices step chunkSize) {

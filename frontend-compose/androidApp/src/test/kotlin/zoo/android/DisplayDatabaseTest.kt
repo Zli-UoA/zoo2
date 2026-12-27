@@ -116,6 +116,34 @@ class DisplayDatabaseTest {
         assertEquals(newest, cache.read(key))
     }
 
+    @Test fun individualReadDoesNotRefreshTheWindowDuringReadAll() {
+        val cache = DisplayCache(context, user)
+        val key = ActivityPubDisplay.notifications
+        val original = """{"items":[{"id":"one","is_read":false}],"unread_count":2}"""
+        cache.writeActivityPub(key, original, cache.activityPubGeneration())
+        val started = cache.activityPubGeneration()
+        cache.acknowledgeActivityPub(setOf("one"), null)
+        cache.acknowledgeActivityPub(setOf("one"), started)
+        assertTrue(assertNotNull(cache.read(key)).contains(""""unread_count":0"""))
+    }
+
+    @Test fun olderNotificationReadIsPersistedOnceWithoutRestoringAnInvalidatedWindow() {
+        val cache = DisplayCache(context, user)
+        val key = ActivityPubDisplay.notifications
+        val original = """{"items":[{"id":"head","is_read":false}],"unread_count":2}"""
+        cache.writeActivityPub(key, original, cache.activityPubGeneration())
+        repeat(2) { cache.acknowledgeActivityPub(setOf("older"), null, setOf("older")) }
+        cache.db.close(erase = false)
+
+        val reopened = DisplayCache(context, user)
+        val restored = assertNotNull(reopened.read(key))
+        assertTrue(restored.contains(""""unread_count":1"""))
+        assertTrue(restored.contains("""{"id":"head","is_read":false}"""))
+        reopened.revokeActivityPub(setOf(key), null)
+        reopened.acknowledgeActivityPub(setOf("older"), null, setOf("older"))
+        assertNull(reopened.read(key))
+    }
+
     @Test fun notificationReadChangesOnlyRowsInTheCurrentAccountWindow() {
         val key = ActivityPubDisplay.notifications
         val current = DisplayCache(context, user)

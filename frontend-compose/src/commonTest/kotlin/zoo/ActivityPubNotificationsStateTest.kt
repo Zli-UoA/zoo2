@@ -140,9 +140,9 @@ class ActivityPubNotificationsStateTest {
         var saved = """{"items":[{"id":"one"},{"id":"two"}],"unread_count":2}"""
         val platform = object : Platform by Browser() {
             override suspend fun readCache(key: String) = saved.takeIf { key == ActivityPubDisplay.notifications }
-            override suspend fun acknowledgeActivityPubDisplay(ids: Set<String>, allThroughVersion: Long?) {
+            override suspend fun acknowledgeActivityPubDisplay(ids: Set<String>, allThroughVersion: Long?, knownUnread: Set<String>) {
                 val head = json.parseToJsonElement(saved).objectOrEmpty()
-                saved = ActivityPubDisplay.acknowledge(head, ids, allThroughVersion != null).toString()
+                saved = ActivityPubDisplay.acknowledge(head, ids, allThroughVersion != null, knownUnread).toString()
             }
 
             override suspend fun writeActivityPubDisplay(
@@ -457,6 +457,30 @@ class ActivityPubNotificationsStateTest {
             } finally { state.close(); app.close() }
         }
     }
+    @Test fun headRefreshKeepsNewUnreadWhileReconcilingReadAcknowledgements() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        var calls = 0
+        val app = app { request ->
+            if (request.url.encodedPath != "/api/activitypub/notifications") awaitCancellation()
+            if (++calls == 1) respond("""{"items":[{"id":"one"},{"id":"two"}],"unread_count":2}""")
+            else {
+                gate.await()
+                respond("""{"items":[{"id":"new"},{"id":"one"},{"id":"two","is_read":true}],"unread_count":2}""")
+            }
+        }
+        val state = ActivityPubNotificationsState(app, StandardTestDispatcher(testScheduler)) { {} }
+        try {
+            state.refresh().join()
+            val refreshing = state.refresh()
+            runCurrent()
+            state.acknowledge(setOf("one", "two"))
+            gate.complete(Unit)
+            refreshing.join()
+            assertEquals(1, state.unreadCount)
+            assertEquals(listOf("new"), state.items.filterNot { it.flag("is_read") }.map { it.text("id") })
+        } finally { state.close(); app.close() }
+    }
+
     @Test fun aCompletedReadSurvivesAnUnrelatedInFlightHeadRefresh() = runTest {
         for (append in listOf(false,true)) {
         var delayed = false
@@ -467,7 +491,7 @@ class ActivityPubNotificationsStateTest {
                 "/api/activitypub/notifications" -> {
                     if(delayed && (request.url.parameters["before"]!=null)==append) gate.await()
                     val older=request.url.parameters["before"]!=null
-                    respond(obj("items" to kotlinx.serialization.json.JsonArray(listOf(obj("id" to if(older) "older" else "head", "is_read" to false))),"next_cursor" to if(older) "older" else "head","unread_count" to 2).toString())
+                    respond(obj("items" to kotlinx.serialization.json.JsonArray(listOf(obj("id" to if(older) "older" else "head", "is_read" to false))),"next_cursor" to if(older) "older" else "head","unread_count" to if (delayed && !older) 1 else 2).toString())
                 }
                 else -> awaitCancellation()
             }
