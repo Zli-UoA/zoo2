@@ -65,6 +65,7 @@ class ProfileLiveUpdateTest {
         val activity = controller.get()
         val config = zoo.Config("https://zoo.test", "/api/shapes", "me", false)
         val platform = testAndroidPlatform(activity, http, config)
+        platform.saveNavigationCacheLimit(0)
         val display = DisplayCache(activity, ShareAccount(config.apiBaseUrl, config.userId))
         val generation = display.activityPubGeneration()
         display.writeActivityPub(ActivityPubDisplay.profile(actor),
@@ -84,6 +85,7 @@ class ProfileLiveUpdateTest {
             }
         }
         val session = Session(Repository(config, transport, http, backgroundScope, synchronize = false), backgroundScope, platform.env)
+        session.setNavigationCacheLimit(0)
         val phone = AndroidPhoneHost(activity, session, http) {}
         val state = ConnectedScreenState(session, platform, phone.controller)
         try {
