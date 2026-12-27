@@ -460,6 +460,29 @@ class ConversationScrollTest {
     }
 
     @Test
+    fun savedTailFollowsGrowingRowsWhileWaitingForTheLivePage() {
+        var screen by mutableStateOf(channel.copy(
+            initialViewport = zoo.ConversationViewport(null, 0, true),
+            historyReady = false, unreadPositionPending = true, showPendingHistory = true,
+        ))
+        ui.setContent { AndroidScreens(screen, false, true, dispatch = {}) { _, _ -> } }
+        val last = ui.onNodeWithTag("timeline-entry-e40")
+        fun bottom() = last.assertIsDisplayed().fetchSemanticsNode().boundsInRoot.bottom
+        val before = bottom()
+        ui.runOnIdle {
+            screen = screen.copy(entries = entries.map {
+                if (it.id == "e39") it.copy(body = "地図のプレビュー\n".repeat(8)) else it
+            })
+        }
+        assertEquals(before, bottom(), 1f)
+        ui.runOnIdle {
+            screen = screen.copy(entries = entries.map { if (it.id == "e12") it.copy(unreadDivider = "新着") else it },
+                historyReady = true, unreadPositionPending = false, onUnreadPositioned = {})
+        }
+        ui.onNodeWithTag("timeline-entry-e12").assertIsDisplayed()
+    }
+
+    @Test
     fun cachedHistoryIsVisibleWhileTheUnreadPositionIsStillPending() {
         var positioned = false
         val reported = mutableListOf<String>()

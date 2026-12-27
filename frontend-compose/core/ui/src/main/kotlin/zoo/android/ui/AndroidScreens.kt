@@ -2306,7 +2306,11 @@ fun ColumnScope.TimelineWithInput(
     val restoredOffset = remember {
         previewPosition?.offset ?: savedViewport?.offset ?: scroll.firstVisibleItemScrollOffset
     }
-    var followEnd by rememberSaveable { mutableStateOf(false) }
+    // 保存した末尾を表示中は、既読位置の確定前でもカードや画像の高さの変化に追従する。
+    // 未読への移動は確定時に行うため、ここでは positioned や consumedVisit を進めない。
+    var followEnd by rememberSaveable {
+        mutableStateOf(savedViewport?.followTail == true && !historicalWindow && unreadPositionPending && showPendingHistory)
+    }
     val preview = LocalConversationPreview.current
     if (preview != null && conversationRoute != null) {
         DisposableEffect(preview, conversationRoute, scroll) {
