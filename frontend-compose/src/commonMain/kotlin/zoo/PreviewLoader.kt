@@ -11,13 +11,14 @@ import kotlin.time.TimeMark
 import kotlin.time.TimeSource
 import kotlin.time.Duration.Companion.minutes
 
-fun publicUrl(raw: String): Url? =
-    try {
+fun publicUrl(raw: String): Url? {
+    // 会話の行には、引用先やアイコンの URL がないことも多い。
+    if (raw.length > LINK_DESTINATION_LIMIT ||
+        (!raw.startsWith("http://", true) && !raw.startsWith("https://", true))) return null
+    return try {
         Url(raw)
-            .takeIf { raw.startsWith("http://", true) || raw.startsWith("https://", true) }
-            ?.takeIf {
-                raw.length <= 4096 &&
-                    it.protocol.name in listOf("http", "https") &&
+            .takeIf {
+                it.protocol.name in listOf("http", "https") &&
                     it.host.isNotEmpty() &&
                     it.user == null &&
                     it.password == null
@@ -29,6 +30,7 @@ fun publicUrl(raw: String): Url? =
     } catch (_: Exception) {
         null
     }
+}
 
 fun publicUrlString(raw: String): String? = publicUrl(raw)?.toString()
 
