@@ -155,7 +155,7 @@ class ActivityPubNotificationsStateTest {
         work.removeFirst().run()
         assertTrue(read.await().containsKey("items"))
         val write = launch {
-            platform.saveActivityPubDisplay(key, obj("items" to emptyList<Row>()), 0, dispatcher = dispatcher)
+            platform.saveActivityPubDisplay(key, obj("items" to kotlinx.serialization.json.JsonArray(emptyList())), 0, dispatcher = dispatcher)
         }
         runCurrent()
         assertFalse(write.isCompleted)
