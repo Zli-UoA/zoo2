@@ -3045,8 +3045,8 @@ private fun Timeline(
                     val translate = translateAction(entry)
                     val sending = entry.delivery == EntryDelivery.Sending
                     val awaitingSync = entry.delivery == EntryDelivery.AwaitingSync
-                    val sentLabel = androidLabel("android.message.sent", "送信済み")
-                    val sendingLabel = androidLabel("android.message.sending", "送信中")
+                    val sentLabel = if (awaitingSync) androidLabel("android.message.sent", "送信済み") else null
+                    val deliveryLabel = if (sending) androidLabel("android.message.sending", "送信中") else sentLabel
                     val showAddReaction = confirmed && !posts && entry.canReact && entry.reactions.isNotEmpty()
                     entry.dateDivider?.let { ConversationDivider(it, colors) }
                     entry.unreadDivider?.let { ConversationDivider(it, colors, unread = true, labelModifier = unreadDividerModifier) }
@@ -3055,9 +3055,7 @@ private fun Timeline(
                             .then(if (showReplyContext) postNoticeModifier(entry, postNoticeReads, scroll,
                                 headerOverlayHeight + noticeTopInset, menuTarget != null, parent, homeViewport) else Modifier)
                             .then(if (replyLabel != null) Modifier.semantics { stateDescription = replyLabel } else Modifier)
-                            .then(if (sending || awaitingSync) Modifier.semantics {
-                                stateDescription = if (sending) sendingLabel else sentLabel
-                            } else Modifier)
+                            .then(if (deliveryLabel != null) Modifier.semantics { stateDescription = deliveryLabel } else Modifier)
                             .then(if (entry.mentionsCurrentUser || entry.id == focusMessage) Modifier.drawBehind {
                                 val accentWidth = 3.dp.toPx()
                                 val start = if (layoutDirection == androidx.compose.ui.unit.LayoutDirection.Ltr) 0f
@@ -3175,7 +3173,7 @@ private fun Timeline(
                                 }
                             }
                         }
-                        if (awaitingSync) {
+                        if (sentLabel != null) {
                             Text(sentLabel, color = colors.secondary, fontSize = metadataTextSize,
                                 modifier = Modifier.semantics { hideFromAccessibility() })
                         } else if (sending && entry.retryDelivery != null) {
@@ -3514,8 +3512,8 @@ private fun conversationGestures(
     val currentOpen by rememberUpdatedState(open)
     val currentMenu by rememberUpdatedState(menu)
     val haptics = LocalHapticFeedback.current
-    val openThreadLabel = androidLabel("threads.open", "スレッドを開く")
-    val translateLabel = androidLabel("translation.translateMessage", "翻訳")
+    val openThreadLabel = if (open != null) androidLabel("threads.open", "スレッドを開く") else null
+    val translateLabel = if (translate != null) androidLabel("translation.translateMessage", "翻訳") else null
     val messageActionsLabel = androidLabel("android.message.actions", "メッセージの操作")
     var keyboardFocused by remember { mutableStateOf(false) }
     return swipeReplyGesture(if (swipeReply) open else null)
@@ -3565,11 +3563,11 @@ private fun conversationGestures(
         }
         .semantics {
             customActions = buildList {
-                if (open != null) add(CustomAccessibilityAction(openThreadLabel) {
+                if (openThreadLabel != null) add(CustomAccessibilityAction(openThreadLabel) {
                     currentOpen?.invoke()
                     true
                 })
-                if (translate != null) add(CustomAccessibilityAction(translateLabel) { translate(); true })
+                if (translateLabel != null && translate != null) add(CustomAccessibilityAction(translateLabel) { translate(); true })
                 add(CustomAccessibilityAction(messageActionsLabel) {
                     currentMenu()
                     true
