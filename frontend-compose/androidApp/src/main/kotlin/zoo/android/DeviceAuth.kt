@@ -4,6 +4,7 @@ import io.ktor.client.*
 import io.ktor.client.network.sockets.ConnectTimeoutException
 import io.ktor.client.statement.*
 import io.ktor.http.*
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.currentCoroutineContext
@@ -55,7 +56,7 @@ internal class DeviceAuth(
             clientId = connection.client
             resource = connection.resource
             endpoint = grant.tokenEndpoint
-            accept(grant.tokens)
+            withContext(Dispatchers.IO) { accept(grant.tokens) }
         }
 
     suspend fun restore(issuer: String, client: String, audience: String, savedRefresh: String, stage: (LoginStage) -> Unit = {}) =
@@ -82,7 +83,7 @@ internal class DeviceAuth(
 
     private suspend fun renew() {
         currentCoroutineContext().ensureActive()
-        withContext(NonCancellable) {
+        withContext(NonCancellable + Dispatchers.IO) {
             // Once sent, a single-use refresh token must never be restored from disk.
             // Commit its removal before sending. Cancellation still waits for rotation
             // and persistence; timeout, malformed responses and save failure require login.
@@ -190,7 +191,7 @@ internal class DeviceAuth(
                 check(refresh.isNotBlank()) { "ログインし直してください" }
                 renew()
             }
-            mapOf("Authorization" to "Bearer $token")
+            headersWithoutRefresh()
         }
 }
 
@@ -232,7 +233,7 @@ internal enum class LoginStep(val label: String) {
 internal suspend fun HttpResponse.loginJson(stage: LoginStep): Row {
     val raw = bodyAsText()
     return try {
-        json.parseToJsonElement(raw).jsonObject
+        withContext(Dispatchers.Default) { json.parseToJsonElement(raw).jsonObject }
     } catch (cancelled: CancellationException) {
         throw cancelled
     } catch (_: Exception) {

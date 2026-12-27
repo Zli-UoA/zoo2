@@ -475,6 +475,7 @@ class MainActivity : ConversationHostActivity() {
                 phonePermissionRequest.complete(false)
                 cameraPermissionRequest.complete(false)
                 cancelFileRequests()
+                screen.reauth?.close()
                 sessions.detach(screen)
             }
         }
@@ -482,6 +483,7 @@ class MainActivity : ConversationHostActivity() {
         LaunchedEffect(current) {
             if (current == null) return@LaunchedEffect
             val end = current.ended.await()
+            screen.reauth?.close()
             screen.reauth = null
             screen.passkey = null
             savedHomeDisplay = null
@@ -504,10 +506,12 @@ class MainActivity : ConversationHostActivity() {
                 restoredImages = null
             }
             val connection = running.connection
-            screen.reauth = AndroidReauth(this, running.http, connection, ::launchAuthTab)
+            val currentLogin = { !running.ended.isCompleted && sessions.active.value === running && !isDestroyed && !isFinishing }
+            screen.reauth?.close()
+            screen.reauth = AndroidReauth(this, running.http, connection, ::launchAuthTab, currentLogin)
             screen.passkey = runCatching { io.ktor.http.Url(connection.issuer) }.getOrNull()
                 ?.takeIf { it.protocol == io.ktor.http.URLProtocol.HTTPS && it.host.isNotBlank() }
-                ?.let { zoo.crypto.UnlockMethod.Passkey(AndroidPasskeys(this), it.host) }
+                ?.let { zoo.crypto.UnlockMethod.Passkey(AndroidPasskeys(this, currentLogin), it.host) }
             active = running
         }
 
@@ -786,7 +790,9 @@ class MainActivity : ConversationHostActivity() {
                     pendingDestination = null
                     canRestore = false
                     connected(sessions.login(loginGeneration, connection, stage) { http ->
-                        val browser = AndroidReauth(this@MainActivity, http, connection, ::launchAuthTab)
+                        val browser = AndroidReauth(this@MainActivity, http, connection, ::launchAuthTab) {
+                            sessions.generation == loginGeneration && sessions.active.value == null
+                        }
                         screen.reauth = browser
                         try { browser.signIn(stage) } finally { if (screen.reauth === browser) screen.reauth = null }
                     })

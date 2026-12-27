@@ -6,7 +6,9 @@ import android.widget.Toast
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import androidx.activity.compose.BackHandler
-import kotlinx.coroutines.Job
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -26,7 +28,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.launch
 import zoo.DecodedImageCache
 import zoo.PreviewData
 import zoo.Row
@@ -69,73 +70,16 @@ internal fun SignInRoute(
     val startupAccount = startupChannels?.folders?.account
     val cachedChannelPageState = key(startupAccount) { rememberSaveableStateHolder() }
     val context = LocalContext.current
-    val preferences = remember(context) { context.getSharedPreferences("connection", Context.MODE_PRIVATE) }
-    val default = LoginConnection.Default
-    var server by rememberSaveable { mutableStateOf(preferences.getString("base", default.base).orEmpty()) }
-    var issuer by rememberSaveable { mutableStateOf(preferences.getString("issuer", default.issuer).orEmpty()) }
-    var resource by rememberSaveable { mutableStateOf(preferences.getString("resource", default.resource).orEmpty()) }
-    var client by rememberSaveable {
-        val storedClient = preferences.getString("client", "").orEmpty()
-        val usesDefaultConnection = server.trim().trimEnd('/') == default.base &&
-            issuer.trim().trimEnd('/') == default.issuer && resource.trim() == default.resource
-        mutableStateOf(storedClient.ifBlank { default.client.takeIf { usesDefaultConnection }.orEmpty() })
-    }
-    var editing by rememberSaveable { mutableStateOf(false) }
-    var busy by remember { mutableStateOf(false) }
-    var signInError by rememberSaveable { mutableStateOf("") }
-    // Wi-Fi のログイン（キャプティブポータル）が要る、と出しているとき（「それでも試す」を出す）。
-    var signInPortal by rememberSaveable { mutableStateOf(false) }
-    var signInDiagnostics by rememberSaveable { mutableStateOf("") }
-    var showDiagnostics by rememberSaveable { mutableStateOf(false) }
-    val diagnostics = signInDiagnostics.ifBlank { restoreDiagnostics }
-    val clipboard = LocalClipboard.current
-    val scope = rememberCoroutineScope()
-    var loginJob by remember { mutableStateOf<Job?>(null) }
-    BackHandler(editing && !busy) { editing = false }
-    val submit = {
-        if (!busy && !restoring) {
-            val allowPortalAttempt = signInPortal
-            busy = true
-            loginJob = scope.launch {
-                signInError = ""
-                signInPortal = false
-                signInDiagnostics = ""
-                val stages = mutableListOf(LoginStage.Network)
-                try {
-                    if (wifiNeedsSignIn(context) && !allowPortalAttempt) {
-                        throw LoginFailure(wifiSignInMessage) { it.t("android.login.wifiSignIn") }
-                    }
-                    stages.add(LoginStage.Configuration)
-                    val connection = LoginConnection(server.trim().trimEnd('/'), issuer.trim(), client.trim(), resource.trim())
-                    connection.validate()
-                    preferences.edit().putString("base", connection.base).putString("issuer", connection.issuer)
-                        .putString("client", connection.client).putString("resource", connection.resource).apply()
-                    connect(connection) { stages.add(it) }
-                } catch (failure: CancellationException) {
-                    throw failure
-                } catch (failure: Exception) {
-                    signInDiagnostics = loginDiagnosticLog(stages, failure)
-                    val text = context.loginText()
-                    val shown = loginErrorText(failure, text)
-                    if (failure is ZooLoginApiFailure && failure.cause != null && wifiNeedsSignIn(context)) {
-                        signInError = text.t("android.login.wifiSignIn")
-                        signInPortal = true
-                    } else if (shown != null) {
-                        signInError = shown
-                        signInPortal = failure is LoginFailure && failure.message == wifiSignInMessage
-                    } else {
-                        val captivePortal = wifiNeedsSignIn(context)
-                        signInError = loginNetworkText(failure, captivePortal, text)
-                            ?: text.t("android.login.failedGeneric")
-                        signInPortal = captivePortal
-                    }
-                } finally {
-                    busy = false
-                    loginJob = null
-                }
-            }
-        }
-    }
+    val login = rememberSignInStore(restoring, restoreDiagnostics, retry, connect)
+    val form by login.state.collectAsState()
+    val (server, issuer, client, resource) = form.connection
+    val editing = form.editing
+    val busy = form.busy
+    val signInError = form.error
+    val signInPortal = form.portal
+    val diagnostics = form.diagnostics.ifBlank { restoreDiagnostics }
+    val submit: () -> Unit = { login.dispatch(SignInIntent.Submit) }
+    BackHandler(editing && !busy) { login.dispatch(SignInIntent.Edit(false)) }
     val images = remember(context, startupAccount) {
         startupAccount?.let { (base, userId) ->
             val account = accountCacheDirectory(context, base, userId)
@@ -251,18 +195,14 @@ internal fun SignInRoute(
                 Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp),
                     horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally) {
                     if (busy) {
-                        TextAction(androidLabel("common.cancel", "キャンセル"), colors, icon = UiIcon.Close, style = TextActionStyle.Plain) { loginJob?.cancel() }
+                        TextAction(androidLabel("common.cancel", "キャンセル"), colors, icon = UiIcon.Close, style = TextActionStyle.Plain) { login.dispatch(SignInIntent.Cancel) }
                     } else {
                         (signInError.ifBlank { error }).takeIf(String::isNotEmpty)?.let {
                             Text(it, color = colors.foreground)
                         }
-                        retry?.let { retryRestore ->
+                        if (retry != null) {
                             TextAction(androidLabel("android.signIn.retryAutoLogin", "自動ログインを再試行"), colors, icon = UiIcon.Refresh) {
-                                signInError = ""
-                                signInPortal = false
-                                signInDiagnostics = ""
-                                showDiagnostics = false
-                                retryRestore()
+                                login.dispatch(SignInIntent.Retry)
                             }
                         }
                         TextAction(
@@ -271,28 +211,28 @@ internal fun SignInRoute(
                             else androidLabel("auth.login", "ログイン"),
                             colors, icon = if (client.isBlank()) UiIcon.Settings else UiIcon.SignIn,
                             style = if (retry == null) TextActionStyle.Primary else TextActionStyle.Plain,
-                        ) { if (client.isBlank()) editing = true else submit() }
+                        ) { submit() }
                         if (client.isNotBlank()) {
-                            TextAction(androidLabel("android.signIn.connectionSettings", "接続先の設定"), colors, icon = UiIcon.Settings, style = TextActionStyle.Plain) { editing = true }
+                            TextAction(androidLabel("android.signIn.connectionSettings", "接続先の設定"), colors, icon = UiIcon.Settings, style = TextActionStyle.Plain) { login.dispatch(SignInIntent.Edit(true)) }
                         }
                         if (diagnostics.isNotBlank()) {
-                            TextAction(androidLabel("android.signIn.viewDiagnostics", "診断ログを見る"), colors, icon = UiIcon.Document, style = TextActionStyle.Plain) { showDiagnostics = true }
+                            TextAction(androidLabel("android.signIn.viewDiagnostics", "診断ログを見る"), colors, icon = UiIcon.Document, style = TextActionStyle.Plain) { login.dispatch(SignInIntent.Diagnostics(true)) }
                         }
                     }
                 }
             }
         }
         if (editing && !busy) {
-            PageHeader(androidLabel("android.signIn.connectionSettings", "接続先の設定"), colors, onBack = { editing = false })
+            PageHeader(androidLabel("android.signIn.connectionSettings", "接続先の設定"), colors, onBack = { login.dispatch(SignInIntent.Edit(false)) })
             Column(Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState()).padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                LabeledField(androidLabel("android.signIn.serverUrl", "Zoo サーバー URL"), server, colors) { server = it }
-                LabeledField("OIDC issuer", issuer, colors) { issuer = it }
-                LabeledField(androidLabel("android.signIn.clientId", "Android 用 public client ID"), client, colors) { client = it }
-                LabeledField("Resource / audience", resource, colors) { resource = it }
+                LabeledField(androidLabel("android.signIn.serverUrl", "Zoo サーバー URL"), server, colors) { login.dispatch(SignInIntent.Change(SignInIntent.Field.Server, it)) }
+                LabeledField("OIDC issuer", issuer, colors) { login.dispatch(SignInIntent.Change(SignInIntent.Field.Issuer, it)) }
+                LabeledField(androidLabel("android.signIn.clientId", "Android 用 public client ID"), client, colors) { login.dispatch(SignInIntent.Change(SignInIntent.Field.Client, it)) }
+                LabeledField("Resource / audience", resource, colors) { login.dispatch(SignInIntent.Change(SignInIntent.Field.Resource, it)) }
                 (signInError.ifBlank { error }).takeIf(String::isNotEmpty)?.let { Text(it, color = colors.foreground) }
                 if (diagnostics.isNotBlank()) TextAction(androidLabel("android.signIn.viewDiagnostics", "診断ログを見る"), colors, icon = UiIcon.Document,
-                    style = TextActionStyle.Plain) { showDiagnostics = true }
+                    style = TextActionStyle.Plain) { login.dispatch(SignInIntent.Diagnostics(true)) }
                 TextAction(if (signInPortal) androidLabel("android.signIn.tryAnyway", "それでも試す") else androidLabel("auth.login", "ログイン"), colors, icon = UiIcon.SignIn, enabled = client.isNotBlank() && !restoring, click = submit)
             }
         } else if (loginRequired) {
@@ -355,10 +295,10 @@ internal fun SignInRoute(
             }
         }
 
-        if (showDiagnostics && diagnostics.isNotBlank()) {
+        if (form.showDiagnostics && diagnostics.isNotBlank()) {
             ZooDialog(
                 colors,
-                onDismissRequest = { showDiagnostics = false },
+                onDismissRequest = { login.dispatch(SignInIntent.Diagnostics(false)) },
                 title = { Text(androidLabel("android.signIn.diagnosticsTitle", "ログインの診断ログ")) },
                 text = {
                     SelectionContainer {
@@ -367,15 +307,10 @@ internal fun SignInRoute(
                 },
                 confirmButton = {
                     DialogAction(androidLabel("e2ee.copy", "コピー"), UiIcon.Copy) {
-                        scope.launch {
-                            clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("Zoo", diagnostics)))
-                            if (android.os.Build.VERSION.SDK_INT < 33) {
-                                Toast.makeText(context, context.appText("android.signIn.diagnosticsCopied"), Toast.LENGTH_SHORT).show()
-                            }
-                        }
+                        login.dispatch(SignInIntent.Copy)
                     }
                 },
-                dismissButton = { DialogAction(androidLabel("common.close", "閉じる"), UiIcon.Close) { showDiagnostics = false } },
+                dismissButton = { DialogAction(androidLabel("common.close", "閉じる"), UiIcon.Close) { login.dispatch(SignInIntent.Diagnostics(false)) } },
             )
         }
     }
@@ -482,4 +417,95 @@ private fun wifiNeedsSignIn(context: Context): Boolean {
     val network = manager.activeNetwork ?: return false
     return manager.getNetworkCapabilities(network)
         ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL) == true
+}
+
+@Composable
+private fun rememberSignInStore(
+    restoring: Boolean,
+    diagnostics: String,
+    retry: (() -> Unit)?,
+    connect: suspend (LoginConnection, (LoginStage) -> Unit) -> Unit,
+): SignInStore {
+    val context = LocalContext.current
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val clipboard = LocalClipboard.current
+    val scope = rememberCoroutineScope()
+    val currentConnect by rememberUpdatedState(connect)
+    val currentRetry by rememberUpdatedState(retry)
+    val currentDiagnostics by rememberUpdatedState(diagnostics)
+    val interactive by rememberUpdatedState(!restoring)
+    fun create(form: SignInState) = SignInStore(scope, form, object : SignInActions {
+        override suspend fun load() = withContext(Dispatchers.IO) {
+            val prefs = context.getSharedPreferences("connection", Context.MODE_PRIVATE)
+            val default = LoginConnection.Default
+            val server = prefs.getString("base", default.base).orEmpty()
+            val issuer = prefs.getString("issuer", default.issuer).orEmpty()
+            val resource = prefs.getString("resource", default.resource).orEmpty()
+            val usesDefault = server.trim().trimEnd('/') == default.base &&
+                issuer.trim().trimEnd('/') == default.issuer && resource.trim() == default.resource
+            val client = prefs.getString("client", "").orEmpty().ifBlank { default.client.takeIf { usesDefault }.orEmpty() }
+            LoginConnection(server, issuer, client, resource)
+        }
+        override suspend fun login(connection: LoginConnection, allowPortal: Boolean) =
+            context.signIn(connection, allowPortal, currentConnect)
+        override fun retry() { currentRetry?.invoke() }
+        override suspend fun copy(diagnostics: String) {
+            clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("Zoo", diagnostics)))
+            if (android.os.Build.VERSION.SDK_INT < 33) {
+                Toast.makeText(context, context.appText("android.signIn.diagnosticsCopied"), Toast.LENGTH_SHORT).show()
+            }
+        }
+    }, { interactive && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) }, { currentDiagnostics })
+
+    val store = rememberSaveable(saver = listSaver<SignInStore, String>(
+        save = { store ->
+            val saved = store.state.value
+            with(saved.connection) {
+                listOf(base, issuer, client, resource, saved.editing.toString(), saved.error,
+                    saved.portal.toString(), saved.diagnostics, saved.showDiagnostics.toString(), saved.loaded.toString())
+            }
+        },
+        restore = { values ->
+            create(SignInState(LoginConnection(values[0], values[1], values[2], values[3]), values[4].toBoolean(),
+                values[5], values[6].toBoolean(), values[7], values[8].toBoolean(), loaded = values[9].toBoolean()))
+        },
+    )) { create(SignInState()) }
+    DisposableEffect(store) { onDispose { store.close() } }
+    return store
+}
+
+private suspend fun Context.signIn(
+    form: LoginConnection, allowPortal: Boolean,
+    connect: suspend (LoginConnection, (LoginStage) -> Unit) -> Unit,
+): SignInProblem? {
+    val stages = mutableListOf(LoginStage.Network)
+    return try {
+        if (wifiNeedsSignIn(this) && !allowPortal) {
+            throw LoginFailure(wifiSignInMessage) { it.t("android.login.wifiSignIn") }
+        }
+        stages.add(LoginStage.Configuration)
+        val connection = LoginConnection(form.base.trim().trimEnd('/'), form.issuer.trim(), form.client.trim(), form.resource.trim())
+        connection.validate()
+        withContext(Dispatchers.IO) {
+            getSharedPreferences("connection", Context.MODE_PRIVATE).edit()
+                .putString("base", connection.base).putString("issuer", connection.issuer)
+                .putString("client", connection.client).putString("resource", connection.resource).apply()
+        }
+        connect(connection) { stages.add(it) }
+        null
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (failure: Exception) {
+        val text = loginText()
+        val shown = loginErrorText(failure, text)
+        val portal = wifiNeedsSignIn(this)
+        val diagnostic = loginDiagnosticLog(stages, failure)
+        when {
+            failure is ZooLoginApiFailure && failure.cause != null && portal ->
+                SignInProblem(text.t("android.login.wifiSignIn"), true, diagnostic)
+            shown != null -> SignInProblem(shown, failure is LoginFailure && failure.message == wifiSignInMessage, diagnostic)
+            else -> SignInProblem(loginNetworkText(failure, portal, text) ?: text.t("android.login.failedGeneric"),
+                portal, diagnostic)
+        }
+    }
 }
