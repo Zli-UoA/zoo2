@@ -45,7 +45,8 @@ class DocumentPreviewStoreTest {
 
     @Test fun videoChecksRightsAgainAndDoesNotReplayARevokedFile() = runTest {
         var reads = 0
-        val store = DocumentPreviewStore(backgroundScope, revalidate = true,
+        val released = mutableListOf<String>()
+        val store = DocumentPreviewStore(backgroundScope, revalidate = true, release = released::add,
             load = { if (++reads == 1) "clip" else error("denied") }, perform = {})
         store.visible(true)
         runCurrent()
@@ -57,5 +58,7 @@ class DocumentPreviewStoreTest {
         runCurrent()
         assertTrue(store.state.value.failed)
         assertEquals(2, reads)
+        store.close()
+        assertEquals(listOf("clip"), released)
     }
 }

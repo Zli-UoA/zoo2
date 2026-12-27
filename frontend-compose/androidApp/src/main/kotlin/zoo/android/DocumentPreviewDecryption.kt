@@ -4,6 +4,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -36,32 +37,39 @@ internal fun openEncryptedFile(
         val pdf = preview && (isPdfAttachment(view.name) || view.mimetype == "application/pdf")
         val pending = if (pdf || html != null) DocumentSource.Decrypting(name, html).also { documentPreview = it } else null
         val visit = navigation.visitId
+        fun current() = app.scope.isActive && navigation.visitId == visit && platform.messageEncryption === encryption &&
+            (pending == null || documentPreview === pending)
         pending?.restart = {
-            if (documentPreview === pending) openEncryptedFile(app, platform, this, decryptedAttachments, raw, preview)
+            if (current()) openEncryptedFile(app, platform, this, decryptedAttachments, raw, preview)
+            else if (documentPreview === pending) documentPreview = null
         }
         val job = app.scope.launch(start = CoroutineStart.LAZY) {
             val bytes = try {
-                suspend fun read() = withContext(attachmentDecryption) {
-                    fetchEncryptedAttachment(app.api, encryption.attachmentCipher, info, decryptedAttachments,
-                        if (html == null) null else MaxHtmlBytes)
-                }
-                if (html == null) read() else withTimeoutOrNull(15_000) { read() } ?: run {
-                    if (pending != null && documentPreview === pending) {
-                        pending.retry = pending.restart
+                withContext(attachmentDecryption) {
+                    if (html == null) fetchEncryptedAttachment(app.api, encryption.attachmentCipher, info, decryptedAttachments)
+                    else withTimeoutOrNull(15_000) {
+                        fetchEncryptedAttachment(app.api, encryption.attachmentCipher, info, decryptedAttachments, MaxHtmlBytes)
                     }
+                } ?: run {
+                    if (pending != null && current()) pending.retry = pending.restart
+                    else if (pending != null && documentPreview === pending) documentPreview = null
                     return@launch
                 }
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) {
                 // 取得や照合の失敗。ハッシュが合わない場合も含むので、中身が変わったおそれを伝える。
                 ensureActive()
-                if (pending != null && documentPreview !== pending) return@launch
-                if (pending != null) documentPreview = null
-                app.toast = app.t("e2ee.attachments.decryptFailed")
+                val notify = current() && app.env.visible
+                if (pending != null && documentPreview === pending) documentPreview = null
+                if (notify) app.toast = app.t("e2ee.attachments.decryptFailed")
                 return@launch
             }
             ensureActive()
-            if (pending == null && (navigation.visitId != visit || !app.env.visible)) return@launch
+            if (!current()) {
+                if (pending != null && documentPreview === pending) documentPreview = null
+                return@launch
+            }
+            if (pending == null && !app.env.visible) return@launch
             try {
                 when {
                     // 置き換えで自分の取得を取り消さないよう、先に job を外す。

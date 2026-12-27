@@ -37,12 +37,14 @@ internal class DocumentPreviewStore<T : Any>(
         observe = ::read, act = ::act,
     )
     override val state = store.state
+    private var closed = false
 
     fun visible(show: Boolean) {
         val old = state.value
-        if (show == old.visible) return
+        if (closed || show == old.visible) return
         val next = if (!show && revalidate) PreviewFrame<T>() else old
         store.display(next.copy(visible = show, attempt = old.attempt + 1))
+        if (!show && revalidate) old.content?.let(release)
     }
 
     private suspend fun read(attempt: Long) {
@@ -76,6 +78,8 @@ internal class DocumentPreviewStore<T : Any>(
 
     override fun dispatch(intent: PreviewIntent) = store.dispatch(intent)
     override fun close() {
+        if (closed) return
+        closed = true
         store.close()
         state.value.content?.let(release)
     }
