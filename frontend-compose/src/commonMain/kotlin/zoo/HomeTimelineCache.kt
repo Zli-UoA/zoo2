@@ -1,5 +1,9 @@
 package zoo
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.referentialEqualityPolicy
+import androidx.compose.runtime.setValue
 import kotlinx.serialization.json.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -21,6 +25,18 @@ internal data class HomeTimelineSnapshot(
 )
 internal class HomeTimelineCache {
     private val entries = linkedMapOf<String, HomeTimelineSnapshot>()
+    // 表示変換には LRU 自体を渡さない。件数はナビゲーションキャッシュの上限（最大16窓）まで。
+    var details by mutableStateOf<Map<String, List<Row>>>(emptyMap(), referentialEqualityPolicy())
+        private set
+
+    private fun publishDetails() {
+        val current = entries.filterKeys { it.startsWith("detail:post:") }
+        if (current.size == details.size && current.all { (key, value) ->
+                value.posts === details[key.removePrefix("detail:post:")]
+            }) return
+        details = current.mapKeys { (key, _) -> key.removePrefix("detail:post:") }.mapValues { it.value.posts }
+    }
+
     var limit: Int = 8
         set(value) {
             field = value
@@ -29,15 +45,21 @@ internal class HomeTimelineCache {
 
     private fun trim() {
         while (entries.size > limit) entries.remove(entries.keys.first())
+        publishDetails()
     }
 
     fun get(key: String): HomeTimelineSnapshot? = entries.remove(key)?.also { entries[key] = it }
     fun save(key: String, value: HomeTimelineSnapshot) {
         entries.remove(key)
+        if (limit == 0 || value.posts.size > 1000) {
+            publishDetails()
+            return
+        }
         val visible = value.posts.toSet()
         val rows = value.posts + value.newNotes?.posts.orEmpty().filterNot { it in visible }
-        if (limit == 0 || rows.size > 1000 || rows.sumOf { it.toString().length.toLong() * 2 } > 4 * 1024 * 1024) return
-        entries[key] = value
+        if (rows.size <= 1000 && rows.sumOf { it.toString().length.toLong() * 2 } <= 4 * 1024 * 1024) {
+            entries[key] = value
+        }
         trim()
     }
     fun preparePost(post: Row) {
@@ -51,11 +73,20 @@ internal class HomeTimelineCache {
         entries.entries.removeAll { (_, snapshot) ->
             (snapshot.posts + snapshot.newNotes?.posts.orEmpty()).any { it.withoutUnavailableHomePost(postId) !== it }
         }
+        publishDetails()
     }
-    fun removeEntry(key: String) { entries.remove(key) }
+    fun removeEntry(key: String) {
+        if (entries.remove(key) != null) publishDetails()
+    }
 
-    fun clear() = entries.clear()
+    fun clear() {
+        entries.clear()
+        publishDetails()
+    }
 }
+
+/** 投稿の表示に使う読み取り専用の参照。参照しただけでは LRU の順序を変更しない。 */
+fun Session.homeDetailWindows(): Map<String, List<Row>> = homeTimelines.details
 
 /** Remove a post from a feed entry, including copies embedded as a parent or quote. */
 fun Row.withoutUnavailableHomePost(id: String): Row? {
