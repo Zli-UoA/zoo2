@@ -13,8 +13,6 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import zoo.*
-import zoo.android.phone.AndroidPhoneHost
-import zoo.android.ui.*
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
@@ -45,36 +43,35 @@ class PublicProfileEditTest {
                 }
             }
         })
-        withState(engine) { state ->
-            fun dispatch(action: AndroidUiAction) =
-                state.dispatch(action, AndroidScreen.Settings(emptyList()), null, emptyList(), null, null) {}
-            dispatch(AndroidUiAction.OpenSetting("public-profile"))
-            state.loadPublicProfile()
-            assertEquals("Haru", state.channelName)
-
-            dispatch(AndroidUiAction.ChannelNameChanged("Haru 2"))
-            dispatch(AndroidUiAction.SubmitChannel)
+        withSession(engine) { app ->
+            fun open() = PublicProfileStore(backgroundScope, app.scope, SessionProfile(app))
+            val first = open()
+            first.read(0)
+            assertEquals("Haru", first.state.value.name)
+            first.dispatch(ProfileEdit.Name("Haru 2"))
+            first.dispatch(ProfileEdit.Save)
             runCurrent()
-            assertTrue(state.saving)
+            assertTrue(first.state.value.saving)
 
             // 保存の応答を待つ間に閉じて、開き直す。
-            state.overlay = null
-            dispatch(AndroidUiAction.OpenSetting("public-profile"))
-            val load = launch { state.loadPublicProfile() }
+            first.close()
+            val editor = open()
+            val load = launch { editor.read(0) }
             runCurrent()
             assertEquals(1, reads)
             saved.complete(Unit)
             runCurrent()
             assertEquals(2, reads)
-            assertNull(state.publicProfile)
-            assertEquals("", state.channelName)
-            assertFalse(state.publicProfileSaved)
+            assertNull(editor.state.value.profile)
+            assertEquals("", editor.state.value.name)
+            assertFalse(editor.state.value.saved)
+            assertFalse(editor.state.value.canSave)
 
-            // 開き直した画面の読み込みは入る。
             reopened.complete(Unit)
             load.join()
-            assertEquals("Haru", state.channelName)
-            assertEquals("Bio", state.channelDescription)
+            assertEquals("Haru", editor.state.value.name)
+            assertEquals("Bio", editor.state.value.summary)
+            editor.close()
         }
     }
 
@@ -90,23 +87,56 @@ class PublicProfileEditTest {
                 respond("""{"display_name":"Haru","summary":"Bio"}""", headers = headersOf(HttpHeaders.ContentType, "application/json"))
             }
         })
-        withState(engine) { state ->
-            state.dispatch(AndroidUiAction.OpenSetting("public-profile"), AndroidScreen.Settings(emptyList()), null, emptyList(), null, null) {}
-            val old = launch { state.loadPublicProfile() }
-            val active = launch { state.loadPublicProfile() }
+        withSession(engine) { app ->
+            val other = PublicProfileStore(backgroundScope, app.scope, SessionProfile(app))
+            val editor = PublicProfileStore(backgroundScope, app.scope, SessionProfile(app))
+            val old = launch { other.read(0) }
+            val active = launch { editor.read(0) }
             runCurrent()
             old.cancel()
-            state.dispatch(AndroidUiAction.ChannelNameChanged("Typed"), AndroidScreen.Settings(emptyList()), null, emptyList(), null, null) {}
+            other.close()
+            editor.dispatch(ProfileEdit.Name("Typed"))
             release.complete(Unit)
             active.join()
             assertEquals(1, reads)
-            assertEquals("Typed", state.channelName)
-            assertEquals("Bio", state.channelDescription)
-            assertNotNull(state.publicProfile)
+            assertEquals("Typed", editor.state.value.name)
+            assertEquals("Bio", editor.state.value.summary)
+            assertNotNull(editor.state.value.profile)
+            editor.close()
         }
     }
 
-    private suspend fun TestScope.withState(engine: MockEngine, block: suspend (ConnectedScreenState) -> Unit) {
+    @Test fun retryAndWriteKeepEditsMadeAfterSubmission() = runTest {
+        var failed = true
+        val answer = CompletableDeferred<PublicProfile>()
+        val store = PublicProfileStore(backgroundScope, backgroundScope, object : PublicProfileAccess {
+            override suspend fun read(): PublicProfile {
+                if (failed) error("offline")
+                return PublicProfile("Haru", "Bio", null)
+            }
+            override suspend fun save(name: String, summary: String): PublicProfile = answer.await()
+        })
+        store.read(0)
+        assertTrue(store.state.value.failed)
+        failed = false
+        store.dispatch(ProfileEdit.Retry)
+        store.read(store.state.value.attempt)
+        store.dispatch(ProfileEdit.Name("😀".repeat(101)))
+        assertFalse(store.state.value.canSave)
+        store.dispatch(ProfileEdit.Name("😀".repeat(100)))
+        assertTrue(store.state.value.canSave)
+        store.dispatch(ProfileEdit.Save)
+        store.dispatch(ProfileEdit.Summary("more"))
+        answer.complete(PublicProfile("Saved", "Bio", null))
+        runCurrent()
+        assertEquals("Saved", store.state.value.name)
+        assertEquals("more", store.state.value.summary)
+        assertFalse(store.state.value.saved)
+        assertTrue(store.state.value.canSave)
+        store.close()
+    }
+
+    private suspend fun TestScope.withSession(engine: MockEngine, block: suspend (Session) -> Unit) {
         val http = HttpClient(engine)
         val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
         val config = zoo.Config("https://zoo.test", "/api/shapes", "me", false)
@@ -115,12 +145,11 @@ class PublicProfileEditTest {
             override suspend fun headers() = emptyMap<String, String>()
         }
         val session = Session(Repository(config, transport, http, backgroundScope, synchronize = false), backgroundScope, platform.env)
-        val phone = AndroidPhoneHost(activity, session, http) {}
-        val state = ConnectedScreenState(session, platform, phone.controller)
-        try { block(state) }
+        try { block(session) }
         finally {
-            state.close()
-            phone.close()
+            session.close()
+            platform.close()
+            activity.finish()
             http.close()
         }
     }

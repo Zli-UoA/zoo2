@@ -1,0 +1,129 @@
+package zoo.android
+
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.runtime.SideEffect
+import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.mock.*
+import io.ktor.http.*
+import java.util.concurrent.CopyOnWriteArrayList
+import kotlin.test.*
+import kotlinx.coroutines.*
+import org.junit.Rule
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import zoo.Platform
+import zoo.Repository
+import zoo.Session
+import zoo.android.phone.AndroidPhoneHost
+import zoo.android.ui.*
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
+class SettingsBindingTest {
+    @get:Rule val ui = createEmptyComposeRule()
+    private val activity = Robolectric.buildActivity(ComponentActivity::class.java)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val requests = CopyOnWriteArrayList<String>()
+    private val release = CompletableDeferred<Unit>()
+    private val cancelled = CompletableDeferred<Unit>()
+    private val http = HttpClient(MockEngine { request ->
+        if (request.url.encodedPath in setOf("/api/sip/lines", "/api/shapes/call_invites")) return@MockEngine respondError(HttpStatusCode.NotFound)
+        requests.add(request.method.value + " " + request.url.encodedPath)
+        val body = when (request.url.encodedPath) {
+            "/api/activitypub/profile" -> {
+                if (requests.size == 1) try { release.await() } finally { cancelled.complete(Unit) }
+                """{"display_name":"Haru","summary":"Bio"}"""
+            }
+            "/api/users/me/preferences" -> """{"search_engine":"duckduckgo"}"""
+            else -> error("Unexpected request")
+        }
+        respond(body, headers = headersOf(HttpHeaders.ContentType, "application/json"))
+    })
+    private lateinit var platform: AndroidPlatform
+    private lateinit var phone: AndroidPhoneHost
+    private lateinit var session: Session
+    private val navigation = NavigationHistory("/settings")
+    private lateinit var state: ConnectedScreenState
+    private lateinit var binding: SettingsBinding
+
+    private fun open(overlay: String) {
+        val config = zoo.Config("https://settings.test", "/api/shapes", "me", false)
+        platform = testAndroidPlatform(activity.setup().get(), http, config)
+        platform.online(true)
+        val transport = object : Platform by platform {
+            override suspend fun headers() = emptyMap<String, String>()
+        }
+        session = Session(Repository(config, transport, http, scope, synchronize = false), scope, platform.env)
+        phone = AndroidPhoneHost(activity.get(), session, http) {}
+        state = ConnectedScreenState(session, platform, phone.controller, navigation = navigation)
+        state.overlay = overlay
+        activity.get().setContent {
+            val current = rememberSettingsBinding(session, state, platform, navigation.environment(platform.env),
+                "/settings", 0, null, { state.overlay = settingsParent(state.overlay) }, {})!!
+            SideEffect { binding = current }
+        }
+        ui.waitForIdle()
+    }
+
+    private fun dispatch(action: AndroidUiAction) {
+        ui.runOnIdle { binding.dispatch(action, binding.screen) }
+        ui.waitForIdle()
+    }
+
+    @AfterTest fun close() {
+        release.complete(Unit)
+        activity.pause().stop().destroy()
+        state.close()
+        phone.close()
+        session.close()
+        platform.close()
+        scope.cancel()
+        http.close()
+    }
+
+    @Test fun hiddenVisitCancelsReadsAndOldCallbacksCannotSubmitToReopenedProfile() {
+        navigation.visible = false
+        open("public-profile")
+        assertTrue(requests.isEmpty())
+        ui.runOnIdle { navigation.visible = true }
+        ui.waitUntil(5000) { ui.waitForIdle(); requests.size == 1 }
+        val previous = binding
+        ui.runOnIdle { navigation.visible = false }
+        ui.waitUntil(5000) { ui.waitForIdle(); cancelled.isCompleted }
+        ui.runOnIdle { state.overlay = "account" }
+        ui.waitForIdle()
+        ui.runOnIdle { navigation.visible = true }
+        dispatch(AndroidUiAction.OpenSetting("public-profile"))
+        ui.waitUntil(5000) { ui.waitForIdle(); (binding.screen as? AndroidScreen.EditChannel)?.canSubmit == true }
+        ui.runOnIdle {
+            previous.dispatch(AndroidUiAction.ChannelNameChanged("old"), previous.screen)
+            previous.dispatch(AndroidUiAction.SubmitChannel, previous.screen)
+        }
+        ui.waitForIdle()
+        assertEquals("Haru", (binding.screen as AndroidScreen.EditChannel).name)
+        assertEquals(listOf("GET /api/activitypub/profile", "GET /api/activitypub/profile"), requests.toList())
+    }
+
+    @Test fun onlyVisibleSettingsAreAppliedAndAccountPreferencesUseOneRead() {
+        open("display")
+        dispatch(AndroidUiAction.OpenSetting("theme:dark"))
+        assertEquals("system", platform.env.theme)
+        dispatch(AndroidUiAction.OpenSetting("theme"))
+        dispatch(AndroidUiAction.OpenSetting("theme:dark"))
+        assertEquals("dark", platform.env.theme)
+        dispatch(AndroidUiAction.Back)
+        dispatch(AndroidUiAction.Toggle("swipe", false))
+        assertFalse(platform.env.swipeReply)
+        dispatch(AndroidUiAction.OpenSetting("search-engine"))
+        ui.waitUntil(5000) { ui.waitForIdle(); session.searchEngine == "duckduckgo" }
+        dispatch(AndroidUiAction.OpenSetting("engine:baidu"))
+        ui.waitUntil(5000) { ui.waitForIdle(); session.searchEngine == "baidu" }
+        dispatch(AndroidUiAction.Back)
+        dispatch(AndroidUiAction.OpenSetting("search-engine"))
+        assertEquals(listOf("GET /api/users/me/preferences", "PATCH /api/users/me/preferences"), requests.toList())
+    }
+}
