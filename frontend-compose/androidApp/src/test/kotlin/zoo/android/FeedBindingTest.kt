@@ -1,0 +1,170 @@
+package zoo.android
+
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.runtime.SideEffect
+import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.MockEngineConfig
+import io.ktor.client.engine.mock.respond
+import io.ktor.http.encodedPath
+import kotlin.test.*
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
+import org.junit.Rule
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import zoo.*
+import zoo.android.phone.AndroidPhoneHost
+import zoo.android.ui.*
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+class FeedBindingTest {
+    @get:Rule val ui = createEmptyComposeRule()
+
+    @Test fun oldVisitAndRemovedRowsCannotEditOrSendIntoTheNextComposer() = runTest {
+        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        val http = HttpClient(MockEngine { awaitCancellation() })
+        val config = zoo.Config("https://feed.test", "/api/shapes", "me", false)
+        val platform = testAndroidPlatform(controller.get(), http, config)
+        platform.online(false)
+        val session = Session(Repository(config, platform, http, backgroundScope, synchronize = false),
+            backgroundScope, platform.env)
+        val phone = AndroidPhoneHost(controller.get(), session, http) {}
+        val parent = obj("id" to "parent", "content" to "original", "user_id" to "other", "visibility" to "public")
+        val source = obj("id" to "reply", "user_id" to "me", "visibility" to "public", "content" to "mine",
+            "parent_id" to "parent", "parent" to parent)
+        val state = ConnectedScreenState(session, platform, phone.controller, startupHome = SavedHome("home", listOf(source)))
+        session.cacheHomeDetail("post:parent", listOf(obj("post" to parent, "display" to obj("reposted" to true))))
+        lateinit var send: (AndroidUiAction) -> Unit
+        var shown: AndroidScreen? = null
+        try {
+            controller.get().setContent {
+                val feed = rememberFeedBinding(session, state, platform, platform.env, "/home", emptyMap(), TopPage.Home,
+                    null, { FeedOptions() }, HomeStartup({}, null), active = true, covered = false, openZap = {})
+                val screen = checkNotNull(feed.screen)
+                val dispatch = feed.dispatcher { action ->
+                    state.dispatch(action, screen, null, emptyList(), null, null) {}
+                }
+                SideEffect {
+                    send = dispatch
+                    shown = screen
+                }
+            }
+            ui.waitUntil(5000) { (shown as? AndroidScreen.Home)?.posts?.size == 1 }
+            val mine = (shown as AndroidScreen.Home).posts.single()
+            assertTrue(mine.editable, "own post is editable")
+            assertTrue(session.env.visible && state.navigation.visible)
+            val other = assertNotNull(mine.replyTo?.post)
+            assertTrue(other.reposted == true)
+            ui.runOnIdle {
+                send(AndroidUiAction.ActOnEntry(other.copy(editable = true), EntryOperation.Edit))
+                assertNull(state.editing)
+                send(AndroidUiAction.ActOnEntry(mine, EntryOperation.Edit))
+                assertEquals("edit-entry", state.overlay)
+            }
+            ui.waitForIdle()
+            assertIs<AndroidScreen.EditEntry>(shown)
+            val old = send
+            ui.runOnIdle {
+                send(AndroidUiAction.TextChanged("changed"))
+                assertEquals("changed", state.editDraft)
+                state.finishEditing()
+                old(AndroidUiAction.TextChanged("late"))
+            }
+            ui.waitForIdle()
+            assertIs<AndroidScreen.Home>(shown)
+            ui.runOnIdle {
+                state.home.remove("reply")
+                send(AndroidUiAction.ActOnEntry(mine, EntryOperation.Edit))
+                assertNull(state.editing)
+                send(AndroidUiAction.ComposePost)
+            }
+            ui.waitForIdle()
+            assertIs<AndroidScreen.NewPost>(shown)
+            ui.runOnIdle {
+                send(AndroidUiAction.TextChanged("new draft"))
+                old(AndroidUiAction.TextChanged("old editor"))
+                old(AndroidUiAction.UseInputTool(InputTool.Send))
+                assertEquals("new draft", state.postDraft)
+                platform.visible(false)
+                session.update(platform.env)
+                send(AndroidUiAction.TextChanged("hidden"))
+                assertEquals("new draft", state.postDraft)
+            }
+            ui.waitForIdle()
+            ui.runOnIdle {
+                platform.visible(true)
+                session.update(platform.env)
+            }
+            ui.waitForIdle()
+            assertEquals("new draft", assertIs<AndroidScreen.NewPost>(shown).input.text)
+        } finally {
+            controller.pause().stop().destroy()
+            state.close()
+            phone.close()
+            session.close()
+            http.close()
+        }
+    }
+
+    @Test fun hiddenTimelineCancelsItsReadAndRejectsTheOldResponseOnRevisit() = runTest {
+        val started = CompletableDeferred<Unit>()
+        val old = CompletableDeferred<Unit>()
+        var gets = 0
+        val http = HttpClient(MockEngine(MockEngineConfig().apply {
+            dispatcher = StandardTestDispatcher(testScheduler)
+            addHandler { request ->
+                if (request.url.encodedPath != "/api/home") awaitCancellation()
+                if (++gets == 1) {
+                    started.complete(Unit)
+                    withContext(NonCancellable) { old.await() }
+                    respond("""[{"id":"old"}]""")
+                } else respond("""[{"id":"new"}]""")
+            }
+        }))
+        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        val config = zoo.Config("https://timeline.test", "/api/shapes", "me", false)
+        val platform = testAndroidPlatform(controller.get(), http, config)
+        val transport = object : Platform by platform {
+            override suspend fun headers() = emptyMap<String, String>()
+            override suspend fun activityPubDisplayGeneration() = 0L
+        }
+        val session = Session(Repository(config, transport, http, backgroundScope, synchronize = false),
+            backgroundScope, platform.env)
+        val page = HomeTimeline(session, backgroundScope)
+        try {
+            page.refresh()
+            started.await()
+            page.setActive(false)
+            page.refresh()
+            runCurrent()
+            assertEquals(1, gets)
+            assertFalse(page.updating)
+            page.setActive(true)
+            page.refresh()
+            page.awaitUpdate()
+            assertEquals("new", page.posts.single().text("id"))
+            old.complete(Unit)
+            runCurrent()
+            assertEquals(2, gets)
+            assertEquals("new", page.posts.single().text("id"))
+        } finally {
+            old.complete(Unit)
+            page.close()
+            session.close()
+            controller.pause().stop().destroy()
+            http.close()
+        }
+    }
+}

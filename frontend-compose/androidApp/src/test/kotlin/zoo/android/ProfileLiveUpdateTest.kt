@@ -2,6 +2,7 @@ package zoo.android
 
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithText
@@ -91,13 +92,16 @@ class ProfileLiveUpdateTest {
         try {
             state.dispatch(AndroidUiAction.OpenProfile(obj("id" to actor, "display_name" to "投稿者")),
                 AndroidScreen.Home(emptyList()), null, emptyList(), null, null) {}
+            var rendered: AndroidScreen.Profile? = null
             activity.setContent {
-                ProfileEffects(state, platform.env)
-                val screen = profileScreen(session, state, emptyMap(), platform.env, TopPage.Home, null)
+                val feed = rememberFeedBinding(session, state, platform, platform.env, "/home", emptyMap(), TopPage.Home,
+                    null, { FeedOptions() }, HomeStartup({}, null), active = true, covered = false, openZap = {})
+                val screen = checkNotNull(feed.screen) as AndroidScreen.Profile
+                SideEffect { rendered = screen }
                 AndroidScreens(screen, false, true, dispatch = {}, language = "ja") { _, _ -> }
             }
             // アカウントと投稿は順に端末から復元する。片方だけで描画が止まることがある。
-            ui.waitUntil(5000) { state.feedDisplayReady }
+            ui.waitUntil(5000) { rendered?.posts?.singleOrNull()?.id == "saved" }
             ui.onNodeWithText("保存済みの名前").assertIsDisplayed()
             ui.onNodeWithText("保存済みの投稿").assertIsDisplayed()
             assertEquals(0, accounts)
@@ -122,6 +126,7 @@ class ProfileLiveUpdateTest {
             // 投稿一覧の再取得を集約する期間を進める。
             advanceTimeBy(5_000)
             runCurrent()
+            ui.waitUntil(5000) { rendered?.posts?.singleOrNull()?.id == "p" }
             ui.onNodeWithText("届いた投稿").assertIsDisplayed()
             ui.onNodeWithText("更新後の名前").assertIsDisplayed()
             ui.onNodeWithText("新しい自己紹介").assertIsDisplayed()
