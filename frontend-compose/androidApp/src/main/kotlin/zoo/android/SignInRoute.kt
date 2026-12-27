@@ -237,6 +237,12 @@ internal fun SignInRoute(
                 // 保存済みアカウントの判定と読み込み中は、空の一覧を挟まずナビゲーションだけを出す。
                 if (restoring && startupChannels == null && channelId == null) return@StartupNavigation
                 key(startupAccount) {
+                    if (channelId == null && startupChannels != null && index != null) {
+                        val restored = remember(startupChannels, index, language) {
+                            StartupChannelRows(startupChannels.saved, language, index.sections)
+                        }
+                        SideEffect { startupChannels.folders.startupList = restored }
+                    }
                     CachedChannels(
                         startupChannels, index, channelId, send, draft, startupSends,
                         colors = colors, loadImage = loadCachedImage, cachedImage = cachedImage,
