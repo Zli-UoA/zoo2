@@ -26,6 +26,8 @@ import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -278,7 +280,7 @@ internal class VideoPreviewFiles {
 internal val videoPreviewFiles = VideoPreviewFiles()
 
 /** ファイルは閲覧中だけ所有する。VideoView は復帰ごとに作り直す。 */
-internal class PreviewPlayback {
+internal class PreviewPlayback(private val remove: (File) -> Unit = { it.delete() }) {
     private var file: File? = null
     private var player: VideoView? = null
     private var position = 0
@@ -292,7 +294,18 @@ internal class PreviewPlayback {
             if (failure.status in setOf(401, 403, 404, 410)) close()
             throw failure
         }
-        return file?.takeIf { it.isFile } ?: download(url).also { file = it }
+        currentCoroutineContext().ensureActive()
+        val saved = file
+        if (saved != null && withContext(Dispatchers.IO) { saved.isFile }) return saved
+        val downloaded = download(url)
+        try {
+            currentCoroutineContext().ensureActive()
+            file = downloaded
+            return downloaded
+        } catch (cancelled: CancellationException) {
+            remove(downloaded)
+            throw cancelled
+        }
     }
 
     fun prepared(view: VideoView) {
@@ -312,17 +325,18 @@ internal class PreviewPlayback {
     fun close() {
         player?.stopPlayback()
         player = null
-        file?.delete()
+        file?.let(remove)
         file = null
     }
 }
 
 @Composable
 internal fun TimelineVideoPreview(
-    session: Session, media: TimelineMedia, colors: AndroidColors, dismiss: () -> Unit, openOriginal: () -> Unit,
+    session: Session, media: TimelineMedia, colors: AndroidColors, dismiss: () -> Unit,
+    visible: Boolean = session.env.visible, openOriginal: () -> Unit,
 ) {
-    val cacheDir = LocalContext.current.cacheDir
-    val playback = remember(session, media) { PreviewPlayback() }
+    val context = LocalContext.current
+    val playback = remember(session, media) { PreviewPlayback { file -> previewCleanup { file.delete() } } }
     DisposableEffect(playback) { onDispose { playback.close() } }
     var foreground by remember(playback) { mutableStateOf<Any?>(null) }
     LifecycleResumeEffect(playback) {
@@ -333,39 +347,43 @@ internal fun TimelineVideoPreview(
             playback.pause()
         }
     }
-    val visit = foreground ?: return
-    if (!session.env.visible) return
-    var video by remember(visit) { mutableStateOf<File?>(null) }
-    var failed by remember(visit) { mutableStateOf(false) }
-    LaunchedEffect(visit) {
-        try {
-            video = playback.open(resolve = {
-                media.attachmentId?.let { session.attachmentLinks.getAfterResume(it) } ?: requireNotNull(media.url)
-            }) { url -> downloadPreviewFile(url, videoPreviewFiles.directory(cacheDir), ".video", MaxVideoBytes, ::supportedVideoContainer) }
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            failed = true
+    val visit = foreground
+    val store = rememberDocumentPreview(playback, visible && visit != null, revalidate = true, load = {
+        playback.open(resolve = {
+            media.attachmentId?.let { session.attachmentLinks.getAfterResume(it) } ?: requireNotNull(media.url)
+        }) { url ->
+            val directory = withContext(Dispatchers.IO) { videoPreviewFiles.directory(context.cacheDir) }
+            downloadPreviewFile(url, directory, ".video", MaxVideoBytes, ::supportedVideoContainer)
+        }
+    }) { action ->
+        when (action) {
+            PreviewAction.Dismiss -> dismiss()
+            PreviewAction.OpenOriginal -> openOriginal()
+            else -> Unit
         }
     }
+    val frame by store.state.collectChannelState()
+    if (visit == null || !visible || !frame.visible) return
+    val attempt = frame.attempt
+    fun dispatch(action: PreviewAction) = store.dispatch(PreviewIntent(attempt, action))
     ZooDialog(
         colors,
-        onDismissRequest = dismiss,
+        onDismissRequest = { dispatch(PreviewAction.Dismiss) },
         title = { Text(media.name, color = colors.foreground) },
         text = {
             Box(Modifier.fillMaxWidth().heightIn(min = 80.dp, max = 340.dp), contentAlignment = Alignment.Center) {
-                val file = video
+                val file = frame.content
                 when {
-                    failed -> Text(session.t("android.media.previewFailed"), color = colors.foreground)
+                    frame.failed -> Text(session.t("android.media.previewFailed"), color = colors.foreground)
                     file != null -> AndroidView(
                         factory = { ctx ->
                             VideoView(ctx).apply {
                                 val controls = MediaController(ctx)
                                 controls.setAnchorView(this)
                                 setMediaController(controls)
-                                setOnErrorListener { _, _, _ -> failed = true; true }
+                                setOnErrorListener { _, _, _ -> dispatch(PreviewAction.RenderFailed); true }
                                 setOnPreparedListener {
-                                    if (foreground === visit && session.env.visible) playback.prepared(this)
+                                    if (foreground === visit && store.state.value.attempt == attempt && session.env.visible) playback.prepared(this)
                                 }
                                 setVideoPath(file.absolutePath)
                             }
@@ -373,6 +391,7 @@ internal fun TimelineVideoPreview(
                         modifier = Modifier.fillMaxWidth().height(220.dp),
                         onRelease = {
                             it.setOnPreparedListener(null)
+                            it.setOnErrorListener(null)
                             it.stopPlayback()
                         },
                     )
@@ -380,8 +399,8 @@ internal fun TimelineVideoPreview(
                 }
             }
         },
-        confirmButton = { DialogAction(session.t("common.close"), UiIcon.Close, click = dismiss) },
-        dismissButton = { DialogAction(session.t("attachments.openOriginal"), UiIcon.External, click = openOriginal) },
+        confirmButton = { DialogAction(session.t("common.close"), UiIcon.Close) { dispatch(PreviewAction.Dismiss) } },
+        dismissButton = { DialogAction(session.t("attachments.openOriginal"), UiIcon.External) { dispatch(PreviewAction.OpenOriginal) } },
     )
 }
 
