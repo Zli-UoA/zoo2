@@ -51,6 +51,11 @@ internal class DisplayWindow private constructor(
                 ("ciphertext" to JsonPrimitive(safe.toString())))
         }
 
+        fun focusPosition(key: String, channel: String, parent: String, target: String, position: ConversationViewport) =
+            DisplayWindow(key, "focus_position", obj("focus_parent" to parent).toString(),
+                targets = setOf(channel), members = listOfNotNull(target, position.messageId).distinct(),
+                anchor = position.messageId, pixels = position.offset, followTail = position.followTail)
+
         fun messages(
             key: String, channel: String, raw: String, restricted: Boolean, visible: Boolean,
             scope: String = "main", parent: String? = null,
@@ -400,6 +405,11 @@ internal class DisplayCache(context: Context, private val account: ShareAccount)
         }
     }
 
+    private fun replyKey(channel: String, root: String) = conversationKey(channel, ConversationSlot.Replies(root))
+
+    fun replyHistoryGeneration(channel: String, root: String): Long =
+        runCatching { db.transaction { replyHistoryGeneration(replyKey(channel, root)) } }.getOrNull() ?: 0
+
     private fun DisplayDatabase.Tx.conversationWindow(
         channel: String, slot: ConversationSlot, key: String, raw: String, visible: Boolean,
         position: ConversationViewport? = viewport(key),
@@ -455,30 +465,49 @@ internal class DisplayCache(context: Context, private val account: ShareAccount)
     }.getOrNull()
 
     private fun DisplayDatabase.Tx.readConversationWindow(
-        channel: String, slot: ConversationSlot, key: String,
+        channel: String, slot: ConversationSlot, key: String, stored: String? = read(key),
     ): SavedConversation? {
-        val raw = read(key) ?: return null
+        val raw = stored ?: return null
+        if (slot is ConversationSlot.Focus && raw.startsWith("{\"focus_parent\":")) return null
+        val parent = when (slot) {
+            is ConversationSlot.Resume -> slot.root
+            is ConversationSlot.Focus -> (decodeDisplayHistory(raw)?.scope as? PageScope.Replies)?.rootId
+            else -> null
+        }
+        if (parent != null && (windowVersion(key) ?: 0) < replyHistoryGeneration(replyKey(channel, parent))) {
+            delete(key)
+            return null
+        }
         val checked = conversationWindow(channel, slot, key, raw, key in viewing)
         if (checked == null || blockedTargets(checked.targets).isNotEmpty()) {
             delete(key)
             return null
         }
-        if (checked.json != raw) put(checked)
+        if (checked.json != raw) put(checked, retainedVersion = windowVersion(key))
         return SavedConversation(checked.json, viewport(key), slot, generation(channel))
     }
 
     fun readFocusedConversation(channel: String, focus: ConversationSlot.Focus): SavedConversation? = runCatching {
         db.transaction {
             if (blocked(channel)) return@transaction null
-            readConversationWindow(channel, focus, conversationKey(channel, focus))?.let { return@transaction it }
+            val focusKey = conversationKey(channel, focus)
+            val stored = read(focusKey)
+            val focused = readConversationWindow(channel, focus, focusKey, stored)
             val prefix = conversationKey(channel, ConversationSlot.Replies(""))
-            val key = replyWindowContaining(focus.target, prefix) ?: return@transaction null
+            val key = replyWindowContaining(focus.target, prefix) ?: return@transaction focused
+            // Earlier releases also stored inferred bodies as Focus. Prefer newer verified Replies when available.
+            if (focused != null && (windowVersion(focusKey) ?: 0) >= (windowVersion(key) ?: 0)) return@transaction focused
             val slot = ConversationSlot.Replies(key.removePrefix(prefix))
-            if (slot.root.isEmpty() || slot.root == focus.target) return@transaction null
-            val saved = readConversationWindow(channel, slot, key) ?: return@transaction null
-            val raw = focusFromCachedReplies(saved.raw, slot.root, focus.target) ?: return@transaction null
-            val position = saved.viewport?.takeIf { it.messageId == focus.target }
-            saved.copy(raw = raw, viewport = position)
+            if (slot.root.isEmpty() || slot.root == focus.target) return@transaction focused
+            val saved = readConversationWindow(channel, slot, key) ?: return@transaction focused
+            val raw = focusFromCachedReplies(saved.raw, slot.root, focus.target) ?: return@transaction focused
+            val separatePosition = stored?.startsWith("{\"focus_parent\":") == true &&
+                zoo.json.parseToJsonElement(stored).jsonObject.text("focus_parent") == slot.root &&
+                (windowVersion(focusKey) ?: 0) >= replyHistoryGeneration(key)
+            val position = (if (separatePosition) viewport(focusKey) else focused?.viewport)?.takeIf { candidate ->
+                candidate.followTail || decodeDisplayHistory(raw)?.rows?.any { it.text("id") == candidate.messageId } == true
+            }
+            saved.copy(raw = raw, viewport = position ?: saved.viewport?.takeIf { it.messageId == focus.target })
         }
     }.getOrNull()
 
@@ -493,11 +522,26 @@ internal class DisplayCache(context: Context, private val account: ShareAccount)
                 saveViewport(key, position)
                 return@transaction
             }
-            val base = readConversationWindow(channel, replies, conversationKey(channel, replies)) ?: return@transaction
-            val raw = focusFromCachedReplies(base.raw, replies.root, focus.target) ?: return@transaction
-            val window = conversationWindow(channel, focus, key, raw, key in viewing, position)
-                ?: return@transaction
-            if (blockedTargets(window.targets).isEmpty()) put(window)
+            val base = replyKey(channel, replies.root)
+            if (!containsMessage(base, focus.target)) return@transaction
+            if (!position.followTail && position.messageId?.let { containsMessage(base, it) } != true) return@transaction
+            put(DisplayWindow.focusPosition(key, channel, replies.root, focus.target, position))
+        }
+    }
+
+    fun confirmEmptyReplies(channel: String, root: String, raw: String?, expected: Long, isCurrent: () -> Boolean) {
+        runCatching {
+            db.transaction(isCurrent) {
+                if (!isCurrent() || blocked(channel) || generation(channel) != expected) return@transaction
+                val key = replyKey(channel, root)
+                clearReplyHistory(key)
+                delete(conversationKey(channel, ConversationSlot.Resume(root)))
+                val window = raw?.let {
+                    conversationWindow(channel, ConversationSlot.Replies(root), key, it, key in viewing)
+                }
+                if (window == null || window.members != listOf(root) || blockedTargets(window.targets).isNotEmpty()) delete(key)
+                else put(window)
+            }
         }
     }
 
@@ -523,11 +567,15 @@ internal class DisplayCache(context: Context, private val account: ShareAccount)
         channel: String, slot: ConversationSlot, expected: Long, raw: String?,
         position: ConversationViewport?, live: Boolean = false, isCurrent: () -> Boolean = { true },
         defaultAnchor: String? = null, fallbackToResume: Boolean = false,
+        historyGeneration: Long? = null, historyParent: String? = null,
     ): Boolean {
         val key = conversationKey(channel, slot)
         return runCatching {
             db.transaction(isCurrent) {
                 if (!isCurrent() || blocked(channel) || generation(channel) != expected) return@transaction false
+                if (historyParent != null && historyGeneration != replyHistoryGeneration(replyKey(channel, historyParent))) {
+                    return@transaction false
+                }
                 val resume = when (slot) {
                     ConversationSlot.Main -> ConversationSlot.Resume(null)
                     is ConversationSlot.Replies -> ConversationSlot.Resume(slot.root)

@@ -203,6 +203,7 @@ data class MessageHistoryWindow internal constructor(
     internal val snapshots: Map<String, SnapshotMetadata> = emptyMap(),
     private val restoredTarget: String? = null,
     val threadRoot: Row? = null,
+    val replyHistoryGeneration: Long = 0,
 ) : UnreadWindowResult {
     val rows: List<Row> = records.values.toList()
     val isUnread: Boolean get() = readerId != null
@@ -477,8 +478,9 @@ private fun encodeReplyWindow(
 ): String? {
     val root = rows.firstOrNull { it.text("id") == rootId && it.text("parent_id").isEmpty() } ?: return null
     if (root.present("deleted_at")) return null
+    val complete = page.loaded && page.oldest == null && !page.hasOlder
     val ordered = rows.filter { it.text("parent_id") == rootId && !it.present("deleted_at") &&
-        pageCovers(page.oldest, it.text("created_at"), it.text("id")) }.sortedWith(::compareNewestFirst)
+        (complete || pageCovers(page.oldest, it.text("created_at"), it.text("id"))) }.sortedWith(::compareNewestFirst)
     // Replies open at their root. Keep the older edge when there is no viewport yet.
     val anchor = ordered.indexOfFirst { it.text("id") == viewportId }
     val start = if (followTail) 0 else if (anchor < 0) (ordered.size - limit).coerceAtLeast(0)
@@ -616,6 +618,11 @@ class SyncedTable(
     private var streamReady = CompletableDeferred<ShapeStream>()
     private var acceptNow: () -> Unit = {}
     private var saveMainCache: () -> Unit = {}
+    private val liveRepliesAfterEmpty = MutableStateFlow(emptyMap<String, Set<String>>())
+
+    private fun acceptedReplyRows(rows: List<Row>, root: String, liveIds: Set<String>?): List<Row> =
+        liveIds?.let { ids -> rows.filter { it.text("id") == root || it.text("id") in ids } } ?: rows
+
     private var saveRepliesCache: (Set<String>) -> Unit = {}
 
     private var stream: ShapeStream? = null
@@ -676,13 +683,15 @@ class SyncedTable(
         val caller = currentCoroutineContext()
         val id = position.messageId ?: return
         val parent = (scope as? PageScope.Replies)?.rootId
+        val channel = params.getValue("channel_id")
+        val historyGeneration = parent?.let { platform.replyHistoryGeneration(channel, it) } ?: 0
         val raw = withContext(Dispatchers.Default) {
             val rows = serverRows.value
             if (parent == null) {
                 if (mainViewportOutsideLatest(rows, position)) encodeDisplayMain(rows, page, position) else null
-            } else encodeDisplayReplies(rows, parent, page, id)
+            } else encodeDisplayReplies(acceptedReplyRows(rows, parent, liveRepliesAfterEmpty.value[parent]), parent, page, id)
         } ?: return
-        platform.saveResumeDisplay(params.getValue("channel_id"), parent, raw, position, access) {
+        platform.saveResumeDisplay(channel, parent, raw, position, access, historyGeneration) {
             caller.isActive && displayCacheGeneration(epoch) == access && pages.value[scope] == page
         }
     }
@@ -762,6 +771,8 @@ class SyncedTable(
         if (requested.value.none { it.scope == scope }) requested.update { it + Requested(scope, null) }
         pages.update { it + (scope to current.copy(loading = true)) }
         val epoch = refetchEpoch
+        val firstReplies = (scope as? PageScope.Replies)?.rootId?.takeUnless { current.loaded }
+        if (firstReplies != null) liveRepliesAfterEmpty.update { it + (firstReplies to emptySet()) }
         try {
             val idleTimeout = INITIAL_MESSAGE_PAGE_IDLE_TIMEOUT_MILLIS.takeIf { scope == PageScope.Main && !current.loaded }
             val snapshot = fetchSubset(pageSubset(scope, current.oldest), idleTimeout)
@@ -769,6 +780,20 @@ class SyncedTable(
             if (epoch != refetchEpoch) return false
             val values = snapshot.data.mapNotNull { it.jsonObject["value"] as? JsonObject }
             val oldest = values.lastOrNull()?.let { it.text("created_at") to it.text("id") } ?: current.oldest
+            if (firstReplies != null && snapshot.data.isEmpty()) {
+                val access = displayCacheGeneration(epoch)
+                if (access != null) {
+                    val channel = params.getValue("channel_id")
+                    val root = serverRows.value.firstOrNull { it.text("id") == firstReplies }
+                    val raw = root?.let { encodeAcceptedReplies(listOf(it), firstReplies, PageState(loaded = true)) }
+                    platform.confirmEmptyReplies(channel, firstReplies, raw, access) {
+                        displayCacheGeneration(epoch) == access
+                    }
+                }
+                if (epoch != refetchEpoch) return false
+            } else if (firstReplies != null) {
+                liveRepliesAfterEmpty.update { it - firstReplies }
+            }
             pages.update {
                 it + (scope to PageState(
                     loaded = true,
@@ -946,6 +971,8 @@ class SyncedTable(
         val visit = reader.visit.value
         historyPage.lock()
         try {
+            val parent = (scope as? PageScope.Replies)?.rootId
+            val displayGeneration = parent?.let { platform.replyHistoryGeneration(params.getValue("channel_id"), it) } ?: 0L
             val (older, newer) = fetchHistory(listOf(
                 pageSubset(scope, anchor, newer = false, limit = MESSAGE_PAGE_SIZE / 2),
                 pageSubset(scope, anchor, newer = true, limit = MESSAGE_PAGE_SIZE / 2, includeAnchor = true),
@@ -962,6 +989,7 @@ class SyncedTable(
                 cursor, scope, anchor, readerId, older.next, newer.next, records,
                 unreadKeys, older.snapshots + newer.snapshots,
                 restoredTarget = focusedId ?: boundary?.second?.takeIf { alternateAnchor },
+                replyHistoryGeneration = displayGeneration,
             )
             val required = if (alternateAnchor || focusedId != null) anchor.second else window.targetId
             if ((readerId == null || alternateAnchor) && window.rows.none { it.text("id") == anchor.second }) {
@@ -1007,6 +1035,7 @@ class SyncedTable(
     }
 
     private fun startSync(readCache: Boolean): Job {
+        liveRepliesAfterEmpty.value = emptyMap()
         readers.value.forEach { it.clear() }
         initialSyncCompleted.value = false
         connectionSnapshot.value = null
@@ -1167,6 +1196,7 @@ class SyncedTable(
                     val currentEpoch = refetchEpoch
                     val access = displayCacheGeneration(currentEpoch) ?: continue
                     val confirmed = pages.value
+                    val liveReplies = liveRepliesAfterEmpty.value
                     val byRoot = withContext(Dispatchers.Default) {
                         materialized.currentRows.asSequence().mapNotNull { row ->
                             val root = row.text("parent_id").ifEmpty { row.text("id") }
@@ -1176,7 +1206,9 @@ class SyncedTable(
                     for ((root, rows) in byRoot) {
                         val scope = PageScope.Replies(root)
                         val page = confirmed[scope]?.takeIf { it.loaded } ?: continue
-                        val raw = withContext(Dispatchers.Default) { encodeAcceptedReplies(rows, root, page) } ?: continue
+                        val raw = withContext(Dispatchers.Default) {
+                            encodeAcceptedReplies(acceptedReplyRows(rows, root, liveReplies[root]), root, page)
+                        } ?: continue
                         platform.saveReplyDisplay(params.getValue("channel_id"), root, raw, access) {
                             displayCacheGeneration(currentEpoch) == access && pages.value[scope] == page
                         }
@@ -1224,6 +1256,7 @@ class SyncedTable(
                                 // `refetching` にも触れない。まだ取っていない範囲は、次の取り直しへ引き継ぐ。
                                 refetchJob?.cancel()
                                 refetchJob = null
+                                liveRepliesAfterEmpty.value = emptyMap()
                                 refetchTargets = (refetchTargets + requested.value).distinctBy { it.scope to it.aroundId }
                                 requested.value = emptyList()
                                 pages.value = emptyMap()
@@ -1249,6 +1282,22 @@ class SyncedTable(
                                 (it.jsonObject["value"] as? JsonObject)?.let(::observeMessage)
                             }
                             if (changed) {
+                                // Subset snapshots also publish inserts. Only stream inserts extend an empty first page.
+                                if (liveRepliesAfterEmpty.value.isNotEmpty() && batch.none { control(it) == "subset-end" }) {
+                                    val inserted = batch.mapNotNull { entry ->
+                                        val message = entry.jsonObject
+                                        val row = message["value"] as? JsonObject
+                                        row?.takeIf { message["headers"]?.jsonObject?.text("operation") == "insert" }
+                                    }
+                                    for (row in inserted) {
+                                        val parent = row.text("parent_id")
+                                        val id = row.text("id")
+                                        if (parent.isNotEmpty() && id.isNotEmpty()) liveRepliesAfterEmpty.update { tracked ->
+                                            val ids = tracked[parent] ?: return@update tracked
+                                            tracked + (parent to (ids + id).toList().takeLast(MESSAGE_PAGE_SIZE * 2).toSet())
+                                        }
+                                    }
+                                }
                                 if (persist) {
                                     val deletes = batch.mapNotNull { entry ->
                                         val change = entry.jsonObject

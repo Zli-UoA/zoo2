@@ -203,6 +203,16 @@ internal class DisplayDatabase private constructor(
 
         fun displayVersion(): Long = meta("committed_version")!!.toLong()
 
+        fun replyHistoryGeneration(repliesKey: String): Long =
+            meta("reply-history:$repliesKey")?.toLong() ?: 0
+
+        fun clearReplyHistory(repliesKey: String) {
+            set("reply-history:$repliesKey", version.toString())
+        }
+
+        fun containsMessage(key: String, id: String): Boolean =
+            scalar("SELECT 1 FROM window_members WHERE entity_id=? AND window_id=?", id, key) != null
+
         fun windowVersion(key: String): Long? =
             scalar("SELECT committed_version FROM windows WHERE id=?", key)?.toLong()
 
@@ -264,7 +274,7 @@ internal class DisplayDatabase private constructor(
         // Null means no write, false means the missing anchor was cleared.
         fun saveViewport(id: String, position: ConversationViewport, clearMissing: Boolean = false): Boolean? {
             val found = position.followTail || position.messageId?.let {
-                scalar("SELECT 1 FROM window_members WHERE entity_id=? AND window_id=?", it, id) != null
+                containsMessage(id, it)
             } == true
             if (!found && !clearMissing) return null
             val updated = update("UPDATE windows SET anchor_id=?, anchor_px=?, follow_tail=? WHERE id=?",

@@ -348,7 +348,12 @@ class DisplayDatabaseTest {
         val focusPosition = position.copy(offset = 38)
         assertNotNull(screen.onViewport).invoke(focusPosition)
         coroutineContext.job.children.toList().joinAll()
-        assertEquals(focusPosition, reopened.readConversation("c", ConversationSlot.Focus("r69"))?.viewport)
+        assertNull(reopened.readConversation("c", ConversationSlot.Focus("r69")))
+        val updated = firstPage.replace("Reply 69", "Edited reply")
+        assertTrue(reopened.saveAcceptedReplies("c", "root", updated, epoch) { true })
+        val focused = assertNotNull(reopened.readFocusedConversation("c", ConversationSlot.Focus("r69")))
+        assertEquals(focusPosition, focused.viewport)
+        assertEquals("Edited reply", decodeDisplayHistory(focused.raw)?.rows?.single { it.text("id") == "r69" }?.text("content"))
         assertEquals(position, reopened.readConversation("c", ConversationSlot.Replies("root"))?.viewport)
         assertNull(reopened.readFocusedConversation("other", ConversationSlot.Focus("r69")))
         assertNull(DisplayCache(context, user.copy(userId = "other"))
@@ -365,6 +370,70 @@ class DisplayDatabaseTest {
         reopened.revoke(setOf("c"))
         assertFalse(reopened.saveAcceptedReplies("c", "root", bothPages, epoch) { true })
         assertNull(reopened.readFocusedConversation("c", ConversationSlot.Focus("r20")))
+    }
+
+    @Test fun confirmedEmptyRepliesRetireOnlyOlderHistoryFromTheSameParent() {
+        val trace = mutableListOf<String>()
+        DisplayDatabase.open(context, user) { sql, args -> trace += traceSql(sql, args) }
+        val cache = DisplayCache(context, user)
+        cache.write(rooms, """[{"id":"c","channel_name":"general","is_dm":false,"encrypted":false},{"id":"other","channel_name":"other","is_dm":false,"encrypted":false}]""")
+        fun resumeRaw(channel: String, count: Int = 1): String {
+            val root = obj("channel_id" to channel, "id" to "root")
+            val replies = (1..count).map { i ->
+                obj("channel_id" to channel, "id" to if (i == 1) "r" else "r$i",
+                    "parent_id" to "root", "created_at" to i.toString().padStart(3, '0'))
+            }
+            return assertNotNull(zoo.encodeAcceptedReplies(listOf(root) + replies,
+                "root", PageState(loaded = true, oldest = "001" to "r")))
+        }
+        val legacyFocus = """{"rows":[{"channel_id":"c","id":"r","parent_id":"root","created_at":"01"}],"history":{"anchor":["01","r"],"target":"r","parent":"root","keys":["r"],"unread":[]}}"""
+        val base = ConversationSlot.Replies("root")
+        val resume = ConversationSlot.Resume("root")
+        val focus = ConversationSlot.Focus("r")
+        val position = ConversationViewport("r", 8, false)
+        val epoch = cache.db.transaction { generation("c") }!!
+        val historyEpoch = cache.replyHistoryGeneration("c", "root")
+        assertTrue(cache.saveAcceptedReplies("c", "root", resumeRaw("c", 100), epoch) { true })
+        assertTrue(cache.writeConversation("c", resume, epoch, resumeRaw("c", 50), position))
+        assertTrue(cache.writeConversation("other", resume, 0, resumeRaw("other"), position))
+        val otherParent = ConversationSlot.Resume("second")
+        val otherParentRaw = resumeRaw("c").replace("root", "second")
+        assertTrue(cache.writeConversation("c", otherParent, epoch, otherParentRaw, position))
+        assertTrue(cache.writeConversation("c", focus, epoch, legacyFocus, position))
+        val lateFocus = ConversationSlot.Focus("late")
+        val lateRaw = legacyFocus.replace("\"r\"", "\"late\"")
+        assertTrue(cache.writeConversation("c", lateFocus, epoch, lateRaw, position.copy(messageId = "late")))
+        val empty = """{"rows":[{"channel_id":"c","id":"root"}],"has_older":false}"""
+        val beforeRollback = trace.size
+        var isCurrent = true
+        cache.confirmEmptyReplies("c", "root", empty, epoch) { isCurrent.also { isCurrent = false } }
+        assertNotNull(cache.readConversation("c", focus))
+        assertEquals(resume, cache.readBaseConversation("c", base)?.slot)
+        trace.subList(beforeRollback, trace.size).clear()
+
+        trace += "-- empty"
+        cache.confirmEmptyReplies("c", "root", empty, epoch) { true }
+        trace += "-- emptied"
+        cache.db.close(erase = false)
+        DisplayDatabase.open(context, user) { sql, args -> trace += traceSql(sql, args) }
+        val reopened = DisplayCache(context, user)
+        assertEquals(base, reopened.readBaseConversation("c", base)?.slot)
+        trace += "-- stale"
+        assertNull(reopened.readFocusedConversation("c", focus))
+        trace += "-- end"
+        java.io.File("build/display-reply-empty.sql").writeText(trace.joinToString("\n"))
+        assertEquals(resume, reopened.readBaseConversation("other", base)?.slot)
+        assertNotNull(reopened.readConversation("c", otherParent))
+        for ((slot, raw) in listOf(focus to legacyFocus, resume to resumeRaw("c"))) {
+            assertFalse(reopened.writeConversation("c", slot, epoch, raw, position,
+                historyGeneration = historyEpoch, historyParent = "root"))
+        }
+        assertTrue(reopened.saveAcceptedReplies("c", "root", resumeRaw("c"), epoch) { true })
+        assertNull(reopened.readFocusedConversation("c", lateFocus))
+        assertNotNull(reopened.readFocusedConversation("c", focus))
+        assertTrue(reopened.writeConversation("c", focus, epoch, legacyFocus, position,
+            historyGeneration = reopened.replyHistoryGeneration("c", "root"), historyParent = "root"))
+        assertEquals(focus, reopened.readFocusedConversation("c", focus)?.slot)
     }
 
     @Test fun authoritativeMainReplacesRowsEvenWhenTheSavedAnchorIsGone() {
@@ -489,6 +558,17 @@ class DisplayDatabaseTest {
             var current = true
             platform.saveHistoryDisplay("c", resumeHistory, null, true, position, epoch) { current.also { current = false } }
             assertNull(cache.readConversation("c", resume))
+
+            val parent = obj("channel_id" to "c", "id" to "root", "created_at" to "00")
+            val children = rows.map { kotlinx.serialization.json.JsonObject(it + ("parent_id" to kotlinx.serialization.json.JsonPrimitive("root"))) }
+            val threadHistory = assertNotNull(decodeDisplayHistory("""{
+                "rows":[${children.joinToString(",")}],
+                "history":{"keys":[${children.joinToString(",") { "\"${it.text("id")}\"" }}],
+                "anchor":["m00","m00"],"target":"m00","parent":"root","unread":[]}
+            }"""))
+            val rootPosition = ConversationViewport("root", 13, false)
+            platform.saveHistoryDisplay("c", threadHistory, parent, true, rootPosition, epoch) { true }
+            assertEquals(rootPosition, cache.readConversation("c", ConversationSlot.Resume("root"))?.viewport)
         } finally {
             http.close()
         }

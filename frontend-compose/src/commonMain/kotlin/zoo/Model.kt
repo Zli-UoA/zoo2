@@ -123,8 +123,13 @@ interface Platform {
         writeCache(key, value)
         return true
     }
+    suspend fun replyHistoryGeneration(channel: String, root: String): Long = 0
+    suspend fun confirmEmptyReplies(
+        channel: String, root: String, raw: String?, generation: Long, isCurrent: () -> Boolean,
+    ) {}
     suspend fun saveResumeDisplay(
         channel: String, parent: String?, raw: String, position: ConversationViewport, generation: Long,
+        historyGeneration: Long,
         isCurrent: () -> Boolean,
     ) {}
     suspend fun saveReplyDisplay(

@@ -618,12 +618,22 @@ internal class AndroidPlatform(
         cache.saveInferredFocusViewport(channel, focus, replies, generation, position)
     }
 
+    override suspend fun replyHistoryGeneration(channel: String, root: String) =
+        withContext(Dispatchers.IO) { cache.replyHistoryGeneration(channel, root) }
+
+    override suspend fun confirmEmptyReplies(
+        channel: String, root: String, raw: String?, generation: Long, isCurrent: () -> Boolean,
+    ) = withContext(Dispatchers.IO) {
+        cache.confirmEmptyReplies(channel, root, raw, generation, isCurrent)
+    }
+
     override suspend fun saveResumeDisplay(
         channel: String, parent: String?, raw: String, position: ConversationViewport, generation: Long,
-        isCurrent: () -> Boolean,
+        historyGeneration: Long, isCurrent: () -> Boolean,
     ) {
         withContext(Dispatchers.IO) {
-            cache.writeConversation(channel, ConversationSlot.Resume(parent), generation, raw, position, isCurrent = isCurrent)
+            cache.writeConversation(channel, ConversationSlot.Resume(parent), generation, raw, position, isCurrent = isCurrent,
+                historyGeneration = historyGeneration, historyParent = parent)
         }
     }
 
@@ -646,7 +656,9 @@ internal class AndroidPlatform(
             resume -> ConversationSlot.Resume(parent)
             else -> ConversationSlot.Focus(target)
         }
-        val anchor = viewport?.takeIf { position -> window.rows.any { it.text("id") == position.messageId } }
+        val anchor = viewport?.takeIf { position ->
+            (root != null && root.text("id") == position.messageId) || window.rows.any { it.text("id") == position.messageId }
+        }
         val position = anchor ?: ConversationViewport(target, 0, false)
         val raw = withContext(Dispatchers.Default) {
             when {
@@ -659,7 +671,7 @@ internal class AndroidPlatform(
         } ?: return
         withContext(Dispatchers.IO) {
             cache.writeConversation(channel, slot, generation, raw, anchor, isCurrent = isCurrent,
-                defaultAnchor = target.takeIf { resume })
+                defaultAnchor = target.takeIf { resume }, historyGeneration = window.replyHistoryGeneration, historyParent = parent)
         }
     }
 
