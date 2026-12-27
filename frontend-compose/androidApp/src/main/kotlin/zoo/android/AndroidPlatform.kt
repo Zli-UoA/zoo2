@@ -257,6 +257,13 @@ internal class AndroidPlatform(
     private val files = java.util.concurrent.ConcurrentHashMap<String, Uri>()
     private val cacheDirectory = accountCacheDirectory(context, base, userId)
     private val cache = DisplayCache(context, ShareAccount(base, userId))
+    private val displayReadScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val conversationReads = SharedReadRequests<ConversationReadKey, SavedConversation?>(displayReadScope)
+    private val displayReadRevisions = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val conversationWindowReaders = mutableMapOf<Pair<String, ConversationSlot>, Int>()
+    private val conversationWindowLock = Mutex()
+    private data class ConversationReadKey(val channel: String, val slot: ConversationSlot, val revision: Long)
+
     private val previewRoot = java.io.File(context.cacheDir, "preview-files")
     private val previewDirectory = java.io.File(previewRoot, cacheDirectory.name)
     private val previewLock = Mutex()
@@ -601,12 +608,15 @@ internal class AndroidPlatform(
         runCatching { cache.db.transaction { generation(id) } }.getOrNull() ?: -1L
     }
 
-    suspend fun readConversation(channel: String, slot: ConversationSlot) = withContext(Dispatchers.IO) {
-        when (slot) {
-            ConversationSlot.Main, is ConversationSlot.Replies -> cache.readBaseConversation(channel, slot)
-            is ConversationSlot.Focus -> cache.readFocusedConversation(channel, slot)
-            else -> cache.readConversation(channel, slot)
-        }
+    suspend fun readConversation(channel: String, slot: ConversationSlot): SavedConversation? {
+        val revision = displayReadRevisions[channel] ?: 0L
+        return conversationReads.read(ConversationReadKey(channel, slot, revision)) {
+            when (slot) {
+                ConversationSlot.Main, is ConversationSlot.Replies -> cache.readBaseConversation(channel, slot)
+                is ConversationSlot.Focus -> cache.readFocusedConversation(channel, slot)
+                else -> cache.readConversation(channel, slot)
+            }
+        }?.takeIf { (displayReadRevisions[channel] ?: 0L) == revision }
     }
 
     suspend fun writeConversation(
@@ -686,13 +696,50 @@ internal class AndroidPlatform(
     suspend fun discardConversation(channel: String, slot: ConversationSlot, epoch: Long) =
         withContext(Dispatchers.IO) { cache.discardConversation(channel, slot, epoch) }
 
-    suspend fun showConversation(channel: String, slot: ConversationSlot, visible: Boolean) =
+    /** Pins only the selected display window for the lifetime of its reader. */
+    internal suspend fun observeConversationWindow(
+        channel: String, slot: ConversationSlot, protect: Boolean, restore: suspend () -> Unit,
+    ) {
+        if (!protect) {
+            restore()
+            return
+        }
+        val key = channel to slot
+        withContext(NonCancellable) {
+            conversationWindowLock.withLock {
+                val readers = conversationWindowReaders[key] ?: 0
+                if (readers == 0) showConversation(channel, slot, true)
+                conversationWindowReaders[key] = readers + 1
+            }
+        }
+        try {
+            restore()
+            awaitCancellation()
+        } finally {
+            withContext(NonCancellable) {
+                conversationWindowLock.withLock {
+                    val readers = conversationWindowReaders.getValue(key)
+                    if (readers == 1) {
+                        conversationWindowReaders.remove(key)
+                        showConversation(channel, slot, false)
+                    } else conversationWindowReaders[key] = readers - 1
+                }
+            }
+        }
+    }
+
+    private suspend fun showConversation(channel: String, slot: ConversationSlot, visible: Boolean) =
         withContext(Dispatchers.IO) { cache.showConversation(channel, slot, visible) }
 
     override suspend fun saveChannel(key: String, value: String, generation: Long, deleted: Set<String>) =
         withContext(Dispatchers.IO) { cache.write(key, value, generation, deleted) }
 
-    override suspend fun revokeChannels(ids: Set<String>) = withContext(Dispatchers.IO) { cache.revoke(ids) }
+    override suspend fun revokeChannels(ids: Set<String>) {
+        withContext(Dispatchers.IO) {
+            cache.revoke(ids)
+            ids.forEach { id -> displayReadRevisions.merge(id, 1L, Long::plus) }
+        }
+    }
 
     override suspend fun showChannel(id: String, visible: Boolean) = withContext(Dispatchers.IO) {
         cache.show(id, visible)
@@ -701,6 +748,7 @@ internal class AndroidPlatform(
     override suspend fun removeCache(key: String) = withContext(Dispatchers.IO) { cache.delete(key) }
 
     fun close() {
+        displayReadScope.cancel()
         images.close()
     }
 

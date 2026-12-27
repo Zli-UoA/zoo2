@@ -5,7 +5,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -17,7 +16,7 @@ internal data class ConversationRestore(
     val saved: SavedConversation?, val rows: List<Row> = emptyList(), val history: MessageHistoryWindow? = null,
 )
 
-private suspend fun AndroidPlatform.restoreConversation(channel: String, slot: ConversationSlot): ConversationRestore {
+internal suspend fun AndroidPlatform.restoreConversation(channel: String, slot: ConversationSlot): ConversationRestore {
     val saved = readConversation(channel, slot) ?: return ConversationRestore(null)
     return withContext(Dispatchers.Default) {
         if (slot is ConversationSlot.Focus || slot is ConversationSlot.Unread) {
@@ -39,16 +38,8 @@ internal fun conversationRestore(
         if (!visible || channel == null || table == null || slot == null) {
             return@LaunchedEffect
         }
-        if (slot is ConversationSlot.Unread && !protect) {
+        platform.observeConversationWindow(channel, slot, protect || slot !is ConversationSlot.Unread) {
             if (result == null) result = platform.restoreConversation(channel, slot)
-            return@LaunchedEffect
-        }
-        withContext(NonCancellable) { platform.showConversation(channel, slot, true) }
-        try {
-            if (result == null) result = platform.restoreConversation(channel, slot)
-            awaitCancellation()
-        } finally {
-            withContext(NonCancellable) { platform.showConversation(channel, slot, false) }
         }
     }
     result
