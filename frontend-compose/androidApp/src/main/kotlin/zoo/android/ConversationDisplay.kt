@@ -2,12 +2,13 @@ package zoo.android
 
 import androidx.compose.runtime.*
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.withContext
 import zoo.*
@@ -120,7 +121,10 @@ internal fun resumeConversation(
         useSavedBase = false
         restoreReader.clear()
         val epoch = messageTable?.displayCacheGeneration(messageTable.pageGeneration.value) ?: restore?.saved?.generation
-        if (epoch != null) coroutineScope.launch { discardResume(epoch) }
+        if (epoch != null) coroutineScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            // Finish the discard even if returning to the tail immediately leaves this screen.
+            withContext(NonCancellable) { discardResume(epoch) }
+        }
     }
 }
 
