@@ -688,6 +688,8 @@ fun AndroidScreens(
         LocalThemeTopicFolderState provides themeTopicFolderState,
     ) {
         val currentRoute by rememberUpdatedState(screen.routeKey())
+        // 退出中の画面に新しいコールバックを配り直さず、操作時に有効な経路と処理を参照する。
+        val currentDispatch by rememberUpdatedState(dispatch)
         val currentMotionRoute = screen.motionRouteKey()
         val destination = if (!interaction.reducedMotion && backGesture?.active == true) {
             backPreview()?.takeIf { it.motionRouteKey() != currentMotionRoute }
@@ -738,7 +740,7 @@ fun AndroidScreens(
                         RenderAndroidScreen(visibleScreen, dark, foreground && active,
                             { action ->
                                 if (id == currentRoute && (acceptInput || action == AndroidUiAction.LoadOlderMessages)) {
-                                    dispatch(action)
+                                    currentDispatch(action)
                                 }
                             },
                             language, interaction, remoteAudioLevel, loadNotificationAvatar, loadNotificationReactions,
@@ -1603,7 +1605,8 @@ fun ColumnScope.ThreadPage(
         Text("# ${screen.channelName}", Modifier.weight(1f, fill = false),
             color = colors.secondary, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
-    TimelineWithInput(listOf(screen.root) + screen.replies, screen.input, colors, dispatch,
+    val entries = remember(screen.root, screen.replies) { listOf(screen.root) + screen.replies }
+    TimelineWithInput(entries, screen.input, colors, dispatch,
         focusMessage = screen.focusMessage,
         focusRequest = screen.focusRequest,
         threadParentId = screen.root.id,
@@ -2961,6 +2964,8 @@ private fun Timeline(
             }
         }
     }
+    // 会話の既読判定は上の NoticeTimer が担当する。前面に出入りするたびに行を作り直さない。
+    val postNoticeReads = noticeReads.takeIf { showReplyContext }
     WithHeaderBringIntoView(headerOverlayHeight) { inheritedBringIntoView ->
         val viewportModifier = if (homeForeground == null) modifier else modifier.onGloballyPositioned { coordinates ->
             val origin = coordinates.positionInRoot()
@@ -3022,7 +3027,7 @@ private fun Timeline(
                     entry.unreadDivider?.let { ConversationDivider(it, colors, unread = true, labelModifier = unreadDividerModifier) }
                     Column(
                         Modifier.fillMaxWidth().testTag("timeline-entry-${entry.id}")
-                            .then(if (showReplyContext) postNoticeModifier(entry, noticeReads, scroll,
+                            .then(if (showReplyContext) postNoticeModifier(entry, postNoticeReads, scroll,
                                 headerOverlayHeight + noticeTopInset, menuTarget != null, parent, homeViewport) else Modifier)
                             .then(if (replyLabel != null) Modifier.semantics { stateDescription = replyLabel } else Modifier)
                             .then(if (sending || awaitingSync) Modifier.semantics {
