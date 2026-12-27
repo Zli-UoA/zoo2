@@ -611,6 +611,13 @@ internal class AndroidPlatform(
         cache.writeConversation(channel, slot, generation, raw, position, live, fallbackToResume = fallbackToResume)
     }
 
+    suspend fun saveInferredFocusViewport(
+        channel: String, focus: ConversationSlot.Focus, replies: ConversationSlot.Replies, generation: Long,
+        position: ConversationViewport,
+    ) = withContext(Dispatchers.IO) {
+        cache.saveInferredFocusViewport(channel, focus, replies, generation, position)
+    }
+
     override suspend fun saveResumeDisplay(
         channel: String, parent: String?, raw: String, position: ConversationViewport, generation: Long,
         isCurrent: () -> Boolean,
@@ -629,7 +636,7 @@ internal class AndroidPlatform(
     }
 
     override suspend fun saveHistoryDisplay(
-        channel: String, window: MessageHistoryWindow, root: Row?, resume: Boolean, generation: Long,
+        channel: String, window: MessageHistoryWindow, root: Row?, resume: Boolean, viewport: ConversationViewport?, generation: Long,
         isCurrent: () -> Boolean,
     ) {
         val target = window.targetId ?: return
@@ -639,17 +646,19 @@ internal class AndroidPlatform(
             resume -> ConversationSlot.Resume(parent)
             else -> ConversationSlot.Focus(target)
         }
+        val anchor = viewport?.takeIf { position -> window.rows.any { it.text("id") == position.messageId } }
+        val position = anchor ?: ConversationViewport(target, 0, false)
         val raw = withContext(Dispatchers.Default) {
             when {
-                !resume -> window.encodeDisplayHistory(threadRoot = root)
+                !resume -> window.encodeDisplayHistory(viewportId = anchor?.messageId, threadRoot = root)
                 root != null && parent != null ->
-                    encodeDisplayReplies(listOf(root) + window.rows, parent, window.displayPage, target)
-                parent == null -> encodeDisplayMain(window.rows, window.displayPage, ConversationViewport(target, 0, false))
+                    encodeDisplayReplies(listOf(root) + window.rows, parent, window.displayPage, position.messageId)
+                parent == null -> encodeDisplayMain(window.rows, window.displayPage, position)
                 else -> null
             }
         } ?: return
         withContext(Dispatchers.IO) {
-            cache.writeConversation(channel, slot, generation, raw, null, isCurrent = isCurrent,
+            cache.writeConversation(channel, slot, generation, raw, anchor, isCurrent = isCurrent,
                 defaultAnchor = target.takeIf { resume })
         }
     }

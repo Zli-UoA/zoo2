@@ -131,7 +131,7 @@ interface Platform {
         channel: String, root: String, raw: String, generation: Long, isCurrent: () -> Boolean,
     ) {}
     suspend fun saveHistoryDisplay(
-        channel: String, window: MessageHistoryWindow, root: Row?, resume: Boolean, generation: Long,
+        channel: String, window: MessageHistoryWindow, root: Row?, resume: Boolean, viewport: ConversationViewport?, generation: Long,
         isCurrent: () -> Boolean,
     ) {}
     suspend fun revokeChannels(ids: Set<String>) {}

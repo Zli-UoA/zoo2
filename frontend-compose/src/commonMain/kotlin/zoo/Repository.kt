@@ -471,7 +471,6 @@ fun encodeDisplayReplies(
 /** Keep at most two adjacent pages from the verified replies range. */
 fun encodeAcceptedReplies(rows: List<Row>, rootId: String, page: PageState): String? =
     encodeReplyWindow(rows, rootId, page, null, true, MESSAGE_PAGE_SIZE * 2)
-        ?.takeIf { decodeCachedMessagePage(it).first.size > 1 }
 
 private fun encodeReplyWindow(
     rows: List<Row>, rootId: String, page: PageState, viewportId: String?, followTail: Boolean, limit: Int,
@@ -630,6 +629,13 @@ class SyncedTable(
     class HistoryReader(val restoresViewport: Boolean = false) {
         internal val history = MutableStateFlow<MessageHistoryWindow?>(null)
         val window = history.asStateFlow()
+        internal val viewport = MutableStateFlow<ConversationViewport?>(null)
+        internal val visit = MutableStateFlow(0L)
+        fun clear() {
+            visit.update { it + 1 }
+            history.value = null
+            viewport.value = null
+        }
     }
     private val defaultReader = HistoryReader()
     private val readers = MutableStateFlow(setOf(defaultReader))
@@ -667,6 +673,7 @@ class SyncedTable(
     suspend fun retainOlderViewport(scope: PageScope, position: ConversationViewport, page: PageState) {
         val epoch = refetchEpoch
         val access = displayCacheGeneration(epoch) ?: return
+        val caller = currentCoroutineContext()
         val id = position.messageId ?: return
         val parent = (scope as? PageScope.Replies)?.rootId
         val raw = withContext(Dispatchers.Default) {
@@ -676,7 +683,7 @@ class SyncedTable(
             } else encodeDisplayReplies(rows, parent, page, id)
         } ?: return
         platform.saveResumeDisplay(params.getValue("channel_id"), parent, raw, position, access) {
-            displayCacheGeneration(epoch) == access && pages.value[scope] == page
+            caller.isActive && displayCacheGeneration(epoch) == access && pages.value[scope] == page
         }
     }
 
@@ -903,7 +910,14 @@ class SyncedTable(
         }
     }
 
+    fun saveHistoryViewport(reader: HistoryReader, window: MessageHistoryWindow, position: ConversationViewport) {
+        if (reader.history.value !== window || reader.viewport.value == position) return
+        reader.viewport.value = position
+        persistHistory(reader, window)
+    }
+
     private fun persistHistory(reader: HistoryReader, window: MessageHistoryWindow) {
+        val position = reader.viewport.value
         val epoch = refetchEpoch
         val access = displayCacheGeneration(epoch) ?: return
         val channel = params.getValue("channel_id")
@@ -911,8 +925,8 @@ class SyncedTable(
             val parent = (window.scope as? PageScope.Replies)?.rootId
             val root = parent?.let { id -> serverRows.value.firstOrNull { it.text("id") == id && !it.present("deleted_at") } }
             if (parent != null && root == null) return@launch
-            platform.saveHistoryDisplay(channel, window, root, reader.restoresViewport, access) {
-                displayCacheGeneration(epoch) == access && reader.history.value === window
+            platform.saveHistoryDisplay(channel, window, root, reader.restoresViewport, position, access) {
+                displayCacheGeneration(epoch) == access && reader.history.value === window && reader.viewport.value == position
             }
         }
     }
@@ -929,12 +943,14 @@ class SyncedTable(
     ): MessageHistoryWindow? {
         val anchor = target.text("created_at") to target.text("id")
         if (anchor.first.isEmpty() || anchor.second.isEmpty()) return null
+        val visit = reader.visit.value
         historyPage.lock()
         try {
             val (older, newer) = fetchHistory(listOf(
                 pageSubset(scope, anchor, newer = false, limit = MESSAGE_PAGE_SIZE / 2),
                 pageSubset(scope, anchor, newer = true, limit = MESSAGE_PAGE_SIZE / 2, includeAnchor = true),
             )) ?: return null
+            if (reader.visit.value != visit) return null
             val records = older.records.toList().asReversed().toMap() + newer.records
             val alternateAnchor = boundary != null && boundary != anchor
             val unreadKeys = when {
@@ -953,6 +969,7 @@ class SyncedTable(
                 return null
             }
             if (window.targetId == null || window.rows.none { it.text("id") == required }) return null
+            reader.viewport.value = null
             reader.history.value = window
             reader.history.value?.let { persistHistory(reader, it) }
             // StateFlow can retain the previous equal window. Paging checks its anchor by identity.
@@ -990,7 +1007,7 @@ class SyncedTable(
     }
 
     private fun startSync(readCache: Boolean): Job {
-        readers.value.forEach { it.history.value = null }
+        readers.value.forEach { it.clear() }
         initialSyncCompleted.value = false
         connectionSnapshot.value = null
         // 新しい接続は、最初に追いついたときに確定する（前の接続の再接続の印は使わない）。
@@ -1195,7 +1212,7 @@ class SyncedTable(
                         val changed =
                             batch.any { it.jsonObject["headers"]?.jsonObject?.containsKey("operation") == true }
                         if (batch.any { control(it) == "must-refetch" }) {
-                            readers.value.forEach { it.history.value = null }
+                            readers.value.forEach { it.clear() }
                             pendingTxids.clear()
                             refetchEpoch++
                             refetchPending = true
@@ -1246,11 +1263,29 @@ class SyncedTable(
                                     }
                                     if (deletes.isNotEmpty()) pendingDeletes.update { it + deletes }
                                 }
+                                val unresolved = mutableSetOf<String>()
                                 val changedRoots = batch.mapNotNullTo(mutableSetOf()) { entry ->
-                                    val row = entry.jsonObject["value"] as? JsonObject ?: return@mapNotNullTo null
-                                    row.text("parent_id").ifEmpty { row.text("id") }.takeIf(String::isNotEmpty)
+                                    val change = entry.jsonObject
+                                    val row = change["value"] as? JsonObject
+                                    if (row?.containsKey("parent_id") == true) {
+                                        row.text("parent_id").ifEmpty { row.text("id") }.takeIf(String::isNotEmpty)
+                                    } else {
+                                        val id = row?.text("id").orEmpty().ifEmpty {
+                                            change.text("key").substringAfterLast('/').trim('"')
+                                        }
+                                        if (id.isNotEmpty()) unresolved += id
+                                        null
+                                    }
                                 }
-                                if (accepting.value) acceptSnapshot(materialized.currentRows)
+                                val materializedRows = materialized.currentRows
+                                for (source in listOf(materializedRows, serverRows.value)) {
+                                    if (unresolved.isEmpty()) break
+                                    for (row in source) {
+                                        val id = row.text("id")
+                                        if (unresolved.remove(id)) changedRoots += row.text("parent_id").ifEmpty { id }
+                                    }
+                                }
+                                if (accepting.value) acceptSnapshot(materializedRows)
                                 saveRepliesCache(changedRoots.filterTo(mutableSetOf()) {
                                     pages.value[PageScope.Replies(it)]?.loaded == true
                                 })
@@ -1482,7 +1517,7 @@ class SyncedTable(
         cachedPage.value = null
         savedMessagePage.value = null
         pages.value = emptyMap()
-        readers.value.forEach { it.history.value = null }
+        readers.value.forEach { it.clear() }
     }
 
     internal suspend fun awaitClosed() {

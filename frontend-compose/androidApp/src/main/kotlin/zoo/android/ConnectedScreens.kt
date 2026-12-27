@@ -466,12 +466,16 @@ internal fun ConnectedScreens(
     val discardResumeMessage: suspend (SavedConversation, String) -> Unit = { saved, id ->
         if (channelId != null) platform.discardSavedMessage(channelId, id, saved.generation)
     }
+    val discardResume: suspend (Long) -> Unit = { epoch ->
+        if (channelId != null) platform.discardConversation(channelId,
+            ConversationSlot.Resume((baseSlot as? ConversationSlot.Replies)?.root), epoch)
+    }
     val mainResume = resumeConversation(messageTable, ConversationSlot.Main, navigation.visitId, mainRestore,
-        mainRestore?.rows.orEmpty(), rows, mainPage, env.online, env.visible && currentThread == null, canResume, discardResumeMessage)
+        mainRestore?.rows.orEmpty(), rows, mainPage, env.online, env.visible && currentThread == null, canResume, discardResumeMessage, discardResume = discardResume)
     val resume = if (currentThread == null) mainResume else
         resumeConversation(messageTable, baseSlot, navigation.visitId, repliesRestore,
             cachedBaseRows, rows, basePage, env.online, env.visible, canResumeReplies, discardResumeMessage,
-            showCachedBodyBeforeSync = showThreadLinkReplies)
+            showCachedBodyBeforeSync = showThreadLinkReplies, discardResume = discardResume)
     val resumedHistory = resume.window
     val showSavedBase = resume.showCachedRows
     val viewingHistory = focusWindow?.takeIf { window ->
@@ -776,7 +780,8 @@ internal fun ConnectedScreens(
     val saveViewport = persistConversationViewport(platform, messageTable, channelId, positionSlot,
         resumedHistory, basePage, generation, baseRestore,
         if (!historyFromDisk) null else if (viewingUnreadWindow) unreadRestore else focusRestore,
-        showSavedBase, env.visible)
+        showSavedBase, env.visible,
+        viewingHistory?.takeIf { !historyFromDisk && (it.isUnread || it === resumedHistory) }, activeHistoryReader)
     val rememberViewport: (ConversationViewport) -> Unit = { position ->
         if (!showSavedBase || !showThreadLinkReplies) {
             if (showSavedBase) lastCachedViewport = position

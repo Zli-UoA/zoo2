@@ -1,10 +1,14 @@
 package zoo.android
 
+import android.app.Activity
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.mock.MockEngine
 import kotlin.test.*
 import kotlinx.coroutines.*
 import zoo.ActivityPubDisplay
 import zoo.JoinedThreads
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
@@ -305,7 +309,7 @@ class DisplayDatabaseTest {
         val bothPages = assertNotNull(zoo.encodeAcceptedReplies(listOf(root) + replies,
             "root", PageState(true, oldest = "001" to "r1")))
         assertTrue(cache.saveAcceptedReplies("c", "root", bothPages, epoch) { true })
-        val position = ConversationViewport("r19", 27, false)
+        val position = ConversationViewport("r69", 27, false)
         assertTrue(cache.writeConversation("c", ConversationSlot.Replies("root"), epoch, null, position))
         val firstPage = assertNotNull(zoo.encodeAcceptedReplies(listOf(root) + replies.takeLast(50),
             "root", PageState(true, hasOlder = true, oldest = "051" to "r51")))
@@ -320,33 +324,44 @@ class DisplayDatabaseTest {
         trace += "-- refresh"
         assertTrue(cache.saveAcceptedReplies("c", "root", firstPage, epoch) { true })
         trace += "-- refreshed"
-        assertFalse(cache.saveAcceptedReplies("c", "root", """{"rows":[$root],"has_older":false}""", epoch) { true })
         cache.db.close(erase = false)
 
         DisplayDatabase.open(context, user) { sql, args -> trace += traceSql(sql, args) }
         val reopened = DisplayCache(context, user)
         val base = assertNotNull(reopened.readBaseConversation("c", ConversationSlot.Replies("root")))
-        assertEquals(101, decodeCachedMessagePage(base.raw).first.size)
+        assertEquals(51, decodeCachedMessagePage(base.raw).first.size)
         assertEquals(position, base.viewport)
-        assertNull(reopened.readConversation("c", ConversationSlot.Focus("r19")))
+        assertNull(reopened.readConversation("c", ConversationSlot.Focus("r69")))
         trace += "-- lookup"
-        assertNotNull(reopened.readFocusedConversation("c", ConversationSlot.Focus("r19")))
+        assertNotNull(reopened.readFocusedConversation("c", ConversationSlot.Focus("r69")))
         trace += "-- missing"
         assertNull(reopened.readFocusedConversation("c", ConversationSlot.Focus("missing")))
         trace += "-- end"
         java.io.File("build/display-reply-lookup.sql").writeText(trace.joinToString("\n"))
         val screen = assertIs<zoo.android.ui.AndroidScreen.Thread>(
             AndroidChannelCache(context, user).openConversation(channel, "general", emptyMap(), "en",
-                null, "r19", null, this) { it })
+                null, "r69", null, this) { it })
         assertEquals("Parent", screen.root.body)
-        assertTrue(screen.replies.any { it.body == "Reply 19" })
-        assertEquals("r19", screen.focusMessage)
+        assertTrue(screen.replies.any { it.body == "Reply 69" })
+        assertEquals("r69", screen.focusMessage)
         assertEquals(position, screen.initialViewport)
-        assertNull(reopened.readFocusedConversation("other", ConversationSlot.Focus("r19")))
+        val focusPosition = position.copy(offset = 38)
+        assertNotNull(screen.onViewport).invoke(focusPosition)
+        coroutineContext.job.children.toList().joinAll()
+        assertEquals(focusPosition, reopened.readConversation("c", ConversationSlot.Focus("r69"))?.viewport)
+        assertEquals(position, reopened.readConversation("c", ConversationSlot.Replies("root"))?.viewport)
+        assertNull(reopened.readFocusedConversation("other", ConversationSlot.Focus("r69")))
         assertNull(DisplayCache(context, user.copy(userId = "other"))
-            .readFocusedConversation("c", ConversationSlot.Focus("r19")))
-        reopened.discardMessage("c", "r19", epoch)
+            .readFocusedConversation("c", ConversationSlot.Focus("r69")))
         assertNull(reopened.readFocusedConversation("c", ConversationSlot.Focus("r19")))
+        reopened.discardMessage("c", "r69", epoch)
+        assertNull(reopened.readFocusedConversation("c", ConversationSlot.Focus("r69")))
+        assertTrue(reopened.saveAcceptedReplies("c", "root", bothPages, epoch) { true })
+        val empty = assertNotNull(zoo.encodeAcceptedReplies(listOf(root), "root", PageState(loaded = true)))
+        assertTrue(reopened.saveAcceptedReplies("c", "root", empty, epoch) { true })
+        assertEquals(listOf(root), decodeCachedMessagePage(
+            assertNotNull(reopened.readBaseConversation("c", ConversationSlot.Replies("root"))).raw).first)
+        assertNull(reopened.readFocusedConversation("c", ConversationSlot.Focus("r69")))
         reopened.revoke(setOf("c"))
         assertFalse(reopened.saveAcceptedReplies("c", "root", bothPages, epoch) { true })
         assertNull(reopened.readFocusedConversation("c", ConversationSlot.Focus("r20")))
@@ -442,6 +457,39 @@ class DisplayDatabaseTest {
         assertEquals(main, saved.slot)
         assertEquals(tail, saved.viewport)
         assertEquals(listOf("latest"), decodeCachedMessagePage(saved.raw).first.map { it.text("id") })
+    }
+
+    @Test fun historyViewportPersistsBeyondTheOriginalTargetAndCannotRewriteDiscardedResume() = runBlocking {
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        val http = HttpClient(MockEngine { error("Display store should not use the network") })
+        try {
+            val platform = testAndroidPlatform(activity, http, config)
+            val cache = DisplayCache(context, user)
+            cache.write(rooms, """[{"id":"c","channel_name":"general","is_dm":false,"encrypted":false}]""")
+            val epoch = cache.db.transaction { generation("c") }!!
+            val rows = (0 until 50).map { index ->
+                val id = "m${index.toString().padStart(2, '0')}"
+                obj("channel_id" to "c", "id" to id, "created_at" to id)
+            }
+            val history = assertNotNull(decodeDisplayHistory("""{
+                "rows":[${rows.joinToString(",")}],
+                "history":{"keys":[${rows.joinToString(",") { "\"${it.text("id")}\"" }}],
+                "anchor":["m00","m00"],"target":"m00","cursor":"before","reader":"me","unread":["m00"]}
+            }"""))
+            val position = ConversationViewport("m49", 19, false)
+            platform.saveHistoryDisplay("c", history, null, false, position, epoch) { true }
+            assertEquals(position, cache.readConversation("c", ConversationSlot.Unread("before"))?.viewport)
+
+            val resume = ConversationSlot.Resume(null)
+            platform.saveHistoryDisplay("c", history, null, true, position, epoch) { true }
+            assertEquals(position, cache.readConversation("c", resume)?.viewport)
+            platform.discardConversation("c", resume, epoch)
+            var current = true
+            platform.saveHistoryDisplay("c", history, null, true, position, epoch) { current.also { current = false } }
+            assertNull(cache.readConversation("c", resume))
+        } finally {
+            http.close()
+        }
     }
 
     @Test fun replyFocusWithItsParentAtTheTopReplacesDeletedReplies() {

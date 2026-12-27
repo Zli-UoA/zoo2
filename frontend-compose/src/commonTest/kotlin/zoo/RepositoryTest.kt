@@ -2595,12 +2595,13 @@ class RepositoryTest {
 
     @Test
     fun completedReplyPagesAreSavedWithoutAViewportObserver() = runTest {
-        val writes = Channel<List<String>>(Channel.UNLIMITED)
+        val writes = Channel<List<Row>>(Channel.UNLIMITED)
+        val edit = CompletableDeferred<Unit>()
         val platform = object : Platform by FakePlatform() {
             override suspend fun saveReplyDisplay(
                 channel: String, root: String, raw: String, generation: Long, isCurrent: () -> Boolean,
             ) {
-                if (isCurrent()) writes.send(decodeCachedMessagePage(raw).first.map { it.text("id") })
+                if (isCurrent()) writes.send(decodeCachedMessagePage(raw).first)
             }
         }
         val root = obj("id" to "root", "channel_id" to "channel-a", "created_at" to "000")
@@ -2625,8 +2626,14 @@ class RepositoryTest {
                     }
                     respond(snapshot(rows), headers = protocolHeaders(offset = "${pages + 1}_0"))
                 }
-                params["live"] == "true" || params["live_sse"] == "true" -> awaitCancellation()
-                else -> respond("""[{"headers":{"control":"up-to-date"}}]""", headers = protocolHeaders())
+                params["offset"] == "4_0" -> awaitCancellation()
+                params["offset"] in setOf("-1", "now") ->
+                    respond("""[{"headers":{"control":"up-to-date"}}]""", headers = protocolHeaders())
+                else -> {
+                    edit.await()
+                    respond("""[{"key":"r69","value":{"id":"r69","content":"Edited"},"headers":{"operation":"update","lsn":"100","txids":[100]}}]""",
+                        headers = protocolHeaders(offset = "4_0", cursor = "edited"))
+                }
             }
         })
         val table = SyncedTable("messages", config, platform, http, backgroundScope,
@@ -2638,9 +2645,14 @@ class RepositoryTest {
                 withTimeout(5_000) { writes.receiveAsFlow().first { it.size >= size } }
             }
             assertTrue(table.loadOlder(scope))
-            assertEquals(listOf("root") + (100 downTo 51).map { "r$it" }, savedPage(51))
+            assertEquals(listOf("root") + (100 downTo 51).map { "r$it" }, savedPage(51).map { it.text("id") })
             assertTrue(table.loadOlder(scope))
-            assertEquals(listOf("root") + (100 downTo 1).map { "r$it" }, savedPage(101))
+            assertEquals(listOf("root") + (100 downTo 1).map { "r$it" }, savedPage(101).map { it.text("id") })
+            edit.complete(Unit)
+            val edited = withContext(Dispatchers.Default) {
+                withTimeout(5_000) { writes.receiveAsFlow().first { rows -> rows.any { it.text("content") == "Edited" } } }
+            }
+            assertEquals("Edited", edited.single { it.text("id") == "r69" }.text("content"))
         } finally {
             table.close()
             http.close()

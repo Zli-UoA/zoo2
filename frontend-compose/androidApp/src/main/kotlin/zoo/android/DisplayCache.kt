@@ -482,6 +482,25 @@ internal class DisplayCache(context: Context, private val account: ShareAccount)
         }
     }.getOrNull()
 
+    fun saveInferredFocusViewport(
+        channel: String, focus: ConversationSlot.Focus, replies: ConversationSlot.Replies, expected: Long,
+        position: ConversationViewport,
+    ) = runCatching {
+        db.transaction {
+            if (blocked(channel) || generation(channel) != expected) return@transaction
+            val key = conversationKey(channel, focus)
+            if (readConversationWindow(channel, focus, key) != null) {
+                saveViewport(key, position)
+                return@transaction
+            }
+            val base = readConversationWindow(channel, replies, conversationKey(channel, replies)) ?: return@transaction
+            val raw = focusFromCachedReplies(base.raw, replies.root, focus.target) ?: return@transaction
+            val window = conversationWindow(channel, focus, key, raw, key in viewing, position)
+                ?: return@transaction
+            if (blockedTargets(window.targets).isEmpty()) put(window)
+        }
+    }
+
     fun saveAcceptedReplies(
         channel: String, root: String, raw: String, expected: Long, isCurrent: () -> Boolean,
     ): Boolean = runCatching {
@@ -490,34 +509,11 @@ internal class DisplayCache(context: Context, private val account: ShareAccount)
             val slot = ConversationSlot.Replies(root)
             val key = conversationKey(channel, slot)
             val position = viewport(key)
-            val (fresh, page) = decodeCachedMessagePage(raw)
-            if (page == null || fresh.size < 2) return@transaction false
-            val previous = read(key)
-            val old = previous?.let(::decodeCachedMessagePage)?.first.orEmpty()
-            val oldest = page.oldest
-            val freshIds = fresh.mapTo(mutableSetOf()) { it.text("id") }
-            val retainOlder = oldest != null && page.hasOlder && old.drop(1).any { it.text("id") in freshIds }
-            val older = if (!retainOlder) emptyList() else old.drop(1).filter {
-                !pageCovers(oldest, it.text("created_at"), it.text("id"))
-            }
-            val body = if (older.isEmpty()) raw else encodeAcceptedReplies(fresh + older, root,
-                page.copy(oldest = older.last().let { it.text("created_at") to it.text("id") })) ?: raw
-            val window = conversationWindow(channel, slot, key, body, key in viewing, position)
+            val (_, page) = decodeCachedMessagePage(raw)
+            if (page?.loaded != true) return@transaction false
+            val window = conversationWindow(channel, slot, key, raw, key in viewing, position)
                 ?: return@transaction false
-            if (window.members.size < 2 || blockedTargets(window.targets).isNotEmpty()) return@transaction false
-
-            if (position?.messageId != null && window.anchor == null && retainOlder &&
-                old.any { it.text("id") == position.messageId }
-            ) {
-                val resume = ConversationSlot.Resume(root)
-                val resumeKey = conversationKey(channel, resume)
-                val oldPage = decodeCachedMessagePage(requireNotNull(previous)).second
-                val bodyAtPosition = oldPage?.let { encodeDisplayReplies(old, root, it, position.messageId) }
-                val resumeWindow = bodyAtPosition?.let {
-                    conversationWindow(channel, resume, resumeKey, it, resumeKey in viewing, position)
-                }
-                if (resumeWindow != null && blockedTargets(resumeWindow.targets).isEmpty()) put(resumeWindow)
-            }
+            if (blockedTargets(window.targets).isNotEmpty()) return@transaction false
             put(window)
             true
         } == true

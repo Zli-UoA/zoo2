@@ -284,7 +284,15 @@ internal class AndroidChannelCache(private val context: Context, private val acc
         val saved = cache.readFocusedConversation(channel.text("id"), ConversationSlot.Focus(target)) ?: return null
         val window = decodeDisplayHistory(saved.raw) ?: return null
         val focus = target.takeIf { window.rows.any { row -> row.text("id") == target } } ?: return null
-        val rememberViewport = saveViewport(channel.text("id"), saved, viewportScope)
+        val rememberViewport = if (saved.slot is ConversationSlot.Replies) {
+            { position: ConversationViewport ->
+                viewportScope.launch(Dispatchers.IO) {
+                    cache.saveInferredFocusViewport(channel.text("id"), ConversationSlot.Focus(target),
+                        saved.slot, saved.generation, position)
+                }
+                Unit
+            }
+        } else saveViewport(channel.text("id"), saved, viewportScope)
         return when (val scope = window.scope) {
             PageScope.Main -> {
                 val date: (String) -> String = { androidFormatTimestamp(it, "yyyy/MM/dd", locale) }

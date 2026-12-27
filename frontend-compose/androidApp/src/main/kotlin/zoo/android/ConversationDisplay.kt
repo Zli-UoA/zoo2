@@ -6,6 +6,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.withContext
@@ -66,6 +67,7 @@ internal fun resumeConversation(
     cachedRows: List<Row>, rows: List<Row>, basePage: PageState?, online: Boolean, visible: Boolean, enabled: Boolean,
     onDeleted: suspend (SavedConversation, String) -> Unit,
     showCachedBodyBeforeSync: Boolean = false,
+    discardResume: suspend (Long) -> Unit = {},
 ): ResumedConversation {
     val root = (baseSlot as? ConversationSlot.Replies)?.root
     val restoreReader = remember(messageTable, baseSlot) { SyncedTable.HistoryReader(restoresViewport = true) }
@@ -103,7 +105,7 @@ internal fun resumeConversation(
                 val restored = messageTable.openMessageHistory(resumeTarget, restoreReader,
                     onMissingAnchor = {
                         useSavedBase = false
-                        restore.saved?.let { onDeleted(it, resumeTarget.text("id")) }
+                        onDeleted(restore.saved, resumeTarget.text("id"))
                     })
                 if (restored == null) historyFailed = true
             } catch (cancelled: CancellationException) {
@@ -113,7 +115,13 @@ internal fun resumeConversation(
             }
         }
     }
-    return ResumedConversation(restoreReader, resumedHistory, showSavedBase, historyFailed) { useSavedBase = false }
+    val coroutineScope = rememberCoroutineScope()
+    return ResumedConversation(restoreReader, resumedHistory, showSavedBase, historyFailed) {
+        useSavedBase = false
+        restoreReader.clear()
+        val epoch = messageTable?.displayCacheGeneration(messageTable.pageGeneration.value) ?: restore?.saved?.generation
+        if (epoch != null) coroutineScope.launch { discardResume(epoch) }
+    }
 }
 
 internal fun displayedConversationSlot(
@@ -138,15 +146,25 @@ internal fun persistConversationViewport(
     platform: AndroidPlatform, messageTable: SyncedTable?, channelId: String?, positionSlot: ConversationSlot,
     resumedHistory: MessageHistoryWindow?, basePage: PageState?, generation: Int, restore: ConversationRestore?,
     savedHistory: ConversationRestore?, showSavedBase: Boolean, visible: Boolean,
+    livePositionedHistory: MessageHistoryWindow?, historyReader: SyncedTable.HistoryReader,
 ): (ConversationViewport) -> Unit {
-    var viewport by remember(messageTable, positionSlot, savedHistory?.saved?.slot) {
+    var viewport by remember(messageTable, positionSlot, savedHistory?.saved?.slot, showSavedBase, resumedHistory != null) {
         mutableStateOf<ConversationViewport?>(null)
     }
     LaunchedEffect(messageTable, positionSlot, resumedHistory, viewport, basePage, generation, visible,
-        restore, savedHistory, showSavedBase) {
+        restore, savedHistory, showSavedBase, livePositionedHistory, historyReader) {
         val position = viewport ?: return@LaunchedEffect
         if (!visible || channelId == null || messageTable == null || restore == null) return@LaunchedEffect
         val epoch = messageTable.displayCacheGeneration(generation) ?: return@LaunchedEffect
+        if (livePositionedHistory != null) {
+            messageTable.saveHistoryViewport(historyReader, livePositionedHistory, position)
+            return@LaunchedEffect
+        }
+        val fallback = savedHistory?.saved?.slot as? ConversationSlot.Replies
+        if (positionSlot is ConversationSlot.Focus && fallback != null) {
+            platform.saveInferredFocusViewport(channelId, positionSlot, fallback, epoch, position)
+            return@LaunchedEffect
+        }
         val diskSlot = savedHistory?.saved?.slot ?: restore.saved?.slot.takeIf { showSavedBase }
         val slot = diskSlot ?: when {
             resumedHistory != null -> ConversationSlot.Resume((positionSlot as? ConversationSlot.Replies)?.root)
