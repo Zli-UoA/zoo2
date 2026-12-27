@@ -148,7 +148,7 @@ def trace_cases(db, path):
             print("loops / visits", scans)
             # Four fixed summaries of 32 rows and one dependent per revoked target.
             # Each sidebar replacement inserts 32 - removed dependency rows.
-            assert len(statements) <= (144 + 10 * removed if name == "revoke" else 24)
+            assert len(statements) <= (144 + 11 * removed if name == "revoke" else 24)
             assert scans[1] <= (132 + 9 * removed if name == "revoke" else 17)
             counts.extend(scans)
             for concurrency in (1, 8):
@@ -214,6 +214,48 @@ def conversation_cases(db, path):
     return counts
 
 
+def activitypub_cases(db, path):
+    source = SOURCE.parents[5] / "build" / "display-activitypub.sql"
+    if not source.exists():
+        raise SystemExit("Run :androidApp:testDebugUnitTest --tests '*DisplayDatabaseTest' --rerun first")
+    setup, save, read, revoke, stale, _ = [
+        section.strip().splitlines()
+        for section in re.split(r"^-- (?:save|read|revoke|stale|end)$", source.read_text(), flags=re.M)
+    ]
+    replay(db, setup)
+    db.commit()
+    counts = []
+    for name, statements, max_visits in (
+        ("activitypub save", save, 25),
+        ("activitypub read", read, 12),
+        ("activitypub revoke", revoke, 25),
+        ("activitypub stale and missing", stale, 8),
+    ):
+        for sql in statements:
+            if not sql.startswith("SELECT"):
+                continue
+            plan = db.execute("EXPLAIN QUERY PLAN " + sql).fetchall()
+            assert all("SEARCH" in row[3] for row in plan), plan
+            if "FROM dependencies" in sql:
+                assert "reverse_targets" in plan[0][3], plan
+        db.execute("BEGIN IMMEDIATE")
+        ticks = []
+        db.set_progress_handler(lambda: ticks.append(1), 1)
+        replay(db, statements)
+        db.set_progress_handler(None, 0)
+        db.rollback()
+        scans = scan_counts(path, statements)
+        assert scans[1] <= max_visits, (name, scans, max_visits)
+        print(name, "SQL", len(statements), "VM", len(ticks), "loops / visits", scans)
+        counts.extend([len(statements), len(ticks), *scans])
+        for concurrency in (1, 8):
+            timing(path, concurrency, statements)
+        if name in ("activitypub save", "activitypub revoke"):
+            replay(db, statements)
+            db.commit()
+    return counts
+
+
 def timing(path, clients, statements=None):
     barrier = threading.Barrier(clients)
     def runner(_):
@@ -260,6 +302,7 @@ if __name__ == "__main__":
             db.execute("PRAGMA foreign_keys=ON")
             fixture(db, size)
             counts = measure(db) + trace_cases(db, path) + conversation_cases(db, path)
+            counts += activitypub_cases(db, path)
             if previous:
                 assert all(y <= x * 1.1 + 5 for x, y in zip(previous, counts))
             previous = counts

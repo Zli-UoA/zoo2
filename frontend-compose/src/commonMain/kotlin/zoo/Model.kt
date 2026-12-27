@@ -110,6 +110,10 @@ interface Platform {
     suspend fun writeDisplayProjection(key: String, value: String, isCurrent: () -> Boolean) {
         if (isCurrent()) writeCache(key, value)
     }
+    suspend fun activityPubDisplayGeneration(): Long = 0
+    suspend fun writeActivityPubDisplay(key: String, value: String, generation: Long, unavailable: Set<String> = emptySet()): Boolean = false
+    suspend fun revokeActivityPubDisplay(targets: Set<String>, generation: Long? = null) {}
+
     suspend fun forgetChannelMemberships(ids: Set<String>) {}
     suspend fun forgetJoinedThread(id: String) {}
     suspend fun writeCache(key: String, value: String)

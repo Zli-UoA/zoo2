@@ -569,6 +569,20 @@ internal class AndroidPlatform(
         withContext(Dispatchers.IO) { cache.write(key, value, isCurrent = isCurrent) }
     }
 
+    override suspend fun activityPubDisplayGeneration() = withContext(Dispatchers.IO) {
+        cache.activityPubGeneration()
+    }
+
+    override suspend fun writeActivityPubDisplay(
+        key: String, value: String, generation: Long, unavailable: Set<String>,
+    ): Boolean {
+        withContext(Dispatchers.IO) { cache.writeActivityPub(key, value, generation, unavailable) }
+        return true
+    }
+
+    override suspend fun revokeActivityPubDisplay(targets: Set<String>, generation: Long?) =
+        withContext(Dispatchers.IO) { cache.revokeActivityPub(targets, generation) }
+
     override suspend fun forgetJoinedThread(id: String) =
         withContext(Dispatchers.IO) { cache.forgetJoinedThread(id) }
 

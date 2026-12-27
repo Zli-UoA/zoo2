@@ -171,12 +171,21 @@ internal class DisplayDatabase private constructor(
         fun invalidate(target: String, block: Boolean = true) {
             execute("INSERT OR REPLACE INTO invalidation_marks VALUES (?,?,?)",
                 arrayOf<Any?>(target, generation(target) + 1, if (block) 1 else 0))
-            references("SELECT window_id FROM dependencies WHERE target=?", target).forEach(::delete)
-            increment("committed_version")
+            revokeDisplay(setOf(target))
+        }
+
+        fun displayGeneration(): Long = meta("display_generation")?.toLong() ?: 0L
+
+        fun revokeDisplay(targets: Set<String>) {
+            if (targets.isEmpty()) return
+            targets.flatMapTo(mutableSetOf()) {
+                references("SELECT window_id FROM dependencies WHERE target=?", it)
+            }.forEach(::delete)
+            set("display_generation", increment("committed_version").toString())
         }
 
         fun delete(id: String) {
-            if (!id.startsWith("conversation:")) mark(id)
+            if (!id.startsWith("conversation:") && !id.startsWith(zoo.ActivityPubDisplay.prefix)) mark(id)
             val size = scalar("SELECT bytes FROM windows WHERE id=?", id)?.toLong() ?: return
             execute("DELETE FROM windows WHERE id=?", arrayOf<Any?>(id))
             increment("bytes", -size)
