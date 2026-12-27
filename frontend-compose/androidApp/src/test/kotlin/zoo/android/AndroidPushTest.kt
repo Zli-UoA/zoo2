@@ -184,6 +184,7 @@ class AndroidPushTest {
         }
     }
 
+    @Suppress("DEPRECATION")
     @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
     @Test fun reactionShowsEmojiAndActorAboveTheOriginalPostEvenWithAnOlderServer() {
         val binding = PushBinding(context).bind("https://zoo.example", user)
@@ -198,11 +199,25 @@ class AndroidPushTest {
             assertNull(notice.extras.getCharSequence(Notification.EXTRA_SUB_TEXT))
             assertNull(notice.actions.single().remoteInputs)
             assertEquals(Notification.CATEGORY_SOCIAL, notice.category)
-            assertEquals(Notification.BigTextStyle::class.java.name, notice.extras.getString(Notification.EXTRA_TEMPLATE))
-            assertEquals(emoji == "👏", notice.getLargeIcon() != null)
-            assertNull(notice.publicVersion.getLargeIcon())
+            val template = if (emoji == "👏") Notification.DecoratedCustomViewStyle::class else Notification.BigTextStyle::class
+            assertEquals(template.java.name, notice.extras.getString(Notification.EXTRA_TEMPLATE))
+            assertNull(notice.getLargeIcon())
+            for (expanded in listOf(false, true)) {
+                assertEquals(emoji == "👏", notice.displayedImage(expanded) != null)
+                assertNull(notice.publicVersion.displayedImage(expanded))
+                if (emoji == "👏") {
+                    val content = assertNotNull(if (expanded) notice.bigContentView else notice.contentView)
+                    val view = content.apply(context, android.widget.FrameLayout(context))
+                    assertEquals("Alice · #開発", view.findViewById<android.widget.TextView>(R.id.reaction_title).text.toString())
+                    val text = view.findViewById<android.widget.TextView>(R.id.reaction_body)
+                    assertEquals("展示の予定", text.text.toString())
+                    assertEquals(if (expanded) 5 else 1, text.maxLines)
+                    assertEquals(emoji, view.findViewById<android.widget.ImageView>(R.id.reaction_image).contentDescription)
+                }
+            }
+            if (emoji != "👏") assertEquals("展示の予定", notice.extras.getCharSequence(Notification.EXTRA_BIG_TEXT).toString())
             assertEquals(if (emoji == ":party:") ":party:  Alice · #開発" else "Alice · #開発", notice.extras.getCharSequence(Notification.EXTRA_TITLE).toString())
-            assertEquals("展示の予定", notice.extras.getCharSequence(Notification.EXTRA_BIG_TEXT).toString())
+            assertEquals("展示の予定", notice.extras.getCharSequence(Notification.EXTRA_TEXT).toString())
         }
     }
 
@@ -231,20 +246,28 @@ class AndroidPushTest {
         val load = assertNotNull(update)
         load()
         val notice = manager.activeNotifications.single().notification
-        val icon = assertNotNull(notice.getLargeIcon())
-        val bitmap = (icon.loadDrawable(context) as android.graphics.drawable.BitmapDrawable).bitmap
+        val bitmap = assertNotNull(notice.displayedImage())
+        assertTrue(bitmap.sameAs(notice.displayedImage(expanded = true)))
+        assertTrue(notice.flags and Notification.FLAG_ONLY_ALERT_ONCE != 0)
         assertEquals(128 to 128, bitmap.width to bitmap.height)
         assertEquals(Color.TRANSPARENT, bitmap.getPixel(39, 64))
         assertEquals(Color.GREEN, bitmap.getPixel(40, 0))
         assertEquals(Color.GREEN, bitmap.getPixel(87, 127))
         assertEquals(Color.TRANSPARENT, bitmap.getPixel(88, 64))
         assertEquals("Alice", notice.extras.getCharSequence(Notification.EXTRA_TITLE).toString())
+        val item = manager.activeNotifications.single()
+        manager.notify(item.tag, item.id, notice.withPushError(context, context.appText("notifications.readError")))
+        load()
+        val failed = manager.activeNotifications.single().notification
+        assertNull(failed.displayedImage())
+        assertNull(failed.displayedImage(expanded = true))
         manager.cancelAll()
         load()
         assertTrue(manager.activeNotifications.isEmpty())
         showPushNotification(context, payload + ("e2ee" to "encrypted")) { fail("Encrypted reactions must skip the cache") }
         val hidden = manager.activeNotifications.single().notification
-        assertNull(hidden.getLargeIcon())
+        assertNull(hidden.displayedImage())
+        assertNull(hidden.displayedImage(expanded = true))
         assertTrue(hidden.extras.getString(REACTION_LABEL).isNullOrEmpty())
     }
 
@@ -425,6 +448,31 @@ class AndroidPushTest {
                 manager.cancelAll()
             }
         }
+    }
+
+    @Suppress("DEPRECATION")
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    @Test fun failedReactionReadReplacesBothCustomViewsWithoutAnActiveSession() = runBlocking {
+        val binding = PushBinding(context).bind("https://zoo.example", user)
+        showPushNotification(context, data(binding) + mapOf(
+            "notificationType" to "reaction", "actor" to "Alice", "channelName" to "開発",
+            "body" to "展示の予定", "reaction" to "👏",
+        ))
+        val original = manager.activeNotifications.single().notification
+        assertNotNull(original.contentView)
+        assertNotNull(original.bigContentView)
+        val read = shadowOf(original.actions.single().actionIntent).savedIntent
+        receivePushAction(context, read, savedPushLogin(context, user)) {
+            MockEngine { respond("{}", HttpStatusCode.ServiceUnavailable) }
+        }
+        val failed = manager.activeNotifications.single().notification
+        val error = context.appText("notifications.readError")
+        assertEquals(error, failed.extras.getCharSequence(Notification.EXTRA_TEXT))
+        assertEquals(error, failed.extras.getCharSequence(Notification.EXTRA_BIG_TEXT))
+        assertNull(failed.contentView)
+        assertNull(failed.bigContentView)
+        assertEquals(original.actions.single().actionIntent, failed.actions.single().actionIntent)
+        assertTrue(failed.flags and Notification.FLAG_ONLY_ALERT_ONCE != 0)
     }
 
     @Test fun removedNotificationShowsTheUnsentDraftPrivatelyOnFailure() = runBlocking {

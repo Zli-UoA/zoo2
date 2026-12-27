@@ -8,7 +8,12 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.RectF
+import android.os.Build
+import android.util.TypedValue
+import android.widget.RemoteViews
 import androidx.compose.ui.graphics.asAndroidBitmap
+import works.zli.zoo.BuildConfig
+import works.zli.zoo.R
 import kotlinx.coroutines.*
 import zoo.*
 
@@ -30,10 +35,38 @@ internal fun reactionBitmap(label: String): Bitmap? {
     return bitmap
 }
 
-internal fun Notification.Builder.reactionIcon(row: Row, key: String) = apply {
+internal fun Notification.Builder.reactionIcon(row: Row, key: String, body: CharSequence): Notification.Builder {
     val bitmap = reactionBitmap(reactionLabel(key))
-    setLargeIcon(bitmap)
-    setContentTitle(notificationTitle(row, if (bitmap == null) key else ""))
+    return reactionContent(notificationTitle(row, if (bitmap == null) key else ""), body, key, bitmap)
+}
+
+private fun Notification.Builder.reactionContent(
+    title: String, body: CharSequence, key: String, bitmap: Bitmap?,
+) = apply {
+    setContentTitle(title)
+    // Android 16 の標準 Large Icon は展開すると見出しの横に残る。
+    // アプリ名とアクションは OS に任せ、絵文字は縮小時も展開時も本文の横に置く。
+    if (Build.VERSION.SDK_INT >= 31 && bitmap != null) {
+        fun content(expanded: Boolean) = RemoteViews(BuildConfig.APPLICATION_ID, R.layout.notification_reaction).apply {
+            setTextViewText(R.id.reaction_title, title)
+            setTextViewText(R.id.reaction_body, body)
+            setInt(R.id.reaction_body, "setMaxLines", if (expanded) 5 else 1)
+            // 縮小時に本文と同じ行にある開閉ボタンの幅を、展開時にも空ける。
+            if (expanded) setViewLayoutMargin(R.id.reaction_image, RemoteViews.MARGIN_END, 40f, TypedValue.COMPLEX_UNIT_DIP)
+            setImageViewBitmap(R.id.reaction_image, bitmap)
+            setContentDescription(R.id.reaction_image, reactionLabel(key))
+        }
+        setLargeIcon(null as Bitmap?)
+        setStyle(Notification.DecoratedCustomViewStyle())
+        setCustomContentView(content(expanded = false))
+        setCustomBigContentView(content(expanded = true))
+    } else {
+        // 復元した通知で画像を隠す場合も、以前の本文と絵文字を残さない。
+        setCustomContentView(null)
+        setCustomBigContentView(null)
+        setStyle(Notification.BigTextStyle().bigText(body))
+        setLargeIcon(bitmap)
+    }
 }
 
 internal fun String.isCustomReaction() = startsWith(':') || startsWith("apub:")
@@ -77,11 +110,12 @@ internal suspend fun applyCachedReaction(
     synchronized(PushBinding.lock) {
         val manager = context.getSystemService(NotificationManager::class.java)
         val current = manager.activeNotifications.firstOrNull { it.tag == tag && it.id == 0 }?.notification ?: return
-        if (current.extras.getString(REACTION_LABEL) != key) return
+        if (current.hasPushError() || current.extras.getString(REACTION_LABEL) != key) return
         val title = current.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString() ?: return
         val updated = Notification.Builder.recoverBuilder(context, current)
-            .setContentTitle(title.removePrefix("${reactionLabel(key)}  "))
-            .setLargeIcon(bitmap).setOnlyAlertOnce(true).build()
+            .reactionContent(title.removePrefix("${reactionLabel(key)}  "),
+                current.extras.getCharSequence(Notification.EXTRA_TEXT) ?: "", key, bitmap)
+            .setOnlyAlertOnce(true).build()
         try { manager.notify(tag, 0, updated) } catch (_: SecurityException) { }
     }
 }

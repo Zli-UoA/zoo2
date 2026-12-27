@@ -31,6 +31,17 @@ import zoo.*
 import zoo.android.phone.INCOMING_NOTIFICATION
 import zoo.android.phone.dmNotificationTag
 
+@Suppress("DEPRECATION")
+internal fun Notification.displayedImage(expanded: Boolean = false): Bitmap? {
+    val context = org.robolectric.RuntimeEnvironment.getApplication()
+    val view = if (expanded) bigContentView else contentView
+    val image = if (view?.layoutId == works.zli.zoo.R.layout.notification_reaction) {
+        view.apply(context, android.widget.FrameLayout(context))
+            .findViewById<android.widget.ImageView>(works.zli.zoo.R.id.reaction_image).drawable
+    } else getLargeIcon()?.loadDrawable(context)
+    return (image as? android.graphics.drawable.BitmapDrawable)?.bitmap
+}
+
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [26, 35])
@@ -484,6 +495,46 @@ class AndroidNotificationsTest {
     }
 
     @Test @Config(sdk = [35])
+    fun aLateAvatarStaysWithTheEarlierSenderAndDisappearsWhenTheChannelIsHidden() = runTest {
+        val store = PushBinding(org.robolectric.RuntimeEnvironment.getApplication())
+        val binding = store.bind("https://zoo.test", "me")
+        val channel = java.util.UUID.randomUUID().toString()
+        store.syncConversations(binding, mapOf(channel to ConversationKind.Channel))
+        val f = Fixture(backgroundScope, StandardTestDispatcher(testScheduler))
+        try {
+            val first = row("first", channel, avatar = true)
+            val second = obj("id" to "next", "channel_id" to channel, "actor_id" to "bob",
+                "notification_type" to "channel_message", "message_id" to "message-next",
+                "created_at" to "2026-11-16T00:00:01Z",
+                "display_data" to obj("actor" to obj("display_name" to "Bob"), "message" to obj("content" to "Next")))
+            f.notifications.update(listOf(first))
+            f.notifications.update(listOf(first, second))
+            runCurrent()
+            f.image.complete(png())
+            runCurrent()
+            val stack = f.rows().single().notification
+            val messages = stack.conversationMessages()
+            assertEquals(listOf("first", "next"), messages.map { it.noticeId })
+            assertNotNull(messages.first().senderPerson?.icon)
+            assertNull(messages.last().senderPerson?.icon)
+            assertNull(stack.getLargeIcon())
+            assertTrue(stack.flags and Notification.FLAG_ONLY_ALERT_ONCE != 0)
+            val change = backgroundScope.launch {
+                f.app.repo.channels.write(f.app.api, "/channels/$channel", "PATCH",
+                    row = obj("id" to channel, "is_nsfw" to true), beforeSend = { awaitCancellation() })
+            }
+            runCurrent()
+            val hidden = f.rows().single().notification
+            assertTrue(hidden.conversationMessages().none { it.senderPerson?.icon != null })
+            assertNull(hidden.getLargeIcon())
+            change.cancelAndJoin()
+        } finally {
+            f.close()
+            store.forgetAll()
+        }
+    }
+
+    @Test @Config(sdk = [35])
     fun anEvictedPostsAvatarCannotAlertAgain() = runTest {
         val store = PushBinding(org.robolectric.RuntimeEnvironment.getApplication())
         val binding = store.bind("https://zoo.test", "me")
@@ -681,8 +732,7 @@ class AndroidNotificationsTest {
 
             applyCachedReaction(f.activity, base, "me", tag, key, f.app)
 
-            val icon = assertNotNull(f.rows().single().notification.getLargeIcon())
-            return (icon.loadDrawable(f.activity) as android.graphics.drawable.BitmapDrawable).bitmap
+            return assertNotNull(f.rows().single().notification.displayedImage())
         } finally { f.close() }
     }
 
@@ -715,7 +765,7 @@ class AndroidNotificationsTest {
             assertTrue(f.requested.isEmpty())
             for (id in listOf("one", "two")) {
                 val notice = f.rows().single { it.tag == notificationTag("me", id) }.notification
-                assertNull(notice.getLargeIcon())
+                assertNull(notice.displayedImage())
                 assertEquals("Alice", notice.extras.getCharSequence(Notification.EXTRA_TITLE).toString())
                 assertEquals("", notice.extras.getString(REACTION_LABEL))
             }
@@ -834,7 +884,7 @@ class AndroidNotificationsTest {
             original.notifications.close(preserveNotifications = true)
             original.activity.finish()
             original.manager.cancel(tag(dismissed), 0)
-            assertEquals(2, original.rows().count { it.notification.getLargeIcon() != null })
+            assertEquals(2, original.rows().count { it.notification.displayedImage() != null })
 
             val next = Fixture(backgroundScope, channels = listOf(obj("id" to earlyChannel, "is_nsfw" to true)),
                 initialNotifications = rows)
@@ -843,14 +893,14 @@ class AndroidNotificationsTest {
                 assertNull(notice(early).getLargeIcon())
                 assertFalse(notice(early).extras.containsKey(Notification.EXTRA_MESSAGES))
                 assertEquals("Post", notice(early).extras.getCharSequence(Notification.EXTRA_TEXT).toString())
-                assertNotNull(notice(late).getLargeIcon())
+                assertNotNull(notice(late).displayedImage())
                 val change = backgroundScope.launch {
                     next.app.repo.channels.write(next.app.api, "/channels/$lateChannel", "PATCH",
                         row = obj("id" to lateChannel, "is_nsfw" to true), beforeSend = { awaitCancellation() })
                 }
                 runCurrent()
                 assertEquals(setOf(tag(early), tag(late)), next.rows().map { it.tag }.toSet())
-                assertNull(notice(late).getLargeIcon())
+                assertNull(notice(late).displayedImage())
                 assertEquals("", notice(late).extras.getString(REACTION_LABEL))
                 assertEquals(binding, shadowOf(notice(late).contentIntent).savedIntent.getStringExtra("binding"))
                 change.cancelAndJoin()
@@ -863,14 +913,14 @@ class AndroidNotificationsTest {
         try {
             f.notifications.update(listOf(obj("id" to "one", "channel_id" to "general",
                 "notification_type" to "reaction", "reaction" to "🎉")))
-            assertNotNull(f.rows().single().notification.getLargeIcon())
+            assertNotNull(f.rows().single().notification.displayedImage())
 
             val change = backgroundScope.launch {
                 f.app.repo.channels.write(f.app.api, "/channels/general", "PATCH",
                     row = obj("id" to "general", "is_nsfw" to true), beforeSend = { awaitCancellation() })
             }
             runCurrent()
-            assertNull(f.rows().single().notification.getLargeIcon())
+            assertNull(f.rows().single().notification.displayedImage())
             change.cancelAndJoin()
         } finally { f.close() }
     }
@@ -905,26 +955,26 @@ class AndroidNotificationsTest {
             push(first, "👏")
             assertEquals("Alice · #general", child(first).extras.getCharSequence(Notification.EXTRA_TITLE).toString())
             assertEquals("👏", child(first).extras.getString(REACTION_LABEL))
-            assertNotNull(child(first).getLargeIcon())
+            assertNotNull(child(first).displayedImage())
             assertEquals(1, child(first).actions.size)
             f.notifications.update(listOf(reaction(first, "🙂"), reaction(second, "🙂")))
             assertEquals("Alice · #general", child(first).extras.getCharSequence(Notification.EXTRA_TITLE).toString())
             assertEquals("👏", child(first).extras.getString(REACTION_LABEL))
-            assertNotNull(child(first).getLargeIcon())
+            assertNotNull(child(first).displayedImage())
             assertEquals("Alice · #general", child(second).extras.getCharSequence(Notification.EXTRA_TITLE).toString())
             assertEquals("🎉", child(second).extras.getString(REACTION_LABEL))
-            assertNotNull(child(second).getLargeIcon())
+            assertNotNull(child(second).displayedImage())
             assertEquals(setOf("👏  Alice: Post", "🎉  Alice: Post"),
                 f.summary().notification.extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)?.map { it.toString() }?.toSet())
             val hidden = uuid()
             f.notifications.update(listOf(reaction(hidden, "🙂", sensitive = true)))
             push(hidden, "👏")
-            assertNull(child(hidden).getLargeIcon())
+            assertNull(child(hidden).displayedImage())
             assertEquals("Alice · #general", child(hidden).extras.getCharSequence(Notification.EXTRA_TITLE).toString())
 
             f.notifications.update(listOf(reaction(hidden, "🙂")))
             assertEquals("🙂", child(hidden).extras.getString(REACTION_LABEL))
-            assertNotNull(child(hidden).getLargeIcon())
+            assertNotNull(child(hidden).displayedImage())
         } finally { store.clear(binding); f.close() }
     }
 
@@ -1001,6 +1051,20 @@ class AndroidNotificationsTest {
 
     private fun message(notification: Notification): Bundle =
         notification.extras.getParcelableArray(Notification.EXTRA_MESSAGES)!!.single() as Bundle
+
+    @Test @Config(sdk = [35])
+    fun directMessageIconsKeepTheirResolutionWithoutEnlargingTheSenderInEveryMessage() {
+        for (edge in listOf(256, 512)) {
+            val avatar = decodeNotificationAvatar(png(edge, edge))
+            assertEquals(108, avatar.shortcut.width)
+            assertEquals(108, avatar.shortcut.height)
+            assertEquals(96, avatar.sender.width)
+            assertEquals(96, avatar.sender.height)
+        }
+        val small = decodeNotificationAvatar(png(48, 24))
+        assertEquals(48, small.sender.width)
+        assertTrue(small.shortcut === small.sender)
+    }
 
     @Test fun successfulAvatarUpdatesTheIconAndPreservesTheMessage() = runTest {
         val f = Fixture(backgroundScope, StandardTestDispatcher(testScheduler))
