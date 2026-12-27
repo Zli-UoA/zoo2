@@ -636,15 +636,18 @@ internal fun ConnectedScreens(
             slowInitialHistory = true
         }
     }
-    val memberChannelIds = remember(memberships, session) {
-        memberships.filter { it.text("user_id") == session.config.userId }.map { it.text("channel_id") }.toSet()
-    }
-    val prefetchReady by rememberUpdatedState(channelId to ((channelId == null || mainPageReady) && session.channelReadPositionsChecked))
-    val prefetchMembers by rememberUpdatedState(memberChannelIds)
     LaunchedEffect(session, channelId) { channelId?.let(session::noteConversationVisit) }
-    if (navigation.conversation == null) LaunchedEffect(session) {
-        session.prefetchConversations({ prefetchMembers }, { navigation.channelId }) {
-            navigation.visible && prefetchReady == (navigation.channelId to true)
+    if (navigation.conversation == null && navigation.visible) {
+        // 一覧の復元には保存済みの参加情報を使えるが、先読みは今の接続で確認できた範囲に限る。
+        val confirmed by session.repo.members.connectionRows.collectChannelState()
+        val prefetchMembers by rememberUpdatedState(remember(confirmed, session) {
+            syncedJoinedChannels(confirmed, session.config.userId).orEmpty()
+        })
+        val prefetchReady by rememberUpdatedState(channelId to (channelId == null || mainPageReady))
+        LaunchedEffect(session, navigation) {
+            session.prefetchConversations({ prefetchMembers }, { navigation.channelId }) {
+                prefetchReady == (navigation.channelId to true)
+            }
         }
     }
     val historyFetchFailed = messageSyncFailed || initialMessagePageFailed || conversation?.view?.status == BodyStatus.Failed
