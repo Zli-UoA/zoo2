@@ -1,6 +1,5 @@
 package zoo.android.ui
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -8,14 +7,16 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -25,20 +26,22 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.paneTitle
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import zoo.MAX_SEARCH_FILTER_IDS
 import zoo.SearchPeriod
 import zoo.searchPeriodAfter
 import zoo.shiftSearchDay
-import zoo.MAX_SEARCH_FILTER_IDS
 
 /** A sender or channel to filter by (Web's `SearchFilterOption`). */
 data class SearchFilterOption(
@@ -154,39 +157,36 @@ private fun summary(label: String, selected: List<String>, options: List<SearchF
     }
 }
 
-/** A chip of the filter row: a filled face while it narrows the results, an outline otherwise. */
 @Composable
-private fun ChipFace(text: String, on: Boolean, icon: UiIcon?, colors: AndroidColors, modifier: Modifier) {
+private fun ChipFace(text: String, on: Boolean, icon: UiIcon?, colors: AndroidColors) {
     Row(
-        modifier.heightIn(min = 36.dp)
-            .then(if (on) Modifier.background(colors.headerLight, CircleShape)
-                else Modifier.border(1.dp, colors.inputBoundary, CircleShape))
-            .padding(horizontal = 12.dp),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        Modifier.heightIn(min = SearchDesign.filterHeight).padding(horizontal = SearchDesign.filterInset),
+        horizontalArrangement = Arrangement.spacedBy(SearchDesign.filterGap),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         icon?.let { UiGlyph(it, if (on) colors.foreground else colors.secondary, iconSize = AndroidControlSize.inlineIcon) }
-        Text(text, Modifier.widthIn(max = 200.dp), color = colors.foreground, fontSize = 14.sp,
+        Text(text, Modifier.widthIn(max = SearchDesign.filterLabelMaxWidth), color = colors.foreground, fontSize = 14.sp,
             fontWeight = if (on) AndroidWeights.emphasis else AndroidWeights.label, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
+// 条件を選ぶボタンと、その場で切り替えるスイッチで、面と波紋の形をそろえる。
 @Composable
 private fun FilterChip(text: String, on: Boolean, icon: UiIcon, colors: AndroidColors, modifier: Modifier, click: () -> Unit) {
-    // The chip opens the sheet; whether it narrows the results is its selected state, not only its colour.
-    Box(modifier.heightIn(min = AndroidControlSize.target).clickable(role = Role.Button, onClick = click)
-        .semantics { selected = on },
-        contentAlignment = Alignment.Center) {
-        ChipFace(text, on, icon, colors, Modifier)
-    }
+    Surface(
+        onClick = click, modifier = modifier.semantics { role = Role.Button; selected = on },
+        shape = CircleShape, color = if (on) colors.headerLight else Color.Transparent,
+        contentColor = colors.foreground, border = if (on) null else PopupDesign.border(colors),
+    ) { ChipFace(text, on, icon, colors) }
 }
 
 @Composable
 private fun FilterToggle(text: String, on: Boolean, colors: AndroidColors, toggle: () -> Unit) {
-    Box(Modifier.heightIn(min = AndroidControlSize.target).toggleable(on, role = Role.Switch) { toggle() },
-        contentAlignment = Alignment.Center) {
-        ChipFace(text, on, if (on) UiIcon.Check else null, colors, Modifier)
-    }
+    Surface(
+        checked = on, onCheckedChange = { toggle() }, modifier = Modifier.semantics { role = Role.Switch },
+        shape = CircleShape, color = if (on) colors.headerLight else Color.Transparent,
+        contentColor = colors.foreground, border = if (on) null else PopupDesign.border(colors),
+    ) { ChipFace(text, on, if (on) UiIcon.Check else null, colors) }
 }
 
 /**
@@ -301,7 +301,7 @@ private fun SearchPeriodSheet(
     fun applyCustom() {
         if (!reversed && (after != null || end != null)) change(after, end?.let { shiftSearchDay(it, 1) })
     }
-    ActionSheet(colors, dismiss, Modifier.semantics { paneTitle = title }, skipPartial = true, maxWidth = Dp.Unspecified) {
+    SelectionSheet(colors, dismiss, Modifier.semantics { paneTitle = title }, maxWidth = Dp.Unspecified) { finish ->
         // 横向きや分割画面の低い画面でも「適用」まで届くよう、内容を縦にスクロールできるようにする。
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).selectableGroup()) {
             Text(title, color = colors.foreground, fontSize = 17.sp, fontWeight = AndroidWeights.emphasis)
@@ -309,14 +309,13 @@ private fun SearchPeriodSheet(
                 val chosen = if (custom) period == SearchPeriod.Custom else period == state.period
                 Row(
                     Modifier.fillMaxWidth().heightIn(min = AndroidControlSize.target)
-                        .clickable(role = Role.RadioButton) {
+                        .selectable(chosen, role = Role.RadioButton) {
                             when (period) {
                                 SearchPeriod.Custom -> custom = true
-                                SearchPeriod.Anytime -> { custom = false; change(null, null); dismiss() }
-                                else -> { custom = false; change(searchPeriodAfter(period, state.today), null); dismiss() }
+                                SearchPeriod.Anytime -> finish { change(null, null) }
+                                else -> finish { change(searchPeriodAfter(period, state.today), null) }
                             }
                         }
-                        .semantics { selected = chosen }
                         .testTag("search-period-${period.key}"),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -335,7 +334,7 @@ private fun SearchPeriodSheet(
                     color = colors.secondary, fontSize = 13.sp)
                 TextAction(androidLabel("globalSearch.filters.apply", "適用"), colors, enabled = !reversed && (after != null || end != null),
                     icon = UiIcon.Check, modifier = Modifier.padding(top = 8.dp).testTag("search-period-apply")) {
-                    applyCustom(); dismiss()
+                    finish { applyCustom() }
                 }
             }
             Spacer(Modifier.height(16.dp))

@@ -20,6 +20,7 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -134,6 +135,35 @@ class ActivityPubComposerSampleTest {
                     actions.filter { it is AndroidUiAction.UseInputTool || it == AndroidUiAction.SystemPhotos })
             }
         }
+    }
+
+    @Test
+    fun closingChannelSheetKeepsTheFirstChoiceWhenAnotherRowIsTapped() {
+        val choices = mutableListOf<String?>()
+        var post by mutableStateOf(AndroidScreen.NewPost(InputState(), emptyList(), false, "public",
+            channels = listOf(SelectionItem("one", "展示"), SelectionItem("two", "案内"))))
+        ui.setContent {
+            AndroidScreens(post, dark = false, foreground = true, language = "ja", dispatch = { action ->
+                if (action is AndroidUiAction.SelectPostChannel) {
+                    choices += action.id
+                    post = post.copy(channelId = action.id)
+                }
+            }) { _, _ -> }
+        }
+        ui.onNodeWithContentDescription("連携先チャンネル：紐づけなし").performClick()
+        ui.onNodeWithText("#展示").assertIsDisplayed()
+        ui.mainClock.autoAdvance = false
+        try {
+            ui.onNodeWithText("#展示").performSemanticsAction(SemanticsActions.OnClick)
+            ui.mainClock.advanceTimeByFrame()
+            ui.onNodeWithText("#案内").assertIsDisplayed()
+                .performSemanticsAction(SemanticsActions.OnClick)
+        } finally {
+            ui.mainClock.autoAdvance = true
+        }
+        ui.onNodeWithTag("post-channel-sheet").assertDoesNotExist()
+        ui.onNodeWithContentDescription("連携先チャンネル：展示").assertIsSelected()
+        assertEquals(listOf("one"), choices)
     }
 
     @Test

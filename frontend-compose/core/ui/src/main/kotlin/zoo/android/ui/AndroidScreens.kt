@@ -71,6 +71,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.key
@@ -2038,14 +2039,16 @@ private fun ConversationJumpButton(
     enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
+    val interactions = remember { MutableInteractionSource() }
     Box(
         Modifier.heightIn(min = AndroidControlSize.target)
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
+            .clickable(interactions, indication = null, enabled = enabled, role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             label,
-            Modifier.background(if (enabled) colors.accent else colors.inputBoundary, CircleShape)
+            Modifier.clip(CircleShape).background(if (enabled) colors.accent else colors.inputBoundary)
+                .indication(interactions, ripple(bounded = false, color = Color.Black))
                 .padding(horizontal = 12.dp, vertical = 6.dp),
             color = if (enabled) Color.Black else colors.secondary,
             fontSize = 12.sp,

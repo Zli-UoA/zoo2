@@ -202,6 +202,14 @@ internal object ChannelConversationDesign {
     const val scrollMotionMillis = 180
 }
 
+internal object InboxDesign {
+    val rowShape = RoundedCornerShape(8.dp)
+}
+
+internal object EmojiPickerDesign {
+    val selectorShape = RoundedCornerShape(14.dp)
+}
+
 internal object SearchDesign {
     val maxWidth = 720.dp
     val inset = 16.dp
@@ -214,6 +222,10 @@ internal object SearchDesign {
     val scopeInset = 8.dp
     val scopeGap = 4.dp
     val scopeText = 13.sp
+    val filterHeight = 36.dp
+    val filterLabelMaxWidth = 200.dp
+    val filterInset = 12.dp
+    val filterGap = 6.dp
     val rowVerticalInset = 8.dp
     val tileSize = 40.dp
     val tileShape = RoundedCornerShape(14.dp)

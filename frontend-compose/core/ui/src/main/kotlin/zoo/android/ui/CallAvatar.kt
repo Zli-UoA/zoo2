@@ -9,6 +9,8 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.indication
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -26,6 +28,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.material3.ripple
 import androidx.compose.material3.Text
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -124,10 +127,14 @@ private fun CallToggle(
     unknown: Boolean = false,
     toggle: () -> Unit,
 ) {
+    val interactions = remember { MutableInteractionSource() }
+    val ink = if (active) Color.Black else colors.foreground
+    val shape = if (active) CallDesign.selectedControlShape else CallDesign.defaultControlShape
+    // 文字も押せるまま、波紋はアイコンの面の中央から広げる。
     Column(
         Modifier.widthIn(min = CallDesign.dockItemWidth).heightIn(min = AndroidControlSize.target)
-            .then(if (unknown) Modifier.clickable(enabled = enabled, role = Role.Button, onClick = toggle)
-                else Modifier.toggleable(active, enabled = enabled, role = Role.Switch) { toggle() })
+            .then(if (unknown) Modifier.clickable(interactions, indication = null, enabled = enabled, role = Role.Button, onClick = toggle)
+                else Modifier.toggleable(active, interactions, indication = null, enabled = enabled, role = Role.Switch) { toggle() })
             .then(if (description != null) Modifier.semantics { contentDescription = description } else Modifier)
             .alpha(if (enabled) 1f else .45f),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -137,13 +144,11 @@ private fun CallToggle(
             Modifier.size(
                 width = if (active) CallDesign.dockItemWidth else CallDesign.dockControlSize,
                 height = CallDesign.dockControlSize,
-            ).background(
-                if (active) colors.accent else colors.settingsSurface,
-                if (active) CallDesign.selectedControlShape else CallDesign.defaultControlShape,
-            ),
+            ).clip(shape).background(if (active) colors.accent else colors.settingsSurface)
+                .indication(interactions, ripple(bounded = false, color = ink)),
             contentAlignment = Alignment.Center,
         ) {
-            UiGlyph(icon, if (active) Color.Black else colors.foreground)
+            UiGlyph(icon, ink)
         }
         Text(label, color = colors.foreground, fontSize = CallDesign.labelSize, fontWeight = AndroidWeights.emphasis,
             textAlign = TextAlign.Center)
@@ -152,12 +157,14 @@ private fun CallToggle(
 
 @Composable
 internal fun IncomingCallAction(label: String, icon: UiIcon, fill: Color, colors: AndroidColors, action: () -> Unit) {
+    val interactions = remember { MutableInteractionSource() }
     Column(
-        Modifier.clickable(role = Role.Button, onClick = action),
+        Modifier.clickable(interactions, indication = null, role = Role.Button, onClick = action),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(CallDesign.identityGap),
     ) {
-        Box(Modifier.size(CallDesign.incomingButtonSize).testTag("incoming-call-$label").background(fill, CircleShape),
+        Box(Modifier.size(CallDesign.incomingButtonSize).testTag("incoming-call-$label")
+            .clip(CircleShape).background(fill).indication(interactions, ripple(bounded = false, color = Color.White)),
             contentAlignment = Alignment.Center) {
             UiGlyph(icon, Color.White, iconSize = CallDesign.incomingIconSize)
         }
