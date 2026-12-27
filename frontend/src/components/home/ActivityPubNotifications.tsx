@@ -139,7 +139,11 @@ export const ActivityPubNotificationCard = memo(function ActivityPubNotification
           </NotificationCardHeader>
           {item.content ? (
             <div className="mfm-body line-clamp-3 whitespace-pre-wrap break-words text-sm leading-relaxed">
-              <ActivityPubContent text={item.content} emojis={item.content_emojis} />
+              <ActivityPubContent
+                text={item.content}
+                remoteActor={item.kind === "reply" ? item.actor_id : undefined}
+                emojis={item.content_emojis}
+              />
             </div>
           ) : null}
           {item.post_id ? (

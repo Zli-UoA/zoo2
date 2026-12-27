@@ -460,9 +460,13 @@ export function AppShell({ children }: { children: ReactNode }) {
             params: { channelId: lastChannel.current },
           });
         if (step === "notifications") await router.navigate({ to: "/notifications" });
-        if (step === "slack") await router.navigate({ to: "/settings", search: { tab: "slack" } });
+        if (step === "slack")
+          await router.navigate({
+            to: "/settings",
+            search: { tab: "workspace", section: "slack" },
+          });
         if (step === "settings")
-          await router.navigate({ to: "/settings", search: { tab: "general" } });
+          await router.navigate({ to: "/settings", search: { tab: "display" } });
       }}
     >
       <CallScreenProvider>

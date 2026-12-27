@@ -60,6 +60,7 @@ internal fun restoredTimelineImage(base: String, decoded: DecodedImageCache?, me
     val thumbnail = media.thumbnailUrl.takeIf { media.useThumbnail }
     for (url in listOfNotNull(thumbnail, media.previewUrl, media.url)) {
         val key = if (url.startsWith('/')) endpoint(base, url) else url
+        decoded.getIfPresent(key)?.let { return it }
         decoded.getRestoredPreviewIfPresent(key)?.let { return it }
     }
     val id = media.attachmentId ?: return null

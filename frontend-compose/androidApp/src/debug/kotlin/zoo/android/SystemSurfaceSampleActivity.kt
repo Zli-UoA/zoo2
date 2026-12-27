@@ -44,6 +44,10 @@ class SystemSurfaceSampleActivity : ComponentActivity() {
             showZapSample(intent.getBooleanExtra("dark", false))
             return
         }
+        if (intent.action == "zoo.sample.SEARCH") {
+            showSearchSample(intent.getBooleanExtra("dark", false), intent.getStringExtra("state") ?: "results")
+            return
+        }
         if (intent.action == "zoo.sample.MFM") {
             val dark = intent.getBooleanExtra("dark", false)
             val body = """

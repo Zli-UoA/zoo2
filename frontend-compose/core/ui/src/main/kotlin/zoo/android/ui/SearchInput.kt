@@ -15,6 +15,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
@@ -22,24 +23,28 @@ import androidx.compose.ui.unit.sp
 internal fun SearchInput(
     value: String, change: (String) -> Unit, hint: String, colors: AndroidColors,
     modifier: Modifier = Modifier, submit: (() -> Unit)? = null,
+    global: Boolean = false,
 ) {
+    val shape = if (global) SearchDesign.fieldShape else RoundedCornerShape(14.dp)
     BasicTextField(value, change, modifier.fillMaxWidth().semantics { contentDescription = hint },
         singleLine = true, textStyle = LocalTextStyle.current.copy(color = colors.inputText, fontSize = 16.sp),
         cursorBrush = SolidColor(colors.inputText),
         keyboardOptions = if (submit == null) KeyboardOptions.Default else KeyboardOptions(imeAction = ImeAction.Search),
         keyboardActions = if (submit == null) KeyboardActions.Default else KeyboardActions(onSearch = { submit() }),
         decorationBox = { field ->
-            Row(Modifier.fillMaxWidth().heightIn(min = AndroidControlSize.target)
-                .background(colors.inputSurface, RoundedCornerShape(14.dp))
-                .sheetControlBorder(RoundedCornerShape(14.dp)).padding(horizontal = 12.dp),
+            Row(Modifier.fillMaxWidth()
+                .heightIn(min = if (global) SearchDesign.fieldHeight else AndroidControlSize.target)
+                .background(colors.inputSurface, shape)
+                .sheetControlBorder(shape)
+                .padding(start = if (global) SearchDesign.inset else 12.dp, end = if (global) SearchDesign.gap else 12.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                UiGlyph(UiIcon.Search, colors.inputHint, AndroidControlSize.inlineIcon)
+                UiGlyph(UiIcon.Search, colors.inputHint, if (global) AndroidControlSize.icon else AndroidControlSize.inlineIcon)
                 Box(Modifier.weight(1f)) {
-                    if (value.isEmpty()) Text(hint, color = colors.inputHint, fontSize = 16.sp, maxLines = 1)
+                    if (value.isEmpty()) Text(hint, color = colors.inputHint, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     field()
                 }
                 if (value.isNotEmpty()) UiIconButton(UiIcon.Close, androidLabel("android.search.clear", "検索をクリア"), colors.secondary, { change("") },
-                    iconSize = AndroidControlSize.inlineIcon, modifier = Modifier.size(32.dp))
+                    iconSize = AndroidControlSize.inlineIcon, modifier = if (global) Modifier else Modifier.size(32.dp))
             }
         })
 }

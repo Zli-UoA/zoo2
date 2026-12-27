@@ -6,6 +6,7 @@ import io.ktor.client.request.get
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.URLProtocol
 import io.ktor.http.Url
+import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
@@ -79,6 +80,7 @@ internal class AndroidMediaProxy(context: Context, private val base: String, pri
     ): ByteArray {
         val cacheSource = normalizedImageSource(base, source)?.toString() ?: error("Invalid image URL")
         if (!bypassCache) cache.cachedPublicImage(cacheSource, limit)?.let { return it }
+        if (!online && !push) throw IOException("Image is unavailable offline")
         suspend fun resolve(url: String): ImageRequest {
             if (!push) return request(url, http, online)
             val saved = imageRequest(base, url, prefs.getString(base, "").orEmpty())

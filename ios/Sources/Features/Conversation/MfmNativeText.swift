@@ -16,6 +16,7 @@ struct MfmRenderKey: Equatable {
     let timeZone: String
     var displayScale: CGFloat = 3
     var linkLabels: [String: String] = [:]
+    var remoteHost: String? = nil
 }
 
 struct MfmTextBlock: Identifiable {
@@ -324,10 +325,11 @@ private final class MfmTextBuilder {
             return literal(node.value, style: style)
         case .mention:
             let name = String(node.value.dropFirst())
-            if let separator = name.firstIndex(of: "@") {
+            let account = name.contains("@") ? name : name + (key.remoteHost.map { "@" + $0 } ?? "")
+            if let separator = account.firstIndex(of: "@") {
                 if !key.restrictedMentions && style.link == nil {
-                    let host = String(name[name.index(after: separator)...])
-                    let user = String(name[..<separator]).addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
+                    let host = String(account[account.index(after: separator)...])
+                    let user = String(account[..<separator]).addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
                     if host.range(of: #"^[A-Za-z0-9.-]+(?::\d+)?$"#, options: .regularExpression) != nil { style.link = Self.safeURL("https://\(host)/@\(user)") }
                 }
             } else if let isSelf = key.mentions[name] {

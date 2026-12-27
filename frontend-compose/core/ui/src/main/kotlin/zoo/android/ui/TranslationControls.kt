@@ -59,7 +59,7 @@ internal fun TranslationBelowBody(entry: TimelineItem, translation: MessageTrans
                 Column(Modifier.padding(top = PopupDesign.actionGap).fillMaxWidth()
                     .background(colors.quietSurface, PopupDesign.menuShape).padding(horizontal = PopupDesign.gap)) {
                     Spacer(Modifier.height(PopupDesign.actionGap))
-                    EntryBody(result, colors.foreground, entryTextSize, entry.emoji, mentionColors = colors)
+                    EntryBody(result, colors.foreground, entryTextSize, entry.emoji, mentionColors = colors, remoteHost = entry.remoteHost)
                     Text(androidLabel("translation.attribution", "PLaMo 3 Translate による翻訳"),
                         color = colors.secondary, fontSize = metadataTextSize)
                     TranslationLink(androidLabel("translation.showOriginal", "原文を表示"), colors) { display.visibility = TranslationVisibility.Collapsed }

@@ -1,4 +1,4 @@
-import { Switch } from "@base-ui/react/switch";
+import { Switch } from "../ui/switch";
 import { FlaskConicalIcon } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
@@ -21,22 +21,21 @@ export function LabsPanel({ features = LAB_FEATURES }: { features?: readonly Lab
         <div className="divide-y rounded-lg border">
           {features.map((feature) => {
             const label = t(`labs.features.${feature.key as LabFeatureKey}.name`);
+            const description = t(`labs.features.${feature.key as LabFeatureKey}.description`);
             return (
               <SettingRow
                 key={feature.key}
                 icon={<FlaskConicalIcon />}
                 label={label}
-                description={t(`labs.features.${feature.key as LabFeatureKey}.description`)}
+                description={description}
               >
-                <Switch.Root
+                <Switch
                   checked={enabled.has(feature.key)}
                   aria-label={label}
+                  aria-description={description}
                   disabled={!setEnabled}
                   onCheckedChange={(checked) => setEnabled?.(feature.key as LabFeatureKey, checked)}
-                  className="relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full bg-input outline-none transition-colors focus-visible:ring-3 focus-visible:ring-ring/50 data-[checked]:bg-primary data-[disabled]:cursor-not-allowed data-[disabled]:opacity-50"
-                >
-                  <Switch.Thumb className="block size-5 translate-x-0.5 rounded-full bg-background shadow transition-transform data-[checked]:translate-x-[22px]" />
-                </Switch.Root>
+                />
               </SettingRow>
             );
           })}

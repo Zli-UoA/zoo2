@@ -121,7 +121,7 @@ internal fun groupShortcutTitle(
 }.title
 
 internal fun Session.groupShortcutTitle(channel: String): String =
-    groupShortcutTitle(channel, config.userId, env.locale, repo.users.rows.value, repo.members.channelListRows.value)
+    groupShortcutTitle(channel, config.userId, env.locale, repo.users.rows.value, repo.members.displayRows.value)
 
 internal fun Session.hideConversation(channelId: String, records: EncryptionRecords): Boolean =
     records != EncryptionRecords.Loaded || isEncryptedChannel(channelId)

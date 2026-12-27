@@ -11,6 +11,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.unit.Dp
 
@@ -25,11 +26,12 @@ internal fun Modifier.sheetControlBorder(shape: Shape): Modifier =
 @Composable
 internal fun ActionSheet(colors: AndroidColors, dismiss: () -> Unit, modifier: Modifier = Modifier,
     skipPartial: Boolean = false, maxWidth: Dp = BottomSheetDefaults.SheetMaxWidth,
-    handleModifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
+    handleModifier: Modifier = Modifier, containerColor: Color = colors.sheetSurface,
+    content: @Composable ColumnScope.() -> Unit) {
     ModalBottomSheet(onDismissRequest = dismiss, modifier = modifier,
         shape = PopupDesign.sheetShape, scrimColor = PopupDesign.scrim(colors),
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = skipPartial), sheetMaxWidth = maxWidth,
-        containerColor = colors.sheetSurface, contentColor = colors.foreground,
+        containerColor = containerColor, contentColor = colors.foreground,
         dragHandle = { BottomSheetDefaults.DragHandle(handleModifier, color = colors.secondary) },
     ) {
         CompositionLocalProvider(LocalSheetControlBorder provides PopupDesign.sheetControlBorder(colors)) {

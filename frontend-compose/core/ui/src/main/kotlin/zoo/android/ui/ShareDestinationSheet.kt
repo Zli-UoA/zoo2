@@ -51,8 +51,8 @@ fun ShareDestinationSheet(
         sections.any { section -> section.channels.any { !it.direct } }
     val scope = if (hasBothTypes) state.scope else ShareScope.All
     val homeLabel = androidLabel("home.navTitle", "ホーム")
-    // 設定でホームを隠しているときは、共有先にホームを出さない。
-    val showHome = allowHome && LocalHomeVisible.current && !forwarding && allowSelection && scope == ShareScope.All && homeLabel.contains(term, ignoreCase = true)
+    // ホームへ投稿できる共有内容なら、ホームを非表示タブにしていても共有先に表示する。
+    val showHome = allowHome && !forwarding && allowSelection && scope == ShareScope.All && homeLabel.contains(term, ignoreCase = true)
     val matches = remember(sections, term, scope) {
         sections.map { section -> section.copy(channels = section.channels.filter {
             (scope == ShareScope.All || it.direct == (scope == ShareScope.Direct)) &&
@@ -65,7 +65,7 @@ fun ShareDestinationSheet(
         LazyColumn(Modifier.fillMaxWidth().then(if (searchable) Modifier.fillMaxHeight() else Modifier)
             .imePadding().testTag("share-targets"), state = list, contentPadding = PaddingValues(bottom = 16.dp)) {
             item {
-                Column(Modifier.padding(horizontal = 16.dp)) {
+                LoadingHeader(busy && !searchable, colors.foreground, Modifier.padding(horizontal = 16.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(if (forwarding) androidLabel("messages.forwardDestinationLabel", "転送先") else androidLabel("android.share.title", "共有先"), Modifier.weight(1f), color = colors.foreground, fontWeight = AndroidWeights.emphasis, fontSize = 22.sp)
                         UiIconButton(UiIcon.Close, androidLabel("common.close", "閉じる"), colors.secondary, cancel, enabled = canCancel, modifier = Modifier.size(36.dp))
@@ -79,12 +79,11 @@ fun ShareDestinationSheet(
                     }
                     if (!searchable) {
                         error?.let { Text(it, color = colors.unread, fontSize = 14.sp) }
-                        ProgressStrip(busy, colors.foreground)
                     }
                 }
             }
             if (searchable) stickyHeader(key = "search") {
-                Column(Modifier.fillMaxWidth().background(colors.sheetSurface)) {
+                LoadingHeader(busy, colors.foreground, Modifier.fillMaxWidth().background(colors.sheetSurface)) {
                     SearchInput(query, {
                         state.query = it
                         list.requestScrollToItem(1)
@@ -99,7 +98,6 @@ fun ShareDestinationSheet(
                         }
                     }
                     error?.let { Text(it, Modifier.padding(horizontal = 16.dp), color = colors.unread, fontSize = 14.sp) }
-                    ProgressStrip(busy, colors.foreground)
                 }
             }
             if (showHome) item("home") {

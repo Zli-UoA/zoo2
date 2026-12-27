@@ -6,6 +6,7 @@ import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import kotlinx.coroutines.flow.flowOf
 import zoo.ChannelLinkInfo
@@ -29,6 +30,22 @@ import zoo.messageExcerptNeedsWorkspaceEmoji
 import zoo.parseChannelLink
 import zoo.resolveChannelLink
 import zoo.text
+
+@Composable
+internal fun rememberChannelHashtags(session: Session, open: (String) -> Unit): ChannelHashtags {
+    // 再接続中も最後に同期できた名前を表示する。タップ時は現在の接続で確かめる。
+    val channels by session.repo.channels.synchronizedRows.collectChannelState()
+    val members by session.repo.members.synchronizedRows.collectChannelState()
+    val denied by session.repo.channelsWithoutAccess.collectChannelState()
+    val userId = session.config.userId
+    return remember(session, channels, members, denied, open) {
+        val joined = syncedJoinedChannels(members, userId).orEmpty()
+        channelHashtags(
+            hashtagChannelNames(channels.orEmpty().filterNot { it.text("id") in denied }, joined),
+            session.repo.channels.connectionRows, session.repo.members.connectionRows, userId,
+        ) { id -> if (id !in session.repo.channelsWithoutAccess.value) open(id) }
+    }
+}
 
 internal fun channelHashtags(
     ids: Map<String, String>,
@@ -63,12 +80,15 @@ internal fun rememberChannelLinkLists(
     session: Session, workspaceEmojis: () -> Map<String, String>, onEmojiDemand: (Boolean) -> Unit,
 ): ChannelLinkLists {
     // 一覧の購読と索引は、リンクごとに作らず、画面で 1 つだけ持つ。値を読むのは各リンクの表示だけ。
-    val channels = session.repo.channels.rows.collectAsState()
-    val synchronized = session.repo.channels.synchronizedRows.collectAsState()
-    val users = session.repo.users.rows.collectAsState()
-    return remember(channels, synchronized, users, workspaceEmojis, onEmojiDemand) {
+    val channels = session.repo.channels.displayRows.collectChannelState()
+    val synchronized = session.repo.channels.synchronizedRows.collectChannelState()
+    val users = session.repo.users.displayRows.collectChannelState()
+    val denied = session.repo.channelsWithoutAccess.collectChannelState()
+    return remember(channels, synchronized, users, denied, workspaceEmojis, onEmojiDemand) {
         ChannelLinkLists(
-            channels = derivedStateOf { channels.value.associateBy { it.text("id") } },
+            channels = derivedStateOf {
+                channels.value.filterNot { it.text("id") in denied.value }.associateBy { it.text("id") }
+            },
             synchronized = derivedStateOf { synchronized.value != null },
             users = derivedStateOf { users.value.associateBy { it.text("id") } },
             workspaceEmojis = workspaceEmojis,
@@ -115,7 +135,7 @@ private fun channelLinkState(
     val initial = remember(updates) {
         if (messageId == null) LinkedMessageState() else session.repo.linkedMessages.peek(target.channelId, messageId)
     }
-    val message by updates.collectAsState(initial)
+    val message by key(updates) { updates.collectAsState(initial) }
     return resolvedChannelLinkView(session, lists, target, channel, message)
 }
 

@@ -6,6 +6,14 @@ import Testing
 @MainActor
 @Suite("アプリ内通知", .timeLimit(.minutes(1)))
 struct InboxTests {
+    @Test("返信抜粋ではサイレントリンクと通常リンクをラベルにしてから文字数を制限する")
+    func replyPreviewShowsLinkLabels() {
+        let path = String(repeating: "a", count: 300)
+        let reply = "?[@alice](https://zoo.example/public/users/42) [記事](https://example.org/\(path)) を読みました"
+        #expect(inboxPreviewText(reply) == "@alice 記事 を読みました")
+        #expect(inboxPreviewText("参照 https://example.org/") == "参照 https://example.org/")
+    }
+
     @Test("表示した投稿の既読保存に失敗したら、まだ見えているときだけ再試行する", arguments: [true, false])
     func viewedMessagesUpdateBadges(stillVisible: Bool) async throws {
         let harness = try ChatHarness()

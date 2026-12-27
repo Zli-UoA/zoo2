@@ -14,10 +14,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.test.*
 import zoo.GlobalSearchType
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import java.util.concurrent.CopyOnWriteArraySet
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -61,7 +63,7 @@ class ScreenTransitionTest {
                     settled.recycle()
                 }
             }
-            ui.onNodeWithTag("channel-unread-only").assertIsOn()
+            ui.onNodeWithTag("channel-unread-only").assertIsSelected()
         } finally {
             ui.mainClock.autoAdvance = true
         }
@@ -81,7 +83,6 @@ class ScreenTransitionTest {
             AndroidScreen.Search(SearchScreenState("", "", GlobalSearchType.All)) to "検索",
             AndroidScreen.Notifications(emptyList()) to "通知",
             AndroidScreen.Bubble(emptyList(), InputState(), listOf("Alice")) to "Bubble",
-            AndroidScreen.Settings(emptyList()) to "設定",
         )
         var screen by mutableStateOf<AndroidScreen>(home)
         var large by mutableStateOf(false)
@@ -116,6 +117,26 @@ class ScreenTransitionTest {
     }
 
     @Test
+    fun settingsTitleCollapsesAndExpandsWhileBottomTabsStayInPlace() {
+        val settings = AndroidScreen.Settings(listOf(SettingsGroup("項目", (1..20).map {
+            SettingsEntry.Destination("item-$it", "項目 $it")
+        })))
+        ui.setContent { AndroidScreens(settings, false, true, {}) { _, _ -> } }
+        val title = ui.onNode(hasText("設定") and SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading))
+        val tab = ui.onNode(hasText("設定") and isSelectable())
+        val expanded = title.getUnclippedBoundsInRoot().top
+        val bottom = tab.getUnclippedBoundsInRoot()
+
+        ui.onRoot().performTouchInput { swipeUp(startY = height * 0.75f, endY = height * 0.4f) }
+        assertTrue(title.getUnclippedBoundsInRoot().top < expanded)
+        assertEquals(bottom, tab.getUnclippedBoundsInRoot())
+
+        ui.onRoot().performTouchInput { swipeDown(startY = height * 0.35f, endY = height * 0.82f) }
+        assertEquals(expanded, title.getUnclippedBoundsInRoot().top)
+        assertEquals(bottom, tab.getUnclippedBoundsInRoot())
+    }
+
+    @Test
     fun chatSlidesOverAStationaryParentEvenWhenMessagesArrive() {
         val channels = AndroidScreen.Channels(listOf(ChannelSection("参加中", listOf(ChannelItem("team", "一覧の行")))))
         val message = TimelineItem("root", "Alice", "Hello", "12:00")
@@ -133,7 +154,7 @@ class ScreenTransitionTest {
         try {
             change(conversation.copy(entries = emptyList()))
             val early = left("Team")
-            change(conversation)
+            change(conversation.copy(focusMessage = message.id, historicalWindow = true))
             val middle = left("Team")
             assertEquals(listLeft, left("一覧の行"))
             ui.mainClock.advanceTimeBy(400)
@@ -152,6 +173,178 @@ class ScreenTransitionTest {
             change(channels)
             assertEquals(listLeft, left("一覧の行"))
             assertTrue(left("Team") > resting)
+        } finally {
+            ui.mainClock.autoAdvance = true
+        }
+    }
+
+    @Test
+    fun startupConversationRestoresTheSavedLinkCard() {
+        val url = "https://example.org/saved"
+        val cached = androidx.compose.runtime.mutableStateMapOf<String, zoo.PreviewData?>()
+        val conversation = AndroidScreen.Conversation("team", "Team", "", listOf(
+            TimelineItem("cached", "Alice", "Saved message", "12:00", link = url),
+        ), InputState())
+        ui.setContent {
+            StartupNavigation(page = null, dark = false, language = "en", onSelect = {}, label = { key, _ -> key },
+                cachedLinkPreviews = cached,
+                restoreLinkPreview = { requested ->
+                    if (requested == url) cached[url] = zoo.PreviewData("Saved card", "", "", "", "Example")
+                }) { colors ->
+                ConversationPage(conversation, colors, {}, back = {})
+            }
+        }
+        ui.onNodeWithText("Saved message").assertIsDisplayed()
+        ui.onNodeWithText("Saved card").assertIsDisplayed()
+    }
+
+    @Test
+    fun conversationLoadsOnlyVisibleLinkPreviewsAndCancelsWhenCovered() {
+        val visibleUrl = "https://example.org/current"
+        val olderUrl = "https://example.org/older"
+        val entries = (1..35).map { index ->
+            val link = when (index) {
+                20 -> olderUrl
+                35 -> visibleUrl
+                else -> null
+            }
+            TimelineItem("message-$index", "Alice", "Message $index", "12:00", link = link)
+        }
+        val conversation = AndroidScreen.Conversation("team", "Team", "", entries, InputState())
+        val thread = AndroidScreen.Thread("Team", entries.last().copy(link = null), emptyList(), InputState())
+        var screen by mutableStateOf<AndroidScreen>(conversation)
+        val loading = CopyOnWriteArraySet<String>()
+        val seen = CopyOnWriteArraySet<String>()
+        val load: suspend (String) -> Unit = { url ->
+            seen += url
+            loading += url
+            try {
+                kotlinx.coroutines.awaitCancellation()
+            } finally {
+                loading -= url
+            }
+        }
+        ui.setContent {
+            CompositionLocalProvider(LocalLinkPreviewRequest provides LinkPreviewRequest { url, _ -> load(url) }) {
+                AndroidScreens(screen, false, true, {}) { _, _ -> }
+            }
+        }
+        ui.waitUntil(5_000) { visibleUrl in loading }
+        ui.runOnIdle {
+            assertEquals(setOf(visibleUrl), seen)
+            androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot { screen = thread }
+        }
+        ui.onNodeWithText("# Team").assertIsDisplayed()
+        ui.waitUntil(5_000) { loading.isEmpty() }
+        ui.runOnIdle {
+            androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot { screen = conversation }
+        }
+        ui.onNodeWithTag("conversation-timeline").performScrollToNode(hasText("Message 20"))
+        ui.waitUntil(5_000) { olderUrl in loading }
+    }
+
+    @Test
+    fun ordinaryChatNavigationShowsIntermediateFramesAndRestoresTheParent() {
+        val rooms = List(24) { index -> ChannelItem("c$index", if (index == 14) "一覧の行" else "room $index") }
+        val channels = AndroidScreen.Channels(listOf(ChannelSection("参加中", rooms)))
+        val listScroll = androidx.compose.foundation.lazy.LazyListState(12, 16)
+        val entries = (1..42).map { TimelineItem("m$it", "Alice", "message $it", "12:00", replyCount = 1) }
+        val root = entries[26]
+        val conversation = AndroidScreen.Conversation("c14", "Team", "", entries, InputState("親の下書き"), focusMessage = root.id)
+        val thread = AndroidScreen.Thread("Team", root, emptyList(), InputState())
+        var screen by mutableStateOf<AndroidScreen>(channels)
+        ui.setContent {
+            AndroidScreens(screen, false, true, { action ->
+                androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot {
+                    screen = when (action) {
+                        is AndroidUiAction.OpenChannel -> conversation
+                        is AndroidUiAction.OpenThread -> thread
+                        AndroidUiAction.Back -> if (screen is AndroidScreen.Thread) conversation else channels
+                        else -> screen
+                    }
+                }
+            }, channelListState = listScroll) { _, _ -> }
+        }
+        fun position(text: String) = ui.onNodeWithText(text, useUnmergedTree = true).fetchSemanticsNode().positionInRoot
+        val view = ui.activity.findViewById<View>(android.R.id.content)
+        val listPosition = position("一覧の行")
+        val captures = System.getenv("ZOO_NAV_CAPTURE_DIR")?.let { java.io.File(it) }
+        fun frames(name: String, text: String, action: () -> Unit): List<androidx.compose.ui.geometry.Offset> {
+            ui.mainClock.autoAdvance = false
+            try {
+                action()
+                return (0..16).mapNotNull { index ->
+                    ui.mainClock.advanceTimeByFrame()
+                    if (captures != null) ui.runOnIdle {
+                        captures.mkdirs()
+                        val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
+                        try {
+                            view.draw(Canvas(bitmap))
+                            java.io.File(captures, "%s-%02d.png".format(name, index)).outputStream().use {
+                                bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)
+                            }
+                        } finally { bitmap.recycle() }
+                    }
+                    ui.onAllNodesWithText(text, useUnmergedTree = true).fetchSemanticsNodes().singleOrNull()?.positionInRoot
+                }
+            } finally { ui.mainClock.autoAdvance = true }
+        }
+        val opening = frames("open-channel", "Team") { ui.onNodeWithText("一覧の行").performClick() }
+        val channelHeader = position("Team")
+        val row = position(root.body)
+        ui.onNodeWithText(root.body).performTouchInput { click() }
+        val threadHeader = position("スレッド")
+        val closingThread = frames("close-thread", "スレッド") { ui.onNodeWithContentDescription("戻る").performClick() }
+        assertEquals(row, position(root.body))
+        ui.onNodeWithText("親の下書き").assertIsDisplayed()
+        val closingChannel = frames("close-channel", "Team") { ui.onNodeWithContentDescription("戻る").performClick() }
+        assertEquals(listPosition, position("一覧の行"))
+        for ((label, positions, resting) in listOf(
+            Triple("open-channel", opening, channelHeader),
+            Triple("close-thread", closingThread, threadHeader),
+            Triple("close-channel", closingChannel, channelHeader),
+        )) {
+            check(positions.size >= 8) { "$label: $positions" }
+            assertTrue("$label のヘッダーの高さ: $positions", positions.all { it.y == resting.y })
+            val distances = positions.zipWithNext { a, b -> kotlin.math.abs(a.x - b.x) }
+            captures?.resolve("coordinates.txt")?.appendText("$label width=${view.width} offsets=$positions distances=$distances\n")
+            assertTrue("$label の初動: $distances", distances.first { it > 0.5f } < view.width * 0.08f)
+            assertTrue("$label のフレーム間移動: $distances", distances.all { it <= view.width * 0.15f })
+        }
+    }
+
+    @Test
+    fun conversationSlidesInAndOutOverTheSameSearchResult() {
+        val search = AndroidScreen.Search(SearchScreenState("report", "report", GlobalSearchType.All,
+            results = (1..24).map { SearchResultItem("m$it", "Alice", "report $it", "12:00", "Team") }, loaded = true))
+        val conversation = AndroidScreen.Conversation("team", "Development conversation", "", emptyList(), InputState())
+        var screen by mutableStateOf<AndroidScreen>(search)
+        ui.setContent {
+            AndroidScreens(screen, false, true, { action ->
+                androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot {
+                    screen = if (action == AndroidUiAction.Back) search else conversation
+                }
+            }) { _, _ -> }
+        }
+        ui.onNodeWithTag("global-search-results").performScrollToNode(hasText("report 18"))
+        fun resultTop() = ui.onNodeWithText("report 18", useUnmergedTree = true).fetchSemanticsNode().positionInRoot.y
+        val top = resultTop()
+        fun left() = ui.onNodeWithText("Development conversation", useUnmergedTree = true).fetchSemanticsNode().positionInRoot.x
+        ui.mainClock.autoAdvance = false
+        try {
+            ui.onNodeWithText("report 18", useUnmergedTree = true).performTouchInput { click() }
+            ui.mainClock.advanceTimeBy(96)
+            assertEquals(top, resultTop())
+            val entering = left()
+            ui.mainClock.advanceTimeBy(300)
+            val resting = left()
+            assertTrue(entering > resting)
+            ui.onNodeWithContentDescription("戻る").performClick()
+            ui.mainClock.advanceTimeBy(96)
+            assertTrue(left() > resting)
+            assertEquals(top, resultTop())
+            ui.mainClock.advanceTimeBy(300)
+            assertEquals(top, resultTop())
         } finally {
             ui.mainClock.autoAdvance = true
         }
@@ -197,6 +390,83 @@ class ScreenTransitionTest {
     }
 
     @Test
+    fun openingThreadBeforeConversationSettlesKeepsTheConversationMoving() {
+        val channels = AndroidScreen.Channels(listOf(ChannelSection("参加中", listOf(ChannelItem("team", "一覧の行")))))
+        val root = TimelineItem("root", "Alice", "Parent message", "12:00")
+        val conversation = AndroidScreen.Conversation("team", "Team", "", listOf(root), InputState("Draft"))
+        val thread = AndroidScreen.Thread("Team", root, emptyList(), InputState())
+        var screen by mutableStateOf<AndroidScreen>(channels)
+        ui.setContent {
+            AndroidScreens(screen, false, true, {}) { _, _ -> }
+        }
+        fun open(target: AndroidScreen) = ui.runOnIdle {
+            androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot { screen = target }
+        }
+        fun titleX() = ui.onNodeWithText("Team", useUnmergedTree = true).fetchSemanticsNode().positionInRoot.x
+        ui.mainClock.autoAdvance = false
+        try {
+            open(conversation)
+            ui.mainClock.advanceTimeBy(96)
+            val before = titleX()
+            open(thread)
+            val positions = listOf(before) + List(8) {
+                ui.mainClock.advanceTimeByFrame()
+                titleX()
+            }
+            assertTrue("会話が途中で着地した: $positions",
+                positions.zipWithNext().all { (a, b) -> a - b < before / 3 })
+            ui.mainClock.advanceTimeBy(400)
+            ui.onNodeWithText("# Team").assertIsDisplayed()
+        } finally {
+            ui.mainClock.autoAdvance = true
+        }
+    }
+
+    @Test
+    fun threadFromChannelListKeepsSlidingWhenItsParentArrives() {
+        val channels = AndroidScreen.Channels(emptyList())
+        val opening = AndroidScreen.OpeningConversation("thread:root", "スレッド", online = true)
+        val root = TimelineItem("root", "Alice", "Parent message", "12:00")
+        val thread = AndroidScreen.Thread("Team", root, emptyList(), InputState())
+        var screen by mutableStateOf<AndroidScreen>(channels)
+        var reducedMotion by mutableStateOf(false)
+        ui.setContent {
+            AndroidScreens(screen, false, true, {}, interaction = AndroidInteractionSettings(reducedMotion = reducedMotion)) { _, _ -> }
+        }
+        fun change(target: AndroidScreen) = ui.runOnIdle {
+            androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot { screen = target }
+        }
+        val threadTab = hasTestTag("channel-filter-JoinedThreads")
+        val title = ui.onNode(hasText("スレッド") and !threadTab and !hasAnyAncestor(threadTab), useUnmergedTree = true)
+        fun titleX() = title.fetchSemanticsNode().positionInRoot.x
+        ui.mainClock.autoAdvance = false
+        try {
+            change(opening)
+            ui.mainClock.advanceTimeBy(64)
+            val beforeLoad = titleX()
+            ui.onNodeWithText(root.body).assertDoesNotExist()
+            change(thread)
+            ui.mainClock.advanceTimeBy(64)
+            val afterLoad = titleX()
+            ui.mainClock.advanceTimeBy(400)
+            assertTrue("読み込み前: $beforeLoad, 読み込み後: $afterLoad, 停止位置: ${titleX()}",
+                beforeLoad > afterLoad && afterLoad > titleX())
+            ui.onNodeWithText(root.body).assertIsDisplayed()
+            ui.runOnIdle {
+                androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot {
+                    reducedMotion = true
+                    screen = channels
+                }
+            }
+            ui.mainClock.advanceTimeBy(32)
+            title.assertDoesNotExist()
+            ui.onNodeWithTag("channel-unread-only").assertIsDisplayed()
+        } finally {
+            ui.mainClock.autoAdvance = true
+        }
+    }
+
+    @Test
     @Config(qualifiers = "ja-rJP-w1024dp-h768dp-xhdpi")
     fun wideChatMovesOnlyTheDetailPane() = checkFixedNavigation(split = true)
 
@@ -218,13 +488,16 @@ class ScreenTransitionTest {
         try {
             for (target in listOf(conversation, thread, conversation, channels)) {
                 val movingTitle = if (target == channels || screen == channels) "Team" else "# Team"
+                fun titleLeft() = ui.onNodeWithText(movingTitle, useUnmergedTree = true).fetchSemanticsNode().positionInRoot.x
+                val exitingFrom = if (target == channels || screen == thread) titleLeft() else null
                 ui.runOnIdle { androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot { screen = target } }
                 ui.mainClock.advanceTimeBy(96)
                 assertEquals(rail, bounds("navigation-rail"))
                 if (split) assertEquals(list, bounds("channel-list-pane"))
-                val left = ui.onNodeWithText(movingTitle, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot.left
-                assertTrue(left > list.right + 100 * ui.density.density)
+                val movingLeft = titleLeft()
                 ui.mainClock.advanceTimeBy(400)
+                val restingLeft = exitingFrom ?: titleLeft()
+                assertTrue("右ペインの移動中: $movingLeft、静止時: $restingLeft", movingLeft > restingLeft)
             }
         } finally {
             ui.mainClock.autoAdvance = true
@@ -262,10 +535,145 @@ class ScreenTransitionTest {
 
     @Test
     @Config(qualifiers = "ja-rJP-w1024dp-h768dp-xhdpi")
+    fun switchingTabsFromTheRailShowsOnlyTheDestinationInTheFirstFrame() {
+        val conversation = AndroidScreen.Conversation("team", "Team", "", emptyList(), InputState())
+        val home = AndroidScreen.Home(listOf(TimelineItem("post", "Alice", "Home post", "12:00")), timeline = "home")
+        var screen by mutableStateOf<AndroidScreen>(conversation)
+        ui.setContent {
+            AndroidScreens(screen, false, true, { action ->
+                if (action == AndroidUiAction.Navigate(TopPage.Home)) {
+                    androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot { screen = home }
+                }
+            }) { _, _ -> }
+        }
+        ui.mainClock.autoAdvance = false
+        try {
+            ui.onNode(hasText("ホーム") and hasAnyAncestor(hasTestTag("navigation-rail"))).performClick()
+            ui.mainClock.advanceTimeByFrame()
+            ui.onNodeWithText("Team", useUnmergedTree = true).assertDoesNotExist()
+            ui.onNodeWithText("Home post").assertIsDisplayed()
+        } finally {
+            ui.mainClock.autoAdvance = true
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "ja-rJP-w720dp-h768dp-xhdpi")
+    fun railSwitchesPreserveScrollAndTheChannelFilter() {
+        val channels = AndroidScreen.Channels(listOf(ChannelSection("参加中", listOf(
+            ChannelItem("team", "未読の会話", unread = true),
+            ChannelItem("read", "既読の会話"),
+        ))))
+        val notices = AndroidScreen.Notifications((1..50).map {
+            InboxItem("n$it", listOf(InboxActor("alice", "Alice")), "通知 $it", null, "12:00", false, target = "/channels/team")
+        })
+        val conversation = AndroidScreen.Conversation("team", "Team", "", (1..80).map {
+            TimelineItem("m$it", "Alice", "message $it", "12:00")
+        }, InputState())
+        var screen by mutableStateOf<AndroidScreen>(notices)
+        ui.setContent {
+            AndroidScreens(screen, false, true, { action ->
+                when (action) {
+                    is AndroidUiAction.OpenNotification, is AndroidUiAction.OpenChannel -> screen = conversation
+                    AndroidUiAction.Navigate(TopPage.Notifications) -> screen = notices
+                    AndroidUiAction.Navigate(TopPage.Channels) -> screen = channels
+                    else -> Unit
+                }
+            }) { _, _ -> }
+        }
+        fun selectRailTab(label: String) =
+            ui.onNode(hasText(label) and hasAnyAncestor(hasTestTag("navigation-rail"))).performClick()
+        fun position(text: String) = ui.onNodeWithText(text).assertIsDisplayed().fetchSemanticsNode().positionInRoot
+        ui.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("通知 32"))
+        val noticePosition = position("通知 32")
+        ui.onNodeWithText("通知 32").performClick()
+        ui.onNodeWithTag("conversation-timeline").performScrollToNode(hasText("message 42"))
+        val messagePosition = position("message 42")
+        selectRailTab("通知")
+        assertEquals(noticePosition, position("通知 32"))
+        ui.onNodeWithText("通知 32").performClick()
+        assertEquals(messagePosition, position("message 42"))
+
+        selectRailTab("チャンネル")
+        ui.onNodeWithTag("channel-unread-only").performClick()
+        ui.onNodeWithText("未読の会話").performClick()
+        assertEquals(messagePosition, position("message 42"))
+        selectRailTab("チャンネル")
+        ui.onNodeWithTag("channel-unread-only").assertIsSelected()
+        ui.onNodeWithText("既読の会話").assertDoesNotExist()
+    }
+
+    @Test
+    fun backToChannelsRestoresFolderFilterAndScrollPosition() {
+        val folder = ThemeTopic("設計-", "設計室")
+        val channels = listOf(ChannelItem("read", "設計-資料"), ChannelItem("unread", "設計-議事録", unread = true)) +
+            (1..40).map { ChannelItem("row-$it", "会話 $it", unread = it % 2 == 0) }
+        val list = AndroidScreen.Channels(listOf(ChannelSection("参加中", channels)), themeTopics = listOf(folder))
+        val conversation = AndroidScreen.Conversation("row-30", "会話 30", "", emptyList(), InputState())
+        var screen by mutableStateOf<AndroidScreen>(list)
+        ui.setContent {
+            AndroidScreens(screen, false, true, { action ->
+                when (action) {
+                    AndroidUiAction.OpenChannel("row-30") -> screen = conversation
+                    AndroidUiAction.Back -> screen = list
+                    else -> Unit
+                }
+            }, language = "ja") { _, _ -> }
+        }
+
+        val folderRow = ui.onNodeWithText("設計室")
+        folderRow.performClick().assert(SemanticsMatcher.keyIsDefined(androidx.compose.ui.semantics.SemanticsActions.Expand))
+        ui.onNodeWithTag("channel-unread-only").performClick().assertIsSelected()
+        val listNode = ui.onNodeWithTag("channel-list")
+        listNode.performScrollToNode(hasText("会話 30"))
+        val row = ui.onNodeWithText("会話 30")
+        val position = row.assertIsDisplayed().fetchSemanticsNode().positionInRoot
+        row.performClick()
+        ui.onNodeWithContentDescription("戻る").assertIsDisplayed().performClick()
+        assertEquals(position, row.assertIsDisplayed().fetchSemanticsNode().positionInRoot)
+        ui.onNodeWithTag("channel-unread-only").assertIsSelected()
+
+        listNode.performScrollToIndex(0)
+        ui.onNodeWithTag("channel-filter-All").performClick()
+        folderRow.assert(SemanticsMatcher.keyIsDefined(androidx.compose.ui.semantics.SemanticsActions.Expand))
+        ui.onNodeWithText("設計-議事録").assertIsDisplayed()
+        ui.onNodeWithText("設計-資料").assertDoesNotExist()
+    }
+
+    @Test
+    fun channelListAndTabsAcceptInputWhileTheConversationCloses() {
+        val channels = AndroidScreen.Channels(listOf(ChannelSection("参加中", listOf(ChannelItem("team", "一覧の行")))))
+        var screen by mutableStateOf<AndroidScreen>(AndroidScreen.Conversation("team", "Team", "", emptyList(), InputState()))
+        val actions = mutableListOf<AndroidUiAction>()
+        ui.setContent {
+            AndroidScreens(screen, false, true, { action ->
+                actions += action
+                if (action == AndroidUiAction.Back) {
+                    androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot { screen = channels }
+                }
+            }) { _, _ -> }
+        }
+        ui.mainClock.autoAdvance = false
+        try {
+            ui.onNodeWithContentDescription("戻る").performClick()
+            ui.mainClock.advanceTimeBy(112)
+            ui.onNodeWithText("Team", useUnmergedTree = true).assertExists()
+            ui.onNodeWithText("一覧の行").performTouchInput {
+                click(androidx.compose.ui.geometry.Offset(12f, centerY))
+            }
+            ui.onNodeWithText("ホーム").performClick()
+            assertEquals(listOf(AndroidUiAction.Back, AndroidUiAction.OpenChannel("team"), AndroidUiAction.Navigate(TopPage.Home)), actions)
+        } finally {
+            ui.mainClock.autoAdvance = true
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "ja-rJP-w1024dp-h768dp-xhdpi")
     fun threadRestoresStatusBarTintAfterHidingConversationHeader() {
         val messages = (1..60).map { TimelineItem("m$it", "Alice", "message $it", "12:00") }
-        var screen by mutableStateOf<AndroidScreen>(
-            AndroidScreen.Conversation("team", "Team", "", messages, InputState(), focusMessage = "m10"))
+        val conversation = AndroidScreen.Conversation("team", "Team", "", messages, InputState(), focusMessage = "m10")
+        var screen by mutableStateOf<AndroidScreen>(conversation)
         ui.setContent { AndroidScreens(screen, false, true, {}, sidebar = AndroidScreen.Channels(emptyList())) { _, _ -> } }
         val view = ui.activity.findViewById<View>(android.R.id.content)
         ui.runOnIdle {
@@ -284,9 +692,19 @@ class ScreenTransitionTest {
         val tint = statusColor()
         ui.onNodeWithTag("conversation-timeline").performTouchInput { swipeUp() }
         ui.onNodeWithText("Team").assertDoesNotExist()
-        assertTrue(statusColor() != tint)
+        val hiddenTint = statusColor()
+        assertTrue(hiddenTint != tint)
         ui.runOnIdle { screen = AndroidScreen.Thread("Team", messages[9], emptyList(), InputState()) }
         assertEquals(tint, statusColor())
+        ui.mainClock.autoAdvance = false
+        try {
+            ui.runOnIdle { androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot { screen = conversation } }
+            ui.mainClock.advanceTimeBy(64)
+            ui.onNodeWithText("# Team", useUnmergedTree = true).assertExists()
+            assertEquals(hiddenTint, statusColor())
+        } finally {
+            ui.mainClock.autoAdvance = true
+        }
     }
 
     @Test

@@ -353,6 +353,7 @@ export function SasVerificationView({
             : entry.error === "receiveFailed"
               ? "e2ee.sas.receiveFailed"
               : "e2ee.sas.failed",
+        { section: t("settings.security") },
       )
     : null;
 

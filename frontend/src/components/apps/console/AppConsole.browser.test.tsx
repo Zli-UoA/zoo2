@@ -392,6 +392,9 @@ describe("App console", () => {
     const warning = await screen.findByText(
       "この設定では、Bot が参加していないチャンネルでも App が動作します",
     );
+    expect(
+      within(warning.closest("section")!).getByText(/ワークスペース（インスタンス）/),
+    ).toBeVisible();
     const list = within(warning.parentElement!.parentElement!).getAllByRole("listitem");
     expect(list.map((item) => item.textContent)).toEqual([
       expect.stringContaining("messages:read.addressed"),

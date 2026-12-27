@@ -37,15 +37,11 @@ internal class NavigationHistory(initialPath: String = "/home", val conversation
     }
 
     companion object {
-        val Saver = saver(homeVisible = true)
-
-        /** [homeVisible] が false（設定でホームを隠している）なら、復元した履歴のホームをチャンネル一覧にする。 */
-        fun saver(homeVisible: Boolean) = listSaver<NavigationHistory, String>(
+        val Saver = listSaver<NavigationHistory, String>(
             save = { history -> history.entries.map { it.path.substringBefore('?') }
                 .filter { it in setOf("/", "/home", "/search", "/notifications", "/bubble", "/settings") } },
-            restore = { paths -> NavigationHistory(paths.firstOrNull() ?: if (homeVisible) "/home" else "/").apply {
+            restore = { paths -> NavigationHistory(paths.firstOrNull() ?: "/home").apply {
                 paths.drop(1).forEach { navigate(it) }
-                if (!homeVisible) withoutHome()
             } },
         )
     }
@@ -74,7 +70,8 @@ internal class NavigationHistory(initialPath: String = "/home", val conversation
     )
 
     private fun changePath(path: String) {
-        if (current.path.substringBefore('?') != path.substringBefore('?')) thread = linkedThread(path)
+        val targetThread = linkedThread(path)
+        if (targetThread != null || current.path.substringBefore('?') != path.substringBefore('?')) thread = targetThread
     }
 
     // 復元した履歴では revision が再び 0 から始まる。保存済みの会話位置と照合するときは履歴も区別する。
@@ -93,6 +90,13 @@ internal class NavigationHistory(initialPath: String = "/home", val conversation
         changePath(path)
         revision++
         return entry(path, state, entries.size).also { entries.add(it) }
+    }
+
+    fun openChannelThread(channelId: String, threadId: String) {
+        if (conversation != null && channelId != conversation) return
+        thread = threadId
+        navigate(channelLinkDestination(ChannelLinkTarget(channelId), threadId,
+            kotlin.time.Clock.System.now().toEpochMilliseconds()))
     }
 
     /** スレッドと投稿詳細はパスに含まれないので、リンクを開いた時点の表示を残す。 */
@@ -136,21 +140,30 @@ internal class NavigationHistory(initialPath: String = "/home", val conversation
         revision++
     }
 
-    /**
-     * 設定でホームを隠したとき、履歴のホームをチャンネル一覧に置き換え、続けて同じ画面が並ばないようにする。
-     * 戻る操作で隠したホームに戻らないようにするため。履歴を書き換えたら true。
-     */
-    fun withoutHome(): Boolean {
-        if (entries.none { it.path.substringBefore('?') == "/home" }) return false
-        val updated = entries.map { if (it.path.substringBefore('?') == "/home") Entry("/", JsonObject(emptyMap())) else it }
-            .fold(mutableListOf<Entry>()) { kept, entry ->
-                if (kept.lastOrNull()?.path != entry.path) kept += entry
-                kept
+    /** 閲覧できなくなった会話は戻る先にも残さない。会話に固定した吹き出しは閉じる。 */
+    fun removeDeniedChannels(denied: Set<String>, closeBubble: () -> Unit) {
+        if (denied.isEmpty()) return
+        if (conversation != null) {
+            if (conversation in denied) closeBubble()
+            return
+        }
+        val kept = mutableListOf<Entry>()
+        var removedPrevious = false
+        for (item in entries) {
+            if (channelIdFromPath(item.path) in denied) {
+                removedPrevious = true
+                continue
             }
+            // origin は直前の画面で開いていたスレッドや投稿を指す。
+            kept += if (removedPrevious) item.copy(origin = null) else item
+            removedPrevious = false
+        }
+        if (kept.size == entries.size) return
+        if (kept.isEmpty()) return reset("/")
+        if (removedPrevious) thread = linkedThread(kept.last().path)
         entries.clear()
-        updated.forEachIndexed { index, item -> entries += item.atIndex(index) }
+        kept.forEachIndexed { index, item -> entries += item.atIndex(index) }
         revision++
-        return true
     }
 
     fun back(restoreOrigin: (Origin) -> Unit = {}): Entry? {

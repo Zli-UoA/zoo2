@@ -257,7 +257,7 @@ pub async fn fetch(ports: &dyn Network, id: &str, author: &str) -> Option<Option
             && let Ok(note) = transport::read_json(response, RESPONSE_LIMIT).await
             && misskey_identity(&note, note_id, id)
         {
-            return Some((note["visibility"] == "public").then(|| misskey_counts(&note)));
+            return Some((note["visibility"] == "public").then(|| misskey_counts(&url, &note)));
         }
     }
     if let Some(status_id) = mastodon_status_id(&url) {
@@ -325,24 +325,32 @@ fn misskey_identity(note: &Value, note_id: &str, uri: &str) -> bool {
         && (note["uri"].is_null() || note["uri"] == uri)
 }
 
-fn misskey_counts(note: &Value) -> Counts {
+fn misskey_counts(origin: &reqwest::Url, note: &Value) -> Counts {
     let mut counts = Counts {
         reposts: count(&note["renoteCount"]),
         likes: count(&note["reactionCount"]),
         ..Counts::default()
     };
     if let Some(reactions) = note["reactions"].as_object() {
-        if counts.likes.is_none() {
+        let derive_likes = counts.likes.is_none();
+        if derive_likes {
             counts.likes = Some(reactions.values().filter_map(count).sum::<u64>());
         }
         for (reaction, value) in reactions.iter().take(128) {
             if let Some(n) = count(value).filter(|n| *n > 0)
-                && let Some(reaction) = reaction_key(reaction)
+                && let Some(key) = reaction_key(reaction, origin.host_str())
             {
-                if let Some(image) = misskey_reaction_emoji(note, &reaction) {
-                    counts.reaction_emojis.insert(reaction.clone(), image);
+                if let Some(image) = misskey_reaction_emoji(origin, note, &key) {
+                    counts.reaction_emojis.insert(key.clone(), image);
                 }
-                let total = counts.reactions.entry(reaction).or_default();
+                let total = counts.reactions.entry(key).or_default();
+                if derive_likes
+                    && reaction.starts_with(':')
+                    && let Some(likes) = &mut counts.likes
+                {
+                    // The derived total initially counted both spellings.
+                    *likes -= (*total).min(n);
+                }
                 *total = (*total).max(n);
             }
         }
@@ -350,23 +358,35 @@ fn misskey_counts(note: &Value) -> Counts {
     counts
 }
 
-fn misskey_reaction_emoji(note: &Value, reaction: &str) -> Option<Value> {
-    let key = reaction.strip_prefix(':')?.strip_suffix(':')?;
-    let name = key.split_once('@').map_or(key, |(name, _)| name);
+fn misskey_reaction_emoji(origin: &reqwest::Url, note: &Value, reaction: &str) -> Option<Value> {
+    let (name, host) = emoji::shortcode(reaction)?;
+    let key = reaction.trim_matches(':');
     let urls = &note["reactionEmojis"];
-    let url = urls[key]
-        .as_str()
-        .or_else(|| urls[reaction].as_str())
-        .or_else(|| {
-            if key.contains('@') {
-                None
-            } else {
-                urls[format!("{name}@.")]
-                    .as_str()
-                    .or_else(|| urls[format!(":{name}@.:")].as_str())
-                    .or_else(|| note["emojis"][name].as_str())
-            }
-        })?;
+    let origin_host = origin.host_str()?;
+    let local_name = host
+        .is_none_or(|h| h.eq_ignore_ascii_case(origin_host))
+        .then_some(name);
+    let lookup = |key: &str| {
+        urls[key]
+            .as_str()
+            .or_else(|| urls[format!(":{key}:")].as_str())
+    };
+    let qualified = format!(
+        "{name}@{}",
+        host.unwrap_or(origin_host).to_ascii_lowercase()
+    );
+    let advertised = lookup(key)
+        .or_else(|| lookup(&qualified))
+        .or_else(|| local_name.and_then(|n| lookup(&format!("{n}@.")).or_else(|| lookup(n))))
+        .or_else(|| note["emojis"][key].as_str())
+        .or_else(|| note["emojis"][&qualified].as_str())
+        .or_else(|| local_name.and_then(|n| note["emojis"][n].as_str()));
+    // Misskey omits its own emoji from reactionEmojis. Only the verified
+    // note origin can supply a missing image, never a host from a shortcode.
+    let url = match advertised {
+        Some(url) => url,
+        None => return emoji::misskey_image(origin, local_name?),
+    };
     emoji::tags(&json!({"type":"Emoji","name":format!(":{name}:"),"icon":{"url":url}})).pop()
 }
 
@@ -433,24 +453,18 @@ fn count(value: &Value) -> Option<u64> {
     value.as_u64().filter(|n| *n <= i32::MAX as u64)
 }
 
-fn reaction_key(reaction: &str) -> Option<String> {
+fn reaction_key(reaction: &str, origin: Option<&str>) -> Option<String> {
     if reaction.len() > 200 {
         return None;
     }
-    if let Some(name) = reaction
-        .strip_prefix(':')
-        .and_then(|name| name.strip_suffix(':'))
-    {
-        // Misskey suffixes emoji local to the note origin with @..
-        let name = name.strip_suffix("@.").unwrap_or(name);
-        if !name.is_empty()
-            && name
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'+' | b'@' | b'.'))
-        {
-            return Some(format!(":{name}:"));
-        }
-        return None;
+    if reaction.starts_with(':') {
+        let (name, host) = emoji::shortcode(reaction)?;
+        return Some(match host {
+            Some(h) if h != "." && !origin.is_some_and(|o| o.eq_ignore_ascii_case(h)) => {
+                reaction.to_owned()
+            }
+            _ => format!(":{name}:"),
+        });
     }
     emojis::get(reaction).map(|emoji| emoji.as_str().to_owned())
 }
@@ -605,6 +619,13 @@ fn url_host(url: &str) -> Option<String> {
 mod tests {
     use super::*;
 
+    fn example_counts(note: &Value) -> Counts {
+        misskey_counts(
+            &reqwest::Url::parse("https://example.com/notes/abc").unwrap(),
+            note,
+        )
+    }
+
     static REQUEST_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
     #[tokio::test(start_paused = true)]
@@ -659,7 +680,7 @@ mod tests {
             {"reaction":":cat:","count":1,"selected":false,"emoji":{"id":"https://example.com/emoji/cat"}},
             {"reaction":":cat:","count":1,"selected":true,"emoji":{"local":true}}
         ]});
-        let counts = misskey_counts(&json!({
+        let counts = example_counts(&json!({
             "id":"abc","user":{"host":null},"visibility":"public","renoteCount":8,
             "reactions":{"👍":5,":cat@.:":2,":dog@.:":3,"❤️":4,":cat@zoo.example:":2}
         }));
@@ -671,8 +692,9 @@ mod tests {
         assert_eq!(post["reactions"][1]["count"], 2);
         assert_eq!(post["reactions"][2]["count"], 2);
         assert_eq!(post["reactions"][2]["selected"], true);
-        assert_eq!(post["reactions"][3]["reaction"], "❤️");
-        assert_eq!(post["reactions"].as_array().unwrap().len(), 4);
+        assert_eq!(post["reactions"][3]["reaction"], ":dog@example.com:");
+        assert_eq!(post["reactions"][4]["reaction"], "❤️");
+        assert_eq!(post["reactions"].as_array().unwrap().len(), 5);
         assert_eq!(post["likes"], 16);
     }
 
@@ -693,9 +715,9 @@ mod tests {
 
     #[test]
     fn custom_reactions_with_advertised_images_can_be_reused() {
-        let counts = misskey_counts(&json!({
+        let counts = example_counts(&json!({
             "reactions":{":cat@.:":3,":invalid@.:":2},
-            "reactionEmojis":{"cat@.":"https://example.com/cat.png","invalid":"http://example.com/invalid.png"}
+            "reactionEmojis":{"cat@example.com":"https://example.com/cat.png","invalid":"http://example.com/invalid.png"}
         }));
         let mut post = json!({"id":"https://example.com/notes/abc"});
         merge(&mut post, &counts, None);
@@ -704,13 +726,54 @@ mod tests {
         assert_eq!(groups[0]["reaction"], ":cat@example.com:");
         assert_eq!(groups[0]["count"], 3);
         assert_eq!(groups[0]["emoji"]["name"], ":cat@example.com:");
+        assert_eq!(groups[0]["emoji"]["url"], "https://example.com/cat.png");
         assert_eq!(groups[0]["emoji"]["image_id"].as_str().unwrap().len(), 64);
         assert_eq!(post["likes"], 5);
     }
 
     #[test]
+    fn remote_note_keeps_origin_and_third_party_reactions_separate() {
+        let note = json!({
+            "reactions":{":cat@.:":3,":cat@other.example:":2,":cat@unknown.example:":1},
+            "reactionEmojis":{"cat@other.example":"https://cdn.example/other.png"}
+        });
+        let mut post = json!({"id":"https://peer.example/notes/abc"});
+        let counts = misskey_counts(
+            &reqwest::Url::parse(post["id"].as_str().unwrap()).unwrap(),
+            &note,
+        );
+        merge(&mut post, &counts, None);
+        let groups = post["reactions"].as_array().unwrap();
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[0]["reaction"], ":cat@peer.example:");
+        assert_eq!(
+            groups[0]["emoji"]["url"],
+            "https://peer.example/emoji/cat.webp"
+        );
+        assert_eq!(groups[0]["emoji"]["image_id"].as_str().unwrap().len(), 64);
+        assert_eq!(groups[1]["reaction"], ":cat@other.example:");
+        assert_eq!(groups[1]["emoji"]["url"], "https://cdn.example/other.png");
+        assert_eq!(post["likes"], 6);
+    }
+
+    #[test]
+    fn origin_aliases_share_one_reaction_and_image_before_merge() {
+        let counts = example_counts(&json!({
+            "reactions":{":cat@.:":3, ":cat@example.com:":2, ":cat:":1, ":cat@EXAMPLE.COM:":3}
+        }));
+        let mut post = json!({"id":"https://example.com/notes/abc"});
+        merge(&mut post, &counts, None);
+        let groups = post["reactions"].as_array().unwrap();
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0]["reaction"], ":cat@example.com:");
+        assert_eq!(groups[0]["count"], 3);
+        assert_eq!(post["likes"], 3);
+        assert_eq!(counts.reaction_emojis.len(), 1);
+    }
+
+    #[test]
     fn advertised_image_id_matches_existing_emoji_hosted_on_a_cdn() {
-        let counts = misskey_counts(&json!({
+        let counts = example_counts(&json!({
             "reactions":{":cat@.:":3},
             "reactionEmojis":{"cat@.":"https://cdn.example.com/cat.png"}
         }));
@@ -728,7 +791,7 @@ mod tests {
 
     #[test]
     fn different_emoji_authorities_can_share_an_image() {
-        let counts = misskey_counts(&json!({
+        let counts = example_counts(&json!({
             "reactions":{":cat@b.example:":3},
             "reactionEmojis":{"cat@b.example":"https://cdn.example.com/cat.png"}
         }));
@@ -746,7 +809,7 @@ mod tests {
 
     #[test]
     fn same_origin_emoji_stays_grouped_when_its_image_url_changes() {
-        let counts = misskey_counts(&json!({
+        let counts = example_counts(&json!({
             "reactions":{":cat@.:":3},
             "reactionEmojis":{"cat@.":"https://example.com/cat-v2.png"}
         }));
@@ -764,7 +827,7 @@ mod tests {
 
     #[test]
     fn zoo_reactions_using_received_emoji_match_the_zoo_origin() {
-        let counts = misskey_counts(&json!({
+        let counts = example_counts(&json!({
             "reactions":{":cat@zoo.example:":3},
             "reactionEmojis":{"cat@zoo.example":"https://cdn.example.com/cat.png"}
         }));
@@ -811,7 +874,7 @@ mod tests {
         let url = "https://peer.example/party.png";
         let image_id = emoji::avatar(&json!({"url":url})).unwrap()["image_id"].clone();
         let wire_name = format!(":zoo_remote_{}@zoo.example:", image_id.as_str().unwrap());
-        let counts = misskey_counts(&json!({
+        let counts = example_counts(&json!({
             "reactions":{":party@.:":3,(&wire_name):1},
             "reactionEmojis":{"party@.":url}
         }));
@@ -834,7 +897,7 @@ mod tests {
 
     #[test]
     fn exact_authority_keeps_its_group_when_zoo_uses_the_same_shortcode() {
-        let counts = misskey_counts(&json!({
+        let counts = example_counts(&json!({
             "reactions":{":cat@.:":3,":cat@zoo.example:":2},
             "reactionEmojis":{
                 "cat@.":"https://example.com/cat.png",
@@ -860,7 +923,7 @@ mod tests {
         let mut post = json!({"likes":1,"reactions":[{"reaction":"👍","count":1}]});
         merge(
             &mut post,
-            &misskey_counts(&json!({"reactions":{"❤️":1}})),
+            &example_counts(&json!({"reactions":{"❤️":1}})),
             None,
         );
         assert_eq!(post["likes"], 1);
@@ -868,7 +931,7 @@ mod tests {
         let reactions: serde_json::Map<String, Value> = (0..129)
             .map(|id| (format!(":emoji{id}:"), json!(1)))
             .collect();
-        let counts = misskey_counts(&json!({"reactions":reactions}));
+        let counts = example_counts(&json!({"reactions":reactions}));
         assert_eq!(counts.likes, Some(129));
         assert_eq!(counts.reactions.len(), 128);
     }

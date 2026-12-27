@@ -247,16 +247,17 @@ class E2eeSetup(
      * `null` になるまで読み、暗号ストアのバックアップ鍵で復号して、バックアップ由来として取り込む。
      *
      * 今の版は、アップロードと同じく `BackupUploadState::accept_current_version` で検証してから使う。この版から
-     * 取り込み終えていれば何もしない。返すのは取り込めた行の数。
+     * 取り込み終えていれば自動取り込みは省く。設定からの手動復元では、同じ版に後から追加された鍵も取り込む。
+     * 返すのは取り込めた行の数。
      */
-    suspend fun importKeyBackup(): Int =
+    suspend fun importKeyBackup(reloadCompletedVersion: Boolean = false): Int =
         backupUpload.withLock {
             val store = store()
             if (!store.hasOwnKeys) return@withLock 0
             val current = api.currentBackupVersion()
             val version =
                 try {
-                    withContext(io) { store.backupVersionToImport(current) }
+                    withContext(io) { store.backupVersionToImport(current, reloadCompletedVersion) }
                 } catch (_: ZooCryptoException) {
                     // 署名がない、鍵が違うなど、使えない版からは取り込まない。
                     null

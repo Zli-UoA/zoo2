@@ -1,7 +1,12 @@
 package zoo.android
 
+import android.app.Activity
 import android.content.Context
 import android.graphics.Bitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.respond
 import java.io.ByteArrayOutputStream
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -9,20 +14,138 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 import kotlin.test.assertSame
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonArray
 import okhttp3.mockwebserver.MockResponse
 import okio.Buffer
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import zoo.DecodedImageCache
+import zoo.Platform
+import zoo.Repository
+import zoo.Session
+import zoo.android.phone.AndroidPhoneHost
 import zoo.homeTimelineCacheKey
+import zoo.homePreferenceKey
+import zoo.homeTimelinePreferencePrefix
 import zoo.obj
+import zoo.android.ui.TimelineMedia
+import zoo.android.ui.TimelineMediaKind
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class StartupHomeTest {
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
+    fun reconnectLoadsTheUncachedTimelineAfterCancellingThePreviousGet() = runTest {
+        val requests = mutableListOf<String>()
+        var cancelled = false
+        val http = HttpClient(MockEngine) {
+            engine {
+                dispatcher = StandardTestDispatcher(testScheduler)
+                addHandler { request ->
+                    if (request.url.encodedPath != "/api/home") return@addHandler respond("[]")
+                    val timeline = checkNotNull(request.url.parameters["timeline"])
+                    requests += timeline
+                    if (timeline == "home") {
+                        try { awaitCancellation() } finally { cancelled = true }
+                    }
+                    respond("""[{"id":"local-post"}]""")
+                }
+            }
+        }
+        val activity = Robolectric.buildActivity(Activity::class.java).setup()
+        val config = zoo.Config("https://zoo.test", "/api/shapes", "me", false)
+        val platform = testAndroidPlatform(activity.get(), http, config)
+        val transport = object : Platform by platform {
+            override suspend fun headers() = emptyMap<String, String>()
+            override suspend fun readCache(key: String): String? = null
+            override suspend fun writeCache(key: String, value: String) {}
+        }
+        val session = Session(Repository(config, transport, http, backgroundScope, synchronize = false),
+            backgroundScope, platform.env)
+        val phone = AndroidPhoneHost(activity.get(), session, http) {}
+        val state = ConnectedScreenState(session, platform, phone.controller)
+        try {
+            state.home.refresh()
+            runCurrent()
+            assertEquals(listOf("home"), requests)
+
+            session.env = session.env.copy(online = false)
+            state.home.select("local")
+            runCurrent()
+            assertTrue(cancelled)
+            assertEquals(listOf("home"), requests)
+            assertTrue(state.home.posts.isEmpty())
+
+            session.env = session.env.copy(online = true)
+            state.resumeHome()
+            state.resumeHome()
+            runCurrent()
+            assertEquals(listOf("home", "local"), requests)
+            assertEquals(listOf(obj("id" to "local-post")), state.home.posts)
+        } finally {
+            state.close()
+            phone.close()
+            session.close()
+            http.close()
+            activity.pause().stop().destroy()
+        }
+    }
+
+    @Test
+    fun startupReadsTheSelectedTimelineOnlyFromTheSavedAccount() {
+        val context = RuntimeEnvironment.getApplication()
+        val first = ShareAccount("https://zoo.example", "first")
+        val second = ShareAccount(first.server, "second")
+        fun saveLocal(account: ShareAccount, id: String) {
+            val preference = homePreferenceKey(account.server, account.userId, homeTimelinePreferencePrefix)
+            context.getSharedPreferences("preferences", Context.MODE_PRIVATE).edit()
+                .putString("${account.server}:${account.userId}:$preference", "local").commit()
+            DisplayCache(context, account).write(homeTimelineCacheKey("local"),
+                obj("timeline" to "local", "posts" to JsonArray(listOf(obj("id" to id, "content" to id)))).toString())
+        }
+        saveLocal(first, "saved-first")
+        saveLocal(second, "saved-second")
+        val home = assertNotNull(readSavedHomeDisplay(context, second).home)
+        assertEquals("local", home.timeline)
+        assertEquals(listOf(obj("id" to "saved-second", "content" to "saved-second")), home.posts)
+
+        DisplayCache(context, second).delete(homeTimelineCacheKey("local"))
+        assertTrue(assertNotNull(readSavedHomeDisplay(context, second).home).posts.isEmpty())
+        assertEquals(1, assertNotNull(readSavedHomeDisplay(context, first).home).posts.size)
+    }
+
+    @Test
+    fun startupAvatarReusesDiskAndDecodedMemoryWithoutAnotherDownload() = runBlocking {
+        AndroidImageCacheTest.Fixture().use { fixture ->
+            val base = fixture.server.url("/").toString().removeSuffix("/")
+            val avatar = TimelineMedia(fixture.url, "avatar", TimelineMediaKind.Image, url = fixture.url)
+            fixture.server.enqueue(MockResponse().setBody(Buffer().write(testPng())))
+            fixture.cache().use { it.download(ImageRequest(fixture.url), 1024) }
+
+            val bitmaps = DecodedImageCache(this)
+            try {
+                fixture.cache().use { cache ->
+                    val disk = assertNotNull(cachedHomeImage(base, cache, avatar, bitmaps))
+                    assertSame(disk, restoredTimelineImage(base, bitmaps, avatar))
+                }
+                val live = Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888).asImageBitmap()
+                bitmaps.get(fixture.url) { live }
+                assertSame(live, restoredTimelineImage(base, bitmaps, avatar))
+                assertEquals(1, fixture.server.requestCount)
+            } finally {
+                bitmaps.close()
+            }
+        }
+    }
+
     @Test
     fun startupUsesTheSavedThemeAndHomeLabels() {
         val context = RuntimeEnvironment.getApplication()
@@ -63,26 +186,56 @@ class StartupHomeTest {
     @Test
     fun replyUsesTheEmbeddedParentAndDropsItsContentWhenDeleted() {
         val mapper = TimelineEntryMapper("https://zoo.example", "user", { "" }, { "" }, mediaName = testMediaName)
-        fun preview(deleted: String?) = mapper.entry(obj(
+        fun reply(deleted: String?) = mapper.entry(obj(
             "id" to "reply", "visibility" to "public", "parent_id" to "root",
-            "parent" to obj("id" to "root", "user_name" to "haru", "content" to "本文", "deleted_at" to deleted),
-        ), emptyMap()).replyTo
+            "parent" to obj("id" to "root", "user_name" to "haru", "content" to "本文", "deleted_at" to deleted,
+                "remote" to true, "user_id" to "https://parent.example/users/haru",
+                "parent_id" to "ancestor", "quote" to obj("uri" to "https://example.org/posts/q", "post" to obj("id" to "q"))),
+        ), emptyMap())
 
-        assertEquals(zoo.android.ui.ReplyPreview("root", "haru", "本文"), preview(null))
-        assertEquals(zoo.android.ui.ReplyPreview("root"), preview("2026-12-01T00:00:00Z"))
+        val child = reply(null)
+        assertEquals(listOf("parent.example"), instanceHosts(zoo.android.ui.AndroidScreen.Home(listOf(child, child))))
+        val parent = assertNotNull(child.replyTo?.post)
+        assertEquals("root", parent.id)
+        assertEquals("haru", parent.author)
+        assertEquals("本文", parent.body)
+        assertNotNull(parent.postHeader)
+        assertEquals("q", parent.quote?.postId)
+        assertEquals(null, parent.replyTo)
+        assertEquals(zoo.android.ui.ReplyParent(null), reply("2026-12-01T00:00:00Z").replyTo)
     }
 
     @Test
-    fun attachmentOnlyParentCountsMediaOnceEvenWhenLinkedToAChannel() {
+    fun parentUsesOnlyInteractionFieldsFromTheSameCachedPost() {
+        val mapper = TimelineEntryMapper("https://zoo.example", "me", { "" }, { "" }, mediaName = testMediaName)
+        val parent = obj("id" to "root", "content" to "新しい本文")
+        val reply = obj("id" to "reply", "visibility" to "public", "parent_id" to "root", "parent" to parent)
+        val rows = listOf(reply, obj("post" to obj("id" to "root", "content" to "古い本文"),
+            "display" to obj("reposted" to true, "reactions" to JsonArray(emptyList()))),
+            obj("id" to "other", "reposted" to false))
+        val item = assertNotNull(mapper.entry(reply, emptyMap(), parentDisplay = postInteractionIndex(rows)::get).replyTo?.post)
+        assertEquals("新しい本文", item.body)
+        assertEquals(true, item.reposted)
+        assertTrue(item.reactionsKnown)
+    }
+
+    @Test
+    fun attachmentOnlyParentKeepsMediaAndFilesWithoutDuplicatingLinkedImages() {
         val mapper = TimelineEntryMapper("https://zoo.example", "user", { "" }, { "" }, mediaName = testMediaName)
-        fun count(attachments: JsonArray) = mapper.entry(obj(
+        val imageId = "e3208ced-804b-4c90-8021-b01fbd27099b"
+        fun parent(attachments: JsonArray) = mapper.entry(obj(
             "id" to "reply", "visibility" to "public", "parent_id" to "root",
             "parent" to obj("id" to "root", "content" to "", "attachments" to attachments,
-                "media" to JsonArray(listOf(obj("url" to "/api/home/images/image")))),
-        ), emptyMap()).replyTo?.attachmentCount
+                "media" to JsonArray(listOf(obj("url" to "/api/home/images/$imageId")))),
+        ), emptyMap()).replyTo?.post
 
-        assertEquals(1, count(JsonArray(emptyList())))
-        assertEquals(2, count(JsonArray(listOf(obj("id" to "image"), obj("id" to "pdf")))))
+        assertEquals(1, parent(JsonArray(emptyList()))?.media?.size)
+        val linked = assertNotNull(parent(JsonArray(listOf(
+            obj("id" to imageId, "content_type" to "image/png"),
+            obj("id" to "pdf", "file_name" to "notes.pdf"),
+        ))))
+        assertEquals(imageId, linked.media.single().attachmentId)
+        assertEquals(listOf("pdf" to "notes.pdf"), linked.attachments)
     }
 
     @Test
@@ -90,7 +243,7 @@ class StartupHomeTest {
         val uri = "https://social.example/notes/original"
         val imageId = "a".repeat(64)
         val original = obj("id" to uri, "remote" to true, "visibility" to "public",
-            "display_name" to "ゆい :star:",
+            "display_name" to "ゆい :star:", "user_id" to "https://actor.example/users/yui",
             "media" to JsonArray(listOf(obj("media_type" to "image/png", "image_id" to imageId,
                 "url" to "https://social.example/image.png", "is_sensitive" to true))),
             "actor_emojis" to JsonArray(listOf(obj("name" to ":star:", "image_id" to imageId))))
@@ -100,6 +253,7 @@ class StartupHomeTest {
 
         val embedded = assertNotNull(mapper.entry(post, emptyMap()).quote)
         assertEquals(uri, embedded.postId)
+        assertEquals("actor.example", embedded.remoteHost)
         assertTrue(embedded.media.single().sensitive)
         assertEquals("https://zoo.example/api/activitypub/emoji-images/$imageId", embedded.authorEmojis[":star:"]?.url)
         assertEquals(mapper.entry(original, emptyMap()).postHeader?.authorEmojis, embedded.authorEmojis)

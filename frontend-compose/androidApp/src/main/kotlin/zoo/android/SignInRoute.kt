@@ -14,7 +14,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.SaveableStateHolder
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
@@ -52,8 +54,14 @@ internal fun SignInRoute(
     retry: (() -> Unit)?,
     restoreDiagnostics: String,
     connect: suspend (LoginConnection, (LoginStage) -> Unit) -> Unit,
+    channelListFilterState: MutableState<ChannelListFilter>? = null,
+    collapsedThreadSections: MutableState<ArrayList<String>>? = null,
+    threadId: String? = null,
+    focusedMessage: String? = null,
+    linkedThreadId: String? = null,
 ) {
     val startupAccount = startupChannels?.folders?.account
+    val cachedChannelPageState = key(startupAccount) { rememberSaveableStateHolder() }
     val context = LocalContext.current
     val preferences = remember(context) { context.getSharedPreferences("connection", Context.MODE_PRIVATE) }
     val default = LoginConnection.Default
@@ -166,8 +174,10 @@ internal fun SignInRoute(
         homeScroll.header(accountKey, startupTimeline)
     } else null
     val loginRequired = !restoring && retry == null
+    val startupPage = selectedPage.takeUnless { loginRequired || (editing && !busy) || channelId != null }
     StartupNavigation(
-        page = selectedPage.takeUnless { loginRequired || (editing && !busy) || channelId != null },
+        page = startupPage,
+        settingsSurface = startupPage == TopPage.Settings,
         // ログイン画面と接続先の設定ではレールを出さない。キャッシュの会話を開いている間は、レールで親のタブを選択中にする。
         section = selectedPage.takeUnless { loginRequired || (editing && !busy) },
         allowRail = !loginRequired && !(editing && !busy),
@@ -239,7 +249,9 @@ internal fun SignInRoute(
                     CachedChannels(
                         startupChannels, cachedNotifications.mentions, channelId, dispatch, draft, startupSends,
                         language = language, colors = colors, loadImage = loadCachedImage, cachedImage = cachedImage,
-                        sessionActions = sessionActions,
+                        pageState = cachedChannelPageState, sessionActions = sessionActions,
+                        channelListFilterState = channelListFilterState, collapsedThreadSections = collapsedThreadSections,
+                        threadId = threadId, focusedMessage = focusedMessage, linkedThreadId = linkedThreadId, restoring = restoring,
                     )
                 }
             } else if (selectedPage == TopPage.Notifications) {
@@ -250,17 +262,17 @@ internal fun SignInRoute(
                     loadFailed = false, retry = {}, respond = { _, _, _ -> }, sessionActions = sessionActions,
                 )
             } else if (selectedPage == TopPage.Search) {
-                SearchPage(AndroidScreen.Search(SearchScreenState(searchText, "", searchType)), colors, dispatch, sessionActions)
+                val search = SearchScreenState(searchText, "", searchType, awaitingSession = true)
+                SearchPage(AndroidScreen.Search(search), colors, dispatch, sessionActions)
             } else if (selectedPage == TopPage.Bubble) {
                 BubblePage(AndroidScreen.Bubble(emptyList(), draft.copy(live = true, characterLimit = 1000)), colors, dispatch, sessionActions)
             } else if (selectedPage == TopPage.Settings) {
                 val tabs = LocalNavigationTabs.current
-                val homeVisible = LocalHomeVisible.current
-                val hidden = tabs.hiddenGroup(homeVisible) { translateDictionary(dictionary, language, it, emptyMap()) }
+                val hidden = tabs.hiddenGroup { translateDictionary(dictionary, language, it, emptyMap()) }
                 SettingsPage(listOf(hidden).filter { it.entries.isNotEmpty() }, colors,
-                    open = { tabs.shortcut(it, homeVisible)?.let(selectPage) },
+                    open = { tabs.shortcut(it)?.let(selectPage) },
                     toggle = { _, _ -> },
-                    sessionActions = sessionActions)
+                    sessionActions = sessionActions?.let { actions -> { _, _ -> actions() } })
             } else {
                 val posts = remember(startupHome, startupAccount, cachedChannels, language, savedHomeDisplay) {
                     val account = startupAccount
@@ -272,8 +284,9 @@ internal fun SignInRoute(
                             instanceColors = savedHomeDisplay?.instanceColors.orEmpty(),
                             mediaName = mediaName,
                         )
-                        startupHome?.posts.orEmpty()
-                            .map { mapper.entry(it, cachedChannels?.users.orEmpty()) }
+                        val rows = startupHome?.posts.orEmpty()
+                        val interactions = postInteractionIndex(rows)
+                        rows.map { mapper.entry(it, cachedChannels?.users.orEmpty(), parentDisplay = interactions::get) }
                             .distinctBy(TimelineItem::entryKey)
                     }
                 }
@@ -334,7 +347,14 @@ private fun ColumnScope.CachedChannels(
     colors: AndroidColors,
     loadImage: suspend (TimelineMedia) -> androidx.compose.ui.graphics.ImageBitmap?,
     cachedImage: (TimelineMedia) -> androidx.compose.ui.graphics.ImageBitmap?,
+    pageState: SaveableStateHolder,
     sessionActions: (@Composable () -> Unit)?,
+    channelListFilterState: MutableState<ChannelListFilter>?,
+    collapsedThreadSections: MutableState<ArrayList<String>>?,
+    threadId: String?,
+    focusedMessage: String?,
+    linkedThreadId: String?,
+    restoring: Boolean,
 ) {
     val translate = LocalAndroidTranslation.current
     val account = startup?.folders?.account
@@ -346,30 +366,55 @@ private fun ColumnScope.CachedChannels(
     if (channelId == null) {
         CompositionLocalProvider(LocalTimelineImage provides loadImage, LocalCachedTimelineImage provides cachedImage,
             LocalThemeTopicFolderState provides startup?.folders?.expansion) {
-            // 起動直後は会話の既読位置が未確定なので、「未読のみ」は復元後まで使わせない。
-            ChannelPage(AndroidScreen.Channels(sections, themeTopics = startup?.folders?.topics.orEmpty(), unreadReady = false),
-                colors, dispatch, sessionActions = sessionActions)
+            pageState.SaveableStateProvider("cached-channel-list") {
+                ChannelPage(AndroidScreen.Channels(sections, themeTopics = startup?.folders?.topics.orEmpty(),
+                    unreadReady = saved?.readPositions != null, threadsLoaded = saved?.joinedThreads != null),
+                    colors, dispatch, sessionActions = sessionActions,
+                    channelListFilterState = channelListFilterState, collapsedThreadSections = collapsedThreadSections)
+            }
         }
     } else {
         val selectedChannel = sections.asSequence().flatMap { it.channels.asSequence() }.firstOrNull { it.id == channelId }
         val row = selectedChannel?.let { selected -> saved?.channels?.firstOrNull { it.text("id") == selected.id } }
         val users = saved?.users.orEmpty()
-        val initial = remember(channelId, selectedChannel) {
+        val initial = remember(cache, channelId, selectedChannel, row, language) {
             AndroidScreen.Conversation(channelId, selectedChannel?.title.orEmpty(), "", emptyList(), InputState(),
-                lockedTitle = selectedChannel?.let { it.direct && it.encrypted } == true)
+                lockedTitle = selectedChannel?.let { it.direct && it.encrypted } == true,
+                channelDetails = cachedChannelHeader(row, selectedChannel?.encrypted?.takeIf { saved?.encryptionHistoryKnown == true }) {
+                    translate(it, emptyArray())
+                })
         }
-        val conversation by key(channelId, language) {
-            produceState(initial, cache, row, users) {
+        val screen by key(cache, channelId, threadId, focusedMessage, linkedThreadId, language, row) {
+            val viewportScope = rememberCoroutineScope()
+            produceState<AndroidScreen?>(null, cache, row, users) {
                 if (cache != null && row != null) value = withContext(Dispatchers.IO) {
-                    cache.conversation(row, selectedChannel.title, users, language) { translate(it, emptyArray()) }
+                    val localized = { name: String -> translate(name, emptyArray()) }
+                    cache.openConversation(row, selectedChannel.title, users, language, threadId, focusedMessage,
+                        linkedThreadId, viewportScope, localized)
                 }
             }
         }
         CompositionLocalProvider(LocalTimelineImage provides loadImage, LocalCachedTimelineImage provides cachedImage) {
             val author = androidLabel("members.you", "自分")
             val pending = startupSends.filter { it.channelId == channelId }.map { it.timelineItem(author) }
-            ConversationPage(conversation.copy(input = draft, entries = conversation.entries + pending), colors, dispatch,
-                back = { dispatch(AndroidUiAction.Back) })
+            // A separate placeholder lets the restored timeline use its saved viewport on its first layout.
+            when (val restored = screen) {
+                is AndroidScreen.Thread -> ThreadPage(restored, colors, dispatch, settingsAvailable = false)
+                is AndroidScreen.Conversation -> ConversationPage(
+                    restored.copy(input = draft, entries = restored.entries + pending, allowUnreadReposition = false),
+                    colors, dispatch, back = { dispatch(AndroidUiAction.Back) },
+                )
+                else -> if (threadId == null && focusedMessage == null) {
+                    ConversationPage(initial.copy(input = draft, entries = pending, allowUnreadReposition = false),
+                        colors, dispatch, back = { dispatch(AndroidUiAction.Back) })
+                } else OpeningConversationPage(
+                    AndroidScreen.OpeningConversation(
+                        threadId?.let { "thread:$it" } ?: "channel:$channelId",
+                        selectedChannel?.title ?: androidLabel("channels.title", "チャンネル"), restoring,
+                    ),
+                    colors, back = { dispatch(AndroidUiAction.Back) },
+                )
+            }
         }
     }
 }

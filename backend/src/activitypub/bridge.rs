@@ -153,10 +153,26 @@ async fn execute(db: &toasty::Db, command: Command) -> Result<Response, AppError
                 transport::bridge_document(&worker_context(db), user.as_deref(), &url).await?;
             document(upstream).await?
         }
-        Command::Image { url, media } => {
+        Command::Image {
+            url,
+            media,
+            misskey_local,
+        } => {
             let url = reqwest::Url::parse(&url).map_err(|_| unavailable())?;
-            match emoji::download_image(&WORKER, url, media).await {
-                Ok((mime, bytes)) => ([(header::CONTENT_TYPE, mime)], bytes).into_response(),
+            match emoji::download_image(&WORKER, url, media, misskey_local).await {
+                Ok((mime, bytes, resolved)) => {
+                    let mut response = ([(header::CONTENT_TYPE, mime)], bytes).into_response();
+                    if let Some(url) = resolved {
+                        response.headers_mut().insert(
+                            emoji::RESOLVED_IMAGE_HEADER,
+                            url.parse().map_err(|_| unavailable())?,
+                        );
+                    }
+                    response
+                }
+                Err(citadel_federation::Error::NotFound(_)) if misskey_local => {
+                    StatusCode::NOT_FOUND.into_response()
+                }
                 Err(citadel_federation::Error::UnsupportedImage(_)) => {
                     StatusCode::UNSUPPORTED_MEDIA_TYPE.into_response()
                 }

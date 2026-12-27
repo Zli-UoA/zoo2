@@ -165,6 +165,16 @@ pub async fn like(state: Context, user: Viewer, body: Reaction) -> Result<Value,
             ));
         }
     }
+    // Resolve before taking the reaction lock and without holding a DB
+    // connection. Keep the registered descriptor for selection and Undo.
+    let resolved = if remote && let Some(url) = selected.as_ref().and_then(emoji::deferred_url) {
+        drop(tx);
+        let resolved = emoji::forwarded_image_url(state.ports, url).await?;
+        tx = db.transaction().await?;
+        Some(resolved)
+    } else {
+        None
+    };
     let normalized = if let Some(e) = &selected {
         string(e, "name")?.to_owned()
     } else {
@@ -195,6 +205,9 @@ pub async fn like(state: Context, user: Viewer, body: Reaction) -> Result<Value,
     let mut activity = json!({"@context":[CONTEXT,{"Emoji":"http://joinmastodon.org/ns#Emoji","_misskey_reaction":"https://misskey-hub.net/ns#_misskey_reaction"}],"id":id,"type":"Like","actor":actor,"object":body.post_id,"content":normalized,"_misskey_reaction":normalized,"to":[target["author"]]});
     if let Some(e) = &selected {
         let mut tag = emoji::as_tag(e);
+        if let Some(url) = resolved {
+            tag["icon"]["url"] = json!(url);
+        }
         if remote && let Some(name) = emoji::forwarded_reaction_name(e) {
             activity["content"] = json!(name);
             activity["_misskey_reaction"] = json!(name);

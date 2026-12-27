@@ -21,7 +21,9 @@ fn display_name(value: &str) -> Result<&str, AppError> {
 pub async fn read(state: Context, user: Viewer) -> Result<Value, AppError> {
     let mut db = state.db.clone();
     let mut tx = db.transaction().await?;
-    Ok(one(&mut tx,"SELECT json_build_object('display_name',COALESCE(p.display_name,''),'default_display_name',u.display_name,'summary',COALESCE(p.summary,''))::text FROM users u LEFT JOIN apub_profiles p ON p.user_id=u.id WHERE u.id=$1",&[&user.id]).await?)
+    let mut profile = one(&mut tx,"SELECT json_build_object('display_name',COALESCE(p.display_name,''),'default_display_name',u.display_name,'summary',COALESCE(p.summary,''))::text FROM users u LEFT JOIN apub_profiles p ON p.user_id=u.id WHERE u.id=$1",&[&user.id]).await?;
+    profile["federation_enabled"] = Value::Bool(base_url().is_ok());
+    Ok(profile)
 }
 pub async fn update(state: Context, user: Viewer, input: ProfileInput) -> Result<Value, AppError> {
     let name = display_name(&input.display_name)?;
@@ -97,9 +99,100 @@ async fn queue_next_update(state: &Context, stop: Stop<'_>) -> Result<bool, AppE
 }
 }
 
+// Keep the existing bounded, plain-text profile contract for all clients.
+pub(super) fn remote_summary(doc: &Value) -> String {
+    let mut summary = emoji::plain_content(doc["summary"].as_str().unwrap_or(""));
+    let fields = &doc["attachment"];
+    for field in fields
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_else(|| std::slice::from_ref(fields))
+        .iter()
+        .take(16)
+    {
+        if field["type"] != "PropertyValue" {
+            continue;
+        }
+        if let (Some(name), Some(value)) = (field["name"].as_str(), field["value"].as_str()) {
+            if !summary.is_empty() && !summary.ends_with('\n') {
+                summary.push('\n');
+            }
+            summary.push_str(emoji::plain_content(name).trim());
+            summary.push_str(": ");
+            summary.push_str(emoji::plain_content(value).trim());
+        }
+    }
+    bounded_summary(summary)
+}
+
+// Keep the delimiters produced by finish_code paired even at the profile limit.
+fn bounded_summary(mut text: String) -> String {
+    const LIMIT: usize = 1000;
+    let Some((end, _)) = text.char_indices().nth(LIMIT) else {
+        return text;
+    };
+    let mut cursor = 0;
+    while cursor < end {
+        let rest = &text[cursor..];
+        let (open, close) = if rest.starts_with("```\n") {
+            ("```\n", "\n```")
+        } else if rest.starts_with("<plain>") {
+            ("<plain>", "</plain>")
+        } else {
+            cursor += rest.chars().next().unwrap().len_utf8();
+            continue;
+        };
+        let body = cursor + open.len();
+        if let Some(offset) = text.get(body..end).and_then(|s| s.find(close)) {
+            cursor = body + offset + close.len();
+            continue;
+        }
+        // Both closing markers are ASCII. Reserve their full character count.
+        let cut = text[..end]
+            .char_indices()
+            .rev()
+            .nth(close.len() - 1)
+            .unwrap()
+            .0;
+        if cut <= body {
+            text.truncate(cursor);
+        } else {
+            text.truncate(cut);
+            text.push_str(close);
+        }
+        return text;
+    }
+    text.truncate(end);
+    text
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn remote_fields_keep_emoji_and_mentions_without_external_html() {
+        let actor = json!({"summary":"<p>:cat:</p>", "attachment":[
+            {"type":"PropertyValue","name":"<b>Team</b>","value":"@alice <img alt=\":cat:\" src=\"https://other.example/cat\">"},
+            {"type":"Image","name":"not a field","value":"skip"}
+        ]});
+        assert_eq!(remote_summary(&actor), ":cat:\nTeam: @alice :cat:");
+    }
+
+    #[test]
+    fn long_profile_code_stays_literal_within_the_character_limit() {
+        let actor = json!({"summary":format!("紹介<pre>@alice {}</pre>", "猫".repeat(1000))});
+        let summary = remote_summary(&actor);
+        assert_eq!(summary.chars().count(), 1000);
+        assert!(summary.starts_with("紹介\n```\n@alice "));
+        assert!(summary.ends_with("\n```"));
+
+        let literal = json!({"summary":format!("<pre>``` @bob {}</pre>", "猫".repeat(1000))});
+        let summary = remote_summary(&literal);
+        assert_eq!(summary.chars().count(), 1000);
+        assert!(summary.starts_with("<plain>``` @bob "));
+        assert!(summary.ends_with("</plain>"));
+    }
+
     #[test]
     fn names_trim_reset_and_validate_unicode_length() {
         assert_eq!(display_name("  APub名  ").unwrap(), "APub名");

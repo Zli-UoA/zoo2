@@ -77,6 +77,7 @@ export interface HomePostInput {
 }
 
 export interface ReplyTarget {
+  user_id?: string;
   emojis?: CustomEmoji[];
   actor_emojis?: CustomEmoji[];
   id: string;
@@ -555,7 +556,11 @@ export function HomeComposer({
                       />
                     </p>
                     <div className="mfm-body mt-1 line-clamp-2 break-words text-muted-foreground">
-                      <ActivityPubContent text={replyTo.content} emojis={replyTo.emojis} />
+                      <ActivityPubContent
+                        text={replyTo.content}
+                        remoteActor={replyTo.remote ? replyTo.user_id : undefined}
+                        emojis={replyTo.emojis}
+                      />
                     </div>
                   </div>
                   <Button

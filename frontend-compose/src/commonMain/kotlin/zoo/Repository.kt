@@ -13,12 +13,16 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.*
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TimeMark
 import kotlin.time.TimeSource
 
 class ApiException(val status: Int, val body: JsonObject? = null) : Exception("HTTP $status")
+
+internal fun Throwable.deniesChannelShapeAccess(): Boolean =
+    this is ShapeHttpException && status in setOf(403, 404, 410)
 
 private const val THREAD_JOIN_REQUIRED_CODE = "THREAD_JOIN_REQUIRED"
 private const val THREAD_JOIN_REQUIRED_MESSAGE = "Join the thread before replying"
@@ -183,6 +187,9 @@ sealed interface UnreadWindowResult {
     data object Unavailable : UnreadWindowResult
 }
 
+/** Stable message ID and actual lazy-list offset; neither contains display text. */
+data class ConversationViewport(val messageId: String?, val offset: Int, val followTail: Boolean)
+
 /** A contiguous history range opened at a message or at the first unread boundary. */
 data class MessageHistoryWindow internal constructor(
     val cursor: String?,
@@ -192,16 +199,27 @@ data class MessageHistoryWindow internal constructor(
     internal val olderCursor: Pair<String, String>?,
     internal val newerCursor: Pair<String, String>?,
     internal val records: Map<String, Row>,
-    private val unreadKeys: Set<String> = emptySet(),
+    internal val unreadKeys: Set<String> = emptySet(),
     internal val snapshots: Map<String, SnapshotMetadata> = emptyMap(),
+    private val restoredTarget: String? = null,
 ) : UnreadWindowResult {
     val rows: List<Row> = records.values.toList()
     val isUnread: Boolean get() = readerId != null
     val hasOlder: Boolean get() = olderCursor != null
     val hasNewer: Boolean get() = newerCursor != null
-    val targetId: String? = if (readerId == null) anchor.second else records.entries.firstOrNull { (key, row) ->
+    val targetId: String? = restoredTarget ?: if (readerId == null) anchor.second else records.entries.firstOrNull { (key, row) ->
         key in unreadKeys && row.text("user_id") != readerId
     }?.value?.text("id")
+
+    val displayPage: PageState get() = PageState(loaded = true, hasOlder = hasOlder,
+        oldest = rows.firstOrNull()?.let { it.text("created_at") to it.text("id") })
+
+    fun belongsToReader(userId: String) = readerId == userId
+
+    fun belongsToScope(): Boolean {
+        val parent = (scope as? PageScope.Replies)?.rootId.orEmpty()
+        return rows.all { it.text("parent_id") == parent && !it.present("deleted_at") }
+    }
 
     internal fun append(records: Map<String, Row>, next: Pair<String, String>?, metadata: SnapshotMetadata): MessageHistoryWindow =
         copy(records = this.records + records, newerCursor = next, snapshots = snapshots + records.keys.associateWith { metadata },
@@ -216,6 +234,56 @@ data class MessageHistoryWindow internal constructor(
         return if (amended === records) this else copy(records = amended)
     }
 }
+
+/** A bounded slice of a displayed history, with the tuple cursors needed on either side. */
+fun MessageHistoryWindow.encodeDisplayHistory(viewportId: String? = null): String {
+    val ordered = records.entries.toList()
+    val center = ordered.indexOfFirst { it.value.text("id") == viewportId }.takeIf { it >= 0 }
+        ?: ordered.indexOfFirst { it.value.text("id") == targetId }.coerceAtLeast(0)
+    val start = (center - MESSAGE_PAGE_SIZE / 2).coerceIn(0, (ordered.size - MESSAGE_PAGE_SIZE).coerceAtLeast(0))
+    val retained = ordered.drop(start).take(MESSAGE_PAGE_SIZE)
+    fun Row.cursor() = text("created_at") to text("id")
+    return buildJsonObject {
+        put("rows", JsonArray(retained.map { it.value }))
+        put("history", buildJsonObject {
+            fun tuple(name: String, cursor: Pair<String, String>?) {
+                cursor?.let { put(name, JsonArray(listOf(JsonPrimitive(it.first), JsonPrimitive(it.second)))) }
+            }
+            tuple("anchor", anchor)
+            tuple("before", if (start > 0) retained.first().value.cursor() else olderCursor)
+            tuple("after", if (start + retained.size < ordered.size) retained.last().value.cursor() else newerCursor)
+            put("keys", JsonArray(retained.map { JsonPrimitive(it.key) }))
+            targetId?.let { put("target", it) }
+            cursor?.let { put("cursor", it) }
+            readerId?.let { put("reader", it) }
+            (scope as? PageScope.Replies)?.rootId?.let { put("parent", it) }
+            put("unread", JsonArray(retained.filter { it.key in unreadKeys }.map { JsonPrimitive(it.key) }))
+        })
+    }.toString()
+}
+
+fun decodeDisplayHistory(raw: String): MessageHistoryWindow? = runCatching {
+    val body = json.parseToJsonElement(raw).jsonObject
+    val history = body.getValue("history").jsonObject
+    fun tuple(name: String): Pair<String, String>? = history[name]?.jsonArray?.let {
+        require(it.size == 2)
+        it[0].jsonPrimitive.content to it[1].jsonPrimitive.content
+    }
+    val rows = body.getValue("rows").jsonArray
+    val keys = history.getValue("keys").jsonArray
+    require(rows.size == keys.size && rows.size <= MESSAGE_PAGE_SIZE)
+    val records = keys.zip(rows).associate { (key, row) -> key.jsonPrimitive.content to row.jsonObject }
+    require(records.size == rows.size)
+    val target = history.text("target").takeIf(String::isNotEmpty)
+    MessageHistoryWindow(
+        history.text("cursor").takeIf(String::isNotEmpty),
+        history.text("parent").takeIf(String::isNotEmpty)?.let(PageScope::Replies) ?: PageScope.Main,
+        requireNotNull(tuple("anchor")),
+        history.text("reader").takeIf(String::isNotEmpty), tuple("before"), tuple("after"), records,
+        history.getValue("unread").jsonArray.map { it.jsonPrimitive.content }.toSet(),
+        restoredTarget = target,
+    )
+}.getOrNull()
 
 private fun applyHistoryChanges(records: Map<String, Row>, batch: JsonArray): Map<String, Row> {
     var amended: MutableMap<String, Row>? = null
@@ -325,7 +393,8 @@ internal data class CachedFeed(val rows: List<Row>, val page: PageState? = null)
     }
 }
 
-fun decodeCachedMessageRows(raw: String): List<Row> = CachedFeed.decode(json.parseToJsonElement(raw)).rows
+fun decodeCachedMessagePage(raw: String): Pair<List<Row>, PageState?> =
+    CachedFeed.decode(json.parseToJsonElement(raw)).let { it.rows to it.page }
 
 internal fun cacheFeed(rows: List<Row>, page: PageState): CachedFeed {
     val window = feedCacheRows(rows, MESSAGE_PAGE_SIZE + 1)
@@ -337,6 +406,52 @@ internal fun cacheFeed(rows: List<Row>, page: PageState): CachedFeed {
         listOfNotNull(page.oldest, retainedOldest).maxWith(compareBy({ it.first }, { it.second }))
     } else page.oldest
     return CachedFeed(retained, page.copy(loading = false, hasOlder = page.hasOlder || trimmed, oldest = oldest))
+}
+
+/** 取得済みの行の中で、対象が `created_at`・`id` の並びで [oldest] 以降（古い側の端を含む）か。 */
+fun pageCovers(oldest: Pair<String, String>?, createdAt: String, id: String): Boolean {
+    if (oldest == null) return false
+    val byTime = oldest.first.compareTo(createdAt)
+    return byTime < 0 || (byTime == 0 && oldest.second <= id)
+}
+
+fun mainViewportOutsideLatest(rows: List<Row>, position: ConversationViewport?): Boolean {
+    val id = position?.messageId ?: return false
+    val anchor = rows.firstOrNull { it.text("id") == id && !it.present("deleted_at") } ?: return false
+    return rows.asSequence().filter {
+        it.text("parent_id").isEmpty() && !it.present("deleted_at") && compareNewestFirst(it, anchor) < 0
+    }.take(MESSAGE_PAGE_SIZE).count() == MESSAGE_PAGE_SIZE
+}
+
+fun encodeDisplayMain(rows: List<Row>, page: PageState, viewport: ConversationViewport): String {
+    val ordered = rows.filter { it.text("parent_id").isEmpty() && !it.present("deleted_at") &&
+        pageCovers(page.oldest, it.text("created_at"), it.text("id")) }.sortedWith(::compareNewestFirst)
+    val anchor = ordered.indexOfFirst { it.text("id") == viewport.messageId }
+    val start = if (anchor < 0) 0 else
+        (anchor - MESSAGE_PAGE_SIZE / 2).coerceIn(0, (ordered.size - MESSAGE_PAGE_SIZE).coerceAtLeast(0))
+    val retained = ordered.drop(start).take(MESSAGE_PAGE_SIZE)
+    val oldest = retained.lastOrNull()?.let { it.text("created_at") to it.text("id") } ?: page.oldest
+    return CachedFeed(retained, page.copy(
+        hasOlder = page.hasOlder || start + retained.size < ordered.size, oldest = oldest,
+    )).encode()
+}
+
+fun encodeDisplayReplies(
+    rows: List<Row>, rootId: String, page: PageState, viewportId: String?, followTail: Boolean = false,
+): String? {
+    val root = rows.firstOrNull { it.text("id") == rootId && it.text("parent_id").isEmpty() } ?: return null
+    if (root.present("deleted_at")) return null
+    val ordered = rows.filter { it.text("parent_id") == rootId && !it.present("deleted_at") &&
+        pageCovers(page.oldest, it.text("created_at"), it.text("id")) }.sortedWith(::compareNewestFirst)
+    // Replies open at their root. Keep the older edge when there is no viewport yet.
+    val anchor = ordered.indexOfFirst { it.text("id") == viewportId }
+    val start = if (followTail) 0 else if (anchor < 0) (ordered.size - MESSAGE_PAGE_SIZE).coerceAtLeast(0)
+        else (anchor - MESSAGE_PAGE_SIZE / 2).coerceIn(0, (ordered.size - MESSAGE_PAGE_SIZE).coerceAtLeast(0))
+    val retained = ordered.drop(start).take(MESSAGE_PAGE_SIZE)
+    val oldest = retained.lastOrNull()?.let { it.text("created_at") to it.text("id") } ?: page.oldest
+    return CachedFeed(listOf(root) + retained, page.copy(
+        hasOlder = page.hasOlder || start + retained.size < ordered.size, oldest = oldest,
+    )).encode()
 }
 
 fun shapeCacheKey(config: Config, name: String, params: Map<String, String> = emptyMap(), onDemand: Boolean = false): String =
@@ -365,6 +480,7 @@ class SyncedTable(
     initialCachedPage: PageState? = null,
     private val cacheClock: TimeSource = TimeSource.Monotonic,
     private val onCiphertext: (() -> Unit)? = null,
+    private val onAccessDenied: (suspend () -> Unit)? = null,
 ) {
     private val tableScope =
         CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext[Job]))
@@ -386,20 +502,24 @@ class SyncedTable(
     private val optimistic = MutableStateFlow<Map<String, Row?>>(emptyMap())
     val optimisticChanges = optimistic.asStateFlow()
     private fun withOptimisticChanges(source: StateFlow<List<Row>>) =
-        combine(source, optimistic) { rows, pending ->
-                val merged = rows.associateBy(::rowKey).toMutableMap()
-                pending.forEach { (key, row) ->
-                    if (row == null) merged.remove(key) else merged[key] = row
-                }
-                merged.values.toList()
+        MutableStateFlow(source.value).also { output ->
+            tableScope.launch {
+                combine(source, optimistic) { rows, pending ->
+                    val merged = rows.associateBy(::rowKey).toMutableMap()
+                    pending.forEach { (key, row) ->
+                        if (row == null) merged.remove(key) else merged[key] = row
+                    }
+                    merged.values.toList()
+                }.collect { output.value = it }
             }
-            .stateIn(tableScope, SharingStarted.Eagerly, source.value)
-    val rows = withOptimisticChanges(serverRows)
-    // 409 で同期用の行を消しても、一覧だけは取り直しが終わるまで直前の行を使う。
-    private val listSnapshot = if (!onDemand && (name == "channels" || name == "channel_users"))
+        }
+    private val visibleRows = withOptimisticChanges(serverRows)
+    val rows = visibleRows.asStateFlow()
+    // 409 で同期用の行を消しても、一覧と本文の参照表示には直前の名簿を使う。
+    private val listSnapshot = if (!onDemand && (name == "channels" || name == "channel_users" || name == "users"))
         MutableStateFlow(initialRows) else null
-    /** チャンネル一覧の表示専用。参加確認には connectionRows を使う。 */
-    val channelListRows = listSnapshot?.let(::withOptimisticChanges) ?: rows
+    /** 表示専用。今の接続での参加確認には connectionRows を使う。 */
+    val displayRows = listSnapshot?.let { withOptimisticChanges(it).asStateFlow() } ?: rows
     val loading = MutableStateFlow(onDemand || initialRows.isEmpty())
     val error = MutableStateFlow<Throwable?>(null)
     private val initialSyncCompleted = MutableStateFlow(false)
@@ -501,6 +621,11 @@ class SyncedTable(
         }
     }
 
+    private var cacheAccessGeneration: Long? = null
+
+    fun displayCacheGeneration(syncGeneration: Int): Long? =
+        cacheAccessGeneration?.takeIf { persist && synchronize && syncGeneration == refetchEpoch && tableScope.isActive }
+
     private val historyPage = Mutex()
 
     private var worker = startSync(readCache = true)
@@ -542,7 +667,12 @@ class SyncedTable(
 
     private suspend fun fetchSubset(subset: SubsetParams, idleTimeoutMillis: Long? = null): SubsetSnapshot {
         val source = streamReady.await()
-        val snapshot = subsetRequests.request { source.requestSnapshot(subset, idleTimeoutMillis) }
+        val snapshot = try {
+            subsetRequests.request { source.requestSnapshot(subset, idleTimeoutMillis) }
+        } catch (failure: ShapeHttpException) {
+            if (failure.deniesChannelShapeAccess()) onAccessDenied?.invoke()
+            throw failure
+        }
         observeSnapshot(snapshot)
         snapshotMetas.update { (it + snapshot.metadata).takeLast(32) }
         // 行は snapshot の配信の中で Shape に入っている。最初のメインのページが届いたら、画面へ反映する。
@@ -625,31 +755,48 @@ class SyncedTable(
     }
 
     /** 通知・リンク・検索の対象や、スレッドの親を、1 行だけ取る。窓の外でもよく、削除済みの行も取る。 */
-    suspend fun loadAround(id: String): Boolean {
-        if (!onDemand || !synchronize) return false
-        return fetchAround(id).getOrDefault(false)
-    }
+    suspend fun loadAround(id: String): Boolean = lookupMessage(id).getOrDefault(false)
+
+    suspend fun lookupMessage(id: String): Result<Boolean> =
+        if (onDemand && synchronize) fetchAround(id) else Result.success(false)
 
     /** Unread uses the server's verified cursor, then the same history window as a message link. */
-    suspend fun unreadWindow(cursor: String?, readerId: String, reader: HistoryReader = defaultReader): UnreadWindowResult? {
+    suspend fun unreadWindow(
+        cursor: String?, readerId: String, reader: HistoryReader = defaultReader,
+        viewport: Row? = null, savedBoundary: String? = null,
+    ): UnreadWindowResult? {
         if (!onDemand || !synchronize) return null
         val epoch = refetchEpoch
         val channel = params.getValue("channel_id").encodeURLPathPart()
-        val state = ZooApi(config, platform, http)
-            .request("/api/channels/$channel/read-state?boundary=1").jsonObject
+        val state = try {
+            ZooApi(config, platform, http).request("/api/channels/$channel/read-state?boundary=1").jsonObject
+        } catch (failure: ApiException) {
+            if (failure.status in setOf(403, 404, 410)) onAccessDenied?.invoke()
+            throw failure
+        }
         if (epoch != refetchEpoch || state.text("last_read_at").ifEmpty { null } != cursor) return null
         val target = when (val boundary = state["unread_boundary"]) {
             JsonNull -> return UnreadWindowResult.Unavailable
             is JsonObject -> boundary
             else -> return null
         }
-        return openHistory(target, PageScope.Main, reader, cursor, readerId)
+        val anchor = viewport?.takeIf { savedBoundary == target.text("id") } ?: target
+        val boundary = target.text("created_at") to target.text("id")
+        var missingAnchor = false
+        val history = openHistory(anchor, PageScope.Main, reader, cursor, readerId, boundary,
+            onMissingAnchor = { missingAnchor = true })
+        return if (missingAnchor && anchor !== target && epoch == refetchEpoch) {
+            openHistory(target, PageScope.Main, reader, cursor, readerId, boundary)
+        } else history
     }
 
-    suspend fun openMessageHistory(target: Row, reader: HistoryReader = defaultReader): MessageHistoryWindow? {
+    suspend fun openMessageHistory(
+        target: Row, reader: HistoryReader = defaultReader, focusedId: String? = null,
+        onMissingAnchor: suspend () -> Unit = {},
+    ): MessageHistoryWindow? {
         if (!onDemand || !synchronize || target.present("deleted_at")) return null
         val scope = target.text("parent_id").takeIf { it.isNotEmpty() }?.let(PageScope::Replies) ?: PageScope.Main
-        return openHistory(target, scope, reader)
+        return openHistory(target, scope, reader, focusedId = focusedId, onMissingAnchor = onMissingAnchor)
     }
 
     private data class HistoryPage(val records: Map<String, Row>, val next: Pair<String, String>?, val metadata: SnapshotMetadata) {
@@ -692,6 +839,9 @@ class SyncedTable(
                 }
                 HistoryPage(applyHistoryChanges(records, JsonArray(relevantChanges)), next, snapshot.metadata)
             }
+        } catch (failure: ShapeHttpException) {
+            if (failure.deniesChannelShapeAccess()) onAccessDenied?.invoke()
+            throw failure
         } finally {
             unsubscribe()
         }
@@ -703,6 +853,9 @@ class SyncedTable(
         reader: HistoryReader,
         cursor: String? = null,
         readerId: String? = null,
+        boundary: Pair<String, String>? = null,
+        focusedId: String? = null,
+        onMissingAnchor: suspend () -> Unit = {},
     ): MessageHistoryWindow? {
         val anchor = target.text("created_at") to target.text("id")
         if (anchor.first.isEmpty() || anchor.second.isEmpty()) return null
@@ -712,13 +865,24 @@ class SyncedTable(
                 pageSubset(scope, anchor, newer = false, limit = MESSAGE_PAGE_SIZE / 2),
                 pageSubset(scope, anchor, newer = true, limit = MESSAGE_PAGE_SIZE / 2, includeAnchor = true),
             )) ?: return null
+            val records = older.records.toList().asReversed().toMap() + newer.records
+            val alternateAnchor = boundary != null && boundary != anchor
+            val unreadKeys = when {
+                alternateAnchor -> records.filterValues { pageCovers(boundary, it.text("created_at"), it.text("id")) }.keys
+                readerId != null -> newer.records.keys
+                else -> emptySet()
+            }
             val window = MessageHistoryWindow(
-                cursor, scope, anchor, readerId, older.next, newer.next,
-                older.records.toList().asReversed().toMap() + newer.records,
-                if (readerId != null) newer.records.keys else emptySet(),
-                older.snapshots + newer.snapshots,
+                cursor, scope, anchor, readerId, older.next, newer.next, records,
+                unreadKeys, older.snapshots + newer.snapshots,
+                restoredTarget = focusedId ?: boundary?.second?.takeIf { alternateAnchor },
             )
-            if (window.targetId == null || window.rows.none { it.text("id") == window.targetId }) return null
+            val required = if (alternateAnchor || focusedId != null) anchor.second else window.targetId
+            if ((readerId == null || alternateAnchor) && window.rows.none { it.text("id") == anchor.second }) {
+                onMissingAnchor()
+                return null
+            }
+            if (window.targetId == null || window.rows.none { it.text("id") == required }) return null
             reader.history.value = window
             // StateFlow can retain the previous equal window. Paging checks its anchor by identity.
             return reader.history.value
@@ -772,11 +936,14 @@ class SyncedTable(
         requested.value = emptyList()
         pages.value = emptyMap()
         generation.value = refetchEpoch
+        cacheAccessGeneration = null
         return tableScope.launch {
             if (!synchronize) {
                 loading.value = false
                 return@launch
             }
+            val epoch = if (onDemand && persist) platform.channelGeneration(params.getValue("channel_id")) else 0L
+            if (onDemand && persist) cacheAccessGeneration = epoch
             if (onDemand && persist && readCache) {
                 try {
                     legacyCacheKeys.forEach { platform.removeCache(it) }
@@ -859,13 +1026,22 @@ class SyncedTable(
                 pendingTxids.clear()
             }
             val snapshots = Channel<CachedFeed>(Channel.CONFLATED)
+            val pendingDeletes = MutableStateFlow(emptySet<String>())
             // Keep the cached rows and their verified page coverage in the same write.
             val cacheWriter = launch {
-                for (snapshot in snapshots) {
+                for (queued in snapshots) {
+                    val deleted = pendingDeletes.getAndUpdate { emptySet() }
                     try {
                         if (persist) {
+                            val snapshot = if (deleted.isEmpty()) queued else
+                                queued.copy(rows = queued.rows.filterNot { it.text("id") in deleted })
                             val encoded = if (onDemand) snapshot.encode() else JsonArray(snapshot.rows).toString()
-                            platform.writeCache(cacheKey, encoded)
+                            if (onDemand) {
+                                if (!platform.saveChannel(cacheKey, encoded, epoch, deleted)) {
+                                    pendingDeletes.update { it + deleted }
+                                    continue
+                                }
+                            } else platform.writeCache(cacheKey, encoded)
                             if (onDemand) {
                                 navigationCache.value = snapshot.takeIf { encoded.length <= 2 * 1024 * 1024 }
                                 val newestOtherMessageAt = snapshot.rows.asSequence()
@@ -878,6 +1054,7 @@ class SyncedTable(
                     } catch (e: CancellationException) {
                         throw e
                     } catch (_: Exception) {
+                        pendingDeletes.update { it + deleted }
                         persistenceError.value = true
                     }
                 }
@@ -952,7 +1129,23 @@ class SyncedTable(
                             if (changed && !observedCiphertext && onCiphertext != null) batch.forEach {
                                 (it.jsonObject["value"] as? JsonObject)?.let(::observeMessage)
                             }
-                            if (changed) readers.value.forEach { reader -> reader.history.update { it?.applyChanges(batch) } }
+                            if (changed) {
+                                if (persist) {
+                                    val deletes = batch.mapNotNull { entry ->
+                                        val change = entry.jsonObject
+                                        val value = change["value"] as? JsonObject
+                                        val operation = change["headers"]?.jsonObject?.text("operation")
+                                        when {
+                                            operation == "delete" -> value?.text("id")?.takeIf(String::isNotBlank)
+                                                ?: change.text("key").substringAfterLast('/').trim('"').takeIf(String::isNotBlank)
+                                            value?.present("deleted_at") == true -> value.text("id").takeIf(String::isNotBlank)
+                                            else -> null
+                                        }
+                                    }
+                                    if (deletes.isNotEmpty()) pendingDeletes.update { it + deletes }
+                                }
+                                readers.value.forEach { reader -> reader.history.update { it?.applyChanges(batch) } }
+                            }
                             if (accepting.value && (changed || upToDate)) acceptSnapshot(materialized.currentRows)
                             if (upToDate || (accepting.value && changed)) acceptTxids()
                         } else if (materialized.isUpToDate) {
@@ -961,7 +1154,7 @@ class SyncedTable(
                         }
                     },
                     {
-                        error.value = it
+                        reportShapeError(it)
                         loading.value = false
                         connectionSnapshot.value = null
                     },
@@ -969,7 +1162,7 @@ class SyncedTable(
             materialized.subscribe { change ->
                 val failure = materialized.error
                 if (failure != null) {
-                    error.value = failure
+                    reportShapeError(failure)
                     loading.value = false
                 } else if (!onDemand && materialized.isUpToDate) {
                     acceptSnapshot(change.rows)
@@ -1068,7 +1261,7 @@ class SyncedTable(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                error.value = e
+                reportShapeError(e)
                 loading.value = false
             } finally {
                 ready.completeExceptionally(IllegalStateException("Shape stream closed"))
@@ -1156,6 +1349,24 @@ class SyncedTable(
         tableScope.cancel()
     }
 
+    private fun reportShapeError(failure: Throwable) {
+        error.value = failure
+        if (failure.deniesChannelShapeAccess()) tableScope.launch { onAccessDenied?.invoke() }
+    }
+
+    internal fun discardMessageDisplay() {
+        close()
+        accepting.value = false
+        serverRows.value = emptyList()
+        visibleRows.value = emptyList()
+        optimistic.value = emptyMap()
+        navigationCache.value = null
+        cachedPage.value = null
+        savedMessagePage.value = null
+        pages.value = emptyMap()
+        readers.value.forEach { it.history.value = null }
+    }
+
     internal suspend fun awaitClosed() {
         tableScope.coroutineContext.job.join()
     }
@@ -1204,7 +1415,7 @@ class SyncedTable(
             } catch (e: Exception) {
                 // Visibility may pause the stream between the check and the refresh call.
                 if (!source.isPaused() || source.error != null) {
-                    error.value = e
+                    reportShapeError(e)
                     loading.value = false
                 }
             }
@@ -1221,6 +1432,7 @@ class Repository(
     initialChannels: List<Row> = emptyList(),
     initialUsers: List<Row> = emptyList(),
     initialMembers: List<Row> = emptyList(),
+    private val restoreChannelAccess: suspend (Set<String>, List<Row>, List<Row>) -> Unit = { _, _, _ -> },
 ) {
     internal val encryptedChannels by lazy { EncryptedChannelHistory(platform, config) }
 
@@ -1249,6 +1461,10 @@ class Repository(
     private val recentMessages = linkedMapOf<String, CachedFeed>()
     /** ディスクに保存した最新ページ。メモリから本文を追い出しても先読みの判定に使う。 */
     private val savedMessagePages = mutableMapOf<String, SavedMessagePage>()
+    val channelsWithoutAccess: StateFlow<Set<String>> get() = linkedMessages.deniedChannels
+    private val accessStore = Mutex()
+    private val confirmedChannels = mutableSetOf<String>()
+    private var recheckDeniedAccess = emptySet<String>()
     internal var clock: TimeSource = TimeSource.Monotonic
     var navigationCacheLimit: Int = 8
         set(value) {
@@ -1270,11 +1486,65 @@ class Repository(
         LinkedMessages(
             scope,
             openRows = { channelId -> dynamic["messages" to channelId]?.replicatedRows },
-            openSource = { channelId -> LinkedChannelTable(channelId, config, platform, http, scope) },
+            openSource = { channelId -> LinkedChannelTable(channelId, config, platform, http, scope,
+                onAccessDenied = { invalidateChannel(channelId) }) },
         )
     }
     /** 本文のリンクが指すメッセージ（開いていないチャンネルの 1 件を取る）。 */
     val linkedMessages: LinkedMessages get() = linked.value
+
+    init {
+        scope.launch {
+            fun joinedByMe(rows: List<Row>): Set<String> = rows.asSequence()
+                .filter { it.text("user_id") == config.userId }.map { it.text("channel_id") }.toSet()
+            // 起動時の控えは前回の状態。今の接続で確認できた一覧と照合してから閲覧不可にする。
+            var lastChannels = initialChannels
+            var knownJoined = joinedByMe(initialMembers)
+            var previouslyAccessible = emptySet<String>()
+            var lostMembership = emptySet<String>()
+            var refusedByDirectory = emptySet<String>()
+            combine(channels.connectionRows, members.connectionRows, ::Pair).collect { (current, memberships) ->
+                // 再同期中は直前の確定行を使う。起動時の控えは、今の接続の応答と照合するために使う。
+                val listed = current ?: lastChannels
+                val joined = memberships?.let(::joinedByMe)
+                val departures = if (joined == null) emptySet() else knownJoined - joined
+                if (memberships != null && joined != null) {
+                    accessStore.withLock { confirmSidebarMemberships(memberships, joined - knownJoined) }
+                    lostMembership = (lostMembership + (knownJoined - joined)) - joined
+                    knownJoined = joined
+                }
+                val deleted = listed.filter { it.present("deleted_at") }.mapTo(mutableSetOf()) { it.text("id") }
+                val present = listed.mapTo(mutableSetOf()) { it.text("id") } - deleted
+                val privateChannels = listed.filter { it.isDmChannel() || it.text("is_private") !in setOf("false", "0", "f") }
+                    .mapTo(mutableSetOf()) { it.text("id") }
+                val left = privateChannels.intersect(lostMembership)
+                val removed = if (current == null) emptySet() else lastChannels.map { it.text("id") }.toSet() - present
+                val refused = removed + left + deleted.takeIf { current != null }.orEmpty()
+                invalidateChannels(refused)
+                val publicDepartures = departures - refused
+                if (publicDepartures.isNotEmpty()) {
+                    for (id in publicDepartures) if (id !in departedMemberships) departedMemberships[id] = null
+                    onSidebarChannelsChanged(publicDepartures)
+                    withContext(NonCancellable) { accessStore.withLock { platform.forgetChannelMemberships(publicDepartures) } }
+                }
+                refusedByDirectory += refused
+                if (current != null) lastChannels = current
+                if (current != null && memberships != null && joined != null) {
+                    val accessible = present - (privateChannels - joined)
+                    // 一覧と参加がそろってから保存先の失効を解除する。
+                    val restored = (refusedByDirectory + recheckDeniedAccess + (accessible - previouslyAccessible))
+                        .intersect(accessible)
+                    val awaitingConfirmation = channelsWithoutAccess.value - restored
+                    confirmChannels(accessible - awaitingConfirmation) { granted ->
+                        restoreChannelAccess(granted, current, memberships)
+                    }
+                    recheckDeniedAccess -= restored
+                    refusedByDirectory -= restored
+                    previouslyAccessible = accessible
+                }
+            }
+        }
+    }
 
     /** リンク、開いている会話、画面遷移用のキャッシュを、購読を始めずに調べる。 */
     fun hasLoadedCiphertext(channelId: String): Boolean =
@@ -1298,21 +1568,95 @@ class Repository(
                         http,
                         scope,
                         mapOf("channel_id" to channelId),
-                        synchronize = synchronize,
+                        synchronize = synchronize && channelId !in channelsWithoutAccess.value,
+                        persist = channelId !in channelsWithoutAccess.value,
                         onDemand = true,
                         initialRows = cached?.rows.orEmpty(),
                         initialCachedPage = cached?.page,
                         cacheClock = clock,
                         onCiphertext = { observeEncryption(channelId) },
+                        onAccessDenied = { invalidateChannel(channelId) },
                     )
                 }
             else -> error("Unknown Shape resource")
         }
 
+    var onSidebarChannelsChanged: (Set<String>) -> Unit = {}
+    private val departedMemberships = mutableMapOf<String, String?>()
+
+    fun sidebarChannelExcluded(id: String): Boolean =
+        id in channelsWithoutAccess.value || id in departedMemberships
+
+    fun membershipJoinedAt(id: String): String? =
+        (members.connectionRows.value ?: members.replicatedRows.value).firstOrNull {
+            it.text("user_id") == config.userId && it.text("channel_id") == id
+        }?.text("joined_at")?.ifBlank { null }
+
+    suspend fun forgetChannelMembership(id: String, priorJoinedAt: String?) {
+        withContext(NonCancellable) {
+            accessStore.withLock {
+                departedMemberships[id] = priorJoinedAt
+                onSidebarChannelsChanged(setOf(id))
+                platform.forgetChannelMemberships(setOf(id))
+                // The new membership may have reached the Shape while the leave request was in flight.
+                confirmSidebarMemberships(members.connectionRows.value.orEmpty(), emptySet())
+            }
+        }
+    }
+
+    private fun confirmSidebarMemberships(memberships: List<Row>, newlyJoined: Set<String>) {
+        var restored = false
+        for (row in memberships) {
+            if (row.text("user_id") != config.userId) continue
+            val id = row.text("channel_id")
+            if (id !in departedMemberships) continue
+            val joinedAt = row.text("joined_at")
+            val previous = departedMemberships[id]
+            if (id in newlyJoined || (previous != null && joinedAt.isNotBlank() && joinedAt != previous)) {
+                departedMemberships.remove(id)
+                restored = true
+            }
+        }
+        if (restored) onSidebarChannelsChanged(emptySet())
+    }
+
+    /** A server denial also removes the previous confirmation, even if membership did not change. */
+    suspend fun confirmChannels(current: Set<String>, restore: suspend (Set<String>) -> Unit = {}): Set<String> {
+        confirmedChannels.retainAll(current)
+        val granted = current - confirmedChannels
+        confirmedChannels.addAll(granted)
+        if (granted.isNotEmpty()) {
+            accessStore.withLock { restore(granted intersect confirmedChannels) }
+            val stillConfirmed = granted intersect confirmedChannels
+            val hadDenied = stillConfirmed.any { it in channelsWithoutAccess.value }
+            if (linked.isInitialized()) linkedMessages.allow(stillConfirmed)
+            if (hadDenied) onSidebarChannelsChanged(emptySet())
+        }
+        return granted
+    }
+
+    suspend fun invalidateChannel(channelId: String) = invalidateChannels(setOf(channelId))
+
+    suspend fun invalidateChannels(ids: Set<String>) {
+        if (ids.isEmpty()) return
+        val newlyDenied = ids - channelsWithoutAccess.value
+        if (newlyDenied.isEmpty()) return
+        confirmedChannels.removeAll(newlyDenied)
+        onSidebarChannelsChanged(newlyDenied)
+        linkedMessages.invalidate(newlyDenied)
+        for (id in newlyDenied) {
+            dynamic.remove("messages" to id)?.discardMessageDisplay()
+            recentMessages.remove(id)
+            savedMessagePages.remove(id)
+        }
+        withContext(NonCancellable) { accessStore.withLock { platform.revokeChannels(newlyDenied) } }
+    }
+
     private val channelReaders = mutableMapOf<String, Int>()
 
     /** 表示中の画面ごとに購読を保持し、最後の画面が離れたときだけ関連テーブルを閉じる。 */
     fun retainChannel(channelId: String): () -> Unit {
+        if (channelId !in channelReaders) scope.launch { platform.showChannel(channelId, true) }
         channelReaders[channelId] = (channelReaders[channelId] ?: 0) + 1
         var released = false
         return release@{
@@ -1321,6 +1665,7 @@ class Repository(
             val remaining = channelReaders.getValue(channelId) - 1
             if (remaining == 0) {
                 channelReaders.remove(channelId)
+                scope.launch { platform.showChannel(channelId, false) }
                 closeChannel(channelId)
             } else channelReaders[channelId] = remaining
         }
@@ -1360,6 +1705,7 @@ class Repository(
      * 控えが [PREFETCH_STALE_AFTER] より古いときだけ取り直す（既読状態 API は最新メッセージの時刻を返さないので、時間で補う）。
      */
     internal fun canPrefetchChannel(channelId: String, unreadSince: Long? = null): Boolean {
+        if (channelId in channelsWithoutAccess.value) return false
         if (!synchronize || navigationCacheLimit <= 0 || ("messages" to channelId) in dynamic) return false
         val cached = savedMessagePages[channelId] ?: return true
         if (unreadSince == null) return false
@@ -1394,6 +1740,7 @@ class Repository(
     }
 
     fun refresh(reconnect: Boolean = false, activeChannelId: String? = null) {
+        if (reconnect) recheckDeniedAccess = channelsWithoutAccess.value
         val active = activeChannelId?.let { dynamic["messages" to it] }
         active?.refresh(reconnect)
         (listOf(channels, users, members, notificationSettings, notifications) + dynamic.values)

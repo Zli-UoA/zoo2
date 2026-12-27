@@ -117,6 +117,8 @@ val LocalMentionUsernames = staticCompositionLocalOf<Set<String>> { emptySet() }
 private const val mentionAvatarTag = "mention-avatar"
 private const val renderedMentionTag = "rendered-mention"
 
+private val remoteMentionHost = Regex("[A-Za-z0-9.-]+(?::[0-9]+)?")
+
 private class EntryFormat(
     val emoji: Set<String>, val mark: EntryHighlight?, val links: Boolean,
     val channelLink: ((url: String, bare: Boolean) -> EntryChannelLink?)?,
@@ -126,6 +128,7 @@ private class EntryFormat(
     val mentionUsernames: Set<String>,
     val linkColor: Color,
     val hashtags: ChannelHashtags? = null,
+    val remoteHost: String? = null,
 ) {
     /** リンクのラベル用。中の URL は、リンクにせず、短くせず、行き先も取らない。 */
     fun withoutLinks() = EntryFormat(emoji, mark, links = false, channelLink = null, mentionStyle = null, allowedMentions = emptySet(), mentionProfiles = emptyMap(), mentionUsernames = emptySet(), linkColor = linkColor)
@@ -138,9 +141,10 @@ internal fun formatEntry(
     mentionUsernames: Set<String> = emptySet(),
     linkColor: Color = Color.Unspecified,
     hashtags: ChannelHashtags? = null,
+    remoteHost: String? = null,
     channelLink: ((url: String, bare: Boolean) -> EntryChannelLink?)? = null,
 ) = buildAnnotatedString {
-    val format = EntryFormat(emoji, highlight?.takeIf { it.terms.isNotEmpty() }, links, channelLink, mentionStyle, allowedMentions, mentionProfiles, mentionUsernames, linkColor, hashtags)
+    val format = EntryFormat(emoji, highlight?.takeIf { it.terms.isNotEmpty() }, links, channelLink, mentionStyle, allowedMentions, mentionProfiles, mentionUsernames, linkColor, hashtags, remoteHost)
     messageHeadingBlocks(body).forEachIndexed { index, block ->
         if (index > 0) append('\n')
         val level = block.level
@@ -364,6 +368,17 @@ private fun AnnotatedString.Builder.appendMfm(body: String, format: EntryFormat,
             "mention" -> {
                 val allowed = format.allowedMentions
                 val rawName = value.removePrefix("@")
+                if (format.remoteHost != null && allowed == null) {
+                    val account = rawName.trimEnd('.')
+                    val host = account.substringAfter('@', format.remoteHost)
+                    val name = account.substringBefore('@')
+                    if (name.isNotEmpty() && remoteMentionHost.matches(host)) {
+                        if (format.links) append(entryLabel("@$account", "https://$host/@$name", format.linkColor))
+                        else append("@$account")
+                        append(rawName.drop(account.length))
+                    } else append(value)
+                    return@forEach
+                }
                 val exact = rawName in format.mentionProfiles || rawName in format.mentionUsernames || allowed?.contains(rawName) == true
                 val username = zoo.resolvedMentionName(rawName, exact)
                 val mention = "@$username"
@@ -478,7 +493,7 @@ private fun entryChannelLinks(body: String, links: Boolean): Map<String, EntryCh
         url to key(url) {
             val target = checkNotNull(provider.target(url))
             val allowed = target.linkedMessageId?.let { (target.channelId to it) in fetched } ?: true
-            val view = if (bare && allowed && resolved++ < maxResolvedLinks) provider.view(target) else null
+            val view = if (LocalResolveChannelLinks.current && bare && allowed && resolved++ < maxResolvedLinks) provider.view(target) else null
             val parent = (view as? ChannelLinkView.Message)?.parentId
             val label = when (view) {
                 is ChannelLinkView.Message -> view.inlineLabel
@@ -504,12 +519,14 @@ private fun rememberEntryEmojiImages(codes: Collection<String>, emoji: Map<Strin
     val loader = LocalTimelineImage.current
     val cached = LocalCachedTimelineImage.current
     val kitchenImage = LocalKitchenReactionImage.current
+    val rowVisible = LocalHomeRowVisible.current != false
     val images = remember(codes, emoji, loader, cached, kitchenImage) {
         mutableStateMapOf<String, ImageBitmap>().apply {
             codes.forEach { code -> emoji[code]?.let(cached)?.let { put(code, it) } }
         }
     }
-    LaunchedEffect(codes, emoji, loader, cached, kitchenImage) {
+    LaunchedEffect(codes, emoji, loader, cached, kitchenImage, rowVisible, LocalTimelineImageOnline.current) {
+        if (!rowVisible) return@LaunchedEffect
         codes.filterNot(images::containsKey).forEach { code ->
             launch {
                 val media = emoji[code] ?: run {
@@ -560,18 +577,18 @@ internal fun EntryBody(
     highlight: EntryHighlight? = null, lineHeight: TextUnit = entryLineHeight, links: Boolean = true,
     /** アプリ内リンクを短くして、行き先を取るか。 */
     appLinks: Boolean = true,
-    mentionColors: AndroidColors, allowedMentions: Set<String>? = null,
+    mentionColors: AndroidColors, allowedMentions: Set<String>? = null, remoteHost: String? = null,
 ) {
     val mentionProfiles = LocalMentionProfiles.current
     val mentionUsernames = LocalMentionUsernames.current
     // 検索結果や Bubble でも、URL の展開とは独立に同期済みの名前を引く。
     val hashtags = LocalChannelHashtags.current
     val channelLinks = entryChannelLinks(body, links && appLinks)
-    val formatted = remember(body, emoji, highlight, links, channelLinks, hashtags, mentionColors, allowedMentions, mentionProfiles, mentionUsernames) {
+    val formatted = remember(body, emoji, highlight, links, channelLinks, hashtags, mentionColors, allowedMentions, mentionProfiles, mentionUsernames, remoteHost) {
         val lookup: ((String, Boolean) -> EntryChannelLink?)? =
             channelLinks?.let { found -> { url: String, _: Boolean -> found[url] } }
         formatEntry(body, emoji.keys, highlight, links, SpanStyle(fontWeight = AndroidWeights.label),
-            allowedMentions, mentionProfiles, mentionUsernames, linkColor = mentionColors.link, hashtags = hashtags, channelLink = lookup)
+            allowedMentions, mentionProfiles, mentionUsernames, linkColor = mentionColors.link, hashtags = hashtags, channelLink = lookup, remoteHost = remoteHost)
     }
     val codes = remember(formatted) {
         entryEmojiCodes(formatted)

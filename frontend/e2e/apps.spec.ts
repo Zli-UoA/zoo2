@@ -7,6 +7,7 @@ test("Appを作成・承認し、Botとして投稿と個人宛応答を表示�
   const name = `Echo ${Date.now()}`;
   await page.goto("/");
   await page.getByRole("link", { name: "Zoo設定", exact: true }).click();
+  await page.getByRole("tab", { name: "ワークスペースと連携" }).click();
   await page.getByRole("tab", { name: "App・連携", exact: true }).click();
   // 「Appを作成」は App 管理画面の一覧へ移動し、作成・承認・トークン発行はそこで行う。
   await page.getByRole("button", { name: "Appを作成", exact: true }).click();
@@ -40,6 +41,7 @@ test("Appを作成・承認し、Botとして投稿と個人宛応答を表示�
   const channel = (await channelResponse.json()).data as { id: string };
   await page.goto(`/channels/${channel.id}`);
   await page.getByRole("link", { name: "Zoo設定", exact: true }).click();
+  await page.getByRole("tab", { name: "ワークスペースと連携" }).click();
   await page.getByRole("tab", { name: "App・連携", exact: true }).click();
   await page.getByRole("button", { name: new RegExp(name) }).click();
   const addChannel = page.getByRole("button", { name: "このチャンネルに追加", exact: true });
@@ -129,6 +131,7 @@ test("Appの外部接続要求とAssistantの開始・改名・停止を操作�
   ).toBe(true);
   await page.goto(`/channels/${channel.id}`);
   await page.getByRole("link", { name: "Zoo設定", exact: true }).click();
+  await page.getByRole("tab", { name: "ワークスペースと連携" }).click();
   await page.getByRole("tab", { name: "App・連携", exact: true }).click();
   await page.getByRole("button", { name: new RegExp(name) }).click();
   await page.getByRole("button", { name: "アカウントを接続", exact: true }).click();

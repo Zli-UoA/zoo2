@@ -460,6 +460,7 @@ describe("チャンネル通知設定の選択", () => {
       }),
     );
     const dialog = await openDialog();
+    expect(dialog).toHaveAccessibleDescription(`アカウント · ${channel.channel_name}`);
     await waitFor(() =>
       expect(within(dialog).getByRole("radio", { name: /メンションと返信/ })).toBeChecked(),
     );

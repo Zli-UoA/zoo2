@@ -71,6 +71,25 @@ class LinkedMessagesTest {
     }
 
     @Test
+    fun denialFailsWaitingLinksUntilAccessIsConfirmedAgain() = runTest {
+        val loader = loader()
+        val waiting = observe(loader)
+        loader.invalidate(setOf("c1"))
+        runCurrent()
+        assertEquals(LinkedRow.Failed, waiting.last.row)
+        assertTrue(waiting.last.accessRejected)
+        assertTrue(loader.peek("c1", "m1").accessRejected)
+        assertTrue(observe(loader).last.accessRejected)
+        assertEquals(1, sources.size)
+        loader.allow(setOf("c1"))
+        runCurrent()
+        assertEquals(2, sources.size)
+        sources.last().deliver(message)
+        runCurrent()
+        assertEquals(LinkedRow.Found(message), waiting.last.row)
+    }
+
+    @Test
     fun linksToTheSameChannelShareOneSubscription() = runTest {
         val loader = loader()
         val first = observe(loader)
@@ -883,13 +902,32 @@ class LinkedChannelTableTest {
     }
 
     @Test
+    fun forbiddenSubsetRevokesEvenWhenLiveWasAllowed() = runTest {
+        val denied = CompletableDeferred<Unit>()
+        val http = timedHttp(subset = { respond("{}", HttpStatusCode.Forbidden) })
+        val table = LinkedChannelTable("denied-subset", config, LinkPlatform(), http, backgroundScope, options,
+            onAccessDenied = { denied.complete(Unit) })
+        try {
+            table.request("m1")
+            denied.await()
+            assertTrue("m1" in table.state.value.failed || table.state.value.failure != null)
+        } finally {
+            table.close()
+            http.close()
+        }
+    }
+
+    @Test
     fun aRejectedSubscriptionIsAFailure() = runTest {
         var requests = 0
         val http = HttpClient(MockEngine { requests++; respond("{}", HttpStatusCode.Forbidden) })
-        val table = LinkedChannelTable("rejected", config, LinkPlatform(), http, backgroundScope, options)
+        val denied = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val table = LinkedChannelTable("rejected", config, LinkPlatform(), http, backgroundScope, options,
+            onAccessDenied = { denied.complete(Unit) })
         try {
             table.request("m1")
             table.state.first { it.failure != null }
+            denied.await()
             assertEquals(1, requests)
         } finally {
             table.close()

@@ -5,6 +5,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -12,6 +14,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import zoo.GlobalSearchType
@@ -49,12 +52,60 @@ class SearchScreenBehaviorTest {
     fun returningFromAResultKeepsTheListPositionAndOtherWordsStartAtTheTop() {
         val set = show(search("会議"))
         ui.onNodeWithTag("global-search-results").performScrollToNode(hasText("会議の結果 12"))
+        val confirmed = search("会議")
+        set(AndroidScreen.Search(confirmed.state.copy(text = "会議a")))
+        ui.onNodeWithText("会議の結果 12").assertDoesNotExist()
+        set(confirmed)
+        ui.onNodeWithText("会議の結果 12").assertIsDisplayed()
         set(AndroidScreen.Conversation("dev", "開発", "", emptyList(), InputState()))
-        set(search("会議"))
+        set(confirmed)
         ui.onNodeWithText("会議の結果 12").assertIsDisplayed()
         ui.onNodeWithText("会議の結果 1").assertIsNotDisplayed()
         set(search("資料"))
         ui.onNodeWithText("会議の結果 1").assertIsDisplayed()
+    }
+
+    @Test
+    @Config(qualifiers = "ja-rJP-w320dp-h760dp-xhdpi")
+    fun historyRunsAQueryAndDirectoryCandidatesAreAccessible() {
+        RuntimeEnvironment.setFontScale(1.5f)
+        val actions = mutableListOf<AndroidUiAction>()
+        val recent = RecentSearch("会議", GlobalSearchType.Files)
+        val initial = search("", emptyList()).state.copy(recent = listOf(recent))
+        val set = show(AndroidScreen.Search(initial), actions)
+        ui.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading) and hasText("最近の検索")).assertIsDisplayed()
+        ui.onNode(hasText("会議") and hasText("ファイル")).assertHeightIsAtLeast(48.dp).performClick()
+        ui.runOnIdle { check(actions.last() == AndroidUiAction.RepeatSearch(recent)) }
+        val files = initial.copy(type = GlobalSearchType.Files, scopeReveal = 1)
+        set(AndroidScreen.Search(files))
+        ui.onNodeWithTag("search-scope-files").assertIsSelected().assertIsDisplayed()
+        ui.onNodeWithTag("search-scope-all").performScrollTo()
+        ui.onNodeWithTag("search-scope-files").assertIsNotDisplayed()
+        ui.onNodeWithText("会議").performClick()
+        set(AndroidScreen.Search(files.copy(text = "会議", query = "会議", scopeReveal = 2)))
+        ui.onNodeWithTag("search-scope-files").assertIsSelected().assertIsDisplayed()
+        set(AndroidScreen.Search(initial))
+        ui.onNodeWithText("履歴を消去").performClick()
+        ui.runOnIdle { check(actions.last() == AndroidUiAction.ClearRecentSearches) }
+
+        val field = ui.onNodeWithTag("global-search-field")
+        field.performTextInput("会議")
+        ui.runOnIdle { check(actions.last() == AndroidUiAction.SearchMessages("会議")) }
+        field.performImeAction()
+        ui.runOnIdle { check(actions.last() == AndroidUiAction.SubmitSearch) }
+
+        ui.onNodeWithTag("search-scope-users").performScrollTo().assertIsNotSelected().assertHasClickAction().performClick()
+        ui.runOnIdle { check(actions.last() == AndroidUiAction.SelectSearchDirectory(SearchDirectory.Users)) }
+        set(AndroidScreen.Search(initial.copy(
+            text = "会議", directory = SearchDirectory.Users,
+            candidates = listOf(SearchCandidate("haru", SearchDirectory.Users, "会議担当", "@haru")),
+        )))
+        ui.onNodeWithTag("search-scope-users").assertIsSelected()
+        ui.onNode(hasText("会議担当") and hasText("ユーザー · @haru"))
+            .assertHeightIsAtLeast(48.dp).performClick()
+        ui.runOnIdle { check(actions.last() == AndroidUiAction.OpenSearchCandidate(SearchDirectory.Users, "haru")) }
+        ui.onNodeWithTag("search-scope-files").performScrollTo().assertIsDisplayed().performClick()
+        ui.runOnIdle { check(actions.last() == AndroidUiAction.SelectSearchType(GlobalSearchType.Files)) }
     }
 
     @Test

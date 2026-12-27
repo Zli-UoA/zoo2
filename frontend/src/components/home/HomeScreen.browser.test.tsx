@@ -131,7 +131,15 @@ beforeEach(async () => {
     if (path.includes("/activitypub/follows")) return [];
     if (path.includes("/activitypub/accounts?")) {
       const actorId = new URL(path, "https://home.test").searchParams.get("actor");
-      return { id: actorId, user_name: "alice", display_name: "Alice", remote: true, url: actorId };
+      return {
+        id: actorId,
+        user_name: "alice",
+        display_name: "Alice :cat:",
+        summary: ":cat: @bob @eve@other.example `@literal`",
+        emojis: [{ name: ":cat:", image_id: "a".repeat(64), url: "https://other.example/cat.png" }],
+        remote: true,
+        url: actorId,
+      };
     }
     const url = new URL(path, "https://home.test");
     requests.push(url);
@@ -176,6 +184,25 @@ async function mount() {
   await screen.findByText(/^投稿 0/);
   return rendered;
 }
+it("uses the registered proxy for a third-party reaction on a remote post", async () => {
+  const name = ":cat@other.example:";
+  const image_id = "a".repeat(64);
+  rows[0].remote = true;
+  rows[0].id = "https://peer.example/notes/abc";
+  rows[0].reactions = [
+    {
+      reaction: name,
+      emoji: { name, image_id, url: "https://cdn.example/cat.png" },
+      count: 2,
+      selected: false,
+    },
+  ];
+  await mount();
+  expect(screen.getByAltText(name).getAttribute("src")).toBe(
+    `https://home.test/api/activitypub/emoji-images/${image_id}`,
+  );
+});
+
 function approachTail() {
   fireEvent.scroll(root, { target: { scrollTop: root.scrollHeight - root.clientHeight - 700 } });
 }
@@ -231,6 +258,29 @@ it("stays on the timeline when dismissing a post media preview", async () => {
 
   await user.click(screen.getByText(/^投稿 0/));
   await waitFor(() => expect(router.state.location.pathname).toBe("/home/posts/p-0"));
+});
+
+it("renders actor emoji in both name and bio and resolves unqualified mentions at the actor host", async ({
+  onTestFinished,
+}) => {
+  onTestFinished(() => {
+    vi.unstubAllGlobals();
+  });
+  // Safari 17 and older Chromium versions do not implement URL.parse.
+  vi.stubGlobal("URL", class extends URL {});
+  Object.defineProperty(URL, "parse", { value: undefined });
+  await router.navigate({
+    to: "/home/users/$actorId",
+    params: { actorId: "https://remote.example/users/alice" },
+  });
+  await mount();
+  await waitFor(() => expect(root.querySelectorAll('img[alt=":cat:"]')).toHaveLength(2));
+  for (const image of root.querySelectorAll('img[alt=":cat:"]')) {
+    expect(image.getAttribute("src")).toMatch(new RegExp("/api/activitypub/emoji-images/a{64}$"));
+  }
+  expect(root.querySelector('a[href="https://remote.example/@bob"]')).toBeTruthy();
+  expect(root.querySelector('a[href="https://other.example/@eve"]')).toBeTruthy();
+  expect(root.querySelector('a[href*="@literal"]')).toBeNull();
 });
 
 it.each([

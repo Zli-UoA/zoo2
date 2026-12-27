@@ -17,13 +17,18 @@ class HomeLive internal constructor(
     private val app: Session,
     private val connect: (String, String, () -> Unit, () -> Unit) -> () -> Unit = ::connectHomeSocket,
 ) {
-    private val listeners = linkedMapOf<Int, () -> Unit>()
+    enum class Refresh { Resume, Change }
+
+    private val listeners = linkedMapOf<Int, (Refresh) -> Unit>()
+    private var pendingRefresh = Refresh.Resume
     private var serial = 0
     private var connection: Job? = null
     private var pending: Job? = null
     private var attempts = 0
 
-    fun subscribe(refresh: () -> Unit): () -> Unit {
+    fun subscribe(refresh: () -> Unit): () -> Unit = subscribeWithReason { refresh() }
+
+    fun subscribeWithReason(refresh: (Refresh) -> Unit): () -> Unit {
         val id = ++serial
         listeners[id] = refresh
         if (connection == null) start()
@@ -33,14 +38,18 @@ class HomeLive internal constructor(
         }
     }
 
-    private fun invalidate() {
+    private fun invalidate(reason: Refresh) {
+        // 復帰と同じ集約期間に届いた変更通知は必ず反映する。
+        if (reason == Refresh.Change) pendingRefresh = reason
         attempts = 0
         if (pending?.isActive == true) return
         pending =
             app.scope.launch {
                 delay(1000)
                 pending = null
-                if (app.env.visible && app.env.online && app.env.homeVisible) listeners.values.toList().forEach { it() }
+                val refresh = pendingRefresh
+                pendingRefresh = Refresh.Resume
+                if (app.env.visible && app.env.online && app.env.homeVisible) listeners.values.toList().forEach { it(refresh) }
             }
     }
 
@@ -53,6 +62,8 @@ class HomeLive internal constructor(
                         snapshotFlow { (app.env.online && app.env.homeVisible) to app.networkRevision }
                             .collectLatest { (online) ->
                                 if (online) {
+                                    // home_live は購読直後に必ず refresh を送る。切断からの自動再接続では欠落分も取り直す。
+                                    var initial = true
                                     while (isActive) {
                                         try {
                                             val auth =
@@ -76,7 +87,10 @@ class HomeLive internal constructor(
                                                     .replaceFirst(Regex("^http:"), "ws:")
                                             val done = CompletableDeferred<Unit>()
                                             val dispose =
-                                                connect(url, auth, ::invalidate) {
+                                                connect(url, auth, {
+                                                    invalidate(if (initial) Refresh.Resume else Refresh.Change)
+                                                    initial = false
+                                                }) {
                                                     done.complete(Unit)
                                                 }
                                             try {
@@ -84,6 +98,7 @@ class HomeLive internal constructor(
                                             } finally {
                                                 dispose()
                                             }
+                                            initial = false
                                             delay(
                                                 (1000L * (1L shl attempts.coerceAtMost(4)))
                                                     .coerceAtMost(15_000L)
@@ -99,9 +114,15 @@ class HomeLive internal constructor(
                             }
                     }
                     launch {
+                        var active = app.env.visible && app.env.online
                         snapshotFlow { Triple(app.env.visible, app.env.online, app.networkRevision) }
                             .drop(1)
-                            .collect { (visible, online) -> if (visible && online && app.env.homeVisible) invalidate() }
+                            .collect { (visible, online) ->
+                                if (visible && online && app.env.homeVisible) {
+                                    invalidate(if (active) Refresh.Change else Refresh.Resume)
+                                }
+                                active = visible && online
+                            }
                     }
                 }
             }
@@ -112,6 +133,7 @@ class HomeLive internal constructor(
         connection = null
         pending?.cancel()
         pending = null
+        pendingRefresh = Refresh.Resume
         attempts = 0
     }
 

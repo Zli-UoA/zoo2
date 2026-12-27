@@ -1,9 +1,18 @@
 package zoo.android
 
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.view.View
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.*
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsNotSelected
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onNodeWithTag
@@ -11,6 +20,7 @@ import androidx.compose.ui.test.performClick
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.http.encodedPath
+import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -34,31 +44,55 @@ import zoo.android.ui.*
 class ThemeTopicFirstFrameTest {
     @get:Rule val ui = createEmptyComposeRule()
 
-    @Test fun offlineSettingsOpensCachedChannelsWhenEveryOtherTabIsHidden() {
+    @Test fun offlineSettingsOpensCachedChannelsWithUnreadFilterAndJoinedThreads() {
         val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
         val activity = controller.get()
         val account = ShareAccount("https://offline.test", "me")
         val config = zoo.Config(account.server, "/api/shapes", account.userId, false)
         val cache = AccountCache(accountCacheDirectory(activity, account.server, account.userId))
-        cache.write(shapeCacheKey(config, "channels"), """[{"id":"c","channel_name":"offline_team"}]""")
-        cache.write(shapeCacheKey(config, "channel_users"), """[{"id":"m","channel_id":"c","user_id":"me"}]""")
-        val startup = StartupChannels(activity, account)
-        val tabs = NavigationTabs(hidden = (TopPage.entries - TopPage.Settings).toSet())
-        var page by mutableStateOf(tabs.initial(false))
-        val scroll = HomeScrollState()
+        cache.write(shapeCacheKey(config, "channels"),
+            """[{"id":"c","channel_name":"offline_team"},{"id":"read","channel_name":"offline_read"}]""")
+        cache.write(shapeCacheKey(config, "channel_users"),
+            """[{"channel_id":"c","user_id":"me"},{"channel_id":"read","user_id":"me"}]""")
+        cache.write(channelReadPositionsCacheKey(config), """{"c":{"timestamp":1,"unread":true},"read":{"timestamp":2,"unread":false}}""")
+        val display = DisplayCache(activity, account)
         try {
+            display.write(joinedThreadsCacheKey,
+                encodeJoinedThreads(listOf(JoinedThread("thread", "c", "", 17))))
+            val startup = StartupChannels(activity, account)
+            val tabs = NavigationTabs(hidden = (TopPage.entries - TopPage.Settings).toSet())
+            var page by mutableStateOf(tabs.initial())
+            val scroll = HomeScrollState()
+            val navigation = NavigationHistory("/")
             activity.setContent {
-                CompositionLocalProvider(LocalNavigationTabs provides tabs, LocalHomeVisible provides false) {
-                    SignInRoute(false, "ja", false, null, page, { page = it }, null, {},
+                CompositionLocalProvider(LocalNavigationTabs provides tabs) {
+                    SignInRoute(false, "ja", false, null, page, { page = it }, navigation.channelId,
+                        { action ->
+                            when (action) {
+                                is AndroidUiAction.OpenChannelThread -> navigation.openChannelThread(action.channelId, action.threadId)
+                                AndroidUiAction.Back -> navigation.back()
+                                else -> Unit
+                            }
+                        },
                         InputState(), emptyList(), "", GlobalSearchType.entries.first(), emptyMap(), {},
-                        "", scroll, startup, null, {}, "", { _, _ -> })
+                        "", scroll, startup, null, {}, "", { _, _ -> }, threadId = navigation.thread)
                 }
             }
-            ui.onNodeWithText("ホーム").assertDoesNotExist()
             ui.onNodeWithText("チャンネル").performClick()
             ui.onNodeWithText("offline_team").assertIsDisplayed()
+            ui.onNodeWithText("offline_read").assertIsDisplayed()
+            ui.onNodeWithText("17").assertIsDisplayed()
+            ui.onNodeWithTag("channel-unread-only").performClick()
+            ui.onNodeWithText("offline_read").assertDoesNotExist()
+            ui.onNodeWithText("offline_team").assertIsDisplayed()
+            ui.onNodeWithText("17").performClick()
+            ui.onNodeWithText("オフラインです").assertIsDisplayed()
+            ui.onNodeWithText("offline_team").assertIsDisplayed()
+            ui.onNodeWithTag("channel-unread-only").assertDoesNotExist()
+            assertEquals("thread", linkedThread(navigation.current.path))
         } finally {
-            controller.pause().stop().destroy()
+            try { controller.pause().stop().destroy() }
+            finally { display.db.close(erase = false) }
         }
     }
 
@@ -131,6 +165,11 @@ class ThemeTopicFirstFrameTest {
                 androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
             }
             frame(false)
+            val threads = ui.onNodeWithTag("channel-filter-JoinedThreads")
+            threads.assertIsNotEnabled().performTouchInput { click() }.assertIsNotSelected()
+            ui.onNodeWithTag("channel-list").performTouchInput { swipeLeft() }
+            ui.onNodeWithTag("channel-filter-All").assertIsSelected()
+            ui.onNodeWithText("表示できる参加中のスレッドはありません").assertDoesNotExist()
             ui.runOnIdle { restoring = false }
             frame(false)
             assertEquals(0, requests.get())
@@ -141,7 +180,21 @@ class ThemeTopicFirstFrameTest {
                 androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
             }
             frame(true)
+            threads.assertIsNotEnabled()
+            ui.onNodeWithTag("channel-filter-All").assertIsSelected()
             ui.waitUntil(5000) { ui.mainClock.advanceTimeByFrame(); requests.get() == 1 }
+            ui.mainClock.advanceTimeBy(300)
+            ui.runOnIdle {
+                val view = activity.findViewById<View>(android.R.id.content)
+                val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
+                try {
+                    view.draw(Canvas(bitmap))
+                    val output = File("build/reports/ui").apply { mkdirs() }
+                    output.resolve("channels-connected-cached-light.png").outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+                } finally {
+                    bitmap.recycle()
+                }
+            }
             ui.onNodeWithText("開発部").performClick()
             frame(false)
             ui.runOnIdle { platform.visible(false) }

@@ -2,7 +2,6 @@ package zoo.android
 
 import android.graphics.Bitmap
 import android.graphics.Color
-import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.CompositionLocalProvider
@@ -10,6 +9,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
@@ -25,18 +25,18 @@ import zoo.*
 import zoo.android.ui.LocalAttachmentImageDenied
 import zoo.android.ui.LocalCachedTimelineImage
 import zoo.android.ui.LocalTimelineImage
+import zoo.android.ui.LocalTimelineImageOnline
 import zoo.android.ui.LocalTimelineImageWithPreview
 import zoo.android.ui.rememberTimelineImage
 import zoo.android.ui.TimelineMedia
 import zoo.android.ui.TimelineMediaKind
 import java.io.ByteArrayOutputStream
-import java.time.Duration
 import kotlin.test.*
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
-import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
@@ -44,6 +44,70 @@ import org.robolectric.annotation.GraphicsMode
 @Config(sdk = [26, 28], manifest = Config.NONE)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class ImageDecodingTest {
+    @get:Rule val ui = createEmptyComposeRule()
+
+    @Test
+    fun deniedTimelineImageRechecksOnReconnectAndReopening() {
+        val original = Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888).asImageBitmap()
+        val restored = Bitmap.createBitmap(3, 3, Bitmap.Config.ARGB_8888).asImageBitmap()
+        val denied = mutableStateOf(true)
+        val online = mutableStateOf(false)
+        val showing = mutableStateOf(true)
+        val download = CompletableDeferred<Unit>()
+        val media = TimelineMedia("photo", "Photo", TimelineMediaKind.Image, attachmentId = "photo")
+        var observed: androidx.compose.ui.graphics.ImageBitmap? = null
+        var requests = 0
+        val controller = Robolectric.buildActivity(ComponentActivity::class.java)
+        controller.get().setTheme(android.R.style.Theme_Material_Light_NoActionBar)
+        val activity = controller.setup().get()
+        try {
+            activity.setContent {
+                CompositionLocalProvider(
+                    LocalAttachmentImageDenied provides { denied.value },
+                    LocalTimelineImageOnline provides online.value,
+                    LocalCachedTimelineImage provides { original },
+                    LocalTimelineImage provides {
+                        if (++requests == 1) null
+                        else {
+                            denied.value = false
+                            download.await()
+                            restored
+                        }
+                    },
+                    LocalTimelineImageWithPreview provides { _, _ -> error("A denied attachment used the preview loader") },
+                ) {
+                    val bitmap = if (showing.value) rememberTimelineImage(media) else null
+                    SideEffect { observed = bitmap }
+                }
+            }
+            ui.runOnIdle {
+                assertNull(observed)
+                assertEquals(0, requests)
+                online.value = true
+            }
+            ui.runOnIdle {
+                assertNull(observed)
+                assertEquals(1, requests)
+                showing.value = false
+            }
+            ui.runOnIdle {
+                assertEquals(1, requests)
+                showing.value = true
+            }
+            ui.runOnIdle {
+                assertNull(observed)
+                assertEquals(2, requests)
+                download.complete(Unit)
+            }
+            ui.runOnIdle {
+                assertSame(restored, observed)
+                assertEquals(2, requests)
+            }
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
     @Test
     fun visibleTimelineImageReloadsWhenAnotherScreenRestoresAccess() {
         val original = Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888).asImageBitmap()
@@ -56,8 +120,6 @@ class ImageDecodingTest {
         val controller = Robolectric.buildActivity(ComponentActivity::class.java)
         controller.get().setTheme(android.R.style.Theme_Material_Light_NoActionBar)
         val activity = controller.setup().get()
-        val looper = shadowOf(Looper.getMainLooper())
-        fun render() = looper.idleFor(Duration.ofMillis(100))
         try {
             activity.setContent {
                 CompositionLocalProvider(
@@ -74,20 +136,22 @@ class ImageDecodingTest {
                     SideEffect { observed = bitmap }
                 }
             }
-            render()
-            assertSame(original, observed)
-            assertEquals(1, verifications)
-            denied.value = true
-            Snapshot.sendApplyNotifications()
-            render()
-            assertNull(observed)
-            assertEquals(0, requests)
-
-            denied.value = false
-            Snapshot.sendApplyNotifications()
-            render()
-            assertSame(restored, observed)
-            assertEquals(1, requests)
+            ui.runOnIdle {
+                assertSame(original, observed)
+                assertEquals(1, verifications)
+                denied.value = true
+            }
+            ui.runOnIdle {
+                assertNull(observed)
+                assertEquals(0, requests)
+                assertEquals(1, verifications)
+                denied.value = false
+            }
+            ui.runOnIdle {
+                assertSame(restored, observed)
+                assertEquals(1, requests)
+                assertEquals(1, verifications)
+            }
         } finally {
             controller.pause().stop().destroy()
         }

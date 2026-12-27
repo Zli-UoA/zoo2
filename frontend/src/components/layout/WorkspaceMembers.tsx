@@ -14,7 +14,7 @@ import { Input } from "../ui/input";
 import { ConfirmActionDialog } from "../ui/confirm-action-dialog";
 import { apiPath } from "../../lib/api/path";
 
-export function WorkspaceMembers() {
+export function WorkspaceMembers({ manageRoles = false }: { manageRoles?: boolean }) {
   const { t } = useTranslation();
   const { locale } = useLocale();
   const { config } = useCollections();
@@ -62,7 +62,7 @@ export function WorkspaceMembers() {
     [usersQuery.data, locale, query],
   );
   async function changeRole() {
-    if (!target || pending) return;
+    if (!manageRoles || !isAdmin || !target || pending) return;
     setPending(true);
     setError("");
     try {
@@ -91,14 +91,16 @@ export function WorkspaceMembers() {
   }
   return (
     <div className="space-y-4">
-      <p className="text-sm text-muted-foreground">{t("settings.membersDescription")}</p>
+      <p className="text-sm text-muted-foreground">
+        {manageRoles && isAdmin ? t("settings.membersDescription") : t("members.title")}
+      </p>
       <Input
         type="search"
         className="w-full"
         value={query}
         onChange={(event) => setQuery(event.target.value)}
-        placeholder={t("members.search")}
-        aria-label={t("members.search")}
+        placeholder={t("settings.findMember")}
+        aria-label={t("settings.findMember")}
       />
       {loading || usersQuery.isLoading ? <p role="status">{t("common.loading")}</p> : null}
       {(error && !target) || usersQuery.isLoadingError || usersQuery.isCrashed ? (
@@ -127,7 +129,7 @@ export function WorkspaceMembers() {
                 {t("settings.admin")}
               </span>
             ) : null}
-            {isAdmin ? (
+            {manageRoles && isAdmin ? (
               <Button
                 variant="outline"
                 size="sm"
@@ -153,7 +155,7 @@ export function WorkspaceMembers() {
         <p className="text-sm text-muted-foreground">{t("members.usersEmpty")}</p>
       ) : null}
       <ConfirmActionDialog
-        open={target !== null}
+        open={manageRoles && isAdmin && target !== null}
         onOpenChange={(open) => {
           if (!open) {
             setTarget(null);

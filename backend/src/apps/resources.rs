@@ -42,6 +42,7 @@ pub(super) async fn emoji_image(
             mime: image.mime,
             bytes: image.bytes,
             blurhash: None,
+            resolved_url: None,
         })
     })
     .await?;

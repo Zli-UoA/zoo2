@@ -144,7 +144,12 @@ fun NotificationPage(
                     }
                     item.detail?.let {
                         // 本文と同じく、このアプリのリンクは短くし、アプリ内で移動する。
-                        EntryBody(it, colors.foreground, entryTextSize, emptyMap(), maxLines = 3, mentionColors = colors)
+                        val actor = item.actors.firstOrNull()?.id
+                        val remoteHost = if (item.kind == "reply" && actor?.startsWith("https://") == true) {
+                            android.net.Uri.parse(actor).host
+                        } else null
+                        EntryBody(it, colors.foreground, entryTextSize, emptyMap(), maxLines = 3,
+                            mentionColors = colors, remoteHost = remoteHost)
                     }
                     item.destination?.let {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {

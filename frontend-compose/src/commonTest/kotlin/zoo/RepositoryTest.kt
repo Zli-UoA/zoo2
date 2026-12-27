@@ -42,6 +42,14 @@ private class FakePlatform : Platform {
         saved.complete(Unit)
     }
 
+    override suspend fun removeCache(key: String) {
+        cache.remove(key)
+    }
+
+    override suspend fun revokeChannels(ids: Set<String>) {
+        cache.keys.removeAll { key -> ids.any { key.endsWith(":messages:[channel_id=$it]") } }
+    }
+
     override fun uuid() = "new-id"
 
     override fun now() = "2026-10-30T00:00:00Z"
@@ -59,6 +67,194 @@ private class FakePlatform : Platform {
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class RepositoryTest {
+    @Test
+    fun coldStartDropsOnlyCachedConversationsWithConfirmedAccessLoss() = runTest {
+        val privateRoom = obj("id" to "private", "channel_name" to "private", "is_private" to true)
+        val dm = obj("id" to "dm", "channel_name" to "dm:alice:bob", "is_private" to true)
+        val stillJoined = obj("id" to "retained", "channel_name" to "retained", "is_private" to true)
+        val vanished = obj("id" to "vanished", "channel_name" to "vanished", "is_private" to true)
+        fun membership(id: String, user: String = config.userId) = obj(
+            "id" to "$id:$user", "channel_id" to id, "user_id" to user,
+        )
+        fun cacheKey(id: String) = shapeCacheKey(config, "messages", mapOf("channel_id" to id), onDemand = true)
+        val platform = FakePlatform()
+        val cachedIds = setOf("private", "dm", "vanished", "retained")
+        cachedIds.forEach { id ->
+            platform.cache[cacheKey(id)] = CachedFeed(listOf(obj(
+                "id" to "cached-$id", "channel_id" to id, "content" to "cached body",
+            ))).encode()
+        }
+        val membershipsArrive = CompletableDeferred<Unit>()
+        val directoryArrives = CompletableDeferred<Unit>()
+        fun snapshotOf(rows: List<Row>): String = (rows.map { row ->
+            """{"key":"${row.text("id")}","value":$row,"headers":{"operation":"insert"}}"""
+        } + """{"headers":{"control":"up-to-date"}}""").joinToString(",", "[", "]")
+        val http = HttpClient(MockEngine) {
+            engine {
+                dispatcher = StandardTestDispatcher(testScheduler)
+                addHandler { request ->
+                    if (request.url.parameters["live"] == "true") awaitCancellation()
+                    val rows = when (request.url.encodedPath) {
+                        "/api/shapes/channels" -> {
+                            directoryArrives.await()
+                            listOf(privateRoom, dm, stillJoined)
+                        }
+                        "/api/shapes/channel_users" -> {
+                            membershipsArrive.await()
+                            listOf(membership("retained"), membership("private", "other-user"))
+                        }
+                        else -> awaitCancellation()
+                    }
+                    respond(snapshotOf(rows), headers = protocolHeaders())
+                }
+            }
+        }
+        val repository = Repository(config, platform, http, backgroundScope,
+            initialChannels = listOf(privateRoom, dm, stillJoined, vanished),
+            initialMembers = listOf(membership("private"), membership("dm"), membership("retained")))
+        val open = repository.messages("private")
+        try {
+            runCurrent()
+            assertEquals("cached body", open.rows.value.single().text("content"))
+            assertTrue(repository.channelsWithoutAccess.value.isEmpty())
+            assertTrue(cachedIds.all { cacheKey(it) in platform.cache })
+
+            membershipsArrive.complete(Unit)
+            runCurrent()
+            assertEquals(setOf("private", "dm"), repository.channelsWithoutAccess.value)
+            assertTrue(open.rows.value.isEmpty())
+            assertFalse(cacheKey("private") in platform.cache)
+            assertFalse(cacheKey("dm") in platform.cache)
+            assertTrue(cacheKey("vanished") in platform.cache)
+
+            directoryArrives.complete(Unit)
+            runCurrent()
+            assertEquals(setOf("private", "dm", "vanished"), repository.channelsWithoutAccess.value)
+            assertFalse(cacheKey("vanished") in platform.cache)
+            assertTrue(cacheKey("retained") in platform.cache)
+        } finally {
+            repository.close()
+        }
+    }
+
+    @Test
+    fun privateChannelsWaitForMembershipAndAnInvitationClearsAnEarlierDenial() = runTest {
+        val channelsArrive = CompletableDeferred<Unit>()
+        val membersArrive = CompletableDeferred<Unit>()
+        val ready = """{"headers":{"control":"up-to-date"}}"""
+        var membershipsSent = false
+        val http = HttpClient(MockEngine) {
+            engine {
+                dispatcher = StandardTestDispatcher(testScheduler)
+                addHandler { request ->
+                    val live = request.url.parameters["live"] == "true"
+                    when (request.url.encodedPath) {
+                        "/api/shapes/messages" -> respond("[]", HttpStatusCode.NotFound)
+                        "/api/shapes/channels" -> {
+                            if (live) awaitCancellation()
+                            channelsArrive.await()
+                            val rows = listOf("created", "invited").joinToString(",") { id ->
+                                """{"key":"$id","value":{"id":"$id","is_private":true},"headers":{"operation":"insert"}}"""
+                            }
+                            respond("[$rows,$ready]", headers = protocolHeaders())
+                        }
+                        "/api/shapes/channel_users" -> {
+                            if (!live) respond("[$ready]", headers = protocolHeaders())
+                            else {
+                                if (membershipsSent) awaitCancellation()
+                                membersArrive.await()
+                                membershipsSent = true
+                                val events = listOf("created", "invited").joinToString("") { id ->
+                                    """data: {"key":"$id","value":{"channel_id":"$id","user_id":"${config.userId}"},"headers":{"operation":"insert"}}""" + "\n\n"
+                                }
+                                respond(events + "data: $ready\n\n", headers = headersOf(
+                                    "content-type" to listOf("text/event-stream"),
+                                    "electric-offset" to listOf("2_0"),
+                                    "electric-handle" to listOf("h"),
+                                    "electric-cursor" to listOf("2"),
+                                ))
+                            }
+                        }
+                        else -> awaitCancellation()
+                    }
+                }
+            }
+        }
+        val repository = Repository(config, FakePlatform(), http, backgroundScope)
+        try {
+            repository.messages("invited")
+            runCurrent()
+            assertEquals(setOf("invited"), repository.channelsWithoutAccess.value)
+            assertEquals(emptyList(), repository.members.connectionRows.value)
+
+            channelsArrive.complete(Unit)
+            runCurrent()
+            assertEquals(setOf("created", "invited"), repository.channels.connectionRows.value.orEmpty().map { it.text("id") }.toSet())
+            assertEquals(setOf("invited"), repository.channelsWithoutAccess.value)
+
+            membersArrive.complete(Unit)
+            runCurrent()
+            assertTrue(repository.channelsWithoutAccess.value.isEmpty())
+        } finally {
+            repository.close()
+        }
+    }
+
+    @Test
+    fun deniedMessageShapeDiscardsCachedRowsWhileTheChannelDirectoryIsUnavailable() = runTest {
+        val platform = FakePlatform()
+        val denied = CompletableDeferred<Unit>()
+        var returning = false
+        var snapshotReads = 0
+        val http = HttpClient(MockEngine) {
+            engine {
+                dispatcher = StandardTestDispatcher(testScheduler)
+                addHandler { request ->
+                    if (request.url.encodedPath != "/api/shapes/messages") awaitCancellation()
+                    when {
+                        request.url.parameters["live"] == "true" -> awaitCancellation()
+                        returning -> {
+                            denied.await()
+                            respond("[]", HttpStatusCode.NotFound)
+                        }
+                        request.url.parameters["subset__where"] != null -> {
+                            snapshotReads++
+                            respond(snapshot(listOf(message(1, "private body"))), headers = protocolHeaders())
+                        }
+                        else -> respond("""[{"headers":{"control":"up-to-date"}}]""", headers = protocolHeaders())
+                    }
+                }
+            }
+        }
+        val repository = Repository(config, platform, http, backgroundScope)
+        val key = shapeCacheKey(config, "messages", mapOf("channel_id" to "private"), onDemand = true)
+        val table = repository.messages("private")
+        try {
+            runCurrent()
+            assertEquals("private body", table.rows.value.single().text("content"))
+            assertTrue(key in platform.cache)
+
+            returning = true
+            repository.refresh(reconnect = true, activeChannelId = "private")
+            runCurrent()
+            assertTrue(repository.channelsWithoutAccess.value.isEmpty())
+            assertEquals("private body", table.rows.value.single().text("content"))
+
+            denied.complete(Unit)
+            runCurrent()
+            assertEquals(setOf("private"), repository.channelsWithoutAccess.value)
+            assertTrue(table.rows.value.isEmpty())
+            assertTrue(table.replicatedRows.value.isEmpty())
+            assertTrue(repository.cachedMessages("private").isEmpty())
+            assertFalse(key in platform.cache)
+            assertTrue(repository.linkedMessages.peek("private", "7df8f689-1872-4ddb-bf89-335d025ddf0f").accessRejected)
+            assertFalse(repository.canPrefetchChannel("private"))
+            assertEquals(1, snapshotReads)
+        } finally {
+            repository.close()
+        }
+    }
+
     @Test
     fun onlyMissingBadgesShareARequestAndRecheckAccessOnResume() = runTest {
         val pendingWrite = CompletableDeferred<Unit>()
@@ -229,6 +425,26 @@ class RepositoryTest {
         )
 
     @Test
+    fun retainedChannelCanReopenAfterRevocationWithoutAMembershipChange() = runTest {
+        val http = HttpClient(MockEngine { error("unexpected request") })
+        val repo = Repository(config, FakePlatform(), http, backgroundScope, synchronize = false)
+        val release = repo.retainChannel("room")
+        try {
+            val before = repo.messages("room")
+            repo.confirmChannels(setOf("room"))
+            repo.invalidateChannel("room")
+            assertTrue("room" in repo.linkedMessages.deniedChannels.value)
+            assertEquals(setOf("room"), repo.confirmChannels(setOf("room")))
+            assertTrue("room" !in repo.linkedMessages.deniedChannels.value)
+            assertTrue(before !== repo.messages("room"))
+        } finally {
+            release()
+            repo.close()
+            http.close()
+        }
+    }
+
+    @Test
     fun publicSessionDoesNotReadPrivateCachesOrStartShapeRequests() = runTest {
         val platform = FakePlatform()
         var requests = 0
@@ -350,6 +566,7 @@ class RepositoryTest {
         val second = "2026-11-01T02:00:00Z"
         val third = "2026-11-01T03:00:00Z"
         var writes = 0
+        val boundaries = mutableListOf<ChannelReadPosition>()
         val http = HttpClient(MockEngine) {
             engine {
                 dispatcher = StandardTestDispatcher(testScheduler)
@@ -361,6 +578,7 @@ class RepositoryTest {
                         }
                         "/api/channels/c1/read-state" -> {
                             assertEquals(HttpMethod.Post, request.method)
+                            assertEquals(if (writes == 0) first else second, boundaries.lastOrNull()?.cursor)
                             writes++
                             val timestamp = if (writes == 1) second else third
                             respond("""{"data":{"last_read_at":"$timestamp","has_unread":${writes == 1}}}""")
@@ -378,19 +596,141 @@ class RepositoryTest {
             assertTrue(app.channelReadPositions.getValue("c1").hasUnread)
             val secondTime = checkNotNull(timestampMillis(second))
             val thirdTime = checkNotNull(timestampMillis(third))
-            app.markChannelRead("c1", "second", secondTime)
-            app.markChannelRead("c1", "second", secondTime)
+            app.markChannelRead("c1", "second", secondTime, onReadStart = { boundaries.add(it) })
+            app.markChannelRead("c1", "second", secondTime, onReadStart = { boundaries.add(it) })
             assertEquals(1, writes)
             assertTrue(app.channelReadPositions.getValue("c1").hasUnread)
 
             app.update(app.env.copy(visible = false))
-            app.markChannelRead("c1", "third", thirdTime)
+            app.markChannelRead("c1", "third", thirdTime, onReadStart = { boundaries.add(it) })
             assertEquals(1, writes)
             app.update(app.env.copy(visible = true))
-            app.markChannelRead("c1", "third", thirdTime)
+            app.markChannelRead("c1", "third", thirdTime, onReadStart = { boundaries.add(it) })
             assertEquals(2, writes)
+            assertEquals(listOf(first, second), boundaries.map { it.cursor })
             assertFalse(app.channelReadPositions.getValue("c1").hasUnread)
         } finally { app.close() }
+    }
+
+    @Test
+    fun confirmedNewMembershipClearsDepartureWithoutAnIntermediateEmptySnapshot() = runTest {
+        fun member(joinedAt: String) = obj("channel_id" to "c", "user_id" to config.userId, "joined_at" to joinedAt)
+        val original = member("2026-12-01T00:00:00Z")
+        val updated = member("2026-12-02T00:00:00Z")
+        val rejoin = CompletableDeferred<Unit>()
+        val ready = """{"headers":{"control":"up-to-date"}}"""
+        var sent = false
+        val http = HttpClient(MockEngine) {
+            engine {
+                dispatcher = StandardTestDispatcher(testScheduler)
+                addHandler { request ->
+                    if (request.url.encodedPath != "/api/shapes/channel_users") awaitCancellation()
+                    if (request.url.parameters["live"] != "true") {
+                        respond("""[{"key":"membership","value":$original,"headers":{"operation":"insert"}},$ready]""",
+                            headers = protocolHeaders())
+                    } else {
+                        if (sent) awaitCancellation()
+                        rejoin.await()
+                        sent = true
+                        val event = """{"key":"membership","value":$updated,"headers":{"operation":"update"}}"""
+                        respond("data: $event\n\ndata: $ready\n\n", headers = headersOf(
+                            "content-type" to listOf("text/event-stream"),
+                            "electric-offset" to listOf("2_0"),
+                            "electric-handle" to listOf("h"),
+                            "electric-cursor" to listOf("2"),
+                        ))
+                    }
+                }
+            }
+        }
+        val repository = Repository(config, FakePlatform(), http, backgroundScope, initialMembers = listOf(original))
+        val changes = mutableListOf<Set<String>>()
+        repository.onSidebarChannelsChanged = { changes += it }
+        try {
+            runCurrent()
+            assertEquals(listOf(original), repository.members.connectionRows.value)
+            repository.forgetChannelMembership("c", repository.membershipJoinedAt("c"))
+            assertTrue(repository.sidebarChannelExcluded("c"))
+            rejoin.complete(Unit)
+            runCurrent()
+            assertEquals(listOf(updated), repository.members.connectionRows.value)
+            assertFalse(repository.sidebarChannelExcluded("c"))
+            assertEquals(listOf(setOf("c"), emptySet()), changes)
+        } finally {
+            repository.close()
+        }
+    }
+
+    @Test
+    fun sidebarUsesSavedPositionsAndSharesTheThreadRefreshBetweenWindows() = runTest {
+        val readResponse = CompletableDeferred<Unit>()
+        val threadResponse = CompletableDeferred<Unit>()
+        var readRequests = 0
+        var threadRequests = 0
+        val http = HttpClient(MockEngine) {
+            engine {
+                dispatcher = StandardTestDispatcher(testScheduler)
+                addHandler { request ->
+                    when (request.url.encodedPath) {
+                        "/api/channel-read-states" -> {
+                            readRequests++
+                            readResponse.await()
+                            respond("[]", headers = headersOf(HttpHeaders.CacheControl, "no-store"))
+                        }
+                        "/api/threads" -> {
+                            threadRequests++
+                            threadResponse.await()
+                            respond("""{"items":[{"id":"new","channel_id":"c","reply_count":2,"content":"live"}]}""",
+                                headers = headersOf(HttpHeaders.CacheControl, "private, no-store"))
+                        }
+                        else -> respond("", HttpStatusCode.NotFound)
+                    }
+                }
+            }
+        }
+        val platform = FakePlatform()
+        val repo = Repository(config, platform, http, backgroundScope, synchronize = false)
+        val app = Session(repo, backgroundScope, Environment(path = "/", online = false),
+            initialReadPositions = mapOf("c" to ChannelReadPosition(1L, true)),
+            initialJoinedThreads = listOf(JoinedThread("old", "c", "", 1)))
+        val releaseFirst = app.retainJoinedThreads()
+        val releaseSecond = app.retainJoinedThreads()
+        try {
+            app.start()
+            runCurrent()
+            assertEquals(0, readRequests)
+            assertEquals(0, threadRequests)
+            app.update(app.env.copy(online = true))
+            Snapshot.sendApplyNotifications()
+            runCurrent()
+            assertEquals(1, readRequests)
+            assertEquals(1, threadRequests)
+            assertTrue(app.channelReadPositionsAvailable)
+            assertFalse(app.hasVerifiedReadPositions)
+            assertTrue(app.channelReadPositions.getValue("c").hasUnread)
+            assertEquals("old", app.joinedThreads.threads.single().id)
+
+            releaseFirst()
+            readResponse.complete(Unit)
+            threadResponse.complete(Unit)
+            runCurrent()
+            assertTrue(app.hasVerifiedReadPositions)
+            assertTrue(app.channelReadPositions.isEmpty())
+            assertEquals("new", app.joinedThreads.threads.single().id)
+            assertEquals("{}", platform.cache[channelReadPositionsCacheKey(config)])
+            assertEquals(JoinedThread("new", "c", "", 2),
+                decodeJoinedThreads(platform.cache.getValue(joinedThreadsCacheKey)).single())
+            assertEquals(1, threadRequests)
+
+            app.update(app.env, reconnect = true)
+            Snapshot.sendApplyNotifications()
+            runCurrent()
+            assertEquals(2, threadRequests)
+            assertEquals(2, readRequests)
+        } finally {
+            releaseSecond()
+            app.close()
+        }
     }
 
     @Test
@@ -549,6 +889,38 @@ class RepositoryTest {
         } finally {
             home.close()
             app.close()
+        }
+    }
+
+    @Test
+    fun homeResumeDoesNotMaskChangesInTheSameBatch() = runTest {
+        val http = HttpClient(MockEngine { error("No REST request expected") })
+        val repo = Repository(config, FakePlatform(), http, backgroundScope, synchronize = false)
+        val app = Session(repo, backgroundScope, Environment())
+        lateinit var refresh: () -> Unit
+        val home = HomeLive(app) { _, _, message, _ ->
+            refresh = message
+            message() // 購読直後の refresh
+            return@HomeLive {}
+        }
+        val reasons = mutableListOf<HomeLive.Refresh>()
+        try {
+            home.subscribeWithReason { reasons += it }
+            advanceTimeBy(1_001)
+            assertEquals(listOf(HomeLive.Refresh.Resume), reasons)
+            for (changed in listOf(false, true)) {
+                app.update(app.env.copy(visible = false))
+                runCurrent()
+                app.update(app.env.copy(visible = true))
+                runCurrent()
+                if (changed) refresh()
+                advanceTimeBy(1_001)
+            }
+            assertEquals(listOf(HomeLive.Refresh.Resume, HomeLive.Refresh.Resume, HomeLive.Refresh.Change), reasons)
+        } finally {
+            home.close()
+            app.close()
+            http.close()
         }
     }
 
@@ -845,12 +1217,12 @@ class RepositoryTest {
             assertTrue(invalidated)
             assertNull(table.connectionRows.value)
             assertTrue(table.rows.value.isEmpty())
-            assertEquals(synced, table.channelListRows.value)
+            assertEquals(synced, table.displayRows.value)
 
             catchUp.complete(Unit)
             assertEquals(emptyList(), table.connectionRows.first { it != null })
             runCurrent()
-            assertTrue(table.channelListRows.value.isEmpty())
+            assertTrue(table.displayRows.value.isEmpty())
         } finally {
             table.close()
             http.close()
@@ -1366,16 +1738,36 @@ class RepositoryTest {
             assertEquals("edited", updated.rows.last().text("content"))
             assertEquals(latestRows, table.rows.value)
             assertEquals(latestPage, table.pageStates.value)
+            val fromDeletedAnchor = assertIs<MessageHistoryWindow>(table.unreadWindow(
+                "2026-11-01T00:01:40.123456Z", "self",
+                viewport = obj("id" to "m103", "created_at" to "2026-11-01T00:01:43Z"), savedBoundary = "m101",
+            ))
+            assertEquals("m101", fromDeletedAnchor.targetId)
+            assertEquals(listOf("m101", "m102"), fromDeletedAnchor.rows.takeLast(2).map { it.text("id") })
+            assertEquals(7, snapshots.value.size)
             boundaryAvailable = false
             assertEquals(
                 UnreadWindowResult.Unavailable,
                 table.unreadWindow("2026-11-01T00:01:40.123456Z", "self"),
             )
-            assertEquals(3, snapshots.value.size)
+            assertEquals(7, snapshots.value.size)
         } finally {
             table.close()
             http.close()
         }
+    }
+
+    @Test
+    fun repliesFollowingTheTailKeepTheNewestFifty() {
+        val root = obj("id" to "root")
+        val replies = (1..60).map { index ->
+            obj("id" to "r$index", "parent_id" to "root", "created_at" to index.toString().padStart(2, '0'))
+        }
+        val raw = assertNotNull(encodeDisplayReplies(listOf(root) + replies, "root",
+            PageState(loaded = true, oldest = "01" to "r1"), null, followTail = true))
+        val (rows, coverage) = decodeCachedMessagePage(raw)
+        assertEquals(listOf("root") + (60 downTo 11).map { "r$it" }, rows.map { it.text("id") })
+        assertTrue(coverage?.hasOlder == true)
     }
 
     @Test
@@ -1438,6 +1830,15 @@ class RepositoryTest {
             assertEquals((23..126).map { "m" + it.toString().padStart(3, '0') }, expanded.rows.map { it.text("id") })
             assertSame(window, bubble.window.value)
             detach()
+            val focus = assertNotNull(decodeDisplayHistory(expanded.encodeDisplayHistory()))
+            assertEquals(50, focus.rows.size)
+            assertTrue(focus.rows.any { it.text("id") == "m100" })
+            val retained = assertNotNull(decodeDisplayHistory(expanded.encodeDisplayHistory("m075")))
+            assertEquals((50..99).map { "m" + it.toString().padStart(3, '0') }, retained.rows.map { it.text("id") })
+            assertEquals(timestamp to "m050", retained.olderCursor)
+            assertEquals(timestamp to "m099", retained.newerCursor)
+            assertEquals("m100", retained.targetId)
+            assertEquals(PageScope.Replies("root"), retained.scope)
             assertFalse(expanded.hasOlder || expanded.hasNewer)
             assertEquals(latest, table.rows.value)
 
@@ -1453,6 +1854,12 @@ class RepositoryTest {
                 assertEquals(1, clauses.count { "id >= " in it })
             }
             assertTrue("id > " in captured.last().getValue("subset__where"))
+            var confirmedMissing = false
+            val deleted = obj("id" to "m999", "created_at" to timestamp, "parent_id" to "root")
+            assertNull(table.openMessageHistory(deleted, onMissingAnchor = { confirmedMissing = true }))
+            assertTrue(confirmedMissing)
+            assertEquals(expanded, table.messageHistory.value)
+
         } finally {
             table.close()
             http.close()
@@ -2181,6 +2588,77 @@ class RepositoryTest {
             assertEquals(1, maximumReplacementLiveCalls)
         } finally {
             app.close()
+        }
+    }
+
+    @Test
+    fun replyLookupCanPublishATombstoneBeforeTheRefetchedRepliesPage() = runTest {
+        val invalidate = CompletableDeferred<Unit>()
+        val mainRequested = CompletableDeferred<Unit>()
+        val replacementMain = CompletableDeferred<Unit>()
+        val deleted = CompletableDeferred<Unit>()
+        val reply = message(2).replace("\"parent_id\":null", "\"parent_id\":\"m001\"")
+        val tombstone = reply.replace("\"parent_id\":", "\"deleted_at\":\"2026-11-01T00:00:03Z\",\"parent_id\":")
+        val ready = """{"headers":{"control":"up-to-date"}}"""
+        var handle = "old"
+        var offset = 1
+        val http = HttpClient(MockEngine) {
+            engine {
+                dispatcher = StandardTestDispatcher(testScheduler)
+                addHandler { request ->
+                    val params = request.url.parameters
+                    val headers = protocolHeaders(handle, "${++offset}_0", "c$offset")
+                    when {
+                        params["subset__where"]?.startsWith("parent_id IS NULL") == true -> {
+                            if (handle == "new") {
+                                mainRequested.complete(Unit)
+                                replacementMain.await()
+                            }
+                            respond(snapshot(listOf(message(1))), headers = headers)
+                        }
+                        params["subset__where"]?.startsWith("id =") == true -> {
+                            deleted.await()
+                            respond(snapshot(listOf(tombstone)), headers = headers)
+                        }
+                        params["subset__where"]?.startsWith("parent_id =") == true -> {
+                            if (handle == "new") awaitCancellation()
+                            respond(snapshot(listOf(reply)), headers = headers)
+                        }
+                        params["live"] == "true" || params["live_sse"] == "true" -> {
+                            if (handle == "new") awaitCancellation()
+                            invalidate.await()
+                            handle = "new"
+                            respond("[]", HttpStatusCode.Conflict, headersOf("electric-handle", "new"))
+                        }
+                        else -> respond("[$ready]", headers = headers)
+                    }
+                }
+            }
+        }
+        val table = SyncedTable("messages", config, FakePlatform(), http, backgroundScope,
+            mapOf("channel_id" to "channel-a"), options, onDemand = true)
+        try {
+            runCurrent()
+            val replies = PageScope.Replies("m001")
+            assertTrue(table.loadOlder(replies))
+            assertTrue(table.rows.value.any { it.text("id") == "m002" })
+            invalidate.complete(Unit)
+            withTimeout(1_000) { mainRequested.await() }
+            assertFalse(table.pageStates.value[replies]?.loaded == true)
+            // Queue the lookup behind Main and ahead of the refetch's Replies request.
+            val lookup = async { table.lookupMessage("m002") }
+            runCurrent()
+            replacementMain.complete(Unit)
+            runCurrent()
+            assertTrue(table.pageStates.value[PageScope.Main]?.loaded == true)
+            deleted.complete(Unit)
+            assertTrue(withTimeout(1_000) { lookup.await() }.getOrThrow())
+            runCurrent()
+            assertTrue(table.rows.value.any { it.text("id") == "m002" && it.present("deleted_at") })
+            assertFalse(table.pageStates.value[replies]?.loaded == true)
+        } finally {
+            table.close()
+            http.close()
         }
     }
 

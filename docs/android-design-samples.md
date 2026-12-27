@@ -8,23 +8,27 @@
 
 ![最新のホーム](images/android-design/rebuild/home-media-light.png)
 
-ホーム、チャンネル、検索、通知、Bubble、設定のヘッダーは、[ライトとダークの実キャプチャ](android-rebuild-samples.md)で比較できる。タイトルの開始位置とロゴの中心、右端の操作の位置をそろえた。通知だけは背景の光が一覧の上端まで続く。
+ホーム、チャンネル、検索、通知、Bubble のヘッダーは、[ライトとダークの実キャプチャ](android-rebuild-samples.md)で比較できる。タイトルの開始位置とロゴの中心、右端の操作の位置をそろえた。通知では背景の光が一覧の上端まで続く。設定にはスクロールで縮む大見出しを使う。
 
 | 画面 | Compose 実キャプチャ | 見る箇所 |
 | --- | --- | --- |
 | ホーム | [タイムライン](images/android-design/home.png) | 枠を減らした投稿、無彩色の本文面、投稿アイコン |
-| ホームの返信先 | [ライト](images/android-design/rebuild/home-reply-context-light.png)・[ダーク](images/android-design/rebuild/home-reply-context-dark.png) | 返信先の名前と本文、親投稿がない場合の案内 |
-| プロフィールの返信先 | [ライト](images/android-design/rebuild/profile-reply-attachments-light.png)・[ダーク](images/android-design/rebuild/profile-reply-attachments-dark.png) | 本文のない返信先に添付件数を表示 |
-| 会話の返信件数 | [ライト](images/android-design/rebuild/conversation-replies-light.png)・[ダーク](images/android-design/rebuild/conversation-replies-dark.png) | 返信のある投稿にだけスレッドを開くボタンを表示 |
-| チャンネル | [ライト](images/android-design/rebuild/channels-light.png)・[ダーク](images/android-design/rebuild/channels-dark.png) | ピン留め・参加中・DMは見出しから開閉する。右上のフィルターで未読の会話に絞り、虫眼鏡でチャンネルを探し、＋でチャンネルを作成する。公開は #、非公開は南京錠、暗号化は鍵穴のある南京錠で示す。個人DMには相手のアバターか名前の頭文字を、グループDMには複数人のアイコンを表示する。未読のチャンネル名とDM名は太字にし、ダークでは既読名の明るさを抑える。 |
+| 読み込み中のバー | [ホームの新着](images/android-design/rebuild/home-loading-new-notes.png)・投稿詳細の返信（[ライト](images/android-design/rebuild/post-loading-replies-light.png)・[ダーク](images/android-design/rebuild/post-loading-replies-dark.png)） | ホームは一覧の上端、投稿詳細はヘッダーの下端に重ね、新着ボタンや本文の位置を保つ |
+| ホームの返信先 | [ライト](images/android-design/rebuild/home-reply-context-light.png)・[ダーク](images/android-design/rebuild/home-reply-context-dark.png) | 本文と引用を含む親投稿、表示できない親の案内、それぞれの返信までの縦線 |
+| 連合先のプロフィール | [ライト](images/android-design/rebuild/profile-light.png)・[ダーク](images/android-design/rebuild/profile-dark.png) | 表示名と自己紹介に同じ絵文字を表示し、ホストを省いたメンションを連合先へリンクする |
+| プロフィールの返信先 | [ライト](images/android-design/rebuild/profile-reply-attachments-light.png)・[ダーク](images/android-design/rebuild/profile-reply-attachments-dark.png) | 添付のみの親投稿と返信を縦線で接続。添付をタップするとプレビューが開く |
+| 会話の返信件数 | [ライト](images/android-design/rebuild/conversation-replies-light.png)・[ダーク](images/android-design/rebuild/conversation-replies-dark.png) | 返信順に3人のアバターを表示する例と、返信が未同期で件数と矢印だけを表示する例 |
+| チャンネル | [ライト](images/android-design/rebuild/channels-light.png)・[ダーク](images/android-design/rebuild/channels-dark.png) | 虫眼鏡でチャンネルを探し、＋でチャンネルを作成する。ヘッダーの下に等幅の「すべて」「未読」「スレッド」を並べる。公開は #、非公開は南京錠、暗号化は鍵穴のある南京錠で示す。 |
 | チャンネル一覧の未読メンション | [ライト](images/android-design/rebuild/channels-mentions-light.png)・[ダーク](images/android-design/rebuild/channels-mentions-dark.png) | 「運営」は3件、「開発」は103件で、右端に「3」と「99+」を表示する。通常の未読だけがある「雑談」は太字で示す。 |
-| チャンネル一覧のスレッド | [ライト](images/android-design/rebuild/channels-thread-selected-light.png)・[ダーク](images/android-design/rebuild/channels-thread-selected-dark.png) | フォルダーとチャンネルのツリー線を分け、選択したスレッドの背景を一段下げる。長いタイトルは末尾を省略し、返信数を右端に残す。 |
-| チャンネルフォルダ | [未読あり](images/android-design/rebuild/channels-folder-mixed-dark.png)・[すべて既読](images/android-design/rebuild/channels-folder-read-dark.png) | フォルダ名は通常のチャンネル名と同じ位置に揃える。配下に未読があれば、展開時も折りたたみ時もフォルダ名の色と太さで未読を示す。すべて既読になると、フォルダ名も既読のチャンネル名と同じ表示に戻る。 |
+| チャンネル一覧のスレッド | [600dp・参加中のスレッド](images/android-design/rebuild/channels-600-joined-threads-light.png)・[スレッド選択時](images/android-design/rebuild/channels-thread-selected-light.png)・[分割表示で該当なし](images/android-design/rebuild/channels-threads-empty-tablet-light.png) | 親チャンネルの下にスレッドを並べる。長いタイトルは末尾を省略し、返信数を右端に残す。 |
+| チャンネルフォルダ | [フォルダー外の行と混在](images/android-design/rebuild/channels-folder-overview-light.png)・[未読ありで折りたたみ](images/android-design/rebuild/channels-folder-collapsed-unread-dark.png)・[スクロールした状態](images/android-design/rebuild/channels-folder-overview-scrolled-dark.png) | フォルダーの行だけをつなぎ、フォルダー外は同じ色と角丸の面を1チャンネルずつ置く。未読の会話があるフォルダーは、閉じてもフォルダー名の太さと読み上げで状態が分かる。 |
+| 文字拡大・分割表示 | 320dp・文字倍率200%（[日本語](images/android-design/rebuild/channels-320-large-text-dark.png)・[英語](images/android-design/rebuild/channels-320-large-text-en-light.png)）・[1024dp・会話と選択行](images/android-design/rebuild/channels-unread-only-tablet-light.png) | 狭い幅では長いタブラベルを折り返し、広い幅では会話と一覧を並べて選択行を丸い面で示す。 |
 | 通知バッジ | [下部ナビ](images/android-design/navigation-320-light.png)・[左レール](images/android-design/navigation-600-dark.png) | 未読3件と100件以上の表示 |
 | 通知 | [通知一覧](images/android-design/notifications.png) | 送信者、通知元、抜粋、未読表示 |
 | Bubble | [Bubble](images/android-design/bubble.png) | 初期状態では下部タブから開く。 |
-| 設定トップ | [ライト](images/android-design/rebuild/navigation-bar-light.png)・[ダーク](images/android-design/rebuild/navigation-bar-dark.png) | 「外観」の「下部ナビゲーション」から編集する。例ではチャンネルを先頭に移し、Bubble を隠した。Bubble は「非表示のタブを開く」から開ける。 |
-| 下部ナビゲーション | [ライト](images/android-design/rebuild/navigation-bar-editor-light.png)・[ダーク](images/android-design/rebuild/navigation-bar-editor-dark.png) | スイッチで表示を切り替え、上下の矢印で順序を変える。設定は末尾に固定する。「起動時に開くタブ」で表示中のタブを選ぶ。例では検索を選んだ。 |
+| 設定 | [設定トップ・表示と操作・テーマのライト／ダーク](android-rebuild-samples.md#設定の大見出しとグループカード) | 大見出し、角丸カード、スイッチと単一選択。 |
+| 非表示タブの設定例 | [ライト](images/android-design/rebuild/navigation-bar-light.png)・[ダーク](images/android-design/rebuild/navigation-bar-dark.png) | チャンネルを先頭に移し、Bubble を隠した例。設定トップをスクロールすると「非表示のタブを開く」のグループに Bubble Chat が表示される。 |
+| 下部ナビゲーション | [ライト](images/android-design/rebuild/navigation-bar-editor-light.png)・[ダーク](images/android-design/rebuild/navigation-bar-editor-dark.png) | 行の先頭のハンドルをドラッグして順序を変え、右のスイッチで表示を切り替える。設定は末尾に固定する。「起動時に開くタブ」で表示中のタブを選ぶ。例では検索を選んだ。 |
 | 幅の広い画面 | [設定トップ（ライト）](images/android-design/rebuild/navigation-rail-light.png)・[設定トップ（ダーク）](images/android-design/rebuild/navigation-rail-dark.png)・[編集（ライト）](images/android-design/rebuild/navigation-rail-editor-light.png)・[編集（ダーク）](images/android-design/rebuild/navigation-rail-editor-dark.png) | 左のレールにも同じ表示と順序を反映する。編集中も設定を選択状態にする。 |
 | 投稿詳細・会話・スレッド | [会話](images/android-design/channel-editor-idle.png)・[スレッド](images/android-design/thread.png) | 子画面ではタブを隠し、入力操作は下に置く |
 | メンション補完 | [ライト](images/android-design/rebuild/composer-mention-light.png)・[ダーク](images/android-design/rebuild/composer-mention-dark.png) | アバターまたは頭文字、ユーザー名、表示名を並べる。入力直後は先頭行に選択色を付けない |
@@ -48,7 +52,7 @@
 
 | 状態 | デザインモック | Compose 実キャプチャ |
 | --- | --- | --- |
-| チャンネルヘッダー | [名前と説明の比較の右側](images/android-design/reference/channel-header.png)。名前が主、説明は通常ウェイトで一行、長い場合は末尾を省略。名前から設定を開く。 | [会話ヘッダー](images/android-design/channel-editor-idle.png) |
+| チャンネルヘッダー | 名前の下に補助情報を一行で表示する。名前を押すとメニューが開き、「設定と詳細」から設定へ進む。 | [メニューと設定のライト・ダーク](android-rebuild-samples.md#チャンネルメニューと設定) |
 | 待機 → 入力中 | [入力の変化](images/android-design/reference/composer-focus.png)。タップで入力欄が広がり、上端のつまみはドラッグに追従する。 | [待機](images/android-design/channel-editor-idle.png)・[入力中](images/android-design/channel-editor-focused.png) |
 | 書式行 | 入力欄の下の操作行（添付・Aa・絵文字）を、その場で書式行に切り替える。左端に円形の閉じるボタン、続けて太字・斜体・取り消し線・リンク・引用・コード・コードブロック、右端に送信。 | 通常: [ライト](images/android-design/composer-actions-light.png)・[ダーク](images/android-design/composer-actions-dark.png) / 書式行: [ライト](images/android-design/composer-format-toolbar-light.png)・[ダーク](images/android-design/composer-format-toolbar-dark.png) |
 | 全画面入力 | [操作列と書式アイコン](images/android-design/reference/composer-fullscreen.png)。操作列は下端に置く。 | [全画面](images/android-design/channel-editor-expanded.png) |
@@ -58,20 +62,21 @@
 
 ## 通話と端末連携
 
-| 画面 | デザインモック | 見る箇所 |
+| 画面 | 参照画像 | 見る箇所 |
 | --- | --- | --- |
-| 着信 | [ライト・ダーク](images/android-design/reference/call-themes.webp) | 通話画面の配色と中央の内容幅ボタン。最新の [Compose キャプチャ](android-rebuild-samples.md) は相手のアバターと波紋を反映 |
+| 着信 | [ライト・ダーク](images/android-design/reference/call-themes.webp) | [Compose キャプチャ](android-rebuild-samples.md) では、相手の名前とアバターを中央に、緑の応答と赤の拒否を下部の左右に並べる。 |
+| 発信・通話 | [Compose キャプチャ](android-rebuild-samples.md) | 下部の操作パネルで、ミュートとスピーカーのオンを黄色と角丸四角で示す。終話は赤いピルに置き、応答後は通話時間を表示する。 |
 | ホーム投稿の写真 | [投稿画面内で選択](images/android-design/reference/post-photos.webp) | 最近の写真と OS の写真ピッカーを同じ下書きから使う |
 | ログイン | [アプリからブラウザを開いてホームに戻る](images/android-design/reference/sign-in.webp) | 同じ端末で認証を完了し、アプリに復帰する |
 | OS 通知 | [通知シェードの展開例](images/android-design/reference/notification-shade.webp) | 本文の抜粋、画像、通知からの操作 |
 
-この表の画像はデザインモック。OS の認証復帰、写真のアクセス許可、通知シェードは端末で確認する。
+OS の認証復帰、写真のアクセス許可、通知シェードは端末で確認する。
 
 [Android エミュレーターでの照合結果](android-emulator-review.md) には、端末上のキャプチャとモックとの差分を記録する。
 
 ## Compose キャプチャの更新
 
-接続前の表示例は [設定のライト](images/android-design/android-ui-first-settings-light.png) と [ダーク](images/android-design/android-ui-first-settings-dark.png)。画面のテストデータと操作コールバックだけで描画する。
+設定は[現行のライト・ダークの実キャプチャ](android-rebuild-samples.md#設定の大見出しとグループカード)で確認できる。画面のテストデータと操作コールバックだけで描画する。
 
 手順とキャプチャの保存先は [現行のComposeキャプチャ一覧](android-rebuild-samples.md) を参照する。Android CIでも `ui-preview:testDebugUnitTest` を実行し、画像をテストレポートとともに保存する。
 

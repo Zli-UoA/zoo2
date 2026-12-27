@@ -1,6 +1,7 @@
 package zoo.android
 
 import zoo.android.ui.NavigationTabs
+import zoo.android.ui.TopPage
 import android.content.ActivityNotFoundException
 import android.content.pm.PackageManager
 import android.content.Context
@@ -105,31 +106,41 @@ private fun readSavedHomeForAccount(context: android.content.Context, account: S
     val preference = homePreferenceKey(base, userId, homeTimelinePreferencePrefix)
     val timeline = savedHomeTimeline(prefs.getString("$base:$userId:$preference", "").orEmpty())
     if (prefs.getInt("navigation-cache-limit", 8) == 0) return SavedHome(timeline, emptyList())
-    val cache = AccountCache(accountCacheDirectory(context, base, userId))
+    val cache = DisplayCache(context, ShareAccount(base, userId))
     return readSavedHome(timeline, cache.read(homeTimelineCacheKey(timeline)) ?: cache.read(legacyStartupHomeCacheKey))
 }
 
 internal const val instanceColorsCacheKey = "activitypub-instance-colors"
 
-/**
- * 「ホームを表示」の保存先（端末共通の `preferences`）。既定は true。キーは iOS の UserDefaults・Web の localStorage とそろえる。
- */
-internal const val HOME_VISIBLE_PREFERENCE = "zoo.home.visible"
+/** 旧 Android の「ホームを表示」。非表示タブへの初回移行で読み取り、消去する。 */
+private const val LEGACY_HOME_VISIBLE_PREFERENCE = "zoo.home.visible"
 
-internal fun homeVisible(context: android.content.Context): Boolean =
-    context.getSharedPreferences("preferences", android.content.Context.MODE_PRIVATE).getBoolean(HOME_VISIBLE_PREFERENCE, true)
-
+@Synchronized
 internal fun android.content.SharedPreferences.navigationTabs(): NavigationTabs {
     val values = all
-    return NavigationTabs.restore(
+    val hidden = (values["navigation-hidden"] as? Set<*>)?.filterIsInstance<String>()?.toSet().orEmpty()
+    val tabs = NavigationTabs.restore(
         values["navigation-order"] as? String,
-        (values["navigation-hidden"] as? Set<*>)?.filterIsInstance<String>()?.toSet().orEmpty(),
+        hidden,
         values["navigation-start"] as? String,
     )
+    if (LEGACY_HOME_VISIBLE_PREFERENCE !in values) return tabs
+    val editor = edit().remove(LEGACY_HOME_VISIBLE_PREFERENCE)
+    if (values[LEGACY_HOME_VISIBLE_PREFERENCE] != false) {
+        editor.apply()
+        return tabs
+    }
+    val migrated = tabs.copy(hidden = tabs.hidden + TopPage.Home)
+    val start = migrated.initial()
+    // 旧設定の消去とタブの移行を同じ編集にまとめる。
+    editor.putStringSet("navigation-hidden", hidden + TopPage.Home.name)
+    if (start != migrated.start) editor.putString("navigation-start", start.name)
+    editor.apply()
+    return migrated.copy(start = start)
 }
 
 private fun readInstanceColors(context: android.content.Context, account: ShareAccount): Map<String, Int> {
-    val cache = AccountCache(accountCacheDirectory(context, account.server, account.userId))
+    val cache = DisplayCache(context, account)
     val saved = cache.read(instanceColorsCacheKey) ?: return emptyMap()
     return Json.parseToJsonElement(saved).jsonObject.mapNotNull { (host, value) ->
         (value as? JsonPrimitive)?.intOrNull?.takeIf { it in 0..0xffffff }?.let { host to it }
@@ -235,13 +246,12 @@ internal class AndroidPlatform(
         reducedMotion = reducedMotion(),
         swipeReply = prefs.getBoolean("swipe-reply", true),
         operationHaptics = prefs.getBoolean("operation-haptics", true),
-        homeVisible = prefs.getBoolean(HOME_VISIBLE_PREFERENCE, true),
     ))
         private set
 
     private val files = java.util.concurrent.ConcurrentHashMap<String, Uri>()
     private val cacheDirectory = accountCacheDirectory(context, base, userId)
-    private val cache = AccountCache(cacheDirectory)
+    private val cache = DisplayCache(context, ShareAccount(base, userId))
     private val previewRoot = java.io.File(context.cacheDir, "preview-files")
     private val previewDirectory = java.io.File(previewRoot, cacheDirectory.name)
     private val previewLock = Mutex()
@@ -530,6 +540,12 @@ internal class AndroidPlatform(
 
     override suspend fun headers() = auth.headers()
 
+    val slackUpload = SlackUpload()
+
+    fun uploadSlackExport(app: Session, uri: Uri) = slackUpload.start(app) { created ->
+        uploadExport(app, context.contentResolver, http, uri, created)
+    }
+
     override suspend fun readLinkPreview(url: String): String? = withContext(Dispatchers.IO) { linkPreviews.read(url) }
 
     override suspend fun writeLinkPreview(url: String, value: String) =
@@ -545,10 +561,50 @@ internal class AndroidPlatform(
     override suspend fun readCache(key: String): String? =
         withContext(Dispatchers.IO) { cache.read(key) }
 
-    override suspend fun writeCache(key: String, value: String) =
-        withContext(Dispatchers.IO) {
-            cache.write(key, value)
-        }
+    override suspend fun writeCache(key: String, value: String) {
+        withContext(Dispatchers.IO) { cache.write(key, value) }
+    }
+
+    override suspend fun writeDisplayProjection(key: String, value: String, isCurrent: () -> Boolean) {
+        withContext(Dispatchers.IO) { cache.write(key, value, isCurrent = isCurrent) }
+    }
+
+    override suspend fun forgetJoinedThread(id: String) =
+        withContext(Dispatchers.IO) { cache.forgetJoinedThread(id) }
+
+    override suspend fun forgetChannelMemberships(ids: Set<String>) =
+        withContext(Dispatchers.IO) { cache.forgetMemberships(ids) }
+
+    override suspend fun channelGeneration(id: String): Long = withContext(Dispatchers.IO) {
+        runCatching { cache.db.transaction { generation(id) } }.getOrNull() ?: -1L
+    }
+
+    suspend fun readConversation(channel: String, slot: ConversationSlot) = withContext(Dispatchers.IO) {
+        if (slot == ConversationSlot.Main || slot is ConversationSlot.Replies) cache.readBaseConversation(channel, slot)
+        else cache.readConversation(channel, slot)
+    }
+
+    suspend fun writeConversation(
+        channel: String, slot: ConversationSlot, generation: Long, raw: String?, position: ConversationViewport?, live: Boolean = false,
+    ) = withContext(Dispatchers.IO) { cache.writeConversation(channel, slot, generation, raw, position, live) }
+
+    suspend fun discardSavedMessage(channel: String, id: String, generation: Long) =
+        withContext(Dispatchers.IO) { cache.discardMessage(channel, id, generation) }
+
+    suspend fun discardConversation(channel: String, slot: ConversationSlot, epoch: Long) =
+        withContext(Dispatchers.IO) { cache.discardConversation(channel, slot, epoch) }
+
+    suspend fun showConversation(channel: String, slot: ConversationSlot, visible: Boolean) =
+        withContext(Dispatchers.IO) { cache.showConversation(channel, slot, visible) }
+
+    override suspend fun saveChannel(key: String, value: String, generation: Long, deleted: Set<String>) =
+        withContext(Dispatchers.IO) { cache.write(key, value, generation, deleted) }
+
+    override suspend fun revokeChannels(ids: Set<String>) = withContext(Dispatchers.IO) { cache.revoke(ids) }
+
+    override suspend fun showChannel(id: String, visible: Boolean) = withContext(Dispatchers.IO) {
+        cache.show(id, visible)
+    }
 
     override suspend fun removeCache(key: String) = withContext(Dispatchers.IO) { cache.delete(key) }
 
@@ -564,7 +620,6 @@ internal class AndroidPlatform(
     private suspend fun clear() = withContext(NonCancellable + Dispatchers.IO) {
         // logout closes the session scope; deletion must still finish, off the UI thread.
         close()
-        cache.clear()
         encryptionHistory.clear()
         linkPreviews.clear()
         previewLock.withLock {
@@ -638,9 +693,6 @@ internal class AndroidPlatform(
                 updateInteraction("operation-haptics", !env.operationHaptics)
                 if (env.operationHaptics) screen.activity.window.decorView.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
             }
-            name == "toggleHomeVisible" -> {
-                updateInteraction(HOME_VISIBLE_PREFERENCE, !env.homeVisible)
-            }
             name.startsWith("open:") -> open(name.removePrefix("open:"))
             name.startsWith("theme:") -> {
                 val theme = name.removePrefix("theme:")
@@ -671,7 +723,6 @@ internal class AndroidPlatform(
         prefs.edit().putBoolean(key, enabled).apply()
         env = when (key) {
             "swipe-reply" -> env.copy(swipeReply = enabled)
-            HOME_VISIBLE_PREFERENCE -> env.copy(homeVisible = enabled)
             else -> env.copy(operationHaptics = enabled)
         }
     }
@@ -714,6 +765,9 @@ internal class AndroidPlatform(
             }
         }
 
+    suspend fun restoreHomeImage(media: zoo.android.ui.TimelineMedia, decoded: DecodedImageCache): androidx.compose.ui.graphics.ImageBitmap? =
+        cachedHomeImage(base, images, media, decoded)
+
     override suspend fun image(url: String): ByteArray =
         mediaProxy.image(url, http, images, env.online)
 
@@ -751,12 +805,14 @@ internal class AndroidPlatform(
                     // 取りやめたら、to-device の処理に戻る。
                     manager?.cancelLogout()
                 } else {
-                    // 端末の削除 API にトークンが要るので、認証情報を消す前に行う。
-                    manager?.destroyForLogout()
-                    withContext(NonCancellable + Dispatchers.IO) {
-                        folders.logout()
+                    // 端末削除中に認証が切れても、表示ストアの削除はすでに確定している。
+                    folders.beginLogout()
+                    withContext(NonCancellable + Dispatchers.IO) { folders.logout() }
+                    try {
+                        manager?.destroyForLogout()
+                    } finally {
+                        try { logout() } finally { clear() }
                     }
-                    try { logout() } finally { clear() }
                 }
                 "{}"
             }

@@ -94,6 +94,7 @@ struct MessageContentView: View {
     @Bindable var renderState: MessageRenderState
     let isVisible: Bool
     var showsLinkPreviews = true
+    var remoteHost: String? = nil
     @ScaledMetric(relativeTo: .body) private var emojiHeight: CGFloat = 24
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.openURL) private var openURL
@@ -107,7 +108,11 @@ struct MessageContentView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Group {
-                if let mfm = renderState.mfmIfNeeded(content: message.content, scope: workspace.client.serverURL + "|" + workspace.user.id,
+                if let remoteHost {
+                    MfmMessageView(message: message, workspace: workspace, isVisible: isVisible,
+                                   state: renderState.mfm(content: message.content, scope: workspace.client.serverURL + "|" + workspace.user.id,
+                                                          knownEmojiCodes: workspace.knownEmojiCodes(in: message)), remoteHost: remoteHost)
+                } else if let mfm = renderState.mfmIfNeeded(content: message.content, scope: workspace.client.serverURL + "|" + workspace.user.id,
                                                    knownEmojiCodes: workspace.knownEmojiCodes(in: message)) {
                     MfmMessageView(message: message, workspace: workspace, isVisible: isVisible,
                                    state: mfm)

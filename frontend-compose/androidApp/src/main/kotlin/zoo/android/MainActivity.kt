@@ -26,6 +26,7 @@ import zoo.android.ui.AndroidUiAction
 import zoo.android.ui.InputState
 import zoo.android.ui.InputTool
 import zoo.android.ui.TopPage
+import zoo.android.ui.ChannelListFilter
 import zoo.android.ui.ChannelSection
 import zoo.android.ui.ShareDestinationListState
 import zoo.android.ui.ZooDialog
@@ -33,7 +34,6 @@ import zoo.android.ui.LocalAndroidTranslation
 import zoo.android.ui.LocalEmbedPolicy
 import zoo.android.ui.rememberEmbedPolicy
 import zoo.android.ui.LocalNavigationTabs
-import zoo.android.ui.LocalHomeVisible
 import zoo.android.ui.LocalUnreadNotificationCount
 import zoo.android.ui.ComposerFormatToolbarState
 import zoo.android.ui.LocalComposerFormatToolbar
@@ -257,11 +257,10 @@ class MainActivity : ConversationHostActivity() {
     @Composable
     private fun AndroidApp() {
         var active by remember { mutableStateOf<RunningSession?>(null) }
-        // 通常起動時だけ保存したタブを使う。「ホームを表示」がオフなら復元した履歴からもホームを除く。
+        // 通常起動時だけ保存したタブを使う。
         val preferences = remember { getSharedPreferences("preferences", MODE_PRIVATE) }
-        val launchHomeVisible = remember { homeVisible(this@MainActivity) }
-        val navigation = rememberSaveable(saver = remember { NavigationHistory.saver(launchHomeVisible) }) {
-            NavigationHistory(preferences.navigationTabs().initial(launchHomeVisible).path())
+        val navigation = rememberSaveable(saver = NavigationHistory.Saver) {
+            NavigationHistory(preferences.navigationTabs().initial().path())
         }
         SideEffect { screen.navigation = navigation }
         BackHandler(active == null && navigation.canGoBack) { navigation.back() }
@@ -338,6 +337,13 @@ class MainActivity : ConversationHostActivity() {
         var pendingDestination by remember { mutableStateOf<PendingShareDestination?>(null) }
         val incoming = shared
         val current = active
+        val channelListAccount = current?.session?.config?.let { ShareAccount(it.apiBaseUrl, it.userId) } ?: startupAccount
+        val channelListFilterState = key(channelListAccount) {
+            rememberSaveable { mutableStateOf(ChannelListFilter.All) }
+        }
+        val collapsedThreadSections = key(channelListAccount) {
+            rememberSaveable { mutableStateOf(arrayListOf<String>()) }
+        }
         val offlinePicker = current == null && !restoring && restoreOnReconnect && canRestore &&
             incoming?.offlineText == true
         val cachedAccount = startupAccount.takeIf { restoring || current != null || offlinePicker }
@@ -442,14 +448,13 @@ class MainActivity : ConversationHostActivity() {
                 else end.failure?.display(this@MainActivity.loginText()).orEmpty()
         }
 
-        suspend fun restoreSavedHome(account: ShareAccount?) {
-            if (account == null || savedHomeDisplay?.home != null) return
-            val cached = withContext(Dispatchers.IO) { readSavedHomeDisplay(this@MainActivity, account) }
-            if (startupAccount == account) savedHomeDisplay = cached
-        }
-
         fun connected(running: RunningSession) {
             if (running.ended.isCompleted) return
+            val account = ShareAccount(running.session.config.apiBaseUrl, running.session.config.userId)
+            if (startupAccount != account) {
+                savedHomeDisplay = null
+                restoredImages = null
+            }
             val connection = running.connection
             screen.reauth = AndroidReauth(this, running.http, connection, ::launchAuthTab)
             screen.passkey = runCatching { io.ktor.http.Url(connection.issuer) }.getOrNull()
@@ -486,7 +491,11 @@ class MainActivity : ConversationHostActivity() {
                     if (startupAccount != null) navigation.reset(topPage(navigation.current.path).path())
                 }
                 startupChannels = channels
-                restoreSavedHome(account)
+                val cachedHome = account?.let {
+                    withContext(Dispatchers.IO) { readSavedHomeDisplay(this@MainActivity, it) }
+                }
+                if (result.isCancelled && !sessions.canRestore) result.await()
+                savedHomeDisplay = cachedHome.takeIf { sessions.acceptsStartupCache(attempt) }
                 val running = result.await()
                 if (running != null) {
                     if (topPage(navigation.current.path) == TopPage.Search) startupSearchRoute?.let(navigation::replace)
@@ -568,13 +577,9 @@ class MainActivity : ConversationHostActivity() {
                 }
             }
         }
-        // 「ホームを表示」。接続後は設定の切り替えに合わせ、起動画面（復元中・ログイン前）は端末の保存値を使う。
         val startupTabs = remember(current) { preferences.navigationTabs() }
-        val startupHomeVisible = remember(current) { homeVisible(this@MainActivity) }
-        val homeVisibleNow = current?.platform?.env?.homeVisible ?: startupHomeVisible
         CompositionLocalProvider(
             LocalNavigationTabs provides (current?.platform?.tabs ?: startupTabs),
-            LocalHomeVisible provides homeVisibleNow,
             LocalEmbedPolicy provides rememberEmbedPolicy(current?.session?.previews?.embedPolicy, startupAccount?.server),
         ) {
         if (current == null) {
@@ -632,6 +637,7 @@ class MainActivity : ConversationHostActivity() {
                     when (action) {
                         is AndroidUiAction.Navigate -> navigation.navigate(action.page.path())
                         is AndroidUiAction.OpenChannel -> navigation.navigate("/channels/${action.id.encodeURLParameter()}")
+                        is AndroidUiAction.OpenChannelThread -> navigation.openChannelThread(action.channelId, action.threadId)
                         AndroidUiAction.Back -> navigation.back()
                         is AndroidUiAction.TextChanged -> {
                             updateStartupDraft { it.copy(text = action.text) }
@@ -681,6 +687,9 @@ class MainActivity : ConversationHostActivity() {
                 error = restoreError,
                 homeScroll = homeScroll,
                 startupChannels = startupChannels,
+                channelListFilterState = channelListFilterState, collapsedThreadSections = collapsedThreadSections, threadId = navigation.thread,
+                focusedMessage = focusMessageId(navigation.current.path),
+                linkedThreadId = zoo.linkedThread(navigation.current.path),
                 restoredImages = restoredImages,
                 retry = if (canRestore && !restoring) ({
                     if (!restoring) {
@@ -723,9 +732,11 @@ class MainActivity : ConversationHostActivity() {
                 contentLink = contentLink,
                 consumeContentLink = { contentLink = null },
                 zap = zap,
+                channelListFilterState = channelListFilterState, collapsedThreadSections = collapsedThreadSections,
                 registry = current.registry,
                 settingsVersion = notificationSettingsVersion,
                 savedHomeDisplay = savedHomeDisplay,
+                restoredHomeImages = restoredImages,
                 cachedLinkPreviews = cachedLinkPreviews,
                 startupActions = startupActions.takeIf {
                     startupAccount == ShareAccount(current.session.config.apiBaseUrl, current.session.config.userId)

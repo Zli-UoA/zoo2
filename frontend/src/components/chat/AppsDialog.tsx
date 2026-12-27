@@ -392,15 +392,20 @@ function UserAppsDialog({
             </Button>
           ) : null}
           {!messageId ? (
-            <Button
-              variant="outline"
-              className="w-full"
-              disabled={busy}
-              onClick={() => openConsole("/apps")}
-            >
-              <PlusIcon />
-              {t("apps.create")}
-            </Button>
+            <div>
+              {embedded ? (
+                <p className="mb-1 text-xs text-muted-foreground">{t("settings.scopeWorkspace")}</p>
+              ) : null}
+              <Button
+                variant="outline"
+                className="w-full"
+                disabled={busy}
+                onClick={() => openConsole("/apps")}
+              >
+                <PlusIcon />
+                {t("apps.create")}
+              </Button>
+            </div>
           ) : null}
         </div>
         <div
@@ -452,6 +457,12 @@ function UserAppsDialog({
                   ) : null}
                 </Tabs.List>
                 <Tabs.Panel value="overview" className="space-y-4">
+                  {embedded &&
+                  app.status === "installed" &&
+                  (app.manifest.user_connections ||
+                    app.manifest.scopes?.includes("assistant:write")) ? (
+                    <p className="text-xs text-muted-foreground">{t("settings.scopeAccount")}</p>
+                  ) : null}
                   {app.status === "installed" ? (
                     <AppConnections
                       key={app.id}
@@ -477,40 +488,36 @@ function UserAppsDialog({
                     {app.status === "installed" &&
                     !app.manifest.notification_only &&
                     targetChannelId ? (
-                      <Button
-                        variant="outline"
-                        disabled={busy}
-                        title={encryptedTarget ? t("apps.e2ee.encryptedHint") : undefined}
-                        onClick={() =>
-                          encryptedTarget
-                            ? setConsent({ pending: false, error: "" })
-                            : void run(() =>
-                                client.request(
-                                  apiPath`/api/apps/${app.id}/channels/${targetChannelId}`,
-                                  {
-                                    method: "POST",
-                                  },
-                                ),
-                              )
-                        }
-                      >
-                        {encryptedTarget ? t("apps.e2ee.addEncrypted") : t("apps.addChannel")}
-                      </Button>
+                      <div>
+                        {embedded ? (
+                          <p className="mb-1 break-all text-xs text-muted-foreground">
+                            {t("settings.scopeWorkspace")}
+                            {targetChannel ? ` · #${targetChannel.channel_name}` : ""}
+                          </p>
+                        ) : null}
+                        <Button
+                          variant="outline"
+                          disabled={busy}
+                          title={encryptedTarget ? t("apps.e2ee.encryptedHint") : undefined}
+                          onClick={() =>
+                            encryptedTarget
+                              ? setConsent({ pending: false, error: "" })
+                              : void run(() =>
+                                  client.request(
+                                    apiPath`/api/apps/${app.id}/channels/${targetChannelId}`,
+                                    {
+                                      method: "POST",
+                                    },
+                                  ),
+                                )
+                          }
+                        >
+                          {encryptedTarget ? t("apps.e2ee.addEncrypted") : t("apps.addChannel")}
+                        </Button>
+                      </div>
                     ) : null}
                   </div>
-                  <Button
-                    variant="ghost"
-                    disabled={busy}
-                    onClick={() =>
-                      void run(() =>
-                        client.request(apiPath`/api/apps/${app.id}/authorization`, {
-                          method: "DELETE",
-                        }),
-                      )
-                    }
-                  >
-                    {t("apps.revokeConsent")}
-                  </Button>
+
                   {app.status === "installed" &&
                     app.manifest.commands?.map((command) => (
                       <div key={command} className="flex items-end gap-2">
@@ -572,12 +579,34 @@ function UserAppsDialog({
                     </section>
                   ) : null}
                   <AppPermissions scopes={app.manifest.scopes} />
+                  <div className="border-t pt-3">
+                    {embedded ? (
+                      <p className="text-xs text-muted-foreground">{t("settings.scopeAccount")}</p>
+                    ) : null}
+                    <Button
+                      variant="ghost"
+                      disabled={busy}
+                      onClick={() =>
+                        void run(() =>
+                          client.request(apiPath`/api/apps/${app.id}/authorization`, {
+                            method: "DELETE",
+                          }),
+                        )
+                      }
+                    >
+                      {t("apps.revokeConsent")}
+                    </Button>
+                  </div>
                 </Tabs.Panel>
                 {canManage ? (
                   <Tabs.Panel value="manage" className="space-y-4">
                     <SettingsSection
                       title={t("apps.ui.configuration")}
-                      description={t("appConsole.dialogHelp")}
+                      description={
+                        embedded
+                          ? `${t("settings.scopeWorkspace")} · ${t("appConsole.dialogHelp")}`
+                          : t("appConsole.dialogHelp")
+                      }
                     >
                       <div>
                         <Button onClick={() => openConsole("/apps/$appId")}>

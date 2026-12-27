@@ -58,7 +58,7 @@ it.each([true, false])(
         HttpResponse.json(
           new URL(request.url).searchParams.has("before")
             ? { ...publicProfile, posts: [], next_cursor: null }
-            : publicProfile,
+            : { ...publicProfile, account: { ...publicProfile.account, summary: "@bob" } },
         ),
       ),
     );
@@ -108,6 +108,8 @@ it.each([true, false])(
     const click = userEvent.setup();
     const older = await screen.findByRole("link", { name: "過去の投稿" });
     const main = screen.getByRole("main");
+    expect(main.textContent).toContain("@alice@zoo.example");
+    expect(main.querySelector('a[href="https://zoo.example/@bob"]')).toBeNull();
     main.scrollTop = main.scrollHeight;
     expect(main.scrollTop).toBeGreaterThan(0);
     await click.click(older);

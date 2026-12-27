@@ -655,7 +655,10 @@ export function ReverifyDialog({
             {t("e2ee.verification.confirmTitle", { name: target?.row.name ?? "" })}
           </AlertDialogTitle>
           <AlertDialogDescription>
-            {t("e2ee.verification.confirmDescription", { name: target?.row.name ?? "" })}
+            {t("e2ee.verification.confirmDescription", {
+              section: t("settings.security"),
+              name: target?.row.name ?? "",
+            })}
           </AlertDialogDescription>
         </AlertDialogHeader>
         {preview ? (
@@ -1020,7 +1023,9 @@ function RecoveryKeyPhase({
         />
         {t("e2ee.recoveryKeyConfirm")}
       </label>
-      <p className="text-xs text-muted-foreground">{t("e2ee.revocation.passkeyDescription")}</p>
+      <p className="text-xs text-muted-foreground">
+        {t("e2ee.revocation.passkeyDescription", { section: t("settings.security") })}
+      </p>
       {state.passkeyAvailable ? (
         phase.passkeyAdded ? (
           <p className="flex items-center gap-2 text-sm">

@@ -92,10 +92,12 @@ internal fun DirectoryPage(
             }
         }
         if (encryption != null) {
-            Row(Modifier.fillMaxWidth().heightIn(min = AndroidControlSize.target).clickable(enabled = !encryptionLocked, onClick = onEncryption).padding(horizontal = 16.dp),
+            Row(Modifier.fillMaxWidth().heightIn(min = AndroidControlSize.target)
+                .toggleable(encryptionLocked || encryption, enabled = !encryptionLocked, role = Role.Switch) { onEncryption() }
+                .padding(horizontal = 16.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 Text(androidLabel("e2ee.title", "エンドツーエンド暗号化"), Modifier.weight(1f), color = colors.foreground)
-                androidx.compose.material3.Switch(encryptionLocked || encryption, onCheckedChange = null, enabled = !encryptionLocked)
+                SettingsSwitch(encryptionLocked || encryption, onCheckedChange = null, enabled = !encryptionLocked)
             }
         }
         if (submit != null) Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp), contentAlignment = Alignment.CenterEnd) {
@@ -174,7 +176,8 @@ internal fun NewPostPage(
                         iconSize = 16.dp, modifier = Modifier.size(32.dp))
                 }
                 if (entry.body.isNotBlank()) {
-                    EntryBody(entry.body, colors.foreground, entryTextSize, entry.emoji, maxLines = 3, mentionColors = colors)
+                    EntryBody(entry.body, colors.foreground, entryTextSize, entry.emoji, maxLines = 3, mentionColors = colors,
+                        remoteHost = entry.remoteHost)
                 } else entry.media.firstOrNull()?.let { media ->
                     val label = when {
                         media.sensitive -> androidLabel("android.channelEditor.sensitive", "センシティブな内容を含む")
@@ -290,7 +293,21 @@ internal fun ChannelEditorPage(
     colors: AndroidColors,
     dispatch: (AndroidUiAction) -> Unit,
 ) {
-    PageHeader(screen.title, colors, onBack = { dispatch(AndroidUiAction.Back) })
+    val back = { dispatch(AndroidUiAction.Back) }
+    if (screen.parent == TopPage.Settings || screen.channelDetails != null) {
+        SettingsFrame(screen.title, colors, back) { ChannelEditorContent(screen, colors, dispatch) }
+    } else {
+        PageHeader(screen.title, colors, onBack = back)
+        ChannelEditorContent(screen, colors, dispatch)
+    }
+}
+
+@Composable
+private fun ChannelEditorContent(
+    screen: AndroidScreen.EditChannel,
+    colors: AndroidColors,
+    dispatch: (AndroidUiAction) -> Unit,
+) {
     Column(Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         screen.description2?.let { Text(it, color = colors.secondary, fontSize = 14.sp) }
         if (screen.offline) {
@@ -313,6 +330,9 @@ internal fun ChannelEditorPage(
                 dispatch(AndroidUiAction.ChannelDescriptionChanged(it))
             }
         }
+        screen.channelDetails?.let { details ->
+            SettingsGroupColumn(details, colors, open = {}, toggle = { id, _ -> dispatch(AndroidUiAction.OpenSetting(id)) })
+        }
         screen.saveError?.let { Text(it, color = colors.unread, fontSize = 14.sp) }
         screen.notice?.let { Text(it, Modifier.testTag("editor-notice"), color = colors.secondary, fontSize = 13.sp) }
         val options = listOf(
@@ -327,7 +347,7 @@ internal fun ChannelEditorPage(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(label, Modifier.weight(1f), color = colors.foreground)
-                androidx.compose.material3.Switch(selection, onCheckedChange = null)
+                SettingsSwitch(selection, onCheckedChange = null)
             }
             if (id == "channel-encrypted" && screen.privateChannel != null && screen.creating) {
                 Text(if (selection == true) androidLabel("android.channelEditor.publicRemovesEncryption", "公開に切り替えると暗号化は解除されます。") else androidLabel("android.channelEditor.encryptionNeedsPrivate", "暗号化を利用するにはチャンネルを非公開にします。"),
@@ -335,7 +355,7 @@ internal fun ChannelEditorPage(
             }
         }
         Spacer(Modifier.weight(1f))
-        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
+        Box(Modifier.fillMaxWidth(), contentAlignment = if (screen.channelDetails != null) Alignment.Center else Alignment.CenterEnd) {
             TextAction(screen.submitLabel, colors, screen.canSubmit,
                 icon = if (screen.creating) UiIcon.Add else UiIcon.Save) { dispatch(AndroidUiAction.SubmitChannel) }
         }

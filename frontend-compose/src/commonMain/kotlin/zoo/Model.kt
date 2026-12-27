@@ -107,7 +107,19 @@ interface Platform {
 
     suspend fun readCache(key: String): String?
 
+    suspend fun writeDisplayProjection(key: String, value: String, isCurrent: () -> Boolean) {
+        if (isCurrent()) writeCache(key, value)
+    }
+    suspend fun forgetChannelMemberships(ids: Set<String>) {}
+    suspend fun forgetJoinedThread(id: String) {}
     suspend fun writeCache(key: String, value: String)
+    suspend fun channelGeneration(id: String): Long = 0
+    suspend fun saveChannel(key: String, value: String, generation: Long, deleted: Set<String> = emptySet()): Boolean {
+        writeCache(key, value)
+        return true
+    }
+    suspend fun revokeChannels(ids: Set<String>) {}
+    suspend fun showChannel(id: String, visible: Boolean) {}
 
     /** 同期キャッシュを 1 件消す。キーごとに消せない保存先では何もしない。 */
     suspend fun removeCache(key: String) {}

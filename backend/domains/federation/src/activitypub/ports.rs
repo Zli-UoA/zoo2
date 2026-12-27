@@ -21,9 +21,20 @@ pub struct Viewer {
 pub enum BridgeCommand {
     PublicKey(String),
     ActorKey(String),
-    Get { user: Option<String>, url: String },
-    Image { url: String, media: bool },
-    Counts { id: String, author: String },
+    Get {
+        user: Option<String>,
+        url: String,
+    },
+    Image {
+        url: String,
+        media: bool,
+        #[serde(default)]
+        misskey_local: bool,
+    },
+    Counts {
+        id: String,
+        author: String,
+    },
     Color(String),
 }
 

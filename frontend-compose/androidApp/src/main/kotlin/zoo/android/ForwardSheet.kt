@@ -14,6 +14,9 @@ internal fun forwardDestination(channel: Row, encrypted: Set<String>, userId: St
     forwardChannelAvailable(channel, channel.text("id") in encrypted) && !channel.present("archive_at") &&
         channel.allowsPosting(userId, isAdmin)
 
+internal fun Session.forwardDestination(channel: Row, encrypted: Set<String>) =
+    forwardDestination(channel, encrypted, config.userId, canAdminister)
+
 private fun Session.forwardEncryptedIds(channels: List<Row>): Set<String> =
     encryptedChannelIds(channels) + channels.mapNotNull { row -> row.text("id").takeIf(repo::hasLoadedCiphertext) }
 
@@ -35,7 +38,7 @@ private suspend fun Session.sendForward(id: String, from: String, to: String, co
         check(currentEncryptionRecords == EncryptionRecords.Loaded)
         check(forwardChannelAvailable(source, from in encrypted))
         check(shareChannelAvailable(destination, members, config.userId))
-        check(forwardDestination(destination, encrypted, config.userId, config.isAdmin))
+        check(forwardDestination(destination, encrypted))
     })
 }
 
@@ -61,10 +64,10 @@ internal fun ForwardSheet(
     val encrypted = remember(session, channels, ciphertext, records) {
         session.forwardEncryptedIds(channels)
     }
-    val sections = remember(channels, users, memberships, encrypted, session.env.locale) {
+    val sections = remember(channels, users, memberships, encrypted, session.env.locale, session.canAdminister) {
         channelSections(channels, users, memberships, config.userId, session.env.locale, config.apiBaseUrl,
             translate = { session.t(it) }, encryptedIds = encrypted,
-            eligible = { forwardDestination(it, encrypted, config.userId, config.isAdmin) })
+            eligible = { session.forwardDestination(it, encrypted) })
     }
     var destinationId by remember { mutableStateOf<String?>(null) }
     var comment by remember { mutableStateOf("") }

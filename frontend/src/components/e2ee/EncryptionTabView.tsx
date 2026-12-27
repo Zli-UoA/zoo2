@@ -40,12 +40,18 @@ export function EncryptionTabView({
       {notReady ? (
         <>
           <E2eeNotReadyNotice reason={notReady} />
-          {deviceLimit ?? null}
+          {deviceLimit ? (
+            <div>
+              <p className="mb-2 text-xs text-muted-foreground">{t("settings.scopeAccount")}</p>
+              {deviceLimit}
+            </div>
+          ) : null}
         </>
       ) : (
         <>
           {encryption}
           <div id={E2EE_DEVICES_SECTION_ID} className="scroll-mt-4">
+            <p className="mb-2 text-xs text-muted-foreground">{t("settings.scopeAccount")}</p>
             {devices}
           </div>
         </>

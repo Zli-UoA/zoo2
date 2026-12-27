@@ -11,6 +11,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Badge
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.ProvideTextStyle
 import androidx.compose.material3.Text
@@ -26,6 +27,7 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -63,17 +65,12 @@ enum class TopPage(val title: String, val icon: UiIcon, val translationKey: Stri
     Settings("設定", UiIcon.Settings, "settings.navTitle"),
 }
 
-/**
- * 設定の「ホームを表示」。false ならナビゲーションからホームを外す（ホームと ActivityPub の UI をまとめて隠す）。
- * 起動画面は端末の保存値、接続後は `Environment.homeVisible` から渡す。
- */
-val LocalHomeVisible = staticCompositionLocalOf { true }
 val LocalUnreadNotificationCount = compositionLocalOf<@Composable () -> Int> { { 0 } }
 
-/** ナビゲーションに出すタブ。「ホームを表示」がオフならホームを外す。 */
+/** ナビゲーションに出すタブ。 */
 @Composable
 internal fun navigationPages(): List<TopPage> =
-    LocalNavigationTabs.current.visible(LocalHomeVisible.current)
+    LocalNavigationTabs.current.visible()
 
 class AndroidColors(internal val dark: Boolean) {
     val background = if (dark) Color.Black else Color.White
@@ -89,6 +86,11 @@ class AndroidColors(internal val dark: Boolean) {
     val inputText = if (dark) Color(0xfff5f5f5) else Color(0xff202020)
     val inputHint = if (dark) Color(0xffa6a6a6) else Color(0xff616161)
     val inputBoundary = if (dark) Color(0xff363636) else Color(0xffdedede)
+    val settingsBackground = if (dark) background else Color(0xfff3f3f3)
+    val settingsSurface = if (dark) Color(0xff202020) else background
+    val settingsIconSurface = if (dark) Color(0xff363636) else Color(0xffededed)
+    val audioProcessingSheetSurface = if (dark) sheetSurface else settingsBackground
+    val audioProcessingSheetCard = if (dark) settingsIconSurface else settingsSurface
     val reactionUnselectedSurface = if (dark) inputSurface else background
     val reactionSelectedBoundary = if (dark) Color(0xffffd45a) else Color(0xff806100)
     val renote = if (dark) Color(0xff52d9a1) else Color(0xff007747)
@@ -134,6 +136,7 @@ fun StartupNavigation(
     unreadNotificationCount: Int = 0,
     cachedLinkPreviews: Map<String, zoo.PreviewData?> = emptyMap(),
     restoreLinkPreview: (suspend (String) -> Unit)? = null,
+    settingsSurface: Boolean = page == TopPage.Settings,
     content: @Composable ColumnScope.(AndroidColors) -> Unit,
 ) {
     CompositionLocalProvider(
@@ -142,7 +145,8 @@ fun StartupNavigation(
         LocalSavedLinkPreviews provides cachedLinkPreviews,
         LocalRestoreLinkPreview provides restoreLinkPreview,
     ) {
-        AndroidShell(page, dark, onSelect, language, section = section, allowRail = allowRail, homeHeader = homeHeader, screen = content)
+        AndroidShell(page, dark, onSelect, language, section = section, allowRail = allowRail, homeHeader = homeHeader,
+            settingsSurface = settingsSurface, screen = content)
     }
 }
 
@@ -177,9 +181,10 @@ fun AndroidShell(
     tintedHeader: Boolean = true,
     homeHeader: CollapsingHeaderState? = null,
     headerKey: String? = null,
+    settingsSurface: Boolean = false,
     screen: @Composable ColumnScope.(AndroidColors) -> Unit,
 ) {
-    val colors = AndroidColors(dark)
+    val colors = remember(dark) { AndroidColors(dark) }
     val headerVisible = remember(homeHeader, headerKey) { mutableStateOf(homeHeader?.visible ?: true) }
     val reportHeader = remember(headerVisible) { { visible: Boolean -> headerVisible.value = visible } }
     val background = if (selected == TopPage.Notifications) {
@@ -187,37 +192,44 @@ fun AndroidShell(
         val fadeHeight = with(LocalDensity.current) { (statusBar + 144.dp).toPx() }
         Brush.verticalGradient(listOf(colors.headerLight, colors.background), endY = fadeHeight)
     } else null
-    val scheme = (if (dark) darkColorScheme() else lightColorScheme()).copy(
-        primary = colors.accent,
-        onPrimary = Color.Black,
-        primaryContainer = colors.headerLight,
-        onPrimaryContainer = colors.foreground,
-        background = colors.background,
-        surface = colors.background,
-        onSurface = colors.foreground,
-        surfaceVariant = colors.quietSurface,
-        onSurfaceVariant = colors.secondary,
-        outline = colors.inputHint,
-        outlineVariant = colors.inputBoundary,
-    )
+    val scheme = remember(colors) {
+        (if (dark) darkColorScheme() else lightColorScheme()).copy(
+            primary = colors.accent,
+            onPrimary = Color.Black,
+            primaryContainer = colors.headerLight,
+            onPrimaryContainer = colors.foreground,
+            background = colors.background,
+            surface = colors.background,
+            onSurface = colors.foreground,
+            surfaceVariant = colors.quietSurface,
+            onSurfaceVariant = colors.secondary,
+            outline = colors.inputHint,
+            outlineVariant = colors.inputBoundary,
+        )
+    }
     MaterialTheme(colorScheme = scheme) {
+        val surface = if (settingsSurface) colors.settingsBackground else colors.background
         ProvideAppTextStyle(language) {
             BoxWithConstraints(Modifier.fillMaxSize()) {
             // 幅の広い画面（タブレット・開いた折りたたみ端末）では、下部のナビゲーションの代わりに左のレールを
             // 常に出す（iPad の左の列と同じ）。子画面でも親のトップを選択中にする。
             val rail = allowRail && maxWidth >= AndroidLayout.railMinWidth
             Column(Modifier.fillMaxSize()
-                .then(if (background != null) Modifier.background(background) else Modifier.background(colors.background))
+                .then(if (background != null) Modifier.background(background) else Modifier.background(surface))
             ) {
                 Spacer(Modifier.fillMaxWidth().windowInsetsTopHeight(WindowInsets.safeDrawing)
                     .then(if (background == null) Modifier.background(
-                        if (tintedHeader && headerVisible.value) colors.headerLight else colors.background
+                        if (!settingsSurface && tintedHeader && headerVisible.value) colors.headerLight else surface
                     ) else Modifier))
                 Row(Modifier.fillMaxSize().consumeWindowInsets(WindowInsets.safeDrawing.only(WindowInsetsSides.Top)).windowInsetsPadding(WindowInsets.safeDrawing.only(
                     WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))) {
                 if (rail) NavigationRailColumn(section, colors, onSelect)
                 Column(Modifier.weight(1f).fillMaxHeight()) {
-                CompositionLocalProvider(LocalHeaderVisibility provides reportHeader) {
+                CompositionLocalProvider(
+                    LocalHeaderVisibility provides reportHeader,
+                    // Material の波紋は LocalContentColor を基準にする。独自の背景にもテーマの前景色を渡す。
+                    LocalContentColor provides colors.foreground,
+                ) {
                     Column(Modifier.weight(1f).fillMaxWidth()) { screen(colors) }
                 }
                 if (selected != null && !rail) BottomNavigationRow(selected, colors, onSelect)
@@ -408,6 +420,7 @@ fun PageHeader(
     locked: Boolean = false,
     palette: PageHeaderPalette? = null,
     topLevel: Boolean = false,
+    expanded: Boolean? = null,
     actions: @Composable RowScope.() -> Unit = {},
 ) {
     val foreground = palette?.foreground ?: colors.foreground
@@ -430,7 +443,11 @@ fun PageHeader(
         if (onBack != null) {
             UiIconButton(UiIcon.Back, androidLabel("home.back", "戻る"), foreground, onBack)
         } else ZooBadge(colors, Modifier.size(PageHeaderDesign.badge))
-        val openSettingsLabel = androidLabel("android.channel.openSettings", "チャンネル設定を開く")
+        val openSettingsLabel = when (expanded) {
+            true -> androidLabel("android.channel.closeQuickPanel", "チャンネルメニューを閉じる")
+            false -> androidLabel("android.channel.openQuickPanel", "チャンネルメニューを開く")
+            null -> androidLabel("android.channel.openSettings", "チャンネル設定を開く")
+        }
         val titleAction = if (onOpen == null) Modifier else Modifier
             .heightIn(min = AndroidControlSize.target)
             .clickable(role = Role.Button, onClickLabel = openSettingsLabel, onClick = onOpen)
@@ -453,7 +470,10 @@ fun PageHeader(
                         overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                 }
             }
-            if (onOpen != null) UiGlyph(UiIcon.Next, secondary, iconSize = AndroidControlSize.inlineIcon)
+            if (onOpen != null) Box(Modifier.rotate(if (expanded == true) 180f else 0f)) {
+                UiGlyph(if (expanded == null) UiIcon.Next else UiIcon.ExpandMore, secondary,
+                    iconSize = AndroidControlSize.inlineIcon)
+            }
         }
         // 48dp の操作領域自体に余白があるので、タブ間でボタンの間隔を変えない。
         if (topLevel) Row(verticalAlignment = Alignment.CenterVertically, content = actions) else actions()

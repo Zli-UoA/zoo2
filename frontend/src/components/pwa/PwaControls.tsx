@@ -149,7 +149,7 @@ function usePushControls() {
 export function PwaControls({ presentation = "icon" }: { presentation?: "icon" | "select" }) {
   const context = useContext(PwaContext);
   return context ? (
-    <PwaControlButtons push={context.push} prompt={context} presentation={presentation} />
+    <PwaControlButtons push={context.push} presentation={presentation} />
   ) : (
     <StandalonePwaControls presentation={presentation} />
   );
@@ -157,46 +157,24 @@ export function PwaControls({ presentation = "icon" }: { presentation?: "icon" |
 
 function StandalonePwaControls({ presentation }: { presentation: "icon" | "select" }) {
   const push = usePushControls();
-  return <PwaControlButtons push={push} prompt={null} presentation={presentation} />;
+  return <PwaControlButtons push={push} presentation={presentation} />;
 }
 
 function PwaControlButtons({
   push,
-  prompt,
   presentation,
 }: {
   presentation: "icon" | "select";
   push: ReturnType<typeof usePushControls>;
-  prompt: { event: InstallEvent | null; clear: () => void } | null;
 }) {
-  const { t } = useTranslation();
   const { label, enabled, busy, supported, publicKey, blocked, toggle } = push;
-  const install = prompt?.event ?? null;
-  const installButton = install ? (
-    <Button
-      variant={presentation === "select" ? "outline" : "ghost"}
-      size={presentation === "select" ? "sm" : "icon"}
-      aria-label={t("pwa.install")}
-      title={t("pwa.install")}
-      onClick={() => {
-        void install
-          .prompt()
-          .then(() => install.userChoice)
-          .then(() => prompt?.clear())
-          .catch(() => toast.error(t("pwa.error")));
-      }}
-    >
-      <DownloadIcon aria-hidden="true" />
-      {presentation === "select" ? t("pwa.install") : null}
-    </Button>
-  ) : null;
   return (
     <div
       className={
         presentation === "select" ? "flex w-40 flex-col items-end gap-2" : "flex items-center gap-2"
       }
     >
-      {presentation === "icon" ? installButton : null}
+      {presentation === "icon" ? <PwaInstallButton icon /> : null}
       {presentation === "select" ? (
         <PushNotificationSelect push={push} />
       ) : (
@@ -214,7 +192,6 @@ function PwaControlButtons({
           {enabled ? <BellIcon aria-hidden="true" /> : <BellOffIcon aria-hidden="true" />}
         </Button>
       )}
-      {presentation === "select" ? installButton : null}
     </div>
   );
 }
@@ -246,4 +223,28 @@ export function PushNotificationSelect({ push }: { push: ReturnType<typeof usePu
       ) : null}
     </div>
   );
+}
+
+export function PwaInstallButton({ icon = false }: { icon?: boolean }) {
+  const { t } = useTranslation();
+  const prompt = useContext(PwaContext);
+  const install = prompt?.event ?? null;
+  return install ? (
+    <Button
+      variant={icon ? "ghost" : "outline"}
+      size={icon ? "icon" : "sm"}
+      aria-label={t("pwa.install")}
+      title={t("pwa.install")}
+      onClick={() => {
+        void install
+          .prompt()
+          .then(() => install.userChoice)
+          .then(() => prompt?.clear())
+          .catch(() => toast.error(t("pwa.error")));
+      }}
+    >
+      <DownloadIcon aria-hidden="true" />
+      {icon ? null : t("pwa.install")}
+    </Button>
+  ) : null;
 }

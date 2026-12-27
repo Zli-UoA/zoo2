@@ -13,6 +13,7 @@ internal class GatewayPhone(
     private val media: ((String, Row) -> Unit) -> PhoneMedia,
     /** 通話開始時にエンジンへ渡す音声処理の設定（[CallAudioProcessing.toRow]）。 */
     private val audioProcessing: () -> Row = { obj() },
+    private val muted: () -> Boolean = { false },
     private val events: (String, Row) -> Unit,
 ) : PhoneMedia {
     private val lifetime = SupervisorJob(parent.coroutineContext[Job])
@@ -106,7 +107,7 @@ internal class GatewayPhone(
                 "signal" -> signal(attempt, payload)
                 "connected" -> { attempt.connected = true; active(attempt) }
                 "remote_audio_level" -> if (attempt.notified) events(event, payload)
-                "denoise_status", "audio_processing_failed" -> events(event, payload)
+                "denoise_status", "audio_processing_failed", "mute_state" -> events(event, payload)
                 "failed" -> events("failed", obj())
             }
         }
@@ -114,6 +115,7 @@ internal class GatewayPhone(
         try {
             engine.command("rtc.start", obj("session_id" to info.text("session_id"), "ice_servers" to info["ice_servers"], "relay" to (info["relay_only"]?.jsonPrimitive?.booleanOrNull != false),
                 "audio_processing" to audioProcessing(),
+                "muted" to muted(),
                 "room_state" to obj("participants" to JsonArray(listOf(obj("session_id" to info.text("peer_id")))), "offerer_session_id" to if (number.isNotEmpty()) info.text("session_id") else info.text("peer_id"))))
             if (current !== attempt || closed) return
             attempt.incoming?.let { engine.command("rtc.event", obj("event" to "signal", "data" to obj("from_session_id" to info.text("peer_id"), "signal" to it))) }
@@ -156,7 +158,7 @@ internal class GatewayPhone(
                 catch (timeout: TimeoutCancellationException) { if (!closed) events("failed", obj()); throw timeout }
             }
             "phone.dtmf" -> enqueue { post(obj("action" to "dtmf", "tone" to payload.text("tone"))) }.join()
-            "mute" -> current?.engine?.command("mute", payload)
+            "mute", "mute.status" -> checkNotNull(current?.engine).command(method, payload)
             "audio.processing" -> current?.engine?.command("audio.processing", payload)
             else -> error("Unknown phone operation")
         }

@@ -7,6 +7,7 @@ import { WorkspaceMembers } from "../components/layout/WorkspaceMembers";
 const meta = {
   title: "Flows/Workspace/ChangeRole",
   component: WorkspaceMembers,
+  args: { manageRoles: true },
   parameters: {
     a11y: { test: "error" },
     msw: {

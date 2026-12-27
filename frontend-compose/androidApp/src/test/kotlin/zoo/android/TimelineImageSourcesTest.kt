@@ -1,5 +1,6 @@
 package zoo.android
 
+import kotlinx.serialization.json.JsonArray
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -14,6 +15,20 @@ class TimelineImageSourcesTest {
     private val base = "https://zoo.example"
     private val imageId = "a".repeat(64)
     private val name: (TimelineMediaKind) -> String = { kind -> translatedTimelineMediaName(kind) { it } }
+
+    @Test
+    fun remotePostReactionUsesItsOwnRegisteredImage() {
+        val code = ":cat@other.example:"
+        val emoji = obj("name" to code, "url" to "https://cdn.example/cat.png", "image_id" to imageId)
+        val post = obj(
+            "id" to "https://peer.example/notes/abc", "visibility" to "public", "remote" to true,
+            "reactions" to JsonArray(listOf(obj("reaction" to code, "emoji" to emoji, "count" to 2))),
+        )
+        val mapper = TimelineEntryMapper(base, "me", { "" }, { "" }, mediaName = name)
+        val badge = mapper.entry(post, emptyMap()).reactions.single()
+        assertEquals(code, badge.label)
+        assertEquals("$base/api/activitypub/emoji-images/$imageId", badge.image)
+    }
 
     @Test fun retainsRemovalOfSelectedPostReactionsButDisablesUnsupportedReactions() {
         assertFalse(timelineReactionCanToggle(":star:", selected = false, canReact = false, post = true))

@@ -99,7 +99,8 @@ export function PublicProfile({ userId, before }: { userId: string; before?: str
             <section className="space-y-4 rounded-2xl border bg-card p-5 sm:p-8">
               <ActivityPubProfileDetails
                 headingLevel={1}
-                account={{ ...account, id: account.actor_id, remote: true }}
+                showHost
+                account={{ ...account, id: account.actor_id, remote: false }}
                 avatar={
                   <Avatar role="img" aria-label={name}>
                     {account.avatar_url?.startsWith("https://") ? (

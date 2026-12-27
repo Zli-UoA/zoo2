@@ -67,6 +67,8 @@ export const PersonalAndShared: Story = {
   play: playForImplementation(async ({ canvasElement, args }) => {
     const c = within(canvasElement);
     await expect(c.getByText("phone-550e8400-e29b-41d4-a716-446655440001")).toBeVisible();
+    await expect(c.getByText(/サークル共有 · ワークスペース（インスタンス）/)).toBeVisible();
+    await expect(c.getAllByRole("button", { name: "編集" })).toHaveLength(1);
     await userEvent.selectOptions(c.getByRole("combobox", { name: "発着信に使う回線" }), "circle");
     await userEvent.click(c.getByRole("button", { name: "接続して待ち受け" }));
     await expect(args.onConnect).toHaveBeenCalledWith("circle");
@@ -119,11 +121,12 @@ export const EditKeepsPassword: Story = {
 };
 
 export const RegisterSharedLine: Story = {
+  args: { sharedOnly: true },
   play: playForImplementation(async ({ canvasElement, args }) => {
     const c = within(canvasElement);
     await userEvent.click(c.getByRole("button", { name: "回線を登録" }));
     await userEvent.type(c.getByLabelText("回線名"), "サークルの新しい回線");
-    await userEvent.selectOptions(c.getByLabelText("所有区分"), "shared");
+    await expect(c.queryByRole("button", { name: "接続して待ち受け" })).not.toBeInTheDocument();
     await userEvent.type(c.getByLabelText("SIPドメイン"), "pbx.example");
     await userEvent.type(c.getByLabelText("SIPユーザー名"), "circle");
     await userEvent.type(c.getByLabelText("SIPパスワード"), "dummy-password");
@@ -153,10 +156,10 @@ export const DeleteConfirmation: Story = {
 };
 
 export const RemoveUnavailableMember: Story = {
-  args: { users: [{ id: "bob", name: "Bob" }] },
+  args: { sharedOnly: true, users: [{ id: "bob", name: "Bob" }] },
   play: playForImplementation(async ({ canvasElement, args }) => {
     const c = within(canvasElement);
-    await userEvent.click(c.getAllByRole("button", { name: "編集" })[1]);
+    await userEvent.click(c.getByRole("button", { name: "編集" }));
     await userEvent.click(c.getByRole("checkbox", { name: "利用できないメンバー · alice" }));
     await userEvent.click(c.getByRole("button", { name: "保存" }));
     await expect(args.onSave).toHaveBeenCalledWith(

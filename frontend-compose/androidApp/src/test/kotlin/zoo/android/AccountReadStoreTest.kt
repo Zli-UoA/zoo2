@@ -38,19 +38,34 @@ class AccountReadStoreTest {
 
     private fun restart() = AccountReadStore.Registry().open(activity, account)
 
-    @Test fun failedMigrationStillDisplaysTheLegacyValueAndRetriesOnRestart() {
+    @Test fun failedMigrationLeavesLegacyIntactAndRetriesOnRestart() {
         val legacy = AccountCache(root)
         val key = ThemeTopics.legacyKey(account)
         legacy.write(key, response)
         // 保存先のディレクトリを作れない状態にする。
-        val blocked = root.resolve("reads")
+        val blocked = DisplayDatabase.open(activity, account).file.parentFile!!
         blocked.writeText("blocked")
-        assertEquals(expected, restart().entry(ThemeTopics, Unit).value)
+        assertNull(restart().entry(ThemeTopics, Unit).value)
         assertEquals(response, legacy.read(key))
         assertTrue(blocked.delete())
         assertEquals(expected, restart().entry(ThemeTopics, Unit).value)
         assertNull(legacy.read(key))
         assertEquals(expected, restart().entry(ThemeTopics, Unit).value)
+    }
+
+    @Test fun versionedReadsTakePrecedenceAndSurviveExpirationWithoutLegacyFiles() {
+        val legacy = AccountCache(root)
+        val reads = AccountCache(root.resolve("reads"))
+        val slot = "12:theme-topics:/api/workspace/theme-topics"
+        reads.write(slot, "v1\n$response")
+        legacy.write(ThemeTopics.legacyKey(account), """{"topics":[]}""")
+        val folders = AccountFolders(activity, account)
+        assertEquals(expected, folders.registry.value)
+        folders.expire()
+        assertNull(folders.registry.value)
+        assertNull(reads.read(slot))
+        assertNull(legacy.read(ThemeTopics.legacyKey(account)))
+        assertEquals(expected, AccountFolders(activity, account).registry.value)
     }
 
     @Test fun savesOnlyDisplayFieldsAndDistinguishesEmptyFromMissing() = runTest {
@@ -60,7 +75,8 @@ class AccountReadStoreTest {
             val first = restart().entry(ThemeTopics, Unit)
             assertNull(first.value)
             first.refresh(api)
-            assertFalse(root.resolve("reads").listFiles()!!.single().readText().contains("ignored"))
+            val slot = "read:12:theme-topics:/api/workspace/theme-topics"
+            assertFalse(assertNotNull(DisplayDatabase.open(activity, account).transaction { read(slot) }).contains("ignored"))
             val restored = restart().entry(ThemeTopics, Unit)
             assertEquals(expected, restored.value)
             restored.refresh(api)
@@ -130,12 +146,13 @@ class AccountReadStoreTest {
             val v1 = resource(1)
             val store = restart()
             store.entry(v1, "a").refresh(api)
-            val damaged = root.resolve("reads").listFiles()!!.single()
+            val damaged = "read:4:test:/topics/a"
             store.entry(v1, "b").refresh(api)
-            damaged.writeText("invalid")
+            val database = DisplayDatabase.open(activity, account)
+            database.transaction { put(DisplayWindow.projection(damaged, "v1\n", "invalid")) }
             val next = restart()
             assertNull(next.entry(v1, "a").value)
-            assertFalse(damaged.exists())
+            assertNull(database.transaction { read(damaged) })
             assertEquals(expected, next.entry(v1, " b ").value)
             assertNull(restart().entry(resource(2), "b").value)
             assertNull(restart().entry(v1, "b").value)

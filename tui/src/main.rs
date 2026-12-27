@@ -25,6 +25,7 @@ const USAGE: &str = "\
   run      チャット画面を開く (省略時の既定)
   login    ブラウザでコードを承認してログインする
   logout   この端末の暗号の鍵と、保存したトークンを消す
+  profile ACTOR_URL  連合先のプロフィールを Zoo の Web 版で開く
   zap [APP_ID]  ZAP のカタログまたはモバイル起動案内をブラウザーで開く
   default-channels [--set [ID ...]]  新規アカウントの参加チャンネルを表示・設定 (管理者)
   help     このヘルプを表示する
@@ -39,6 +40,7 @@ async fn main() -> Result<()> {
         "login" => login().await,
         "logout" => logout().await,
         "zap" => open_zap(),
+        "profile" => open_profile(),
         "default-channels" => default_channels().await,
         "help" | "-h" | "--help" => {
             println!("{USAGE}");
@@ -51,12 +53,7 @@ async fn main() -> Result<()> {
     }
 }
 
-fn open_zap() -> Result<()> {
-    let mut args = std::env::args().skip(2);
-    let app = args.next();
-    if args.next().is_some() {
-        bail!("使い方: zoo2-tui zap [APP_ID]");
-    }
+fn web_base_url() -> Result<reqwest::Url> {
     let config = Config::load()?;
     let web_base_url = std::env::var("ZOO_WEB_BASE_URL").unwrap_or(config.api_base_url);
     let base = reqwest::Url::parse(&web_base_url).context("ZOO_WEB_BASE_URL が無効です")?;
@@ -67,6 +64,39 @@ fn open_zap() -> Result<()> {
     {
         bail!("ZOO_WEB_BASE_URL には認証情報を含まない HTTP または HTTPS URL を指定してください");
     }
+    Ok(base)
+}
+
+fn profile_url(base: &reqwest::Url, actor: &str) -> Result<reqwest::Url> {
+    let id = reqwest::Url::parse(actor)?;
+    if id.scheme() != "https" || !id.username().is_empty() || id.password().is_some() {
+        bail!("連合先の Actor ID は認証情報を含まない HTTPS URL で指定してください");
+    }
+    let mut url = base.join("/home/users")?;
+    url.path_segments_mut()
+        .map_err(|_| anyhow!("Web URL が無効です"))?
+        .push(actor);
+    Ok(url)
+}
+
+fn open_profile() -> Result<()> {
+    let args: Vec<_> = std::env::args().skip(2).collect();
+    let [actor] = args.as_slice() else {
+        bail!("使い方: zoo2-tui profile ACTOR_URL");
+    };
+    let url = profile_url(&web_base_url()?, actor)?;
+    println!("{url}");
+    open_browser(url.as_str());
+    Ok(())
+}
+
+fn open_zap() -> Result<()> {
+    let mut args = std::env::args().skip(2);
+    let app = args.next();
+    if args.next().is_some() {
+        bail!("使い方: zoo2-tui zap [APP_ID]");
+    }
+    let base = web_base_url()?;
     let mut url = base.join("/zap")?;
     if let Some(app) = app {
         let id = uuid::Uuid::parse_str(&app).context("ZAP の App ID は UUID で指定してください")?;
@@ -381,6 +411,17 @@ mod tests {
     use super::*;
 
     const API: &str = "https://api.example";
+
+    #[test]
+    fn remote_profile_stays_on_zoo_and_keeps_actor_as_one_segment() {
+        let base = reqwest::Url::parse(API).unwrap();
+        let url = profile_url(&base, "https://peer.example/users/alice?x=1").unwrap();
+        assert_eq!(
+            url.as_str(),
+            "https://api.example/home/users/https:%2F%2Fpeer.example%2Fusers%2Falice%3Fx=1"
+        );
+        assert!(profile_url(&base, "http://peer.example/users/alice").is_err());
+    }
 
     fn oidc(issuer: &str) -> OidcConfig {
         OidcConfig {

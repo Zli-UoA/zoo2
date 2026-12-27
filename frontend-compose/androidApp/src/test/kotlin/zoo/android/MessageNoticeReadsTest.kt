@@ -7,6 +7,7 @@ import androidx.compose.runtime.setValue
 import androidx.activity.compose.setContent
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.assertIsDisplayed
 import org.robolectric.Robolectric
 import org.junit.After
@@ -72,6 +73,35 @@ class MessageNoticeReadsTest {
         assertEquals(listOf("mention", "reaction", "reply"), viewed)
     }
 
+    @Test fun aTallParentDoesNotAcknowledgeTheOffscreenReply() {
+        val parent = TimelineItem("parent", "Alice", "Long post\n".repeat(60), "12:00")
+        var reply by mutableStateOf(TimelineItem("reply", "Bob", "Hi", "12:01", replyTo = ReplyParent(parent)))
+        val viewed = mutableListOf<String>()
+        val reads = MessageNoticeReads(mapOf("parent" to setOf("like", "boost"), "reply" to setOf("mention")),
+            { viewed.addAll(it) }, mapOf("like" to "like", "boost" to "repost"))
+        controller.get().setContent {
+            AndroidScreens(AndroidScreen.Home(listOf(reply), noticeReads = reads),
+                dark = false, foreground = true, dispatch = {}) { _, _ -> }
+        }
+        ui.onNodeWithTag("timeline-entry-parent").assertIsDisplayed()
+        ui.mainClock.autoAdvance = false
+        advance(800)
+        assertTrue(viewed.isEmpty())
+        ui.runOnIdle { reply = reply.copy(replyTo = ReplyParent(parent.copy(reactionCount = 1))) }
+        advance(800)
+        assertEquals(listOf("like"), viewed)
+        ui.runOnIdle { reply = reply.copy(replyTo = ReplyParent(parent.copy(reactionCount = 1, repostCount = 1))) }
+        advance(800)
+        assertEquals(listOf("like", "boost"), viewed)
+        ui.mainClock.autoAdvance = true
+        ui.onNodeWithTag("timeline-entry-reply").performScrollTo()
+        ui.mainClock.autoAdvance = false
+        advance(250)
+        assertEquals(listOf("like", "boost"), viewed)
+        advance(500)
+        assertEquals(listOf("like", "boost", "mention"), viewed)
+    }
+
     @Test fun postDetailReadsOnlyVisibleRowsAndWaitsForNewBoosts() {
         val root = TimelineItem("root", "Alice", "Hello", "12:00")
         val replies = (1..30).map { TimelineItem("child-$it", "Bob", "Reply $it", "12:01") }
@@ -99,7 +129,7 @@ class MessageNoticeReadsTest {
     @Test fun newPostButtonCoversOnlyTheFirstRow() {
         val posts = (1..12).map { TimelineItem("p$it", "Alice", "Post $it", "12:00") }
         val viewed = mutableListOf<String>()
-        val reads = MessageNoticeReads(mapOf("p1" to setOf("covered"), "p3" to setOf("visible"))) { viewed.addAll(it) }
+        val reads = MessageNoticeReads(mapOf("p1" to setOf("covered"), "p3" to setOf("visible")), { viewed.addAll(it) })
         controller.get().setContent {
             AndroidScreens(AndroidScreen.Home(posts, newNoteCount = 1, noticeReads = reads),
                 dark = true, foreground = true, dispatch = {}) { _, _ -> }

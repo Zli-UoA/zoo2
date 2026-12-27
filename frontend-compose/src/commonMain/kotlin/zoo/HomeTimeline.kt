@@ -250,6 +250,9 @@ class HomeTimeline(
         deferred = false
         generation++
         refreshJob?.cancel()
+        refreshJob = null
+        updating = false
+        refreshing = false
         olderJob?.cancel()
         posts = emptyList()
         checkedAt = 0L
@@ -426,6 +429,11 @@ class HomeTimeline(
         posts = emptyList()
         hasMore = false
         refresh()
+    }
+
+    fun updatePostDisplay(update: (Row) -> Row) {
+        posts = posts.map(update)
+        nextWindow = nextWindow?.let { it.copy(posts = it.posts.map(update)) }
     }
 
     fun remove(postId: String) {

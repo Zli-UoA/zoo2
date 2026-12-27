@@ -179,10 +179,12 @@ async fn socket_returns_only_public_key_and_refuses_private_destinations() -> an
             url: url.clone(),
         },
         Command::Image {
+            misskey_local: false,
             url: url.clone(),
             media: true,
         },
         Command::Image {
+            misskey_local: false,
             url: url.clone(),
             media: false,
         },

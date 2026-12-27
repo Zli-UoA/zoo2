@@ -73,6 +73,23 @@ class ChannelLinkCardTest {
     }
 
     @Test
+    fun embeddedParentAndQuoteOpenMessageLinksWithoutWatchingThem() {
+        val links = ChannelLinkProvider(provider.target, { error("Unexpected subscription to $it") }, provider.open)
+        val parent = entry("parent", url("reply"), emptyList()).copy(
+            quote = TimelineQuote("https://zoo.test/home/posts/q", "q", "はる", url("slack"), emptyList()))
+        val child = entry("child", "返信", emptyList()).copy(replyTo = ReplyParent(parent))
+        ui.setContent {
+            CompositionLocalProvider(LocalChannelLinks provides links) {
+                AndroidScreens(AndroidScreen.Home(listOf(child)), false, true, dispatch = {}) { _, _ -> }
+            }
+        }
+        for (id in listOf("reply", "slack")) {
+            ui.onNodeWithText(url(id), useUnmergedTree = true).performFirstLinkClick()
+            ui.runOnIdle { assertEquals(ChannelLinkTarget("dev", id) to null, opened.last()) }
+        }
+    }
+
+    @Test
     fun replyAreaFollowsTheLastVisibleCard() {
         val link = "https://example.org/article"
         show(listOf(

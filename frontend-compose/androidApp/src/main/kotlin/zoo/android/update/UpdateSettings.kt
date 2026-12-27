@@ -11,7 +11,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.unit.dp
 import io.ktor.client.*
 import io.ktor.client.engine.okhttp.*
@@ -26,12 +25,17 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.unit.sp
 import zoo.android.appText
 import zoo.android.ui.AndroidShell
-import zoo.android.ui.PageHeader
+import zoo.android.ui.AndroidWeights
+import zoo.android.ui.LabeledRow
+import zoo.android.ui.SettingsDesign
+import zoo.android.ui.SettingsFrame
+import zoo.android.ui.SettingsSwitch
 import zoo.android.ui.TextAction
 import zoo.android.ui.TextActionStyle
 import zoo.android.ui.TopPage
 import zoo.android.ui.UiIcon
 import zoo.android.ui.androidLabel
+import zoo.android.ui.settingsSegment
 
 @Composable
 internal fun UpdateSettings(context: Context, dark: Boolean, language: String, back: () -> Unit,
@@ -79,88 +83,90 @@ internal fun UpdateSettings(context: Context, dark: Boolean, language: String, b
         }
     }
     // 幅の広い画面では、ほかの設定の子画面と同じくレールを出し、設定を選択中にする。
-    AndroidShell(null, dark, navigate, language, section = TopPage.Settings) { colors ->
-        PageHeader(androidLabel("androidUpdate.title", "アプリの更新"), colors, onBack = back)
-        Column(
-            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Text(androidLabel("android.update.version", "バージョン ${BuildConfig.VERSION_NAME}", "version" to BuildConfig.VERSION_NAME), color = colors.secondary, fontSize = 13.sp)
-            Text(androidLabel("android.update.description", "自動更新は Wi-Fi などの従量制でない接続で確認します。インストールが終わると Zoo が開き直ります。"),
-                color = colors.foreground)
-            Text(when {
-                ready -> androidLabel("android.update.shizukuGranted", "Shizuku の使用を許可済み")
-                running -> androidLabel("android.update.shizukuPermissionNeeded", "Shizuku の使用許可が必要です")
-                else -> androidLabel("android.update.shizukuStopped", "Shizuku のサービスが停止しています")
-            },
-                color = colors.secondary)
-            if (BuildConfig.DEBUG) Text(androidLabel("android.update.debugBuild", "自動更新は署名付きの配布版で利用できます。"), color = colors.secondary)
-            if (!ready && !BuildConfig.DEBUG) {
-                TextAction(androidLabel("android.update.grantShizuku", "Shizuku の使用を許可"), colors, icon = UiIcon.Key, enabled = running && !granting) {
-                    error = ""
-                    try {
-                        check(Shizuku.pingBinder() && !Shizuku.isPreV11())
-                        granting = true
-                        Shizuku.requestPermission(314)
-                    } catch (_: Exception) {
-                        granting = false
-                        error = context.appText("android.update.startShizukuFirst")
+    AndroidShell(null, dark, navigate, language, section = TopPage.Settings, settingsSurface = true) { colors ->
+        SettingsFrame(androidLabel("androidUpdate.title", "アプリの更新"), colors, onBack = back) {
+            Column(
+                Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(androidLabel("settings.scopeDevice", "この端末"), color = colors.secondary)
+                Text(androidLabel("android.update.version", "バージョン ${BuildConfig.VERSION_NAME}", "version" to BuildConfig.VERSION_NAME), color = colors.secondary, fontSize = 13.sp)
+                Text(androidLabel("android.update.description", "自動更新は Wi-Fi などの従量制でない接続で確認します。インストールが終わると Zoo が開き直ります。"),
+                    color = colors.foreground)
+                Text(when {
+                    ready -> androidLabel("android.update.shizukuGranted", "Shizuku の使用を許可済み")
+                    running -> androidLabel("android.update.shizukuPermissionNeeded", "Shizuku の使用許可が必要です")
+                    else -> androidLabel("android.update.shizukuStopped", "Shizuku のサービスが停止しています")
+                },
+                    color = colors.secondary)
+                if (BuildConfig.DEBUG) Text(androidLabel("android.update.debugBuild", "自動更新は署名付きの配布版で利用できます。"), color = colors.secondary)
+                if (!ready && !BuildConfig.DEBUG) {
+                    TextAction(androidLabel("android.update.grantShizuku", "Shizuku の使用を許可"), colors, icon = UiIcon.Key, enabled = running && !granting) {
+                        error = ""
+                        try {
+                            check(Shizuku.pingBinder() && !Shizuku.isPreV11())
+                            granting = true
+                            Shizuku.requestPermission(314)
+                        } catch (_: Exception) {
+                            granting = false
+                            error = context.appText("android.update.startShizukuFirst")
+                        }
                     }
                 }
-            }
-            if (!ready) TextAction(androidLabel("android.update.shizukuGuide", "Shizuku の導入方法"), colors, icon = UiIcon.External, style = TextActionStyle.Neutral) {
-                try {
-                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://shizuku.rikka.app/ja/")))
-                } catch (_: android.content.ActivityNotFoundException) {
-                    error = context.appText("android.update.browserFailed")
-                }
-            }
-            val autoUpdate = androidLabel("android.update.autoUpdate", "自動更新")
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(autoUpdate, Modifier.weight(1f), color = colors.foreground)
-                Switch(
-                    checked = enabled,
-                    onCheckedChange = {
-                        UpdateScheduler.configure(context, it)
-                    },
-                    enabled = !BuildConfig.DEBUG && (ready || enabled),
-                    modifier = Modifier.semantics { contentDescription = autoUpdate },
-                )
-            }
-            TextAction(androidLabel("android.update.checkNow", "今すぐ更新を確認"), colors, icon = UiIcon.Refresh, enabled = ready && !BuildConfig.DEBUG) {
-                UpdateScheduler.checkNow(context)
-            }
-            TextAction(androidLabel("android.update.downloadLatest", "最新の APK をダウンロード"), colors, icon = UiIcon.External, style = TextActionStyle.Neutral, enabled = !fetching) {
-                error = ""
-                fetching = true
-                scope.launch {
+                if (!ready) TextAction(androidLabel("android.update.shizukuGuide", "Shizuku の導入方法"), colors, icon = UiIcon.External, style = TextActionStyle.Neutral) {
                     try {
-                        val release =
-                            withContext(Dispatchers.IO) {
-                                HttpClient(OkHttp) {
-                                    engine { config { followSslRedirects(false) } }
-                                    install(HttpTimeout) { requestTimeoutMillis = 30_000 }
-                                }.use { fetchUpdateRelease(it) }
-                            }
-                        context.startActivity(
-                            Intent(Intent.ACTION_VIEW, Uri.parse(release.url))
-                                .addCategory(Intent.CATEGORY_BROWSABLE)
-                        )
+                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://shizuku.rikka.app/ja/")))
                     } catch (_: android.content.ActivityNotFoundException) {
                         error = context.appText("android.update.browserFailed")
-                    } catch (e: kotlinx.coroutines.CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        error = context.updateFailureText(e).ifBlank { context.appText("android.update.feedFailed") }
-                    } finally {
-                        fetching = false
                     }
                 }
+                val autoUpdate = androidLabel("android.update.autoUpdate", "自動更新")
+                LabeledRow(autoUpdate, null, colors, Modifier.settingsSegment(colors).heightIn(min = SettingsDesign.rowHeight),
+                    titleWeight = AndroidWeights.label) {
+                    SettingsSwitch(
+                        checked = enabled,
+                        onCheckedChange = {
+                            UpdateScheduler.configure(context, it)
+                        },
+                        enabled = !BuildConfig.DEBUG && (ready || enabled),
+                        modifier = Modifier.semantics { contentDescription = autoUpdate },
+                    )
+                }
+                TextAction(androidLabel("android.update.checkNow", "今すぐ更新を確認"), colors, icon = UiIcon.Refresh, enabled = ready && !BuildConfig.DEBUG) {
+                    UpdateScheduler.checkNow(context)
+                }
+                TextAction(androidLabel("android.update.downloadLatest", "最新の APK をダウンロード"), colors, icon = UiIcon.External, style = TextActionStyle.Neutral, enabled = !fetching) {
+                    error = ""
+                    fetching = true
+                    scope.launch {
+                        try {
+                            val release =
+                                withContext(Dispatchers.IO) {
+                                    HttpClient(OkHttp) {
+                                        engine { config { followSslRedirects(false) } }
+                                        install(HttpTimeout) { requestTimeoutMillis = 30_000 }
+                                    }.use { fetchUpdateRelease(it) }
+                                }
+                            context.startActivity(
+                                Intent(Intent.ACTION_VIEW, Uri.parse(release.url))
+                                    .addCategory(Intent.CATEGORY_BROWSABLE)
+                            )
+                        } catch (_: android.content.ActivityNotFoundException) {
+                            error = context.appText("android.update.browserFailed")
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            error = context.updateFailureText(e).ifBlank { context.appText("android.update.feedFailed") }
+                        } finally {
+                            fetching = false
+                        }
+                    }
+                }
+                Text(androidLabel("android.update.manualInstall", "Shizuku を使わない場合は、APK をダウンロードして開き、手動でインストールしてください。"),
+                    color = colors.secondary, fontSize = 13.sp)
+                if (status.isNotBlank()) Text(status, color = colors.secondary, fontSize = 13.sp)
+                if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
             }
-            Text(androidLabel("android.update.manualInstall", "Shizuku を使わない場合は、APK をダウンロードして開き、手動でインストールしてください。"),
-                color = colors.secondary, fontSize = 13.sp)
-            if (status.isNotBlank()) Text(status, color = colors.secondary, fontSize = 13.sp)
-            if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
         }
     }
 }

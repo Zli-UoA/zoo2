@@ -45,6 +45,9 @@ internal class AndroidSessions(private val app: Application) {
     private val actionLock = Mutex()
     val canRestore get() = actionLock.isLocked || sessions.current != null || loginStore.hasSession
 
+    fun acceptsStartupCache(attempt: RestoreProgress): Boolean =
+        logoutJob == null && binding.identity() == attempt.identity
+
     suspend fun pushAction(intent: android.content.Intent) {
         receivePushAction(app, intent, loginStore, actionLock, existing = {
             check(logoutJob == null)
@@ -101,7 +104,7 @@ internal class AndroidSessions(private val app: Application) {
         if (startupChannels?.folders?.account != account) {
             val previous = startupChannels
             startupChannels = null
-            if (previous != null) withContext(NonCancellable + Dispatchers.IO) { previous.folders.logout() }
+            if (previous != null) withContext(NonCancellable + Dispatchers.IO) { previous.folders.expire() }
             startupChannels = account?.let { withContext(Dispatchers.IO) { StartupChannels(app, it) } }
         }
         return startupChannels
@@ -160,10 +163,11 @@ internal class AndroidSessions(private val app: Application) {
             if (running == null || running.auth !== auth || logoutJob != null) return@launch
             startupChannels = null
             running.notifications.close()
+            running.platform.folders.stopWrites()
             running.push.forget(expired = true)
             logoutJob = scope.launch(start = CoroutineStart.LAZY) {
                 try {
-                    withContext(Dispatchers.IO) { running.platform.folders.logout() }
+                    withContext(Dispatchers.IO) { running.platform.folders.expire() }
                 } finally {
                     logoutJob = null
                 }
@@ -258,7 +262,8 @@ internal class AndroidSessions(private val app: Application) {
                 assetsBaseUrl = connection.base,
             )
             val session = Session(initial.repository(config, platform, http, lifetime), lifetime, platform.env,
-                restoredImages)
+                restoredImages, initialReadPositions = initial.saved.readPositions,
+                initialJoinedThreads = initial.saved.joinedThreads)
             session.setNavigationCacheLimit(platform.navigationCacheLimit)
             lifetime.launch {
                 if (!platform.enforceAttachmentCacheSize()) session.toast = session.t("offline.deleteFailed")

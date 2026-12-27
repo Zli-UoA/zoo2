@@ -85,7 +85,7 @@ final class WorkspaceStore {
         pendingCapture = nil
         switch screen {
         case "01-channels", "17-channels-theme-topics": selectedTab = .channels
-        case "18-home": selectedTab = .home
+        case "18-home", "21-remote-profile": selectedTab = .home
         case "19-home-hidden": selectedTab = .channels
         case "20-home-setting":
             selectedTab = .profile

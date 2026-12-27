@@ -44,7 +44,7 @@ struct ReactionGlyph: View {
             if let username {
                 AccountStamp(account: workspace.emojiAccount(named: username), username: username, size: size)
             } else if let imageURL {
-                CachedRemoteImage(url: imageURL, policy: .stored) { image in
+                CachedRemoteImage(url: imageURL, policy: remoteImageID == nil ? .stored : .reactionEmoji) { image in
                     if let image {
                         image.resizable().scaledToFit().frame(width: size, height: size)
                     } else { fallback }

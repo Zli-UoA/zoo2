@@ -5,6 +5,10 @@ import Foundation
 extension PreviewChatClient {
     static let homeRemoteActor = "https://example.invalid/users/hana"
 
+    func remoteAccount(actor: String) async throws -> RemoteAccount {
+        RemoteAccount(id: actor, user_name: "hana", display_name: "はな", summary: "友達の @alice と一緒に活動しています。", emojis: [])
+    }
+
     func homeTimeline(_ timeline: HomeTimelineKind, before: String?) async throws -> [HomePost] {
         guard before == nil else { return [] }
         return Self.homePosts(timeline, userID: currentUser.id)
