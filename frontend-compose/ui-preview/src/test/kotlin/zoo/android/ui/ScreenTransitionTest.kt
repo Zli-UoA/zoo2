@@ -828,7 +828,7 @@ class ScreenTransitionTest {
         val dispatch = SemanticsActions.OnClick
         ui.mainClock.autoAdvance = false
         try {
-            for (visible in listOf(true, false)) {
+            val (collapsedWidth, expandedWidth) = listOf(true, false).map { visible ->
                 toggle.performSemanticsAction(dispatch)
                 val frames = (1..30).map {
                     ui.mainClock.advanceTimeByFrame()
@@ -838,15 +838,20 @@ class ScreenTransitionTest {
                 ui.runOnIdle { assertEquals(if (visible) 1 else 0, retainedLists) }
                 assertTrue("一覧の表示がアニメーション中に繰り返し変わらない: $frames",
                     frames.zipWithNext().count { (a, b) -> a != b } <= 1)
+                ui.mainClock.advanceTimeBy(500)
+                railWidth()
             }
+            assertTrue("折りたたみ幅は展開幅より小さい", collapsedWidth < expandedWidth)
             ui.runOnIdle { durationScale = 0f }
             toggle.performSemanticsAction(dispatch)
-            ui.mainClock.advanceTimeByFrame()
-            ui.mainClock.advanceTimeByFrame()
-            ui.mainClock.advanceTimeByFrame()
-            val firstLayoutWidth = railWidth()
+            // フレームごとにセマンティクスを読み、標準レールの再レイアウトを反映する。
+            val widths = List(6) {
+                ui.mainClock.advanceTimeByFrame()
+                railWidth()
+            }
+            assertEquals("動きを無効にすると折りたたみ幅になる: $widths", collapsedWidth, widths.last())
             ui.mainClock.advanceTimeBy(500)
-            assertEquals("動きを無効にするとレールが途中幅に留まらない", railWidth(), firstLayoutWidth)
+            assertEquals("静止後も折りたたみ幅を保つ", collapsedWidth, railWidth())
             list.assertIsDisplayed()
         } finally {
             ui.mainClock.autoAdvance = true
