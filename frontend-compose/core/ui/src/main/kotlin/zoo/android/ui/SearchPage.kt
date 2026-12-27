@@ -4,16 +4,16 @@ import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.relocation.BringIntoViewRequester
-import androidx.compose.foundation.relocation.bringIntoViewRequester
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -23,7 +23,6 @@ import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalFocusManager
@@ -32,6 +31,7 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -312,13 +312,12 @@ private fun SearchScopeChip(
     val shape = if (selected) CircleShape else SearchDesign.scopeShape
     val bringIntoView = remember { BringIntoViewRequester() }
     LaunchedEffect(selected, scopeReveal) { if (selected) bringIntoView.bringIntoView() }
-    Box(
-        Modifier.bringIntoViewRequester(bringIntoView).heightIn(min = AndroidControlSize.target).widthIn(min = AndroidControlSize.target)
-            .clip(shape).selectable(selected, role = Role.Tab, onClick = click).testTag("search-scope-$tag"),
-        contentAlignment = Alignment.Center,
+    Surface(
+        selected = selected, onClick = click,
+        modifier = Modifier.bringIntoViewRequester(bringIntoView).testTag("search-scope-$tag").semantics { role = Role.Tab },
+        shape = shape, color = if (selected) colors.headerLight else colors.inputSurface, contentColor = colors.foreground,
     ) {
         Box(Modifier.heightIn(min = SearchDesign.scopeHeight)
-            .background(if (selected) colors.headerLight else colors.inputSurface, shape)
             .padding(horizontal = SearchDesign.scopeInset, vertical = SearchDesign.gap),
             contentAlignment = Alignment.Center) {
             Text(label, color = colors.foreground, fontSize = SearchDesign.scopeText,

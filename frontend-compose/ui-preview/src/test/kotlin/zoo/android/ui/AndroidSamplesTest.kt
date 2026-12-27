@@ -15,6 +15,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.luminance
@@ -931,7 +932,7 @@ class AndroidSamplesTest {
                     check(marked("…次の会議") == listOf("会議", "資料")) { marked("…次の会議").toString() }
                     check(marked("会議資料_2026") == listOf("会議", "資料")) { marked("会議資料_2026").toString() }
                     ui.onNodeWithTag("search-scope-all").assertTextEquals("すべて").assertIsSelected()
-                        .assertHeightIsEqualTo(48.dp)
+                        .assertTouchHeightIsEqualTo(48.dp)
                     ui.onNodeWithText("運営 · スレッドの返信", useUnmergedTree = true).assertIsDisplayed()
                     ui.onNodeWithText("1.2 MB", useUnmergedTree = true).assertIsDisplayed()
                     ui.onNodeWithTag("global-search-results").performScrollToNode(hasText("さらに古い結果を検索"))
@@ -1114,7 +1115,7 @@ class AndroidSamplesTest {
         ui.runOnIdle { screen = searchResults }
         ui.onNodeWithTag("global-search-field").performTextReplacement("会議")
         ui.onNodeWithTag("search-scope-all").assertIsSelected()
-        ui.onNodeWithTag("search-scope-messages").assertIsNotSelected().assertHeightIsAtLeast(48.dp).performClick()
+        ui.onNodeWithTag("search-scope-messages").assertIsNotSelected().assertTouchHeightIsEqualTo(48.dp).performClick()
         ui.onNodeWithText("みずき", useUnmergedTree = true).performClick()
         ui.onNodeWithTag("global-search-results").performScrollToNode(hasText("さらに古い結果を検索"))
         ui.onNodeWithText("さらに古い結果を検索").performClick()
@@ -1184,7 +1185,9 @@ class AndroidSamplesTest {
     fun searchFiltersPickSendersInASheet() {
         val actions = mutableListOf<AndroidUiAction>()
         val setDark = showSearchFilters(actions)
-        ui.onNodeWithTag("search-filter-from").assertHeightIsAtLeast(48.dp).assertIsNotSelected().performClick()
+        val sender = ui.onNodeWithTag("search-filter-from").assertTouchHeightIsEqualTo(48.dp).assertIsNotSelected()
+        val target = sender.fetchSemanticsNode().touchBoundsInRoot
+        ui.onRoot().performTouchInput { click(target.topCenter + Offset(0f, 1f)) }
         // The user comes first, marked as themselves.
         ui.onNodeWithText("はる（自分）").assertIsDisplayed()
         ui.onNodeWithText("ゆい").performClick()

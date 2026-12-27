@@ -214,6 +214,10 @@ internal object SearchDesign {
     val scopeInset = 8.dp
     val scopeGap = 4.dp
     val scopeText = 13.sp
+    val filterHeight = 36.dp
+    val filterLabelMaxWidth = 200.dp
+    val filterInset = 12.dp
+    val filterGap = 6.dp
     val rowVerticalInset = 8.dp
     val tileSize = 40.dp
     val tileShape = RoundedCornerShape(14.dp)
