@@ -1334,137 +1334,113 @@ class SyncedTable(
                     snapshots.trySend(CachedFeed(rows.toList()))
                 }
             }
-            acceptNow = { acceptSnapshot(materialized.currentRows) }
+            // 同じ一括応答の行とページ境界を受理する際に、Main で全行をリストに戻さない。
+            var preparedRows: Pair<Map<String, Row>, List<Row>>? = null
+            fun receivedRows(): List<Row> {
+                val current = materialized.currentValue
+                return preparedRows?.takeIf { it.first === current }?.second ?: current.values.toList()
+            }
+            acceptNow = { acceptSnapshot(receivedRows()) }
             fun control(message: JsonElement): String? =
                 message.jsonObject["headers"]?.jsonObject?.get("control")?.jsonPrimitive?.content
             // Shape is subscribed first, so this observes its consistent materialized snapshot.
             val unsubscribeTx =
                 source.subscribe(
-                    { batch -> withContext(ownerContext) {
-                        if (!tableScope.isActive) return@withContext
+                    { batch ->
                         val upToDate = batch.any { control(it) == "up-to-date" }
-                        val changed =
-                            batch.any { it.jsonObject["headers"]?.jsonObject?.containsKey("operation") == true }
-                        if (batch.any { control(it) == "must-refetch" }) {
-                            readers.value.forEach { it.clear() }
-                            pendingTxids.clear()
-                            refetchEpoch++
-                            refetchPending = true
+                        val changed = batch.any { it.jsonObject["headers"]?.jsonObject?.containsKey("operation") == true }
+                        val refetch = batch.any { control(it) == "must-refetch" }
+                        val subset = batch.any { control(it) == "subset-end" }
+                        val txids = batch.flatMap { message ->
+                            (message.jsonObject["headers"]?.jsonObject?.get("txids") as? JsonArray)
+                                ?.map { it.jsonPrimitive.content }.orEmpty()
+                        }
+                        val changes = if (onDemand && changed) {
+                            MessageChanges(materialized.currentValue, serverRows.value, batch, persist, subset)
+                        } else null
+                        val histories = if (changes == null) emptyMap() else readers.value.associateWith { reader ->
+                            val before = reader.history.value
+                            before to before?.applyChanges(batch)
+                        }
+                        withContext(ownerContext) {
+                            if (!tableScope.isActive) return@withContext
+                            if (refetch) {
+                                readers.value.forEach { it.clear() }
+                                pendingTxids.clear()
+                                refetchEpoch++
+                                refetchPending = true
+                                if (onDemand) {
+                                    // 表示中の行は、取り直した範囲で置き換わるまで残す。
+                                    accepting.value = false
+                                    refetching.value = true
+                                    // 先に世代を進めてから、進行中の取り直しを止める。止めたジョブの結果は、範囲にも
+                                    // `refetching` にも触れない。まだ取っていない範囲は、次の取り直しへ引き継ぐ。
+                                    refetchJob?.cancel()
+                                    refetchJob = null
+                                    liveRepliesAfterEmpty.value = emptyMap()
+                                    refetchTargets = (refetchTargets + requested.value).distinctBy { it.scope to it.aroundId }
+                                    requested.value = emptyList()
+                                    pages.value = emptyMap()
+                                    generation.value = refetchEpoch
+                                    publishMessages()
+                                    if (serverRows.value.isEmpty()) loading.value = true
+                                } else {
+                                    serverRows.value = emptyList()
+                                    loading.value = true
+                                    // 取り直しが追いつくまで、直前の行を「今の接続で追いついたもの」として使わせない（再接続と同じ）。
+                                    connectionSnapshot.value = null
+                                }
+                            }
+                            pendingTxids.addAll(txids)
                             if (onDemand) {
-                                // 表示中の行は、取り直した範囲で置き換わるまで残す。
-                                accepting.value = false
-                                refetching.value = true
-                                // 先に世代を進めてから、進行中の取り直しを止める。止めたジョブの結果は、範囲にも
-                                // `refetching` にも触れない。まだ取っていない範囲は、次の取り直しへ引き継ぐ。
-                                refetchJob?.cancel()
-                                refetchJob = null
-                                liveRepliesAfterEmpty.value = emptyMap()
-                                refetchTargets = (refetchTargets + requested.value).distinctBy { it.scope to it.aroundId }
-                                requested.value = emptyList()
-                                pages.value = emptyMap()
-                                generation.value = refetchEpoch
-                                publishMessages()
-                                if (serverRows.value.isEmpty()) loading.value = true
-                            } else {
-                                serverRows.value = emptyList()
-                                loading.value = true
-                                // 取り直しが追いつくまで、直前の行を「今の接続で追いついたもの」として使わせない（再接続と同じ）。
-                                connectionSnapshot.value = null
+                                if (changes != null) {
+                                    changes.encrypted?.let(::observeMessage)
+                                    preparedRows = changes.current to changes.rows
+                                    if (liveRepliesAfterEmpty.value.isNotEmpty()) {
+                                        for (reply in changes.insertedReplies) {
+                                            liveRepliesAfterEmpty.update { tracked ->
+                                                val emptyPage = tracked[reply.parent] ?: return@update tracked
+                                                if (emptyPage.snapshot?.let { historyChangeInSnapshot(reply.change, it) } == true) return@update tracked
+                                                val inserts = (emptyPage.inserts + (reply.id to reply.change)).toList()
+                                                    .takeLast(MESSAGE_PAGE_SIZE * 2).toMap()
+                                                tracked + (reply.parent to emptyPage.copy(inserts = inserts))
+                                            }
+                                        }
+                                    }
+                                    val loadedReplies = pages.value.filterValues { it.loaded }.keys.filterIsInstance<PageScope.Replies>()
+                                    // A deletion of a row outside the materialized range can still affect a saved window.
+                                    val dirty = loadedReplies.filter { it.rootId in changes.changedRoots || changes.unresolvedDeletion }
+                                        .mapTo(mutableSetOf()) { it.rootId }
+                                    replyRevisions.update { revisions ->
+                                        revisions + dirty.associateWith { (revisions[it] ?: 0) + 1 }
+                                    }
+                                    if (changes.deletes.isNotEmpty()) pendingDeletes.update { it + changes.deletes }
+                                    // subset の行は loadPage で範囲と一緒に、単一行は fetchAround で反映する。
+                                    if (accepting.value && !subset) acceptSnapshot(changes.rows)
+                                    saveRepliesCache(dirty)
+                                    readers.value.forEach { reader ->
+                                        val prepared = histories[reader]
+                                        var before = reader.history.value ?: return@forEach
+                                        var after = if (prepared != null && prepared.first === before) prepared.second else null
+                                        // 別のウィンドウが履歴を追加した場合は現在の範囲でやり直す。
+                                        while (after == null || reader.history.value !== before) {
+                                            before = reader.history.value ?: return@forEach
+                                            after = withContext(messageContext) { before.applyChanges(batch) }
+                                        }
+                                        if (reader !in readers.value) return@forEach
+                                        reader.history.value = after
+                                        val parent = (after.scope as? PageScope.Replies)?.rootId
+                                        if (after !== before || parent in changes.changedRoots) persistHistory(reader, after)
+                                    }
+                                }
+                                if (accepting.value && upToDate && !changed) acceptSnapshot(receivedRows())
+                                if (upToDate || (accepting.value && changed)) acceptTxids()
+                            } else if (materialized.isUpToDate) {
+                                acceptSnapshot(materialized.currentRows)
+                                acceptTxids()
                             }
                         }
-                        val txids =
-                            batch.flatMap { message ->
-                                (message.jsonObject["headers"]?.jsonObject?.get("txids")
-                                        as? JsonArray)
-                                    ?.map { it.jsonPrimitive.content }
-                                    .orEmpty()
-                            }
-                        pendingTxids.addAll(txids)
-                        if (onDemand) {
-                            if (changed && !observedCiphertext && onCiphertext != null) batch.forEach {
-                                (it.jsonObject["value"] as? JsonObject)?.let(::observeMessage)
-                            }
-                            if (changed) {
-                                // Subset snapshots also publish inserts. Only stream inserts extend an empty first page.
-                                if (liveRepliesAfterEmpty.value.isNotEmpty() && batch.none { control(it) == "subset-end" }) {
-                                    for (entry in batch) {
-                                        val message = entry.jsonObject
-                                        if (message["headers"]?.jsonObject?.text("operation") != "insert") continue
-                                        val row = message["value"] as? JsonObject ?: continue
-                                        val parent = row.text("parent_id")
-                                        val id = row.text("id")
-                                        if (parent.isEmpty() || id.isEmpty()) continue
-                                        liveRepliesAfterEmpty.update { tracked ->
-                                            val emptyPage = tracked[parent] ?: return@update tracked
-                                            if (emptyPage.snapshot?.let { historyChangeInSnapshot(entry, it) } == true) return@update tracked
-                                            val inserts = (emptyPage.inserts + (id to entry)).toList()
-                                                .takeLast(MESSAGE_PAGE_SIZE * 2).toMap()
-                                            tracked + (parent to emptyPage.copy(inserts = inserts))
-                                        }
-                                    }
-                                }
-                                val deletes = if (persist) {
-                                    batch.mapNotNull { entry ->
-                                        val change = entry.jsonObject
-                                        val value = change["value"] as? JsonObject
-                                        val operation = change["headers"]?.jsonObject?.text("operation")
-                                        when {
-                                            operation == "delete" -> value?.text("id")?.takeIf(String::isNotBlank)
-                                                ?: change.text("key").substringAfterLast('/').trim('"').takeIf(String::isNotBlank)
-                                            value?.present("deleted_at") == true -> value.text("id").takeIf(String::isNotBlank)
-                                            else -> null
-                                        }
-                                    }
-                                } else emptyList()
-                                val unresolved = mutableSetOf<String>()
-                                val changedRoots = batch.mapNotNullTo(mutableSetOf()) { entry ->
-                                    val change = entry.jsonObject
-                                    val row = change["value"] as? JsonObject
-                                    if (row?.containsKey("parent_id") == true) {
-                                        row.text("parent_id").ifEmpty { row.text("id") }.takeIf(String::isNotEmpty)
-                                    } else {
-                                        val id = row?.text("id").orEmpty().ifEmpty {
-                                            change.text("key").substringAfterLast('/').trim('"')
-                                        }
-                                        if (id.isNotEmpty()) unresolved += id
-                                        null
-                                    }
-                                }
-                                val materializedRows = materialized.currentRows
-                                for (source in listOf(materializedRows, serverRows.value)) {
-                                    if (unresolved.isEmpty()) break
-                                    for (row in source) {
-                                        val id = row.text("id")
-                                        if (unresolved.remove(id)) changedRoots += row.text("parent_id").ifEmpty { id }
-                                    }
-                                }
-                                val loadedReplies = pages.value.filterValues { it.loaded }.keys.filterIsInstance<PageScope.Replies>()
-                                // A deletion of a row outside the materialized range can still affect a saved window.
-                                val dirty = loadedReplies.filter { it.rootId in changedRoots || unresolved.any { id -> id in deletes } }
-                                    .mapTo(mutableSetOf()) { it.rootId }
-                                replyRevisions.update { revisions ->
-                                    revisions + dirty.associateWith { (revisions[it] ?: 0) + 1 }
-                                }
-                                if (deletes.isNotEmpty()) pendingDeletes.update { it + deletes }
-                                // subset の行は loadPage で範囲と一緒に、単一行は fetchAround で反映する。
-                                if (accepting.value && batch.none { control(it) == "subset-end" }) acceptSnapshot(materializedRows)
-                                saveRepliesCache(dirty)
-                                readers.value.forEach { reader ->
-                                    val before = reader.history.value
-                                    reader.history.update { it?.applyChanges(batch) }
-                                    reader.history.value?.let { window ->
-                                        val parent = (window.scope as? PageScope.Replies)?.rootId
-                                        if (window !== before || parent in changedRoots) persistHistory(reader, window)
-                                    }
-                                }
-                            }
-                            if (accepting.value && upToDate && !changed) acceptSnapshot(materialized.currentRows)
-                            if (upToDate || (accepting.value && changed)) acceptTxids()
-                        } else if (materialized.isUpToDate) {
-                            acceptSnapshot(materialized.currentRows)
-                            acceptTxids()
-                        }
-                    } },
+                    },
                     {
                         reportShapeError(it)
                         loading.value = false
