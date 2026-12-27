@@ -1,8 +1,8 @@
-# Android の画面設計案と移行順
+# Android 全体のデザインと画面設計の見直し
 
-最初に、検索の「条件をリセット」だけを標準の `AssistChip` で試す。会話では本文の大きさと押せる範囲を保ち、投稿間の余白を調整する。アプリ全体の寸法やテーマを一度に変えない。
+Android 全体のデザインと設計規則を見直す。Material 3 Expressive をはじめとする標準部品を活用し、画面を開いたときに操作や本文がばらばらに現れたり、読み込みのたびに読んでいた位置がずれたりする問題を改善する。
 
-この文書は [`90d0befac`](https://github.com/Zli-UoA/zoo2/commit/90d0befac6d2863017e6e636732e48e9ff703311) を基準にした提案。採用までは [Android のデザイン規則](android-design.md) を使う。進行中の画面変更は下表の担当範囲で進める。
+[Android のデザイン規則](android-design.md)に共通の判断基準を置き、この文書には画面ごとの検討内容と実装順を記す。比較元は [`90d0befac`](https://github.com/Zli-UoA/zoo2/commit/90d0befac6d2863017e6e636732e48e9ff703311)。デザインの変更は [Draft #1269](https://github.com/Zli-UoA/zoo2/pull/1269) にまとめる。
 
 ## 並行する変更と取り込み順
 
@@ -10,15 +10,18 @@
 
 | 対象 | デザイン側で扱う範囲 | 処理を担当する側に残す範囲 |
 | --- | --- | --- |
-| 検索 | リセットの見た目と押せる範囲。次に「自分が参加中」「ボットを除く」の選択表示 | 条件の適用、要求の集約、検索履歴と結果位置は現行のまま |
-| 設定 | 変更が及ぶ範囲の見出し、保存中・失敗・再試行の表示 | 端末内の読み書き、アカウントとワークスペースごとの取得・更新、権限の確認 |
+| ホーム・ナビ | タイムラインの右にユーザー検索と利用できる場合の ZAP を置く。タブとレールで選択と読み上げを確認する | フィードの切り替え、タブごとの履歴と復元 |
+| 検索 | 先頭の検索欄、条件の選択とリセットの表示 | 検索の実行、要求の集約、検索履歴と結果位置 |
+| 設定・チャンネル設定 | 変更が及ぶ範囲、選択行、権限別の操作、保存中・失敗・再試行の表示 | 保存先の選択、取得・更新、権限の確認 |
+| 通話 | 応答・拒否・ミュート・終話の押し分け、音声設定の表示 | 接続状態と端末の制御 |
+| 共通部品・遷移 | 色、書体、寸法、テーマと各部品の適用先、画面全体の動き | 履歴 ID、データの取得と同期 |
 | チャンネル（Item 288） | 会話ヘッダーと履歴面、メニューの開閉、背面の読み上げと既読通知の抑止、入力欄、標準ボタン | コールドスタート、キャッシュ、同期、初期位置と復帰、未読判定・既読更新、計測 |
 | ActivityPub（Item 282、[#1268](https://github.com/Zli-UoA/zoo2/pull/1268)） | フィード切り替え、投稿作成のヘッダーと下部操作列、紐づけシート、引用元と返信先の表示 | 取得、閲覧・投稿権限、履歴と復元、下書き、公開範囲・送信先の既定値、送信処理 |
 
-1. **先行する変更**　この文書だけを先に確認する。検索は独立して試せる。チャンネルと ActivityPub の処理や計測は並行して進める。
-2. **共通ファイル**　処理の PR を先に反映し、後の表示差分を更新後の main に積み直す。同じ要件を先に満たした側を残し、[#1268](https://github.com/Zli-UoA/zoo2/pull/1268) の変更を重ねて取り込まない。
-3. **後続の見た目**　チャンネルはヘッダーとメニュー、次に入力欄を確認する。ActivityPub はフィードと投稿作成の表示を動作部分から分けて反映し、次に資料と撮影例を合わせる。両方に必要な部品だけを共通化する。
-4. **資料の統合**　両画面の変更が確定したら [設計規則](android-design.md)、[実装手順](../.agents/skills/android-design/SKILL.md)、[デザイン見本](android-design-samples.md) と [再構築時の見本](android-rebuild-samples.md) に採用した項目を反映する。重複した説明を本書から外し、移行後に本書を削除する。
+1. **反映済み**　検索の「条件をリセット」を `AssistChip` に変更した。ホーム、チャンネル一覧、検索では独立した題名行を省き、切り替えや入力の近くに操作をまとめた。
+2. **並行して進める変更**　標準部品と既存の共通部品を照合し、設定、チャンネル設定、通話、ナビなどの変更を操作ごとに実装する。寸法やテーマの変更は影響する画面を同じ条件で撮影して比べる。
+3. **処理と表示の結合**　会話・スレッドと ActivityPub の表示は、処理と同じ箇所を触る場合に限り、処理側の変更を先に確定してから結び付ける。[#1268](https://github.com/Zli-UoA/zoo2/pull/1268) の試作やチャンネルの処理を二度取り込まない。
+4. **確認**　各変更の前後を Draft に載せ、表示と操作の検証がそろった段階でレビューする。
 
 [#1268](https://github.com/Zli-UoA/zoo2/pull/1268) の [`7f0e9842d`](https://github.com/Zli-UoA/zoo2/commit/7f0e9842df4e3e71ad48f5aceaf8c31bb963d14f) と分離前のチャンネル試作がともに変更したのは、上記の設計規則とデザイン見本に加え、`AndroidDesign.kt`、`AndroidScreens.kt`、`ConversationInput.kt`、`TimelineMedia.kt`、`ConnectedScreens.kt`。ファイルを丸ごと移さず、次の境界で照合する。
 
@@ -27,7 +30,7 @@
 
 ## 画面を設計する順序
 
-現行の「UIを先に組む」では固定データで見た目を確かめた後に既存処理を調べる。形から部品を決めると、同じチップでも「選択を切り替える」と「選択画面を開く」の違いを見落としやすい。画面を閉じるまでに表示されなかった内容も保存できるよう、取得と保存の担当を先に決める。
+同じ形のチップでも、押すと選択が変わるものと、選択画面を開くものがある。部品を決める前に押した結果を確認する。画面を閉じるまでに表示されなかった内容も保存できるように、取得と保存の担当を決める。
 
 1. 開き方と戻り先、押したときの動作、読み上げ、必要な権限、初めに見せる行、保持する入力を決める。既存の共通部品、状態の管理先、取得・保存の経路を調べる。
 2. 固定データから描画する手順を残す。通常、未取得、空、更新中、失敗、権限失効、入力中から該当する状態を選ぶ。押せない状態も示す。
@@ -48,23 +51,23 @@ Android アプリ、共通 UI、撮影テストで指定した JetBrains Materia
 
 ## 画面ごとの基準と例外
 
-### 検索で先に試す操作
+### 検索の操作と部品
 
-現行の [SearchFilters.kt](https://github.com/Zli-UoA/zoo2/blob/90d0befac6d2863017e6e636732e48e9ff703311/frontend-compose/core/ui/src/main/kotlin/zoo/android/ui/SearchFilters.kt#L81-L109) では、見た目が同じチップでも動作は 3 種類ある。[標準チップ](https://developer.android.com/develop/ui/compose/components/chip)への移行は操作ごとに判断する。
+比較元の [SearchFilters.kt](https://github.com/Zli-UoA/zoo2/blob/90d0befac6d2863017e6e636732e48e9ff703311/frontend-compose/core/ui/src/main/kotlin/zoo/android/ui/SearchFilters.kt#L81-L109) では、見た目が同じチップでも動作は 3 種類ある。[標準チップ](https://developer.android.com/develop/ui/compose/components/chip)への移行は操作ごとに判断する。
 
-| 操作 | 現行 | 次の差分で確かめること |
+| 操作 | 比較元の動作 | 変更内容と判断材料 |
 | --- | --- | --- |
-| 条件をリセット | 条件があるときだけ現れるボタン | `AssistChip` を試す。ラベルと閉じる記号、ボタンとしての読み上げ、操作領域を保ち、1 回押して `ResetSearchFilters` が 1 回だけ届くことを確認する。 |
+| 条件をリセット | 条件があるときだけ現れるボタン | `AssistChip` に変更した。ボタンの役割、ラベルと「×」、1 回押したときの解除と再検索を確認した。 |
 | 自分が参加中・ボットを除く | 押すと即座に切り替わる `Role.Switch` | 1.4.0 の `FilterChip` は `Role.Checkbox`。オン・オフと即時反映に加え、読み上げの違いを確認する。スイッチの役割を維持する場合は現行の `FilterToggle` を残す。 |
 | 送信者・チャンネル・期間 | 選択状態を伝え、押すとシートを開くボタン | 現行の [同名の独自 FilterChip](https://github.com/Zli-UoA/zoo2/blob/90d0befac6d2863017e6e636732e48e9ff703311/frontend-compose/core/ui/src/main/kotlin/zoo/android/ui/SearchFilters.kt#L172-L187) を残す。開くだけでは適用せず、閉じると起点へフォーカスを戻す。 |
 
-最初はリセットだけを変える。共通の検索欄、対象タブ、IME の変換範囲、[入力が止まってから 350ms 待つ処理](https://github.com/Zli-UoA/zoo2/blob/90d0befac6d2863017e6e636732e48e9ff703311/frontend-compose/androidApp/src/main/kotlin/zoo/android/ConnectedScreens.kt#L939-L951)、条件を変えたときの履歴の置換を保つ。開く・適用・リセットごとの要求数を変更前と比べる。色の変化や再描画で検索を発行しない。
+共通の検索欄、対象タブ、IME の変換範囲、[入力が止まってから 350ms 待つ処理](https://github.com/Zli-UoA/zoo2/blob/90d0befac6d2863017e6e636732e48e9ff703311/frontend-compose/androidApp/src/main/kotlin/zoo/android/ConnectedScreens.kt#L939-L951)、条件を変えたときの履歴の置換を保つ。開く・適用・リセットごとの要求数を変更前と比べる。色の変化や再描画で検索を発行しない。
 
 ### 色、文字、余白
 
 [Material 3 のテーマ](https://developer.android.com/develop/ui/compose/designsystems/material3)に沿って色を用途別に渡す。Zoo の色は [AndroidColors](https://github.com/Zli-UoA/zoo2/blob/90d0befac6d2863017e6e636732e48e9ff703311/frontend-compose/core/ui/src/main/kotlin/zoo/android/ui/AndroidShell.kt#L69-L104)、標準部品への対応は [AndroidShell](https://github.com/Zli-UoA/zoo2/blob/90d0befac6d2863017e6e636732e48e9ff703311/frontend-compose/core/ui/src/main/kotlin/zoo/android/ui/AndroidShell.kt#L189-L205) で確認する。寸法は [AndroidDesign.kt](../frontend-compose/core/ui/src/main/kotlin/zoo/android/ui/AndroidDesign.kt) と既存の [AndroidControlSize](https://github.com/Zli-UoA/zoo2/blob/90d0befac6d2863017e6e636732e48e9ff703311/frontend-compose/core/ui/src/main/kotlin/zoo/android/ui/UiIcon.kt#L35-L49) を参照する。
 
-| 使う場所 | Zoo の基準 |
+| 使う場所 | 比較元の配色・寸法 |
 | --- | --- |
 | 投稿と会話 | 白または黒の `background` に `foreground` で本文を置く。日時は `secondary`、リンクは `link`。ヘッダーの黄色を本文に広げない。ホームとプロフィールの投稿グループ間の線、親子の縦線を保つ。 |
 | 主操作と状態 | 主操作は黄色（`#FFD400`）と黒。検索・ナビの選択には `headerLight`、チャンネルの絞り込みには無彩色を使う。削除・退出は `destructive` と操作名を併記する。選択・未読・無効は色だけに頼らない。 |
@@ -73,7 +76,7 @@ Android アプリ、共通 UI、撮影テストで指定した JetBrains Materia
 
 [Android の推奨操作領域](https://developer.android.com/develop/ui/compose/accessibility/api-defaults)は最低 48 × 48dp。背景や図柄を小さくしても、押せる余白を含む領域を分ける。隣のリンクや添付との境界も押して確かめる。[文字と背景のコントラスト比](https://developer.android.com/guide/topics/ui/accessibility/apps)は通常の文字が 18sp 未満、太字が 14sp 未満なら 4.5:1 以上、それ以外は 3:1 以上。シート内の中立ボタンなどに使う 1dp の枠と内外の面との比を 3:1 以上とするのは [Zoo の規則](android-design.md#ポップアップ)。
 
-### 会話で一度に読める量
+### 会話の余白を変えたプレビューの比較
 
 ローカルの Compose `@Preview` で、同じ日本語の 6 投稿を並べた。Robolectric API 35、密度 2 倍、文字 **100%**、各幅 360dp、本文欄の高さ 560dp、IME なし。明暗とも本文の下端が表示範囲に収まる投稿を数えた。
 
@@ -84,7 +87,7 @@ Android アプリ、共通 UI、撮影テストで指定した JetBrains Materia
 
 本文の文字、送信の操作領域と入力列の高さは同じ。B では 6 件目の下端が 44dp 上がった。複数の余白を同時に変えた固定例で、製品での効果は未確定。送信の円だけを小さくしても、読める行は増えない。
 
-実画面では左右、アバターとの間、上下の順に一つずつ試す。先頭の投稿 ID とオフセットをそろえ、長文、添付、返信、連投でも全文が読める件数と末尾までのスクロール距離を比べる。5 分以内の連投では本文の左端をそろえ、日付・未読・暗号化の区切りでまとまりを分ける。親行のタップと長押し、リンク、添付、返信件数の押し分けを保てない案は採用しない。
+この比較だけで寸法を決めない。実画面では長文、添付、返信、連投、日付・未読・暗号化の区切りを含めて確認する。親行のタップと長押し、リンク、添付、返信件数を押し分けられるかを確かめる。
 
 ### 進行中の画面に合わせる見た目
 
@@ -94,10 +97,10 @@ Android アプリ、共通 UI、撮影テストで指定した JetBrains Materia
 | --- | --- | --- |
 | 会話・スレッド | 色付きの短いヘッダー、上の角を 28dp 丸めた白・黒の履歴面、枠のない無彩色の入力欄。通話・送信・閉じる操作は `IconButton`。 | 会話名と補足を一つの操作にし、通話を独立させる。ヘッダーが隠れても一覧位置と入力欄を保つ。既存の `InputState`、`ChannelHeaderDetails`、`AndroidUiAction` を使う。 |
 | チャンネルメニュー | 現行はヘッダーの直下。試作ではヘッダーに重ねて上端から開き、履歴の上角を 28dp から 16dp へ変える。説明と権限別の操作を含むため専用の面を残す。 | 開いている間と閉じる途中は背面を読み上げず、既読を報告しない。閉じるボタン、外側タップ、戻るで閉じる。取り消すと開いた状態を保つ。 |
-| ActivityPub ホーム | 題名の下に `PrimaryTabRow` と `Tab` を使った選択帯を置く。帯と題名をまとめて折りたたむ。 | タップと横スワイプで同じフィードを選び、両端で折り返さない。端の戻る操作とメディア操作を優先し、フィードごとの表示位置を保つ。 |
+| ActivityPub ホーム | 先頭の `PrimaryTabRow` と `Tab` にフィードを並べ、右にユーザー検索と ZAP を置く。タイムラインのないときもユーザー検索を残す。 | タップと横スワイプで同じフィードを選び、両端で折り返さない。端の戻る操作とメディア操作を優先し、フィードごとの表示位置を保つ。 |
 | 投稿作成・詳細 | `TopAppBar` の下で本文を独立してスクロールする。下部の左に添付・書式・絵文字・紐づけ、右に投稿を置く。紐づけは `FilledTonalButton` と `ActionSheet`。後続案では候補を `ListItem` で並べ、下に検索欄を置く。引用元と返信相手も表示する。 | 狭い幅や長い名前では紐づけを操作列の上に移す。IME の上から投稿できるようにし、送信先と選択範囲を保つ。選択可能なチャンネルだけを絞り込む。 |
 
-設定は `settingsBackground` に `settingsSurface` で項目をまとめ、既存の大見出しを使う。安定版更新後に一組の遷移行で `SegmentedListItem` を試す。スイッチは別に比較し、行全体で切り替えるときは親だけに役割を持たせる。連打、途中反転、暗色での輪郭、保存の最終値がそろうまで [SettingsSwitch](https://github.com/Zli-UoA/zoo2/blob/90d0befac6d2863017e6e636732e48e9ff703311/frontend-compose/core/ui/src/main/kotlin/zoo/android/ui/SettingsSwitch.kt#L26-L65) を保つ。
+設定は `settingsBackground` に `settingsSurface` で項目をまとめる。行全体で切り替える場合は親だけに役割を持たせる。スイッチの連打、途中反転、暗色での輪郭、保存の最終値を確認する。
 
 通話では緑の応答と赤の拒否をラベルごと押せるようにし、短い画面でもミュートを右端、終話を独立した位置に置く。状態不明の操作は再試行ボタンとする。音量の波紋は描画だけを更新し、無音時と動きを減らす設定では止める。接続状態と通話の制御は端末連携側に残す。
 
