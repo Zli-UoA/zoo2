@@ -186,15 +186,19 @@ class AdminSettingsTest {
         ui.waitForIdle()
         ui.runOnIdle { open = true }
         waitForRequest(history, 2)
+        // リクエストを受け付けても、履歴の行が画面に反映されるまでは時間差がある。
+        ui.waitUntil(5_000) { ui.onNodeWithText("workspace.zip").isDisplayed() }
         ui.onNodeWithText(app.t("slackImport.uploading")).assertIsDisplayed()
         ui.onNodeWithText("new.zip").assertIsDisplayed()
-        ui.onNodeWithText("workspace.zip").assertIsDisplayed()
         ui.onNodeWithText(app.t("slackImport.chooseFile")).assertIsNotEnabled()
         ui.onNodeWithText(app.t("slackImport.title")).assertIsNotEnabled()
         ui.onNodeWithContentDescription(app.t("attachments.retry")).performClick()
         waitForRequest(history, 3)
         val label = app.t("slackImport.cancel")
-        ui.onNode(hasText(label) and isEnabled() and hasClickAction()).performClick()
+        // 再読み込みが終わるまで、アップロードの取り消しは無効。
+        val cancelUpload = ui.onNode(hasText(label) and isEnabled() and hasClickAction())
+        ui.waitUntil(5_000) { cancelUpload.isDisplayed() }
+        cancelUpload.performClick()
         ui.onNode(hasText(label) and hasClickAction() and hasAnyAncestor(isDialog())).performClick()
         waitForRequest("DELETE /api/admin/slack-imports/new")
         ui.waitUntil(5000) { !platform.slackUpload.running }
