@@ -93,7 +93,7 @@ fun Row.allowsPosting(userId: String, isAdmin: Boolean) =
 
 fun shareChannelAvailable(channel: Row, members: List<Row>, userId: String): Boolean =
     channel.channelPolicy(userId, false).canParticipate(
-        members.any { it.text("channel_id") == channel.text("id") && it.text("user_id") == userId },
+        members.any { it.text("channel_id") == channel.text("id") && it.text("user_id") == userId && !it.present("deleted_at") },
     )
 
 /** 同期途中は参加行や encrypted より先に edm: が届く。旧 ID の履歴もある場合は edm: を優先する。 */
