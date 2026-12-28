@@ -27,7 +27,7 @@ import zoo.android.ui.*
 class ListBindingTest {
     @get:Rule val ui = createEmptyComposeRule()
 
-    private inner class Window(private val onDisplay: (AndroidScreen.Channels) -> Unit = {}) : AutoCloseable {
+    private inner class Window(private val onDisplay: Window.(AndroidScreen.Channels) -> Unit = {}) : AutoCloseable {
         private val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup()
         private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         val sent = CompletableDeferred<Unit>()
@@ -96,6 +96,11 @@ class ListBindingTest {
             repo.channels.write(session.api, "/api/channels/$id", "PATCH", row = obj("id" to id, "channel_name" to "開発部"))
         }
 
+        fun archiveChannel() = scope.launch {
+            repo.channels.write(session.api, "/api/channels/c", "PATCH",
+                row = obj("id" to "c", "channel_name" to "開発", "archive_at" to "2026-01-01T00:00:00Z"))
+        }
+
         fun awaitThread() = ui.waitUntil(5_000) {
             ui.waitForIdle()
             binding.channels.sections.any { it.channels.any { row -> row.threads.singleOrNull()?.id == "root" } }
@@ -143,6 +148,20 @@ class ListBindingTest {
             ui.waitUntil(5_000) { window.repo.channels.displayRows.value.any { it.text("channel_name") == "開発部" } }
             window.act(AndroidUiAction.OpenChannelThread("c", "root"))
             assertEquals("root", window.navigation.thread)
+        }
+    }
+
+    @Test fun sidebarDropsOnlyTheArchivedChannelBeforeReplacementRowsAreReady() {
+        val frames = mutableListOf<List<String>>()
+        Window { screen ->
+            if (repo.channels.displayRows.value.any { it.text("id") == "c" && it.present("archive_at") }) {
+                frames += screen.sections.flatMap { it.channels }.filterNot { it.direct }.map { it.id }
+            }
+        }.use { window ->
+            window.awaitThread()
+            ui.runOnIdle { window.archiveChannel() }
+            ui.waitUntil(5_000) { ui.waitForIdle(); frames.lastOrNull() == listOf("other") }
+            assertEquals(listOf(listOf("other")), frames.distinct())
         }
     }
 
