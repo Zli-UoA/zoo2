@@ -2540,6 +2540,72 @@ class RepositoryTest {
     }
 
     @Test
+    fun notificationMoveOutRemovesOnlyTheAffectedChannelFromTheInboxAndCache() = runTest {
+        val platform = FakePlatform()
+        fun notice(id: String, scope: String, quiet: Boolean) =
+            """{"key":"$id","value":{"id":"$id","user_id":"alice","channel_id":"$scope","is_read":false,"in_app_only":$quiet},"headers":{"operation":"insert","tags":["1/1/1/$scope"],"active_conditions":[true,true,true,true]}}"""
+        fun moveOut(scope: String) = """{"headers":{"event":"move-out","patterns":[{"pos":3,"value":"$scope"}]}}"""
+        val synced = """{"headers":{"control":"up-to-date"}}"""
+        val delayedRead = """{"key":"regular","value":{"is_read":true},"headers":{"operation":"update"}}"""
+        val initial = listOf(
+            notice("removed", "old", true), moveOut("old"),
+            notice("quiet", "private", true), notice("regular", "private", false),
+            notice("other", "public", false), synced,
+        ).joinToString(",", "[", "]")
+        val http = HttpClient(MockEngine) {
+            engine {
+                dispatcher = StandardTestDispatcher(testScheduler)
+                addHandler { request ->
+                    val query = request.url.parameters
+                    when {
+                        query["handle"] == null -> respond(initial, headers = protocolHeaders())
+                        query["handle"] == "reset" && query["live"] != "true" ->
+                            respond("", HttpStatusCode.NoContent, protocolHeaders("reset", "4_0", "4"))
+                        query["live"] == "true" -> awaitCancellation()
+                        query["offset"] == "1_0" -> respond(
+                            """[${moveOut("private")},$synced]""",
+                            headers = protocolHeaders(offset = "2_0", cursor = "2"),
+                        )
+                        query["offset"] == "2_0" -> respond(
+                            """[$delayedRead,${notice("quiet", "private", true)},$synced]""",
+                            headers = protocolHeaders(offset = "3_0", cursor = "3"),
+                        )
+                        query["offset"] == "3_0" ->
+                            respond("[]", HttpStatusCode.Conflict, headersOf("electric-handle", "reset"))
+                        else -> awaitCancellation()
+                    }
+                }
+            }
+        }
+        val server = config.copy(apiBaseUrl = "https://notification-moves.zoo.test")
+        val table = SyncedTable("notifications", server, platform, http, backgroundScope, streamOptions = options)
+        try {
+            fun verify(vararg ids: String) {
+                val expected = ids.toList()
+                assertEquals(expected, table.rows.value.map { it.text("id") })
+                assertEquals(expected, assertNotNull(table.synchronizedRows.value).map { it.text("id") })
+                val saved = Json.parseToJsonElement(platform.cache.values.single()).jsonArray
+                assertEquals(expected, saved.map { it.jsonObject.text("id") })
+            }
+            runCurrent()
+            verify("quiet", "regular", "other")
+            table.refresh(reconnect = true)
+            runCurrent()
+            verify("other")
+            table.refresh(reconnect = true)
+            runCurrent()
+            verify("other", "quiet")
+            assertTrue(table.rows.value.last().flag("in_app_only"))
+            table.refresh(reconnect = true)
+            runCurrent()
+            verify()
+        } finally {
+            table.close()
+            http.close()
+        }
+    }
+
+    @Test
     fun foregroundRecoveryKeepsPartialNotificationCatchUpPrivate() = runTest {
         val finishCatchUp = CompletableDeferred<Unit>()
         var waitingForReadUpdate = false
