@@ -539,7 +539,14 @@ class MainActivity : ConversationHostActivity() {
             val selectedPost = entry.post?.takeIf { it.first == startupAccount && entry.request?.opening == null }
             OpeningContent(opening, windowDark, language, navigation,
                 cancel = { entries.dispatch(ActivityEntryIntent.Cancel(entry.request)) },
-                cached = preview?.screen ?: startupFrame?.post(navigation.visitId, selectedPost?.second))
+                cached = preview ?: startupFrame?.takeIf { it.post(navigation.visitId, selectedPost?.second) != null },
+                restoredImages = restoredImages,
+                selectPage = { page ->
+                    if (entries.state.value.request === entry.request && entries.state.value.revision == entry.revision) {
+                        entries.dispatch(ActivityEntryIntent.Resolve(entry.request))
+                        navigation.navigate(page.path())
+                    }
+                })
         } else if (current == null) {
             if (showOfflinePicker && cachedAccount != null && cachedDestinations.isNotEmpty()) {
                 val selected = pendingDestination?.takeIf { it.share === incoming }

@@ -21,6 +21,7 @@ import androidx.compose.runtime.saveable.SaveableStateHolder
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
@@ -33,6 +34,49 @@ import kotlinx.coroutines.withContext
 import zoo.DecodedImageCache
 import zoo.PreviewData
 import zoo.android.ui.*
+
+internal data class StartupImages(
+    val load: suspend (TimelineMedia) -> ImageBitmap?,
+    val cached: (TimelineMedia) -> ImageBitmap?,
+)
+
+@Composable
+internal fun rememberStartupImages(
+    startupAccount: ShareAccount?, restoredImages: DecodedImageCache?, visible: Boolean,
+): StartupImages {
+    val context = LocalContext.current
+    val images by key(startupAccount, visible) {
+        produceState<AndroidImageCache?>(null) {
+            val account = startupAccount ?: return@produceState
+            if (!visible) return@produceState
+            var opened: AndroidImageCache? = null
+            try {
+                withContext(Dispatchers.IO) {
+                    val directory = accountCacheDirectory(context, account.server, account.userId)
+                    val maxBytes = readImageCacheSize(context, directory.name) * BytesPerMiB
+                    if (maxBytes > 0L) opened = AndroidImageCache(
+                        accountImageDirectory(context, account.server, account.userId), maxBytes, legacyDirectory = directory.resolve("images"),
+                    )
+                }
+                value = opened
+                awaitCancellation()
+            } finally {
+                withContext(NonCancellable + Dispatchers.IO) { opened?.close() }
+            }
+        }
+    }
+    val loadCachedImage = remember(images, startupAccount, restoredImages) {
+        val load: suspend (TimelineMedia) -> ImageBitmap? = { media ->
+            if (startupAccount == null) null
+            else images?.let { cachedHomeImage(startupAccount.server, it, media, restoredImages) }
+        }
+        load
+    }
+    val cachedImage = remember(startupAccount, restoredImages) {
+        { media: TimelineMedia -> startupAccount?.let { restoredTimelineImage(it.server, restoredImages, media) } }
+    }
+    return StartupImages(loadCachedImage, cachedImage)
+}
 
 @Composable
 internal fun SignInRoute(
@@ -85,36 +129,7 @@ internal fun SignInRoute(
     val lifecycleState by lifecycle.currentStateFlow.collectAsState()
     val showCache = !editing && (restoring || retry != null)
     val visible = lifecycleState.isAtLeast(Lifecycle.State.STARTED) && showCache
-    val images by key(startupAccount, visible) {
-        produceState<AndroidImageCache?>(null) {
-            val account = startupAccount ?: return@produceState
-            if (!visible) return@produceState
-            var opened: AndroidImageCache? = null
-            try {
-                withContext(Dispatchers.IO) {
-                    val directory = accountCacheDirectory(context, account.server, account.userId)
-                    val maxBytes = readImageCacheSize(context, directory.name) * BytesPerMiB
-                    if (maxBytes > 0L) opened = AndroidImageCache(
-                        accountImageDirectory(context, account.server, account.userId), maxBytes, legacyDirectory = directory.resolve("images"),
-                    )
-                }
-                value = opened
-                awaitCancellation()
-            } finally {
-                withContext(NonCancellable + Dispatchers.IO) { opened?.close() }
-            }
-        }
-    }
-    val loadCachedImage = remember(images, startupAccount, restoredImages) {
-        val load: suspend (TimelineMedia) -> androidx.compose.ui.graphics.ImageBitmap? = { media ->
-            if (startupAccount == null) null
-            else images?.let { cachedHomeImage(startupAccount.server, it, media, restoredImages) }
-        }
-        load
-    }
-    val cachedImage = remember(startupAccount, restoredImages) {
-        { media: TimelineMedia -> restoredTimelineImage(startupAccount?.server.orEmpty(), restoredImages, media) }
-    }
+    val (loadCachedImage, cachedImage) = rememberStartupImages(startupAccount, restoredImages, visible)
     val translator = remember(context, language) { AppTranslator(context) }
     val destination = StartupDestination(visit, selectedPage, channelId, threadId, focusedMessage, linkedThreadId, startupPostId)
     val home = remember(savedHomeDisplay) { savedHomeDisplay?.let(::StartupHomeSource) }

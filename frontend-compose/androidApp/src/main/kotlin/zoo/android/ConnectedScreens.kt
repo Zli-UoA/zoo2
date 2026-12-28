@@ -205,7 +205,9 @@ internal fun ConnectedScreens(
     if (contentLink != null && contentLink === initialLink) {
         contentLink.opening()?.let {
             OpeningContent(it, platform.env.dark, platform.env.locale, navigation, consumeContentLink,
-                cached = firstFrame?.post(navigation.visitId, (contentLink as? ContentAppLink.Post)?.id))
+                cached = firstFrame?.takeIf { frame ->
+                    frame.post(navigation.visitId, (contentLink as? ContentAppLink.Post)?.id) != null
+                }, restoredImages = restoredHomeImages)
             return
         }
     }
@@ -928,7 +930,7 @@ internal fun ConnectedScreens(
                     visitId = navigation.visitId, onViewport = null, allowUnreadReposition = false)
             saved is AndroidScreen.Thread && (currentThread == saved.root.id ||
                 currentThread == null && target.thread == null && focusMessage != null) ->
-                saved.copy(input = threadInput(), visitId = historyEntry.id, onViewport = null)
+                saved.copy(input = threadInput(), visitId = historyEntry.id, onViewport = null, readOnly = currentThread == null)
             else -> null
         }
     }

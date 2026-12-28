@@ -358,6 +358,7 @@ sealed interface AndroidScreen {
         val headerAction: ThreadHeaderAction? = null,
         val archivedBadge: Boolean = false,
         val lockedTitle: Boolean = false,
+        val readOnly: Boolean = false,
         val returnToLatest: (() -> Unit)? = null,
         val initialViewport: ConversationViewport? = null,
         val onViewport: ((ConversationViewport) -> Unit)? = null,
@@ -1610,7 +1611,7 @@ fun ColumnScope.BubblePage(
 @Composable
 fun ColumnScope.ThreadPage(
     screen: AndroidScreen.Thread, colors: AndroidColors, dispatch: (AndroidUiAction) -> Unit,
-    foreground: Boolean = true, reducedMotion: Boolean = false, settingsAvailable: Boolean = true,
+    foreground: Boolean = true, reducedMotion: Boolean = false, settingsAvailable: Boolean = !screen.readOnly,
 ) {
     val back = { dispatch(AndroidUiAction.Back) }
     PageHeader(

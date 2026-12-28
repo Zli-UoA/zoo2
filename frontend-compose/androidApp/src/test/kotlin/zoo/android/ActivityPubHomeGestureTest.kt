@@ -9,6 +9,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import io.ktor.client.HttpClient
@@ -30,15 +31,20 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import zoo.DecodedImageCache
 import zoo.GlobalSearchType
 import zoo.Platform
 import zoo.Repository
 import zoo.SavedHome
 import zoo.Session
 import zoo.android.phone.AndroidPhoneHost
+import zoo.android.ui.AndroidScreen
 import zoo.android.ui.AndroidUiAction
 import zoo.android.ui.InputState
 import zoo.android.ui.ShareDestinationListState
+import zoo.android.ui.TimelineItem
+import zoo.android.ui.TimelineMedia
+import zoo.android.ui.TimelineMediaKind
 import zoo.android.ui.TopPage
 import zoo.obj
 
@@ -92,6 +98,58 @@ class ActivityPubHomeGestureTest {
             phone.close()
             session.close()
             http.close()
+        }
+    }
+
+    @Test fun openingASavedNotificationReplyOnlyShowsControlsThatAcceptInput() {
+        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        try {
+            val navigation = NavigationHistory("/notifications")
+            val saved = AndroidScreen.Thread("開発", TimelineItem("parent", "me", "親の投稿", ""),
+                listOf(TimelineItem("reply", "me", "通知の返信", "")), InputState(),
+                focusMessage = "reply", historicalWindow = true)
+            val frame = StartupFrame(ShareAccount("https://saved-push.test", "me"),
+                StartupDestination(navigation.visitId, TopPage.Channels, "c", null, "reply", null, null), saved)
+            controller.get().setContent {
+                OpeningContent(OpeningPage.Conversation, false, "ja", navigation, {}, frame)
+            }
+            ui.onNodeWithText("通知の返信").assertIsDisplayed()
+            ui.onAllNodes(hasSetTextAction()).assertCountEquals(0)
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test fun linksAndPushesUseTheRestoredAttachmentUntilTheAccountChanges() = runTest {
+        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        val images = DecodedImageCache(backgroundScope)
+        val account = ShareAccount("https://saved-media.test", "me")
+        val navigation = NavigationHistory("/home")
+        val media = TimelineMedia("original", "旅の写真", TimelineMediaKind.Image, attachmentId = "photo")
+        val item = TimelineItem("p", "me", "旅の記録", "", media = listOf(media))
+        val post = StartupFrame(account, StartupDestination(navigation.visitId, TopPage.Home, null, null, null, null, "p"),
+            AndroidScreen.Post(item.startupPost(), emptyList(), InputState()))
+        val room = StartupFrame(account, StartupDestination(navigation.visitId, TopPage.Channels, "c", null, "p", null, null),
+            AndroidScreen.Conversation("c", "開発", "", listOf(item), InputState(), historicalWindow = true))
+        var frame by mutableStateOf(post)
+        var restored by mutableStateOf<DecodedImageCache?>(images)
+        try {
+            images.restoredPreview(DecodedImageCache.attachmentKey(0, "photo:thumbnail")) { ImageBitmap(32, 32) }
+            controller.get().setContent {
+                val opening = if (frame.destination.post == null) OpeningPage.Conversation else OpeningPage.Post
+                OpeningContent(opening, false, "ja", navigation, {}, frame, restored)
+            }
+            ui.onNodeWithContentDescription("旅の写真").assertIsDisplayed()
+            ui.runOnIdle { frame = room }
+            ui.onNodeWithContentDescription("旅の写真").assertIsDisplayed()
+            ui.runOnIdle {
+                restored = null
+                frame = StartupFrame(account.copy(userId = "other"), room.destination, room.screen)
+            }
+            ui.onNodeWithContentDescription("旅の写真").assertDoesNotExist()
+        } finally {
+            controller.pause().stop().destroy()
+            images.close()
         }
     }
 

@@ -4,17 +4,23 @@ import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import io.ktor.http.encodeURLParameter
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import zoo.ChannelLinkTarget
+import zoo.DecodedImageCache
 import zoo.android.ui.AndroidScreen
 import zoo.android.ui.AndroidScreens
 import zoo.android.ui.AndroidUiAction
+import zoo.android.ui.LocalCachedTimelineImage
+import zoo.android.ui.LocalTimelineImage
 import zoo.android.ui.TopPage
 import zoo.channelLinkDestination
 import zoo.endpoint
@@ -376,22 +382,27 @@ internal fun ActivityEntryStore.bind(
 @Composable
 internal fun OpeningContent(
     page: OpeningPage, dark: Boolean, language: String, navigation: NavigationHistory, cancel: () -> Unit,
-    cached: AndroidScreen? = null,
+    cached: StartupFrame? = null, restoredImages: DecodedImageCache? = null,
+    selectPage: (TopPage) -> Unit = { cancel(); navigation.navigate(it.path()) },
 ) {
-    val screen = cached ?: when (page) {
+    val screen = cached?.screen ?: when (page) {
         OpeningPage.Conversation -> AndroidScreen.OpeningConversation("launch", "Zoo", online = true)
         OpeningPage.Post -> AndroidScreen.PostLoading(online = true, failed = false,
             parent = topPage(navigation.current.path))
     }
     BackHandler(onBack = cancel)
-    AndroidScreens(screen, dark, foreground = false, language = language, dispatch = { action ->
+    val dispatch: (AndroidUiAction) -> Unit = { action ->
         when (action) {
             AndroidUiAction.Back -> cancel()
-            is AndroidUiAction.Navigate -> {
-                cancel()
-                navigation.navigate(action.page.path())
-            }
+            is AndroidUiAction.Navigate -> selectPage(action.page)
             else -> Unit
         }
-    }) { _, _ -> }
+    }
+    val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
+    val (load, image) = rememberStartupImages(cached?.account, restoredImages, lifecycle.isAtLeast(Lifecycle.State.STARTED))
+    CompositionLocalProvider(LocalTimelineImage provides load, LocalCachedTimelineImage provides image) {
+        // 返信先の照合が済むまでは、オフライン復元と同じ閲覧専用のスレッドを使う。
+        val visible = if (screen is AndroidScreen.Thread) screen.copy(readOnly = true) else screen
+        AndroidScreens(visible, dark, foreground = false, language = language, dispatch = dispatch) { _, _ -> }
+    }
 }
