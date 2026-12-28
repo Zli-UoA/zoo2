@@ -1,0 +1,18 @@
+syntax = "proto3";
+
+package zoo.mentions.v1;
+
+option java_multiple_files = true;
+option java_package = "jp.zli.zoo.rpc.mentions.v1";
+
+// Notification routing for an encrypted channel post. The existing message
+// endpoint accepts the proto field names in its JSON "mentions" object.
+// This is separate from the authenticated mention list inside Megolm.
+message MessageMentions {
+  repeated string user_ids = 1;
+  bool channel = 2;
+  bool here = 3;
+  // Subset of user_ids. Omit an ID if it also has an ordinary mention.
+  // A broadcast is always an ordinary mention.
+  repeated string warm_user_ids = 4;
+}

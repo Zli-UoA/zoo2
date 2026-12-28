@@ -2,6 +2,11 @@
 
 pub mod proto {
     pub mod zoo {
+        pub mod mentions {
+            pub mod v1 {
+                include!("generated/messages/zoo.mentions.v1.mod.rs");
+            }
+        }
         pub mod session {
             pub mod v1 {
                 include!("generated/messages/zoo.session.v1.mod.rs");
