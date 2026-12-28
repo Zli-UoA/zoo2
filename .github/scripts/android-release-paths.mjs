@@ -18,6 +18,7 @@ export const isAndroidReleaseInput = pathMatcher([
   'frontend-compose/androidApp/src/main/**',
   'ios/Sources/Resources/zap-bridge.js',
   'frontend-compose/electric4k/*.gradle.kts',
+  'frontend-compose/electric4k/src/commonMain/**',
   'frontend/src/android-phone/**',
   'frontend/src/lib/call/audio-media.ts',
   'frontend/src/lib/call/media-quality.ts',
