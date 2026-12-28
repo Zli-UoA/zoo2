@@ -1,7 +1,7 @@
 import { getAuthSessionGeneration } from "../auth";
 import type { CurrentUserStore } from "../currentUser";
 import { parseUtcTimestamp } from "../timestamps";
-import type { ApiClient } from "./client";
+import { ApiError, type ApiClient } from "./client";
 import { apiPath } from "./path";
 
 export const NOTE_TITLE_MAX_CHARS = 200;
@@ -207,20 +207,41 @@ function expectObject<T>(value: unknown): T {
 
 export function createChannelNotesApi(
   client: ApiClient,
-  store?: Pick<CurrentUserStore, "beginZeeeDisconnect" | "markZeeeDisconnected">,
+  store?: Pick<
+    CurrentUserStore,
+    "beginZeeeDisconnect" | "resetZeeeDisconnect" | "markZeeeDisconnected"
+  >,
 ): ChannelNotesApi {
   return {
-    startZeeeOAuth: (channelId, signal) =>
-      client.request<{ authorize_url: string }>(apiPath`/api/channels/${channelId}/zeee-oauth`, {
-        method: "POST",
-        signal,
-      }),
+    startZeeeOAuth: (channelId, signal) => {
+      store?.resetZeeeDisconnect();
+      return client.request<{ authorize_url: string }>(
+        apiPath`/api/channels/${channelId}/zeee-oauth`,
+        {
+          method: "POST",
+          signal,
+        },
+      );
+    },
     disconnectZeee: async () => {
       const generation = getAuthSessionGeneration();
-      store?.beginZeeeDisconnect();
-      const result = await client.request<ZeeeDisconnectResult>("/api/zeee/oauth", {
-        method: "DELETE",
-      });
+      const failed = store?.beginZeeeDisconnect();
+      let result: ZeeeDisconnectResult;
+      try {
+        result = await client.request<ZeeeDisconnectResult>("/api/zeee/oauth", {
+          method: "DELETE",
+        });
+      } catch (error) {
+        if (generation === getAuthSessionGeneration()) {
+          failed?.(
+            error instanceof ApiError &&
+              error.status >= 400 &&
+              error.status < 500 &&
+              error.status !== 408,
+          );
+        }
+        throw error;
+      }
       const confirmed = result.already_disconnected
         ? undefined
         : result.revocation_confirmed === true;

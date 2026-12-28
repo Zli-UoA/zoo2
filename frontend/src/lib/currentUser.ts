@@ -138,7 +138,8 @@ export interface CurrentUserStore {
   /** 起動時の解決を開始する。2 回目以降は進行中の Promise を使い回す。 */
   ensureLoaded(): Promise<void>;
   refresh(): Promise<void>;
-  beginZeeeDisconnect: () => void;
+  beginZeeeDisconnect: () => ((rejected: boolean) => void) | undefined;
+  resetZeeeDisconnect: () => void;
   markZeeeDisconnected: (confirmed: boolean | undefined) => boolean;
   dismissZeeeWarning: () => void;
   retryVerification(): void;
@@ -214,7 +215,13 @@ export function createCurrentUserStore(
   function readWarning(key: string) {
     return unsavedWarning?.key === key ? unsavedWarning.value : readStorageValue(key);
   }
-  function saveWarning(key: string, value: "0" | "1" | "pending" | null) {
+  function inFlight(value: string | null) {
+    return value === "pending" || value?.startsWith("pending:") === true;
+  }
+  function awaitingProfile(value: string | null) {
+    return value === "unknown" || inFlight(value);
+  }
+  function saveWarning(key: string, value: string | null) {
     try {
       if (value === null) window.localStorage.removeItem(key);
       else window.localStorage.setItem(key, value);
@@ -240,7 +247,7 @@ export function createCurrentUserStore(
         return;
       }
       unsavedWarning = null;
-      const unknown = saved === "1" || saved === "pending";
+      const unknown = saved === "1" || awaitingProfile(saved);
       if (me.zeee_connected && saved === "1") {
         zeeeRevision += 1;
         setState({ ...state, me: { ...me, zeee_connected: false, zeeeRevocationUnknown: true } });
@@ -274,17 +281,18 @@ export function createCurrentUserStore(
     const saved = readWarning(key);
     if (me.zeee_connected) {
       // A connected profile can still precede the DELETE commit, even in another tab.
-      if (saved === "pending") return me;
+      if (inFlight(saved) || (saved === "unknown" && start.id === me.id && start.warning !== saved))
+        return me;
       if (start.id === me.id && saved !== null && saved !== start.warning) {
         return { ...me, zeee_connected: false, zeeeRevocationUnknown: saved === "1" };
       }
       if (saved !== null) saveWarning(key, null);
     } else if (
       saved === "1" ||
-      saved === "pending" ||
+      awaitingProfile(saved) ||
       (saved === null && me.id === state.currentUserId && state.me?.zeeeRevocationUnknown)
     ) {
-      if (saved === "pending") saveWarning(key, "1");
+      if (awaitingProfile(saved)) saveWarning(key, "1");
       return { ...me, zeeeRevocationUnknown: true };
     }
     return me;
@@ -409,7 +417,21 @@ export function createCurrentUserStore(
       if (!state.me?.zeee_connected) return;
       const key = warningKey(state.me.id);
       // A reload can interrupt DELETE after the server has already removed the grant.
-      if (readWarning(key) === null) saveWarning(key, "pending");
+      const previous = readWarning(key);
+      if (previous === "0" || previous === "1") return;
+      const attempt = "pending:" + crypto.randomUUID();
+      saveWarning(key, attempt);
+      return (rejected) => {
+        // A delayed failure must not erase a newer attempt or a confirmed result.
+        if (readWarning(key) !== attempt) return;
+        saveWarning(key, rejected && previous === null ? null : "unknown");
+      };
+    },
+    resetZeeeDisconnect: () => {
+      syncAuthGeneration();
+      if (!state.me) return;
+      const key = warningKey(state.me.id);
+      if (awaitingProfile(readWarning(key))) saveWarning(key, null);
     },
     markZeeeDisconnected: (confirmed) => {
       syncAuthGeneration();
@@ -420,7 +442,7 @@ export function createCurrentUserStore(
       // or dismissal, but warn if the original response never reached this browser.
       const saved = readWarning(key);
       const unknown = confirmed === undefined ? saved !== "0" : !confirmed;
-      if (confirmed !== undefined || saved === null || saved === "pending")
+      if (confirmed !== undefined || saved === null || awaitingProfile(saved))
         saveWarning(key, unknown ? "1" : "0");
       setState({
         ...state,

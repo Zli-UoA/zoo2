@@ -472,6 +472,56 @@ it("warns after reload if the Zeee disconnect response was lost", async () => {
   expect((await load(true)).getState().me?.zeeeRevocationUnknown).toBeFalsy();
 });
 
+it.each(["rejected", "connected", "oauth"] as const)(
+  "does not attribute a later loss of Zeee access to a failed disconnect (%s)",
+  async (outcome) => {
+    offlineBrowser();
+    setTokenProvider(() => "token");
+    let connected = true;
+    const store = createCurrentUserStore(OIDC_CONFIG, {
+      fetch: async () => jsonResponse({ ...userResponse("alice"), zeee_connected: connected }),
+    });
+    await store.ensureLoaded();
+    const client = createApiClient({
+      baseUrl: "https://zoo.example",
+      telemetry: false,
+      fetch: async (_, init) => {
+        if (init?.method === "POST") return jsonResponse({ authorize_url: "https://auth.example" });
+        if (outcome === "rejected") return jsonResponse({}, 429);
+        throw new TypeError("connection lost");
+      },
+    });
+    const api = createChannelNotesApi(client, store);
+    await expect(api.disconnectZeee()).rejects.toThrow();
+    if (outcome === "connected") await store.refresh();
+    if (outcome === "oauth") await api.startZeeeOAuth("ch", new AbortController().signal);
+    connected = false;
+    await store.refresh();
+    expect(store.getState().me?.zeeeRevocationUnknown).toBeFalsy();
+  },
+);
+
+it("keeps a newer Zeee disconnect pending when an earlier tab receives a rejection", async () => {
+  offlineBrowser();
+  setTokenProvider(() => "token");
+  let connected = true;
+  const load = async () => {
+    const store = createCurrentUserStore(OIDC_CONFIG, {
+      fetch: async () => jsonResponse({ ...userResponse("alice"), zeee_connected: connected }),
+    });
+    await store.ensureLoaded();
+    return store;
+  };
+  const first = await load();
+  const second = await load();
+  const rejectFirst = first.beginZeeeDisconnect()!;
+  second.beginZeeeDisconnect();
+  rejectFirst(true);
+  await first.refresh();
+  connected = false;
+  expect((await load()).getState().me?.zeeeRevocationUnknown).toBe(true);
+});
+
 it("warns on a retried disconnect with no response record for this grant", async () => {
   offlineBrowser();
   setTokenProvider(() => "token");
