@@ -2620,6 +2620,59 @@ class RepositoryTest {
     }
 
     @Test
+    fun foregroundRecoveryPublishesPartialNotificationsOnceNoContentConfirmsCatchUp() = runTest {
+        val platform = FakePlatform()
+        val finish = CompletableDeferred<Unit>()
+        val http = HttpClient(MockEngine) {
+            engine {
+                dispatcher = StandardTestDispatcher(testScheduler)
+                addHandler { request ->
+                    val query = request.url.parameters
+                    when {
+                        query["handle"] == null ->
+                            respond("""[{"headers":{"control":"up-to-date"}}]""", headers = protocolHeaders(offset = "0_0"))
+                        query["live"] == "true" -> awaitCancellation()
+                        query["offset"] == "0_0" ->
+                            respond("", HttpStatusCode.NoContent, protocolHeaders(offset = "1_0"))
+                        query["offset"] == "1_0" -> respond(
+                            """[{"key":"quiet","value":{"id":"quiet","in_app_only":true},"headers":{"operation":"insert"}},
+                               {"key":"ordinary","value":{"id":"ordinary","in_app_only":false},"headers":{"operation":"insert"}}]""",
+                            headers = protocolHeaders(offset = "2_0"),
+                        )
+                        query["offset"] == "2_0" -> {
+                            finish.await()
+                            respond("", HttpStatusCode.NoContent, protocolHeaders(offset = "2_0", cursor = "2"))
+                        }
+                        else -> awaitCancellation()
+                    }
+                }
+            }
+        }
+        val server = config.copy(apiBaseUrl = "https://notification-catchup.zoo.test")
+        val table = SyncedTable("notifications", server, platform, http, backgroundScope, streamOptions = options)
+        try {
+            runCurrent()
+            assertEquals(emptyList(), table.connectionRows.value)
+            table.refresh(reconnect = true)
+            runCurrent()
+            assertEquals(emptyList(), table.connectionRows.value)
+            table.refresh(reconnect = true)
+            runCurrent()
+            assertNull(table.connectionRows.value)
+            assertEquals(emptyList(), table.synchronizedRows.value)
+            finish.complete(Unit)
+            runCurrent()
+            val rows = assertNotNull(table.connectionRows.value)
+            assertEquals(mapOf("quiet" to true, "ordinary" to false), rows.associate { it.text("id") to it.flag("in_app_only") })
+            assertEquals(rows, table.synchronizedRows.value)
+            assertEquals(JsonArray(rows), Json.parseToJsonElement(platform.cache.values.single()).jsonArray)
+        } finally {
+            table.close()
+            http.close()
+        }
+    }
+
+    @Test
     fun foregroundRecoveryKeepsPartialNotificationCatchUpPrivate() = runTest {
         val finishCatchUp = CompletableDeferred<Unit>()
         var waitingForReadUpdate = false
