@@ -1,0 +1,231 @@
+import SwiftUI
+
+enum UserStatusFormat {
+    /// 「13:00 まで」。今日でなければ日付も付ける。
+    static func until(_ date: Date, now: Date, calendar: Calendar = .autoupdatingCurrent) -> String {
+        let time = calendar.isDate(date, inSameDayAs: now)
+            ? date.formatted(.dateTime.hour().minute())
+            : date.formatted(.dateTime.month().day().hour().minute())
+        return "\(time) まで"
+    }
+}
+
+/// 名前の横に置くステータスの絵文字。Unicode・カスタム・アカウントの絵文字を、リアクションと同じ部品で描く。
+struct StatusEmojiView: View {
+    let emoji: String
+    let workspace: WorkspaceStore
+
+    var body: some View {
+        let glyph = ReactionGlyph(emoji: emoji, message: nil, workspace: workspace)
+        glyph
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("ステータス：\(glyph.label)")
+    }
+}
+
+/// 本人のステータス。プロフィールの行から開く。項目は絵文字・本文・解除期限に限る。
+struct UserStatusEditor: View {
+    let workspace: WorkspaceStore
+    /// 開いた時点の本人のステータス（期限切れは `nil`）。
+    let current: UserStatus?
+    @State private var emoji: String
+    @State private var text: String
+    @State private var expiry: UserStatusExpiry
+    @State private var custom: Date
+    @State private var pickingEmoji = false
+    @State private var saving: UserStatus?
+    @State private var error: String?
+    @Environment(\.dismiss) private var dismiss
+
+    init(workspace: WorkspaceStore, current: UserStatus?) {
+        self.workspace = workspace
+        self.current = current
+        _emoji = State(initialValue: current?.emoji ?? "")
+        _text = State(initialValue: current?.text ?? "")
+        _expiry = State(initialValue: current?.expiresAt == nil ? .never : .keep)
+        _custom = State(initialValue: Date.now.addingTimeInterval(60 * 60))
+    }
+
+    private var trimmedText: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var hasStatus: Bool { !emoji.isEmpty || !trimmedText.isEmpty }
+    private var textLength: Int { trimmedText.unicodeScalars.count }
+    private var options: [UserStatusExpiry] {
+        var options: [UserStatusExpiry] = current?.expiresAt != nil ? [.keep] : []
+        options += [.minutes30, .hour1, .endOfDay, .custom, .never]
+        return options
+    }
+
+    private func expiresAt(now: Date) -> Date? {
+        expiry.date(now: now, current: current?.expiresAt, custom: custom)
+    }
+
+    private func draft(now: Date) -> UserStatus {
+        hasStatus ? UserStatus(emoji: emoji, text: trimmedText, expiresAt: expiresAt(now: now)) : .empty
+    }
+
+    private func canSave(now: Date) -> Bool {
+        guard saving == nil, UserStatus.isValid(text: trimmedText, emoji: emoji) else { return false }
+        guard hasStatus, let date = expiresAt(now: now) else { return true }
+        return date > now
+    }
+
+    var body: some View {
+        let now = Date.now
+        NavigationStack {
+            AppForm {
+                Section {
+                    HStack(spacing: AppDesign.spacing) {
+                        Button { pickingEmoji = true } label: {
+                            Group {
+                                if emoji.isEmpty {
+                                    Image(systemName: "face.smiling").font(.title2).foregroundStyle(.secondary)
+                                } else {
+                                    ReactionGlyph(emoji: emoji, message: nil, workspace: workspace)
+                                }
+                            }
+                            .frame(width: 44, height: 44).contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(emoji.isEmpty ? "絵文字を選ぶ" : "絵文字を変更")
+                        .accessibilityIdentifier("status-emoji")
+                        TextField("ステータス", text: $text, prompt: Text("今何をしていますか？"))
+                            .accessibilityIdentifier("status-text")
+                        if !emoji.isEmpty {
+                            Button("絵文字を外す", systemImage: "xmark.circle.fill") { emoji = "" }
+                                .labelStyle(.iconOnly).buttonStyle(.plain).foregroundStyle(.secondary)
+                                .accessibilityIdentifier("status-remove-emoji")
+                        }
+                    }
+                    if textLength > UserStatus.maximumLength {
+                        Text("\(textLength) / \(UserStatus.maximumLength)").font(.caption).foregroundStyle(.red)
+                    }
+                } header: { Text("ステータス") }
+                Section {
+                    Picker("ステータスの解除", selection: $expiry) {
+                        ForEach(options, id: \.self) { option in
+                            Text(option.label).tag(option)
+                        }
+                    }
+                    .disabled(!hasStatus)
+                    .accessibilityIdentifier("status-expiry")
+                    if hasStatus, expiry == .custom {
+                        DatePicker("日時", selection: $custom, in: now..., displayedComponents: [.date, .hourAndMinute])
+                            .accessibilityIdentifier("status-expiry-custom")
+                    }
+                    if hasStatus, let date = expiresAt(now: now) {
+                        Text(UserStatusFormat.until(date, now: now)).foregroundStyle(date > now ? Color.secondary : Color.red)
+                    }
+                } footer: {
+                    Text("ステータスは zoo のメンバーと、読み取りを許可した App に表示されます。")
+                }
+                if let error {
+                    Section { Text(error).foregroundStyle(.red).accessibilityIdentifier("status-error") }
+                }
+                if current != nil {
+                    Section {
+                        Button("ステータスを解除", role: .destructive) { error = nil; saving = .empty }
+                            .accessibilityIdentifier("status-clear")
+                    }
+                }
+            }
+            .disabled(saving != nil)
+            .navigationTitle("ステータスを編集")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    AppCloseButton { dismiss() }.disabled(saving != nil)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("保存") {
+                        let now = Date.now
+                        guard canSave(now: now) else { return }
+                        error = nil
+                        saving = draft(now: now)
+                    }
+                    .disabled(!canSave(now: now))
+                    .accessibilityIdentifier("status-save")
+                }
+            }
+            .interactiveDismissDisabled(saving != nil)
+            .sheet(isPresented: $pickingEmoji) {
+                ReactionPicker(workspace: workspace) { value in
+                    emoji = value
+                    pickingEmoji = false
+                }
+            }
+            .task {
+                await workspace.loadEmojis()
+                if workspace.emojiAccounts.isEmpty { await workspace.loadEmojiAccounts() }
+            }
+            .task(id: saving) {
+                guard let request = saving else { return }
+                do {
+                    let saved = try await workspace.client.updateStatus(request)
+                    try Task.checkCancellation()
+                    workspace.applyOwnStatus(saved)
+                    dismiss()
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    // 入力は残し、そのまま再試行できるようにする。
+                    if case ZooError.expiredSession = error { workspace.report(error) }
+                    else { self.error = "保存できませんでした。もう一度お試しください。" }
+                }
+                saving = nil
+            }
+        }
+    }
+}
+
+/// メンバーの詳細（アイコン・名前・ハンドル・ステータスの全文と期限）。名簿の値をそのまま使い、個別に取り直さない。
+struct MemberStatusView: View {
+    let person: Person
+    let workspace: WorkspaceStore
+    @Environment(\.dismiss) private var dismiss
+
+    /// 開いている間に名簿が更新されたら、その値を使う。
+    private var current: Person { workspace.people[person.id] ?? workspace.directory?[person.id] ?? person }
+
+    var body: some View {
+        let member = current
+        let now = workspace.statusNow
+        NavigationStack {
+            AppForm {
+                Section {
+                    HStack(spacing: 12) {
+                        AvatarView(name: member.name, url: member.avatarURL, dimension: 56)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(member.name).font(.title2.bold())
+                            Text("@\(member.user_name)").font(.subheadline).foregroundStyle(.secondary)
+                        }
+                    }
+                    .padding(.vertical, 4)
+                    .accessibilityElement(children: .combine)
+                }
+                Section("ステータス") {
+                    if let status = member.status(at: now) {
+                        HStack(alignment: .top, spacing: AppDesign.spacing) {
+                            if !status.emoji.isEmpty { StatusEmojiView(emoji: status.emoji, workspace: workspace) }
+                            if !status.text.isEmpty {
+                                Text(status.text).textSelection(.enabled).accessibilityIdentifier("member-status-text")
+                            }
+                        }
+                        if let date = status.expiresAt {
+                            Label(UserStatusFormat.until(date, now: now), systemImage: "clock")
+                                .foregroundStyle(.secondary)
+                        }
+                    } else {
+                        Text("未設定").foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .navigationTitle("メンバー")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { AppCloseButton { dismiss() } } }
+            .task {
+                await workspace.loadEmojis()
+                if workspace.emojiAccounts.isEmpty { await workspace.loadEmojiAccounts() }
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+}

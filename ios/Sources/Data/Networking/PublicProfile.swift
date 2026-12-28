@@ -29,6 +29,12 @@ extension NativeChatClient {
                                       body: ["display_name": .string(name), "summary": .string(summary)])
         return try JSONDecoder().decode(PublicProfile.self, from: data)
     }
+
+    func updateStatus(_ status: UserStatus) async throws -> UserStatus {
+        // 応答は保存後の本人のプロフィール（封筒なし）。他人のプロフィールは取り直さない。
+        let data = try await api.data("api/users/me/profile", method: "PATCH", body: status.requestBody)
+        return try JSONDecoder().decode(UserStatus.self, from: data)
+    }
 }
 
 #if DEBUG
@@ -41,6 +47,12 @@ extension PreviewChatClient {
         previewProfile.display_name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         previewProfile.summary = summary
         return previewProfile
+    }
+
+    func updateStatus(_ status: UserStatus) async throws -> UserStatus {
+        if let expiresAt = status.expiresAt, expiresAt <= .now { throw ZooError.rejected(400, "Status expiry must be in the future") }
+        previewStatus = status
+        return status
     }
 }
 #endif

@@ -77,8 +77,14 @@ final class PreviewChatClient: ChatClient {
     static let messageID = "22222222-2222-4222-8222-222222222222"
     let currentUser = Person(id: "33333333-3333-4333-8333-333333333333", user_name: "you", display_name: "あなた")
     var previewProfile = PublicProfile(display_name: "", default_display_name: "あなた", summary: "")
-    private let colleague = Person(id: "44444444-4444-4444-8444-444444444444", user_name: "sakura", display_name: "さくら", avatar_url: "https://ui.test.invalid/stamp.png")
-    private let otherColleague = Person(id: "99999999-9999-4999-8999-999999999999", user_name: "aoi", display_name: "あおい")
+    /// 本人のステータス（撮影では期限ありの状態から編集画面を開く）。保存すると名簿の本人の行に反映する。
+    /// 期限は撮影日によって画像が変わらないよう、遠い将来の固定の日時にする（2099-01-01T05:30:00Z）。
+    var previewStatus = UserStatus(emoji: "🎧", text: "集中して作業中", expiresAt: Date(timeIntervalSince1970: 4_070_928_600))
+    private let colleague = Person(id: "44444444-4444-4444-8444-444444444444", user_name: "sakura", display_name: "さくら", avatar_url: "https://ui.test.invalid/stamp.png",
+                                   status_text: "昼休み", status_emoji: "🍱", status_expires_at: "2099-01-01 03:00:00+00")
+    private let otherColleague = Person(id: "99999999-9999-4999-8999-999999999999", user_name: "aoi", display_name: "あおい",
+                                        status_text: "在宅勤務", status_emoji: ":sakura:")
+    private var previewPeople: [Person] { [currentUser.applying(previewStatus), colleague, otherColleague] }
     private static let discoverableID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
     private var unjoinedPublicIDs: Set<String> = [PreviewChatClient.discoverableID]
     private var readPositions: [String: String] = [:]
@@ -666,9 +672,9 @@ final class PreviewChatClient: ChatClient {
         guard let value = allChannels.first(where: { $0.id == id }) else { throw ZooError.rejected(404, "チャンネルがありません。") }
         return value
     }
-    func people() async throws -> [Person] { [currentUser, colleague, otherColleague] }
+    func people() async throws -> [Person] { previewPeople }
     func person(id: String) async throws -> Person {
-        guard let person = [currentUser, colleague, otherColleague].first(where: { $0.id == id }) else { throw ZooError.rejected(404, "ユーザーがいません。") }
+        guard let person = previewPeople.first(where: { $0.id == id }) else { throw ZooError.rejected(404, "ユーザーがいません。") }
         return person
     }
     func readStates(allowCached: Bool) async throws -> [ChannelReadState] {

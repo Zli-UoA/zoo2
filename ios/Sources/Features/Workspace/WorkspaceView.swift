@@ -187,6 +187,8 @@ struct WorkspaceView: View {
         // アプリの画面（モーダル・一時の返信）は、前面にいる間だけ取る。
         .onChange(of: scenePhase, initial: true) { _, phase in
             if phase == .active { workspace.appSurfaces.resume() } else { workspace.appSurfaces.suspend() }
+            // 停止中に切れたステータスを、復帰した時点で隠す。
+            if phase == .active { workspace.refreshStatusClock() }
         }
     }
 

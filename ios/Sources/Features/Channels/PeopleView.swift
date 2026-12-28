@@ -75,7 +75,7 @@ struct PeopleView: View {
                             else { recipients.insert(person.id) }
                         } label: {
                             HStack {
-                                PersonRow(person: person, suffix: person.id == workspace.user.id ? "（自分）" : nil)
+                                PersonRow(person: person, suffix: person.id == workspace.user.id ? "（自分）" : nil, workspace: workspace)
                                     .foregroundStyle(.primary)
                                 Spacer()
                                 Image(systemName: selected ? "checkmark.circle.fill" : "circle")

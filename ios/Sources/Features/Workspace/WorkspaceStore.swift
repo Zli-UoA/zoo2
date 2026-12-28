@@ -81,6 +81,10 @@ final class WorkspaceStore {
     var pendingCapture: String?
     var captureZapCatalog = false
     var captureNotificationKeywords = false
+    /// 撮影で、プロフィールからステータスの編集を開く（`23-status-editor`）。
+    var captureStatusEditor = false
+    /// 撮影で、チャンネル詳細からステータスのあるメンバーの詳細を開く（`24-member-status`）。
+    var captureMemberStatus = false
 
     private func openCaptureScreen() {
         guard let screen = pendingCapture else { return }
@@ -92,14 +96,19 @@ final class WorkspaceStore {
         case "20-home-setting":
             selectedTab = .profile
             profileSettingsShown = true
-        case "11-unsupported-media", "02-conversation", "03-conversation-dark", "04-channel-details", "10-attachment-size", "12-blocked-attachment", "13-encrypted-video":
+        case "11-unsupported-media", "02-conversation", "03-conversation-dark", "04-channel-details", "10-attachment-size", "12-blocked-attachment", "13-encrypted-video",
+             "24-member-status":
             guard let channel = channels.first(where: { $0.id == PreviewChatClient.channelID }) else { return }
             selectedTab = .channels
             channelPath = [.channel(channel.id)]
-            if screen == "04-channel-details" { presentedSheet = .channelDetails(channel) }
+            if screen == "04-channel-details" || screen == "24-member-status" { presentedSheet = .channelDetails(channel) }
+            if screen == "24-member-status" { captureMemberStatus = true }
         case "05-direct-messages": selectedTab = .directMessages
         case "06-notifications": selectedTab = .notifications
         case "07-profile": selectedTab = .profile
+        case "23-status-editor":
+            selectedTab = .profile
+            captureStatusEditor = true
         case "09-zap-catalog":
             selectedTab = .profile
             captureZapCatalog = true
@@ -358,6 +367,52 @@ final class WorkspaceStore {
         appSurfaces.onExpiredSession = { [weak self] in self?.onExpiredSession?() }
     }
 
+    /// ステータスの期限を判定する時刻。名簿にある最も近い期限と前面復帰でだけ進める（画面ごとにタイマーを持たない）。
+    private(set) var statusNow = Date()
+    @ObservationIgnored private var statusClockTask: Task<Void, Never>?
+    @ObservationIgnored private var statusClockTarget: Date?
+
+    /// 今の時刻でステータスの期限を判定し直す（前面復帰時など）。
+    func refreshStatusClock() {
+        statusNow = Date()
+        statusClockTarget = nil
+        scheduleStatusClock()
+    }
+
+    /// 名簿で次に切れるステータスの期限に、1 つだけのタイマーを合わせる。
+    private func scheduleStatusClock() {
+        let now = statusNow
+        var next: Date?
+        func consider(_ person: Person) {
+            guard !person.status_text.isEmpty || !person.status_emoji.isEmpty,
+                  let at = person.statusExpiresAt, at > now else { return }
+            if next.map({ at < $0 }) ?? true { next = at }
+        }
+        people.values.forEach(consider)
+        directory?.values.forEach(consider)
+        guard active, next != statusClockTarget else { return }
+        statusClockTask?.cancel()
+        statusClockTarget = next
+        guard let target = next else { statusClockTask = nil; return }
+        statusClockTask = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(max(0, target.timeIntervalSinceNow))) } catch { return }
+            self?.refreshStatusClock()
+        }
+    }
+
+    private func peopleChanged() {
+        scheduleStatusClock()
+        onPeopleChanged?()
+    }
+
+    /// 保存したステータスを、名簿の次の同期を待たずに本人の行へ反映する。
+    func applyOwnStatus(_ status: UserStatus) {
+        guard active else { return }
+        people[user.id] = selfPerson.applying(status)
+        if let person = directory?[user.id] { directory?[user.id] = person.applying(status) }
+        peopleChanged()
+    }
+
     /// 本人の情報。`/api/users/me` は `avatar_url` を返さないので、同期済みの共有ユーザーを優先する（プロフィール画面と同じ）。
     var selfPerson: Person { people[user.id] ?? user }
 
@@ -542,7 +597,7 @@ final class WorkspaceStore {
             if fresh { directoryStamp = stamp }
             guard next != directory else { return }
             directory = next
-            onPeopleChanged?()
+            peopleChanged()
         }
         directoryTask = task
         await task.value
@@ -625,7 +680,7 @@ final class WorkspaceStore {
         if fresh { peopleAppliedStamp = max(peopleAppliedStamp, stamp) }
         if fresh, directory != nil, stamp > directoryStamp { for person in people { directory?[person.id] = person } }
         // 全件名簿だけが変わった場合（無効化・再有効化など）も、Siri の候補の再登録のために通知する。
-        if self.people != previousPeople || directory != previousDirectory { onPeopleChanged?() }
+        if self.people != previousPeople || directory != previousDirectory { peopleChanged() }
     }
 
     func run() async {
@@ -645,11 +700,11 @@ final class WorkspaceStore {
                     applyListedMemberships(cached.readStates)
                     hasLoaded = true
                     restoredWorkspace = true
-                    onPeopleChanged?()
+                    peopleChanged()
                 } else if let cachedPeople = try await client.cachedPeople(), active, !hasLoaded, !Task.isCancelled,
                           channelGeneration == epoch {
                     people = Dictionary(cachedPeople.map { ($0.id, $0) }, uniquingKeysWith: { _, new in new })
-                    onPeopleChanged?()
+                    peopleChanged()
                 }
             } catch { report(error) }
             if !restoredWorkspace { await restoreCachedThemeTopics() }
@@ -1404,6 +1459,7 @@ final class WorkspaceStore {
                 if people[id] == nil {
                     people[id] = person
                     resolvedAuthors[id] = person
+                    scheduleStatusClock()
                 }
             } catch {
                 if case ZooError.expiredSession = error { report(error); return }
@@ -1586,6 +1642,7 @@ final class WorkspaceStore {
         channelWrites = [:]
         people = [:]
         directory = nil
+        statusClockTask?.cancel(); statusClockTask = nil; statusClockTarget = nil
         directoryFailed = false
         peopleDirectoryLoading = false
         directoryStamp = 0; peopleAppliedStamp = 0

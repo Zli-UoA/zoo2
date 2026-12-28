@@ -879,7 +879,7 @@ private struct CallInviteView: View {
                                     else { selected.insert(person.id) }
                                 } label: {
                                     HStack(spacing: AppDesign.spacing) {
-                                        PersonRow(person: person)
+                                        PersonRow(person: person, workspace: workspace)
                                         Spacer()
                                         Image(systemName: chosen.contains(person.id) ? "checkmark.circle.fill" : "circle")
                                     }.contentShape(Rectangle())

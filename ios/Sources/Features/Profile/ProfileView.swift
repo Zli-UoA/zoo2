@@ -20,6 +20,7 @@ struct ProfileView: View {
     /// このプロフィールを開いたタブ（iPhone）。iPad は `nil`。設定の表示は、今のプロフィールの持ち主だけが読み書きする。
     var owner: WorkspaceTab? = nil
     @State private var showZap = false
+    @State private var editingStatus = false
     /// 公開プロフィールは ActivityPub の機能なので、「ホームを表示」がオフなら出さない。
     @AppStorage(HomeVisibilityPreference.key) private var homeVisible = true
 
@@ -28,6 +29,8 @@ struct ProfileView: View {
 
     private var user: Person { workspace.people[workspace.user.id] ?? workspace.user }
     private var server: URL? { try? ConnectionSettings.secureURL(workspace.client.serverURL) }
+    /// 本人のステータス（期限切れは `nil`）。名簿の本人の行から読む。
+    private var ownStatus: UserStatus? { user.status(at: workspace.statusNow) }
 
     var body: some View {
         AppForm {
@@ -44,6 +47,31 @@ struct ProfileView: View {
                     Link("名前・アイコンを編集", destination: url)
                         .tint(AppDesign.externalLink)
                 }
+            }
+            Section("ステータス") {
+                Button { editingStatus = true } label: {
+                    HStack(spacing: AppDesign.spacing) {
+                        if let emoji = ownStatus?.emoji, !emoji.isEmpty {
+                            StatusEmojiView(emoji: emoji, workspace: workspace)
+                        } else {
+                            Image(systemName: "face.smiling").foregroundStyle(.secondary).accessibilityHidden(true)
+                        }
+                        VStack(alignment: .leading, spacing: 2) {
+                            if let status = ownStatus, !status.text.isEmpty {
+                                Text(status.text).foregroundStyle(.primary).lineLimit(2)
+                            } else {
+                                Text("ステータスを更新する").foregroundStyle(.secondary)
+                            }
+                            if let date = ownStatus?.expiresAt {
+                                Text(UserStatusFormat.until(date, now: workspace.statusNow)).font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                        Spacer()
+                        Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .accessibilityIdentifier("profile-status")
             }
             if homeVisible {
             Section("公開プロフィール") {
@@ -90,6 +118,17 @@ struct ProfileView: View {
                                                     set: { if workspace.profileTab == owner { workspace.profileSettingsShown = $0 } })) {
             settingsDestination.safeAreaInset(edge: .top, spacing: 0) { CallBanner(workspace: workspace) }
         }
+        .sheet(isPresented: $editingStatus) {
+            UserStatusEditor(workspace: workspace, current: ownStatus)
+        }
+        #if DEBUG
+        // 名簿の本人の行（保存済みのステータス）が届いてから開く。
+        .task(id: workspace.people[workspace.user.id] == nil) {
+            guard workspace.captureStatusEditor, workspace.people[workspace.user.id] != nil else { return }
+            workspace.captureStatusEditor = false
+            editingStatus = true
+        }
+        #endif
         .fullScreenCover(isPresented: $showZap) {
             if let client = workspace.client as? NativeChatClient { ZapCatalogView(api: client.api, user: user, workspace: workspace) }
         }

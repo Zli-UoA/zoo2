@@ -112,7 +112,7 @@ private struct ReactionPeopleView: View {
                 Text("\(ids.count)人がリアクションしました")
             }
             ForEach(ids, id: \.self) { id in
-                if let person = workspace.people[id] ?? resolved[id] { PersonRow(person: person) }
+                if let person = workspace.people[id] ?? resolved[id] { PersonRow(person: person, workspace: workspace) }
                 else { Label("ユーザー", systemImage: "person.crop.circle") }
             }
             if ids.contains(where: { failedIDs.contains($0) && workspace.people[$0] == nil && resolved[$0] == nil }) {

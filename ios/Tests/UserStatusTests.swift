@@ -1,0 +1,129 @@
+import Foundation
+import Testing
+@testable import Zoo
+
+@MainActor
+@Suite("ステータス", .timeLimit(.minutes(1)))
+struct UserStatusTests {
+    private static let expiry = Date(timeIntervalSince1970: 1_798_341_300) // 2026-12-27T03:15:00Z
+
+    private func person(_ json: String) throws -> Person {
+        try JSONDecoder().decode(Person.self, from: Data(json.utf8))
+    }
+
+    @Test("Electric の行から、時だけの時差の期限を含めて読む")
+    func decodesElectricRow() throws {
+        let row = try person(#"{"id":"u1","user_name":"sakura","display_name":"さくら","is_bot":"f","status_text":"昼休み","status_emoji":"🍱","status_expires_at":"2026-12-27 03:15:00+00"}"#)
+        #expect(row.status_text == "昼休み")
+        #expect(row.status_emoji == "🍱")
+        #expect(row.statusExpiresAt == Self.expiry)
+        let precise = try person(#"{"id":"u1","user_name":"sakura","display_name":"さくら","is_bot":"f","status_text":"","status_emoji":":sakura:","status_expires_at":"2026-12-27 03:15:00.123456+00"}"#)
+        let date = try #require(precise.statusExpiresAt)
+        #expect(abs(date.timeIntervalSince(Self.expiry) - 0.123456) < 0.001)
+    }
+
+    @Test("REST の応答や、ステータスの列がない保存済みの名簿も読める")
+    func decodesRestAndLegacyRows() throws {
+        let rest = try person(#"{"id":"u1","user_name":"sakura","display_name":"さくら","is_bot":false,"status_text":"在宅","status_emoji":":@zoo:","status_expires_at":"2026-12-27T12:15:00+09:00"}"#)
+        #expect(rest.statusExpiresAt == Self.expiry)
+        #expect(rest.status_emoji == ":@zoo:")
+        let legacy = try person(#"{"id":"u1","user_name":"sakura","display_name":"さくら","is_bot":false}"#)
+        #expect(legacy.status_text.isEmpty && legacy.status_emoji.isEmpty && legacy.status_expires_at == nil)
+        #expect(legacy.status(at: .now) == nil)
+        // 読めない型のステータスでも、名簿の行は失わない。
+        let broken = try person(#"{"id":"u1","user_name":"sakura","display_name":"さくら","is_bot":false,"status_text":1,"status_expires_at":null}"#)
+        #expect(broken.status_text.isEmpty)
+    }
+
+    @Test("期限を過ぎたステータスは、サーバーが消す前でも表示しない")
+    func hidesExpiredStatus() {
+        let row = Person(id: "u1", user_name: "sakura", display_name: "さくら",
+                         status_text: "昼休み", status_emoji: "🍱", status_expires_at: "2026-12-27 03:15:00+00")
+        #expect(row.status(at: Self.expiry.addingTimeInterval(-1)) == UserStatus(emoji: "🍱", text: "昼休み", expiresAt: Self.expiry))
+        #expect(row.status(at: Self.expiry) == nil)
+        #expect(row.status(at: Self.expiry.addingTimeInterval(60)) == nil)
+        var forever = row
+        forever.status_expires_at = nil
+        #expect(forever.status(at: .distantFuture)?.text == "昼休み")
+        var unreadable = row
+        unreadable.status_expires_at = "不明"
+        #expect(unreadable.status(at: .distantPast) == nil)
+        var empty = forever
+        empty.status_text = ""
+        empty.status_emoji = ""
+        #expect(empty.status(at: .now) == nil)
+    }
+
+    @Test("保存は 3 つの値をそろえて送り、保存後のプロフィールから値を読む")
+    func savesStatus() async throws {
+        let harness = try ChatHarness()
+        defer { harness.close() }
+        harness.stub { request in
+            #expect(request.url?.path == "/api/users/me/profile")
+            #expect(request.httpMethod == "PATCH")
+            let payload = try JSONDecoder().decode([String: JSONValue].self, from: StubProtocol.body(request))
+            #expect(payload == ["status_text": .string("昼休み"), "status_emoji": .string(":sakura:"),
+                                "status_expires_at": .string("2026-12-27T03:15:00Z")])
+            let body = #"{"id":"u1","display_name":"","status_text":"昼休み","status_emoji":":sakura:","status_expires_at":"2026-12-27T03:15:00+00:00","fields":{},"presence":"active"}"#
+            return (200, [:], Data(body.utf8))
+        }
+        let saved = try await harness.client.updateStatus(UserStatus(emoji: ":sakura:", text: "昼休み", expiresAt: Self.expiry))
+        #expect(saved == UserStatus(emoji: ":sakura:", text: "昼休み", expiresAt: Self.expiry))
+    }
+
+    @Test("解除は空文字と null を送る")
+    func clearsStatus() async throws {
+        let harness = try ChatHarness()
+        defer { harness.close() }
+        harness.stub { request in
+            let payload = try JSONDecoder().decode([String: JSONValue].self, from: StubProtocol.body(request))
+            #expect(payload == ["status_text": .string(""), "status_emoji": .string(""), "status_expires_at": .null])
+            return (200, [:], Data(#"{"id":"u1","status_text":"","status_emoji":"","status_expires_at":null}"#.utf8))
+        }
+        #expect(try await harness.client.updateStatus(.empty) == .empty)
+    }
+
+    @Test("過去の期限で拒否されたら、エラーとして返す")
+    func rejectsPastExpiry() async throws {
+        let harness = try ChatHarness()
+        defer { harness.close() }
+        harness.stub { _ in (400, [:], Data(#"{"error":"Status expiry must be in the future"}"#.utf8)) }
+        await #expect(throws: (any Error).self) {
+            _ = try await harness.client.updateStatus(UserStatus(emoji: "", text: "古い", expiresAt: Date(timeIntervalSince1970: 0)))
+        }
+    }
+
+    @Test("本文と絵文字は 100 Unicode スカラーまでで、NUL を含めない")
+    func validatesLength() {
+        #expect(UserStatus.isValid(text: String(repeating: "あ", count: 100), emoji: "🍱"))
+        #expect(!UserStatus.isValid(text: String(repeating: "あ", count: 101), emoji: ""))
+        #expect(!UserStatus.isValid(text: "a\0b", emoji: ""))
+        #expect(!UserStatus.isValid(text: "", emoji: String(repeating: "a", count: 101)))
+    }
+
+    @Test("解除期限の選択肢から日時を求める")
+    func expiryChoices() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try #require(TimeZone(identifier: "Asia/Tokyo"))
+        let now = Self.expiry // 東京では 12:15
+        let custom = now.addingTimeInterval(86_400)
+        #expect(UserStatusExpiry.minutes30.date(now: now, current: nil, custom: custom, calendar: calendar) == now.addingTimeInterval(1800))
+        #expect(UserStatusExpiry.hour1.date(now: now, current: nil, custom: custom, calendar: calendar) == now.addingTimeInterval(3600))
+        // 東京の 12 月 28 日 0 時。
+        #expect(UserStatusExpiry.endOfDay.date(now: now, current: nil, custom: custom, calendar: calendar) == Date(timeIntervalSince1970: 1_798_383_600))
+        #expect(UserStatusExpiry.keep.date(now: now, current: Self.expiry, custom: custom, calendar: calendar) == Self.expiry)
+        #expect(UserStatusExpiry.custom.date(now: now, current: nil, custom: custom, calendar: calendar) == custom)
+        #expect(UserStatusExpiry.never.date(now: now, current: Self.expiry, custom: custom, calendar: calendar) == nil)
+    }
+
+    @Test("保存したステータスは、名簿の同期を待たずに本人の行へ反映する")
+    func appliesOwnStatus() {
+        let client = PreviewChatClient()
+        let workspace = WorkspaceStore(client: client, user: client.currentUser, recentEmojiDefaults: nil)
+        let status = UserStatus(emoji: "🎧", text: "集中", expiresAt: Date(timeIntervalSince1970: 4_000_000_000))
+        workspace.applyOwnStatus(status)
+        #expect(workspace.selfPerson.status(at: .now) == status)
+        workspace.applyOwnStatus(.empty)
+        #expect(workspace.selfPerson.status(at: .now) == nil)
+    }
+}
