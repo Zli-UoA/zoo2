@@ -136,7 +136,7 @@ fun ConnectedScreens(
     val env = navigation.environment(platform.env)
     val themeTopics = rememberThemeTopics(registry, env)
     val topicRegistry = themeTopics.current ?: themeTopics.saved
-    val forwardedMessage = rememberForwardedMessages(session, state.forwardedMessages, linkLists, env.visible && env.online, openChannelLink)
+    val forwardedMessage = rememberForwardedMessages(session, state.forwardedMessages, linkLists, env.visible, env.online, openChannelLink)
     val directory by session.repo.conversationDirectory.collectChannelState()
     val catalog by session.repo.directory.collectChannelState()
     val channels = directory.channels

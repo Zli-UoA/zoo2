@@ -6,6 +6,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import zoo.ForwardedMessages
+import zoo.forwardRow
 import zoo.json
 import zoo.obj
 import zoo.text
@@ -35,6 +37,65 @@ class ForwardedMessagesTest {
             obj("id" to "forward", "forwarded_message_ids" to ids, "deleted_at" to "2026-12-04T00:00:00Z"),
             emptyMap(),
         ).forwardedIds)
+    }
+
+    @Test
+    fun aSlowBatchDoesNotExtendAnotherCardsPermission() = runTest {
+        val delayed = CompletableDeferred<Unit>()
+        val resolver = ForwardedMessages(
+            request = { ids ->
+                if ("b" in ids) delayed.await()
+                obj("a" to obj("status" to "ok", "id" to "a", "channel_id" to "room"))
+            },
+            now = { testScheduler.currentTime },
+        )
+        backgroundScope.launch { resolver.run() }
+        resolver.observe("a")
+        advanceTimeBy(59_000)
+        assertIs<ForwardedMessages.Result.Found>(resolver.result("a"))
+        resolver.observe("b")
+        advanceTimeBy(1_050)
+        assertNull(resolver.result("a"))
+        delayed.complete(Unit)
+    }
+
+    @Test
+    fun reconnectKeepsAnUnexpiredCardUntilTheNewRequestConfirmsRevocation() = runTest {
+        var attempts = 0
+        val gate = CompletableDeferred<Unit>()
+        val resolver = ForwardedMessages(
+            request = {
+                when (++attempts) {
+                    1 -> obj("a" to obj("status" to "ok", "id" to "a", "channel_id" to "room"))
+                    2 -> throw zoo.ApiException(503)
+                    3 -> { gate.await(); throw zoo.ApiException(403) }
+                    else -> error("duplicate")
+                }
+            },
+            now = { testScheduler.currentTime },
+        )
+        resolver.observe("a")
+        fun run(online: Boolean = true) = backgroundScope.launch { resolver.run(online, discardOnExit = false) }
+        var task = run()
+        advanceTimeBy(31)
+        val first = assertIs<ForwardedMessages.Result.Found>(resolver.result("a"))
+        task.cancel()
+        task = run(online = false)
+        advanceTimeBy(500)
+        assertSame(first, resolver.result("a"))
+        assertEquals(1, attempts)
+        task.cancel()
+        task = run()
+        advanceTimeBy(31)
+        assertSame(first, resolver.result("a"))
+        task.cancel()
+        run()
+        advanceTimeBy(31)
+        assertSame(first, resolver.result("a"))
+        gate.complete(Unit)
+        runCurrent()
+        assertEquals(ForwardedMessages.Result.Unavailable, resolver.result("a"))
+        assertEquals(3, attempts)
     }
 
     @Test

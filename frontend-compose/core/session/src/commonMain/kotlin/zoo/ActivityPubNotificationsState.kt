@@ -250,9 +250,9 @@ class ActivityPubNotificationsState(
                         else ids.toSet() - incoming.map { it.text("id") }.toSet()
                     }
                     // 先頭に含まれなかった表示中の行だけ照合する。この照会には先頭の結果が必要。
-                    val checked = if (check.isEmpty() || !active()) emptyList() else app.api.request(
-                        "/api/activitypub/notifications/entries", "POST", obj("entries" to JsonArray(check.map(::JsonPrimitive))),
-                    ).jsonObject.getValue("items").confirmedRows()
+                    val checked = if (check.isEmpty() || !active()) emptyList() else app.readEntries(
+                        "/api/activitypub/notifications/entries", obj("entries" to JsonArray(check.map(::JsonPrimitive))), diskGeneration,
+                    )
                     Response(response, check, checked)
                 },
             )

@@ -473,9 +473,9 @@ class HomeTimeline(
         var checkedSuccessfully = true
         if (check.isNotEmpty()) {
             try {
-                checked = app.api.request("/api/home/entries", "POST", obj(
+                checked = app.readEntries("/api/home/entries", obj(
                     "entries" to JsonArray(check.map(::JsonPrimitive)), "timeline" to if (actorId == null) timeline else "social", "author" to actorId,
-                )).confirmedRows()
+                ), diskGeneration)
             } catch (e: CancellationException) { throw e }
             catch (failure: Exception) {
                 if (failure.deniesDisplayAccess) throw failure

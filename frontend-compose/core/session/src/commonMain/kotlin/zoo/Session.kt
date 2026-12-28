@@ -93,25 +93,42 @@ class Session(
     initialJoinedThreads: List<JoinedThread>? = null,
     private val activityPubDisplayDispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) {
+    private val forwards = lazy { createForwardedMessages(this) }
+    val forwardedMessages by forwards
     val bubbleEntries by lazy { bubbleEntries(this) }
     val homeTimelines = HomeTimelineCache()
     val homeTimelineDiskCache = HomeTimelineDiskCache(repo.platform)
-    private data class DisplayKey(val path: String, val connection: Int, val revision: Long, val etag: String?)
+    private data class DisplayKey(
+        val path: String, val connection: Int, val revision: Long, val etag: String?, val selection: Row?,
+    )
     internal class DisplayResponse(val body: JsonElement, val reusable: Boolean, val status: Int, val etag: String?)
     private val displayReads = SharedReadRequests<DisplayKey, DisplayResponse>(scope)
 
     /** 同じログイン、接続、取得条件の GET だけを共有する。応答の保持と失効は各表示データの所有者が行う。 */
     suspend fun readDisplay(path: String, revision: Long = 0): JsonElement = displayResponse(path, revision).body
 
-    internal suspend fun displayResponse(path: String, revision: Long, etag: String? = null): DisplayResponse {
+    /** 投稿と通知の選択読み取りは ID 群・表示条件も一致するときだけ共有。更新操作の POST は受け付けない。 */
+    suspend fun readEntries(path: String, selection: Row, revision: Long): List<Row> {
+        require(path == "/api/home/entries" || path == "/api/activitypub/notifications/entries")
+        val response = displayResponse(path, revision, selection = selection).body
+        return prepareDisplay {
+            if (path == "/api/home/entries") response.confirmedRows()
+            else response.jsonObject.getValue("items").confirmedRows()
+        }
+    }
+
+    internal suspend fun displayResponse(
+        path: String, revision: Long, etag: String? = null, selection: Row? = null,
+    ): DisplayResponse {
         require(path.startsWith("/api/"))
-        val key = DisplayKey(path, networkRevision, revision, etag)
+        val key = DisplayKey(path, networkRevision, revision, etag, selection)
         val response = try {
             displayReads.read(key) {
                 var reusable = true
                 var status = 200
                 var received: String? = null
-                val body = api.request(path, ifNoneMatch = etag, onNoStore = { reusable = false },
+                val body = api.request(path, if (selection == null) "GET" else "POST", selection,
+                    ifNoneMatch = etag, onNoStore = { reusable = false },
                     onResponse = { code, tag -> status = code; received = tag })
                 DisplayResponse(body, reusable, status, received)
             }
@@ -1170,6 +1187,7 @@ class Session(
 
     fun close() {
         displayReads.close()
+        if (forwards.isInitialized()) forwardedMessages.close()
         if (sidebarDisplay.isInitialized()) sidebarDisplay.value.close()
         if (translationClient.isInitialized()) translations.close()
         if (homeLiveState.isInitialized()) homeLiveState.value.close()

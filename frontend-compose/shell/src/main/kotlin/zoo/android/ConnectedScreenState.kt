@@ -48,7 +48,7 @@ class ConnectedScreenState(
     val search = SearchWindow(app, navigation, searchScope)
     val previews = MediaWindow(app, platform, navigation, attachments, search)
 
-    val forwardedMessages = createForwardedMessages(app)
+    val forwardedMessages = app.forwardedMessages
     private val messages = ConversationMessages(app, forwardedMessages::invalidate)
     override val inbox = NotificationInboxBinding(app)
 

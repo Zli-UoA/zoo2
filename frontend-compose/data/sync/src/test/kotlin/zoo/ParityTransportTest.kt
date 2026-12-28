@@ -180,6 +180,81 @@ class ParityTransportTest {
     }
 
     @Test
+    fun forwardedCardsAcrossTwoWindowsUseOneAccountQueueAndExpireWhenItCloses() = runTest {
+        val requests = mutableListOf<List<String>>()
+        val http = HttpClient(MockEngine) {
+            engine {
+                dispatcher = StandardTestDispatcher(testScheduler)
+                addHandler { request ->
+                    assertEquals("/api/messages/forwards/resolve", request.url.encodedPath)
+                    val ids = json.parseToJsonElement((request.body as TextContent).text).jsonObject.array("ids")
+                    requests += ids.map { it.jsonPrimitive.content }
+                    respond("""{"data":{"items":{"a":{"id":"a","channel_id":"c","status":"ok"},"b":{"status":"deleted"},"other":{"id":"other","channel_id":"private","status":"ok"}}}}""")
+                }
+            }
+        }
+        val app = Session(Repository(Config("https://zoo.test", "/shapes", "alice", false),
+            SessionTestPlatform(), http, backgroundScope, synchronize = false,
+            initialChannels = listOf(obj("id" to "c", "encrypted" to false))), backgroundScope, Environment())
+        val first = app.forwardedMessages.observe("a")
+        val second = app.forwardedMessages.observe("a")
+        val next = app.forwardedMessages.observe("b")
+        val inaccessible = app.forwardedMessages.observe("other")
+        try {
+            advanceTimeBy(21)
+            assertEquals(listOf(listOf("a", "b", "other")), requests)
+            first()
+            assertIs<ForwardedMessages.Result.Found>(app.forwardedMessages.result("a"))
+            assertEquals(ForwardedMessages.Result.Deleted, app.forwardedMessages.result("b"))
+            assertEquals(ForwardedMessages.Result.Unavailable, app.forwardedMessages.result("other"))
+        } finally {
+            second()
+            next()
+            inaccessible()
+            app.close()
+            http.close()
+        }
+        assertNull(app.forwardedMessages.result("a"))
+    }
+
+    @Test
+    fun entryChecksShareOnlyTheSameSelectionAndRejectMutations() = runTest {
+        val calls = mutableListOf<Row>()
+        val release = CompletableDeferred<Unit>()
+        val http = HttpClient(MockEngine) {
+            engine {
+                dispatcher = StandardTestDispatcher(testScheduler)
+                addHandler { request ->
+                    assertEquals(HttpMethod.Post, request.method)
+                    calls += json.parseToJsonElement((request.body as TextContent).text).jsonObject
+                    release.await()
+                    respond("[]")
+                }
+            }
+        }
+        val app = Session(Repository(Config("https://zoo.test", "/shapes", "alice", false),
+            SessionTestPlatform(), http, backgroundScope, synchronize = false), backgroundScope, Environment())
+        try {
+            val selection = obj("entries" to JsonArray(listOf(JsonPrimitive("one"))), "timeline" to "social")
+            val path = "/api/home/entries"
+            val first = async { app.readEntries(path, selection, 1) }
+            val second = async { app.readEntries(path, selection, 1) }
+            val different = async { app.readEntries(path, JsonObject(selection + obj("linked_posts" to true)), 1) }
+            val changed = async { app.readEntries(path, selection, 2) }
+            runCurrent()
+            assertEquals(3, calls.size)
+            assertFailsWith<IllegalArgumentException> { app.readEntries("/api/home", selection, 1) }
+            first.cancelAndJoin()
+            release.complete(Unit)
+            assertTrue(awaitAll(second, different, changed).all { it.isEmpty() })
+            assertEquals(3, calls.size)
+        } finally {
+            app.close()
+            http.close()
+        }
+    }
+
+    @Test
     fun translationFailuresGiveActionableErrorsAndAllowRetry() = runTest {
         val failures = ArrayDeque(listOf(429, 503, 502, 502))
         val errors = mutableListOf<String>()
