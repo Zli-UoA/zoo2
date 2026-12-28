@@ -265,27 +265,45 @@ jobs:
         if: fromJSON(needs.test-selection.outputs.plan).androidPhone
         run: pnpm --dir frontend exec vp check vite.android-phone.test.config.ts src/android-phone
       - name: Build, test and lint Android
+        id: gradle
         if: fromJSON(needs.test-selection.outputs.plan).androidBuild && !fromJSON(needs.test-selection.outputs.plan).androidTranslationAssetsOnly
         working-directory: frontend-compose
         env:
           ANDROID_TASKS: ${{ join(fromJSON(needs.test-selection.outputs.plan).android.tasks, ' ') }}
-          CAPTURE_MODULES: ${{ join(fromJSON(needs.test-selection.outputs.plan).android.captureModules, ' ') }}
         run: |
           read -r -a tasks <<< "$ANDROID_TASKS"
           test "${#tasks[@]}" -gt 0
           ./gradlew --no-daemon --parallel -Pzoo.android=true -Pzoo.uiPreview=true "${tasks[@]}"
+      - name: Collect Android UI captures
+        if: always() && (steps.gradle.outcome == 'success' || steps.gradle.outcome == 'failure')
+        working-directory: frontend-compose
+        env:
+          GRADLE_OUTCOME: ${{ steps.gradle.outcome }}
+          CAPTURE_MODULES: ${{ join(fromJSON(needs.test-selection.outputs.plan).android.captureModules, ' ') }}
+        run: |
           # PR 画像の比較元と同じ場所、同じファイル名でアップロードする。
+          mkdir -p androidApp/build/reports/ui
           read -r -a modules <<< "$CAPTURE_MODULES"
           shopt -s nullglob
+          status=0
           for module in "${modules[@]}"; do
             images=("$module"/build/reports/ui/*.png)
-            test "${#images[@]}" -gt 0
+            # Gradle の途中で失敗したときも、その時点までの画像を残す。
+            if [[ "$GRADLE_OUTCOME" == success && ${#images[@]} == 0 ]]; then
+              echo "::error::No Android UI captures in $module"
+              status=1
+            fi
             for image in "${images[@]}"; do
               dest="androidApp/build/reports/ui/${image##*/}"
-              test ! -e "$dest"
+              if [[ -e "$dest" ]]; then
+                echo "::error::Duplicate Android UI capture: $image"
+                status=1
+                continue
+              fi
               cp "$image" "$dest"
             done
           done
+          exit "$status"
       - name: Build Android APK and check the shared dictionary
         if: fromJSON(needs.test-selection.outputs.plan).androidTranslationAssetsOnly
         working-directory: frontend-compose
