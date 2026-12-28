@@ -2548,12 +2548,13 @@ class RepositoryTest {
                 dispatcher = StandardTestDispatcher(testScheduler)
                 addHandler { request ->
                     val parameters = request.url.parameters
+                    assertEquals("true", parameters["include_in_app_only"])
                     when {
                         parameters["handle"] == null ->
                             respond("""[{"headers":{"control":"up-to-date"}}]""", headers = protocolHeaders())
                         parameters["live"] == "true" -> awaitCancellation()
                         parameters["offset"] == "1_0" -> respond(
-                            """[{"key":"notice","value":{"id":"notice","is_read":false},"headers":{"operation":"insert"}}]""",
+                            """[{"key":"notice","value":{"id":"notice","notification_type":"keyword","in_app_only":true,"is_read":false},"headers":{"operation":"insert"}}]""",
                             headers = protocolHeaders(offset = "2_0"),
                         )
                         parameters["offset"] == "2_0" -> {
@@ -2582,6 +2583,7 @@ class RepositoryTest {
             finishCatchUp.complete(Unit)
             runCurrent()
             val notification = assertNotNull(table.synchronizedRows.value).single()
+            assertTrue(notification.flag("in_app_only"))
             assertTrue(notification.flag("is_read"))
         } finally {
             table.close()
