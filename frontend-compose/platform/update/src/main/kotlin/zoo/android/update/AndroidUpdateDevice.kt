@@ -13,7 +13,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import rikka.shizuku.Shizuku
-import works.zli.zoo.BuildConfig
+import zoo.android.platform.update.BuildConfig
 import zoo.android.appText
 
 internal class AndroidUpdateDevice(private val context: Context) : UpdateDevice {

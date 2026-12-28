@@ -10,7 +10,7 @@ import zoo.*
 import zoo.android.ui.*
 
 @Composable
-internal fun notificationBadgeCount(app: Session): Int = key(app) {
+fun notificationBadgeCount(app: Session): Int = key(app) {
     val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectChannelState()
     val visible = app.env.visible && lifecycle.isAtLeast(Lifecycle.State.STARTED)
     val rows by app.repo.notifications.rows.collectChannelState()
@@ -33,13 +33,13 @@ private class InboxPage(val inbox: PreparedInbox, val items: List<InboxItem>) {
     val contexts = items.mapNotNull { it.reactionContext }.toSet()
 }
 
-internal class NotificationInboxBinding(private val app: Session) {
+class NotificationInboxBinding(private val app: Session) : InboxContent {
     private val inbox = app.notificationInbox
     private var displayed: InboxPage? = null
 
     @Composable
-    fun screen(
-        notifications: List<Row>, responses: Map<String, FollowResponse> = emptyMap(), visible: Boolean = app.env.visible,
+    override fun screen(
+        notifications: List<Row>, responses: Map<String, FollowResponse>, visible: Boolean,
     ): AndroidScreen.Notifications {
         val users by app.repo.users.rows.collectChannelState()
         val locale = app.env.locale
@@ -76,7 +76,7 @@ internal class NotificationInboxBinding(private val app: Session) {
             loadFailed = inbox.loadFailed, appendFailed = app.activityPubNotifications.appendError)
     }
 
-    fun accepts(action: AndroidUiAction): Boolean {
+    override fun accepts(action: AndroidUiAction): Boolean {
         val page = displayed?.takeIf { inbox.current(it.inbox) } ?: return false
         return when (action) {
             is AndroidUiAction.ViewedNotification -> action.id in page.ids
@@ -86,7 +86,7 @@ internal class NotificationInboxBinding(private val app: Session) {
         }
     }
 
-    fun loadReactions(context: InboxReactionContext) {
+    override fun loadReactions(context: InboxReactionContext) {
         val page = displayed ?: return
         if (inbox.current(page.inbox) && context in page.contexts) inbox.loadReactions(context)
     }
@@ -95,9 +95,3 @@ internal class NotificationInboxBinding(private val app: Session) {
         displayed?.let { inbox.viewed(it.inbox, action.id) }
     }
 }
-
-internal fun NotificationDisplay.inboxItem(response: FollowResponse? = null): InboxItem =
-    InboxItem(id, actors.map { actor -> InboxActor(actor.id, actor.name, actor.avatar) },
-        summary, snippet, time, unread, target, followActor, followActivity, kind, unreadIds, destination,
-        reactions.map { reaction -> InboxReactionEmoji(reaction.emoji, reaction.image) },
-        reactionContext, followResponse = response)

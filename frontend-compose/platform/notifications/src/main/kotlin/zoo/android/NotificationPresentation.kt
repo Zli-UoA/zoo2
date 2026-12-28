@@ -8,17 +8,17 @@ import android.graphics.drawable.Icon
 import android.os.Build
 import zoo.*
 
-internal fun zooNotification(context: Context, channel: String) =
+fun zooNotification(context: Context, channel: String) =
     Notification.Builder(context, channel)
-        .setSmallIcon(works.zli.zoo.R.drawable.ic_notification)
+        .setSmallIcon(zoo.android.platform.notifications.R.drawable.ic_notification)
         .setColor(context.getColor(works.zli.zoo.shared.R.color.zoo_brand_yellow))
 
 internal enum class DeliveryChannel(val id: String, val label: Int) {
-    Mentions("mentions", works.zli.zoo.R.string.channel_mentions),
-    Replies("replies", works.zli.zoo.R.string.channel_replies),
-    Messages("messages", works.zli.zoo.R.string.channel_dm),
-    ChannelMessages("channel_messages", works.zli.zoo.R.string.channel_messages),
-    Reactions("reactions", works.zli.zoo.R.string.channel_reactions);
+    Mentions(DeliveryIds.Mentions, zoo.android.platform.notifications.R.string.channel_mentions),
+    Replies(DeliveryIds.Replies, zoo.android.platform.notifications.R.string.channel_replies),
+    Messages(DeliveryIds.Messages, zoo.android.platform.notifications.R.string.channel_dm),
+    ChannelMessages(DeliveryIds.ChannelMessages, zoo.android.platform.notifications.R.string.channel_messages),
+    Reactions(DeliveryIds.Reactions, zoo.android.platform.notifications.R.string.channel_reactions);
 
     fun register(context: Context, manager: android.app.NotificationManager) {
         val importance = when {
@@ -33,17 +33,6 @@ internal enum class DeliveryChannel(val id: String, val label: Int) {
 }
 
 /** アプリが登録した通知チャンネルの、アプリの辞書のキー（設定の一覧で表示言語に合わせる）。知らない ID は null。 */
-internal fun notificationChannelLabelKey(id: String): String? = when (id) {
-    "zoo.${DeliveryChannel.Mentions.id}" -> "android.notificationChannel.mentions"
-    "zoo.${DeliveryChannel.Replies.id}" -> "android.notificationChannel.replies"
-    "zoo.${DeliveryChannel.Messages.id}" -> "android.notificationChannel.directMessages"
-    "zoo.${DeliveryChannel.ChannelMessages.id}" -> "android.notificationChannel.channelMessages"
-    "zoo.${DeliveryChannel.Reactions.id}" -> "android.notificationChannel.reactions"
-    zoo.android.phone.INCOMING_CHANNEL -> "sip.status.incoming"
-    zoo.android.phone.CALL_CHANNEL -> "androidPhone.nativeCalls"
-    else -> null
-}
-
 internal fun deliveryChannel(kind: String) = when (kind) {
     "reaction" -> DeliveryChannel.Reactions
     "dm" -> DeliveryChannel.Messages
@@ -69,7 +58,7 @@ internal fun conversationName(row: Row): String? =
 
 internal const val REACTION_LABEL = "zoo.notification.reaction"
 
-internal fun reactionKey(row: Row): String {
+fun reactionKey(row: Row): String {
     if (reactionHidden(row)) return ""
     return row.text("reaction").ifBlank {
         displayReactions(row).firstOrNull {
@@ -99,19 +88,19 @@ internal fun notificationSender(row: Row, reaction: String? = null): String {
 internal fun notificationTitle(row: Row, reaction: String? = null) =
     listOfNotNull(notificationSender(row, reaction), conversationName(row)).joinToString(" · ")
 
-internal fun notificationBody(row: Row, translate: (String, String) -> String): String {
+fun notificationBody(row: Row, translate: (String, String) -> String): String {
     val content = row.nested("display_data").nested("message").text("content")
     return content.ifBlank { notificationKindText(row.text("notification_type"), notificationActor(row), translate) }
 }
 
 internal fun notificationSmallIcon(kind: String?) = when (kind) {
-    "mention" -> works.zli.zoo.R.drawable.ic_notification_mention
-    "reply" -> works.zli.zoo.R.drawable.ic_notification_reply
-    else -> works.zli.zoo.R.drawable.ic_notification
+    "mention" -> zoo.android.platform.notifications.R.drawable.ic_notification_mention
+    "reply" -> zoo.android.platform.notifications.R.drawable.ic_notification_reply
+    else -> zoo.android.platform.notifications.R.drawable.ic_notification
 }
 
 // The public version must not inherit messages, names, images, extras or actions.
-internal fun messageNotification(context: Context, channel: String, row: Row, summary: Boolean = false): Notification.Builder {
+fun messageNotification(context: Context, channel: String, row: Row, summary: Boolean = false): Notification.Builder {
     val kind = row.text("notification_type")
     val icon = notificationSmallIcon(kind.takeUnless { summary })
     return zooNotification(context, channel)
@@ -139,7 +128,7 @@ private fun notificationKindText(kind: String, actor: String, translate: (String
 }
 
 /** Native styles let Android handle expansion, accessibility and conversation layout. */
-internal fun notificationStyle(row: Row, body: String, self: String, avatar: Bitmap?, groupDm: Boolean = false): Notification.Style {
+fun notificationStyle(row: Row, body: String, self: String, avatar: Bitmap?, groupDm: Boolean = false): Notification.Style {
     if (row.text("notification_type") == "reaction") return Notification.BigTextStyle().bigText(body)
     val conversation = conversationName(row)
     val style = if (Build.VERSION.SDK_INT >= 28)
@@ -160,7 +149,7 @@ internal fun notificationStyle(row: Row, body: String, self: String, avatar: Bit
     return style
 }
 
-internal fun Notification.Builder.conversationSummary(
+fun Notification.Builder.conversationSummary(
     group: String,
     title: String,
     count: Int,

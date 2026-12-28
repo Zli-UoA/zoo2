@@ -173,7 +173,6 @@ internal fun IncomingCallAction(label: String, icon: UiIcon, fill: Color, colors
     }
 }
 
-
 @Composable
 fun CallPortrait(call: AndroidScreen.Call, colors: AndroidColors, size: Dp) {
     val modifier = Modifier.size(size).clip(CircleShape).testTag("call-avatar")
@@ -183,30 +182,6 @@ fun CallPortrait(call: AndroidScreen.Call, colors: AndroidColors, size: Dp) {
         UiGlyph(UiIcon.Channels, colors.foreground, size * .48f)
     } else ZooBadge(colors, modifier)
 }
-
-data class CallPeer(
-    val name: String,
-    val state: String?,
-    val muted: Boolean = false,
-    /** 通信状況のシートを開いている間だけ入る（WebView の音声エンジンが 2 秒ごとに集計する）。 */
-    val stats: CallPeerStats? = null,
-    /** false なら測れない（SFU に移ってメッシュの接続がない）ので、品質と数値の行を出さない。 */
-    val measured: Boolean = true,
-)
-
-/** 通信状況（Web の CallStatusPanel と同じ項目）。IP・mDNS 名・TURN の URL は持たない。 */
-data class CallConnection(
-    val serverConnected: Boolean,
-    val peers: List<CallPeer>,
-    val callConnected: Boolean = serverConnected,
-    val micTrackState: String? = null,
-    /** 最後に heartbeat が成功してからの秒数。まだなければ null。 */
-    val heartbeatAgeSeconds: Long? = null,
-    val heartbeatFailures: Int = 0,
-    /** `stun`・`turn`・`turns`。 */
-    val iceServerKinds: List<String> = emptyList(),
-    val videoQuality: String? = null,
-)
 
 internal enum class CallQuality(val key: String, val fallback: String, val color: Color) {
     Good("call.qualityGood", "良好", Color(0xff10b981)),
@@ -233,15 +208,6 @@ internal fun formatCallPercent(value: Double?) = value?.let {
     "${tenths / 10}.${tenths % 10}%"
 } ?: "-"
 internal fun formatCallKbps(value: Double?) = value?.let { "${it.roundToLong()} kbps" } ?: "-"
-data class CallInviteOption(val id: String, val name: String)
-data class CallInvites(
-    val candidates: List<CallInviteOption>,
-    val pending: List<CallInviteOption>,
-    val slots: Int,
-    val busy: Boolean,
-    val error: Boolean,
-)
-
 private enum class CallSheet { Connection, Invites, AudioProcessing }
 
 /**

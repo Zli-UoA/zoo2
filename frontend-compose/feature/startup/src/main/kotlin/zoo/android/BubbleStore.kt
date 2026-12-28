@@ -7,20 +7,20 @@ import zoo.mvi.StateMachine
 import zoo.mvi.Store
 import zoo.mvi.Transition
 
-internal data class BubbleState<S : Any>(
+data class BubbleState<S : Any>(
     val visible: Boolean = false,
     val visit: Long = 0,
     val ready: S? = null,
     val closed: Boolean = false,
 )
 
-internal sealed interface BubbleIntent {
+sealed interface BubbleIntent {
     data class Visibility(val visible: Boolean) : BubbleIntent
     data class Back(val visit: Long) : BubbleIntent
     data class Open(val visit: Long, val channel: String) : BubbleIntent
 }
 
-internal interface BubbleAccess<S : Any> {
+interface BubbleAccess<S : Any> {
     /** null means access was revoked. Missing rows during a reconnect do not establish access. */
     suspend fun observe(emit: (S?) -> Unit)
     /** An existing window can keep its drafts across a reconnect, even before actions are authorized. */
@@ -31,7 +31,7 @@ internal interface BubbleAccess<S : Any> {
 }
 
 /** One bubble has a fixed source. Following a link always creates another window. */
-internal class BubbleStore<S : Any>(
+class BubbleStore<S : Any>(
     owner: CoroutineScope,
     private val access: BubbleAccess<S>,
 ) : Store<BubbleState<S>, BubbleIntent> {

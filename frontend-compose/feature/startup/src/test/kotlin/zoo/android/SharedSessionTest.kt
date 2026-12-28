@@ -7,7 +7,7 @@ import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 
 class SharedSessionTest {
-    private val identity = PushBinding.Identity("https://one.example", "alice", "first")
+    private val identity = PushIdentity("https://one.example", "alice", "first")
 
     @Test
     fun anotherWindowCanFinishRestoreAfterFirstWindowCloses() = runTest {
@@ -86,7 +86,7 @@ class SharedSessionTest {
             }
         }
         rotating.await()
-        key = PushBinding.Identity("https://two.example", "bob", "next")
+        key = PushIdentity("https://two.example", "bob", "next")
         val next = sessions.acquire { "new" }
         rotated.complete(Unit)
         assertFailsWith<CancellationException> { old.second.await() }

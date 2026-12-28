@@ -10,8 +10,8 @@ import zoo.android.ui.translatedTimelineMediaName
 import zoo.nested
 import zoo.text
 
-internal class StartupCacheReader(
-    private val startup: StartupChannels,
+class StartupCacheReader(
+    private val startup: StartupDisplaySource,
     private val language: String,
     private val translate: (String, Map<String, String>) -> String,
 ) : StartupReader {

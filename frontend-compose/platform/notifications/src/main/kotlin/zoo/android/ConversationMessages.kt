@@ -49,7 +49,7 @@ internal fun Notification.conversationMessages(): List<Message> {
     return Message.getMessagesFromBundleArray(messages).filter { it.noticeId.isNotEmpty() }
 }
 
-internal fun Notification.withUnread(
+fun Notification.withUnread(
     context: Context, previous: Notification?, newPost: Boolean = false, session: String? = null,
     hideAvatars: Boolean = false,
 ): Notification {

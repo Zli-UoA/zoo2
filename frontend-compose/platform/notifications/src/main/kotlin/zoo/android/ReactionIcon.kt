@@ -12,8 +12,8 @@ import android.os.Build
 import android.util.TypedValue
 import android.widget.RemoteViews
 import androidx.compose.ui.graphics.asAndroidBitmap
-import works.zli.zoo.BuildConfig
-import works.zli.zoo.R
+import zoo.android.platform.notifications.BuildConfig
+import zoo.android.platform.notifications.R
 import kotlinx.coroutines.*
 import zoo.*
 
@@ -35,7 +35,7 @@ internal fun reactionBitmap(label: String): Bitmap? {
     return bitmap
 }
 
-internal fun Notification.Builder.reactionIcon(row: Row, key: String, body: CharSequence): Notification.Builder {
+fun Notification.Builder.reactionIcon(row: Row, key: String, body: CharSequence): Notification.Builder {
     val bitmap = reactionBitmap(reactionLabel(key))
     return reactionContent(notificationTitle(row, if (bitmap == null) key else ""), body, key, bitmap)
 }

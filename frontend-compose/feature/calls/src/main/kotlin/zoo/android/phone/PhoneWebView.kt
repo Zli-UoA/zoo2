@@ -55,7 +55,7 @@ class PhoneJavascriptBridge(private val receive: (String) -> Unit) {
 
 /** Only packaged assets can load. No remote HTML, navigation, storage or auth token bridge. */
 @Suppress("SetJavaScriptEnabled")
-internal class PhoneWebView(
+class PhoneWebView(
     context: Context,
     private val mayCapture: () -> Boolean,
     private val event: (String, Row) -> Unit,
@@ -75,7 +75,7 @@ internal class PhoneWebView(
     private val page = "$origin/__zoo_phone__/index.html"
     private val view = WebView(context.applicationContext)
     /** 映像タイルを描く面。通話画面に埋め込む（[CallVideoSurface]）。閉じたあとは使わない。 */
-    internal val surface: WebView get() = view
+    val surface: WebView get() = view
     init {
         check(Looper.myLooper() == Looper.getMainLooper())
         // 映像タイルの外側は通話画面の背景を見せる

@@ -15,9 +15,9 @@ import zoo.mvi.Store
 import zoo.mvi.Transition
 
 /** Repeated taps on the same link are separate requests. Recomposition is not a new request. */
-internal class LaunchRequest(val intent: Intent)
-internal class DeliveredContent(val session: RunningSession, val link: ContentAppLink)
-internal data class ActivityEntryState(
+class LaunchRequest(val intent: Intent)
+class DeliveredContent(val session: StartupConnection, val link: ContentAppLink)
+data class ActivityEntryState(
     val request: LaunchRequest? = null,
     val post: Pair<ShareAccount, String>? = null,
     val content: DeliveredContent? = null,
@@ -25,7 +25,7 @@ internal data class ActivityEntryState(
     val revision: Long = 0,
 )
 
-internal sealed interface ActivityEntryIntent {
+sealed interface ActivityEntryIntent {
     class Receive(val request: LaunchRequest) : ActivityEntryIntent
     class Resolve(
         val request: LaunchRequest?,
@@ -38,7 +38,7 @@ internal sealed interface ActivityEntryIntent {
     class Reset(val keepRequest: Boolean) : ActivityEntryIntent
 }
 
-internal class ActivityEntryStore(owner: CoroutineScope, private val history: ViewIntentHistory) :
+class ActivityEntryStore(owner: CoroutineScope, private val history: ViewIntentHistory) :
     Store<ActivityEntryState, ActivityEntryIntent> {
     private val machine = StateMachine<ActivityEntryState, ActivityEntryState, ActivityEntryIntent, LaunchRequest>(
         owner, ActivityEntryState(), { it }, ::reduce,
@@ -77,7 +77,7 @@ internal class ActivityEntryStore(owner: CoroutineScope, private val history: Vi
 private fun LaunchRequest.contentLink(server: String) = intent.dataString?.let { parseContentAppLink(it, server) }
 
 private data class EntryWindow(
-    val entry: ActivityEntryState, val visible: Boolean, val running: RunningSession?, val cache: StartupChannels?,
+    val entry: ActivityEntryState, val visible: Boolean, val running: StartupConnection?, val cache: StartupDisplaySource?,
 ) {
     fun requests(): Set<EntryWindow> = when {
         !visible -> emptySet()
@@ -89,9 +89,9 @@ private data class EntryWindow(
 
 /** A cached channel and the connected screen compete for the same launch, never two copies of it. */
 @Composable
-internal fun ActivityEntryStore.bind(
-    sessions: AndroidSessions, window: StartupSessionStore<StartupSnapshot, RunningSession>,
-    navigation: NavigationHistory, zap: ZapPresentation, openExternal: (Uri) -> Boolean,
+fun <R : StartupConnection> ActivityEntryStore.bind(
+    sessions: StartupHost<R>, window: StartupSessionStore<StartupSnapshot, R>,
+    navigation: NavigationHistory, zap: ZapPresentation, reauthHost: String, openExternal: (Uri) -> Boolean,
 ): ActivityEntryState {
     val entry by state.collectAsState()
     val session by window.state.collectAsState()
@@ -140,7 +140,7 @@ internal fun ActivityEntryStore.bind(
         if (intent?.action == Intent.ACTION_VIEW) {
             val url = intent.data
             val launch = url?.let { ZapLaunchLink.parse(it, Uri.parse(account.server)) }
-            val guide = url?.let { ZapLaunchLink.webGuide(it, works.zli.zoo.BuildConfig.REAUTH_HOST) }
+            val guide = url?.let { ZapLaunchLink.webGuide(it, reauthHost) }
             when {
                 launch != null -> {
                     zap.open(launch)
@@ -163,10 +163,7 @@ internal fun ActivityEntryStore.bind(
                     navigation.openNotification(path)
                 }
             }
-            if (!current.phone.open(intent, navigate) { call = true; link = null } &&
-                !current.push.open(intent, current.notifications::dismissTag, navigate)) {
-                current.notifications.open(intent, navigate)
-            }
+            current.openSystemIntent(intent, navigate) { call = true; link = null }
         }
         if (currentWindow()) {
             dispatch(ActivityEntryIntent.Resolve(pending, link?.let { DeliveredContent(current, it) }, call, consumed))

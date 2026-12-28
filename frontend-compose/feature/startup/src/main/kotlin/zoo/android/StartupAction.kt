@@ -8,7 +8,7 @@ import zoo.android.ui.EntryOperation
 import zoo.android.ui.InputTool
 import zoo.android.ui.TimelineItem
 
-internal sealed interface StartupAction {
+sealed interface StartupAction {
     data class Screen(val revision: Long, val action: AndroidUiAction) : StartupAction
     /** [reusesId] は、[id] が入力欄に戻した送信の元の ID（内容が同じまま送り直す）であること。 */
     data class Send(
@@ -26,7 +26,7 @@ internal sealed interface StartupAction {
  * 起動画面（接続の復元中）の入力欄に戻した送信。接続後の画面と同じく、本文を変えたら（全部消したときも）元の ID は使わず、
  * 変えずに送るときは元の ID を送信に持たせる（接続後に端末の記録が消えても引き継ぐ）。[values] の null は使わない印。
  */
-internal class StartupRecoveredSends(private val read: (String) -> RecoveredSend?) {
+class StartupRecoveredSends(private val read: (String) -> RecoveredSend?) {
     val values = androidx.compose.runtime.mutableStateMapOf<String, RecoveredSend?>()
 
     private fun current(channelId: String): RecoveredSend? = if (channelId in values) values[channelId] else read(channelId)
@@ -40,7 +40,7 @@ internal class StartupRecoveredSends(private val read: (String) -> RecoveredSend
         current(channelId)?.takeIf { it.matches(text, emptyList(), emptySet()) }?.id.also { values[channelId] = null }
 }
 
-internal fun captureStartupAction(
+fun captureStartupAction(
     action: AndroidUiAction, navigationRevision: Long, channelId: String?, draft: String,
     recovered: StartupRecoveredSends? = null,
 ): StartupAction? = when {
@@ -69,7 +69,7 @@ private fun AndroidUiAction.canResumeAfterRestore(): Boolean = when (this) {
 }
 
 /** Normal sends use their destination lock while waiting for older startup sends to finish. */
-internal class StartupSendOrder(sends: List<StartupAction.Send>) {
+class StartupSendOrder(sends: List<StartupAction.Send>) {
     private class Pending(var count: Int, val finished: CompletableDeferred<Unit> = CompletableDeferred())
     private val pending = sends.groupingBy { it.channelId }.eachCount().mapValues { Pending(it.value) }
 

@@ -101,7 +101,7 @@ internal fun deepFilterContentType(name: String) = when {
  * 置き場所は [root] の下で取得元（[base] の origin）ごとに分ける。接続先を切り替えたときに、
  * 前の接続先が配った JavaScript と Wasm を別の接続先の通話で動かさないため。
  */
-internal class DeepFilterDownload(
+class DeepFilterDownload(
     root: File,
     private val base: String,
     private val http: HttpClient,
@@ -200,7 +200,7 @@ internal class DeepFilterDownload(
     }
 
     /** 置いてある版。manifest のファイルがすべて揃っていなければ null。 */
-    fun installed(): DeepFilterManifest? = runCatching {
+    internal fun installed(): DeepFilterManifest? = runCatching {
         val manifest = parseDeepFilterManifest(json.parseToJsonElement(File(dir, "manifest.json").readText()))
         val versionDir = File(dir, manifest.version)
         manifest.takeIf { it.files.all { file -> File(versionDir, file.name).length() == file.size } }

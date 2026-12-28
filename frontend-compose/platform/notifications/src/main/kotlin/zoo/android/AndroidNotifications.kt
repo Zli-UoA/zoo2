@@ -87,7 +87,7 @@ internal fun cancelReadNotifications(context: Context, user: String, binding: St
 }
 
 /** Notifications use the live authenticated session; credentials are never put in intents. */
-internal class AndroidNotifications(
+class AndroidNotifications(
     private val context: Context,
     private val app: Session,
     private val avatarDispatcher: CoroutineDispatcher = Dispatchers.Default,
@@ -213,7 +213,7 @@ internal class AndroidNotifications(
         (Build.VERSION.SDK_INT < 33 || context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED)
 
     private fun intent(id: String, action: String): Intent =
-        Intent(context, NotificationActionReceiver::class.java)
+        AndroidEntry.NotificationAction.intent(context)
             .setAction(action)
             .setData(Uri.parse("zoo-notification://$token/$id/$action"))
             .putExtra("session", token).putExtra("notification", id)
@@ -229,7 +229,7 @@ internal class AndroidNotifications(
         }
     }
 
-    fun pushFailed(account: PushBinding.Identity, id: String, sent: Boolean, key: String): Boolean {
+    fun pushFailed(account: PushIdentity, id: String, sent: Boolean, key: String): Boolean {
         if (closed || account.user != app.config.userId || account.server != app.config.apiBaseUrl || id !in shown) return false
         actions.pushFailed(id, sent, key)
         return true
@@ -346,7 +346,7 @@ internal class AndroidNotifications(
     private fun destination(row: Row): Intent {
         val id = row.text("id")
         return PushBinding(context).openIntent(app.config.userId, id,
-            "/channels/${row.text("channel_id")}?message=${row.text("message_id")}") ?: Intent(context, MainActivity::class.java)
+            "/channels/${row.text("channel_id")}?message=${row.text("message_id")}") ?: AndroidEntry.Main.intent(context)
             .setAction("zoo.notification.OPEN")
             .setData(Uri.parse("zoo-notification://$token/$id/open"))
             .putExtra("session", token).putExtra("notification", id)
@@ -726,21 +726,7 @@ internal class AndroidNotifications(
 
     companion object {
         private const val MEDIA_HIDDEN = "zoo.notification.mediaHidden"
-        @Volatile internal var active: AndroidNotifications? = null
+        @Volatile var active: AndroidNotifications? = null
             private set
-    }
-}
-
-class NotificationActionReceiver : BroadcastReceiver() {
-    override fun onReceive(context: Context, intent: Intent) {
-        val push = intent.data?.scheme == "zoo-push-action"
-        val controller = AndroidNotifications.active
-        if (!push && controller == null) return
-        val result = goAsync()
-        val scope = CoroutineScope(Dispatchers.Main.immediate)
-        val action = if (push) scope.launch {
-            (context.applicationContext as ZooApplication).sessions.pushAction(intent)
-        } else checkNotNull(controller).dispatch(intent)
-        scope.launch { finishNotificationBroadcast(action) { result.finish() } }
     }
 }

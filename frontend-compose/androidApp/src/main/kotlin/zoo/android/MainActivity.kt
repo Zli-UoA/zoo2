@@ -45,44 +45,6 @@ import zoo.android.update.UpdateScheduler
 /** 鍵バックアップに送れていない鍵があるときの、ログアウトの確認（#359）。 */
 private class UnbackedKeysPrompt(val count: Int, val answer: CompletableDeferred<Boolean>)
 
-internal class ViewIntentHistory {
-    private var shareConsumed = false
-    private var consumedViewUrl: String? = null
-    private var consumedAction: String? = null
-
-    // Only Activity restoration can replay a consumed link. A new Intent always starts fresh.
-    fun receive(intent: Intent, savedState: Bundle? = null): Boolean {
-        if (savedState != null) shareConsumed = savedState.getBoolean("shareConsumed")
-        consumedViewUrl = savedState?.getString("consumedViewUrl")
-        consumedAction = savedState?.getString("consumedAction")
-        if (intent.action == Intent.ACTION_SEND || intent.action == Intent.ACTION_SEND_MULTIPLE) {
-            if (savedState == null) shareConsumed = false
-            return !shareConsumed
-        }
-        if (intent.action != Intent.ACTION_VIEW) return consumedAction == null || intent.action != consumedAction
-        return consumedViewUrl == null || consumedViewUrl != intent.dataString
-    }
-
-    fun save(outState: Bundle) {
-        outState.putBoolean("shareConsumed", shareConsumed)
-        outState.putString("consumedViewUrl", consumedViewUrl)
-        outState.putString("consumedAction", consumedAction)
-    }
-
-    fun consumeShare() { shareConsumed = true }
-
-    fun consume(intent: Intent) {
-        consumedAction = intent.action
-        consumedViewUrl = intent.dataString?.takeIf { intent.action == Intent.ACTION_VIEW && it.length <= 4096 }
-    }
-
-    fun openGuide(intent: Intent, guide: Uri, open: (Uri) -> Boolean): Boolean {
-        if (!open(guide)) return false
-        consume(intent)
-        return true
-    }
-}
-
 class MainActivity : ConversationHostActivity() {
     private val networkLifecycle = NetworkLifecycleObserver()
     private val retainedInputs by viewModels<StartupWindowInputs>()
@@ -294,7 +256,8 @@ class MainActivity : ConversationHostActivity() {
                 val cached = next.cache
                 val running = next.running
                 val account = running?.session?.config?.let { ShareAccount(it.apiBaseUrl, it.userId) } ?: cached?.account
-                val clear = (before.cache != null && before.cache.channels !== cached?.channels) ||
+                val previousCache = before.cache
+                val clear = (previousCache != null && previousCache.channels !== cached?.channels) ||
                     (before.running != null && running == null) ||
                     (before.phase != next.phase && (next.phase == StartupPhase.SigningIn ||
                         next.phase == StartupPhase.Waiting && !next.failure.retry))
@@ -439,7 +402,7 @@ class MainActivity : ConversationHostActivity() {
         val shareAccount = current?.let { ShareAccount(it.session.config.apiBaseUrl, it.session.config.userId) }
             ?: cachedAccount
         val sameShareLogin = remember(incoming, current, shareAccount) {
-            incoming != null && shareAccount != null && incoming.sameLogin(this@MainActivity, shareAccount)
+            incoming != null && shareAccount != null && incoming.sameLogin(shareAccount)
         }
         val shareList = remember(incoming, shareAccount) { ShareDestinationListState() }
         val showOfflinePicker = offlinePicker && sameShareLogin
@@ -466,7 +429,7 @@ class MainActivity : ConversationHostActivity() {
             controller.isAppearanceLightNavigationBars = !windowDark
         }
         val zap = remember(current) { ZapPresentation() }
-        val entry = entries.bind(sessions, sessionStore, navigation, zap, ::openExternalBrowser)
+        val entry = entries.bind(sessions, sessionStore, navigation, zap, works.zli.zoo.BuildConfig.REAUTH_HOST, ::openExternalBrowser)
         val content = entry.content?.takeIf { it.session === current }
         LaunchedEffect(current, sessionState.visible) {
             if (current != null && sessionState.visible && current === sessions.active.value &&
@@ -511,13 +474,13 @@ class MainActivity : ConversationHostActivity() {
                     val channels = startupChannels ?: return@LaunchedEffect
                     val channel = channels.rowsById[channelId] ?: return@LaunchedEffect
                     val (append, saved) = withContext(Dispatchers.IO) {
-                        channels.cache.prepareOfflineShare(channel, incoming) to
+                        channels.cache.prepareOfflineShare(channel, incoming::appendTo) to
                             readSavedDraft(this@MainActivity, cachedAccount, channelId)
                     }
                     if (pendingDestination !== selected || !sessionStore.state.value.visible) return@LaunchedEffect
                     pendingDestination = null
                     if (shared !== incoming || selected.account != cachedAccount || channels !== sessionStore.state.value.cache?.channels || sessionStore.state.value.running != null ||
-                        !incoming.sameLogin(this@MainActivity, cachedAccount) ||
+                        !incoming.sameLogin(cachedAccount) ||
                         cachedDestinations.none { section -> section.channels.any { it.id == channelId } }) return@LaunchedEffect
                     val old = inputStore.state.value.drafts[channelId] ?: InputState(text = saved)
                     val text = append(old.text)
@@ -620,6 +583,7 @@ class MainActivity : ConversationHostActivity() {
             // and the separate input acknowledgement must not recreate it.
             val startupActions = remember(current, inputStore) { handoff?.pending?.toMutableStateList() }
             ConnectedScreens(current.session, platform, current.phone.controller,
+                shortcut = ShareShortcut(::recordConversation),
                 contentLink = content?.link,
                 consumeContentLink = { content?.let { entries.dispatch(ActivityEntryIntent.Consumed(it)) } },
                 zap = zap,

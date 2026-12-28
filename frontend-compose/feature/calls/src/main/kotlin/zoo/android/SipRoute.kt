@@ -40,7 +40,7 @@ private class PhoneDraft(val line: SipLine) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun SipRoute(app: Session, controller: PhoneController, users: List<Row>, back: () -> Unit,
+fun SipRoute(app: Session, controller: PhoneController, users: List<Row>, back: () -> Unit,
     sharedManagement: Boolean = false, navigate: (TopPage) -> Unit) {
     if (sharedManagement && !app.canAdminister) return
     val binding = rememberSipBinding(app, controller, users, sharedManagement, back, navigate)

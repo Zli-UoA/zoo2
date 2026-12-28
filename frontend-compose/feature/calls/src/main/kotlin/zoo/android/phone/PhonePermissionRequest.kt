@@ -3,7 +3,7 @@ package zoo.android.phone
 import kotlinx.coroutines.CompletableDeferred
 
 /** One system prompt can serve SIP registration and DM standby independently. */
-internal class PhonePermissionRequest {
+class PhonePermissionRequest {
     private var pending: CompletableDeferred<Boolean>? = null
 
     fun complete(granted: Boolean) {

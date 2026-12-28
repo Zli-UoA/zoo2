@@ -14,14 +14,14 @@ import zoo.mvi.StateMachine
 import zoo.mvi.Store
 import zoo.mvi.Transition
 
-internal data class StartupInputTarget(
+data class StartupInputTarget(
     val visit: String, val revision: Long, val page: TopPage, val channel: String?, val thread: String?,
 )
 
-internal class SavedStartupDraft(val text: String, val recovered: RecoveredSend?)
+class SavedStartupDraft(val text: String, val recovered: RecoveredSend?)
 
 /** Edited drafts include intentional clears. Unchanged disk values need no write at handoff. */
-internal data class StartupInputs(
+data class StartupInputs(
     val target: StartupInputTarget? = null,
     val saved: SavedStartupDraft? = null,
     val drafts: Map<String, InputState> = emptyMap(),
@@ -44,14 +44,14 @@ internal data class StartupInputs(
     }
 }
 
-internal sealed interface StartupInputIntent {
+sealed interface StartupInputIntent {
     data class Display(val target: StartupInputTarget?) : StartupInputIntent
     data class Action(val target: StartupInputTarget, val action: AndroidUiAction) : StartupInputIntent
     data class Shared(val channel: String, val input: InputState) : StartupInputIntent
     data object Consumed : StartupInputIntent
 }
 
-internal interface StartupInputActions {
+interface StartupInputActions {
     suspend fun readDraft(channel: String): SavedStartupDraft
     fun current(target: StartupInputTarget): Boolean
     fun canQueue(channel: String): Boolean
@@ -60,7 +60,7 @@ internal interface StartupInputActions {
 }
 
 /** Only the initiating visit can edit a destination. Accepted sends, unlike reads, survive tab changes. */
-internal class StartupInputStore(
+class StartupInputStore(
     owner: CoroutineScope,
     private val account: ShareAccount?,
     private val actions: StartupInputActions,

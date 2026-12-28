@@ -4,8 +4,8 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
-internal class RestoreProgress(var identity: PushBinding.Identity) {
-    val channels = CompletableDeferred<StartupChannels?>()
+class RestoreProgress(var identity: PushIdentity) {
+    val channels = CompletableDeferred<StartupDisplaySource?>()
     val stages = mutableListOf(LoginStage.SavedSession)
     var offline = false
 }
@@ -14,12 +14,12 @@ internal class RestoreProgress(var identity: PushBinding.Identity) {
  * One saved login per process. All operations run on Main, including publication after IO.
  * Join before reading the store: during rotation the single-use token is absent from disk.
  */
-internal class SharedSession<T : Any>(
+class SharedSession<T : Any>(
     private val scope: CoroutineScope,
-    private val key: () -> PushBinding.Identity,
+    private val key: () -> PushIdentity,
     private val close: (T) -> Unit,
 ) {
-    private inner class Entry(identity: PushBinding.Identity) {
+    private inner class Entry(identity: PushIdentity) {
         val progress = RestoreProgress(identity)
         lateinit var result: Deferred<T?>
     }

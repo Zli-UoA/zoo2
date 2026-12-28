@@ -142,7 +142,7 @@ private class ReplyUnavailable : Exception()
 
 // A single-use token rotation may outlive cancellation. Bound the receiver's wait
 // independently, leaving the owner of the rotation responsible for persistence.
-internal suspend fun finishNotificationBroadcast(action: Job, finish: () -> Unit) {
+suspend fun finishNotificationBroadcast(action: Job, finish: () -> Unit) {
     try {
         withTimeoutOrNull(9_000) { action.join() }
     } finally {

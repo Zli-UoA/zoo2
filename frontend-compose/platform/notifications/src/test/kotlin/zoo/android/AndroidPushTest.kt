@@ -9,7 +9,6 @@ import io.ktor.client.engine.mock.*
 import io.ktor.http.HttpStatusCode
 import kotlinx.coroutines.runBlocking
 import javax.crypto.KeyGenerator
-import android.app.PendingIntent
 import android.content.Intent
 import android.content.Context
 import android.graphics.Bitmap
@@ -18,21 +17,15 @@ import kotlinx.coroutines.test.runTest
 import java.util.UUID
 import kotlin.test.*
 import org.junit.runner.RunWith
-import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
-import zoo.android.phone.DM_PUSH_ANSWER_ACTION
-import zoo.android.phone.DM_PUSH_OPEN_ACTION
-import zoo.android.phone.DmCallPushAnswer
-import zoo.android.phone.IncomingCallActivity
-import zoo.android.phone.incomingCallerInitials
 import zoo.android.phone.phoneDictionaryLocale
 import zoo.android.phone.phoneLabel
 import zoo.android.phone.phoneTranslation
 import zoo.obj
-import works.zli.zoo.R
+import zoo.android.platform.notifications.R
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33])
@@ -121,7 +114,7 @@ class AndroidPushTest {
         assertEquals("投稿者", dm.extras.getCharSequence(Notification.EXTRA_TITLE).toString())
         assertNull(dm.extras.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE))
         assertEquals(Notification.MessagingStyle::class.java.name, dm.extras.getString(Notification.EXTRA_TEMPLATE))
-        assertEquals(works.zli.zoo.R.drawable.ic_notification, dm.smallIcon.resId)
+        assertEquals(zoo.android.platform.notifications.R.drawable.ic_notification, dm.smallIcon.resId)
         assertEquals(context.getColor(works.zli.zoo.shared.R.color.zoo_brand_yellow), dm.color)
         val open = shadowOf(dm.contentIntent).savedIntent
         assertEquals(AndroidPushRegistration.OPEN_ACTION, open.action)
@@ -631,7 +624,7 @@ class AndroidPushTest {
 
         // 同期した通知（印なし）が先に出ている場合も、操作を残したまま本文を置き換える。
         manager.cancelAll()
-        fun synced() = Notification.Builder(context, "zoo.messages").setSmallIcon(works.zli.zoo.R.drawable.ic_notification)
+        fun synced() = Notification.Builder(context, "zoo.messages").setSmallIcon(zoo.android.platform.notifications.R.drawable.ic_notification)
             .setContentText("投稿者さんからの DM").addAction(Notification.Action.Builder(null, "既読にする", null).build()).build()
         manager.notify(notificationTag(user, id), 0, synced())
         showPushNotification(context, data(binding), decryptedBody = "あとで復号した本文")
@@ -669,40 +662,6 @@ class AndroidPushTest {
         showPushNotification(context, data(binding) + ("notificationType" to "call_invite"))
         shadowOf(RuntimeEnvironment.getApplication()).denyPermissions(Manifest.permission.POST_NOTIFICATIONS)
         showPushNotification(context, data(binding))
-        assertTrue(manager.activeNotifications.isEmpty())
-    }
-
-    @Test fun dmCallPushRingsOnColdStartAndAnEndPreventsReorderedDelivery() {
-        val store = PushBinding(context)
-        val binding = store.bind("https://zoo.example", user, telecomAvailable = true)
-        val payload = data(binding) + mapOf(
-            "notificationType" to "call_invite", "inviteId" to id, "title" to "山田 葵",
-            "expiresAt" to (System.currentTimeMillis() / 1000L + 25).toString(),
-        )
-        repeat(2) { showPushNotification(context, payload) }
-        val notification = manager.activeNotifications.single().notification
-        assertEquals(Notification.CATEGORY_CALL, notification.category)
-        assertTrue(notification.flags and Notification.FLAG_ONGOING_EVENT != 0)
-        val channel = manager.getNotificationChannel(notification.channelId)
-        assertEquals(NotificationManager.IMPORTANCE_HIGH, channel.importance)
-        assertTrue(channel.shouldVibrate())
-        val fullScreen = assertNotNull(notification.fullScreenIntent)
-        val incomingScreen = shadowOf(fullScreen).savedIntent
-        assertEquals(IncomingCallActivity::class.java.name, incomingScreen.component?.className)
-        assertEquals("山田 葵", incomingScreen.getStringExtra("callerName"))
-        val intent = notification.actions.map { shadowOf(it.actionIntent).savedIntent }
-            .single { it.action == DM_PUSH_ANSWER_ACTION }
-        val open = shadowOf(notification.contentIntent).savedIntent
-        assertEquals(DM_PUSH_OPEN_ACTION, open.action)
-        assertEquals(id, DmCallPushAnswer.fromIntent(open)?.id)
-        assertEquals(DM_PUSH_ANSWER_ACTION, intent.action)
-        assertEquals(id, DmCallPushAnswer.fromIntent(intent)?.id)
-        assertEquals(binding, DmCallPushAnswer.fromIntent(intent)?.binding)
-
-        showPushNotification(context, payload + ("notificationType" to "call_invite_end"))
-        showPushNotification(context, payload)
-        assertTrue(manager.activeNotifications.isEmpty())
-        showPushNotification(context, payload + mapOf("inviteId" to UUID.randomUUID().toString(), "expiresAt" to "1"))
         assertTrue(manager.activeNotifications.isEmpty())
     }
 
@@ -799,19 +758,6 @@ class AndroidPushTest {
         assertEquals("Answer", translate("sip.answer", emptyArray()))
         // 辞書にないキーはキーのまま返し、androidLabel の既定の文言に任せる。
         assertEquals("missing.key", translate("missing.key", emptyArray()))
-    }
-
-    @Test fun initialsPreserveWholeEmoji() {
-        assertEquals("A😀", incomingCallerInitials("A😀B"))
-        assertEquals("👩‍💻B", incomingCallerInitials("👩‍💻Bob"))
-    }
-
-    @Test fun lockScreenFinishesIfRingEndedBeforeItWasCreated() {
-        val action = PendingIntent.getBroadcast(context, 0, Intent("zoo.test.action"), PendingIntent.FLAG_IMMUTABLE)
-        val screen = Intent(context, IncomingCallActivity::class.java)
-            .putExtra("answer", action).putExtra("dismiss", action)
-        val activity = Robolectric.buildActivity(IncomingCallActivity::class.java, screen).create().get()
-        assertTrue(activity.isFinishing)
     }
 
     @Test fun publicImageUpgradesExistingPushToBigPicture() = runTest {

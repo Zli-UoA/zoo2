@@ -9,7 +9,7 @@ import zoo.mvi.Store
 import zoo.mvi.Transition
 
 /** A device surface is bound to a single notification/call for its entire lifetime. */
-internal data class DeviceCall(
+data class DeviceCall(
     val id: String, val label: String, val incoming: Boolean, val hasUser: Boolean,
     val channel: String = "", val channelRoom: Boolean = false,
     val small: Boolean = false, val enterOnResume: Boolean = false,
@@ -17,7 +17,7 @@ internal data class DeviceCall(
     val unlocking: Boolean = false, val finished: Boolean = false,
 )
 
-internal sealed interface DeviceIntent {
+sealed interface DeviceIntent {
     data class Visible(val visible: Boolean) : DeviceIntent
     data class Mode(val small: Boolean) : DeviceIntent
     data class Reopen(val small: Boolean) : DeviceIntent
@@ -28,7 +28,7 @@ internal sealed interface DeviceIntent {
     data object Closed : DeviceIntent
 }
 
-internal enum class DeviceControl { Answer, Dismiss, Expand, End }
+enum class DeviceControl { Answer, Dismiss, Expand, End }
 private sealed interface DeviceEffect {
     data class Observe(val visit: Long?) : DeviceEffect
     data class Unlock(val visit: Long) : DeviceEffect
@@ -69,7 +69,7 @@ private fun deviceTransition(state: DeviceCall, intent: DeviceIntent): Transitio
     }
 }
 
-internal class DeviceCallStore(
+class DeviceCallStore(
     owner: CoroutineScope, initial: DeviceCall, valid: () -> Boolean,
     avatars: () -> Flow<String?>, finish: () -> Unit,
     enter: () -> Boolean = { false },

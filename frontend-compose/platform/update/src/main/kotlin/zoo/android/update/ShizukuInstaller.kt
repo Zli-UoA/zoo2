@@ -30,7 +30,7 @@ internal class ShizukuInstaller(private val context: Context) {
                 )
                 .daemon(true)
                 .processNameSuffix("updater")
-                .version(works.zli.zoo.BuildConfig.VERSION_CODE)
+                .version(zoo.android.platform.update.BuildConfig.VERSION_CODE)
         val connection =
             object : ServiceConnection {
                 override fun onServiceConnected(name: ComponentName, binder: IBinder) {

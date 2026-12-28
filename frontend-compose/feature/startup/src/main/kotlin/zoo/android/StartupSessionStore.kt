@@ -10,9 +10,9 @@ import zoo.mvi.StateMachine
 import zoo.mvi.Store
 import zoo.mvi.Transition
 
-internal enum class StartupPhase { Restoring, Waiting, SigningIn, Connected }
+enum class StartupPhase { Restoring, Waiting, SigningIn, Connected }
 
-internal data class StartupFailure(
+data class StartupFailure(
     val retry: Boolean = false,
     val onReconnect: Boolean = false,
     val network: Long? = null,
@@ -20,7 +20,7 @@ internal data class StartupFailure(
     val diagnostics: String = "",
 )
 
-internal data class StartupSession<C : Any, R : Any>(
+data class StartupSession<C : Any, R : Any>(
     val phase: StartupPhase = StartupPhase.Restoring,
     val visible: Boolean = false,
     val request: Long = 0,
@@ -30,12 +30,12 @@ internal data class StartupSession<C : Any, R : Any>(
     val delayedRetryUsed: Boolean = false,
 )
 
-internal sealed interface StartupSessionIntent {
+sealed interface StartupSessionIntent {
     data class Visibility(val visible: Boolean) : StartupSessionIntent
     data object Retry : StartupSessionIntent
 }
 
-internal interface StartupSessions<C : Any, R : Any> {
+interface StartupSessions<C : Any, R : Any> {
     /** The session owns the exchange. This window owns only its wait and the cache reads. */
     suspend fun restore(previous: C?, publish: (C) -> Unit): R?
     fun failure(cause: Exception?): StartupFailure
@@ -47,7 +47,7 @@ internal interface StartupSessions<C : Any, R : Any> {
 }
 
 /** Automatic restoration, manual login and session end are mutually exclusive within one window. */
-internal class StartupSessionStore<C : Any, R : Any>(
+class StartupSessionStore<C : Any, R : Any>(
     owner: CoroutineScope,
     private val sessions: StartupSessions<C, R>,
 ) : Store<StartupSession<C, R>, StartupSessionIntent> {

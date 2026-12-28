@@ -16,11 +16,11 @@ import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.withLock
-import works.zli.zoo.BuildConfig
+import zoo.android.platform.update.BuildConfig
 import zoo.android.appLocale
 import zoo.android.appText
 
-internal class UpdatePreferences(context: Context) {
+class UpdatePreferences(context: Context) {
     private val context = context.applicationContext
     val values = context.getSharedPreferences("android-updates", Context.MODE_PRIVATE)
     var enabled: Boolean
@@ -29,7 +29,7 @@ internal class UpdatePreferences(context: Context) {
             values.edit().putBoolean("enabled", value).apply()
         }
 
-    fun installing(release: UpdateRelease) {
+    internal fun installing(release: UpdateRelease) {
         check(values.edit().putLong("installingVersion", release.versionCode)
             .putStatus(UpdateStatus("android.update.installing", mapOf("version" to release.versionName))).commit())
     }
@@ -55,7 +55,7 @@ internal class UpdatePreferences(context: Context) {
 
     fun status(key: String, vararg args: Pair<String, String>) = setStatus(UpdateStatus(key, args.toMap()))
 
-    fun setStatus(value: UpdateStatus) {
+    internal fun setStatus(value: UpdateStatus) {
         values.edit().putStatus(value).apply()
     }
 
@@ -106,7 +106,7 @@ internal data class UpdateStatus(
     }
 }
 
-internal object UpdateScheduler {
+object UpdateScheduler {
     private const val PERIODIC = "android-main-update"
     private const val MANUAL = "android-main-update-now"
 

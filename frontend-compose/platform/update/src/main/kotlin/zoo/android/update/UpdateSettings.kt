@@ -8,7 +8,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-import works.zli.zoo.BuildConfig
+import zoo.android.platform.update.BuildConfig
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.unit.sp
@@ -26,13 +26,13 @@ import zoo.android.ui.androidLabel
 import zoo.android.ui.settingsSegment
 
 @Composable
-internal fun UpdateSettings(context: Context, dark: Boolean, language: String, back: () -> Unit,
+fun UpdateSettings(context: Context, dark: Boolean, language: String, back: () -> Unit,
     navigate: (TopPage) -> Unit) {
     UpdateSettings(context, dark, language, true, { true }, back, navigate)
 }
 
 @Composable
-internal fun UpdateSettings(
+fun UpdateSettings(
     context: Context, dark: Boolean, language: String, visible: Boolean, current: () -> Boolean,
     back: () -> Unit, navigate: (TopPage) -> Unit,
 ) {

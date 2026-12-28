@@ -10,7 +10,7 @@ import zoo.mvi.Store
 import zoo.mvi.Transition
 
 /** ブラウザーの待機と認証情報は保存しない。画面を作り直したときは入力と診断だけを復元する。 */
-internal data class SignInState(
+data class SignInState(
     val connection: LoginConnection = LoginConnection.Default,
     val editing: Boolean = false,
     val error: String = "",
@@ -21,7 +21,7 @@ internal data class SignInState(
     val loaded: Boolean = false,
 )
 
-internal sealed interface SignInIntent {
+sealed interface SignInIntent {
     data class Visibility(val shown: Boolean) : SignInIntent
     data class Edit(val open: Boolean) : SignInIntent
     data class Diagnostics(val open: Boolean) : SignInIntent

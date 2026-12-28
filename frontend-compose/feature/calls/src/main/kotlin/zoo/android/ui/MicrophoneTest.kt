@@ -46,11 +46,11 @@ private fun microphonePeaks(context: android.content.Context) = flow {
 }.flowOn(Dispatchers.IO)
 
 @Composable
-internal fun MicrophoneTest(colors: AndroidColors, prepare: suspend () -> Unit) =
+fun MicrophoneTest(colors: AndroidColors, prepare: suspend () -> Unit) =
     MicrophoneTest(colors, prepare, visible = true)
 
 @Composable
-internal fun MicrophoneTest(colors: AndroidColors, prepare: suspend () -> Unit, visible: Boolean) {
+fun MicrophoneTest(colors: AndroidColors, prepare: suspend () -> Unit, visible: Boolean) {
     val context = LocalContext.current
     val owner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()

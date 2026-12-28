@@ -10,12 +10,12 @@ import zoo.android.phone.*
 import zoo.android.ui.*
 import zoo.phone.PhoneController
 
-internal val phoneDisplayDispatcher = Dispatchers.Default.limitedParallelism(2)
+val phoneDisplayDispatcher = Dispatchers.Default.limitedParallelism(2)
 
-private val ConnectedScreenState.callVisit get() = "${navigation.visitId}:$feedScreenRevision"
+private val WindowNavigation.callVisit get() = "${navigation.visitId}:$feedScreenRevision"
 
 private fun PhoneController.frame(
-    window: ConnectedScreenState, env: Environment, presentation: Int,
+    window: WindowNavigation, env: Environment, presentation: Int,
     fullScreenAllowed: Boolean?, pip: Boolean,
 ): CallFrame {
     val navigation = window.navigation
@@ -56,7 +56,7 @@ private fun AndroidUiAction.callIntent(): CallIntent? = when (this) {
 }
 
 private class CallActions(
-    val app: Session, val phone: PhoneController, val window: ConnectedScreenState,
+    val app: Session, val phone: PhoneController, val window: WindowNavigation,
     val presentation: Int, val openIncoming: (() -> Unit)?, val openPip: ((String) -> Unit)?, val background: () -> Unit,
 ) {
     fun current(frame: CallFrame): Boolean {
@@ -107,8 +107,8 @@ private class CallActions(
 }
 
 @Composable
-internal fun rememberCallBinding(
-    app: Session, phone: PhoneController, window: ConnectedScreenState, env: Environment,
+fun rememberCallBinding(
+    app: Session, phone: PhoneController, window: WindowNavigation, env: Environment,
     presentation: Int, fullScreenAllowed: Boolean?, openIncoming: (() -> Unit)?,
     openPip: ((String) -> Unit)?, videoView: () -> View?, background: () -> Unit,
 ): CallBinding {
@@ -163,7 +163,7 @@ internal fun rememberCallBinding(
     }
 }
 
-internal class CallBinding(
+class CallBinding internal constructor(
     private val app: Session, private val phone: PhoneController, private val state: CallState,
     val screen: AndroidScreen.Call?, private val dark: Boolean, private val send: (CallIntent) -> Unit,
 ) {

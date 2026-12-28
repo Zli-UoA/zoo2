@@ -35,9 +35,9 @@ import zoo.android.phone.dmNotificationTag
 internal fun Notification.displayedImage(expanded: Boolean = false): Bitmap? {
     val context = org.robolectric.RuntimeEnvironment.getApplication()
     val view = if (expanded) bigContentView else contentView
-    val image = if (view?.layoutId == works.zli.zoo.R.layout.notification_reaction) {
+    val image = if (view?.layoutId == zoo.android.platform.notifications.R.layout.notification_reaction) {
         view.apply(context, android.widget.FrameLayout(context))
-            .findViewById<android.widget.ImageView>(works.zli.zoo.R.id.reaction_image).drawable
+            .findViewById<android.widget.ImageView>(zoo.android.platform.notifications.R.id.reaction_image).drawable
     } else getLargeIcon()?.loadDrawable(context)
     return (image as? android.graphics.drawable.BitmapDrawable)?.bitmap
 }
@@ -598,7 +598,7 @@ class AndroidNotificationsTest {
         try {
             val call = dmNotificationTag("me", "invite")
             val notice = Notification.Builder(f.activity, "zoo.mentions")
-                .setSmallIcon(works.zli.zoo.R.drawable.ic_notification).build()
+                .setSmallIcon(zoo.android.platform.notifications.R.drawable.ic_notification).build()
             f.manager.notify(call, INCOMING_NOTIFICATION, notice)
             f.manager.notify(notificationTag("me", "read"), 0, notice)
 
@@ -728,7 +728,7 @@ class AndroidNotificationsTest {
             f.app.imageBitmap("$base/api/activitypub/emoji-images/$imageId")
             val tag = notificationTag("me", "wide")
             f.manager.notify(tag, 0, Notification.Builder(f.activity, "zoo.reactions")
-                .setSmallIcon(works.zli.zoo.R.drawable.ic_notification)
+                .setSmallIcon(zoo.android.platform.notifications.R.drawable.ic_notification)
                 .setContentTitle(":party:  Alice")
                 .addExtras(Bundle().apply { putString(REACTION_LABEL, key) }).build())
 
@@ -791,7 +791,7 @@ class AndroidNotificationsTest {
         try {
             val delete = PendingIntent.getBroadcast(f.activity, 0, Intent("dismiss"), PendingIntent.FLAG_IMMUTABLE)
             val notification = Notification.Builder(f.activity, "zoo.mentions")
-                .setSmallIcon(works.zli.zoo.R.drawable.ic_notification)
+                .setSmallIcon(zoo.android.platform.notifications.R.drawable.ic_notification)
                 .setDeleteIntent(delete).build()
             for (id in listOf("kept", "dismissed")) f.manager.notify(notificationTag("me", id), 0, notification)
 
@@ -992,7 +992,7 @@ class AndroidNotificationsTest {
             val summary = f.summary().notification
             assertEquals(2, summary.number)
             assertEquals("#general", summary.extras.getCharSequence(Notification.EXTRA_TITLE).toString())
-            assertEquals(works.zli.zoo.R.drawable.ic_notification, summary.smallIcon.resId)
+            assertEquals(zoo.android.platform.notifications.R.drawable.ic_notification, summary.smallIcon.resId)
             assertEquals("Zoo", summary.publicVersion.extras.getCharSequence(Notification.EXTRA_TITLE).toString())
             assertNull(summary.publicVersion.extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES))
             assertTrue(f.rows().all { it.notification.group == summary.group })

@@ -21,9 +21,9 @@ import zoo.*
 import zoo.android.ui.ConversationBubbleDesign
 
 /** Stored with the login binding so a cold FCM delivery needs neither a login nor a new request. */
-internal enum class ConversationKind { Direct, Group, Channel, Hidden }
+enum class ConversationKind { Direct, Group, Channel, Hidden }
 
-internal fun joinedConversations(channels: List<Row>, members: List<Row>, user: String): Map<String, ConversationKind> {
+fun joinedConversations(channels: List<Row>, members: List<Row>, user: String): Map<String, ConversationKind> {
     val joined = members.filter { it.text("user_id") == user }.mapTo(hashSetOf()) { it.text("channel_id") }
     return channels.filter {
         it.text("id") in joined && !it.present("deleted_at")
@@ -52,27 +52,21 @@ private fun Row.conversationKind(): ConversationKind {
     }
 }
 
-internal data class ConversationTarget(val binding: String, val channel: String) {
-    val id = "conversation:$binding:$channel"
-    fun navigation() = NavigationHistory("/channels/$channel", conversation = channel)
-    fun intent(context: Context) = Intent(context, BubbleActivity::class.java)
-        .setAction(Intent.ACTION_VIEW)
-        .setData(Uri.Builder().scheme("zoo-conversation").authority(binding).appendPath(channel).build())
+fun ConversationTarget.intent(context: Context) = AndroidEntry.Bubble.intent(context)
+    .setAction(Intent.ACTION_VIEW)
+    .setData(Uri.Builder().scheme("zoo-conversation").authority(binding).appendPath(channel).build())
 
-    companion object {
-        fun from(context: Context, intent: Intent): ConversationTarget? {
-            val uri = intent.data ?: return null
-            val target = ConversationTarget(uri.authority ?: return null, uri.pathSegments.singleOrNull() ?: return null)
-            if (!isCanonicalUuid(target.channel) || target.intent(context).data != uri) return null
-            return target.takeIf { PushBinding(context).conversation(target) != null }
-        }
-    }
+fun ConversationTarget.Companion.from(context: Context, intent: Intent): ConversationTarget? {
+    val uri = intent.data ?: return null
+    val target = ConversationTarget(uri.authority ?: return null, uri.pathSegments.singleOrNull() ?: return null)
+    if (!isCanonicalUuid(target.channel) || target.intent(context).data != uri) return null
+    return target.takeIf { PushBinding(context).conversation(target) != null }
 }
 
 @RequiresApi(30)
 private fun Context.adaptiveIcon(avatar: Bitmap?): IconCompat {
     // ランチャーのアイコンは既に adaptive-icon。描画済みの外形をもう一度マスクしない。
-    if (avatar == null) return IconCompat.createWithResource(this, works.zli.zoo.R.mipmap.zoo_launcher)
+    if (avatar == null) return IconCompat.createWithResource(this, applicationInfo.icon)
     val size = ConversationBubbleDesign.adaptiveIconSizePx
     val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
     Canvas(bitmap).drawBitmap(avatar, null, android.graphics.Rect(0, 0, size, size), null)
@@ -110,20 +104,8 @@ private fun Context.conversationShortcut(target: ConversationTarget, intent: Int
         .setCategories(conversationCategories(PushBinding(this).canShare(target), label)).setRank(0)
         .setLongLived(true).setLocusId(LocusIdCompat(target.id)).build()
 
-internal fun groupShortcutTitle(
-    channel: String, user: String, locale: String, users: List<Row>, members: List<Row>,
-): String = dmDisplay("dm:group:$channel", user, users.associateBy { it.text("id") }, locale, { "Zoo" }) {
-    members.filter { it.text("channel_id") == channel }.map { it.text("user_id") }
-}.title
-
-internal fun Session.groupShortcutTitle(channel: String): String =
-    groupShortcutTitle(channel, config.userId, env.locale, repo.users.rows.value, repo.members.displayRows.value)
-
-internal fun Session.hideConversation(channelId: String, records: EncryptionRecords): Boolean =
-    records != EncryptionRecords.Loaded || isEncryptedChannel(channelId)
-
 /** Include conversations opened without receiving a notification. Keep a synchronized DM avatar. */
-internal fun Context.recordConversation(account: ShareAccount, channel: Row, title: String, hidden: Boolean) {
+fun Context.recordConversation(account: ShareAccount, channel: Row, title: String, hidden: Boolean) {
     if (Build.VERSION.SDK_INT < 30) return
     synchronized(PushBinding.lock) {
         val store = PushBinding(this)
@@ -156,7 +138,7 @@ internal fun Notification.Builder.conversation(
 }
 
 @RequiresApi(30)
-internal fun Notification.Builder.attachConversation(
+fun Notification.Builder.attachConversation(
     context: Context, target: ConversationTarget, intent: Intent, row: Row,
     kind: ConversationKind, avatar: Bitmap?, hidden: Boolean, fromPush: Boolean = false,
     groupTitle: String? = null,
@@ -206,7 +188,7 @@ internal fun removeConversations(context: Context, targets: List<ConversationTar
 }
 
 // Keep failed replacements outside the login preferences. Logout clears those immediately.
-internal fun retryPinnedCleanup(
+fun retryPinnedCleanup(
     context: Context,
     retired: Set<String> = emptySet(),
     update: (List<ShortcutInfoCompat>) -> Boolean = { ShortcutManagerCompat.updateShortcuts(context, it) },
@@ -222,7 +204,7 @@ internal fun retryPinnedCleanup(
         val replacements = batch.map { id ->
             ShortcutInfoCompat.Builder(context, id).setShortLabel("Zoo").setLongLabel("Zoo").setIcon(icon)
                 .setPerson(Person.Builder().setName("Zoo").setIcon(icon).build())
-                .setIntent(Intent(context, MainActivity::class.java).setAction(Intent.ACTION_MAIN)).build()
+                .setIntent(AndroidEntry.Main.intent(context).setAction(Intent.ACTION_MAIN)).build()
         }
         if (runCatching { update(replacements) }.getOrDefault(false)) remaining.removeAll(batch.toSet())
     }

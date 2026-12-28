@@ -17,7 +17,7 @@ private const val CALL_AUTO_GAIN_CONTROL = "call-auto-gain-control"
 private const val CALL_AUDIO_RETRY = "call-audio-retry"
 private const val CALL_DEEPFILTER_RETRY = "call-deepfilter-retry"
 
-internal fun callCategory(app: Session, processing: CallAudioProcessing, fullScreenAllowed: Boolean?): AndroidScreen.SettingsDetail {
+fun callCategory(app: Session, processing: CallAudioProcessing, fullScreenAllowed: Boolean?): AndroidScreen.SettingsDetail {
     val denoise = when (processing.denoise) {
         "rnnoise" -> app.t("call.denoiseRnnoise")
         "deepfilter" -> app.t("call.denoiseDeepFilter")

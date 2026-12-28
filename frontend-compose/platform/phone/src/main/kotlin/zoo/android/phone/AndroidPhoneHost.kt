@@ -29,6 +29,7 @@ import java.io.File
 import java.util.UUID
 import zoo.*
 import zoo.android.PushBinding
+import zoo.android.AndroidEntry
 import zoo.android.phoneDisplayDispatcher
 import zoo.phone.*
 
@@ -55,7 +56,7 @@ internal fun callVideoSupported(context: Context): Boolean {
 }
 
 /** One owner per authenticated session, shared by all screens, notifications and Telecom. */
-internal class AndroidPhoneHost(
+class AndroidPhoneHost(
     private val context: Context,
     val app: Session,
     private val http: HttpClient,
@@ -64,7 +65,7 @@ internal class AndroidPhoneHost(
 ) : PhoneTelecom, ConnectionActions {
     val token = UUID.randomUUID().toString()
     private val manager = context.getSystemService(TelecomManager::class.java)
-    private val handle = PhoneAccountHandle(ComponentName(context, ZooConnectionService::class.java), "zoo.calls")
+    private val handle = PhoneAccountHandle(AndroidEntry.Connection.component(context), "zoo.calls")
     private var available = false
     val telecomAvailable: Boolean get() = available
     private var connection: ZooConnection? = null
@@ -84,7 +85,7 @@ internal class AndroidPhoneHost(
     private var ringback: ToneGenerator? = null
     private var ringbackTimeout: Job? = null
     private var ringbackInviteSeen = false
-    private var service: PhoneService? = null
+    private var service: CallAudioService? = null
     private var speakerRequestTimeout: Job? = null
     private var speakerRequestSent = false
     private var audioRouteReady = false
@@ -298,7 +299,7 @@ internal class AndroidPhoneHost(
             audioReady?.cancel()
             audioReady = null
             // A queued foreground-service start must be acknowledged by onStartCommand.
-            if (service != null) context.stopService(Intent(context, PhoneService::class.java))
+            if (service != null) context.stopService(AndroidEntry.Audio.intent(context))
             service = null
         }
     }
@@ -356,7 +357,7 @@ internal class AndroidPhoneHost(
         if (!controller.dmWaiting && ringback == null && controller.call?.kind != "channel") {
             invites?.cancel(); invites = null; inviteTable?.close(); inviteTable = null
         } else if (inviteTable == null) {
-            val table = SyncedTable("call_invites", app.config, app.platform, http, app.scope, persist = false)
+            val table = ElectricTable("call_invites", app.config, app.platform, http, app.scope, persist = false)
             inviteTable = table
             invites = app.scope.launch {
                 val inviteRows = table.synchronizedRows.filterNotNull().onEach(::updateRingbackInvites)
@@ -408,13 +409,13 @@ internal class AndroidPhoneHost(
         val ready = CompletableDeferred<Unit>()
         audioCallId = id
         audioReady = ready
-        context.startForegroundService(Intent(context, PhoneService::class.java)
+        context.startForegroundService(AndroidEntry.Audio.intent(context)
             .putExtra(PHONE_SESSION, token).putExtra(PHONE_CALL, id))
         withTimeout(10_000) { ready.await() }
     }
 
     fun audioCall(id: String?) = controller.call?.takeIf { it.id == id && id == audioCallId }
-    fun audioStarted(instance: PhoneService, id: String) {
+    fun audioStarted(instance: CallAudioService, id: String) {
         val call = audioCall(id) ?: return
         service = instance
         if (call.kind == "dm" && call.status == "dialing" && audioReady?.isCompleted == false) {
@@ -436,7 +437,7 @@ internal class AndroidPhoneHost(
         audioReady?.complete(Unit)
     }
 
-    internal fun updateRingbackInvites(rows: List<Row>) {
+    fun updateRingbackInvites(rows: List<Row>) {
         if (ringback == null) return
         val channel = controller.call?.target ?: return
         val now = kotlin.time.Clock.System.now().toEpochMilliseconds()
@@ -512,7 +513,7 @@ internal class AndroidPhoneHost(
         navigate(if (call.kind != "sip") "/channels/${call.target.encodeURLPathPart()}" else "/settings?tab=sip")
         return true
     }
-    fun serviceDestroyed(instance: PhoneService) {
+    fun serviceDestroyed(instance: CallAudioService) {
         if (service !== instance) return
         service = null
         audioCallId?.let(::audioFailed)

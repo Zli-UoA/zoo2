@@ -10,16 +10,16 @@ import android.graphics.drawable.Icon
 import android.net.Uri
 import android.os.Build
 import java.util.UUID
-import zoo.android.MainActivity
+import zoo.android.AndroidEntry
 import zoo.android.PushBinding
 import zoo.android.zooNotification
 import zoo.android.notificationsAllowed
 
-internal const val DM_PUSH_OPEN_ACTION = "zoo.phone.PUSH_OPEN"
-internal const val DM_PUSH_ANSWER_ACTION = "zoo.phone.PUSH_ANSWER"
-internal const val DM_PUSH_DISMISS_ACTION = "zoo.phone.PUSH_DISMISS"
+const val DM_PUSH_OPEN_ACTION = "zoo.phone.PUSH_OPEN"
+const val DM_PUSH_ANSWER_ACTION = "zoo.phone.PUSH_ANSWER"
+const val DM_PUSH_DISMISS_ACTION = "zoo.phone.PUSH_DISMISS"
 
-internal fun dismissPushedDmCall(context: Context, intent: Intent) {
+fun dismissPushedDmCall(context: Context, intent: Intent) {
     val answer = DmCallPushAnswer.fromIntent(intent) ?: return
     val user = intent.getStringExtra("user") ?: return
     val store = PushBinding(context)
@@ -33,9 +33,9 @@ internal fun dismissPushedDmCall(context: Context, intent: Intent) {
 private fun inviteUuid(value: String?): String? =
     value?.takeIf { it.length == 36 }?.let { runCatching { UUID.fromString(it).toString() }.getOrNull() }
 
-internal fun dmNotificationTag(user: String, inviteId: String) = "zoo:$user:call:$inviteId"
+fun dmNotificationTag(user: String, inviteId: String) = "zoo:$user:call:$inviteId"
 
-internal data class DmCallPushAnswer(val id: String, val binding: String, val expiresAt: Long) {
+data class DmCallPushAnswer(val id: String, val binding: String, val expiresAt: Long) {
     fun remainingMillis() = (expiresAt - System.currentTimeMillis() / 1000L).coerceIn(0L, 30L) * 1000L
 
     companion object {
@@ -69,7 +69,7 @@ private fun showBoundDmCallPush(context: Context, store: PushBinding, user: Stri
     if (timeout == 0L || manager.activeNotifications.any { it.tag == tag && it.id == INCOMING_NOTIFICATION }) return
 
     ensureIncomingChannel(context, phoneLabel(context, "sip.status.incoming", "Incoming call"))
-    val intent = Intent(context, MainActivity::class.java).setAction(DM_PUSH_ANSWER_ACTION)
+    val intent = AndroidEntry.Main.intent(context).setAction(DM_PUSH_ANSWER_ACTION)
         .setData(Uri.parse("zoo-phone://$binding/$id/push-answer"))
         .putExtra("invite", id).putExtra("binding", binding).putExtra("expiresAt", answer.expiresAt)
         .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
@@ -78,7 +78,7 @@ private fun showBoundDmCallPush(context: Context, store: PushBinding, user: Stri
         .setData(Uri.parse("zoo-phone://$binding/$id/push-open"))
     val open = PendingIntent.getActivity(context, 0, openIntent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
     val label = data["title"].orEmpty().take(200).ifBlank { "Zoo" }
-    val dismissIntent = Intent(intent).setClass(context, PhoneActionReceiver::class.java)
+    val dismissIntent = Intent(intent).setComponent(AndroidEntry.PhoneAction.component(context))
         .setAction(DM_PUSH_DISMISS_ACTION).putExtra("user", user)
     val dismiss = PendingIntent.getBroadcast(context, 0, dismissIntent, PendingIntent.FLAG_IMMUTABLE)
     val answerAction = Notification.Action.Builder(null as Icon?,
@@ -103,21 +103,20 @@ private fun showBoundDmCallPush(context: Context, store: PushBinding, user: Stri
     } catch (_: SecurityException) { /* Permission may change during delivery. */ }
 }
 
-
 /**
  * 着信の表示言語。ログイン画面と同じ規則（[zoo.android.appLocale]）で、着信の時点の設定から決める
  * （接続時に保存した言語を使うと、その後に端末の言語を変えても前の言語のまま出るため）。
  */
-internal fun phoneDictionaryLocale(context: Context): String = zoo.android.appLocale(context)
+fun phoneDictionaryLocale(context: Context): String = zoo.android.appLocale(context)
 
-internal fun phoneLabel(context: Context, key: String, fallback: String): String =
+fun phoneLabel(context: Context, key: String, fallback: String): String =
     phoneText(context, key, emptyMap()) ?: fallback
 
 /**
  * 着信の画面（別の Activity）で `LocalAndroidTranslation` に渡す翻訳。応答ボタンと同じ表示言語の辞書を引き、
  * 辞書を読めないときはキーを返す（`androidLabel` が既定の文言を使う）。
  */
-internal fun phoneTranslation(context: Context): (String, Array<out Pair<String, String>>) -> String =
+fun phoneTranslation(context: Context): (String, Array<out Pair<String, String>>) -> String =
     { key, args -> phoneText(context, key, args.toMap()) ?: key }
 
 private fun phoneText(context: Context, key: String, args: Map<String, String>): String? {

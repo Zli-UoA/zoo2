@@ -7,7 +7,7 @@ import kotlinx.coroutines.sync.withLock
 import zoo.PreviewData
 
 /** Main-confined. Different rows can show the same URL. A cancelled row leaves the next reader free to load it. */
-internal class StartupLinkPreviews(
+class StartupLinkPreviews(
     private val previews: MutableMap<String, PreviewData?>,
     private val read: suspend (String) -> PreviewData?,
 ) {

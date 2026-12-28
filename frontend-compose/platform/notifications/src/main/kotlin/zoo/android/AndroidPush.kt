@@ -2,7 +2,6 @@ package zoo.android
 
 import android.Manifest
 import android.app.Notification
-import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
@@ -15,13 +14,10 @@ import android.os.Build
 import com.google.android.gms.tasks.Task
 import com.google.firebase.FirebaseApp
 import com.google.firebase.messaging.FirebaseMessaging
-import com.google.firebase.messaging.FirebaseMessagingService
-import com.google.firebase.messaging.RemoteMessage
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.okhttp.OkHttp
 import io.ktor.client.plugins.HttpTimeout
 import io.ktor.http.URLProtocol
-import io.ktor.http.Url
 import java.util.UUID
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -34,7 +30,7 @@ import zoo.*
 internal fun notificationTag(user: String, id: String) = "zoo:$user:$id"
 
 // System UI keys bubbles by notification tag. Actions and receipts still identify individual posts.
-internal const val CONVERSATION_NOTICE = "zoo.conversation.notice"
+const val CONVERSATION_NOTICE = "zoo.conversation.notice"
 
 internal fun PushBinding.deliveryTag(user: String, id: String, binding: String?, channel: String, kind: String?): String {
     if (Build.VERSION.SDK_INT >= 30 && binding != null && kind != "reaction" && conversation(ConversationTarget(binding, channel)) != null)
@@ -50,7 +46,7 @@ internal fun NotificationManager.messageTag(user: String, id: String, includeHis
     }?.tag ?: notificationTag(user, id)
 
 /** No account credentials or message bodies are persisted. A new login gets a new delivery binding. */
-internal class PushBinding(private val context: Context) {
+class PushBinding(private val context: Context) : DirectShareAccess {
     private val prefs = context.getSharedPreferences("push-binding", Context.MODE_PRIVATE)
     private val cleanup = context.getSharedPreferences("push-subscription-cleanup", Context.MODE_PRIVATE)
 
@@ -89,7 +85,7 @@ internal class PushBinding(private val context: Context) {
 
     private fun channels(kind: ConversationKind) = prefs.getStringSet("conversations.$kind", emptySet()).orEmpty()
 
-    fun canShare(target: ConversationTarget): Boolean = synchronized(lock) {
+    override fun canShare(target: ConversationTarget): Boolean = synchronized(lock) {
         conversation(target) != null && target.channel in prefs.getStringSet("writable", emptySet()).orEmpty()
     }
 
@@ -150,10 +146,8 @@ internal class PushBinding(private val context: Context) {
         }
     }
 
-    data class Identity(val server: String?, val user: String?, val binding: String?)
-
-    fun identity() = synchronized(lock) {
-        Identity(prefs.getString("base", null), prefs.getString("user", null), prefs.getString("binding", null))
+    override fun identity() = synchronized(lock) {
+        PushIdentity(prefs.getString("base", null), prefs.getString("user", null), prefs.getString("binding", null))
     }
 
     fun matches(binding: String?, user: String?): Boolean = synchronized(lock) {
@@ -227,7 +221,7 @@ internal class PushBinding(private val context: Context) {
     fun openIntent(user: String, id: String, path: String): Intent? = synchronized(lock) {
         val binding = prefs.getString("binding", null)
         if (!matches(binding, user) || pushDestination(path) == null) return@synchronized null
-        Intent(context, MainActivity::class.java).setAction(AndroidPushRegistration.OPEN_ACTION)
+        AndroidEntry.Main.intent(context).setAction(AndroidPushRegistration.OPEN_ACTION)
             .setData(Uri.parse("zoo-push://$binding/$id"))
             .putExtra("binding", binding).putExtra("path", path).putExtra("tag", notificationTag(user, id))
             .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
@@ -336,10 +330,10 @@ internal suspend fun <T> Task<T>.awaitPushTask(): T = suspendCancellableCoroutin
 /** Reconcile on login, permission change, token refresh, connectivity recovery and resume.
  * One conflated worker uses the existing authenticated API; there is no additional polling.
  */
-internal class AndroidPushRegistration(
+class AndroidPushRegistration(
     private val context: Context,
     private val app: Session,
-    private val logoutApi: ZooApi,
+    private val logoutApi: RequestApi,
     private val telecomAvailable: Boolean = false,
 ) {
     private val store = PushBinding(context)
@@ -467,55 +461,51 @@ internal fun clearNotifications(context: Context, user: String, expired: Boolean
 private fun pushImageDirectory(context: Context, binding: String) = context.cacheDir.resolve("push-images/$binding")
 
 /** Data-only delivery also runs while no Activity or Session is present. */
-class ZooMessagingService : FirebaseMessagingService() {
-    override fun onNewToken(token: String) { AndroidPushRegistration.tokenChanged() }
-
-    override fun onMessageReceived(message: RemoteMessage) {
-        // 暗号化チャンネルの通知は、端末の暗号ストアで復号できたら本文を置き換える（#510）。
-        var cachedIcon: (suspend () -> Unit)? = null
-        val posted = showPushNotification(this, message.data, decryptPushBody(this, message.data), message.sentTime) {
-            cachedIcon = it
+fun Context.receivePush(data: Map<String, String>, sentTime: Long) {
+    // 暗号化チャンネルの通知は、端末の暗号ストアで復号できたら本文を置き換える（#510）。
+    var cachedIcon: (suspend () -> Unit)? = null
+    val posted = showPushNotification(this, data, decryptPushBody(this, data), sentTime) {
+        cachedIcon = it
+    }
+    cachedIcon?.let { runBlocking { it() } }
+    if (posted == null) return
+    if (posted.avatarUrl == null && posted.imageUrl == null) return
+    val base = PushBinding(this).base(posted.binding) ?: return
+    runBlocking {
+        val client = HttpClient(OkHttp) {
+            followRedirects = false
+            engine { config { followSslRedirects(false) } }
+            install(HttpTimeout) { requestTimeoutMillis = 3_000 }
         }
-        cachedIcon?.let { runBlocking { it() } }
-        if (posted == null) return
-        if (posted.avatarUrl == null && posted.imageUrl == null) return
-        val base = PushBinding(this).base(posted.binding) ?: return
-        runBlocking {
-            val client = HttpClient(OkHttp) {
-                followRedirects = false
-                engine { config { followSslRedirects(false) } }
-                install(HttpTimeout) { requestTimeoutMillis = 3_000 }
-            }
-            try {
-                pushImageDirectory(this@ZooMessagingService, posted.binding).deleteRecursively()
-                val proxy = AndroidMediaProxy(this@ZooMessagingService, base)
-                val images = synchronized(PushBinding.lock) {
-                    if (!PushBinding(this@ZooMessagingService).matches(posted.binding, posted.user)) {
-                        return@runBlocking
-                    }
-                    val legacy = accountCacheDirectory(this@ZooMessagingService, base, posted.user)
-                    AndroidImageCache(accountImageDirectory(this@ZooMessagingService, base, posted.user),
-                        maxBytes = readImageCacheSize(this@ZooMessagingService, legacy.name) * BytesPerMiB,
-                        timeoutMillis = 3_000, legacyDirectory = legacy.resolve("images"))
+        try {
+            pushImageDirectory(this@receivePush, posted.binding).deleteRecursively()
+            val proxy = AndroidMediaProxy(this@receivePush, base)
+            val images = synchronized(PushBinding.lock) {
+                if (!PushBinding(this@receivePush).matches(posted.binding, posted.user)) {
+                    return@runBlocking
                 }
-                images.use {
-                    enrichPushNotification(this@ZooMessagingService, posted) { url, maxEdge ->
-                        val bytes = proxy.image(url, client, images, limit = 4 * 1024 * 1024, push = true)
-                        try {
-                            withContext(Dispatchers.Default) { decodeOrientedBitmap(bytes, maxEdge) }
-                        } catch (cancelled: CancellationException) {
-                            throw cancelled
-                        } catch (failure: Exception) {
-                            normalizedImageSource(base, url)?.toString()?.let { source ->
-                                images.discardUndecodableImage(source, null, bytes)
-                            }
-                            throw failure
+                val legacy = accountCacheDirectory(this@receivePush, base, posted.user)
+                AndroidImageCache(accountImageDirectory(this@receivePush, base, posted.user),
+                    maxBytes = readImageCacheSize(this@receivePush, legacy.name) * BytesPerMiB,
+                    timeoutMillis = 3_000, legacyDirectory = legacy.resolve("images"))
+            }
+            images.use {
+                enrichPushNotification(this@receivePush, posted) { url, maxEdge ->
+                    val bytes = proxy.image(url, client, images, limit = 4 * 1024 * 1024, push = true)
+                    try {
+                        withContext(Dispatchers.Default) { decodeOrientedBitmap(bytes, maxEdge) }
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (failure: Exception) {
+                        normalizedImageSource(base, url)?.toString()?.let { source ->
+                            images.discardUndecodableImage(source, null, bytes)
                         }
+                        throw failure
                     }
                 }
-            } finally {
-                client.close()
             }
+        } finally {
+            client.close()
         }
     }
 }
@@ -535,7 +525,7 @@ internal fun preservedDecryptedBody(manager: NotificationManager, tag: String, i
         else current.conversationMessages().find { it.noticeId == id }?.extras?.getString(PUSH_DECRYPTED_BODY)
     }
 
-internal data class PostedPush(
+data class PostedPush(
     val binding: String,
     val user: String,
     val tag: String,
@@ -546,7 +536,7 @@ internal data class PostedPush(
     val build: (Bitmap?, Bitmap?) -> Notification,
 )
 
-internal fun showPushNotification(
+fun showPushNotification(
     context: Context,
     data: Map<String, String>,
     decryptedBody: String? = null,
@@ -706,9 +696,6 @@ internal fun showPushNotification(
         } catch (_: SecurityException) { null }
     }
 
-internal fun isCanonicalUuid(value: String): Boolean =
-    runCatching { UUID.fromString(value).toString().equals(value, ignoreCase = true) }.getOrDefault(false)
-
 private fun pushAvatarUrl(base: String, raw: String?): String? {
     val avatar = raw?.let(::publicUrl) ?: return null
     val origin = publicUrl(base) ?: return null
@@ -763,7 +750,7 @@ internal suspend fun enrichPushNotification(
 
 internal const val PUSH_TITLE = "zoo.push.title"
 internal const val PUSH_LINE = "zoo.push.line"
-internal const val PUSH_KIND = "zoo.push.kind"
+const val PUSH_KIND = "zoo.push.kind"
 
 // Reconstruct from OS-owned children after process death. Never copy actions or media to the summary.
 internal fun refreshPushSummary(

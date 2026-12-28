@@ -6,16 +6,13 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
 import zoo.android.ui.AndroidScreen
 import zoo.android.ui.AndroidUiAction
-import zoo.android.ui.ChannelItem
-import zoo.android.ui.ChannelSection
-import zoo.android.ui.SelfDmPendingId
 import zoo.android.ui.TimelineItem
 import zoo.android.ui.TopPage
 import zoo.mvi.ScreenStore
 import zoo.mvi.Store
 
 /** A new visit to the same URL is distinct from the previous read, including a trip through Back. */
-internal data class StartupDestination(
+data class StartupDestination(
     val visit: String,
     val page: TopPage,
     val channel: String?,
@@ -25,20 +22,13 @@ internal data class StartupDestination(
     val post: String?,
 )
 
-internal class StartupHomeSource(val display: SavedHomeDisplay)
-internal class StartupIndex(val connectedSections: List<ChannelSection>) {
-    // 「自分（メモ）」の作成行は接続直後の一覧から使う。復元中に開ける宛先は保存済みのものだけ。
-    val sections = connectedSections.map { section ->
-        if (section.channels.firstOrNull()?.id == SelfDmPendingId) section.copy(channels = section.channels.drop(1))
-        else section
-    }
-    val channels: Map<String, ChannelItem> = sections.flatMap { it.channels }.associateBy { it.id }
-}
-internal class StartupInbox(val notifications: CachedNotifications, val index: StartupIndex)
-internal class StartupTimeline(val source: StartupHomeSource, val entries: List<TimelineItem>)
-internal class StartupDetail(val screen: AndroidScreen?)
+class StartupHomeSource(val display: SavedHomeDisplay)
 
-internal data class StartupPageState(
+class StartupInbox(val notifications: CachedNotifications, val index: StartupIndex)
+class StartupTimeline(val source: StartupHomeSource, val entries: List<TimelineItem>)
+class StartupDetail(val screen: AndroidScreen?)
+
+data class StartupPageState(
     val destination: StartupDestination,
     val visible: Boolean,
     val home: StartupHomeSource?,
@@ -54,7 +44,7 @@ internal data class StartupPageState(
             timeline = timeline?.takeIf { it.source === source }, detail = detail.takeIf { keepDetail })
     }
 
-    fun requests(): Set<StartupRead> = buildSet {
+    internal fun requests(): Set<StartupRead> = buildSet {
         if (!visible) return@buildSet
         // Badge, inbox and channel mentions come from a single snapshot, even on another tab.
         if (inbox == null) add(StartupRead.Inbox)
@@ -73,17 +63,17 @@ internal sealed interface StartupRead {
     data class Conversation(val target: StartupDestination) : StartupRead
 }
 
-internal interface StartupReader {
+interface StartupReader {
     suspend fun inbox(): StartupInbox
     suspend fun timeline(home: StartupHomeSource): StartupTimeline
     suspend fun post(target: StartupDestination, home: StartupHomeSource?): AndroidScreen?
     suspend fun conversation(target: StartupDestination, viewport: CoroutineScope): AndroidScreen?
 }
 
-internal class StartupPageAction(val target: StartupDestination, val action: AndroidUiAction)
+class StartupPageAction(val target: StartupDestination, val action: AndroidUiAction)
 
 /** One reader per account and locale. A viewport writer lives only as long as its conversation. */
-internal class StartupPageStore(
+class StartupPageStore(
     owner: CoroutineScope,
     initial: StartupPageState,
     private val reader: StartupReader?,

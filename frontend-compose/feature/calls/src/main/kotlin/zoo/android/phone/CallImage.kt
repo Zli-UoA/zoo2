@@ -11,7 +11,7 @@ import kotlinx.coroutines.ensureActive
 import zoo.Session
 
 @Composable
-internal fun rememberCallImage(session: Session?, url: String?, visible: Boolean = true): ImageBitmap? = key(session, url) {
+fun rememberCallImage(session: Session?, url: String?, visible: Boolean = true): ImageBitmap? = key(session, url) {
     val initial = if (session != null && !url.isNullOrBlank()) session.cachedImageBitmap(url) else null
     val image by produceState(initial, visible) {
         if (visible && value == null && session != null && !url.isNullOrBlank()) {

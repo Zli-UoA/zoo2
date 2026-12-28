@@ -32,7 +32,7 @@ internal fun Notification.Builder.pushActions(
     group: String, channel: String, message: String, reply: Boolean,
 ): Notification.Builder {
     fun pending(action: String): PendingIntent {
-        val intent = Intent(context, NotificationActionReceiver::class.java).setAction(action)
+        val intent = AndroidEntry.NotificationAction.intent(context).setAction(action)
             .setData(Uri.parse("zoo-push-action://$binding/$id/$render/$action"))
         if (action == "dismiss") intent.putExtra("group", group)
         val flags = if (action == "reply") PendingIntent.FLAG_MUTABLE else PendingIntent.FLAG_IMMUTABLE
@@ -54,7 +54,7 @@ internal fun Notification.Builder.pushActions(
 
 internal fun Notification.hasPushError() = extras.containsKey(ACTION_ERROR)
 
-internal fun Notification.withPushError(context: Context, error: String): Notification =
+fun Notification.withPushError(context: Context, error: String): Notification =
     Notification.Builder.recoverBuilder(context, this).setContentText(error).apply {
         if (this@withPushError.extras.containsKey(CONVERSATION_NOTICE)) {
             setSubText(error)
@@ -74,14 +74,14 @@ private val pushActions by lazy {
 internal fun pushReplyPending(binding: String, id: String) =
     pushActions.state.value.pending[NoticeId(binding, id)]?.reply == true
 
-internal class PushActionSession(val session: Session, val http: HttpClient, val auth: DeviceAuth)
+class PushActionSession(val session: Session, val http: HttpClient, val auth: DeviceAuth)
 
 internal fun loginAfterExpiry(context: Context): PendingIntent = PendingIntent.getActivity(context, 0,
-    Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+    AndroidEntry.Main.intent(context).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
     PendingIntent.FLAG_IMMUTABLE)
 
 // Resolve targets from the active notification, never from mutable RemoteInput extras.
-internal suspend fun receivePushAction(
+suspend fun receivePushAction(
     context: Context, intent: Intent, store: AndroidLoginStore,
     actionLock: Mutex = Mutex(),
     existing: suspend () -> PushActionSession? = { null },

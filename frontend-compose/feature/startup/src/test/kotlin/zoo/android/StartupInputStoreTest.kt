@@ -98,7 +98,7 @@ class StartupInputStoreTest {
 
     @Test fun recreationRetainsAcceptedSendsAndEditsOnlyForTheOriginalLogin() {
         val window = StartupWindowInputs()
-        val login = PushBinding.Identity(account.server, account.userId, "binding")
+        val login = PushIdentity(account.server, account.userId, "binding")
         val accepted = StartupAction.Send("room", "送信", "once")
         val inputs = StartupInputs(target = first, drafts = mapOf("room" to InputState(text = "続き")),
             pending = listOf(accepted, StartupAction.Screen(1, AndroidUiAction.ComposePost)))

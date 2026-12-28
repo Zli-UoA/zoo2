@@ -43,7 +43,7 @@ internal class PhoneDirectory(app: Session) {
 
 private fun Row.callable() = !flag("is_bot") && !flag("is_deactivated")
 
-internal fun callPeerId(channel: String, account: String, members: List<Row>): String? =
+fun callPeerId(channel: String, account: String, members: List<Row>): String? =
     members.asSequence().filter { it.text("channel_id") == channel && it.text("user_id") != account }
         .map { it.text("user_id") }.distinct().singleOrNull()
 

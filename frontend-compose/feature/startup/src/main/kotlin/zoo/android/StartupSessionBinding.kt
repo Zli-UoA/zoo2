@@ -17,33 +17,51 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import zoo.DecodedImageCache
 
-internal class StartupSnapshot(
+class StartupSnapshot(
     val attempt: RestoreProgress,
-    val channels: StartupChannels,
+    val channels: StartupDisplaySource,
     val images: DecodedImageCache?,
     val home: SavedHomeDisplay? = null,
 ) {
     val account = channels.folders.account
 }
 
-internal typealias WindowSession = StartupSession<StartupSnapshot, RunningSession>
+data class SessionEnd(val expired: Boolean = false, val failure: LoginFailure? = null)
 
-internal class StartupSessionBinding(
+interface StartupConnection {
+    val session: zoo.Session
+    val ended: Deferred<SessionEnd>
+    fun openSystemIntent(intent: android.content.Intent, navigate: (String) -> Unit, showCall: () -> Unit)
+}
+
+interface StartupHost<R : StartupConnection> {
+    val active: kotlinx.coroutines.flow.StateFlow<R?>
+    val canRestore: Boolean
+    fun acceptsStartupCache(attempt: RestoreProgress): Boolean
+    fun imagesFor(account: ShareAccount?): DecodedImageCache?
+    fun savedHome(account: ShareAccount): SavedHomeDisplay
+    fun watchRetry(listener: (android.net.Network?) -> Unit): () -> Unit
+    suspend fun restore(): Pair<RestoreProgress, Deferred<R?>>
+}
+
+typealias WindowSession<R> = StartupSession<StartupSnapshot, R>
+
+class StartupSessionBinding<R : StartupConnection>(
     private val activity: Activity,
-    private val sessions: AndroidSessions,
+    private val sessions: StartupHost<R>,
     private val network: NetworkLifecycleObserver,
-    private var initial: Deferred<Pair<RestoreProgress, Deferred<RunningSession?>>>?,
-    private val onChange: (WindowSession, WindowSession) -> Unit,
-) : StartupSessions<StartupSnapshot, RunningSession> {
+    private var initial: Deferred<Pair<RestoreProgress, Deferred<R?>>>?,
+    private val onChange: (WindowSession<R>, WindowSession<R>) -> Unit,
+) : StartupSessions<StartupSnapshot, R> {
     private val connectivity = activity.getSystemService(ConnectivityManager::class.java)
-    private var waiting: Pair<RestoreProgress, Deferred<RunningSession?>>? = null
+    private var waiting: Pair<RestoreProgress, Deferred<R?>>? = null
     private var attempt: RestoreProgress? = null
     private var failedAt = network.reconnectRevision
 
-    override fun validSession(running: RunningSession) =
+    override fun validSession(running: R) =
         !running.ended.isCompleted && sessions.active.value === running
 
-    override fun validCache(cache: StartupSnapshot, running: RunningSession?): Boolean {
+    override fun validCache(cache: StartupSnapshot, running: R?): Boolean {
         if (!sessions.acceptsStartupCache(cache.attempt)) return false
         val actual = running ?: sessions.active.value ?: return true
         val config = actual.session.config
@@ -52,7 +70,7 @@ internal class StartupSessionBinding(
 
     override suspend fun restore(
         previous: StartupSnapshot?, publish: (StartupSnapshot) -> Unit,
-    ): RunningSession? {
+    ): R? {
         attempt = null
         try {
             // Hiding the Activity only detaches the waiter. A single-use token may still be rotating.
@@ -71,7 +89,7 @@ internal class StartupSessionBinding(
                 val existing = previous?.takeIf { it.channels === channels && validCache(it, null) }?.home
                 publish(StartupSnapshot(progress, channels, images, existing))
                 if (existing == null) {
-                    val home = withContext(Dispatchers.IO) { readSavedHomeDisplay(activity, account) }
+                    val home = withContext(Dispatchers.IO) { sessions.savedHome(account) }
                     if (!result.isCancelled || sessions.canRestore)
                         publish(StartupSnapshot(progress, channels, images, home))
                 }
@@ -140,12 +158,12 @@ internal class StartupSessionBinding(
         }
     }
 
-    override suspend fun ended(running: RunningSession): String {
+    override suspend fun ended(running: R): String {
         val end = running.ended.await()
         currentCoroutineContext().ensureActive()
         return if (end.expired) activity.appText("android.login.sessionExpired")
             else end.failure?.display(activity.loginText()).orEmpty()
     }
 
-    override fun changed(previous: WindowSession, next: WindowSession) = onChange(previous, next)
+    override fun changed(previous: WindowSession<R>, next: WindowSession<R>) = onChange(previous, next)
 }
