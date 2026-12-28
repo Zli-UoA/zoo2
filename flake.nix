@@ -300,6 +300,17 @@
               pkgs.rustup
             ];
           };
+          # ZooCrypto XCFramework のキャッシュがヒットした CI 実行では Rust ツールチェインが不要なため、
+          # xcodegen と Node.js だけの軽量シェルを分けて Nix の取得時間を短縮する。
+          ios-xcode = pkgs.mkShell {
+            name = "zoo2-ios-xcode";
+            nativeBuildInputs = [
+              pkgs.gnumake
+              pkgs.git
+              pkgs.nodejs_24
+              pkgs.xcodegen
+            ];
+          };
         };
       }
     );

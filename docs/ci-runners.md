@@ -136,7 +136,7 @@ ci-backend の `e2e` は最大 7 枠です。`backend-e2e-selection.mjs` が選�
 | slack-replay | Slack の権限と取り込みの再生。通常接続と制限ロールの差、再試行、越境防止を検証 |
 | roles | Integration・Federation のキュー、Notify の権限とリース、全件・ドメイン選別時の ActivityPub・ZAP とドメイン独自の結合試験 |
 
-枠ごとに Compose のプロジェクト名と公開ポートを分け、同じ DB を使うバイナリは直列で実行します。マイグレーションの整合性検査・base ブランチからのアップグレード検証・DM 統合マイグレーション検証は独立した `validate-migrations` ジョブで 1 回だけ実行し、各 `e2e` 枠では初期データと `REPLICA IDENTITY` を本番と一致させるため `atlas migrate apply` を実行します。`slack-budget` と DB 負荷検証ワークフロー以外の使い捨て E2E 用 PostgreSQL は `infra/db/compose.ci-e2e.yml` で `fsync=off`・`synchronous_commit=off`・`full_page_writes=off` を指定します（`wal_level=logical` と `pg_stat_statements` は維持）。通常の単体テストを `check` で実行する場合、ActivityPub と Notify は `--ignored` だけを実行します。`check` が単体テストを実行しない場合は `--include-ignored` を使います。1 枠が失敗しても残りを打ち切らず、失敗は親 CI に伝えます。
+枠ごとに Compose のプロジェクト名と公開ポートを分け、同じ DB を使うバイナリは直列で実行します。マイグレーションの整合性検査・base ブランチからのアップグレード検証・DM 統合マイグレーション検証は独立した `validate-migrations` ジョブで 1 回だけ実行し、各 `e2e` 枠では初期データと `REPLICA IDENTITY` を本番と一致させるため `atlas migrate apply` を実行します。`slack-budget` と DB 負荷検証ワークフロー以外の使い捨て E2E 用 PostgreSQL は `infra/db/compose.ci-e2e.yml` で `tmpfs`（`PGDATA=/tmp/pgdata/data`）と `fsync=off`・`synchronous_commit=off`・`full_page_writes=off` を指定します（`wal_level=logical` と `pg_stat_statements` は維持）。通常の単体テストを `check` で実行する場合、ActivityPub と Notify は `--ignored` だけを実行します。`check` が単体テストを実行しない場合は `--include-ignored` を使います。1 枠が失敗しても残りを打ち切らず、失敗は親 CI に伝えます。
 
 バックエンドは `backend/tests/*_test.rs` だけの追加・編集なら、その結合テストを `cargo test --test <名前>` で選び、そのバイナリを担当する枠を起動します。Slack 系と forwards のテストには制限ロールでの再生、integrations_status_test にはキューのロック検査を含む roles も加えます。他の結合テストのリンクと実行、未変更の本体のClippy・単体テスト・デプロイイメージ検証を省きます。フォーマット検査は維持し、emoji_service_testの変更では専用のignoredテストも選びます。下記の選別対象を除き、ソース・共有support・SQL fixture・マイグレーション・Cargo設定・未登録の変更があれば全件へ戻します。全件実行ではActivityPubのignored単体テストも維持します。PRで `backend-e2e-selection.mjs` に登録したルートと独立した結合テストだけを変更した場合は、ルートの結合テストと変更したテストの和集合を実行します。ルート変更時はlintと単体テストも実行します。マージキューではルートの変更に対して結合テストを全件実行します。
 
@@ -193,15 +193,17 @@ PR は更新のたびに差分全体を調べるため、新しい実行で古�
 
 `.github/actions/crypto-wasm` をフロント・OIDC・E2EE・SDKで共有します。生成済みのJS・型定義・Wasmを、暗号コアとバインディングのソース、Cargo manifest／lock、build script、Cargo設定、Rust toolchain、action本体のハッシュで保存します。同じ入力のキャッシュがあればRustのセットアップ、Cargoキャッシュの展開、wasm-bindgenのインストール、コンパイルをすべて省きます。別入力への部分一致では復元せず、キャッシュがない場合だけビルドします。復元したパッケージも必要な3ファイルが空でないことを検証します。小さい生成物はPRでも保存でき、GitHubのキャッシュスコープによりmainへは持ち込みません。Rustの検証自体はCI Cryptoで維持します。
 
-iOS の `capture`・`unit` でも同様に `.github/actions/ios-crypto-xcframework` で `ios/ZooCrypto`（XCFramework と Swift バインディング）を厳密一致キーで再利用します。保存は `main` に限定し、10 GiB のリポジトリキャッシュ上限を圧迫しないようにします。`check` ジョブは Xcode Cloud と共通のビルド手順を毎回検証するため、このキャッシュを使いません。
+iOS の `capture`・`unit` でも同様に `.github/actions/ios-crypto-xcframework` で `ios/ZooCrypto`（XCFramework と Swift バインディング）を厳密一致キーで再利用します。保存は `main` に限定し、10 GiB のリポジトリキャッシュ上限を圧迫しないようにします。`check` ジョブは Xcode Cloud と共通のビルド手順を毎回検証するため、このキャッシュを使いません。加えて、`capture`・`unit` では `ios/.build/source-packages` を `ios/project.yml` の厳密一致キー（`main` のみ保存）でキャッシュし、`xcodebuild` には `COMPILER_INDEX_STORE_ENABLE=NO`・`DEBUG_INFORMATION_FORMAT=dwarf` を指定します。`ZooCrypto` のキャッシュがヒットした場合の `xcodegen`・`node` 実行には Rust ツールチェインを含まない軽量な `nix develop .#ios-xcode` を使います。
 
-## 10 GiB キャッシュ容量の管理
+## 10 GiB キャッシュ容量の管理とビルド最適化
 
 GitHub Actions のリポジトリキャッシュ上限（10 GiB）を超えると LRU で Rust・Docker・Playwright のキャッシュが退避され、コールドビルドが連鎖します。これを防ぐため、次のルールを守ります。
 
-- `ci-android.yaml` の `android` では `setup-gradle` の `gradle-home-cache-excludes` で `caches/*/transforms`・`caches/transforms-*`・`wrapper/dists` を除外し、`publish-main` は `cache-read-only: true` として `android` のキャッシュを読むだけにします。
-- `cd-images.yaml` の `backend` は `buildkit-cache-dance` のみを使い、`type=gha` レイヤーキャッシュを書き出しません。`ci-frontend.yaml` と `cd-images.yaml`（本番・Preview）の frontend レイヤーキャッシュは共通の `scope=frontend` を使います。
-- `ci-desktop-tauri.yaml` と `cd-desktop-tauri-release.yaml` は `tauri-cli` を `cargo install` せず、公式リリースのビルド済みバイナリーを SHA-256 検証付きで取得します。
+- `ci-android.yaml` の `android` では `setup-gradle` の `gradle-home-cache-excludes` で `caches/*/transforms`・`caches/transforms-*`・`wrapper/dists` を除外し、`publish-main` は `cache-read-only: true` として `android` のキャッシュを読むだけにします。Gradle は `org.gradle.parallel=true`（`org.gradle.workers.max=2` でメモリ上限を維持）と `--no-watch-fs` で実行します。
+- `cd-images.yaml`・`ci-backend.yaml`・`ci-zoobot.yaml` の `backend` Docker ビルドは共通の `rust-image-*` キーで `buildkit-cache-dance` のみを使い、`type=gha` レイヤーキャッシュを書き出しません。`ci-frontend.yaml` と `cd-images.yaml`（本番・Preview）の frontend レイヤーキャッシュは共通の `scope=frontend` を使います。
+- `tauri-cli`・`wasm-bindgen-cli`・`cargo-ndk`・Linux 用 `mold` リンカーは公式リリースのビルド済みバイナリーを SHA-256 検証付きで取得します（`wasm-bindgen-cli` / `cargo-ndk` は版変更時に `cargo install` へフォールバック）。
+- Linux の Rust CI ジョブと `infra/Dockerfile-backend-deploy` は `.github/actions/setup-mold`（対象ターゲット限定の `CARGO_TARGET_*_LINUX_GNU_RUSTFLAGS`）で `mold` リンカーと `CARGO_PROFILE_DEV_DEBUG=line-tables-only` を使います。`ci-tui.yaml` は 4 クレートで `CARGO_TARGET_DIR` を共有して依存の再コンパイルと未キャッシュを解消します。
+- `ci-sfu-bridge.yaml`（Go）・`terraform-r2.yaml`（OpenTofu プラグイン）・`ci-rpc.yaml`（RPC 生成器）の依存キャッシュは、PR の重複書き込みを避けつつ `main` またはツール定義の厳密キーで再利用します。
 
 ## ケースとパッケージ依存による選別
 

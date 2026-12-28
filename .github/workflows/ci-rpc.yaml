@@ -26,12 +26,21 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
           node-version: 24
+      - name: Restore pinned generators cache
+        id: rpc-tools
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.cache/zoo-rpc
+          key: rpc-tools-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/rpc-tools.sh', 'scripts/rpc-tools.sha256') }}
       - name: Install pinned generators
         run: |
           export JAVA_HOME="$(/usr/libexec/java_home -v 21)"
           export PATH="$JAVA_HOME/bin:$PATH"
-          ./scripts/rpc-tools.sh "$RUNNER_TEMP/zoo-rpc"
-          echo "$RUNNER_TEMP/zoo-rpc/bin" >> "$GITHUB_PATH"
+          if [ "${{ steps.rpc-tools.outputs.cache-hit }}" != "true" ] || [ ! -x "$HOME/.cache/zoo-rpc/bin/buf" ] || [ ! -x "$HOME/.cache/zoo-rpc/bin/protoc-gen-swift" ]; then
+            rm -rf "$HOME/.cache/zoo-rpc"
+            ./scripts/rpc-tools.sh "$HOME/.cache/zoo-rpc"
+          fi
+          echo "$HOME/.cache/zoo-rpc/bin" >> "$GITHUB_PATH"
           echo "$JAVA_HOME/bin" >> "$GITHUB_PATH"
           echo "JAVA_HOME=$JAVA_HOME" >> "$GITHUB_ENV"
       - name: Check format, compatibility and generated bindings

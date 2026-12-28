@@ -33,6 +33,7 @@ on:
       - ".github/scripts/backend-test-selection.py"
       - ".github/scripts/backend-e2e-selection.mjs"
       - ".github/scripts/rust-test-selection/**"
+      - ".github/actions/setup-mold/**"
       - ".github/workflows/select-tests.yaml"
       - ".github/workflows/ci-backend.yaml"
       - ".github/workflows/select-runner.yaml"
@@ -71,6 +72,9 @@ jobs:
     needs: [runner, test-selection]
     # Rust builds and linking can exceed kubecamp's 2GiB budget and starve the runner.
     runs-on: ${{ (github.event.pull_request.head.repo.fork || github.event_name == 'merge_group') && 'ubuntu-latest' || fromJSON(needs.runner.outputs.large-runs-on || '"ubuntu-latest"') }}
+    env:
+      # 9 クレートの単体テストバイナリのデバッグ情報を行番号だけにし、リンク時間とキャッシュ容量を抑える。
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
     defaults:
       run:
         working-directory: ./backend
@@ -89,6 +93,8 @@ jobs:
         with:
           toolchain: ${{ steps.rust-toolchain.outputs.channel }}
           components: clippy, rustfmt
+      - name: Setup mold linker
+        uses: ./.github/actions/setup-mold
       - name: Restore Cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
@@ -143,24 +149,25 @@ jobs:
           driver-opts: default-load=true
 
       # 保存するのは main だけにする（PR で保存すると、キャッシュの容量の上限を超えて、main のキャッシュも追い出される）。
+      # cd-images.yaml・ci-zoobot.yaml と同一のキーにして、約 1.2 GiB の重複キャッシュを防ぐ。
       - name: Restore Rust cache mounts
         id: rust-cache-main
         if: github.ref == 'refs/heads/main'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: .buildkit-cache
-          key: ci-rust-image-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('infra/Dockerfile-backend-deploy') }}-${{ hashFiles('backend/Cargo.lock') }}
+          key: rust-image-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('infra/Dockerfile-backend-deploy') }}-${{ hashFiles('backend/Cargo.lock') }}
           restore-keys: |
-            ci-rust-image-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('infra/Dockerfile-backend-deploy') }}-
+            rust-image-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('infra/Dockerfile-backend-deploy') }}-
       - name: Restore Rust cache mounts
         id: rust-cache-pr
         if: github.ref != 'refs/heads/main'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: .buildkit-cache
-          key: ci-rust-image-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('infra/Dockerfile-backend-deploy') }}-${{ hashFiles('backend/Cargo.lock') }}
+          key: rust-image-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('infra/Dockerfile-backend-deploy') }}-${{ hashFiles('backend/Cargo.lock') }}
           restore-keys: |
-            ci-rust-image-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('infra/Dockerfile-backend-deploy') }}-
+            rust-image-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('infra/Dockerfile-backend-deploy') }}-
 
       - name: Inject Rust cache mounts
         uses: reproducible-containers/buildkit-cache-dance@5422eac04292c961a382e0f584ea0f03ad9da723 # v3
@@ -423,6 +430,9 @@ jobs:
         uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
         with:
           toolchain: ${{ steps.rust-toolchain.outputs.channel }}
+      - name: Setup mold linker
+        if: matrix.leg != 'slack-budget'
+        uses: ./.github/actions/setup-mold
 
       - name: Restore Cache
         if: matrix.leg != 'slack-budget'
@@ -628,6 +638,7 @@ jobs:
     timeout-minutes: 45
     env:
       EMOJI_TEST_DATABASE_URL: postgres://root:emoji-local-test@127.0.0.1:5432/emoji_projection_test
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -638,6 +649,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
         with:
           toolchain: ${{ steps.rust-toolchain.outputs.channel }}
+      - name: Setup mold linker
+        uses: ./.github/actions/setup-mold
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           # キャッシュの保存は main だけにする。PR ごとに数百 MB ずつ保存すると、容量の上限（10GB）を超えて、main のキャッシュも追い出される。

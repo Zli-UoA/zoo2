@@ -73,6 +73,7 @@ on:
       - ".github/scripts/backend-e2e-selection.mjs"
       - ".github/workflows/select-tests.yaml"
       - ".github/actions/crypto-wasm/**"
+      - ".github/actions/setup-mold/**"
       - ".github/workflows/ci-frontend-e2ee-e2e.yaml"
       - ".github/workflows/select-runner.yaml"
   pull_request:
@@ -142,6 +143,7 @@ on:
       - ".github/scripts/backend-e2e-selection.mjs"
       - ".github/workflows/select-tests.yaml"
       - ".github/actions/crypto-wasm/**"
+      - ".github/actions/setup-mold/**"
       - ".github/workflows/ci-frontend-e2ee-e2e.yaml"
       - ".github/workflows/select-runner.yaml"
   workflow_dispatch:
@@ -274,6 +276,8 @@ jobs:
         uses: dtolnay/rust-toolchain@master
         with:
           toolchain: ${{ steps.rust-toolchain.outputs.channel }}
+      - name: Setup mold linker
+        uses: ./.github/actions/setup-mold
 
       - name: Restore Rust cache
         uses: Swatinem/rust-cache@v2

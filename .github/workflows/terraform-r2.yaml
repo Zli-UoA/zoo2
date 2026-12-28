@@ -43,6 +43,25 @@ jobs:
           tofu_version: ${{ env.TOFU_VERSION }}
           tofu_wrapper: false
 
+      - name: Prepare OpenTofu plugin cache directory
+        run: |
+          mkdir -p "$RUNNER_TEMP/tofu-plugin-cache"
+          echo "TF_PLUGIN_CACHE_DIR=$RUNNER_TEMP/tofu-plugin-cache" >> "$GITHUB_ENV"
+
+      - name: Restore and save OpenTofu plugin cache (main)
+        if: github.ref == 'refs/heads/main'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ${{ runner.temp }}/tofu-plugin-cache
+          key: tofu-plugins-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('infra/terraform/.terraform.lock.hcl') }}
+
+      - name: Restore OpenTofu plugin cache (PR)
+        if: github.ref != 'refs/heads/main'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ${{ runner.temp }}/tofu-plugin-cache
+          key: tofu-plugins-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('infra/terraform/.terraform.lock.hcl') }}
+
       - name: Check Formatting
         run: tofu fmt -check
 
@@ -98,6 +117,19 @@ jobs:
         with:
           tofu_version: ${{ env.TOFU_VERSION }}
           tofu_wrapper: false
+
+      - name: Prepare OpenTofu plugin cache directory
+        if: steps.check_secrets.outputs.has_secrets == 'true'
+        run: |
+          mkdir -p "$RUNNER_TEMP/tofu-plugin-cache"
+          echo "TF_PLUGIN_CACHE_DIR=$RUNNER_TEMP/tofu-plugin-cache" >> "$GITHUB_ENV"
+
+      - name: Restore OpenTofu plugin cache
+        if: steps.check_secrets.outputs.has_secrets == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ${{ runner.temp }}/tofu-plugin-cache
+          key: tofu-plugins-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('infra/terraform/.terraform.lock.hcl') }}
 
       - name: Initialize OpenTofu
         if: steps.check_secrets.outputs.has_secrets == 'true'
@@ -211,6 +243,17 @@ jobs:
         with:
           tofu_version: ${{ env.TOFU_VERSION }}
           tofu_wrapper: false
+
+      - name: Prepare OpenTofu plugin cache directory
+        run: |
+          mkdir -p "$RUNNER_TEMP/tofu-plugin-cache"
+          echo "TF_PLUGIN_CACHE_DIR=$RUNNER_TEMP/tofu-plugin-cache" >> "$GITHUB_ENV"
+
+      - name: Restore OpenTofu plugin cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ${{ runner.temp }}/tofu-plugin-cache
+          key: tofu-plugins-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('infra/terraform/.terraform.lock.hcl') }}
 
       - name: Initialize OpenTofu
         env:

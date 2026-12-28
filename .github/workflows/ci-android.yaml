@@ -67,6 +67,7 @@ on:
       - "crates/zoo-crypto-ffi/**"
       - "rust-toolchain.toml"
       - ".cargo/**"
+      - ".github/actions/setup-mold/**"
       - ".github/workflows/ci-android.yaml"
       - ".github/scripts/android-release-paths.mjs"
       - ".github/workflows/select-tests.yaml"
@@ -141,6 +142,7 @@ on:
       - "crates/zoo-crypto-ffi/**"
       - "rust-toolchain.toml"
       - ".cargo/**"
+      - ".github/actions/setup-mold/**"
       - ".github/workflows/ci-android.yaml"
       - ".github/scripts/android-release-paths.mjs"
       - ".github/workflows/select-tests.yaml"
@@ -215,6 +217,9 @@ jobs:
           components: clippy, rustfmt
           # frontend-compose/build.gradle.kts の cryptoAbis と同じ ABI。
           targets: aarch64-linux-android, armv7-linux-androideabi, x86_64-linux-android
+      - name: Setup mold linker
+        if: fromJSON(needs.test-selection.outputs.plan).androidBuild
+        uses: ./.github/actions/setup-mold
       - name: Restore Rust cache
         if: fromJSON(needs.test-selection.outputs.plan).androidBuild
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
@@ -223,9 +228,38 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
           workspaces: crates/zoo-crypto-ffi
           shared-key: android-crypto-ffi
+      # 公式リリースの事前ビルドバイナリを SHA-256 検証付きで取得し、毎回の cargo install（約 21〜24 秒）を省く。
       - name: Install cargo-ndk
         if: fromJSON(needs.test-selection.outputs.plan).androidBuild
-        run: cargo install --locked cargo-ndk@4.1.2
+        run: |
+          set -euo pipefail
+          version=4.1.2
+          case "${{ runner.arch }}" in
+            X64)
+              asset="cargo-ndk-x86_64-unknown-linux-gnu-v${version}.tgz"
+              sha256="9451622c4567e8abb2c8005001855e32901c0b716ccdd3a173a4375fd03426e1"
+              ;;
+            ARM64)
+              asset="cargo-ndk-aarch64-unknown-linux-gnu-v${version}.tgz"
+              sha256="87ff3bf1fa9dfe630b4037f3ce90b3ab9af90477b8dfc772208e466cbcaa4e57"
+              ;;
+            *)
+              cargo install --locked "cargo-ndk@${version}"
+              exit 0
+              ;;
+          esac
+          mkdir -p "$HOME/.cargo-tools/bin"
+          archive="$RUNNER_TEMP/$asset"
+          curl -fsSL --retry 3 "https://github.com/bbqsrc/cargo-ndk/releases/download/v${version}/${asset}" -o "$archive"
+          printf '%s  %s\n' "$sha256" "$archive" | sha256sum -c -
+          extract_dir="$RUNNER_TEMP/cargo-ndk-extract"
+          rm -rf "$extract_dir"
+          mkdir -p "$extract_dir"
+          tar -xzf "$archive" -C "$extract_dir" --strip-components=1
+          cp -f "$extract_dir/cargo-ndk" "$HOME/.cargo-tools/bin/cargo-ndk"
+          chmod +x "$HOME/.cargo-tools/bin/cargo-ndk"
+          rm -rf "$archive" "$extract_dir"
+          echo "$HOME/.cargo-tools/bin" >> "$GITHUB_PATH"
       - name: Restore Gradle wrapper distribution
         if: fromJSON(needs.test-selection.outputs.plan).androidBuild
         id: gradle-wrapper
@@ -283,12 +317,12 @@ jobs:
           if [[ -n "$(git ls-files -- ':(glob)src/androidTest*/**' ':(glob)src/androidInstrumentedTest*/**')" ]]; then
             tasks+=(:assembleDebugAndroidTest)
           fi
-          ./gradlew --no-daemon -Pzoo.android=true -Pzoo.uiPreview=true "${tasks[@]}"
+          ./gradlew --no-daemon --no-watch-fs -Pzoo.android=true -Pzoo.uiPreview=true "${tasks[@]}"
       - name: Build Android APK and check the shared dictionary
         if: fromJSON(needs.test-selection.outputs.plan).androidTranslationAssetsOnly
         working-directory: frontend-compose
         run: |
-          ./gradlew --no-daemon -Pzoo.android=true :androidApp:testDebugUnitTest --tests zoo.android.TranslationKeysTest :androidApp:assembleDebug
+          ./gradlew --no-daemon --no-watch-fs -Pzoo.android=true :androidApp:testDebugUnitTest --tests zoo.android.TranslationKeysTest :androidApp:assembleDebug
       - name: Verify packaged libraries, phone assets and UI captures
         if: fromJSON(needs.test-selection.outputs.plan).androidBuild
         working-directory: frontend-compose
@@ -411,6 +445,9 @@ jobs:
           components: clippy, rustfmt
           # frontend-compose/build.gradle.kts の cryptoAbis と同じ ABI。
           targets: aarch64-linux-android, armv7-linux-androideabi, x86_64-linux-android
+      - name: Setup mold linker
+        if: steps.release-eligibility.outputs.eligible == 'true'
+        uses: ./.github/actions/setup-mold
       - name: Restore Rust cache
         if: steps.release-eligibility.outputs.eligible == 'true'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
@@ -419,9 +456,38 @@ jobs:
           save-if: false
           workspaces: crates/zoo-crypto-ffi
           shared-key: android-crypto-ffi
+      # 公式リリースの事前ビルドバイナリを SHA-256 検証付きで取得し、毎回の cargo install（約 21〜24 秒）を省く。
       - name: Install cargo-ndk
         if: steps.release-eligibility.outputs.eligible == 'true'
-        run: cargo install --locked cargo-ndk@4.1.2
+        run: |
+          set -euo pipefail
+          version=4.1.2
+          case "${{ runner.arch }}" in
+            X64)
+              asset="cargo-ndk-x86_64-unknown-linux-gnu-v${version}.tgz"
+              sha256="9451622c4567e8abb2c8005001855e32901c0b716ccdd3a173a4375fd03426e1"
+              ;;
+            ARM64)
+              asset="cargo-ndk-aarch64-unknown-linux-gnu-v${version}.tgz"
+              sha256="87ff3bf1fa9dfe630b4037f3ce90b3ab9af90477b8dfc772208e466cbcaa4e57"
+              ;;
+            *)
+              cargo install --locked "cargo-ndk@${version}"
+              exit 0
+              ;;
+          esac
+          mkdir -p "$HOME/.cargo-tools/bin"
+          archive="$RUNNER_TEMP/$asset"
+          curl -fsSL --retry 3 "https://github.com/bbqsrc/cargo-ndk/releases/download/v${version}/${asset}" -o "$archive"
+          printf '%s  %s\n' "$sha256" "$archive" | sha256sum -c -
+          extract_dir="$RUNNER_TEMP/cargo-ndk-extract"
+          rm -rf "$extract_dir"
+          mkdir -p "$extract_dir"
+          tar -xzf "$archive" -C "$extract_dir" --strip-components=1
+          cp -f "$extract_dir/cargo-ndk" "$HOME/.cargo-tools/bin/cargo-ndk"
+          chmod +x "$HOME/.cargo-tools/bin/cargo-ndk"
+          rm -rf "$archive" "$extract_dir"
+          echo "$HOME/.cargo-tools/bin" >> "$GITHUB_PATH"
       - name: Restore Gradle wrapper distribution
         if: steps.release-eligibility.outputs.eligible == 'true'
         id: gradle-wrapper
@@ -478,7 +544,7 @@ jobs:
           PY
           version_code=$(git rev-list --first-parent --count HEAD)
           version_name="main.${version_code}-${GITHUB_SHA:0:7}"
-          ./gradlew --no-daemon -Pzoo.android=true -Pzoo.android.abiSplits=true -Pzoo.android.versionCode="$version_code" -Pzoo.android.versionName="$version_name" :androidApp:assembleRelease :androidApp:testReleaseUnitTest :androidApp:lintRelease :core:ui:lintRelease
+          ./gradlew --no-daemon --no-watch-fs -Pzoo.android=true -Pzoo.android.abiSplits=true -Pzoo.android.versionCode="$version_code" -Pzoo.android.versionName="$version_name" :androidApp:assembleRelease :androidApp:testReleaseUnitTest :androidApp:lintRelease :core:ui:lintRelease
           release_tag=$(printf 'android-main-v%010d' "$version_code")
           abis=(arm64-v8a armeabi-v7a x86_64)
           for abi in universal "${abis[@]}"; do

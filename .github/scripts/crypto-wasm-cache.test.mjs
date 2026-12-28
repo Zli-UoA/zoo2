@@ -71,3 +71,14 @@ test('iOS ZooCrypto XCFramework cache uses exact keys, validates slices, and sav
   const save = blocks.find(b => b.startsWith('Save generated ZooCrypto package'));
   assert.match(save, /github\.ref == 'refs\/heads\/main'/);
 });
+
+test('setup-mold action verifies 64-hex SHA-256 digests and scopes RUSTFLAGS to Linux GNU targets', () => {
+  const moldAction = readFileSync(new URL('../actions/setup-mold/action.yaml', import.meta.url), 'utf8');
+  assert.match(moldAction, /if: runner\.os == 'Linux'/);
+  const digests = [...moldAction.matchAll(/sha256="([0-9a-f]+)"/g)].map(m => m[1]);
+  assert.ok(digests.length >= 2);
+  for (const digest of digests) assert.equal(digest.length, 64, digest);
+  assert.match(moldAction, /CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS/);
+  assert.match(moldAction, /CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS/);
+  assert.match(moldAction, /cc -x c - -fuse-ld=mold/);
+});

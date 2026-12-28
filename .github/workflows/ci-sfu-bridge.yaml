@@ -34,6 +34,9 @@ jobs:
     runs-on: ${{ (github.event.pull_request.head.repo.fork || github.event_name == 'merge_group') && 'ubuntu-latest' || fromJSON(needs.runner.outputs.docker-runs-on || '"ubuntu-latest"') }}
     timeout-minutes: 15
     container: golang:1.26.8-bookworm
+    env:
+      GOMODCACHE: ${{ github.workspace }}/.cache/go-mod
+      GOCACHE: ${{ github.workspace }}/.cache/go-build
     defaults:
       run:
         working-directory: sfu-bridge
@@ -41,6 +44,26 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+      - name: Restore and save Go cache (main)
+        if: github.ref == 'refs/heads/main'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            .cache/go-mod
+            .cache/go-build
+          key: go-sfu-bridge-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('sfu-bridge/go.sum') }}
+          restore-keys: |
+            go-sfu-bridge-${{ runner.os }}-${{ runner.arch }}-
+      - name: Restore Go cache (PR)
+        if: github.ref != 'refs/heads/main'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            .cache/go-mod
+            .cache/go-build
+          key: go-sfu-bridge-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('sfu-bridge/go.sum') }}
+          restore-keys: |
+            go-sfu-bridge-${{ runner.os }}-${{ runner.arch }}-
       - name: Format
         run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
       - name: Vet

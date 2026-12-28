@@ -149,28 +149,29 @@ jobs:
             if (process.env.EXISTING === "true") await verifiedFrontend(github, context.repo.owner, context.sha, process.env.CONFIG);
       # Save once per dependency set; a per-commit key would evict the buildx layer caches.
       # 保存するのは main だけにする（PR で保存すると、キャッシュの容量の上限を超えて、main のキャッシュも追い出される）。
+      # ci-backend.yaml・ci-zoobot.yaml とキーを統一し、約 1.2 GiB の重複キャッシュを防ぐ。
       - name: Restore Rust cache mounts
         id: rust-cache-main
         if: (matrix.component == 'backend' && steps.existing.outputs.image == 'false') && !inputs.preview_pr
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: .buildkit-cache
-          key: rust-image-${{ runner.os }}-${{ hashFiles('infra/Dockerfile-backend-deploy') }}-${{ hashFiles('backend/Cargo.lock') }}
+          key: rust-image-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('infra/Dockerfile-backend-deploy') }}-${{ hashFiles('backend/Cargo.lock') }}
           # Reuse dependency builds only within the same compiler/base image. Native artifacts
           # (for example vendored OpenSSL) may require a newer glibc than the next build image.
           restore-keys: |
-            rust-image-${{ runner.os }}-${{ hashFiles('infra/Dockerfile-backend-deploy') }}-
+            rust-image-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('infra/Dockerfile-backend-deploy') }}-
       - name: Restore Rust cache mounts
         id: rust-cache-pr
         if: (matrix.component == 'backend' && steps.existing.outputs.image == 'false') && inputs.preview_pr
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: .buildkit-cache
-          key: rust-image-${{ runner.os }}-${{ hashFiles('preview-source/infra/Dockerfile-backend-deploy') }}-${{ hashFiles('preview-source/backend/Cargo.lock') }}
+          key: rust-image-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('preview-source/infra/Dockerfile-backend-deploy') }}-${{ hashFiles('preview-source/backend/Cargo.lock') }}
           # Reuse dependency builds only within the same compiler/base image. Native artifacts
           # (for example vendored OpenSSL) may require a newer glibc than the next build image.
           restore-keys: |
-            rust-image-${{ runner.os }}-${{ hashFiles('preview-source/infra/Dockerfile-backend-deploy') }}-
+            rust-image-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('preview-source/infra/Dockerfile-backend-deploy') }}-
       - name: Inject Rust cache mounts
         if: matrix.component == 'backend' && steps.existing.outputs.image == 'false'
         uses: reproducible-containers/buildkit-cache-dance@5422eac04292c961a382e0f584ea0f03ad9da723 # v3

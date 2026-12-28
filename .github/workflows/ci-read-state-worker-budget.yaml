@@ -14,6 +14,8 @@ jobs:
     env:
       DATABASE_URL: postgres://root:password@localhost:5432/zoo?sslmode=disable
       ACTIVITYPUB_BASE_URL: https://zoo.example.com
+      # ci-backend / check と shared-key: backend-check の環境変数ハッシュを揃える（DB 設定は変更しない）。
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       # Migrations need pg_bigm; service containers cannot build images.
@@ -34,6 +36,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
         with:
           toolchain: ${{ steps.rust.outputs.channel }}
+      - name: Setup mold linker
+        uses: ./.github/actions/setup-mold
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}

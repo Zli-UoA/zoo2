@@ -1,8 +1,12 @@
 # Disposable CI E2E PostgreSQL tuning (never used by query-budget benchmarks or production).
 # Keeps wal_level=logical for ElectricSQL and pg_stat_statements for query assertions,
-# while disabling fsync and full-page writes on ephemeral test databases.
+# while storing ephemeral data in tmpfs and disabling fsync/full-page writes.
 services:
   postgres:
+    environment:
+      PGDATA: /tmp/pgdata/data
+    tmpfs:
+      - /tmp/pgdata:rw,size=1g,mode=1777
     command:
       - postgres
       - -c
