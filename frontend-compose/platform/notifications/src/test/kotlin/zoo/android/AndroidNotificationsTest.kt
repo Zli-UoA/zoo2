@@ -87,6 +87,12 @@ class AndroidNotificationsTest {
             platform, http, scope, synchronize = false, initialChannels = channels), scope, Environment(visible = false))
         val notifications: AndroidNotifications
 
+        suspend fun registerPush(): AndroidPushRegistration {
+            val store = PushBinding(activity)
+            val identity = store.bindLogin(store.identity(), app.config.apiBaseUrl, app.config.userId, false)
+            return AndroidPushRegistration(activity, app, app.api, identity)
+        }
+
         init {
             shadowOf(activity.application).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
             notifications = AndroidNotifications(activity, app, avatarDispatcher)
@@ -124,7 +130,7 @@ class AndroidNotificationsTest {
         })
         val f = Fixture(backgroundScope, engine = engine)
         shadowOf(f.activity.application).denyPermissions(Manifest.permission.POST_NOTIFICATIONS)
-        val push = AndroidPushRegistration(f.activity, f.app, f.app.api)
+        val push = f.registerPush()
         try {
             runCurrent()
             assertEquals(1, checks)
@@ -756,7 +762,7 @@ class AndroidNotificationsTest {
 
     @Test fun tappedDurableNotificationCannotReturnWhenItsAvatarFinishes() = runTest {
         val f = Fixture(backgroundScope)
-        val push = AndroidPushRegistration(f.activity, f.app, f.app.api)
+        val push = f.registerPush()
         try {
             val channel = java.util.UUID.randomUUID().toString()
             val rows = (1..2).map {

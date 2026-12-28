@@ -9,6 +9,19 @@ class RestoreProgress(var identity: PushIdentity) {
     val stages = mutableListOf(LoginStage.SavedSession)
     var offline = false
     internal val revoked = CompletableDeferred<LoginFailure>()
+    internal var changingBinding = false
+        private set
+
+    /** 端末側の登録の確定と Main への戻りの間に、別窓から復元をやり直さない。 */
+    suspend fun changeBinding(write: suspend (PushIdentity) -> PushIdentity) {
+        check(!changingBinding)
+        changingBinding = true
+        try {
+            identity = write(identity)
+        } finally {
+            changingBinding = false
+        }
+    }
 
     // 初回登録前は配信先がまだない。登録済みなら端末に控えた所有者とも照合する。
     fun owns(account: ShareAccount) = !revoked.isCompleted &&
@@ -62,16 +75,23 @@ class SharedSession<T : Any>(
         private set
 
     /** A sign-in form may predate a login in a different window. Check before touching the store. */
-    fun login(expected: Long, reset: () -> Unit, open: suspend (RestoreProgress) -> T): Deferred<T?> {
+    fun login(expected: Long, reset: suspend () -> Unit, open: suspend (RestoreProgress) -> T): Deferred<T?> {
         if (expected != generation) throw CancellationException("Login superseded")
         if (entry != null) throw LoginFailure("別の画面でログイン中です。その画面でログインを完了してください。") {
             it.t("android.login.store.inProgress")
         }
-        reset()
-        return acquire(open).second
+        return acquire { progress ->
+            progress.changeBinding { previous ->
+                if (previous != key()) throw CancellationException("Login binding changed")
+                reset()
+                key()
+            }
+            open(progress)
+        }.second
     }
 
     fun acquire(open: suspend (RestoreProgress) -> T?): Pair<RestoreProgress, Deferred<T?>> {
+        entry?.takeIf { it.progress.changingBinding }?.let { return it.progress to it.result }
         val identity = key()
         entry?.let {
             if (it.progress.identity == identity) return it.progress to it.result

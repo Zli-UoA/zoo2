@@ -134,7 +134,14 @@ internal class AndroidSessions(private val app: Application) : StartupHost<Runni
                     }
                 }
             } catch (failure: Exception) {
-                if (failure !is CancellationException && !loginStore.hasSession) channelsFor(null)
+                if (failure !is CancellationException && !loginStore.hasSession) {
+                    withContext(NonCancellable + Dispatchers.IO) {
+                        synchronized(PushBinding.lock) {
+                            if (binding.identity() == attempt.identity) binding.forgetAll(expired = true)
+                        }
+                    }
+                    channelsFor(null)
+                }
                 throw failure
             }
         }
@@ -149,9 +156,11 @@ internal class AndroidSessions(private val app: Application) : StartupHost<Runni
         logoutJob?.join()
         actionLock.withLock { /* Do not replace credentials while rotating. */ }
         val result = sessions.login(expectedGeneration, reset = {
-            loginStore.clear()
-            binding.forgetAll()
             imagesFor(null)
+            withContext(NonCancellable + Dispatchers.IO) {
+                loginStore.clear()
+                binding.forgetAll()
+            }
         }) { attempt ->
             channelsFor(null)
             openSession(attempt, connection, null, stage, null, authorize)
@@ -167,14 +176,13 @@ internal class AndroidSessions(private val app: Application) : StartupHost<Runni
     private fun expired(auth: DeviceAuth) {
         scope.launch {
             val running = sessions.current
-            if (running == null && !loginStore.hasSession) binding.forgetAll(expired = true)
             if (running == null || running.auth !== auth || logoutJob != null) return@launch
             startupChannels = null
             running.notifications.close()
             running.platform.folders.stopWrites()
-            running.push.forget(expired = true)
             logoutJob = scope.launch(start = CoroutineStart.LAZY) {
                 try {
+                    running.push.forget(expired = true)
                     withContext(Dispatchers.IO) { running.platform.folders.expire() }
                 } finally {
                     logoutJob = null
@@ -235,6 +243,7 @@ internal class AndroidSessions(private val app: Application) : StartupHost<Runni
             consumeRefresh = { loginStore.consume(owner) },
             onExpired = ::expired,
         )
+        var release: (() -> Unit)? = null
         try {
             if (saved == null) {
                 auth.acceptBrowserLogin(connection, requireNotNull(authorize)(http))
@@ -264,12 +273,16 @@ internal class AndroidSessions(private val app: Application) : StartupHost<Runni
             currentCoroutineContext().ensureActive()
             if (binding.identity() != attempt.identity) throw CancellationException("Login binding changed")
             attempt.channels.complete(initial)
+            // 端末設定、アカウント別の表示 DB、画像キャッシュを開く。Main に戻る前の取消時も閉じる。
+            val platform = withContext(Dispatchers.IO) {
+                AndroidPlatform(
+                    app, http, auth, connection.base, userId, { logout(auth) }, screens,
+                    keywordRpc = transport, folders = initial.folders, startupPins = initial.saved.pins,
+                    dataDispatcher = Dispatchers.Default.limitedParallelism(2),
+                ).also { release = it::close }
+            }
             val lifetime = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-            val platform = AndroidPlatform(
-                app, http, auth, connection.base, userId, { logout(auth) }, screens,
-                keywordRpc = transport, folders = initial.folders, startupPins = initial.saved.pins,
-                dataDispatcher = Dispatchers.Default.limitedParallelism(2),
-            )
+            release = { lifetime.cancel(); platform.close() }
             platform.visible(screens.visible)
             val config = Config(
                 connection.base, "/api/shapes", me.text("id"), me.flag("is_admin"),
@@ -309,24 +322,23 @@ internal class AndroidSessions(private val app: Application) : StartupHost<Runni
                 override suspend fun headers() = auth.headersWithoutRefresh()
             }, http)
             val phone = AndroidPhoneHost(app, session, http) { checkNotNull(screens.callScreen).preparePhone() }
+            release = { phone.close(); e2ee.stop(); session.close(); lifetime.cancel(); platform.close() }
             phone.prepareCamera = { checkNotNull(screens.callScreen).prepareCamera() }
-            val push = AndroidPushRegistration(app, session, logoutApi, phone.telecomAvailable)
-            // Registration creates a binding on first login. Only this operation may adopt a new one.
-            attempt.identity = binding.identity()
+            val telecom = phone.telecomAvailable
+            attempt.changeBinding { expected -> binding.bindLogin(expected, connection.base, actualUserId, telecom) }
+            currentCoroutineContext().ensureActive()
+            val push = AndroidPushRegistration(app, session, logoutApi, attempt.identity, telecom)
             return RunningSession(
                 session, platform, lifetime, http, transport, connectivity, connection,
                 shapeReconnects, auth, e2ee, AndroidNotifications(app, session), push, phone,
             ).also {
-                try {
-                    session.start()
-                    e2ee.start()
-                    currentCoroutineContext().ensureActive()
-                } catch (failure: Throwable) {
-                    it.close()
-                    throw failure
-                }
+                release = it::close
+                session.start()
+                e2ee.start()
+                currentCoroutineContext().ensureActive()
             }
         } catch (failure: Throwable) {
+            release?.invoke()
             auth.close()
             http.close()
             transport.close()
@@ -393,7 +405,7 @@ internal class RunningSession(
     suspend fun logout() {
         notifications.close()
         try { push.logout() } finally {
-            try { platform.clearMediaCache() } finally { auth.forget() }
+            try { platform.clearMediaCache() } finally { withContext(NonCancellable + Dispatchers.IO) { auth.forget() } }
         }
     }
 

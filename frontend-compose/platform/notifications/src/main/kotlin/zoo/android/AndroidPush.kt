@@ -125,6 +125,15 @@ class PushBinding(private val context: Context) : DirectShareAccess {
         prefs.getString("endpoint", null)?.let { deferRemoval(base, user, it) }
     }
 
+    /** 以前の接続の完了が新しいログインの配信先を消さないよう、照合と登録を同じロックで行う。 */
+    suspend fun bindLogin(expected: PushIdentity, base: String, user: String, telecomAvailable: Boolean): PushIdentity =
+        withContext(Dispatchers.IO) {
+            synchronized(lock) {
+                if (identity() != expected) throw CancellationException("Login binding changed")
+                PushIdentity(base, user, bind(base, user, telecomAvailable))
+            }
+        }
+
     fun bind(base: String, user: String, telecomAvailable: Boolean = false): String = synchronized(lock) {
         context.cacheDir.resolve("push-images").deleteRecursively()
         if (prefs.getString("base", null) == base && prefs.getString("user", null) == user) {
@@ -334,10 +343,15 @@ class AndroidPushRegistration(
     private val context: Context,
     private val app: Session,
     private val logoutApi: RequestApi,
+    delivery: PushIdentity,
     private val telecomAvailable: Boolean = false,
 ) {
     private val store = PushBinding(context)
-    private val binding = store.bind(app.repo.config.apiBaseUrl, app.repo.config.userId, telecomAvailable)
+    private val binding = checkNotNull(delivery.binding)
+
+    init {
+        check(delivery.server == app.config.apiBaseUrl && delivery.user == app.config.userId && delivery == store.identity())
+    }
     private val updates = Channel<Unit>(Channel.CONFLATED)
     private var closed = false
     private val registration = PushSubscriptionRegistration(store, app.config.apiBaseUrl, app.config.userId, binding) { method, endpoint ->
@@ -415,11 +429,13 @@ class AndroidPushRegistration(
         }
     }
 
-    fun forget(expired: Boolean = false) {
-        synchronized(PushBinding.lock) {
-            if (store.clear(binding, expired)) clearNotifications(context, app.repo.config.userId, expired)
-        }
+    suspend fun forget(expired: Boolean = false) {
         close()
+        withContext(NonCancellable + Dispatchers.IO) {
+            synchronized(PushBinding.lock) {
+                if (store.clear(binding, expired)) clearNotifications(context, app.repo.config.userId, expired)
+            }
+        }
     }
 
     fun open(intent: Intent, dismissed: (String) -> Unit = {}, navigate: (String) -> Unit = app::navigate): Boolean {
