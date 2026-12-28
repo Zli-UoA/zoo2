@@ -714,8 +714,6 @@
     "url": "Webhook URL"
   },
   "mentions": {
-    "warm": "Warm mention",
-    "warmHint": "Notify only in Zoo",
     "suggestions": "Mention suggestions"
   },
   "appUpdate": {

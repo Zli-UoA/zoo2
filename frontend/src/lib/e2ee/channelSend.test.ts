@@ -205,7 +205,7 @@ describe("sendEncryptedMessage", () => {
         shapeEpoch: "3",
         messageId: "m1",
         parentId: "root",
-        body: "secret reply @bob🔕",
+        body: "secret reply @@bob",
         mentions: { ...NO_MENTIONS, user_ids: ["bob"], warm_user_ids: ["bob"] },
       },
     );

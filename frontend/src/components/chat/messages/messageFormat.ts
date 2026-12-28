@@ -1,4 +1,4 @@
-import { MENTION_PATTERN } from "./mentions";
+import { mentionTokens } from "./mentions";
 import type { MegolmCiphertext, MessageDisplayData } from "../../../lib/electric/types";
 import type { TFunction } from "i18next";
 import { DEFAULT_LOCALE, INTL_LOCALES, type Locale } from "../../../lib/i18n/locale";
@@ -136,9 +136,8 @@ export function messageTextSegments(content: string): MessageTextSegment[] {
     if (part.kind !== "text") return [part];
     const result: MessageTextSegment[] = [];
     let position = 0;
-    for (const match of part.value.matchAll(MENTION_PATTERN)) {
-      const start = match.index + match[1]!.length;
-      const token = match[2]!.replace(/\.+$/, "");
+    for (const { start, token: original } of mentionTokens(part.value)) {
+      const token = original.replace(/\.+$/, "");
       if (token.length < 2) continue;
       if (start > position) result.push({ kind: "text", value: part.value.slice(position, start) });
       result.push({ kind: "mention", value: token });

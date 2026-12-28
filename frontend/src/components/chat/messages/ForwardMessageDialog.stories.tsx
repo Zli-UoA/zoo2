@@ -85,12 +85,14 @@ export const SelectedDestination: Story = {
 
 export const WarmMention: Story = {
   args: { defaultSelectedId: "ch-dev" },
-  play: playForImplementation(async () => {
+  play: playForImplementation(async ({ args }) => {
     const comment = await screen.findByRole("textbox", { name: "コメント" });
-    await userEvent.type(comment, "@alice");
-    await userEvent.click(await screen.findByRole("button", { name: /温かいメンション/ }));
-    await userEvent.keyboard(" @bob");
-    await expect(comment).toHaveValue("@alice🔕 @bob");
+    await userEvent.type(comment, "@@alice @bob");
+    await userEvent.click(await screen.findByRole("button", { name: "転送する" }));
+    await expect(args.onSubmit).toHaveBeenCalledWith(
+      "ch-dev",
+      expect.stringContaining("\n@@alice @bob"),
+    );
   }),
 };
 

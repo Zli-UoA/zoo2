@@ -25,7 +25,7 @@ describe("MfmContent", () => {
           accounts: [{ username: "alice", display_name: "AuthZ Name", avatar_url: null }],
           children: createElement(MfmContent, {
             content:
-              ":@alice: @alice :@unknown: @unknown `:@alice: @alice` <plain>:@alice:</plain>",
+              ":@alice: @alice @@alice :@unknown: @unknown `:@alice: @alice` <plain>:@alice:</plain>",
           }),
         }),
       }),
@@ -33,11 +33,25 @@ describe("MfmContent", () => {
     expect(html).toContain('aria-label=":@alice:"');
     expect(html).toContain("AuthZ Name");
     expect(html).toContain('class="sr-only">@alice</span>');
+    expect(html).toContain('class="sr-only">@@alice</span>');
     expect(html).toContain(":@unknown:");
     expect(html).toContain("@unknown");
     expect(html).toContain("<code");
     expect(html).toContain(":@alice: @alice</code>");
     expect(html.endsWith(":@alice:")).toBe(true);
+  });
+
+  it("温かい宛先でも復号した一覧と本文の両方にある個人だけを強調する", () => {
+    const html = render("**@@alice** @@bob @@alice１ @@channel @@alice.smith", {
+      mentions: { userNames: new Set(["alice", "alice.smith"]), channel: true, here: false },
+    });
+    expect(html.match(/bg-brand-muted/g)).toHaveLength(2);
+    expect(html).toContain("@@alice</span>");
+    expect(html).toContain("@@alice.smith</span>");
+    expect(html).toContain("@@alice１");
+    expect(render("@@alice", { remoteHost: "other.example" })).toContain(
+      "https://other.example/@alice",
+    );
   });
 
   it("bounds durations and ignores CSS-like arguments", () => {

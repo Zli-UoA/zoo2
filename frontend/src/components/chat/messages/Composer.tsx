@@ -29,13 +29,7 @@ import { Button } from "../../ui/button";
 import { AppAvatar } from "../AppIdentity";
 import { Spinner } from "../../ui/spinner";
 
-import {
-  insertMention,
-  mentionOptions,
-  mentionQuery,
-  WARM_MARK,
-  type MentionOption,
-} from "./mentions";
+import { insertMention, mentionOptions, mentionQuery, type MentionOption } from "./mentions";
 import { insertMfm, mfmOptions, mfmQuery } from "./mfmSuggestions";
 import type { MFM_FUNCTIONS } from "./mfmFunctions";
 import type { UserRow } from "../../../lib/electric/types";
@@ -230,7 +224,7 @@ export function Composer({
             label: t(`mfm.functions.${name}`),
           }))
         : range
-          ? mentionOptions(mentionUsers, mentionMemberIds, range.query)
+          ? mentionOptions(mentionUsers, mentionMemberIds, range.query, range.warm)
           : [];
   const selectedOption = Math.min(activeOption, Math.max(0, options.length - 1));
   function selectOption(option: (typeof options)[number]) {
@@ -242,7 +236,7 @@ export function Composer({
         : mfmRange
           ? insertMfm(value, mfmRange, option.name as (typeof MFM_FUNCTIONS)[number])
           : range
-            ? insertMention(value, range, option.name, option.warm)
+            ? insertMention(value, range, option.name)
             : null;
     if (!next) return;
     if (commandRange)
@@ -617,7 +611,7 @@ export function Composer({
         >
           {options.map((option, index) => (
             <li
-              key={`${option.app_id ?? ""}:${option.name}:${option.warm ? "warm" : "normal"}`}
+              key={`${option.app_id ?? ""}:${option.name}`}
               id={`${listId}-${index}`}
               role="option"
               aria-selected={index === selectedOption}
@@ -641,25 +635,16 @@ export function Composer({
                   aria-hidden
                 />
               ) : null}
-              <span className={option.warm ? "max-w-1/2 truncate font-mono" : "shrink-0 font-mono"}>
+              <span className="shrink-0 font-mono">
                 {commandRange
                   ? `/${option.name}`
                   : channelRange
                     ? `#${option.name}`
                     : mfmRange
                       ? `$[${option.name}]`
-                      : `@${option.name}${option.warm ? WARM_MARK : ""}`}
+                      : `${range?.warm ? "@@" : "@"}${option.name}`}
               </span>
-              {option.warm ? (
-                <span className="min-w-0">
-                  {t("mentions.warm")}
-                  <span className="block text-xs text-muted-foreground">
-                    {t("mentions.warmHint")}
-                  </span>
-                </span>
-              ) : (
-                <span className="truncate text-muted-foreground">{option.label}</span>
-              )}
+              <span className="truncate text-muted-foreground">{option.label}</span>
             </li>
           ))}
         </ul>

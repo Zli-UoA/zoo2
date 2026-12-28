@@ -714,8 +714,6 @@
     "url": "Webhook 網址"
   },
   "mentions": {
-    "warm": "暖心提及",
-    "warmHint": "只在 Zoo 內通知",
     "suggestions": "提及建議"
   },
   "appUpdate": {

@@ -3,21 +3,24 @@ import type { NotificationMentions } from "../../../lib/e2ee/channelSend";
 import { insertSuggestion } from "./composerSuggestions";
 
 // Keep boundaries and username characters aligned with backend/domains/notify/src/notifications.rs.
-export const MENTION_PATTERN = /(^|[\s([{<（「『"'。、])(@[a-zA-Z0-9._-]+)/g;
-export const WARM_MARK = "🔕";
-const mentionSuffix = new RegExp(`^[a-zA-Z0-9._-]*${WARM_MARK}?`, "u");
+const MENTION_PATTERN = /(^|[\s([{<（「『"'。、])(@@?[a-zA-Z0-9._-]+)/g;
 
 export function mentionQuery(value: string, caret: number) {
-  const match = /(?:^|[\s([{<（「『"'。、])@([\p{L}\p{M}\p{N}._-]*)$/u.exec(value.slice(0, caret));
-  return match
-    ? { start: caret - match[1]!.length - 1, end: caret, query: match[1]!.normalize("NFKC") }
-    : null;
+  const match = /(?:^|[\s([{<（「『"'。、])(@@?)([\p{L}\p{M}\p{N}._-]*)$/u.exec(
+    value.slice(0, caret),
+  );
+  if (!match) return null;
+  return {
+    start: caret - match[1]!.length - match[2]!.length,
+    end: caret,
+    warm: match[1] === "@@",
+    query: match[2]!.normalize("NFKC"),
+  };
 }
 
 export interface MentionOption {
   name: string;
   label: string;
-  warm?: boolean;
   /** ユーザーの候補だけ持つ。zoobot のような標準 App の Bot は同梱アイコンの相対パスが入る。 */
   avatar_url?: string | null;
   is_bot?: boolean;
@@ -26,15 +29,21 @@ export function mentionOptions(
   users: UserRow[],
   memberIds: ReadonlySet<string>,
   query: string,
+  warm = false,
 ): MentionOption[] {
   const search = query.normalize("NFKC").toLowerCase();
   return [
-    { name: "channel", label: "@channel" },
-    { name: "here", label: "@here" },
+    ...(warm
+      ? []
+      : [
+          { name: "channel", label: "@channel" },
+          { name: "here", label: "@here" },
+        ]),
     ...users
       .filter(
         (user) =>
           memberIds.has(user.id) &&
+          (!warm || !user.is_bot) &&
           // Slack から取り込んだ未連携のプレースホルダなど、無効化済みのユーザーは選ばせない
           !user.is_deactivated &&
           /^[a-zA-Z0-9._-]+$/.test(user.user_name) &&
@@ -52,41 +61,36 @@ export function mentionOptions(
         option.name.normalize("NFKC").toLowerCase().includes(search) ||
         option.label.normalize("NFKC").toLowerCase().includes(search),
     )
-    .slice(0, 8)
-    .flatMap((option) =>
-      "is_bot" in option && !option.is_bot ? [option, { ...option, warm: true }] : [option],
-    );
+    .slice(0, 8);
 }
 
 export function insertMention(
   value: string,
-  range: { start: number; end: number },
+  range: { start: number; end: number; warm: boolean },
   name: string,
-  warm = false,
 ) {
-  return insertSuggestion(value, range, `@${name}${warm ? WARM_MARK : ""}`, mentionSuffix);
-}
-
-/** 候補一覧を持たないホーム・転送欄では、カーソルの直前の個人宛てに印を付ける。 */
-export function warmMentionAtCaret(value: string, caret: number) {
-  if (caret < 0 || caret > value.length) return null;
-  const end = value.slice(0, caret).trimEnd().length;
-  const range = mentionQuery(value, end);
-  if (
-    !range ||
-    !/^[a-zA-Z0-9._-]+$/.test(value.slice(range.start + 1, end)) ||
-    /^(channel|here)?\.*$/i.test(range.query) ||
-    /^[a-zA-Z0-9._@-]/.test(value.slice(end)) ||
-    value.startsWith(WARM_MARK, end)
-  )
-    return null;
-  return {
-    value: value.slice(0, end) + WARM_MARK + value.slice(end),
-    caret: caret + WARM_MARK.length,
-  };
+  return insertSuggestion(value, range, (range.warm ? "@@" : "@") + name, /^[a-zA-Z0-9._-]*/u);
 }
 
 const MENTION_PUNCTUATION = /[.,!?:;。、！？]+$/u;
+
+/** 表示と暗号化送信で同じ宛先を使う。全角英数字や連合先が続くときは途中で切らない。 */
+export function* mentionTokens(content: string) {
+  for (const match of content.matchAll(MENTION_PATTERN)) {
+    const token = match[2]!;
+    const warm = token.startsWith("@@");
+    const raw = token.slice(warm ? 2 : 1);
+    const trimmed = raw.replace(MENTION_PUNCTUATION, "");
+    if (
+      warm &&
+      (!trimmed ||
+        /^(channel|here)$/i.test(trimmed) ||
+        /[@＠０-９Ａ-Ｚａ-ｚ＿－．]/u.test(content[match.index + match[0].length] ?? ""))
+    )
+      continue;
+    yield { start: match.index + match[1]!.length, token, raw, trimmed, warm };
+  }
+}
 
 /**
  * 暗号化チャンネルの送信に付ける平文の `mentions`（docs/e2ee.md の「メッセージ」）。サーバーは本文を
@@ -102,16 +106,14 @@ export function encryptedMentions(
   const ordinary = new Set<string>();
   let channel = false;
   let here = false;
-  for (const match of content.matchAll(MENTION_PATTERN)) {
-    const raw = match[2]!.slice(1);
-    const trimmed = raw.replace(MENTION_PUNCTUATION, "");
+  for (const { raw, trimmed, warm } of mentionTokens(content)) {
     if (trimmed.toLowerCase() === "channel") channel = true;
     else if (trimmed.toLowerCase() === "here") here = true;
     else {
       const id = byName.get(raw) ?? byName.get(trimmed);
       if (id) {
         userIds.add(id);
-        if (!content.startsWith(WARM_MARK, match.index + match[0].length)) ordinary.add(id);
+        if (!warm) ordinary.add(id);
       }
     }
   }
@@ -154,10 +156,10 @@ export function decryptedMentionAllowlist(
  * 語のまま、なければ末尾の句読点を外して引く。
  */
 export function isAllowedMention(token: string, allowlist: MentionAllowlist): boolean {
-  const raw = token.startsWith("@") ? token.slice(1) : token;
+  const raw = token.replace(/^@@?/, "");
   const trimmed = raw.replace(MENTION_PUNCTUATION, "");
   const lower = trimmed.toLowerCase();
-  if (lower === "channel") return allowlist.channel;
-  if (lower === "here") return allowlist.here;
+  if (lower === "channel") return !token.startsWith("@@") && allowlist.channel;
+  if (lower === "here") return !token.startsWith("@@") && allowlist.here;
   return allowlist.userNames.has(raw) || allowlist.userNames.has(trimmed);
 }

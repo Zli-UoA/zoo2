@@ -1,27 +1,24 @@
 import { expect, it } from "vite-plus/test";
+import { insertMention, mentionQuery, mentionTokens } from "./mentions";
 
-import { insertMention, mentionQuery, warmMentionAtCaret } from "./mentions";
-
-it("宛先の途中で通常と温かいメンションを選び直すと、元の名前や印を残さない", () => {
-  const first = "担当は @alice🔕 です";
-  const caret = "担当は @al".length;
-  const ordinary = insertMention(first, mentionQuery(first, caret)!, "bob");
-  expect(ordinary).toEqual({ value: "担当は @bob です", caret: "担当は @bob ".length });
-  const warm = insertMention(ordinary.value, mentionQuery(ordinary.value, caret)!, "alice", true);
-  expect(warm).toEqual({ value: first, caret: "担当は @alice🔕 ".length });
+it.each(["@", "@@"])("名前の途中の補完でも入力した %s を保ち、元の名前を残さない", (prefix) => {
+  const first = `担当は ${prefix}alice です`;
+  const caret = `担当は ${prefix}al`.length;
+  const next = insertMention(first, mentionQuery(first, caret)!, "bob");
+  expect(next).toEqual({ value: `担当は ${prefix}bob です`, caret: `担当は ${prefix}bob `.length });
 });
 
-it("ホーム・転送欄ではローカルの個人宛てだけに印を付ける", () => {
-  for (const text of [
-    "@here.",
-    "@CHANNEL",
-    "mail@alice",
-    "@alice🔕",
-    "@alice@example.org",
-    "@ａｌｉｃｅ",
-  ]) {
-    expect(warmMentionAtCaret(text, text.length)).toBeNull();
+it("補完は正規化した名前を検索するが、未確定の全角接尾辞では他の利用者に通知しない", () => {
+  const value = "@@alice１";
+  const query = mentionQuery(value, value.length)!;
+  expect(query.query).toBe("alice1");
+  expect(insertMention(value, query, "alice1").value).toBe("@@alice1 ");
+  expect([...mentionTokens(value)]).toEqual([]);
+});
+
+it("メールや連合先、全員宛ての文字列は温かいメンションとして扱わない", () => {
+  for (const text of ["@@here.", "@@CHANNEL", "mail@@alice", "@@@alice", "@@alice@example.org"]) {
+    expect([...mentionTokens(text)]).toEqual([]);
   }
-  expect(warmMentionAtCaret("@alice@example.org", 6)).toBeNull();
-  expect(warmMentionAtCaret("@alice ", 7)).toEqual({ value: "@alice🔕 ", caret: 9 });
+  expect([...mentionTokens("（@@aliceです")]).toMatchObject([{ warm: true, raw: "alice" }]);
 });

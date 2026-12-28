@@ -85,7 +85,11 @@ function text(
         )
       ) : segment.kind === "mention" && (!mentions || isAllowedMention(segment.value, mentions)) ? (
         <span className="rounded bg-brand-muted px-0.5 font-medium text-brand-muted-foreground">
-          <AccountGlyph name={segment.value.slice(1)} mention />
+          <AccountGlyph
+            name={segment.value.replace(/^@@?/, "")}
+            mention
+            warm={segment.value.startsWith("@@")}
+          />
         </span>
       ) : (
         highlightText(segment.value, highlight)
@@ -466,8 +470,8 @@ export function MfmContent({ content, interactive = true, ...options }: MfmConte
         : undefined,
   };
   const blocks = useMemo(
-    () => messageBlocks(customEmojiNodes(parse(content, { nestLimit: 20 }))),
-    [content],
+    () => messageBlocks(localTextNodes(parse(content, { nestLimit: 20 }), !options.remoteHost)),
+    [content, options.remoteHost],
   );
   return (
     <ShortcodeContext.Provider value={shortcodes}>
@@ -488,11 +492,11 @@ export function MfmContent({ content, interactive = true, ...options }: MfmConte
   );
 }
 
-/** Recover shortcode forms that mfm-js leaves as text or as a mention. */
-function customEmojiNodes(input: MfmNode[]): MfmNode[] {
+/** Recover local mention and shortcode boundaries split by mfm-js. */
+function localTextNodes(input: MfmNode[], local: boolean): MfmNode[] {
   const nodes = input.map((node) => {
     if ("children" in node && !["plain", "link"].includes(node.type))
-      return { ...node, children: customEmojiNodes(node.children ?? []) } as MfmNode;
+      return { ...node, children: localTextNodes(node.children ?? [], local) } as MfmNode;
     return node;
   });
   const out: MfmNode[] = [];
@@ -501,6 +505,24 @@ function customEmojiNodes(input: MfmNode[]): MfmNode[] {
     const previous = out.at(-1);
     const next = nodes[i + 1];
     if (
+      local &&
+      node.type === "mention" &&
+      !node.props.host &&
+      previous?.type === "text" &&
+      previous.props.text.endsWith("@")
+    ) {
+      // mfm-js は @@alice を「@」と「@alice」に分ける。後続の名前や全角文字も一緒に判定する。
+      const suffix =
+        next?.type === "text"
+          ? /^[a-zA-Z0-9._@＠０-９Ａ-Ｚａ-ｚ＿－．-]*/u.exec(next.props.text)![0]
+          : "";
+      out[out.length - 1] = {
+        type: "text",
+        props: { text: previous.props.text + node.props.acct + suffix },
+      };
+      if (suffix && next?.type === "text")
+        nodes[i + 1] = { type: "text", props: { text: next.props.text.slice(suffix.length) } };
+    } else if (
       node.type === "mention" &&
       !node.props.host &&
       previous?.type === "text" &&

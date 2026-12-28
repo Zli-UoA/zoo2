@@ -75,7 +75,7 @@ it.each([true, false])(
     await user.click(screen.getByRole("button", { name: "投稿を書く" }));
     await user.type(
       await screen.findByRole("textbox", { name: "近況を投稿" }),
-      "Saved target post @alice",
+      "Saved target post @@alice１ @@carol @bob",
     );
     expect(screen.getByRole("button", { name: "投稿" }).hasAttribute("disabled")).toBe(true);
     expect(loadHomePostSettings("posting-target-test").channel_id).toBe("saved");
@@ -94,15 +94,12 @@ it.each([true, false])(
     expect(
       (screen.getByRole("combobox", { name: "同期先チャンネル" }) as HTMLSelectElement).value,
     ).toBe(found ? "saved" : "");
-    const warm = screen.queryByRole("button", { name: /温かいメンション/ });
-    if (found) await user.click(warm!);
-    else expect(warm).toBeNull();
     if (!found) expect(loadHomePostSettings("posting-target-test").channel_id).toBeNull();
     await user.click(screen.getByRole("button", { name: "投稿" }));
     expect(post).toHaveBeenCalledWith(
       expect.objectContaining({
         channel_id: found ? "saved" : null,
-        content: found ? "Saved target post @alice🔕" : "Saved target post @alice",
+        content: "Saved target post @@alice１ @@carol @bob",
       }),
     );
   },

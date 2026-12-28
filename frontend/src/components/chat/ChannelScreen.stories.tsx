@@ -38,10 +38,8 @@ export const WarmMentionChoices: Story = {
   play: playForImplementation(async ({ canvasElement }) => {
     const channel = within(canvasElement);
     const field = await channel.findByRole("textbox");
-    await userEvent.type(field, "@bob @ca");
-    await expect(
-      await channel.findByRole("option", { name: /@carol.*温かいメンション/ }),
-    ).toBeVisible();
+    await userEvent.type(field, "@bob @@ca");
+    await expect(await channel.findByRole("option", { name: /@@carol/ })).toBeVisible();
   }),
 };
 

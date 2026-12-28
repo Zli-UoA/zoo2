@@ -95,6 +95,19 @@ it("inserts a member mention with Enter without sending, then sends the inserted
   });
   expect(send).toHaveBeenCalledWith("hello @alice");
 });
+it("keeps one candidate per person and submits both prefixes as typed", async () => {
+  const textarea = await input("@alice @@");
+  expect(options()).toHaveLength(1);
+  expect(options()[0].textContent).toContain("@@alice");
+  await press("Enter");
+  expect(textarea.value).toBe("@alice @@alice ");
+  await act(async () => {
+    container
+      .querySelector("form")!
+      .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+  });
+  expect(send).toHaveBeenCalledWith("@alice @@alice");
+});
 it("ignores IME Enter and dismisses suggestions with Escape", async () => {
   const textarea = await input("@ali");
   await act(async () => {

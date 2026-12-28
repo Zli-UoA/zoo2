@@ -456,6 +456,7 @@ export function MessageRow({
       (segment) =>
         segment.kind === "mention" &&
         (segment.value === `@${mentionMe}` ||
+          segment.value === `@@${mentionMe}` ||
           ["@channel", "@here"].includes(segment.value.toLowerCase())) &&
         (!mentionAllowlist || isAllowedMention(segment.value, mentionAllowlist)),
     );
