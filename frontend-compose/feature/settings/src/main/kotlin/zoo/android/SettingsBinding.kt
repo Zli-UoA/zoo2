@@ -17,7 +17,7 @@ import zoo.android.ui.*
 private sealed interface SettingsRead {
     data class Profile(val attempt: Int, val online: Boolean, val connection: Int) : SettingsRead
     data class Notifications(val version: Int, val locale: String) : SettingsRead
-    data class Keywords(val attempt: Int) : SettingsRead
+    data class Keywords(val attempt: Int, val connection: Int) : SettingsRead
     data object SearchEngine : SettingsRead
 }
 
@@ -37,7 +37,7 @@ private data class SettingsView(
         visit.page == "notifications" -> setOf(SettingsRead.Notifications(settingsVersion, locale))
         profileAttempt != null -> setOf(SettingsRead.Profile(profileAttempt, online, connection))
         !online -> emptySet()
-        keywordAttempt != null -> setOf(SettingsRead.Keywords(keywordAttempt))
+        keywordAttempt != null -> setOf(SettingsRead.Keywords(keywordAttempt, connection))
         visit.page == "search-engine" -> setOf(SettingsRead.SearchEngine)
         else -> emptySet()
     }
@@ -129,6 +129,7 @@ fun rememberSettingsBinding(
         } else null
         val profile = editor?.state?.collectAsState()?.value
         val keywords = if (visit.page == "notification-keywords") remember(session) { KeywordEditor(session) } else null
+        if (keywords != null) DisposableEffect(keywords) { onDispose(keywords.enter()) }
         val screen = when {
             profile != null -> profile.screen(session, env.online)
             keywords != null -> notificationKeywordSettings(keywords.state.copy(online = env.online)) { session.t(it) }

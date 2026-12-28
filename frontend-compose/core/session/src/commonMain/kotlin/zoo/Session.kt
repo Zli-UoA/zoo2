@@ -485,7 +485,9 @@ class Session(
     }
 
     var searchEngine by mutableStateOf("google")
-    private val keywordPreferences = lazy { NotificationKeywordPreferences(scope, repo.platform) }
+    private val keywordPreferences = lazy {
+        NotificationKeywordPreferences(scope, repo.platform::notificationKeywords) { networkRevision }
+    }
     val notificationKeywords get() = keywordPreferences.value
 
     private val preferenceState = lazy { SearchPreferencesController(this, scope) }
