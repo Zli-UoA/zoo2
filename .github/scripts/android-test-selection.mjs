@@ -24,6 +24,7 @@ const journeys = [
   ['feature:calls', 'platform:phone', 'platform:notifications', 'feature:settings'],
   ['feature:calls', 'feature:admin'],
   ['feature:settings', 'platform:update'],
+  ['feature:settings', 'feature:conversation'],
   ['feature:encryption', 'data:crypto'],
   ['feature:admin', 'feature:settings', 'feature:encryption'],
 ];

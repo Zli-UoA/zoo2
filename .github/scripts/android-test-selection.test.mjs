@@ -63,6 +63,19 @@ test('combine independent changes and follow test dependencies without chaining 
   }
 });
 
+test('settings reach the updater and change translation in conversations', () => {
+  const settings = change('feature/settings/src/main/kotlin/zoo/android/SettingsBinding.kt');
+  for (const event of ['pull_request', 'merge_group']) {
+    const { tasks } = select([settings], event);
+    for (const name of ['feature:settings', 'platform:update', 'feature:conversation', 'shell']) {
+      assert.ok(tasks.includes(':' + name + ':testDebugUnitTest'), name);
+    }
+    assert.ok(!tasks.includes(':feature:search:testDebugUnitTest'));
+    const testOnly = select([change('feature/settings/src/test/kotlin/zoo/android/SettingsTest.kt')], event);
+    assert.ok(!testOnly.tests.includes('feature:conversation') && !testOnly.tests.includes('platform:update'));
+  }
+});
+
 test('shared and ambiguous inputs, main and manual jobs use the complete build', () => {
   const config = change('gradle/modules.json');
   assert.ok(shouldVerifySelector('pull_request', [config]));
