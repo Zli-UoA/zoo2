@@ -84,6 +84,27 @@ internal fun rememberStartupImages(
 }
 
 @Composable
+private fun SignInControls(content: @Composable ColumnScope.() -> Unit) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+        horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally, content = content)
+}
+
+@Composable
+private fun LoginRetry(colors: AndroidColors, error: String, retry: (() -> Unit)?) {
+    if (error.isNotEmpty()) Text(error, color = colors.foreground)
+    if (retry != null) {
+        TextAction(androidLabel("android.signIn.retryAutoLogin", "自動ログインを再試行"),
+            colors, icon = UiIcon.Refresh, click = retry)
+    }
+}
+
+/** 自動では再試行しないときも、保存した宛先を閉じずにログインをやり直せる。 */
+internal fun StartupFailure.detailActions(retryLogin: (() -> Unit)?): (@Composable (AndroidColors) -> Unit)? {
+    if (!retry || onReconnect || retryLogin == null) return null
+    return { colors -> SignInControls { LoginRetry(colors, error, retryLogin) } }
+}
+
+@Composable
 internal fun SignInRoute(
     dark: Boolean,
     language: String,
@@ -116,6 +137,7 @@ internal fun SignInRoute(
     visit: String = "",
     onFrame: (StartupFrame?) -> Unit = {},
     initialFrame: StartupFrame? = null,
+    detailActions: (@Composable (AndroidColors) -> Unit)? = null,
 ) {
     val startupAccount = startupChannels?.folders?.account
     val cachedChannelPageState = key(startupAccount) { rememberSaveableStateHolder() }
@@ -198,7 +220,8 @@ internal fun SignInRoute(
             LocalCachedTimelineImage provides cachedImage,
             LocalUnreadNotificationCount provides { cachedNotifications.unreadCount },
         ) {
-            AndroidScreens(screen, dark, foreground = false, dispatch = send, language = language) { _, _ -> }
+            AndroidScreens(screen, dark, foreground = false, dispatch = send, language = language,
+                sessionActions = detailActions) { _, _ -> }
         }
         return
     }
@@ -224,19 +247,12 @@ internal fun SignInRoute(
     ) { colors ->
         val sessionActions: (@Composable () -> Unit)? = if (restoring) null else {
             {
-                Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                    horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally) {
+                SignInControls {
                     if (busy) {
                         TextAction(androidLabel("common.cancel", "キャンセル"), colors, icon = UiIcon.Close, style = TextActionStyle.Plain) { login.dispatch(SignInIntent.Cancel) }
                     } else {
-                        (signInError.ifBlank { error }).takeIf(String::isNotEmpty)?.let {
-                            Text(it, color = colors.foreground)
-                        }
-                        if (retry != null) {
-                            TextAction(androidLabel("android.signIn.retryAutoLogin", "自動ログインを再試行"), colors, icon = UiIcon.Refresh) {
-                                login.dispatch(SignInIntent.Retry)
-                            }
-                        }
+                        LoginRetry(colors, signInError.ifBlank { error },
+                            if (retry != null) ({ login.dispatch(SignInIntent.Retry) }) else null)
                         TextAction(
                             if (client.isBlank()) androidLabel("android.signIn.setUpConnection", "接続先を設定")
                             else if (signInPortal) androidLabel("android.signIn.tryAnyway", "それでも試す")
@@ -280,6 +296,7 @@ internal fun SignInRoute(
                         }
                         SideEffect { startupChannels.folders.startupList = restored }
                     }
+                    if (channelId != null) detailActions?.invoke(colors)
                     CachedChannels(
                         startupChannels, index, channelId, send, draft, startupSends,
                         colors = colors, loadImage = loadCachedImage, cachedImage = cachedImage,

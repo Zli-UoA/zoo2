@@ -17,6 +17,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import zoo.ChannelLinkTarget
 import zoo.DecodedImageCache
+import zoo.android.ui.AndroidColors
 import zoo.android.ui.AndroidScreen
 import zoo.android.ui.AndroidScreens
 import zoo.android.ui.AndroidUiAction
@@ -384,6 +385,7 @@ internal fun OpeningContent(
     page: OpeningPage, dark: Boolean, language: String, navigation: NavigationHistory, cancel: () -> Unit,
     cached: StartupFrame? = null, restoredImages: DecodedImageCache? = null,
     restoring: Boolean = true,
+    sessionActions: (@Composable (AndroidColors) -> Unit)? = null,
     selectPage: (TopPage) -> Unit = { cancel(); navigation.navigate(it.path()) },
 ) {
     val screen = cached?.screen ?: when (page) {
@@ -407,6 +409,7 @@ internal fun OpeningContent(
     CompositionLocalProvider(LocalTimelineImage provides load, LocalCachedTimelineImage provides image) {
         // 返信先の照合が済むまでは、オフライン復元と同じ閲覧専用のスレッドを使う。
         val visible = if (screen is AndroidScreen.Thread) screen.copy(readOnly = true) else screen
-        AndroidScreens(visible, dark, foreground = false, language = language, dispatch = dispatch) { _, _ -> }
+        AndroidScreens(visible, dark, foreground = false, language = language, dispatch = dispatch,
+            sessionActions = sessionActions.takeIf { cached != null }) { _, _ -> }
     }
 }

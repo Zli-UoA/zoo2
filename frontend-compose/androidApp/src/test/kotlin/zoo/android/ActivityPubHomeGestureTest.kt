@@ -103,7 +103,7 @@ class ActivityPubHomeGestureTest {
         }
     }
 
-    @Test fun openingASavedNotificationReplyOnlyShowsControlsThatAcceptInput() {
+    @Test fun retryingLoginKeepsTheSavedNotificationReplyReadOnlyAndVisible() {
         val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
         try {
             val navigation = NavigationHistory("/notifications")
@@ -112,9 +112,22 @@ class ActivityPubHomeGestureTest {
                 focusMessage = "reply", historicalWindow = true)
             val frame = StartupFrame(ShareAccount("https://saved-push.test", "me"),
                 StartupDestination(navigation.visitId, TopPage.Channels, "c", null, "reply", null, null), saved)
+            var failure by mutableStateOf(StartupFailure(retry = true, onReconnect = true, error = "接続エラー"))
+            var attempts = 0
             controller.get().setContent {
-                OpeningContent(OpeningPage.Conversation, false, "ja", navigation, {}, frame)
+                OpeningContent(OpeningPage.Conversation, false, "ja", navigation, { error("宛先を閉じた") }, frame,
+                    sessionActions = failure.detailActions { attempts++; failure = StartupFailure() })
             }
+            ui.onNodeWithText("通知の返信").assertIsDisplayed()
+            ui.onAllNodes(hasSetTextAction()).assertCountEquals(0)
+            val retry = ui.onNodeWithText("自動ログインを再試行")
+            retry.assertDoesNotExist()
+            ui.runOnIdle { failure = failure.copy(onReconnect = false) }
+            ui.onNodeWithText("接続エラー").assertIsDisplayed()
+            ui.onNodeWithText("通知の返信").assertIsDisplayed()
+            retry.performClick()
+            ui.runOnIdle { assertEquals(1, attempts) }
+            retry.assertDoesNotExist()
             ui.onNodeWithText("通知の返信").assertIsDisplayed()
             ui.onAllNodes(hasSetTextAction()).assertCountEquals(0)
         } finally {

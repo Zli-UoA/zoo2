@@ -642,6 +642,7 @@ fun AndroidScreens(
     backGesture: BackGesture? = null,
     backPreview: () -> AndroidScreen? = { null },
     historyEntryIds: Set<String>? = null,
+    sessionActions: (@Composable (AndroidColors) -> Unit)? = null,
     photo: @Composable (RecentPhoto, Modifier) -> Unit,
 ) {
     val layoutDirection = androidx.compose.ui.platform.LocalLayoutDirection.current
@@ -752,7 +753,8 @@ fun AndroidScreens(
                                 }
                             },
                             language, interaction, remoteAudioLevel, loadNotificationAvatar, loadNotificationReactions,
-                            showLoadingDetail && id == waitingRoute, homeScroll, homeHeader, photo, detailColors)
+                            showLoadingDetail && id == waitingRoute, homeScroll, homeHeader, photo, detailColors,
+                            sessionActions.takeIf { active })
                     }
                 }
             }
@@ -1036,6 +1038,7 @@ private fun RenderAndroidScreen(
     homeHeader: CollapsingHeaderState?,
     photo: @Composable (RecentPhoto, Modifier) -> Unit,
     detailColors: ChatPane?,
+    sessionActions: (@Composable (AndroidColors) -> Unit)? = null,
 ) {
     val top = when (screen) {
         is AndroidScreen.Home -> TopPage.Home
@@ -1064,6 +1067,7 @@ private fun RenderAndroidScreen(
         else -> null
     }
     val body: @Composable ColumnScope.(AndroidColors) -> Unit = { colors ->
+        sessionActions?.invoke(colors)
         when (screen) {
             is AndroidScreen.Home -> HomePage(if (foreground) screen else screen.copy(noticeReads = null, onCachedMediaDrawn = null), colors, dispatch,
                 scroll = homeScroll?.takeIf { it.first == screen.timeline }?.second ?: rememberLazyListState(),

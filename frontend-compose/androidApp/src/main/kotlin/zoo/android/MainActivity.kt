@@ -350,6 +350,10 @@ class MainActivity : ConversationHostActivity() {
         val restoring = sessionState.phase == StartupPhase.Restoring
         val restoreOnReconnect = sessionState.failure.onReconnect
         val canRestore = sessionState.failure.retry
+        val retryLogin: (() -> Unit)? = if (canRestore && !restoring) {
+            { sessionStore.dispatch(StartupSessionIntent.Retry) }
+        } else null
+        val detailActions = sessionState.failure.detailActions(retryLogin)
         val restoreError = sessionState.failure.error
         val restoreDiagnostics = sessionState.failure.diagnostics
         val startupChannels = sessionState.cache?.channels
@@ -540,6 +544,7 @@ class MainActivity : ConversationHostActivity() {
                 cached = preview ?: startupFrame?.takeIf { it.post(navigation.visitId, selectedPost?.second) != null },
                 restoredImages = restoredImages,
                 restoring = restoring,
+                sessionActions = detailActions,
                 selectPage = { page ->
                     if (entries.state.value.request === entry.request && entries.state.value.revision == entry.revision) {
                         entries.dispatch(ActivityEntryIntent.Resolve(entry.request))
@@ -637,7 +642,8 @@ class MainActivity : ConversationHostActivity() {
                 focusedMessage = focusMessageId(navigation.current.path),
                 linkedThreadId = zoo.linkedThread(navigation.current.path),
                 restoredImages = restoredImages,
-                retry = if (canRestore && !restoring) ({ sessionStore.dispatch(StartupSessionIntent.Retry) }) else null,
+                retry = retryLogin,
+                detailActions = detailActions,
                 restoreDiagnostics = restoreDiagnostics,
                 connect = { connection, stage ->
                     if (sessions.active.value != null || sessions.generation != loginGeneration) throw CancellationException()
