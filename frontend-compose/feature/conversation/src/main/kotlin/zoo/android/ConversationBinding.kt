@@ -25,7 +25,9 @@ fun rememberConversationAppearance(
 ): ConversationAppearance {
     val emoji = state.workspaceEmojiIndex
     val encryption = platform.messageEncryption
-    return remember(session, platform, channelId, users, names, emoji, day, locale, encrypted, encryption, cryptoRevision,
+    val directory by session.repo.conversationDirectory.collectChannelState()
+    val permission = directory.access
+    return remember(session, platform, channelId, users, names, emoji, day, locale, encrypted, encryption, cryptoRevision, permission,
         interactive, forward, canTranslate, detector) {
         val text = platform.conversationLabels(locale)
         val base = session.config.apiBaseUrl
@@ -40,6 +42,7 @@ fun rememberConversationAppearance(
                     MessageTranslation(source.version, target,
                         suggest = { !own && !translationTooLong(item.body) && detector.suggest(source) },
                         load = { session.translations.message(row, target) },
+                        cachedText = { session.translations.cached(row, target) }, permission = permission,
                         cachedSuggestion = { if (own) false else detector.cached(source) })
                 }
             }) { parse ->

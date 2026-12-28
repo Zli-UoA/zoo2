@@ -255,6 +255,43 @@ class ParityTransportTest {
     }
 
     @Test
+    fun translationsBelongToTheSameAuthorizedMessageAndRejectALateNetworkResult() = runTest {
+        var permission = Any()
+        var connection = 1
+        val delayed = CompletableDeferred<Unit>()
+        var calls = 0
+        val http = HttpClient(MockEngine) {
+            engine {
+                dispatcher = StandardTestDispatcher(testScheduler)
+                addHandler {
+                    val call = ++calls
+                    if (call == 1) delayed.await()
+                    respond("""{"data":{"translated_text":"version $call"}}""")
+                }
+            }
+        }
+        val client = TranslationClient(ZooApi(Config("https://zoo.test", "/shapes", "alice", false), SessionTestPlatform(), http),
+            backgroundScope, { true }, {}, { fail(it) }, { connection }, { permission })
+        val message = obj("channel_id" to "c", "id" to "m", "content" to "hello")
+        try {
+            val pending = async { client.message(message, "ja") }
+            runCurrent()
+            connection++
+            assertEquals("version 2", client.message(message, "ja"))
+            delayed.complete(Unit)
+            assertNull(pending.await())
+            assertEquals("version 2", client.cached(message, "ja"))
+            assertNull(client.cached(JsonObject(message + obj("content" to "another")), "ja"))
+            permission = Any()
+            assertNull(client.cached(message, "ja"))
+            assertEquals("version 3", client.message(message, "ja"))
+            assertEquals(3, calls)
+        } finally {
+            http.close()
+        }
+    }
+
+    @Test
     fun translationFailuresGiveActionableErrorsAndAllowRetry() = runTest {
         val failures = ArrayDeque(listOf(429, 503, 502, 502))
         val errors = mutableListOf<String>()

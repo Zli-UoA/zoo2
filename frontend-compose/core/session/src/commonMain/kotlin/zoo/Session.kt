@@ -755,14 +755,19 @@ class Session(
     }
 
     private val translationClient = lazy {
-        TranslationClient(api, scope, ::translationAllowed, repo::observeEncryption) { toast = t(it) }
+        TranslationClient(api, scope, ::translationAllowed, repo::observeEncryption,
+            report = { toast = t(it) }, connection = { networkRevision }, access = { repo.conversationDirectory.value.access })
     }
     val translations by translationClient
 
     private fun translationAllowed(id: String): Boolean {
         if (!platform.messageTranslationEnabled || !env.visible || !env.online ||
-            currentEncryptionRecords != EncryptionRecords.Loaded) return false
+            currentEncryptionRecords != EncryptionRecords.Loaded || id in repo.channelsWithoutAccess.value ||
+            id in repo.linkedMessages.channelsWithCiphertext.value) return false
         val channel = repo.channels.connectionRows.value?.firstOrNull { it.text("id") == id } ?: return false
+        if (channel.flag("is_private") && repo.members.connectionRows.value?.none {
+                it.text("channel_id") == id && it.text("user_id") == config.userId && !it.present("deleted_at")
+            } != false) return false
         return !repo.hasLoadedCiphertext(id) && channel.text("encrypted") in setOf("false", "0", "f") &&
             !channel.present("deleted_at") && !channel.text("channel_name").startsWith("edm:") && !isEncryptedChannel(id)
     }
