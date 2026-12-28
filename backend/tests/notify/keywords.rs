@@ -484,5 +484,66 @@ async fn delivery_rechecks_access_and_only_queues_device_notifications() -> anyh
     c.fixture.cleanup().await
 }
 
+#[tokio::test]
+#[ignore = "requires ZOO_NOTIFY_MODE=dedicated"]
+async fn mentions_override_keywords_on_send_and_retry() -> anyhow::Result<()> {
+    assert!(citadel_notify::push::worker::dedicated());
+    let c = Channel::new().await?;
+    c.private().await?;
+    c.sql.execute(
+        "WITH devices AS (
+            INSERT INTO push_subscriptions(id,user_id,endpoint,created_at) VALUES
+            ($1,$1,'fcm:device:'||$1,now()),('web-'||$1,$1,'https://example.invalid/'||$1,now())
+        )
+        INSERT INTO apns_subscriptions(id,user_id,device_token,environment,revocation_hash,created_at)
+        SELECT env||$1,$1,$1,env,'dummy',now() FROM unnest(ARRAY['sandbox','production']) env",
+        &[&c.reader],
+    ).await?;
+    let root = uuid::Uuid::new_v4().to_string();
+    send_message(&c.app, &c.reader, &c.id, &root, "root", None).await?;
+    let mut expected = Vec::new();
+    for level in ["mentions", "all", "mute"] {
+        set_level(&c.app, &c.reader, &c.id, level).await?;
+        for parent in [None, Some(root.as_str())] {
+            for (text, quiet) in [
+                ("@@reader Zoo2", true),
+                ("Zoo @@reader", true),
+                ("@@reader @reader Zoo", false),
+                ("Zoo2 @reader @@reader", false),
+                ("Zoo2 @@reader @channel", false),
+            ] {
+                let id = c.send(text, parent).await?;
+                send_message(&c.app, &c.sender, &c.id, &id, text, parent).await?;
+                assert_eq!(
+                    c.inbox(&id, &c.reader).await?,
+                    [("mention".to_owned(), quiet)],
+                    "{level}, {text}, {parent:?}"
+                );
+                if !quiet {
+                    for provider in ["fcm", "production", "sandbox", "web"] {
+                        expected.push((id.clone(), provider.to_owned()));
+                    }
+                }
+            }
+        }
+    }
+    let mut jobs: Vec<(String, String)> = c
+        .sql
+        .query(
+            "SELECT n.message_id, j.job->>'provider' FROM notify_jobs j
+             JOIN notification_events n ON n.id = j.job->>'id'
+             WHERE j.job->>'recipient' = $1",
+            &[&c.reader],
+        )
+        .await?
+        .into_iter()
+        .map(|row| (row.get(0), row.get(1)))
+        .collect();
+    expected.sort_unstable();
+    jobs.sort_unstable();
+    assert_eq!(jobs, expected);
+    c.fixture.cleanup().await
+}
+
 #[path = "keyword_budget.rs"]
 mod budget;

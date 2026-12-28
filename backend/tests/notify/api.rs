@@ -23,16 +23,29 @@ async fn enqueue_api() -> anyhow::Result<()> {
     assert!(super::dedicated());
     let (mut admin, conn) = tokio_postgres::connect(&url, NoTls).await?;
     tokio::spawn(conn);
-    let empty: bool = admin
-        .query_one(
-            "SELECT NOT EXISTS(SELECT FROM notify_jobs) AND NOT EXISTS(SELECT FROM messages)",
-            &[],
-        )
-        .await?
-        .get(0);
-    anyhow::ensure!(empty, "use a fresh database for the notification benchmark");
+    // The mixed case uses a copy of read_history.sql. Keep the empty database
+    // guard on the standard CI path, and never run against arbitrary messages.
+    let mixed_history = std::env::var("MIXED_MENTION_HISTORY")
+        .ok()
+        .map(|value| value.parse::<i32>())
+        .transpose()?;
+    let fresh = if let Some(count) = mixed_history {
+        anyhow::ensure!(matches!(count, 300_000 | 1_000_000));
+        const SEEDED: &str = "SELECT NOT EXISTS(SELECT FROM notify_jobs)
+               AND EXISTS(SELECT FROM messages WHERE id='m' AND user_id='u' AND channel_id='c')
+               AND NOT EXISTS(SELECT FROM messages WHERE id<>'m')
+               AND (SELECT count(*) FROM notification_events) = $1::bigint + 80";
+        admin.query_one(SEEDED, &[&i64::from(count)]).await?
+    } else {
+        const EMPTY: &str =
+            "SELECT NOT EXISTS(SELECT FROM notify_jobs) AND NOT EXISTS(SELECT FROM messages)";
+        admin.query_one(EMPTY, &[]).await?
+    }
+    .get::<_, bool>(0);
+    anyhow::ensure!(fresh, "use a fresh database for the notification benchmark");
     const A: &str = "00000000-0000-4000-8000-000000000001";
     const B: &str = "00000000-0000-4000-8000-000000000002";
+    const C: &str = "00000000-0000-4000-8000-000000000004";
     const CHANNEL: &str = "00000000-0000-4000-8000-000000000003";
     admin.batch_execute(&format!("
         INSERT INTO users(id,user_name,display_name) VALUES ('{A}','bencha','A'),('{B}','benchb','B');
@@ -40,6 +53,13 @@ async fn enqueue_api() -> anyhow::Result<()> {
         INSERT INTO channel_user(user_id,channel_id,joined_at) VALUES ('{A}','{CHANNEL}',now()),('{B}','{CHANNEL}',now());
         INSERT INTO push_subscriptions(id,user_id,endpoint,created_at) VALUES ('stub','{B}','https://example.invalid',now())"
     )).await?;
+    if mixed_history.is_some() {
+        admin.batch_execute(&format!("
+            INSERT INTO users(id,user_name,display_name) VALUES ('{C}','benchc','C');
+            INSERT INTO channel_user(user_id,channel_id,joined_at) VALUES ('{C}','{CHANNEL}',now());
+            INSERT INTO push_subscriptions(id,user_id,endpoint,created_at) VALUES ('quiet','{C}','fcm:device:quiet',now())"
+        )).await?;
+    }
     // Force the race after the initial idempotency read. The unique violation
     // must release the benchmark connection before stored_retry needs it.
     {
@@ -77,9 +97,18 @@ async fn enqueue_api() -> anyhow::Result<()> {
         assert_eq!(response.status(), 200);
         server.abort();
     }
+    let (totals, content) = if let Some(count) = mixed_history {
+        tracing_subscriber::fmt()
+            .with_env_filter("notify_timing=debug")
+            .json()
+            .init();
+        (vec![count], "@benchb @@benchc test")
+    } else {
+        (vec![300_000, 1_000_000], "@benchb test")
+    };
     let mut groups = Vec::new();
     let mut previous = 0;
-    for total in [300_000, 1_000_000] {
+    for &total in &totals {
         admin.batch_execute(&format!("INSERT INTO notify_jobs(id,job,ready_at,outcome)
             SELECT n::text,'{{}}',now()+interval '1 day','started' FROM generate_series({},{total}) n; ANALYZE notify_jobs",previous+1)).await?;
         previous = total;
@@ -104,7 +133,7 @@ async fn enqueue_api() -> anyhow::Result<()> {
                     client.post(&endpoint).header("X-Dev-User", A).json(&json!({
                         "id":uuid::Uuid::new_v4().to_string(),
                         "channel_id":CHANNEL,
-                        "content":"@benchb test",
+                        "content":content,
                     }))
                 };
                 let preparation = elapsed(prep);
@@ -167,7 +196,7 @@ async fn enqueue_api() -> anyhow::Result<()> {
                 }
                 groups.push(json!({"total":total,"mode":mode,"workers":workers,"prepare":preparation,"api":api,"pool_enqueue":samples,"lock_api":locks}));
                 // A failed outbox write must abort both the message and the inbox event.
-                if groups.len() == 8 {
+                if groups.len() == 4 * totals.len() {
                     let counts = "SELECT (SELECT count(*) FROM messages), (SELECT count(*) FROM notification_events)";
                     let before = admin.query_one(counts, &[]).await?;
                     admin.batch_execute("ALTER TABLE notify_jobs ADD CONSTRAINT reject_outbox CHECK (false) NOT VALID").await?;
@@ -184,6 +213,32 @@ async fn enqueue_api() -> anyhow::Result<()> {
                 server.abort();
             }
         }
+    }
+    if mixed_history.is_some() {
+        // 30 batches and 30 lock probes for each combination of plan and concurrency.
+        let posts = 2 * (30 * (1 + 8) + 2 * 30);
+        for (recipient, quiet) in [(B, false), (C, true)] {
+            let rows = admin
+                .query_one(
+                    "SELECT count(*), count(DISTINCT message_id)
+                   FROM notification_events
+                  WHERE user_id=$1 AND channel_id=$2 AND notification_type='mention'
+                    AND NOT is_read AND in_app_only=$3",
+                    &[&recipient, &CHANNEL, &quiet],
+                )
+                .await?;
+            assert_eq!(rows.get::<_, i64>(0), posts);
+            assert_eq!(rows.get::<_, i64>(1), posts);
+        }
+        let jobs = admin
+            .query_one(
+                "SELECT count(*), count(*) FILTER (WHERE job->>'recipient'=$1)
+               FROM notify_jobs WHERE ready_at <= now() AND id LIKE 'event:%'",
+                &[&B],
+            )
+            .await?;
+        assert_eq!(jobs.get::<_, i64>(0), posts);
+        assert_eq!(jobs.get::<_, i64>(1), posts);
     }
     let path = std::path::PathBuf::from(std::env::var("NOTIFY_BUDGET_OUTPUT")?).join("api.json");
     std::fs::write(path, serde_json::to_vec(&groups)?)?;

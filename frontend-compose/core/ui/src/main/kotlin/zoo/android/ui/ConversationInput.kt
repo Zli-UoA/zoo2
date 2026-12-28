@@ -118,6 +118,7 @@ class MentionCandidates(
     val users: List<zoo.Row>,
     val memberIds: Set<String>,
     val broadcast: Boolean = true,
+    val warmMemberIds: Set<String> = memberIds,
     val avatar: (zoo.Row) -> String? = { it.text("avatar_url").ifBlank { null } },
 )
 
@@ -142,10 +143,11 @@ fun composerCompletion(
         else Locale.forLanguageTag(locales[0].toLanguageTag())
     } else null
     // 候補の種類・閲覧範囲が変わったら、前の検索結果は表示しない。
-    val options = key(candidates, hashtags, locale) {
+    val options = key(candidates, hashtags, locale, range.warm) {
         val results by produceState(emptyList<zoo.CompletionOption>(), range.query) {
             value = withContext(completionDispatcher) {
-                zoo.completionOptions(range, candidates?.users.orEmpty(), candidates?.memberIds.orEmpty(),
+                val members = if (range.warm) candidates?.warmMemberIds else candidates?.memberIds
+                zoo.completionOptions(range, candidates?.users.orEmpty(), members.orEmpty(),
                     hashtagNames = hashtags?.ids?.keys.orEmpty(),
                     channelOrder = if (locale == null) naturalOrder<String>() else Comparator<String>(Collator.getInstance(locale)::compare),
                     broadcast = candidates?.broadcast == true, avatar = candidates?.avatar ?: { null })
@@ -189,7 +191,7 @@ fun composerCompletion(
             else -> false
         }
     }
-    return ComposerCompletion(keys, options, activeOption, channel, pick)
+    return ComposerCompletion(keys, options, activeOption, channel, range.warm, pick)
 }
 
 class ComposerCompletion(
@@ -197,6 +199,7 @@ class ComposerCompletion(
     private val options: List<zoo.CompletionOption> = emptyList(),
     private val activeOption: Int? = null,
     private val channel: Boolean = false,
+    private val warm: Boolean = false,
     private val pick: (String) -> Unit = {},
 ) {
     @Composable
@@ -234,7 +237,7 @@ class ComposerCompletion(
                                 else -> TimelineAvatar(option.label, option.avatarUrl, colors, CompletionDesign.avatar)
                             }
                         }
-                        Text((if (channel) "#" else "@") + option.name,
+                        Text((if (channel) "#" else if (warm) "@@" else "@") + option.name,
                             color = colors.foreground, fontSize = 14.sp, fontFamily = FontFamily.Monospace,
                             maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                         if (option.label.isNotBlank() && option.label.removePrefix("@") != option.name) {

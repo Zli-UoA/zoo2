@@ -4,7 +4,7 @@ import androidx.compose.runtime.*
 import zoo.*
 import zoo.android.ui.*
 
-data class HomeReplyOptions(val visibility: String, val federate: Boolean)
+data class HomeReplyOptions(val visibility: String, val federate: Boolean, val channelId: String? = null)
 
 fun homeReplyOptions(saved: Row, parent: Row, activityPubAvailable: Boolean?): HomeReplyOptions? {
     val parentVisibility = parent.text("visibility").takeIf(String::isNotBlank) ?: return null
@@ -13,7 +13,8 @@ fun homeReplyOptions(saved: Row, parent: Row, activityPubAvailable: Boolean?): H
     }
     val wantsFederation = visibility != "local" && parent.flag("apub") && saved.flag("apub")
     if (wantsFederation && activityPubAvailable == null) return null
-    return HomeReplyOptions(visibility, wantsFederation && activityPubAvailable == true)
+    return HomeReplyOptions(visibility, wantsFederation && activityPubAvailable == true,
+        parent.text("channel_id").ifBlank { null })
 }
 
 fun homePostChannels(

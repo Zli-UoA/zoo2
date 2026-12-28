@@ -70,13 +70,23 @@ private fun rememberPostNotices(app: Session, visit: FeedVisit): PostNotices? {
     return rememberPreparedFeed(visit, input)?.takeIf { it.input === input }?.content
 }
 
+/** 未参加者がホームから返信するとチャンネルには同期されない。同期済みの参加者だけを候補にする。 */
+internal fun homeWarmRecipients(channel: String?, members: List<Row>?, me: String): Set<String> {
+    if (channel.isNullOrBlank() || members == null || me.isBlank()) return emptySet()
+    val ids = members.asSequence().filter { it.text("channel_id") == channel }.map { it.text("user_id") }.toSet()
+    return if (me in ids) ids else emptySet()
+}
+
 @Composable
-private fun rememberPostCandidates(app: Session, visit: FeedVisit, visible: Boolean): MentionCandidates? {
+private fun rememberPostCandidates(app: Session, visit: FeedVisit, visible: Boolean, channel: String?): MentionCandidates? {
     val people = app.repo.users.connectionRows.collectChannelState().value.orEmpty()
-    val input = remember(FeedRef(people)) {
+    val members = if (channel != null && channel !in app.repo.channelsWithoutAccess.collectChannelState().value)
+        app.repo.members.synchronizedRows.collectChannelState().value else null
+    val input = remember(app, FeedRef(people), channel, FeedRef(members)) {
         val base = app.config.apiBaseUrl
         FeedInput<MentionCandidates> {
-            MentionCandidates(people, people.mapTo(mutableSetOf()) { it.text("id") }, broadcast = false) {
+            MentionCandidates(people, people.mapTo(mutableSetOf()) { it.text("id") }, broadcast = false,
+                warmMemberIds = homeWarmRecipients(channel, members, app.config.userId)) {
                 timelineAvatarUrl(base, it)
             }
         }
@@ -105,7 +115,7 @@ private fun rememberParticipants(
                 }
             }
             Participants(choices, MentionCandidates(connected, choices.mapTo(mutableSetOf()) { it.id },
-                broadcast = false) { timelineAvatarUrl(base, it) })
+                broadcast = false, warmMemberIds = emptySet()) { timelineAvatarUrl(base, it) })
         }
     }
     return rememberPreparedFeed(app, input.takeIf { visible })?.content
@@ -248,7 +258,13 @@ fun rememberFeedBinding(
             page == FeedPage.Bubble -> participants?.mentions
             page == FeedPage.Edit && !state.editingPost -> candidates
             page == FeedPage.NewPost || page == FeedPage.Post || page == FeedPage.Edit ->
-                rememberPostCandidates(session, visit, visible)
+                rememberPostCandidates(session, visit, visible, when (page) {
+                    FeedPage.NewPost -> state.feed.composer.postChannelId?.takeIf {
+                        state.feed.composer.postSettingsReady && state.feed.composer.postVisibility != "followers" && channels?.allows(state, session) == true
+                    }
+                    FeedPage.Post -> state.feed.replyOptions(visit.id)?.takeUnless { it.visibility == "followers" }?.channelId
+                    else -> null
+                })
             else -> null
         }
         val input = feedEditor(visit, session, state, env.online, parent, channels, mentions)

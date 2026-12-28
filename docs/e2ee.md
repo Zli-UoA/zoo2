@@ -251,7 +251,7 @@ Megolm セッション鍵の配布（`zoo.room_key`）の `content` は次の形
 | `content.body` | 本文。MFM の文字列。上限は平文チャンネルと同じ 40000 文字 |
 | `content.format` | `mfm` だけ |
 | `content.kind` | `message` か `emote`（`messages.message_kind` と同じ値） |
-| `mentions` | メンション。`user_ids` はユーザー ID の配列、`channel` は `@channel`、`here` は `@here`。【決定】（#358）形は送信の要求の平文の `mentions` と同じ `{user_ids, channel, here}`。受信側は、表示とハイライトにこの暗号化した `mentions` だけを使う |
+| `mentions` | メンション。`user_ids` はユーザー ID の配列、`channel` は `@channel`、`here` は `@here`。【決定】（#358）形は `{user_ids, channel, here}`。通知の配信方法を指定する `warm_user_ids` は暗号文内のメンション一覧に含めない。受信側は、表示とハイライトにこの暗号化した `mentions` だけを使う |
 | `attachments` | 【決定】（#364）暗号化した添付の配列（[暗号化した添付](#暗号化した添付)）。添付がなければ項目ごと省く（#364 より前の平文と同じ形にするため。受信側は、ないときを空の配列として読む）。10 個まで（平文チャンネルの `attachment_ids` と同じ）で、`attachment_id` は重ならない |
 
 編集は別の型を作らず、同じ `zoo.message` で `revision` を増やして送ります。編集履歴は持たないので、サーバーの行の暗号文を置き換えます。
@@ -770,7 +770,7 @@ const prf = credential.getClientExtensionResults().prf?.results?.first;
 - Android は、暗号化チャンネル・DM の作成、本文・返信の送受信、暗号化済み本文の編集に対応する。`AndroidMessageEncryption` が既存の `E2eeDeviceManager` の暗号ストアを共有し、`recipients` の全ページを同じ epoch で取得して、共通の `TrustStore` で配布先を判定する。TOFU ピンをサーバーに確定してから Olm で鍵を配り、Megolm で本文を暗号化する。【決定】（#361 の続き）鍵を配れない相手（暗号化を設定していない、鍵が正しくない、再検証が必要、ピンの確認中、配れない）は、Web・TUI と同じく配布先から外して本文を送り、送信欄の上に理由を出す（送信は止めない）。鍵が払い出されなかった端末と、to-device の `undelivered` の端末は、配った端末に入れず、次の送信の前に同じセッションを今のインデックスから配り直す（Web の `shareWithPendingDevices` と同じ）。鍵を配った端末が配布先から外れたら（epoch が変わらずに、再検証が必要になった、署名がなくなった、など）、その端末が持つ鍵で次の本文を読めないよう、送信用セッションを作り直す。
 - Android は作成要求の前に UUID と暗号化指定を記録し、作成応答が `encrypted=true` でなければ処理を止める。既存の DM が返る場合も、その ID を記録する。観測済みの暗号化設定もアカウント・サーバーごとに `noBackupFilesDir` へ保存し、通常キャッシュの削除や再起動で格下げを受け入れない。ログアウトでは、この記録も削除する。保存の読み書きに失敗したときは本文・添付の平文送信を止める。
 - 【決定】送信欄の上の表示（Web の `EncryptionRecipientsNotice`、#565）は、前回の判定から増えた配布先と、鍵を配れない相手と理由だけを、あるときだけ出す（配布先の数は出さない）。前回判定したメンバーは暗号ストアの `state.json` の `recipients`（チャンネルごとの `user_id` の昇順）に置き、チャンネルを切り替えても開き直しても、増えた人を出す。初めて判定したチャンネルでは出さない。`AndroidMessageEncryption.recipients` が最後の判定をチャンネルごとに持ち、画面は `InputState.notices` で入力欄の上に出す（読み上げの live region は polite）。
-- 【決定】送信の要求の平文の `mentions` は、Web の `encryptedMentions` と同じ規則で本文から作る（共通 Kotlin の `encryptedMentions`。`client-types` の `mentions::encrypted_mentions` と同じ例でテストする）。暗号化した本文にも同じ `mentions` を入れる。編集では、更新後の本文から `mentions` を作り直し、元の版の添付を引き継ぐ。編集の要求には平文の `mentions` を含めず、新しい通知は作らない。
+- 【決定】送信の要求の平文の `mentions` は、Web の `encryptedMentions` と同じ規則で本文から作る（共通 Kotlin の `encryptedMentions`。`client-types` の `mentions::encrypted_mentions` と同じ例でテストする）。暗号化した本文にも同じ `user_ids`、`channel`、`here` を入れる。編集では、更新後の本文から `mentions` を作り直し、元の版の添付を引き継ぐ。編集の要求には平文の `mentions` を含めず、新しい通知は作らない。
 - 【決定】暗号化した添付（#364）は、添付の下書き（`AttachmentDrafts` の `upload`）で、端末が暗号化してから `POST /api/attachments/presign`（決まった名前と暗号文の大きさだけ）と S3 への PUT を行い、本文の `attachments` に入れる値（鍵、IV、ハッシュを含む）を下書きに持つ。送信の要求には `attachment_ids` だけを入れる。受信は、復号した本文の `attachments` から名前だけを出し、タップで取得してハッシュを確かめてから復号し、アプリの非公開キャッシュに書いて端末の共有で開く（ハッシュが合わなければ「添付を復号できませんでした」）。名前と MIME は Web の `receivedAttachmentView` と同じ規則（平文の添付と同じ `attachmentType`）で確かめ、平文の添付ならサーバーが拒否する種類は取得も保存もしない（「安全のため、この種類のファイルは開けません」）。名前の双方向の制御文字は `_` に置き換える。復号した平文は文字列にせず、そのままファイルに書く（送信と同じ 50 MiB まで開ける）。プレビューと自動取得はしない。
 - 【決定】鍵バックアップへの送信（`POST /api/e2ee/key_backup/keys`）には、Web・TUI と同じくアップロードの証明（`X-Zoo-Backup-Proof`、#570）を付ける。証明は `CryptoStore.prepareBackupUpload` が、受け入れた今の版、その版の `upload_key`、暗号ストアのバックアップ鍵、`user_id` から作る（UniFFI の `BackupDecryptionKey::upload_proof`）。403 `E2EE_BACKUP_PROOF_INVALID` は 409 `E2EE_WRONG_BACKUP_VERSION` と同じく、その回の送信をやめてセッションを送信待ちに残す。`upload_key` のフィールドがあって鍵の形の文字列でなければ（`null`、数値、オブジェクトも）送らない。フィールドがない版（証明を足す前のサーバー）だけ、ヘッダーを付けずに送る。
 - 設定の「鍵のバックアップを復元」を押すと、今の版を検証し、取り込み済みの版でも最初のページから読み直す。同じ版に別の端末が後から送った鍵も取り込める。起動時の自動取り込みは、取り込み済みの版のページ取得を省く。
@@ -1203,6 +1203,7 @@ const prf = credential.getClientExtensionResults().prf?.results?.first;
 - `DELETE /api/messages/{id}`：暗号化チャンネルでは、論理削除と同時に `ciphertext` を消す（API ではなく、DB のトリガーで `deleted_at` が入った行の `ciphertext` を NULL にする。履歴の消去 `clear_history` も同じ）。すでに取得した端末のキャッシュは消せない。
 - `mentions` は平文で、サーバーはメンション通知と Web Push の宛先、およびスレッド返信での自動参加（個別メンションされた有効なメンバーが参加する）に使う（[機能ごとの扱い](#機能ごとの扱い)）。【決定】（#358）
   - 形は `{"user_ids": [<ユーザー ID>], "channel": false, "here": false}`。どの項目も省略でき、`mentions` 自体を省いたときはメンションなしとして扱う。
+  - [温かいメンション](notifications.md#温かいメンション)は送信側で `@@name` を読み取り、`user_ids` に含まれる ID のうち、Zoo 内だけに通知する宛先を `warm_user_ids` にも入れる。同じ人への通常のメンションがある場合は `warm_user_ids` から外す。上限は 200 件で、`user_ids` にない ID は 400 で拒否する。従来の投稿 API で [MessageMentions](../proto/zoo/mentions/v1/mentions.proto) のフィールド名を使い、本文やユーザー名を平文で送らない。
   - `user_ids` は UUID だけを受け付け（違えば 400）、200 件まで（暗号化チャンネルのメンバー数の上限と同じ。超えたら 400 `E2EE_LIMIT_EXCEEDED`、`limit` は `mentions`）。重複は 1 件の通知にまとめる。
   - 通知を作るのは、チャンネルのメンバーで、送信者自身でなく、Bot でも無効化済みでもないユーザーだけ（平文チャンネルの本文のメンションと同じ規則）。メンバーでない ID は黙って無視し、400 にしない（送信のあいだに退出した人がいても送信を止めないため）。`channel` と `here` は、平文チャンネルの `@channel` と `@here` と同じく、送信者以外のメンバー全員に通知する。
   - 平文チャンネルでは `mentions` を使わず、今までどおり本文から作る（送っても 400 にはせず、無視する）。
