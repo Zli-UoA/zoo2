@@ -66,7 +66,7 @@ fun ShareDestinationSheet(
     select: (String?) -> Unit,
 ) {
     val query = state.query
-    // 候補の計算中に短いシートを開くと、倍率 0 で一覧の先頭が画面の外に残ることがある。
+    // 復元や候補の計算中に短いシートを開くと、検索欄や一覧が画面の外に残ることがある。
     val preparing = sections == null
     val choices = sections.orEmpty()
     val searchable = choices.sumOf { it.channels.size } > 6

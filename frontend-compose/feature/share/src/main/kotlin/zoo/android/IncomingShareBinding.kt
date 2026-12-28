@@ -39,7 +39,8 @@ fun IncomingShareRoute(
             if (kept.isEmpty()) null else section.copy(channels = kept)
         }
     }
-    HandleIncomingShare(session, state, incoming, allowed,
+    val destinations = allowed.takeUnless { it.isEmpty() && (loading || prepared == null) }
+    HandleIncomingShare(session, state, incoming, destinations,
         env.locale, env.dark, list, pending, consume, receivedWithoutSession, finish, zap, unreadVisit,
         visible = env.visible)
 }

@@ -121,7 +121,8 @@ class ShareEntry(
             key(incoming) {
                 // ログインの復元中は Session がないので、表示言語の辞書を直接渡す。
                 CompositionLocalProvider(LocalAndroidTranslation provides { key, args -> context.appText(key, *args) }) {
-                    IncomingShareSheet(language, incoming, cachedDestinations, dark,
+                    val destinations = cachedDestinations.takeUnless { restoring && it.isEmpty() }
+                    IncomingShareSheet(language, incoming, destinations, dark,
                         busy = pendingDestination?.share === incoming,
                         error = null,
                         cancel = { finish(incoming) },
