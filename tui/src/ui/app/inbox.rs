@@ -14,28 +14,35 @@ impl App {
         .all(|id| self.store.is_synced(id))
     }
 
+    /// 一般ユーザーは退出した公開チャンネルの通知も開いて既読にできる。
+    pub(super) fn can_read_channel_notice(&self, id: &str) -> bool {
+        let Some(channel) = self.store.channel(id) else {
+            return false;
+        };
+        if channel.deleted_at.is_some() {
+            return false;
+        }
+        if channel.is_private || channel.is_dm {
+            return self.store.is_member(id, &self.me.id);
+        }
+        self.store
+            .user(&self.me.id)
+            .is_some_and(|user| !user.is_guest)
+            || self.store.is_member(id, &self.me.id)
+    }
+
     /// 描画のたびに通知を並べ直さない。新着が先頭に入っても選択中の通知を保つ。
     pub(super) fn refresh_inbox(&mut self) {
         if !self.inbox_ready() {
             self.unread_messages.clear();
             return;
         }
-        let guest = self
-            .store
-            .user(&self.me.id)
-            .is_none_or(|user| user.is_guest);
         let ids: Vec<_> = self
             .store
             .notifications()
             .into_iter()
             .filter(|row| row.user_id == self.me.id && !row.is_read && row.message_id.is_some())
-            .filter(|row| {
-                self.store.channel(&row.channel_id).is_some_and(|channel| {
-                    channel.deleted_at.is_none()
-                        && ((!channel.is_private && !channel.is_dm && !guest)
-                            || self.store.is_member(&channel.id, &self.me.id))
-                })
-            })
+            .filter(|row| self.can_read_channel_notice(&row.channel_id))
             .map(|row| row.id.clone())
             .collect();
         if let Mode::Inbox { index } = &mut self.mode {
