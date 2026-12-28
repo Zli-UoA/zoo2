@@ -3,9 +3,7 @@ package zoo.android
 import kotlinx.serialization.json.*
 import zoo.android.ui.ThemeTopic
 import zoo.android.ui.ThemeTopicFolderState
-import zoo.obj
-
-data class TopicRegistry(val topics: List<ThemeTopic>) : ReadProjection
+import zoo.*
 
 private object TopicCodec : ReadCodec<TopicRegistry> {
     override val version = 1
@@ -28,7 +26,8 @@ private object TopicCodec : ReadCodec<TopicRegistry> {
 
 object ThemeTopics : ReadResource<Unit, TopicRegistry>("theme-topics", TopicCodec) {
     override fun path(params: Unit) = "/api/workspace/theme-topics"
-    override fun legacyKey(account: ShareAccount) = "zoo-compose:theme-topics:v1:${account.server}:${account.userId}"
+    override fun legacyKey(server: String, userId: String) = "zoo-compose:theme-topics:v1:$server:$userId"
+    fun legacyKey(account: ShareAccount) = legacyKey(account.server, account.userId)
 }
 
 interface FolderState {

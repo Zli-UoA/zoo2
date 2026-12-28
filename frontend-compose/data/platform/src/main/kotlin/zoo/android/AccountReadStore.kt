@@ -10,9 +10,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.Json
 import kotlin.coroutines.ContinuationInterceptor
-import zoo.DisplayRead
-import zoo.RequestApi
-import zoo.SharedReadRequests
+import zoo.*
 
 /** 一つのインスタンスが一つのログイン世代。失効後は同じアカウントでも再利用しない。 */
 class AccountReadStore private constructor(
@@ -68,6 +66,12 @@ class AccountReadStore private constructor(
         entries.clear()
     }
 
+    override fun belongsTo(config: zoo.Config) =
+        config.apiBaseUrl == account.server && config.userId == account.userId
+
+    override suspend fun <P, D : ReadProjection> restored(resource: ReadResource<P, D>, params: P) =
+        withContext(io) { entry(resource, params) }
+
     /** 初回だけ IO 上で復元してから画面へ渡す。以降は同じ State を同期的に読む。 */
     @Synchronized override fun <P, D : ReadProjection> entry(resource: ReadResource<P, D>, params: P): Entry<P, D> {
         check(lifetime.isActive)
@@ -97,7 +101,11 @@ class AccountReadStore private constructor(
 
         internal fun reset() { state.value = null }
 
-        private val legacyKey get() = resource.legacyKey(account)
+        override suspend fun invalidate() {
+            publishIfCurrent(null, false, null) {}
+        }
+
+        private val legacyKey get() = resource.legacyKey(account.server, account.userId)
 
         private val slot get() = "read:$key"
 

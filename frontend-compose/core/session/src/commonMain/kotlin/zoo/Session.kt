@@ -127,19 +127,30 @@ class Session(
     val homeTimelines = HomeTimelineCache()
     val homeTimelineDiskCache = HomeTimelineDiskCache(repo.platform)
     private data class DisplayKey(val path: String, val connection: Int, val revision: Long)
-    private val displayReads = SharedReadRequests<DisplayKey, JsonElement>(scope)
+    internal class DisplayResponse(val body: JsonElement, val reusable: Boolean)
+    private val displayReads = SharedReadRequests<DisplayKey, DisplayResponse>(scope)
 
     /** 同じログイン、接続、取得条件の GET だけを共有する。応答の保持と失効は各表示データの所有者が行う。 */
-    suspend fun readDisplay(path: String, revision: Long = 0): JsonElement {
+    suspend fun readDisplay(path: String, revision: Long = 0): JsonElement = displayResponse(path, revision).body
+
+    internal suspend fun displayResponse(path: String, revision: Long): DisplayResponse {
         require(path.startsWith("/api/"))
         val key = DisplayKey(path, networkRevision, revision)
-        try {
-            return displayReads.read(key) { api.request(path) }
-        } finally {
+        val response = try {
+            displayReads.read(key) {
+                var reusable = true
+                val body = api.request(path, onNoStore = { reusable = false })
+                DisplayResponse(body, reusable)
+            }
+        } catch (failure: Exception) {
             currentCoroutineContext().ensureActive()
-            // 古い接続の成功も拒否も次の接続で採用しない。再取得の可否は画面側で決める。
-            check(key.connection == networkRevision) { "Display connection changed" }
+            if (failure is CancellationException || key.connection == networkRevision) throw failure
+            // 以前の接続で返った拒否で、新しい接続の控えを消さない。
+            throw IllegalStateException("Display connection changed")
         }
+        currentCoroutineContext().ensureActive()
+        check(key.connection == networkRevision) { "Display connection changed" }
+        return response
     }
 
     /** Share a GET within the same account and display revision. The caller publishes its typed window. */
@@ -152,20 +163,31 @@ class Session(
     private val publicProfileWrite = Mutex()
     private var publicProfileRevision = 0L
 
-    /** 編集画面を開き直したとき、保存前に始めた GET の内容を新しい初期値にしない。 */
-    suspend fun readPublicProfile(): Row {
+    /** 保存前に始めた GET は新しい訪問にも古い訪問にも採用しない。 */
+    suspend fun readPublicProfile(
+        refresh: Boolean, restore: Boolean,
+        denied: () -> Unit, publish: (EditableProfile, DisplayOrigin) -> Unit,
+    ) {
+        var canRestore = restore && !publicProfileWrite.isLocked
         while (true) {
             val revision = publicProfileWrite.withLock { publicProfileRevision }
-            val profile = readDisplay("/api/activitypub/profile", revision).jsonObject
-            if (publicProfileWrite.withLock { revision == publicProfileRevision }) return profile
+            readProjection(EditableProfileResource, revision, refresh, canRestore,
+                current = { revision == publicProfileRevision }, denied = denied, publish = publish)
+            if (publicProfileWrite.withLock { revision == publicProfileRevision }) return
+            canRestore = false
         }
     }
 
-    suspend fun savePublicProfile(name: String, summary: String): Row = publicProfileWrite.withLock {
-        val saved = api.request("/api/activitypub/profile", "PUT",
-            obj("display_name" to name, "summary" to summary)).jsonObject
-        publicProfileRevision++
-        saved
+    suspend fun savePublicProfile(name: String, summary: String): EditableProfile {
+        var reusable = true
+        val (revision, profile) = publicProfileWrite.withLock {
+            publicProfileRevision++
+            val saved = api.request(EditableProfileResource.path(Unit), "PUT",
+                obj("display_name" to name, "summary" to summary), onNoStore = { reusable = false })
+            publicProfileRevision to prepareDisplay { EditableProfileResource.codec.decode(saved) }
+        }
+        storeProjection(EditableProfileResource, profile.takeIf { reusable }) { revision == publicProfileRevision }
+        return profile
     }
 
     private val pinRevision = MutableStateFlow(0L)
@@ -867,6 +889,7 @@ class Session(
             networkRevision++
             repo.refresh(reconnect = true, activeChannelId = platform.activeChannelId(next))
             if (federatedNotices.isInitialized()) activityPubNotifications.reconnect()
+            if (preferenceState.isInitialized()) searchPreferences.reconnect()
         }
     }
 

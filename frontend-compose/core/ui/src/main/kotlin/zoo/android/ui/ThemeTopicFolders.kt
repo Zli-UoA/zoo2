@@ -5,7 +5,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 
-data class ThemeTopic(val prefix: String, val name: String)
+typealias ThemeTopic = zoo.ThemeTopicDefinition
 
 /** フォルダの開閉を保存する `SharedPreferences`（`preferences`）のキー。 */
 fun themeTopicFolderPreferenceKey(apiBaseUrl: String, userId: String) = "$apiBaseUrl:$userId:theme-topic-folders:v1"

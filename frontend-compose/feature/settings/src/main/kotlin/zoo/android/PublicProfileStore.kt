@@ -5,15 +5,16 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import zoo.DisplayOrigin
 import zoo.codePointCount
 import zoo.mvi.StateMachine
 import zoo.mvi.Store
 import zoo.mvi.Transition
 
-internal data class PublicProfile(val name: String, val summary: String, val hint: String?)
+internal typealias PublicProfile = zoo.EditableProfile
 
 internal interface PublicProfileAccess {
-    suspend fun read(): PublicProfile
+    suspend fun read(online: Boolean, restore: Boolean, denied: () -> Unit, publish: (PublicProfile, DisplayOrigin) -> Unit)
     suspend fun save(name: String, summary: String): PublicProfile
 }
 
@@ -21,6 +22,7 @@ internal data class ProfileEditor(
     val name: String = "",
     val summary: String = "",
     val profile: PublicProfile? = null,
+    val verified: Boolean = false,
     val failed: Boolean = false,
     val saving: Boolean = false,
     val saved: Boolean = false,
@@ -30,7 +32,7 @@ internal data class ProfileEditor(
 ) {
     val canSave: Boolean get() {
         val trimmed = name.trim()
-        return profile != null && !saving && trimmed.codePointCount() <= 100 && trimmed.none { it.isISOControl() } &&
+        return verified && profile != null && !saving && trimmed.codePointCount() <= 100 && trimmed.none { it.isISOControl() } &&
             summary.codePointCount() <= 1000 && '\u0000' !in summary
     }
 }
@@ -51,7 +53,8 @@ internal class PublicProfileStore(
     private sealed interface Event {
         data class Edit(val change: ProfileEdit) : Event
         data class Reading(val attempt: Int) : Event
-        data class Loaded(val attempt: Int, val profile: PublicProfile?) : Event
+        data class Loaded(val attempt: Int, val profile: PublicProfile, val origin: DisplayOrigin) : Event
+        data class Failed(val attempt: Int, val denied: Boolean) : Event
         data class Written(val sent: Write, val profile: PublicProfile?) : Event
     }
 
@@ -70,12 +73,22 @@ internal class PublicProfileStore(
     override fun dispatch(intent: ProfileEdit) = machine.dispatch(Event.Edit(intent))
     override fun close() = machine.close()
 
-    suspend fun read(attempt: Int) {
-        if (state.value.attempt != attempt || state.value.profile != null) return
+    suspend fun read(attempt: Int, online: Boolean = true) {
+        val before = state.value
+        if (before.attempt != attempt || before.saving) return
         machine.dispatch(Event.Reading(attempt))
-        val result = profileResult { access.read() }
-        currentCoroutineContext().ensureActive()
-        machine.dispatch(Event.Loaded(attempt, result))
+        try {
+            access.read(online, restore = before.profile == null, denied = {
+                machine.dispatch(Event.Failed(attempt, denied = true))
+            }) { profile, origin ->
+                machine.dispatch(Event.Loaded(attempt, profile, origin))
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            currentCoroutineContext().ensureActive()
+            machine.dispatch(Event.Failed(attempt, denied = false))
+        }
     }
 
     private suspend fun profileResult(request: suspend () -> PublicProfile) = try {
@@ -97,12 +110,16 @@ internal class PublicProfileStore(
                     return Transition(model.copy(saving = true, failed = false), Write(model.name, model.summary))
                 } else model
             }
-            is Event.Reading -> if (event.attempt == model.attempt) model.copy(failed = false) else model
+            is Event.Reading -> if (event.attempt == model.attempt) model.copy(failed = false, verified = false) else model
+            is Event.Failed -> when {
+                event.attempt != model.attempt -> model
+                event.denied -> ProfileEditor(attempt = event.attempt, failed = true)
+                else -> model.copy(failed = model.profile == null)
+            }
             is Event.Loaded -> when {
-                event.attempt != model.attempt || model.profile != null -> model
-                event.profile == null -> model.copy(failed = true)
+                event.attempt != model.attempt || model.saving -> model
                 else -> model.copy(
-                    profile = event.profile, failed = false,
+                    profile = event.profile, verified = event.origin == DisplayOrigin.Current, failed = false,
                     name = if (model.nameEdited) model.name else event.profile.name,
                     summary = if (model.summaryEdited) model.summary else event.profile.summary,
                 )
@@ -112,7 +129,7 @@ internal class PublicProfileStore(
                 val sameName = model.name == event.sent.name
                 val sameSummary = model.summary == event.sent.summary
                 model.copy(
-                    profile = event.profile, saving = false, saved = sameName && sameSummary,
+                    profile = event.profile, verified = true, saving = false, saved = sameName && sameSummary,
                     name = if (sameName) event.profile.name else model.name,
                     summary = if (sameSummary) event.profile.summary else model.summary,
                 )

@@ -533,6 +533,8 @@ class AndroidPlatform(
 
     override suspend fun writeEncryptionHistory(key: String, value: String) = withContext(Dispatchers.IO) { encryptionHistory.mergeEncryptionHistory(key, json.parseToJsonElement(value).jsonArray) }
 
+    override val displayReads: DisplayReads get() = folders.store
+
     override suspend fun readCache(key: String): String? =
         withContext(Dispatchers.IO) { cache.read(key) }
 
