@@ -25,8 +25,11 @@ import org.robolectric.annotation.Config
 import zoo.Repository
 import zoo.Session
 import zoo.android.phone.AndroidPhoneHost
+import zoo.android.ui.AndroidScreen
 import zoo.android.ui.AndroidUiAction
+import zoo.android.ui.InputState
 import zoo.android.ui.NavigationTabs
+import zoo.android.ui.TimelineItem
 import zoo.android.ui.TopPage
 
 @RunWith(RobolectricTestRunner::class)
@@ -146,7 +149,7 @@ class MainActivityAppLinkTest {
         val restoring = restoringWithCache()
         entries.dispatch(ActivityEntryIntent.Receive(request))
         assertEquals(OpeningPage.Post, entries.state.value.opening(restoring))
-        entries.dispatch(ActivityEntryIntent.CacheMiss(request))
+        entries.dispatch(ActivityEntryIntent.CacheRead(request, null))
         assertEquals(OpeningPage.Post, entries.state.value.opening(restoring))
         assertNull(entries.state.value.opening(restoring.copy(phase = StartupPhase.Waiting)))
         entries.dispatch(ActivityEntryIntent.ShowingCache(request, navigation))
@@ -159,6 +162,75 @@ class MainActivityAppLinkTest {
         assertNull(entries.takeContentLink(server))
         assertFalse(ViewIntentHistory().receive(request.intent, android.os.Bundle().also(history::save)))
         entries.close()
+    }
+
+    @Test fun onlyTheCurrentAccountsPostOrBoundPushCanReadAStartupBody() {
+        val context = RuntimeEnvironment.getApplication()
+        val account = ShareAccount(server, "me")
+        val channel = "11111111-1111-4111-8111-111111111111"
+        val message = "22222222-2222-4222-8222-222222222222"
+        val config = zoo.Config(server, "/api/shapes", account.userId, false)
+        val cache = DisplayCache(context, account)
+        cache.write(zoo.shapeCacheKey(config, "channels"), """[{"id":"$channel","channel_name":"部屋","is_dm":false,"encrypted":false}]""")
+        cache.write(zoo.shapeCacheKey(config, "channel_users"), """[{"channel_id":"$channel","user_id":"me"}]""")
+        val attempt = RestoreProgress(PushBinding.Identity(server, account.userId, "current"))
+        val snapshot = StartupSnapshot(attempt, StartupChannels(context, account), null)
+        fun target(intent: Intent) = LaunchRequest(intent, StartupPhase.Restoring).cacheTarget(snapshot, "visit", TopPage.Settings)
+        val post = assertNotNull(target(view("$server/home/posts/42")))
+        assertEquals("42", post.post)
+        assertEquals(TopPage.Settings, post.page)
+        assertNull(target(view("https://other.example/home/posts/42")))
+        val push = Intent(AndroidPushRegistration.OPEN_ACTION).putExtra("path", "/channels/$channel?message=$message")
+        assertNull(target(push))
+        assertNull(target(Intent(push).putExtra("binding", "previous")))
+        push.putExtra("binding", "current")
+        val destination = assertNotNull(target(push))
+        assertEquals(channel, destination.channel)
+        assertEquals(message, destination.focus)
+        attempt.identity = PushBinding.Identity(server, "other", "current")
+        assertNull(target(push))
+        attempt.identity = PushBinding.Identity(server, account.userId, "current")
+        assertNull(target(Intent(push).putExtra("path", "/channels/$message?message=$message")))
+        assertNull(target(Intent("zoo.notification.OPEN").putExtra("path", push.getStringExtra("path"))))
+    }
+
+    @Test fun cachedDestinationSurvivesOfflineButCannotCoverANewerRequest() = runTest {
+        val entries = ActivityEntryStore(backgroundScope, ViewIntentHistory())
+        val waiting = restoringWithCache().copy(phase = StartupPhase.Waiting)
+        val snapshot = assertNotNull(waiting.cache)
+        val first = LaunchRequest(view("$server/home/posts/42"), waiting)
+        entries.receive(first, null, null)
+        val destination = assertNotNull(first.cacheTarget(snapshot, "visit", TopPage.Home))
+        val post = AndroidScreen.Post(TimelineItem("42", "me", "本文", ""), emptyList(), InputState())
+        val saved = ActivityEntryIntent.CacheRead(first, StartupFrame(snapshot.account, destination, post))
+        entries.dispatch(saved)
+        assertEquals(OpeningPage.Post, entries.state.value.opening(waiting))
+        assertEquals(post, entries.state.value.preview?.post("visit", "42"))
+        assertNull(entries.state.value.preview?.post("next", "42"))
+        val next = LaunchRequest(view("$server/home/posts/43"), waiting)
+        entries.receive(next, null, null)
+        entries.dispatch(saved)
+        assertNull(entries.state.value.preview)
+        entries.dispatch(ActivityEntryIntent.CacheRead(next, null))
+        assertNull(entries.state.value.opening(waiting))
+        assertEquals(ContentAppLink.Post("43", "$server/home/posts/43"), entries.takeContentLink(server))
+        entries.close()
+    }
+
+    @Test fun editingSavedSearchCancelsThePendingNotification() = runTest {
+        val navigation = NavigationHistory("/search")
+        val target = StartupInputTarget(navigation.visitId, navigation.revision, TopPage.Search, null, null)
+        val entries = ActivityEntryStore(backgroundScope, ViewIntentHistory())
+        val inputs = StartupInputStore(backgroundScope, ShareAccount(server, "me"), cachedInput)
+        val notification = LaunchRequest(Intent("zoo.notification.OPEN"), StartupPhase.Waiting)
+        entries.receive(notification, navigation.startupLocation, inputs)
+        inputs.dispatch(StartupInputIntent.Display(target))
+        entries.dispatchFromCache(entries.state.value, inputs, navigation,
+            StartupInputIntent.Action(target, AndroidUiAction.SearchMessages("福島")))
+        assertNull(entries.state.value.request)
+        assertEquals("福島", inputs.state.value.search)
+        entries.close()
+        inputs.close()
     }
 
     @Test fun aResolvedNotificationIsNotReplayedOnRotationButAnIdenticalNewTapIsAccepted() = runTest {
@@ -214,6 +286,21 @@ class MainActivityAppLinkTest {
         assertEquals(ContentAppLink.Post("43", "$server/home/posts/43"), entry.contentLink(account) { opened += it.toString() })
         assertEquals(ContentAppLink.Browser(url), entry.contentLink(ShareAccount(server, "other")) { opened += it.toString() })
         assertEquals(listOf(url), opened)
+        entries.close()
+    }
+
+    @Test fun backWhileResolvingAnotherDestinationRestoresTheSelectedPost() = runTest {
+        val entries = ActivityEntryStore(backgroundScope, ViewIntentHistory())
+        val restoring = restoringWithCache()
+        val account = assertNotNull(restoring.cache).account
+        entries.dispatch(ActivityEntryIntent.Post(null, account, "43"))
+        val request = LaunchRequest(view("$server/home/posts/44"), restoring)
+        entries.receive(request, null, null)
+        entries.dispatch(ActivityEntryIntent.Cancel(request))
+        assertNull(entries.state.value.opening(restoring))
+        assertEquals(ContentAppLink.Post("43", "$server/home/posts/43"), entries.state.value.contentLink(account) {})
+        entries.dispatch(ActivityEntryIntent.Cancel(null))
+        assertNull(entries.state.value.contentLink(account) {})
         entries.close()
     }
 
@@ -344,15 +431,20 @@ class MainActivityAppLinkTest {
         val tap = StartupInputIntent.Action(home, AndroidUiAction.Navigate(TopPage.Search))
         inputs.dispatch(StartupInputIntent.Display(home))
         entries.receive(link, navigation.startupLocation, inputs)
-        inputs.dispatch(tap)
+        entries.dispatchFromCache(entries.state.value, inputs, navigation, tap)
         entries.dispatch(ActivityEntryIntent.ShowingCache(link, navigation))
         assertEquals(link, entries.state.value.request)
         assertEquals("/home", navigation.current.path)
 
         inputs.dispatch(StartupInputIntent.Display(home))
-        inputs.dispatch(tap)
+        entries.dispatchFromCache(entries.state.value, inputs, navigation, tap)
         entries.dispatch(ActivityEntryIntent.ShowingCache(link, navigation))
         assertEquals(TopPage.Search, topPage(navigation.current.path))
+        assertNull(entries.takeContentLink(server))
+        val search = StartupInputTarget(navigation.visitId, navigation.revision, TopPage.Search, null, null)
+        entries.receive(link, navigation.startupLocation, inputs)
+        inputs.dispatch(StartupInputIntent.Display(search))
+        entries.dispatchFromCache(entries.state.value, inputs, navigation, StartupInputIntent.Action(search, tap.action))
         assertNull(entries.takeContentLink(server))
         inputs.close()
         entries.close()

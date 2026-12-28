@@ -38,6 +38,12 @@ internal class StartupInbox(val notifications: CachedNotifications, val index: S
 internal class StartupTimeline(val source: StartupHomeSource, val entries: List<TimelineItem>)
 internal class StartupDetail(val screen: AndroidScreen?)
 
+/** 引き継ぐのは、このウィンドウで実際に開いた同じアカウント・同じ訪問の本文だけ。 */
+internal class StartupFrame(val account: ShareAccount, val destination: StartupDestination, val screen: AndroidScreen) {
+    fun post(visit: String, id: String?): AndroidScreen.Post? =
+        (screen as? AndroidScreen.Post)?.takeIf { destination.visit == visit && it.root.id == id }
+}
+
 internal data class StartupPageState(
     val destination: StartupDestination,
     val visible: Boolean,
@@ -48,7 +54,7 @@ internal data class StartupPageState(
 ) {
     /** Never carry a different visit's body through the first composition of a destination. */
     fun forDisplay(next: StartupDestination, shown: Boolean, source: StartupHomeSource?): StartupPageState {
-        val keepDetail = next == destination && (next.post == null || home === source) &&
+        val keepDetail = next == destination && (next.post == null || home === source || home == null && detail?.screen != null) &&
             (next.channel == null || visible && shown)
         return copy(destination = next, visible = shown, home = source,
             timeline = timeline?.takeIf { it.source === source }, detail = detail.takeIf { keepDetail })

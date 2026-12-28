@@ -125,6 +125,7 @@ internal fun ConnectedScreens(
     cachedLinkPreviews: Map<String, PreviewData?> = emptyMap(),
     startupActions: SnapshotStateList<StartupAction>? = null,
     startupEntry: ActivityEntryState? = null,
+    startupFrame: StartupFrame? = null,
     startupChannelDrafts: Map<String, InputState> = emptyMap(),
     startupRecoveredSends: Map<String, RecoveredSend?> = emptyMap(),
     startupBubbleDraft: String = "",
@@ -177,6 +178,12 @@ internal fun ConnectedScreens(
         state to initial
     }
     val homeTimeline = state.home.timeline
+    var firstFrame by remember(state) {
+        mutableStateOf(startupFrame?.takeIf {
+            it.account == ShareAccount(session.config.apiBaseUrl, session.config.userId) &&
+                it.destination.visit == navigation.visitId
+        })
+    }
     val homeAccountKey = accountCacheDirectory(activityContext, session.config.apiBaseUrl, session.config.userId).name
     val homeListScroll = remember(homeScroll, homeAccountKey, homeTimeline) {
         homeScroll.open(homeAccountKey, homeTimeline)
@@ -197,7 +204,8 @@ internal fun ConnectedScreens(
     val initialLink = remember(state) { contentLink }
     if (contentLink != null && contentLink === initialLink) {
         contentLink.opening()?.let {
-            OpeningContent(it, platform.env.dark, platform.env.locale, navigation, consumeContentLink)
+            OpeningContent(it, platform.env.dark, platform.env.locale, navigation, consumeContentLink,
+                cached = firstFrame?.post(navigation.visitId, (contentLink as? ContentAppLink.Post)?.id))
             return
         }
     }
@@ -902,7 +910,27 @@ internal fun ConnectedScreens(
     }
     // 復元を待つのは履歴とその位置だけ。既読・入力中の通知や共有受け取りの開始条件は
     // 元の screen に残し、通常の入口で確定済みのヘッダーと下書きを先に配置する。
-    val visibleScreen = if (screen is AndroidScreen.OpeningConversation && channel != null &&
+    val retained = firstFrame?.let { frame ->
+        val target = frame.destination
+        val saved = frame.screen
+        when {
+            target.visit != navigation.visitId -> null
+            screen is AndroidScreen.PostLoading && state.home.accessRevision == 0 ->
+                frame.post(navigation.visitId, screen.id)?.copy(loadFailed = screen.failed, online = screen.online)
+            screen !is AndroidScreen.OpeningConversation || !awaitingViewport || channelDenied || viewingUnreadWindow ||
+                target.channel != channelId || target.focus != focusMessage ||
+                policy?.canParticipate(displayedMember) != true || deletedRoot -> null
+            saved is AndroidScreen.Conversation && currentThread == null ->
+                saved.copy(input = conversationInput(), entries = state.withOutgoing(saved.id, saved.entries),
+                    visitId = navigation.visitId, onViewport = null, allowUnreadReposition = false)
+            saved is AndroidScreen.Thread && (currentThread == saved.root.id ||
+                currentThread == null && target.thread == null && focusMessage != null) ->
+                saved.copy(input = threadInput(), visitId = historyEntry.id, onViewport = null)
+            else -> null
+        }
+    }
+    if (firstFrame != null && retained == null) SideEffect { firstFrame = null }
+    val visibleScreen = retained ?: if (screen is AndroidScreen.OpeningConversation && channel != null &&
         !channelDenied && awaitingViewport && focusSlot == null && !viewingUnreadWindow) {
         when {
             currentThread == null -> AndroidScreen.Conversation(

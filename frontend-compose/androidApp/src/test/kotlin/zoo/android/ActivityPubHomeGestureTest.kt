@@ -96,6 +96,67 @@ class ActivityPubHomeGestureTest {
     }
 
     @Test
+    fun selectingAPostOnSavedHomeKeepsItsBodyAcrossTheFirstConnectedFrames() = runTest {
+        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        val activity = controller.get()
+        val http = HttpClient(MockEngine { awaitCancellation() })
+        val config = zoo.Config("https://saved-selection.test", "/api/shapes", "me", false)
+        val platform = testAndroidPlatform(activity, http, config)
+        val session = Session(Repository(config, platform, http, backgroundScope, synchronize = false), backgroundScope, platform.env)
+        val phone = AndroidPhoneHost(activity, session, http) {}
+        val registry = ThemeTopicRegistry(backgroundScope, session.api, platform.folders, MutableStateFlow(0L))
+        val navigation = NavigationHistory("/home")
+        val startup = StartupChannels(activity, ShareAccount(config.apiBaseUrl, config.userId))
+        val row = obj("id" to "p", "content" to "朝の散歩", "user_id" to "me", "visibility" to "public")
+        val saved = SavedHomeDisplay("home", SavedHome("home", listOf(row)), emptyMap())
+        val scroll = HomeScrollState()
+        val share = ShareDestinationListState()
+        var frame: StartupFrame? = null
+        var post by mutableStateOf<String?>(null)
+        var link by mutableStateOf<ContentAppLink.Post?>(null)
+        var connected by mutableStateOf(false)
+        try {
+            activity.setContent {
+                if (connected) {
+                    ConnectedScreens(session, platform, phone.controller, registry, {}, {},
+                        contentLink = link, consumeContentLink = { link = null }, startupFrame = frame,
+                        savedHomeDisplay = saved, homeScroll = scroll, shareList = share, navigation = navigation)
+                } else {
+                    SignInRoute(false, "ja", true, saved, TopPage.Home, {}, null, {}, InputState(), emptyList(),
+                        "", GlobalSearchType.entries.first(), emptyMap(), {}, "", scroll, startup, null, {}, "", { _, _ -> },
+                        startupPostId = post, openStartupPost = { post = it }, visit = navigation.visitId, onFrame = { frame = it })
+                }
+            }
+            val body = ui.onNodeWithText("朝の散歩")
+            ui.waitUntil(5_000) { ui.onAllNodesWithText("朝の散歩").fetchSemanticsNodes().isNotEmpty() }
+            body.performClick()
+            ui.waitUntil(5_000) { frame?.destination?.post == "p" }
+            ui.onNodeWithTag("home-timeline").assertDoesNotExist()
+            body.assertIsDisplayed()
+            ui.mainClock.autoAdvance = false
+            ui.runOnIdle {
+                link = ContentAppLink.Post(checkNotNull(post), "${config.apiBaseUrl}/home/posts/p")
+                connected = true
+                androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+            }
+            repeat(3) {
+                ui.mainClock.advanceTimeByFrame()
+                body.assertIsDisplayed()
+                ui.onNodeWithTag("home-timeline").assertDoesNotExist()
+            }
+            ui.mainClock.autoAdvance = true
+            ui.onNodeWithContentDescription("戻る").performClick()
+            ui.onNodeWithTag("home-timeline").assertIsDisplayed()
+        } finally {
+            ui.mainClock.autoAdvance = true
+            controller.pause().stop().destroy()
+            phone.close()
+            session.close()
+            http.close()
+        }
+    }
+
+    @Test
     fun acceptedNotificationOpensBeforeSavedHomeCanReplayTheComposer() = runTest {
         val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
         val activity = controller.get()

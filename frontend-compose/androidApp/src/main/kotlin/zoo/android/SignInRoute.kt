@@ -65,6 +65,7 @@ internal fun SignInRoute(
     startupPostId: String? = null,
     openStartupPost: (String?) -> Unit = {},
     visit: String = "",
+    onFrame: (StartupFrame?) -> Unit = {},
 ) {
     val startupAccount = startupChannels?.folders?.account
     val cachedChannelPageState = key(startupAccount) { rememberSaveableStateHolder() }
@@ -121,7 +122,8 @@ internal fun SignInRoute(
         if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
             when {
                 startupPostId != null && action == AndroidUiAction.Back -> openStartupPost(null)
-                action is AndroidUiAction.OpenPost && selectedPage == TopPage.Notifications && startupPostId == null ->
+                action is AndroidUiAction.OpenPost && startupChannels != null && startupPostId == null &&
+                    (selectedPage == TopPage.Notifications || selectedPage == TopPage.Home) ->
                     openStartupPost(action.id)
                 action is AndroidUiAction.Navigate -> {
                     if (startupPostId != null) openStartupPost(null)
@@ -137,9 +139,7 @@ internal fun SignInRoute(
         }
     }
     val pages = remember(startupChannels, language) {
-        val reader = startupChannels?.let { channels ->
-            StartupCacheReader(channels, language) { name, args -> translator.t(name, *args.toList().toTypedArray()) }
-        }
+        val reader = startupChannels?.reader(language, translator)
         StartupPageStore(owner, StartupPageState(destination, visible, home), reader) { perform(it) }
     }
     DisposableEffect(pages) { onDispose { pages.close() } }
@@ -153,6 +153,11 @@ internal fun SignInRoute(
     }
     val displayed by key(pages) { pages.state.collectAsState() }
     val page = displayed.forDisplay(destination, visible, home)
+    val frame = remember(startupAccount, destination, page.detail, showCache) {
+        if (showCache && startupAccount != null) page.detail?.screen?.let { StartupFrame(startupAccount, destination, it) }
+        else null
+    }
+    SideEffect { onFrame(frame) }
     val cachedNotifications = page.inbox?.notifications ?: CachedNotifications()
     val index = page.inbox?.index ?: startupChannels?.initialIndex?.takeIf { startupChannels.initialLanguage == language }
     val send: (AndroidUiAction) -> Unit = remember(pages, destination) {

@@ -443,10 +443,6 @@ class MainActivity : ConversationHostActivity() {
                 inputStore.close()
             }
         }
-        val accepting = current == null && navigation.visible && sessionState.visible
-        SideEffect {
-            inputStore.dispatch(StartupInputIntent.Display(inputTarget.takeIf { accepting }))
-        }
         val inputs by key(inputStore) { inputStore.state.collectAsState() }
         val incoming = shared
         val channelListAccount = current?.session?.config?.let { ShareAccount(it.apiBaseUrl, it.userId) } ?: startupAccount
@@ -489,8 +485,18 @@ class MainActivity : ConversationHostActivity() {
             controller.isAppearanceLightNavigationBars = !windowDark
         }
         val zap = remember(current) { ZapPresentation() }
-        val entry = entries.bind(sessions, sessionStore, navigation, zap, ::openExternalBrowser)
+        val startupReader = remember(startupChannels, language) {
+            startupChannels?.reader(language, AppTranslator(this@MainActivity))
+        }
+        var startupFrame by remember(startupChannels, language) { mutableStateOf<StartupFrame?>(null) }
+        val entry = entries.bind(sessions, sessionStore, navigation, zap, ::openExternalBrowser, startupReader) {
+            startupFrame = it
+        }
         val opening = entry.opening(sessionState)
+        val accepting = current == null && opening == null && navigation.visible && sessionState.visible
+        SideEffect {
+            inputStore.dispatch(StartupInputIntent.Display(inputTarget.takeIf { accepting }))
+        }
         val content = entry.content?.takeIf { it.session === current }
         LaunchedEffect(current, sessionState.visible) {
             if (current != null && sessionState.visible && current === sessions.active.value &&
@@ -527,8 +533,11 @@ class MainActivity : ConversationHostActivity() {
             LocalEmbedPolicy provides rememberEmbedPolicy(current?.session?.previews?.embedPolicy, startupAccount?.server),
         ) {
         if (opening != null) {
+            val preview = entry.preview?.takeIf { it.account == startupAccount && it.destination.visit == navigation.visitId }
+            val selectedPost = entry.post?.takeIf { it.first == startupAccount && entry.request?.opening == null }
             OpeningContent(opening, windowDark, language, navigation,
-                cancel = { entries.dispatch(ActivityEntryIntent.Resolve(entry.request)) })
+                cancel = { entries.dispatch(ActivityEntryIntent.Cancel(entry.request)) },
+                cached = preview?.screen ?: startupFrame?.post(navigation.visitId, selectedPost?.second))
         } else if (current == null) {
             if (showOfflinePicker && cachedAccount != null && cachedDestinations.isNotEmpty()) {
                 val selected = pendingDestination?.takeIf { it.share === incoming }
@@ -583,7 +592,8 @@ class MainActivity : ConversationHostActivity() {
             SignInRoute(
                 dark, language, restoring, savedHomeDisplay,
                 selectedPage = startupPage,
-                selectPage = { inputStore.dispatch(StartupInputIntent.Action(inputTarget, AndroidUiAction.Navigate(it))) },
+                selectPage = { entries.dispatchFromCache(entry, inputStore, navigation,
+                    StartupInputIntent.Action(inputTarget, AndroidUiAction.Navigate(it))) },
                 channelId = startupChannelId,
                 dispatch = { action ->
                     entries.dispatchFromCache(entry, inputStore, navigation, StartupInputIntent.Action(inputTarget, action))
@@ -603,11 +613,14 @@ class MainActivity : ConversationHostActivity() {
                 homeScroll = homeScroll,
                 startupChannels = startupChannels,
                 visit = navigation.visitId,
+                onFrame = { startupFrame = it },
                 startupPostId = entry.post?.takeIf { it.first == startupAccount }?.second,
                 openStartupPost = { id ->
                     val latest = sessionStore.state.value
                     if (startupAccount != null && latest.running == null && latest.visible &&
-                        latest.cache?.channels === startupChannels && navigation.visitId == inputTarget.visit) {
+                        latest.cache != null && latest.cache.channels === startupChannels && sessions.acceptsStartupCache(latest.cache.attempt) &&
+                        navigation.visitId == inputTarget.visit && entries.state.value.revision == entry.revision) {
+                        if (id != null) inputStore.dispatch(StartupInputIntent.NewDestination(checkingNotification = false))
                         entries.dispatch(ActivityEntryIntent.Post(entry.request, startupAccount, id))
                     }
                 },
@@ -660,12 +673,16 @@ class MainActivity : ConversationHostActivity() {
                 cachedLinkPreviews = cachedLinkPreviews,
                 startupActions = startupActions,
                 startupEntry = entry,
+                startupFrame = startupFrame,
                 startupChannelDrafts = handoff?.drafts.orEmpty(),
                 startupRecoveredSends = handoff?.recovered.orEmpty(),
                 startupBubbleDraft = handoff?.bubble?.text.orEmpty(),
                 shareStartupBubbleDraft = startupPage == TopPage.Bubble && handoff?.bubbleEdit == navigation.revision,
                 startupSearchInput = handoff?.search?.takeIf { startupPage == TopPage.Search && it.isNotEmpty() },
-                consumeStartupInputs = { inputStore.dispatch(StartupInputIntent.Consumed) },
+                consumeStartupInputs = {
+                    startupFrame = null
+                    inputStore.dispatch(StartupInputIntent.Consumed)
+                },
                 homeScroll = homeScroll,
                 incoming = incoming,
                 shareList = shareList,

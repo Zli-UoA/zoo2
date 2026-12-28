@@ -7,8 +7,19 @@ import zoo.android.ui.AndroidScreen
 import zoo.android.ui.InputState
 import zoo.android.ui.TimelineItem
 import zoo.android.ui.translatedTimelineMediaName
+import zoo.endpoint
 import zoo.nested
 import zoo.text
+
+internal fun StartupChannels.canOpenNotification(path: String): Boolean {
+    if (!path.startsWith("/channels/")) return false
+    val server = folders.account.server
+    val target = (parseContentAppLink(endpoint(server, path), server) as? ContentAppLink.Channel)?.target ?: return false
+    return target.channelId in initialIndex.channels
+}
+
+internal fun StartupChannels.reader(language: String, translator: AppTranslator) =
+    StartupCacheReader(this, language) { name, args -> translator.t(name, *args.toList().toTypedArray()) }
 
 internal class StartupCacheReader(
     private val startup: StartupChannels,

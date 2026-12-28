@@ -106,13 +106,14 @@ internal class StartupInputStore(
         state.value.takeIf { connected == account && !it.consumed }
 
     override fun dispatch(intent: StartupInputIntent) {
-        if (intent !is StartupInputIntent.Action) {
-            machine.dispatch(Event.Intent(intent))
-            return
-        }
+        if (intent is StartupInputIntent.Action) accept(intent)
+        else machine.dispatch(Event.Intent(intent))
+    }
+
+    fun accept(intent: StartupInputIntent.Action): Boolean {
         val target = intent.target
         val latest = state.value
-        if (latest.consumed || latest.awaitingDisplay || target != latest.target || !actions.current(target)) return
+        if (latest.consumed || latest.awaitingDisplay || target != latest.target || !actions.current(target)) return false
         val channel = target.channel
         val send = intent.action == AndroidUiAction.UseInputTool(InputTool.Send)
         val queued = when {
@@ -126,6 +127,7 @@ internal class StartupInputStore(
             else -> captureStartupAction(intent.action, target.revision, channel, "")
         }
         machine.dispatch(Event.Intent(intent, queued))
+        return true
     }
 
     private fun reduce(state: StartupInputs, event: Event): Transition<StartupInputs, Effect> {
