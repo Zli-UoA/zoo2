@@ -70,7 +70,7 @@ export function testWorkflowPaths(workflow, source, eventName) {
     return [...sharedBudgetInputs, ...budgetInputs[workflow], `.github/workflows/${workflow}.yaml`];
   }
   const usePush = PR_WORKFLOWS.includes(workflow) ||
-    (workflow === 'ci-frontend-e2ee-e2e' && eventName !== 'pull_request');
+    (['ci-frontend-e2ee-e2e', 'ci-ios'].includes(workflow) && eventName !== 'pull_request');
   const paths = pullRequestPaths(source, usePush ? 'push' : 'pull_request');
   // The Bot's main push also publishes its image. Cargo config only affects
   // the SDK Wasm test, so add it to PR and queue plans without a new publish.

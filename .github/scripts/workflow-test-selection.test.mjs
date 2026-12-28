@@ -151,7 +151,7 @@ test('iOS PR, merge queue and main triggers include every selected macOS job inp
   assert.match(marker, /name: zoo-ios-captures-skipped-\$\{\{ github\.run_attempt \}\}/);
 });
 
-test('PR gate and merge queue agree on platform and test ownership', () => {
+test('PR gate and merge queue respect platform ownership and the iOS PR refresh', () => {
   const readWorkflow = name => readFileSync(new URL(`../workflows/${name}.yaml`, import.meta.url), 'utf8');
   const definitions = [...WORKFLOWS, 'pr-ci'].map(name => ({ path: `${name}.yaml`, source: readWorkflow(name) }));
   const scenarios = [
@@ -187,7 +187,8 @@ test('PR gate and merge queue agree on platform and test ownership', () => {
     const actual = Object.entries(selectWorkflows([path], readWorkflow)).filter(([, selected]) => selected).map(([name]) => name);
     assert.deepEqual(actual.sort(), expected, path);
     assert.deepEqual(expectedWorkflows([path], definitions).sort(),
-      [...expected.filter(name => ![...PR_WORKFLOWS, ...BUDGET_WORKFLOWS].includes(name)).map(name => `${name}.yaml`), 'pr-ci.yaml'].sort(), path);
+      [...expected.filter(name => ![...PR_WORKFLOWS, ...BUDGET_WORKFLOWS, 'ci-ios'].includes(name)).map(name => `${name}.yaml`),
+        'ci-ios.yaml', 'pr-ci.yaml'].sort(), path);
   }
   const cargo = selectWorkflows(['.cargo/config.toml'], readWorkflow);
   for (const key of ['ci-android', 'ci-ios', 'ci-tui', 'ci-desktop-tauri', 'ci-crypto', 'ci-frontend',
@@ -374,7 +375,7 @@ test('Android module changes from #1283 and launch changes from #1284 allocate n
   const definitions = ['ci-ios', 'ci-desktop-tauri', 'ci-rpc', 'ci-android'].map(name =>
     ({ path: `${name}.yaml`, source: read(name) }));
   assert.deepEqual(expectedWorkflows(paths1283, definitions), ['ci-ios.yaml', 'ci-rpc.yaml', 'ci-android.yaml']);
-  assert.deepEqual(expectedWorkflows(paths1284, definitions), ['ci-android.yaml']);
+  assert.deepEqual(expectedWorkflows(paths1284, definitions), ['ci-ios.yaml', 'ci-android.yaml']);
   for (const event of ['pull_request', 'merge_group', 'push']) {
     for (const paths of [paths1283, paths1284]) {
       const changes = paths.map(path => ({ status: 'M', path }));
@@ -383,6 +384,31 @@ test('Android module changes from #1283 and launch changes from #1284 allocate n
       assert.deepEqual(selectAppleTests('ci-desktop-tauri', event, changes),
         { check: false, macos: false, windows: false });
     }
+  }
+});
+
+test('removing the last iOS change still lets the PR update its previous capture', () => {
+  const read = name => readFileSync(new URL(`../workflows/${name}.yaml`, import.meta.url), 'utf8');
+  const changed = ['frontend-compose/androidApp/src/main/kotlin/zoo/android/MainActivity.kt', '.github/scripts/test-selection.mjs'];
+  assert.deepEqual(expectedWorkflows(changed, [{ path: 'ci-ios.yaml', source: read('ci-ios') }]), ['ci-ios.yaml']);
+  assert.equal(selectWorkflows(changed, read)['ci-ios'], false);
+  assert.deepEqual(selectAppleTests('ci-ios', 'pull_request', changed.map(path => ({ status: 'M', path }))),
+    { check: false, capture: false, unit: false, standaloneUnit: false });
+});
+
+test('changing any tracked RPC binding directory alone runs schema verification', () => {
+  const read = name => readFileSync(new URL(`../workflows/${name}.yaml`, import.meta.url), 'utf8');
+  const config = readFileSync(new URL('../../buf.gen.yaml', import.meta.url), 'utf8');
+  const check = readFileSync(new URL('../../scripts/rpc-check.sh', import.meta.url), 'utf8');
+  const generated = new Set([...config.matchAll(/^    out: (\S+)$/gm)].map(([, dir]) =>
+    dir.replace(/\/(?:messages|services)$/, '')));
+  const compared = new Set([...check.matchAll(/^    (\S+)(?: \\)?$/gm)].map(([, dir]) => dir));
+  assert.ok(generated.size > 0);
+  assert.deepEqual(compared, generated);
+  for (const dir of generated) {
+    const path = `${dir}/generated.txt`;
+    assert.deepEqual(expectedWorkflows([path], [{ path: 'ci-rpc.yaml', source: read('ci-rpc') }]), ['ci-rpc.yaml'], dir);
+    assert.equal(selectWorkflows([path], read)['ci-rpc'], true, dir);
   }
 });
 

@@ -3,36 +3,10 @@ name: iOSビルド環境の検証
 on:
   workflow_call:
   workflow_dispatch:
+  # Reevaluate every PR head so PR images can replace stale iOS captures
+  # even after the last iOS change is removed from the PR.
   pull_request:
-    paths:
-      - "proto/**"
-      - "flake.nix"
-      - "flake.lock"
-      - "rust-toolchain.toml"
-      - ".cargo/**"
-      - "ios/Scripts/build-crypto-xcframework.sh"
-      - "ios/Scripts/prepare-cloud-build.sh"
-      - "ios/Scripts/cloud-release.test.mjs"
-      - "ios/Scripts/app-store.test.mjs"
-      - "ios/Sources/Resources/PrivacyInfo.xcprivacy"
-      - "ios/ci_scripts/**"
-      - "crates/zoo-crypto/**"
-      - "crates/zoo-crypto-ffi/**"
-      - ".github/workflows/ci-ios.yaml"
-      - ".github/workflows/merge-queue.yaml"
-      - ".github/scripts/ios-test-selection.mjs"
-      - ".github/scripts/merge-queue-changes.mjs"
-      - ".github/workflows/select-apple-tests.yaml"
-      - ".github/scripts/apple-test-selection.mjs"
-      - ".github/scripts/ci-changes.mjs"
-      - ".github/scripts/workflow-test-selection.mjs"
-      # check・capture・unit の候補。最終判定は選別ジョブで行う。
-      - "ios/**"
-      - "!ios/**/*.md"
-      - "!ios/docs/**"
-      - "!ios/artifacts/**"
-      - "!ios/app-store/**"
-  # main の画像を、PR に貼る画像の比較元にする（docs/pr-images.md）。
+  # main の画像は PR の比較元にする。マージキューもこの paths を読む。
   push:
     branches: [main]
     paths:
