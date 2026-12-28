@@ -42,6 +42,9 @@ struct ChatPresentationTests {
         for token in ["@@sakura", "@@sakura@other"] {
             #expect(MentionInput.query(in: token, caret: token.index(after: token.startIndex)) == nil)
         }
+        let bold = "**@@sak**"
+        let boldQuery = try #require(MentionInput.query(in: bold, caret: bold.index(bold.endIndex, offsetBy: -2)))
+        #expect(boldQuery.warm && boldQuery.text == "sak")
         var text = "🌸 @aoi @@sakuraです"
         let caret = try #require(text.range(of: "@@sak")?.upperBound)
         let query = try #require(MentionInput.query(in: text, caret: caret))

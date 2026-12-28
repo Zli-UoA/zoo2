@@ -130,6 +130,18 @@ pub fn is_mention_boundary(prev: char) -> bool {
         )
 }
 
+/// 本文の描画で独立したテキストになる MFM の装飾の内側でも、@@ の宛先を保つ。
+fn follows_mfm_decoration(before: &[char]) -> bool {
+    matches!(
+        before,
+        [.., '*', '*']
+            | [.., '~', '~']
+            | [.., '<', 'b' | 'i' | 's', '>']
+            | [.., '<', 's', 'm', 'a', 'l', 'l', '>']
+            | [.., '<', 'c', 'e', 'n', 't', 'e', 'r', '>']
+    )
+}
+
 /// メッセージ本文からメンション (@username, @@username, @channel, @here) を抽出する。
 ///
 /// [P3] @ の直前が行頭・空白・開き括弧などの区切り文字であることを要求する (メールアドレスやURLの除外)。
@@ -146,9 +158,11 @@ pub fn extract_mentions(content: &str) -> MentionTargets {
 
     while i < len {
         if chars[i] == '@' {
-            let is_boundary = i == 0 || is_mention_boundary(chars[i - 1]);
-            if is_boundary {
-                let warm = chars.get(i + 1) == Some(&'@');
+            let warm = chars.get(i + 1) == Some(&'@');
+            if i == 0
+                || is_mention_boundary(chars[i - 1])
+                || (warm && follows_mfm_decoration(&chars[..i]))
+            {
                 let start = i + 1 + usize::from(warm);
                 let mut end = start;
                 while end < len {
@@ -741,6 +755,16 @@ mod tests {
         assert_eq!(targets.user_candidates, ordinary.user_candidates);
         assert!(!targets.has_here);
         assert!(!targets.has_channel);
+    }
+
+    #[test]
+    fn mfm_decoration_opens_a_warm_mention() {
+        let decorated = extract_mentions("**@@alice** ~~@@bob~~ <b>@@carol</b> **@@here**");
+        assert_eq!(
+            decorated.user_candidates,
+            extract_mentions("@@alice @@bob @@carol").user_candidates
+        );
+        assert!(!decorated.has_here);
     }
 
     #[test]

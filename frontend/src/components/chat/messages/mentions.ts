@@ -3,12 +3,12 @@ import type { NotificationMentions } from "../../../lib/e2ee/channelSend";
 import { insertSuggestion } from "./composerSuggestions";
 
 // Keep boundaries and username characters aligned with backend/domains/notify/src/notifications.rs.
-const MENTION_PATTERN = /(^|[\s([{<（「『"'。、])(@@?[a-zA-Z0-9._-]+)/g;
+const MENTION_BOUNDARY = String.raw`(?:^|[\s([{<（「『"'。、]|(?:\*\*|~~|<(?:b|i|s|small|center)>)(?=@@))`;
+const MENTION_PATTERN = new RegExp(`(${MENTION_BOUNDARY})(@@?[a-zA-Z0-9._-]+)`, "g");
+const MENTION_QUERY = new RegExp(String.raw`${MENTION_BOUNDARY}(@@?)([\p{L}\p{M}\p{N}._-]*)$`, "u");
 
 export function mentionQuery(value: string, caret: number) {
-  const match = /(?:^|[\s([{<（「『"'。、])(@@?)([\p{L}\p{M}\p{N}._-]*)$/u.exec(
-    value.slice(0, caret),
-  );
+  const match = MENTION_QUERY.exec(value.slice(0, caret));
   // @@ の途中や連合先の名前を、別の通常メンションに分割しない。
   if (!match || /^[a-zA-Z0-9._-]*@/.test(value.slice(caret))) return null;
   return {

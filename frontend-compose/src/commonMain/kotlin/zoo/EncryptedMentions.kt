@@ -39,8 +39,10 @@ fun encryptedMentions(content: String, users: Iterable<Pair<String, String>>): E
     var here = false
     var i = 0
     while (i < content.length) {
-        if (content[i] == '@' && (i == 0 || isMentionBoundary(content[i - 1]))) {
-            val warm = content.getOrNull(i + 1) == '@'
+        val warm = content.getOrNull(i + 1) == '@'
+        if (content[i] == '@' &&
+            (i == 0 || isMentionBoundary(content[i - 1]) || (warm && followsMfmDecoration(content, i)))
+        ) {
             val start = i + if (warm) 2 else 1
             var end = start
             while (end < content.length && isMentionNameChar(content[end])) end++

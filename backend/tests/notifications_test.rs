@@ -920,6 +920,11 @@ async fn warm_mentions_only_enqueue_devices_for_ordinary_recipients() -> anyhow:
     }
     for (text, quiet, regular) in [
         (
+            format!("**@@warm-{suffix}** @normal-{suffix} @@outside-{suffix}"),
+            &warm,
+            &ordinary,
+        ),
+        (
             format!("@@warm-{suffix} @@normal-{suffix} @normal-{suffix} @@outside-{suffix}"),
             &warm,
             &ordinary,

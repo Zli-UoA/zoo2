@@ -3,7 +3,12 @@ package zoo
 private const val mentionBoundary = """[\s\p{Zs}\u2028\u2029\uFEFF(\[{<（「『"'。、]"""
 private const val mentionName = "[a-zA-Z0-9._-]+"
 internal val mentionNamePattern = Regex(mentionName)
-internal val mentionQueryPattern = Regex("""(?:^|$mentionBoundary)(@@?)([\p{L}\p{M}\p{N}._-]*)\z""")
+private val mfmDecorations = listOf("**", "~~", "<b>", "<i>", "<s>", "<small>", "<center>")
+private val mfmDecoration = mfmDecorations.joinToString("|", "(?:", ")", transform = Regex::escape)
+internal val mentionQueryPattern = Regex("""(?:^|$mentionBoundary|$mfmDecoration(?=@@))(@@?)([\p{L}\p{M}\p{N}._-]*)\z""")
+
+internal fun followsMfmDecoration(text: String, index: Int): Boolean =
+    mfmDecorations.any { index >= it.length && text.startsWith(it, index - it.length) }
 
 internal fun invalidWarmSuffix(c: Char?): Boolean =
     c != null && (c in "@＠＿－．" || c in '０'..'９' || c in 'Ａ'..'Ｚ' || c in 'ａ'..'ｚ')

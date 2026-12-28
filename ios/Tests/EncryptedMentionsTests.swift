@@ -11,6 +11,10 @@ struct EncryptedMentionsTests {
         #expect(result.channel && result.here && result.warmUserIds.isEmpty)
     }
 
+    @Test func 装飾された温かいメンションの宛先を保つ() {
+        #expect(extract("**@@alice** ~~@@bob.smith~~ <b>@@carol</b> **@@here**") == extract("@@alice @@bob.smith @@carol"))
+    }
+
     @Test func 通常と温かい宛先を区別し同じ人と一斉通知では通常を優先する() {
         let result = extract("（@@alice、@@bob.smith @carol @bob.smith @@carol @@unknown")
         #expect(result.userIds == ["id-a", "id-b", "id-c"])

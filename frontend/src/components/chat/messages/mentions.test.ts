@@ -1,6 +1,14 @@
 import { expect, it } from "vite-plus/test";
 import { insertMention, mentionOptions, mentionQuery, mentionTokens } from "./mentions";
 
+it("太字の内側で温かい宛先を補完する", () => {
+  const value = "**@@al**";
+  expect(insertMention(value, mentionQuery(value, 6)!, "alice")).toEqual({
+    value: "**@@alice **",
+    caret: 10,
+  });
+});
+
 it.each(["@", "@@"])("名前の途中の補完でも入力した %s を保ち、元の名前を残さない", (prefix) => {
   const first = `担当は ${prefix}alice です`;
   const caret = `担当は ${prefix}al`.length;

@@ -2,6 +2,7 @@ import Foundation
 
 /// 暗号化送信と表示で同じ文法を使う。全角英数字や連合先が続く名前を途中まで拾わない。
 enum MentionSyntax {
+    static let boundary = #"(?:^|[\s(\[{<（「『"'。、]|(?:\*\*|~~|<(?:b|i|s|small|center)>)(?=@@))"#
     static let warm = #"@@(?!(?i:channel|here)\.*(?![A-Za-z0-9._-]))[A-Za-z0-9._-]+(?![A-Za-z0-9._@＠０-９Ａ-Ｚａ-ｚ＿－．-])"#
     static let mfm = warm + #"|@[A-Za-z0-9._-]+(?:@[A-Za-z0-9.:-]+)?"#
 }
@@ -25,7 +26,7 @@ enum MessageContent {
         return values
     }()
 
-    private static let mentions = try! NSRegularExpression(pattern: #"(?:^|[\s(\[{<（「『"'。、])(\#(MentionSyntax.warm)|@[A-Za-z0-9._-]+)(?![@A-Za-z0-9._-])"#)
+    private static let mentions = try! NSRegularExpression(pattern: #"\#(MentionSyntax.boundary)(\#(MentionSyntax.warm)|@[A-Za-z0-9._-]+)(?![@A-Za-z0-9._-])"#)
 
     static func requiresMfm(_ text: String) -> Bool {
         text.rangeOfCharacter(from: CharacterSet(charactersIn: "*_~`<>[]\\#")) != nil ||

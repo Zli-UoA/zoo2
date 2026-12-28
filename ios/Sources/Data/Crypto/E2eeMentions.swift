@@ -14,7 +14,7 @@ extension EncryptedMentions {
         return .object(fields)
     }
 
-    private static let pattern = try! NSRegularExpression(pattern: #"(?:^|[\s(\[{<（「『"'。、])(\#(MentionSyntax.warm)|@[a-zA-Z0-9._-]+)"#)
+    private static let pattern = try! NSRegularExpression(pattern: #"\#(MentionSyntax.boundary)(\#(MentionSyntax.warm)|@[a-zA-Z0-9._-]+)"#)
     private static let punctuation = CharacterSet(charactersIn: ".,!?:;。、！？")
 
     /// `userIDForName` は、ユーザー名（大文字小文字は区別する）から、チャンネルのメンバーでなくてもよいユーザー ID を引く

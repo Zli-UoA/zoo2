@@ -8,6 +8,12 @@ const users = [
 ];
 
 describe("encryptedMentions", () => {
+  it("装飾された温かいメンションの宛先を保つ", () => {
+    expect(encryptedMentions("**@@alice** ~~@@bob.smith~~ <b>@@here</b>", users)).toEqual(
+      encryptedMentions("@@alice @@bob.smith", users),
+    );
+  });
+
   it("通常のメンションもある人は、順序にかかわらず温かい宛先から外す", () => {
     expect(encryptedMentions("(@@alice) @@bob.smith @bob.smith", users)).toEqual({
       user_ids: ["u-alice", "u-bob"],

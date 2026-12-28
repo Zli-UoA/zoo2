@@ -31,6 +31,18 @@ fn is_boundary(prev: char) -> bool {
         )
 }
 
+/// 本文の描画で独立したテキストになる MFM の装飾の内側でも、@@ の宛先を保つ。
+fn follows_mfm_decoration(before: &[char]) -> bool {
+    matches!(
+        before,
+        [.., '*', '*']
+            | [.., '~', '~']
+            | [.., '<', 'b' | 'i' | 's', '>']
+            | [.., '<', 's', 'm', 'a', 'l', 'l', '>']
+            | [.., '<', 'c', 'e', 'n', 't', 'e', 'r', '>']
+    )
+}
+
 fn is_name_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_')
 }
@@ -54,8 +66,12 @@ pub fn encrypted_mentions<'a>(
     let mut mentions = Mentions::default();
     let mut i = 0;
     while i < chars.len() {
-        if chars[i] == '@' && (i == 0 || is_boundary(chars[i - 1])) {
-            let warm = chars.get(i + 1) == Some(&'@');
+        let warm = chars.get(i + 1) == Some(&'@');
+        if chars[i] == '@'
+            && (i == 0
+                || is_boundary(chars[i - 1])
+                || (warm && follows_mfm_decoration(&chars[..i])))
+        {
             let start = i + 1 + usize::from(warm);
             let mut end = start;
             while end < chars.len() && is_name_char(chars[end]) {
@@ -109,6 +125,14 @@ mod tests {
         assert_eq!(mentions.user_ids, vec!["u1", "u2"]);
         assert!(mentions.channel);
         assert!(mentions.here);
+    }
+
+    #[test]
+    fn mfm_decoration_preserves_warm_recipients() {
+        assert_eq!(
+            encrypted_mentions("**@@alice** ~~@@bob.k~~ <b>@@carol</b> **@@here**", USERS),
+            encrypted_mentions("@@alice @@bob.k @@carol", USERS)
+        );
     }
 
     #[test]
