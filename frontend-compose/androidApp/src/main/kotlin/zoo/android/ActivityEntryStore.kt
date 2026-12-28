@@ -47,6 +47,10 @@ internal fun ContentAppLink.opening() = when (this) {
 }
 
 internal class DeliveredContent(val session: RunningSession, val link: ContentAppLink)
+// 検索条件を復元しても履歴項目は変わらない。同じ会話内で返信を閉じるとスレッドだけが変わる。
+internal data class StartupLocation(val entryId: String, val thread: String?)
+internal val NavigationHistory.startupLocation get() = StartupLocation(current.id, thread)
+
 internal data class ActivityEntryState(
     val request: LaunchRequest? = null,
     val post: Pair<ShareAccount, String>? = null,
@@ -54,14 +58,14 @@ internal data class ActivityEntryState(
     val callPresentation: Int = 0,
     val revision: Long = 0,
     val cacheMiss: Boolean = false,
-    val fallbackEntryId: String? = null,
+    val fallback: StartupLocation? = null,
 ) {
     fun opening(session: WindowSession): LaunchOpening? {
         // 通常起動の ACTION_MAIN が残っていても、別の宛先がなければ保存済みの投稿を引き継ぐ。
         if (request?.opening == null && post != null && session.phase == StartupPhase.Connected &&
             post.first == session.cache?.account) return LaunchOpening(OpeningPage.Post)
         val page = request?.opening ?: return null
-        if (fallbackEntryId != null) return null
+        if (fallback != null) return null
         val checkingCache = request.intent.action == Intent.ACTION_VIEW && !cacheMiss
         // 復元中は利用者が選んだときだけ保存済みの画面へ移る。接続に失敗したら自動で開く。
         return when (session.phase) {
@@ -74,11 +78,10 @@ internal data class ActivityEntryState(
 }
 
 internal sealed interface ActivityEntryIntent {
-    class Receive(val request: LaunchRequest, val savedEntryId: String? = null) : ActivityEntryIntent
+    class Receive(val request: LaunchRequest, val savedLocation: StartupLocation? = null) : ActivityEntryIntent
     class CacheMiss(val request: LaunchRequest) : ActivityEntryIntent
     class ShowingCache(val request: LaunchRequest, navigation: NavigationHistory) : ActivityEntryIntent {
-        // 接続時の検索条件の復元では、表示中の履歴項目は同じままパスだけが変わる。
-        val entryId = navigation.current.id
+        val location = navigation.startupLocation
     }
     class Resolve(
         val request: LaunchRequest?,
@@ -101,11 +104,11 @@ internal class ActivityEntryStore(owner: CoroutineScope, private val history: Vi
     override fun dispatch(intent: ActivityEntryIntent) = machine.dispatch(intent)
     override fun close() = machine.close()
 
-    fun receive(request: LaunchRequest, savedEntryId: String?, inputs: StartupInputStore?) {
+    fun receive(request: LaunchRequest, savedLocation: StartupLocation?, inputs: StartupInputStore?) {
         if (request.opening != null) {
             inputs?.dispatch(StartupInputIntent.NewDestination(checkingNotification = request.isStartupNotification))
         }
-        dispatch(ActivityEntryIntent.Receive(request, savedEntryId))
+        dispatch(ActivityEntryIntent.Receive(request, savedLocation))
     }
 
     fun takeContentLink(server: String?, savedPost: ContentAppLink.Post? = null): ContentAppLink? {
@@ -118,28 +121,28 @@ internal class ActivityEntryStore(owner: CoroutineScope, private val history: Vi
     }
 
     private fun ActivityEntryState.preferSavedScreen() =
-        Transition(copy(request = null, fallbackEntryId = null), request)
+        Transition(copy(request = null, fallback = null), request)
 
     private fun reduce(
         state: ActivityEntryState, intent: ActivityEntryIntent,
     ): Transition<ActivityEntryState, LaunchRequest> = when (intent) {
         is ActivityEntryIntent.Receive -> Transition(state.copy(
-            request = intent.request, revision = state.revision + 1, cacheMiss = false, fallbackEntryId = intent.savedEntryId))
+            request = intent.request, revision = state.revision + 1, cacheMiss = false, fallback = intent.savedLocation))
         is ActivityEntryIntent.CacheMiss ->
             Transition(if (state.request === intent.request) state.copy(cacheMiss = true) else state)
         is ActivityEntryIntent.ShowingCache -> when {
-            state.request !== intent.request || state.fallbackEntryId == intent.entryId -> Transition(state)
-            state.fallbackEntryId == null -> Transition(state.copy(fallbackEntryId = intent.entryId))
+            state.request !== intent.request || state.fallback == intent.location -> Transition(state)
+            state.fallback == null -> Transition(state.copy(fallback = intent.location))
             // 接続を待つ間に別の画面を選んだ。後から古いリンクでその画面を覆わない。
             else -> state.preferSavedScreen()
         }
         is ActivityEntryIntent.Resolve -> if (state.request !== intent.request) Transition(state)
-            else Transition(state.copy(request = null, fallbackEntryId = null, post = null, content = intent.content,
+            else Transition(state.copy(request = null, fallback = null, post = null, content = intent.content,
                 callPresentation = if (intent.call) state.callPresentation + 1 else state.callPresentation),
                 intent.request.takeIf { intent.consumed })
         is ActivityEntryIntent.Post -> if (state.request !== intent.request) Transition(state) else {
             val selected = state.copy(post = intent.id?.let { intent.account to it })
-            if (intent.id != null && state.fallbackEntryId != null) selected.preferSavedScreen() else Transition(selected)
+            if (intent.id != null && state.fallback != null) selected.preferSavedScreen() else Transition(selected)
         }
         is ActivityEntryIntent.Consumed ->
             Transition(if (state.content === intent.content) state.copy(content = null) else state)
@@ -158,7 +161,7 @@ internal fun ActivityEntryStore.dispatchFromCache(
     val before = inputs.state.value
     val thread = navigation.thread
     inputs.dispatch(intent)
-    if (current.fallbackEntryId == null) return
+    if (current.fallback == null) return
     val after = inputs.state.value
     // 復元中は投稿や作成画面を選んでも、接続するまで履歴項目が変わらない。
     val choseScreen = after.pending.getOrNull(before.pending.size) is StartupAction.Screen
@@ -192,10 +195,10 @@ internal fun ActivityEntryStore.bind(
     val entry by state.collectAsState()
     val session by window.state.collectAsState()
     val launch = entry.request
-    if (launch?.opening != null && session.cache != null && (entry.fallbackEntryId != null ||
+    if (launch?.opening != null && session.cache != null && (entry.fallback != null ||
             session.phase == StartupPhase.Waiting && entry.opening(session) == null)) {
         val showing = ActivityEntryIntent.ShowingCache(launch, navigation)
-        if (entry.fallbackEntryId != showing.entryId) SideEffect { dispatch(showing) }
+        if (entry.fallback != showing.location) SideEffect { dispatch(showing) }
     }
     val shown = EntryWindow(entry, session.visible, session.running, session.cache?.channels)
     rememberScreenStore<EntryWindow, Nothing, EntryWindow>(this, shown, EntryWindow::requests, { request ->
@@ -214,8 +217,8 @@ internal fun ActivityEntryStore.bind(
         }
 
         // 通知の処理自体も履歴を進めるので、待っていた画面との照合は処理前に行う。
-        val fallback = request.entry.fallbackEntryId
-        if (!currentWindow() || fallback != null && navigation.current.id != fallback) return@rememberScreenStore
+        val fallback = request.entry.fallback
+        if (!currentWindow() || fallback != null && navigation.startupLocation != fallback) return@rememberScreenStore
         if (current == null) {
             val channels = request.cache ?: return@rememberScreenStore
             val url = intent?.dataString ?: return@rememberScreenStore

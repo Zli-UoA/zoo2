@@ -250,7 +250,7 @@ class MainActivity : ConversationHostActivity() {
             val session = windowSession?.value
             val request = LaunchRequest(intent, session)
             val saved = if (request.opening != null && session?.phase == StartupPhase.Waiting &&
-                session.cache != null && entries.state.value.opening(session) == null) screen.navigation.current.id else null
+                session.cache != null && entries.state.value.opening(session) == null) screen.navigation.startupLocation else null
             entries.receive(request, saved, latestInputs)
         }
     }

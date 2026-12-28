@@ -67,7 +67,7 @@ class ActivityPubHomeGestureTest {
         val scroll = HomeScrollState()
         val share = ShareDestinationListState()
         try {
-            entries.receive(request, navigation.current.id, null)
+            entries.receive(request, navigation.startupLocation, null)
             activity.setContent {
                 val entry by entries.state.collectAsState()
                 ConnectedScreens(session, platform, phone.controller, registry, {}, {},

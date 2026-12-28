@@ -186,7 +186,7 @@ class MainActivityAppLinkTest {
         val entries = ActivityEntryStore(backgroundScope, history)
         val account = ShareAccount(server, "me")
         val link = LaunchRequest(view("$server/home/posts/42"), StartupPhase.Restoring)
-        entries.dispatch(ActivityEntryIntent.Receive(link, "inbox"))
+        entries.dispatch(ActivityEntryIntent.Receive(link, StartupLocation("inbox", null)))
         entries.dispatch(ActivityEntryIntent.Post(link, account, "43"))
         assertEquals(account to "43", entries.state.value.post)
         assertNull(entries.takeContentLink(server))
@@ -195,7 +195,7 @@ class MainActivityAppLinkTest {
         assertEquals(OpeningPage.Post, entries.state.value.opening(restoring.copy(phase = StartupPhase.Connected))?.page)
         assertFalse(ViewIntentHistory().receive(link.intent, android.os.Bundle().also(history::save)))
         val next = LaunchRequest(view("$server/home/posts/44"), StartupPhase.Restoring)
-        entries.dispatch(ActivityEntryIntent.Receive(next, "inbox"))
+        entries.dispatch(ActivityEntryIntent.Receive(next, StartupLocation("inbox", null)))
         entries.dispatch(ActivityEntryIntent.Post(link, account, "45"))
         assertEquals(account to "43", entries.state.value.post)
         assertEquals(ContentAppLink.Post("44", "$server/home/posts/44"), entries.takeContentLink(server))
@@ -235,7 +235,7 @@ class MainActivityAppLinkTest {
         for (choice in listOf(AndroidUiAction.OpenPost("43"), AndroidUiAction.ComposePost)) {
             val entries = ActivityEntryStore(backgroundScope, ViewIntentHistory())
             val link = LaunchRequest(view("$server/home/posts/42"), StartupPhase.Restoring)
-            entries.dispatch(ActivityEntryIntent.Receive(link, navigation.current.id))
+            entries.dispatch(ActivityEntryIntent.Receive(link, navigation.startupLocation))
             val send = StartupAction.Send("room", "送信")
             val inputs = StartupInputStore(backgroundScope, account, cachedInput, StartupInputs(pending = listOf(send)))
             val shown = entries.state.value
@@ -247,7 +247,7 @@ class MainActivityAppLinkTest {
             assertEquals(listOf(send, StartupAction.Screen(home.revision, choice)), assertNotNull(inputs.forAccount(account)).pending)
             assertNull(entries.takeContentLink(server), choice.toString())
             val next = LaunchRequest(view("$server/home/posts/44"), StartupPhase.Restoring)
-            entries.receive(next, navigation.current.id, inputs)
+            entries.receive(next, navigation.startupLocation, inputs)
             entries.dispatchFromCache(shown, inputs, navigation, action)
             assertEquals(listOf<StartupAction>(send), assertNotNull(inputs.forAccount(account)).pending)
             assertEquals(next, entries.state.value.request)
@@ -298,6 +298,22 @@ class MainActivityAppLinkTest {
         entries.close()
     }
 
+    @Test fun systemBackFromAnInlineThreadKeepsTheParentConversationAtReconnect() = runTest {
+        val entries = ActivityEntryStore(backgroundScope, ViewIntentHistory())
+        val navigation = NavigationHistory("/channels/room")
+        navigation.thread = "reply"
+        val request = LaunchRequest(view("$server/home/posts/42"), StartupPhase.Restoring)
+        entries.dispatch(ActivityEntryIntent.Receive(request))
+        entries.dispatch(ActivityEntryIntent.ShowingCache(request, navigation))
+        val parent = navigation.current.id
+        navigation.backFromStartup()
+        assertEquals(parent, navigation.current.id)
+        assertNull(navigation.thread)
+        entries.dispatch(ActivityEntryIntent.ShowingCache(request, navigation))
+        assertNull(entries.takeContentLink(server))
+        entries.close()
+    }
+
     @Test fun tabTapBeforeTheNextDisplayCannotDiscardANewOfflineLink() = runTest {
         val navigation = NavigationHistory("/home")
         val home = StartupInputTarget(navigation.visitId, navigation.revision, TopPage.Home, null, null)
@@ -312,7 +328,7 @@ class MainActivityAppLinkTest {
         val link = LaunchRequest(view("$server/home/posts/42"), StartupPhase.Waiting)
         val tap = StartupInputIntent.Action(home, AndroidUiAction.Navigate(TopPage.Search))
         inputs.dispatch(StartupInputIntent.Display(home))
-        entries.receive(link, navigation.current.id, inputs)
+        entries.receive(link, navigation.startupLocation, inputs)
         inputs.dispatch(tap)
         entries.dispatch(ActivityEntryIntent.ShowingCache(link, navigation))
         assertEquals(link, entries.state.value.request)
@@ -332,7 +348,7 @@ class MainActivityAppLinkTest {
         val target = StartupInputTarget(navigation.visitId, navigation.revision, TopPage.Channels, "room", null)
         val entries = ActivityEntryStore(backgroundScope, ViewIntentHistory())
         val link = LaunchRequest(view("$server/home/posts/42"), StartupPhase.Restoring)
-        entries.dispatch(ActivityEntryIntent.Receive(link, navigation.current.id))
+        entries.dispatch(ActivityEntryIntent.Receive(link, navigation.startupLocation))
         val inputs = StartupInputStore(backgroundScope, ShareAccount(server, "me"), cachedInput,
             StartupInputs(target = target, saved = SavedStartupDraft("下書き", null)))
         val shown = entries.state.value
