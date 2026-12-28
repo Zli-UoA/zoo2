@@ -407,8 +407,10 @@ class MainActivity : ConversationHostActivity() {
                 override fun navigate(action: AndroidUiAction) {
                     when (action) {
                         is AndroidUiAction.Navigate -> navigation.navigate(action.page.path())
-                        is AndroidUiAction.OpenNotification -> if (snapshot?.canOpenNotification(action.path) == true) {
-                            navigation.openNotification(action.path)
+                        is AndroidUiAction.OpenNotification -> if (account != null && snapshot?.canOpenNotification(action.path) == true) {
+                            val phase = sessionStore.state.value.phase
+                            entries.receive(LaunchRequest(account, action.path, phase),
+                                navigation.startupLocation.takeIf { phase == StartupPhase.Waiting }, latestInputs)
                         }
                         is AndroidUiAction.OpenChannel -> if (snapshot?.initialIndex?.channels?.containsKey(action.id) == true) {
                             navigation.navigate("/channels/${action.id.encodeURLParameter()}")
@@ -614,6 +616,7 @@ class MainActivity : ConversationHostActivity() {
                 startupChannels = startupChannels,
                 visit = navigation.visitId,
                 onFrame = { startupFrame = it },
+                initialFrame = startupFrame,
                 startupPostId = entry.post?.takeIf { it.first == startupAccount }?.second,
                 openStartupPost = { id ->
                     val latest = sessionStore.state.value

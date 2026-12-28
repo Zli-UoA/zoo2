@@ -11,6 +11,7 @@ import io.ktor.http.encodeURLParameter
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
+import zoo.ChannelLinkTarget
 import zoo.android.ui.AndroidScreen
 import zoo.android.ui.AndroidScreens
 import zoo.android.ui.AndroidUiAction
@@ -22,9 +23,15 @@ import zoo.mvi.Store
 import zoo.mvi.Transition
 
 /** Repeated taps on the same link are separate requests. Recomposition is not a new request. */
-internal class LaunchRequest(val intent: Intent, phase: StartupPhase, server: String? = null) {
+internal class LaunchRequest(
+    val intent: Intent, phase: StartupPhase, server: String? = null, val inboxAccount: ShareAccount? = null,
+) {
     constructor(intent: Intent, session: WindowSession?) :
         this(intent, session?.phase ?: StartupPhase.Restoring, session?.cache?.account?.server)
+
+    // 端末の通知一覧で選んだ宛先も、外部から開いた会話リンクと同じ履歴・復元処理に渡す。
+    constructor(account: ShareAccount, path: String, phase: StartupPhase) :
+        this(Intent(Intent.ACTION_VIEW, Uri.parse(endpoint(account.server, path))), phase, account.server, account)
 
     // 復元中に接続先が分かっていれば、ブラウザーに渡すリンクでアプリ内の選択を取り消さない。
     // 起動時に出す枠だけを選び、アカウント・参加・通知の照合が済むまで宛先は開かない。
@@ -43,19 +50,39 @@ internal class LaunchRequest(val intent: Intent, phase: StartupPhase, server: St
         val account = snapshot.account
         return when (intent.action) {
             Intent.ACTION_VIEW -> {
-                val post = contentLink(account.server) as? ContentAppLink.Post ?: return null
-                StartupDestination(visit, parent, null, null, null, null, post.id)
+                if (inboxAccount != null && inboxAccount != account) return null
+                val post = contentLink(account.server) as? ContentAppLink.Post
+                if (post != null) StartupDestination(visit, parent, null, null, null, null, post.id)
+                else intent.dataString?.let { cachedChannelLink(it, account, snapshot.channels.saved) }?.destination(visit)
             }
             AndroidPushRegistration.OPEN_ACTION -> {
                 val binding = intent.getStringExtra("binding")?.takeIf(String::isNotBlank) ?: return null
                 if (snapshot.attempt.identity != PushBinding.Identity(account.server, account.userId, binding)) return null
                 val path = pushDestination(intent.getStringExtra("path")) ?: return null
                 val channel = cachedChannelLink(endpoint(account.server, path), account, snapshot.channels.saved) ?: return null
-                StartupDestination(visit, TopPage.Channels, channel.channelId, null, channel.messageId, null, null)
+                channel.destination(visit)
             }
             else -> null
         }
     }
+
+    private fun ChannelLinkTarget.destination(visit: String) =
+        StartupDestination(visit, TopPage.Channels, channelId, threadId, linkedMessageId, threadId, null)
+}
+
+/** チャンネルに参加していても、指定された本文が読めない間は履歴を進めない。 */
+internal fun StartupDestination.channelLink(screen: AndroidScreen?): ChannelLinkTarget? {
+    val id = channel ?: return null
+    if (focus != null) {
+        val found = when (screen) {
+            is AndroidScreen.Conversation -> screen.id == id && screen.focusMessage == focus &&
+                (thread == null || thread == focus)
+            is AndroidScreen.Thread -> screen.focusMessage == focus && (thread == null || screen.root.id == thread)
+            else -> false
+        }
+        if (!found) return null
+    }
+    return ChannelLinkTarget(id, focus, thread)
 }
 
 internal enum class OpeningPage { Conversation, Post }
@@ -85,7 +112,8 @@ internal data class ActivityEntryState(
         val saved = post?.takeIf { it.first == account }?.second?.let {
             ContentAppLink.Post(it, endpoint(account.server, "/home/posts/${it.encodeURLParameter()}"))
         }
-        val link = request?.takeIf { it.intent.action == Intent.ACTION_VIEW }?.contentLink(account.server)
+        val link = request?.takeIf { it.intent.action == Intent.ACTION_VIEW &&
+            (it.inboxAccount == null || it.inboxAccount == account) }?.contentLink(account.server)
         // ブラウザーから戻ったときも、通知一覧で選んだ投稿を表示する。
         if (link is ContentAppLink.Browser && saved != null) {
             openBrowser(Uri.parse(link.url))
@@ -131,7 +159,7 @@ internal class ActivityEntryStore(owner: CoroutineScope, private val history: Vi
     Store<ActivityEntryState, ActivityEntryIntent> {
     private val machine = StateMachine<ActivityEntryState, ActivityEntryState, ActivityEntryIntent, LaunchRequest>(
         owner, ActivityEntryState(), { it }, ::reduce,
-    ) { request, _ -> history.consume(request.intent) }
+    ) { request, _ -> if (request.inboxAccount == null) history.consume(request.intent) }
 
     override val state = machine.state
     override fun dispatch(intent: ActivityEntryIntent) = machine.dispatch(intent)
@@ -159,8 +187,13 @@ internal class ActivityEntryStore(owner: CoroutineScope, private val history: Vi
     private fun reduce(
         state: ActivityEntryState, intent: ActivityEntryIntent,
     ): Transition<ActivityEntryState, LaunchRequest> = when (intent) {
-        is ActivityEntryIntent.Receive -> Transition(state.copy(
-            request = intent.request, revision = state.revision + 1, cacheChecked = false, preview = null, fallback = intent.savedLocation))
+        is ActivityEntryIntent.Receive -> {
+            // 読んでいた投稿は、次の宛先を取り消したときの戻り先になる。未解決の要求は残さない。
+            val displayed = state.preview?.let { frame -> frame.destination.post?.let { frame.account to it } }
+            Transition(state.copy(request = intent.request, revision = state.revision + 1, cacheChecked = false,
+                post = displayed ?: state.post, preview = null, fallback = intent.savedLocation),
+                state.request.takeIf { intent.request.inboxAccount != null })
+        }
         is ActivityEntryIntent.CacheRead ->
             Transition(if (state.request === intent.request) state.copy(cacheChecked = true, preview = intent.frame) else state)
         is ActivityEntryIntent.Cancel -> when {
@@ -181,12 +214,13 @@ internal class ActivityEntryStore(owner: CoroutineScope, private val history: Vi
                 intent.request.takeIf { intent.consumed })
         is ActivityEntryIntent.Post -> if (state.request !== intent.request) Transition(state) else {
             val selected = state.copy(post = intent.id?.let { intent.account to it })
-            if (intent.id != null && state.fallback != null) selected.preferSavedScreen() else Transition(selected)
+            if (state.fallback != null) selected.preferSavedScreen() else Transition(selected)
         }
         is ActivityEntryIntent.Consumed ->
             Transition(if (state.content === intent.content) state.copy(content = null) else state)
         is ActivityEntryIntent.Reset -> Transition(
-            ActivityEntryState(request = state.request.takeIf { intent.keepRequest }, revision = state.revision + 1),
+            ActivityEntryState(request = state.request?.takeIf { intent.keepRequest && it.inboxAccount == null },
+                revision = state.revision + 1),
             state.request.takeUnless { intent.keepRequest })
     }
 }
@@ -263,18 +297,13 @@ internal fun ActivityEntryStore.bind(
             val snapshot = request.cache ?: return@rememberScreenStore
             if (pending == null || reader == null) return@rememberScreenStore
             val parent = topPage(navigation.current.path)
-            // 会話リンクは従来の履歴に直接入る。通知は接続後の照合と既読処理まで要求を残す。
-            val channelLink = intent?.action == Intent.ACTION_VIEW && pending.opening == OpeningPage.Conversation
-            val target = if (channelLink) withContext(startupDisplayDispatcher) {
-                intent.dataString?.let { cachedChannelLink(it, snapshot.account, snapshot.channels.saved) }
-            } else null
-            val destination = if (channelLink) null else withContext(startupDisplayDispatcher) {
+            val destination = withContext(startupDisplayDispatcher) {
                 pending.cacheTarget(snapshot, visit, parent)
             }
             val screen = when {
-                destination == null -> null
-                destination.post != null -> reader.post(destination, snapshot.home?.let(::StartupHomeSource))
-                else -> coroutineScope { reader.conversation(destination, this) }
+                destination?.post != null -> reader.post(destination, snapshot.home?.let(::StartupHomeSource))
+                destination?.focus != null -> coroutineScope { reader.conversation(destination, this) }
+                else -> null
             }
             if (!currentWindow()) return@rememberScreenStore
             if (navigation.visitId != visit) {
@@ -282,16 +311,21 @@ internal fun ActivityEntryStore.bind(
                 dispatch(ActivityEntryIntent.Resolve(pending))
                 return@rememberScreenStore
             }
-            if (target == null) {
+            // プッシュ通知は接続後の照合と既読処理まで要求を残す。
+            val target = destination?.channelLink(screen)
+            val frame = if (destination != null && screen != null && (destination.post != null || target != null))
+                StartupFrame(snapshot.account, destination, screen) else null
+            if (target == null || intent?.action != Intent.ACTION_VIEW) {
                 // ホームだけに保存された投稿は、同じ復元処理のホームが届いた時点で照合する。
                 if (destination?.post != null && screen == null && snapshot.home == null) return@rememberScreenStore
-                val frame = if (destination != null && screen != null) StartupFrame(snapshot.account, destination, screen) else null
+                if (frame?.destination?.post != null) onFrame(frame)
                 dispatch(ActivityEntryIntent.CacheRead(pending, frame))
                 return@rememberScreenStore
             }
             dispatch(ActivityEntryIntent.Resolve(pending))
             navigation.thread = target.threadId
             navigation.navigate(channelLinkDestination(target, target.threadId, kotlin.time.Clock.System.now().toEpochMilliseconds()))
+            if (frame != null) onFrame(StartupFrame(snapshot.account, frame.destination.copy(visit = navigation.visitId), frame.screen))
             return@rememberScreenStore
         }
 
@@ -333,8 +367,6 @@ internal fun ActivityEntryStore.bind(
             }
         }
         if (currentWindow()) {
-            request.entry.preview?.takeIf { it.account == account && it.destination.post != null &&
-                it.destination.post == (link as? ContentAppLink.Post)?.id }?.let(onFrame)
             dispatch(ActivityEntryIntent.Resolve(pending, link?.let { DeliveredContent(current, it) }, call, consumed))
         }
     }) { _, _ -> }

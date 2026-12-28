@@ -175,7 +175,8 @@ class AndroidChannelCacheTest {
             {"id":"newer","channel_id":"room","created_at":"02","content":"新着"},
             {"id":"$id","channel_id":"room","created_at":"01","content":"案内"}
         ]}""", position))
-        val reader = StartupCacheReader(StartupChannels(context, account), "ja") { name, _ -> name }
+        val startup = StartupChannels(context, account)
+        val reader = StartupCacheReader(startup, "ja") { name, _ -> name }
         val target = StartupDestination("link", zoo.android.ui.TopPage.Channels, "room", null, id, null, null)
         val screen = assertIs<AndroidScreen.Conversation>(reader.conversation(target, this))
         assertEquals(listOf("案内", "新着"), screen.entries.map { it.body })
@@ -187,8 +188,27 @@ class AndroidChannelCacheTest {
         val inbox = reader.inbox().notifications
         assertEquals(listOf("/channels/room?message=$id"), inbox.items.mapNotNull { it.target })
         assertEquals(2, inbox.unreadCount)
+        val snapshot = StartupSnapshot(RestoreProgress(PushBinding.Identity(account.server, account.userId, null)), startup, null)
+        val path = inbox.items.mapNotNull { it.target }.single()
+        val notice = LaunchRequest(account, path, StartupPhase.Waiting)
+        fun link(path: String) = LaunchRequest(android.content.Intent(android.content.Intent.ACTION_VIEW,
+            android.net.Uri.parse(account.server + path)), StartupPhase.Restoring)
+        val page = zoo.android.ui.TopPage.Notifications
+        for (request in listOf(link(path), notice)) {
+            val route = assertNotNull(request.cacheTarget(snapshot, "link", page))
+            assertEquals(target, route)
+            assertEquals(id, route.channelLink(screen)?.messageId)
+        }
+        val missing = path.replace(id, "33333333-3333-4333-8333-333333333333")
+        for (request in listOf(link(missing), LaunchRequest(account, missing, StartupPhase.Waiting))) {
+            val route = assertNotNull(request.cacheTarget(snapshot, "link", page))
+            assertNull(route.channelLink(reader.conversation(route, this)))
+            assertNull(route.channelLink(screen))
+        }
+        assertNull(LaunchRequest(account.copy(userId = "other"), path, StartupPhase.Waiting).cacheTarget(snapshot, "link", page))
+        assertNull(ActivityEntryState(request = notice).contentLink(account.copy(userId = "other")) {})
         store.revoke(setOf("room"))
-        assertNull(reader.conversation(target, this))
+        assertNull(target.channelLink(reader.conversation(target, this)))
     }
 
     @Test

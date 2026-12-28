@@ -66,6 +66,7 @@ internal fun SignInRoute(
     openStartupPost: (String?) -> Unit = {},
     visit: String = "",
     onFrame: (StartupFrame?) -> Unit = {},
+    initialFrame: StartupFrame? = null,
 ) {
     val startupAccount = startupChannels?.folders?.account
     val cachedChannelPageState = key(startupAccount) { rememberSaveableStateHolder() }
@@ -153,9 +154,11 @@ internal fun SignInRoute(
     }
     val displayed by key(pages) { pages.state.collectAsState() }
     val page = displayed.forDisplay(destination, visible, home)
-    val frame = remember(startupAccount, destination, page.detail, showCache) {
-        if (showCache && startupAccount != null) page.detail?.screen?.let { StartupFrame(startupAccount, destination, it) }
+    val frame = remember(startupAccount, destination, page.detail, page.timeline, home, showCache) {
+        if (showCache && startupAccount != null) page.displayedDetail()?.let { StartupFrame(startupAccount, destination, it) }
         else null
+    } ?: initialFrame?.takeIf {
+        visible && page.detail == null && it.account == startupAccount && it.destination == destination
     }
     SideEffect { onFrame(frame) }
     val cachedNotifications = page.inbox?.notifications ?: CachedNotifications()
@@ -168,7 +171,7 @@ internal fun SignInRoute(
         startupAccount?.let { (base, userId) -> accountCacheDirectory(context, base, userId).name }
     }
     if (startupPostId != null && startupChannels != null && !editing) {
-        val screen = page.detail?.screen ?: AndroidScreen.PostLoading(online = restoring, failed = false, parent = selectedPage)
+        val screen = frame?.screen ?: AndroidScreen.PostLoading(online = restoring, failed = false, parent = selectedPage)
         BackHandler { send(AndroidUiAction.Back) }
         CompositionLocalProvider(
             LocalTimelineImage provides loadCachedImage,
@@ -263,7 +266,7 @@ internal fun SignInRoute(
                         pageState = cachedChannelPageState, sessionActions = sessionActions,
                         channelListFilterState = channelListFilterState, collapsedThreadSections = collapsedThreadSections,
                         threadId = threadId, focusedMessage = focusedMessage, linkedThreadId = linkedThreadId,
-                        restoring = restoring, screen = page.detail?.screen,
+                        restoring = restoring, screen = frame?.screen,
                     )
                 }
             } else if (selectedPage == TopPage.Notifications) {

@@ -109,6 +109,10 @@ class ActivityPubHomeGestureTest {
         val startup = StartupChannels(activity, ShareAccount(config.apiBaseUrl, config.userId))
         val row = obj("id" to "p", "content" to "朝の散歩", "user_id" to "me", "visibility" to "public")
         val saved = SavedHomeDisplay("home", SavedHome("home", listOf(row)), emptyMap())
+        val cache = DisplayCache(activity, startup.folders.account)
+        cache.writeActivityPub(zoo.ActivityPubDisplay.thread("p"),
+            """{"posts":[{"id":"p","content":"古い本文","user_id":"me"},{"id":"r","content":"保存した返信","user_id":"me"}]}""",
+            cache.activityPubGeneration())
         val scroll = HomeScrollState()
         val share = ShareDestinationListState()
         var frame: StartupFrame? = null
@@ -129,10 +133,15 @@ class ActivityPubHomeGestureTest {
             }
             val body = ui.onNodeWithText("朝の散歩")
             ui.waitUntil(5_000) { ui.onAllNodesWithText("朝の散歩").fetchSemanticsNodes().isNotEmpty() }
+            ui.mainClock.autoAdvance = false
             body.performClick()
-            ui.waitUntil(5_000) { frame?.destination?.post == "p" }
+            ui.mainClock.advanceTimeByFrame()
             ui.onNodeWithTag("home-timeline").assertDoesNotExist()
             body.assertIsDisplayed()
+            ui.mainClock.autoAdvance = true
+            ui.waitUntil(5_000) { ui.onAllNodesWithText("保存した返信").fetchSemanticsNodes().isNotEmpty() }
+            body.assertIsDisplayed()
+            ui.onNodeWithText("古い本文").assertDoesNotExist()
             ui.mainClock.autoAdvance = false
             ui.runOnIdle {
                 link = ContentAppLink.Post(checkNotNull(post), "${config.apiBaseUrl}/home/posts/p")

@@ -217,6 +217,24 @@ class MainActivityAppLinkTest {
         entries.close()
     }
 
+    @Test fun cancellingANewerUncachedLinkReturnsToThePostOpenedFromALink() = runTest {
+        val entries = ActivityEntryStore(backgroundScope, ViewIntentHistory())
+        val restoring = restoringWithCache()
+        val snapshot = assertNotNull(restoring.cache)
+        val first = LaunchRequest(view("$server/home/posts/42"), restoring)
+        entries.receive(first, null, null)
+        val destination = assertNotNull(first.cacheTarget(snapshot, "visit", TopPage.Home))
+        val post = AndroidScreen.Post(TimelineItem("42", "me", "最初に開いた投稿", ""), emptyList(), InputState())
+        entries.dispatch(ActivityEntryIntent.CacheRead(first, StartupFrame(snapshot.account, destination, post)))
+        val next = LaunchRequest(view("$server/home/posts/43"), restoring)
+        entries.receive(next, null, null)
+        entries.dispatch(ActivityEntryIntent.CacheRead(next, null))
+        entries.dispatch(ActivityEntryIntent.Cancel(next))
+        assertEquals(ContentAppLink.Post("42", "$server/home/posts/42"), entries.state.value.contentLink(snapshot.account) {})
+        assertNull(entries.state.value.contentLink(snapshot.account.copy(userId = "other")) {})
+        entries.close()
+    }
+
     @Test fun editingSavedSearchCancelsThePendingNotification() = runTest {
         val navigation = NavigationHistory("/search")
         val target = StartupInputTarget(navigation.visitId, navigation.revision, TopPage.Search, null, null)
@@ -300,6 +318,18 @@ class MainActivityAppLinkTest {
         assertNull(entries.state.value.opening(restoring))
         assertEquals(ContentAppLink.Post("43", "$server/home/posts/43"), entries.state.value.contentLink(account) {})
         entries.dispatch(ActivityEntryIntent.Cancel(null))
+        assertNull(entries.state.value.contentLink(account) {})
+        entries.close()
+    }
+
+    @Test fun closingTheRestoredPostDiscardsTheOlderOfflineLink() = runTest {
+        val entries = ActivityEntryStore(backgroundScope, ViewIntentHistory())
+        val account = ShareAccount(server, "me")
+        entries.dispatch(ActivityEntryIntent.Post(null, account, "43"))
+        val request = LaunchRequest(view("$server/home/posts/44"), StartupPhase.Waiting)
+        entries.receive(request, StartupLocation("inbox", null), null)
+        entries.dispatch(ActivityEntryIntent.CacheRead(request, null))
+        entries.dispatch(ActivityEntryIntent.Post(request, account, null))
         assertNull(entries.state.value.contentLink(account) {})
         entries.close()
     }

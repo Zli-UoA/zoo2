@@ -8,6 +8,7 @@ import zoo.android.ui.AndroidScreen
 import zoo.android.ui.AndroidUiAction
 import zoo.android.ui.ChannelItem
 import zoo.android.ui.ChannelSection
+import zoo.android.ui.InputState
 import zoo.android.ui.SelfDmPendingId
 import zoo.android.ui.TimelineItem
 import zoo.android.ui.TopPage
@@ -37,6 +38,19 @@ internal class StartupIndex(val connectedSections: List<ChannelSection>) {
 internal class StartupInbox(val notifications: CachedNotifications, val index: StartupIndex)
 internal class StartupTimeline(val source: StartupHomeSource, val entries: List<TimelineItem>)
 internal class StartupDetail(val screen: AndroidScreen?)
+
+internal fun TimelineItem.startupPost() =
+    copy(readOnlyPost = true, editable = false, canReact = false, canRepost = false, canQuoteRenote = false)
+
+/** 詳細の読み出し前からタップした行を使う。古い詳細からはその行以外の返信を補う。 */
+internal fun StartupPageState.displayedDetail(): AndroidScreen? {
+    val screen = detail?.screen
+    val id = destination.post ?: return screen
+    val row = (timeline?.entries ?: home?.display?.displayed)?.firstOrNull { it.id == id } ?: return screen
+    val root = row.startupPost()
+    return (screen as? AndroidScreen.Post)?.copy(root = root)
+        ?: AndroidScreen.Post(root, emptyList(), InputState(), online = false, parent = destination.page)
+}
 
 /** 引き継ぐのは、このウィンドウで実際に開いた同じアカウント・同じ訪問の本文だけ。 */
 internal class StartupFrame(val account: ShareAccount, val destination: StartupDestination, val screen: AndroidScreen) {
