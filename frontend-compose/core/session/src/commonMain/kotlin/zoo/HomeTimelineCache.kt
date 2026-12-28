@@ -146,6 +146,7 @@ fun readSavedHome(timeline: String, raw: String?): SavedHome? {
     val record = raw?.let { runCatching { json.parseToJsonElement(it) as? JsonObject }.getOrNull() } ?: return null
     if (record.text("timeline") != timeline) return null
     val posts = record["posts"] as? JsonArray ?: return null
+    if (posts.any { it !is JsonObject }) return null
     return SavedHome(timeline, posts.rows())
 }
 
@@ -153,7 +154,9 @@ fun readSavedHome(timeline: String, raw: String?): SavedHome? {
 class HomeTimelineDiskCache(private val platform: Platform) {
     private val lock = Mutex()
 
-    suspend fun read(timeline: String): List<Row> = lock.withLock {
+    suspend fun read(timeline: String): List<Row> = snapshot(timeline)?.posts.orEmpty()
+
+    suspend fun snapshot(timeline: String): SavedHome? = lock.withLock {
         val raw = try {
             platform.readCache(homeTimelineCacheKey(timeline)) ?: platform.readCache(legacyStartupHomeCacheKey)
         } catch (e: CancellationException) {
@@ -161,7 +164,7 @@ class HomeTimelineDiskCache(private val platform: Platform) {
         } catch (_: Exception) {
             null
         }
-        withContext(Dispatchers.Default) { readSavedHome(timeline, raw)?.posts.orEmpty() }
+        withContext(Dispatchers.Default) { readSavedHome(timeline, raw) }
     }
 
     suspend fun clear() = lock.withLock {

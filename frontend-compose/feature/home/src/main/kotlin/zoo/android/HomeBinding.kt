@@ -44,13 +44,13 @@ private sealed interface HomeRead {
 
 private data class HomeVisibility(
     val visit: String, val revision: Int, val timeline: String, val open: Boolean, val feedOpen: Boolean,
-    val online: Boolean, val selectionReady: Boolean, val canRefresh: Boolean,
+    val online: Boolean, val selectionReady: Boolean,
     val restore: FeedRef?, val previewService: String,
 ) {
     fun requests() = buildSet {
         if (feedOpen && online && (!open || selectionReady)) add(HomeRead.Live)
         if (!open) return@buildSet
-        if (canRefresh) add(HomeRead.Selection(online))
+        add(HomeRead.Selection(online))
         if (restore != null) add(HomeRead.RestoreMedia(timeline, restore))
         if (previewService.isNotBlank()) add(HomeRead.Previews(timeline, previewService))
     }
@@ -61,7 +61,7 @@ private sealed interface HomeIntent {
     data object Drawn : HomeIntent
 }
 
-/** 復元した先頭の画像が描かれるまで通信でホームを置き換えない。購読は画面単位で解除する。 */
+/** 本文の更新と画像の復元は独立して開始し、購読は画面単位で解除する。 */
 @Composable
 fun rememberHomeStartup(
     state: FeedWindow, session: Session, platform: ScreenPlatform, savedHome: SavedHome?,
@@ -92,13 +92,13 @@ fun rememberHomeStartup(
     var cachedImagesDrawn by remember(state) { mutableStateOf(cachedImagesReady) }
     val view = HomeVisibility(state.navigation.visitId, state.feedScreenRevision, timeline, open,
         foreground && (homeOpen || state.overlay == "profile" || state.overlay == "post"), online,
-        selectionReady, cachedImagesDrawn || state.feed.home.posts.isEmpty(),
+        selectionReady,
         if (!cachedImagesReady && firstCachedRows.isNotEmpty()) FeedRef(firstCachedRows) else null, previewService)
     val store = rememberScreenStore<HomeVisibility, Pair<HomeVisibility, HomeIntent>, HomeRead>(
         state to owner, view, HomeVisibility::requests, { request ->
             when (request) {
                 is HomeRead.Selection -> {
-                    state.feed.home.restoreSelection()
+                    state.feed.home.restoreSelection(refresh = request.online)
                     selectionReady = true
                     if (request.online) state.feed.resumeHome()
                 }

@@ -226,10 +226,10 @@ fun rememberFeedBinding(
         val entries = homeRows?.entries ?: saved?.let {
             remember(it, FeedRef(posts)) {
                 val displayed = it.displayed.orEmpty()
-                // 初回応答が表示変換を追い越したら、元の投稿と再投稿を区別して残った行だけをつなぐ。
                 if (posts === it.home?.posts) displayed else {
-                    val keys = posts.mapTo(hashSetOf(), HomeTimeline::key)
-                    displayed.filter { row -> row.entryKey in keys }
+                    // 同じ投稿が残ったときは消えた再投稿を重ねない。別の先頭なら準備前に空にしない。
+                    val keys = state.feed.home.currentEntryKeys
+                    displayed.filter { row -> row.entryKey in keys }.ifEmpty { displayed }
                 }
             }
         } ?: remaining.orEmpty()
@@ -247,7 +247,7 @@ fun rememberFeedBinding(
                     timeline?.posts.orEmpty(), appearance, visible, account = state.feed.profile)
             }
             FeedPage.Post -> rememberFeedRows(session, state, platform, users, env.locale,
-                Triple(visit, appearance.readOnly, state.feed.home.accessRevision),
+                visit to state.feed.home.accessRevision,
                 state.feed.postDetail, appearance, visible, rootId = visit.id)
             FeedPage.Bubble -> rememberFeedRows(session, state, platform, users, env.locale, visit, bubbles, appearance,
                 visible, bubble = true)
