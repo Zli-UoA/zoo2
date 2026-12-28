@@ -22,10 +22,9 @@ on:
       - ".github/workflows/merge-queue.yaml"
       - ".github/scripts/ios-test-selection.mjs"
       - ".github/scripts/merge-queue-changes.mjs"
-      - ".github/workflows/select-tests.yaml"
-      - ".github/scripts/test-selection.mjs"
-      - ".github/scripts/test-selection-diff.mjs"
-      - ".github/scripts/workflow-test-selection.mjs"
+      - ".github/workflows/select-apple-tests.yaml"
+      - ".github/scripts/apple-test-selection.mjs"
+      - ".github/scripts/ci-changes.mjs"
       # check・capture・unit の候補。最終判定は選別ジョブで行う。
       - "ios/**"
       - "!ios/**/*.md"
@@ -53,10 +52,9 @@ on:
       - ".github/workflows/merge-queue.yaml"
       - ".github/scripts/ios-test-selection.mjs"
       - ".github/scripts/merge-queue-changes.mjs"
-      - ".github/workflows/select-tests.yaml"
-      - ".github/scripts/test-selection.mjs"
-      - ".github/scripts/test-selection-diff.mjs"
-      - ".github/scripts/workflow-test-selection.mjs"
+      - ".github/workflows/select-apple-tests.yaml"
+      - ".github/scripts/apple-test-selection.mjs"
+      - ".github/scripts/ci-changes.mjs"
       # check・capture・unit の候補。最終判定は選別ジョブで行う。
       - "ios/**"
       - "!ios/**/*.md"
@@ -75,12 +73,12 @@ concurrency:
 jobs:
   # 変更した入力に応じて check・capture・unit を選ぶ（.github/scripts/ios-test-selection.mjs）。
   test-selection:
-    uses: ./.github/workflows/select-tests.yaml
+    uses: ./.github/workflows/select-apple-tests.yaml
     with:
       workflow: ci-ios
 
   capture-skipped:
-    if: github.event_name == 'pull_request' && !fromJSON(needs.test-selection.outputs.ios).capture
+    if: github.event_name == 'pull_request' && !fromJSON(needs.test-selection.outputs.plan).capture
     needs: test-selection
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -93,7 +91,7 @@ jobs:
           if-no-files-found: error
 
   check:
-    if: fromJSON(needs.test-selection.outputs.ios).check
+    if: fromJSON(needs.test-selection.outputs.plan).check
     needs: test-selection
     runs-on: macos-26
     timeout-minutes: 20
@@ -129,7 +127,7 @@ jobs:
   # 主要画面を、テスト用の固定データでシミュレーターに表示して撮影する（ios/UITests/ScreenCaptureUITests.swift）。
   # PR で画面を確認するための成果物で、画像の差分判定はしない。成果物は pr-images.yaml が PR のコメントに貼る（docs/pr-images.md。Android の zoo-android-test-reports と同じ方式）。
   capture:
-    if: fromJSON(needs.test-selection.outputs.ios).capture
+    if: fromJSON(needs.test-selection.outputs.plan).capture
     needs: test-selection
     # アプリは iOS 27 SDK の API（AssistantSchemas など）を使うため、Xcode 27 のイメージで実行する。
     runs-on: xcode-27
@@ -181,7 +179,7 @@ jobs:
             ios/.build/capture/screenshots.*/
           if-no-files-found: ignore
       - name: シミュレーターで単体テストを実行
-        if: ${{ !cancelled() && steps.simulator-project.outcome == 'success' && fromJSON(needs.test-selection.outputs.ios).unit && !fromJSON(needs.test-selection.outputs.ios).standaloneUnit }}
+        if: ${{ !cancelled() && steps.simulator-project.outcome == 'success' && fromJSON(needs.test-selection.outputs.plan).unit && !fromJSON(needs.test-selection.outputs.plan).standaloneUnit }}
         run: &simulator-unit |
           set -euo pipefail
           udid="$(xcrun simctl list devices available -j | nix develop .#ios --command node ios/Scripts/pick-simulator.mjs)"
@@ -194,7 +192,7 @@ jobs:
             -skipPackagePluginValidation -skipMacroValidation test CODE_SIGN_IDENTITY=-
 
   unit:
-    if: fromJSON(needs.test-selection.outputs.ios).unit && (!fromJSON(needs.test-selection.outputs.ios).capture || fromJSON(needs.test-selection.outputs.ios).standaloneUnit)
+    if: fromJSON(needs.test-selection.outputs.plan).unit && (!fromJSON(needs.test-selection.outputs.plan).capture || fromJSON(needs.test-selection.outputs.plan).standaloneUnit)
     needs: test-selection
     runs-on: xcode-27
     timeout-minutes: 60

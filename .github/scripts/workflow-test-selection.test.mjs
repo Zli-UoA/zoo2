@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { BUDGET_WORKFLOWS, pathMatcher, pullRequestPaths, PR_WORKFLOWS, selectMergeQueue, selectWorkflows, WORKFLOWS } from './merge-queue-changes.mjs';
+import { selectAppleTests, unchangedFlakeExpression } from './apple-test-selection.mjs';
 import { aggregateChecks, expectedWorkflows } from './automerge-gate.mjs';
 import { cargoCommands } from './backend-e2e-selection.mjs';
 import { selectPrPlans, selectWorkflowPlan } from './test-selection.mjs';
@@ -71,9 +72,7 @@ test('CI-only changes are narrowed per workflow; application changes never use t
   assert.equal(workflowJobs('ci-backend', [{ status: 'D', path }]), null);
 });
 
-test('Tauri Linux-only edits do not select macOS or Windows; frontend proxy-only edits need no Wasm', () => {
-  assert.deepEqual(restrictWorkflow({}, 'ci-desktop-tauri', new Set(['check'])).desktopTauri, { check: true, macos: false, windows: false });
-  assert.deepEqual(restrictWorkflow({}, 'ci-desktop-tauri', new Set(['windows'])).desktopTauri, { check: false, macos: false, windows: true });
+test('frontend proxy-only edits need no Wasm', () => {
   const plan = restrictWorkflow({ frontend: {} }, 'ci-frontend', new Set(['proxy', 'runner', 'test-selection']));
   assert.equal(plan.frontend.proxy, true);
   assert.equal(plan.frontend.browser, false);
@@ -97,6 +96,7 @@ test('expensive checks run on PRs and remain wired into the merge queue gate', (
     'ci-android': ['android'],
     'ci-sfu-bridge': ['test'],
     'ci-desktop-tauri': ['check', 'macos', 'windows'],
+    'ci-rpc': ['schema'],
     'ci-ios': ['check', 'capture', 'unit'],
     'ci-home-query-budget': ['query-budget'],
     'ci-components-query-budget': ['query-budget'],
@@ -135,19 +135,19 @@ test('iOS PR, merge queue and main triggers include every selected macOS job inp
   const definition = [{ path: 'ci-ios.yaml', source }];
   const mainTrigger = pathMatcher(pullRequestPaths(source, 'push'));
   for (const path of ['crates/zoo-crypto/src/backup.rs', 'ios/Tests/HomeTests.swift', 'ios/Info.plist',
-    'ios/UITests/ScreenCaptureUITests.swift', '.github/scripts/test-selection-diff.mjs',
-    '.github/scripts/workflow-test-selection.mjs']) {
+    'ios/UITests/ScreenCaptureUITests.swift', '.github/scripts/ci-changes.mjs',
+    '.github/workflows/select-apple-tests.yaml']) {
     assert.deepEqual(expectedWorkflows([path], definition), ['ci-ios.yaml'], path);
     assert.equal(selectWorkflows([path], readWorkflow)['ci-ios'], true, path);
     assert.ok(mainTrigger(path), path);
   }
   const unit = source.split('\n  unit:\n')[1];
-  assert.match(unit, /\.unit && \(!fromJSON\(needs\.test-selection\.outputs\.ios\)\.capture \|\| fromJSON\(needs\.test-selection\.outputs\.ios\)\.standaloneUnit\)/);
-  assert.match(source, /\.unit && !fromJSON\(needs\.test-selection\.outputs\.ios\)\.standaloneUnit \}\}\n +run: &simulator-unit \|\n[^]*?-only-testing:ZooTests\s/);
+  assert.match(unit, /\.unit && \(!fromJSON\(needs\.test-selection\.outputs\.plan\)\.capture \|\| fromJSON\(needs\.test-selection\.outputs\.plan\)\.standaloneUnit\)/);
+  assert.match(source, /\.unit && !fromJSON\(needs\.test-selection\.outputs\.plan\)\.standaloneUnit \}\}\n +run: &simulator-unit \|\n[^]*?-only-testing:ZooTests\s/);
   assert.match(unit, /run: \*simulator-unit/);
   assert.doesNotMatch(unit, /ScreenCaptureUITests|upload-artifact/);
   const marker = source.split('\n  capture-skipped:\n')[1].split('\n  check:\n')[0];
-  assert.match(marker, /if: github\.event_name == 'pull_request' && !fromJSON\(needs\.test-selection\.outputs\.ios\)\.capture/);
+  assert.match(marker, /if: github\.event_name == 'pull_request' && !fromJSON\(needs\.test-selection\.outputs\.plan\)\.capture/);
   assert.match(marker, /name: zoo-ios-captures-skipped-\$\{\{ github\.run_attempt \}\}/);
 });
 
@@ -346,11 +346,60 @@ test('client checks follow native and script consumers across both plan entry po
   for (const clients of [selectPrPlans(core)['ci-tui'].clients, selectWorkflowPlan('merge_group', 'ci-tui', core).clients]) {
     assert.deepEqual(clients, { tui: true, components: false, types: false, core: true });
   }
-  for (const event of ['pull_request', 'merge_group']) {
-    const desktop = changes => selectWorkflowPlan(event, 'ci-desktop-tauri', changes).desktopTauri;
+  for (const event of ['pull_request', 'merge_group', 'push']) {
+    const desktop = changes => selectAppleTests('ci-desktop-tauri', event, changes);
     assert.deepEqual(desktop(script), { check: true, macos: false, windows: false });
     assert.deepEqual(desktop([...core, ...script]), { check: true, macos: true, windows: true });
   }
+});
+
+test('Android module changes from #1283 and launch changes from #1284 allocate no Apple runners', () => {
+  const read = name => readFileSync(new URL(`../workflows/${name}.yaml`, import.meta.url), 'utf8');
+  const paths1283 = [
+    '.github/scripts/android-test-selection.mjs', '.github/scripts/test-selection.mjs',
+    '.github/scripts/test-selection.test.mjs', '.github/workflows/ci-android.yaml',
+    '.github/workflows/ci-rpc.yaml', '.github/workflows/select-tests.yaml', 'flake.nix',
+    'buf.gen.yaml', 'scripts/rpc-check.sh',
+    'frontend-compose/data/auth/src/main/proto-generated/jp/zli/zoo/rpc/session/v1/SessionServiceClient.kt',
+  ];
+  const paths1284 = [
+    'frontend-compose/androidApp/src/main/kotlin/zoo/android/StartupInputStore.kt',
+    'frontend-compose/src/commonMain/kotlin/zoo/Repository.kt',
+    'frontend/src/lib/i18n/locales/ja.json',
+  ];
+  const before = '  # crates/zoo-crypto-ffi の ANDROID_TARGETS（frontend-compose/build.gradle.kts）と同じ。\n';
+  const after = '  # frontend-compose/core/crypto/build.gradle.kts の cryptoAbis に対応する Rust ターゲット。\n';
+  const unchangedFlake = unchangedFlakeExpression({ before, after }, () => '{}');
+  assert.equal(unchangedFlake, true);
+  const definitions = ['ci-ios', 'ci-desktop-tauri', 'ci-rpc', 'ci-android'].map(name =>
+    ({ path: `${name}.yaml`, source: read(name) }));
+  assert.deepEqual(expectedWorkflows(paths1283, definitions), ['ci-ios.yaml', 'ci-rpc.yaml', 'ci-android.yaml']);
+  assert.deepEqual(expectedWorkflows(paths1284, definitions), ['ci-android.yaml']);
+  assert.match(read('ci-rpc'), /\n  schema:\n(?:    #[^\n]+\n)*    runs-on: ubuntu-24\.04\n/);
+  for (const event of ['pull_request', 'merge_group', 'push']) {
+    for (const paths of [paths1283, paths1284]) {
+      const changes = paths.map(path => ({ status: 'M', path }));
+      assert.deepEqual(selectAppleTests('ci-ios', event, changes, { unchangedFlake }),
+        { check: false, capture: false, unit: false, standaloneUnit: false });
+      assert.deepEqual(selectAppleTests('ci-desktop-tauri', event, changes),
+        { check: false, macos: false, windows: false });
+    }
+  }
+});
+
+test('unknown Apple inputs keep jobs, including Nix strings that resemble comments', () => {
+  const before = "{ x = ''\n  # old\n''; }";
+  const after = before.replace('old', 'new');
+  const flake = { before, after };
+  assert.equal(unchangedFlakeExpression(flake, source => source), false);
+  assert.equal(unchangedFlakeExpression(flake, () => { throw new Error('Nix unavailable'); }), false);
+  const change = [{ status: 'M', path: 'flake.nix' }];
+  assert.deepEqual(selectAppleTests('ci-ios', 'push', change, { unchangedFlake: false }),
+    { check: true, capture: true, unit: false, standaloneUnit: false });
+  const full = { check: true, macos: true, windows: true };
+  assert.deepEqual(selectAppleTests('ci-desktop-tauri', 'merge_group', undefined), full);
+  assert.deepEqual(selectAppleTests('ci-desktop-tauri', 'pull_request', [{ status: 'X', path: 'README.md' }]), full);
+  assert.deepEqual(selectAppleTests('ci-desktop-tauri', 'workflow_dispatch', change), full);
 });
 
 test('merge queue keeps every workflow on a failed, empty or unrecognized diff', () => {
@@ -358,12 +407,13 @@ test('merge queue keeps every workflow on a failed, empty or unrecognized diff',
   const base = 'a'.repeat(40);
   for (const failure of ['fetch', 'diff', 'empty', 'unknown']) {
     const git = (_, [command]) => {
-      if (command === failure) throw new Error(command);
+      if (command === 'cat-file' || command === failure) throw new Error(command);
+      if (command === 'fetch') return '';
       return failure === 'unknown' ? 'X\0README.md\0' : '';
     };
     assert.deepEqual(selectMergeQueue(base, read, git), Object.fromEntries(WORKFLOWS.map(name => [name, true])));
   }
-  const git = () => 'M\0backend/src/activitypub/mod.rs\0';
+  const git = (_, [command]) => command === 'diff' ? 'M\0backend/src/activitypub/mod.rs\0' : '';
   assert.deepEqual(selectMergeQueue(base, read, git), selectWorkflows(['backend/src/activitypub/mod.rs'], read));
   assert.throws(() => selectMergeQueue(base, () => { throw new Error('invalid workflow'); }, git), /invalid workflow/);
 });

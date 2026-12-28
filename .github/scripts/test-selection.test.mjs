@@ -6,6 +6,7 @@ import { selectPrPlans, selectWorkflowPlan, selectSuites, shouldVerifySelector }
 import { cargoCommands, routeTestTargets, rustCaseFilters, slackTests } from './backend-e2e-selection.mjs';
 import { selectOtherJobs } from './test-selection-jobs.mjs';
 import { selectIos } from './ios-test-selection.mjs';
+import { selectAppleTests } from './apple-test-selection.mjs';
 
 const change = path => ({ status: 'M', path });
 const locale = change('frontend/src/lib/i18n/locales/ko-KP.json');
@@ -618,14 +619,15 @@ test('iOS selects the toolchain, capture and unit tests by their inputs', () => 
       ['crates/zoo-crypto-ffi/src/lib.rs', ['check', 'capture', 'unit']],
       ['flake.lock', ['check', 'capture']],
       ['.github/scripts/ios-test-selection.mjs', ['check', 'capture', 'unit']],
-      ['.github/scripts/test-selection-diff.mjs', ['check', 'capture', 'unit']],
+      ['.github/scripts/ci-changes.mjs', ['check', 'capture', 'unit']],
+      ['.github/workflows/select-apple-tests.yaml', ['check', 'capture', 'unit']],
       ['.github/workflows/ci-ios.yaml', ['check', 'capture', 'unit', 'standaloneUnit']],
     ]) {
-      const chosen = selectWorkflowPlan(event, 'ci-ios', [change(path)]).ios;
+      const chosen = selectAppleTests('ci-ios', event, [change(path)]);
       assert.deepEqual(Object.keys(chosen).filter(job => chosen[job]), expected, `${event} ${path}`);
     }
     const mixed = ['ios/Tests/HomeTests.swift', 'ios/Info.plist', 'crates/zoo-crypto/src/backup.rs'].map(change);
-    assert.deepEqual(selectWorkflowPlan(event, 'ci-ios', mixed).ios, { check: true, capture: true, unit: true, standaloneUnit: false });
+    assert.deepEqual(selectAppleTests('ci-ios', event, mixed), { check: true, capture: true, unit: true, standaloneUnit: false });
   }
 });
 
@@ -653,8 +655,8 @@ test('iOS keeps every check when the diff is missing, empty or has an unknown st
   const full = { check: true, capture: true, unit: true, standaloneUnit: false };
   for (const event of ['pull_request', 'merge_group', 'push']) {
     for (const changes of [undefined, [], [{ status: 'X', path: 'README.md' }]]) {
-      assert.deepEqual(selectWorkflowPlan(event, 'ci-ios', changes).ios, full);
+      assert.deepEqual(selectAppleTests('ci-ios', event, changes), full);
     }
   }
-  assert.deepEqual(selectWorkflowPlan('workflow_dispatch', 'ci-ios').ios, full);
+  assert.deepEqual(selectAppleTests('ci-ios', 'workflow_dispatch'), full);
 });
