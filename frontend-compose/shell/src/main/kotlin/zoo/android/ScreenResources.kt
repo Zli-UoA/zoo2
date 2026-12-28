@@ -108,7 +108,7 @@ internal fun rememberScreenResources(
             when (read) {
                 ResourceRead.Profiles -> session.accountProfileUpdates.collect()
                 is ResourceRead.Emoji -> loadEmoji(session)
-                is ResourceRead.Colors -> state.loadInstanceColors(read.hosts)
+                is ResourceRead.Colors -> state.feed.loadInstanceColors(read.hosts)
             }
         },
     ) { current, _ ->

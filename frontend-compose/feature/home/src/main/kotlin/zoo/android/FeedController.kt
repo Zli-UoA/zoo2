@@ -23,9 +23,42 @@ class FeedController(
     entries: PendingEntryMapper,
     startupHome: SavedHome? = null,
     startupHomeTimeline: String? = null,
+    startupInstanceColors: Map<String, Int> = emptyMap(),
 ) : WindowNavigation by window {
     val home = HomeTimeline(app, app.scope, startupHome = startupHome, deferNewNotes = true, startupTimeline = startupHomeTimeline)
     private var homeNeedsLiveRefresh = false
+
+    val instanceColors: Map<String, Int?> get() = colors
+    private val colors = mutableStateMapOf<String, Int?>().apply { putAll(startupInstanceColors) }
+
+    private val checkedInstanceColors = mutableSetOf<String>()
+
+    suspend fun loadInstanceColors(hosts: List<String>) {
+        for (batch in hosts.filterNot(checkedInstanceColors::contains).chunked(12)) {
+            val query = batch.joinToString(",").encodeURLParameter()
+            val response = try {
+                app.api.request("/api/activitypub/instance-colors?hosts=$query").jsonObject
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                return
+            }
+            batch.filter(response::containsKey).forEach { host ->
+                checkedInstanceColors.add(host)
+                colors[host] = response.text(host).removePrefix("#")
+                    .takeIf { it.length == 6 }?.toIntOrNull(16)
+            }
+            try {
+                platform.writeCache(instanceColorsCacheKey, JsonObject(instanceColors.mapNotNull { (host, rgb) ->
+                    rgb?.let { host to JsonPrimitive(it) }
+                }.toMap()).toString())
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // 保存できなくても、現在のセッションでは取得した色を使う。
+            }
+        }
+    }
 
     private val postLiveRevision = kotlinx.coroutines.flow.MutableStateFlow(0)
 
@@ -680,10 +713,20 @@ class FeedController(
         refreshPost()
     }
 
-    suspend fun react(action: AndroidUiAction.ActOnEntry, remove: Boolean, selectedImageId: String?) {
+    suspend fun editPost(id: String, text: String) {
+        app.api.request("/api/home/${id.encodeURLParameter()}", "PATCH", obj("content" to text))
+    }
+
+    suspend fun deletePost(id: String) {
+        app.api.request("/api/home/${id.encodeURLParameter()}", "DELETE")
+    }
+
+    suspend fun react(action: AndroidUiAction.ActOnEntry) {
+        val selected = action.selectedReaction
+        val remove = action.removeReaction ?: (selected != null)
         app.api.request("/api/activitypub/reactions", if (remove) "DELETE" else "POST",
             obj("post_id" to action.item.id, "reaction" to action.value,
-                "emoji_id" to (action.reactionImageId ?: selectedImageId)))
+                "emoji_id" to (action.reactionImageId ?: selected?.imageId)))
         updatePostDisplay(action.item.id) { display ->
             updatedReactionDisplay(display, action, remove)
         }

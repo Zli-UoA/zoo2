@@ -2,14 +2,10 @@ package zoo.android
 
 import androidx.compose.ui.text.TextRange
 import androidx.compose.runtime.*
-import io.ktor.http.encodeURLParameter
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.jsonObject
 import zoo.*
 import zoo.android.ui.*
 import zoo.phone.PhoneController
@@ -52,44 +48,15 @@ class ConnectedScreenState(
     val previews = MediaWindow(app, platform, navigation, attachments, search)
 
     val forwardedMessages = createForwardedMessages(app)
+    private val messages = ConversationMessages(app, forwardedMessages::invalidate)
     override val inbox = NotificationInboxBinding(app)
-    private val instanceColors = mutableStateMapOf<String, Int?>().apply { putAll(startupInstanceColors) }
-
-    private val checkedInstanceColors = mutableSetOf<String>()
-
-    suspend fun loadInstanceColors(hosts: List<String>) {
-        for (batch in hosts.filterNot(checkedInstanceColors::contains).chunked(12)) {
-            val query = batch.joinToString(",").encodeURLParameter()
-            val response = try {
-                app.api.request("/api/activitypub/instance-colors?hosts=$query").jsonObject
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                return
-            }
-            batch.filter(response::containsKey).forEach { host ->
-                checkedInstanceColors.add(host)
-                instanceColors[host] = response.text(host).removePrefix("#")
-                    .takeIf { it.length == 6 }?.toIntOrNull(16)
-            }
-            try {
-                platform.writeCache(instanceColorsCacheKey, JsonObject(instanceColors.mapNotNull { (host, rgb) ->
-                    rgb?.let { host to JsonPrimitive(it) }
-                }.toMap()).toString())
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                // Keep the colors for this session if the disk cache is unavailable.
-            }
-        }
-    }
 
     override val interaction = InteractionSettingsBinding(platform)
     val photoBytes = mutableStateMapOf<String, ByteArray>()
     private val pendingEntries = PendingEntryMapper { row, users, files, allowPreview ->
         entry(row, users, files, allowPreview = allowPreview)
     }
-    override val feed = FeedController(app, platform, this, pendingEntries, startupHome, startupHomeTimeline)
+    override val feed = FeedController(app, platform, this, pendingEntries, startupHome, startupHomeTimeline, startupInstanceColors)
     override val composer get() = feed.composer
     override fun advanceFeedScreen() { feedScreenRevision++ }
     override fun closeFeedMedia() { previews.mediaPreview = null }
@@ -191,7 +158,7 @@ class ConnectedScreenState(
         allowPreview: Boolean = true,
     ): TimelineItem {
         val mapper = TimelineEntryMapper(
-            app.config.apiBaseUrl, app.config.userId, platform::time, platform::day, workspaceEmojiIndex, instanceColors,
+            app.config.apiBaseUrl, app.config.userId, platform::time, platform::day, workspaceEmojiIndex, feed.instanceColors,
             mediaName,
         )
         val entry = mapper.entry(row, users, attachments, reactions, writable, allowPreview, app.t("sync.user"), parentDisplay = feed::knownParentDisplay)
@@ -206,7 +173,7 @@ class ConnectedScreenState(
 
     private val operationStates = mutableStateMapOf<Pair<String, EntryOperation>, EntryOperationStatus>()
 
-    fun feedOptions() = FeedOptions(instanceColors.toMap(), operationStates.toMap(), feed.quoteDetailReadOnly)
+    fun feedOptions() = FeedOptions(feed.instanceColors.toMap(), operationStates.toMap(), feed.quoteDetailReadOnly)
 
     fun operationStatus(action: AndroidUiAction.ActOnEntry) = operationStates[action.item.id to action.operation]
 
@@ -253,17 +220,7 @@ class ConnectedScreenState(
     /** 名前のない添付の表示名（「画像」「動画」）。 */
     private val mediaName: (TimelineMediaKind) -> String = { kind -> translatedTimelineMediaName(kind) { app.t(it) } }
     private fun changeReaction(action: AndroidUiAction.ActOnEntry, post: Boolean): Job? = changeEntry(action) {
-        val selectedReaction = action.item.reactions.firstOrNull {
-            it.selected && it.value == action.value &&
-                (action.reactionImageId == null || it.imageId == action.reactionImageId)
-        }
-        val remove = action.removeReaction ?: (selectedReaction != null)
-        if (post) feed.react(action, remove, selectedReaction?.imageId)
-        else {
-            val path = "/api/messages/${action.item.id.encodeURLParameter()}/reactions"
-            if (remove) app.api.request("$path?emoji=${action.value.encodeURLParameter()}", "DELETE")
-            else app.api.request(path, "POST", obj("emoji" to action.value))
-        }
+        if (post) feed.react(action) else messages.react(action)
     }
 
     suspend fun replayReaction(reaction: StartupAction.Reaction) {
@@ -286,8 +243,6 @@ class ConnectedScreenState(
         if (overlay == "post" && feed.quoteDetailReadOnly && action.item.id == feed.openedPostId &&
             action.operation in setOf(EntryOperation.React, EntryOperation.Repost, EntryOperation.QuoteRenote)
         ) return
-        val id = action.item.id.encodeURLParameter()
-        val path = if (post) "/api/home/$id" else "/api/messages/$id"
         when (action.operation) {
             EntryOperation.Forward -> if (!post && !encrypted && action.item.canForward && action.item.delivery == null) {
                 forwardingId = action.item.id
@@ -337,11 +292,9 @@ class ConnectedScreenState(
         val action = confirmingEntry?.takeIf { it.operation == EntryOperation.Delete && it.item.editable } ?: return
         val deletedChannelId = navigation.channelId
         changeEntry(action) {
-            val endpoint = if (post) "home" else "messages"
-            app.api.request("/api/$endpoint/${action.item.id.encodeURLParameter()}", "DELETE")
+            if (post) feed.deletePost(action.item.id) else messages.delete(action.item.id)
             if (confirmingEntry == action) confirmingEntry = null
             if (!post) {
-                forwardedMessages.invalidate(action.item.id)
                 search.links.removeMessage(action.item.id)
                 deletedChannelId?.let { search.results.removeDeletedMessage(it, action.item.id) }
             }
@@ -556,25 +509,12 @@ class ConnectedScreenState(
                         is AndroidScreen.Bubble -> bubble.edit("")
                         is AndroidScreen.EditEntry -> {
                             val action = editing ?: return@request
-                            val row = rows.firstOrNull { it.text("id") == action.item.id }
                             val post = editingPost
-                            if (!post && row == null) return@request
                             val text = editDraft
                             val visit = feedScreenRevision
                             if (text.isBlank()) return@request
-                            val id = action.item.id.encodeURLParameter()
-                            if (!post && app.isEncryptedChannel(channelId)) {
-                                val encryption = platform.messageEncryption ?: error("Encryption unavailable")
-                                val names = app.repo.users.rows.value.map { it.text("id") to it.text("user_name") }
-                                encryption.edit(requireNotNull(row), text, zoo.encryptedMentions(text, names))
-                            } else {
-                                if (!post) {
-                                    app.requirePlaintextChannel(channelId)
-                                }
-                                val endpoint = if (post) "home" else "messages"
-                                app.api.request("/api/$endpoint/$id", "PATCH", obj("content" to text))
-                                if (!post) forwardedMessages.invalidate(action.item.id)
-                            }
+                            if (post) feed.editPost(action.item.id, text)
+                            else if (!messages.edit(channelId, action.item.id, rows, text)) return@request
                             if (editing === action && overlay == "edit-entry" && feedScreenRevision == visit && editDraft == text) {
                                 finishEditing()
                             }

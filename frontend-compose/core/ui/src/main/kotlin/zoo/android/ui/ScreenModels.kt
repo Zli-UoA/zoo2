@@ -321,7 +321,11 @@ sealed interface AndroidUiAction {
     data class OpenNotification(val path: String) : AndroidUiAction
     data object RetryNotifications : AndroidUiAction
     data object LoadMoreNotifications : AndroidUiAction
-    data class ActOnEntry(val item: TimelineItem, val operation: EntryOperation, val value: String = "", val reactionImageId: String? = null, val quotedMedia: Boolean = false, val removeReaction: Boolean? = null) : AndroidUiAction
+    data class ActOnEntry(val item: TimelineItem, val operation: EntryOperation, val value: String = "", val reactionImageId: String? = null, val quotedMedia: Boolean = false, val removeReaction: Boolean? = null) : AndroidUiAction {
+        val selectedReaction: TimelineReaction? get() = item.reactions.firstOrNull {
+            it.selected && it.value == value && (reactionImageId == null || it.imageId == reactionImageId)
+        }
+    }
     data class RespondFollow(val actor: String, val activity: String, val accept: Boolean) : AndroidUiAction
     data class RetryFile(val id: String) : AndroidUiAction
     data class SetPhotoSensitive(val id: String, val sensitive: Boolean) : AndroidUiAction
