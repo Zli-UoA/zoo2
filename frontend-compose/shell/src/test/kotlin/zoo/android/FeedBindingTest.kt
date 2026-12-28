@@ -89,7 +89,7 @@ class FeedBindingTest {
             ui.waitForIdle()
             assertIs<AndroidScreen.Home>(shown)
             ui.runOnIdle {
-                state.home.remove("reply")
+                state.feed.home.remove("reply")
                 send(AndroidUiAction.ActOnEntry(mine, EntryOperation.Edit))
                 assertNull(state.editing)
                 send(AndroidUiAction.ComposePost)

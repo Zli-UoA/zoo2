@@ -45,104 +45,8 @@ import zoo.android.ui.InputState
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class QuoteNavigationTest {
-    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
-    @Test fun initialLiveSignalRechecksAHeadFetchedBeforeSubscription() = runTest {
-        val post = obj("id" to "saved", "content" to "Before subscription")
-        var homeGets = 0
-        val http = HttpClient(MockEngine(MockEngineConfig().apply {
-            dispatcher = StandardTestDispatcher(testScheduler)
-            addHandler { request ->
-                if (request.url.encodedPath != "/api/home") awaitCancellation()
-                homeGets++
-                respond(if (homeGets == 1) "[$post]" else "[]",
-                    headers = headersOf(HttpHeaders.ContentType, "application/json"))
-            }
-        }))
-        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
-        val config = zoo.Config("https://zoo.test", "/api/shapes", "me", false)
-        val platform = testAndroidPlatform(activity, http, config)
-        val transport = object : Platform by platform {
-            override suspend fun headers() = emptyMap<String, String>()
-        }
-        val session = Session(Repository(config, transport, http, backgroundScope, synchronize = false), backgroundScope, platform.env)
-        val phone = AndroidPhoneHost(activity, session, http) {}
-        val state = ConnectedScreenState(session, platform, phone.controller, startupHome = zoo.SavedHome("home", listOf(post)))
-        try {
-            state.resumeHome()
-            state.home.awaitUpdate()
-            assertEquals(listOf(post), state.home.posts)
-            assertEquals(1, homeGets)
-            state.homeInvalidated(zoo.HomeLive.Refresh.Resume)
-            state.home.awaitUpdate()
-            assertEquals(emptyList<zoo.Row>(), state.home.posts)
-            assertEquals(2, homeGets)
-        } finally {
-            state.close()
-            phone.close()
-            session.close()
-            http.close()
-        }
-    }
-
-    @Test
-    fun liveDetailRefreshFinishesBeforeFollowingChangesAndStopsWhenClosed() = runTest {
-        var requests = 0
-        var cancelled = 0
-        val finish = CompletableDeferred<Unit>()
-        val firstStarted = CompletableDeferred<Unit>()
-        val secondStarted = CompletableDeferred<Unit>()
-        val http = HttpClient(MockEngine(MockEngineConfig().apply {
-            dispatcher = StandardTestDispatcher(testScheduler)
-            addHandler { request ->
-                if (request.url.encodedPath != "/api/home/saved/thread") awaitCancellation()
-                requests++
-                try {
-                    if (requests == 1) {
-                        firstStarted.complete(Unit)
-                        finish.await()
-                    } else {
-                        secondStarted.complete(Unit)
-                        awaitCancellation()
-                    }
-                } catch (failure: kotlinx.coroutines.CancellationException) {
-                    cancelled++
-                    throw failure
-                }
-                respond("""[{"id":"saved","content":"最新の投稿"}]""")
-            }
-        }))
-        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
-        val config = zoo.Config("https://live-detail.test", "/api/shapes", "me", false)
-        val platform = testAndroidPlatform(activity, http, config)
-        val transport = object : Platform by platform {
-            override suspend fun headers() = emptyMap<String, String>()
-        }
-        val session = Session(Repository(config, transport, http, backgroundScope, synchronize = false), backgroundScope, platform.env)
-        val phone = AndroidPhoneHost(activity, session, http) {}
-        val state = ConnectedScreenState(session, platform, phone.controller)
-        try {
-            state.dispatch(AndroidUiAction.OpenPost("saved"), AndroidScreen.Home(emptyList()), null, emptyList(), null, null) {}
-            val observing = backgroundScope.launch { state.observeActivePost() }
-            firstStarted.await()
-            repeat(4) { state.homeInvalidated(zoo.HomeLive.Refresh.Change) }
-            assertEquals(1, requests)
-            assertEquals(0, cancelled)
-            finish.complete(Unit)
-            secondStarted.await()
-            assertEquals("最新の投稿", state.postDetailEntries(emptyMap()).single().body)
-            state.closePost()
-            // The route key in ConnectedScreens cancels the observer when leaving the detail.
-            observing.cancel()
-            observing.join()
-            assertEquals(2, requests)
-            assertEquals(1, cancelled)
-        } finally {
-            state.close()
-            phone.close()
-            session.close()
-            http.close()
-        }
-    }
+    private fun ConnectedScreenState.postDetailEntries(users: Map<String, zoo.Row>) =
+        feed.postDetail.map { feedOptions().applyStatus(entry(it, users)) }
 
     @Test
     fun restoredNotificationOpensOfflineThreadAndReconnectDropsForbiddenContent() = runTest {
@@ -178,7 +82,7 @@ class QuoteNavigationTest {
             assertEquals("post:saved", notice.target)
             state.dispatch(AndroidUiAction.OpenNotification(assertNotNull(notice.target)),
                 AndroidScreen.Notifications(emptyList()), null, emptyList(), null, null) {}
-            state.restoreFeedDisplay()
+            state.feed.restoreFeedDisplay()
             assertEquals("保存済み本文", state.postDetailEntries(emptyMap()).single().body)
             assertTrue(paths.isEmpty())
 
@@ -188,9 +92,9 @@ class QuoteNavigationTest {
             session.activityPubNotifications.markRead(listOf("notice"))
             val disk = platform.readActivityPubDisplay(zoo.ActivityPubDisplay.notifications)
             assertEquals("0", disk.text("unread_count"))
-            state.reloadActivePost()
+            state.feed.reloadActivePost()
             assertEquals(listOf("/api/home/saved/thread"), paths)
-            assertTrue(state.postDetail.isEmpty())
+            assertTrue(state.feed.postDetail.isEmpty())
             assertNull(platform.readCache(thread))
             assertNull(platform.readCache(zoo.ActivityPubDisplay.notifications))
         } finally {
@@ -225,19 +129,19 @@ class QuoteNavigationTest {
             state.composer.restorePostSettings()
             session.cacheHomeDetail("post:A", listOf(obj("id" to "A", "visibility" to "local", "content" to "#dev")))
             state.dispatch(AndroidUiAction.OpenPost("A"), AndroidScreen.Home(emptyList()), null, emptyList(), null, null) {}
-            state.replyDraft = "reply A"
+            state.feed.replyDraft = "reply A"
             val screen = AndroidScreen.Post(state.postDetailEntries(emptyMap()).single(), emptyList(), InputState())
             state.dispatch(AndroidUiAction.UseInputTool(InputTool.Send), screen, null, emptyList(), null, null) {}
             runCurrent()
             assertTrue(state.saving)
-            state.openHashtag("dev")
+            state.feed.openHashtag("dev")
             sent.complete(Unit)
             runCurrent()
             assertFalse(state.saving)
-            state.navigation.backFromContent(null, state::backInHistory) { error("Expected post A") }
-            assertEquals("A", state.openedPostId)
-            assertEquals("", state.replyDraft)
-            assertNotNull(state.replyLastSend)
+            state.navigation.backFromContent(null, state.feed::backInHistory) { error("Expected post A") }
+            assertEquals("A", state.feed.openedPostId)
+            assertEquals("", state.feed.replyDraft)
+            assertNotNull(state.feed.replyLastSend)
         } finally {
             state.close()
             phone.close()
@@ -262,19 +166,19 @@ class QuoteNavigationTest {
                 state.dispatch(AndroidUiAction.OpenPost(id), AndroidScreen.Home(emptyList()), null, emptyList(), null, null) {}
             }
             open("A")
-            state.replyDraft = "reply A"
-            state.openHashtag("dev")
+            state.feed.replyDraft = "reply A"
+            state.feed.openHashtag("dev")
             open("B")
-            state.replyDraft = "reply B"
-            state.closePost()
+            state.feed.replyDraft = "reply B"
+            state.feed.closePost()
             assertNull(state.overlay)
             assertEquals("dev", state.navigation.channelId)
-            state.backInHistory()
+            state.feed.backInHistory()
             assertEquals("post", state.overlay)
-            assertEquals("A", state.openedPostId)
-            assertEquals("body A", state.postDetail.single().text("content"))
-            assertEquals("reply A", state.replyDraft)
-            state.closePost()
+            assertEquals("A", state.feed.openedPostId)
+            assertEquals("body A", state.feed.postDetail.single().text("content"))
+            assertEquals("reply A", state.feed.replyDraft)
+            state.feed.closePost()
             assertNull(state.overlay)
 
         } finally {
@@ -318,7 +222,7 @@ class QuoteNavigationTest {
                 AndroidScreen.Home(listOf(child())), null, emptyList(), null, null) {}
             renote()
             runCurrent()
-            assertEquals("root", state.openedPostId)
+            assertEquals("root", state.feed.openedPostId)
             assertTrue(methods.isEmpty())
             renote()
             assertEquals(session.t("common.loading"), session.toast)
@@ -326,14 +230,14 @@ class QuoteNavigationTest {
             renote()
             assertEquals(session.t("offline.bannerTitle"), session.toast)
             platform.online(true)
-            state.closePost()
+            state.feed.closePost()
             fun react(emoji: String = "👍") = state.dispatch(AndroidUiAction.ActOnEntry(root(), EntryOperation.React, emoji),
                 AndroidScreen.Home(listOf(child())), null, emptyList(), null, null) {}
             react()
             runCurrent()
-            assertEquals("root", state.openedPostId)
+            assertEquals("root", state.feed.openedPostId)
             assertTrue(methods.isEmpty())
-            state.closePost()
+            state.feed.closePost()
             session.cacheHomeDetail("post:root", listOf(obj("id" to "root", "reposted" to true, "reposts" to 2,
                 "likes" to 101, "reactions" to kotlinx.serialization.json.JsonArray(listOf(
                     obj("reaction" to "👍", "selected" to true, "count" to 1))))))
@@ -413,8 +317,8 @@ class QuoteNavigationTest {
                 screen().also { state ->
                     try {
                         openQuote(state)
-                        state.reloadActivePost()
-                        assertEquals(listOf("Direct body", "Saved reply"), state.postDetail.map { it.text("content") })
+                        state.feed.reloadActivePost()
+                        assertEquals(listOf("Direct body", "Saved reply"), state.feed.postDetail.map { it.text("content") })
                         assertTrue(session.cachedHomeDetail("post:$id").isEmpty())
                     } finally { state.close() }
                 }
@@ -432,16 +336,16 @@ class QuoteNavigationTest {
                     startupHome = zoo.SavedHome("home", listOf(source)))
                 try {
                     openQuote(restored)
-                    restored.restoreFeedDisplay()
+                    restored.feed.restoreFeedDisplay()
                     assertEquals(listOf("Direct body", "Saved reply"), restored.postDetailEntries(emptyMap()).map { it.body })
-                    restored.closePost()
+                    restored.feed.closePost()
                     restored.dispatch(AndroidUiAction.OpenPost(id), AndroidScreen.Home(emptyList()),
                         null, emptyList(), null, null) {}
-                    restored.restoreFeedDisplay()
+                    restored.feed.restoreFeedDisplay()
                     assertEquals(listOf("Direct body", "Saved reply"), restored.postDetailEntries(emptyMap()).map { it.body })
                     slow = true
                     reopened.online(true)
-                    val reload = backgroundScope.launch { restored.reloadActivePost(revalidate = true) }
+                    val reload = backgroundScope.launch { restored.feed.reloadActivePost(revalidate = true) }
                     refreshing.await()
                     assertEquals(listOf("Direct body", "Saved reply"), restored.postDetailEntries(emptyMap()).map { it.body })
                     allowResponse.complete(Unit)
@@ -510,38 +414,38 @@ class QuoteNavigationTest {
                 AndroidScreen.Home(listOf(child)), null, emptyList(), null, null) {}
             assertEquals("Original", state.postDetailEntries(emptyMap()).single().body)
             assertEquals("post", state.overlay)
-            assertEquals(originalId, state.openedPostId)
+            assertEquals(originalId, state.feed.openedPostId)
 
-            state.reloadActivePost()
+            state.feed.reloadActivePost()
 
             assertEquals("post", state.overlay)
-            assertEquals("Original", state.postDetail.single().nested("post").text("content"))
-            assertFalse(state.postPending)
+            assertEquals("Original", state.feed.postDetail.single().nested("post").text("content"))
+            assertFalse(state.feed.postPending)
             val preview = state.postDetailEntries(emptyMap()).single()
             assertTrue(preview.readOnlyPost)
-            assertEquals(originalId, state.postOriginalUrl())
+            assertEquals(originalId, state.feed.postOriginalUrl())
             assertFalse(preview.canReact)
             assertFalse(preview.canRepost)
             assertFalse(preview.canQuoteRenote)
-            assertNull(state.replyOptions(originalId))
+            assertNull(state.feed.replyOptions(originalId))
             assertEquals(listOf("/api/home/${originalId.encodeURLParameter()}/thread", "/api/home/source"), requests)
             assertTrue(platform.readActivityPubDisplay(zoo.ActivityPubDisplay.thread(originalId)).isEmpty())
 
             threadAvailable = true
-            state.closePost()
+            state.feed.closePost()
             state.dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.Quote),
                 AndroidScreen.Home(listOf(entry)), null, emptyList(), null, null) {}
-            state.reloadActivePost()
+            state.feed.reloadActivePost()
             val fullPost = state.postDetailEntries(emptyMap()).single()
             assertFalse(fullPost.readOnlyPost)
-            assertEquals(originalId, state.postOriginalUrl())
+            assertEquals(originalId, state.feed.postOriginalUrl())
             assertTrue(fullPost.canReact)
             assertTrue(fullPost.canRepost)
             assertTrue(fullPost.canQuoteRenote)
-            assertNotNull(state.replyOptions(originalId))
+            assertNotNull(state.feed.replyOptions(originalId))
             state.dispatch(AndroidUiAction.OpenProfile(obj("id" to "https://social.example/users/author")),
                 AndroidScreen.Home(emptyList()), null, emptyList(), null, null) {}
-            state.closeProfile()
+            state.feed.closeProfile()
             assertEquals("Original", state.postDetailEntries(emptyMap()).single().body)
 
             val channel = obj("id" to "encrypted-channel", "encrypted" to true)
@@ -557,29 +461,29 @@ class QuoteNavigationTest {
             assertEquals(originalId, browserIntent.dataString)
 
             threadAvailable = false
-            state.closePost()
+            state.feed.closePost()
             state.dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.Quote),
                 AndroidScreen.Home(listOf(entry)), null, emptyList(), null, null) {}
             assertTrue(state.postDetailEntries(emptyMap()).single().readOnlyPost)
-            state.reloadActivePost()
+            state.feed.reloadActivePost()
             state.dispatch(AndroidUiAction.OpenProfile(obj("id" to "https://social.example/users/author")),
                 detailScreen, null, emptyList(), null, null) {}
-            state.closeProfile()
+            state.feed.closeProfile()
             assertTrue(state.postDetailEntries(emptyMap()).single().readOnlyPost)
-            assertNull(state.replyOptions(originalId))
+            assertNull(state.feed.replyOptions(originalId))
 
             threadAvailable = true
-            state.reloadActivePost()
+            state.feed.reloadActivePost()
             assertFalse(state.postDetailEntries(emptyMap()).single().readOnlyPost)
-            assertNotNull(state.replyOptions(originalId))
+            assertNotNull(state.feed.replyOptions(originalId))
 
-            state.closePost()
+            state.feed.closePost()
             state.dispatch(AndroidUiAction.OpenPost(originalId),
                 AndroidScreen.Home(listOf(entry)), null, emptyList(), null, null) {}
-            assertEquals(originalId, state.postOriginalUrl())
+            assertEquals(originalId, state.feed.postOriginalUrl())
             assertFalse(state.postDetailEntries(emptyMap()).single().readOnlyPost)
 
-            state.closePost()
+            state.feed.closePost()
             session.cacheHomeDetail("post:source", listOf(source))
             state.dispatch(AndroidUiAction.OpenPost("source"),
                 AndroidScreen.Home(listOf(entry)), null, emptyList(), null, null) {}
@@ -594,19 +498,19 @@ class QuoteNavigationTest {
             assertEquals(Intent.ACTION_VIEW, localIntent.action)
             assertEquals("https://zoo.test/home/posts/source", localIntent.dataString)
 
-            state.closePost()
+            state.feed.closePost()
             state.dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.Quote),
                 AndroidScreen.Home(listOf(entry)), null, emptyList(), null, null) {}
-            state.restoreFeedDisplay()
+            state.feed.restoreFeedDisplay()
             assertEquals("Original", state.postDetailEntries(emptyMap()).single().body)
             threadAvailable = false
-            state.reloadActivePost()
+            state.feed.reloadActivePost()
             val waiting = CompletableDeferred<Unit>()
             val release = CompletableDeferred<Unit>()
             checking = waiting
             respondToCheck = release
             sourceUnavailable = true
-            val rechecking = launch { state.reloadActivePost(revalidate = true) }
+            val rechecking = launch { state.feed.reloadActivePost(revalidate = true) }
             waiting.await()
             try {
                 assertEquals("Original", state.postDetailEntries(emptyMap()).single().body)
@@ -615,8 +519,8 @@ class QuoteNavigationTest {
                 release.complete(Unit)
             }
             rechecking.join()
-            assertTrue(state.postDetail.isEmpty())
-            assertTrue(state.postLoadFailed)
+            assertTrue(state.feed.postDetail.isEmpty())
+            assertTrue(state.feed.postLoadFailed)
             assertTrue(platform.readActivityPubDisplay(zoo.ActivityPubDisplay.thread(originalId)).isEmpty())
         } finally {
             state.close()

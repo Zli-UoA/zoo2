@@ -153,7 +153,7 @@ fun ConnectedScreens(
             startupRecoveredSends = startupRecoveredSends, navigation = navigation, searchScope = searchScope,
             attachments = platform.attachments(source), startupHomeTimeline = savedHomeDisplay?.timeline)
     }
-    val homeTimeline = state.home.timeline
+    val homeTimeline = state.feed.home.timeline
     val homeAccountKey = platform.accountKey
     val homeListScroll = remember(homeScroll, homeAccountKey, homeTimeline) {
         homeScroll.open(homeAccountKey, homeTimeline)
@@ -641,7 +641,7 @@ fun ConnectedScreens(
             // 全画面の通話中は、背後のプレビューより先に通話を下げる（PDF の閲覧位置を保つ）。
             showFullCall -> calls.back()
             channelDenied -> {
-                if (navigation.canGoBack) state.backInHistory()
+                if (navigation.canGoBack) state.feed.backInHistory()
                 else if (navigation.conversation != null) background()
                 else navigation.replace("/")
             }
@@ -652,15 +652,15 @@ fun ConnectedScreens(
                 state.overlay = "call"
             }
             state.overlay == "edit-entry" -> state.finishEditing()
-            state.overlay == "post" -> state.closePost()
-            state.overlay == "profile" -> state.closeProfile()
+            state.overlay == "post" -> state.feed.closePost()
+            state.overlay == "profile" -> state.feed.closeProfile()
             state.overlay == "thread-members" -> state.overlay = "thread-settings"
             state.overlay == "thread-settings" -> state.overlay = null
             state.overlay == "members" -> state.overlay = state.memberReturnOverlay
             state.overlay in setOf("archive", "unarchive") -> state.overlay = "channel-settings"
             state.overlay == "add-member" -> state.overlay = "members".takeIf { state.memberReturnOverlay != null }
             state.overlay != null -> state.overlay = settingsParent(state.overlay)
-            else -> navigation.backFromContent(focusParent, state::backInHistory, background)
+            else -> navigation.backFromContent(focusParent, state.feed::backInHistory, background)
         }
     }
     val verification = rememberVerification(platform, env.visible)
@@ -729,7 +729,7 @@ fun ConnectedScreens(
     // 戻り先を現在の表示データから組み立てられるときだけ、操作を伴わないプレビューを出す。
     fun backPreview(): AndroidScreen? {
         val overlay = state.overlay
-        if (overlay in setOf("post", "profile") && !state.returnsToBaseScreen) return null
+        if (overlay in setOf("post", "profile") && !state.feed.returnsToBaseScreen) return null
         if (overlay in setOf("thread-members", "members", "add-member", "edit-entry")) return null
         if (currentThread != null && (overlay != null || channel == null)) return null
         if (channel != null && (currentThread != null || overlay != null)) {
@@ -901,7 +901,7 @@ fun ConnectedScreens(
     val openHashtag = remember(state, openBubbleChannel) {
         { id: String ->
             if (openBubbleChannel != null && id != state.navigation.conversation) openBubbleChannel(id)
-            else state.openHashtag(id)
+            else state.feed.openHashtag(id)
         }
     }
     val hashtags = rememberChannelHashtags(session, openHashtag)

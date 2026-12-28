@@ -13,15 +13,15 @@ internal fun ProfileEffects(state: FeedWindow, env: Environment) {
     val profile = state.overlay == "profile"
     if (!profile && state.overlay != "post") return
     val owner = LocalLifecycleOwner.current
-    val feed = Feed(state.feedScreenRevision, if (profile) state.profile.text("id") else state.openedPostId.orEmpty(),
-        profile, env.visible, env.online, state.feedDisplayReady, state.postRevision,
-        if (profile) state.profileReloadRequest else state.postReloadRequest, state.profileAccountRetry)
+    val feed = Feed(state.feedScreenRevision, if (profile) state.feed.profile.text("id") else state.feed.openedPostId.orEmpty(),
+        profile, env.visible, env.online, state.feed.feedDisplayReady, state.feed.postRevision,
+        if (profile) state.feed.profileReloadRequest else state.feed.postReloadRequest, state.feed.profileAccountRetry)
     rememberScreenStore<Feed, Nothing, FeedRead>(owner to state, feed, Feed::subscriptions, { read ->
         when (read) {
-            is FeedRead.Restore -> state.restoreFeedDisplay()
-            is FeedRead.Account -> owner.repeatOnLifecycle(Lifecycle.State.STARTED) { state.observeProfileAccount() }
+            is FeedRead.Restore -> state.feed.restoreFeedDisplay()
+            is FeedRead.Account -> owner.repeatOnLifecycle(Lifecycle.State.STARTED) { state.feed.observeProfileAccount() }
             is FeedRead.Timeline -> owner.repeatOnLifecycle(Lifecycle.State.STARTED) {
-                if (read.profile) state.refreshActiveProfile() else state.observeActivePost()
+                if (read.profile) state.feed.refreshActiveProfile() else state.feed.observeActivePost()
             }
         }
     }) { _, _ -> }

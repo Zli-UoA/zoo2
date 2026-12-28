@@ -54,7 +54,7 @@ internal class ListBinding(
 private fun ListHost<ConnectedScreenState, *>.previewsList(channel: Row?): Boolean {
     val overlay = visit.overlay
     if (visit.thread != null || overlay in setOf("thread-members", "members", "add-member", "edit-entry")) return false
-    if (overlay in setOf("post", "profile") && !state.returnsToBaseScreen) return false
+    if (overlay in setOf("post", "profile") && !state.feed.returnsToBaseScreen) return false
     if (overlay != null) return channel == null && env.path.substringBefore('?') == "/"
     return state.navigation.current.origin?.overlay == null && state.navigation.previous?.path?.substringBefore('?') == "/"
 }

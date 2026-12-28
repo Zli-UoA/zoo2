@@ -23,7 +23,7 @@ private suspend fun readWindow(session: Session, state: ConnectedScreenState, re
             is WindowRead.Thread -> state.loadThread(read.thread)
             is WindowRead.People -> {
                 delay(300)
-                state.searchPeople(read.term)
+                state.feed.searchPeople(read.term)
             }
             WindowRead.Bubble -> state.bubble.run()
             is WindowRead.Notifications -> session.activityPubNotifications.ensureLoaded()

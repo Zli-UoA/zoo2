@@ -17,11 +17,11 @@ internal data class FeedVisit(
         val navigation = state.navigation
         if (!navigation.visible || navigation.visitId != window || state.feedScreenRevision != revision) return false
         return when (page) {
-            FeedPage.Profile -> state.overlay == "profile" && state.profile.text("id") == id
-            FeedPage.Post -> state.overlay == "post" && state.openedPostId == id
-            FeedPage.NewPost -> state.overlay == "new-post" && state.composer.quoteDraft?.id.orEmpty() == id
+            FeedPage.Profile -> state.overlay == "profile" && state.feed.profile.text("id") == id
+            FeedPage.Post -> state.overlay == "post" && state.feed.openedPostId == id
+            FeedPage.NewPost -> state.overlay == "new-post" && state.feed.composer.quoteDraft?.id.orEmpty() == id
             FeedPage.Edit -> state.overlay == "edit-entry" && state.editing?.item?.id == id
-            FeedPage.Home -> state.overlay == null && state.home.timeline == id
+            FeedPage.Home -> state.overlay == null && state.feed.home.timeline == id
             FeedPage.Notifications, FeedPage.Bubble -> state.overlay == null
         }
     }
@@ -42,9 +42,9 @@ internal data class FeedState(
 
     private fun currentRows(state: FeedWindow) = rows?.takeIf {
         it.source === when (visit.page) {
-            FeedPage.Home -> state.home.posts
-            FeedPage.Profile -> state.profileTimeline?.posts
-            FeedPage.Post -> state.postDetail
+            FeedPage.Home -> state.feed.home.posts
+            FeedPage.Profile -> state.feed.profileTimeline?.posts
+            FeedPage.Post -> state.feed.postDetail
             FeedPage.Bubble -> state.bubble.entries.value
             else -> null
         }
@@ -71,12 +71,12 @@ internal data class FeedState(
     private fun canSend(state: FeedWindow, app: Session): Boolean {
         if (!online || !app.env.online || state.saving) return false
         return when (visit.page) {
-            FeedPage.NewPost -> editor is FeedEditor.Compose && editor.channelId == state.composer.postChannelId &&
-                editor.visibility == state.composer.postVisibility && state.composer.postSettingsReady && !state.composer.federationPending &&
-                state.composer.postFiles.canSend(state.composer.postDraft) && (state.composer.postChannelId == null ||
-                    state.composer.postVisibility == "followers" || composer?.allows(state, app) == true)
-            FeedPage.Post -> editor is FeedEditor.Reply && editor.post == state.openedPostId && !readOnly &&
-                currentRows(state)?.root?.id == visit.id && state.replyDraft.isNotBlank() && state.replyOptions(visit.id) != null
+            FeedPage.NewPost -> editor is FeedEditor.Compose && editor.channelId == state.feed.composer.postChannelId &&
+                editor.visibility == state.feed.composer.postVisibility && state.feed.composer.postSettingsReady && !state.feed.composer.federationPending &&
+                state.feed.composer.postFiles.canSend(state.feed.composer.postDraft) && (state.feed.composer.postChannelId == null ||
+                    state.feed.composer.postVisibility == "followers" || composer?.allows(state, app) == true)
+            FeedPage.Post -> editor is FeedEditor.Reply && editor.post == state.feed.openedPostId && !readOnly &&
+                currentRows(state)?.root?.id == visit.id && state.feed.replyDraft.isNotBlank() && state.feed.replyOptions(visit.id) != null
             FeedPage.Edit -> editor is FeedEditor.Edit && state.editing?.item?.let { item ->
                 item.editable && !item.readOnlyPost && state.editDraft.isNotBlank() &&
                     if (state.editingPost) item.authorId == app.config.userId
@@ -99,8 +99,8 @@ internal data class FeedState(
                 ?.let { AndroidUiAction.OpenProfile(it) }
             is AndroidUiAction.OpenSetting -> when (action.id) {
                 "profile-follow" -> action.takeIf { page == FeedPage.Profile && online && app.env.online &&
-                    !state.followBusy && follow != null && follow == state.followState &&
-                    state.profile.flag("remote") && visit.id != app.config.userId }
+                    !state.feed.followBusy && follow != null && follow == state.feed.followState &&
+                    state.feed.profile.flag("remote") && visit.id != app.config.userId }
                 "profile-original" -> action.takeIf { page == FeedPage.Profile }
                 "toggle-federation" -> action.takeIf { page == FeedPage.NewPost }
                 else -> action

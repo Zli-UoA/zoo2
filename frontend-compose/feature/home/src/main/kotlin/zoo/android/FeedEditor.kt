@@ -85,27 +85,27 @@ internal fun feedEditor(
     channels: PostChannels?, mentions: MentionCandidates?,
 ): FeedEditor? = when (visit.page) {
     FeedPage.NewPost -> {
-        val ready = state.composer.postSettingsReady
-        val linked = state.composer.postChannelId != null && state.composer.postVisibility != "followers"
+        val ready = state.feed.composer.postSettingsReady
+        val linked = state.feed.composer.postChannelId != null && state.feed.composer.postVisibility != "followers"
         val pending = linked && channels?.synchronized != true
-        val canSend = online && !state.saving && ready && !state.composer.federationPending &&
-            (!linked || channels?.allows(state, app) == true) && state.composer.postFiles.canSend(state.composer.postDraft)
+        val canSend = online && !state.saving && ready && !state.feed.composer.federationPending &&
+            (!linked || channels?.allows(state, app) == true) && state.feed.composer.postFiles.canSend(state.feed.composer.postDraft)
         FeedEditor.Compose(
-            InputState(state.composer.postDraft, mentionCandidates = mentions, canSend = canSend, selection = state.composer.postSelection),
-            channels, state.composer.postChannelId, pending, state.composer.postVisibility.takeIf { ready },
-            state.composer.federatePost.takeIf { ready && (state.composer.federationAvailable || state.composer.federationPending) },
-            state.composer.federationPending)
+            InputState(state.feed.composer.postDraft, mentionCandidates = mentions, canSend = canSend, selection = state.feed.composer.postSelection),
+            channels, state.feed.composer.postChannelId, pending, state.feed.composer.postVisibility.takeIf { ready },
+            state.feed.composer.federatePost.takeIf { ready && (state.feed.composer.federationAvailable || state.feed.composer.federationPending) },
+            state.feed.composer.federationPending)
     }
     FeedPage.Edit -> FeedEditor.Edit(
         InputState(state.editDraft, expanded = true, canSend = online && !state.saving && state.editDraft.isNotBlank(),
             mentionCandidates = mentions, selection = state.editSelection, characterLimit = 40_000),
         state.editing?.item?.body, if (state.editingPost) parent else TopPage.Channels)
     FeedPage.Post -> {
-        val allowed by remember(state, visit.id) { derivedStateOf { state.replyOptions(visit.id) != null } }
+        val allowed by remember(state, visit.id) { derivedStateOf { state.feed.replyOptions(visit.id) != null } }
         FeedEditor.Reply(
-            InputState(state.replyDraft, mentionCandidates = mentions, canSend = online && !state.saving && allowed,
-                characterLimit = 1000, selection = state.replySelection, focusRequest = state.replyFocusRequest,
-                lastSend = state.replyLastSend), visit.id)
+            InputState(state.feed.replyDraft, mentionCandidates = mentions, canSend = online && !state.saving && allowed,
+                characterLimit = 1000, selection = state.feed.replySelection, focusRequest = state.feed.replyFocusRequest,
+                lastSend = state.feed.replyLastSend), visit.id)
     }
     FeedPage.Bubble -> FeedEditor.Live(
         InputState(state.bubble.input.collectChannelState().value, live = true, characterLimit = 1000,

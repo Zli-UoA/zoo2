@@ -125,7 +125,7 @@ class ProfileLiveUpdateTest {
             ui.waitForIdle()
             runCurrent()
             // 初回の応答を待つ間に複数の更新が届いても、読み込みをやり直さない。
-            ui.runOnIdle { repeat(3) { state.homeInvalidated(HomeLive.Refresh.Change) } }
+            ui.runOnIdle { repeat(3) { state.feed.homeInvalidated(HomeLive.Refresh.Change) } }
             ui.waitForIdle()
             runCurrent()
             assertEquals(1, accounts)
@@ -171,17 +171,17 @@ class ProfileLiveUpdateTest {
                 awaitAccountSave(before + 1)
                 assertEquals(before + 1, accounts)
                 ui.mainClock.advanceTimeBy(1_000)
-                changeEnvironment { state.homeInvalidated(HomeLive.Refresh.Resume) }
+                changeEnvironment { state.feed.homeInvalidated(HomeLive.Refresh.Resume) }
                 ui.mainClock.advanceTimeBy(30_000)
                 runCurrent()
                 assertEquals(before + 1, accounts)
             }
 
             val resumed = accounts
-            changeEnvironment { state.homeInvalidated(HomeLive.Refresh.Change) }
+            changeEnvironment { state.feed.homeInvalidated(HomeLive.Refresh.Change) }
             awaitAccountSave(resumed + 1)
             assertEquals(resumed + 1, accounts)
-            changeEnvironment { repeat(3) { state.homeInvalidated(HomeLive.Refresh.Change) } }
+            changeEnvironment { repeat(3) { state.feed.homeInvalidated(HomeLive.Refresh.Change) } }
             ui.mainClock.advanceTimeBy(29_000)
             runCurrent()
             assertEquals(resumed + 1, accounts)
@@ -191,7 +191,7 @@ class ProfileLiveUpdateTest {
             assertEquals(resumed + 2, accounts)
 
             // 30 秒の集約中に次の通知を予約し、Compose が非表示を観測しないまま停止する。
-            changeEnvironment { state.homeInvalidated(HomeLive.Refresh.Change) }
+            changeEnvironment { state.feed.homeInvalidated(HomeLive.Refresh.Change) }
             val beforeStop = accounts
             controller.pause().stop()
             session.update(platform.env.copy(visible = false))
@@ -209,7 +209,7 @@ class ProfileLiveUpdateTest {
             awaitAccountSave(beforeStop + 1)
             assertEquals(beforeStop + 1, accounts)
             assertEquals(stoppedPages + 1, pages)
-            changeEnvironment { state.homeInvalidated(HomeLive.Refresh.Resume) }
+            changeEnvironment { state.feed.homeInvalidated(HomeLive.Refresh.Resume) }
             ui.mainClock.advanceTimeBy(31_000)
             advanceTimeBy(31_000)
             runCurrent()

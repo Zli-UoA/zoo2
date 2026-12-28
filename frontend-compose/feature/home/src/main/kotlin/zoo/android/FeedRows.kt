@@ -14,7 +14,23 @@ class FeedOptions(
     val colors: Map<String, Int?> = emptyMap(),
     val operations: Map<Pair<String, EntryOperation>, EntryOperationStatus> = emptyMap(),
     val readOnly: Boolean = false,
-)
+) {
+    fun applyStatus(item: TimelineItem, readOnly: Boolean = this.readOnly): TimelineItem {
+        fun statuses(id: String) = buildMap {
+            for (operation in listOf(EntryOperation.React, EntryOperation.Repost, EntryOperation.Delete)) {
+                operations[id to operation]?.let { put(operation, it) }
+            }
+        }
+        val marked = if (operations.isEmpty()) item else item.copy(
+            operationStatus = statuses(item.id),
+            replyTo = item.replyTo?.post?.let { ReplyParent(it.copy(operationStatus = statuses(it.id))) } ?: item.replyTo)
+        if (!readOnly) return marked
+        fun restricted(post: TimelineItem) = post.copy(
+            editable = false, canReact = false, canRepost = false, canQuoteRenote = false, readOnlyPost = true)
+        val parent = marked.replyTo?.post ?: return restricted(marked)
+        return restricted(marked).copy(replyTo = ReplyParent(restricted(parent)))
+    }
+}
 
 internal class FeedAppearance(
     val base: String, val user: String, val locale: String, val zone: ZoneId,
@@ -89,7 +105,7 @@ internal class FeedRowsInput(
             val unchanged = previousRow != null && previousRow.source == row && previousRow.parentDisplay == parent
             val plain = if (unchanged) checkNotNull(previousRow).plain else mapper.entry(
                 row, appearance.users, unknownAuthor = appearance.labels("sync.user"), parentDisplay = { parent })
-            val shown = applyStatus(plain, rootId != null && options.readOnly)
+            val shown = options.applyStatus(plain, rootId != null && options.readOnly)
             val item = previousRow?.shown?.takeIf { it == shown } ?: shown
             val result = FeedRow(row, parent, plain, item)
             byKey[key] = result
@@ -108,22 +124,6 @@ internal class FeedRowsInput(
         return FeedRows(appearance, rows, shared ?: entries, byKey, parents, root,
             old?.replies?.takeIf { it == replies } ?: replies, changed, count, resources)
     }
-
-    private fun applyStatus(item: TimelineItem, readOnly: Boolean): TimelineItem {
-        fun statuses(id: String) = buildMap {
-            for (operation in listOf(EntryOperation.React, EntryOperation.Repost, EntryOperation.Delete)) {
-                options.operations[id to operation]?.let { put(operation, it) }
-            }
-        }
-        val marked = if (options.operations.isEmpty()) item else item.copy(
-            operationStatus = statuses(item.id),
-            replyTo = item.replyTo?.post?.let { ReplyParent(it.copy(operationStatus = statuses(it.id))) } ?: item.replyTo)
-        if (!readOnly) return marked
-        fun restricted(post: TimelineItem) = post.copy(
-            editable = false, canReact = false, canRepost = false, canQuoteRenote = false, readOnlyPost = true)
-        val parent = marked.replyTo?.post ?: return restricted(marked)
-        return restricted(marked).copy(replyTo = ReplyParent(restricted(parent)))
-    }
 }
 
 @Composable
@@ -138,9 +138,9 @@ internal fun rememberFeedRows(
         FeedAppearance(session.config.apiBaseUrl, session.config.userId, locale, zone,
             platform.conversationLabels(locale), users, emoji, options.colors)
     }
-    val home = if (bubble) emptyList() else state.home.posts
-    val profile = if (bubble) emptyList() else state.profileTimeline?.posts.orEmpty()
-    val detail = if (bubble) emptyList() else state.postDetail
+    val home = if (bubble) emptyList() else state.feed.home.posts
+    val profile = if (bubble) emptyList() else state.feed.profileTimeline?.posts.orEmpty()
+    val detail = if (bubble) emptyList() else state.feed.postDetail
     val cached = if (bubble) emptyMap() else session.homeDetailWindows()
     val source = remember(FeedRef(rows), appearance, FeedRef(home), FeedRef(profile), FeedRef(detail),
         FeedRef(cached), rootId, bubble, options.readOnly, FeedRef(options.operations), FeedRef(pending)) {

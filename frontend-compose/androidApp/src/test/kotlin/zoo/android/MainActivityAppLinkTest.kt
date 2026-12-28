@@ -180,7 +180,7 @@ class MainActivityAppLinkTest {
             state.openContentLink(assertNotNull(activity.takeContentLink(server)), zap)
             assertFalse(zap.visible)
             assertEquals("post", state.overlay)
-            assertEquals("42", state.openedPostId)
+            assertEquals("42", state.feed.openedPostId)
             val parent = "019503a2-2290-701b-bf20-1a3338885566"
             val reply = "019503a2-2290-701b-bf20-1a3338885577"
             controller.newIntent(view("$server/channels/general?thread=$parent&message=%7B$reply%7D"))

@@ -72,19 +72,19 @@ fun rememberHomeStartup(
     val lifecycle by owner.lifecycle.currentStateFlow.collectChannelState()
     val foreground = visible && lifecycle.isAtLeast(Lifecycle.State.STARTED) && uncovered
     val open = homeOpen && foreground
-    val profile = state.profileTimeline
+    val profile = state.feed.profileTimeline
     val profileOpen = foreground && state.overlay == "profile"
     DisposableEffect(state, profile, open, profileOpen, online) {
-        state.home.setActive(open)
+        state.feed.home.setActive(open)
         profile?.setActive(profileOpen && online)
         onDispose {
-            state.home.setActive(false)
+            state.feed.home.setActive(false)
             profile?.setActive(false)
         }
     }
     var selectionReady by remember(state) { mutableStateOf(false) }
     var firstCachedRows by remember(state) { mutableStateOf<List<TimelineItem>>(emptyList(), referentialEqualityPolicy()) }
-    val timeline = state.home.timeline
+    val timeline = state.feed.home.timeline
     var visibleUrls by remember(state, open, timeline) { mutableStateOf<List<String>>(emptyList()) }
     var cachedImagesReady by remember(state) {
         mutableStateOf(restoredHomeImages == null || savedHome?.posts.isNullOrEmpty())
@@ -92,15 +92,15 @@ fun rememberHomeStartup(
     var cachedImagesDrawn by remember(state) { mutableStateOf(cachedImagesReady) }
     val view = HomeVisibility(state.navigation.visitId, state.feedScreenRevision, timeline, open,
         foreground && (homeOpen || state.overlay == "profile" || state.overlay == "post"), online,
-        selectionReady, cachedImagesDrawn || state.home.posts.isEmpty(),
+        selectionReady, cachedImagesDrawn || state.feed.home.posts.isEmpty(),
         if (!cachedImagesReady && firstCachedRows.isNotEmpty()) FeedRef(firstCachedRows) else null, previewService)
     val store = rememberScreenStore<HomeVisibility, Pair<HomeVisibility, HomeIntent>, HomeRead>(
         state to owner, view, HomeVisibility::requests, { request ->
             when (request) {
                 is HomeRead.Selection -> {
-                    state.home.restoreSelection()
+                    state.feed.home.restoreSelection()
                     selectionReady = true
-                    if (request.online) state.resumeHome()
+                    if (request.online) state.feed.resumeHome()
                 }
                 is HomeRead.Previews -> session.previews.loadVisible(request.service, snapshotFlow { visibleUrls }, limit = 20)
                 is HomeRead.RestoreMedia -> {
@@ -108,7 +108,7 @@ fun rememberHomeStartup(
                     cachedImagesReady = true
                 }
                 HomeRead.Live -> {
-                    val release = session.homeLive.subscribeWithReason(state::homeInvalidated)
+                    val release = session.homeLive.subscribeWithReason(state.feed::homeInvalidated)
                     try { awaitCancellation() } finally { release() }
                 }
             }
@@ -116,7 +116,7 @@ fun rememberHomeStartup(
     ) { current, (target, intent) ->
         if (current.open && current.visit == target.visit && current.revision == target.revision &&
             state.navigation.visitId == target.visit && state.feedScreenRevision == target.revision &&
-            state.home.timeline == target.timeline) {
+            state.feed.home.timeline == target.timeline) {
             when (intent) {
                 is HomeIntent.Viewport -> {
                     if (!cachedImagesReady && firstCachedRows.isEmpty() && intent.rows.isNotEmpty()) firstCachedRows = intent.rows

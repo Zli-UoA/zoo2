@@ -20,8 +20,8 @@ internal class PostChannels(
             members === app.repo.members.synchronizedRows.value && admin == app.canAdminister && id in ids
 
     fun allows(state: FeedWindow, app: Session): Boolean {
-        val id = state.composer.postChannelId ?: return true
-        if (state.composer.postVisibility == "followers") return true
+        val id = state.feed.composer.postChannelId ?: return true
+        if (state.feed.composer.postVisibility == "followers") return true
         return synchronized && selectable(id, app)
     }
 }
@@ -115,7 +115,7 @@ private fun rememberParticipants(
 private fun newPost(state: FeedWindow, editor: FeedEditor.Compose): AndroidScreen.NewPost {
     val attachments by remember(state) {
         derivedStateOf {
-            state.composer.postFiles.items.map { draft ->
+            state.feed.composer.postFiles.items.map { draft ->
                 val ratio = draft.uploaded?.let { row -> timelineAttachmentMedia(row) { draft.name } }?.imageAspectRatio
                     ?: draft.bitmap?.let { bitmap -> bitmap.width.toFloat() / bitmap.height }
                 RecentPhoto(draft.file.text("id"), draft.name, draft.failed, draft.description, draft.sensitive, aspectRatio = ratio)
@@ -123,7 +123,7 @@ private fun newPost(state: FeedWindow, editor: FeedEditor.Compose): AndroidScree
         }
     }
     return AndroidScreen.NewPost(editor.input, state.recent, state.photosOpen, editor.visibility,
-        attachments, editor.federate, quoting = state.composer.quoteDraft, channels = editor.channels?.choices.orEmpty(),
+        attachments, editor.federate, quoting = state.feed.composer.quoteDraft, channels = editor.channels?.choices.orEmpty(),
         channelId = editor.channelId, channelPending = editor.pending, federationPending = editor.federationPending)
 }
 
@@ -132,14 +132,14 @@ private fun profile(
     app: Session, state: FeedWindow, env: Environment, parent: TopPage, posts: List<TimelineItem>,
     reads: MessageNoticeReads?, avatar: androidx.compose.ui.graphics.ImageBitmap?,
 ): AndroidScreen.Profile {
-    val profile = state.profile
+    val profile = state.feed.profile
     val remote = profile.flag("remote")
     val url = publicUrl(profile.text("url"))
     val host = url?.host.orEmpty()
-    val timeline = state.profileTimeline
+    val timeline = state.feed.profileTimeline
     val emoji = remember(app, FeedRef(profile)) { timelineActorEmojis(app.config.apiBaseUrl, profile.array("emojis").rows()) }
     return AndroidScreen.Profile(
-        author(profile), profile.text("summary"), posts, state.followState,
+        author(profile), profile.text("summary"), posts, state.feed.followState,
         remoteHost = host.takeIf { remote && it.isNotBlank() }, nameEmojis = emoji,
         handle = profile.text("user_name").takeIf { it.isNotBlank() }?.let { name ->
             if (remote && host.isNotBlank()) "@$name@$host" else "@$name"
@@ -149,19 +149,19 @@ private fun profile(
         online = env.online, postsLoadFailed = timeline?.error == true, viewportError = timeline?.viewportError == true,
         loadOlder = env.online && env.visible && timeline?.canLoadOlder == true,
         loadingOlder = timeline?.loadingOlder == true, olderError = timeline?.olderError == true,
-        noticeReads = reads, accountLoadFailed = state.profileAccountLoadFailed, followBusy = state.followBusy,
+        noticeReads = reads, accountLoadFailed = state.feed.profileAccountLoadFailed, followBusy = state.feed.followBusy,
         parent = parent)
 }
 
 private fun FeedWindow.feedVisit(route: String): FeedVisit? {
     fun visit(page: FeedPage, id: String = "") = FeedVisit(navigation.visitId, feedScreenRevision, page, id)
     return when (overlay) {
-        "profile" -> visit(FeedPage.Profile, profile.text("id"))
-        "post" -> visit(FeedPage.Post, openedPostId.orEmpty())
-        "new-post" -> visit(FeedPage.NewPost, composer.quoteDraft?.id.orEmpty())
+        "profile" -> visit(FeedPage.Profile, feed.profile.text("id"))
+        "post" -> visit(FeedPage.Post, feed.openedPostId.orEmpty())
+        "new-post" -> visit(FeedPage.NewPost, feed.composer.quoteDraft?.id.orEmpty())
         "edit-entry" -> visit(FeedPage.Edit, editing?.item?.id.orEmpty())
         null -> when (route) {
-            "/home" -> visit(FeedPage.Home, home.timeline)
+            "/home" -> visit(FeedPage.Home, feed.home.timeline)
             "/notifications" -> visit(FeedPage.Notifications)
             "/bubble" -> visit(FeedPage.Bubble)
             else -> null
@@ -188,29 +188,29 @@ fun rememberFeedBinding(
     // 戻る操作のプレビューでは可視行の報告、既読、ネットワーク取得を始めない。
     val showHome = route == "/home" || state.navigation.previous?.path?.substringBefore('?') == "/home"
     val homeRows = if (showHome) rememberFeedRows(session, state, platform, users, env.locale,
-        Triple(state, state.home.timeline, state.home.accessRevision), state.home.posts, appearance,
-        visible && page == FeedPage.Home, pending = state.home.pendingPosts,
+        Triple(state, state.feed.home.timeline, state.feed.home.accessRevision), state.feed.home.posts, appearance,
+        visible && page == FeedPage.Home, pending = state.feed.home.pendingPosts,
         // 設定を最初に開いても、戻り先の端末に保存した投稿を準備しておく。
         preview = visible && page != FeedPage.Home && state.overlay == null) else null
     val home = if (showHome) {
         // スクロール位置の復元に使う新着数と本文は、同じ範囲のものを一度に反映する。
-        val count = homeRows?.newNoteCount ?: if (state.home.posts.isEmpty()) state.home.pendingPosts.size else 0
-        AndroidScreen.Home(state.composer.withOutgoing(homeRows?.entries.orEmpty()),
-            state.home.timeline, state.home.canLoadOlder, newNoteCount = count, loadingNewNotes = state.home.loadingNewNotes,
-            newNotesError = state.home.newNotesError, loadFailed = state.home.error || state.home.olderError, online = env.online)
+        val count = homeRows?.newNoteCount ?: if (state.feed.home.posts.isEmpty()) state.feed.home.pendingPosts.size else 0
+        AndroidScreen.Home(state.feed.composer.withOutgoing(homeRows?.entries.orEmpty()),
+            state.feed.home.timeline, state.feed.home.canLoadOlder, newNoteCount = count, loadingNewNotes = state.feed.home.loadingNewNotes,
+            newNotesError = state.feed.home.newNotesError, loadFailed = state.feed.home.error || state.feed.home.olderError, online = env.online)
     } else null
     if (visit == null) return FeedBinding(null, home, participants?.choices.orEmpty(), null)
     return key(state, visit) {
         val rows = when (visit.page) {
             FeedPage.Home -> homeRows
             FeedPage.Profile -> {
-                val timeline = state.profileTimeline
+                val timeline = state.feed.profileTimeline
                 rememberFeedRows(session, state, platform, users, env.locale, timeline to timeline?.accessRevision,
                     timeline?.posts.orEmpty(), appearance, visible)
             }
             FeedPage.Post -> rememberFeedRows(session, state, platform, users, env.locale,
-                Triple(visit, appearance.readOnly, state.home.accessRevision),
-                state.postDetail, appearance, visible, rootId = visit.id)
+                Triple(visit, appearance.readOnly, state.feed.home.accessRevision),
+                state.feed.postDetail, appearance, visible, rootId = visit.id)
             FeedPage.Bubble -> rememberFeedRows(session, state, platform, users, env.locale, visit, bubbles, appearance,
                 visible, bubble = true)
             else -> null
@@ -218,13 +218,13 @@ fun rememberFeedBinding(
         val focused = visible && env.focused && LocalWindowInfo.current.isWindowFocused && !state.mediaOpen &&
             state.forwardingId == null && state.confirmingEntry == null && state.inputMenu == null
         val notices = if (focused && env.online && when (visit.page) {
-            FeedPage.Home -> !state.home.loading && !state.home.error
-            FeedPage.Profile -> state.profileTimeline?.let { !it.loading && !it.error } == true
-            FeedPage.Post -> !state.postPending && !state.postLoadFailed
+            FeedPage.Home -> !state.feed.home.loading && !state.feed.home.error
+            FeedPage.Profile -> state.feed.profileTimeline?.let { !it.loading && !it.error } == true
+            FeedPage.Post -> !state.feed.postPending && !state.feed.postLoadFailed
             else -> false
         }) rememberPostNotices(session, visit) else null
         val channels = if (page == FeedPage.NewPost) rememberPostChannels(session, visit, visible) else null
-        val avatarUrl = if (page == FeedPage.Profile) timelineAvatarUrl(session.config.apiBaseUrl, state.profile) else null
+        val avatarUrl = if (page == FeedPage.Profile) timelineAvatarUrl(session.config.apiBaseUrl, state.feed.profile) else null
         var avatar by remember(avatarUrl) { mutableStateOf(avatarUrl?.let { session.cachedImageBitmap(it) }) }
         val mentions = when {
             page == FeedPage.Bubble -> participants?.mentions
@@ -234,7 +234,7 @@ fun rememberFeedBinding(
             else -> null
         }
         val input = feedEditor(visit, session, state, env.online, parent, channels, mentions)
-        val frame = FeedState(visit, visible, env.online, focused, rows, avatarUrl, state.followState, notices,
+        val frame = FeedState(visit, visible, env.online, focused, rows, avatarUrl, state.feed.followState, notices,
             input, appearance.readOnly)
         val store = rememberScreenStore<FeedState, FeedIntent, ProfileImage>(
             visit, frame, FeedState::requests, { (url) ->
@@ -242,7 +242,7 @@ fun rememberFeedBinding(
                     val bitmap = try { session.imageBitmap(url) }
                     catch (cancelled: CancellationException) { throw cancelled }
                     catch (_: Exception) { null }
-                    if (visit.current(state) && timelineAvatarUrl(session.config.apiBaseUrl, state.profile) == url) avatar = bitmap
+                    if (visit.current(state) && timelineAvatarUrl(session.config.apiBaseUrl, state.feed.profile) == url) avatar = bitmap
                 }
             },
         ) { current, intent -> current.act(state, session, intent, openZap) }
@@ -261,15 +261,15 @@ fun rememberFeedBinding(
             FeedPage.Profile -> profile(session, state, env, parent, rows?.entries.orEmpty(), reads, avatar)
             FeedPage.Post -> {
                 val root = rows?.root
-                if (root == null) AndroidScreen.PostLoading(env.online, state.postLoadFailed, parent, id = state.openedPostId)
+                if (root == null) AndroidScreen.PostLoading(env.online, state.feed.postLoadFailed, parent, id = state.feed.openedPostId)
                 else AndroidScreen.Post(root, rows.replies, (editor as FeedEditor.Reply).input,
-                    noticeReads = reads, loadFailed = state.postLoadFailed, online = env.online,
-                    loading = state.postPending, parent = parent)
+                    noticeReads = reads, loadFailed = state.feed.postLoadFailed, online = env.online,
+                    loading = state.feed.postPending, parent = parent)
             }
             FeedPage.NewPost -> newPost(state, editor as FeedEditor.Compose)
             FeedPage.Edit -> (editor as FeedEditor.Edit).let { AndroidScreen.EditEntry(it.input, it.original, it.parent) }
             FeedPage.Notifications -> state.inbox.screen(session.repo.notifications.rows.collectChannelState().value,
-                state.followResponses.toMap(), visible)
+                state.feed.followResponses.toMap(), visible)
             FeedPage.Bubble -> AndroidScreen.Bubble(rows?.entries.orEmpty(),
                 (editor as FeedEditor.Live).input, participants?.names.orEmpty())
         }
