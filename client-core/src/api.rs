@@ -224,7 +224,45 @@ pub struct MyProfile {
     /// timestamptz の JSON 文字列。期限なしなら None。
     #[serde(default)]
     pub status_expires_at: Option<String>,
+    /// 実効の在席（`active` / `away`）。手動の離席中は `away`（docs/user-status.md）。
+    #[serde(default)]
+    pub presence: Option<String>,
+    /// 手動の設定（`auto` / `away`）。
+    #[serde(default)]
+    pub presence_override: Option<String>,
 }
+
+/// `POST /api/presence/heartbeat` の応答。
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct HeartbeatReply {
+    /// 自分の実効の在席。手動の離席中は `away`。
+    #[serde(default)]
+    pub presence: Option<String>,
+}
+
+/// `POST /api/presence/query` の対象。ゲストは相手と共有するチャンネルを添える。
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
+pub struct PresenceTarget {
+    pub user_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub channel_id: Option<String>,
+}
+
+/// `POST /api/presence/query` の結果の 1 件。
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct PresenceRow {
+    pub user_id: String,
+    pub presence: String,
+}
+
+#[derive(Deserialize)]
+struct PresenceRows {
+    #[serde(default)]
+    users: Vec<PresenceRow>,
+}
+
+/// 在席の照会・更新の要求の期限。遅い応答で次の要求を止め続けない。
+const PRESENCE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// 書き込み API の `{data, txid}`。`txid` が null のときは何も変わっていない。
 #[derive(Debug, Deserialize)]
@@ -696,6 +734,57 @@ impl ApiClient {
             "status_emoji": emoji,
             "status_expires_at": expires_at,
         });
+        Ok(self
+            .send(Method::PATCH, "/api/users/me/profile", Some(body))
+            .await?
+            .json()
+            .await?)
+    }
+
+    /// `POST /api/presence/heartbeat`。`remaining_seconds` は無操作 60 分までの残り（1..=3600）。
+    pub async fn presence_heartbeat(&self, remaining_seconds: u32) -> Result<HeartbeatReply> {
+        let body = json!({ "remaining_seconds": remaining_seconds });
+        Ok(self
+            .send_with_timeout(
+                Method::POST,
+                "/api/presence/heartbeat",
+                Some(body),
+                Some(PRESENCE_TIMEOUT),
+            )
+            .await?
+            .json()
+            .await?)
+    }
+
+    /// `POST /api/presence/query`。最大 100 件。存在しない相手と閲覧できない相手は結果に含まれない。
+    pub async fn query_presence(&self, targets: &[PresenceTarget]) -> Result<Vec<PresenceRow>> {
+        let body = json!({ "users": targets });
+        let rows: PresenceRows = self
+            .send_with_timeout(
+                Method::POST,
+                "/api/presence/query",
+                Some(body),
+                Some(PRESENCE_TIMEOUT),
+            )
+            .await?
+            .json()
+            .await?;
+        Ok(rows.users)
+    }
+
+    /// 手動の離席（`away`）と自動判定への復帰（`auto`）。保存後の本人の設定を返す。
+    pub async fn set_presence_override(&self, presence: &str) -> Result<MyProfile> {
+        let body = json!({ "presence": presence });
+        Ok(self
+            .send(Method::PATCH, "/api/users/me/profile", Some(body))
+            .await?
+            .json()
+            .await?)
+    }
+
+    /// 通知の一時停止。`until` は RFC 3339、None で再開する。保存後の本人の設定を返す。
+    pub async fn set_dnd_until(&self, until: Option<String>) -> Result<MyProfile> {
+        let body = json!({ "dnd_until": until });
         Ok(self
             .send(Method::PATCH, "/api/users/me/profile", Some(body))
             .await?
@@ -1252,6 +1341,74 @@ mod tests {
         );
         let cleared = api.update_status("", "", None).await.unwrap();
         assert_eq!(cleared.status_expires_at, None);
+        server.verify().await;
+    }
+
+    #[tokio::test]
+    async fn presence_requests_send_the_documented_bodies() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api/presence/heartbeat"))
+            .and(body_json(json!({"remaining_seconds": 3570})))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"presence": "away"})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/api/presence/query"))
+            .and(body_json(json!({"users": [
+                {"user_id": "u2", "channel_id": "d1"},
+                {"user_id": "u3"},
+            ]})))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({"users": [{"user_id": "u2", "presence": "active"}]})),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("PATCH"))
+            .and(path("/api/users/me/profile"))
+            .and(body_json(json!({"presence": "away"})))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "id": "u1", "presence": "away", "presence_override": "away", "dnd_until": null,
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("PATCH"))
+            .and(path("/api/users/me/profile"))
+            .and(body_json(json!({"dnd_until": null})))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"id": "u1"})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let api = client(&server);
+        let reply = api.presence_heartbeat(3570).await.unwrap();
+        assert_eq!(reply.presence.as_deref(), Some("away"));
+        let rows = api
+            .query_presence(&[
+                PresenceTarget {
+                    user_id: "u2".into(),
+                    channel_id: Some("d1".into()),
+                },
+                PresenceTarget {
+                    user_id: "u3".into(),
+                    channel_id: None,
+                },
+            ])
+            .await
+            .unwrap();
+        assert_eq!(
+            rows,
+            vec![PresenceRow {
+                user_id: "u2".into(),
+                presence: "active".into()
+            }]
+        );
+        let profile = api.set_presence_override("away").await.unwrap();
+        assert_eq!(profile.presence_override.as_deref(), Some("away"));
+        api.set_dnd_until(None).await.unwrap();
         server.verify().await;
     }
 

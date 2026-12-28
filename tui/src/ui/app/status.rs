@@ -233,6 +233,7 @@ impl App {
     pub(super) fn on_user_detail_key(&mut self, key: KeyEvent, user_id: String) {
         match key.code {
             KeyCode::Char('s') if user_id == self.me.id => self.open_status_editor(),
+            KeyCode::Char('A') if user_id == self.me.id => self.open_own_menu(),
             KeyCode::Esc | KeyCode::Char('q' | 'U') | KeyCode::Enter => self.mode = Mode::Normal,
             _ => {}
         }
