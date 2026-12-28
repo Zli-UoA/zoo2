@@ -500,7 +500,7 @@ internal class DisplayCache(context: Context, private val account: ShareAccount)
             val slot = ConversationSlot.Replies(key.removePrefix(prefix))
             if (slot.root.isEmpty() || slot.root == focus.target) return@transaction focused
             val saved = readConversationWindow(channel, slot, key) ?: return@transaction focused
-            val raw = focusFromCachedReplies(saved.raw, slot.root, focus.target) ?: return@transaction focused
+            val raw = focusFromCachedPage(saved.raw, slot.root, focus.target) ?: return@transaction focused
             val separatePosition = stored?.startsWith("{\"focus_parent\":") == true &&
                 zoo.json.parseToJsonElement(stored).jsonObject.text("focus_parent") == slot.root &&
                 (windowVersion(focusKey) ?: 0) >= replyHistoryGeneration(key)
@@ -511,6 +511,11 @@ internal class DisplayCache(context: Context, private val account: ShareAccount)
                 } == true
             }
             saved.copy(raw = raw, viewport = position ?: saved.viewport?.takeIf { it.messageId == focus.target })
+        } ?: sequenceOf(ConversationSlot.Resume(null), ConversationSlot.Main).firstNotNullOfOrNull { slot ->
+            // 通常の会話と同じ閲覧条件で読み、リンク先を含む場合だけ使う。元の読書位置は動かさない。
+            val saved = readConversation(channel, slot) ?: return@firstNotNullOfOrNull null
+            val raw = focusFromCachedPage(saved.raw, null, focus.target) ?: return@firstNotNullOfOrNull null
+            saved.copy(raw = raw, viewport = null, slot = focus)
         }
     }.getOrNull()
 

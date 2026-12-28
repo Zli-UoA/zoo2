@@ -151,6 +151,7 @@ internal class AndroidChannelCache(private val context: Context, private val acc
     suspend fun notifications(
         locale: String,
         users: Collection<Row>? = null,
+        canOpenChannel: (String) -> Boolean = { false },
         translate: (String, Map<String, String>) -> String,
     ): CachedNotifications = withContext(startupDisplayDispatcher) {
         val (raw, people) = withContext(Dispatchers.IO) {
@@ -166,7 +167,7 @@ internal class AndroidChannelCache(private val context: Context, private val acc
         val items = cachedNotificationDisplays(notifications, people.toList(), translate, { timestamp ->
             timestampMillis(timestamp)?.let { dateTime.format(Instant.ofEpochMilli(it)) } ?: timestamp
         }, federated).map {
-            it.copy(target = it.target?.takeIf { path -> path.startsWith("post:") },
+            it.copy(target = it.target?.takeIf { path -> path.startsWith("post:") || canOpenChannel(path) },
                 followActor = null, followActivity = null, reactionContext = null).inboxItem()
         }
         val unread = (saved["unread_count"] as? JsonPrimitive)?.intOrNull ?: 0

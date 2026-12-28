@@ -407,6 +407,9 @@ class MainActivity : ConversationHostActivity() {
                 override fun navigate(action: AndroidUiAction) {
                     when (action) {
                         is AndroidUiAction.Navigate -> navigation.navigate(action.page.path())
+                        is AndroidUiAction.OpenNotification -> if (snapshot?.canOpenNotification(action.path) == true) {
+                            navigation.openNotification(action.path)
+                        }
                         is AndroidUiAction.OpenChannel -> if (snapshot?.initialIndex?.channels?.containsKey(action.id) == true) {
                             navigation.navigate("/channels/${action.id.encodeURLParameter()}")
                         }

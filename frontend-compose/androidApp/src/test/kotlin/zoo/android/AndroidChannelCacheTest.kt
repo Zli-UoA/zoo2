@@ -154,6 +154,44 @@ class AndroidChannelCacheTest {
     }
 
     @Test
+    fun aLinkAndAnInboxNoticeCanFocusAParentThatOnlyExistsInNormalHistory() = runBlocking {
+        val context = RuntimeEnvironment.getApplication()
+        val account = ShareAccount("https://ordinary-link.test", "me")
+        val store = DisplayCache(context, account)
+        val config = zoo.Config(account.server, "/api/shapes", account.userId, false)
+        val id = "22222222-2222-4222-8222-222222222222"
+        store.write(shapeCacheKey(config, "channels"), """[
+            {"id":"room","channel_name":"Room","is_dm":false,"encrypted":false},
+            {"id":"other","channel_name":"Other","is_dm":false,"encrypted":false}
+        ]""")
+        store.write(shapeCacheKey(config, "channel_users"), """[{"user_id":"me","channel_id":"room"}]""")
+        store.write(shapeCacheKey(config, "notifications"), """[
+            {"id":"a","notification_type":"mention","channel_id":"room","message_id":"$id","is_read":false},
+            {"id":"b","notification_type":"mention","channel_id":"other","message_id":"$id","is_read":false}
+        ]""")
+        val epoch = checkNotNull(store.db.transaction { generation("room") })
+        val position = zoo.ConversationViewport("newer", 7, false)
+        assertTrue(store.writeConversation("room", ConversationSlot.Main, epoch, """{"rows":[
+            {"id":"newer","channel_id":"room","created_at":"02","content":"新着"},
+            {"id":"$id","channel_id":"room","created_at":"01","content":"案内"}
+        ]}""", position))
+        val reader = StartupCacheReader(StartupChannels(context, account), "ja") { name, _ -> name }
+        val target = StartupDestination("link", zoo.android.ui.TopPage.Channels, "room", null, id, null, null)
+        val screen = assertIs<AndroidScreen.Conversation>(reader.conversation(target, this))
+        assertEquals(listOf("案内", "新着"), screen.entries.map { it.body })
+        assertEquals(id, screen.focusMessage)
+        assertNull(screen.initialViewport)
+        assertNull(reader.conversation(target.copy(focus = "missing"), this))
+        assertNull(reader.conversation(target.copy(channel = "other"), this))
+        assertEquals(position, store.readConversation("room", ConversationSlot.Main)?.viewport)
+        val inbox = reader.inbox().notifications
+        assertEquals(listOf("/channels/room?message=$id"), inbox.items.mapNotNull { it.target })
+        assertEquals(2, inbox.unreadCount)
+        store.revoke(setOf("room"))
+        assertNull(reader.conversation(target, this))
+    }
+
+    @Test
     fun normalAccountSnapshotsSupplyChannelListAndMessages() = runBlocking {
         val context = RuntimeEnvironment.getApplication()
         val account = ShareAccount("https://zoo.test", "me")

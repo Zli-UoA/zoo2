@@ -268,6 +268,7 @@ internal fun SignInRoute(
                         loadAvatar = { url -> loadCachedImage(TimelineMedia(url, "", TimelineMediaKind.Image, url = url)) },
                         loadReactions = {}, onViewed = {}, onOpen = { path ->
                             if (path.startsWith("post:")) send(AndroidUiAction.OpenPost(path.removePrefix("post:")))
+                            else send(AndroidUiAction.OpenNotification(path))
                         }, loadMore = {}, loadFailed = false, retry = {}, respond = { _, _, _ -> },
                         sessionActions = sessionActions,
                     )

@@ -2,6 +2,7 @@ package zoo.android
 
 import java.net.URI
 import zoo.ChannelLinkTarget
+import zoo.endpoint
 import zoo.isMessageId
 import zoo.localPostLink
 import zoo.parseChannelLink
@@ -15,6 +16,13 @@ internal sealed interface ContentAppLink {
 }
 
 private val localId = Regex("[A-Za-z0-9_-]+")
+
+internal fun StartupChannels.canOpenNotification(path: String): Boolean {
+    if (!path.startsWith("/channels/")) return false
+    val server = folders.account.server
+    val target = (parseContentAppLink(endpoint(server, path), server) as? ContentAppLink.Channel)?.target ?: return false
+    return target.channelId in initialIndex.channels
+}
 
 /** 起動中は、保存済みアカウント自身が参加していた部屋だけをローカルで開ける。 */
 internal fun cachedChannelLink(url: String, account: ShareAccount, saved: CachedChannelList): ChannelLinkTarget? {

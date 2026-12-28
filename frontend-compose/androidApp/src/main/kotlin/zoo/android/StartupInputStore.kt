@@ -164,6 +164,7 @@ internal class StartupInputStore(
                 }
                 when (val action = intent.action) {
                     is AndroidUiAction.Navigate, is AndroidUiAction.OpenChannel, is AndroidUiAction.OpenChannelThread,
+                    is AndroidUiAction.OpenNotification,
                     AndroidUiAction.Back -> Transition(state, Effect.Navigate(action))
                     // 保存済みの返信は接続を待たずに開く。再接続時の操作としては残さない。
                     is AndroidUiAction.OpenThread -> if (account != null && channel != null && target.thread == null &&
