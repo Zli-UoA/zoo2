@@ -12,12 +12,14 @@ internal class NotificationRows {
         private val tags = mutableSetOf<String>()
         private var conditions = mutableListOf<Boolean>()
 
-        fun record(headers: JsonObject) {
+        fun record(headers: JsonObject): Boolean {
+            if (tags.isEmpty() && headers["tags"]?.jsonArray.isNullOrEmpty()) return true
             headers["tags"]?.jsonArray?.forEach { tags.add(it.jsonPrimitive.content) }
             headers["removed_tags"]?.jsonArray?.forEach { tags.remove(it.jsonPrimitive.content) }
             headers["active_conditions"]?.jsonArray?.takeIf { it.isNotEmpty() }?.let { active ->
                 conditions = active.mapTo(mutableListOf()) { it.jsonPrimitive.boolean }
             }
+            return visible()
         }
 
         // タグ間は OR、同じタグの空でない位置は AND。タグのない通常の行はそのまま残す。
@@ -31,10 +33,12 @@ internal class NotificationRows {
                 }
                 false
             }
-            return tags.any { tag ->
-                conditions.isEmpty() || tag.split('/').withIndex().all { (pos, value) ->
-                    value.isEmpty() || conditions.getOrNull(pos) == true
-                }
+            return visible()
+        }
+
+        private fun visible() = tags.any { tag ->
+            conditions.isEmpty() || tag.split('/').withIndex().all { (pos, value) ->
+                value.isEmpty() || conditions.getOrNull(pos) == true
             }
         }
     }
@@ -65,11 +69,14 @@ internal class NotificationRows {
             val key = message["key"]?.jsonPrimitive?.content ?: continue
             isUpToDate = false
             when (headers.text("operation")) {
-                "insert" -> notices[key] = Notice(message.getValue("value").jsonObject).also { it.record(headers) }
+                "insert" -> {
+                    val notice = Notice(message.getValue("value").jsonObject)
+                    if (notice.record(headers)) notices[key] = notice else notices.remove(key)
+                }
                 "update" -> notices[key]?.let { notice ->
                     // 退出後に遅れて届いた部分更新では、消した行を復活させない。
-                    notice.row = JsonObject(notice.row + message.getValue("value").jsonObject)
-                    notice.record(headers)
+                    if (notice.record(headers)) notice.row = JsonObject(notice.row + message.getValue("value").jsonObject)
+                    else notices.remove(key)
                 }
                 "delete" -> notices.remove(key)
             }
