@@ -1996,6 +1996,35 @@ class AndroidSamplesTest {
     }
 
     @Test
+    fun forwardingReservesRoomForDestinationsAndAllowsCancelWhilePreparing() {
+        var sections by mutableStateOf<List<ChannelSection>?>(null)
+        var canceled = false
+        var selected: String? = null
+        ui.setContent {
+            CompositionLocalProvider(LocalReducedMotion provides true) {
+                ShareDestinationSheet("ja", "", 0, sections, AndroidColors(true), false, null,
+                    { canceled = true }, forwarding = true, select = { selected = it })
+            }
+        }
+        val empty = ui.onNodeWithText("転送できるチャンネルまたは DM がありません")
+        val title = ui.onNodeWithText("転送先")
+        val top = title.fetchSemanticsNode().positionInWindow.y
+        empty.assertDoesNotExist()
+        ui.onNodeWithContentDescription("閉じる").performClick()
+        ui.runOnIdle {
+            check(canceled)
+            sections = listOf(ChannelSection("参加中", (1..24).map { ChannelItem("c$it", "展示チーム $it") }))
+        }
+        assertEquals(top, title.fetchSemanticsNode().positionInWindow.y, 1f)
+        ui.onNodeWithText("展示チーム 1").assertIsDisplayed().performClick()
+        ui.runOnIdle {
+            assertEquals("c1", selected)
+            sections = emptyList()
+        }
+        empty.assertIsDisplayed()
+    }
+
+    @Test
     fun shareSearchSurvivesConnectingWithTheSameAccount() {
         var connected by mutableStateOf(false)
         var selected: String? = null
