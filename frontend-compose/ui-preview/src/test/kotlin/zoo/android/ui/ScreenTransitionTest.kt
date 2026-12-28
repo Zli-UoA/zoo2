@@ -396,6 +396,40 @@ class ScreenTransitionTest {
     }
 
     @Test
+    fun authorOpensOverThePostAndLeavesTheSamePostInPlace() {
+        val post = AndroidScreen.Post(TimelineItem("1", "Writer", "Original post", "12:00"), emptyList(), InputState())
+        val profile = AndroidScreen.Profile("Author", "", emptyList(), id = "writer")
+        var screen by mutableStateOf<AndroidScreen>(post)
+        ui.setContent {
+            AndroidScreens(screen, false, true, {}, feedDepth = if (screen == post) 1 else 2) { _, _ -> }
+        }
+        fun x(text: String) = ui.onNodeWithText(text, useUnmergedTree = true).fetchSemanticsNode().positionInRoot.x
+        fun change(page: AndroidScreen) {
+            ui.runOnIdle { androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot { screen = page } }
+            ui.mainClock.advanceTimeBy(96)
+        }
+        val parent = x("Original post")
+        ui.mainClock.autoAdvance = false
+        try {
+            change(profile.copy(postsPending = true))
+            val entering = x("Author")
+            assertEquals(parent, x("Original post"))
+            change(profile)
+            val updated = x("Author")
+            ui.mainClock.advanceTimeBy(300)
+            val resting = x("Author")
+            assertTrue("本文の到着後も同じ向きに移動する", entering > updated && updated > resting)
+            change(post)
+            assertEquals(parent, x("Original post"))
+            assertTrue("作者だけが手前から退出する", x("Author") > resting)
+            ui.mainClock.advanceTimeBy(300)
+            ui.onNodeWithText("Author", useUnmergedTree = true).assertDoesNotExist()
+        } finally {
+            ui.mainClock.autoAdvance = true
+        }
+    }
+
+    @Test
     fun conversationSlidesInAndOutOverTheSameSearchResult() {
         val search = AndroidScreen.Search(SearchScreenState("report", "report", GlobalSearchType.All,
             results = (1..24).map { SearchResultItem("m$it", "Alice", "report $it", "12:00", "Team") }, loaded = true))

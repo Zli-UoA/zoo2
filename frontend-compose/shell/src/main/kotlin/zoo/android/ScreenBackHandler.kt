@@ -24,12 +24,15 @@ internal fun ScreenBackHandler(
 ): BackGesture {
     val scope = rememberCoroutineScope()
     // 認証が途中で始まったら、開始済みのコールバックからプレビューと確定先を切り離す。
-    val gesture = remember(navigation, verifying) { BackGesture() }
+    val gesture = remember(navigation, verifying, reducedMotion) { BackGesture() }
     val enabled = !verifying && !interceptBack && (navigation.canGoBack || navigation.thread != null || overlay != null)
     // 通知などでスワイプ中に画面が切り替わったら、新しい画面には戻る操作を適用しない。
     val start = remember(gesture, navigation.revision, navigation.thread, overlay, unreadWindow, enabled) { Any() }
     val destination by rememberUpdatedState(start)
     val currentBack by rememberUpdatedState(back)
+    LaunchedEffect(start) {
+        if (gesture.active) gesture.progress.snapTo(0f)
+    }
     PredictiveBackHandler(enabled) { events ->
         try {
             events.collect { event ->
@@ -39,7 +42,7 @@ internal fun ScreenBackHandler(
                 }
             }
         } catch (cancelled: CancellationException) {
-            scope.launch { gesture.progress.animateTo(0f, tween(BackMotion.cancelMillis)) }
+            if (gesture.active) scope.launch { gesture.progress.animateTo(0f, tween(BackMotion.cancelMillis)) }
             throw cancelled
         }
         if (start === destination && enabled) {

@@ -149,6 +149,24 @@ class PredictiveBackTest {
         ui.runOnIdle { assertEquals("/", navigation.current.path) }
     }
 
+    @Test fun aNotificationInvalidatesAnUnfinishedSwipeBeforeTheFingerLifts() {
+        val history = NavigationHistory("/").apply { navigate("/channels/first") }
+        lateinit var gesture: BackGesture
+        activity.setContent {
+            gesture = ScreenBackHandler(history, null, false, false, false) { history.back() }
+        }
+        swipe(.7f)
+        ui.runOnIdle {
+            assertTrue(gesture.active)
+            history.openNotification("/channels/other")
+        }
+        ui.runOnIdle {
+            assertFalse(gesture.active)
+            dispatcher.onBackPressed()
+        }
+        ui.runOnIdle { assertEquals("/channels/other", history.current.path) }
+    }
+
     @Test fun threadTracksTheGestureUntilCancellationOrCommit() {
         val navigation = NavigationHistory("/channels/team").apply { thread = "root" }
         val root = TimelineItem("root", "Alice", "Hello", "12:00")
@@ -570,12 +588,15 @@ class PredictiveBackTest {
             AndroidScreens(if (detail) AndroidScreen.SettingsDetail("Detail", emptyList()) else settings,
                 dark = false, foreground = true, dispatch = {}, backGesture = gesture, backPreview = { settings }) { _, _ -> }
         }
-        val row = ui.onNodeWithText("Setting 35")
+        val row = ui.onNodeWithText("Setting 35", useUnmergedTree = true)
         row.performScrollTo()
         val before = row.fetchSemanticsNode().boundsInRoot.top
         ui.runOnIdle { detail = true }
         ui.onNodeWithText("Detail").assertIsDisplayed()
         swipe(0.7f)
+        // 指を離した瞬間に、プレビューと本画面の間で一覧が飛ばない。
+        row.assertIsDisplayed()
+        assertEquals(before, row.fetchSemanticsNode().boundsInRoot.top)
         ui.runOnIdle { dispatcher.onBackPressed() }
         row.assertIsDisplayed()
         assertEquals(before, row.fetchSemanticsNode().boundsInRoot.top)
@@ -637,6 +658,45 @@ class PredictiveBackTest {
         swipe(0.6f, BackEventCompat.EDGE_RIGHT)
         assertContinuesAfterRelease("Details", movingRight = false)
         ui.onNodeWithText("Team").assertIsDisplayed()
+    }
+
+    @Test fun notificationSettingsReturnToTheSameChannelFromTheRightEdge() {
+        val navigation = NavigationHistory("/channels/team")
+        val parent = AndroidScreen.ChannelSettings("Team", emptyList())
+        var notifications by mutableStateOf(true)
+        activity.setContent {
+            val gesture = ScreenBackHandler(navigation, "channel-settings", false, false, false) {
+                notifications = false
+            }
+            AndroidScreens(parent.copy(notificationsOnly = notifications), false, true, {},
+                backGesture = gesture, backPreview = { parent }) { _, _ -> }
+        }
+        swipe(0.6f, BackEventCompat.EDGE_RIGHT)
+        assertContinuesAfterRelease("通知", movingRight = false)
+        ui.onNodeWithText("Team").assertIsDisplayed()
+    }
+
+    @Test fun profileCanCancelThenReturnToSearchFromTheOtherEdge() {
+        val navigation = NavigationHistory("/search")
+        val search = AndroidScreen.Search(SearchScreenState("alice", "alice", GlobalSearchType.All, loaded = true))
+        val profile = AndroidScreen.Profile("Alice", "", emptyList(), parent = TopPage.Search)
+        var showingProfile by mutableStateOf(true)
+        activity.setContent {
+            val gesture = ScreenBackHandler(navigation, "profile".takeIf { showingProfile }, false, false, false) {
+                showingProfile = false
+            }
+            AndroidScreens(if (showingProfile) profile else search, false, true, {},
+                backGesture = gesture, backPreview = { search }) { _, _ -> }
+        }
+        val title = ui.onNodeWithText("プロフィール", useUnmergedTree = true)
+        val origin = title.fetchSemanticsNode().positionInRoot.x
+        swipe(0.5f, BackEventCompat.EDGE_RIGHT)
+        assertTrue(title.fetchSemanticsNode().positionInRoot.x < origin)
+        ui.runOnIdle { dispatcher.dispatchOnBackCancelled() }
+        assertEquals(origin, title.fetchSemanticsNode().positionInRoot.x, 1f)
+        swipe(0.7f)
+        assertContinuesAfterRelease("プロフィール", movingRight = true)
+        ui.onNodeWithTag("global-search-field").assertIsDisplayed()
     }
 
     private fun assertContinuesAfterRelease(title: String, movingRight: Boolean) {

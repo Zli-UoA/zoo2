@@ -97,6 +97,7 @@ class FeedController(
     }
 
     private val feedBackStack = ArrayDeque<FeedOrigin>()
+    val detailDepth: Int get() = feedBackStack.size
     val returnsToBaseScreen: Boolean
         get() = when (val origin = feedBackStack.lastOrNull()) {
             null -> true

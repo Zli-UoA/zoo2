@@ -47,9 +47,8 @@ internal class AdminPanel(
 @Composable
 fun ConnectedAdminRoute(
     page: AdminPage, app: Session, visible: Boolean, platform: ScreenPlatform, registry: ThemeTopicRegistry,
-    topics: TopicRegistry?, users: List<Row>, channels: List<Row>, state: SettingsWindow, back: () -> Unit,
+    topics: TopicRegistry?, users: List<Row>, channels: List<Row>, state: SettingsWindow, visit: SettingsVisit, back: () -> Unit,
 ) {
-    val visit = SettingsVisit(state)
     key(visit) {
         AdminRoute(page, app, visible, platform, registry, topics, users, channels, back,
             current = { visit.current(state) && state.overlay == page.id }, navigate = state::navigateTab)

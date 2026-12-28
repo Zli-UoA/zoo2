@@ -468,7 +468,6 @@ class ConnectedScreenState(
             is AndroidScreen.Post -> { feed.replyDraft = text; feed.selectReply(cursor) }
             else -> outbox.putDraft(key, draft.copy(text = text, selection = cursor))
         }
-        inputMenu = null
     }
 
     private fun inputTool(tool: InputTool, screen: AndroidScreen, channel: Row?, key: String, rows: List<Row>) {

@@ -49,7 +49,7 @@ fun SipRoute(app: Session, controller: PhoneController, users: List<Row>, back: 
     val lines = state.directory.lines
     val send = binding.send
     val canManageLines = state.canManage
-    val draft = state.editor?.let { remember(it) { PhoneDraft(it) } }
+    val draft = state.editor?.takeIf { LocalPageActive.current }?.let { remember(it) { PhoneDraft(it) } }
     val editingId = state.editor?.id
     var number by remember(controller, sharedManagement, frame.registration.lineId) { mutableStateOf("") }
     val canDial = state.canDial
@@ -164,7 +164,7 @@ fun SipRoute(app: Session, controller: PhoneController, users: List<Row>, back: 
                     }
                 }
             }
-            state.deleting?.let { line ->
+            state.deleting?.takeIf { LocalPageActive.current }?.let { line ->
                 ZooDialog(
                     colors,
                     destructive = true,

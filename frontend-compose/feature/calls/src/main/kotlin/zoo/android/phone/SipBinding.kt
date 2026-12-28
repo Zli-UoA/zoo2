@@ -10,6 +10,7 @@ import kotlinx.serialization.json.*
 import zoo.*
 import zoo.android.phone.*
 import zoo.android.ui.TopPage
+import zoo.android.ui.LocalPageActive
 import zoo.phone.PhoneController
 
 private fun Row.sipLine() = SipLine(
@@ -73,7 +74,8 @@ internal fun rememberSipBinding(
     val scope = rememberCoroutineScope()
     val owner = LocalLifecycleOwner.current
     val lifecycle by owner.lifecycle.currentStateFlow.collectAsState()
-    val visible = lifecycle.isAtLeast(Lifecycle.State.STARTED) && app.env.visible
+    val active by rememberUpdatedState(LocalPageActive.current)
+    val visible = active && lifecycle.isAtLeast(Lifecycle.State.STARTED) && app.env.visible
     val input = with(controller) {
         SipFrame(visible, app.env.online, enabled, loading, loadError, writing, writeError, busy,
             call != null, registration, sipConnectionError)
@@ -81,7 +83,7 @@ internal fun rememberSipBinding(
     val people by rememberUpdatedState(users)
     val goBack by rememberUpdatedState(back)
     val open by rememberUpdatedState(navigate)
-    fun valid() = controller.isOpen && app.scope.isActive && app.env.visible &&
+    fun valid() = active && controller.isOpen && app.scope.isActive && app.env.visible &&
         owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) && (!shared || app.canAdminister)
     val store = remember(app, controller, shared, owner) {
         SipStore(scope, shared, input, directory = {

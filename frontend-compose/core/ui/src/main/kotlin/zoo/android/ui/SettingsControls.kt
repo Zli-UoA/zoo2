@@ -53,6 +53,14 @@ sealed interface SettingsEntry {
     data class Toggle(override val id: String, override val title: String, val enabled: Boolean, val description: String? = null) : SettingsEntry
 }
 
+/** 戻るプレビュー用の座標だけを保存する。親のスクロールやドラッグをプレビューから変更しない。 */
+class SettingsPosition {
+    var scroll = 0
+    internal var heightLimit = -Float.MAX_VALUE
+    internal var height = 0f
+    internal var content = 0f
+}
+
 /** The app shell owns the system insets and navigation. Only settings content drives this bar. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -61,9 +69,20 @@ fun SettingsFrame(
     colors: AndroidColors,
     onBack: (() -> Unit)?,
     actions: @Composable RowScope.() -> Unit = {},
+    position: SettingsPosition? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    val scroll = TopAppBarDefaults.exitUntilCollapsedScrollBehavior(rememberTopAppBarState())
+    val active = LocalPageActive.current
+    val preview = position.takeUnless { active }
+    val bar = rememberTopAppBarState(preview?.heightLimit ?: -Float.MAX_VALUE, preview?.height ?: 0f, preview?.content ?: 0f)
+    if (active && position != null) DisposableEffect(position, bar) {
+        onDispose {
+            position.heightLimit = bar.heightOffsetLimit
+            position.height = bar.heightOffset
+            position.content = bar.contentOffset
+        }
+    }
+    val scroll = TopAppBarDefaults.exitUntilCollapsedScrollBehavior(bar)
     val scheme = MaterialTheme.colorScheme
     MaterialTheme(colorScheme = scheme.copy(surfaceVariant = colors.settingsIconSurface)) {
         Column(Modifier.fillMaxSize().background(colors.settingsBackground).nestedScroll(scroll.nestedScrollConnection)) {

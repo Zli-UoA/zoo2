@@ -1,6 +1,7 @@
 package zoo.android
 
 import androidx.activity.ComponentActivity
+import androidx.activity.BackEventCompat
 import androidx.activity.compose.setContent
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
@@ -85,9 +86,34 @@ class SettingsRoutesTest {
 
     @Test fun deviceSettingsOpenTheUpdaterAndReturnToTheDevicePage() {
         label("settings.device").performScrollTo().performClick()
-        label("androidUpdate.title").performScrollTo().performClick()
+        label("androidUpdate.title").performScrollTo()
+        val parent = ui.onNodeWithText(session.t("androidNavigationCache.title"), useUnmergedTree = true)
+            .fetchSemanticsNode().positionInRoot
+        label("androidUpdate.title").performClick()
         label("android.update.downloadLatest").performScrollTo().assertIsDisplayed()
-        back()
+        val dispatcher = activity.get().onBackPressedDispatcher
+        fun swipe() = ui.runOnIdle {
+            dispatcher.dispatchOnBackStarted(BackEventCompat(0f, 0f, 0f, BackEventCompat.EDGE_RIGHT))
+            dispatcher.dispatchOnBackProgressed(BackEventCompat(100f, 0f, .75f, BackEventCompat.EDGE_RIGHT))
+        }
+        fun position(key: String) = ui.onNodeWithText(session.t(key), useUnmergedTree = true)
+            .fetchSemanticsNode().positionInRoot
+        val initial = position("android.update.downloadLatest")
+        swipe()
+        assertEquals(parent.y, position("androidNavigationCache.title").y)
+        val released = position("android.update.downloadLatest").x
+        assertTrue(released < initial.x)
+        ui.runOnIdle { dispatcher.dispatchOnBackCancelled() }
+        assertEquals(initial, position("android.update.downloadLatest"))
+        swipe()
+        ui.mainClock.autoAdvance = false
+        try {
+            back()
+            ui.mainClock.advanceTimeBy(64)
+            assertTrue(position("android.update.downloadLatest").x < released)
+        } finally {
+            ui.mainClock.autoAdvance = true
+        }
         label("android.update.downloadLatest").assertDoesNotExist()
         label("androidNavigationCache.title").assertIsDisplayed()
     }
