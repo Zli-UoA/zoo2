@@ -21,6 +21,7 @@ import zoo.*
 import zoo.android.ui.*
 import zoo.conversation.BodyStatus
 import zoo.conversation.ConversationIntent
+import zoo.domain.ChannelPolicy
 import zoo.domain.ConversationTarget
 
 @Composable
@@ -152,6 +153,23 @@ class ConversationPages internal constructor(
     val restore: (channel: String, focus: String?, thread: String?, saved: AndroidScreen) -> AndroidScreen?,
     val visible: @Composable (AndroidScreen) -> AndroidScreen,
 )
+
+/** アーカイブ後も参加者は読める。入力と送信は接続後の制限を使う。 */
+internal fun AndroidScreen.restoreConversation(
+    target: ConversationTarget, member: Boolean, policy: ChannelPolicy?, resolvingReply: Boolean,
+    input: () -> TimelineInput, outgoingFor: (String) -> List<TimelineItem>,
+): AndroidScreen? {
+    if (!member || policy?.deleted != false) return null
+    return when {
+        this is AndroidScreen.Conversation && id == target.channelId && target.threadId == null ->
+            copy(input = input(), entries = entries.withPending(outgoingFor(id)),
+                visitId = target.visitId, onViewport = null, allowUnreadReposition = false)
+        this is AndroidScreen.Thread && (target.threadId == root.id || target.threadId == null && resolvingReply) ->
+            copy(input = input(), replies = replies.withPending(outgoingFor("${target.channelId}:${root.id}")),
+                visitId = target.visitId, onViewport = null, readOnly = target.threadId == null)
+        else -> null
+    }
+}
 
 /** バブルと通常の Activity で履歴・未読位置・スレッドの復元条件をそろえる。 */
 @Composable
@@ -681,16 +699,14 @@ fun ConversationSelection.bindConversationRoute(
                 else -> null
             }
 
-            fun restore(savedChannel: String, focus: String?, thread: String?, saved: AndroidScreen): AndroidScreen? = when {
-                !awaitingViewport || channelDenied || viewingUnreadWindow || savedChannel != channelId ||
-                    focus != focusMessage || policy?.canParticipate(displayedMember) != true || deletedRoot -> null
-                saved is AndroidScreen.Conversation && currentThread == null ->
-                    saved.copy(input = conversationInput(), entries = saved.entries.withPending(state.outbox.outgoingFor(saved.id)),
-                        visitId = navigation.visitId, onViewport = null, allowUnreadReposition = false)
-                saved is AndroidScreen.Thread && (currentThread == saved.root.id ||
-                    currentThread == null && thread == null && focusMessage != null) ->
-                    saved.copy(input = threadInput(), visitId = historyEntry.id, onViewport = null, readOnly = currentThread == null)
-                else -> null
+            fun restore(savedChannel: String, focus: String?, thread: String?, saved: AndroidScreen): AndroidScreen? {
+                if (!awaitingViewport || channelDenied || viewingUnreadWindow || savedChannel != channelId ||
+                    focus != focusMessage || deletedRoot) return null
+                val isThread = saved is AndroidScreen.Thread
+                val visit = if (isThread) historyEntry.id else navigation.visitId
+                return saved.restoreConversation(ConversationTarget(visit, savedChannel, currentThread), displayedMember, policy,
+                    resolvingReply = thread == null && focusMessage != null,
+                    input = { if (isThread) threadInput() else conversationInput() }, outgoingFor = state.outbox::outgoingFor)
             }
 
             ConversationPages(::backPreview, ::screen, ::restore) { screen ->
