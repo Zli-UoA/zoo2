@@ -118,6 +118,28 @@ class DisplayReadTest {
         }
     }
 
+    @Test fun revocationCancelsASuspendedConversionOfTheSavedValue() = runTest {
+        val converting = CompletableDeferred<Unit>()
+        val prepared = CompletableDeferred<Unit>()
+        val shown = mutableListOf("visible")
+        val job = launch {
+            assertFailsWith<ApiException> {
+                DisplayRead(saved = { "old" }) { converting.await(); throw ApiException(403) }
+                    .collect({ true }, onDenied = { shown.clear() }) { page, _ ->
+                        converting.complete(Unit)
+                        prepared.await()
+                        shown += page
+                    }
+            }
+        }
+        runCurrent()
+        val whileConverting = shown.toList()
+        prepared.complete(Unit)
+        job.join()
+        assertEquals(emptyList(), whileConverting)
+        assertTrue(shown.isEmpty())
+    }
+
     @Test fun transientFailureDoesNotMaskRevocationByTheOtherSource() = runTest {
         val denial = CompletableDeferred<Unit>()
         val shown = mutableListOf("visible")

@@ -3,6 +3,8 @@ package zoo
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
@@ -66,63 +68,90 @@ class DisplayRead<T : Any>(
         onDenied: suspend (ApiException) -> Unit = {},
         publish: suspend (T, DisplayOrigin) -> Unit,
     ) {
-        if (!current()) return
-        // 控えも呼び出した画面の子。取り消しを待つ DB ドライバでも失効の通知を止めない。
-        val owner = CoroutineScope(currentCoroutineContext())
-        val cache = saved?.let { read ->
-            owner.async {
-                try { read() }
-                catch (cancelled: CancellationException) { throw cancelled }
-                catch (_: Exception) { null }
-            }
-        }
-        var restored = false
-        suspend fun restore() {
-            restored = true
-            val value = cache?.await() ?: return
-            currentCoroutineContext().ensureActive()
-            if (current()) publish(value, DisplayOrigin.Saved)
-        }
-        if (!refresh) {
-            restore()
-            return
-        }
-        try {
-            supervisorScope {
-                val denied = DisplayDenial()
-                val remote = async(denied) { latest() }
-                val savedFirst = cache != null && select {
-                    denied.cause.onJoin { false }
-                    remote.onJoin { false }
-                    cache.onJoin { true }
-                }
-                if (savedFirst) restore()
-                val result = try {
-                    select<T> {
-                        denied.cause.onAwait { throw it }
-                        remote.onAwait { it }
-                    }
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (failure: Exception) {
-                    currentCoroutineContext().ensureActive()
-                    if (!current()) return@supervisorScope
-                    if (failure is ApiException && failure.deniesDisplayAccess) {
-                        cache?.cancel()
-                        onDenied(failure)
-                    } else if (!restored) restore()
-                    if (current()) throw failure
-                    return@supervisorScope
-                }
-                currentCoroutineContext().ensureActive()
-                if (current()) publish(result, DisplayOrigin.Current)
-            }
-        } finally {
-            cache?.cancel()
-        }
+        val result = awaitCurrent(
+            saved, latest, current, refresh, { it.deniesDisplayAccess },
+            onDenied = { onDenied(it as ApiException) },
+        ) { publish(it, DisplayOrigin.Saved) }
+        if (result != null && current()) publish(result, DisplayOrigin.Current)
     }
 
     companion object {
+        /**
+         * 復元中の読み取りと今回の要求を別々に開始する。起動中は控えが画面、今回の結果が接続なので型も分ける。
+         * 今回の結果がない場合や一時障害では有効な控えを待つ。失効したら変換の完了も待たない。
+         */
+        suspend fun <S : Any, T : Any> awaitCurrent(
+            saved: (suspend () -> S?)?,
+            latest: suspend () -> T?,
+            current: () -> Boolean,
+            refresh: Boolean = true,
+            denied: (Exception) -> Boolean = { it.deniesDisplayAccess },
+            onDenied: suspend (Exception) -> Unit = {},
+            publish: suspend (S) -> Unit,
+        ): T? {
+            if (!current()) return null
+            // どちらも呼び出した画面の子。取り消しを待つ DB ドライバでも失効の通知を止めない。
+            val owner = CoroutineScope(currentCoroutineContext())
+            val cache = saved?.let { read ->
+                owner.async {
+                    try { read() }
+                    catch (cancelled: CancellationException) { throw cancelled }
+                    catch (_: Exception) { null }
+                }
+            }
+            suspend fun restore() {
+                val value = cache?.await() ?: return
+                currentCoroutineContext().ensureActive()
+                if (current()) publish(value)
+            }
+            if (!refresh) {
+                restore()
+                return null
+            }
+            var converting: Deferred<Unit>? = null
+            fun discard() {
+                cache?.cancel()
+                converting?.cancel()
+            }
+            suspend fun keep() {
+                converting?.await() ?: restore()
+            }
+            try {
+                return supervisorScope {
+                    val denial = DisplayDenial()
+                    val remote = async(denial) { latest() }
+                    val savedFirst = cache != null && select {
+                        denial.cause.onJoin { false }
+                        remote.onJoin { false }
+                        cache.onJoin { true }
+                    }
+                    if (savedFirst) converting = owner.async(start = CoroutineStart.UNDISPATCHED) { restore() }
+                    val result = try {
+                        select<T?> {
+                            denial.cause.onAwait { throw it }
+                            remote.onAwait { it }
+                        }
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (failure: Exception) {
+                        currentCoroutineContext().ensureActive()
+                        if (!current()) return@supervisorScope null
+                        if (denied(failure)) {
+                            discard()
+                            onDenied(failure)
+                        } else keep()
+                        if (current()) throw failure
+                        return@supervisorScope null
+                    }
+                    currentCoroutineContext().ensureActive()
+                    if (result == null && current()) keep()
+                    result.takeIf { current() }
+                }
+            } finally {
+                discard()
+            }
+        }
+
         /** ページ境界や表示項目など、同じ要求の必須の結果がどちらも揃うまで外に渡さない。 */
         suspend fun <A, B> parallel(first: suspend () -> A, second: suspend () -> B): Pair<A, B> = coroutineScope {
             val left = async { readSource(first) }
