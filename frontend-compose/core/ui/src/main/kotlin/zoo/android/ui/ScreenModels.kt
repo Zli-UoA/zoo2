@@ -84,6 +84,7 @@ data class TimelineItem(
     val readOnlyPost: Boolean = false,
     val mcpAppName: String? = null,
     val replyParticipants: List<ReplyParticipant> = emptyList(),
+    val postUpdatedAt: String = "",
 )
 enum class EntryDelivery { Sending, AwaitingSync, Failed }
 enum class EntryOperationStatus { Sending, Offline, Denied, Failed }

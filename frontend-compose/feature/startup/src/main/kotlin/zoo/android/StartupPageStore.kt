@@ -11,6 +11,7 @@ import zoo.android.ui.TimelineItem
 import zoo.android.ui.TopPage
 import zoo.mvi.ScreenStore
 import zoo.mvi.Store
+import zoo.timestampMillis
 
 /** A new visit to the same URL is distinct from the previous read, including a trip through Back. */
 data class StartupDestination(
@@ -32,10 +33,21 @@ class StartupDetail(val screen: AndroidScreen?)
 fun TimelineItem.startupPost() =
     copy(readOnlyPost = true, editable = false, canReact = false, canRepost = false, canQuoteRenote = false)
 
-/** 返信の上の親はリンクカードと投稿の埋め込みを省く。単独の行も保存した詳細もないときだけ使う。 */
-internal fun List<TimelineItem>.displayedPost(id: String, detail: TimelineItem? = null): TimelineItem? =
-    firstOrNull { it.id == id } ?: detail?.takeIf { it.id == id }
-        ?: firstNotNullOfOrNull { it.replyTo?.post?.takeIf { parent -> parent.id == id } }
+/** 実際に単独で表示した行を保つ。返信に含まれる親はカードを省くため、保存した詳細と照合する。 */
+internal fun List<TimelineItem>.displayedPost(id: String, detail: TimelineItem? = null): TimelineItem? {
+    firstOrNull { it.id == id }?.let { return it }
+    val parent = firstNotNullOfOrNull { it.replyTo?.post?.takeIf { row -> row.id == id } }
+    return parent.withSavedDetail(detail?.takeIf { it.id == id })
+}
+
+internal fun TimelineItem?.withSavedDetail(saved: TimelineItem?): TimelineItem? {
+    if (this == null || body == saved?.body) return saved
+    if (saved == null) return this
+    // 編集時刻がなければ投稿時刻を使う。前後が分からなければホームの本文を保つ。
+    fun revision(row: TimelineItem) = row.postUpdatedAt.ifBlank { row.createdAt }
+        .takeIf { it.isNotBlank() }?.let(::timestampMillis) ?: Long.MIN_VALUE
+    return if (revision(saved) > revision(this)) saved else this
+}
 
 /** 詳細を読み出す前からタップした本文を表示し、保存した返信も届き次第表示する。 */
 fun StartupPageState.displayedDetail(): AndroidScreen? {

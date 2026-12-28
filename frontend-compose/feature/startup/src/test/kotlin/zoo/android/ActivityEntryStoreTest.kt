@@ -185,6 +185,48 @@ class ActivityEntryStoreTest {
         assertEquals("reply", opened.replies.single().id)
     }
 
+    @Test fun aColdPostLinkKeepsTheSavedAttachmentBeforeHomeIsDisplayed() = runTest {
+        val snapshot = assertNotNull(restoringWithCache().cache)
+        val reader = StartupCacheReader(snapshot.channels, "ja") { key, _ -> key }
+        val target = StartupDestination("visit", TopPage.Home, null, null, null, null, "p")
+        val post = zoo.obj("id" to "p", "visibility" to "public", "content" to "散歩")
+        val home = StartupHomeSource(SavedHomeDisplay("home", zoo.SavedHome("home", listOf(post)), emptyMap()))
+        val cache = DisplayCache(RuntimeEnvironment.getApplication(), snapshot.account)
+        cache.writeActivityPub(zoo.ActivityPubDisplay.thread("p"),
+            """{"posts":[{"post":$post,"display":{"attachments":[{"id":"file","file_name":"地図.pdf"}]}}]}""",
+            cache.activityPubGeneration())
+        val detail = assertIs<AndroidScreen.Post>(reader.post(target, home))
+        assertEquals(listOf("file" to "地図.pdf"), detail.root.attachments)
+    }
+
+    @Test fun anEditedParentKeepsTheNewerBodyWhenOpeningItsSavedDetailOffline() = runTest {
+        val snapshot = assertNotNull(restoringWithCache().cache)
+        val reader = StartupCacheReader(snapshot.channels, "ja") { key, _ -> key }
+        val target = StartupDestination("visit", TopPage.Home, null, null, null, null, "parent")
+        val cache = DisplayCache(RuntimeEnvironment.getApplication(), snapshot.account)
+        fun post(body: String, edit: String) = zoo.obj("id" to "parent", "content" to body,
+            "user_id" to "me", "visibility" to "public", "updated_at" to edit)
+        val saved = post("日曜日に変更", "2026-12-25T12:00:00Z")
+        cache.writeActivityPub(zoo.ActivityPubDisplay.thread("parent"), """{"posts":[$saved]}""", cache.activityPubGeneration())
+        suspend fun open(body: String, edit: String, expected: String) {
+            val reply = zoo.obj("id" to "reply", "visibility" to "public", "content" to "了解",
+                "parent_id" to "parent", "parent" to post(body, edit))
+            val home = StartupHomeSource(SavedHomeDisplay("home", zoo.SavedHome("home", listOf(reply)), emptyMap()))
+            val timeline = reader.timeline(home)
+            assertEquals(expected, assertIs<AndroidScreen.Post>(reader.post(target, home)).root.body)
+            home.display.displayed = timeline.entries
+            val page = StartupPageState(target, true, home, timeline = timeline)
+            assertEquals(body, assertIs<AndroidScreen.Post>(page.displayedDetail()).root.body)
+            val detail = assertIs<AndroidScreen.Post>(reader.post(target, home))
+            assertEquals(expected, detail.root.body)
+            assertEquals(expected, assertIs<AndroidScreen.Post>(page.copy(detail = StartupDetail(detail)).displayedDetail()).root.body)
+        }
+        open("月曜日に再変更", "2026-12-25T22:00:00+09:00", "月曜日に再変更")
+        open("土曜日に集合", "2026-12-25T20:00:00+09:00", "日曜日に変更")
+        open("編集前の本文", "", "日曜日に変更")
+        open("画面の本文", "2026-12-25T21:00:00+09:00", "画面の本文")
+    }
+
     @Test fun cachedDestinationSurvivesOfflineButCannotCoverANewerRequest() = runTest {
         val entries = ActivityEntryStore(backgroundScope, ViewIntentHistory())
         val waiting = restoringWithCache().copy(phase = StartupPhase.Waiting)

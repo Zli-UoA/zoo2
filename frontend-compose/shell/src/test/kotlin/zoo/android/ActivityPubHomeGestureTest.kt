@@ -208,12 +208,13 @@ class ActivityPubHomeGestureTest {
         val account = ShareAccount("https://saved-parent.test", "me")
         val startup = StartupChannels(activity, account, zoo.crypto.AndroidCachedMessages)
         val article = "https://article.example/story"
-        fun parent(content: String) = obj("id" to "parent", "content" to content, "user_id" to "me", "visibility" to "public")
+        val parent = obj("id" to "parent", "content" to "旅先を決めよう", "user_id" to "me", "visibility" to "public")
         val reply = obj("id" to "reply", "content" to "読んだよ", "user_id" to "me", "visibility" to "public",
-            "parent_id" to "parent", "parent" to parent("旅先を決めよう"))
+            "parent_id" to "parent", "parent" to parent)
         val home = SavedHomeDisplay("home", SavedHome("home", listOf(reply)), emptyMap())
         val cache = DisplayCache(activity, account)
-        val detail = parent("行き先を決めたよ $article")
+        val detail = obj("id" to "parent", "content" to "行き先を決めたよ $article", "visibility" to "public",
+            "user_id" to "me", "updated_at" to "2026-12-25T12:00:00Z")
         cache.writeActivityPub(zoo.ActivityPubDisplay.thread("parent"), """{"posts":[$detail]}""", cache.activityPubGeneration())
         val previews = mutableStateMapOf<String, PreviewData?>()
         val read = StartupLinkPreviews(previews) { url ->
