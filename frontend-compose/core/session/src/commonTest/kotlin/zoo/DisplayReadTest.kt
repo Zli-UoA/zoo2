@@ -15,6 +15,17 @@ import kotlin.test.assertTrue
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class DisplayReadTest {
+    @Test fun aStreamReplacesACompleteFrameAndNeverFallsBackToItsFirstSnapshotOnReconnect() {
+        val left = DisplaySources(saved = "old", current = "new")
+        val right = DisplaySources<List<Int>>(saved = listOf(1))
+        val original = left.and(right, ::Pair).select(null)
+        assertEquals("old" to listOf(1), original?.value)
+        val updated = left.and(DisplaySources(current = emptyList<Int>()), ::Pair).select(original)
+        assertEquals("new" to emptyList(), updated?.value)
+        assertEquals(updated, left.and(right, ::Pair).select(updated))
+        assertEquals(null, left.and(DisplaySources<List<Int>>(denied = true), ::Pair).select(updated))
+    }
+
     @Test fun independentSourcesStartTogetherAndReplaceTheSavedPageOnlyAsAWhole() = runTest {
         for (postsFirst in listOf(true, false)) {
             val name = CompletableDeferred<String>()

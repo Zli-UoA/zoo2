@@ -1545,6 +1545,38 @@ class RepositoryTest {
     }
 
     @Test
+    fun anEmptyShapeThatBeatsTheDiskIsNeverReplacedByTheOldRows() = runTest {
+        val release = CompletableDeferred<Unit>()
+        val started = CompletableDeferred<Unit>()
+        val platform = object : Platform by FakePlatform() {
+            override suspend fun readCache(key: String): String {
+                started.complete(Unit)
+                release.await()
+                return """[{"id":"old"}]"""
+            }
+        }
+        val http = HttpClient(MockEngine(MockEngineConfig().apply {
+            dispatcher = StandardTestDispatcher(testScheduler)
+            addHandler { request ->
+                if (request.url.parameters["offset"] != "-1") awaitCancellation()
+                respond("""[{"headers":{"control":"up-to-date"}}]""", headers = protocolHeaders())
+            }
+        }))
+        val table = ElectricTable("notifications", config, platform, http, backgroundScope, streamOptions = options)
+        try {
+            started.await()
+            val snapshots = table.displaySources
+            runCurrent()
+            assertEquals(emptyList(), snapshots.value.current)
+            release.complete(Unit)
+            runCurrent()
+            assertTrue(table.displayRows.value.isEmpty())
+            assertNull(snapshots.value.saved)
+            assertEquals(emptyList(), snapshots.value.current)
+        } finally { release.complete(Unit); table.close(); http.close() }
+    }
+
+    @Test
     fun cachedRowsDoNotPublishASuccessfulNetworkSnapshot() = runTest {
         val cached = obj("id" to "old", "content" to "cached")
         val platform = object : Platform by FakePlatform() {
@@ -1667,6 +1699,9 @@ class RepositoryTest {
             assertFalse(table.loading.value)
             assertEquals(original, table.replicatedRows.value)
             assertSame(original, table.synchronizedRows.value)
+            assertTrue(table.displaySources.first { it.denied }.denied)
+            assertTrue(table.displayRows.first { it.isEmpty() }.isEmpty())
+            assertNull(table.connectionRows.value)
 
             table.refresh()
             retryStarted.await()
@@ -1681,6 +1716,7 @@ class RepositoryTest {
             table.refresh()
             val recovered = assertNotNull(table.synchronizedRows.first { it != original })
             assertEquals(listOf("new"), recovered.map { it.text("id") })
+            assertEquals(recovered, table.displaySources.first { !it.denied && it.current != null }.current)
             assertEquals(recovered, table.replicatedRows.value)
             assertFalse(table.loading.value)
             assertNull(table.error.value)
