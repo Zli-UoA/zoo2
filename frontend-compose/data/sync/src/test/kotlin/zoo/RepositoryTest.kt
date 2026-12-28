@@ -741,6 +741,89 @@ class RepositoryTest {
     }
 
     @Test
+    fun sidebarReadsStartWhileBothSavedWindowsAreSlowAndRevocationWinsOverLateDisk() = runTest {
+        val disk = CompletableDeferred<Unit>()
+        val memory = FakePlatform()
+        val position = channelReadPositionsCacheKey(config)
+        memory.cache[position] = encodeChannelReadPositions(mapOf("old" to ChannelReadPosition(1, true)))
+        memory.cache[joinedThreadsCacheKey] = encodeJoinedThreads(listOf(JoinedThread("old", "c", "", 3)))
+        val platform = object : Platform by memory {
+            override suspend fun readCache(key: String): String? {
+                val old = memory.readCache(key)
+                if (old != null) disk.await()
+                return old
+            }
+        }
+        val calls = mutableListOf<String>()
+        val http = HttpClient(MockEngine) {
+            engine {
+                dispatcher = StandardTestDispatcher(testScheduler)
+                addHandler { request ->
+                    val path = request.url.encodedPath
+                    when (path) {
+                        "/api/channel-read-states", "/api/threads" -> {
+                            calls += path
+                            respond("{}", HttpStatusCode.Forbidden)
+                        }
+                        else -> respond("", HttpStatusCode.NotFound)
+                    }
+                }
+            }
+        }
+        val repo = Repository(config, platform, http, backgroundScope, synchronize = false)
+        val app = Session(repo, backgroundScope, Environment())
+        val release = app.retainJoinedThreads()
+        try {
+            app.start()
+            runCurrent()
+            assertEquals(listOf("/api/channel-read-states", "/api/threads"), calls.sorted())
+            assertNull(memory.cache[position])
+            assertNull(memory.cache[joinedThreadsCacheKey])
+            disk.complete(Unit)
+            runCurrent()
+            assertFalse(app.hasVerifiedReadPositions || app.channelReadPositionsAvailable)
+            assertFalse(app.joinedThreads.loaded)
+            assertTrue(app.joinedThreads.threads.isEmpty() && app.channelReadPositions.isEmpty())
+        } finally {
+            disk.complete(Unit)
+            release()
+            app.close()
+        }
+    }
+
+    @Test
+    fun offlineSidebarWithoutAStartupBundleReadsBothProjectionsWithoutTrustingTheirPermissions() = runTest {
+        val platform = FakePlatform()
+        val unread = mapOf("c" to ChannelReadPosition(4, true))
+        platform.cache[channelReadPositionsCacheKey(config)] = encodeChannelReadPositions(unread)
+        platform.cache[joinedThreadsCacheKey] = encodeJoinedThreads(listOf(JoinedThread("t", "c", "private", 1)))
+        val http = HttpClient(MockEngine) {
+            engine {
+                dispatcher = StandardTestDispatcher(testScheduler)
+                addHandler { request ->
+                    assertFalse(request.url.encodedPath in listOf("/api/channel-read-states", "/api/threads"))
+                    respond("", HttpStatusCode.NotFound)
+                }
+            }
+        }
+        val app = Session(Repository(config, platform, http, backgroundScope, synchronize = false),
+            backgroundScope, Environment(online = false))
+        val release = app.retainJoinedThreads()
+        try {
+            app.start()
+            runCurrent()
+            assertTrue(app.channelReadPositionsAvailable)
+            assertFalse(app.hasVerifiedReadPositions)
+            assertEquals(unread, app.channelReadPositions)
+            assertEquals(listOf(JoinedThread("t", "c", "", 1)), app.joinedThreads.threads)
+            assertTrue(app.joinedThreads.loaded)
+        } finally {
+            release()
+            app.close()
+        }
+    }
+
+    @Test
     fun sidebarUsesSavedPositionsAndSharesTheThreadRefreshBetweenWindows() = runTest {
         val readResponse = CompletableDeferred<Unit>()
         val threadResponse = CompletableDeferred<Unit>()

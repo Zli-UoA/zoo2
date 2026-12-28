@@ -1562,7 +1562,7 @@ class Repository(
                 invalidateChannels(refused)
                 val publicDepartures = departures - refused
                 if (publicDepartures.isNotEmpty()) {
-                    for (id in publicDepartures) if (id !in departedMemberships) departedMemberships[id] = null
+                    departedMemberships = publicDepartures.associateWith { null } + departedMemberships
                     onSidebarChannelsChanged(publicDepartures)
                     withContext(NonCancellable) { accessStore.withLock { platform.forgetChannelMemberships(publicDepartures) } }
                 }
@@ -1621,7 +1621,8 @@ class Repository(
         }
 
     override var onSidebarChannelsChanged: (Set<String>) -> Unit = {}
-    private val departedMemberships = mutableMapOf<String, String?>()
+    // 表示変換のワーカーは不変な参照だけを読む。更新はセッション側でまとめて反映する。
+    @Volatile private var departedMemberships = emptyMap<String, String?>()
 
     override fun sidebarChannelExcluded(id: String): Boolean =
         id in channelsWithoutAccess.value || id in departedMemberships
@@ -1634,7 +1635,7 @@ class Repository(
     override suspend fun forgetChannelMembership(id: String, priorJoinedAt: String?) {
         withContext(NonCancellable) {
             accessStore.withLock {
-                departedMemberships[id] = priorJoinedAt
+                departedMemberships = departedMemberships + (id to priorJoinedAt)
                 onSidebarChannelsChanged(setOf(id))
                 platform.forgetChannelMemberships(setOf(id))
                 // The new membership may have reached the Shape while the leave request was in flight.
@@ -1644,7 +1645,8 @@ class Repository(
     }
 
     private fun confirmSidebarMemberships(memberships: List<Row>, newlyJoined: Set<String>) {
-        var restored = false
+        if (departedMemberships.isEmpty()) return
+        val restored = mutableSetOf<String>()
         for (row in memberships) {
             if (row.text("user_id") != config.userId) continue
             val id = row.text("channel_id")
@@ -1652,11 +1654,13 @@ class Repository(
             val joinedAt = row.text("joined_at")
             val previous = departedMemberships[id]
             if (id in newlyJoined || (previous != null && joinedAt.isNotBlank() && joinedAt != previous)) {
-                departedMemberships.remove(id)
-                restored = true
+                restored += id
             }
         }
-        if (restored) onSidebarChannelsChanged(emptySet())
+        if (restored.isNotEmpty()) {
+            departedMemberships = departedMemberships - restored
+            onSidebarChannelsChanged(emptySet())
+        }
     }
 
     /** A server denial also removes the previous confirmation, even if membership did not change. */

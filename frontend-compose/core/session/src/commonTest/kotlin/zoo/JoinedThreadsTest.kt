@@ -134,6 +134,27 @@ class JoinedThreadsTest {
         assertEquals(listOf(JoinedThread("kept", "c2", "root kept", 3)), persisted)
     }
 
+    @Test fun malformedListIsNotAnEmptyResultAndDenialDropsTheCursor() = runTest {
+        var reply: JsonObject? = page(thread("t"), next = "a")
+        val threads = JoinedThreads { reply ?: throw ApiException(403) }
+        threads.refresh()
+        for (bad in listOf(buildJsonObject {}, page(buildJsonObject {}))) {
+            reply = bad
+            threads.refresh()
+            assertTrue(threads.error)
+            assertTrue(threads.hasMore)
+            assertEquals("t", threads.threads.single().id)
+        }
+        reply = null
+        threads.refresh()
+        assertFalse(threads.loaded || threads.hasMore)
+        assertTrue(threads.threads.isEmpty())
+        reply = page()
+        threads.refresh()
+        assertTrue(threads.loaded)
+        assertFalse(threads.hasMore || threads.error)
+    }
+
     @Test fun onlyASuccessfulFetchMakesTheListAvailable() = runTest {
         var fail = true
         val threads = JoinedThreads { if (fail) throw IllegalStateException("offline") else page(thread("t1")) }

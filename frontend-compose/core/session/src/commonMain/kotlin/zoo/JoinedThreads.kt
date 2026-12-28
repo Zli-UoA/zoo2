@@ -7,7 +7,7 @@ import androidx.compose.runtime.setValue
 import io.ktor.http.encodeURLParameter
 import kotlin.coroutines.EmptyCoroutineContext
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -55,6 +55,10 @@ class JoinedThreads(
     private val save: suspend (List<JoinedThread>, () -> Boolean) -> Unit = { _, _ -> },
     private val delete: suspend (String) -> Unit = {},
     private val excluded: (String) -> Boolean = { false },
+    private val restore: (suspend () -> List<JoinedThread>?)? = null,
+    private val revoke: suspend () -> Unit = {},
+    private val connection: () -> Int = { 0 },
+    private val dispatcher: CoroutineDispatcher? = null,
     private val request: suspend (String) -> JsonElement,
 ) {
     var threads by mutableStateOf(initial.orEmpty(), referentialEqualityPolicy())
@@ -71,11 +75,28 @@ class JoinedThreads(
     private val lock = Mutex()
     private val revision = MutableStateFlow(0L)
     private var cursor: String? = null
+    internal var confirmedConnection by mutableStateOf<Int?>(null)
+        private set
     private var expanded = false
     /** 失敗した取得（追加ページなら true）。[retry] で同じ取得をやり直す。 */
     private var failedAppend: Boolean? = null
 
     fun byChannel(): Map<String, List<JoinedThread>> = threads.groupBy { it.channelId }
+
+    /** 起動時に控えがない場合だけ。同時に走る同期、退室、スレッド削除を巻き戻さない。 */
+    internal suspend fun restoreSaved() {
+        if (loaded || restore == null) return
+        val current = revision.value
+        val saved = try {
+            val value = restore.invoke() ?: return
+            withContext(dispatcher ?: EmptyCoroutineContext) { value.filterNot { excluded(it.channelId) } }
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) { return }
+        if (!loaded && current == revision.value) {
+            threads = saved
+            loaded = true
+        }
+    }
 
     suspend fun refresh() = lock.withLock { fetch(append = false) }
 
@@ -120,6 +141,7 @@ class JoinedThreads(
         revision.value++
         threads = emptyList()
         loaded = false
+        confirmedConnection = null
         cursor = null
         expanded = false
         hasMore = false
@@ -127,63 +149,74 @@ class JoinedThreads(
         failedAppend = null
     }
 
+    private class Page(val threads: List<JoinedThread>, val cursor: String?)
+
+    /** 次のページには直前の応答にあるカーソルが必要。展開範囲を全部作り直すまで行を替えない。 */
+    private suspend fun readPage(append: Boolean, rebuild: Boolean, current: () -> Boolean): Page {
+        val through = if (rebuild) cursor else null
+        var before = if (append) cursor else null
+        val seen = mutableSetOf<String>()
+        val rows = mutableListOf<Row>()
+        val context = dispatcher ?: EmptyCoroutineContext
+        do {
+            before?.let(seen::add)
+            val query = buildList {
+                before?.let { add("before=${it.encodeURLParameter()}") }
+                through?.let { add("through=${it.encodeURLParameter()}") }
+            }.joinToString("&").let { if (it.isEmpty()) "" else "?$it" }
+            val page = request("/api/threads$query").jsonObject
+            currentCoroutineContext().ensureActive()
+            check(current())
+            rows += withContext(context) { page.getValue("items").confirmedRows() }
+            val next = page.text("next_cursor").ifBlank { null }
+            check(next == null || next !in seen) { "Repeated thread cursor" }
+            before = next
+        } while (rebuild && before != null)
+        val previous = threads
+        return withContext(context) {
+            val merged = linkedMapOf<String, JoinedThread>()
+            if (append) previous.associateByTo(merged) { it.id }
+            for (row in rows) {
+                val id = row.text("id")
+                val channel = row.text("channel_id")
+                val replies = requireNotNull(row.text("reply_count").toIntOrNull())
+                require(id.isNotBlank() && channel.isNotBlank() && replies >= 0)
+                if (replies == 0 || row.present("thread_archive_at")) merged.remove(id)
+                else merged[id] = JoinedThread(id, channel, row.text("content"), replies)
+            }
+            Page(merged.values.filterNot { excluded(it.channelId) }, if (rebuild) through else before)
+        }
+    }
+
     /** [lock] の中で呼ぶ。 */
     private suspend fun fetch(append: Boolean) {
         if (append && cursor == null) return
-        val current = revision.value
+        val started = revision.value
+        val network = connection()
         val rebuild = !append && expanded
-        val through = if (rebuild) cursor else null
+        fun current() = revision.value == started && network == connection()
         loading = true
         try {
-            var before = if (append) cursor else null
-            val seen = mutableSetOf<String>()
-            val rows = mutableListOf<Row>()
-            do {
-                before?.let(seen::add)
-                val query = buildList {
-                    before?.let { add("before=${it.encodeURLParameter()}") }
-                    through?.let { add("through=${it.encodeURLParameter()}") }
-                }.joinToString("&").let { if (it.isEmpty()) "" else "?$it" }
-                val page = request("/api/threads$query").jsonObject
-                currentCoroutineContext().ensureActive()
-                if (revision.value != current) return
-                rows += page.array("items").rows()
-                val next = page.text("next_cursor").ifBlank { null }
-                if (next != null && next in seen) throw IllegalStateException("Repeated thread cursor")
-                before = next
-            } while (rebuild && before != null)
-            val previous = threads
-            // 先頭が 0〜1 件なら結合は発生しない。追加取得では既存の全ページも変換する。
-            val context = if (!append && rows.size < 2) EmptyCoroutineContext else Dispatchers.Default
-            val candidates = withContext(context) {
-                // 更新中にページの境目で重複した場合は、新しい方を使い、最初の位置を保つ。
-                val merged = linkedMapOf<String, JoinedThread>()
-                if (append) previous.associateByTo(merged) { it.id }
-                for (row in rows) {
-                    val id = row.text("id")
-                    val replies = row.text("reply_count").toIntOrNull() ?: 0
-                    if (replies <= 0 || row.present("thread_archive_at")) merged.remove(id)
-                    else merged[id] = JoinedThread(id, row.text("channel_id"), row.text("content"), replies)
-                }
-                merged.values.toList()
+            DisplayRead { readPage(append, rebuild, ::current) }.collect(::current, onDenied = {
+                clear()
+                withContext(NonCancellable) { revoke() }
+            }) { page, _ ->
+                revision.value++
+                threads = page.threads
+                cursor = page.cursor
+                expanded = append || rebuild
+                hasMore = cursor != null
+                loaded = true
+                confirmedConnection = network
+                error = false
+                failedAppend = null
+                persist()
             }
-            if (revision.value != current) return
-            // excluded は Repository の可変状態を読む。確定直前にセッションのスレッドで確認する。
-            val accepted = candidates.filterNot { excluded(it.channelId) }
-            revision.value++
-            threads = accepted
-            cursor = if (rebuild) through else before
-            expanded = append || rebuild
-            hasMore = cursor != null
-            loaded = true
-            error = false
-            failedAppend = null
-            persist()
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
             currentCoroutineContext().ensureActive()
-            if (current != revision.value) return
+            if (!current()) return
             error = true
             failedAppend = append
         } finally {
