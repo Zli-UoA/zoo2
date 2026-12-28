@@ -126,10 +126,14 @@ class Session(
 ) {
     val homeTimelines = HomeTimelineCache()
     val homeTimelineDiskCache = HomeTimelineDiskCache(repo.platform)
-    private val displayReads = SharedReadRequests<Pair<String, Long>, JsonElement>(scope)
+    private data class DisplayKey(val path: String, val connection: Int, val revision: Long)
+    private val displayReads = SharedReadRequests<DisplayKey, JsonElement>(scope)
 
-    private suspend fun readDisplay(path: String, revision: Long): JsonElement =
-        displayReads.read(path to revision) { api.request(path) }
+    /** 同じログイン、接続、取得条件の GET だけを共有する。応答の保持と失効は各表示データの所有者が行う。 */
+    suspend fun readDisplay(path: String, revision: Long = 0): JsonElement {
+        require(path.startsWith("/api/"))
+        return displayReads.read(DisplayKey(path, networkRevision, revision)) { api.request(path) }
+    }
 
     /** Share a GET within the same account and display revision. The caller publishes its typed window. */
     suspend fun readActivityPub(path: String, displayGeneration: Long): JsonElement {
