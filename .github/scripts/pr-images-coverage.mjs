@@ -4,10 +4,10 @@ import {execFileSync} from 'node:child_process';
 const checks = [
   ['iOS', ['ios/Sources/Features/**/*.swift'], /struct \w+View\s*:\s*View\b/,
     ['ios/UITests/ScreenCaptureUITests.swift'], /\("[-\w]+",/, 'ScreenCaptureUITests'],
-  ['Android', ['frontend-compose/*/src/main/**/*.kt', 'frontend-compose/src/*Main/**/*.kt'],
+  ['Android', ['frontend-compose/**/src/main/**/*.kt', 'frontend-compose/**/src/*Main/**/*.kt'],
     /fun\s+\w+(Screen|Dialog|Sheet)\s*\(/,
-    ['frontend-compose/ui-preview/src/test', 'frontend-compose/androidApp/src/test'],
-    /capture\w*\(|reports\/(android-ui|ui)|uiScreenshotDir/i, 'ui-preview または androidApp の撮影テスト'],
+    ['frontend-compose/**/src/test/**/*.kt'],
+    /capture\w*\(|reports\/(android-ui|ui)|uiScreenshotDir/i, 'ui-preview または機能ごとの撮影テスト'],
   ['Web', ['frontend/src/**/*.tsx', ':!*.stories.tsx', ':!*.test.tsx'],
     /(?:function|const) \w+(Screen|Page|Dialog|Home)\b/,
     ['frontend/src/**/*.stories.tsx'], /title\s*:\s*["']Pages\/|tags\s*:\s*\[.*["']capture["']/, 'Pages の Story'],

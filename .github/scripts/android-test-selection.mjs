@@ -1,0 +1,100 @@
+import { existsSync, readFileSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
+import { usesSelectiveTests } from './test-selection-diff.mjs';
+
+const root = new URL('../../frontend-compose/', import.meta.url);
+const modules = JSON.parse(readFileSync(new URL('gradle/modules.json', root), 'utf8'));
+const names = Object.keys(modules);
+const directory = name => name.replaceAll(':', '/');
+
+// 画面間の操作は shell のコールバックを通る。片方を変更したら、もう片方のテストも実行する。
+// ここには Gradle の依存を追加しない。別の操作にまで連鎖させず、操作ごとにまとめる。
+const journeys = [
+  ['feature:channels', 'feature:conversation', 'feature:encryption'],
+  ['feature:conversation', 'feature:search', 'feature:media'],
+  ['feature:conversation', 'feature:share', 'feature:home'],
+  ['feature:home', 'feature:media', 'feature:zap'],
+  ['feature:startup', 'feature:auth', 'data:auth', 'platform:update'],
+  ['feature:startup', 'platform:notifications', 'feature:notifications', 'feature:conversation'],
+  ['feature:notifications', 'feature:home', 'feature:channels'],
+  ['feature:calls', 'platform:phone', 'platform:notifications', 'feature:settings'],
+  ['feature:admin', 'feature:settings', 'feature:encryption'],
+];
+const required = [
+  'androidApp', 'feature:startup', 'feature:auth', 'data:auth', 'platform:notifications', 'feature:notifications',
+  ...names.filter(name => modules[name].captures),
+];
+
+function plan(full, reason, changed = [], affected = [], related = []) {
+  const selected = new Set([...changed, ...affected, ...related, ...required]);
+  const tests = full ? names : names.filter(name => selected.has(name));
+  const tasks = [':androidApp:assembleDebug'];
+  for (const name of names) {
+    if (['androidTest', 'androidInstrumentedTest'].some(source =>
+      existsSync(new URL(directory(name) + '/src/' + source, root)))) {
+      tasks.push(':' + name + ':assembleDebugAndroidTest');
+    }
+  }
+  if (full) {
+    // 無指定の Gradle タスクは新しいモジュールも含めて全件を実行する。
+    tasks.push('testDebugUnitTest', 'jvmTest', 'lintDebug');
+  } else {
+    for (const name of tests) {
+      tasks.push(':' + name + (modules[name].kind === 'jvm' ? ':jvmTest' : ':testDebugUnitTest'));
+    }
+    for (const name of new Set(['core:ui', 'androidApp', ...changed, ...affected])) {
+      if (modules[name].kind !== 'jvm') tasks.push(':' + name + ':lintDebug');
+    }
+  }
+  return {
+    full, reason, changed: [...changed], affected: [...affected], related: [...related], tests, tasks,
+    captureModules: names.filter(name => modules[name].captures && !['app', 'preview'].includes(modules[name].kind)).map(directory),
+  };
+}
+
+export function selectAndroid(eventName, changes) {
+  if (!usesSelectiveTests(eventName)) return plan(true, 'Full Android verification on main and manual runs');
+  if (!changes?.length) return plan(true, 'Diff unavailable or empty');
+  const changed = new Set();
+  const affected = new Set();
+  for (const { path, status } of changes) {
+    const match = /^frontend-compose\/([\w/-]+)\/src\/(main|test|commonMain|jvmTest)\/kotlin\/.+\.kt$/.exec(path);
+    if (!['A', 'M'].includes(status) || !match) return plan(true, 'Shared, deleted or unclassified input');
+    const [, directory, source] = match;
+    const name = directory.replaceAll('/', ':');
+    if (!Object.hasOwn(modules, name) || /^(core:|testing:|electric4k$)/.test(name)) {
+      return plan(true, 'Shared or unknown module');
+    }
+    const jvm = modules[name].kind === 'jvm';
+    if (!(jvm ? ['commonMain', 'jvmTest'] : ['main', 'test']).includes(source)) {
+      return plan(true, 'Unknown source set');
+    }
+    changed.add(name);
+    if (source === 'test' || source === 'jvmTest') continue;
+    if (['androidApp', 'shell', 'shell:state', 'data:sync', 'data:platform'].includes(name)) {
+      return plan(true, 'Shared application wiring, navigation or session data');
+    }
+    affected.add(name);
+  }
+
+  // Set の反復中に追加した利用側もたどる。テスト専用の参照はそのテストで止める。
+  const related = new Set();
+  for (const input of affected) {
+    for (const name of names) {
+      const { api, implementation, test } = modules[name];
+      if (api?.includes(input) || implementation?.includes(input)) affected.add(name);
+      if (test?.includes(input)) related.add(name);
+    }
+    for (const journey of journeys) {
+      if (journey.includes(input)) journey.forEach(name => related.add(name));
+    }
+  }
+  affected.forEach(name => related.delete(name));
+  return plan(false, 'Android module dependencies, UI journeys and smoke tests', changed, affected, related);
+}
+
+// ローカルでもリポジトリのルートから変更パスを指定して CI と同じタスクを確認できる。
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const changes = process.argv.slice(2).map(path => ({ path, status: 'M' }));
+  console.log(JSON.stringify(selectAndroid('pull_request', changes), null, 2));
+}
