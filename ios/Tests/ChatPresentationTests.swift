@@ -65,6 +65,22 @@ struct ChatPresentationTests {
         #expect(text == "Thanks \(prefix)bob ...")
     }
 
+    @Test("ピリオドを含む名前に完全一致してから、文末の句点を除く")
+    func dottedMentionRendering() {
+        let names = ["alice": true, "alice.": false]
+        let raw = "@@alice."
+        let plain = MessageContent.parse(raw, mention: { names[$0] }) { _ in nil }
+        #expect(plain == [.mention(raw, isSelf: false)])
+        let bold = "**\(raw)**"
+        #expect(MfmDocument(bold).nodes.first?.children.first?.value == raw)
+        let identities = MessageContent.mfmMentions(in: bold) { names[$0] }
+        #expect(identities["alice."] == .init(name: "alice.", isSelf: false))
+        let fallback = MessageContent.mfmMentions(in: bold) { $0 == "alice" ? true : nil }
+        #expect(fallback["alice."] == .init(name: "alice", isSelf: true))
+        let restricted = MessageContent.parse(raw, mention: { $0 == "alice" ? true : nil }, hasName: { names[$0] != nil }) { _ in nil }
+        #expect(restricted == [.text(raw)])
+    }
+
     @Test("通常表示と MFM のどちらも、温かい個人宛てだけをメンションにする")
     func warmMentionRendering() {
         let text = "@@sakura @@here @@aoi１ @@sakura@other"

@@ -283,9 +283,20 @@ pub fn parse_with_accounts(
     me: Option<&str>,
     profiles: &crate::accounts::AccountProfiles,
 ) -> Vec<Line> {
+    parse_with_user_names(content, me, profiles, None)
+}
+
+/// 同期済みの名前で文末のピリオドを区別し、ラベルと画像だけ AuthZ から引く。
+pub fn parse_with_user_names(
+    content: &str,
+    me: Option<&str>,
+    profiles: &crate::accounts::AccountProfiles,
+    dotted_names: Option<&std::collections::HashSet<String>>,
+) -> Vec<Line> {
     Inline {
         me,
         profiles,
+        dotted_names,
         link_urls: true,
     }
     .lines(content)
@@ -296,6 +307,7 @@ pub(crate) fn parse_without_link_urls(content: &str) -> Vec<Line> {
     Inline {
         me: None,
         profiles: &Default::default(),
+        dotted_names: None,
         link_urls: false,
     }
     .lines(content)
@@ -307,6 +319,7 @@ pub(crate) fn inline_text(text: &str) -> String {
     let inline = Inline {
         me: None,
         profiles: &Default::default(),
+        dotted_names: None,
         link_urls: false,
     };
     inline.parse(text, Style::new(), 0, &mut spans);
@@ -320,6 +333,7 @@ const MAX_DEPTH: usize = 20;
 struct Inline<'a> {
     me: Option<&'a str>,
     profiles: &'a crate::accounts::AccountProfiles,
+    dotted_names: Option<&'a std::collections::HashSet<String>>,
     /// `[文字](URL)` の後ろに行き先を添えるか。
     link_urls: bool,
 }
@@ -566,13 +580,14 @@ impl Inline<'_> {
         let name_len = after
             .find(|c: char| !(c.is_ascii_alphanumeric() || "._-@".contains(c)))
             .unwrap_or(after.len());
-        // 末尾のドットは文の句点として扱う (frontend の mentions.ts と同じ)。
-        let name = after[..name_len].trim_end_matches(['.', '@']);
-        if name.is_empty()
+        let raw = &after[..name_len];
+        let trimmed = raw.trim_end_matches(['.', '@']);
+        let broadcast =
+            trimmed.eq_ignore_ascii_case("channel") || trimmed.eq_ignore_ascii_case("here");
+        if trimmed.is_empty()
             || (warm
-                && (after[..name_len].contains('@')
-                    || name.eq_ignore_ascii_case("channel")
-                    || name.eq_ignore_ascii_case("here")
+                && (raw.contains('@')
+                    || broadcast
                     || after[name_len..]
                         .chars()
                         .next()
@@ -580,6 +595,18 @@ impl Inline<'_> {
         {
             return None;
         }
+        let name = if raw.ends_with('.')
+            && !raw.contains('@')
+            && !broadcast
+            && (self.me == Some(raw)
+                || self.dotted_names.map_or_else(
+                    || self.profiles.contains_key(raw),
+                    |names| names.contains(raw),
+                )) {
+            raw
+        } else {
+            trimmed
+        };
         let mine = matches!(name, "channel" | "here")
             || self.me.is_some_and(|me| name.split('@').next() == Some(me));
         let style = if mine {
@@ -1160,6 +1187,31 @@ mod tests {
             ]
         );
     }
+    #[test]
+    fn mention_prefers_the_exact_dotted_name_over_sentence_punctuation() {
+        let profiles = [(
+            "alice.".to_owned(),
+            crate::accounts::AccountProfile {
+                username: "alice.".to_owned(),
+                display_name: "Dot".to_owned(),
+                avatar_url: None,
+            },
+        )]
+        .into_iter()
+        .collect();
+        for prefix in ["@", "@@"] {
+            let text = format!("{prefix}alice.");
+            let other = parse_with_accounts(&text, Some("alice"), &profiles);
+            assert_eq!(other[0].spans[0].style, MENTION);
+            assert!(other[0].spans[1].content.ends_with("Dot"));
+            let mine = parse_with_accounts(&text, Some("alice."), &profiles);
+            assert_eq!(mine[0].spans[0].style, MENTION.reversed());
+            let sentence = parse_with_accounts(&text, Some("alice"), &Default::default());
+            assert_eq!(sentence[0].spans[0].style, MENTION.reversed());
+            assert_eq!(sentence[0].spans[1].content, ".");
+        }
+    }
+
     #[test]
     fn authz_account_profiles_render_icons_and_mentions_only_outside_code() {
         let profiles = [(

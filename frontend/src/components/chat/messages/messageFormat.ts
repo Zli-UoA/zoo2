@@ -112,7 +112,10 @@ function trimUrlEnd(candidate: string): string {
  * 本文を素のテキストと URL の断片に分ける。文字列の連結だけで組み立てるため、
  * 描画側で React が値をエスケープし、`href` は常に `http(s)` で始まる。
  */
-export function messageTextSegments(content: string): MessageTextSegment[] {
+export function messageTextSegments(
+  content: string,
+  hasExactName?: (name: string) => boolean,
+): MessageTextSegment[] {
   const segments: MessageTextSegment[] = [];
   let cursor = 0;
   for (const match of content.matchAll(URL_PATTERN)) {
@@ -136,8 +139,9 @@ export function messageTextSegments(content: string): MessageTextSegment[] {
     if (part.kind !== "text") return [part];
     const result: MessageTextSegment[] = [];
     let position = 0;
-    for (const { start, token: original } of mentionTokens(part.value)) {
-      const token = original.replace(/\.+$/, "");
+    for (const { start, token: original, raw, trimmed } of mentionTokens(part.value)) {
+      const exact = raw !== trimmed && !/^(channel|here)$/i.test(trimmed) && hasExactName?.(raw);
+      const token = exact ? original : original.replace(/\.+$/, "");
       if (token.length < 2) continue;
       if (start > position) result.push({ kind: "text", value: part.value.slice(position, start) });
       result.push({ kind: "mention", value: token });

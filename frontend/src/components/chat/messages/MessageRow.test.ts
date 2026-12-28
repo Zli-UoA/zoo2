@@ -68,10 +68,26 @@ describe("MessageRow", () => {
   });
 });
 
+it.each(["@", "@@"])("%s の宛先は末尾のピリオドを含む名前を優先する", (prefix) => {
+  const names = new Map([
+    ["base", "alice"],
+    ["dot", "alice."],
+  ]);
+  const item = buildItem({ content: `${prefix}alice.` });
+  const highlighted = (mentionUserId: string) =>
+    render(item, false, { mentionUserId }, names).includes("bg-mention/[0.08]");
+  expect(highlighted("base")).toBe(false);
+  expect(highlighted("dot")).toBe(true);
+  expect(render(item, false, { mentionUserId: "base" }, new Map([["base", "alice"]]))).toContain(
+    "bg-mention/[0.08]",
+  );
+});
+
 describe("暗号化メッセージのメンション", () => {
   it.each([
     { body: "@alice", userIds: ["u-alice"], channel: false, here: false, highlighted: true },
     { body: "@alice", userIds: [], channel: false, here: false, highlighted: false },
+    { body: "@@alice.", userIds: ["u-alice"], channel: false, here: false, highlighted: false },
     { body: "@alice", userIds: ["u-bob"], channel: false, here: false, highlighted: false },
     { body: "@channel", userIds: [], channel: true, here: false, highlighted: true },
     { body: "@channel", userIds: [], channel: false, here: false, highlighted: false },
@@ -107,6 +123,7 @@ describe("暗号化メッセージのメンション", () => {
         new Map([
           ["u-alice", "alice"],
           ["u-bob", "bob"],
+          ["u-dot", "alice."],
         ]),
       );
       expect(html).toContain(body.split(" ")[0]!);

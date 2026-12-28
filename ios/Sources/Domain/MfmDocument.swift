@@ -321,7 +321,11 @@ private final class MfmScanner {
             if let mention = match(MentionSyntax.mfm, at: at, end: end), at == from || !isWord(units[at - 1]) {
                 appendText(until: at)
                 var stop = NSMaxRange(mention.range)
-                while stop > at + 1 && units[stop - 1] == 46 { stop -= 1 }
+                // 連合先の句点だけをここで外す。ローカル名はユーザー一覧と完全一致を調べる。
+                let token = string(at, stop)
+                if !token.hasPrefix("@@") && token.dropFirst().contains("@") {
+                    while stop > at + 1 && units[stop - 1] == 46 { stop -= 1 }
+                }
                 append(node(.mention, string(at, stop), start: at, end: stop), stop: stop); textStart = at; continue
             }
             if let hashtag = match(#"#[^\s#.,!?:;<>\[\]]+"#, at: at, end: end), at == from || !isWord(units[at - 1]) {

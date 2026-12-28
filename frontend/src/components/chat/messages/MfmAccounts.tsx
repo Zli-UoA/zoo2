@@ -1,5 +1,6 @@
 import { createContext, useContext, useMemo, type ReactNode } from "react";
 import type { AuthZAccount } from "../../../lib/emoji/accounts";
+import { useMentionUserNames } from "../../../lib/e2ee/messageDecryption";
 import { Avatar, AvatarFallback, AvatarImage } from "../../ui/avatar";
 
 export type MfmAccount = AuthZAccount;
@@ -22,6 +23,24 @@ export function MfmAccountsProvider({
 
 export function useMfmAccounts() {
   return useContext(AccountsContext);
+}
+
+// 句点で終わる候補があるときだけ、共有のユーザー一覧ごとに一度だけ名前を引けるようにする。
+const dottedNames = new WeakMap<ReadonlyMap<string, string>, ReadonlySet<string>>();
+
+export function useMentionNameLookup(allowed?: ReadonlySet<string>) {
+  const accounts = useMfmAccounts();
+  const users = useMentionUserNames();
+  return (name: string) => {
+    if (allowed?.has(name)) return true;
+    if (!users.size) return accounts.has(name);
+    let names = dottedNames.get(users);
+    if (!names) {
+      names = new Set(Array.from(users.values()).filter((value) => value.endsWith(".")));
+      dottedNames.set(users, names);
+    }
+    return names.has(name);
+  };
 }
 
 export function AccountGlyph({

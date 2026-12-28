@@ -162,11 +162,18 @@ export function decryptedMentionAllowlist(
  * {@link encryptedMentions} と同じく、`@channel` と `@here` は大文字と小文字を区別せず、ユーザー名は
  * 語のまま、なければ末尾の句読点を外して引く。
  */
-export function isAllowedMention(token: string, allowlist: MentionAllowlist): boolean {
+export function isAllowedMention(
+  token: string,
+  allowlist: MentionAllowlist,
+  hasExactName?: (name: string) => boolean,
+): boolean {
   const raw = token.replace(/^@@?/, "");
   const trimmed = raw.replace(MENTION_PUNCTUATION, "");
   const lower = trimmed.toLowerCase();
   if (lower === "channel") return !token.startsWith("@@") && allowlist.channel;
   if (lower === "here") return !token.startsWith("@@") && allowlist.here;
-  return allowlist.userNames.has(raw) || allowlist.userNames.has(trimmed);
+  return (
+    allowlist.userNames.has(raw) ||
+    (raw !== trimmed && !hasExactName?.(raw) && allowlist.userNames.has(trimmed))
+  );
 }

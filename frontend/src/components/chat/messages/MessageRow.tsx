@@ -23,6 +23,7 @@ import {
   ShieldAlertIcon,
 } from "lucide-react";
 import { decryptedMentionAllowlist, isAllowedMention } from "./mentions";
+import { useMentionNameLookup } from "./MfmAccounts";
 import { messageLinkUrl } from "./messageLink";
 import { EditedIndicator, MessageBody } from "./MessageBody";
 import { ForwardedMessageCard } from "./ForwardedMessageCard";
@@ -450,15 +451,16 @@ export function MessageRow({
         : undefined,
     [decryptedMentions, mentionUserNames],
   );
+  const hasExactName = useMentionNameLookup(mentionAllowlist?.userNames);
   const isMentioned =
     !!mentionMe &&
-    messageTextSegments(bodyText).some(
+    messageTextSegments(bodyText, hasExactName).some(
       (segment) =>
         segment.kind === "mention" &&
         (segment.value === `@${mentionMe}` ||
           segment.value === `@@${mentionMe}` ||
           ["@channel", "@here"].includes(segment.value.toLowerCase())) &&
-        (!mentionAllowlist || isAllowedMention(segment.value, mentionAllowlist)),
+        (!mentionAllowlist || isAllowedMention(segment.value, mentionAllowlist, hasExactName)),
     );
 
   async function copyRawMessage() {

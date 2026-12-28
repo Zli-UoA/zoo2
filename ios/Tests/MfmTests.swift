@@ -45,7 +45,7 @@ struct MfmTests {
     }
 
     private func key(width: CGFloat = 320, dark: Bool = false, size: CGFloat = 17, revealed: Set<Int> = []) -> MfmRenderKey {
-        MfmRenderKey(fontSize: size, width: width, dark: dark, emojis: [], mentions: ["you": true], channels: [:],
+        MfmRenderKey(fontSize: size, width: width, dark: dark, emojis: [], mentions: ["you": .init(name: "you", isSelf: true)], channels: [:],
                      restrictedMentions: false, revealed: revealed, locale: "ja_JP", timeZone: "Asia/Tokyo")
     }
     private func kinds(_ nodes: [MfmNode]) -> [MfmNode.Kind] { nodes.flatMap { [$0.kind] + kinds($0.children) } }

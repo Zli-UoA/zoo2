@@ -41,6 +41,29 @@ describe("MfmContent", () => {
     expect(html.endsWith(":@alice:")).toBe(true);
   });
 
+  it("末尾のピリオドを含む名前と、句読点を外した別の名前を区別する", () => {
+    const dotted = (allowed?: string) =>
+      renderToStaticMarkup(
+        createElement(LocaleProvider, {
+          children: createElement(MfmAccountsProvider, {
+            accounts: [
+              { username: "alice", display_name: "Base", avatar_url: null },
+              { username: "alice.", display_name: "Dot", avatar_url: null },
+            ],
+            children: createElement(MfmContent, {
+              content: "**@@alice.** @alice.",
+              mentions: allowed
+                ? { userNames: new Set([allowed]), channel: false, here: false }
+                : undefined,
+            }),
+          }),
+        }),
+      );
+    expect(dotted()).toContain('title="@@alice."');
+    expect(dotted("alice.")).toContain('title="@alice."');
+    expect(dotted("alice")).not.toContain("bg-brand-muted");
+  });
+
   it("温かい宛先でも復号した一覧と本文の両方にある個人だけを強調する", () => {
     const html = render("**@@alice** @@bob @@alice１ @@channel @@alice.smith", {
       mentions: { userNames: new Set(["alice", "alice.smith"]), channel: true, here: false },
