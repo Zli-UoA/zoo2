@@ -215,6 +215,52 @@ class FeedControllerTest {
         }
     }
 
+    @Test fun deletingAQuoteWhileSendingKeepsMyDraftButCannotRestoreTheOriginal() = runTest {
+        val started = CompletableDeferred<Unit>()
+        val finish = CompletableDeferred<Unit>()
+        val http = HttpClient(MockEngine(MockEngineConfig().apply {
+            dispatcher = StandardTestDispatcher(testScheduler)
+            addHandler { request ->
+                if (request.method.value == "POST" && request.url.encodedPath == "/api/home") {
+                    started.complete(Unit)
+                    finish.await()
+                    respond("{}", HttpStatusCode.ServiceUnavailable)
+                } else respond("[]")
+            }
+        }))
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        val config = zoo.Config("https://feed.test", "/api/shapes", "quote", false)
+        val platform = testAndroidPlatform(activity, http, config)
+        val session = draftSession(platform, config, http, backgroundScope) { emptyMap() }
+        val feed = FeedController(session, platform, Window(), testPendingEntries(session, platform))
+        val composer = feed.composer
+        try {
+            composer.restorePostSettings()
+            val quote = zoo.android.ui.TimelineItem("source", "作者", "引用元", "")
+            composer.quote(quote)
+            composer.postDraft = "入力した内容"
+            composer.send()
+            started.await()
+            composer.quote(quote)
+            feed.postDeleted("source")
+            assertNull(composer.quoteDraft)
+            assertNull(composer.withOutgoing(emptyList()).single().quote)
+            finish.complete(Unit)
+            testScheduler.runCurrent()
+            val failed = composer.withOutgoing(emptyList()).single()
+            assertNull(failed.quote)
+            checkNotNull(failed.recoverDraft)()
+            assertEquals("入力した内容", composer.postDraft)
+            assertNull(composer.quoteDraft)
+        } finally {
+            finish.complete(Unit)
+            feed.close()
+            session.close()
+            platform.close()
+            http.close()
+        }
+    }
+
     @Test fun profileRestoresColorsWithoutAStartupHomeAndDropsAResponseThatForbidsStorage() = runTest {
         val http = HttpClient(MockEngine(MockEngineConfig().apply {
             dispatcher = StandardTestDispatcher(testScheduler)

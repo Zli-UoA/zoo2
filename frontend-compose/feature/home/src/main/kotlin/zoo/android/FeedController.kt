@@ -197,6 +197,7 @@ class FeedController(
     }
 
     private fun discardPost(id: String) {
+        composer.discardQuote(id)
         postRevision++
         window.closeFeedMedia()
         home.remove(id)
@@ -411,6 +412,7 @@ class FeedController(
     }
 
     private fun revalidateAfterUnfollow() {
+        composer.discardQuote()
         postRevision++
         profileTimeline?.let { timeline ->
             timeline.discardWindow()
