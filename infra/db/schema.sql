@@ -5195,7 +5195,10 @@ LEFT JOIN LATERAL (
 ) badge ON true
 WHERE n.source='channel';
 
-CREATE OR REPLACE FUNCTION sync_message_notifications_display() RETURNS trigger LANGUAGE plpgsql AS $$
+-- A generic plan can scan all old notifications when a few messages dominate the
+-- history. Use the changed message ID to choose its index even for an empty result.
+CREATE OR REPLACE FUNCTION sync_message_notifications_display() RETURNS trigger LANGUAGE plpgsql
+SET plan_cache_mode = force_custom_plan AS $$
 DECLARE target text;
 BEGIN
   IF current_setting('zoo.display_refresh',true)='metadata' THEN
