@@ -20,6 +20,7 @@ class HomeTimeline(
     private val deferNewNotes: Boolean = false,
     private val displayDispatcher: CoroutineDispatcher = Dispatchers.Default,
     startupTimeline: String? = null,
+    private val onSharedProfile: (Row) -> Unit = {},
 ) {
     private val initialPost = postId?.let { app.homeTimelines.takePost(it) }
     private val settingsKey = homePreferenceKey(app, homeTimelinePreferencePrefix)
@@ -224,6 +225,12 @@ class HomeTimeline(
     private var sharedUpdate: Job? = null
     private var displayedVersion = app.homeTimelines.version(timeline)
     private var preparedWindow: HomeTimelineCache.Prepared? = null
+    private var profileVersion = 0
+    private val stopProfile = actorId?.let { actor ->
+        app.homeTimelines.pages.observe { key, page ->
+            if (key == ActivityPubDisplay.profilePosts(actor) && page !== preparedWindow) receiveProfile(page)
+        }
+    }
     private val stopHead = if (isTimeline) app.homeTimelines.observeHead(::receiveHead) else null
     private val stopAccess = if (!isTimeline) null else app.activityPubAccess.observe { change ->
         if (change is ActivityPubAccess.Removal.Timeline && timeline == change.name) denyWindow()
@@ -258,6 +265,40 @@ class HomeTimeline(
         olderError = false
         newNotesError = false
         checkedAt = kotlin.time.Clock.System.now().toEpochMilliseconds()
+    }
+
+    /** 名前と本文は同じ窓で確定した一組。既に読み進めた別の窓の位置は維持する。 */
+    private fun receiveProfile(page: HomeTimelineCache.Prepared) {
+        val window = page.snapshot
+        val account = window.profile ?: return
+        if (account.text("id") != actorId) return
+        val version = ++profileVersion
+        sharedUpdate?.cancel()
+        olderJob?.cancel()
+        fun accept() {
+            cachedAccount = account
+            restoredProfileDisk = true
+            loading = false
+            error = false
+            onSharedProfile(account)
+        }
+        if (readingEnabled && !showingSavedHead && posts.size > 50 && window.hasMore) {
+            val content = generation
+            val connection = app.networkRevision
+            sharedUpdate = scope.launch {
+                acceptHead(window.posts.take(50), true, true, content, -1L, ::accept, shared = true, account = account,
+                    current = { version == profileVersion && connection == app.networkRevision })
+            }
+            return
+        }
+        preparedWindow = page
+        posts = window.posts
+        hasMore = window.hasMore
+        nextWindow = window.newNotes
+        validatedIds = window.posts.take(50).mapTo(mutableSetOf(), ::key)
+        showingSavedHead = false
+        olderError = false
+        accept()
     }
 
     fun viewport(ids: List<String>, top: Boolean): Boolean {
@@ -332,43 +373,48 @@ class HomeTimeline(
         awaitUpdate()
         if (!current()) return@coroutineScope
         val version = ++generation
-        fun active() = version == generation && current()
         updating = online
         error = false
         val read = launch(start = CoroutineStart.LAZY) {
-            try {
-                val diskGeneration = app.activityPubAccess.generation(online)
-                val page = app.readProfilePage(actor, path(50, ""), diskGeneration, cachedAccount == null && !restoredProfileDisk)
-                page.collect(::active, refresh = online, onDenied = denied) { value, origin ->
-                    val profile = value.savedAccount()
-                    fun accept() {
-                        cachedAccount = profile
-                        restoredProfileDisk = true
-                        publish(value.account, origin)
-                        loading = false
-                    }
-                    if (origin == DisplayOrigin.Saved) {
-                        Snapshot.withMutableSnapshot {
-                            posts = value.posts
-                            showingSavedHead = true
-                            accept()
+            app.homeTimelines.pages.read(ActivityPubDisplay.profilePosts(actor)) { request ->
+                fun active() = request.current && version == generation && current()
+                try {
+                    val diskGeneration = app.activityPubAccess.generation(online)
+                    val page = app.readProfilePage(actor, path(50, ""), diskGeneration,
+                        request.canRestore && cachedAccount == null && !restoredProfileDisk)
+                    page.collect(::active, refresh = online, onDenied = denied) { value, origin ->
+                        val profile = value.savedAccount()
+                        fun accept() {
+                            cachedAccount = profile
+                            restoredProfileDisk = true
+                            publish(value.account, origin)
+                            loading = false
                         }
-                    } else {
-                        acceptHead(value.posts, true, true, version, diskGeneration, ::accept, ::active, account = profile)
+                        if (origin == DisplayOrigin.Saved) {
+                            if (!request.canRestore) return@collect
+                            Snapshot.withMutableSnapshot {
+                                posts = value.posts
+                                showingSavedHead = true
+                                accept()
+                            }
+                        } else {
+                            acceptHead(value.posts, true, true, version, diskGeneration, ::accept, ::active,
+                                account = profile, profileRequest = request)
+                        }
                     }
-                }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (failure: Exception) {
-                if (active()) {
-                    if (failure is ApiException && failure.deniesDisplayAccess) denied(failure)
-                    else error = true
-                }
-            } finally {
-                if (version == generation) {
-                    loading = false
-                    updating = false
-                    refreshJob = null
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    if (active()) {
+                        if (failure is ApiException && failure.deniesDisplayAccess) denied(failure)
+                        else error = true
+                    }
+                } finally {
+                    if (version == generation) {
+                        loading = false
+                        updating = false
+                        refreshJob = null
+                    }
                 }
             }
         }
@@ -495,7 +541,8 @@ class HomeTimeline(
         val fetchHead = includeHead || postId != null || actorId == null && (posts.isEmpty() || atTop && pendingHead)
         val read = if (isTimeline) app.homeTimelines.begin(selected) else null
         pendingRead = read
-        fun current() = version == generation && timeline == selected && (!online || connection == app.networkRevision) &&
+        val profile = profileVersion
+        fun current() = version == generation && profile == profileVersion && timeline == selected && (!online || connection == app.networkRevision) &&
             (read == null || app.homeTimelines.current(read))
         if (!current()) return
         val diskGeneration = app.activityPubAccess.generation(online)
@@ -528,6 +575,7 @@ class HomeTimeline(
         head: List<Row>, retain: Boolean, fetchHead: Boolean, version: Int, diskGeneration: Long,
         publishAccount: () -> Unit = {}, current: () -> Boolean = { true }, read: HomeTimelineCache.Request? = null,
         shared: Boolean = false, account: Row? = cachedAccount,
+        profileRequest: DisplayUpdates<HomeTimelineCache.Prepared>.Request? = null,
     ) {
         val headIds = head.map(::key).toSet()
         val complete = fetchHead && postId == null && head.size < 50
@@ -573,7 +621,6 @@ class HomeTimeline(
             // 通常の更新は著者、投稿、ページ境界を一緒に反映する。
             // 明示的な削除・拒否は remove / discardWindow で先に閲覧世代を変える。
             Snapshot.withMutableSnapshot {
-                publishAccount()
                 posts = update.rows
                 preparedWindow = prepared
                 if (fetchHead && update.applied) {
@@ -595,10 +642,18 @@ class HomeTimeline(
                 }
                 validatedIds = validatedIds + check
                 viewportError = false
+                publishAccount()
+                if (profileRequest != null) {
+                    profileVersion++
+                    app.homeTimelines.save(cacheKey, prepared.snapshot, prepared)
+                    profileRequest.publish(prepared)
+                }
             }
             if (shared) return
-            if (posts.isEmpty() && nextWindow == null) app.homeTimelines.removeEntry(cacheKey)
-            if (actorId != null && (fetchHead || check.isNotEmpty())) {
+            if (posts.isEmpty() && nextWindow == null && cachedAccount == null) app.homeTimelines.removeEntry(cacheKey)
+            if (profileRequest != null) {
+                profileRequest.save { if (current()) saveProfileDisplay(diskGeneration, update.unavailable) }
+            } else if (actorId != null && (fetchHead || check.isNotEmpty())) {
                 saveProfileDisplay(diskGeneration, update.unavailable)
             } else if (postId == null && (fetchHead && update.applied || check.isNotEmpty())) {
                 app.saveHomeTimelineWindow(timeline, nextWindow?.posts ?: posts, diskGeneration, update.unavailable)
@@ -870,6 +925,7 @@ class HomeTimeline(
 
     fun close(index: Int = 0, offset: Int = 0) {
         stopHead?.invoke()
+        stopProfile?.invoke()
         sharedUpdate?.cancel()
         stopAccess?.invoke()
         repostIdentityUpdates?.cancel()

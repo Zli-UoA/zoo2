@@ -193,7 +193,7 @@ class FeedControllerTest {
         val post = obj("id" to "private", "content" to "フォロワーだけ")
         val updates = mutableListOf<String>()
         var accounts = 0
-        var saved = 0
+        val confirmed = obj("id" to actor, "remote" to true, "display_name" to "現在の名前")
         val ready = CompletableDeferred<Unit>()
         val removing = CompletableDeferred<Unit>()
         val finish = CompletableDeferred<Unit>()
@@ -204,7 +204,7 @@ class FeedControllerTest {
                     "/api/activitypub/accounts" -> {
                         assertEquals(actor, request.url.parameters["actor"])
                         accounts++
-                        respond(if (updates.isEmpty()) "$before" else """{"id":"$actor","remote":true,"following":true}""")
+                        respond(if (updates.isEmpty()) "$confirmed" else """{"id":"$actor","remote":true,"following":true}""")
                     }
                     "/api/activitypub/follows" -> {
                         updates += request.method.value
@@ -231,7 +231,7 @@ class FeedControllerTest {
             override suspend fun writeActivityPubDisplay(
                 key: String, value: String, generation: Long, unavailable: Set<String>,
             ): Boolean {
-                if (key == zoo.ActivityPubDisplay.profilePosts(actor) && ++saved == 2) ready.complete(Unit)
+                if (key == zoo.ActivityPubDisplay.profilePosts(actor)) ready.complete(Unit)
                 return true
             }
         }
@@ -244,13 +244,17 @@ class FeedControllerTest {
         val first = view(main)
         val second = view(extra)
         val thread = view(Window())
+        val passive = view(Window())
         try {
             thread.openPost("private")
+            passive.openProfile(before)
             for (feed in listOf(first, second)) {
                 feed.openProfile(before)
                 backgroundScope.launch { feed.observeProfile(online = true) }
             }
             ready.await()
+            assertEquals(confirmed, passive.profile)
+            assertEquals(listOf(post), passive.profileTimeline!!.posts)
             assertEquals(1, accounts)
             assertEquals(zoo.android.ui.FollowState.Follow, first.followState)
             first.toggleProfileFollow()
@@ -264,6 +268,7 @@ class FeedControllerTest {
             removing.await()
             assertTrue(first.profileTimeline!!.posts.isEmpty())
             assertTrue(second.profileTimeline!!.posts.isEmpty())
+            assertTrue(passive.profileTimeline!!.posts.isEmpty())
             assertTrue(thread.home.posts.isEmpty())
             assertTrue(thread.postDetail.isEmpty())
             finish.complete(Unit)
@@ -272,7 +277,7 @@ class FeedControllerTest {
             assertEquals(zoo.android.ui.FollowState.Follow, first.followState)
         } finally {
             finish.complete(Unit)
-            listOf(first, second, thread).forEach(FeedController::close)
+            listOf(first, second, thread, passive).forEach(FeedController::close)
             session.close()
             http.close()
         }

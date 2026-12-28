@@ -344,11 +344,13 @@ class HomeRefreshStateTest {
             platform, http, backgroundScope, synchronize = false), backgroundScope, Environment())
         session.setNavigationCacheLimit(0)
         val feed = HomeTimeline(session, backgroundScope, actorId = "author")
+        val other = HomeTimeline(session, backgroundScope, actorId = "author")
         val frames = mutableListOf<Pair<Row, List<String>>>()
         suspend fun visit() = feed.readProfile(true, { true }, { fail("Unexpected denial") }) { account, _ ->
             frames += account to feed.posts.map { it.text("id") }
         }
         try {
+            other.readProfile(false, { true }, { fail("Unexpected denial") }) { _, _ -> }
             visit()
             assertTrue(feed.error)
             fail = false
@@ -357,12 +359,17 @@ class HomeRefreshStateTest {
             assertTrue(feed.error)
             assertEquals(listOf(original to listOf("saved")), frames)
             assertEquals(original, disk.nested("account"))
+            assertEquals(original, other.cachedAccount)
+            assertEquals("saved", other.posts.single().text("id"))
             actor = "author"
             visit()
             assertFalse(feed.error)
             assertEquals("今回の名前", disk.nested("account").text("display_name"))
             assertTrue(disk.getValue("posts").confirmedRows().isEmpty())
-        } finally { feed.close(); session.close(); http.close() }
+            assertEquals(disk.nested("account") to emptyList<String>(), frames.last())
+            assertEquals(disk.nested("account"), other.cachedAccount)
+            assertTrue(other.posts.isEmpty())
+        } finally { other.close(); feed.close(); session.close(); http.close() }
     }
 
     @Test

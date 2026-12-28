@@ -238,7 +238,10 @@ class FeedController(
         follows = id?.let(app.profileFollows::open)
         profileTimeline?.close()
         profileTimeline = id?.let { actor ->
-            HomeTimeline(app, app.scope, actorId = actor).apply {
+            HomeTimeline(app, app.scope, actorId = actor, onSharedProfile = { account ->
+                profile = account
+                profileAccountLoadFailed = false
+            }).apply {
                 restoreCachedWindow()
                 cachedAccount?.takeIf { it.text("id") == actor }?.let { profile = it }
             }
