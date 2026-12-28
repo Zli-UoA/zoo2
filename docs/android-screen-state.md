@@ -48,6 +48,7 @@ Android の各画面は状態を受け取り、利用者の操作を Store に�
 | 共有、ショートカット、転送 | `ShareEntry`、`IncomingShareBinding.kt`、`IncomingShareDirectory.kt`、`ForwardStore.kt` | 表示中は宛先とピン順を更新する。確定時にも転送元と宛先の権限を確認する。 |
 | メディア、PDF、HTML、添付の保存 | `MediaWindow`、`TimelineMediaBinding.kt`、`DocumentPreviewStore` | 対象を閉じたときは復号を中止し、外部に渡す前にも対象へのアクセスを確認する。 |
 | 暗号化、端末確認、QR、Zap | `EncryptionBinding.kt`、`VerificationStore.kt`、`ZapStore` | 表示中の確認依頼、取引、起動リンクの対象を分ける。画面を離れた後に届いた結果を別の対象に使わない。 |
+| キーワード通知の設定（`SettingsDetail`） | `SettingsBinding.kt`、`KeywordEditor`、`NotificationKeywordPreferences` | 同じアカウントの読み出しをまとめる。画面を離れても保存を続け、再表示時は保存の完了を待って読み直す。 |
 | OS 通知の返信・操作 | `NotificationActionStore` | アカウントと操作先を照合する。返信が完了した後は、既読処理に失敗しても返信を繰り返さない。 |
 
 ## 状態を持つ範囲

@@ -30,6 +30,7 @@ pub(crate) use channel_events::insert_channel_notifications;
 pub mod apns;
 mod context;
 mod error;
+pub mod keywords;
 pub mod models;
 pub mod notifications;
 pub mod push;

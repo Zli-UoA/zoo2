@@ -1,6 +1,9 @@
 #[path = "support/thread_db.rs"]
 mod thread_db;
 
+#[path = "notify/keywords.rs"]
+mod keywords;
+
 #[path = "support/test_db.rs"]
 mod test_db;
 use axum::{

@@ -17,6 +17,7 @@ import zoo.android.ui.*
 private sealed interface SettingsRead {
     data class Profile(val attempt: Int) : SettingsRead
     data class Notifications(val version: Int, val locale: String) : SettingsRead
+    data class Keywords(val attempt: Int) : SettingsRead
     data object SearchEngine : SettingsRead
 }
 
@@ -28,12 +29,14 @@ private data class SettingsView(
     val settingsVersion: Int,
     val locale: String,
     val profileAttempt: Int?,
+    val keywordAttempt: Int?,
 ) {
     fun requests(): Set<SettingsRead> = when {
         !visible -> emptySet()
         visit.page == "notifications" -> setOf(SettingsRead.Notifications(settingsVersion, locale))
         !online -> emptySet()
         profileAttempt != null -> setOf(SettingsRead.Profile(profileAttempt))
+        keywordAttempt != null -> setOf(SettingsRead.Keywords(keywordAttempt))
         visit.page == "search-engine" -> setOf(SettingsRead.SearchEngine)
         else -> emptySet()
     }
@@ -56,7 +59,8 @@ class SettingsBinding(
         if (displayed !== screen) return false
         when (action) {
             AndroidUiAction.Back, is AndroidUiAction.Navigate, is AndroidUiAction.OpenSetting,
-            is AndroidUiAction.Toggle, is AndroidUiAction.SaveTabs, is AndroidUiAction.ChannelNameChanged,
+            is AndroidUiAction.Toggle, is AndroidUiAction.SaveTabs, is AndroidUiAction.EditKeywords,
+            is AndroidUiAction.ChannelNameChanged,
             is AndroidUiAction.ChannelDescriptionChanged, AndroidUiAction.SubmitChannel, AndroidUiAction.RetryPublicProfile ->
                 perform(action)
             else -> return false
@@ -123,19 +127,21 @@ fun rememberSettingsBinding(
             }
         } else null
         val profile = editor?.state?.collectAsState()?.value
-        var options by remember { mutableStateOf(emptyList<SettingsEntry.Destination>()) }
+        val keywords = if (visit.page == "notification-keywords") remember(session) { KeywordEditor(session) } else null
         val screen = when {
             profile != null -> profile.screen(session, env.online)
-            visit.page in settingsDetails -> state.settingsDetail(env, options)
+            keywords != null -> notificationKeywordSettings(keywords.state.copy(online = env.online)) { session.t(it) }
+            visit.page in settingsDetails -> state.settingsDetail(env, state.deviceNotificationOptions)
             else -> state.category(visit.page, env, fullScreenAllowed) ?: AndroidScreen.Settings(state.settingsIndex())
         }
         val view = SettingsView(visit, env.visible, env.online, screen, settingsVersion, env.locale,
-            profile?.takeIf { it.profile == null }?.attempt)
+            profile?.takeIf { it.profile == null }?.attempt, keywords?.attempt)
         val store = rememberScreenStore<SettingsView, AndroidUiAction, SettingsRead>(
             visit, view, SettingsView::requests, { read ->
                 if (visit.current(state) && session.scope.isActive) when (read) {
                     is SettingsRead.Profile -> editor?.read(read.attempt)
-                    is SettingsRead.Notifications -> options = notificationOptions(context, session)
+                    is SettingsRead.Keywords -> if (read.attempt == keywords?.attempt) keywords.read()
+                    is SettingsRead.Notifications -> state.deviceNotificationOptions = notificationOptions(context, session)
                     SettingsRead.SearchEngine -> {
                         // 起動時のアカウント共通の取得を利用する。失敗後は次の訪問・復帰でだけ再試行する。
                         val preferences = session.searchPreferences
@@ -145,11 +151,16 @@ fun rememberSettingsBinding(
             },
         ) { current, action ->
             if (current.visible && current.visit.current(state) && platform.env.visible && session.scope.isActive) {
-                applySettingsAction(current, action, editor, session, state, platform, context, back, enableNotifications)
+                if (action is AndroidUiAction.EditKeywords) {
+                    if (current.online && platform.env.online) keywords?.dispatch(action.action)
+                } else applySettingsAction(current, action, editor, session, state, platform, context, back, enableNotifications)
             }
         }
         val published by store.state.collectAsState()
-        remember(store, published.screen) { SettingsBinding(published.screen, store::dispatch) }
+        // 基本の入力欄には次のフレームで編集結果を返す。store からの再配信を待つと
+        // 連続入力中のカーソルと未確定テキストが一つ前の状態に戻る。
+        val displayed = if (keywords != null) screen else published.screen
+        remember(store, displayed) { SettingsBinding(displayed, store::dispatch) }
     }
 }
 

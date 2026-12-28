@@ -7,6 +7,8 @@ import zoo.*
 import zoo.android.ui.*
 
 interface SettingsContent : SettingsWindow {
+    // 戻る操作のプレビューには、直前に読み取った端末設定を使う。
+    var deviceNotificationOptions: List<SettingsEntry.Destination>
     val app: Session
     val platform: ScreenPlatform
     val interaction: InteractionSettingsBinding
@@ -21,6 +23,7 @@ interface SettingsContent : SettingsWindow {
         fun page(title: String, vararg groups: SettingsGroup, scopeNote: String? = null) =
             AndroidScreen.SettingsDetail(app.t(title), groups.filter { it.entries.isNotEmpty() }, settingsId = id, scopeNote = scopeNote)
         return when (id) {
+            "notifications" -> notificationSettings(deviceNotificationOptions) { app.t(it) }
             "account" -> page("settings.account",
                 SettingsGroup(account, buildList {
                     if (platform.issuer != null) add(SettingsEntry.Destination("account-profile", app.t("android.settings.editNameIcon")))
@@ -94,13 +97,12 @@ interface SettingsContent : SettingsWindow {
             "search-engine" -> app.t("search.engine") to searchEngines.map {
                 SettingsEntry.Choice("engine:${it.key}", it.value, app.searchEngine == it.key)
             }
-            else -> app.t("notifications.title") to notificationOptions
+            else -> return notificationSettings(notificationOptions) { app.t(it) }
         }
         val groupTitle = app.t(if (overlay == "search-engine") "settings.scopeAccount" else "settings.scopeDevice")
         val description = when (overlay) {
             "navigation-cache" -> app.t("androidNavigationCache.description") + " " + app.t("android.navigationCache.reloadHint")
             "attachment-cache" -> app.t("androidAttachmentCache.description")
-            "notifications" -> app.t("notifications.settingsHint")
             else -> null
         }
         return AndroidScreen.SettingsDetail(title, buildList {

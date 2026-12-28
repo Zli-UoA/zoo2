@@ -31,6 +31,7 @@ class ConnectedScreenState(
     attachments: AttachmentActions = platform.attachments(),
     startupHomeTimeline: String? = null,
 ) : SettingsWindow, ChannelHost, SettingsContent, ShareWindow, ConversationHost, FeedWindow {
+    override var deviceNotificationOptions by mutableStateOf<List<SettingsEntry.Destination>>(emptyList())
     override val previewsOpen get() = previews.documentPreview != null || previews.mediaPreview != null
 
     override fun performListAction(action: AndroidUiAction, screen: AndroidScreen, channel: Row?) =
@@ -326,7 +327,7 @@ class ConnectedScreenState(
             is AndroidUiAction.ActOnEntry -> runEntryAction(action,
                 screen is AndroidScreen.Home || screen is AndroidScreen.Post || screen is AndroidScreen.Profile,
                 channelId.isNotBlank() && app.isEncryptedChannel(channelId))
-            is AndroidUiAction.SaveTabs, AndroidUiAction.RetryPublicProfile -> Unit // SettingsBinding
+            is AndroidUiAction.SaveTabs, is AndroidUiAction.EditKeywords, AndroidUiAction.RetryPublicProfile -> Unit // SettingsBinding
             is AndroidUiAction.Navigate -> navigateTab(action.page)
             is AndroidUiAction.OpenChannelThread, AndroidUiAction.LoadMoreThreads, AndroidUiAction.RetryThreads,
             is AndroidUiAction.OpenChannel, is AndroidUiAction.OpenChannelSettings,

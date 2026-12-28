@@ -559,7 +559,7 @@ fun showPushNotification(
         val base = store.base(binding) ?: return@synchronized null
         val path = pushDestination(data["url"]) ?: return@synchronized null
         val kind = data["notificationType"]
-        if (kind !in setOf("mention", "dm", "reply", "reaction", "channel_message")) return@synchronized null
+        if (kind !in setOf("mention", "dm", "reply", "reaction", "channel_message", "keyword")) return@synchronized null
         val id = data["tag"]?.removePrefix("zoo-")?.takeIf(::isCanonicalUuid) ?: return@synchronized null
         val channelId = path.substringAfter("/channels/").substringBefore('?')
         val tag = store.deliveryTag(user, id, binding, channelId, kind)

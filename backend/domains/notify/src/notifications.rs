@@ -81,24 +81,28 @@ pub async fn mark_read(
         .bind(tids.as_str())
         .exec(tx)
         .await?;
-    let channel_ids: Vec<_> = rows
-        .iter()
-        .filter_map(|row| {
-            use toasty::stmt::Value::{Record, String};
-            if let Record(record) = row
-                && let [String(source), String(id)] = record.fields.as_slice()
-                && source == "channel"
-            {
-                Some(id.clone())
-            } else {
-                None
+    // Zoo 内だけの既読も Shape に反映される。端末で消す通知はないので FCM には送らない。
+    let mut channel_changed = false;
+    let mut push_ids = Vec::new();
+    for row in &rows {
+        if let Value::Record(record) = row
+            && let [
+                Value::String(source),
+                Value::String(id),
+                Value::Bool(in_app_only),
+            ] = record.fields.as_slice()
+            && source == "channel"
+        {
+            channel_changed = true;
+            if !in_app_only {
+                push_ids.push(id.clone());
             }
-        })
-        .collect();
+        }
+    }
     Ok(InboxReadResult {
         updated_count: rows.len(),
-        channel_changed: !channel_ids.is_empty(),
-        read_push: crate::push::ReadPush::notifications(tx, user, &channel_ids).await?,
+        channel_changed,
+        read_push: crate::push::ReadPush::notifications(tx, user, &push_ids).await?,
     })
 }
 
@@ -243,16 +247,34 @@ fn is_muted(levels: &HashMap<String, String>, user_id: &str) -> bool {
     levels.get(user_id).is_some_and(|level| level == "mute")
 }
 
+/// 同じ宛先に複数の通知理由がある場合、優先する理由と配信先を一緒に決める。
+#[derive(Clone, Copy)]
+struct MessageTarget {
+    kind: &'static str,
+    in_app_only: bool,
+}
+
+impl MessageTarget {
+    fn new(kind: &'static str) -> Self {
+        Self {
+            kind,
+            in_app_only: false,
+        }
+    }
+}
+
 /// メッセージ作成時の通知生成
 ///
+/// 通知を全件保存し、専用ワーカーへの登録とプロセス内配送に使う分だけを返す。
+///
 /// 1つのメッセージ投稿に対し、同一ユーザー宛ての通知は1件に集約する
-/// (メンション > 返信 > DM > チャンネル投稿)。
+/// (メンション > 返信 > DM > チャンネル投稿 > キーワード)。
 /// [P2] 公開チャンネルでは非メンバー投稿者への返信通知も配信する。
 /// プライベートチャンネルではチャンネル非所属ユーザー (キック・退出者含む) への通知を除外する。
 ///
 /// 通知レベル (#620) は `user_channel_notification_settings.notification_level` による。
 /// `mute` には明示メンションだけを届け、返信・DM・チャンネル投稿は作らない。`all` のメンバーには
-/// 上位の種別が付かなければ `channel_message` を1件作る (最下位の優先度)。`mentions` は従来どおり。
+/// 上位の種別が付かなければ `channel_message` を1件作る。残りのメンバーに限りキーワードを照合する。
 ///
 /// 暗号化チャンネル (#358) では本文を解析せず、送信側が平文で付けた `explicit_mentions` だけから
 /// メンションを作る (省略時はメンションなし)。平文チャンネルでは `explicit_mentions` を使わない。
@@ -339,8 +361,7 @@ pub async fn create_message_notifications(
         }
     }
 
-    // 通知対象ユーザーと通知タイプ (user_id -> notification_type)
-    let mut targets_to_notify: HashMap<String, &'static str> = HashMap::new();
+    let mut targets_to_notify: HashMap<String, MessageTarget> = HashMap::new();
     // 個別メンションされたチャンネルメンバー（@channel / @here は含めない）。
     // スレッド返信では後段の bot・無効化・非所属ゲスト除外を通過した人だけを自動参加させる。
     let mut direct_mention_ids: HashSet<String> = HashSet::new();
@@ -349,7 +370,7 @@ pub async fn create_message_notifications(
     if mentions.has_channel || mentions.has_here {
         for member_id in &member_ids {
             if member_id != actor_id {
-                targets_to_notify.insert(member_id.clone(), "mention");
+                targets_to_notify.insert(member_id.clone(), MessageTarget::new("mention"));
             }
         }
     }
@@ -370,7 +391,7 @@ pub async fn create_message_notifications(
             && member_ids.contains(&user)
         {
             direct_mention_ids.insert(user.clone());
-            targets_to_notify.insert(user, "mention");
+            targets_to_notify.insert(user, MessageTarget::new("mention"));
         }
     }
 
@@ -378,7 +399,7 @@ pub async fn create_message_notifications(
     for user_id in mentioned_ids {
         if user_id != actor_id && member_ids.contains(&user_id) {
             direct_mention_ids.insert(user_id.clone());
-            targets_to_notify.insert(user_id, "mention");
+            targets_to_notify.insert(user_id, MessageTarget::new("mention"));
         }
     }
 
@@ -401,7 +422,7 @@ pub async fn create_message_notifications(
             // 既にメンション対象になっていれば "mention" を優先
             targets_to_notify
                 .entry(parent_id.to_string())
-                .or_insert("reply");
+                .or_insert(MessageTarget::new("reply"));
         }
     }
 
@@ -415,7 +436,9 @@ pub async fn create_message_notifications(
         if channel.is_private && !member_ids.contains(user_id) {
             continue;
         }
-        targets_to_notify.entry(user_id.clone()).or_insert("reply");
+        targets_to_notify
+            .entry(user_id.clone())
+            .or_insert(MessageTarget::new("reply"));
     }
 
     // 通常の DM も現在の参加者全員へ通知する。メンション・返信は優先して重複させない。
@@ -423,21 +446,44 @@ pub async fn create_message_notifications(
     if channel.is_dm && channel.deleted_at.is_none() {
         for member_id in &member_ids {
             if member_id != actor_id && !is_muted(&member_levels, member_id) {
-                targets_to_notify.entry(member_id.clone()).or_insert("dm");
+                targets_to_notify
+                    .entry(member_id.clone())
+                    .or_insert(MessageTarget::new("dm"));
             }
         }
     }
 
-    // 4. `all` のメンバーには通常投稿を通知する。優先度は最下位なので、上で入った
+    // 4. `all` のメンバーには通常投稿を通知する。上で入った
     // メンション・返信・DM は上書きしない。暗号化チャンネルでも本文は解析しない。
     if channel.deleted_at.is_none() {
         for (member_id, level) in &member_levels {
             if level == "all" && member_id != actor_id {
                 targets_to_notify
                     .entry(member_id.clone())
-                    .or_insert("channel_message");
+                    .or_insert(MessageTarget::new("channel_message"));
             }
         }
+    }
+
+    // 5. 既存の通知の種類・届け先は変えない。キーワードだけの一致では
+    // スレッドへ自動参加させず、登録語を通知やプッシュに含めない。
+    if !channel.is_dm && !channel.encrypted && channel.deleted_at.is_none() {
+        let began = Instant::now();
+        let eligible: Vec<_> = member_levels
+            .iter()
+            .filter(|(id, level)| {
+                *id != actor_id && *level != "mute" && !targets_to_notify.contains_key(*id)
+            })
+            .map(|(id, _)| id.as_str())
+            .collect();
+        let matched = crate::keywords::matching_recipients(tx, &eligible, message.content).await?;
+        for (user, in_app_only) in matched {
+            targets_to_notify.entry(user).or_insert(MessageTarget {
+                kind: "keyword",
+                in_app_only,
+            });
+        }
+        emit_timing("notif_keywords", message.id, began);
     }
 
     // 上限は除外前の候補数 T で判定する。除外後に数えると、無効化ユーザー等が
@@ -491,45 +537,57 @@ pub async fn create_message_notifications(
 
     // 宛先が数千人でも SQL 往復を1回にするため、ID は Rust で生成してまとめて INSERT する。
     // 双方向トリガーと display_data の投影は FOR EACH ROW なので、1行ずつ動く。
-    let mut created_notifications = Vec::with_capacity(targets_to_notify.len());
-    if !targets_to_notify.is_empty() {
-        let now = now_utc_millis();
-        let mut rows = Vec::with_capacity(targets_to_notify.len());
-        for (target_user_id, notif_type) in &targets_to_notify {
-            let id = Uuid::new_v4().to_string();
-            created_notifications.push(Notification {
-                id: id.clone(),
-                user_id: target_user_id.clone(),
-                actor_id: actor_id.to_owned(),
-                channel_id: message.channel_id.to_owned(),
-                message_id: Some(message.id.to_owned()),
-                notification_type: (*notif_type).to_owned(),
-                is_read: false,
-                created_at: now,
-            });
-            rows.push(serde_json::json!({
-                "id": id,
-                "user_id": target_user_id,
-                "actor_id": actor_id,
-                "channel_id": message.channel_id,
-                "message_id": message.id,
-                "notification_type": notif_type,
-                "is_read": false,
-                "created_at": now.to_string(),
-            }));
-        }
+    let (rows, push) = message_notification_rows(&message, actor_id, targets_to_notify);
+    if !rows.is_empty() {
         let began = Instant::now();
         let inserted = crate::insert_channel_notifications(tx, &rows).await?;
         emit_timing("notif_insert", message.id, began);
-        if inserted != created_notifications.len() as u64 {
+        if inserted != rows.len() as u64 {
             return Err(Error::Internal(anyhow::anyhow!(
                 "inserted {inserted} notifications for {} recipients",
-                created_notifications.len()
+                rows.len()
             )));
         }
     }
 
-    Ok(created_notifications)
+    Ok(push)
+}
+
+fn message_notification_rows(
+    message: &MessageInput<'_>,
+    actor_id: &str,
+    targets: HashMap<String, MessageTarget>,
+) -> (Vec<serde_json::Value>, Vec<Notification>) {
+    let now = now_utc_millis();
+    let mut rows = Vec::with_capacity(targets.len());
+    let mut push = Vec::new();
+    for (user_id, target) in targets {
+        let id = Uuid::new_v4().to_string();
+        rows.push(serde_json::json!({
+            "id": id,
+            "user_id": user_id,
+            "actor_id": actor_id,
+            "channel_id": message.channel_id,
+            "message_id": message.id,
+            "notification_type": target.kind,
+            "in_app_only": target.in_app_only,
+            "is_read": false,
+            "created_at": now.to_string(),
+        }));
+        if !target.in_app_only {
+            push.push(Notification {
+                id,
+                user_id,
+                actor_id: actor_id.to_owned(),
+                channel_id: message.channel_id.to_owned(),
+                message_id: Some(message.id.to_owned()),
+                notification_type: target.kind.to_owned(),
+                is_read: false,
+                created_at: now,
+            });
+        }
+    }
+    (rows, push)
 }
 
 /// リアクション追加時の通知生成
@@ -588,6 +646,40 @@ pub async fn create_reaction_notification(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn same_kind_can_be_inbox_only_for_one_recipient_and_pushed_to_another() {
+        let message = MessageInput {
+            id: "message",
+            channel_id: "room",
+            user_id: "sender",
+            content: "",
+        };
+        let (rows, push) = message_notification_rows(
+            &message,
+            "sender",
+            HashMap::from([
+                ("ordinary".into(), MessageTarget::new("mention")),
+                (
+                    "quiet".into(),
+                    MessageTarget {
+                        kind: "mention",
+                        in_app_only: true,
+                    },
+                ),
+            ]),
+        );
+        assert_eq!(rows.len(), 2);
+        let quiet = rows.iter().find(|r| r["user_id"] == "quiet").unwrap();
+        assert_eq!(quiet["in_app_only"], true);
+        assert_eq!(quiet["notification_type"], "mention");
+        assert_eq!(quiet["is_read"], false);
+        let ordinary = rows.iter().find(|r| r["user_id"] == "ordinary").unwrap();
+        assert_eq!(ordinary["in_app_only"], false);
+        assert_eq!(push.len(), 1);
+        assert_eq!(push[0].user_id, "ordinary");
+        assert_eq!(push[0].id, ordinary["id"]);
+    }
 
     #[test]
     fn notification_target_limit_warns_only_above_ten_thousand() {

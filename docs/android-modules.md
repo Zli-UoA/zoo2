@@ -37,6 +37,7 @@ Zoo2 の Android 版は 14 の機能に分かれています。共通部品、�
 | 投稿、引用、返信、編集 | `:feature:home` の `PostComposer`、`FeedEditor`、`FeedActions` | `PostComposerTest`、`HomePostChannelsTest`、`QuoteNavigationTest`、`SlowComposerTest`。送信完了で次の入力や選択した写真を消さない |
 | 全文検索、候補、期間、画像検索 | `:feature:search` の `GlobalSearchController`、`SearchControls`、`SearchWindow` | `GlobalSearchControllerTest`、`SearchPeriodTest`、`ConnectedSearchTest`。戻った後の入力、権限変更と遅い結果を照合する |
 | 通知一覧、バッジ、OS 通知、既読、直接返信 | `:feature:notifications` の `NotificationInboxBinding` と `:platform:notifications` の `AndroidPush`、`NotificationActionStore` | `NotificationInboxBindingTest`、`StartupNotificationBadgeTest`、`AndroidPushTest`、`NotificationActionsTest`、`NotificationReplyTest`。未起動時の配送と返信後の既読失敗を扱う |
+| キーワード通知 | `:feature:settings` の `KeywordEditor`、`:core:session` の `NotificationKeywordPreferences`、`:data:auth` の `SessionHttpEngine`、`:data:sync` の `NotificationRows` | `SettingsBindingTest`、`SessionHttpEngineTest`、`RepositoryTest`、`AndroidNotificationsTest`。設定画面を開き直したときの保存結果、退出時の通知の取り消し、アプリ内だけに通知する設定を確認する |
 | ログイン、再認証、パスキー | `:feature:auth` の `SignInStore` と `:data:auth` の `DeviceAuth`、`AndroidReauth`、`AndroidPasskeys` | `SignInStoreTest`、`DeviceAuthRestoreTest`、`AuthTabCallbackTest`、`ReauthAndPasskeyTest`。古い認証結果で別のログインを変更しない |
 | 設定、公開プロフィール、通知設定、更新 | `:feature:settings` の `SettingsContent`、`PublicProfileStore` と `:platform:update` の `UpdateStore` | `NavigationPreferencesTest`、`PublicProfileEditTest`、`InteractionSettingsTest`、`SettingsBindingTest`、`SettingsRoutesTest`、`UpdateStoreTest`、`InstallerSessionTest`。端末設定から更新画面を開いて戻る。翻訳の有効・無効を切り替え、同じ会話で表示を確かめる |
 | 管理、承認、Slack 取り込み、共有 SIP | `:feature:admin` の `AdminBinding`、`AdminState`、`SlackImport`。`shell` が SIP の操作を渡す | `AdminSettingsTest`、`AdminSipTest`。権限、対象の更新番号と通話側の操作を照合する |
@@ -70,6 +71,7 @@ Zoo2 の Android 版は 14 の機能に分かれています。共通部品、�
 `package` と OS が参照するクラス名を保ったファイル移動には、既存の画面、部品、Store、単体テストの配置換えが含まれます。これとは別に、複数機能をまとめて扱っていた箇所を次のように分けました。
 
 - `Session` が要求するリポジトリと API を契約として切り出しました。`Repository`、`ZooApi`、`ElectricTable` は `data/sync` で実装し、`androidApp` が保存済みの一覧と接続します。認証情報の読み取り、鍵、表示用データの保存にも同じ依存方向を使います。
+- キーワード通知では、`androidApp` がログイン中の通信に使う `SessionHttpEngine` を `NotificationKeywordRpc` として端末の実装に渡します。設定の読み出しは同じアカウントのウィンドウで共有し、入力中の語は設定画面を開いたウィンドウでだけ保持します。
 - `ConnectedScreenState` が扱っていた送信待ちと投稿を、会話の `ConversationOutbox` とホームの `PostComposer` に分けました。送信に失敗したときに戻す下書きや添付は、それぞれの入力先で判定します。画面をまたぐ下書きの引き継ぎは `WindowDraftTest` に残します。
 - 会話とスレッドのリアクション、編集、削除は `ConversationMessages` が実行します。平文の編集が成功したら、転送元の控えを失効させます。暗号化した会話では端末の暗号化処理を使います。ホームの投稿の書き込みと連合先の色の取得は `FeedController` が担当します。`shell` は操作を振り分け、対象画面と下書きが同じなら編集画面を閉じます。
 - `ConnectedScreens` から会話の履歴、既読と入力中の表示を `ConversationRoute` に移しました。チャンネル編集は `ChannelController`、投稿・プロフィールは `FeedController`、検索は `SearchWindow`、プレビューは `MediaWindow` が扱います。別の画面への操作は `shell` が機能ごとのインターフェースを通じて接続します。

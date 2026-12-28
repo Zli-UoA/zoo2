@@ -35,7 +35,7 @@ class AttachmentProviderTest {
         val first = window()
         val http = HttpClient(MockEngine { error("No network expected") })
         val platform = AndroidPlatform(first.activity.applicationContext, http, DeviceAuth(http),
-            "https://zoo.test", "me", {}, screens)
+            "https://zoo.test", "me", {}, screens, unexpectedKeywordRpc)
         val files = platform.attachments(first)
         val second = window()
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))

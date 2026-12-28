@@ -156,6 +156,7 @@ class AndroidPlatform(
     private val userId: String,
     val logout: () -> Unit,
     private val screens: SessionScreens<ActivityActions>,
+    private val keywordRpc: NotificationKeywordRpc,
     override val folders: AccountFolders = AccountFolders(context, ShareAccount(base, userId)),
     override val startupPins: ChannelPinState? = null,
     override val dataDispatcher: kotlinx.coroutines.CoroutineDispatcher? = null,
@@ -510,6 +511,9 @@ class AndroidPlatform(
         }
 
     override suspend fun headers() = auth.headers()
+
+    override suspend fun notificationKeywords(change: KeywordChange?) =
+        keywordRpc.notificationKeywords(base, headers(), change)
 
     override val slackUpload = SlackUpload()
 

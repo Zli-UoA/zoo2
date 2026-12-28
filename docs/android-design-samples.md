@@ -28,6 +28,7 @@
 | 通知 | [通知一覧](images/android-design/notifications.png) | 送信者、通知元、抜粋、未読表示 |
 | Bubble | [Bubble](images/android-design/bubble.png) | 初期状態では下部タブから開く。 |
 | 設定 | [設定トップ・表示と操作・テーマのライト／ダーク](android-rebuild-samples.md#設定の大見出しとグループカード) | 大見出し、角丸カード、スイッチと単一選択。 |
+| キーワード通知 | [ライト](images/android-design/rebuild/settings-keywords-light.png)・[ダーク](images/android-design/rebuild/settings-keywords-dark.png) | 通知設定から開く。追加欄と登録済みの語ごとに端末通知を切り替え、各行のごみ箱で削除する。 |
 | 非表示タブの設定例 | [ライト](images/android-design/rebuild/navigation-bar-light.png)・[ダーク](images/android-design/rebuild/navigation-bar-dark.png) | チャンネルを先頭に移し、Bubble を隠した例。設定トップをスクロールすると「非表示のタブを開く」のグループに Bubble Chat が表示される。 |
 | 下部ナビゲーション | [ライト](images/android-design/rebuild/navigation-bar-editor-light.png)・[ダーク](images/android-design/rebuild/navigation-bar-editor-dark.png) | 行の先頭のハンドルをドラッグして順序を変え、右のスイッチで表示を切り替える。設定は末尾に固定する。「起動時に開くタブ」で表示中のタブを選ぶ。例では検索を選んだ。 |
 | 幅の広い画面 | [設定トップ（ライト）](images/android-design/rebuild/navigation-rail-light.png)・[設定トップ（ダーク）](images/android-design/rebuild/navigation-rail-dark.png)・[編集（ライト）](images/android-design/rebuild/navigation-rail-editor-light.png)・[編集（ダーク）](images/android-design/rebuild/navigation-rail-editor-dark.png) | 左のレールにも同じ表示と順序を反映する。編集中も設定を選択状態にする。 |

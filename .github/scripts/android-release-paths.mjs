@@ -23,6 +23,7 @@ export const isAndroidReleaseInput = pathMatcher([
   'frontend-compose/androidApp/src/main/**',
   'ios/Sources/Resources/zap-bridge.js',
   'frontend-compose/electric4k/*.gradle.kts',
+  'frontend-compose/electric4k/src/commonMain/**',
   'frontend/src/android-phone/**',
   // Android の WebView が同梱するエンジンから参照する通話処理。
   // Vite は denoise/assets.ts を Android 専用の assets.android.ts に差し替える。

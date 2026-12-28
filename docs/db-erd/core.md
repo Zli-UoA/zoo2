@@ -431,6 +431,7 @@ erDiagram
       jsonb emoji
       boolean is_read
       timestamp created_at
+      boolean in_app_only
     }
     notification_events }o--o| channels : notification_events_channel_id_fkey
     notification_events }o--o| messages : notification_events_message_id_fkey
@@ -593,6 +594,11 @@ erDiagram
       timestamp(3) updated_at
     }
     user_identities }o--o| users : user_identities_user_id_fkey
+    user_notification_keywords {
+      text user_id PK,FK
+      jsonb keywords
+    }
+    user_notification_keywords |o--o| users : user_notification_keywords_user_id_fkey
     user_oidc_names {
       text user_id PK,FK
       character_varying(255) display_name

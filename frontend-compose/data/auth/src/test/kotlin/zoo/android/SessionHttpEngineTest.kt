@@ -19,6 +19,7 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertNull
 import kotlin.test.assertNotNull
 import kotlin.test.assertFalse
+import kotlin.test.assertTrue
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
@@ -33,6 +34,13 @@ import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
 import okhttp3.mockwebserver.SocketPolicy
 import zoo.text
+import zoo.KeywordChange
+import zoo.NotificationKeyword
+import zoo.NotificationKeywordRpc
+import jp.zli.zoo.rpc.keywords.v1.GetNotificationKeywordsResponse
+import jp.zli.zoo.rpc.keywords.v1.UpdateNotificationKeywordRequest
+import jp.zli.zoo.rpc.keywords.v1.UpdateNotificationKeywordResponse
+import jp.zli.zoo.rpc.keywords.v1.NotificationKeyword as RpcKeyword
 
 class SessionHttpEngineTest {
     @Test
@@ -58,6 +66,51 @@ class SessionHttpEngineTest {
                 assertEquals("application/proto", request.getHeader("Content-Type"))
             } finally {
                 engine.close()
+            }
+        }
+    }
+
+    @Test
+    fun keywordEditsUseTheCurrentPoolAndSendOnlyTheChangedWord() = runBlocking {
+        MockWebServer().use { server ->
+            val engine = SessionHttpEngine()
+            HttpClient(engine).use { http ->
+                val rpc: NotificationKeywordRpc = engine
+                val base = server.url("/").toString()
+                val auth = mapOf("Authorization" to "Bearer test-token")
+                val word = NotificationKeyword("勉強会", true)
+                val wire = RpcKeyword.newBuilder().setKeyword(word.word).setInAppOnly(true).build()
+                fun respond(bytes: ByteArray) = server.enqueue(MockResponse()
+                    .addHeader("Content-Type", "application/proto").setBody(okio.Buffer().write(bytes)))
+                fun request(method: String): RecordedRequest {
+                    val sent = assertNotNull(server.takeRequest(5, TimeUnit.SECONDS))
+                    assertEquals("/api/rpc/zoo.keywords.v1.KeywordService/$method", sent.path)
+                    assertEquals("Bearer test-token", sent.getHeader("Authorization"))
+                    assertEquals("application/proto", sent.getHeader("Content-Type"))
+                    return sent
+                }
+                suspend fun update(change: KeywordChange, saved: RpcKeyword?): UpdateNotificationKeywordRequest {
+                    val response = UpdateNotificationKeywordResponse.newBuilder()
+                    saved?.let { response.addKeywords(it) }
+                    respond(response.build().toByteArray())
+                    val result = rpc.notificationKeywords(base, auth, change)
+                    assertEquals(saved?.let { listOf(NotificationKeyword(it.keyword, it.inAppOnly)) }.orEmpty(), result)
+                    return UpdateNotificationKeywordRequest.parseFrom(request("UpdateNotificationKeyword").body.readByteArray())
+                }
+                try {
+                    respond(GetNotificationKeywordsResponse.getDefaultInstance().toByteArray())
+                    assertTrue(http.engine === engine)
+                    assertTrue(rpc.notificationKeywords(base, auth, null).isEmpty())
+                    request("GetNotificationKeywords")
+                    assertEquals(wire, update(KeywordChange.Add(word), wire).add)
+                    engine.reconnect()
+                    val changed = wire.toBuilder().setInAppOnly(false).build()
+                    assertEquals(changed, update(KeywordChange.SetDelivery(word.copy(inAppOnly = false)), changed).setDelivery)
+                    assertEquals(word.word, update(KeywordChange.Remove(word.word), null).remove)
+                    assertEquals(4, server.requestCount)
+                } finally {
+                    engine.close()
+                }
             }
         }
     }

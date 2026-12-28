@@ -60,7 +60,7 @@ class WindowNavigationTest {
         open("two")
         val config = zoo.Config("https://reconnect.zoo.test", "/api/shapes", "me", false)
         val platform = AndroidPlatform(first.activity.applicationContext, http, DeviceAuth(http),
-            config.apiBaseUrl, config.userId, {}, screens)
+            config.apiBaseUrl, config.userId, {}, screens, unexpectedKeywordRpc)
         val priorities = mutableListOf<String?>()
         val transport = object : Platform by platform {
             override fun activeChannelId(env: Environment) = platform.activeChannelId(env).also { priorities.add(it) }

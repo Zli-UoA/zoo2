@@ -119,7 +119,7 @@ class ThemeTopicFirstFrameTest {
         })
         val platform = AndroidPlatform(activity, http, DeviceAuth(http), account.server, account.userId,
             {}, SessionScreens<ActivityActions>().apply { attach(testActivityActions(activity), calls = true) },
-            folders = startup.folders, startupPins = startup.saved.pins)
+            unexpectedKeywordRpc, folders = startup.folders, startupPins = startup.saved.pins)
         val transport = object : Platform by platform {
             override suspend fun headers() = emptyMap<String, String>()
         }

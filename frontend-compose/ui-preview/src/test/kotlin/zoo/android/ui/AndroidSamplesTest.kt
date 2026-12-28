@@ -46,6 +46,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowDialog
 import zoo.GlobalSearchType
+import zoo.NotificationKeyword
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], qualifiers = "ja-rJP-w360dp-h760dp-xhdpi")
@@ -689,9 +690,8 @@ class AndroidSamplesTest {
                 SelectionItem("mizuki", "みずき", "@mizuki", isUserName = true),
                 SelectionItem("yui", "ゆい", "@yui", isUserName = true, unavailable = "参加済み"),
             )),
-            "settings-detail" to AndroidScreen.SettingsDetail("通知", listOf(SettingsGroup("", listOf(
-                SettingsEntry.Destination("os-notifications", "アプリの通知", "許可済み")),
-                description = sampleSettingLabel("notifications.settingsHint"))), scopeNote = sampleSettingLabel("settings.scopeDevice")),
+            "settings-detail" to notificationSettings(listOf(
+                SettingsEntry.Destination("os-notifications", "アプリの通知", "許可済み")), ::sampleSettingLabel),
             "login" to AndroidScreen.SignIn(false),
             "login-restoring" to AndroidScreen.SignIn(true),
             "call" to AndroidScreen.Call("はる", true, avatar = avatar, hasUser = true),
@@ -2419,6 +2419,60 @@ class AndroidSamplesTest {
                 val out = File("build/reports/android-ui").apply { mkdirs() }
                 out.resolve("$name.png").outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
             } finally { bitmap.recycle() }
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "ja-rJP-w400dp-h920dp-xhdpi")
+    fun keywordSettings() = keywordSamples(400, 1f)
+
+    @Test
+    @Config(qualifiers = "ja-rJP-w320dp-h900dp-xhdpi")
+    fun keywordSettingsNarrow() = keywordSamples(320, 1.5f)
+
+    @Test
+    @Config(qualifiers = "ja-rJP-w600dp-h920dp-xhdpi")
+    fun keywordSettingsTablet() = keywordSamples(600, 1f)
+
+    private fun keywordSamples(width: Int, scale: Float) {
+        val normal = KeywordSettings(entries = listOf(
+            NotificationKeyword("勉強会", false), NotificationKeyword("リリース", true)))
+        var state by mutableStateOf(normal)
+        var dark by mutableStateOf(false)
+        val sent = mutableListOf<KeywordAction>()
+        ui.setContent {
+            val density = LocalDensity.current
+            CompositionLocalProvider(LocalDensity provides androidx.compose.ui.unit.Density(density.density, scale)) {
+                AndroidScreens(notificationKeywordSettings(state, ::sampleSettingLabel), dark, true,
+                    dispatch = { if (it is AndroidUiAction.EditKeywords) sent += it.action }, language = "ja") { _, _ -> }
+            }
+        }
+        val cases = buildMap {
+            put("list", normal)
+            if (width == 400) {
+                put("loading", KeywordSettings(busy = true))
+                put("empty", KeywordSettings(entries = emptyList()))
+                put("error", KeywordSettings(failed = true))
+                put("offline", normal.copy(online = false))
+                put("draft", normal.copy(draft = NotificationKeyword("Zoo2", true)))
+                put("duplicate", normal.copy(draft = NotificationKeyword(" 勉強会 ", false)))
+            }
+        }
+        for ((name, value) in cases) for (night in listOf(false, true)) {
+            ui.runOnIdle { state = value; dark = night }
+            capture("settings-keywords-$width-$name-${if (night) "dark" else "light"}")
+        }
+        ui.runOnIdle { state = normal }
+        ui.onNodeWithContentDescription("端末通知").performScrollTo().assertIsOn()
+        ui.onNodeWithContentDescription("リリース · 端末通知").performScrollTo().assertIsOff()
+        ui.onNodeWithContentDescription("勉強会 · 端末通知").performScrollTo().assertIsOn()
+            .assertHeightIsAtLeast(48.dp).performClick()
+        ui.onNodeWithContentDescription("リリース · 削除").performScrollTo().assertHeightIsAtLeast(48.dp).performClick()
+        ui.runOnIdle {
+            assertEquals(listOf(
+                KeywordAction.Save(zoo.KeywordChange.SetDelivery(NotificationKeyword("勉強会", true))),
+                KeywordAction.Save(zoo.KeywordChange.Remove("リリース")),
+            ), sent)
         }
     }
 

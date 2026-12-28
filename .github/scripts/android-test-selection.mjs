@@ -23,6 +23,7 @@ const journeys = [
   ['feature:notifications', 'feature:home', 'feature:channels'],
   ['feature:calls', 'platform:phone', 'platform:notifications', 'feature:settings'],
   ['feature:calls', 'feature:admin'],
+  ['feature:settings', 'data:auth', 'feature:notifications', 'platform:notifications'],
   ['feature:settings', 'platform:update'],
   ['feature:settings', 'feature:conversation'],
   ['feature:encryption', 'data:crypto'],

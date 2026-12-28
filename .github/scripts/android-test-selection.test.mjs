@@ -76,6 +76,20 @@ test('settings reach the updater and change translation in conversations', () =>
   }
 });
 
+test('keyword preferences share session RPC, inbox and device notification coverage', () => {
+  for (const file of [
+    'feature/settings/src/main/kotlin/zoo/android/KeywordEditor.kt',
+    'feature/notifications/src/main/kotlin/zoo/android/ui/NotificationPage.kt',
+    'data/auth/src/main/kotlin/zoo/android/SessionHttpEngine.kt',
+  ]) {
+    const { tasks } = select([change(file)]);
+    for (const name of ['feature:settings', 'data:auth', 'feature:notifications', 'platform:notifications', 'shell']) {
+      const index = tasks.indexOf(':' + name + ':testDebugUnitTest');
+      assert.ok(index >= 0 && tasks[index + 1] !== '--tests', file + ' -> ' + name);
+    }
+  }
+});
+
 test('shared and ambiguous inputs, main and manual jobs use the complete build', () => {
   const config = change('gradle/modules.json');
   assert.ok(shouldVerifySelector('pull_request', [config]));

@@ -103,6 +103,23 @@ class AndroidNotificationsTest {
     )
 
     @Test @Config(sdk = [35])
+    fun inAppOnlyRowsDoNotCreateOrReplaceDeviceNotifications() = runTest {
+        val f = Fixture(backgroundScope)
+        try {
+            val quiet = obj(*row("quiet").map { it.key to it.value }.toTypedArray(), "in_app_only" to "true")
+            val keyword = obj(*row("inbox", kind = "keyword").map { it.key to it.value }.toTypedArray(), "in_app_only" to true)
+            f.notifications.update(listOf(quiet, keyword))
+            assertTrue(f.rows().isEmpty())
+            f.notifications.update(listOf(quiet, row("normal", kind = "keyword")))
+            assertEquals(notificationTag("me", "normal"), f.rows().single().tag)
+            f.notifications.update(listOf(quiet))
+            assertTrue(f.rows().isEmpty())
+        } finally {
+            f.close()
+        }
+    }
+
+    @Test @Config(sdk = [35])
     fun openingAPlainRowCannotExposeAnEncryptedConversation() = runTest {
         val channel = java.util.UUID.randomUUID().toString()
         val row = obj("id" to channel, "channel_name" to "private", "encrypted" to false)

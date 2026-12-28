@@ -100,6 +100,9 @@ interface Platform : SessionHeaders {
 
     suspend fun rasterizeSvg(svg: String, width: Int, height: Int): ByteArray? = null
 
+    suspend fun notificationKeywords(change: KeywordChange?): List<NotificationKeyword> =
+        error("Keyword RPC is unavailable")
+
     suspend fun readEncryptionHistory(key: String): String? = readCache(key)
 
     suspend fun writeEncryptionHistory(key: String, value: String) = writeCache(key, value)

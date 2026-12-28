@@ -190,7 +190,9 @@ class AndroidNotifications(
     internal fun update(rows: List<Row>?) {
         if (closed || rows == null) return
         val posted = mutableMapOf<String, Notification>()
-        unread = rows.filterNot { it.flag("is_read") || it.alreadyRead() }.associateBy { it.text("id") }
+        // 通知一覧の行は残し、端末の通知・バブル・グループ要約の対象からだけ外す。
+        unread = rows.filterNot { it.flag("in_app_only") || it.flag("is_read") || it.alreadyRead() }
+            .associateBy { it.text("id") }
         reconcileActiveNotifications(posted)
         shown.keys.toList().filter { it !in unread }.forEach { dismiss(it, refreshSummary = false) }
         unread.forEach { (id, row) ->

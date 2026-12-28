@@ -19,6 +19,7 @@ pub use e2ee::{
     DeviceTarget, KEYS_CLAIM_BATCH, REAUTH_HEADER, TO_DEVICE_BATCH, json_u64, stale_epoch,
     stale_revision,
 };
+pub use rpc::{KeywordChange, NotificationKeyword};
 
 #[derive(Clone)]
 pub struct ApiClient {

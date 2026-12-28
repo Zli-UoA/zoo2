@@ -50,7 +50,7 @@ class AttachmentWindowTest {
         }
         val config = zoo.Config("https://zoo.test", "/api/shapes", "me", false)
         val platform = AndroidPlatform(first.activity.applicationContext, http, DeviceAuth(http),
-            config.apiBaseUrl, config.userId, {}, screens)
+            config.apiBaseUrl, config.userId, {}, screens, unexpectedKeywordRpc)
         val transport = object : Platform by platform {
             override suspend fun headers() = emptyMap<String, String>()
             override suspend fun allowAttachmentImages(id: String) {}
