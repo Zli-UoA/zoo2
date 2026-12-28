@@ -5,7 +5,11 @@ import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.*
 import io.ktor.http.*
 import kotlin.test.*
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.test.*
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
@@ -29,7 +33,7 @@ class DocumentPreviewCancelTest {
     private fun withScreen(
         encryptedHtml: ByteArray? = null, stallFirst: Boolean = false,
         setup: (AndroidPlatform) -> Unit = {}, authorized: () -> Boolean = { true },
-        downloading: suspend () -> Unit = {}, block: suspend (MediaWindow, Session) -> Unit,
+        downloading: suspend () -> Unit = {}, save: (suspend (ByteArray) -> Unit)? = null, block: suspend (MediaWindow, Session) -> Unit,
     ) = runTest {
         var stall = stallFirst
         val http = HttpClient(MockEngine) {
@@ -68,7 +72,11 @@ class DocumentPreviewCancelTest {
                 }
             }
         }
-        val state = MediaWindow(session, platform, NavigationHistory(), platform.attachments(), object : SearchPreviewAccess {
+        val attachments = platform.attachments()
+        val actions = if (save == null) attachments else object : AttachmentActions by attachments {
+            override suspend fun saveFile(bytes: ByteArray, name: String, type: String) = save(bytes)
+        }
+        val state = MediaWindow(session, platform, NavigationHistory(), actions, object : SearchPreviewAccess {
             override fun canKeepMediaPreview(selection: TimelineMediaSelection) = error("Not a search result")
             override fun unavailable(selection: TimelineMediaSelection, message: LinkedMessageState) = error("Not a search result")
         })
@@ -78,6 +86,26 @@ class DocumentPreviewCancelTest {
         } finally {
             state.close()
             http.close()
+        }
+    }
+
+    @Test fun anEncryptedSaveSurvivesReconnectionAndReturnToTheApp() {
+        val bytes = "test".encodeToByteArray()
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val saved = CompletableDeferred<ByteArray>()
+        withScreen(bytes.reversedArray(), downloading = {
+            started.complete(Unit)
+            release.await()
+        }, save = { saved.complete(it) }) { state, session ->
+            val info = encryptedAttachmentInfo("html", "notes.txt", "text/plain", bytes.size, obj())
+            val item = TimelineItem("m", "a", "", "", encryptedFiles = mapOf("html" to info.toString()))
+            state.openAttachment(AndroidUiAction.ActOnEntry(item, EntryOperation.Attachment, "html"), preview = false)
+            started.await()
+            session.update(session.env.copy(visible = false), reconnect = true)
+            release.complete(Unit)
+            session.update(session.env.copy(visible = true), reconnect = true)
+            assertContentEquals(bytes, withContext(Dispatchers.Default) { withTimeout(5_000) { saved.await() } })
         }
     }
 

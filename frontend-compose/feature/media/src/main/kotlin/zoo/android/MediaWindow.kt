@@ -2,6 +2,8 @@ package zoo.android
 
 import androidx.compose.runtime.*
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -95,18 +97,36 @@ class MediaWindow(
         }
     }
 
+    private val savingAttachments = mutableSetOf<String>()
+
+    internal fun launchAttachment(
+        access: DocumentAccess, preview: Boolean, start: CoroutineStart = CoroutineStart.DEFAULT,
+        operation: suspend CoroutineScope.() -> Unit,
+    ) = app.scope.launch(start = start) {
+        if (!preview && !savingAttachments.add(access.id)) return@launch
+        try {
+            operation()
+        } finally {
+            if (!preview) savingAttachments.remove(access.id)
+        }
+    }
+
+    internal suspend fun awaitAttachmentWindow(preview: Boolean, current: () -> Boolean): Boolean {
+        // 保存先を選ぶ前にアプリが隠れた場合は、前面に戻るまで待つ。
+        if (!preview) snapshotFlow { !current() || app.env.visible }.first { it }
+        return current() && app.env.visible
+    }
+
     private fun fetchAttachment(id: String, name: String, declared: String, preview: Boolean) {
         val access = DocumentAccess(app, id)
         val current = fileVisit(access, requireSameNetwork = preview)
-        app.scope.launch {
+        launchAttachment(access, preview) {
             try {
                 DisplayRead {
                     val link = app.attachmentLinks.get(id)
                     withContext(app.platform.dataDispatcher ?: EmptyCoroutineContext) { app.api.getBytes(link) }
                 }.collect(current) { bytes, _ ->
-                    // 保存先の選択は、取得を指示した画面が前面に戻るまで待つ。
-                    if (!preview) snapshotFlow { !current() || app.env.visible }.first { it }
-                    if (!current() || !app.env.visible || !access.allowed(app)) return@collect
+                    if (!awaitAttachmentWindow(preview, current) || !access.allowed(app)) return@collect
                     if (preview) {
                         attachments.previewFile(bytes, name, attachmentViewerType(name, declared))
                     } else {

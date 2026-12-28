@@ -5,7 +5,6 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.jsonObject
@@ -39,14 +38,14 @@ internal fun openEncryptedFile(
         val pending = if (pdf || html != null) {
             DocumentSource.Decrypting(name, html, access).also { documentPreview = it }
         } else null
-        val visit = fileVisit(access)
+        val visit = fileVisit(access, requireSameNetwork = preview)
         fun current() = visit() && platform.messageEncryption === encryption &&
             (pending == null || documentPreview === pending)
         pending?.restart = {
             if (current()) openEncryptedFile(app, platform, this, decryptedAttachments, raw, preview)
             else if (documentPreview === pending) documentPreview = null
         }
-        val job = app.scope.launch(start = CoroutineStart.LAZY) {
+        val job = launchAttachment(access, preview, CoroutineStart.LAZY) {
             val owner = coroutineContext.minusKey(Job)
             suspend fun download(limit: Long? = null) = fetchEncryptedAttachment(
                 app.api, encryption.attachmentCipher, info, decryptedAttachments, limit,
@@ -63,23 +62,23 @@ internal fun openEncryptedFile(
                 } ?: run {
                     if (pending != null && current()) pending.retry = pending.restart
                     else if (pending != null && documentPreview === pending) documentPreview = null
-                    return@launch
+                    return@launchAttachment
                 }
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) {
                 // 取得や照合の失敗。ハッシュが合わない場合も含むので、中身が変わったおそれを伝える。
                 ensureActive()
-                val notify = current() && app.env.visible
+                val notify = current() && (!preview || app.env.visible)
                 if (pending != null && documentPreview === pending) documentPreview = null
                 if (notify) app.toast = app.t("e2ee.attachments.decryptFailed")
-                return@launch
+                return@launchAttachment
             }
             ensureActive()
             if (!current()) {
                 if (pending != null && documentPreview === pending) documentPreview = null
-                return@launch
+                return@launchAttachment
             }
-            if (pending == null && !app.env.visible) return@launch
+            if (pending == null && (!awaitAttachmentWindow(preview, ::current) || !access.allowed(app))) return@launchAttachment
             try {
                 when {
                     // 置き換えで自分の取得を取り消さないよう、先に job を外す。

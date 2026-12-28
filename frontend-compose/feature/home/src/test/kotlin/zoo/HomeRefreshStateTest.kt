@@ -854,13 +854,20 @@ class HomeRefreshStateTest {
 
             // 先頭と過去ページの境界がつながらない場合も、非表示の窓から履歴を消さない。
             restored.setActive(false)
-            head = 700
+            head = 501
             val other = HomeTimeline(app, backgroundScope)
             try {
                 other.refresh()
                 other.awaitUpdate()
                 runCurrent()
-                assertEquals(199, restored.posts.size)
+                assertEquals("501", restored.posts.first().text("id"))
+                assertEquals("edited", restored.posts.first { it.text("id") == "400" }.text("content"))
+                assertTrue(restored.hasMore)
+                head = 700
+                other.refresh(retain = true)
+                other.awaitUpdate()
+                runCurrent()
+                assertEquals("501", restored.posts.first().text("id"))
                 assertTrue(restored.needsRefresh())
             } finally { other.close(); restored.close() }
         } finally { feed.close(); app.close(); http.close() }

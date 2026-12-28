@@ -241,7 +241,7 @@ class HomeTimeline(
         if (source.timeline != timeline || source === pendingRead) return
         sharedUpdate?.cancel()
         olderJob?.cancel()
-        if (!readingEnabled && posts.size > 50 && head.size == 50) {
+        if (retainsHiddenHistory(head)) {
             val headIds = head.mapTo(mutableSetOf(), ::key)
             if (posts.none { key(it) in headIds }) {
                 // 重なりのない先頭は、ホームに戻ってから読み進めた範囲と照合する。
@@ -249,7 +249,7 @@ class HomeTimeline(
                 return
             }
         }
-        if (head.isNotEmpty() && !showingSavedHead && posts.isNotEmpty()) {
+        if (head.isNotEmpty() && posts.isNotEmpty() && (!showingSavedHead || retainsHiddenHistory(head))) {
             val version = generation
             val network = app.networkRevision
             sharedUpdate = scope.launch {
@@ -274,6 +274,9 @@ class HomeTimeline(
         newNotesError = false
         checkedAt = kotlin.time.Clock.System.now().toEpochMilliseconds()
     }
+
+    private fun retainsHiddenHistory(head: List<Row>) =
+        !readingEnabled && posts.size > 50 && head.size == 50
 
     /** 名前と本文は同じ窓で確定した一組。既に読み進めた別の窓の位置は維持する。 */
     private fun receiveProfile(page: HomeTimelineCache.Prepared) {
@@ -613,8 +616,10 @@ class HomeTimeline(
             val more = hasMore
             val saved = showingSavedHead
             val top = atTop
+            val retainSharedHistory = shared && retainsHiddenHistory(head)
             val (update, prepared, latest) = app.prepareDisplay {
-                val result = prepareHead(previous, pending, more, saved, top, head, headIds, fetchHead, complete, retain, check, checked)
+                val result = prepareHead(previous, pending, more, saved && !retainSharedHistory, top,
+                    head, headIds, fetchHead, complete, retain, check, checked)
                 val snapshot = HomeTimelineSnapshot(result.rows, result.hasMore, 0, 0, 0, result.pending, account)
                 val window = app.homeTimelines.prepare(snapshot)
                 val confirmed = if (read == null || !fetchHead || !result.applied) null
@@ -624,7 +629,8 @@ class HomeTimeline(
             }
             currentCoroutineContext().ensureActive()
             if (version != generation || !current()) return
-            if (posts !== previous || nextWindow !== pending || top != atTop) continue
+            if (posts !== previous || nextWindow !== pending || top != atTop ||
+                retainSharedHistory != (shared && retainsHiddenHistory(head))) continue
 
             // 通常の更新は著者、投稿、ページ境界を一緒に反映する。
             // 明示的な削除・拒否は remove / discardWindow で先に閲覧世代を変える。
