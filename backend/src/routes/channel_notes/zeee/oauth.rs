@@ -237,20 +237,24 @@ pub async fn disconnect(
     tokio::spawn(async move {
         let mut tx = db.transaction().await?;
         let owner = identity(&mut tx, &actor.id, &client.issuer).await?;
-        // identity() locks the grant through commit. Never remove a replacement grant.
-        if let Some(expected) = input.expected_revision
-            && owner.revision.as_deref() != Some(expected.to_string().as_str())
-        {
-            return Err(AppError::Conflict("Zeee authorization changed".into()));
-        }
-        let old = query(
-            &mut tx,
-            "DELETE FROM zeee_oauth_accounts WHERE identity_id=$1
-         RETURNING json_build_object('value',credentials)::text",
-            &[&owner.id],
-        )
-        .await?
-        .pop();
+        // identity() locks an existing grant. If absent, do not delete a later insert.
+        let old = if let Some(current) = owner.revision {
+            if let Some(expected) = input.expected_revision
+                && current != expected.to_string()
+            {
+                return Err(AppError::Conflict("Zeee authorization changed".into()));
+            }
+            query(
+                &mut tx,
+                "DELETE FROM zeee_oauth_accounts WHERE identity_id=$1
+                 RETURNING json_build_object('value',credentials)::text",
+                &[&owner.id],
+            )
+            .await?
+            .pop()
+        } else {
+            None
+        };
         tx.commit().await?;
         let confirmed = match old.as_ref().and_then(|r| r["value"].as_str()) {
             Some(value) => match client.open(value) {

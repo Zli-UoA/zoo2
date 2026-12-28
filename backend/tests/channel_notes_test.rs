@@ -758,11 +758,14 @@ async fn zeee_sync_uses_the_linked_identity_and_never_overwrites_a_detached_note
                 assert_eq!(status, StatusCode::OK);
                 assert_eq!(result["revocation_confirmed"], code == 200);
                 assert_eq!(result["already_disconnected"], false);
-                let (status, repeated) =
-                    request(&app, "DELETE", "/api/zeee/oauth", &owner, Value::Null).await;
-                assert_eq!(status, StatusCode::OK);
-                assert_eq!(repeated["already_disconnected"], true);
-                assert_eq!(repeated["revocation_confirmed"], false);
+                for path in [disconnect_path.as_str(), "/api/zeee/oauth"] {
+                    let (status, repeated) =
+                        request(&app, "DELETE", path, &owner, Value::Null).await;
+                    assert_eq!(status, StatusCode::OK);
+                    assert_eq!(repeated["connected"], false);
+                    assert_eq!(repeated["already_disconnected"], true);
+                    assert_eq!(repeated["revocation_confirmed"], false);
+                }
             }
             assert_eq!(
                 request(&app, "GET", &import, &owner, Value::Null).await.0,

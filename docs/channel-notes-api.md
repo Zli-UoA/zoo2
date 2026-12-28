@@ -51,7 +51,7 @@ Web は `GET /api/users/me` の `zeee_enabled` が true のときだけ取り込
 | --- | --- | --- |
 | アカウント連携 | `POST /api/channels/{channel_id}/zeee-oauth` | 認可先の `authorize_url` を返す。PKCE と 10 分間有効な使い捨ての state を使う。 |
 | 認可結果の受け取り | `GET /api/zeee/oauth/callback` | Zoo の API がコードを交換し、AuthZ の UserInfo で本人を確認して元のチャンネルに戻す。 |
-| アカウント連携の解除 | `DELETE /api/zeee/oauth` | 本人の保存済みトークンを削除し、AuthZ に更新用トークンの失効を依頼する。失効エンドポイントが HTTP 200 を返した場合だけ失効確認済みとする。失効を確認できない場合も Zoo の連携は解除し、`revocation_confirmed: false` を返す。すでに削除済みなら `already_disconnected: true` を返す。この応答からは初回の失効結果を判定できない。 |
+| アカウント連携の解除 | `DELETE /api/zeee/oauth` | 本人の保存済みトークンを削除し、AuthZ に更新用トークンの失効を依頼する。失効エンドポイントが HTTP 200 を返した場合だけ失効確認済みとする。失効を確認できない場合も Zoo の連携は解除し、`revocation_confirmed: false` を返す。任意のクエリ `expected_revision` を指定し、現在の連携の識別子と異なる場合は削除せず 409 を返す。すでに削除済みなら指定の有無にかかわらず 200 で `already_disconnected: true` と `revocation_confirmed: false` を返す。この応答からは初回の失効結果を判定できない。 |
 | 候補の取得 | `GET /api/channels/{channel_id}/zeee-notes?query=…&cursor=…` | 更新順または Zeee 検索順。最大 25 件の ID、タイトル、作成者、チャンネル内の同期有無と次のカーソルを返す。本文は含めない。 |
 | 同期の開始 | `POST /api/channels/{channel_id}/zeee-notes` | `page_id` を指定。ノートと紐付けを同じトランザクションで作る。同じチャンネルで有効なノートに同期中なら 409。論理削除済みのノートは同期中と表示しない。再取り込みに成功すると新しいノートに紐付けを移し、旧ノートを復元しても同期は再開しない。 |
 | 同期の解除 | `DELETE /api/channels/{channel_id}/notes/{note_id}/zeee` | JSON の `version` が一致したときだけ解除し、版を進める。競合は 409。 |
