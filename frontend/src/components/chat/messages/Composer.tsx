@@ -236,7 +236,7 @@ export function Composer({
         : mfmRange
           ? insertMfm(value, mfmRange, option.name as (typeof MFM_FUNCTIONS)[number])
           : range
-            ? insertMention(value, range, option.name)
+            ? insertMention(value, range, option.name, option.warm)
             : null;
     if (!next) return;
     if (commandRange)
@@ -611,7 +611,7 @@ export function Composer({
         >
           {options.map((option, index) => (
             <li
-              key={`${option.app_id ?? ""}:${option.name}`}
+              key={`${option.app_id ?? ""}:${option.name}:${option.warm ? "warm" : "normal"}`}
               id={`${listId}-${index}`}
               role="option"
               aria-selected={index === selectedOption}
@@ -635,16 +635,25 @@ export function Composer({
                   aria-hidden
                 />
               ) : null}
-              <span className="shrink-0 font-mono">
+              <span className={option.warm ? "max-w-1/2 truncate font-mono" : "shrink-0 font-mono"}>
                 {commandRange
                   ? `/${option.name}`
                   : channelRange
                     ? `#${option.name}`
                     : mfmRange
                       ? `$[${option.name}]`
-                      : `@${option.name}`}
+                      : `@${option.name}${option.warm ? "🔕" : ""}`}
               </span>
-              <span className="truncate text-muted-foreground">{option.label}</span>
+              {option.warm ? (
+                <span className="min-w-0">
+                  {t("mentions.warm")}
+                  <span className="block text-xs text-muted-foreground">
+                    {t("mentions.warmHint")}
+                  </span>
+                </span>
+              ) : (
+                <span className="truncate text-muted-foreground">{option.label}</span>
+              )}
             </li>
           ))}
         </ul>

@@ -28,6 +28,7 @@ import { buildDmLabels } from "../dm";
 import { detectComposerPlatform, shouldSendFromKey } from "./Composer";
 import { EncryptionCheckAlert } from "./EncryptionCheckAlert";
 import { ForwardPreview } from "./ForwardedMessageCard";
+import { WarmMentionButton } from "./WarmMentionButton";
 import { messageLinkUrl } from "./messageLink";
 
 export interface ForwardDestination {
@@ -128,6 +129,7 @@ export function ForwardMessageDialog({
   const [selectedId, setSelectedId] = useState<string | null>(defaultSelectedId);
   const [search, setSearch] = useState("");
   const [comment, setComment] = useState(defaultComment);
+  const [commentCaret, setCommentCaret] = useState(-1);
   const [activeIndex, setActiveIndex] = useState(0);
   const [announcement, setAnnouncement] = useState("");
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -393,6 +395,13 @@ export function ForwardMessageDialog({
           <Textarea
             ref={commentInputRef}
             value={comment}
+            onSelect={({ currentTarget }) => {
+              setCommentCaret(
+                !composingRef.current && currentTarget.selectionStart === currentTarget.selectionEnd
+                  ? currentTarget.selectionEnd
+                  : -1,
+              );
+            }}
             onCompositionStart={() => {
               composingRef.current = true;
             }}
@@ -433,6 +442,14 @@ export function ForwardMessageDialog({
             }}
           />
 
+          <WarmMentionButton
+            textareaRef={commentInputRef}
+            value={comment}
+            caret={commentCaret}
+            onChange={setComment}
+            disabled={isSubmitting}
+            isComposing={() => composingRef.current}
+          />
           {commentLength > commentLimit ? (
             <p role="alert" className="text-xs text-destructive">
               {t("notes.contentCounter", { length: commentLength, max: commentLimit })}

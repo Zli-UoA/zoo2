@@ -714,6 +714,8 @@
     "url": "Webhook URL"
   },
   "mentions": {
+    "warm": "温かいメンション",
+    "warmHint": "Zoo 内だけに通知",
     "suggestions": "メンション候補"
   },
   "appUpdate": {

@@ -8,6 +8,17 @@ const users = [
 ];
 
 describe("encryptedMentions", () => {
+  it("通常のメンションもある人は、順序にかかわらず温かい宛先から外す", () => {
+    expect(encryptedMentions("(@alice🔕) @bob.smith🔕 @bob.smith", users)).toEqual({
+      user_ids: ["u-alice", "u-bob"],
+      warm_user_ids: ["u-alice"],
+      channel: false,
+      here: false,
+    });
+    expect(encryptedMentions("@alice @alice🔕", users)).not.toHaveProperty("warm_user_ids");
+    expect(encryptedMentions("@here @alice🔕", users)).not.toHaveProperty("warm_user_ids");
+  });
+
   it("サーバーと同じ規則でユーザー、@channel、@here を拾う", () => {
     expect(encryptedMentions("hi @alice, see (@bob.smith) and @channel.", users)).toEqual({
       user_ids: ["u-alice", "u-bob"],

@@ -1,7 +1,9 @@
 import type { UserRow } from "../../../lib/electric/types";
+import type { NotificationMentions } from "../../../lib/e2ee/channelSend";
 
 // Keep boundaries and username characters aligned with backend/domains/notify/src/notifications.rs.
 export const MENTION_PATTERN = /(^|[\s([{<（「『"'。、])(@[a-zA-Z0-9._-]+)/g;
+const WARM_MARK = "🔕";
 
 export function mentionQuery(value: string, caret: number) {
   const match = /(?:^|[\s([{<（「『"'。、])@([\p{L}\p{M}\p{N}._-]*)$/u.exec(value.slice(0, caret));
@@ -13,6 +15,7 @@ export function mentionQuery(value: string, caret: number) {
 export interface MentionOption {
   name: string;
   label: string;
+  warm?: boolean;
   /** ユーザーの候補だけ持つ。zoobot のような標準 App の Bot は同梱アイコンの相対パスが入る。 */
   avatar_url?: string | null;
   is_bot?: boolean;
@@ -47,14 +50,41 @@ export function mentionOptions(
         option.name.normalize("NFKC").toLowerCase().includes(search) ||
         option.label.normalize("NFKC").toLowerCase().includes(search),
     )
-    .slice(0, 8);
+    .slice(0, 8)
+    .flatMap((option) =>
+      "is_bot" in option && !option.is_bot ? [option, { ...option, warm: true }] : [option],
+    );
 }
 
-export function insertMention(value: string, range: { start: number; end: number }, name: string) {
-  const inserted = `@${name} `;
+export function insertMention(
+  value: string,
+  range: { start: number; end: number },
+  name: string,
+  warm = false,
+) {
+  const inserted = `@${name}${warm ? WARM_MARK : ""} `;
   return {
     value: value.slice(0, range.start) + inserted + value.slice(range.end),
     caret: range.start + inserted.length,
+  };
+}
+
+/** 候補一覧を持たないホームの入力欄では、カーソルの直前の個人宛てに印を付ける。 */
+export function warmMentionAtCaret(value: string, caret: number) {
+  if (caret < 0 || caret > value.length) return null;
+  const end = value.slice(0, caret).trimEnd().length;
+  const range = mentionQuery(value, end);
+  if (
+    !range ||
+    !/^[a-zA-Z0-9._-]+$/.test(range.query) ||
+    /^(channel|here)\.*$/i.test(range.query) ||
+    /^[a-zA-Z0-9._@-]/.test(value.slice(end)) ||
+    value.startsWith(WARM_MARK, end)
+  )
+    return null;
+  return {
+    value: value.slice(0, end) + WARM_MARK + value.slice(end),
+    caret: caret + WARM_MARK.length,
   };
 }
 
@@ -68,9 +98,10 @@ const MENTION_PUNCTUATION = /[.,!?:;。、！？]+$/u;
 export function encryptedMentions(
   content: string,
   users: readonly Pick<UserRow, "id" | "user_name">[],
-): { user_ids: string[]; channel: boolean; here: boolean } {
+): NotificationMentions {
   const byName = new Map(users.map((user) => [user.user_name, user.id]));
   const userIds = new Set<string>();
+  const ordinary = new Set<string>();
   let channel = false;
   let here = false;
   for (const match of content.matchAll(MENTION_PATTERN)) {
@@ -80,10 +111,15 @@ export function encryptedMentions(
     else if (trimmed.toLowerCase() === "here") here = true;
     else {
       const id = byName.get(raw) ?? byName.get(trimmed);
-      if (id) userIds.add(id);
+      if (id) {
+        userIds.add(id);
+        if (!content.startsWith(WARM_MARK, match.index + match[0].length)) ordinary.add(id);
+      }
     }
   }
-  return { user_ids: [...userIds].sort(), channel, here };
+  const user_ids = [...userIds].sort();
+  const warm = channel || here ? [] : user_ids.filter((id) => !ordinary.has(id));
+  return { user_ids, channel, here, ...(warm.length ? { warm_user_ids: warm } : {}) };
 }
 
 /**

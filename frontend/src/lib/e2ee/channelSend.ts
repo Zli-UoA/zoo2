@@ -1,6 +1,7 @@
 import type { AttachmentInfo, JsonObject, Mentions, OutgoingMessage } from "@zoo/crypto-wasm";
 
 import type { ApiClient } from "../api/client";
+import type { MessageMentions } from "../api/generated/zoo/mentions/v1/mentions_pb";
 import { postThreadReply } from "../api/threadReply";
 import type { CryptoWorker } from "./cryptoWorker";
 import {
@@ -34,6 +35,13 @@ export interface ChannelCryptoDeps {
   replyRetryDelay?: (ms: number) => Promise<void>;
 }
 
+export type NotificationMentions = Mentions & { warm_user_ids?: MessageMentions["warmUserIds"] };
+
+// 配信先の指定は投稿時だけ使う。復号して表示するメンションは従来の 3 項目を保つ。
+function messageMentions({ user_ids, channel, here }: Mentions): Mentions {
+  return { user_ids, channel, here };
+}
+
 /** 送信の要求に入れる、暗号化チャンネルのメッセージ（docs/e2ee.md の「メッセージ」）。 */
 export interface EncryptedMessageRequest {
   id: string;
@@ -44,7 +52,7 @@ export interface EncryptedMessageRequest {
   epoch: number;
   revision: 0;
   ciphertext: JsonObject;
-  mentions: Mentions;
+  mentions: NotificationMentions;
   /** 暗号化した添付の `attachments.id`（#364）。鍵などは暗号化した本文の `attachments` に入れる。 */
   attachment_ids?: string[];
 }
@@ -243,7 +251,7 @@ export async function sendEncryptedMessage(
     messageId: string;
     parentId: string | null;
     body: string;
-    mentions: Mentions;
+    mentions: NotificationMentions;
     /** 暗号化して上げた添付（#364。`uploadEncryptedAttachment` の結果）。 */
     attachments?: AttachmentInfo[];
   },
@@ -255,7 +263,7 @@ export async function sendEncryptedMessage(
     parent_id: parentId,
     revision: 0,
     content: { body: options.body, format: "mfm", kind: "message" },
-    mentions,
+    mentions: messageMentions(mentions),
     ...(attachments.length ? { attachments } : {}),
   };
   await encryptAndSubmit(
@@ -318,7 +326,7 @@ export async function editEncryptedMessage(
     parent_id: options.parentId,
     revision,
     content: { body: options.body, format: "mfm", kind: options.kind },
-    mentions: options.mentions,
+    mentions: messageMentions(options.mentions),
     ...(attachments.length ? { attachments } : {}),
   };
   await encryptAndSubmit(

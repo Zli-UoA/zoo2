@@ -1,4 +1,5 @@
 import { ComposerEmojiButton } from "../chat/messages/ComposerEmojiButton";
+import { WarmMentionButton } from "../chat/messages/WarmMentionButton";
 import {
   loadHomePostSettings,
   saveHomePostSettings,
@@ -251,11 +252,15 @@ export function HomeComposer({
   const inFlight = useRef(false);
   const composingRef = useRef(false);
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const [caret, setCaret] = useState(-1);
+  const hasChannel =
+    !!targetChannelId && joinedChannelIds.has(targetChannelId) && !postingForbidden;
   const { filterInput, finalizeText, resetBypassed } = useMunhwaoInputFilter(inputRef, {
     maxLength: 1000,
     onRestore: setContent,
   });
   const updateContent = (element: HTMLTextAreaElement, isComposing: boolean, finalize = false) => {
+    setCaret(isComposing ? -1 : element.selectionEnd);
     if (isComposing) {
       setContent(element.value);
       return;
@@ -580,6 +585,14 @@ export function HomeComposer({
               ) : null}
               <Textarea
                 ref={inputRef}
+                onSelect={({ currentTarget }) => {
+                  setCaret(
+                    !composingRef.current &&
+                      currentTarget.selectionStart === currentTarget.selectionEnd
+                      ? currentTarget.selectionEnd
+                      : -1,
+                  );
+                }}
                 onCompositionStart={() => {
                   composingRef.current = true;
                 }}
@@ -613,6 +626,16 @@ export function HomeComposer({
                 placeholder={t("home.placeholder")}
                 className="min-h-40 flex-1 resize-none border-0 p-0 shadow-none focus-visible:ring-0 md:min-h-48"
               />
+              {hasChannel && (
+                <WarmMentionButton
+                  textareaRef={inputRef}
+                  value={content}
+                  caret={caret}
+                  onChange={setContent}
+                  disabled={sending}
+                  isComposing={() => composingRef.current}
+                />
+              )}
               <div className="flex items-center gap-1">
                 <ComposerEmojiButton
                   textareaRef={inputRef}

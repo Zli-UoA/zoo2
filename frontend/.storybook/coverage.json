@@ -288,6 +288,7 @@
         "Disabled",
         "Multiline",
         "MentionSuggestions",
+        "WarmMention",
         "Mobile",
         "CommandSuggestions",
         "WithAttachments",
@@ -402,6 +403,7 @@
       "states": [
         "Default",
         "SelectedDestination",
+        "WarmMention",
         "CiphertextDestination",
         "EncryptionCheckFailed",
         "ForwardReply",
@@ -1650,6 +1652,13 @@
       "story": "src/components/chat/messages/MessageRow.stories.tsx",
       "composed": true,
       "reason": "ActivityPubPublic/Unlisted/Groupedでチャンネル投稿の実アイコンと公開範囲を確認する。HomeのFederated/CrossPostでは表示しないことを確認する。"
+    },
+    {
+      "file": "src/components/chat/messages/WarmMentionButton.tsx",
+      "story": "src/components/chat/messages/ForwardMessageDialog.stories.tsx",
+      "checks": ["src/components/home/HomeComposer.browser.test.tsx"],
+      "composed": true,
+      "reason": "WarmMention で転送コメントに印を付けて続きを入力し、ホームでは同期先チャンネルがあるときだけ操作できることを確認する。"
     },
     {
       "file": "src/components/home/HomeComposer.tsx",
