@@ -5,6 +5,7 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.view.MotionEvent
 import android.view.View
+import androidx.activity.BackEventCompat
 import androidx.activity.ComponentDialog
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.background
@@ -2025,7 +2026,7 @@ class AndroidSamplesTest {
     }
 
     @Test
-    fun systemBackFromForwardConfirmationShowsTheDestinationListAgain() {
+    fun systemBackFromForwardConfirmationShowsTheFullWidthDestinationListAgain() {
         val channels = listOf(ChannelItem("dev", "開発"), ChannelItem("design", "デザイン"))
         val sections = listOf(ChannelSection("参加中", channels))
         val preview = ChannelLinkView.Notice(UiIcon.Channels, "元の投稿")
@@ -2042,10 +2043,24 @@ class AndroidSamplesTest {
                     length = 0, canSend = true, change = {}, back = { destination = null }, submit = {}, state = state)
             }
         }
+        fun width() = ui.onNodeWithTag("share-targets").fetchSemanticsNode().boundsInRoot.width
+        val fullWidth = width()
         ui.onNodeWithText("開発").performClick()
         ui.onNodeWithText("転送する").assertIsDisplayed()
         ui.runOnIdle { (ShadowDialog.getLatestDialog() as ComponentDialog).onBackPressedDispatcher.onBackPressed() }
         ui.onNodeWithText("転送する").assertDoesNotExist()
+        assertEquals(fullWidth, width(), 1f)
+
+        ui.onNodeWithText("開発").performClick()
+        ui.onNodeWithText("転送する").assertIsDisplayed()
+        ui.runOnIdle {
+            val dispatcher = (ShadowDialog.getLatestDialog() as ComponentDialog).onBackPressedDispatcher
+            dispatcher.dispatchOnBackStarted(BackEventCompat(0f, 0f, 0f, BackEventCompat.EDGE_LEFT))
+            dispatcher.dispatchOnBackProgressed(BackEventCompat(100f, 0f, .8f, BackEventCompat.EDGE_LEFT))
+        }
+        ui.onNodeWithText("転送する").assertIsDisplayed()
+        ui.runOnIdle { (ShadowDialog.getLatestDialog() as ComponentDialog).onBackPressedDispatcher.onBackPressed() }
+        assertEquals(fullWidth, width(), 1f)
         ui.onNodeWithText("デザイン").assertIsDisplayed().performClick()
         ui.onNodeWithText("転送する").assertIsDisplayed()
         ui.runOnIdle { assertEquals("design", destination?.id) }

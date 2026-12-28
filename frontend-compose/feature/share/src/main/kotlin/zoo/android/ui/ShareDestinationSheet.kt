@@ -1,5 +1,6 @@
 package zoo.android.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.selection.selectableGroup
@@ -50,6 +51,8 @@ internal class ShareSheet {
     val present = movableContentOf {
         colors: AndroidColors, dismiss: () -> Unit, keepOpenOnDismiss: Boolean, content: @Composable ColumnScope.() -> Unit ->
         ActionSheet(colors, dismiss, skipPartial = true, keepOpenOnDismiss = keepOpenOnDismiss) {
+            // 一覧に戻るときは同じシートを使うため、Material の戻る操作による縮小を適用しない。
+            BackHandler(enabled = keepOpenOnDismiss, onBack = dismiss)
             Column(Modifier.fillMaxWidth().selectionSize(), content = content)
         }
     }
