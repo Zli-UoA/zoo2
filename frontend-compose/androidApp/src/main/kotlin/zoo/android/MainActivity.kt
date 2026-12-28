@@ -524,18 +524,8 @@ class MainActivity : ConversationHostActivity() {
             LocalEmbedPolicy provides rememberEmbedPolicy(current?.session?.previews?.embedPolicy, startupAccount?.server),
         ) {
         if (opening != null) {
-            fun showSaved() {
-                val request = entry.request ?: return
-                val latest = sessionStore.state.value
-                val cache = latest.cache ?: return
-                if (latest.visible && navigation.visible && latest.phase == StartupPhase.Restoring &&
-                    cache.channels === startupChannels && sessions.acceptsStartupCache(cache.attempt)) {
-                    entries.dispatch(ActivityEntryIntent.ShowingCache(request, navigation))
-                }
-            }
-            OpeningContent(opening.page, windowDark, language, navigation,
-                cancel = { entries.dispatch(ActivityEntryIntent.Resolve(entry.request)) },
-                showSaved = if (opening.canShowSaved) ::showSaved else null)
+            OpeningContent(opening, windowDark, language, navigation,
+                cancel = { entries.dispatch(ActivityEntryIntent.Resolve(entry.request)) })
         } else if (current == null) {
             if (showOfflinePicker && cachedAccount != null && cachedDestinations.isNotEmpty()) {
                 val selected = pendingDestination?.takeIf { it.share === incoming }

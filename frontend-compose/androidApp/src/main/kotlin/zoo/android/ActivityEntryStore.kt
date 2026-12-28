@@ -38,7 +38,6 @@ internal class LaunchRequest(val intent: Intent, phase: StartupPhase, server: St
 }
 
 internal enum class OpeningPage { Conversation, Post }
-internal class LaunchOpening(val page: OpeningPage, val canShowSaved: Boolean = false)
 
 internal fun ContentAppLink.opening() = when (this) {
     is ContentAppLink.Channel -> OpeningPage.Conversation
@@ -73,18 +72,17 @@ internal data class ActivityEntryState(
         return link ?: saved
     }
 
-    fun opening(session: WindowSession): LaunchOpening? {
+    fun opening(session: WindowSession): OpeningPage? {
         // 通常起動の ACTION_MAIN が残っていても、別の宛先がなければ保存済みの投稿を引き継ぐ。
         if (request?.opening == null && post != null && session.phase == StartupPhase.Connected &&
-            post.first == session.cache?.account) return LaunchOpening(OpeningPage.Post)
+            post.first == session.cache?.account) return OpeningPage.Post
         val page = request?.opening ?: return null
         if (fallback != null) return null
         val checkingCache = request.intent.action == Intent.ACTION_VIEW && !cacheMiss
-        // 復元中は利用者が選んだときだけ保存済みの画面へ移る。接続に失敗したら自動で開く。
+        // 宛先を表示できないままオフラインになったときだけ、元の画面を復元する。
         return when (session.phase) {
-            StartupPhase.Restoring -> LaunchOpening(page, canShowSaved = session.cache != null && !checkingCache)
-            StartupPhase.Connected -> LaunchOpening(page)
-            StartupPhase.Waiting -> if (session.cache != null && checkingCache) LaunchOpening(page) else null
+            StartupPhase.Restoring, StartupPhase.Connected -> page
+            StartupPhase.Waiting -> page.takeIf { session.cache != null && checkingCache }
             StartupPhase.SigningIn -> null
         }
     }
@@ -299,12 +297,11 @@ internal fun ActivityEntryStore.bind(
 @Composable
 internal fun OpeningContent(
     page: OpeningPage, dark: Boolean, language: String, navigation: NavigationHistory, cancel: () -> Unit,
-    showSaved: (() -> Unit)? = null,
 ) {
     val screen = when (page) {
-        OpeningPage.Conversation -> AndroidScreen.OpeningConversation("launch", "Zoo", online = true, showSaved = showSaved)
+        OpeningPage.Conversation -> AndroidScreen.OpeningConversation("launch", "Zoo", online = true)
         OpeningPage.Post -> AndroidScreen.PostLoading(online = true, failed = false,
-            parent = topPage(navigation.current.path), showSaved = showSaved)
+            parent = topPage(navigation.current.path))
     }
     BackHandler(onBack = cancel)
     AndroidScreens(screen, dark, foreground = false, language = language, dispatch = { action ->

@@ -2525,7 +2525,6 @@
       "diagnosticsCopied": "已複製診斷記錄",
       "tryAnyway": "仍然嘗試",
       "browserHint": "在瀏覽器中完成認證後，將返回 Zoo。",
-      "showSaved": "查看已儲存的畫面",
       "retryAutoLogin": "重試自動登入"
     },
     "channels": {
