@@ -35,28 +35,11 @@ fn is_name_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_')
 }
 
-const WARM_MARK: char = '🔕';
-
-/// キャレットは行頭からの文字数。メールや連合先のアカウント、全員宛てには印を付けない。
-pub fn warm_mention_mark(line: &str, column: usize) -> Option<char> {
-    let end = line
-        .char_indices()
-        .nth(column)
-        .map_or(line.len(), |(i, _)| i);
-    if line[end..].starts_with(|c| is_name_char(c) || matches!(c, '@' | WARM_MARK)) {
-        return None;
-    }
-    let (before, name) = line[..end].rsplit_once('@')?;
-    let trimmed = name.trim_end_matches(PUNCTUATION);
-    (before.chars().next_back().is_none_or(is_boundary)
-        && !trimmed.is_empty()
-        && name.chars().all(is_name_char)
-        && !trimmed.eq_ignore_ascii_case("channel")
-        && !trimmed.eq_ignore_ascii_case("here"))
-    .then_some(WARM_MARK)
+pub(crate) fn invalid_warm_suffix(c: char) -> bool {
+    matches!(c, '@' | '＠' | '０'..='９' | 'Ａ'..='Ｚ' | 'ａ'..='ｚ' | '＿' | '－' | '．')
 }
 
-/// 本文の `@name`、`@channel`、`@here` から `mentions` を作る。
+/// 本文の `@name`、`@@name`、`@channel`、`@here` から `mentions` を作る。
 ///
 /// `users` は `(ユーザー ID, ユーザー名)`。ユーザー名は、語のまま、なければ末尾の句読点を外して引く。
 /// 引けない名前は入れない。`@channel` と `@here` は大文字と小文字を区別しない。
@@ -72,22 +55,27 @@ pub fn encrypted_mentions<'a>(
     let mut i = 0;
     while i < chars.len() {
         if chars[i] == '@' && (i == 0 || is_boundary(chars[i - 1])) {
-            let start = i + 1;
+            let warm = chars.get(i + 1) == Some(&'@');
+            let start = i + 1 + usize::from(warm);
             let mut end = start;
             while end < chars.len() && is_name_char(chars[end]) {
                 end += 1;
+            }
+            if warm && chars.get(end).copied().is_some_and(invalid_warm_suffix) {
+                i = end;
+                continue;
             }
             if end > start {
                 let raw: String = chars[start..end].iter().collect();
                 let trimmed = raw.trim_end_matches(PUNCTUATION);
                 if trimmed.eq_ignore_ascii_case("channel") {
-                    mentions.channel = true;
+                    mentions.channel |= !warm;
                 } else if trimmed.eq_ignore_ascii_case("here") {
-                    mentions.here = true;
+                    mentions.here |= !warm;
                 } else if let Some(id) = by_name.get(raw.as_str()).or_else(|| by_name.get(trimmed))
                 {
                     user_ids.insert((*id).to_owned());
-                    if chars.get(end) != Some(&WARM_MARK) {
+                    if !warm {
                         ordinary.insert(*id);
                     }
                 }
@@ -125,11 +113,11 @@ mod tests {
 
     #[test]
     fn warm_mentions_exclude_broadcasts_and_any_ordinary_occurrence() {
-        let mentions = encrypted_mentions("@alice🔕 @bob.k🔕 @carol @bob.k @carol🔕", USERS);
+        let mentions = encrypted_mentions("@@alice @@bob.k @carol @bob.k @@carol", USERS);
         assert_eq!(mentions.user_ids, ["u1", "u2", "u3"]);
         assert_eq!(mentions.warm_user_ids, ["u1"]);
         assert!(
-            encrypted_mentions("@channel @alice🔕", USERS)
+            encrypted_mentions("@channel @@alice", USERS)
                 .warm_user_ids
                 .is_empty()
         );
@@ -137,7 +125,10 @@ mod tests {
 
     #[test]
     fn ignores_mail_addresses_and_unknown_names() {
-        let mentions = encrypted_mentions("mail carol@example.com, @dave", USERS);
+        let mentions = encrypted_mentions(
+            "mail carol@example.com, @dave @@here @@CHANNEL @@alice@remote @@alice１ @@@alice",
+            USERS,
+        );
         assert_eq!(mentions, Mentions::default());
     }
 

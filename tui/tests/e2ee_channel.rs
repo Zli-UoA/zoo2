@@ -509,7 +509,7 @@ fn body_of(decryption: &Decryption) -> &str {
 #[tokio::test]
 async fn alice_and_bob_exchange_encrypted_messages_without_plaintext_on_the_server() {
     let (_server, backend, alice, bob) = setup().await;
-    let mut first = message("こんにちは @bob🔕 @alice");
+    let mut first = message("こんにちは @@bob @alice");
     first.mentions =
         zoo2_tui::mentions::encrypted_mentions(&first.body, [(ALICE, "alice"), (BOB, "bob")]);
     let mut recipients = None;

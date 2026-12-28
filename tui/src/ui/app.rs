@@ -3181,14 +3181,6 @@ impl App {
         }
     }
 
-    pub(super) fn warm_mention_mark(&self) -> Option<char> {
-        if self.composer.is_selecting() || matches!(self.target, Target::Edit(_)) {
-            return None;
-        }
-        let (line, column) = self.composer.cursor();
-        crate::mentions::warm_mention_mark(self.composer.lines().get(line)?, column)
-    }
-
     fn on_insert_key(&mut self, key: KeyEvent) {
         // 1 文字ずつの入力と削除のほかで本文が変わったら（`Ctrl+Y` の貼り付け・取り消し・やり直し・
         // 書式・Enter の改行など）、前に見せた暗号化の案内は効かせない（送るときに案内し直す）。
@@ -3243,12 +3235,6 @@ impl App {
         let handled = self.on_command_menu_key(key);
         match key.code {
             _ if handled => {}
-            KeyCode::Char('g') if key.modifiers == KeyModifiers::CONTROL => {
-                if let Some(mark) = self.warm_mention_mark() {
-                    self.composer.insert_char(mark);
-                    self.touch_typing();
-                }
-            }
             KeyCode::Char('u')
                 if key.modifiers.contains(KeyModifiers::CONTROL)
                     && self
@@ -3898,11 +3884,6 @@ impl App {
             KeyCode::Down if form.destination.is_none() => {
                 let last = form.results().len().saturating_sub(1);
                 form.index = (form.index + 1).min(last);
-            }
-            KeyCode::Char('g') if key.modifiers == KeyModifiers::CONTROL => {
-                if let Some(mark) = form.warm_mention_mark() {
-                    form.edit(Some(&mark.to_string()));
-                }
             }
             KeyCode::Char(c) => form.edit(Some(&c.to_string())),
             KeyCode::Backspace => form.edit(None),

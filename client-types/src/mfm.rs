@@ -560,12 +560,24 @@ impl Inline<'_> {
     }
 
     fn mention(&self, rest: &str, base: Style) -> Option<(usize, Vec<Span>)> {
-        let name_len = rest[1..]
+        let warm = rest.starts_with("@@");
+        let prefix = if warm { "@@" } else { "@" };
+        let after = &rest[prefix.len()..];
+        let name_len = after
             .find(|c: char| !(c.is_ascii_alphanumeric() || "._-@".contains(c)))
-            .unwrap_or(rest.len() - 1);
+            .unwrap_or(after.len());
         // 末尾のドットは文の句点として扱う (frontend の mentions.ts と同じ)。
-        let name = rest[1..1 + name_len].trim_end_matches(['.', '@']);
-        if name.is_empty() {
+        let name = after[..name_len].trim_end_matches(['.', '@']);
+        if name.is_empty()
+            || (warm
+                && (after[..name_len].contains('@')
+                    || name.eq_ignore_ascii_case("channel")
+                    || name.eq_ignore_ascii_case("here")
+                    || after[name_len..]
+                        .chars()
+                        .next()
+                        .is_some_and(crate::mentions::invalid_warm_suffix)))
+        {
             return None;
         }
         let mine = matches!(name, "channel" | "here")
@@ -583,7 +595,8 @@ impl Inline<'_> {
                 icon,
                 Span::styled(
                     format!(
-                        " {}",
+                        " {}{}",
+                        if warm { "@@" } else { "" },
                         crate::text::sanitize_display(if profile.display_name.is_empty() {
                             &profile.username
                         } else {
@@ -594,9 +607,9 @@ impl Inline<'_> {
                 ),
             ]
         } else {
-            vec![Span::styled(format!("@{name}"), style)]
+            vec![Span::styled(format!("{prefix}{name}"), style)]
         };
-        Some((name.len() + 1, spans))
+        Some((name.len() + prefix.len(), spans))
     }
 }
 
@@ -1080,7 +1093,9 @@ mod tests {
                 "@bob. #general 👍 :nope:",
             ]
         );
-        let styled = spans("hi @alice and @bob and a@b");
+        let styled = spans("hi @alice and @bob and a@b @@alice @@channel @@alice１");
+        assert!(styled.contains(&("@@alice".into(), MENTION.reversed())));
+        assert!(!styled.contains(&("@@channel".into(), MENTION.reversed())));
         assert!(styled.contains(&("@alice".into(), MENTION.reversed())));
         assert!(styled.contains(&("@bob".into(), MENTION)));
         assert!(!styled.iter().any(|(text, _)| text == "@b"));
@@ -1158,7 +1173,7 @@ mod tests {
         .into_iter()
         .collect();
         let lines = parse_with_accounts(
-            ":@alice: @alice :@unknown: `:@alice: @alice` <plain>:@alice:</plain>",
+            ":@alice: @alice @@alice :@unknown: `:@alice: @alice` <plain>:@alice:</plain>",
             None,
             &profiles,
         );
@@ -1168,11 +1183,12 @@ mod tests {
                 .iter()
                 .filter(|span| span.avatar_url.is_some())
                 .count(),
-            2
+            3
         );
         let text: String = spans.iter().map(|span| span.content.as_str()).collect();
         assert!(text.contains("AuthZ Name"));
         assert!(text.contains("◉ AuthZ Name"));
+        assert!(text.contains("◉ @@AuthZ Name"));
         assert!(!text.contains("@◉ AuthZ Name"));
         assert!(text.contains(":@unknown:"));
         assert!(text.contains(":@alice: @alice"));

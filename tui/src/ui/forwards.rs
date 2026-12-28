@@ -258,12 +258,6 @@ impl Form {
         Some(body)
     }
 
-    pub fn warm_mention_mark(&self) -> Option<char> {
-        self.destination.as_ref()?;
-        let line = self.comment.rsplit('\n').next()?;
-        crate::mentions::warm_mention_mark(line, line.chars().count())
-    }
-
     pub fn edit(&mut self, text: Option<&str>) {
         let field = if self.destination.is_some() {
             self.request_id = uuid::Uuid::new_v4().to_string();
