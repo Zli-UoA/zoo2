@@ -8,6 +8,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import io.ktor.http.encodeURLParameter
@@ -382,6 +383,7 @@ internal fun ActivityEntryStore.bind(
 internal fun OpeningContent(
     page: OpeningPage, dark: Boolean, language: String, navigation: NavigationHistory, cancel: () -> Unit,
     cached: StartupFrame? = null, restoredImages: DecodedImageCache? = null,
+    restoring: Boolean = true,
     selectPage: (TopPage) -> Unit = { cancel(); navigation.navigate(it.path()) },
 ) {
     val screen = cached?.screen ?: when (page) {
@@ -390,11 +392,14 @@ internal fun OpeningContent(
             parent = topPage(navigation.current.path))
     }
     BackHandler(onBack = cancel)
+    val context = LocalContext.current
     val dispatch: (AndroidUiAction) -> Unit = { action ->
         when (action) {
             AndroidUiAction.Back -> cancel()
             is AndroidUiAction.Navigate -> selectPage(action.page)
-            else -> Unit
+            AndroidUiAction.LoadOlderPosts, AndroidUiAction.LoadOlderMessages,
+            is AndroidUiAction.ProfileViewport, is AndroidUiAction.ViewedNotification -> Unit
+            else -> if (cached != null) context.startupUnavailable(restoring)
         }
     }
     val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()

@@ -35,6 +35,11 @@ import zoo.DecodedImageCache
 import zoo.PreviewData
 import zoo.android.ui.*
 
+internal fun Context.startupUnavailable(restoring: Boolean) {
+    val label = if (restoring) "android.message.retryAfterConnect" else "android.message.retryAfterReconnect"
+    Toast.makeText(this, appText(label), Toast.LENGTH_SHORT).show()
+}
+
 internal data class StartupImages(
     val load: suspend (TimelineMedia) -> ImageBitmap?,
     val cached: (TimelineMedia) -> ImageBitmap?,

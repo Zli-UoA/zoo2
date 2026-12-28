@@ -32,6 +32,7 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowToast
 import zoo.DecodedImageCache
 import zoo.GlobalSearchType
 import zoo.Platform
@@ -116,6 +117,34 @@ class ActivityPubHomeGestureTest {
             }
             ui.onNodeWithText("通知の返信").assertIsDisplayed()
             ui.onAllNodes(hasSetTextAction()).assertCountEquals(0)
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test fun openingAnUnavailablePostActionExplainsWhenToTryAgain() {
+        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        val activity = controller.get()
+        val navigation = NavigationHistory("/home")
+        val item = TimelineItem("p", "me", "旅の記録", "")
+        var restoring by mutableStateOf(true)
+        val frame = StartupFrame(ShareAccount("https://offline.test", "me"),
+            StartupDestination(navigation.visitId, TopPage.Home, null, null, null, null, "p"),
+            AndroidScreen.Post(item.startupPost(), emptyList(), InputState()))
+        try {
+            activity.setContent {
+                OpeningContent(OpeningPage.Post, false, "ja", navigation, {}, frame, restoring = restoring)
+            }
+            ui.onNodeWithContentDescription("ブラウザーで投稿を開く").performClick()
+            ui.runOnIdle {
+                assertEquals(activity.appText("android.message.retryAfterConnect"), ShadowToast.getTextOfLatestToast())
+                restoring = false
+            }
+            ui.onNodeWithContentDescription("ブラウザーで投稿を開く").performClick()
+            ui.runOnIdle {
+                assertEquals(activity.appText("android.message.retryAfterReconnect"), ShadowToast.getTextOfLatestToast())
+            }
+            ui.onNodeWithText("旅の記録").assertIsDisplayed()
         } finally {
             controller.pause().stop().destroy()
         }

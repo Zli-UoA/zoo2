@@ -427,9 +427,7 @@ class MainActivity : ConversationHostActivity() {
                 }
 
                 override fun unavailable() {
-                    android.widget.Toast.makeText(this@MainActivity,
-                        appText(if (sessionStore.state.value.phase == StartupPhase.Restoring) "android.message.retryAfterConnect" else "android.message.retryAfterReconnect"),
-                        android.widget.Toast.LENGTH_SHORT).show()
+                    startupUnavailable(sessionStore.state.value.phase == StartupPhase.Restoring)
                 }
             }, initial)
         }
@@ -541,6 +539,7 @@ class MainActivity : ConversationHostActivity() {
                 cancel = { entries.dispatch(ActivityEntryIntent.Cancel(entry.request)) },
                 cached = preview ?: startupFrame?.takeIf { it.post(navigation.visitId, selectedPost?.second) != null },
                 restoredImages = restoredImages,
+                restoring = restoring,
                 selectPage = { page ->
                     if (entries.state.value.request === entry.request && entries.state.value.revision == entry.revision) {
                         entries.dispatch(ActivityEntryIntent.Resolve(entry.request))
