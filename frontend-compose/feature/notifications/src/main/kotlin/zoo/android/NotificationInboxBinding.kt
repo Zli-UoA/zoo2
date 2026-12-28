@@ -13,23 +13,18 @@ import zoo.android.ui.*
 fun notificationBadgeCount(app: Session): Int = key(app) {
     val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectChannelState()
     val visible = app.env.visible && lifecycle.isAtLeast(Lifecycle.State.STARTED)
-    val rows by app.repo.notifications.rows.collectChannelState()
-    val federated = app.activityPubNotifications
-    val items = federated.items
-    val unread = federated.unreadCount
-    val input = remember(FeedRef(rows), FeedRef(items), unread) {
-        FeedInput<Int> { unifiedUnreadCount(rows, items, unread) }
+    val window by app.notificationInbox.display.collectChannelState()
+    val input = remember(window) {
+        window?.let { page -> FeedInput<Int> { unifiedUnreadCount(page.notices, page.federated, page.unread) } }
     }
     // 一覧と同じ Session の通知だけを使い、バッジのための取得・ページ送りはしない。
-    rememberPreparedFeed(Triple(app, app.env.homeVisible, federated.accessRevision), input.takeIf { visible })?.content ?: 0
+    rememberPreparedFeed(Triple(app, app.env.homeVisible, app.activityPubNotifications.accessRevision), input.takeIf { visible })?.content ?: 0
 }
 
 private class InboxPage(val inbox: PreparedInbox, val items: List<InboxItem>) {
     val ids = items.associateBy { it.id }
-    val follows = items.mapNotNull { item ->
-        item.followActivity?.let { activity -> activity to item.followActor }
-    }.toMap()
-    val targets = items.mapNotNull { it.target }.toSet()
+    val follows = items.mapNotNull { item -> item.followActivity?.let { it to item } }.toMap()
+    val targets = items.filter { it.target != null }.groupBy { it.target }
     val contexts = items.mapNotNull { it.reactionContext }.toSet()
 }
 
@@ -39,18 +34,21 @@ class NotificationInboxBinding(private val app: Session) : InboxContent {
 
     @Composable
     override fun screen(
-        notifications: List<Row>, responses: Map<String, FollowResponse>, visible: Boolean,
+        responses: Map<String, FollowResponse>, visible: Boolean,
     ): AndroidScreen.Notifications {
-        val users by app.repo.users.rows.collectChannelState()
+        val window by inbox.display.collectChannelState()
+        val users by app.repo.users.displayRows.collectChannelState()
+        val blocked by app.repo.channelsWithoutAccess.collectChannelState()
+        val channels by app.repo.notifications.displaySources.collectChannelState()
         val locale = app.env.locale
         val context = LocalContext.current.applicationContext
         val dictionary = remember(context, locale) { lazy { readAndroidDictionary(context, locale) } }
-        val source by remember(FeedRef(notifications), FeedRef(users), inbox) {
-            derivedStateOf { inbox.source(notifications, users) }
+        val source by remember(window, FeedRef(users), inbox) {
+            derivedStateOf { window?.let { inbox.source(it, users) } }
         }
         val actions = if (responses is androidx.compose.runtime.snapshots.SnapshotStateMap) responses.toMap() else responses
         val input = remember(source, dictionary, FeedRef(actions)) {
-            val snapshot = source
+            val snapshot = source ?: return@remember null
             FeedInput<InboxPage> {
                 val labels = withContext(Dispatchers.IO) { dictionary.value }
                 val time = androidTimestampFormatter("HH:mm", locale)
@@ -63,7 +61,13 @@ class NotificationInboxBinding(private val app: Session) : InboxContent {
             }
         }
         val prepared = rememberPreparedFeed(app to app.env.homeVisible, input.takeIf { visible })
-        val page = prepared?.content?.takeIf { inbox.displayable(it.inbox) }
+        val page = prepared?.content
+        val revoked = remember(page, blocked, channels.denied, inbox) {
+            derivedStateOf { page?.let { inbox.revoked(it.inbox) }.orEmpty() }
+        }.value
+        val items = remember(page, revoked) {
+            if (revoked.isEmpty()) page?.items.orEmpty() else page?.items.orEmpty().filterNot { it.id in revoked }
+        }
         if (visible) DisposableEffect(inbox) {
             val unsubscribe = inbox.observe()
             onDispose { unsubscribe() }
@@ -72,23 +76,26 @@ class NotificationInboxBinding(private val app: Session) : InboxContent {
             displayed = page.takeIf { visible }
             onDispose { displayed = null }
         }
-        return AndroidScreen.Notifications(page?.items.orEmpty(), nextCursor = inbox.nextCursor,
+        return AndroidScreen.Notifications(items, nextCursor = page?.inbox?.source?.window?.cursor,
             loadFailed = inbox.loadFailed, appendFailed = app.activityPubNotifications.appendError)
     }
 
     override fun accepts(action: AndroidUiAction): Boolean {
-        val page = displayed?.takeIf { inbox.current(it.inbox) } ?: return false
+        val page = displayed ?: return false
+        fun current(id: String) = inbox.current(page.inbox, id)
         return when (action) {
-            is AndroidUiAction.ViewedNotification -> action.id in page.ids
-            is AndroidUiAction.OpenNotification -> action.path in page.targets
-            is AndroidUiAction.RespondFollow -> page.follows[action.activity] == action.actor
+            is AndroidUiAction.ViewedNotification -> action.id in page.ids && current(action.id)
+            is AndroidUiAction.OpenNotification -> page.targets[action.path].orEmpty().any { current(it.id) }
+            is AndroidUiAction.RespondFollow -> page.follows[action.activity]?.let {
+                it.followActor == action.actor && current(it.id)
+            } == true
             else -> false
         }
     }
 
     override fun loadReactions(context: InboxReactionContext) {
         val page = displayed ?: return
-        if (inbox.current(page.inbox) && context in page.contexts) inbox.loadReactions(context)
+        if (context in page.contexts) inbox.loadReactions(context)
     }
 
     fun dispatch(action: AndroidUiAction.ViewedNotification) {

@@ -1,0 +1,65 @@
+package zoo
+
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.launch
+
+/** 一覧・バッジ・ページ境界が共有する入力。通信や画面ごとの購読は増やさない。 */
+class NotificationWindow internal constructor(
+    val notices: List<Row>,
+    val federated: List<Row>,
+    val unread: Int,
+    val cursor: String?,
+    internal val access: Int,
+    internal val deniedChannels: Set<String>,
+)
+
+/** 古い一方と今回の他方を混ぜない。控えが片側にしかない場合も、その控えは単独で表示できる。 */
+internal class NotificationWindows(private val session: Session) {
+    private val local = session.repo.notifications.displaySources
+    private val remote = session.activityPubNotifications.displaySources
+    private val denied = session.repo.channelsWithoutAccess
+    private val selected = MutableStateFlow<NotificationWindow?>(null)
+    val state = selected.asStateFlow()
+
+    private var frame: DisplayFrame<NotificationWindow>? = null
+    private val collection = session.scope.launch(start = CoroutineStart.UNDISPATCHED) {
+        combine(local, remote, denied, ::Triple).collect { (channels, activity, blocked) ->
+            val previous = frame?.takeIf {
+                it.value.access == session.activityPubNotifications.accessRevision && !channels.denied
+            }
+            val next = session.prepareDisplay {
+                fun window(rows: List<Row>, head: ActivityPubNotificationsState.Head): NotificationWindow {
+                    val visible = if (blocked.isEmpty()) rows else rows.filterNot { it.text("channel_id") in blocked }
+                    return NotificationWindow(visible, head.items, head.unread, head.cursor, head.access, blocked)
+                }
+                val currentChannels = if (channels.denied) DisplaySources(current = emptyList()) else channels
+                val together = currentChannels.and(activity, ::window)
+                val saved = when {
+                    together.saved != null -> together.saved
+                    // 片側の今回の応答が控えを使い終えても、表示中の揃った組を部分的な控えに戻さない。
+                    previous != null -> null
+                    activity.saved != null -> window(emptyList(), activity.saved)
+                    currentChannels.saved != null -> window(currentChannels.saved,
+                        ActivityPubNotificationsState.Head(emptyList(), 0, null, session.activityPubNotifications.accessRevision))
+                    else -> null
+                }
+                val retained = previous?.let { old ->
+                    if (old.value.deniedChannels === blocked) old else {
+                        val value = old.value
+                        val head = ActivityPubNotificationsState.Head(value.federated, value.unread, value.cursor, value.access)
+                        DisplayFrame(window(value.notices, head), old.origin)
+                    }
+                }
+                DisplaySources(saved, together.current).select(retained)
+            }
+            if (channels !== local.value || activity !== remote.value || blocked !== denied.value) return@collect
+            frame = next
+            selected.value = next?.value
+        }
+    }
+
+    fun close() = collection.cancel()
+}

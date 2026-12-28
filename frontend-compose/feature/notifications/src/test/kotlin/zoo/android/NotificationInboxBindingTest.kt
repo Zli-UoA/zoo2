@@ -6,7 +6,10 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.respond
+import io.ktor.http.headersOf
 import kotlin.test.*
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runCurrent
@@ -24,6 +27,120 @@ import zoo.android.ui.*
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class NotificationInboxBindingTest {
     @get:Rule val ui = createEmptyComposeRule()
+
+    @Test fun channelRefreshKeepsBothSavedListsAndTheSelectedActionUntilActivityArrives() =
+        refreshBoth(activityFirst = false)
+
+    @Test fun confirmedEmptyActivityWaitsForTheCurrentShapeAndBlocksDeletedTargets() =
+        refreshBoth(activityFirst = true)
+
+    @Test fun temporaryActivityFailureKeepsTheWholeSavedListWhileTheShapeMovesAhead() =
+        refreshBoth(activityFirst = true, retry = true)
+
+    private fun refreshBoth(activityFirst: Boolean, retry: Boolean = false) = runTest {
+        val channels = CompletableDeferred<Unit>()
+        val activity = CompletableDeferred<Unit>()
+        val requests = mutableListOf<String>()
+        val notice = """{"id":"local","user_id":"me","actor_id":"other","channel_id":"room",
+            "message_id":"message","notification_type":"mention","created_at":"2026-12-01T00:00:00Z"}"""
+        val second = notice.replace("local", "new").replace(":\"message\"", ":\"another\"")
+        val http = HttpClient(MockEngine) {
+            engine {
+                dispatcher = StandardTestDispatcher(testScheduler)
+                addHandler { request ->
+                    val path = request.url.encodedPath
+                    if (request.url.parameters["live"] == "true") awaitCancellation()
+                    when (path) {
+                        "/api/shapes/notifications" -> {
+                            requests += path
+                            channels.await()
+                            respond("""[{"key":"local","value":$notice,"headers":{"operation":"insert"}},
+                                {"key":"new","value":$second,"headers":{"operation":"insert"}},
+                                {"headers":{"control":"up-to-date"}}]""", headers = headersOf(
+                                "electric-handle" to listOf("h"), "electric-offset" to listOf("1_0"),
+                                "electric-cursor" to listOf("1"), "electric-schema" to listOf("{}"),
+                                "content-type" to listOf("application/json")))
+                        }
+                        "/api/activitypub/notifications" -> {
+                            requests += path
+                            activity.await()
+                            if (retry && requests.count { it == path } == 1) {
+                                return@addHandler respond("{}", io.ktor.http.HttpStatusCode.ServiceUnavailable)
+                            }
+                            respond("""{"items":[],"unread_count":0}""")
+                        }
+                        else -> awaitCancellation()
+                    }
+                }
+            }
+        }
+        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        val config = zoo.Config("https://feed.test", "/api/shapes", "me", false)
+        val platform = testAndroidPlatform(controller.get(), http, config)
+        val transport = object : Platform by platform {
+            override suspend fun headers() = emptyMap<String, String>()
+            override suspend fun activityPubDisplayGeneration() = 0L
+            override suspend fun readCache(key: String) = when (key) {
+                shapeCacheKey(config, "notifications") -> "[$notice]"
+                ActivityPubDisplay.notifications -> """{"unread_count":1,"items":[{"id":"saved","kind":"like",
+                    "actor_id":"other","post_id":"post","content":"saved","is_read":false}]}"""
+                else -> null
+            }
+            override suspend fun writeCache(key: String, value: String) {}
+            override suspend fun writeActivityPubDisplay(key: String, value: String, generation: Long,
+                unavailable: Set<String>) = true
+        }
+        val app = Session(Repository(config, transport, http, backgroundScope),
+            backgroundScope, platform.env, activityPubDisplayDispatcher = StandardTestDispatcher(testScheduler))
+        val inbox = NotificationInboxBinding(app)
+        val frames = mutableListOf<Set<String>>()
+        val cached = setOf("channel:notification:local", "activitypub:saved")
+        val fresh = setOf("channel:notification:local", "channel:notification:new")
+        var items = emptyList<InboxItem>()
+        try {
+            app.activityPubNotifications.ensureLoaded()
+            runCurrent()
+            assertEquals(listOf("/api/activitypub/notifications", "/api/shapes/notifications"), requests.sorted())
+            controller.get().setContent {
+                val page = inbox.screen(emptyMap(), visible = true)
+                SideEffect {
+                    items = page.items
+                    val ids = items.mapTo(mutableSetOf()) { it.id }
+                    if ((frames.isNotEmpty() || ids == cached) && frames.lastOrNull() != ids) frames += ids
+                }
+            }
+            ui.waitUntil(5000) { runCurrent(); frames.lastOrNull() == cached }
+            val local = AndroidUiAction.OpenNotification(assertNotNull(items.first { it.id.startsWith("channel:") }.target))
+            val post = AndroidUiAction.OpenNotification(assertNotNull(items.first { it.id.startsWith("activitypub:") }.target))
+            ui.runOnIdle {
+                assertTrue(inbox.accepts(local))
+                assertTrue(inbox.accepts(post))
+                (if (activityFirst) activity else channels).complete(Unit)
+                runCurrent()
+                assertTrue(inbox.accepts(local))
+                assertEquals(!activityFirst || retry, inbox.accepts(post))
+            }
+            ui.waitForIdle()
+            assertEquals(listOf(cached), frames)
+            (if (activityFirst) channels else activity).complete(Unit)
+            if (retry) {
+                runCurrent()
+                ui.waitForIdle()
+                assertEquals(listOf(cached), frames)
+                assertTrue(inbox.accepts(post))
+                app.activityPubNotifications.refresh()
+            }
+            ui.waitUntil(5000) { runCurrent(); frames.lastOrNull() == fresh }
+            assertEquals(listOf(cached, fresh), frames)
+            assertTrue(inbox.accepts(local))
+            assertFalse(inbox.accepts(post))
+            assertEquals(if (retry) 3 else 2, requests.size)
+        } finally {
+            controller.pause().stop().destroy()
+            app.close()
+            http.close()
+        }
+    }
 
     @Test fun notificationListAndBadgeShareOneOfflineHeadAndRevokeItsActionsTogether() = runTest {
         val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
@@ -50,20 +167,21 @@ class NotificationInboxBindingTest {
             app.activityPubNotifications.ensureLoaded()
             runCurrent()
             controller.get().setContent {
-                val shown = inbox.screen(app.repo.notifications.rows.collectChannelState().value, emptyMap(), app.env.visible)
+                val shown = inbox.screen(emptyMap(), app.env.visible)
                 val badge = notificationBadgeCount(app)
                 SideEffect {
                     screen = shown
                     count = badge
                 }
             }
-            ui.waitUntil(5000) { count == 1 && screen?.items?.size == 1 }
+            ui.waitUntil(5000) { runCurrent(); count == 1 && screen?.items?.size == 1 }
             val open = AndroidUiAction.OpenNotification(assertNotNull(screen?.items?.single()?.target))
             ui.runOnIdle {
                 assertTrue(inbox.accepts(open))
                 app.activityPubNotifications.discardPost("post")
                 assertFalse(inbox.accepts(open))
             }
+            runCurrent()
             ui.waitForIdle()
             assertEquals(0, count)
             assertTrue(assertNotNull(screen).items.isEmpty())

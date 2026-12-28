@@ -654,7 +654,8 @@ class Session(
     var target by mutableStateOf<String?>(null)
     private val assetClient = HttpClient()
     val assets = mutableMapOf<String, JsonElement>()
-    val activityPubNotifications by lazy { ActivityPubNotificationsState(this, activityPubDisplayDispatcher) }
+    private val federatedNotices = lazy { ActivityPubNotificationsState(this, activityPubDisplayDispatcher) }
+    val activityPubNotifications by federatedNotices
     internal val notificationReads = NotificationReadQueue(this)
     val previews = PreviewLoader(this)
     val attachmentLinks = AttachmentLinks(this)
@@ -865,6 +866,7 @@ class Session(
             if (inboxState.isInitialized()) notificationInbox.reset()
             networkRevision++
             repo.refresh(reconnect = true, activeChannelId = platform.activeChannelId(next))
+            if (federatedNotices.isInitialized()) activityPubNotifications.reconnect()
         }
     }
 
@@ -1324,7 +1326,7 @@ class Session(
         if (translationClient.isInitialized()) translations.close()
         if (homeLiveState.isInitialized()) homeLiveState.value.close()
         notificationReads.close()
-        activityPubNotifications.close()
+        if (federatedNotices.isInitialized()) activityPubNotifications.close()
         toastController.close()
         if (preferenceState.isInitialized()) preferenceState.value.close()
         if (keywordPreferences.isInitialized()) keywordPreferences.value.close()

@@ -28,20 +28,19 @@ internal data class ReactionPreview(val available: Boolean, val badge: Notificat
 
 /** 絵文字の補完や再接続をまたいで、古いグループを既読にしないための表示入力。 */
 class InboxSource internal constructor(
-    internal val notices: List<Row>, internal val federated: List<Row>, internal val hasOlder: Boolean,
-    private val people: List<Row>, internal val revision: Int, internal val previewRevision: Int,
-    internal val accessRevision: Int, internal val deniedRevision: Int,
+    val window: NotificationWindow, private val people: List<Row>, internal val revision: Int,
+    internal val previewRevision: Int, internal val deniedRevision: Int,
     private val unavailable: Set<String>, private val previews: Map<NotificationReactionContext, ReactionPreview>,
 ) {
     fun prepare(translate: (String, Map<String, String>) -> String, time: (String) -> String): PreparedInbox {
-        val groups = unifiedNotificationFeed(notices, federated, hasOlder).entries.associateBy { it.key }
+        val groups = unifiedNotificationFeed(window.notices, window.federated, window.cursor != null).entries.associateBy { it.key }
         return PreparedInbox(this, groups,
             notificationDisplays(groups, people, translate, time, revision, unavailable, previews::get))
     }
 }
 
 class PreparedInbox internal constructor(
-    internal val source: InboxSource, internal val groups: Map<String, UnifiedNotificationEntry>,
+    val source: InboxSource, internal val groups: Map<String, UnifiedNotificationEntry>,
     val items: List<NotificationDisplay>,
 )
 
@@ -73,6 +72,10 @@ data class NotificationDisplay(
 private fun UnifiedNotificationEntry.representative(): Row = item ?: channel!!.first()
 
 class NotificationInbox internal constructor(private val session: Session) {
+    private val windows = NotificationWindows(session)
+    val display get() = windows.state
+    private val targetFields = listOf("user_id", "actor_id", "channel_id", "message_id", "post_id", "target_post_id",
+        "activity_id", "notification_type", "kind", "pending")
     private val previews = mutableStateMapOf<NotificationReactionContext, ReactionPreview>()
     // A reconnect invalidates the response, but a denied link stays hidden during revalidation.
     private val unavailableIds = mutableStateSetOf<String>()
@@ -92,7 +95,7 @@ class NotificationInbox internal constructor(private val session: Session) {
 
     // Keep read receipts out of the key. A removed notification must also lose its cached permission.
     private val changes = session.scope.launch {
-        session.repo.notifications.rows.collect { rows ->
+        session.repo.notifications.displayRows.collect { rows ->
             if (previews.isEmpty() && pending.isEmpty() && unavailableIds.isEmpty()) return@collect
             val current = rows.mapNotNullTo(mutableSetOf()) { it.missingReactionContext(session.networkRevision) }
             previews.keys.retainAll(current)
@@ -114,6 +117,7 @@ class NotificationInbox internal constructor(private val session: Session) {
     }
 
     internal fun close() {
+        windows.close()
         changes.cancel()
         unavailableIds.clear()
         reset()
@@ -122,31 +126,54 @@ class NotificationInbox internal constructor(private val session: Session) {
     val loadFailed: Boolean get() = session.activityPubNotifications.error
     val nextCursor: String? get() = session.activityPubNotifications.nextCursor
 
-    fun source(notifications: List<Row>, people: List<Row>) = InboxSource(notifications,
-        session.activityPubNotifications.items, nextCursor != null, people, session.networkRevision,
-        previewRevision, session.activityPubNotifications.accessRevision, deniedRevision,
-        unavailableIds.toSet(), previews.toMap())
+    fun source(page: NotificationWindow, people: List<Row>) = InboxSource(page,
+        people, session.networkRevision, previewRevision, deniedRevision, unavailableIds.toSet(), previews.toMap())
 
-    fun displayable(inbox: PreparedInbox): Boolean = with(inbox.source) {
-        notices === session.repo.notifications.rows.value && revision == session.networkRevision &&
-            accessRevision == session.activityPubNotifications.accessRevision &&
-            deniedRevision == this@NotificationInbox.deniedRevision
+    /** 削除・失効だけを即時に除く。新着・既読・画像の更新時は次の表示ができるまで読み続けられる。 */
+    fun revoked(inbox: PreparedInbox): Set<String> {
+        val shown = inbox.source
+        val blocked = session.repo.channelsWithoutAccess.value
+        val denied = session.repo.notifications.displaySources.value.denied
+        if (shown.window.access == session.activityPubNotifications.accessRevision &&
+            shown.deniedRevision == deniedRevision && blocked === shown.window.deniedChannels && !denied) return emptySet()
+        return inbox.groups.filterValues { group ->
+            if (group.item != null) !current(group.item, session.activityPubNotifications.items)
+            else denied || group.channel.orEmpty().any { row ->
+                row.text("channel_id") in blocked || row.text("id") in unavailableIds
+            }
+        }.keys
     }
 
-    fun current(inbox: PreparedInbox): Boolean = with(inbox.source) {
-        displayable(inbox) && federated === session.activityPubNotifications.items &&
-            hasOlder == (nextCursor != null) &&
-            previewRevision == this@NotificationInbox.previewRevision
+    private fun current(row: Row, rows: List<Row>): Boolean {
+        val id = row.text("id")
+        if (id in unavailableIds || row.text("channel_id") in session.repo.channelsWithoutAccess.value) return false
+        val now = rows.firstOrNull { it.text("id") == id } ?: return false
+        if (row === now) return true
+        val display = now.nested("display_data")
+        if ("message" in display && display.nested("message").isEmpty()) return false
+        return targetFields.all { row[it] == now[it] }
+    }
+
+    /** 同じ通知の操作先と参加資格を照合する。別の行の既読・プレビュー更新には依存しない。 */
+    fun current(inbox: PreparedInbox, id: String): Boolean {
+        val group = inbox.groups[id] ?: return false
+        val remote = session.activityPubNotifications.items
+        group.item?.let { return current(it, remote) }
+        val table = session.repo.notifications
+        if (table.displaySources.value.denied) return false
+        val rows = table.connectionRows.value ?: table.displayRows.value
+        return group.channel.orEmpty().all { current(it, rows) } &&
+            group.mirrors.all { current(it.item, remote) }
     }
 
     fun viewed(inbox: PreparedInbox, id: String) {
-        if (session.env.visible && session.env.focused && session.env.online && current(inbox)) {
+        if (session.env.visible && session.env.focused && session.env.online && current(inbox, id)) {
             inbox.groups[id]?.let(session.notificationReads::viewed)
         }
     }
 
     fun snapshot(
-        notifications: List<Row> = session.repo.notifications.rows.value,
+        notifications: List<Row> = session.repo.notifications.displayRows.value,
         people: List<Row> = session.repo.users.rows.value,
     ): List<NotificationDisplay> = notificationDisplays(
         groups(notifications), people, { key, args ->
@@ -180,12 +207,12 @@ class NotificationInbox internal constructor(private val session: Session) {
     }
 
     private fun isCurrent(context: NotificationReactionContext): Boolean =
-        session.repo.notifications.rows.value.firstOrNull { it.text("id") == context.id }
+        session.repo.notifications.displayRows.value.firstOrNull { it.text("id") == context.id }
             ?.missingReactionContext(session.networkRevision) == context
 
     private suspend fun fetchPreview(context: NotificationReactionContext): ReactionPreview? {
         val data = try {
-            session.api.request("/api/notifications/${context.id.encodeURLPathPart()}/context") as? JsonObject
+            session.readDisplay("/api/notifications/${context.id.encodeURLPathPart()}/context") as? JsonObject
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: ApiException) {
@@ -219,7 +246,7 @@ class NotificationInbox internal constructor(private val session: Session) {
 
     fun viewed(id: String) {
         if (!session.env.visible || !session.env.focused || !session.env.online) return
-        groups(session.repo.notifications.rows.value)[id]?.let(session.notificationReads::viewed)
+        groups(session.repo.notifications.displayRows.value)[id]?.let(session.notificationReads::viewed)
     }
 
     private data class Grouping(

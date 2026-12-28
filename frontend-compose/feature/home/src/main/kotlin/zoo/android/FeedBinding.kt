@@ -312,8 +312,7 @@ fun rememberFeedBinding(
             }
             FeedPage.NewPost -> newPost(state, editor as FeedEditor.Compose)
             FeedPage.Edit -> (editor as FeedEditor.Edit).let { AndroidScreen.EditEntry(it.input, it.original, it.parent) }
-            FeedPage.Notifications -> state.inbox.screen(session.repo.notifications.rows.collectChannelState().value,
-                state.feed.followResponses.toMap(), visible)
+            FeedPage.Notifications -> state.inbox.screen(state.feed.followResponses.toMap(), visible)
             FeedPage.Bubble -> AndroidScreen.Bubble(rows?.entries.orEmpty(),
                 (editor as FeedEditor.Live).input, participants?.names.orEmpty())
         }
