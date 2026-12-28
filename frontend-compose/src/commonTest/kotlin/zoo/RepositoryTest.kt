@@ -2540,6 +2540,20 @@ class RepositoryTest {
     }
 
     @Test
+    fun notificationKeepsAlternativeAccessUntilTheLastMatchingTagExpires() {
+        val rows = NotificationRows()
+        fun receive(messages: String) {
+            rows.apply(Json.parseToJsonElement("[$messages]").jsonArray)
+        }
+        // 投稿を見られる経路が二つある。最初の退出だけでは通知は残る。
+        receive("""{"key":"notice","value":{"id":"one"},"headers":{"operation":"insert","tags":["public/","/member"],"active_conditions":[true,true]}}""")
+        receive("""{"headers":{"event":"move-out","patterns":[{"pos":1,"value":"member"}]}}""")
+        assertEquals("one", rows.currentValue["notice"]?.text("id"))
+        receive("""{"key":"notice","value":{"is_read":true},"headers":{"operation":"update","removed_tags":["public/"]}}""")
+        assertTrue(rows.currentValue.isEmpty())
+    }
+
+    @Test
     fun notificationMoveOutRemovesOnlyTheAffectedChannelFromTheInboxAndCache() = runTest {
         val platform = FakePlatform()
         fun notice(id: String, scope: String, quiet: Boolean) =
