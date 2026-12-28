@@ -6,7 +6,12 @@ import androidx.compose.runtime.referentialEqualityPolicy
 import androidx.compose.runtime.setValue
 import kotlinx.serialization.json.*
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -24,8 +29,49 @@ data class HomeTimelineSnapshot(
     val newNotes: HomeTimelineWindow? = null,
     val profile: Row? = null,
 )
-class HomeTimelineCache {
-    private val entries = linkedMapOf<String, HomeTimelineSnapshot>()
+class HomeTimelineCache(
+    private val scope: CoroutineScope? = null,
+    private val dispatcher: CoroutineDispatcher? = null,
+) {
+    /** 表示用の行と同じ入力から、容量と削除対象を表示スレッドの外で調べる。 */
+    class Prepared internal constructor(
+        internal val snapshot: HomeTimelineSnapshot, internal val postIds: Set<String>?,
+    ) {
+        internal fun matches(other: HomeTimelineSnapshot) = snapshot.posts === other.posts &&
+            snapshot.newNotes?.posts === other.newNotes?.posts && snapshot.profile === other.profile
+    }
+
+    fun prepare(value: HomeTimelineSnapshot): Prepared {
+        fun skipped() = Prepared(value, null)
+        if (value.posts.size > 1_000) return skipped()
+        val visible = if (value.newNotes == null) emptySet() else value.posts.toSet()
+        val rows = value.posts.asSequence() +
+            value.newNotes?.posts.orEmpty().asSequence().filterNot { it in visible } +
+            listOfNotNull(value.profile).asSequence()
+        val postIds = mutableSetOf<String>()
+        fun include(row: Row) {
+            val post = row.nested("post").ifEmpty { row }
+            post.text("id").takeIf { it.isNotEmpty() }?.let(postIds::add)
+            post.nested("parent").takeIf { it.isNotEmpty() }?.let(::include)
+            post.nested("quote").nested("post").takeIf { it.isNotEmpty() }?.let(::include)
+        }
+        var bytes = 0L
+        for ((index, row) in rows.withIndex()) {
+            if (index >= 1_000) return skipped()
+            bytes += row.toString().length.toLong() * 2
+            if (bytes > 4 * 1024 * 1024) return skipped()
+            if (row !== value.profile) include(row)
+        }
+        return Prepared(value, postIds)
+    }
+
+    private class Entry(val snapshot: HomeTimelineSnapshot) {
+        var ready: Prepared? = null
+        var job: Job? = null
+        val removed = mutableSetOf<String>()
+    }
+
+    private val entries = linkedMapOf<String, Entry>()
 
     /** 三つの一覧の取得順だけを残す。本文の保持は引き続きナビゲーションの件数と容量に従う。 */
     class Request internal constructor(val timeline: String, internal val order: Long)
@@ -34,7 +80,8 @@ class HomeTimelineCache {
     private val observers = mutableSetOf<(Request, List<Row>) -> Unit>()
 
     fun begin(timeline: String) = Request(timeline, ++sequence)
-    fun current(request: Request) = request.order >= (confirmed[request.timeline] ?: 0L)
+    fun version(timeline: String) = confirmed[timeline] ?: 0L
+    fun current(request: Request) = request.order >= version(request.timeline)
     fun acceptsStartup(timeline: String) = timeline !in confirmed
 
     fun observeHead(observer: (Request, List<Row>) -> Unit): () -> Unit {
@@ -42,11 +89,12 @@ class HomeTimelineCache {
         return { observers -= observer }
     }
 
-    fun confirm(request: Request, head: List<Row>) {
+    fun confirm(request: Request, head: Prepared) {
         if (!current(request) || request.timeline !in persistedHomeTimelines) return
         confirmed[request.timeline] = request.order
-        removeEntry(homeWindowKey(request.timeline))
-        observers.toList().forEach { it(request, head) }
+        val key = homeWindowKey(request.timeline)
+        if (head.snapshot.posts.isEmpty()) removeEntry(key) else save(key, head.snapshot, head)
+        observers.toList().forEach { it(request, head.snapshot.posts) }
     }
 
     internal fun deny(timeline: String) {
@@ -59,11 +107,11 @@ class HomeTimelineCache {
         private set
 
     private fun publishDetails() {
-        val current = entries.filterKeys { it.startsWith("detail:post:") }
+        val current = entries.filter { (key, entry) -> key.startsWith("detail:post:") && entry.ready != null }
         if (current.size == details.size && current.all { (key, value) ->
-                value.posts === details[key.removePrefix("detail:post:")]
+                value.snapshot.posts === details[key.removePrefix("detail:post:")]
             }) return
-        details = current.mapKeys { (key, _) -> key.removePrefix("detail:post:") }.mapValues { it.value.posts }
+        details = current.mapKeys { (key, _) -> key.removePrefix("detail:post:") }.mapValues { it.value.snapshot.posts }
     }
 
     var limit: Int = 8
@@ -73,47 +121,87 @@ class HomeTimelineCache {
         }
 
     private fun trim() {
-        while (entries.size > limit) entries.remove(entries.keys.first())
+        while (entries.size > limit) entries.remove(entries.keys.first())?.job?.cancel()
         publishDetails()
     }
 
-    fun get(key: String): HomeTimelineSnapshot? = entries.remove(key)?.also { entries[key] = it }
-    fun save(key: String, value: HomeTimelineSnapshot) {
+    fun get(key: String): HomeTimelineSnapshot? {
+        val entry = entries[key]?.takeIf { it.ready != null } ?: return null
         entries.remove(key)
-        if (limit == 0 || value.posts.size > 1000) {
+        entries[key] = entry
+        return entry.snapshot
+    }
+
+    fun save(key: String, value: HomeTimelineSnapshot, prepared: Prepared? = null) {
+        val previous = entries.remove(key)
+        previous?.job?.cancel()
+        if (limit == 0 || value.posts.size > 1_000) {
             publishDetails()
             return
         }
-        val visible = value.posts.toSet()
-        val rows = value.posts + value.newNotes?.posts.orEmpty().filterNot { it in visible } + listOfNotNull(value.profile)
-        if (rows.size <= 1000 && rows.sumOf { it.toString().length.toLong() * 2 } <= 4 * 1024 * 1024) {
-            entries[key] = value
+        val entry = Entry(value)
+        entries[key] = entry
+        val known = prepared?.takeIf { it.matches(value) } ?: previous?.ready?.takeIf { it.matches(value) }
+        fun publish(index: Prepared) {
+            val ids = index.postIds
+            if (ids == null || entry.removed.any { it in ids }) entries.remove(key)
+            else entry.ready = index
+            entry.job = null
+            entry.removed.clear()
+            trim()
         }
-        trim()
+        if (known != null) publish(known)
+        else if (scope == null || dispatcher == null) publish(prepare(value))
+        else {
+            // 編集などで行が差し替わった。計算中の窓も件数に含め、破棄・削除以降は戻さない。
+            val job = scope.launch(start = CoroutineStart.LAZY) {
+                val result = withContext(dispatcher) { prepare(value) }
+                if (entries[key] === entry) publish(result)
+            }
+            entry.job = job
+            trim()
+            job.start()
+        }
     }
+
     fun preparePost(post: Row) {
         val id = post.text("id")
         if (id.isEmpty()) return
         val detail = JsonObject(post + obj("entry_id" to id, "tree_depth" to 0, "reposted_by" to null))
         save("post:$id", HomeTimelineSnapshot(listOf(detail), false, 0, 0, 0))
     }
-    fun takePost(postId: String): Row? = entries.remove("post:$postId")?.posts?.singleOrNull()
+    fun takePost(postId: String): Row? {
+        val entry = entries.remove("post:$postId") ?: return null
+        entry.job?.cancel()
+        return entry.ready?.snapshot?.posts?.singleOrNull()
+    }
+
     fun remove(postId: String) {
-        entries.entries.removeAll { (key, snapshot) ->
-            key.startsWith("detail:quote:${postId.length}:$postId") ||
-                (snapshot.posts + snapshot.newNotes?.posts.orEmpty()).any { it.withoutUnavailableHomePost(postId) !== it }
+        discard { key, entry ->
+            if (entry.ready == null) entry.removed += postId
+            key.startsWith("detail:quote:${postId.length}:$postId") || entry.ready?.postIds?.contains(postId) == true
+        }
+    }
+
+    fun removeActor(id: String) {
+        discard { _, entry -> entry.snapshot.profile?.text("id") == id }
+    }
+
+    private fun discard(matches: (String, Entry) -> Boolean) {
+        entries.entries.removeAll { (key, entry) ->
+            matches(key, entry).also { remove -> if (remove) entry.job?.cancel() }
         }
         publishDetails()
     }
-    fun removeActor(id: String) {
-        entries.entries.removeAll { (_, snapshot) -> snapshot.profile?.text("id") == id }
-    }
 
     fun removeEntry(key: String) {
-        if (entries.remove(key) != null) publishDetails()
+        val entry = entries.remove(key) ?: return
+        entry.job?.cancel()
+        publishDetails()
     }
 
     fun clear() {
+        entries.values.forEach { it.job?.cancel() }
         entries.clear()
         publishDetails()
     }

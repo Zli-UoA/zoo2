@@ -79,6 +79,59 @@ class HomeRefreshStateTest {
         } finally { first.close(); second.close(); local.close(); app.close(); http.close() }
     }
 
+    @Test fun anEditedHeadReachesOpenAndReopenedWindowsBeforeTheDiskWrite() = runTest {
+        val old = obj("id" to "post", "content" to "old")
+        val edited = obj("id" to "post", "content" to "edited")
+        var row = old
+        var calls = 0
+        val http = HttpClient(MockEngine) {
+            engine {
+                dispatcher = StandardTestDispatcher(testScheduler)
+                addHandler {
+                    calls++
+                    respond(JsonArray(listOf(row)).toString())
+                }
+            }
+        }
+        val writing = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val platform = object : Platform by TestPlatform() {
+            override val dataDispatcher = StandardTestDispatcher(testScheduler)
+            override suspend fun writeActivityPubDisplay(
+                key: String, value: String, generation: Long, unavailable: Set<String>,
+            ): Boolean {
+                writing.complete(Unit)
+                release.await()
+                return true
+            }
+        }
+        val app = Session(Repository(Config("https://zoo.test", "/shapes", "alice", false),
+            platform, http, backgroundScope, synchronize = false), backgroundScope, Environment())
+        val first = HomeTimeline(app, backgroundScope, deferNewNotes = true)
+        val second = HomeTimeline(app, backgroundScope, deferNewNotes = true)
+        try {
+            first.refresh()
+            first.awaitUpdate()
+            writing.await()
+            assertEquals(listOf(old), second.posts)
+            row = edited
+            first.refresh(retain = true)
+            first.awaitUpdate()
+            runCurrent()
+            assertEquals(listOf(edited), second.posts)
+            val third = HomeTimeline(app, backgroundScope, startupHome = SavedHome("home", listOf(old)))
+            try {
+                assertEquals(listOf(edited), third.posts)
+                second.close(1, 8)
+                val last = HomeTimeline(app, backgroundScope)
+                try {
+                    assertEquals(listOf(edited), last.posts)
+                    assertEquals(2, calls)
+                } finally { last.close() }
+            } finally { third.close() }
+        } finally { release.complete(Unit); first.close(); second.close(); app.close(); http.close() }
+    }
+
     @Test fun returningToAMemorySnapshotAppliesTheNewHeadWithoutAnExtraAction() = runTest {
         val old = obj("id" to "old")
         val latest = obj("id" to "latest")

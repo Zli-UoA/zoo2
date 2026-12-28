@@ -98,7 +98,7 @@ class Session(
     val bubbleEntries by lazy { bubbleEntries(this) }
     val profileFollows = ProfileFollows(this)
     val activityPubAccess = ActivityPubAccess(this)
-    val homeTimelines = HomeTimelineCache()
+    val homeTimelines = HomeTimelineCache(scope, repo.platform.dataDispatcher)
     val homeTimelineDiskCache = HomeTimelineDiskCache(repo.platform)
     private data class DisplayKey(
         val path: String, val connection: Int, val revision: Long, val etag: String?, val selection: Row?,

@@ -128,6 +128,7 @@ class HomeTimeline(
 
     private fun applyNewNotes() {
         val window = nextWindow ?: return
+        preparedWindow = null
         posts = window.posts
         hasMore = window.hasMore
         olderError = false
@@ -220,16 +221,30 @@ class HomeTimeline(
         private set
     private val cacheKey get() = homeWindowKey(timeline, postId, actorId)
     private var pendingRead: HomeTimelineCache.Request? = null
+    private var sharedUpdate: Job? = null
+    private var displayedVersion = app.homeTimelines.version(timeline)
+    private var preparedWindow: HomeTimelineCache.Prepared? = null
     private val stopHead = if (isTimeline) app.homeTimelines.observeHead(::receiveHead) else null
     private val stopAccess = if (!isTimeline) null else app.activityPubAccess.observe { change ->
         if (change is ActivityPubAccess.Removal.Timeline && timeline == change.name) denyWindow()
     }
 
-    /** 他の窓が確認した空、または復元中の同じ一覧に届いた本文を、再取得せずに使う。 */
+    /** 他の窓が確認した先頭を共有する。閲覧中の窓ではその窓の読書位置と新着表示の規則に従う。 */
     private fun receiveHead(source: HomeTimelineCache.Request, head: List<Row>) {
         if (source.timeline != timeline || source === pendingRead) return
-        if (head.isNotEmpty() && !showingSavedHead && posts.isNotEmpty()) return
+        sharedUpdate?.cancel()
         olderJob?.cancel()
+        if (head.isNotEmpty() && readingEnabled && !showingSavedHead && posts.isNotEmpty()) {
+            val version = generation
+            val network = app.networkRevision
+            sharedUpdate = scope.launch {
+                acceptHead(head, retain = true, fetchHead = true, version, diskGeneration = -1L, shared = true,
+                    current = { source.timeline == timeline && app.networkRevision == network && app.homeTimelines.current(source) })
+            }
+            return
+        }
+        displayedVersion = app.homeTimelines.version(timeline)
+        preparedWindow = null
         nextWindow = null
         attemptedDiskRestore = true
         restoreRequested = false
@@ -256,6 +271,8 @@ class HomeTimeline(
     }
     internal fun restore(): HomeTimelineSnapshot? {
         if (initialPost != null) return null
+        displayedVersion = app.homeTimelines.version(timeline)
+        preparedWindow = null
         return app.homeTimelines.get(cacheKey)?.also {
             cachedAccount = it.profile
             if (isTimeline) showingSavedHead = true
@@ -268,7 +285,9 @@ class HomeTimeline(
 
     fun needsRefresh(): Boolean = posts.isEmpty() || kotlin.time.Clock.System.now().toEpochMilliseconds() - checkedAt >= 30_000
     private fun save(index: Int = 0, offset: Int = 0) {
-        app.homeTimelines.save(cacheKey, HomeTimelineSnapshot(posts, hasMore, index, offset, checkedAt, nextWindow, cachedAccount))
+        if (isTimeline && displayedVersion != app.homeTimelines.version(timeline)) return
+        val snapshot = HomeTimelineSnapshot(posts, hasMore, index, offset, checkedAt, nextWindow, cachedAccount)
+        app.homeTimelines.save(cacheKey, snapshot, preparedWindow)
     }
 
     var showingSavedHead by mutableStateOf(initialHome != null)
@@ -276,14 +295,22 @@ class HomeTimeline(
     private var restoreRequested = false
     private var attemptedDiskRestore = initialHome != null
     private var selectionChanged = false
+
+    init {
+        if (isTimeline && initialHome == null && restore() != null) attemptedDiskRestore = true
+    }
+
     suspend fun restoreSelection(refresh: Boolean = false) {
         val saved = readHomePreference(app, settingsKey)
         currentCoroutineContext().ensureActive()
         if (!selectionChanged && saved.isNotBlank() && savedHomeTimeline(saved) != timeline) {
             timeline = savedHomeTimeline(saved)
             posts = emptyList()
+            nextWindow = null
+            checkedAt = 0L
+            hasMore = false
             showingSavedHead = false
-            attemptedDiskRestore = false
+            attemptedDiskRestore = restore() != null
         }
         if (!attemptedDiskRestore) {
             restoreRequested = true
@@ -313,8 +340,9 @@ class HomeTimeline(
                 val diskGeneration = app.activityPubAccess.generation(online)
                 val page = app.readProfilePage(actor, path(50, ""), diskGeneration, cachedAccount == null && !restoredProfileDisk)
                 page.collect(::active, refresh = online, onDenied = denied) { value, origin ->
+                    val profile = value.savedAccount()
                     fun accept() {
-                        cachedAccount = value.savedAccount()
+                        cachedAccount = profile
                         restoredProfileDisk = true
                         publish(value.account, origin)
                         loading = false
@@ -326,7 +354,7 @@ class HomeTimeline(
                             accept()
                         }
                     } else {
-                        acceptHead(value.posts, true, true, version, diskGeneration, ::accept, ::active)
+                        acceptHead(value.posts, true, true, version, diskGeneration, ::accept, ::active, account = profile)
                     }
                 }
             } catch (cancelled: CancellationException) {
@@ -499,10 +527,11 @@ class HomeTimeline(
     private suspend fun acceptHead(
         head: List<Row>, retain: Boolean, fetchHead: Boolean, version: Int, diskGeneration: Long,
         publishAccount: () -> Unit = {}, current: () -> Boolean = { true }, read: HomeTimelineCache.Request? = null,
+        shared: Boolean = false, account: Row? = cachedAccount,
     ) {
         val headIds = head.map(::key).toSet()
         val complete = fetchHead && postId == null && head.size < 50
-        val check = if (retain && postId == null && !complete) visibleIds.filterNot { it in headIds } else emptyList()
+        val check = if (!shared && retain && postId == null && !complete) visibleIds.filterNot { it in headIds } else emptyList()
         var checked = emptyList<Row>()
         var checkedSuccessfully = true
         if (check.isNotEmpty()) {
@@ -528,8 +557,14 @@ class HomeTimeline(
             val more = hasMore
             val saved = showingSavedHead
             val top = atTop
-            val update = app.prepareDisplay {
-                prepareHead(previous, pending, more, saved, top, head, headIds, fetchHead, complete, retain, check, checked)
+            val (update, prepared, latest) = app.prepareDisplay {
+                val result = prepareHead(previous, pending, more, saved, top, head, headIds, fetchHead, complete, retain, check, checked)
+                val snapshot = HomeTimelineSnapshot(result.rows, result.hasMore, 0, 0, 0, result.pending, account)
+                val window = app.homeTimelines.prepare(snapshot)
+                val confirmed = if (read == null || !fetchHead || !result.applied) null
+                    else if (result.pending == null && result.rows == head) window
+                    else app.homeTimelines.prepare(HomeTimelineSnapshot(head, !complete, 0, 0, 0))
+                Triple(result, window, confirmed)
             }
             currentCoroutineContext().ensureActive()
             if (version != generation || !current()) return
@@ -540,9 +575,11 @@ class HomeTimeline(
             Snapshot.withMutableSnapshot {
                 publishAccount()
                 posts = update.rows
+                preparedWindow = prepared
                 if (fetchHead && update.applied) {
                     currentEntryKeys = headIds
-                    if (read != null) app.homeTimelines.confirm(read, head)
+                    if (read != null) app.homeTimelines.confirm(read, requireNotNull(latest))
+                    displayedVersion = app.homeTimelines.version(timeline)
                 }
                 hasMore = update.hasMore
                 nextWindow = update.pending
@@ -559,6 +596,7 @@ class HomeTimeline(
                 validatedIds = validatedIds + check
                 viewportError = false
             }
+            if (shared) return
             if (posts.isEmpty() && nextWindow == null) app.homeTimelines.removeEntry(cacheKey)
             if (actorId != null && (fetchHead || check.isNotEmpty())) {
                 saveProfileDisplay(diskGeneration, update.unavailable)
@@ -649,6 +687,7 @@ class HomeTimeline(
     }
 
     fun reloadAfterAudienceChange() {
+        preparedWindow = null
         accessRevision++
         attemptedDiskRestore = true
         restoreRequested = false
@@ -661,11 +700,13 @@ class HomeTimeline(
     }
 
     fun updatePostDisplay(update: (Row) -> Row) {
+        preparedWindow = null
         posts = posts.map(update)
         nextWindow = nextWindow?.let { it.copy(posts = it.posts.map(update)) }
     }
 
     fun remove(postId: String) {
+        preparedWindow = null
         accessRevision++
         generation++
         selectionJob?.cancel()
@@ -769,6 +810,7 @@ class HomeTimeline(
     }
 
     fun discardWindow() {
+        preparedWindow = null
         accessRevision++
         attemptedDiskRestore = true
         restoreRequested = false
@@ -811,6 +853,7 @@ class HomeTimeline(
 
     fun close(index: Int = 0, offset: Int = 0) {
         stopHead?.invoke()
+        sharedUpdate?.cancel()
         stopAccess?.invoke()
         repostIdentityUpdates?.cancel()
         setActive(false)
