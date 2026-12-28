@@ -250,6 +250,8 @@ describe("ChannelNotesScreen", () => {
     await screen.findByText("Loading…");
     finishRetry({ pages: [page], cursor: "next" });
     const button = await screen.findByRole("button", { name: "Load more" });
+    // Let the dialog finish its initial focus frame before simulating keyboard navigation.
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
     button.focus();
     fireEvent.click(button);
     expect(document.activeElement).toBe(button);
