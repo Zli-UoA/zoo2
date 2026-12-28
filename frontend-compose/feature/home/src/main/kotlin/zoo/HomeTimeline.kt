@@ -241,6 +241,14 @@ class HomeTimeline(
         if (source.timeline != timeline || source === pendingRead) return
         sharedUpdate?.cancel()
         olderJob?.cancel()
+        if (!readingEnabled && posts.size > 50 && head.size == 50) {
+            val headIds = head.mapTo(mutableSetOf(), ::key)
+            if (posts.none { key(it) in headIds }) {
+                // 重なりのない先頭は、ホームに戻ってから読み進めた範囲と照合する。
+                checkedAt = 0L
+                return
+            }
+        }
         if (head.isNotEmpty() && !showingSavedHead && posts.isNotEmpty()) {
             val version = generation
             val network = app.networkRevision

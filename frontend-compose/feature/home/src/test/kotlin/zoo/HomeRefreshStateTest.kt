@@ -803,6 +803,7 @@ class HomeRefreshStateTest {
     fun retainedRefreshChecksOnlyTheHeadAndVisibleHistoryAndNavigationRestoresTheWindow() = runTest {
         val calls = mutableListOf<String>()
         var checked = false
+        var head = 500
         fun page(from: Int) = JsonArray((from downTo from - 49).map { obj("id" to "$it", "sort_key" to "$it") }).toString()
         val http = HttpClient(MockEngine) {
             engine {
@@ -812,7 +813,7 @@ class HomeRefreshStateTest {
                     if (request.url.encodedPath == "/api/home/entries") {
                         checked = true
                         respond("[{\"id\":\"400\",\"sort_key\":\"400\",\"content\":\"edited\"}]")
-                    } else respond(page(request.url.parameters["before"]?.toInt()?.minus(1) ?: 500))
+                    } else respond(page(request.url.parameters["before"]?.toInt()?.minus(1) ?: head))
                 }
             }
         }
@@ -850,7 +851,18 @@ class HomeRefreshStateTest {
             assertEquals(199, restored.posts.size)
             assertFalse(restored.needsRefresh())
             assertTrue(restored.hasMore)
-            restored.close()
+
+            // 先頭と過去ページの境界がつながらない場合も、非表示の窓から履歴を消さない。
+            restored.setActive(false)
+            head = 700
+            val other = HomeTimeline(app, backgroundScope)
+            try {
+                other.refresh()
+                other.awaitUpdate()
+                runCurrent()
+                assertEquals(199, restored.posts.size)
+                assertTrue(restored.needsRefresh())
+            } finally { other.close(); restored.close() }
         } finally { feed.close(); app.close(); http.close() }
     }
 
