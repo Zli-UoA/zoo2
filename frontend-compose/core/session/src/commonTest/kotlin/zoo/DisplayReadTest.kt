@@ -26,6 +26,18 @@ class DisplayReadTest {
         assertEquals(null, left.and(DisplaySources<List<Int>>(denied = true), ::Pair).select(updated))
     }
 
+    @Test fun aLateStreamCannotReplaceOrRevokeTheCurrentPage() {
+        var active = true
+        val roster = DisplaySources(current = "new") { active }
+        val shown = roster.and(DisplaySources(current = 1), ::Pair).select(null)
+        val old = roster.and(DisplaySources(current = 2), ::Pair)
+        val lost = roster.and(DisplaySources<Int>(denied = true), ::Pair)
+        active = false
+        assertEquals(shown, old.select(shown))
+        assertEquals(shown, lost.select(shown))
+        assertEquals(null, old.select(null))
+    }
+
     @Test fun independentSourcesStartTogetherAndReplaceTheSavedPageOnlyAsAWhole() = runTest {
         for (postsFirst in listOf(true, false)) {
             val name = CompletableDeferred<String>()

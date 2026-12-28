@@ -27,6 +27,7 @@ class DisplaySources<T : Any>(
 
     /** 取得済みの画面を一部だけ差し替えない。取り直しや一時障害でも前の確定結果を保つ。 */
     fun select(previous: DisplayFrame<T>?): DisplayFrame<T>? = when {
+        !valid() -> previous
         denied -> null
         current != null -> DisplayFrame(current, DisplayOrigin.Current)
         previous?.origin == DisplayOrigin.Current -> previous
