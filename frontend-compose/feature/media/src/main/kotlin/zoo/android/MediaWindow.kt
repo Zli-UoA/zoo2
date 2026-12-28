@@ -4,6 +4,8 @@ import androidx.compose.runtime.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.job
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -97,18 +99,35 @@ class MediaWindow(
         }
     }
 
-    private val savingAttachments = mutableSetOf<String>()
+    private class AttachmentSave(val current: () -> Boolean, val job: Job)
 
-    internal fun launchAttachment(
-        access: DocumentAccess, preview: Boolean, start: CoroutineStart = CoroutineStart.DEFAULT,
+    private val savingAttachments = mutableMapOf<String, AttachmentSave>()
+
+    internal fun attachmentJob(
+        access: DocumentAccess, preview: Boolean, current: () -> Boolean,
         operation: suspend CoroutineScope.() -> Unit,
-    ) = app.scope.launch(start = start) {
-        if (!preview && !savingAttachments.add(access.id)) return@launch
-        try {
-            operation()
-        } finally {
-            if (!preview) savingAttachments.remove(access.id)
+    ): Job? {
+        if (preview) return app.scope.launch(start = CoroutineStart.LAZY, block = operation)
+        if (!current()) return null
+        savingAttachments[access.id]?.let { active ->
+            if (active.current() && !active.job.isCompleted) return null
+            active.job.cancel()
         }
+        val job = app.scope.launch(start = CoroutineStart.LAZY) {
+            val saving = coroutineContext.job
+            val stopOnExit = launch(start = CoroutineStart.UNDISPATCHED) {
+                snapshotFlow { current() }.first { !it }
+                saving.cancel()
+            }
+            try {
+                if (current()) operation()
+            } finally {
+                stopOnExit.cancel()
+                if (savingAttachments[access.id]?.job === saving) savingAttachments.remove(access.id)
+            }
+        }
+        savingAttachments[access.id] = AttachmentSave(current, job)
+        return job
     }
 
     internal suspend fun awaitAttachmentWindow(preview: Boolean, current: () -> Boolean): Boolean {
@@ -120,7 +139,7 @@ class MediaWindow(
     private fun fetchAttachment(id: String, name: String, declared: String, preview: Boolean) {
         val access = DocumentAccess(app, id)
         val current = fileVisit(access, requireSameNetwork = preview)
-        launchAttachment(access, preview) {
+        attachmentJob(access, preview, current) {
             try {
                 DisplayRead {
                     val link = app.attachmentLinks.get(id)
@@ -138,7 +157,7 @@ class MediaWindow(
             } catch (_: Exception) {
                 if (current() && (!preview || app.env.visible)) app.toast = app.t(if (preview) "attachments.loadError" else "attachments.downloadError")
             }
-        }
+        }?.start()
     }
 
     internal fun dismissDeniedVideo(selection: TimelineMediaSelection) {
@@ -165,6 +184,9 @@ class MediaWindow(
 
     fun closePreviews() {
         generation++
+        val saves = savingAttachments.values.toList()
+        savingAttachments.clear()
+        saves.forEach { it.job.cancel() }
         mediaPreview = null
         documentPreview = null
     }

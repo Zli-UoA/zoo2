@@ -32,6 +32,7 @@ class AttachmentWindowTest {
         screens.update(first, visible = true, resumed = true)
         var started = CompletableDeferred<Unit>()
         var release = CompletableDeferred<Unit>()
+        var interrupted: CompletableDeferred<Unit>? = null
         var authorized = true
         val http = HttpClient(MockEngine) {
             engine {
@@ -42,7 +43,14 @@ class AttachmentWindowTest {
                             else respond("{}", io.ktor.http.HttpStatusCode.Forbidden)
                         "/report" -> {
                             started.complete(Unit)
-                            release.await()
+                            val requestRelease = release
+                            val cancellation = interrupted
+                            try {
+                                requestRelease.await()
+                            } catch (cancelled: CancellationException) {
+                                cancellation?.complete(Unit)
+                                throw cancelled
+                            }
                             respond("contents")
                         }
                         else -> awaitCancellation()
@@ -100,6 +108,32 @@ class AttachmentWindowTest {
                 session.attachmentLinks.get("file", force = true)
             }
             delayedDownload { state.navigation.navigate("/notifications") }
+
+            fun saveAgain() {
+                state.previews.attachmentAction = AndroidUiAction.ActOnEntry(item, EntryOperation.Attachment, "file")
+                state.previews.downloadAttachment()
+            }
+            started = CompletableDeferred()
+            val staleResponse = CompletableDeferred<Unit>()
+            release = staleResponse
+            val cancelled = CompletableDeferred<Unit>()
+            interrupted = cancelled
+            saveAgain()
+            started.await()
+            state.navigation.navigate("/settings")
+            state.navigation.back()
+            started = CompletableDeferred()
+            release = CompletableDeferred()
+            interrupted = null
+            saveAgain()
+            testScheduler.runCurrent()
+            assertTrue(started.isCompleted, "The new visit can start before the old response arrives")
+            assertTrue(cancelled.isCompleted)
+            release.complete(Unit)
+            staleResponse.complete(Unit)
+            testScheduler.runCurrent()
+            assertEquals(listOf("first/report.txt", "first/report.txt"), saved)
+            saved.removeAt(saved.lastIndex)
             delayedDownload(expectedSaves = 2) {
                 session.update(session.env.copy(visible = false), reconnect = true)
             }

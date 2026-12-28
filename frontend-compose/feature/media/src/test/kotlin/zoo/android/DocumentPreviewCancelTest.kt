@@ -33,6 +33,7 @@ class DocumentPreviewCancelTest {
     private fun withScreen(
         encryptedHtml: ByteArray? = null, stallFirst: Boolean = false,
         setup: (AndroidPlatform) -> Unit = {}, authorized: () -> Boolean = { true },
+        urlStatus: () -> HttpStatusCode = { HttpStatusCode.OK },
         downloading: suspend () -> Unit = {}, save: (suspend (ByteArray) -> Unit)? = null, block: suspend (MediaWindow, Session) -> Unit,
     ) = runTest {
         var stall = stallFirst
@@ -45,7 +46,8 @@ class DocumentPreviewCancelTest {
                         kotlinx.coroutines.awaitCancellation()
                     }
                     if (it.url.encodedPath.endsWith("/html/url")) {
-                        if (authorized()) respond("""{"data":{"download_url":"https://files.test/page"}}""")
+                        if (urlStatus() != HttpStatusCode.OK) respond("{}", urlStatus())
+                        else if (authorized()) respond("""{"data":{"download_url":"https://files.test/page"}}""")
                         else respond("{}", HttpStatusCode.Forbidden)
                     } else if (it.url.host == "files.test") {
                         downloading()
@@ -106,6 +108,25 @@ class DocumentPreviewCancelTest {
             release.complete(Unit)
             session.update(session.env.copy(visible = true), reconnect = true)
             assertContentEquals(bytes, withContext(Dispatchers.Default) { withTimeout(5_000) { saved.await() } })
+        }
+    }
+
+    @Test fun encryptedPreviewDistinguishesDownloadFailureFromInvalidContents() {
+        var status = HttpStatusCode.ServiceUnavailable
+        withScreen(byteArrayOf(1), urlStatus = { status }) { state, session ->
+            val info = encryptedAttachmentInfo("html", "notes", "text/html", 2, obj())
+            val item = TimelineItem("m", "a", "", "", encryptedFiles = mapOf("html" to info.toString()))
+            val action = AndroidUiAction.ActOnEntry(item, EntryOperation.AttachmentPreview, "html")
+            suspend fun failureNotice(): String? {
+                state.openAttachment(action, preview = true)
+                assertIs<DocumentSource.Decrypting>(state.documentPreview).job!!.join()
+                assertNull(state.documentPreview)
+                return session.toast
+            }
+            assertEquals(session.t("attachments.downloadError"), failureNotice())
+            session.toast = null
+            status = HttpStatusCode.OK
+            assertEquals(session.t("e2ee.attachments.decryptFailed"), failureNotice())
         }
     }
 

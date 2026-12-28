@@ -1,7 +1,7 @@
 package zoo.android
 
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineStart
+import java.io.IOException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Job
@@ -45,16 +45,18 @@ internal fun openEncryptedFile(
             if (current()) openEncryptedFile(app, platform, this, decryptedAttachments, raw, preview)
             else if (documentPreview === pending) documentPreview = null
         }
-        val job = launchAttachment(access, preview, CoroutineStart.LAZY) {
+        val job = attachmentJob(access, preview, ::current) {
             val owner = coroutineContext.minusKey(Job)
+            var requestingLink = false
             suspend fun download(limit: Long? = null) = fetchEncryptedAttachment(
                 app.api, encryption.attachmentCipher, info, decryptedAttachments, limit,
             ) { id ->
+                requestingLink = true
                 withContext(owner) {
                     val url = app.attachmentLinks.get(id, force = true)
                     check(access.allowed(app))
                     url
-                }
+                }.also { requestingLink = false }
             }
             val bytes = try {
                 withContext(attachmentDecryption) {
@@ -62,23 +64,26 @@ internal fun openEncryptedFile(
                 } ?: run {
                     if (pending != null && current()) pending.retry = pending.restart
                     else if (pending != null && documentPreview === pending) documentPreview = null
-                    return@launchAttachment
+                    return@attachmentJob
                 }
             } catch (cancelled: CancellationException) { throw cancelled }
-            catch (_: Exception) {
-                // 取得や照合の失敗。ハッシュが合わない場合も含むので、中身が変わったおそれを伝える。
+            catch (failure: Exception) {
                 ensureActive()
                 val notify = current() && (!preview || app.env.visible)
                 if (pending != null && documentPreview === pending) documentPreview = null
-                if (notify) app.toast = app.t("e2ee.attachments.decryptFailed")
-                return@launchAttachment
+                if (notify) {
+                    val error = if (requestingLink || failure is ApiException || failure is IOException)
+                        "attachments.downloadError" else "e2ee.attachments.decryptFailed"
+                    app.toast = app.t(error)
+                }
+                return@attachmentJob
             }
             ensureActive()
             if (!current()) {
                 if (pending != null && documentPreview === pending) documentPreview = null
-                return@launchAttachment
+                return@attachmentJob
             }
-            if (pending == null && (!awaitAttachmentWindow(preview, ::current) || !access.allowed(app))) return@launchAttachment
+            if (pending == null && (!awaitAttachmentWindow(preview, ::current) || !access.allowed(app))) return@attachmentJob
             try {
                 when {
                     // 置き換えで自分の取得を取り消さないよう、先に job を外す。
@@ -91,7 +96,7 @@ internal fun openEncryptedFile(
                 }
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) { app.toast = app.t("attachments.downloadError") }
-        }
+        } ?: return
         pending?.job = job
         job.start()
     }

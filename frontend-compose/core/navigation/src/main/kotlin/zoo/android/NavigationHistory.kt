@@ -146,7 +146,7 @@ class NavigationHistory(initialPath: String = "/home", val conversation: String?
     private val historyId = java.util.UUID.randomUUID()
     val visitId get() = "$historyId:$revision"
 
-    var revision = 0L
+    var revision by mutableStateOf(0L)
         private set
 
     private fun entry(path: String, state: Row, index: Int, origin: Origin? = null) =
