@@ -300,6 +300,7 @@ fun PageHeader(
     locked: Boolean = false,
     palette: PageHeaderPalette? = null,
     topLevel: Boolean = false,
+    compactTitle: Boolean = onOpen != null,
     actions: @Composable RowScope.() -> Unit = {},
 ) {
     val foreground = palette?.foreground ?: colors.foreground
@@ -324,7 +325,7 @@ fun PageHeader(
         } else ZooBadge(colors, Modifier.size(PageHeaderDesign.badge))
         PageHeaderTitle(title, description, foreground, secondary, locked, onOpen,
             androidLabel("android.channel.openSettings", "チャンネル設定を開く"), Modifier.weight(1f),
-            topLevel = topLevel, titleWeight = titleWeight)
+            topLevel = topLevel, titleWeight = titleWeight, compactTitle = compactTitle)
         // 48dp の操作領域自体に余白があるので、タブ間でボタンの間隔を変えない。
         if (topLevel) Row(verticalAlignment = Alignment.CenterVertically, content = actions) else actions()
     }
@@ -335,6 +336,7 @@ internal fun PageHeaderTitle(
     title: String, description: String?, foreground: Color, secondary: Color, locked: Boolean,
     onOpen: (() -> Unit)?, openLabel: String, modifier: Modifier, menuProgress: State<Float>? = null,
     topLevel: Boolean = false, titleWeight: FontWeight = AndroidWeights.emphasis,
+    compactTitle: Boolean = onOpen != null,
 ) {
     val titleAction = if (onOpen == null) Modifier else Modifier
         .heightIn(min = AndroidControlSize.target)
@@ -348,7 +350,7 @@ internal fun PageHeaderTitle(
         if (locked) UiGlyph(UiIcon.ChannelLockKeyhole, secondary, iconSize = AndroidControlSize.inlineIcon)
         val encryptedLabel = androidLabel("e2ee.badge", "暗号化")
         Column(Modifier.weight(1f).semantics { if (locked) stateDescription = encryptedLabel }) {
-            Text(title, color = foreground, fontSize = if (onOpen == null) PageHeaderDesign.title else 16.sp,
+            Text(title, color = foreground, fontSize = if (compactTitle) PageHeaderDesign.minimumTitle else PageHeaderDesign.title,
                 lineHeight = if (topLevel) PageHeaderDesign.lineHeight else TextUnit.Unspecified,
                 fontWeight = titleWeight, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                 autoSize = if (topLevel) {

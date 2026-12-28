@@ -560,12 +560,14 @@ class ScreenTransitionTest {
             change(opening)
             ui.mainClock.advanceTimeBy(64)
             val beforeLoad = titleX()
+            val titleSize = title.fetchSemanticsNode().size
             val channel = ui.onNodeWithText("# Team", useUnmergedTree = true)
             val channelTop = channel.fetchSemanticsNode().positionInRoot.y
             ui.onNodeWithText(root.body).assertDoesNotExist()
             change(thread)
             ui.mainClock.advanceTimeBy(64)
             val afterLoad = titleX()
+            assertEquals(titleSize, title.fetchSemanticsNode().size)
             assertEquals(channelTop, channel.fetchSemanticsNode().positionInRoot.y, 1f)
             ui.mainClock.advanceTimeBy(400)
             assertTrue("読み込み前: $beforeLoad, 読み込み後: $afterLoad, 停止位置: ${titleX()}",

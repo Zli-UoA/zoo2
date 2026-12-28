@@ -35,7 +35,8 @@ fun ColumnScope.OpeningConversationPage(
     back: () -> Unit,
     showLoadingDetail: Boolean = false,
 ) {
-    PageHeader(screen.title, colors, onBack = back)
+    // 復元中は設定を開けないが、見出しの大きさは接続後の会話とそろえる。
+    PageHeader(screen.title, colors, onBack = back, compactTitle = true)
     screen.threadChannelName?.let { ThreadChannelName(it, screen.lockedTitle, colors) }
     Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
         LoadingStatus(screen.online, screen.failed, colors, screen.retry, screen.loadingDetail.takeIf { showLoadingDetail })
@@ -63,7 +64,7 @@ fun ColumnScope.ThreadPage(
 ) {
     val back = { dispatch(AndroidUiAction.Back) }
     PageHeader(
-        androidLabel("threads.title", "スレッド"), colors, onBack = back,
+        androidLabel("threads.title", "スレッド"), colors, onBack = back, compactTitle = true,
         onOpen = if (settingsAvailable) ({ dispatch(AndroidUiAction.OpenSetting("thread-settings")) }) else null,
     ) {
         val headerAction = screen.headerAction
