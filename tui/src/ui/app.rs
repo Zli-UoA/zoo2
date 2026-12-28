@@ -2207,10 +2207,10 @@ impl App {
                     .command_menu
                     .as_ref()
                     .is_some_and(|menu| !menu.dismissed))
-            && self.store.is_synced(&ShapeId::Notifications)
+            && self.inbox_ready()
             && self.current.as_ref().is_some_and(|c| {
                 self.store.is_synced(&ShapeId::Messages(c.clone()))
-                    && self.store.is_member(c, &self.me.id)
+                    && self.can_read_channel_notice(c)
             });
         if !active {
             self.notice_failed.clear();

@@ -2722,20 +2722,69 @@ mod tests {
         assert_eq!(thread.selected.as_deref(), Some("r1"));
     }
 
-    #[tokio::test]
-    async fn timed_reads_only_send_visible_bodies_after_focus_returns() {
+    async fn expect_notice_read(server: &wiremock::MockServer, id: &str) -> wiremock::MockGuard {
         use wiremock::{
-            Mock, MockServer, ResponseTemplate,
+            Mock, ResponseTemplate,
             matchers::{body_json, method, path},
         };
-        let server = MockServer::start().await;
-        let receipt = Mock::given(method("POST"))
+        Mock::given(method("POST"))
             .and(path("/api/notifications/read"))
-            .and(body_json(json!({"ids":["visible"]})))
+            .and(body_json(json!({"ids":[id]})))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({"txid":"1"})))
             .expect(1)
-            .mount_as_scoped(&server)
-            .await;
+            .mount_as_scoped(server)
+            .await
+    }
+
+    #[tokio::test]
+    async fn inbox_reads_a_visible_post_after_leaving_a_public_channel() {
+        let server = wiremock::MockServer::start().await;
+        let receipt = expect_notice_read(&server, "public").await;
+        let mut app = app();
+        press(&mut app, KeyCode::Enter);
+        app.on_shape(ShapeEvent::Batch(
+            ShapeId::Notifications,
+            batch(vec![(
+                "n1",
+                json!({"id":"public","user_id":"u1","actor_id":"u2","channel_id":"c1",
+                    "message_id":"m1","notification_type":"mention","in_app_only":true,
+                    "is_read":"false","created_at":"2026-11-01 03:04:00"}),
+            )]),
+        ));
+        app.on_shape(ShapeEvent::Batch(
+            ShapeId::ChannelUsers,
+            Batch {
+                changes: vec![Change::Delete { key: "m".into() }],
+                ..batch(vec![])
+            },
+        ));
+        assert!(!app.store.is_member("c1", "u1"));
+        app.api = ApiClient::new(
+            reqwest::Client::new(),
+            &server.uri(),
+            Credentials::Dev("u1".into()),
+        );
+        press(&mut app, KeyCode::Char('n'));
+        assert!(render(&mut app).contains("#general"));
+        press(&mut app, KeyCode::Enter);
+        assert!(render(&mut app).contains("hello"));
+        let now = Instant::now();
+        app.read_visible_notifications(now);
+        let deadline = now + std::time::Duration::from_millis(400);
+        assert_eq!(app.notice_deadline(), Some(deadline));
+        app.read_visible_notifications(deadline);
+        tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            receipt.wait_until_satisfied(),
+        )
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn timed_reads_only_send_visible_bodies_after_focus_returns() {
+        let server = wiremock::MockServer::start().await;
+        let receipt = expect_notice_read(&server, "visible").await;
         let mut app = app();
         press(&mut app, KeyCode::Enter);
         app.api = ApiClient::new(
