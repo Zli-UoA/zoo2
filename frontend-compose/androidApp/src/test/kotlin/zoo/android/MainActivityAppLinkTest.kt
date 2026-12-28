@@ -13,6 +13,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
@@ -247,14 +248,51 @@ class MainActivityAppLinkTest {
             assertEquals(listOf(send, StartupAction.Screen(home.revision, choice)), assertNotNull(inputs.forAccount(account)).pending)
             assertNull(entries.takeContentLink(server), choice.toString())
             val next = LaunchRequest(view("$server/home/posts/44"), StartupPhase.Restoring)
-            inputs.dispatch(StartupInputIntent.NewDestination)
-            entries.dispatch(ActivityEntryIntent.Receive(next, navigation.current.id))
+            entries.receive(next, navigation.current.id, inputs)
             entries.dispatchFromCache(shown, inputs, navigation, action)
             assertEquals(listOf<StartupAction>(send), assertNotNull(inputs.forAccount(account)).pending)
             assertEquals(next, entries.state.value.request)
             inputs.close()
             entries.close()
         }
+    }
+
+    @Test fun rejectedNotificationKeepsThePostOrComposerChosenOnSavedHome() = runTest {
+        val account = ShareAccount(server, "me")
+        val navigation = NavigationHistory("/home")
+        val home = StartupInputTarget(navigation.visitId, navigation.revision, TopPage.Home, null, null)
+        val push = Intent(AndroidPushRegistration.OPEN_ACTION).putExtra("binding", "obsolete")
+            .putExtra("path", "/channels/11111111-1111-4111-8111-111111111111?message=22222222-2222-4222-8222-222222222222")
+        val local = Intent("zoo.notification.OPEN").putExtra("session", "obsolete")
+        for ((intent, choice) in listOf(push to AndroidUiAction.OpenPost("43"), local to AndroidUiAction.ComposePost)) {
+            val entries = ActivityEntryStore(backgroundScope, ViewIntentHistory())
+            val inputs = StartupInputStore(backgroundScope, account, cachedInput, StartupInputs(target = home))
+            inputs.dispatch(StartupInputIntent.Action(home, choice))
+            val request = LaunchRequest(intent, StartupPhase.Restoring)
+            entries.receive(request, null, inputs)
+            inputs.dispatch(StartupInputIntent.Action(home, AndroidUiAction.OpenPost("44")))
+            // 通知先の照合に失敗したときは、履歴を進めずに起動要求だけ解決する。
+            entries.dispatch(ActivityEntryIntent.Resolve(request))
+            val selected = assertNotNull(inputs.forAccount(account)).pending.single() as StartupAction.Screen
+            assertEquals(choice, selected.awaitAction(navigation) { false }, intent.action)
+            inputs.close()
+            entries.close()
+        }
+    }
+
+    @Test fun acceptedNotificationOpensBeforeSavedHomeCanReplayTheComposer() = runTest {
+        val navigation = NavigationHistory("/home")
+        val selected = StartupAction.Screen(navigation.revision, AndroidUiAction.ComposePost)
+        val request = LaunchRequest(Intent("zoo.notification.OPEN"), StartupPhase.Waiting)
+        val checking = androidx.compose.runtime.mutableStateOf(request.isStartupNotification)
+        val result = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+            selected.awaitAction(navigation) { checking.value }
+        }
+        assertFalse(result.isCompleted)
+        navigation.openNotification("/channels/room?message=42")
+        checking.value = false
+        androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+        assertNull(result.await())
     }
 
     @Test fun tabTapBeforeTheNextDisplayCannotDiscardANewOfflineLink() = runTest {
@@ -271,8 +309,7 @@ class MainActivityAppLinkTest {
         val link = LaunchRequest(view("$server/home/posts/42"), StartupPhase.Waiting)
         val tap = StartupInputIntent.Action(home, AndroidUiAction.Navigate(TopPage.Search))
         inputs.dispatch(StartupInputIntent.Display(home))
-        inputs.dispatch(StartupInputIntent.NewDestination)
-        entries.dispatch(ActivityEntryIntent.Receive(link, navigation.current.id))
+        entries.receive(link, navigation.current.id, inputs)
         inputs.dispatch(tap)
         entries.dispatch(ActivityEntryIntent.ShowingCache(link, navigation))
         assertEquals(link, entries.state.value.request)

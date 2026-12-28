@@ -30,6 +30,7 @@ internal class LaunchRequest(val intent: Intent, phase: StartupPhase) {
         "zoo.notification.OPEN" -> OpeningPage.Conversation
         else -> null
     }
+    val isStartupNotification = opening != null && intent.action != Intent.ACTION_VIEW
 }
 
 internal enum class OpeningPage { Conversation, Post }
@@ -95,6 +96,13 @@ internal class ActivityEntryStore(owner: CoroutineScope, private val history: Vi
     override val state = machine.state
     override fun dispatch(intent: ActivityEntryIntent) = machine.dispatch(intent)
     override fun close() = machine.close()
+
+    fun receive(request: LaunchRequest, savedEntryId: String?, inputs: StartupInputStore?) {
+        if (request.opening != null) {
+            inputs?.dispatch(StartupInputIntent.NewDestination(checkingNotification = request.isStartupNotification))
+        }
+        dispatch(ActivityEntryIntent.Receive(request, savedEntryId))
+    }
 
     fun takeContentLink(server: String?, savedPost: ContentAppLink.Post? = null): ContentAppLink? {
         if (server == null) return null

@@ -49,7 +49,7 @@ internal sealed interface StartupInputIntent {
     data class Display(val target: StartupInputTarget?) : StartupInputIntent
     data class Action(val target: StartupInputTarget, val action: AndroidUiAction) : StartupInputIntent
     data class Shared(val channel: String, val input: InputState) : StartupInputIntent
-    data object NewDestination : StartupInputIntent
+    data class NewDestination(val checkingNotification: Boolean) : StartupInputIntent
     data object Consumed : StartupInputIntent
 }
 
@@ -145,8 +145,11 @@ internal class StartupInputStore(
             }
             is StartupInputIntent.Shared -> Transition(state.edit(intent.channel, intent.input))
             // 次の描画まで古い画面の操作は受け付けない。同じ会話を表示する場合に備えて下書きは残す。
-            StartupInputIntent.NewDestination -> Transition(state.copy(
-                awaitingDisplay = true, pending = state.pending.filterNot { it is StartupAction.Screen }))
+            is StartupInputIntent.NewDestination -> {
+                // 通知は接続後に宛先を照合する。開けた場合だけ履歴が進み、古い画面操作は引き継がれない。
+                val pending = if (intent.checkingNotification) state.pending else state.pending.filterNot { it is StartupAction.Screen }
+                Transition(state.copy(awaitingDisplay = true, pending = pending))
+            }
             StartupInputIntent.Consumed -> Transition(StartupInputs(consumed = true), Effect.Read(null))
             is StartupInputIntent.Action -> {
                 val target = intent.target

@@ -251,8 +251,7 @@ class MainActivity : ConversationHostActivity() {
             val request = LaunchRequest(intent, session?.phase ?: StartupPhase.Restoring)
             val saved = if (request.opening != null && session?.phase == StartupPhase.Waiting &&
                 session.cache != null && entries.state.value.opening(session) == null) screen.navigation.current.id else null
-            if (request.opening != null) latestInputs?.dispatch(StartupInputIntent.NewDestination)
-            entries.dispatch(ActivityEntryIntent.Receive(request, saved))
+            entries.receive(request, saved, latestInputs)
         }
     }
 
@@ -667,6 +666,7 @@ class MainActivity : ConversationHostActivity() {
                 restoredHomeImages = restoredImages,
                 cachedLinkPreviews = cachedLinkPreviews,
                 startupActions = startupActions,
+                checkingStartupNotification = entry.request?.isStartupNotification == true,
                 startupChannelDrafts = handoff?.drafts.orEmpty(),
                 startupRecoveredSends = handoff?.recovered.orEmpty(),
                 startupBubbleDraft = handoff?.bubble?.text.orEmpty(),
