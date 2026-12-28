@@ -88,18 +88,22 @@ class ConnectedSearchTest {
                 release.await()
                 emptyList()
             }
-            respond(obj("items" to JsonArray(items)).toString(), headers = headersOf("content-type", "application/json"))
+            respond(obj("items" to JsonArray(items), "searched_until" to if (count == 1) "2025-12" else null)
+                .toString(), headers = headersOf("content-type", "application/json"))
         })
         Window(http, channels = listOf(channel("team", "開発")), path = "/search?q=会議&type=messages").use { window ->
             activity.setContent { window.Content() }
             val result = awaitCandidate(hasText("昨日の会議"))
+            val month = ui.onNodeWithText("2025-12", substring = true).assertIsDisplayed()
             val top = result.fetchSemanticsNode().boundsInRoot.top
             field.performImeAction()
             ui.waitUntil(5_000) { requested.isCompleted }
             assertEquals(top, result.assertIsDisplayed().fetchSemanticsNode().boundsInRoot.top)
+            month.assertIsDisplayed()
             release.complete(Unit)
             awaitCandidate(hasText("見つかりませんでした。"))
             result.assertDoesNotExist()
+            month.assertDoesNotExist()
             assertEquals(2, count)
         }
     }

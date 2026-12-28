@@ -45,22 +45,42 @@ class SharedReadRequests<K : Any, V>(owner: CoroutineScope) {
 
     fun close() = scope.cancel()
 
-    suspend fun read(key: K, load: suspend () -> V): V {
-        val request = mutex.withLock {
-            scope.coroutineContext.ensureActive()
-            val active = pending[key]?.takeUnless { it.task.isCompleted }
-                ?: Request(scope.async(start = CoroutineStart.LAZY) { load() }).also { pending[key] = it }
-            active.readers++
-            active
+    private suspend fun acquire(key: K, load: suspend () -> V): Request<V> {
+        while (true) {
+            val stopping = mutex.withLock {
+                scope.coroutineContext.ensureActive()
+                val active = pending[key]?.takeUnless { it.task.isCompleted }
+                    ?: Request(scope.async(start = CoroutineStart.LAZY) { load() }).also {
+                        pending[key] = it
+                        it.readers++
+                        return it
+                    }
+                if (active.readers > 0) {
+                    active.readers++
+                    return active
+                }
+                active.task
+            }
+            // 最後の購読を取り消した直後の再訪。同じキーだけ、前の通信が解放されるまで待つ。
+            stopping.join()
         }
+    }
+
+    suspend fun read(key: K, load: suspend () -> V): V {
+        val request = acquire(key, load)
         try {
             return request.task.await()
         } finally {
             withContext(NonCancellable) {
                 mutex.withLock {
                     if (--request.readers == 0) {
-                        if (pending[key] === request) pending.remove(key)
                         request.task.cancel()
+                        if (request.task.isCompleted) {
+                            if (pending[key] === request) pending.remove(key)
+                        } else scope.launch {
+                            request.task.join()
+                            mutex.withLock { if (pending[key] === request) pending.remove(key) }
+                        }
                     }
                 }
             }

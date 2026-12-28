@@ -57,21 +57,26 @@ class DisplayReadTest {
         for (revoked in listOf(false, true)) {
             val disk = CompletableDeferred<Unit>()
             val shown = mutableListOf("visible")
+            var denied = false
             val job = launch {
                 val read = DisplayRead(saved = { withContext(NonCancellable) { disk.await() }; "old" }) {
                     if (revoked) throw ApiException(403)
                     "new"
                 }
-                if (revoked) assertFailsWith<ApiException> {
-                    read.collect({ true }, onDenied = { shown.clear() }) { page, _ -> shown += page }
+                if (revoked) {
+                    assertFailsWith<ApiException> {
+                        read.collect({ true }, onDenied = { shown.clear() }) { page, _ -> shown += page }
+                    }
+                    denied = true
                 }
                 else read.collect({ true }) { page, _ -> shown += page }
             }
             runCurrent()
             val expected = if (revoked) emptyList() else listOf("visible", "new")
-            assertEquals(expected, shown)
+            val beforeDisk = denied to shown.toList()
             disk.complete(Unit)
             job.join()
+            assertEquals(revoked to expected, beforeDisk)
             assertEquals(expected, shown)
         }
     }

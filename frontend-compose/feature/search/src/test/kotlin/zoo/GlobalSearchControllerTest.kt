@@ -69,6 +69,41 @@ class GlobalSearchControllerTest {
             .toString()
 
     @Test
+    fun anOldResponseAfterReconnectCannotReplaceOrDenyTheVisiblePage() = runTest {
+        for (denied in listOf(false, true)) {
+            val obsolete = CompletableDeferred<Unit>()
+            val fresh = CompletableDeferred<Unit>()
+            var requests = 0
+            val session = app {
+                when (++requests) {
+                    1 -> respond(page(listOf("visible"), null, null))
+                    2 -> {
+                        obsolete.await()
+                        if (denied) respond("{}", HttpStatusCode.Forbidden)
+                        else respond(page(listOf("obsolete"), null, null))
+                    }
+                    else -> { fresh.await(); respond(page(listOf("fresh"), null, null)) }
+                }
+            }
+            val search = GlobalSearchController(session)
+            search.search("会議")
+            runCurrent()
+            search.refresh()
+            runCurrent()
+            session.update(session.env, reconnect = true)
+            obsolete.complete(Unit)
+            runCurrent()
+            assertEquals(listOf("visible"), search.items.map { it.text("id") })
+            assertFalse(search.error)
+            fresh.complete(Unit)
+            runCurrent()
+            assertEquals(listOf("fresh"), search.items.map { it.text("id") })
+            assertEquals(3, requests)
+            session.close()
+        }
+    }
+
+    @Test
     fun windowsShareTheRequestButClosingOneDoesNotDiscardTheOtherResult() = runTest {
         val release = CompletableDeferred<Unit>()
         var requests = 0

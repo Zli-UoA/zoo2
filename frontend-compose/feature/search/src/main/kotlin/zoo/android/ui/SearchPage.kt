@@ -341,6 +341,10 @@ private fun SearchFooter(state: SearchScreenState, colors: AndroidColors, dispat
                 .replace("{{month}}", month),
             color = colors.foreground, textAlign = TextAlign.Center,
         )
+        if (month.isNotEmpty() && state.results.isNotEmpty()) Text(
+            androidLabel("globalSearch.searchedUntil", "{{month}} まで検索しました").replace("{{month}}", month),
+            color = colors.secondary, fontSize = 13.sp,
+        )
         when {
             state.error -> {
                 Text(androidLabel("globalSearch.loadError", "検索できませんでした。"), color = colors.secondary, fontSize = 13.sp)
@@ -348,20 +352,9 @@ private fun SearchFooter(state: SearchScreenState, colors: AndroidColors, dispat
                     dispatch(AndroidUiAction.RetrySearch)
                 }
             }
-            state.loading -> SearchLoading(colors)
-            state.canLoadOlder -> {
-                if (month.isNotEmpty() && state.results.isNotEmpty()) Text(
-                    androidLabel("globalSearch.searchedUntil", "{{month}} まで検索しました").replace("{{month}}", month),
-                    color = colors.secondary, fontSize = 13.sp,
-                )
-                if (state.loadingOlder) SearchLoading(colors)
-                else TextAction(androidLabel("globalSearch.searchOlder", "さらに古い結果を検索"), colors,
-                    style = TextActionStyle.Neutral, icon = UiIcon.Search) { dispatch(AndroidUiAction.LoadOlderResults) }
-            }
-            month.isNotEmpty() && state.results.isNotEmpty() -> Text(
-                androidLabel("globalSearch.searchedUntil", "{{month}} まで検索しました").replace("{{month}}", month),
-                color = colors.secondary, fontSize = 13.sp,
-            )
+            state.loading || state.loadingOlder -> SearchLoading(colors)
+            state.canLoadOlder -> TextAction(androidLabel("globalSearch.searchOlder", "さらに古い結果を検索"), colors,
+                style = TextActionStyle.Neutral, icon = UiIcon.Search) { dispatch(AndroidUiAction.LoadOlderResults) }
         }
     }
 }

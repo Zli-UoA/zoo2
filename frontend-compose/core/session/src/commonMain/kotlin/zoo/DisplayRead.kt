@@ -1,6 +1,7 @@
 package zoo
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
@@ -55,10 +56,12 @@ class DisplayRead<T : Any>(
         refresh: Boolean = true,
         onDenied: suspend (ApiException) -> Unit = {},
         publish: suspend (T, DisplayOrigin) -> Unit,
-    ) = supervisorScope {
-        if (!current()) return@supervisorScope
+    ) {
+        if (!current()) return
+        // 控えも呼び出した画面の子。取り消しを待つ DB ドライバでも失効の通知を止めない。
+        val owner = CoroutineScope(currentCoroutineContext())
         val cache = saved?.let { read ->
-            async {
+            owner.async {
                 try { read() }
                 catch (cancelled: CancellationException) { throw cancelled }
                 catch (_: Exception) { null }
@@ -73,31 +76,33 @@ class DisplayRead<T : Any>(
         }
         if (!refresh) {
             restore()
-            return@supervisorScope
+            return
         }
-        val remote = async { latest() }
         try {
-            val savedFirst = cache != null && select {
-                remote.onJoin { false }
-                cache.onJoin { true }
-            }
-            if (savedFirst) restore()
-            val result = try {
-                remote.await()
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (failure: Exception) {
+            supervisorScope {
+                val remote = async { latest() }
+                val savedFirst = cache != null && select {
+                    remote.onJoin { false }
+                    cache.onJoin { true }
+                }
+                if (savedFirst) restore()
+                val result = try {
+                    remote.await()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    currentCoroutineContext().ensureActive()
+                    if (!current()) return@supervisorScope
+                    if (failure is ApiException && failure.deniesDisplayAccess) {
+                        cache?.cancel()
+                        onDenied(failure)
+                    } else if (!restored) restore()
+                    if (current()) throw failure
+                    return@supervisorScope
+                }
                 currentCoroutineContext().ensureActive()
-                if (!current()) return@supervisorScope
-                if (failure is ApiException && failure.deniesDisplayAccess) {
-                    cache?.cancel()
-                    onDenied(failure)
-                } else if (!restored) restore()
-                if (current()) throw failure
-                return@supervisorScope
+                if (current()) publish(result, DisplayOrigin.Current)
             }
-            currentCoroutineContext().ensureActive()
-            if (current()) publish(result, DisplayOrigin.Current)
         } finally {
             cache?.cancel()
         }

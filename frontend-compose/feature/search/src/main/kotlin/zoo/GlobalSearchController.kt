@@ -193,7 +193,8 @@ class GlobalSearchController(
     }
 
     private suspend fun fetch(request: Request) {
-        fun current() = visible && request.generation == generation
+        val connection = app.networkRevision
+        fun current() = visible && request.generation == generation && connection == app.networkRevision
         try {
             val path = globalSearchRequestPath(request.query, request.type, request.filters, request.cursor)
             DisplayRead { app.readDisplay(path).jsonObject }.collect(::current) { result, _ ->
@@ -232,7 +233,9 @@ class GlobalSearchController(
                 error = true
             }
         } finally {
-            if (request.generation == generation) {
+            if (visible && request.generation == generation && connection != app.networkRevision) {
+                pending = request.copy(generation = ++generation)
+            } else if (request.generation == generation) {
                 if (request.cursor == null) loading = false else loadingOlder = false
             }
         }

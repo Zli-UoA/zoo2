@@ -132,7 +132,14 @@ class Session(
     /** 同じログイン、接続、取得条件の GET だけを共有する。応答の保持と失効は各表示データの所有者が行う。 */
     suspend fun readDisplay(path: String, revision: Long = 0): JsonElement {
         require(path.startsWith("/api/"))
-        return displayReads.read(DisplayKey(path, networkRevision, revision)) { api.request(path) }
+        val key = DisplayKey(path, networkRevision, revision)
+        try {
+            return displayReads.read(key) { api.request(path) }
+        } finally {
+            currentCoroutineContext().ensureActive()
+            // 古い接続の成功も拒否も次の接続で採用しない。再取得の可否は画面側で決める。
+            check(key.connection == networkRevision) { "Display connection changed" }
+        }
     }
 
     /** Share a GET within the same account and display revision. The caller publishes its typed window. */
@@ -829,7 +836,7 @@ class Session(
     }
 
     private var sidebarReconnectRevision by mutableIntStateOf(0)
-    internal var networkRevision by mutableIntStateOf(0)
+    var networkRevision by mutableIntStateOf(0)
         private set
 
     fun update(next: Environment, reconnect: Boolean = false): Unit = androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot {
