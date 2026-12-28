@@ -2512,6 +2512,7 @@
       "diagnosticsCopied": "진단기록을 복사했습니다",
       "tryAnyway": "그래도 시도",
       "browserHint": "열람기에서 인증을 완료하면 Zoo로 돌아옵니다.",
+      "showSaved": "저장된 화면 보기",
       "retryAutoLogin": "자동로그인 다시 시도"
     },
     "channels": {

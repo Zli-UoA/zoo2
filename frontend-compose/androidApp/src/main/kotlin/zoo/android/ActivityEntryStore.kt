@@ -33,6 +33,7 @@ internal class LaunchRequest(val intent: Intent, initial: Boolean = false) {
 }
 
 internal enum class OpeningPage { Conversation, Post }
+internal class LaunchOpening(val request: LaunchRequest, val page: OpeningPage, val canShowSaved: Boolean = false)
 
 internal fun ContentAppLink.opening() = when (this) {
     is ContentAppLink.Channel -> OpeningPage.Conversation
@@ -48,18 +49,29 @@ internal data class ActivityEntryState(
     val callPresentation: Int = 0,
     val revision: Long = 0,
     val cacheMiss: Boolean = false,
-    val fallbackVisit: String? = null,
+    val fallbackEntryId: String? = null,
 ) {
-    fun opening(session: WindowSession) = request?.opening?.takeIf {
-        fallbackVisit == null && (session.phase == StartupPhase.Restoring || session.phase == StartupPhase.Connected ||
-            session.cache != null && request.intent.action == Intent.ACTION_VIEW && !cacheMiss)
+    fun opening(session: WindowSession): LaunchOpening? {
+        val page = request?.opening ?: return null
+        if (fallbackEntryId != null) return null
+        val checkingCache = request.intent.action == Intent.ACTION_VIEW && !cacheMiss
+        // 復元中は利用者が選んだときだけ保存済みの画面へ移る。接続に失敗したら自動で開く。
+        return when (session.phase) {
+            StartupPhase.Restoring -> LaunchOpening(request, page, canShowSaved = session.cache != null && !checkingCache)
+            StartupPhase.Connected -> LaunchOpening(request, page)
+            StartupPhase.Waiting -> if (session.cache != null && checkingCache) LaunchOpening(request, page) else null
+            StartupPhase.SigningIn -> null
+        }
     }
 }
 
 internal sealed interface ActivityEntryIntent {
     class Receive(val request: LaunchRequest) : ActivityEntryIntent
     class CacheMiss(val request: LaunchRequest) : ActivityEntryIntent
-    class ShowingCache(val request: LaunchRequest, val visit: String) : ActivityEntryIntent
+    class ShowingCache(val request: LaunchRequest, navigation: NavigationHistory) : ActivityEntryIntent {
+        // 接続時の検索条件の復元では、表示中の履歴項目は同じままパスだけが変わる。
+        val entryId = navigation.current.id
+    }
     class Resolve(
         val request: LaunchRequest?,
         val content: DeliveredContent? = null,
@@ -94,17 +106,17 @@ internal class ActivityEntryStore(owner: CoroutineScope, private val history: Vi
         state: ActivityEntryState, intent: ActivityEntryIntent,
     ): Transition<ActivityEntryState, LaunchRequest> = when (intent) {
         is ActivityEntryIntent.Receive -> Transition(state.copy(
-            request = intent.request, revision = state.revision + 1, cacheMiss = false, fallbackVisit = null))
+            request = intent.request, revision = state.revision + 1, cacheMiss = false, fallbackEntryId = null))
         is ActivityEntryIntent.CacheMiss ->
             Transition(if (state.request === intent.request) state.copy(cacheMiss = true) else state)
         is ActivityEntryIntent.ShowingCache -> when {
-            state.request !== intent.request || state.fallbackVisit == intent.visit -> Transition(state)
-            state.fallbackVisit == null -> Transition(state.copy(fallbackVisit = intent.visit))
+            state.request !== intent.request || state.fallbackEntryId == intent.entryId -> Transition(state)
+            state.fallbackEntryId == null -> Transition(state.copy(fallbackEntryId = intent.entryId))
             // 接続を待つ間に別の画面を選んだ。後から古いリンクでその画面を覆わない。
-            else -> Transition(state.copy(request = null), intent.request)
+            else -> Transition(state.copy(request = null, fallbackEntryId = null), intent.request)
         }
         is ActivityEntryIntent.Resolve -> if (state.request !== intent.request) Transition(state)
-            else Transition(state.copy(request = null, post = null, content = intent.content,
+            else Transition(state.copy(request = null, fallbackEntryId = null, post = null, content = intent.content,
                 callPresentation = if (intent.call) state.callPresentation + 1 else state.callPresentation),
                 intent.request.takeIf { intent.consumed })
         is ActivityEntryIntent.Post -> Transition(state.copy(post = intent.id?.let { intent.account to it }))
@@ -138,10 +150,10 @@ internal fun ActivityEntryStore.bind(
     val entry by state.collectAsState()
     val session by window.state.collectAsState()
     val launch = entry.request
-    if (launch?.opening != null && session.cache != null && (entry.fallbackVisit != null ||
+    if (launch?.opening != null && session.cache != null && (entry.fallbackEntryId != null ||
             session.phase == StartupPhase.Waiting && entry.opening(session) == null)) {
-        val visit = navigation.visitId
-        if (entry.fallbackVisit != visit) SideEffect { dispatch(ActivityEntryIntent.ShowingCache(launch, visit)) }
+        val showing = ActivityEntryIntent.ShowingCache(launch, navigation)
+        if (entry.fallbackEntryId != showing.entryId) SideEffect { dispatch(showing) }
     }
     val shown = EntryWindow(entry, session.visible, session.running, session.cache?.channels)
     rememberScreenStore<EntryWindow, Nothing, EntryWindow>(this, shown, EntryWindow::requests, { request ->
@@ -159,7 +171,9 @@ internal fun ActivityEntryStore.bind(
             return cache.channels === request.cache && sessions.acceptsStartupCache(cache.attempt)
         }
 
-        if (!currentWindow()) return@rememberScreenStore
+        // 通知の処理自体も履歴を進めるので、待っていた画面との照合は処理前に行う。
+        val fallback = request.entry.fallbackEntryId
+        if (!currentWindow() || fallback != null && navigation.current.id != fallback) return@rememberScreenStore
         if (current == null) {
             val channels = request.cache ?: return@rememberScreenStore
             val url = intent?.dataString ?: return@rememberScreenStore
@@ -231,10 +245,12 @@ internal fun ActivityEntryStore.bind(
 @Composable
 internal fun OpeningContent(
     page: OpeningPage, dark: Boolean, language: String, navigation: NavigationHistory, cancel: () -> Unit,
+    showSaved: (() -> Unit)? = null,
 ) {
     val screen = when (page) {
-        OpeningPage.Conversation -> AndroidScreen.OpeningConversation("launch", "Zoo", online = true)
-        OpeningPage.Post -> AndroidScreen.PostLoading(online = true, failed = false, parent = topPage(navigation.current.path))
+        OpeningPage.Conversation -> AndroidScreen.OpeningConversation("launch", "Zoo", online = true, showSaved = showSaved)
+        OpeningPage.Post -> AndroidScreen.PostLoading(online = true, failed = false,
+            parent = topPage(navigation.current.path), showSaved = showSaved)
     }
     BackHandler(onBack = cancel)
     AndroidScreens(screen, dark, foreground = false, language = language, dispatch = { action ->

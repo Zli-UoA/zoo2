@@ -510,9 +510,17 @@ class MainActivity : ConversationHostActivity() {
             LocalEmbedPolicy provides rememberEmbedPolicy(current?.session?.previews?.embedPolicy, startupAccount?.server),
         ) {
         if (opening != null) {
-            OpeningContent(opening, windowDark, language, navigation) {
-                entries.dispatch(ActivityEntryIntent.Resolve(entry.request))
+            fun showSaved() {
+                val latest = sessionStore.state.value
+                val cache = latest.cache ?: return
+                if (latest.visible && navigation.visible && latest.phase == StartupPhase.Restoring &&
+                    cache.channels === startupChannels && sessions.acceptsStartupCache(cache.attempt)) {
+                    entries.dispatch(ActivityEntryIntent.ShowingCache(opening.request, navigation))
+                }
             }
+            OpeningContent(opening.page, windowDark, language, navigation,
+                cancel = { entries.dispatch(ActivityEntryIntent.Resolve(opening.request)) },
+                showSaved = if (opening.canShowSaved) ::showSaved else null)
         } else if (current == null) {
             if (showOfflinePicker && cachedAccount != null && cachedDestinations.isNotEmpty()) {
                 val selected = pendingDestination?.takeIf { it.share === incoming }
@@ -569,7 +577,17 @@ class MainActivity : ConversationHostActivity() {
                 selectedPage = startupPage,
                 selectPage = { inputStore.dispatch(StartupInputIntent.Action(inputTarget, AndroidUiAction.Navigate(it))) },
                 channelId = startupChannelId,
-                dispatch = { inputStore.dispatch(StartupInputIntent.Action(inputTarget, it)) },
+                dispatch = { action ->
+                    val before = inputStore.state.value
+                    val thread = navigation.thread
+                    inputStore.dispatch(StartupInputIntent.Action(inputTarget, action))
+                    val after = inputStore.state.value
+                    // 復元した会話での入力やスレッド移動では履歴項目が変わらない。
+                    if (entry.fallbackEntryId != null && (before.drafts !== after.drafts ||
+                            before.bubble != after.bubble || thread != navigation.thread)) {
+                        entries.dispatch(ActivityEntryIntent.Resolve(entry.request))
+                    }
+                },
                 draft = when (startupPage) {
                     TopPage.Channels -> (startupChannelId?.let(inputs::draft) ?: InputState())
                         .copy(canSend = !restoreOnReconnect && startupChannelId in startupChannels?.initialIndex?.channels.orEmpty())

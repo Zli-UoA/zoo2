@@ -18,6 +18,7 @@ import kotlinx.coroutines.test.runTest
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import zoo.Repository
@@ -129,19 +130,30 @@ class MainActivityAppLinkTest {
         }
     }
 
+    private fun restoringWithCache() = WindowSession(visible = true, cache = StartupSnapshot(
+        RestoreProgress(PushBinding.Identity(server, "me", null)),
+        StartupChannels(RuntimeEnvironment.getApplication(), ShareAccount(server, "me")), images = null))
+
     @Test fun reconnectKeepsTheOfflineConversationChosenAfterAnUncachedLink() = runTest {
         val history = ViewIntentHistory()
         val entries = ActivityEntryStore(backgroundScope, history)
         val request = LaunchRequest(view("$server/home/posts/42"), initial = true)
-        val navigation = NavigationHistory("/")
+        val navigation = NavigationHistory("/search")
+        val restoring = restoringWithCache()
         entries.dispatch(ActivityEntryIntent.Receive(request))
+        assertFalse(assertNotNull(entries.state.value.opening(restoring)).canShowSaved)
         entries.dispatch(ActivityEntryIntent.CacheMiss(request))
-        assertEquals(OpeningPage.Post, entries.state.value.opening(WindowSession()))
-        entries.dispatch(ActivityEntryIntent.ShowingCache(request, navigation.visitId))
-        assertNull(entries.state.value.opening(WindowSession(phase = StartupPhase.Restoring, request = 2)))
+        val opening = assertNotNull(entries.state.value.opening(restoring))
+        assertEquals(OpeningPage.Post, opening.page)
+        assertTrue(opening.canShowSaved)
+        assertNull(entries.state.value.opening(restoring.copy(phase = StartupPhase.Waiting)))
+        entries.dispatch(ActivityEntryIntent.ShowingCache(request, navigation))
+        assertNull(entries.state.value.opening(restoring.copy(request = 2)))
+        navigation.replace("/search?q=fox")
+        entries.dispatch(ActivityEntryIntent.ShowingCache(request, navigation))
         assertEquals(request, entries.state.value.request)
         navigation.navigate("/channels/general")
-        entries.dispatch(ActivityEntryIntent.ShowingCache(request, navigation.visitId))
+        entries.dispatch(ActivityEntryIntent.ShowingCache(request, navigation))
         assertNull(entries.takeContentLink(server))
         assertFalse(ViewIntentHistory().receive(request.intent, android.os.Bundle().also(history::save)))
         entries.close()
@@ -152,11 +164,13 @@ class MainActivityAppLinkTest {
         val entries = ActivityEntryStore(backgroundScope, history)
         val first = LaunchRequest(view("$server/channels/general"))
         entries.dispatch(ActivityEntryIntent.Receive(first))
-        val push = Intent(AndroidPushRegistration.OPEN_ACTION).putExtra("path", "/channels/general")
-        val latest = LaunchRequest(push)
+        val push = Intent(AndroidPushRegistration.OPEN_ACTION).putExtra("path",
+            "/channels/11111111-1111-4111-8111-111111111111?message=22222222-2222-4222-8222-222222222222")
+        val latest = LaunchRequest(push, initial = true)
         entries.dispatch(ActivityEntryIntent.Receive(latest))
         entries.dispatch(ActivityEntryIntent.Resolve(first))
         assertEquals(latest, entries.state.value.request)
+        assertTrue(assertNotNull(entries.state.value.opening(restoringWithCache())).canShowSaved)
         entries.dispatch(ActivityEntryIntent.Resolve(latest))
         val restored = ViewIntentHistory()
         assertFalse(restored.receive(Intent(push), android.os.Bundle().also(history::save)))

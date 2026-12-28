@@ -2512,6 +2512,7 @@
       "diagnosticsCopied": "診断ログをコピーしました",
       "tryAnyway": "それでも試す",
       "browserHint": "ブラウザーで認証を完了すると、Zooに戻ります。",
+      "showSaved": "保存済みの画面を見る",
       "retryAutoLogin": "自動ログインを再試行"
     },
     "channels": {
