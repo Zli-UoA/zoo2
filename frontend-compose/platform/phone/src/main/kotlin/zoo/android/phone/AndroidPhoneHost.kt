@@ -268,7 +268,7 @@ class AndroidPhoneHost(
         if (!valid(id) || controller.call?.status != "incoming") return null
         val inviteId = controller.ringingInviteId ?: return null
         val callerId = currentInviteRows.firstOrNull { it.text("id") == inviteId }?.text("inviter_id") ?: return null
-        return app.repo.users.replicatedRows.value.firstOrNull { it.text("id") == callerId }
+        return app.repo.users.displayRows.value.firstOrNull { it.text("id") == callerId }
     }
 
     private fun showIncoming(id: String, needsMicrophone: Boolean = false) {
@@ -360,15 +360,15 @@ class AndroidPhoneHost(
             val table = ElectricTable("call_invites", app.config, app.platform, http, app.scope, persist = false)
             inviteTable = table
             invites = app.scope.launch {
-                val inviteRows = table.synchronizedRows.filterNotNull().onEach(::updateRingbackInvites)
-                val callRows = combine(inviteRows, app.repo.channels.replicatedRows, app.repo.users.replicatedRows) { rows, channels, users ->
+                val inviteRows = table.connectionRows.filterNotNull().onEach(::updateRingbackInvites)
+                val callRows = combine(inviteRows, app.repo.conversationDirectory, app.repo.channelsWithoutAccess) { rows, directory, denied ->
                     // Keep ringback and Telecom on Main. Join immutable replica snapshots off Main.
                     if (rows.isEmpty()) emptyList() else withContext(inviteDispatcher) {
-                        val byChannel = channels.associateBy { it.text("id") }
-                        val byUser = users.associateBy { it.text("id") }
                         rows.mapNotNull { row ->
-                            val channel = byChannel[row.text("channel_id")] ?: return@mapNotNull null
-                            val user = byUser[row.text("inviter_id")]
+                            val id = row.text("channel_id")
+                            if (id in denied) return@mapNotNull null
+                            val channel = directory.byId[id] ?: return@mapNotNull null
+                            val user = directory.usersById[row.text("inviter_id")]
                             val dm = channel.isDmChannel()
                             kotlinx.serialization.json.JsonObject(row + obj(
                                 "inviter_name" to user?.text("display_name").orEmpty().ifBlank { user?.text("user_name").orEmpty() },

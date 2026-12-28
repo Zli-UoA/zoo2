@@ -150,7 +150,7 @@ class AndroidNotifications(
         observer = app.scope.launch {
             launch { observeSensitiveChannels() }
             if (Build.VERSION.SDK_INT >= 30 && binding != null) launch {
-                combine(app.repo.channels.synchronizedRows, app.repo.members.synchronizedRows,
+                combine(app.repo.channels.connectionRows, app.repo.members.connectionRows,
                     app.recordedEncryptedIds(), snapshotFlow { app.canAdminister }) { channels, members, encryptedIds, canAdminister ->
                     if (channels == null || members == null) return@combine null
                     val joined = joinedConversations(channels, members, app.config.userId)
@@ -166,7 +166,16 @@ class AndroidNotifications(
                     if (affected.isNotEmpty()) updateSummaries()
                 }
             }
-            app.repo.notifications.synchronizedRows.collectLatest(::update)
+            // 端末通知は今回の同期結果だけを使う。履歴の復元で鳴らさず、失効した通知はすぐに消す。
+            val table = app.repo.notifications
+            combine(table.connectionRows, table.displaySources, app.repo.channelsWithoutAccess) { rows, source, blocked ->
+                when {
+                    source.denied -> emptyList()
+                    rows == null -> null
+                    blocked.isEmpty() -> rows
+                    else -> app.prepareDisplay { rows.filterNot { it.text("channel_id") in blocked } }
+                }
+            }.collectLatest(::update)
         }
         pictureAccessObserver = app.scope.launch {
             snapshotFlow {
@@ -241,7 +250,7 @@ class AndroidNotifications(
         val binding = store.identity().binding
         if (binding != null && pushReplyPending(binding, row.text("id"))) return false
         val id = row.text("channel_id")
-        val channel = app.repo.channels.rows.value.find { it.text("id") == id }
+        val channel = app.repo.channels.displayRows.value.find { it.text("id") == id }
         // 行の `encrypted` だけでなく、これまでに暗号化と確認したチャンネルも平文で返信しない。
         return channel != null && id !in app.repo.channelsWithoutAccess.value &&
             !app.isEncryptedChannel(id) && !channel.present("archive_at") &&
@@ -317,7 +326,7 @@ class AndroidNotifications(
     // 通知より後にチャンネルの設定が届いた場合も、表示中の画像を取り除く。
     private suspend fun observeSensitiveChannels() {
         var sensitive = emptySet<String>()
-        app.repo.channels.rows.collect { channels ->
+        app.repo.channels.displayRows.collect { channels ->
             val current = channels.filter { it.flag("is_nsfw") }.mapTo(mutableSetOf()) { it.text("id") }
             val added = current - sensitive
             sensitive = current
@@ -332,13 +341,13 @@ class AndroidNotifications(
     private fun isSensitive(row: Row): Boolean {
         val id = row.text("channel_id")
         return row.nested("display_data").nested("channel").flag("is_nsfw") ||
-            app.repo.channels.rows.value.any { it.text("id") == id && it.flag("is_nsfw") }
+            app.repo.channels.displayRows.value.any { it.text("id") == id && it.flag("is_nsfw") }
     }
 
     private fun previewImage(row: Row): Row? {
         if (row.text("notification_type") in setOf("reaction", "dm")) return null
         val id = row.text("channel_id")
-        val channel = app.repo.channels.rows.value.find { it.text("id") == id } ?: return null
+        val channel = app.repo.channels.displayRows.value.find { it.text("id") == id } ?: return null
         if (channel.flag("is_dm") || channel.flag("is_nsfw") || channel.flag("is_private")) return null
         return notificationPreviewImage(
             notificationCachedMessage(channel, row.text("message_id"), app.repo.cachedMessages(id)),
@@ -391,7 +400,7 @@ class AndroidNotifications(
             !app.attachmentLinks.isDenied(it) && pictureVersions[it] == app.attachmentLinks.accessVersion(it)
         }
         val picture = pictureId?.let(pictures::get)
-        val self = app.repo.users.rows.value.find { it.text("id") == app.config.userId }
+        val self = app.repo.users.displayRows.value.find { it.text("id") == app.config.userId }
             ?.let(::author)?.ifEmpty { null } ?: "Zoo"
         val builder = messageNotification(context, "zoo.$channelId", row)
             .setContentText(error ?: body)

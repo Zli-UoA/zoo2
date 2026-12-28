@@ -14,8 +14,8 @@ class StartupChannelRows(
 ) : ChannelRows {
     private val channels = saved.channels
     private val members = saved.memberships
-    override fun matchesDirectory(repo: SessionRepository) = channels === repo.channels.displayRows.value &&
-        members === repo.members.displayRows.value && repo.channelsWithoutAccess.value.isEmpty()
+    override fun matchesDirectory(repo: SessionRepository) = channels === repo.directory.value.channels &&
+        members === repo.directory.value.members && repo.channelsWithoutAccess.value.isEmpty()
     override fun prepare() = sections
     fun initial(currentLocale: String, current: ShareAccount) = if (locale == currentLocale && account == current) PreparedList(this, sections) else null
 }

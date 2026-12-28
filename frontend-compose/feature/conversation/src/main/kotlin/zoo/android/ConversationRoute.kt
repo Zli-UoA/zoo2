@@ -50,16 +50,18 @@ private fun rememberMessageNoticeReads(
     val windowFocused = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
     return if (windowFocused && channelId != null && ready &&
         env.online && env.visible && env.focused && !covered) {
-        val rows = session.repo.notifications.connectionRows.collectChannelState().value ?: return null
-        val federated = session.activityPubNotifications.items
+        val inbox = session.notificationInbox
+        val window = inbox.display.collectChannelState().value ?: return null
         val visit = remember(session, state.navigation.visitId, channelId) { Any() }
-        val input = remember(visit, FeedRef(rows), FeedRef(federated)) {
+        val input = remember(visit, window) {
             val user = session.config.userId
-            FeedInput<Map<String, Set<String>>> { messageNoticeIds(rows, federated, user, channelId) }
+            FeedInput<Map<String, Set<String>>> { messageNoticeIds(window.notices, window.federated, user, channelId) }
         }
         // 準備中は以前の通知と同期中の行を混ぜない。遷移やフォーカスの喪失で購読を閉じる。
         val prepared = rememberPreparedFeed(visit, input)?.takeIf { it.input === input } ?: return null
-        remember(prepared) { MessageNoticeReads(prepared.content, session.notificationInbox::viewedIds) }
+        remember(prepared) {
+            MessageNoticeReads(prepared.content, { ids -> if (inbox.confirmed(window)) inbox.viewedIds(ids) })
+        }
     } else null
 }
 

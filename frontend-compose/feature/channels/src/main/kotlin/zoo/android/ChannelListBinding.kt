@@ -46,18 +46,18 @@ internal class ChannelListInput(
             threads = { id -> byChannel[id].orEmpty().map { it.channelItem(text) } }, translate = text)
     }
 
-    override fun matchesDirectory(repo: SessionRepository) = channels === repo.channels.displayRows.value &&
-        members === repo.members.displayRows.value && denied === repo.channelsWithoutAccess.value
+    override fun matchesDirectory(repo: SessionRepository) = repo.directory.value.matches(channels, members, users) &&
+        denied === repo.channelsWithoutAccess.value
 }
 
 @Composable
-private fun channelListInput(host: ChannelListHost): ChannelListInput {
+private fun channelListInput(host: ChannelListHost, directory: WorkspaceDirectory): ChannelListInput {
     val session = host.session
     val repo = host.repo
-    val channels by repo.channels.displayRows.collectChannelState()
-    val members by repo.members.displayRows.collectChannelState()
-    val users by repo.users.displayRows.collectChannelState()
-    val notices by repo.notifications.rows.collectChannelState()
+    val channels = directory.channels
+    val members = directory.members
+    val users = directory.users
+    val notices by repo.notifications.displayRows.collectChannelState()
     val denied by repo.channelsWithoutAccess.collectChannelState()
     val positions = session.channelReadPositions
     val threads = session.joinedThreads.threads
@@ -124,7 +124,8 @@ fun rememberChannelList(
     }
     // 戻るジェスチャーの間は既存の行だけを更新し、スレッドの取得と操作は確定後に開始する。
     val projecting = visible || host.visible && preview
-    val input = if (projecting) channelListInput(host) else null
+    val directory by host.repo.directory.collectChannelState()
+    val input = if (projecting && directory.ready) channelListInput(host, directory) else null
     val (prepared, dispatch) = rememberListRows(host, projecting, input, initial = startupList?.initial(host.env.locale, host.platform.folders.account)) { current, intent ->
         if (!visible) return@rememberListRows
         val action = (intent as? ListIntent.Action)?.value ?: return@rememberListRows
@@ -142,19 +143,19 @@ fun rememberChannelList(
                 val id = thread?.channelId ?: (action as AndroidUiAction.OpenChannel).id
                 val row = ready.rows.firstNotNullOfOrNull { group -> group.channels.find { it.id == id } }
                     ?: return@rememberListRows
+                if (host.repo.directory.value.denied) return@rememberListRows
                 val available = if ((ready.input as ChannelRows).matchesDirectory(host.repo)) null
                     else host.openableIds(host.repo.channels.displayRows.value, host.repo.members.displayRows.value)
                 if (!host.canOpen(id, available)) return@rememberListRows
                 if (thread != null && (row.threads.none { it.id == thread.threadId } ||
                         threads.threads.none { it.id == thread.threadId && it.channelId == id })) return@rememberListRows
-                host.perform(action, AndroidScreen.Channels(ready.rows), host.repo.channels.rows.value
-                    .firstOrNull { it.text("id") == host.visit.channel })
+                host.perform(action, AndroidScreen.Channels(ready.rows), host.repo.directory.value.byId[host.visit.channel])
             }
             else -> Unit
         }
     }
     val sections = when {
-        prepared == null -> emptyList()
+        prepared == null || directory.denied -> emptyList()
         (prepared.input as ChannelRows).matchesDirectory(host.repo) -> prepared.rows
         else -> {
             val available = input?.let {

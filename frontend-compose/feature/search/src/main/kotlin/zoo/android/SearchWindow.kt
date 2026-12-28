@@ -54,10 +54,6 @@ class SearchWindow(
             }
     }
 
-    private fun searchMemberChannels(members: List<Row>): Set<String> =
-        members.asSequence().filter { it.text("user_id") == app.config.userId && !it.present("deleted_at") }
-            .map { it.text("channel_id") }.toSet()
-
     private fun isSearchGuest(user: Row?): Boolean = user == null || user.flag("is_guest")
 
     private fun isSearchUser(user: Row): Boolean =
@@ -65,10 +61,11 @@ class SearchWindow(
 
     private fun currentSearchChannel(id: String): Row? {
         if (id in app.repo.channelsWithoutAccess.value) return null
-        val members = searchMemberChannels(app.repo.members.rows.value)
-        val guest = isSearchGuest(app.repo.users.displayRows.value.firstOrNull { it.text("id") == app.config.userId })
-        return app.repo.channels.rows.value.firstOrNull { it.text("id") == id }
-            ?.takeIf { searchChannelVisible(it, id in members, guest, app.isEncryptedChannel(id)) }
+        val directory = app.repo.directory.value
+        val user = app.config.userId
+        val joined = user in directory.memberIds[id].orEmpty()
+        val guest = isSearchGuest(directory.usersById[user])
+        return directory.byId[id]?.takeIf { searchChannelVisible(it, joined, guest, app.isEncryptedChannel(id)) }
     }
 
     override fun canKeepMediaPreview(selection: TimelineMediaSelection): Boolean {

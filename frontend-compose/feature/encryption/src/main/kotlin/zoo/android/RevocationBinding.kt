@@ -39,7 +39,7 @@ private class DeviceRevocation(
         }
     }
 
-    override fun names(notes: List<NotResignedUser>): Flow<Map<String, String>> = session.repo.users.rows.map { rows ->
+    override fun names(notes: List<NotResignedUser>): Flow<Map<String, String>> = session.repo.users.displayRows.map { rows ->
         val ids = notes.mapTo(mutableSetOf()) { it.userId }
         buildMap {
             for (row in rows) {

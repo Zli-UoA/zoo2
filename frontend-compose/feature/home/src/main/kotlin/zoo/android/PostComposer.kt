@@ -121,17 +121,16 @@ class PostComposer(
         val federationPreference = federatePost
         val federate = federationPreference && federationAvailable
         if (!postSettingsReady || federationPending) return
-        val syncedChannels = app.repo.channels.synchronizedRows.value
-        val syncedMembers = app.repo.members.synchronizedRows.value
-        val channelRows = syncedChannels ?: app.repo.channels.rows.value
-        val channels = homePostChannels(
-            channelRows, syncedMembers ?: app.repo.members.rows.value,
-            app.config.userId, app.canAdminister,
-        )
-        if (postChannelPending(channels, syncedChannels != null && syncedMembers != null)) return
-        val linkedChannel = postChannelId?.takeIf { selected -> visibility != "followers" && channels.any { it.id == selected } }
-            ?.let { id -> channelRows.firstOrNull { it.text("id") == id } }
-        val linkedChannelId = linkedChannel?.text("id")
+        val linkedChannelId = postChannelId?.takeUnless { visibility == "followers" }
+        val linkedChannel = linkedChannelId?.let { id ->
+            val directory = app.repo.conversationDirectory.value
+            val user = app.config.userId
+            if (id in app.repo.channelsWithoutAccess.value ||
+                directory.channels !== app.repo.channels.connectionRows.value ||
+                directory.members !== app.repo.members.connectionRows.value ||
+                user !in directory.memberIds[id].orEmpty()) return
+            directory.byId[id]?.takeIf { it.allowsHomePost(user, app.canAdminister) } ?: return
+        }
         val id = platform.uuid()
         val quote = quoted?.let { original ->
             val header = original.postHeader

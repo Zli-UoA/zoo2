@@ -119,8 +119,9 @@ internal fun HandleIncomingShare(
                 state.navigation.visitId == choice.visit && channel !in session.repo.channelsWithoutAccess.value &&
                 choice.direct?.available(incoming.access, account) != false
             fun destination(): Row? {
-                val rooms = session.repo.channels.rows.value
-                return shareDestination(channel ?: return null, rooms, session.repo.members.rows.value,
+                val directory = session.repo.directory.value
+                val rooms = directory.channels
+                return shareDestination(channel ?: return null, rooms, directory.members,
                     account.userId, session.canAdminister, session.encryptedChannelIds(rooms))
             }
             suspend fun receive(): String? {
@@ -138,7 +139,8 @@ internal fun HandleIncomingShare(
                 }
                 // 同じログインのオフライン下書きでは端末にある一覧を使う。同期後は変更前の候補を信用しない。
                 val room = destination()
-                fun cachedText() = incoming.offlineText && session.repo.channels.synchronizedRows.value == null &&
+                fun cachedText() = incoming.offlineText && !session.repo.directory.value.denied &&
+                    session.repo.channels.synchronizedRows.value == null &&
                     session.repo.members.synchronizedRows.value == null &&
                     currentDestinations.any { section -> section.channels.any { it.id == channel } }
                 if (room == null && !cachedText()) return unavailable

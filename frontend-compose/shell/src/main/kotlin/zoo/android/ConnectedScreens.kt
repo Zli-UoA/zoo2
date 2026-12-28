@@ -137,24 +137,24 @@ fun ConnectedScreens(
     val topicRegistry = rememberThemeTopics(registry, platform, env)
     val themeTopics = topicRegistry?.topics.orEmpty()
     val forwardedMessage = rememberForwardedMessages(session, state.forwardedMessages, linkLists, env.visible && env.online, openChannelLink)
-    val channels by session.repo.channels.rows.collectAsState()
-    val users by session.repo.users.displayRows.collectChannelState()
-    val memberships by session.repo.members.rows.collectAsState()
-    val notificationSettings by session.repo.notificationSettings.rows.collectAsState()
+    val directory by session.repo.conversationDirectory.collectChannelState()
+    val catalog by session.repo.directory.collectChannelState()
+    val channels = directory.channels
+    val users = directory.users
+    val memberships = directory.members
+    val notificationSettings by session.repo.notificationSettings.displayRows.collectChannelState()
     val membershipsLoading by session.repo.members.loading.collectAsState()
     val channelId = navigation.channelId
-    val channelDenied = channelId != null && channelId in deniedChannels
+    val channelDenied = channelId != null && (channelId in deniedChannels || directory.denied)
     LaunchedEffect(state, channelId, channelDenied) {
         if (channelDenied) state.closeDeniedConversation()
     }
     val channelsLoading by session.repo.channels.loading.collectAsState()
-    val directory by session.repo.channels.displayRows.collectChannelState()
-    val listedChannels = remember(directory, deniedChannels) { directory.filterNot { it.text("id") in deniedChannels } }
-    val listedMembers by session.repo.members.displayRows.collectChannelState()
-    val syncedChannel = channels.find { it.text("id") == channelId }
+    val listedMembers = directory.members
+    val syncedChannel = directory.byId[channelId]
     val pendingDm = state.channelWindow.pendingDm(channelId)
-    val channel = if (channelDenied) null else listedChannels.find { it.text("id") == channelId } ?: pendingDm
-    val channelMembers = memberships.filter { it.text("channel_id") == channelId }
+    val channel = if (channelDenied) null else syncedChannel ?: pendingDm
+    val channelMembers = directory.membersByChannel[channelId].orEmpty()
     val member = channelMembers.any { it.text("user_id") == session.config.userId }
     LaunchedEffect(channels, memberships, pendingDm) {
         state.channelWindow.clearSyncedDms(channels, memberships)
@@ -165,9 +165,9 @@ fun ConnectedScreens(
         AndroidEmojiCatalog(context, env.locale, uncategorizedEmoji)
     }
     val previewService by session.previews.summalyEndpoint.collectAsState()
-    val usersById = remember(users) { users.associateBy { it.text("id") } }
+    val usersById = directory.usersById
     val mentionProfiles = session.mentionProfiles
-    val mentionUsernames = remember(users) { users.map { it.text("user_name") }.toSet() }
+    val mentionUsernames = directory.usernames
     val encrypted = channel?.let { session.isEncryptedChannel(it.text("id")) } == true
     val notificationLevel = channelId?.let { channelNotificationLevel(notificationSettings, it) }
     val memberCount = if (channel != null && (channelMembers.isNotEmpty() || !membershipsLoading && syncedChannel != null)) {
@@ -186,7 +186,7 @@ fun ConnectedScreens(
         threadDetails = state.channelWindow.threadDetails,
     ).bindConversationRoute(session, platform, state, env, background) { unreadVisit ->
         if (incoming != null) key(incoming, session) {
-            IncomingShareRoute(session, state, incoming, env, channels, usersById, memberships,
+            IncomingShareRoute(session, state, incoming, env, catalog.channels, catalog.usersById, catalog.members,
                 channelsLoading || membershipsLoading, cachedShareDestinations, shareList, pendingDestination,
                 consumeDestination, shareReceivedWithoutSession, finishShare, zap, unreadVisit, pins = state.channelWindow.pins)
         }
@@ -270,7 +270,7 @@ fun ConnectedScreens(
         back = ::back,
     )
     val zapCovering = zap.visible
-    ZapRoute(session, env, zap, usersById, channels, memberships)
+    ZapRoute(session, env, zap, catalog.usersById, catalog.channels, catalog.members)
     // 他のユーザーの検証（届いた要求と、自分から始めた検証）は、どの画面にいても前面に出す。設定の「暗号化」から
     // 始めた検証も出せるよう、画面を切り替える早期の return より前に置く。
     if (verification != null) VerificationHost(session, platform, verification)
@@ -293,7 +293,6 @@ fun ConnectedScreens(
     }
     // スレッドは既定で通常入力欄を出し、返信送信で自動参加・アーカイブ自動再Openを行う（親が削除済み・投稿権限なし/管理者のみ投稿の非管理者は不可）。
     // チャンネル一覧は、チャンネル・メンバー・未読・ピン・スレッドが変わったときだけ作り直す（下書きの入力では作り直さない）。
-    val notifications = key(session) { session.repo.notifications.rows.collectAsState() }
     val conversationTitle = remember(state, channel, pendingDm, usersById, listedMembers, env.locale) {
         when {
             channel == null -> ""
@@ -524,7 +523,7 @@ fun ConnectedScreens(
                     LocalMentionProfiles provides mentionProfiles,
                     LocalMentionUsernames provides mentionUsernames,
                 ) {
-                    ForwardRoute(session, state, env, channel, channels, linkLists, memberships,
+                    ForwardRoute(session, state, env, channel, catalog.channels, linkLists, catalog.members,
                         conversation.rowsById, conversation::canForward)
                     // PDF が覆っている間は前面として扱わない（既読位置の報告・通知の閲覧済みを止める）。
                     AndroidScreens(visibleScreen, env.dark, env.visible && env.focused && !documentCovering && !zapCovering, channelListState = channelListState,
@@ -559,7 +558,7 @@ fun ConnectedScreens(
             }
         }
     }
-    MediaPreviewRoute(session, state.previews, env, channelDenied, showFullCall, channels, memberships, users)
+    MediaPreviewRoute(session, state.previews, env, channelDenied, showFullCall, catalog.channels, catalog.members, catalog.users)
     calls.ErrorDialog()
     if (channelDenied) return
     // 最近使った絵文字（標準とカスタム）。アカウント単位で端末に残す（iOS と同じ）。

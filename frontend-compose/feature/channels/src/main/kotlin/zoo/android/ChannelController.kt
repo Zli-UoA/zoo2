@@ -51,7 +51,8 @@ class ChannelController(
     private suspend fun openDm(selection: DmSelection, expectedEncryptedId: String? = null) {
         // 作成を待つ間に別の画面へ移っていたら、DM の登録だけして移動しない（あとから選んだ画面を優先する）。
         val startedAt = listVisit()
-        clearSyncedDms(app.repo.channels.rows.value, app.repo.members.rows.value)
+        val directory = app.repo.conversationDirectory.value
+        clearSyncedDms(directory.channels, directory.members)
         val cached = if (selection.members.size == 1 && !selection.encrypted) {
             pendingDms[DmSelection(selection.members, true)] ?: pendingDms[selection]
         } else {
@@ -281,7 +282,7 @@ class ChannelController(
                 }
                 action.id == "submit-dm" && dmTargets.isNotEmpty() && !saving -> {
                     val expectedId = (screen as? AndroidScreen.Directory)?.encryptedDmId
-                        ?: selectedEncryptedDmId(app.repo.channels.rows.value)
+                        ?: selectedEncryptedDmId(app.repo.directory.value.channels)
                     val selection = DmSelection(dmTargets, encryptedDm && expectedId == null)
                     if (selection.encrypted && selection.members.size == 1) {
                         confirmingEncryptDm = DmConfirmation.Create(selection.members)
@@ -324,7 +325,7 @@ class ChannelController(
                     val level = action.id.substringAfter(':')
                     // 設定行が届く前に現在値を確定できないので、書き込みもしない（Web と同じ）。
                     if (level in setOf("all", "mentions", "mute") &&
-                        channelNotificationLevel(app.repo.notificationSettings.rows.value, channelId) != null
+                        channelNotificationLevel(app.repo.notificationSettings.displayRows.value, channelId) != null
                     ) {
                         if (!platform.env.online) {
                             // request() はオフラインだと PATCH を送らず黙って戻るので、

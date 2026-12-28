@@ -10,12 +10,13 @@ internal class SearchCatalog(
     private val people: List<Row>,
     private val denied: Set<String>,
     val encrypted: Set<String>,
+    private val access: Any?,
     val account: ShareAccount,
     val locale: String,
     val label: (String) -> String,
 ) {
-    fun current(repo: SessionRepository) = channels === repo.channels.rows.value && members === repo.members.rows.value &&
-        people === repo.users.displayRows.value && denied === repo.channelsWithoutAccess.value
+    fun current(repo: SessionRepository) = if (access == null) people === repo.users.displayRows.value
+        else access === repo.directory.value.access && denied === repo.channelsWithoutAccess.value
 
     val users by lazy { people.associateBy { it.text("id") } }
     private val memberIds by lazy {

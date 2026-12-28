@@ -55,14 +55,18 @@ private fun searchInput(host: SearchListHost, selection: SearchSelection): Searc
     val session = host.session
     val data = host.data
     val locale = host.env.locale
-    val channels by repo.channels.rows.collectChannelState()
-    val members by repo.members.rows.collectChannelState()
-    val users by repo.users.displayRows.collectChannelState()
+    val directory by repo.directory.collectChannelState()
+    // ユーザーだけの候補は参加やチャンネルの同期を待たない。投稿本文の照合には同じ名簿を使う。
+    val usersOnly = selection.directory == SearchDirectory.Users ||
+        selection.query != selection.term && selection.term.startsWith("@")
+    val channels = if (usersOnly) emptyList() else directory.channels
+    val members = if (usersOnly) emptyList() else directory.members
+    val users = if (usersOnly) repo.users.displayRows.collectChannelState().value else directory.users
     val denied by repo.channelsWithoutAccess.collectChannelState()
     val encrypted = rememberEncryptedIds(session, channels)
-    val catalog = remember(session, locale, ListRef(channels), ListRef(members), ListRef(users), ListRef(denied),
+    val catalog = remember(session, locale, directory, usersOnly, ListRef(users), ListRef(denied),
         ListRef(encrypted)) {
-        SearchCatalog(channels, members, users, denied, encrypted,
+        SearchCatalog(channels, members, users, denied, encrypted, if (usersOnly) null else directory.access,
             ShareAccount(session.config.apiBaseUrl, host.me), locale, host.platform.conversationLabels(locale))
     }
     val page = data.search.search.page.takeIf { data.search.matchesQuery() }

@@ -159,14 +159,14 @@ internal class AndroidEncryptionOperations(
                 }
                 is EncryptionCommand.Verify -> {
                     val repo = session.repo
-                    val channels = checkNotNull(repo.channels.synchronizedRows.value)
-                    val members = checkNotNull(repo.members.synchronizedRows.value)
+                    val channels = checkNotNull(repo.channels.connectionRows.value)
+                    val members = checkNotNull(repo.members.connectionRows.value)
                     val denied = repo.channelsWithoutAccess.value
                     val peers = withContext(Dispatchers.Default) {
                         verificationPeers(session.config.userId, channels, members, emptyList(), denied)
                     }
                     ensureCurrent()
-                    check(channels === repo.channels.synchronizedRows.value && members === repo.members.synchronizedRows.value &&
+                    check(channels === repo.channels.connectionRows.value && members === repo.members.connectionRows.value &&
                         denied === repo.channelsWithoutAccess.value && peers.any { it.first == command.user })
                     checkNotNull(manager.sas).request(command.user)
                     EncryptionResult.Done
@@ -198,8 +198,10 @@ internal fun rememberEncryptionPeers(session: Session, active: Boolean): List<Pa
     var peers by remember(session) { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
     rememberScreenStore<Boolean, Nothing, Unit>(session, active, { if (it) setOf(Unit) else emptySet() }, {
         val repo = session.repo
-        combine(repo.channels.rows, repo.members.rows, repo.users.rows, repo.channelsWithoutAccess) { channels, members, users, denied ->
-            suspend { withContext(Dispatchers.Default) { verificationPeers(session.config.userId, channels, members, users, denied) } }
+        combine(repo.directory, repo.channelsWithoutAccess) { directory, denied ->
+            suspend { withContext(Dispatchers.Default) {
+                verificationPeers(session.config.userId, directory.channels, directory.members, directory.users, denied)
+            } }
         }.collectLatest { prepare -> peers = prepare() }
     }) { _, _ -> }
     return if (active) peers else emptyList()
@@ -212,14 +214,15 @@ private enum class ApprovalAction { Approve, Dismiss }
 
 private fun EncryptionWindow.stillEligible(session: Session, target: DmConfirmation): Boolean {
     val repo = session.repo
-    val users = repo.users.displayRows.value.associateBy { it.text("id") }
+    val directory = repo.directory.value
+    val users = directory.usersById
     return when (target) {
         is DmConfirmation.Create ->
             target.targets == dmTargets && dmEncryptionOption(users) == true
         is DmConfirmation.Existing -> {
             if (target.id != navigation.channelId || target.id in repo.channelsWithoutAccess.value) return false
-            val channel = repo.channels.rows.value.find { it.text("id") == target.id } ?: return false
-            val members = repo.members.rows.value.filter { it.text("channel_id") == target.id }
+            val channel = directory.byId[target.id] ?: return false
+            val members = directory.membersByChannel[target.id].orEmpty()
             members.any { it.text("user_id") == session.config.userId } && !channel.present("deleted_at") &&
                 canEncryptDm(channel, members, users)
         }

@@ -16,8 +16,8 @@ internal class PostChannels(
     private val ids = choices.mapTo(mutableSetOf()) { it.id }
 
     fun selectable(id: String, app: Session): Boolean =
-        id !in app.repo.channelsWithoutAccess.value && channels === app.repo.channels.synchronizedRows.value &&
-            members === app.repo.members.synchronizedRows.value && admin == app.canAdminister && id in ids
+        id !in app.repo.channelsWithoutAccess.value && channels === app.repo.channels.connectionRows.value &&
+            members === app.repo.members.connectionRows.value && admin == app.canAdminister && id in ids
 
     fun allows(state: FeedWindow, app: Session): Boolean {
         val id = state.feed.composer.postChannelId ?: return true
@@ -28,16 +28,17 @@ internal class PostChannels(
 
 @Composable
 private fun rememberPostChannels(app: Session, visit: FeedVisit, visible: Boolean): PostChannels? {
-    val channels by app.repo.channels.synchronizedRows.collectChannelState()
-    val members by app.repo.members.synchronizedRows.collectChannelState()
-    val knownChannels = channels ?: app.repo.channels.rows.collectChannelState().value
-    val knownMembers = members ?: app.repo.members.rows.collectChannelState().value
+    val channels by app.repo.channels.connectionRows.collectChannelState()
+    val members by app.repo.members.connectionRows.collectChannelState()
+    val directory by app.repo.conversationDirectory.collectChannelState()
+    val knownChannels = directory.channels
+    val knownMembers = directory.members
     val admin = app.canAdminister
     val denied by app.repo.channelsWithoutAccess.collectChannelState()
-    val input = remember(FeedRef(knownChannels), FeedRef(knownMembers), channels != null, members != null,
+    val input = remember(FeedRef(knownChannels), FeedRef(knownMembers), FeedRef(channels), FeedRef(members),
         admin, FeedRef(denied)) {
-        val synced = channels
-        val joined = members
+        val synced = channels?.takeIf { it === knownChannels }
+        val joined = members?.takeIf { it === knownMembers }
         val excluded = denied
         val user = app.config.userId
         FeedInput<PostChannels> {
@@ -45,27 +46,23 @@ private fun rememberPostChannels(app: Session, visit: FeedVisit, visible: Boolea
                 .filterNot { it.id in excluded })
         }
     }
-    return rememberPreparedFeed(visit, input.takeIf { visible })?.takeIf { it.input === input }?.content
+    return rememberPreparedFeed(Triple(visit, directory.access, FeedRef(denied)), input.takeIf { visible })?.content
 }
 
-internal class PostNotices(
-    private val rows: List<Row>, private val federated: List<Row>, user: String,
-) {
+internal class PostNotices(private val window: NotificationWindow, user: String) {
     private val events = mutableMapOf<String, String>()
-    val ids = postNoticeIds(rows, federated, user) { id, kind -> events[id] = kind }
+    val ids = postNoticeIds(window.notices, window.federated, user) { id, kind -> events[id] = kind }
     val kinds: Map<String, String> get() = events
 
-    fun current(app: Session) = rows === app.repo.notifications.rows.value &&
-        federated === app.activityPubNotifications.items
+    fun current(app: Session) = app.notificationInbox.confirmed(window)
 }
 
 @Composable
 private fun rememberPostNotices(app: Session, visit: FeedVisit): PostNotices? {
-    val rows = app.repo.notifications.rows.collectChannelState().value
-    val federated = app.activityPubNotifications.items
-    val input = remember(FeedRef(rows), FeedRef(federated)) {
+    val window = app.notificationInbox.display.collectChannelState().value ?: return null
+    val input = remember(window) {
         val user = app.config.userId
-        FeedInput<PostNotices> { PostNotices(rows, federated, user) }
+        FeedInput<PostNotices> { PostNotices(window, user) }
     }
     return rememberPreparedFeed(visit, input)?.takeIf { it.input === input }?.content
 }
