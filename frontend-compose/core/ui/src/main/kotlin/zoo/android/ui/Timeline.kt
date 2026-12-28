@@ -1137,8 +1137,12 @@ fun Timeline(
                                 if (posts && entry.postHeader != null) {
                                     PostHeader(entry.author, entry.postHeader, colors, openProfile)
                                 } else if (!continuesGroup || edited) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    if (!continuesGroup) {
+                                    if (!continuesGroup) Row(
+                                        horizontalArrangement = Arrangement.spacedBy(UserStatusDesign.nameGap),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
                                         Text(entry.author, color = colors.foreground, fontWeight = AndroidWeights.entryAuthor, fontSize = entryTextSize)
+                                        UserStatusEmoji(entry.authorId, colors)
                                     }
                                     Row(
                                         horizontalArrangement = Arrangement.spacedBy(4.dp),

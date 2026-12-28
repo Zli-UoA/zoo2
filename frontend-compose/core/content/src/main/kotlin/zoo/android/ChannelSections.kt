@@ -59,7 +59,8 @@ fun channelSections(
         return ChannelItem(id, title, hasUnread(id), peer?.dmUserName() != null, threads = threads(id),
             direct = direct, handle = peer?.text("user_name")?.takeIf { it.isNotBlank() }?.let { "@" + it.removePrefix("@") },
             avatar = peer?.let { timelineAvatarUrl(apiBaseUrl, it) }, groupDm = dm?.group == true,
-            isPrivate = row.flag("is_private"), encrypted = encrypted(row), unreadMentions = mentions[id] ?: 0)
+            isPrivate = row.flag("is_private"), encrypted = encrypted(row), unreadMentions = mentions[id] ?: 0,
+            peerId = peer?.text("id")?.takeIf { it.isNotEmpty() && dm?.group != true })
     }
     val activeById = active.associateBy { it.text("id") }
     val unpinned = active.filterNot { it.text("id") in pins }
@@ -71,7 +72,7 @@ fun channelSections(
         val name = me?.dmUserName()
         listOf(ChannelItem(SelfDmPendingId, name?.let { translate("dms.selfName").replace("{{name}}", it) } ?: translate("dms.selfNotes"),
             direct = true, isUserName = name != null, handle = me?.text("user_name")?.takeIf { it.isNotBlank() }?.let { "@" + it.removePrefix("@") },
-            avatar = me?.let { timelineAvatarUrl(apiBaseUrl, it) }, isPrivate = true))
+            avatar = me?.let { timelineAvatarUrl(apiBaseUrl, it) }, isPrivate = true, peerId = userId))
     } else emptyList()
     return listOf(
         ChannelSection(translate("channelPins.title"), pins.mapNotNull(activeById::get).map(::item), ChannelSectionKind.Pinned),

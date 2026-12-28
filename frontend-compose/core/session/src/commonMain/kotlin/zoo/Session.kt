@@ -157,6 +157,19 @@ class Session(
         saved
     }
 
+    /** 名簿（users Shape）から読むステータス。アカウントで 1 つのタイマーが期限と復帰時に読み直す。 */
+    private val userStatusClock by lazy {
+        UserStatusClock(repo.users.displayRows, config.userId, snapshotFlow { env.visible }, scope)
+    }
+    val userStatuses: StateFlow<UserStatuses> get() = userStatusClock.statuses
+
+    /** 本人のステータスを保存する。応答（保存済みのプロフィール）を名簿に届くまで表示に使う。 */
+    suspend fun saveUserStatus(status: UserStatus): UserStatus {
+        val saved = (api.request("/api/users/me/profile", "PATCH", status.payload()) as JsonObject).userStatus()
+        userStatusClock.saved(saved)
+        return saved
+    }
+
     private val pinRevision = MutableStateFlow(0L)
 
     suspend fun readChannelPins(): JsonElement = readDisplay("/api/channel-pins", pinRevision.value)

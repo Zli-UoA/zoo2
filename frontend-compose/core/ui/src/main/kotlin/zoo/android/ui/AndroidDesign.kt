@@ -272,3 +272,18 @@ object CallDesign {
     val answerFill = Color(0xff1b743d)
     val hangUpFill = Color(0xffbc3037)
 }
+
+/** ステータスの絵文字・編集シート・メンバー詳細（docs/user-status.md）。 */
+object UserStatusDesign {
+    /** 一覧と投稿者名の横の絵文字。名前の行の高さを変えない大きさにする。 */
+    val nameEmoji = 16.dp
+    val nameGap = 4.dp
+    val editorEmoji = 24.dp
+    val detailEmoji = 22.dp
+    val detailAvatar = 56.dp
+    val detailNameSize = 18.sp
+    val cardCorner = 12.dp
+    val cardInset = 16.dp
+    val fieldCorner = 10.dp
+    val noteSize = 13.sp
+}

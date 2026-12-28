@@ -109,6 +109,8 @@ data class ChannelItem(
     val isPrivate: Boolean = false,
     val encrypted: Boolean = false,
     val unreadMentions: Int = 0,
+    /** 1 対 1 の DM と自分宛てのメモの相手（名前の横にステータスの絵文字を出す）。 */
+    val peerId: String? = null,
 )
 data class ChannelThreadItem(val id: String, val title: String, val replies: Int)
 enum class ChannelSectionKind { Pinned, Joined, DirectMessages }

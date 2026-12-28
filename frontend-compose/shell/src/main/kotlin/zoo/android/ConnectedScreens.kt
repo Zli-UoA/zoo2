@@ -362,8 +362,9 @@ fun ConnectedScreens(
     conversation.observe(screen, documentCovering, zapCovering)
     val reaction = state.confirmingEntry?.takeIf { it.operation == EntryOperation.React }
     val insertingEmoji = state.inputMenu == InputTool.Emoji
-    val pickerOpen = insertingEmoji || reaction != null
-    val allowAccountEmoji = reaction == null || screen !is AndroidScreen.Home &&
+    val pickingStatusEmoji = state.pickingStatusEmoji && state.statusEditor != null
+    val pickerOpen = insertingEmoji || reaction != null || pickingStatusEmoji
+    val allowAccountEmoji = reaction == null || pickingStatusEmoji || screen !is AndroidScreen.Home &&
         screen !is AndroidScreen.Post && screen !is AndroidScreen.Profile
     val retryEmoji = rememberScreenResources(session, state, screen,
         env.visible && env.online && !documentCovering && !zapCovering && state.previews.mediaPreview == null && !showFullCall,
@@ -375,6 +376,7 @@ fun ConnectedScreens(
     // ホームタブを非表示にしても、チャンネルの投稿リンクはプレビューできる。
     val linkedPosts = rememberPostPreviews(session, shown = true,
         active = env.visible && env.online, limit = platform.navigationCacheLimit)
+    val statusDisplay = rememberUserStatusDisplay(session, users, state.workspaceEmojiIndex)
     val compactCall = callScreen?.takeIf { !showFullCall }
     val windowDispatch = windowStore.dispatcher { action ->
         when {
@@ -474,6 +476,7 @@ fun ConnectedScreens(
                     LocalLinkPreviewRequest provides previewRequest,
                     LocalMentionProfiles provides mentionProfiles,
                     LocalMentionUsernames provides mentionUsernames,
+                    LocalUserStatusDisplay provides statusDisplay,
                 ) {
                     ForwardRoute(session, state, env, channel, channels, linkLists, memberships,
                         conversation.rowsById, conversation::canForward)
@@ -515,12 +518,14 @@ fun ConnectedScreens(
     if (channelDenied) return
     // 最近使った絵文字（標準とカスタム）。アカウント単位で端末に残す（iOS と同じ）。
     val recentEmojis = remember(session) { mutableStateListOf<String>().apply { addAll(platform.readRecentEmojis()) } }
+    UserStatusSheets(session, state, env, usersById, statusDisplay,
+        remember(loadImage) { { media -> loadImage(media, null) } }, emojiCatalog::kitchenReaction)
     if (pickerOpen) {
         val unicode by produceState(emptyList<EmojiChoice>(), emojiCatalog) { value = emojiCatalog.unicode() }
-        val dismiss = { state.inputMenu = null; state.confirmingEntry = null }
+        val dismiss = { state.inputMenu = null; state.confirmingEntry = null; state.pickingStatusEmoji = false }
         CompositionLocalProvider(LocalAndroidTranslation provides { key, args -> session.t(key, *args) }) {
         EmojiPicker(
-            title = if (reaction == null) session.t("reactions.tabEmoji") else session.t("reactions.picker"),
+            title = if (reaction == null || pickingStatusEmoji) session.t("reactions.tabEmoji") else session.t("reactions.picker"),
             colors = AndroidColors(env.dark),
             unicode = unicode,
             custom = remember(session.workspaceEmojis, session.accountProfiles, allowAccountEmoji, env.locale) {
@@ -551,7 +556,12 @@ fun ConnectedScreens(
                 while (recentEmojis.size > MAX_RECENT_EMOJIS) recentEmojis.removeAt(recentEmojis.lastIndex)
                 platform.writeRecentEmojis(recentEmojis.toList())
             }
-            if (reaction != null) {
+            val statusEditor = state.statusEditor
+            if (pickingStatusEmoji && statusEditor != null) {
+                dismiss()
+                statusEditor.emoji = if (choice.value.startsWith("kitchen:")) ":kitchen_${choice.value.removePrefix("kitchen:")}:" else choice.value
+                statusEditor.failed = false
+            } else if (reaction != null) {
                 dismiss()
                 dispatch(reaction.copy(value = choice.value))
             } else {

@@ -32,6 +32,7 @@ class ChannelController(
     fun clearConfirmations() {
         confirmingEncryptDm = null
         memberToRemove = null
+        userDetail = null
         leaveTarget = null
     }
 
@@ -42,6 +43,7 @@ class ChannelController(
     var memberReturnOverlay: String? = "channel-settings"
         private set
     override var memberToRemove by mutableStateOf<SelectionItem?>(null)
+    override var userDetail by mutableStateOf<UserDetailRequest?>(null)
     private val channelPins = ChannelPins(app, platform)
     override val pins get() = channelPins.ids
     private data class DmSelection(val members: Set<String>, val encrypted: Boolean)

@@ -1,0 +1,196 @@
+package zoo.android.ui
+
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.view.View
+import androidx.activity.ComponentActivity
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import java.io.File
+import java.util.TimeZone
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowDialog
+import zoo.UserStatus
+import zoo.liveUserStatuses
+import zoo.obj
+
+/** ステータス（docs/user-status.md の段階 1）。名前の横の絵文字、本人の編集、メンバーの詳細。 */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], qualifiers = "ja-rJP-w360dp-h760dp-xhdpi")
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+class UserStatusSamplesTest {
+    @get:Rule val ui = createAndroidComposeRule<ComponentActivity>()
+
+    // 2026-12-27 12:00（東京）
+    private val now = 1_798_340_400_000L
+    private val hour = 3_600_000L
+    private var zone: TimeZone? = null
+
+    @Before fun fixZone() {
+        zone = TimeZone.getDefault()
+        TimeZone.setDefault(TimeZone.getTimeZone("Asia/Tokyo"))
+    }
+
+    @After fun restoreZone() {
+        TimeZone.setDefault(zone)
+    }
+
+    private val avatar = sampleAvatar()
+    private val emojiImage = sampleAvatar(0xffffe5cf.toInt(), 0xff934922.toInt())
+    private val display = UserStatusDisplay(
+        liveUserStatuses(listOf(
+            obj("id" to "mizuki", "status_emoji" to "🍱", "status_text" to "昼休み", "status_expires_at" to "2026-12-27 04:00:00+00"),
+            obj("id" to "nagi", "status_emoji" to ":party:", "status_text" to "展示の準備", "status_expires_at" to null),
+            obj("id" to "yui", "status_emoji" to "🏠", "status_text" to "在宅", "status_expires_at" to "2026-12-27 02:00:00+00"),
+        ), now),
+    ) { code -> "fixture-emoji".takeIf { code == ":party:" } }
+
+    private fun images(media: TimelineMedia) = when (media.key) {
+        "fixture-avatar" -> avatar
+        "fixture-emoji" -> emojiImage
+        else -> null
+    }
+
+    @Test
+    fun namesInListsShowTheLiveStatusEmoji() {
+        var screen by mutableStateOf<AndroidScreen>(AndroidScreen.Conversation("dev", "開発", "", listOf(
+            TimelineItem("m1", "みずき", "午後の確認は13時からにします。", "11:58", authorId = "mizuki", avatar = "fixture-avatar"),
+            TimelineItem("m2", "なぎ", "展示の資料を置きました。", "11:59", authorId = "nagi"),
+            // 期限を過ぎたステータスは名簿に残っていても出さない。
+            TimelineItem("m3", "ゆい", "了解です。", "12:00", authorId = "yui"),
+        ), InputState()))
+        var dark by mutableStateOf(false)
+        ui.setContent {
+            CompositionLocalProvider(
+                LocalUserStatusDisplay provides display,
+                LocalTimelineImage provides { images(it) },
+            ) {
+                AndroidScreens(screen, dark, true, dispatch = {}, language = "ja") { _, _ -> }
+            }
+        }
+        ui.onNodeWithContentDescription("ステータス: 昼休み").assertIsDisplayed()
+        ui.onNodeWithContentDescription("ステータス: 展示の準備").assertIsDisplayed()
+        ui.onNodeWithContentDescription("ステータス: 在宅").assertDoesNotExist()
+        capture("user-status-conversation-light")
+        ui.runOnIdle { dark = true }
+        capture("user-status-conversation-dark")
+
+        ui.runOnIdle {
+            dark = false
+            screen = AndroidScreen.Channels(listOf(ChannelSection("ダイレクトメッセージ", listOf(
+                ChannelItem("dm-mizuki", "みずき", unread = true, isUserName = true, direct = true, avatar = "fixture-avatar", peerId = "mizuki"),
+                ChannelItem("dm-nagi", "なぎ", isUserName = true, direct = true, peerId = "nagi"),
+                ChannelItem("dm-yui", "ゆい", isUserName = true, direct = true, peerId = "yui"),
+                ChannelItem("group", "展示の準備", direct = true, groupDm = true),
+            ), ChannelSectionKind.DirectMessages)))
+        }
+        ui.onNodeWithContentDescription("ステータス: 昼休み").assertIsDisplayed()
+        capture("user-status-dm-list-light")
+        ui.runOnIdle { dark = true }
+        capture("user-status-dm-list-dark")
+
+        ui.runOnIdle {
+            dark = false
+            screen = AndroidScreen.Directory("メンバー", "", listOf(
+                SelectionItem("mizuki", "みずき", "@mizuki", isUserName = true),
+                SelectionItem("nagi", "なぎ", "@nagi", isUserName = true),
+                SelectionItem("yui", "ゆい", "@yui", isUserName = true),
+            ))
+        }
+        ui.onNodeWithContentDescription("ステータス: 展示の準備").assertIsDisplayed()
+        capture("user-status-members-light")
+        ui.runOnIdle { dark = true }
+        capture("user-status-members-dark")
+    }
+
+    @Test
+    fun editorSavesTheChosenExpiryAndKeepsInputOnFailure() {
+        val current = UserStatus("🍱", "昼休み", now + hour)
+        val editor = UserStatusEditorState(current)
+        val saved = mutableListOf<UserStatus>()
+        var dark by mutableStateOf(false)
+        ui.setContent {
+            CompositionLocalProvider(LocalUserStatusDisplay provides display) {
+                Box(Modifier.fillMaxSize().background(AndroidColors(dark).background))
+                UserStatusEditorSheet(editor, AndroidColors(dark), online = true, pickEmoji = {}, dismiss = {},
+                    now = { now }, zone = kotlinx.datetime.TimeZone.of("Asia/Tokyo")) {
+                    saved += it
+                    editor.failed = true
+                }
+            }
+        }
+        ui.onNodeWithText("13:00 まで").assertIsDisplayed()
+        capture("user-status-editor-light")
+        ui.runOnIdle { dark = true }
+        capture("user-status-editor-dark")
+
+        ui.onNodeWithText("今日の終わり").performScrollTo().performClick()
+        ui.onNode(hasText("保存") and hasClickAction()).performScrollTo().performClick()
+        ui.runOnIdle { assertEquals(listOf(UserStatus("🍱", "昼休み", now + 12 * hour)), saved) }
+        ui.onNodeWithText("保存できませんでした。もう一度お試しください。").assertExists()
+        ui.onNodeWithContentDescription("ステータス").assertTextEquals("昼休み")
+
+        ui.runOnIdle { editor.text = "あ".repeat(101) }
+        ui.onNodeWithText("101 / 100").assertExists()
+        ui.onNode(hasText("保存") and hasClickAction()).assertIsNotEnabled()
+    }
+
+    @Test
+    fun memberDetailShowsTheFullStatusAndExpiry() {
+        var dark by mutableStateOf(false)
+        var removed = false
+        ui.setContent {
+            CompositionLocalProvider(
+                LocalUserStatusDisplay provides display,
+                LocalTimelineImage provides { images(it) },
+            ) {
+                Box(Modifier.fillMaxSize().background(AndroidColors(dark).background))
+                UserDetailSheet("みずき", "@mizuki", "fixture-avatar", display.statuses["mizuki"], AndroidColors(dark),
+                    dismiss = {}, now = now, remove = { removed = true })
+            }
+        }
+        ui.onNodeWithText("昼休み", useUnmergedTree = true).assertIsDisplayed()
+        ui.onNodeWithText("13:00 まで", useUnmergedTree = true).assertIsDisplayed()
+        capture("user-status-member-detail-light")
+        ui.runOnIdle { dark = true }
+        capture("user-status-member-detail-dark")
+        ui.onNode(hasText("チャンネルから削除") and hasClickAction()).performClick()
+        ui.runOnIdle { check(removed) }
+    }
+
+    private fun capture(name: String) {
+        ui.waitForIdle()
+        ui.runOnIdle {
+            val view = ui.activity.findViewById<View>(android.R.id.content)
+            val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
+            try {
+                val canvas = Canvas(bitmap)
+                view.draw(canvas)
+                ShadowDialog.getLatestDialog()?.takeIf { it.isShowing }?.window?.decorView?.let { dialog ->
+                    val location = IntArray(2)
+                    dialog.getLocationOnScreen(location)
+                    canvas.translate(location[0].toFloat(), location[1].toFloat())
+                    dialog.draw(canvas)
+                }
+                val out = File("build/reports/android-ui").apply { mkdirs() }
+                out.resolve("$name.png").outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+            } finally { bitmap.recycle() }
+        }
+    }
+}

@@ -13,6 +13,15 @@ interface SettingsContent : SettingsWindow {
     val platform: ScreenPlatform
     val interaction: InteractionSettingsBinding
     fun callSettings(fullScreenAllowed: Boolean?): AndroidScreen.SettingsDetail
+    /** 本人のステータスの編集シートを開く（設定の画面は移らない）。 */
+    fun openStatusEditor()
+
+    /** 「ステータスを更新する」の現在値。カスタム・アカウント絵文字は本文があれば本文だけを示す。 */
+    private fun statusSummary(): String {
+        val status = app.userStatuses.value[app.config.userId] ?: return app.t("userStatus.unset")
+        val emoji = status.emoji.takeUnless { status.text.isNotEmpty() && it.startsWith(':') }.orEmpty()
+        return listOf(emoji, status.text).filter { it.isNotEmpty() }.joinToString(" ")
+    }
 
     fun settingsIndex() = settingsIndex(app.canAdminister, platform.encryptionAvailable,
         platform.tabs.hiddenGroup { app.t(it) }) { app.t(it) }
@@ -26,6 +35,7 @@ interface SettingsContent : SettingsWindow {
             "notifications" -> notificationSettings(deviceNotificationOptions) { app.t(it) }
             "account" -> page("settings.account",
                 SettingsGroup(account, buildList {
+                    add(SettingsEntry.Destination("user-status", app.t("userStatus.update"), statusSummary(), wrapValue = true))
                     if (platform.issuer != null) add(SettingsEntry.Destination("account-profile", app.t("android.settings.editNameIcon")))
                     add(SettingsEntry.Destination("public-profile", app.t("activitypubSettings.editProfile"), app.t("settings.audience")))
                     add(SettingsEntry.Destination("public-page", app.t("android.settings.viewPublicPage")))

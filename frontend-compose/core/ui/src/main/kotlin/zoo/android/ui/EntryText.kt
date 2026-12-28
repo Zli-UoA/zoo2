@@ -75,7 +75,7 @@ internal const val codeBlockTag = "zoo-entry-code-block"
 private val headingScale = listOf(1.75f, 1.5f, 1.25f, 1.125f, 1f, .9f)
 private val kitchenShortcode = Regex(":kitchen_([a-f0-9]{1,6}(?:-[a-f0-9]{1,6})*_[a-f0-9]{1,6}(?:-[a-f0-9]{1,6})*):")
 
-private fun kitchenBodyReaction(code: String): String? =
+internal fun kitchenBodyReaction(code: String): String? =
     kitchenShortcode.matchEntire(code)?.groupValues?.get(1)?.let { "kitchen:$it" }
 
 private fun kitchenBodyLabel(reaction: String): String? {

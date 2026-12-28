@@ -18,6 +18,8 @@ fun LabeledRow(
     detailMaxLines: Int = Int.MAX_VALUE,
     titleColor: Color = colors.foreground,
     detailColor: Color = colors.secondary,
+    /** 名前の直後に置く小さな印（ステータスの絵文字など）。 */
+    titleSuffix: (@Composable () -> Unit)? = null,
     trailing: @Composable () -> Unit = {},
 ) {
     Row(Modifier.fillMaxWidth().then(modifier).heightIn(min = AndroidControlSize.target)
@@ -25,7 +27,11 @@ fun LabeledRow(
         horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         leading?.invoke()
         Column(Modifier.weight(1f)) {
-            Text(title, color = titleColor, fontSize = 16.sp, fontWeight = titleWeight)
+            if (titleSuffix == null) Text(title, color = titleColor, fontSize = 16.sp, fontWeight = titleWeight)
+            else Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(UserStatusDesign.nameGap)) {
+                Text(title, Modifier.weight(1f, fill = false), color = titleColor, fontSize = 16.sp, fontWeight = titleWeight)
+                titleSuffix()
+            }
             if (!detail.isNullOrEmpty()) Text(detail, color = detailColor, fontSize = 13.sp,
                 maxLines = detailMaxLines, overflow = TextOverflow.Ellipsis)
         }

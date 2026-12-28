@@ -1,0 +1,301 @@
+package zoo.android.ui
+
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.clickable
+import androidx.compose.material3.LocalTextStyle
+import androidx.compose.material3.Text
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.sp
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+import kotlinx.coroutines.CancellationException
+import zoo.StatusDraft
+import zoo.StatusExpiry
+import zoo.USER_STATUS_MAX_LENGTH
+import zoo.UserStatus
+import zoo.UserStatuses
+
+/**
+ * 表示中のステータス（名簿から読み、期限を過ぎたものは除いたもの）と、絵文字の画像の解決。
+ * [image] はカスタム絵文字（`:name:`）とアカウント絵文字（`:@username:`）だけを登録済みの画像に引く。
+ */
+@Immutable
+class UserStatusDisplay(
+    val statuses: UserStatuses = UserStatuses.Empty,
+    val image: (String) -> String? = { null },
+)
+
+val LocalUserStatusDisplay = compositionLocalOf { UserStatusDisplay() }
+
+private fun isEmojiCode(value: String) = value.length > 2 && value.startsWith(':') && value.endsWith(':')
+
+/**
+ * ステータスの絵文字。画像の絵文字は共有の画像キャッシュから読み、未知のコードや取得できない画像は元の文字列を示す。
+ * 任意の URL は読まない（解決できるのは登録済みの絵文字とアカウントの画像だけ）。
+ */
+@Composable
+fun StatusEmoji(emoji: String, size: Dp, color: Color, modifier: Modifier = Modifier) {
+    val display = LocalUserStatusDisplay.current
+    val url = remember(emoji, display) { display.image(emoji) }
+    val kitchen = if (url == null) kitchenBodyReaction(emoji) else null
+    val cached = LocalCachedTimelineImage.current
+    val load = LocalTimelineImage.current
+    val kitchenImage = LocalKitchenReactionImage.current
+    val initial = remember(url, cached) { url?.let { cached(TimelineMedia(it, emoji, TimelineMediaKind.Image, url = it)) } }
+    var bitmap by remember(emoji, url) { mutableStateOf<ImageBitmap?>(initial) }
+    var failed by remember(emoji, url) { mutableStateOf(url == null && kitchen == null) }
+    if (bitmap == null && !failed) LaunchedEffect(emoji, url, kitchen) {
+        val source = url ?: kitchen?.let { kitchenImage(it) }
+        val media = source?.let { TimelineMedia(it, emoji, TimelineMediaKind.Image, url = it) }
+        val loaded = try {
+            media?.let { cached(it) ?: load(it) }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        }
+        if (loaded == null) failed = true else bitmap = loaded
+    }
+    val image = bitmap
+    val glyphSize = with(LocalDensity.current) { (size * 0.9f).toSp() }
+    when {
+        image != null -> Image(image, emoji, modifier.size(size))
+        !failed -> Spacer(modifier.size(size))
+        // 画像にできないコードは、元の文字列を小さく示す。
+        isEmojiCode(emoji) -> Text(emoji, modifier, color = color, fontSize = UserStatusDesign.noteSize,
+            maxLines = 1, overflow = TextOverflow.Ellipsis)
+        else -> Text(emoji, modifier, color = color, fontSize = glyphSize, lineHeight = glyphSize, maxLines = 1)
+    }
+}
+
+/** 名前の横に置くステータスの絵文字。絵文字のないステータスや未設定では何も置かない。 */
+@Composable
+fun UserStatusEmoji(userId: String, colors: AndroidColors, modifier: Modifier = Modifier) {
+    if (userId.isEmpty()) return
+    val status = LocalUserStatusDisplay.current.statuses[userId] ?: return
+    if (status.emoji.isEmpty()) return
+    val label = androidLabel("userStatus.status", "ステータス") + ": " + status.text.ifEmpty { status.emoji }
+    Box(modifier.semantics { contentDescription = label }) {
+        StatusEmoji(status.emoji, UserStatusDesign.nameEmoji, colors.secondary)
+    }
+}
+
+/** 期限の表示。今日なら時刻だけ、別の日なら日付も付ける。 */
+@Composable
+fun statusUntilLabel(expiresAt: Long, now: Long, zone: ZoneId = ZoneId.systemDefault()): String {
+    val locales = LocalTextStyle.current.localeList
+    val locale = if (locales == null || locales.isEmpty()) LocalConfiguration.current.locales[0]
+        else Locale.forLanguageTag(locales[0].toLanguageTag())
+    val time = remember(expiresAt, now, zone, locale) {
+        val at = Instant.ofEpochMilli(expiresAt).atZone(zone)
+        val today = Instant.ofEpochMilli(now).atZone(zone)
+        val skeleton = when {
+            at.toLocalDate() == today.toLocalDate() -> "jm"
+            at.year == today.year -> "MMMdjm"
+            else -> "yMMMdjm"
+        }
+        DateTimeFormatter.ofPattern(android.text.format.DateFormat.getBestDateTimePattern(locale, skeleton), locale).format(at)
+    }
+    return androidLabel("userStatus.until", "$time まで", "time" to time)
+}
+
+/** 編集中の値。保存に失敗しても入力を残す。 */
+@Stable
+class UserStatusEditorState(val current: UserStatus) {
+    private val initial = StatusDraft.from(current)
+    var emoji by mutableStateOf(initial.emoji)
+    var text by mutableStateOf(initial.text)
+    var expiry by mutableStateOf(initial.expiry)
+    var saving by mutableStateOf(false)
+    var failed by mutableStateOf(false)
+    val draft: StatusDraft get() = StatusDraft(emoji, text, expiry)
+}
+
+/** 本人のステータスの編集（docs/user-status.md）。絵文字は共通の選択シートで選ぶ。 */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun UserStatusEditorSheet(
+    state: UserStatusEditorState, colors: AndroidColors, online: Boolean,
+    pickEmoji: () -> Unit, dismiss: () -> Unit,
+    now: () -> Long = System::currentTimeMillis,
+    zone: kotlinx.datetime.TimeZone = kotlinx.datetime.TimeZone.currentSystemDefault(),
+    save: (UserStatus) -> Unit,
+) {
+    ActionSheet(colors, dismiss, Modifier.testTag("user-status-editor"), skipPartial = true) {
+        val draft = state.draft
+        val at = now()
+        val hasStatus = draft.hasStatus
+        Column(
+            Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
+                .padding(horizontal = PopupDesign.inset).padding(bottom = PopupDesign.inset),
+            verticalArrangement = Arrangement.spacedBy(PopupDesign.gap),
+        ) {
+            Text(androidLabel("userStatus.edit", "ステータスを編集"), Modifier.semantics { heading() },
+                color = colors.foreground, fontSize = PopupDesign.titleSize, fontWeight = AndroidWeights.emphasis)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(PopupDesign.actionGap)) {
+                val emojiLabel = androidLabel("reactions.tabEmoji", "絵文字")
+                Box(
+                    Modifier.size(AndroidControlSize.target).clip(CircleShape).background(colors.inputSurface)
+                        .sheetControlBorder(CircleShape)
+                        .clickable(role = Role.Button, onClick = pickEmoji)
+                        .semantics { contentDescription = emojiLabel },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (draft.emoji.isNotEmpty()) StatusEmoji(draft.emoji, UserStatusDesign.editorEmoji, colors.foreground)
+                    else UiGlyph(UiIcon.Emoji, colors.secondary)
+                }
+                StatusTextField(state.text, colors, Modifier.weight(1f)) { state.text = it; state.failed = false }
+                if (draft.emoji.isNotEmpty()) UiIconButton(UiIcon.Close, androidLabel("userStatus.removeEmoji", "絵文字を外す"),
+                    colors.secondary, { state.emoji = "" })
+            }
+            if (draft.tooLong) Text("${draft.length} / $USER_STATUS_MAX_LENGTH",
+                Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = colors.destructive, fontSize = UserStatusDesign.noteSize)
+            Text(androidLabel("userStatus.expiry", "ステータスの解除"), color = colors.secondary, fontSize = UserStatusDesign.noteSize)
+            Column(Modifier.selectableGroup()) {
+                for (option in StatusExpiry.options(state.current)) {
+                    val selected = state.expiry == option
+                    val label = androidLabel(option.key, option.fallback)
+                    val detail = if (option == StatusExpiry.Keep) state.current.expiresAt?.let { statusUntilLabel(it, at) } else null
+                    Row(
+                        Modifier.fillMaxWidth().heightIn(min = AndroidControlSize.target)
+                            .clip(RoundedCornerShape(UserStatusDesign.fieldCorner))
+                            .then(if (selected) Modifier.background(colors.mentionBackground) else Modifier)
+                            .selectable(selected, enabled = hasStatus, role = Role.RadioButton) { state.expiry = option }
+                            .padding(horizontal = PopupDesign.gap),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(PopupDesign.actionGap),
+                    ) {
+                        Text(label, Modifier.weight(1f), color = if (hasStatus) colors.foreground else colors.inputHint,
+                            fontWeight = if (selected) AndroidWeights.emphasis else AndroidWeights.label)
+                        detail?.let { Text(it, color = colors.secondary, fontSize = UserStatusDesign.noteSize) }
+                        Box(Modifier.size(AndroidControlSize.inlineIcon)) {
+                            if (selected) UiGlyph(UiIcon.Check, colors.foreground, AndroidControlSize.inlineIcon)
+                        }
+                    }
+                }
+            }
+            Text(androidLabel("userStatus.visibility", "ステータスは zoo のメンバーと、読み取りを許可した App に表示されます。"),
+                color = colors.secondary, fontSize = UserStatusDesign.noteSize)
+            if (state.failed) Text(androidLabel("userStatus.saveFailed", "保存できませんでした。もう一度お試しください。"),
+                Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = colors.destructive, fontSize = 14.sp)
+            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(PopupDesign.actionGap, Alignment.End),
+                verticalArrangement = Arrangement.spacedBy(PopupDesign.actionGap)) {
+                if (!state.current.isEmpty) {
+                    TextAction(androidLabel("userStatus.clear", "ステータスを解除"), colors, online && !state.saving,
+                        TextActionStyle.Outlined, icon = UiIcon.Delete) { save(UserStatus.Empty) }
+                }
+                TextAction(androidLabel("common.cancel", "キャンセル"), colors, style = TextActionStyle.Neutral,
+                    icon = UiIcon.Close, click = dismiss)
+                TextAction(androidLabel("common.save", "保存"), colors,
+                    online && !state.saving && draft.canSave(at, state.current, zone), icon = UiIcon.Save) {
+                    save(draft.status(now(), state.current, zone))
+                }
+            }
+        }
+    }
+}
+
+private val StatusExpiry.fallback: String
+    get() = when (this) {
+        StatusExpiry.Keep -> "現在の期限を維持"
+        StatusExpiry.HalfHour -> "30分後"
+        StatusExpiry.Hour -> "1時間後"
+        StatusExpiry.Today -> "今日の終わり"
+        StatusExpiry.Never -> "自動で解除しない"
+    }
+
+@Composable
+private fun StatusTextField(value: String, colors: AndroidColors, modifier: Modifier, change: (String) -> Unit) {
+    val label = androidLabel("userStatus.status", "ステータス")
+    val hint = androidLabel("userStatus.placeholder", "今何をしていますか？")
+    val shape = RoundedCornerShape(UserStatusDesign.fieldCorner)
+    BasicTextField(value, change,
+        modifier.heightIn(min = AndroidControlSize.target).background(colors.inputSurface, shape).sheetControlBorder(shape)
+            .padding(horizontal = PopupDesign.gap).semantics { contentDescription = label },
+        singleLine = true,
+        textStyle = LocalTextStyle.current.copy(color = colors.inputText, fontSize = 16.sp), cursorBrush = SolidColor(colors.inputText),
+        decorationBox = { field ->
+            Box(Modifier.heightIn(min = AndroidControlSize.target), contentAlignment = Alignment.CenterStart) {
+                if (value.isEmpty()) Text(hint, color = colors.inputHint, fontSize = 16.sp, maxLines = 1)
+                field()
+            }
+        })
+}
+
+/** メンバーの詳細。名簿の値だけを表示し、プロフィールを個別に取得しない。 */
+@Composable
+fun UserDetailSheet(
+    name: String, handle: String?, avatar: String?, status: UserStatus?, colors: AndroidColors, dismiss: () -> Unit,
+    now: Long = System.currentTimeMillis(), remove: (() -> Unit)? = null,
+) {
+    ActionSheet(colors, dismiss, Modifier.testTag("user-detail")) {
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = PopupDesign.inset).padding(bottom = PopupDesign.inset),
+            verticalArrangement = Arrangement.spacedBy(PopupDesign.inset),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(PopupDesign.gap)) {
+                TimelineAvatar(name, avatar, colors, size = UserStatusDesign.detailAvatar)
+                Column(Modifier.weight(1f)) {
+                    Text(name, Modifier.semantics { heading() }, color = colors.foreground, fontSize = UserStatusDesign.detailNameSize,
+                        fontWeight = AndroidWeights.emphasis, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    if (!handle.isNullOrEmpty()) Text(handle, color = colors.secondary, fontSize = 14.sp, maxLines = 1,
+                        overflow = TextOverflow.Ellipsis)
+                }
+            }
+            Column(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(UserStatusDesign.cardCorner)).background(colors.inputSurface)
+                    .padding(UserStatusDesign.cardInset).semantics(mergeDescendants = true) {},
+                verticalArrangement = Arrangement.spacedBy(PopupDesign.actionGap),
+            ) {
+                Text(androidLabel("userStatus.status", "ステータス"), color = colors.secondary, fontSize = UserStatusDesign.noteSize)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(PopupDesign.actionGap)) {
+                    if (status != null && status.emoji.isNotEmpty()) StatusEmoji(status.emoji, UserStatusDesign.detailEmoji, colors.foreground)
+                    val text = status?.text.orEmpty()
+                    if (text.isNotEmpty() || status == null || status.emoji.isEmpty()) {
+                        Text(text.ifEmpty { androidLabel("userStatus.unset", "未設定") }, Modifier.weight(1f, fill = false),
+                            color = if (text.isEmpty()) colors.secondary else colors.foreground, fontSize = 16.sp,
+                            fontWeight = if (text.isEmpty()) AndroidWeights.body else AndroidWeights.label)
+                    }
+                }
+                status?.expiresAt?.let { expiresAt ->
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(PopupDesign.actionGap)) {
+                        UiGlyph(UiIcon.Calendar, colors.secondary, AndroidControlSize.inlineIcon)
+                        Text(statusUntilLabel(expiresAt, now), color = colors.secondary, fontSize = UserStatusDesign.noteSize)
+                    }
+                }
+            }
+            if (remove != null) Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                TextAction(androidLabel("android.members.removeTitle", "チャンネルから削除"), colors,
+                    style = TextActionStyle.Destructive, icon = UiIcon.Delete, click = remove)
+            }
+        }
+    }
+}

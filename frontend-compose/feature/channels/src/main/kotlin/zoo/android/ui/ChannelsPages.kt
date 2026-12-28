@@ -369,6 +369,7 @@ private fun ChannelListRow(channel: ChannelItem, colors: AndroidColors, selected
             verticalAlignment = Alignment.CenterVertically) {
             ChannelRowTitle(channel.title, colors, channel.hasUnreadActivity, Modifier.weight(1f, fill = false),
                 isUserName = channel.isUserName)
+            channel.peerId?.let { UserStatusEmoji(it, colors) }
             // 名前が省略されても暗号化 DM の印は名前のすぐ隣に残す。
             if (channel.direct && channel.encrypted) {
                 UiGlyph(UiIcon.ChannelLockKeyhole, colors.secondary, iconSize = AndroidControlSize.inlineIcon)

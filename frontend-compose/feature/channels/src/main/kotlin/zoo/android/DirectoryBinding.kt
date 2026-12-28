@@ -163,14 +163,15 @@ private fun ChannelListHost.directoryAction(
             is AndroidUiAction.SelectResult -> {
                 val item = rows.items.firstOrNull { it.id == action.id && it.unavailable == null } ?: return
                 when (input.kind) {
-                    DirectoryKind.Members -> if (canChangeMember(channel, item.id, removing = true)) {
-                        state.memberToRemove = item
-                    }
+                    // 詳細のシートを開く。削除できる相手は、シートから削除の確認へ進む。
+                    DirectoryKind.Members -> state.userDetail =
+                        UserDetailRequest(item.id, item.takeIf { canChangeMember(channel, item.id, removing = true) })
+                    DirectoryKind.Thread -> state.userDetail = UserDetailRequest(item.id)
                     DirectoryKind.Invite -> if (canChangeMember(channel, item.id, removing = false)) {
                         state.addMember(checkNotNull(channel), item.id)
                     }
                     DirectoryKind.Browse, DirectoryKind.Dm, DirectoryKind.People -> perform(action, intent.source)
-                    DirectoryKind.Thread, DirectoryKind.Bubble -> Unit
+                    DirectoryKind.Bubble -> Unit
                 }
             }
             is AndroidUiAction.OpenSetting -> if (input.kind == DirectoryKind.Dm) {

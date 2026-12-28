@@ -127,6 +127,8 @@ fun rememberSettingsBinding(
             }
         } else null
         val profile = editor?.state?.collectAsState()?.value
+        // アカウントの一覧では、本人のステータスが変わったら現在値を描き直す。
+        if (visit.page == "account") session.userStatuses.collectAsState().value
         val keywords = if (visit.page == "notification-keywords") remember(session) { KeywordEditor(session) } else null
         val screen = when {
             profile != null -> profile.screen(session, env.online)
@@ -189,6 +191,7 @@ private fun applySettingsAction(
                 id.startsWith("admin") && !app.canAdminister -> return
                 id.startsWith("open-tab:") -> platform.tabs.shortcut(id)?.let(state::navigateTab)
                 id == "account-profile" -> platform.issuer?.let(::accountProfileUrl)?.let { platform.action("open:$it") }
+                id == "user-status" -> state.openStatusEditor()
                 id == "public-page" -> platform.action("open:" +
                     endpoint(app.config.apiBaseUrl, "/public/users/${app.config.userId.encodeURLParameter()}"))
                 id == "os-notifications" -> enableNotifications()

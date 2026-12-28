@@ -82,6 +82,13 @@ class ConnectedScreenState(
             currentOverlay = value
         }
     override var inputMenu by mutableStateOf<InputTool?>(null)
+    /** 本人のステータスの編集シート（設定の「ステータスを更新する」から開く）。 */
+    var statusEditor by mutableStateOf<UserStatusEditorState?>(null)
+    /** ステータスの編集中に、共通の絵文字シートを開いているか。 */
+    var pickingStatusEmoji by mutableStateOf(false)
+    override fun openStatusEditor() {
+        statusEditor = UserStatusEditorState(app.userStatuses.value[app.config.userId] ?: UserStatus.Empty)
+    }
     override var forwardingId by mutableStateOf<String?>(null)
     override var editing by mutableStateOf<AndroidUiAction.ActOnEntry?>(null)
         private set
