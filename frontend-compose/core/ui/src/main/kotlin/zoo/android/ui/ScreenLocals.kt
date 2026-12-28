@@ -35,6 +35,8 @@ val LocalReducedMotion = staticCompositionLocalOf { false }
 fun windowReducedMotion(): Boolean {
     val reduced by produceState(!android.animation.ValueAnimator.areAnimatorsEnabled()) {
         val scale = coroutineContext[MotionDurationScale] ?: return@produceState
+        // 初回の読み出しで Compose は内部状態を初期化する。読み取り専用の snapshotFlow の外で行う。
+        value = scale.scaleFactor == 0f
         snapshotFlow { scale.scaleFactor == 0f }.collect { value = it }
     }
     return reduced
