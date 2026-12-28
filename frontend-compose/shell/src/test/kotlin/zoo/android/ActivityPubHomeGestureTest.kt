@@ -79,6 +79,14 @@ class ActivityPubHomeGestureTest {
             val timeline = ui.onNodeWithTag("home-timeline")
             fun feed(label: String) = ui.onNode(hasText(label) and
                 SemanticsMatcher.keyIsDefined(androidx.compose.ui.semantics.SemanticsProperties.Selected))
+            // 表示する行はメインスレッドの外で準備する。タブの選択だけでは一覧の完成を判定できない。
+            fun awaitPost(text: String) {
+                ui.waitUntil(timeoutMillis = 10_000) {
+                    runCurrent()
+                    ui.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty()
+                }
+                ui.onNodeWithText(text).assertIsDisplayed()
+            }
             val home = feed("ホーム")
             val local = feed("ローカル")
             val social = feed("ソーシャル")
@@ -100,6 +108,7 @@ class ActivityPubHomeGestureTest {
             }
             home.assertIsSelected()
 
+            awaitPost("ホームの投稿 1")
             val list = ui.onNode(hasScrollToIndexAction() and hasAnyAncestor(hasTestTag("home-timeline")))
             list.performScrollToIndex(12)
             val item = ui.onNodeWithText("ホームの投稿 13")
@@ -107,11 +116,7 @@ class ActivityPubHomeGestureTest {
             val originalTop = item.getUnclippedBoundsInRoot().top
             timeline.performTouchInput { swipeLeft(startX = width * .8f, endX = width * .2f) }
             local.assertIsSelected()
-            ui.waitUntil(timeoutMillis = 10_000) {
-                runCurrent()
-                ui.onAllNodesWithText("ローカルの投稿 1").fetchSemanticsNodes().isNotEmpty()
-            }
-            ui.onNodeWithText("ローカルの投稿 1").assertIsDisplayed()
+            awaitPost("ローカルの投稿 1")
 
             social.performClick()
             social.assertIsSelected()
@@ -120,13 +125,14 @@ class ActivityPubHomeGestureTest {
             timeline.performTouchInput { swipeRight(startX = width * .2f, endX = width * .8f) }
             local.assertIsSelected()
             home.performClick()
-            item.assertIsDisplayed()
+            awaitPost("ホームの投稿 13")
             assertEquals(originalTop, item.getUnclippedBoundsInRoot().top)
 
             ui.onNodeWithContentDescription("新しい投稿").performClick()
             ui.onNode(hasSetTextAction()).performTextInput("展示の下書き")
             ui.onNodeWithContentDescription("戻る").performClick()
             home.assertIsSelected()
+            awaitPost("ホームの投稿 13")
             assertEquals(originalTop, item.getUnclippedBoundsInRoot().top)
             ui.onNodeWithContentDescription("新しい投稿").performClick()
             ui.onNode(hasSetTextAction()).assertTextContains("展示の下書き")
