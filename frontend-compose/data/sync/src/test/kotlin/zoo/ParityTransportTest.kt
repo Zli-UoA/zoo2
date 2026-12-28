@@ -730,6 +730,54 @@ class ParityTransportTest {
         app.close()
     }
 
+    @Test fun onlyTheCurrentConnectionCanAuthorizeOrRevokeAnAttachment() = runTest {
+        for (oldDenied in listOf(false, true)) {
+            val before = CompletableDeferred<Unit>()
+            val after = CompletableDeferred<Unit>()
+            var calls = 0
+            val http = HttpClient(MockEngine) {
+                engine {
+                    dispatcher = StandardTestDispatcher(testScheduler)
+                    addHandler { request ->
+                        if (request.url.encodedPath != "/api/attachments/asset/url") awaitCancellation()
+                        val old = ++calls == 1
+                        if (old) before.await() else after.await()
+                        if (old == oldDenied) respond("{}", HttpStatusCode.Forbidden)
+                        else respond("""{"download_url":"https://storage.test/asset"}""")
+                    }
+                }
+            }
+            val repo = Repository(Config("https://zoo.test", "/shapes", "alice", false),
+                SessionTestPlatform(), http, backgroundScope, synchronize = false)
+            val app = Session(repo, backgroundScope, Environment())
+            val files = app.attachmentLinks
+            try {
+                val first = async { runCatching { files.get("asset", force = true) } }
+                runCurrent()
+                assertEquals(1, calls)
+                app.update(app.env, reconnect = true)
+                val current = List(2) { async { runCatching { files.get("asset", force = true) } } }
+                runCurrent()
+                assertEquals(2, calls)
+                after.complete(Unit)
+                current.forEach {
+                    if (oldDenied) assertEquals("https://storage.test/asset", it.await().getOrThrow())
+                    else assertEquals(403, assertIs<ApiException>(it.await().exceptionOrNull()).status)
+                }
+                before.complete(Unit)
+                assertTrue(first.await().isFailure)
+                assertEquals(!oldDenied, files.isDenied("asset"))
+                assertEquals(oldDenied, files.recentlyConfirmed("asset"))
+                assertEquals(!oldDenied, files.errors["asset"] == true)
+            } finally {
+                before.complete(Unit)
+                after.complete(Unit)
+                app.close()
+                http.close()
+            }
+        }
+    }
+
     @Test
     fun attachmentUrlsAreCachedUntilExpiryAndRecoverFromRefreshFailures() = runTest {
         val platform = SessionTestPlatform()

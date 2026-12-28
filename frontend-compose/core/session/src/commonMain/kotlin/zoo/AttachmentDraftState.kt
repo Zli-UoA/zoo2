@@ -9,6 +9,8 @@ import kotlin.io.encoding.Base64
 import kotlin.math.round
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.*
 
 const val MAX_ATTACHMENTS = 10
@@ -165,7 +167,10 @@ class AttachmentLinks(private val app: Session) {
     private val cache = mutableMapOf<String, Pair<AttachmentImageLinks, Long>>()
     /** 添付ごとに、`/url` で閲覧権限を最後に確かめた時刻（ミリ秒）。 */
     private val confirmedAt = mutableMapOf<String, Long>()
-    private val requests = mutableMapOf<String, Deferred<Result<AttachmentImageLinks>>>()
+    private data class Access(val id: String, val connection: Int)
+    // 最後の表示が閉じても、既に始めた確認で拒否された端末画像は取り除く。
+    private val requests = SharedReadRequests<Access, AttachmentImageLinks>(app.scope, finishWithoutReaders = true)
+    private val disk = Mutex()
     private val denied = mutableStateMapOf<String, Boolean>()
     private val accessVersions = mutableStateMapOf<String, Long>()
 
@@ -196,58 +201,68 @@ class AttachmentLinks(private val app: Session) {
 
     /** 復帰前に始まった確認の結果では再生しない。先行する通信を待ち、復帰後の確認だけを共有する。 */
     suspend fun getAfterResume(id: String): String {
-        requests[id]?.let { previous ->
-            previous.join()
-            if (requests[id] === previous) requests.remove(id)
-        }
+        val before = Access(id, app.networkRevision)
+        requests.running(before)?.join()
+        check(before.connection == app.networkRevision)
         return get(id, force = true)
     }
 
     suspend fun getLinks(id: String, force: Boolean = false): AttachmentImageLinks {
-        requests[id]?.let { return it.await().getOrThrow() }
-        errors.remove(id)
+        val access = Access(id, app.networkRevision)
         val now = timestampMillis(app.platform.now()) ?: 0L
-        if (!force) cachedLinks(id, now)?.let { return it }
-        val work =
-            requests.getOrPut(id) {
-                app.scope.async {
-                    try {
-                        val payload = attachmentPayload(
-                            app.api.request("/api/attachments/${id.encodeURLParameter()}/url")
-                        )
-                        val url = payload.text("download_url")
-                        require(publicUrl(url) != null)
-                        val thumbnail = payload.text("thumbnail_url").takeIf { publicUrl(it) != null }
-                        val links = AttachmentImageLinks(url, thumbnail)
-                        app.platform.allowAttachmentImages(id)
-                        if (cache.size >= 200) cache.remove(cache.keys.first())
-                        cache[id] = links to attachmentExpiry(url, now)
-                        if (confirmedAt.size >= 200 && id !in confirmedAt) confirmedAt.remove(confirmedAt.keys.first())
-                        // 応答を受けた時刻から数える（遅い応答で、すぐ確認し直さないように）。
-                        confirmedAt[id] = timestampMillis(app.platform.now()) ?: now
-                        denied.remove(id)
-                        Result.success(links)
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        // 確認に失敗したら、前の成功を次の表示で使い回さない（一時的な失敗でも確かめ直す）。
-                        confirmedAt.remove(id)
-                        if (errors.size >= 200) errors.remove(errors.keys.first())
-                        errors[id] = true
-                        if (e is ApiException && e.status in setOf(401, 403, 404, 410)) {
-                            if (denied.size >= 512) denied.remove(denied.keys.first())
-                            denied[id] = true
-                            accessVersions[id] = accessVersion(id) + 1
-                            cache.remove(id)
-                            confirmedAt.remove(id)
-                            app.platform.removeAttachmentImages(id)
-                        }
-                        Result.failure(e)
-                    }
+        if (!force && requests.running(access) == null) cachedLinks(id, now)?.let { return it }
+        val result = requests.read(access) {
+            check(access.connection == app.networkRevision)
+            errors.remove(id)
+            try {
+                val body = app.readDisplay("/api/attachments/${id.encodeURLParameter()}/url")
+                val (links, expires) = app.prepareDisplay {
+                    val payload = attachmentPayload(body)
+                    val url = payload.text("download_url")
+                    require(publicUrl(url) != null)
+                    val thumbnail = payload.text("thumbnail_url").takeIf { publicUrl(it) != null }
+                    AttachmentImageLinks(url, thumbnail) to attachmentExpiry(url, now)
                 }
+                disk.withLock {
+                    check(access.connection == app.networkRevision)
+                    app.platform.allowAttachmentImages(id)
+                }
+                currentCoroutineContext().ensureActive()
+                check(access.connection == app.networkRevision)
+                if (cache.size >= 200 && id !in cache) cache.remove(cache.keys.first())
+                cache[id] = links to expires
+                if (confirmedAt.size >= 200 && id !in confirmedAt) confirmedAt.remove(confirmedAt.keys.first())
+                // 応答を受けた時刻から数える。切り替え前の確認結果では時刻を更新しない。
+                confirmedAt[id] = timestampMillis(app.platform.now()) ?: now
+                denied.remove(id)
+                links
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                currentCoroutineContext().ensureActive()
+                if (access.connection != app.networkRevision) throw failure
+                // 一時障害でも次回は再確認する。閲覧が失効したときだけ保存済みの画像を破棄する。
+                confirmedAt.remove(id)
+                if (errors.size >= 200) errors.remove(errors.keys.first())
+                errors[id] = true
+                if (failure.deniesDisplayAccess) {
+                    if (denied.size >= 512 && id !in denied) denied.remove(denied.keys.first())
+                    denied[id] = true
+                    accessVersions[id] = accessVersion(id) + 1
+                    cache.remove(id)
+                    withContext(NonCancellable) { disk.withLock { app.platform.removeAttachmentImages(id) } }
+                }
+                throw failure
             }
-        work.invokeOnCompletion { if (requests[id] === work) requests.remove(id) }
-        return work.await().getOrThrow()
+        }
+        check(access.connection == app.networkRevision && !isDenied(id))
+        return result
+    }
+
+    internal fun close() {
+        requests.close()
+        cache.clear()
+        confirmedAt.clear()
     }
 
     fun download(file: Row, force: Boolean = false, save: suspend (url: String, name: String) -> Unit) {

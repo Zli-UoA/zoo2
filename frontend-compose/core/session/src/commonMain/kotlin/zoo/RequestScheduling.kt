@@ -36,7 +36,11 @@ class CoalescedRefresh(
  * Shares the work that is still running for the same source, key and revision.
  * The caller owns policy, publication and persistence. Completed values are not retained here.
  */
-class SharedReadRequests<K : Any, V>(owner: CoroutineScope) {
+class SharedReadRequests<K : Any, V>(
+    owner: CoroutineScope,
+    /** 表示を閉じても、端末に残るデータの失効まで済ませる必要がある確認に限る。 */
+    private val finishWithoutReaders: Boolean = false,
+) {
     private class Request<V>(val task: Deferred<V>, var readers: Int = 0)
 
     private val scope = CoroutineScope(owner.coroutineContext + SupervisorJob(owner.coroutineContext[Job]))
@@ -44,6 +48,9 @@ class SharedReadRequests<K : Any, V>(owner: CoroutineScope) {
     private val pending = mutableMapOf<K, Request<V>>()
 
     fun close() = scope.cancel()
+
+    /** 復帰前の認可を引き継げない場合に、同じキーの処理の終了だけを待てる。 */
+    internal suspend fun running(key: K): Job? = mutex.withLock { pending[key]?.task?.takeUnless { it.isCompleted } }
 
     private suspend fun acquire(key: K, load: suspend () -> V): Request<V> {
         while (true) {
@@ -55,7 +62,7 @@ class SharedReadRequests<K : Any, V>(owner: CoroutineScope) {
                         it.readers++
                         return it
                     }
-                if (active.readers > 0) {
+                if (active.readers > 0 || finishWithoutReaders) {
                     active.readers++
                     return active
                 }
@@ -74,7 +81,7 @@ class SharedReadRequests<K : Any, V>(owner: CoroutineScope) {
             withContext(NonCancellable) {
                 mutex.withLock {
                     if (--request.readers == 0) {
-                        request.task.cancel()
+                        if (!finishWithoutReaders) request.task.cancel()
                         if (request.task.isCompleted) {
                             if (pending[key] === request) pending.remove(key)
                         } else scope.launch {

@@ -1195,6 +1195,7 @@ class Session(
 
     fun close() {
         displayReads.close()
+        attachmentLinks.close()
         if (forwards.isInitialized()) forwardedMessages.close()
         if (sidebarDisplay.isInitialized()) sidebarDisplay.value.close()
         if (translationClient.isInitialized()) translations.close()
