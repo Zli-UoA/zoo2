@@ -182,9 +182,9 @@ internal fun rememberChannelList(
         prepared == null -> emptyList()
         (prepared.input as ChannelRows).matchesDirectory(host.repo) -> prepared.rows
         else -> {
-            val channels = host.repo.channels.displayRows.value
-            val members = host.repo.members.displayRows.value
-            val available = remember(session, ListRef(channels), ListRef(members)) { host.openableIds(channels, members) }
+            val available = input?.let {
+                remember(session, ListRef(it.channels), ListRef(it.members)) { host.openableIds(it.channels, it.members) }
+            }
             prepared.rows.map { section ->
                 section.copy(channels = section.channels.filter { host.canOpen(it.id, available) })
             }
