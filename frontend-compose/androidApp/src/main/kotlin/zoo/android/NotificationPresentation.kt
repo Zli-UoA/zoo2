@@ -48,7 +48,7 @@ internal fun deliveryChannel(kind: String) = when (kind) {
     "reaction" -> DeliveryChannel.Reactions
     "dm" -> DeliveryChannel.Messages
     "reply" -> DeliveryChannel.Replies
-    "channel_message" -> DeliveryChannel.ChannelMessages
+    "channel_message", "keyword" -> DeliveryChannel.ChannelMessages
     else -> DeliveryChannel.Mentions
 }
 
@@ -126,14 +126,14 @@ internal fun messageNotification(context: Context, channel: String, row: Row, su
 }
 
 /**
- * `channel_message` のキーは新しい辞書だけに追加される。辞書に無いとき [translate] はキー名を返すので、
+ * 投稿通知のキーが辞書に無いとき [translate] はキー名を返すので、
  * 全ロケールに既存の `notifications.channelMessage` へ落とし、それも無いときは固定文言を使う。
  * いずれの場合も翻訳キー名を通知に出さない。
  */
 private fun notificationKindText(kind: String, actor: String, translate: (String, String) -> String): String {
     val key = "notifications.$kind"
     val text = translate(key, actor)
-    if (text != key || kind != "channel_message") return text
+    if (text != key || (kind != "channel_message" && kind != "keyword")) return text
     val previousKey = "notifications.channelMessage"
     return translate(previousKey, actor).takeIf { it != previousKey } ?: "新しいメッセージ"
 }

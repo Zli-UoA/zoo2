@@ -17,11 +17,18 @@ import com.connectrpc.ResponseMessage
 import com.connectrpc.extensions.GoogleJavaLiteProtobufStrategy
 import com.connectrpc.impl.ProtocolClient
 import com.connectrpc.okhttp.ConnectOkHttpClient
+import jp.zli.zoo.rpc.keywords.v1.GetNotificationKeywordsRequest
+import jp.zli.zoo.rpc.keywords.v1.KeywordServiceClient
+import jp.zli.zoo.rpc.keywords.v1.NotificationKeyword as RpcKeyword
+import jp.zli.zoo.rpc.keywords.v1.UpdateNotificationKeywordRequest
 import jp.zli.zoo.rpc.session.v1.GetBootstrapRequest
 import jp.zli.zoo.rpc.session.v1.GetBootstrapResponse
 import jp.zli.zoo.rpc.session.v1.SessionServiceClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
+import zoo.KeywordChange
+import zoo.NotificationKeyword
 import zoo.endpoint
 
 /** Selects a fresh connection pool for new calls after returning to the foreground. */
@@ -72,13 +79,13 @@ internal class SessionHttpEngine(
         return Engines(client, engine(), engine())
     }
 
-    /** Read-only RPC using the active session pool and the caller’s resolved auth headers. */
-    suspend fun getBootstrap(base: String, authHeaders: Map<String, String>): ResponseMessage<GetBootstrapResponse> {
+    /** Uses the active session's connection pool without retrying or following redirects. */
+    private fun protocol(base: String): ProtocolClient {
         val client = synchronized(lock) {
             check(!closed) { "Session HTTP engine is closed" }
             current.rpcClient
         }
-        val protocol = ProtocolClient(
+        return ProtocolClient(
             httpClient = ConnectOkHttpClient(client),
             config = ProtocolClientConfig(
                 host = endpoint(base, "/api/rpc"),
@@ -86,12 +93,39 @@ internal class SessionHttpEngine(
                 ioCoroutineContext = Dispatchers.IO,
             ),
         )
+    }
+
+    suspend fun getBootstrap(base: String, authHeaders: Map<String, String>): ResponseMessage<GetBootstrapResponse> {
         return withTimeout(8_000) {
-            SessionServiceClient(protocol).getBootstrap(
+            SessionServiceClient(protocol(base)).getBootstrap(
                 GetBootstrapRequest.getDefaultInstance(),
                 authHeaders.mapValues { listOf(it.value) },
             )
         }
+    }
+
+    suspend fun notificationKeywords(base: String, authHeaders: Map<String, String>, change: KeywordChange?): List<NotificationKeyword> {
+        fun NotificationKeyword.wire() = RpcKeyword.newBuilder().setKeyword(word).setInAppOnly(inAppOnly)
+        fun <T> ResponseMessage<T>.result(): T = when (this) {
+            is ResponseMessage.Success -> message
+            is ResponseMessage.Failure -> throw cause
+        }
+        return withTimeoutOrNull(8_000) {
+            val service = KeywordServiceClient(protocol(base))
+            val headers = authHeaders.mapValues { listOf(it.value) }
+            val words = if (change == null) {
+                service.getNotificationKeywords(GetNotificationKeywordsRequest.getDefaultInstance(), headers).result().keywordsList
+            } else {
+                val request = UpdateNotificationKeywordRequest.newBuilder()
+                when (change) {
+                    is KeywordChange.Add -> request.setAdd(change.value.wire())
+                    is KeywordChange.SetDelivery -> request.setSetDelivery(change.value.wire())
+                    is KeywordChange.Remove -> request.setRemove(change.word)
+                }
+                service.updateNotificationKeyword(request.build(), headers).result().keywordsList
+            }
+            words.map { NotificationKeyword(it.keyword, it.inAppOnly) }
+        } ?: throw java.io.IOException("Keyword settings timed out")
     }
 
     fun reconnect() {

@@ -362,6 +362,7 @@ private fun activityLabel(kind: String, translate: (String, Map<String, String>)
     "repost" -> "home.repost"
     "missed_call" -> "notifications.missedCallContext"
     "channel_message" -> "notifications.channelMessageContext"
+    "keyword" -> "notifications.keywordContext"
     "dm" -> "notifications.dmContext"
     "follow_request", "follow_accepted" -> "home.follow"
     else -> "notifications.title"

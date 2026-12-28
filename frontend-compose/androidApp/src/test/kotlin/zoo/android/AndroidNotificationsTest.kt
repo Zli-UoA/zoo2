@@ -107,9 +107,10 @@ class AndroidNotificationsTest {
         val f = Fixture(backgroundScope)
         try {
             val quiet = obj(*row("quiet").map { it.key to it.value }.toTypedArray(), "in_app_only" to "true")
-            f.notifications.update(listOf(quiet))
+            val keyword = obj(*row("inbox", kind = "keyword").map { it.key to it.value }.toTypedArray(), "in_app_only" to true)
+            f.notifications.update(listOf(quiet, keyword))
             assertTrue(f.rows().isEmpty())
-            f.notifications.update(listOf(quiet, row("normal")))
+            f.notifications.update(listOf(quiet, row("normal", kind = "keyword")))
             assertEquals(notificationTag("me", "normal"), f.rows().single().tag)
             f.notifications.update(listOf(quiet))
             assertTrue(f.rows().isEmpty())

@@ -631,6 +631,9 @@ class Session(
     }
 
     var searchEngine by mutableStateOf("google")
+    private val keywordPreferences = lazy { NotificationKeywordPreferences(scope, repo.platform) }
+    val notificationKeywords get() = keywordPreferences.value
+
     private val preferenceState = lazy { SearchPreferencesController(this, scope) }
     val searchPreferences
         get() = preferenceState.value
@@ -1313,6 +1316,7 @@ class Session(
         activityPubNotifications.close()
         toastController.close()
         if (preferenceState.isInitialized()) preferenceState.value.close()
+        if (keywordPreferences.isInitialized()) keywordPreferences.value.close()
         homeTimelines.clear()
         if (inboxState.isInitialized()) notificationInbox.close()
         accountDetails.clear()
