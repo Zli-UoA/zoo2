@@ -5,6 +5,7 @@ import { Outlet, createFileRoute } from "@tanstack/react-router";
 import { useState } from "react";
 
 import { AppShell } from "../components/layout/AppShell";
+import { LiveUserStatus } from "../components/profile/LiveUserStatus";
 import { OfflineProvider } from "../components/offline/OfflineProvider";
 import { E2eeProvider } from "../components/e2ee/E2eeProvider";
 import { SasVerificationHost } from "../components/e2ee/SasVerificationHost";
@@ -37,9 +38,11 @@ function ShellLayout() {
                 <UnreadProvider>
                   <PinnedChannelsProvider>
                     <ThemeTopicsProvider>
-                      <AppShell>
-                        <Outlet />
-                      </AppShell>
+                      <LiveUserStatus>
+                        <AppShell>
+                          <Outlet />
+                        </AppShell>
+                      </LiveUserStatus>
                     </ThemeTopicsProvider>
                     <SasVerificationHost />
                     <IncomingCallDialog />

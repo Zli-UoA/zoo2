@@ -1,0 +1,173 @@
+//! Status reads, writes and expiry through the profile API used by every client.
+#[path = "support/test_db.rs"]
+mod test_db;
+use axum::{
+    Router,
+    body::{Body, to_bytes},
+    http::{Request, StatusCode},
+};
+use backend::{config::Config, db::init_db, routes::create_router, state::AppState};
+use serde_json::{Value, json};
+use tower::ServiceExt;
+use uuid::Uuid;
+
+async fn request(
+    app: &Router,
+    method: &str,
+    path: &str,
+    user: &str,
+    body: Value,
+) -> (StatusCode, Value) {
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(method)
+                .uri(path)
+                .header("content-type", "application/json")
+                .header("x-dev-user", user)
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = response.status();
+    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
+}
+
+async fn setup() -> anyhow::Result<(AppState, Router, String, String)> {
+    let mut config = Config::from_env();
+    config.dev_auth_enabled = true;
+    let state = AppState::new(init_db(&config.database_url).await?, config);
+    let app = create_router(state.clone());
+    let me = Uuid::new_v4().to_string();
+    let other = Uuid::new_v4().to_string();
+    for id in [&me, &other] {
+        let (s, v) = request(
+            &app,
+            "POST",
+            "/api/users",
+            id,
+            json!({"id":id,"user_name":format!("st_{}",Uuid::new_v4().simple()),"display_name":"Status"}),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+    }
+    Ok((state, app, me, other))
+}
+
+#[tokio::test]
+async fn saving_a_status_returns_the_whole_saved_profile() -> anyhow::Result<()> {
+    let (_, app, me, other) = setup().await?;
+    let until = (jiff::Timestamp::now() + jiff::SignedDuration::from_hours(1)).to_string();
+    let (s, v) = request(
+        &app,
+        "PATCH",
+        "/api/users/me/profile",
+        &me,
+        json!({"status_text":"Lunch","status_emoji":":party_parrot:","status_expires_at":until}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["status_text"], "Lunch");
+    assert_eq!(v["status_emoji"], ":party_parrot:");
+    assert!(v["status_expires_at"].is_string(), "{v}");
+    assert_eq!(v["presence_override"], "auto");
+    assert!(v.get("dnd_until").is_some(), "{v}");
+
+    let (s, seen) = request(
+        &app,
+        "GET",
+        &format!("/api/users/{me}/profile"),
+        &other,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{seen}");
+    assert_eq!(seen["status_text"], "Lunch");
+    assert!(seen.get("dnd_until").is_none(), "{seen}");
+    assert!(seen.get("presence_override").is_none(), "{seen}");
+
+    // Clearing sends both texts and a null expiry.
+    let (s, v) = request(
+        &app,
+        "PATCH",
+        "/api/users/me/profile",
+        &me,
+        json!({"status_text":"","status_emoji":"","status_expires_at":null}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["status_text"], "");
+    assert!(v["status_expires_at"].is_null());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_new_expiry_in_the_past_is_rejected_without_writing() -> anyhow::Result<()> {
+    let (_, app, me, _) = setup().await?;
+    let (s, v) = request(
+        &app,
+        "PATCH",
+        "/api/users/me/profile",
+        &me,
+        json!({"status_text":"Old","status_emoji":"","status_expires_at":"2000-01-01T00:00:00Z"}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+    let (_, v) = request(&app, "GET", "/api/users/me/profile", &me, Value::Null).await;
+    assert_eq!(v["status_text"], "");
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_expired_status_reads_as_empty_before_maintenance_runs() -> anyhow::Result<()> {
+    let (state, app, me, other) = setup().await?;
+    let mut db = state.db.clone();
+    let mut tx = db.transaction().await?;
+    test_db::query(&mut tx, "WITH x AS (UPDATE users SET status_text='Gone',status_emoji='🍱',status_expires_at=now()-interval '1 second' WHERE id=$1 RETURNING id) SELECT json_build_object('id',id)::text FROM x", &[&me]).await?;
+    tx.commit().await?;
+    for (path, user) in [
+        ("/api/users/me/profile".to_owned(), &me),
+        (format!("/api/users/{me}/profile"), &other),
+    ] {
+        let (s, v) = request(&app, "GET", &path, user, Value::Null).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        assert_eq!(v["status_text"], "", "{path}: {v}");
+        assert_eq!(v["status_emoji"], "", "{path}: {v}");
+        assert!(v["status_expires_at"].is_null(), "{path}: {v}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn settings_only_changes_leave_the_roster_row_untouched() -> anyhow::Result<()> {
+    let (state, app, me, _) = setup().await?;
+    let updated_at = async |state: &AppState, me: &str| -> anyhow::Result<Value> {
+        let mut db = state.db.clone();
+        let mut tx = db.transaction().await?;
+        Ok(test_db::one(
+            &mut tx,
+            "SELECT json_build_object('at',updated_at)::text FROM users WHERE id=$1",
+            &[me],
+        )
+        .await?)
+    };
+    let before = updated_at(&state, &me).await?;
+    let (s, v) = request(
+        &app,
+        "PATCH",
+        "/api/users/me/profile",
+        &me,
+        json!({"presence":"away"}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["presence_override"], "away");
+    assert_eq!(updated_at(&state, &me).await?, before);
+    Ok(())
+}

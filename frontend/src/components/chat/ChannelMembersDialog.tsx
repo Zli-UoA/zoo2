@@ -326,6 +326,7 @@ function ChannelMembersContent({ channel }: { channel: ChannelRow }) {
                         key={member.user_id}
                         label={label}
                         avatarUrl={bot?.avatar_url}
+                        user={bot}
                         isBot={isBot}
                         appId={bot?.app_id}
                         creatorTag={isCreator ? t("members.creator") : undefined}

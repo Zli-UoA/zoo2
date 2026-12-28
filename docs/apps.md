@@ -362,8 +362,10 @@ APIの失敗はHTTPステータスと `error` を返します。Appルートは 
 
 | 操作 | API | 主な入力 |
 | --- | --- | --- |
-| 自分のプロフィール・状態・設定 | `GET/PATCH /api/users/me/profile` | `display_name`, `status_text`, `status_emoji`, `status_expires_at`, `fields`, `preferences`, `presence: auto/away`, `dnd_until` |
+| 自分のプロフィール・状態・設定 | `GET/PATCH /api/users/me/profile` | `display_name`, `status_text`, `status_emoji`, `status_expires_at`, `fields`, `preferences`, `presence: auto/away`, `dnd_until`。設定だけの変更では `users` を書き換えない。人の操作の PATCH は保存後の自分のプロフィール（GET と同じ形）を返し、過去の `status_expires_at` を400で拒否する。App の PATCH の応答と期限の扱いは従来どおり |
 | 公開プロフィール | `GET /api/users/{id}/profile` | 私的な設定や DND 終了時刻は返さない |
+
+どちらの GET も、`status_expires_at` を過ぎたステータスは清掃処理を待たずに空文字と `null` で返します。users Shape の行は清掃まで古い値が残るため、クライアントも `status_expires_at` で表示を判定します（[ステータスの設計](user-status.md)）。
 | ゲスト・利用停止 | `PATCH /api/users/{id}/guest` | 管理者のみ。`kind: none/single/multi/deactivated` |
 | 在席の更新 | `POST /api/presence/heartbeat` | 可視のクライアントが30秒ごとに更新、90秒で away |
 | トピック・説明・投稿制限 | `GET/PATCH /api/channels/{channel}/settings` | `topic`, `purpose`, `posting_policy: members/managers` |

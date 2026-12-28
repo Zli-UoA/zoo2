@@ -30,7 +30,9 @@
     "minutes30": "30분",
     "hours1": "1시간",
     "hours2": "2시간",
-    "auto": "자동으로 설정"
+    "auto": "자동으로 설정",
+    "visibility": "상태는 zoo 멤버와 읽기를 허용한 앱에 표시됩니다.",
+    "saveFailed": "저장하지 못했습니다. 다시 시도해 주세요."
   },
   "integrationStatus": {
     "slackQueueDescription": "예약 시각이 지난 항목입니다. 리스와 깨우기 신호는 집계에 반영하지 않습니다.",

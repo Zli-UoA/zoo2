@@ -258,11 +258,16 @@ pub fn router(state: &AppState) -> Router<AppState> {
             )),
         )
 }
+/// Status columns as readers should see them: an expired status is empty even before maintenance clears it.
+const LIVE_STATUS: &str = "'status_text',CASE WHEN u.status_expires_at<=now() THEN '' ELSE u.status_text END,'status_emoji',CASE WHEN u.status_expires_at<=now() THEN '' ELSE u.status_emoji END,'status_expires_at',CASE WHEN u.status_expires_at<=now() THEN NULL ELSE u.status_expires_at END";
+async fn own_profile(tx: &mut toasty::Transaction<'_>, user: &str) -> Result<Value, AppError> {
+    one(tx,&format!("SELECT json_build_object('id',u.id,'display_name',u.display_name,{LIVE_STATUS},'fields',u.profile_fields::jsonb,'guest_kind',u.guest_kind,'preferences',COALESCE(e.preferences,'{{}}')::jsonb,'presence',COALESCE(e.presence,'away'),'presence_override',COALESCE(e.presence_override,'auto'),'dnd_until',e.dnd_until)::text FROM users u LEFT JOIN user_event_settings e ON e.user_id=u.id WHERE u.id=$1"),&[user]).await
+}
 async fn my_profile(State(s): State<AppState>, a: Actor) -> Result<Json<Value>, AppError> {
     a.require("users:read")?;
     let mut db = s.db.clone();
     let mut tx = db.transaction().await?;
-    let mut v=one(&mut tx,"SELECT json_build_object('id',u.id,'display_name',u.display_name,'status_text',u.status_text,'status_emoji',u.status_emoji,'status_expires_at',u.status_expires_at,'fields',u.profile_fields::jsonb,'guest_kind',u.guest_kind,'preferences',COALESCE(e.preferences,'{}')::jsonb,'presence',COALESCE(e.presence,'away'),'presence_override',COALESCE(e.presence_override,'auto'),'dnd_until',e.dnd_until)::text FROM users u LEFT JOIN user_event_settings e ON e.user_id=u.id WHERE u.id=$1",&[&a.user.id]).await?;
+    let mut v = own_profile(&mut tx, &a.user.id).await?;
     if a.principal
         .as_ref()
         .is_some_and(|p| !p.scopes.iter().any(|s| s == "preferences:read"))
@@ -282,7 +287,7 @@ async fn user_profile(
     let mut db = s.db.clone();
     let mut tx = db.transaction().await?;
     a.visible_user(&mut tx, &id).await?;
-    let v=one(&mut tx,"SELECT json_build_object('id',u.id,'user_name',u.user_name,'display_name',u.display_name,'avatar_url',u.avatar_url,'status_text',u.status_text,'status_emoji',u.status_emoji,'status_expires_at',u.status_expires_at,'fields',u.profile_fields::jsonb,'guest_kind',u.guest_kind,'presence',COALESCE(e.presence,'away'))::text FROM users u LEFT JOIN user_event_settings e ON e.user_id=u.id WHERE u.id=$1",&[&id]).await?;
+    let v=one(&mut tx,&format!("SELECT json_build_object('id',u.id,'user_name',u.user_name,'display_name',u.display_name,'avatar_url',u.avatar_url,{LIVE_STATUS},'fields',u.profile_fields::jsonb,'guest_kind',u.guest_kind,'presence',COALESCE(e.presence,'away'))::text FROM users u LEFT JOIN user_event_settings e ON e.user_id=u.id WHERE u.id=$1"),&[&id]).await?;
     Ok(Json(v))
 }
 #[derive(Deserialize)]
@@ -390,12 +395,32 @@ async fn profile(
         }
     }
     let expires = b.status_expires_at.as_ref().map(timestamp).transpose()?;
-    let body = json!({"display_name":b.display_name,"status_text":b.status_text,"status_emoji":b.status_emoji,"status_expires_at":expires,"fields":b.fields});
-    let v = s
-        .host
-        .update_profile(&mut tx, &a.user.id, &body.to_string())
-        .await?
-        .ok_or_else(resource_not_found)?;
+    // Interactive clients offer only future expiries. Apps keep their existing contract.
+    if a.principal.is_none()
+        && let Some(at) = expires.as_deref().filter(|at| !at.is_empty())
+        && at
+            .parse::<jiff::Timestamp>()
+            .is_ok_and(|at| at <= jiff::Timestamp::now())
+    {
+        return Err(AppError::BadRequest(
+            "Status expiry must be in the future".into(),
+        ));
+    }
+    let writes_user = b.display_name.is_some()
+        || b.status_text.is_some()
+        || b.status_emoji.is_some()
+        || b.status_expires_at.is_some()
+        || b.fields.is_some();
+    let v = if writes_user {
+        let body = json!({"display_name":b.display_name,"status_text":b.status_text,"status_emoji":b.status_emoji,"status_expires_at":expires,"fields":b.fields});
+        s.host
+            .update_profile(&mut tx, &a.user.id, &body.to_string())
+            .await?
+            .ok_or_else(resource_not_found)?
+    } else {
+        // Settings-only changes must not touch users, which every roster Shape replicates.
+        one(&mut tx,"SELECT json_build_object('id',id,'status_text',status_text,'status_emoji',status_emoji,'fields',profile_fields::jsonb)::text FROM users WHERE id=$1",&[&a.user.id]).await?
+    };
     if b.preferences.is_some() || b.presence.is_some() || b.dnd_until.is_some() {
         let dnd = b.dnd_until.as_ref().map(timestamp).transpose()?;
         let settings = json!({"preferences":b.preferences,"presence":b.presence,"dnd_until":dnd});
@@ -403,6 +428,12 @@ async fn profile(
             .update_event_preferences(&mut tx, &a.user.id, &settings.to_string())
             .await?;
     }
+    // Interactive clients get the saved state, including expiry and presence settings.
+    let v = if a.principal.is_none() {
+        own_profile(&mut tx, &a.user.id).await?
+    } else {
+        v
+    };
     tx.commit().await?;
     Ok(Json(v))
 }

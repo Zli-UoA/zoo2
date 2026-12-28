@@ -1,8 +1,17 @@
 # ステータス・在席・タイムゾーンの設計
 
-全クライアントで共通の仕様と実装順をまとめる。この PR では Web の [UserStatus](../frontend/src/components/profile/UserStatus.tsx) を [Storybook の固定データ](../frontend/src/components/profile/UserStatus.stories.tsx) で確認できる。Pages / Profile / UserStatus で既存のチャンネル、メンバー一覧、ログイン後のプロフィール、設定を開ける。左下の本人アイコンから在席切替、ステータス編集、通知の一時停止と再開を試せる。タイムゾーンは「設定 → アカウントとプロフィール」で変更する。表示時刻は固定し、変更は Story 内だけに反映する。在席の自動判定と API 連携は後続の実装に含める。
+全クライアントで共通の仕様と実装順をまとめる。Web の [UserStatus](../frontend/src/components/profile/UserStatus.tsx) は [Storybook の固定データ](../frontend/src/components/profile/UserStatus.stories.tsx) で全段階の画面を確認できる。Pages / Profile / UserStatus で既存のチャンネル、メンバー一覧、ログイン後のプロフィール、設定を開ける。表示時刻は固定し、変更は Story 内だけに反映する。製品の画面には [LiveUserStatus](../frontend/src/components/profile/LiveUserStatus.tsx) が実装済みの段階だけを渡す。
 
 たとえば東京の利用者が「🍱 昼休み」を13時まで設定し、手動で離席にする。昼休み中にスマートフォンで返信しても離席のままになる。相手はプロフィールで東京の現地時刻を確認できる。13時にステータスが消えても、本人が「アクティブに変更」を選ぶまで離席は続く。通知の一時停止（DND）は独立している。
+
+## 実装状況
+
+| 段階 | 状態 |
+| --- | --- |
+| 1. ステータス | API の期限判定・保存応答と、Web・TUI の表示と編集を実装。Android・iOS は別 PR |
+| 2. 在席と通知の一時停止 | 未実装。Web の本人メニューには在席切替と通知の項目を出さない |
+| 3. タイムゾーンの保存準備 | 未実装 |
+| 4. タイムゾーンの全員公開 | 未実装。設定画面にタイムゾーンを出さない |
 
 ## 決定事項
 

@@ -14,7 +14,11 @@
         "Notifications",
         "Paused",
         "Settings",
-        "Update"
+        "Update",
+        "StatusOnlyChannel",
+        "StatusOnlyMenu",
+        "StatusOnlyEdit",
+        "StatusOnlySettings"
       ]
     },
     {
@@ -923,6 +927,11 @@
     {
       "file": "src/components/profile/UserStatus.tsx",
       "story": "src/components/profile/UserStatus.stories.tsx"
+    },
+    {
+      "file": "src/components/profile/LiveUserStatus.tsx",
+      "reason": "users Shape と保存 API を UserStatus に渡すだけの接続部品。表示と操作は UserStatus の Story で確認し、期限切れの非表示と保存失敗時の入力保持はブラウザーテストで確認する。",
+      "checks": ["src/components/profile/LiveUserStatus.browser.test.tsx"]
     },
     {
       "file": "src/components/layout/OnboardingTour.tsx",

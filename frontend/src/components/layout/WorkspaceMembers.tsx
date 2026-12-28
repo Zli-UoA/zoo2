@@ -120,7 +120,7 @@ export function WorkspaceMembers({ manageRoles = false }: { manageRoles?: boolea
             <div className="min-w-0 flex-1">
               <p className="truncate text-sm font-medium">
                 {userLabel(user)}
-                {status?.emoji(user.id)}
+                {status?.emoji(user.id, user)}
                 {user.id === currentUserId ? (
                   <span className="ml-2 text-xs text-muted-foreground">{t("members.you")}</span>
                 ) : null}

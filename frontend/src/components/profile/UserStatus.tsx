@@ -2,7 +2,7 @@ import { useSyncExternalStore, type ReactNode } from "react";
 import { Dialog, DialogContent, DialogTitle } from "../ui/dialog";
 import { SettingRow } from "../ui/control-panel";
 import { Switch } from "../ui/switch";
-import { StatusContext } from "./status-context";
+import { StatusContext, liveStatus } from "./status-context";
 import {
   DropdownMenu,
   DropdownMenuTrigger,
@@ -22,7 +22,8 @@ import { useKitchenCatalog } from "../../hooks/useKitchenCatalog";
 import { kitchenParts } from "../../lib/emoji/kitchen";
 import { ReactionEmoji } from "../chat/messages/ReactionEmoji";
 import { ReactionPicker } from "../chat/messages/ReactionPicker";
-import { Avatar, AvatarBadge, AvatarFallback } from "../ui/avatar";
+import { isAvatarSource } from "../chat/AppIdentity";
+import { Avatar, AvatarBadge, AvatarFallback, AvatarImage } from "../ui/avatar";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { Select } from "../ui/select";
@@ -31,11 +32,14 @@ export type StatusMember = {
   id: string;
   name: string;
   handle: string;
-  presence: "active" | "away";
+  avatarUrl?: string | null;
+  /** Unknown presence (not loaded or failed) shows no lamp. */
+  presence?: "active" | "away";
   emoji: string;
   text: string;
   expiresAt: number | null;
-  timeZone: string;
+  /** Unset time zones omit the local time row. */
+  timeZone?: string;
 };
 
 function Glyph({ emoji }: { emoji: string }) {
@@ -49,6 +53,7 @@ function Glyph({ emoji }: { emoji: string }) {
 
 function Lamp({ member }: { member: StatusMember }) {
   const { t } = useTranslation();
+  if (!member.presence) return null;
   return (
     <AvatarBadge presence={member.presence}>
       <span className="sr-only">
@@ -60,6 +65,7 @@ function Lamp({ member }: { member: StatusMember }) {
 function StatusAvatar({ member, large = false }: { member: StatusMember; large?: boolean }) {
   return (
     <Avatar size={large ? "lg" : "default"}>
+      {isAvatarSource(member.avatarUrl) && <AvatarImage src={member.avatarUrl} alt="" />}
       <AvatarFallback>{member.name.slice(0, 1)}</AvatarFallback>
       <Lamp member={member} />
     </Avatar>
@@ -89,13 +95,13 @@ export function StatusMenu({
   member: StatusMember;
   now: number;
   onEdit: () => void;
-  onManualAway: (away: boolean) => void;
-  pausedUntil: number | null;
-  onPause: (until: number | null) => void;
+  onManualAway?: (away: boolean) => void;
+  pausedUntil?: number | null;
+  onPause?: (until: number | null) => void;
 }) {
   const { t } = useTranslation();
   const active = member.presence === "active";
-  const paused = pausedUntil !== null && pausedUntil > now;
+  const paused = pausedUntil != null && pausedUntil > now;
   return (
     <DropdownMenu>
       <DropdownMenuTrigger
@@ -121,57 +127,61 @@ export function StatusMenu({
             <span className="truncate">{t("userStatus.update")}</span>
           </span>
         </DropdownMenuItem>
-        <DropdownMenuSeparator />
-        <DropdownMenuItem onClick={() => onManualAway(active)}>
-          <span className="px-2 py-1.5 whitespace-normal">
-            {active ? (
-              <Trans i18nKey="userStatus.setAway" components={{ strong: <strong /> }} />
-            ) : (
-              <Trans i18nKey="userStatus.setActive" components={{ strong: <strong /> }} />
-            )}
-          </span>
-        </DropdownMenuItem>
-        <DropdownMenuSub>
-          <DropdownMenuSubTrigger>
-            <span className="flex flex-1 items-center justify-between gap-2 px-2 py-1.5">
-              {t("notifications.title")}
-              <span className="flex items-center gap-1.5 text-muted-foreground">
-                {paused && <BellOff />}
-                {paused ? t("userStatus.off") : t("userStatus.on")}
-              </span>
+        {(onManualAway || onPause) && <DropdownMenuSeparator />}
+        {onManualAway && (
+          <DropdownMenuItem onClick={() => onManualAway(active)}>
+            <span className="px-2 py-1.5 whitespace-normal">
+              {active ? (
+                <Trans i18nKey="userStatus.setAway" components={{ strong: <strong /> }} />
+              ) : (
+                <Trans i18nKey="userStatus.setActive" components={{ strong: <strong /> }} />
+              )}
             </span>
-          </DropdownMenuSubTrigger>
-          <DropdownMenuSubContent>
-            {paused && (
-              <>
-                <DropdownMenuItem onClick={() => onPause(null)}>
-                  {t("userStatus.resume")}
-                </DropdownMenuItem>
-                <DropdownMenuSeparator />
-              </>
-            )}
-            <DropdownMenuGroup>
-              <DropdownMenuLabel>{t("userStatus.pause")}</DropdownMenuLabel>
-              {(
-                [
-                  [30, t("userStatus.minutes30")],
-                  [60, t("userStatus.hours1")],
-                  [120, t("userStatus.hours2")],
-                ] as const
-              ).map(([minutes, label]) => (
-                <DropdownMenuItem key={minutes} onClick={() => onPause(now + minutes * 60000)}>
-                  <span className="py-1">{label}</span>
-                </DropdownMenuItem>
-              ))}
-            </DropdownMenuGroup>
-          </DropdownMenuSubContent>
-        </DropdownMenuSub>
+          </DropdownMenuItem>
+        )}
+        {onPause && (
+          <DropdownMenuSub>
+            <DropdownMenuSubTrigger>
+              <span className="flex flex-1 items-center justify-between gap-2 px-2 py-1.5">
+                {t("notifications.title")}
+                <span className="flex items-center gap-1.5 text-muted-foreground">
+                  {paused && <BellOff />}
+                  {paused ? t("userStatus.off") : t("userStatus.on")}
+                </span>
+              </span>
+            </DropdownMenuSubTrigger>
+            <DropdownMenuSubContent>
+              {paused && (
+                <>
+                  <DropdownMenuItem onClick={() => onPause(null)}>
+                    {t("userStatus.resume")}
+                  </DropdownMenuItem>
+                  <DropdownMenuSeparator />
+                </>
+              )}
+              <DropdownMenuGroup>
+                <DropdownMenuLabel>{t("userStatus.pause")}</DropdownMenuLabel>
+                {(
+                  [
+                    [30, t("userStatus.minutes30")],
+                    [60, t("userStatus.hours1")],
+                    [120, t("userStatus.hours2")],
+                  ] as const
+                ).map(([minutes, label]) => (
+                  <DropdownMenuItem key={minutes} onClick={() => onPause(now + minutes * 60000)}>
+                    <span className="py-1">{label}</span>
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuGroup>
+            </DropdownMenuSubContent>
+          </DropdownMenuSub>
+        )}
       </DropdownMenuContent>
     </DropdownMenu>
   );
 }
 
-function localTime(timestamp: number, locale: string, timeZone: string) {
+function localTime(timestamp: number, locale: string, timeZone?: string) {
   return new Intl.DateTimeFormat(locale, {
     timeZone,
     month: "short",
@@ -190,11 +200,25 @@ function StatusEditor({
 }: {
   member: StatusMember;
   now: number;
-  onSave: (next: StatusMember) => void;
+  onSave: (next: StatusMember) => Promise<void>;
   onCancel: () => void;
 }) {
   const { t } = useTranslation();
   const [picker, setPicker] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [failed, setFailed] = useState(false);
+  // Keep the input when saving fails so the user can retry.
+  const save = async (next: StatusMember) => {
+    setSaving(true);
+    setFailed(false);
+    try {
+      await onSave(next);
+    } catch {
+      setFailed(true);
+    } finally {
+      setSaving(false);
+    }
+  };
   const [emoji, setEmoji] = useState(member.emoji);
   const [text, setText] = useState(member.text);
 
@@ -219,7 +243,7 @@ function StatusEditor({
       className="flex flex-col gap-4"
       onSubmit={(event) => {
         event.preventDefault();
-        onSave({
+        void save({
           ...member,
           emoji,
           text: text.trim(),
@@ -291,13 +315,20 @@ function StatusEditor({
           onChange={(e) => setCustom(e.target.value)}
         />
       )}
+      <p className="text-xs text-muted-foreground">{t("userStatus.visibility")}</p>
+      {failed && (
+        <p role="alert" className="text-sm text-destructive">
+          {t("userStatus.saveFailed")}
+        </p>
+      )}
       <div className="flex flex-wrap justify-end gap-2">
         {(member.text || member.emoji) && (
           <Button
             className="mr-auto"
             type="button"
             variant="ghost"
-            onClick={() => onSave({ ...member, emoji: "", text: "", expiresAt: null })}
+            disabled={saving}
+            onClick={() => void save({ ...member, emoji: "", text: "", expiresAt: null })}
           >
             {t("userStatus.clear")}
           </Button>
@@ -307,7 +338,11 @@ function StatusEditor({
         </Button>
         <Button
           type="submit"
-          disabled={tooLong || (hasStatus && expiresAt !== null && !(expiresAt > now))}
+          disabled={
+            saving ||
+            tooLong ||
+            (hasStatus && expiresAt !== null && !(expiresAt > Math.max(now, Date.now())))
+          }
         >
           {t("common.save")}
         </Button>
@@ -332,7 +367,7 @@ function ProfileStatus({ member, now }: { member: StatusMember; now: number }) {
           <p className="flex items-center gap-2 text-xs text-muted-foreground">
             <Clock3 className="size-4" />
             {t("userStatus.until", {
-              time: localTime(member.expiresAt, i18n.language, member.timeZone || "UTC"),
+              time: localTime(member.expiresAt, i18n.language),
             })}
           </p>
         )}
@@ -376,6 +411,14 @@ function observeDeviceZone(refresh: () => void) {
 }
 function manualOnly() {
   return () => {};
+}
+
+/** The device time zone, re-read locally while automatic mode is on. */
+export function useDeviceZone(manualZone: string | null) {
+  return useSyncExternalStore(
+    manualZone === null ? observeDeviceZone : manualOnly,
+    manualZone === null ? readDeviceZone : () => manualZone,
+  );
 }
 
 function ZoneSettings({
@@ -428,28 +471,26 @@ export function UserStatusProvider({
   onManualAway,
   onPause,
   pausedUntil,
+  zone,
 }: {
   members: StatusMember[];
   selfId: string;
   now: number;
   children: ReactNode;
-  onSave: (member: StatusMember) => void;
-  onManualAway: (away: boolean) => void;
-  onPause: (until: number | null) => void;
-  pausedUntil: number | null;
+  /** Rejects when saving fails; the editor stays open with the input. */
+  onSave: (member: StatusMember) => Promise<void>;
+  onManualAway?: (away: boolean) => void;
+  onPause?: (until: number | null) => void;
+  pausedUntil?: number | null;
+  /** Time zone setting shown only in Settings. */
+  zone?: { value: string; manual: boolean; onChange: (zone: string | null) => void };
 }) {
   const { t } = useTranslation();
   const [editing, setEditing] = useState(false);
-  const [manualZone, setManualZone] = useState<string | null>(null);
-  const zone = useSyncExternalStore(
-    manualZone === null ? observeDeviceZone : manualOnly,
-    manualZone === null ? readDeviceZone : () => manualZone,
-  );
   const byId = new Map(
-    members.map((m) => {
-      const member = m.id === selfId ? { ...m, timeZone: zone } : m;
+    members.map((member) => {
       return [
-        m.id,
+        member.id,
         member.expiresAt !== null && member.expiresAt <= now
           ? { ...member, emoji: "", text: "", expiresAt: null }
           : member,
@@ -471,15 +512,15 @@ export function UserStatusProvider({
             onPause={onPause}
           />
         ),
-        settings: (
-          <ZoneSettings zone={zone} manual={manualZone !== null} onChange={setManualZone} />
+        settings: zone && (
+          <ZoneSettings zone={zone.value} manual={zone.manual} onChange={zone.onChange} />
         ),
         badge: (id) => {
           const member = byId.get(id);
           return member && <Lamp member={member} />;
         },
-        emoji: (id) => {
-          const emoji = byId.get(id)?.emoji;
+        emoji: (id, row) => {
+          const emoji = byId.get(id)?.emoji ?? (row ? liveStatus(row, now).emoji : "");
           return emoji ? (
             <span className="inline-flex max-w-10 align-middle">
               <Glyph emoji={emoji} />
@@ -500,8 +541,8 @@ export function UserStatusProvider({
             member={me}
             now={now}
             onCancel={() => setEditing(false)}
-            onSave={(next) => {
-              onSave(next);
+            onSave={async (next) => {
+              await onSave(next);
               setEditing(false);
             }}
           />

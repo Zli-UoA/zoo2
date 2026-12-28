@@ -10,7 +10,7 @@ import { ChannelScreen } from "../chat/ChannelScreen";
 import { HomeScreen } from "../home/HomeScreen";
 import { appHandlers } from "../../../.storybook/app-fixtures";
 import { activityPubProfileInitial } from "../../../.storybook/preference-fixtures";
-import { UserStatusProvider, type StatusMember } from "./UserStatus";
+import { UserStatusProvider, useDeviceZone, type StatusMember } from "./UserStatus";
 const channelId = "00000000-0000-4000-8000-000000000001";
 
 const cat = {
@@ -24,11 +24,16 @@ const now = Date.parse("2026-12-27T03:15:00Z");
 function Preview({
   manual = false,
   page = "channel",
+  statusOnly = false,
 }: {
   manual?: boolean;
   page?: "channel" | "profile" | "settings";
+  /** Only the parts the product ships today: status display and editing. */
+  statusOnly?: boolean;
 }) {
   const [pausedUntil, onPause] = useState<number | null>(null);
+  const [manualZone, setManualZone] = useState<string | null>(null);
+  const zone = useDeviceZone(manualZone);
   const [members, setMembers] = useState<StatusMember[]>(() =>
     storyUsers.map((user, index) => ({
       id: user.id,
@@ -43,18 +48,33 @@ function Preview({
       expiresAt: index === 0 ? now + 45 * 60000 : null,
     })),
   );
+  const shown = statusOnly
+    ? members.map(({ presence: _presence, timeZone: _zone, ...m }) => m)
+    : members.map((m, i) => (i === 0 ? { ...m, timeZone: zone } : m));
   return (
     <UserStatusProvider
-      members={members}
+      members={shown}
       selfId={members[0]!.id}
+      zone={
+        statusOnly
+          ? undefined
+          : { value: zone, manual: manualZone !== null, onChange: setManualZone }
+      }
       now={now}
       pausedUntil={pausedUntil}
-      onPause={onPause}
-      onSave={(next) => setMembers((current) => current.map((m) => (m.id === next.id ? next : m)))}
-      onManualAway={(value) =>
-        setMembers((current) =>
-          current.map((m, i) => (i === 0 ? { ...m, presence: value ? "away" : "active" } : m)),
-        )
+      onPause={statusOnly ? undefined : onPause}
+      onSave={async (next) =>
+        setMembers((current) => current.map((m) => (m.id === next.id ? { ...m, ...next } : m)))
+      }
+      onManualAway={
+        statusOnly
+          ? undefined
+          : (value) =>
+              setMembers((current) =>
+                current.map((m, i) =>
+                  i === 0 ? { ...m, presence: value ? "away" : "active" } : m,
+                ),
+              )
       }
     >
       <AppShell>
@@ -194,5 +214,43 @@ export const Update: Story = {
     await userEvent.click(screen.getByRole("menuitem", { name: /アクティブ.*変更/ }));
     await openMenu(canvasElement);
     await expect(await screen.findByRole("menuitem", { name: /ログイン状態を/ })).toBeVisible();
+  },
+};
+
+/** What the product shows before presence and time zones ship. */
+export const StatusOnlyChannel: Story = {
+  tags: ["capture"],
+  args: { statusOnly: true },
+};
+export const StatusOnlyMenu: Story = {
+  tags: ["capture"],
+  args: { statusOnly: true },
+  play: async ({ canvasElement }) => {
+    await openMenu(canvasElement);
+    await expect(screen.queryByRole("menuitem", { name: /ログイン状態を/ })).toBeNull();
+    await expect(screen.queryByRole("menuitem", { name: /通知/ })).toBeNull();
+  },
+};
+export const StatusOnlyEdit: Story = {
+  tags: ["capture"],
+  args: { statusOnly: true },
+  play: async ({ canvasElement }) => {
+    const dialog = await editStatus(canvasElement);
+    const field = dialog.getByRole("textbox", { name: "ステータス" });
+    await userEvent.clear(field);
+    await userEvent.type(field, "会議中");
+    await userEvent.click(dialog.getByRole("button", { name: "保存" }));
+    await openMenu(canvasElement);
+    await userEvent.click(screen.getByRole("menuitem", { name: /ステータスを更新する/ }));
+    await expect(await screen.findByRole("textbox", { name: "ステータス" })).toHaveValue("会議中");
+  },
+};
+export const StatusOnlySettings: Story = {
+  tags: ["capture"],
+  args: { statusOnly: true, page: "settings" },
+  parameters: { router: { initialEntries: ["/settings?tab=account"] } },
+  play: async () => {
+    await screen.findByRole("heading", { name: /アカウント/ });
+    await expect(screen.queryByRole("switch", { name: "自動で設定する" })).toBeNull();
   },
 };

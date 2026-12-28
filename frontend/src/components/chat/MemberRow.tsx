@@ -1,4 +1,4 @@
-import { useStatusView } from "../profile/status-context";
+import { useStatusView, type StatusRow } from "../profile/status-context";
 import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 
@@ -18,8 +18,11 @@ export function MemberRow({
   isMe = false,
   badge,
   actions,
+  user,
 }: {
   userId: string;
+  /** Roster row used when the user is outside the shared users Shape. */
+  user?: StatusRow;
   label: string;
   avatarUrl?: string | null;
   isBot?: boolean;
@@ -45,7 +48,7 @@ export function MemberRow({
           </button>
         ) : (
           <>
-            {label} {status?.emoji(userId)}
+            {label} {status?.emoji(userId, user)}
           </>
         )}
       </span>

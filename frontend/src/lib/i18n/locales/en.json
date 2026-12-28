@@ -30,7 +30,9 @@
     "minutes30": "30 minutes",
     "hours1": "1 hour",
     "hours2": "2 hours",
-    "auto": "Set automatically"
+    "auto": "Set automatically",
+    "visibility": "Your status is visible to zoo members and to Apps you allowed to read it.",
+    "saveFailed": "Couldn't save. Please try again."
   },
   "integrationStatus": {
     "slackQueueDescription": "Items whose scheduled time has arrived. Lease state and wake signals do not affect this count.",
