@@ -1,12 +1,10 @@
 # Disposable CI E2E PostgreSQL tuning (never used by query-budget benchmarks or production).
 # Keeps wal_level=logical for ElectricSQL and pg_stat_statements for query assertions,
-# while storing ephemeral data in tmpfs and disabling fsync/full-page writes.
+# while disabling fsync and full-page writes on ephemeral test databases.
+# Note: tmpfs is intentionally not mounted because 300k-row E2E tests with wal_level=logical
+# can exceed a 1 GiB tmpfs cap; fsync=off already lets the Linux page cache absorb writes safely.
 services:
   postgres:
-    environment:
-      PGDATA: /tmp/pgdata/data
-    tmpfs:
-      - /tmp/pgdata:rw,size=1g,mode=1777
     command:
       - postgres
       - -c
