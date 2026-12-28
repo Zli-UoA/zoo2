@@ -72,7 +72,10 @@ impl ShapeId {
             ShapeId::Messages(id) => ("messages", channel(id)),
             ShapeId::Reactions(id) => ("message_reactions", channel(id)),
             ShapeId::Attachments(id) => ("attachments", channel(id)),
-            ShapeId::Notifications => ("notifications", Vec::new()),
+            ShapeId::Notifications => (
+                "notifications",
+                vec![("include_in_app_only".into(), "true".into())],
+            ),
             ShapeId::CallInvites => ("call_invites", Vec::new()),
             ShapeId::UserPinnedChannels => ("user_pinned_channels", Vec::new()),
             ShapeId::ChannelNotificationSettings => ("channel_notification_settings", Vec::new()),
@@ -165,6 +168,13 @@ mod tests {
         assert_eq!(
             serde_json::to_value(ShapeId::Notifications).unwrap(),
             json!({ "shape": "notifications" })
+        );
+        assert_eq!(
+            ShapeId::Notifications.path_and_params(),
+            (
+                "notifications",
+                vec![("include_in_app_only".into(), "true".into())]
+            )
         );
         assert_eq!(
             serde_json::to_value(ShapeId::CallInvites).unwrap(),
