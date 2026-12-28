@@ -2,7 +2,6 @@ package zoo.android
 
 import android.content.Context
 import androidx.compose.runtime.MutableState
-import androidx.compose.runtime.State
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.runtime.mutableStateOf
 import java.io.File
@@ -10,7 +9,10 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.Json
+import kotlin.coroutines.ContinuationInterceptor
+import zoo.DisplayRead
 import zoo.RequestApi
+import zoo.SharedReadRequests
 
 /** 一つのインスタンスが一つのログイン世代。失効後は同じアカウントでも再利用しない。 */
 class AccountReadStore private constructor(
@@ -48,10 +50,6 @@ class AccountReadStore private constructor(
         val header get() = "v$schemaVersion\n"
     }
     private val entries = mutableMapOf<Key, Entry<*, *>>()
-    private class Flight<D : ReadProjection>(val request: Deferred<ReadResult<D>?>) {
-        val observers = mutableListOf<(D?) -> Unit>()
-    }
-
     @Volatile private var eraseRequested = false
 
     fun beginLogout() {
@@ -90,7 +88,8 @@ class AccountReadStore private constructor(
         private val codec = resource.codec
         private val state = mutableStateOf(restore())
         override val value get() = state.value
-        private var flight: Flight<D>? = null
+        private var requests: SharedReadRequests<Long, ReadResult<D>?>? = null
+        private val observers = mutableMapOf<Long, MutableList<(D?) -> Unit>>()
         private val changes = Mutex()
         private var generation = 0L
         @Volatile private var revision = 0L
@@ -176,7 +175,6 @@ class AccountReadStore private constructor(
             synchronized(this@AccountReadStore) {
                 generation++
                 revision++
-                flight = null
             }
             generation to result
         }
@@ -189,26 +187,23 @@ class AccountReadStore private constructor(
             api: RequestApi, displayDispatcher: CoroutineDispatcher, publish: (D?) -> Unit,
         ): ReadResult<D>? {
             require(api.config.apiBaseUrl == account.server && api.config.userId == account.userId)
-            val context = currentCoroutineContext()
-            val active = synchronized(this@AccountReadStore) {
-                val shared = flight ?: run {
-                    val requestedRevision = revision
-                    val request = CoroutineScope(context + lifetime).async(start = CoroutineStart.LAZY) {
-                        fetch(api, requestedRevision, displayDispatcher)
-                    }
-                    Flight(request).also { flight = it }
-                }
-                shared.observers.add(publish)
-                shared
+            val dispatcher = currentCoroutineContext()[ContinuationInterceptor] ?: Dispatchers.Default
+            val (shared, ticket) = synchronized(this@AccountReadStore) {
+                lifetime.ensureActive()
+                // ウィンドウの Job や Compose のフレーム時計をアカウントに保持しない。
+                val shared = requests ?: SharedReadRequests<Long, ReadResult<D>?>(
+                    CoroutineScope(dispatcher + lifetime),
+                ).also { requests = it }
+                observers.getOrPut(revision) { mutableListOf() }.add(publish)
+                shared to revision
             }
             return try {
-                active.request.await()
+                shared.read(ticket) { fetch(api, ticket, displayDispatcher) }
             } finally {
                 synchronized(this@AccountReadStore) {
-                    active.observers.remove(publish)
-                    if (active.observers.isEmpty()) {
-                        if (flight === active) flight = null
-                        active.request.cancel()
+                    observers[ticket]?.let { readers ->
+                        readers.remove(publish)
+                        if (readers.isEmpty()) observers.remove(ticket)
                     }
                 }
             }
@@ -217,16 +212,27 @@ class AccountReadStore private constructor(
         private suspend fun fetch(
             api: RequestApi, requestedRevision: Long, displayDispatcher: CoroutineDispatcher,
         ): ReadResult<D>? {
-            var reusable = resource.policy == CachePolicy.Default
-            val display = try {
-                val result = api.request(path, onNoStore = { reusable = false })
-                withContext(displayDispatcher) { codec.decode(result) }
+            var accepted: ReadResult<D>? = null
+            val request = DisplayRead {
+                var reusable = resource.policy == CachePolicy.Default
+                val response = api.request(path, onNoStore = { reusable = false })
+                val display = withContext(displayDispatcher) { codec.decode(response) }
+                ReadResult(display, reusable)
+            }
+            try {
+                // 復元済みの値は entry の State を通じて全窓が参照している。
+                request.collect(
+                    current = { lifetime.isActive && revision == requestedRevision },
+                    onDenied = { publishIfCurrent(null, false, requestedRevision) {} },
+                ) { result, _ ->
+                    accepted = publishIfCurrent(result.display, result.reusable, requestedRevision) {}
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
                 return null
             }
-            return publishIfCurrent(display, reusable, requestedRevision) {}
+            return accepted
         }
 
         /** 書き込みの応答も GET と同じ表示・保存と失効の経路を通す。 */
@@ -234,7 +240,7 @@ class AccountReadStore private constructor(
             checkNotNull(publishIfCurrent(display, reusable, null, transient))
 
         private suspend fun publishIfCurrent(
-            display: D, reusable: Boolean, requestedRevision: Long?, transient: (D?) -> Unit,
+            display: D?, reusable: Boolean, requestedRevision: Long?, transient: (D?) -> Unit,
         ): ReadResult<D>? {
             val job = currentCoroutineContext().job
             val accepted = synchronized(this@AccountReadStore) {
@@ -244,7 +250,7 @@ class AccountReadStore private constructor(
                 // no-store でも画面の値が途切れないよう、呼び出し元への引き渡しと共有値の失効を同時に公開する。
                 Snapshot.withMutableSnapshot {
                     transient(display.takeUnless { reusable })
-                    flight?.observers?.forEach { it(display.takeUnless { reusable }) }
+                    observers[revision]?.toList()?.forEach { it(display.takeUnless { reusable }) }
                     state.value = display.takeIf { reusable }
                 }
                 ++revision
@@ -254,14 +260,14 @@ class AccountReadStore private constructor(
                 synchronized(writeLock) {
                     if (lifetime.isActive && revision == accepted) {
                         try {
-                            if (reusable) write(display) else discard()
+                            if (reusable) write(checkNotNull(display)) else discard()
                         } catch (_: Exception) {
                             if (!reusable) runCatching { discard() }
                         }
                     }
                 }
             }
-            return ReadResult(display, reusable)
+            return display?.let { ReadResult(it, reusable) }
         }
     }
 }

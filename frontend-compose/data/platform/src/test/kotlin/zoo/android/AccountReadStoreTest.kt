@@ -86,6 +86,42 @@ class AccountReadStoreTest {
         }
     }
 
+    @Test fun aTemporaryFailureKeepsTheSavedTopicsButDenialClearsAllReadersAndDisk() = runTest {
+        val denial = CompletableDeferred<Unit>()
+        val started = CompletableDeferred<Unit>()
+        var reads = 0
+        HttpClient(MockEngine {
+            when (++reads) {
+                1 -> respond(response)
+                2 -> respond("{}", HttpStatusCode.ServiceUnavailable)
+                else -> {
+                    started.complete(Unit)
+                    denial.await()
+                    respond("{}", HttpStatusCode.Forbidden)
+                }
+            }
+        }).use { http ->
+            val api = api(http)
+            val store = restart()
+            val entry = store.entry(ThemeTopics, Unit)
+            entry.refresh(api)
+            assertNull(entry.refresh(api))
+            assertEquals(expected, entry.value)
+            val one = mutableStateOf<TopicRegistry?>(expected)
+            val two = mutableStateOf<TopicRegistry?>(expected)
+            val first = launch(start = CoroutineStart.UNDISPATCHED) { entry.refresh(api, one) }
+            started.await()
+            val second = launch(start = CoroutineStart.UNDISPATCHED) { store.entry(ThemeTopics, Unit).refresh(api, two) }
+            denial.complete(Unit)
+            joinAll(first, second)
+            assertEquals(3, reads)
+            assertNull(entry.value)
+            assertNull(one.value)
+            assertNull(two.value)
+            assertNull(restart().entry(ThemeTopics, Unit).value)
+        }
+    }
+
     @Test fun excludedAndNoStoreResultsAreOnlyAvailableToTheCaller() = runTest {
         val excluded = object : ReadResource<Unit, TopicRegistry>("temporary", ThemeTopics.codec,
             CachePolicy.Excluded("端末への保存禁止")) {
