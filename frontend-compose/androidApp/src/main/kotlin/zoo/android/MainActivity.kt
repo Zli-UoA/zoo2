@@ -12,8 +12,6 @@ import androidx.browser.auth.AuthTabIntent
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.material3.*
-import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
@@ -26,7 +24,6 @@ import zoo.android.ui.AndroidColors
 import zoo.android.ui.AndroidUiAction
 import zoo.android.ui.TopPage
 import zoo.android.ui.ChannelListFilter
-import zoo.android.ui.ZooDialog
 import zoo.android.ui.LocalAndroidTranslation
 import zoo.android.ui.LocalEmbedPolicy
 import zoo.android.ui.rememberEmbedPolicy
@@ -35,7 +32,6 @@ import zoo.android.ui.LocalNavigationRailPreference
 import zoo.android.ui.LocalUnreadNotificationCount
 import zoo.android.ui.ComposerFormatToolbarState
 import zoo.android.ui.LocalComposerFormatToolbar
-import zoo.android.ui.UiIcon
 import zoo.android.update.UpdatePreferences
 import zoo.android.update.UpdateScheduler
 
@@ -452,30 +448,7 @@ class MainActivity : ConversationHostActivity() {
                 )) { id -> PhonePictureInPictureActivity.open(this, current.phone, id) } else null,
             )
             unbackedKeysPrompt?.let { prompt ->
-                val args = "count" to prompt.count.toString()
-                val detail = when {
-                    prompt.count == REVOCATION_PENDING_PROMPT -> current.session.t("e2ee.logout.revocationDescription")
-                    prompt.count < 0 -> current.session.t("e2ee.logout.unknownDescription")
-                    prompt.count == 1 -> current.session.t("e2ee.logout.unbackedDescription_one", args)
-                    else -> current.session.t("e2ee.logout.unbackedDescription_other", args)
-                }
-                ZooDialog(
-                    AndroidColors(current.platform.env.dark),
-                    destructive = true,
-                    onDismissRequest = { prompt.answer.complete(false) },
-                    title = { Text(current.session.t(if (prompt.count == REVOCATION_PENDING_PROMPT) "e2ee.logout.revocationTitle" else "e2ee.logout.unbackedTitle")) },
-                    text = { Text(detail) },
-                    confirmButton = {
-                        DialogAction(current.session.t("e2ee.logout.confirm"), UiIcon.SignIn) {
-                            prompt.answer.complete(true)
-                        }
-                    },
-                    dismissButton = {
-                        DialogAction(current.session.t("common.cancel"), UiIcon.Close) {
-                            prompt.answer.complete(false)
-                        }
-                    },
-                )
+                UnbackedKeysDialog(current.session, current.platform.env.dark, prompt.count) { prompt.answer.complete(it) }
             }
         }
         }
