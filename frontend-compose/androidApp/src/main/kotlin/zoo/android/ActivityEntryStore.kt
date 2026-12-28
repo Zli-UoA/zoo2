@@ -20,10 +20,14 @@ import zoo.mvi.Store
 import zoo.mvi.Transition
 
 /** Repeated taps on the same link are separate requests. Recomposition is not a new request. */
-internal class LaunchRequest(val intent: Intent, phase: StartupPhase) {
-    // 起動時に出す枠だけを選ぶ。アカウント・参加・通知の照合が済むまで宛先は開かない。
+internal class LaunchRequest(val intent: Intent, phase: StartupPhase, server: String? = null) {
+    constructor(intent: Intent, session: WindowSession?) :
+        this(intent, session?.phase ?: StartupPhase.Restoring, session?.cache?.account?.server)
+
+    // 復元中に接続先が分かっていれば、ブラウザーに渡すリンクでアプリ内の選択を取り消さない。
+    // 起動時に出す枠だけを選び、アカウント・参加・通知の照合が済むまで宛先は開かない。
     val opening = if (phase == StartupPhase.Connected) null else when (intent.action) {
-        Intent.ACTION_VIEW -> intent.dataString?.let { parseContentAppLink(it, it)?.opening() }
+        Intent.ACTION_VIEW -> intent.dataString?.let { parseContentAppLink(it, server ?: it)?.opening() }
         AndroidPushRegistration.OPEN_ACTION -> OpeningPage.Conversation.takeIf {
             pushDestination(intent.getStringExtra("path")) != null
         }

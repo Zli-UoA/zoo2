@@ -248,7 +248,7 @@ class MainActivity : ConversationHostActivity() {
             }
             // singleTop で要求を受け直しても、このウィンドウが復元中なら起動時と同じ扱いにする。
             val session = windowSession?.value
-            val request = LaunchRequest(intent, session?.phase ?: StartupPhase.Restoring)
+            val request = LaunchRequest(intent, session)
             val saved = if (request.opening != null && session?.phase == StartupPhase.Waiting &&
                 session.cache != null && entries.state.value.opening(session) == null) screen.navigation.current.id else null
             entries.receive(request, saved, latestInputs)

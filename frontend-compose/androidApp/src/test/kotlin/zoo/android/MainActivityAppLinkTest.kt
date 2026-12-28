@@ -279,6 +279,25 @@ class MainActivityAppLinkTest {
         }
     }
 
+    @Test fun browserLinksKeepTheSavedHomeSelectionButInAppLinksReplaceIt() = runTest {
+        val restoring = restoringWithCache()
+        val account = assertNotNull(restoring.cache).account
+        val entries = ActivityEntryStore(backgroundScope, ViewIntentHistory())
+        val selected = StartupAction.Screen(0, AndroidUiAction.ComposePost)
+        val inputs = StartupInputStore(backgroundScope, account, cachedInput, StartupInputs(pending = listOf(selected)))
+        for (path in listOf("/home/posts/43", "/channels/room")) {
+            val url = "https://other.example$path"
+            entries.receive(LaunchRequest(view(url), restoring), null, inputs)
+            assertEquals(ContentAppLink.Browser(url), entries.takeContentLink(server))
+            assertEquals(selected, assertNotNull(inputs.forAccount(account)).pending.singleOrNull())
+        }
+        entries.receive(LaunchRequest(view("$server/home/posts/44"), restoring), null, inputs)
+        assertTrue(assertNotNull(inputs.forAccount(account)).pending.isEmpty())
+        assertEquals(ContentAppLink.Post("44", "$server/home/posts/44"), entries.takeContentLink(server))
+        inputs.close()
+        entries.close()
+    }
+
     @Test fun tabTapBeforeTheNextDisplayCannotDiscardANewOfflineLink() = runTest {
         val navigation = NavigationHistory("/home")
         val home = StartupInputTarget(navigation.visitId, navigation.revision, TopPage.Home, null, null)
