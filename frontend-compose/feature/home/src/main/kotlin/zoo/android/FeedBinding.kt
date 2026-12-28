@@ -204,10 +204,10 @@ fun rememberFeedBinding(
         preview = visible && page != FeedPage.Home && state.overlay == null) else null
     // 引き継ぐのは接続をまたいでホームを表示し続けたときだけ。別タブや戻るプレビューには残さない。
     val saved = savedHomeDisplay?.takeIf {
-        it.displayed != null && page == FeedPage.Home && !covered && homeRows == null &&
+        it.displayed(env.locale) != null && page == FeedPage.Home && !covered && homeRows == null &&
             state.feed.home.accessRevision == 0 && it.timeline == state.feed.home.timeline && state.feed.home.posts.isNotEmpty()
     }
-    if (saved == null && savedHomeDisplay?.displayed != null) SideEffect { savedHomeDisplay.displayed = null }
+    if (saved == null && savedHomeDisplay != null) SideEffect { savedHomeDisplay.clear() }
     val home = if (showHome) {
         // スクロール位置の復元に使う新着数と本文は、同じ範囲のものを一度に反映する。
         val count = homeRows?.newNoteCount ?: if (state.feed.home.posts.isEmpty()) state.feed.home.pendingPosts.size else 0
@@ -222,7 +222,7 @@ fun rememberFeedBinding(
         } else null
         val entries = homeRows?.entries ?: saved?.let {
             remember(it, FeedRef(posts)) {
-                val displayed = it.displayed.orEmpty()
+                val displayed = it.displayed(env.locale).orEmpty()
                 if (posts === it.home?.posts) displayed else {
                     // 同じ投稿が残ったときは消えた再投稿を重ねない。別の先頭なら準備前に空にしない。
                     val keys = state.feed.home.currentEntryKeys

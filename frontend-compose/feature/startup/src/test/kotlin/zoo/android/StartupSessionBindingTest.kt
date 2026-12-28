@@ -41,7 +41,8 @@ class StartupSessionBindingTest {
         override val canRestore = true
         override fun acceptsStartupCache(attempt: RestoreProgress) = identity == attempt.identity
         override fun imagesFor(account: ShareAccount?): DecodedImageCache? = null
-        override suspend fun savedHome(attempt: RestoreProgress, account: ShareAccount) = SavedHomeDisplay("home", null, emptyMap())
+        private val home = SavedHomeDisplay("home", null, emptyMap())
+        override suspend fun savedHome(attempt: RestoreProgress, account: ShareAccount) = home
         override fun watchRetry(listener: (Network?) -> Unit) = {}
         override suspend fun restore() = error("Unexpected second restore")
     }
@@ -78,8 +79,9 @@ class StartupSessionBindingTest {
                     throw LoginFailure("temporary")
                 }
             }
-            val first = window(Host(identity), progress, result)
-            val second = window(Host(identity), progress, result)
+            val host = Host(identity)
+            val first = window(host, progress, result)
+            val second = window(host, progress, result)
             val displayed = mutableListOf<StartupSnapshot>()
             val windows = listOf(first, second).map { route ->
                 launch {
@@ -93,7 +95,9 @@ class StartupSessionBindingTest {
             assertTrue(displayed.isEmpty())
             read.complete(Unit)
             windows.forEach { it.join() }
-            assertEquals(2, displayed.count { it.home?.timeline == "home" })
+            val homes = displayed.mapNotNull { it.home }
+            assertEquals(listOf("home", "home"), homes.map { it.timeline })
+            assertTrue(homes.first() !== homes.last())
             assertTrue(displayed.all { it.channels === channels })
         }
     }

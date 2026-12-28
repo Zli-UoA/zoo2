@@ -126,7 +126,8 @@ class StartupSessionBinding<R : StartupConnection>(
             val images = sessions.imagesFor(account)
             // 一覧とホームは異なる宛先。片方の変換中も一覧、通知とリンクへの操作を受け付ける。
             publish(StartupSnapshot(progress, channels, images))
-            StartupSnapshot(progress, channels, images, home.await())
+            // 読み出しを共有しても、各窓が実際に描いた行とその破棄は共有しない。
+            StartupSnapshot(progress, channels, images, home.await().copy())
         }
     }
 

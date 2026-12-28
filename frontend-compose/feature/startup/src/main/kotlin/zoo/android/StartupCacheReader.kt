@@ -55,7 +55,7 @@ class StartupCacheReader(
     }
 
     private fun homePost(id: String, home: StartupHomeSource?, detail: TimelineItem?): TimelineItem? {
-        val displayed = home?.display?.displayed
+        val displayed = home?.display?.displayed(language)
         if (!displayed.isNullOrEmpty()) return displayed.displayedPost(id, detail)
         val rows = home?.display?.home?.posts ?: return detail
         val matching = rows.filter { row ->

@@ -4,6 +4,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
+import zoo.DisplaySources
 import zoo.android.ui.AndroidScreen
 import zoo.android.ui.AndroidUiAction
 import zoo.android.ui.InputState
@@ -51,11 +52,11 @@ internal fun TimelineItem?.withSavedDetail(saved: TimelineItem?): TimelineItem? 
 }
 
 /** 詳細を読み出す前からタップした本文を表示し、保存した返信も届き次第表示する。 */
-fun StartupPageState.displayedDetail(): AndroidScreen? {
+fun StartupPageState.displayedDetail(locale: String): AndroidScreen? {
     val screen = detail?.screen
     val id = destination.post ?: return screen
     val post = screen as? AndroidScreen.Post
-    val row = (timeline?.entries ?: home?.display?.displayed)?.displayedPost(id, post?.root) ?: return screen
+    val row = homeRows(locale)?.displayedPost(id, post?.root) ?: return screen
     if (row === post?.root) return post
     val root = row.startupPost()
     return post?.copy(root = root)
@@ -94,6 +95,12 @@ data class StartupPageState(
     val timeline: StartupTimeline? = null,
     val detail: StartupDetail? = null,
 ) {
+    /** 未変換のタイムラインで画面に出ている行を消さない。変換済みの空一覧は反映する。 */
+    fun homeRows(locale: String): List<TimelineItem>? = DisplaySources(
+        saved = home?.display?.displayed(locale),
+        current = timeline?.takeIf { it.source === home }?.entries,
+    ).select(null)?.value
+
     /** Never carry a different visit's body through the first composition of a destination. */
     fun forDisplay(next: StartupDestination, shown: Boolean, source: StartupHomeSource?): StartupPageState {
         val keepDetail = next == destination && (next.post == null || home === source || home == null && detail?.screen != null) &&

@@ -159,7 +159,7 @@ fun SignInRoute(
         val notices = page.inbox?.notifications
         if (selectedPage == TopPage.Notifications && startupPostId == null && notices?.items?.isNotEmpty() == true) {
             StartupFrame(startupAccount, destination, AndroidScreen.Notifications(notices.items), notices)
-        } else page.displayedDetail()?.let { StartupFrame(startupAccount, destination, it) }
+        } else page.displayedDetail(language)?.let { StartupFrame(startupAccount, destination, it) }
     } ?: initialFrame?.takeIf {
         visible && page.detail == null && it.account == startupAccount && it.destination == destination
     }
@@ -254,8 +254,10 @@ fun SignInRoute(
                     toggle = { _, _ -> },
                     sessionActions = sessionActions?.let { actions -> { _, _ -> actions() } })
             } else {
-                val posts = page.timeline?.entries.orEmpty()
-                if (savedHomeDisplay != null) SideEffect { savedHomeDisplay.displayed = posts }
+                val posts = page.homeRows(language).orEmpty()
+                if (savedHomeDisplay != null && page.timeline != null) SideEffect {
+                    savedHomeDisplay.present(language, posts)
+                }
                 val scroll = remember(homeScroll, accountKey, startupTimeline) {
                     if (accountKey == null || startupTimeline == null) null else homeScroll.open(accountKey, startupTimeline)
                 }
