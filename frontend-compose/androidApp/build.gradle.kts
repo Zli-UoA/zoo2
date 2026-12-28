@@ -87,6 +87,7 @@ android {
 
 dependencies {
     implementation("com.google.firebase:firebase-messaging:24.1.1")
+    implementation("dev.rikka.shizuku:provider:13.1.5")
     implementation("androidx.core:core:1.16.0")
     implementation("androidx.activity:activity-compose:1.10.1")
     implementation("androidx.browser:browser:1.9.0")
