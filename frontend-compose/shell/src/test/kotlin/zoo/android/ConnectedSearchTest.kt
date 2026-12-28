@@ -74,6 +74,37 @@ class ConnectedSearchTest {
     }
 
     @Test
+    fun submittingTheSameQueryKeepsTheResultUntilAnEmptyPageIsReady() {
+        val requested = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        var count = 0
+        val http = HttpClient(MockEngine { request ->
+            if (request.url.encodedPath != "/api/search") awaitCancellation()
+            val items = if (++count == 1) {
+                listOf(obj("id" to "m", "kind" to "message", "channel_id" to "team",
+                    "user_id" to "haru", "snippet" to "昨日の会議", "created_at" to "2026-11-21T12:05:00Z"))
+            } else {
+                requested.complete(Unit)
+                release.await()
+                emptyList()
+            }
+            respond(obj("items" to JsonArray(items)).toString(), headers = headersOf("content-type", "application/json"))
+        })
+        Window(http, channels = listOf(channel("team", "開発")), path = "/search?q=会議&type=messages").use { window ->
+            activity.setContent { window.Content() }
+            val result = awaitCandidate(hasText("昨日の会議"))
+            val top = result.fetchSemanticsNode().boundsInRoot.top
+            field.performImeAction()
+            ui.waitUntil(5_000) { requested.isCompleted }
+            assertEquals(top, result.assertIsDisplayed().fetchSemanticsNode().boundsInRoot.top)
+            release.complete(Unit)
+            awaitCandidate(hasText("見つかりませんでした。"))
+            result.assertDoesNotExist()
+            assertEquals(2, count)
+        }
+    }
+
+    @Test
     fun hidingSearchCancelsThePendingPageAndResumesOnlyTheCurrentWindow() {
         val requests = ConcurrentLinkedQueue<String>()
         val released = CompletableDeferred<Unit>()

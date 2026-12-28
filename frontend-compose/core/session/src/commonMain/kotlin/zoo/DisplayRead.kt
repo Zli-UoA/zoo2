@@ -37,7 +37,7 @@ class DisplayRead<T : Any>(
      */
     suspend fun collect(
         current: () -> Boolean,
-        publish: (T, DisplayOrigin) -> Unit,
+        publish: suspend (T, DisplayOrigin) -> Unit,
     ) = supervisorScope {
         if (!current()) return@supervisorScope
         val cache = saved?.let { read ->

@@ -99,15 +99,18 @@ internal class SearchRows(
 internal class SearchInput(
     val selection: SearchSelection,
     val catalog: SearchCatalog,
-    val items: List<Row>,
+    val page: GlobalSearchController.Page?,
+    private val accessRevision: Long,
     val links: SearchLinkSnapshot,
     private val workspace: Map<String, String>,
     private val pending: Map<String, Set<String>>,
     private val now: String,
 ) : ListProjection<SearchRows> {
+    private val items get() = page?.items.orEmpty()
+
     fun matches(controls: SearchControls, repo: SessionRepository): Boolean =
         selection == controls.selection() && catalog.current(repo) &&
-            (!controls.matchesQuery() || items === controls.search.items)
+            accessRevision == controls.search.accessRevision
 
     override fun prepare(): SearchRows {
         val directory = selection.directory

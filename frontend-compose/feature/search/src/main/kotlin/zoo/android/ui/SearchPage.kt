@@ -69,8 +69,9 @@ fun ColumnScope.SearchPage(
     }
     val ready = state.text.trim() == state.query
     val problem = state.problem
-    // A refresh may briefly remove every hit. It must not clamp the saved position to its spinner.
-    val displayedScroll = if (state.directory == null && (!ready || state.loading)) remember { LazyListState() } else scroll
+    // 取得済みの同じ検索なら、更新中も本文と読書位置をそのまま使う。
+    val awaitingFirstPage = !ready || state.loading && !state.loaded
+    val displayedScroll = if (state.directory == null && awaitingFirstPage) remember { LazyListState() } else scroll
     Column(
         Modifier.align(Alignment.CenterHorizontally).widthIn(max = SearchDesign.maxWidth).fillMaxWidth(),
     ) {
@@ -145,7 +146,7 @@ fun ColumnScope.SearchPage(
                         SearchMessage(androidLabel("globalSearch.empty", "見つかりませんでした。"), colors)
                     }
                 } else when {
-                    !ready || state.loading -> item("search-loading") {
+                    awaitingFirstPage -> item("search-loading") {
                         SearchLoading(colors, Modifier.fillMaxWidth())
                     }
                     problem != null -> item("search-problem") { SearchMessage(problemText(problem), colors) }
@@ -167,7 +168,7 @@ fun ColumnScope.SearchPage(
                                 },
                                 openMedia = { dispatch(AndroidUiAction.OpenSearchMedia(item.key, revealedSensitive = item.media?.sensitive == true)) })
                         }
-                        if (state.results.isEmpty() && !state.canLoadOlder && !state.error && state.candidates.isEmpty()) {
+                        if (state.results.isEmpty() && !state.canLoadOlder && !state.error && !state.loading && state.candidates.isEmpty()) {
                             item("search-empty") { SearchMessage(androidLabel("globalSearch.empty", "見つかりませんでした。"), colors) }
                         } else item("search-footer") {
                             Box(Modifier.padding(horizontal = SearchDesign.inset)) { SearchFooter(state, colors, dispatch) }
@@ -347,6 +348,7 @@ private fun SearchFooter(state: SearchScreenState, colors: AndroidColors, dispat
                     dispatch(AndroidUiAction.RetrySearch)
                 }
             }
+            state.loading -> SearchLoading(colors)
             state.canLoadOlder -> {
                 if (month.isNotEmpty() && state.results.isNotEmpty()) Text(
                     androidLabel("globalSearch.searchedUntil", "{{month}} まで検索しました").replace("{{month}}", month),

@@ -4,7 +4,8 @@ import androidx.compose.runtime.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.datetime.plus
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
 
 /**
  * Server-side search (`GET /api/search`, docs/search.md) for the `/search` screen.
@@ -29,14 +30,13 @@ class GlobalSearchController(
     var filters by mutableStateOf(GlobalSearchFilters())
         private set
 
-    var items by mutableStateOf<List<Row>>(emptyList(), referentialEqualityPolicy())
+    /** 検索語と本文を端末に保存しない。この窓の同じ条件の結果とページ境界だけを一緒に保持する。 */
+    internal class Page(val items: List<Row>, val nextCursor: String?, val searchedUntil: String?)
+    internal var page by mutableStateOf<Page?>(null)
         private set
-
-    var nextCursor by mutableStateOf<String?>(null)
-        private set
-
-    var searchedUntil by mutableStateOf<String?>(null)
-        private set
+    val items get() = page?.items.orEmpty()
+    val nextCursor get() = page?.nextCursor
+    val searchedUntil get() = page?.searchedUntil
 
     /** The first page of the current query is pending. */
     var loading by mutableStateOf(false)
@@ -49,8 +49,7 @@ class GlobalSearchController(
         private set
 
     /** The current query has a first page (possibly empty). */
-    var loaded by mutableStateOf(false)
-        private set
+    val loaded get() = page != null
 
     private data class Request(
         val generation: Int,
@@ -72,15 +71,16 @@ class GlobalSearchController(
     private var fetchedAt: Long? = null
 
     private val deletedMessages = linkedSetOf<Pair<String, String>>()
-    private var deletion = 0L
+    internal var accessRevision by mutableLongStateOf(0L)
+        private set
 
     fun removeDeletedMessage(channelId: String, messageId: String) {
         if (messageId.isBlank()) return
         val key = channelId to messageId
         if (!deletedMessages.add(key)) return
-        deletion++
+        accessRevision++
         if (deletedMessages.size > 512) deletedMessages.remove(deletedMessages.first())
-        items = items.filterNot { messageKey(it, type) == key }
+        page = page?.let { Page(it.items.filterNot { item -> messageKey(item, type) == key }, it.nextCursor, it.searchedUntil) }
     }
 
     private fun messageKey(row: Row, kind: GlobalSearchType): Pair<String, String>? {
@@ -121,18 +121,18 @@ class GlobalSearchController(
     }
 
     private fun start(next: String, kind: GlobalSearchType, filter: GlobalSearchFilters) {
+        if (next != query || kind != type || filter != filters) {
+            page = null
+            fetchedAt = null
+            accessRevision++
+        }
         query = next
         type = kind
         filters = filter
         generation++
-        items = emptyList()
-        nextCursor = null
-        searchedUntil = null
         error = false
         failed = null
-        loaded = false
         loadingOlder = false
-        fetchedAt = null
         // The server rejects these with 400 and a retry cannot pass, so the screen explains them instead.
         if (next.isEmpty() || searchQueryProblem(next) != null) {
             pending = null
@@ -193,39 +193,42 @@ class GlobalSearchController(
     }
 
     private suspend fun fetch(request: Request) {
+        fun current() = visible && request.generation == generation
         try {
-            val response =
-                app.api.request(globalSearchRequestPath(request.query, request.type, request.filters, request.cursor))
-                    .objectOrEmpty()
-            if (request.generation != generation) return
-            // 削除が変換中に届いたら、同じ応答に新しい削除情報を適用する。再取得はしない。
-            while (true) {
-                val version = deletion
-                val removed = deletedMessages.toSet()
-                val previous = items
-                val merged = withContext(app.repo.platform.messageDispatcher ?: kotlin.coroutines.EmptyCoroutineContext) {
-                    val incoming = response["items"]?.rows().orEmpty()
-                        .filterNot { messageKey(it, request.type) in removed }
-                    if (request.cursor == null) incoming else {
-                        val seen = previous.mapTo(mutableSetOf()) { globalSearchKey(it, request.type) }
-                        previous + incoming.filter { seen.add(globalSearchKey(it, request.type)) }
+            val path = globalSearchRequestPath(request.query, request.type, request.filters, request.cursor)
+            DisplayRead { app.readDisplay(path).jsonObject }.collect(::current) { result, _ ->
+                while (current()) {
+                    // 削除が変換中に届いたら、同じ応答に新しい削除情報を適用する。再取得はしない。
+                    val version = accessRevision
+                    val removed = deletedMessages.toSet()
+                    val previous = items
+                    val prepared = withContext(app.platform.dataDispatcher ?: kotlin.coroutines.EmptyCoroutineContext) {
+                        val incoming = result.getValue("items").jsonArray.map { it.jsonObject }
+                            .filterNot { messageKey(it, request.type) in removed }
+                        val rows = if (request.cursor == null) incoming else {
+                            val seen = previous.mapTo(mutableSetOf()) { globalSearchKey(it, request.type) }
+                            previous + incoming.filter { seen.add(globalSearchKey(it, request.type)) }
+                        }
+                        Page(rows, result.text("next_cursor").ifEmpty { null }, result.text("searched_until").ifEmpty { null })
                     }
+                    currentCoroutineContext().ensureActive()
+                    if (!current()) return@collect
+                    if (version != accessRevision) continue
+                    page = prepared
+                    if (request.cursor == null) fetchedAt = nowMillis()
+                    break
                 }
-                currentCoroutineContext().ensureActive()
-                if (request.generation != generation) return
-                if (version != deletion) continue
-                items = merged
-                break
             }
-            nextCursor = response.text("next_cursor").ifEmpty { null }
-            searchedUntil = response.text("searched_until").ifEmpty { null }
-            if (request.cursor == null) fetchedAt = nowMillis()
-            loaded = true
         } catch (e: CancellationException) {
             throw e
-        } catch (_: Exception) {
-            if (request.generation == generation) {
-                failed = request
+        } catch (failure: Exception) {
+            if (current()) {
+                if (failure.deniesDisplayAccess) {
+                    accessRevision++
+                    page = null
+                    fetchedAt = null
+                }
+                failed = if (failure.deniesDisplayAccess) request.copy(cursor = null) else request
                 error = true
             }
         } finally {
