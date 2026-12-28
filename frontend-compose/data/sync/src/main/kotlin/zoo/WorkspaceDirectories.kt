@@ -54,7 +54,10 @@ internal class WorkspaceDirectories(
                 // 表示名の控えが欠けても、参加とチャンネルの控えだけで通常の一覧は作れる。
                 val saved = together.saved ?: roster.saved
                 val prior = when {
-                    together.denied || saved == null -> null
+                    together.denied -> null
+                    // 再接続中に開いた別窓も、最後にそろった名簿を使う。最初の控えの参加情報には戻さない。
+                    all?.origin == DisplayOrigin.Current -> if (together.current == null) full else displays.value.saved
+                    saved == null -> null
                     full.matches(saved.channels, saved.members, saved.users) && full.ready -> full
                     else -> prepare(saved, false, displays.value.saved ?: WorkspaceDirectory.Empty)
                 }

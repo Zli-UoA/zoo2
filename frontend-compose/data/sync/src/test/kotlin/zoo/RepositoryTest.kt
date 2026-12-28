@@ -82,7 +82,7 @@ class RepositoryTest {
                 dispatcher = StandardTestDispatcher(testScheduler)
                 addHandler { request ->
                     val table = request.url.encodedPath.substringAfterLast('/')
-                    if (request.url.parameters["live"] == "true" || table !in arrivals) awaitCancellation()
+                    if (request.url.parameters["live"] == "true" || table !in arrivals || table in started) awaitCancellation()
                     started += table
                     arrivals.getValue(table).await()
                     val row = when (table) {
@@ -130,6 +130,12 @@ class RepositoryTest {
             assertEquals(listOf(old, fresh), frames.distinct())
             assertEquals(3, started.size)
             assertEquals("[]", platform.cache[shapeCacheKey(config, "channel_users")])
+
+            // A new window opened while reconnecting must not see the membership from the first disk read.
+            repo.refresh(reconnect = true)
+            runCurrent()
+            assertNull(repo.members.connectionRows.value)
+            assertEquals(fresh, assertNotNull(repo.directorySources.value.saved).keys())
         } finally {
             watcher.cancel()
             repo.close()
