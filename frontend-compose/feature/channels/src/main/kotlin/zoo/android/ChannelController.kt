@@ -42,7 +42,7 @@ class ChannelController(
     var memberReturnOverlay: String? = "channel-settings"
         private set
     override var memberToRemove by mutableStateOf<SelectionItem?>(null)
-    private val channelPins = ChannelPins(app, platform)
+    private val channelPins get() = app.channelPins
     override val pins get() = channelPins.ids
     private data class DmSelection(val members: Set<String>, val encrypted: Boolean)
     private val pendingDms = mutableStateMapOf<DmSelection, Row>()
@@ -176,8 +176,8 @@ class ChannelController(
 
     /** Serializes notification-level PATCHes per channel so the last selection is saved last. */
     private val notificationLevelLocks = mutableMapOf<String, Mutex>()
-    suspend fun loadCachedPins() = channelPins.restore()
-    suspend fun refreshPins() = channelPins.refresh()
+    suspend fun loadCachedPins() = channelPins.read(refresh = false)
+    suspend fun refreshPins() = channelPins.read(refresh = true)
 
     private var threadRequest = 0L
 
@@ -320,7 +320,7 @@ class ChannelController(
                 }
                 action.id in setOf("thread-join", "thread-unarchive") ->
                     navigation.thread?.let { id -> request { loadThread(id, action.id.removePrefix("thread-")) } }
-                action.id in setOf("pin", "unpin") && channel != null -> channelPins.change(channelId, action.id == "pin")
+                action.id in setOf("pin", "unpin") && channel != null -> channelPins.change(channelId, action.id == "pin", platform.env.online)
                 action.id.startsWith("notification:") && channel != null -> {
                     val level = action.id.substringAfter(':')
                     // 設定行が届く前に現在値を確定できないので、書き込みもしない（Web と同じ）。

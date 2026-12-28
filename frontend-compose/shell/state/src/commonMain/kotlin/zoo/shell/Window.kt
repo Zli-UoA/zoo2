@@ -19,6 +19,7 @@ data class Window(
     val peopleQuery: String = "",
     val searchQuery: String? = null,
     val contentVisible: Boolean = visible,
+    val connection: Int = 0,
 ) {
     fun subscriptions(): Set<WindowRead> = buildSet {
         add(WindowRead.SavedPins)
@@ -28,7 +29,7 @@ data class Window(
             add(WindowRead.Notifications(online))
         }
         if (!online) return@buildSet
-        add(WindowRead.Pins(target.route))
+        add(WindowRead.Pins(target.route, connection))
         if (!denied && target.channel != null && target.thread != null) {
             add(WindowRead.Thread(target.channel, target.thread))
         }
@@ -44,7 +45,7 @@ data class Window(
 sealed interface WindowRead {
     data object SavedPins : WindowRead
     data object PostSettings : WindowRead
-    data class Pins(val route: String) : WindowRead
+    data class Pins(val route: String, val connection: Int = 0) : WindowRead
     data class Thread(val channel: String, val thread: String) : WindowRead
     data class People(val term: String) : WindowRead
     data object Bubble : WindowRead

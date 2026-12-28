@@ -6,6 +6,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import zoo.Environment
+import zoo.PendingPin
 import zoo.Row
 import zoo.Session
 import zoo.android.ui.*

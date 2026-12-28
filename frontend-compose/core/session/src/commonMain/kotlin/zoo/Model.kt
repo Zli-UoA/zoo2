@@ -54,6 +54,7 @@ fun interface SessionHeaders {
 interface Platform : SessionHeaders {
     /** 接続先と利用者が同じ設定の控え。端末の実装がない場合はメモリ上の画面だけを更新する。 */
     val displayReads: DisplayReads? get() = null
+    val startupPins: ChannelPinState? get() = null
     /** 会話の同期と保存データの変換を直列に実行する。指定がなければセッションの実行環境を使う。 */
     val messageDispatcher: kotlinx.coroutines.CoroutineDispatcher? get() = null
     /** チャンネル一覧などの共有購読と、HTTP の本文を変換する。UI の処理は呼び出し元に戻す。 */

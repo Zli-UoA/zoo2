@@ -190,6 +190,7 @@ class Session(
         return profile
     }
 
+    val channelPins by lazy { ChannelPins(this) }
     private val pinRevision = MutableStateFlow(0L)
 
     suspend fun readChannelPins(): JsonElement = readDisplay("/api/channel-pins", pinRevision.value)
