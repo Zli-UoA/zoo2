@@ -41,6 +41,7 @@ class AdminSettingsTest {
     private var conflictOnInstall = false
     private var failAdminRead = false
     private var denyAdminRead = false
+    private var roleBody = """{"user_ids":["me","alice"],"protected_user_ids":["alice"]}"""
     private var appStatus = HttpStatusCode.OK
     private var appBody: String? = null
     private val started = CompletableDeferred<Unit>()
@@ -58,7 +59,7 @@ class AdminSettingsTest {
             it.await()
         }
         val body = when (key) {
-            "GET /api/users/admins" -> """{"user_ids":["me","alice"],"protected_user_ids":["alice"]}"""
+            "GET /api/users/admins" -> roleBody
             "PATCH /api/users/me/admin" -> """{"is_admin":false}"""
             "GET /api/workspace/default-channels" -> """{"channel_ids":["1"],"channels":[{"id":"1","channel_name":"general"},{"id":"2","channel_name":"dev"}]}"""
             "PATCH /api/workspace/default-channels" -> {
@@ -158,6 +159,47 @@ class AdminSettingsTest {
         assertTrue(app.admins.orEmpty().isEmpty() && app.protectedAdmins.isEmpty())
         page(AdminPage.Integrations).load()
         assertFalse("GET /api/integrations/status" in requests)
+    }
+
+    @Test fun rolePanelNeverCombinesNewPermissionsWithPreviousNamesOrTheOtherWayAround() {
+        val model = page(AdminPage.Roles)
+        fun names(name: String) = listOf(obj("id" to "alice", "display_name" to name, "user_name" to "alice"))
+        val old = names("前回")
+        val fresh = names("今回")
+        var users by mutableStateOf(DisplaySources(current = old))
+        runBlocking { assertTrue(app.refreshAdmins()) }
+        val frames = java.util.concurrent.CopyOnWriteArrayList<Pair<String, Boolean>>()
+        activity.setContent {
+            val panel = rememberAdminPanel(model, app, true, platform, users, emptyList(), null, false)
+            val data = panel.state
+            val frame = data.people.singleOrNull()?.name.orEmpty() to ("alice" in data.roles?.admins.orEmpty())
+            SideEffect {
+                if ((frames.isNotEmpty() || frame.first.isNotEmpty()) && frames.lastOrNull() != frame) frames.add(frame)
+            }
+        }
+        ui.waitUntil(5_000) { ui.waitForIdle(); frames.isNotEmpty() }
+        ui.runOnIdle {
+            app.update(app.env, reconnect = true)
+            users = DisplaySources(saved = old)
+        }
+        roleBody = """{"user_ids":["me"],"protected_user_ids":[]}"""
+        runBlocking { assertTrue(app.refreshAdmins()) }
+        ui.waitForIdle()
+        assertEquals(listOf("前回" to true), frames.toList())
+        ui.runOnIdle { users = DisplaySources(saved = old, current = fresh) }
+        ui.waitUntil(5_000) { ui.waitForIdle(); frames.lastOrNull() == "今回" to false }
+        ui.runOnIdle {
+            app.update(app.env, reconnect = true)
+            users = DisplaySources(saved = fresh, current = emptyList())
+        }
+        failAdminRead = true
+        runBlocking { assertFalse(app.refreshAdmins()) }
+        ui.waitForIdle()
+        assertEquals(listOf("前回" to true, "今回" to false), frames.toList())
+        failAdminRead = false
+        runBlocking { assertTrue(app.refreshAdmins()) }
+        ui.waitUntil(5_000) { ui.waitForIdle(); frames.lastOrNull()?.first == "" }
+        assertEquals(listOf("前回" to true, "今回" to false, "" to false), frames.toList())
     }
 
     @Test fun resumedSettingsRetryMissingRolesAndHiddenWindowSkipsDetailReads() {

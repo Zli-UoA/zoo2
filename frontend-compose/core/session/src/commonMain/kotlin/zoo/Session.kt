@@ -451,10 +451,11 @@ class Session(
 
     private val roleLock = Mutex()
     private var roleVersion = 0
-    var admins by mutableStateOf<Set<String>?>(null)
-        private set
-    var protectedAdmins by mutableStateOf<Set<String>>(emptySet())
-        private set
+    class Roles(val admins: Set<String>, val protected: Set<String>)
+    private val roleHistory = DisplayHistory<Roles>(null)
+    val roleSources by derivedStateOf { roleHistory.sources(networkRevision) }
+    val admins get() = roleHistory.value?.admins ?: if (roleSources.denied) emptySet() else null
+    val protectedAdmins get() = roleHistory.value?.protected.orEmpty()
     val canAdminister get() = admins?.contains(config.userId) ?: config.isAdmin
 
     /** 起動と設定画面の同時取得をまとめ、変更中の古い一覧で権限を上書きしない。 */
@@ -472,16 +473,14 @@ class Session(
                             require(it.jsonPrimitive.isString && it.jsonPrimitive.content.isNotBlank())
                             it.jsonPrimitive.content
                         }
-                        ids("user_ids") to ids("protected_user_ids")
+                        Roles(ids("user_ids"), ids("protected_user_ids"))
                     }
                 }.collect({ connection == networkRevision && roleVersion == version }, onDenied = {
                     // 空集合で明示的に失効させる。未着を示す null は起動時の権限へ戻ってしまう。
-                    protectedAdmins = emptySet()
-                    admins = emptySet()
+                    roleHistory.clear()
                     roleVersion++
-                }) { (current, protected), _ ->
-                    protectedAdmins = protected
-                    admins = current
+                }) { roles, _ ->
+                    roleHistory.confirm(roles, connection)
                     roleVersion++
                     loaded = true
                 }
@@ -498,8 +497,10 @@ class Session(
         val current = checkNotNull(admins)
         check(canAdminister && id !in protectedAdmins && (grant || current.size > 1))
         check((id in current) != grant)
+        val connection = networkRevision
         api.request("/api/users/${id.encodeURLParameter()}/admin", "PATCH", obj("is_admin" to grant))
-        admins = if (grant) current + id else current - id
+        check(connection == networkRevision)
+        roleHistory.confirm(Roles(if (grant) current + id else current - id, protectedAdmins), connection)
         roleVersion++
     }
 

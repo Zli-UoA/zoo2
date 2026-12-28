@@ -493,7 +493,7 @@ fun ConnectedScreens(
                 key(session, admin) {
                     SessionTranslation(session) {
                         ConnectedAdminRoute(admin, session, settingsVisible, platform, registry, topicRegistry,
-                            users, channels, state, ::back)
+                            channels, state, ::back)
                     }
                 }
             } else if (!showFullCall && (sharedManagement || state.overlay == "sip" || (state.overlay == null && sipRoute))) {

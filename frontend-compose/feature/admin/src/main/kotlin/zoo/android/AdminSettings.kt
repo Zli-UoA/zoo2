@@ -21,8 +21,9 @@ internal class AdminSettings(
         data object Denied : Event
         data class Read(val document: AdminDocument?) : Event
         data class Stopped(val failed: Boolean) : Event
-        data class People(val people: List<AdminPerson>) : Event
+        data class People(val people: List<AdminPerson>, val roles: Session.Roles?) : Event
         data class Channels(val targets: SlackTargets) : Event
+        data class Transfer(val job: SlackJob) : Event
         data class Written(val write: AdminWrite, val result: AdminDocument?, val error: String?, val refresh: Boolean) : Event
     }
 
@@ -64,6 +65,7 @@ internal class AdminSettings(
             }
         }
     }
+    private var roster: DisplayFrame<RoleRoster>? = null
     private var activeRead: Job? = null
     private var consumedRevision = 0
     private var refreshPending = false
@@ -71,8 +73,9 @@ internal class AdminSettings(
     private val available get() = !closed && app.scope.isActive && current() && app.env.visible && app.canAdminister
     val canRefresh get() = available && app.env.online && !state.value.loading && !state.value.writing &&
         !(page == AdminPage.Topics && registry.saving.value)
-    val enabled get() = canRefresh && state.value.revision == consumedRevision &&
-        state.value.failure != "apps.actionError" && upload?.running != true && upload?.cancelling != true
+    // 承認後の一覧は次の GET が揃うまで表示用。直前のリビジョンを再度承認させない。
+    val enabled get() = canRefresh && upload?.running != true && upload?.cancelling != true &&
+        (page != AdminPage.Apps || state.value.revision == consumedRevision && state.value.failure != "apps.actionError")
 
     val canUpload get() = enabled && upload != null &&
         (state.value.data as? AdminDocument.Slack)?.jobs.orEmpty().none { it.status == "uploading" || it.status == "analyzing" }
@@ -99,6 +102,7 @@ internal class AdminSettings(
             return
         }
         if (intent is AdminIntent.Role) {
+            if (state.value.roles !== app.roleSources.current) return
             val admins = app.admins ?: return
             if (intent.id in app.protectedAdmins || (intent.id in admins) == intent.grant ||
                 !intent.grant && admins.size <= 1) return
@@ -146,17 +150,27 @@ internal class AdminSettings(
         }
     }
 
-    suspend fun people(rows: List<Row>) {
+    suspend fun people(input: DisplaySources<RoleRoster>) {
+        val next = input.select(roster)
+        if (next === roster && !input.denied) return
         val result = withContext(Dispatchers.Default) {
-            rows.asSequence().filterNot { it.flag("is_bot") || it.flag("is_deactivated") }
+            next?.value?.users.orEmpty().asSequence().filterNot { it.flag("is_bot") || it.flag("is_deactivated") }
                 .map { AdminPerson(it.text("id"), author(it), it.text("user_name")) }.sortedBy { it.name }.toList()
         }
-        if (available) machine.dispatch(Event.People(result))
+        if (available && input.valid()) {
+            roster = next
+            machine.dispatch(Event.People(result, next?.value?.roles))
+        }
     }
 
     suspend fun channels(rows: List<Row>) {
         val result = withContext(Dispatchers.Default) { slackTargets(rows) }
         if (available) machine.dispatch(Event.Channels(result))
+    }
+
+    suspend fun transfer(row: Row) {
+        val job = withContext(Dispatchers.Default) { row.slackJob() }
+        if (available && upload?.current === row) machine.dispatch(Event.Transfer(job))
     }
 
     private fun reduce(model: AdminState, event: Event): Transition<AdminState, AdminWrite> {
@@ -170,8 +184,9 @@ internal class AdminSettings(
             Event.Loading -> model.copy(loading = true, failure = model.failure?.takeUnless { it == "apps.actionError" })
             is Event.Read -> model.loaded(event.document)
             is Event.Stopped -> model.copy(loading = false, failure = if (event.failed) "apps.actionError" else model.failure)
-            is Event.People -> model.copy(people = event.people)
+            is Event.People -> model.copy(people = event.people, roles = event.roles)
             is Event.Channels -> model.copy(targets = event.targets)
+            is Event.Transfer -> model.copy(transfer = event.job)
             is Event.Written -> {
                 val reload = event.refresh || event.error != null || event.write is AdminWrite.App ||
                     event.write is AdminWrite.Slack || event.write is AdminWrite.Start
