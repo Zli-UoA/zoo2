@@ -38,7 +38,7 @@ class ActivityPubAccess internal constructor(private val app: Session) {
                     app.profileFollows.discard(change.id)
                     app.homeTimelines.removeActor(change.id)
                 }
-                is Removal.Timeline -> app.homeTimelines.removeEntry(homeWindowKey(change.name))
+                is Removal.Timeline -> app.homeTimelines.deny(change.name)
                 Removal.Audience -> app.homeTimelines.clear()
             }
             windows.toList().forEach { it(change) }

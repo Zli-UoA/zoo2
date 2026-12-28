@@ -49,6 +49,65 @@ class HomeRefreshStateTest {
         } finally { feed.close(); app.close(); http.close() }
     }
 
+    @Test fun confirmedEmptyClearsOtherWindowsAndTheirNavigationSnapshots() = runTest {
+        val head = listOf(obj("id" to "obsolete"))
+        val http = HttpClient(MockEngine) {
+            engine {
+                dispatcher = StandardTestDispatcher(testScheduler)
+                addHandler { respond("[]") }
+            }
+        }
+        val app = Session(Repository(Config("https://zoo.test", "/shapes", "alice", false),
+            TestPlatform(), http, backgroundScope, synchronize = false), backgroundScope, Environment())
+        fun restored() = HomeTimeline(app, backgroundScope, startupHome = SavedHome("home", head))
+        val first = restored()
+        val second = restored()
+        val local = HomeTimeline(app, backgroundScope, startupHome = SavedHome("local", head))
+        try {
+            second.setActive(false)
+            first.refresh(retain = true)
+            first.awaitUpdate()
+            assertTrue(first.posts.isEmpty())
+            assertTrue(second.posts.isEmpty())
+            assertEquals(head, local.posts)
+            second.close()
+            val late = restored()
+            try {
+                assertNull(late.restore())
+                assertTrue(late.posts.isEmpty())
+            } finally { late.close() }
+        } finally { first.close(); second.close(); local.close(); app.close(); http.close() }
+    }
+
+    @Test fun returningToAMemorySnapshotAppliesTheNewHeadWithoutAnExtraAction() = runTest {
+        val old = obj("id" to "old")
+        val latest = obj("id" to "latest")
+        var response = listOf(old)
+        val http = HttpClient(MockEngine) {
+            engine {
+                dispatcher = StandardTestDispatcher(testScheduler)
+                addHandler { request ->
+                    respond(if (request.url.parameters["timeline"] == "home") JsonArray(response).toString() else "[]")
+                }
+            }
+        }
+        val app = Session(Repository(Config("https://zoo.test", "/shapes", "alice", false),
+            TestPlatform(), http, backgroundScope, synchronize = false), backgroundScope, Environment())
+        val feed = HomeTimeline(app, backgroundScope, deferNewNotes = true)
+        try {
+            feed.refresh()
+            feed.awaitUpdate()
+            feed.select("local")
+            feed.awaitUpdate()
+            response = listOf(latest, old)
+            feed.select("home")
+            assertEquals(listOf(old), feed.posts)
+            feed.awaitUpdate()
+            assertEquals(response, feed.posts)
+            assertEquals(0, feed.newNoteCount)
+        } finally { feed.close(); app.close(); http.close() }
+    }
+
     @Test
     fun nearEndPagingResumesAfterAnIdenticalRetainedRefresh() = runTest {
         val gate = CompletableDeferred<Unit>()

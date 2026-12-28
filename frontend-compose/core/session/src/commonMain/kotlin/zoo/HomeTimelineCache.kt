@@ -26,6 +26,34 @@ data class HomeTimelineSnapshot(
 )
 class HomeTimelineCache {
     private val entries = linkedMapOf<String, HomeTimelineSnapshot>()
+
+    /** 三つの一覧の取得順だけを残す。本文の保持は引き続きナビゲーションの件数と容量に従う。 */
+    class Request internal constructor(val timeline: String, internal val order: Long)
+    private var sequence = 0L
+    private val confirmed = mutableMapOf<String, Long>()
+    private val observers = mutableSetOf<(Request, List<Row>) -> Unit>()
+
+    fun begin(timeline: String) = Request(timeline, ++sequence)
+    fun current(request: Request) = request.order >= (confirmed[request.timeline] ?: 0L)
+    fun acceptsStartup(timeline: String) = timeline !in confirmed
+
+    fun observeHead(observer: (Request, List<Row>) -> Unit): () -> Unit {
+        observers += observer
+        return { observers -= observer }
+    }
+
+    fun confirm(request: Request, head: List<Row>) {
+        if (!current(request) || request.timeline !in persistedHomeTimelines) return
+        confirmed[request.timeline] = request.order
+        removeEntry(homeWindowKey(request.timeline))
+        observers.toList().forEach { it(request, head) }
+    }
+
+    internal fun deny(timeline: String) {
+        confirmed[timeline] = ++sequence
+        removeEntry(homeWindowKey(timeline))
+    }
+
     // 表示変換には LRU 自体を渡さない。件数はナビゲーションキャッシュの上限（最大16窓）まで。
     var details by mutableStateOf<Map<String, List<Row>>>(emptyMap(), referentialEqualityPolicy())
         private set
