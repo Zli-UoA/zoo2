@@ -97,6 +97,14 @@ class DeliveredContent(
 data class StartupLocation(val entryId: String, val thread: String?)
 val NavigationHistory.startupLocation get() = StartupLocation(current.id, thread)
 
+/** プッシュは接続後の既読処理まで履歴を進めない。次の宛先を取り消したときだけ直前の表示を戻す。 */
+class StartupPushPreview(val request: LaunchRequest, val frame: StartupFrame) {
+    fun matches(cache: StartupSnapshot?, visit: String?): Boolean {
+        if (cache == null || cache.account != frame.account || visit != frame.destination.visit) return false
+        return request.cacheTarget(cache, visit, frame.destination.page) == frame.destination
+    }
+}
+
 data class ActivityEntryState(
     val request: LaunchRequest? = null,
     val post: Pair<ShareAccount, String>? = null,
@@ -106,6 +114,7 @@ data class ActivityEntryState(
     val cacheChecked: Boolean = false,
     val preview: StartupFrame? = null,
     val fallback: StartupLocation? = null,
+    val previousPush: StartupPushPreview? = null,
 ) {
     // 投稿詳細はパスに含まれない。通常の投稿から会話を開いたときと同じ履歴で戻す。
     internal fun postOrigin(account: ShareAccount, navigation: NavigationHistory, frame: StartupFrame?): NavigationHistory.Origin? {
@@ -148,7 +157,7 @@ data class ActivityEntryState(
 sealed interface ActivityEntryIntent {
     class Receive(val request: LaunchRequest, val savedLocation: StartupLocation? = null) : ActivityEntryIntent
     class CacheRead(val request: LaunchRequest, val frame: StartupFrame?) : ActivityEntryIntent
-    class Cancel(val request: LaunchRequest?) : ActivityEntryIntent
+    class Cancel(val request: LaunchRequest?, val cache: StartupSnapshot? = null, val visit: String? = null) : ActivityEntryIntent
     class ShowingCache(val request: LaunchRequest, navigation: NavigationHistory) : ActivityEntryIntent {
         val location = navigation.startupLocation
     }
@@ -217,7 +226,7 @@ class ActivityEntryStore(owner: CoroutineScope, private val history: ViewIntentH
     }
 
     private fun ActivityEntryState.preferSavedScreen() =
-        Transition(copy(request = null, fallback = null, preview = null), request)
+        Transition(copy(request = null, fallback = null, preview = null, previousPush = null), request)
 
     private fun reduce(
         state: ActivityEntryState, intent: ActivityEntryIntent,
@@ -225,14 +234,23 @@ class ActivityEntryStore(owner: CoroutineScope, private val history: ViewIntentH
         is ActivityEntryIntent.Receive -> {
             // 読んでいた投稿は、次の宛先を取り消したときの戻り先になる。未解決の要求は残さない。
             val displayed = state.preview?.let { frame -> frame.destination.post?.let { frame.account to it } }
+            val previous = when {
+                intent.request.opening == null || displayed != null -> null
+                state.request?.intent?.action == pushOpenAction && state.preview?.destination?.channel != null ->
+                    StartupPushPreview(state.request, state.preview)
+                else -> state.previousPush
+            }
             Transition(state.copy(request = intent.request, revision = state.revision + 1, cacheChecked = false,
-                post = displayed ?: state.post, preview = null, fallback = intent.savedLocation),
+                post = displayed ?: state.post, preview = null, fallback = intent.savedLocation, previousPush = previous),
                 state.request.takeIf { intent.request.inboxAccount != null })
         }
         is ActivityEntryIntent.CacheRead ->
             Transition(if (state.request === intent.request) state.copy(cacheChecked = true, preview = intent.frame) else state)
         is ActivityEntryIntent.Cancel -> when {
             state.request !== intent.request -> Transition(state)
+            state.previousPush?.matches(intent.cache, intent.visit) == true ->
+                Transition(state.copy(request = state.previousPush.request, revision = state.revision + 1,
+                    preview = state.previousPush.frame, cacheChecked = true, fallback = null, previousPush = null), state.request)
             // 別の起動要求を取り消したら、その前に選んでいた投稿に戻る。
             state.request?.opening != null -> state.preferSavedScreen()
             else -> Transition(state.copy(post = null))
@@ -244,11 +262,11 @@ class ActivityEntryStore(owner: CoroutineScope, private val history: ViewIntentH
             else -> state.preferSavedScreen()
         }
         is ActivityEntryIntent.Resolve -> if (state.request !== intent.request) Transition(state)
-            else Transition(state.copy(request = null, fallback = null, post = null, preview = null, content = intent.content,
+            else Transition(state.copy(request = null, fallback = null, post = null, preview = null, previousPush = null, content = intent.content,
                 callPresentation = if (intent.call) state.callPresentation + 1 else state.callPresentation),
                 intent.request.takeIf { intent.consumed })
         is ActivityEntryIntent.Post -> if (state.request !== intent.request) Transition(state) else {
-            val selected = state.copy(post = intent.id?.let { intent.account to it }, preview = intent.restored)
+            val selected = state.copy(post = intent.id?.let { intent.account to it }, preview = intent.restored, previousPush = null)
             if (state.fallback != null) selected.preferSavedScreen() else Transition(selected)
         }
         is ActivityEntryIntent.Consumed ->

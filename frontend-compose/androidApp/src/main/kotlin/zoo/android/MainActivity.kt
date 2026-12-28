@@ -382,7 +382,7 @@ class MainActivity : ConversationHostActivity() {
             val preview = entry.preview?.takeIf { it.account == startupAccount && it.destination.visit == navigation.visitId }
             val selectedPost = entry.post?.takeIf { it.first == startupAccount && entry.request?.opening == null }
             OpeningContent(opening, windowDark, language, navigation,
-                cancel = { entries.dispatch(ActivityEntryIntent.Cancel(entry.request)) },
+                cancel = { entries.dispatch(ActivityEntryIntent.Cancel(entry.request, sessionStore.state.value.cache, navigation.visitId)) },
                 cached = preview ?: startupFrame?.takeIf { it.post(navigation.visitId, selectedPost?.second) != null },
                 restoredImages = restoredImages,
                 startupChannels = startupChannels,

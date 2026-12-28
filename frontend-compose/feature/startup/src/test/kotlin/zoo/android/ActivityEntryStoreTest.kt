@@ -58,17 +58,23 @@ class ActivityEntryStoreTest {
         entries.close()
     }
 
-    @Test fun onlyTheCurrentAccountsPostOrBoundPushCanReadAStartupBody() {
+    private fun pushSnapshot(channel: String): StartupSnapshot {
         val context = RuntimeEnvironment.getApplication()
         val account = ShareAccount(server, "me")
-        val channel = "11111111-1111-4111-8111-111111111111"
-        val message = "22222222-2222-4222-8222-222222222222"
         val config = zoo.Config(server, "/api/shapes", account.userId, false)
         val cache = DisplayCache(context, account)
         cache.write(zoo.shapeCacheKey(config, "channels"), """[{"id":"$channel","channel_name":"部屋","is_dm":false,"encrypted":false}]""")
         cache.write(zoo.shapeCacheKey(config, "channel_users"), """[{"channel_id":"$channel","user_id":"me"}]""")
         val attempt = RestoreProgress(PushIdentity(server, account.userId, "current"))
-        val snapshot = StartupSnapshot(attempt, StartupChannels(context, account) { _, _, _, _ -> error("Unexpected decryption") }, null)
+        return StartupSnapshot(attempt, StartupChannels(context, account) { _, _, _, _ -> error("Unexpected decryption") }, null)
+    }
+
+    @Test fun onlyTheCurrentAccountsPostOrBoundPushCanReadAStartupBody() {
+        val channel = "11111111-1111-4111-8111-111111111111"
+        val message = "22222222-2222-4222-8222-222222222222"
+        val snapshot = pushSnapshot(channel)
+        val account = snapshot.account
+        val attempt = snapshot.attempt
         fun target(intent: Intent) = LaunchRequest(intent, StartupPhase.Restoring).cacheTarget(snapshot, "visit", TopPage.Settings)
         val post = assertNotNull(target(view("$server/home/posts/42")))
         assertEquals("42", post.post)
@@ -86,6 +92,36 @@ class ActivityEntryStoreTest {
         attempt.identity = PushIdentity(server, account.userId, "current")
         assertNull(target(Intent(push).putExtra("path", "/channels/$message?message=$message")))
         assertNull(target(Intent("zoo.notification.OPEN").putExtra("path", push.getStringExtra("path"))))
+    }
+
+    @Test fun cancellingALaterLinkRestoresThePushOnlyWhileItsBindingAndVisitMatch() = runTest {
+        val channel = "11111111-1111-4111-8111-111111111111"
+        val message = "22222222-2222-4222-8222-222222222222"
+        val snapshot = pushSnapshot(channel)
+        val push = LaunchRequest(Intent(pushOpenAction).putExtra("path", "/channels/$channel?message=$message")
+            .putExtra("binding", "current"), StartupPhase.Restoring)
+        val target = assertNotNull(push.cacheTarget(snapshot, "visit", TopPage.Home))
+        val body = AndroidScreen.Conversation(channel, "部屋", "", listOf(TimelineItem(message, "me", "本文", "")),
+            InputState(), focusMessage = message)
+        val frame = StartupFrame(snapshot.account, target, body)
+        val next = LaunchRequest(view("$server/home/posts/42"), StartupPhase.Restoring)
+        for ((visit, binding) in listOf("visit" to "current", "next" to "current", "visit" to "replacement")) {
+            val entries = ActivityEntryStore(backgroundScope, ViewIntentHistory())
+            entries.receive(push, null, null)
+            entries.dispatch(ActivityEntryIntent.CacheRead(push, frame))
+            entries.receive(next, null, null)
+            entries.dispatch(ActivityEntryIntent.CacheRead(next, null))
+            snapshot.attempt.identity = PushIdentity(server, "me", binding)
+            entries.dispatch(ActivityEntryIntent.Cancel(next, snapshot, visit))
+            entries.dispatch(ActivityEntryIntent.CacheRead(next, null))
+            val matches = visit == "visit" && binding == "current"
+            assertEquals(push.takeIf { matches }, entries.state.value.request)
+            assertEquals(frame.takeIf { matches }, entries.state.value.preview)
+            entries.dispatch(ActivityEntryIntent.Cancel(push, snapshot, visit))
+            assertNull(entries.state.value.request)
+            assertNull(entries.state.value.preview)
+            entries.close()
+        }
     }
 
     @Test fun aParentShownAboveAReplyCanOpenFromTheSavedHomeWithoutItsOwnThread() = runTest {
