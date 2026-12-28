@@ -50,6 +50,52 @@ class ActivityPubHomeGestureTest {
     @get:Rule val ui = createEmptyComposeRule()
 
     @Test
+    fun savedHomeChoiceIsTheFirstConnectedScreen() = runTest {
+        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        val activity = controller.get()
+        val http = HttpClient(MockEngine { awaitCancellation() })
+        val config = zoo.Config("https://feeds.zoo.test", "/api/shapes", "me", false)
+        val platform = testAndroidPlatform(activity, http, config)
+        val session = Session(Repository(config, platform, http, backgroundScope, synchronize = false), backgroundScope, platform.env)
+        val phone = AndroidPhoneHost(activity, session, http) {}
+        val registry = ThemeTopicRegistry(backgroundScope, session.api, platform.folders, MutableStateFlow(0L))
+        val navigation = NavigationHistory("/home")
+        val pending = mutableStateListOf<StartupAction>()
+        val scroll = HomeScrollState()
+        val share = ShareDestinationListState()
+        var connected by mutableStateOf(false)
+        try {
+            activity.setContent {
+                if (connected) ConnectedScreens(session, platform, phone.controller, registry, {}, {},
+                    startupActions = pending, homeScroll = scroll, shareList = share, navigation = navigation)
+            }
+            for ((choice, title) in listOf(AndroidUiAction.OpenPost("43") to "投稿", AndroidUiAction.ComposePost to "新しい投稿")) {
+                ui.mainClock.autoAdvance = false
+                ui.runOnIdle {
+                    pending.add(StartupAction.Screen(navigation.revision, choice))
+                    connected = true
+                    androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+                }
+                ui.mainClock.advanceTimeByFrame()
+                ui.onNodeWithTag("home-timeline").assertDoesNotExist()
+                ui.onNodeWithText(title).assertIsDisplayed()
+                ui.mainClock.autoAdvance = true
+                ui.runOnIdle { assertEquals(emptyList(), pending.toList()) }
+                ui.onNodeWithContentDescription("戻る").performClick()
+                ui.onNodeWithTag("home-timeline").assertIsDisplayed()
+                ui.runOnIdle { connected = false }
+                ui.waitForIdle()
+            }
+        } finally {
+            ui.mainClock.autoAdvance = true
+            controller.pause().stop().destroy()
+            phone.close()
+            session.close()
+            http.close()
+        }
+    }
+
+    @Test
     fun acceptedNotificationOpensBeforeSavedHomeCanReplayTheComposer() = runTest {
         val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
         val activity = controller.get()

@@ -160,11 +160,21 @@ internal fun ConnectedScreens(
     }
     val searchScope = rememberCoroutineScope()
     val source = LocalActivityActions.current
-    val state = remember(session, navigation, source) {
-        ConnectedScreenState(session, platform, phone, savedHomeDisplay?.home, savedHomeDisplay?.instanceColors.orEmpty(),
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val (state, initialScreen) = remember(session, navigation, source) {
+        val state = ConnectedScreenState(session, platform, phone, savedHomeDisplay?.home, savedHomeDisplay?.instanceColors.orEmpty(),
             startupChannelDrafts, startupActions.orEmpty().filterIsInstance<StartupAction.Send>(),
             startupRecoveredSends = startupRecoveredSends, navigation = navigation, searchScope = searchScope,
             attachments = platform.attachments(source), startupHomeTimeline = savedHomeDisplay?.timeline)
+        // 保存済みホームで選んだ投稿や作成画面は、接続後のホームを一度描いてから開くと点滅する。
+        // 別の宛先を照合中のときや、先に別の画面操作があるときは、通常の順序で処理する。
+        val initial = if (navigation.current.path.substringBefore('?') == "/home" && navigation.visible &&
+            session.env.visible && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) && !zap.visible &&
+            startupEntry?.request?.opening == null && contentLink?.opening() == null) {
+            val first = startupActions?.firstOrNull { it is StartupAction.Screen && it.revision == navigation.revision }
+            (first as? StartupAction.Screen)?.takeIf { state.openHomeSelection(it.action) }
+        } else null
+        state to initial
     }
     val homeTimeline = state.home.timeline
     val homeAccountKey = accountCacheDirectory(activityContext, session.config.apiBaseUrl, session.config.userId).name
@@ -1068,7 +1078,7 @@ internal fun ConnectedScreens(
                     snapshotFlow { waitingRevision }.first { it != next.revision }
                     startupActions.remove(next)
                     if (navigation.revision == next.revision) {
-                        currentDispatch(next.action)
+                        if (next !== initialScreen) currentDispatch(next.action)
                         withFrameNanos { }
                     }
                 }
