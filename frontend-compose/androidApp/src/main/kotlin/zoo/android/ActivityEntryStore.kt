@@ -52,8 +52,8 @@ internal data class ActivityEntryState(
     val fallbackEntryId: String? = null,
 ) {
     fun opening(session: WindowSession): LaunchOpening? {
-        // 保存済みの投稿を接続先に引き継ぐ間も、戻り先の通知一覧を先に描かない。
-        if (request == null && post != null && session.phase == StartupPhase.Connected &&
+        // 通常起動の ACTION_MAIN が残っていても、別の宛先がなければ保存済みの投稿を引き継ぐ。
+        if (request?.opening == null && post != null && session.phase == StartupPhase.Connected &&
             post.first == session.cache?.account) return LaunchOpening(OpeningPage.Post)
         val page = request?.opening ?: return null
         if (fallbackEntryId != null) return null

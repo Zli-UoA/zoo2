@@ -202,6 +202,24 @@ class MainActivityAppLinkTest {
         entries.close()
     }
 
+    @Test fun launcherKeepsTheSavedPostVisibleUnlessANewerChannelLinkArrives() = runTest {
+        val entries = ActivityEntryStore(backgroundScope, ViewIntentHistory())
+        val restoring = restoringWithCache()
+        val connected = restoring.copy(phase = StartupPhase.Connected)
+        val launcher = LaunchRequest(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), restoring.phase)
+        entries.dispatch(ActivityEntryIntent.Receive(launcher))
+        entries.dispatch(ActivityEntryIntent.Post(launcher, ShareAccount(server, "me"), "43"))
+        assertEquals(launcher, entries.state.value.request)
+        assertNull(entries.state.value.opening(restoring))
+        assertEquals(OpeningPage.Post, entries.state.value.opening(connected)?.page)
+
+        val channel = LaunchRequest(view("$server/channels/general"), restoring.phase)
+        entries.dispatch(ActivityEntryIntent.Receive(channel))
+        assertEquals(OpeningPage.Conversation, entries.state.value.opening(connected)?.page)
+        assertTrue(entries.takeContentLink(server) is ContentAppLink.Channel)
+        entries.close()
+    }
+
     private val cachedInput = object : StartupInputActions {
         override suspend fun readDraft(channel: String): SavedStartupDraft = error("Already loaded")
         override fun current(target: StartupInputTarget) = true
