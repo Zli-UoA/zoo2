@@ -206,6 +206,9 @@ fun ConnectedScreens(
     val channelListState = androidx.compose.runtime.saveable.rememberSaveable(
         session.config.apiBaseUrl, session.config.userId, saver = androidx.compose.foundation.lazy.LazyListState.Saver,
     ) { androidx.compose.foundation.lazy.LazyListState() }
+    val notificationScroll = androidx.compose.runtime.saveable.rememberSaveable(
+        session.config.apiBaseUrl, session.config.userId, saver = androidx.compose.foundation.lazy.LazyListState.Saver,
+    ) { androidx.compose.foundation.lazy.LazyListState() }
     val channelListFilter = channelListFilterState ?: androidx.compose.runtime.saveable.rememberSaveable(
         session.config.apiBaseUrl, session.config.userId,
     ) { mutableStateOf(ChannelListFilter.All) }
@@ -361,8 +364,12 @@ fun ConnectedScreens(
         else -> conversationPages.screen() ?: lists.channels
     }
     val visibleScreen = conversationPages.visible(screen)
-    if (visibleScreen is AndroidScreen.Home && visibleScreen.timeline == homeTimeline) SideEffect {
-        homeScroll.restoreAnchor(homeAccountKey, homeTimeline, visibleScreen.posts, header = visibleScreen.loadFailed && visibleScreen.online)
+    if (visibleScreen is AndroidScreen.Home && visibleScreen.timeline == homeTimeline) {
+        homeScroll.CancelRestoreOnScroll(homeAccountKey, homeTimeline, homeListScroll)
+        SideEffect {
+            homeScroll.restoreAnchor(homeAccountKey, homeTimeline, visibleScreen.posts,
+                header = visibleScreen.loadFailed && visibleScreen.online)
+        }
     }
     val openHashtag = remember(state, openBubbleChannel) {
         { id: String ->
@@ -515,6 +522,7 @@ fun ConnectedScreens(
                     // PDF が覆っている間は前面として扱わない（既読位置の報告・通知の閲覧済みを止める）。
                     AndroidScreens(visibleScreen, env.dark, env.visible && env.focused && !documentCovering && !zapCovering, channelListState = channelListState,
                         backGesture = backGesture, backPreview = ::backPreview, searchPosition = searchPosition,
+                        notificationScroll = notificationScroll,
                         historyEntryIds = navigation.entryIds,
                         feedDepth = state.feed.detailDepth,
                         settingsPositions = settingsPositions,

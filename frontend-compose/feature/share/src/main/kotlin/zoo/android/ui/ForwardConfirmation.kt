@@ -16,7 +16,7 @@ fun ForwardConfirmation(
     change: (String) -> Unit, back: () -> Unit, submit: () -> Unit,
     state: ShareDestinationListState = remember { ShareDestinationListState() },
 ) {
-    state.present(colors, { if (!busy) back() }) {
+    state.present(colors, { if (!busy) back() }, keepOpenOnDismiss = true) {
         Column(Modifier.fillMaxWidth().imePadding().verticalScroll(rememberScrollState()).padding(AndroidControlSize.textInset),
             verticalArrangement = Arrangement.spacedBy(AndroidControlSize.textVerticalInset)) {
             TextAction(destination.title, colors, enabled = !busy, style = TextActionStyle.Neutral,

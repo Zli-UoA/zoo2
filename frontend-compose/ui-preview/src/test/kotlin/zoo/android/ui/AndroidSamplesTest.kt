@@ -2025,6 +2025,33 @@ class AndroidSamplesTest {
     }
 
     @Test
+    fun systemBackFromForwardConfirmationShowsTheDestinationListAgain() {
+        val channels = listOf(ChannelItem("dev", "開発"), ChannelItem("design", "デザイン"))
+        val sections = listOf(ChannelSection("参加中", channels))
+        val preview = ChannelLinkView.Notice(UiIcon.Channels, "元の投稿")
+        var destination by mutableStateOf<ChannelItem?>(null)
+        ui.setContent {
+            val state = remember { ShareDestinationListState() }
+            val colors = AndroidColors(false)
+            val selected = destination
+            if (selected == null) {
+                ShareDestinationSheet("ja", "", 0, sections, colors, false, null, {},
+                    state = state, forwarding = true) { id -> destination = channels.first { it.id == id } }
+            } else {
+                ForwardConfirmation(selected, preview, "", colors, busy = false, failed = false,
+                    length = 0, canSend = true, change = {}, back = { destination = null }, submit = {}, state = state)
+            }
+        }
+        ui.onNodeWithText("開発").performClick()
+        ui.onNodeWithText("転送する").assertIsDisplayed()
+        ui.runOnIdle { (ShadowDialog.getLatestDialog() as ComponentDialog).onBackPressedDispatcher.onBackPressed() }
+        ui.onNodeWithText("転送する").assertDoesNotExist()
+        ui.onNodeWithText("デザイン").assertIsDisplayed().performClick()
+        ui.onNodeWithText("転送する").assertIsDisplayed()
+        ui.runOnIdle { assertEquals("design", destination?.id) }
+    }
+
+    @Test
     fun shareSearchSurvivesConnectingWithTheSameAccount() {
         var connected by mutableStateOf(false)
         var selected: String? = null

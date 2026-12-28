@@ -73,13 +73,21 @@ fun SettingsFrame(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val active = LocalPageActive.current
-    val preview = position.takeUnless { active }
-    val bar = rememberTopAppBarState(preview?.heightLimit ?: -Float.MAX_VALUE, preview?.height ?: 0f, preview?.content ?: 0f)
-    if (active && position != null) DisposableEffect(position, bar) {
-        onDispose {
-            position.heightLimit = bar.heightOffsetLimit
-            position.height = bar.heightOffset
-            position.content = bar.contentOffset
+    val bar = rememberTopAppBarState(position?.heightLimit ?: -Float.MAX_VALUE, position?.height ?: 0f, position?.content ?: 0f)
+    if (active && position != null) {
+        LaunchedEffect(position, bar) {
+            snapshotFlow { Triple(bar.heightOffsetLimit, bar.heightOffset, bar.contentOffset) }.collect { (limit, height, content) ->
+                position.heightLimit = limit
+                position.height = height
+                position.content = content
+            }
+        }
+        DisposableEffect(position, bar) {
+            onDispose {
+                position.heightLimit = bar.heightOffsetLimit
+                position.height = bar.heightOffset
+                position.content = bar.contentOffset
+            }
         }
     }
     val scroll = TopAppBarDefaults.exitUntilCollapsedScrollBehavior(bar)

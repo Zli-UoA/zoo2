@@ -123,6 +123,7 @@ fun AndroidScreens(
     /** チャンネル一覧のスクロール位置。会話ごとの保存状態の外（呼び出し側）で持つ。 */
     channelListState: LazyListState = rememberLazyListState(),
     searchPosition: SearchPosition = rememberSaveable(pageState, saver = SearchPosition.Saver) { SearchPosition() },
+    notificationScroll: LazyListState = rememberSaveable(pageState, saver = LazyListState.Saver) { LazyListState() },
     /** チャンネル一覧のフィルター。スクロール位置と同じく、呼び出し側がアカウント単位で持つ。 */
     channelListFilter: MutableState<ChannelListFilter> = rememberSaveable { mutableStateOf(ChannelListFilter.All) },
     /** スレッド表示の開閉状態。通常の一覧と分け、戻るプレビューにも渡す。 */
@@ -161,7 +162,6 @@ fun AndroidScreens(
             showLoadingDetail = true
         }
     }
-    val notificationScroll = rememberSaveable(pageState, saver = LazyListState.Saver) { LazyListState() }
     pageState.SaveableStateProvider("screen-history") {
         var recentRoutes by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
         val route = screen.pageStateKey(homeScroll != null)

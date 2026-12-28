@@ -213,9 +213,11 @@ fun SignInRoute(
                 val scroll = remember(homeScroll, accountKey, startupTimeline) {
                     if (accountKey == null || startupTimeline == null) null else homeScroll.open(accountKey, startupTimeline)
                 }
-                if (accountKey != null && startupTimeline != null) SideEffect {
-                    homeScroll.restoreAnchor(accountKey, startupTimeline, posts,
-                        header = sessionActions != null, allowFallback = false)
+                if (accountKey != null && startupTimeline != null && scroll != null) {
+                    homeScroll.CancelRestoreOnScroll(accountKey, startupTimeline, scroll)
+                    SideEffect {
+                        homeScroll.restoreAnchor(accountKey, startupTimeline, posts, header = sessionActions != null)
+                    }
                 }
                 CompositionLocalProvider(
                     LocalTimelineImage provides loadCachedImage,

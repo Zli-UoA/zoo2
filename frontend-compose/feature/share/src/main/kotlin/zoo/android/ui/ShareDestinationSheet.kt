@@ -34,8 +34,11 @@ class ShareDestinationListState internal constructor(private val sheet: ShareShe
     internal var searchShown by mutableStateOf(false)
 
     @Composable
-    internal fun present(colors: AndroidColors, dismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
-        sheet.present(colors, dismiss) {
+    internal fun present(
+        colors: AndroidColors, dismiss: () -> Unit, keepOpenOnDismiss: Boolean,
+        content: @Composable ColumnScope.() -> Unit,
+    ) {
+        sheet.present(colors, dismiss, keepOpenOnDismiss) {
             // アカウントが替わったら、入力中の文字や選択、フォーカスを次の候補へ持ち越さない。
             key(this@ShareDestinationListState) { content() }
         }
@@ -45,8 +48,8 @@ class ShareDestinationListState internal constructor(private val sheet: ShareShe
 // 一つの共有要求が表示する Dialog は一つ。接続時や転送の確認時にも開き直さない。
 internal class ShareSheet {
     val present = movableContentOf {
-        colors: AndroidColors, dismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit ->
-        ActionSheet(colors, dismiss, skipPartial = true) {
+        colors: AndroidColors, dismiss: () -> Unit, keepOpenOnDismiss: Boolean, content: @Composable ColumnScope.() -> Unit ->
+        ActionSheet(colors, dismiss, skipPartial = true, keepOpenOnDismiss = keepOpenOnDismiss) {
             Column(Modifier.fillMaxWidth().selectionSize(), content = content)
         }
     }
@@ -87,7 +90,7 @@ fun ShareDestinationSheet(
     }
     val list = state.list
     val canCancel = !busy || allowCancelWhileBusy
-    state.present(colors, { if (canCancel) cancel() }) { ProvideAppTextStyle(language) {
+    state.present(colors, { if (canCancel) cancel() }, keepOpenOnDismiss = !canCancel) { ProvideAppTextStyle(language) {
         LazyColumn(Modifier.fillMaxWidth().then(if (preparing || searchable) Modifier.fillMaxHeight() else Modifier)
             .imePadding().testTag("share-targets"), state = list, contentPadding = PaddingValues(bottom = 16.dp)) {
             item {

@@ -34,9 +34,14 @@ internal fun Modifier.sheetControlBorder(shape: Shape): Modifier =
 fun ActionSheet(colors: AndroidColors, dismiss: () -> Unit, modifier: Modifier = Modifier,
     skipPartial: Boolean = false, maxWidth: Dp = BottomSheetDefaults.SheetMaxWidth,
     handleModifier: Modifier = Modifier, containerColor: Color = colors.sheetSurface,
+    keepOpenOnDismiss: Boolean = false,
     content: @Composable ColumnScope.() -> Unit) {
-    SheetContent(colors, dismiss, modifier, maxWidth, handleModifier, containerColor,
-        rememberModalBottomSheetState(skipPartiallyExpanded = skipPartial), content)
+    val state = rememberModalBottomSheetState(skipPartiallyExpanded = skipPartial)
+    val scope = rememberCoroutineScope()
+    SheetContent(colors, {
+        dismiss()
+        if (keepOpenOnDismiss && !state.isVisible) scope.launch { state.show() }
+    }, modifier, maxWidth, handleModifier, containerColor, state, content)
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

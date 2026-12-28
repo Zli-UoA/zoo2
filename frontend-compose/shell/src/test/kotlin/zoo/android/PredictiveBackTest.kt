@@ -5,12 +5,18 @@ import android.view.View
 import androidx.activity.BackEventCompat
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Text
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onRoot
@@ -562,6 +568,32 @@ class PredictiveBackTest {
     @Test fun channelSettingsPreviewRestoresTheScrolledConversation() =
         returnToScrolledConversation(cancelFirst = false, fromSettings = true)
 
+    @Test fun scrollingCachedHomeCancelsRestorationBeforeTheSavedPostArrives() {
+        val home = checkNotNull(HomeScrollState.Saver.restore(
+            listOf("account", 3, "home", 0, 12, 0, false, "saved", "next", -80),
+        ))
+        val scroll = home.open("account", "home")
+        val cached = (1..50).map { TimelineItem("p$it", "Alice", "cached post $it", "12:00") }
+        var posts by mutableStateOf(cached)
+        activity.setContent {
+            val visiblePosts = posts
+            home.CancelRestoreOnScroll("account", "home", scroll)
+            SideEffect { home.restoreAnchor("account", "home", visiblePosts, header = false) }
+            LazyColumn(Modifier.fillMaxSize().testTag("cached-home"), state = scroll) {
+                items(visiblePosts, key = { it.entryKey }) { Text(it.body) }
+            }
+        }
+        ui.onNodeWithTag("cached-home").performTouchInput { swipeUp() }
+        val visibleKey = ui.runOnIdle {
+            assertTrue(scroll.firstVisibleItemIndex > 0)
+            scroll.layoutInfo.visibleItemsInfo.first { it.index == scroll.firstVisibleItemIndex }.key
+        }
+        ui.runOnIdle { posts = listOf(TimelineItem("saved", "Alice", "saved post", "12:05")) + cached }
+        ui.runOnIdle {
+            assertEquals(visibleKey, scroll.layoutInfo.visibleItemsInfo.first { it.index == scroll.firstVisibleItemIndex }.key)
+        }
+    }
+
     @Test fun threadSettingsPreviewKeepsTheVisibleReplyAtTheSameHeight() {
         val navigation = NavigationHistory("/channels/team").apply { thread = "root" }
         val root = TimelineItem("root", "Alice", "Thread parent", "12:00")
@@ -663,6 +695,29 @@ class PredictiveBackTest {
         ui.runOnIdle { dispatcher.onBackPressed() }
         row.assertIsDisplayed()
         assertEquals(before, row.fetchSemanticsNode().boundsInRoot.top)
+    }
+
+    @Test fun openingDeviceSettingsKeepsTheParentListPositionInThePreview() {
+        val parent = AndroidScreen.SettingsDetail("Device", listOf(SettingsGroup("Preferences",
+            (1..30).map { SettingsEntry.Information("item-$it", "Preference $it") })), settingsId = "device")
+        val positions = mutableMapOf<String, SettingsPosition>()
+        val gesture = BackGesture()
+        var showingUpdate by mutableStateOf(false)
+        activity.setContent {
+            if (showingUpdate) {
+                SettingsLayer(SettingsVisit("settings", 1, "app-update"), "app-update", gesture,
+                    false, false, "en", positions, { parent }) { _, _ -> Text("Update") }
+            } else {
+                AndroidScreens(parent, false, true, {}, settingsPositions = positions) { _, _ -> }
+            }
+        }
+        val row = ui.onNodeWithText("Preference 20", useUnmergedTree = true)
+        row.performScrollTo().assertIsDisplayed()
+        ui.runOnIdle {
+            assertTrue(checkNotNull(positions[parent.routeKey()]).scroll > 0)
+            showingUpdate = true
+        }
+        ui.onNodeWithText("Update").assertIsDisplayed()
     }
 
     @Test

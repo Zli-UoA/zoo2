@@ -1,7 +1,11 @@
 package zoo.android
 
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.flow.first
 import zoo.android.ui.CollapsingHeaderState
 import zoo.android.ui.TimelineItem
 
@@ -26,8 +30,19 @@ class HomeScrollState {
         return headers.getOrPut(timeline) { CollapsingHeaderState() }
     }
 
+    @Composable
+    fun CancelRestoreOnScroll(account: String, timeline: String, scroll: LazyListState) {
+        LaunchedEffect(account, timeline, scroll) {
+            if (timeline !in restored) return@LaunchedEffect
+            snapshotFlow { scroll.isScrollInProgress }.first { it }
+            if (this@HomeScrollState.account == account && viewports[timeline] === scroll) {
+                restored.remove(timeline)
+            }
+        }
+    }
+
     // 空の読み込み画面や戻るプレビューでは消費しない。行が削除された場合は次の行を元の高さに置く。
-    fun restoreAnchor(account: String, timeline: String, posts: List<TimelineItem>, header: Boolean, allowFallback: Boolean = true) {
+    fun restoreAnchor(account: String, timeline: String, posts: List<TimelineItem>, header: Boolean) {
         if (this.account != account || posts.isEmpty()) return
         val anchor = restored[timeline] ?: return
         val scroll = viewports[timeline] ?: return
@@ -36,7 +51,7 @@ class HomeScrollState {
             return
         }
         val first = posts.indexOfFirst { it.entryKey == anchor.first }
-        val index = if (first >= 0 || !allowFallback) first else posts.indexOfFirst { it.entryKey == anchor.next }
+        val index = if (first >= 0) first else posts.indexOfFirst { it.entryKey == anchor.next }
         if (index < 0) return
         restored.remove(timeline)
         scroll.requestScrollToItem(index + if (header) 1 else 0, if (first >= 0) anchor.offset else anchor.nextOffset)

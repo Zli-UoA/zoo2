@@ -27,9 +27,14 @@ fun SettingsPage(
 ) {
     SettingsFrame(title, colors, onBack, position = position) {
         val active = LocalPageActive.current
-        val scroll = rememberScrollState(if (active) 0 else position?.scroll ?: 0)
-        if (active && position != null) DisposableEffect(position, scroll) {
-            onDispose { position.scroll = scroll.value }
+        val scroll = rememberScrollState(position?.scroll ?: 0)
+        if (active && position != null) {
+            LaunchedEffect(position, scroll) {
+                snapshotFlow { scroll.value }.collect { position.scroll = it }
+            }
+            DisposableEffect(position, scroll) {
+                onDispose { position.scroll = scroll.value }
+            }
         }
         var viewport by remember { mutableStateOf<Rect?>(null) }
         Column(
