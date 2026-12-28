@@ -120,7 +120,7 @@ export function ChannelScreen({
     () =>
       createChannelNotesApi(
         config ? createConfiguredApiClient(config) : createApiClient(),
-        config ? getCurrentUserStore(config).markZeeeDisconnected : undefined,
+        config ? getCurrentUserStore(config) : undefined,
       ),
     [config],
   );

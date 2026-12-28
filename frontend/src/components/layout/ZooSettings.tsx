@@ -492,7 +492,7 @@ function ZeeeAccountSettings({
               try {
                 const api = createChannelNotesApi(
                   createConfiguredApiClient(config),
-                  getCurrentUserStore(config).markZeeeDisconnected,
+                  getCurrentUserStore(config),
                 );
                 await api.disconnectZeee();
                 setResult("done");

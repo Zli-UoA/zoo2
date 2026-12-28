@@ -260,6 +260,19 @@ async fn channel_notes_work_is_bounded_by_channel_notes_not_history() -> anyhow:
         &[&owner, &(count as i32)],
     )
     .await?;
+    // Grow the link index with unrelated history while leaving the update target unlinked.
+    tx.execute(
+        "INSERT INTO user_identities(id,user_id,iss,sub) VALUES($1,$1,'https://scale.invalid',$1)",
+        &[&owner],
+    )
+    .await?;
+    tx.execute(
+        "INSERT INTO channel_note_zeee_links(note_id,channel_id,page_id,identity_id,synced_version) \
+         SELECT id,channel_id,gen_random_uuid(),$1,version FROM channel_notes \
+         WHERE id LIKE 'other-note-%' AND deleted_at IS NULL",
+        &[&owner],
+    )
+    .await?;
     tx.batch_execute("SET LOCAL session_replication_role=origin")
         .await?;
     tx.commit().await?;
@@ -355,7 +368,8 @@ async fn channel_notes_work_is_bounded_by_channel_notes_not_history() -> anyhow:
     .await?;
     let update = "UPDATE channel_notes SET title = 'updated', content = 'updated', version = version + 1, \
          updated_at = statement_timestamp() AT TIME ZONE 'UTC' \
-         WHERE id = $1 AND channel_id = $2 AND version = $3::integer AND deleted_at IS NULL RETURNING id";
+         WHERE id = $1 AND channel_id = $2 AND version = $3::integer AND deleted_at IS NULL \
+         AND NOT EXISTS (SELECT FROM channel_note_zeee_links WHERE note_id = $1) RETURNING id";
     measure(
         &url,
         "notes_update",

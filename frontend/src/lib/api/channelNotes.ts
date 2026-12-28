@@ -1,4 +1,5 @@
 import { getAuthSessionGeneration } from "../auth";
+import type { CurrentUserStore } from "../currentUser";
 import { parseUtcTimestamp } from "../timestamps";
 import type { ApiClient } from "./client";
 import { apiPath } from "./path";
@@ -206,7 +207,7 @@ function expectObject<T>(value: unknown): T {
 
 export function createChannelNotesApi(
   client: ApiClient,
-  onZeeeDisconnected?: (confirmed: boolean | undefined) => boolean,
+  store?: Pick<CurrentUserStore, "beginZeeeDisconnect" | "markZeeeDisconnected">,
 ): ChannelNotesApi {
   return {
     startZeeeOAuth: (channelId, signal) =>
@@ -216,6 +217,7 @@ export function createChannelNotesApi(
       }),
     disconnectZeee: async () => {
       const generation = getAuthSessionGeneration();
+      store?.beginZeeeDisconnect();
       const result = await client.request<ZeeeDisconnectResult>("/api/zeee/oauth", {
         method: "DELETE",
       });
@@ -223,8 +225,8 @@ export function createChannelNotesApi(
         ? undefined
         : result.revocation_confirmed === true;
       const showRevocationWarning =
-        generation === getAuthSessionGeneration() && onZeeeDisconnected
-          ? onZeeeDisconnected(confirmed)
+        generation === getAuthSessionGeneration() && store
+          ? store.markZeeeDisconnected(confirmed)
           : confirmed !== true;
       return { ...result, showRevocationWarning };
     },

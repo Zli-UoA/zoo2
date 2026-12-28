@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
-import type { FetchLike } from "./api/client";
+import { createChannelNotesApi } from "./api/channelNotes";
+import { createApiClient, type FetchLike } from "./api/client";
 import {
   notifyAuthSessionEnded,
   resetTokenProvider,
@@ -442,6 +443,33 @@ it("restores unconfirmed Zeee revocation only for the same account until confirm
   restored.markZeeeDisconnected(true);
   restored.markZeeeDisconnected(undefined);
   expect((await load("alice")).getState().me?.zeeeRevocationUnknown).toBeFalsy();
+});
+
+it("warns after reload if the Zeee disconnect response was lost", async () => {
+  offlineBrowser();
+  setTokenProvider(() => "token");
+  const load = async (connected: boolean) => {
+    const store = createCurrentUserStore(OIDC_CONFIG, {
+      fetch: async () => jsonResponse({ ...userResponse("alice"), zeee_connected: connected }),
+    });
+    await store.ensureLoaded();
+    return store;
+  };
+  const store = await load(true);
+  const client = createApiClient({
+    baseUrl: "https://zoo.example",
+    telemetry: false,
+    fetch: async () => {
+      // Two profile reads can finish in another tab before DELETE commits.
+      const other = await load(true);
+      await other.refresh();
+      throw new TypeError("connection lost");
+    },
+  });
+  await expect(createChannelNotesApi(client, store).disconnectZeee()).rejects.toThrow();
+  expect(store.getState().me?.zeee_connected).toBe(true);
+  expect((await load(false)).getState().me?.zeeeRevocationUnknown).toBe(true);
+  expect((await load(true)).getState().me?.zeeeRevocationUnknown).toBeFalsy();
 });
 
 it("warns on a retried disconnect with no response record for this grant", async () => {

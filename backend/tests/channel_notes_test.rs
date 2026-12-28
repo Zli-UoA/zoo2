@@ -838,6 +838,11 @@ async fn zeee_sync_uses_the_linked_identity_and_never_overwrites_a_detached_note
         _ = tokio::time::sleep(timeout) => panic!("exchange did not start"),
     }
     tokio::time::timeout(timeout, revoked.wait_until_satisfied()).await?;
+    // sync_due claims across all channels, including disconnected accounts.
+    toasty::sql::statement("DELETE FROM channel_note_zeee_links WHERE channel_id=$1")
+        .bind(channel.as_str())
+        .exec(&mut db)
+        .await?;
     Ok(())
 }
 

@@ -138,6 +138,7 @@ export interface CurrentUserStore {
   /** 起動時の解決を開始する。2 回目以降は進行中の Promise を使い回す。 */
   ensureLoaded(): Promise<void>;
   refresh(): Promise<void>;
+  beginZeeeDisconnect: () => void;
   markZeeeDisconnected: (confirmed: boolean | undefined) => boolean;
   dismissZeeeWarning: () => void;
   retryVerification(): void;
@@ -213,7 +214,7 @@ export function createCurrentUserStore(
   function readWarning(key: string) {
     return unsavedWarning?.key === key ? unsavedWarning.value : readStorageValue(key);
   }
-  function saveWarning(key: string, value: "0" | "1" | null) {
+  function saveWarning(key: string, value: "0" | "1" | "pending" | null) {
     try {
       if (value === null) window.localStorage.removeItem(key);
       else window.localStorage.setItem(key, value);
@@ -239,11 +240,12 @@ export function createCurrentUserStore(
         return;
       }
       unsavedWarning = null;
+      const unknown = saved === "1" || saved === "pending";
       if (me.zeee_connected && saved === "1") {
         zeeeRevision += 1;
         setState({ ...state, me: { ...me, zeee_connected: false, zeeeRevocationUnknown: true } });
-      } else if (!me.zeee_connected && Boolean(me.zeeeRevocationUnknown) !== (saved === "1")) {
-        setState({ ...state, me: { ...me, zeeeRevocationUnknown: saved === "1" } });
+      } else if (!me.zeee_connected && Boolean(me.zeeeRevocationUnknown) !== unknown) {
+        setState({ ...state, me: { ...me, zeeeRevocationUnknown: unknown } });
       }
     };
     unsubscribeWarning = subscribeStorage(key, update);
@@ -271,14 +273,18 @@ export function createCurrentUserStore(
     const key = warningKey(me.id);
     const saved = readWarning(key);
     if (me.zeee_connected) {
+      // A connected profile can still precede the DELETE commit, even in another tab.
+      if (saved === "pending") return me;
       if (start.id === me.id && saved !== null && saved !== start.warning) {
         return { ...me, zeee_connected: false, zeeeRevocationUnknown: saved === "1" };
       }
       if (saved !== null) saveWarning(key, null);
     } else if (
       saved === "1" ||
+      saved === "pending" ||
       (saved === null && me.id === state.currentUserId && state.me?.zeeeRevocationUnknown)
     ) {
+      if (saved === "pending") saveWarning(key, "1");
       return { ...me, zeeeRevocationUnknown: true };
     }
     return me;
@@ -398,6 +404,13 @@ export function createCurrentUserStore(
         if (!listeners.size) watchWarning();
       };
     },
+    beginZeeeDisconnect: () => {
+      syncAuthGeneration();
+      if (!state.me?.zeee_connected) return;
+      const key = warningKey(state.me.id);
+      // A reload can interrupt DELETE after the server has already removed the grant.
+      if (readWarning(key) === null) saveWarning(key, "pending");
+    },
     markZeeeDisconnected: (confirmed) => {
       syncAuthGeneration();
       zeeeRevision += 1;
@@ -407,7 +420,8 @@ export function createCurrentUserStore(
       // or dismissal, but warn if the original response never reached this browser.
       const saved = readWarning(key);
       const unknown = confirmed === undefined ? saved !== "0" : !confirmed;
-      if (confirmed !== undefined || saved === null) saveWarning(key, unknown ? "1" : "0");
+      if (confirmed !== undefined || saved === null || saved === "pending")
+        saveWarning(key, unknown ? "1" : "0");
       setState({
         ...state,
         me: { ...state.me, zeee_connected: false, zeeeRevocationUnknown: unknown },
