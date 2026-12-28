@@ -2,6 +2,7 @@ package zoo.android
 
 import androidx.compose.runtime.*
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.collect
 import kotlinx.serialization.json.*
 import zoo.*
 import zoo.android.ui.AdminPage
@@ -17,6 +18,7 @@ internal class AdminSettings(
     private sealed interface Event {
         data class Action(val intent: AdminIntent) : Event
         data object Loading : Event
+        data object Denied : Event
         data class Read(val document: AdminDocument?) : Event
         data class Stopped(val failed: Boolean) : Event
         data class People(val people: List<AdminPerson>) : Event
@@ -52,6 +54,16 @@ internal class AdminSettings(
     }
     override val state = machine.state
     private val upload = platform.slackUpload.takeIf { page == AdminPage.Slack }
+    private val changes = owner.launch(start = CoroutineStart.LAZY) {
+        // 別の窓で権限を失った場合は通信を待たず、表示と選択済みの操作対象を同時に破棄する。
+        access.changes?.collect { update ->
+            if (closed || update.number == access.version) return@collect
+            when {
+                update.denied -> machine.dispatch(Event.Denied)
+                !state.value.writing && !state.value.loading -> machine.dispatch(Event.Action(AdminIntent.Refresh))
+            }
+        }
+    }
     private var activeRead: Job? = null
     private var consumedRevision = 0
     private var refreshPending = false
@@ -59,13 +71,15 @@ internal class AdminSettings(
     private val available get() = !closed && app.scope.isActive && current() && app.env.visible && app.canAdminister
     val canRefresh get() = available && app.env.online && !state.value.loading && !state.value.writing &&
         !(page == AdminPage.Topics && registry.saving.value)
-    val enabled get() = canRefresh && upload?.running != true && upload?.cancelling != true
+    val enabled get() = canRefresh && state.value.revision == consumedRevision &&
+        state.value.failure != "apps.actionError" && upload?.running != true && upload?.cancelling != true
 
     val canUpload get() = enabled && upload != null &&
         (state.value.data as? AdminDocument.Slack)?.jobs.orEmpty().none { it.status == "uploading" || it.status == "analyzing" }
 
     override fun close() {
         closed = true
+        changes.cancel()
         machine.close()
     }
 
@@ -105,19 +119,23 @@ internal class AdminSettings(
         reader.ensureActive()
         if (activeRead?.isActive == true) return
         activeRead = reader
+        val connection = app.networkRevision
         val requested = state.value.revision != consumedRevision
         consumedRevision = state.value.revision
         machine.dispatch(Event.Loading)
         try {
             val value = access.read(page, requested)
             currentCoroutineContext().ensureActive()
-            if (available && app.env.online) machine.dispatch(Event.Read(value))
+            if (available && app.env.online && connection == app.networkRevision) {
+                machine.dispatch(Event.Read(value))
+                changes.start()
+            }
         } catch (cancelled: CancellationException) {
             throw cancelled
-        } catch (_: Exception) {
+        } catch (failure: Exception) {
             currentCoroutineContext().ensureActive()
-            if (available) {
-                machine.dispatch(Event.Stopped(true))
+            if (available && connection == app.networkRevision) {
+                machine.dispatch(if (failure.deniesDisplayAccess) Event.Denied else Event.Stopped(true))
                 if (page != AdminPage.Roles && page != AdminPage.Topics) app.refreshAdmins()
             }
         } finally {
@@ -148,6 +166,7 @@ internal class AdminSettings(
                 if (write != null) return Transition(model.copy(writing = true, failure = null), write)
                 model.edit(event.intent)
             }
+            Event.Denied -> AdminState(page, revision = model.revision, failure = "common.errors.forbidden")
             Event.Loading -> model.copy(loading = true, failure = model.failure?.takeUnless { it == "apps.actionError" })
             is Event.Read -> model.loaded(event.document)
             is Event.Stopped -> model.copy(loading = false, failure = if (event.failed) "apps.actionError" else model.failure)
@@ -162,7 +181,7 @@ internal class AdminSettings(
                 when {
                     event.error != null -> done
                     event.write is AdminWrite.Topics -> done.copy(topics = null)
-                    event.write is AdminWrite.App -> done.copy(data = null, selectedApp = null)
+                    event.write is AdminWrite.App -> done.copy(selectedApp = null)
                     event.write is AdminWrite.Start -> done.copy(selectedImport = null, drafts = emptyMap())
                     event.result != null -> done.loaded(event.result).copy(pattern = null, selected = null)
                     else -> done

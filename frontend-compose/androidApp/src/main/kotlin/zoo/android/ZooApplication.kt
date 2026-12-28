@@ -346,7 +346,9 @@ internal class RunningSession(
     val push: AndroidPushRegistration,
     val phone: AndroidPhoneHost,
 ) : StartupConnection {
-    val registry = ThemeTopicRegistry(scope, session.api, platform.folders, shapeReconnects)
+    val registry = ThemeTopicRegistry(scope, session.api, platform.folders, shapeReconnects) {
+        session.networkRevision.toLong()
+    }
     override val ended = CompletableDeferred<SessionEnd>()
 
     override fun openInBrowser(uri: android.net.Uri) = platform.openInBrowser(uri)

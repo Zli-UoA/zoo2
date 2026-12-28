@@ -41,10 +41,16 @@ class AdminSettingsTest {
     private var conflictOnInstall = false
     private var failAdminRead = false
     private var denyAdminRead = false
+    private var appStatus = HttpStatusCode.OK
+    private var appBody: String? = null
     private val started = CompletableDeferred<Unit>()
     private val http = HttpClient(MockEngine { request ->
         val key = "${request.method.value} ${request.url.encodedPath}"
         requests.add(key)
+        if (key == "GET /api/apps") {
+            if (appStatus != HttpStatusCode.OK) return@MockEngine respondError(appStatus)
+            appBody?.let { return@MockEngine respond(it) }
+        }
         if (denyAdminRead && key == "GET /api/users/admins") return@MockEngine respondError(HttpStatusCode.Forbidden)
         if (failAdminRead && key == "GET /api/users/admins") return@MockEngine respondError(HttpStatusCode.ServiceUnavailable)
         blockRead?.let {
@@ -281,6 +287,57 @@ class AdminSettingsTest {
         waitForRequest(history, 6)
         ui.onNodeWithText(app.t("common.writeError")).assertIsDisplayed()
         assertEquals(1, requests.count { it.endsWith("/uploaded") })
+    }
+
+    @Test fun incompleteAdminResponsesKeepTheDocumentButDenialDropsEveryOpenCopy() = runBlocking {
+        val left = page(AdminPage.Apps)
+        val right = page(AdminPage.Apps)
+        left.load()
+        right.load()
+        val document = left.state.value.data as AdminDocument.Apps
+        val selected = document.apps.single()
+        left.dispatch(AdminIntent.ShowApp(selected))
+        right.dispatch(AdminIntent.ShowApp(selected))
+        appStatus = HttpStatusCode.ServiceUnavailable
+        left.load()
+        assertEquals(document, left.state.value.data)
+        appStatus = HttpStatusCode.OK
+        appBody = "{}"
+        left.load()
+        assertEquals(document, left.state.value.data)
+        appStatus = HttpStatusCode.Forbidden
+        left.load()
+        assertTrue(app.canAdminister)
+        for (model in listOf(left, right)) {
+            assertNull(model.state.value.data)
+            assertNull(model.state.value.selectedApp)
+            model.dispatch(AdminIntent.App(selected, install = true))
+        }
+        assertFalse(requests.any { it.startsWith("POST") })
+        appStatus = HttpStatusCode.OK
+        appBody = "[]"
+        left.load()
+        assertEquals(AdminDocument.Apps(emptyList()), left.state.value.data)
+        assertNull(right.state.value.data)
+    }
+
+    @Test fun approvingAnAppKeepsTheListUntilTheFollowUpIsReady() = runBlocking {
+        val model = page(AdminPage.Apps)
+        model.load()
+        val document = model.state.value.data as AdminDocument.Apps
+        val selected = document.apps.single()
+        model.dispatch(AdminIntent.ShowApp(selected))
+        model.dispatch(AdminIntent.App(selected, install = true))
+        val approved = withTimeout(5000) { model.state.first { !it.writing && it.revision > 0 } }
+        assertEquals(document, approved.data)
+        assertNull(approved.selectedApp)
+        model.dispatch(AdminIntent.ShowApp(selected))
+        model.dispatch(AdminIntent.App(selected, install = true))
+        assertFalse(model.state.value.writing)
+        assertEquals(1, requests.count { it.startsWith("POST") })
+        appBody = "[]"
+        model.load()
+        assertEquals(AdminDocument.Apps(emptyList()), model.state.value.data)
     }
 
     @Test fun conflictRefreshesAdminListAndRetainsError() {

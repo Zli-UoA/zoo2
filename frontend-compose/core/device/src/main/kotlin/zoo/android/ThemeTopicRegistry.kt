@@ -20,6 +20,7 @@ class ThemeTopicRegistry(
     private val folders: FolderState,
     private val reconnects: StateFlow<Long>,
     private val displayDispatcher: CoroutineDispatcher = Dispatchers.Default,
+    private val connection: () -> Long = { reconnects.value },
 ) {
     private val windows = mutableSetOf<MutableState<TopicRegistry?>>()
     private var refresh: Job? = null
@@ -33,7 +34,9 @@ class ThemeTopicRegistry(
     }
 
     suspend fun reload() = access.withLock {
-        failed.value = folders.registry.refresh(api, displayDispatcher, ::publish) == null
+        val network = connection()
+        val result = folders.registry.refresh(api, displayDispatcher, connection, ::publish)
+        if (connection() == network) failed.value = result == null
     }
 
     fun matches(base: List<ThemeTopic>): Boolean =
@@ -46,9 +49,11 @@ class ThemeTopicRegistry(
             access.withLock {
                 // 保存待ちの間に再接続で元データや権限が変わった場合は上書きしない。
                 if (!allowed()) throw ApiException(409)
+                val network = connection()
                 var reusable = true
                 val response = api.request(ThemeTopics.path(Unit), "PATCH", body, onNoStore = { reusable = false })
                 val topics = withContext(displayDispatcher) { ThemeTopics.codec.decode(response) }
+                if (network != connection() || !allowed()) throw ApiException(409)
                 folders.registry.publish(topics, reusable, ::publish)
                 failed.value = false
             }

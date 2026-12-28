@@ -198,6 +198,32 @@ class AccountReadStoreTest {
         }
     }
 
+    @Test fun lateDenialCannotPurgeTheFolderAcceptedOnTheNewConnection() = runTest {
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        var network = 0L
+        var calls = 0
+        HttpClient(MockEngine {
+            if (++calls == 1) {
+                started.complete(Unit)
+                release.await()
+                respond("{}", HttpStatusCode.Forbidden)
+            } else respond(response)
+        }).use { http ->
+            val api = api(http)
+            val entry = restart().entry(ThemeTopics, Unit)
+            val old = async { entry.refresh(api, connection = { network }) {} }
+            started.await()
+            network++
+            assertEquals(expected, entry.refresh(api, connection = { network }) {}?.display)
+            release.complete(Unit)
+            assertNull(old.await())
+            assertEquals(2, calls)
+            assertEquals(expected, entry.value)
+            assertEquals(expected, restart().entry(ThemeTopics, Unit).value)
+        }
+    }
+
     @Test fun excludedAndNoStoreResultsAreOnlyAvailableToTheCaller() = runTest {
         val excluded = object : ReadResource<Unit, TopicRegistry>("temporary", ThemeTopics.codec,
             CachePolicy.Excluded("端末への保存禁止")) {

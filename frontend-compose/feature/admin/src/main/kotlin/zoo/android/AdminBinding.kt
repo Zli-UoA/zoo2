@@ -12,18 +12,18 @@ import zoo.Session
 import zoo.android.ui.AdminPage
 
 private sealed interface AdminRequest {
-    data class Page(val revision: Int, val completed: Int) : AdminRequest
+    data class Page(val revision: Int, val completed: Int, val connection: Int) : AdminRequest
     class People(val rows: List<Row>) : AdminRequest
     class Channels(val rows: List<Row>) : AdminRequest
 }
 
 private data class AdminFrame(
-    val state: AdminState, val visible: Boolean, val online: Boolean, val completed: Int,
+    val state: AdminState, val visible: Boolean, val online: Boolean, val completed: Int, val connection: Int,
     val directory: AdminRequest?, val shared: AdminShared,
 ) {
     fun requests(): Set<AdminRequest> = buildSet {
         if (!visible) return@buildSet
-        if (online) add(AdminRequest.Page(state.revision, completed))
+        if (online) add(AdminRequest.Page(state.revision, completed, connection))
         if (directory != null) add(directory)
     }
 }
@@ -78,7 +78,7 @@ internal fun rememberAdminPanel(
         topics.takeIf { topicPage }, topicPage && topicsFailed, upload?.running == true, upload?.cancelling == true,
         upload?.current?.slackJob(), upload?.error?.value)
     val frame = AdminFrame(view, visible && app.canAdminister && app.env.visible, app.env.online, upload?.completed ?: 0,
-        directory, shared)
+        app.networkRevision, directory, shared)
     val binding = rememberScreenStore<AdminFrame, AdminIntent, AdminRequest>(
         model, frame, AdminFrame::requests, { request ->
             when (request) {
@@ -118,25 +118,25 @@ private fun rememberExportPicker(model: AdminSettings): () -> Unit {
     return { picker.launch(arrayOf("application/zip", "application/x-zip-compressed")) }
 }
 
-private data class RoleCheck(val active: Boolean, val denied: SettingsVisit?) {
+private data class RoleCheck(val active: Boolean, val connection: Int, val denied: SettingsVisit?) {
     fun requests(): Set<RoleRead> = buildSet {
-        if (active) add(RoleRead.Refresh)
+        if (active) add(RoleRead.Refresh(connection))
         if (denied != null) add(RoleRead.Leave(denied))
     }
 }
 
 private sealed interface RoleRead {
-    data object Refresh : RoleRead
+    data class Refresh(val connection: Int) : RoleRead
     data class Leave(val visit: SettingsVisit) : RoleRead
 }
 
 @Composable
 fun ObserveAdminRole(app: Session, state: SettingsWindow, route: String, env: Environment) {
     val denied = state.overlay?.startsWith("admin") == true && (!app.canAdminister || route != "/settings")
-    val role = RoleCheck(route == "/settings" && env.online && env.visible, if (denied) SettingsVisit(state) else null)
+    val role = RoleCheck(route == "/settings" && env.online && env.visible, app.networkRevision, if (denied) SettingsVisit(state) else null)
     rememberScreenStore<RoleCheck, Nothing, RoleRead>(state, role, RoleCheck::requests, { request ->
         when (request) {
-            RoleRead.Refresh -> if (app.scope.isActive) app.refreshAdmins()
+            is RoleRead.Refresh -> if (app.scope.isActive) app.refreshAdmins()
             is RoleRead.Leave -> if (request.visit == SettingsVisit(state) && (!app.canAdminister || route != "/settings")) {
                 state.overlay = null
             }
