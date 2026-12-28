@@ -35,6 +35,25 @@ struct ChatPresentationTests {
         #expect(MentionInput.query(in: "😀", caret: ascii.index(after: ascii.startIndex)) == nil)
     }
 
+    @Test("人だけに温かい候補を出し、選び直すと印を含めて置き換える")
+    func warmMention() throws {
+        let people = [Person(id: "a", user_name: "sakura", display_name: "さくら"),
+                      Person(id: "b", user_name: "zoobot", display_name: "Bot", is_bot: true)]
+        let choices = MentionInput.candidates(people: people, query: "")
+        #expect(choices.filter(\.canWarm).map(\.username) == ["sakura"])
+        let person = try #require(choices.first(where: \.canWarm))
+        #expect(person.insertion(warm: true) == "@sakura🔕 ")
+        var text = "🌸 @sakura🔕 です"
+        let caret = try #require(text.range(of: "@sak")?.upperBound)
+        let query = try #require(MentionInput.query(in: text, caret: caret))
+        text.replaceSubrange(query.range, with: person.insertion())
+        #expect(text == "🌸 @sakura です")
+        #expect(MentionInput.warmForwardComment("@aoi @sakura ") == "@aoi @sakura🔕 ")
+        for invalid in ["@here.", "@CHANNEL", "mail@sakura", "@sakura🔕", "@hana@example.org", "@全角"] {
+            #expect(MentionInput.warmForwardComment(invalid) == nil)
+        }
+    }
+
     @Test("Electricの文字列型の寸法とセンシティブ属性を復号する")
     func attachmentShape() throws {
         let data = Data(#"{"id":"a","message_id":"m","file_name":"動画.mp4","content_type":"video/mp4","width":"640","height":"480","is_sensitive":"f"}"#.utf8)

@@ -326,18 +326,18 @@ struct ComposerView: View {
         if let query = mentionQuery {
             let candidates = MentionInput.candidates(people: workspace.channelMembers[store.channel.id] ?? [], query: query.text)
             if !candidates.isEmpty {
-                let height = min(candidateHeight * CGFloat(candidates.count), 250)
+                let showHint = candidates.contains(where: \.canWarm)
+                let hintHeight = showHint ? candidateHeight * 0.75 : 0
+                let height = min(candidateHeight * CGFloat(candidates.count) + hintHeight, 250)
                 ScrollView {
                     LazyVStack(spacing: 0) {
+                        if showHint {
+                            Label("温かいメンション · Zoo 内だけに通知", systemImage: "bell.slash")
+                                .font(.caption).foregroundStyle(.secondary)
+                                .padding(.horizontal, 12).frame(maxWidth: .infinity, minHeight: hintHeight, alignment: .leading)
+                        }
                         ForEach(candidates) { candidate in
-                            Button { insert("@\(candidate.username) ", replacing: query.range) } label: {
-                                HStack(spacing: 10) {
-                                    AvatarView(name: candidate.name, url: candidate.avatarURL)
-                                    Text(candidate.name).fontWeight(.semibold).foregroundStyle(.primary).lineLimit(1)
-                                    Text("@\(candidate.username)").foregroundStyle(.secondary).lineLimit(1)
-                                    Spacer(minLength: 0)
-                                }.padding(.horizontal, 12).frame(height: candidateHeight).contentShape(Rectangle())
-                            }.buttonStyle(.plain).accessibilityIdentifier("mention-\(candidate.username)")
+                            mentionRow(candidate, query: query)
                         }
                     }
                 }
@@ -346,6 +346,29 @@ struct ComposerView: View {
                 .padding(.horizontal, 12).offset(y: -height - 6)
                 .accessibilityIdentifier("mention-suggestions")
                 .preference(key: ConversationOverlayPresented.self, value: true)
+            }
+        }
+    }
+
+    private func mentionRow(_ candidate: MentionInput.Candidate, query: MentionInput.Query) -> some View {
+        HStack(spacing: 0) {
+            Button { insert(candidate.insertion(), replacing: query.range) } label: {
+                HStack(spacing: 10) {
+                    AvatarView(name: candidate.name, url: candidate.avatarURL)
+                    Text(candidate.name).fontWeight(.semibold).foregroundStyle(.primary).lineLimit(1)
+                    Text("@\(candidate.username)").foregroundStyle(.secondary).lineLimit(1)
+                    Spacer(minLength: 0)
+                }.padding(.horizontal, 12).frame(height: candidateHeight).contentShape(Rectangle())
+            }.buttonStyle(.plain).accessibilityIdentifier("mention-\(candidate.username)")
+            if candidate.canWarm {
+                Button { insert(candidate.insertion(warm: true), replacing: query.range) } label: {
+                    Image(systemName: "bell.slash")
+                        .frame(width: candidateHeight, height: candidateHeight).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("@\(candidate.username) に温かいメンション")
+                .accessibilityHint("Zoo 内だけに通知します")
+                .accessibilityIdentifier("warm-mention-\(candidate.username)")
             }
         }
     }

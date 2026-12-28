@@ -300,9 +300,14 @@ final class ZooUITests: XCTestCase {
         app.buttons["mention-sakura"].tap()
         XCTAssertEqual(field.value as? String, "@sakura ")
         XCTAssertTrue(app.keyboards.firstMatch.exists)
+        field.typeText("@ao")
+        XCTAssertTrue(app.buttons["warm-mention-aoi"].waitForExistence(timeout: 5))
+        app.buttons["warm-mention-aoi"].tap()
+        XCTAssertEqual(field.value as? String, "@sakura @aoi🔕 ")
+        XCTAssertTrue(app.keyboards.firstMatch.exists)
         field.typeText("確認をお願いします")
         app.buttons["send-message"].tap()
-        XCTAssertTrue(app.staticTexts["@sakura 確認をお願いします"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["@sakura @aoi🔕 確認をお願いします"].waitForExistence(timeout: 5))
     }
 
     @MainActor

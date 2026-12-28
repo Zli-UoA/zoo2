@@ -163,8 +163,14 @@ enum MentionInput {
         let username: String
         let name: String
         let avatarURL: URL?
+        var canWarm = false
         var id: String { username }
+
+        func insertion(warm: Bool = false) -> String {
+            "@\(username)" + (warm && canWarm ? warmMark : "") + " "
+        }
     }
+    private static let warmMark = "🔕"
     private static let pattern = try! NSRegularExpression(pattern: #"(?:^|[\s(\[{<（「『\"'。、])@([\p{L}\p{M}\p{N}._-]*)\z"#)
     private static let code = try! NSRegularExpression(pattern: #"(?s)```.*?(?:```|$)|`[^`\n]*(?:`|$)"#)
 
@@ -184,7 +190,22 @@ enum MentionInput {
         while end < text.endIndex, text[end].unicodeScalars.allSatisfy({ CharacterSet.alphanumerics.union(.init(charactersIn: "._-")).contains($0) }) {
             end = text.index(after: end)
         }
+        if end < text.endIndex, text[end] == Character(warmMark) { end = text.index(after: end) }
+        if end < text.endIndex, text[end] == " " { end = text.index(after: end) }
         return Query(range: start..<end, text: String(prefix[nameRange]).precomposedStringWithCompatibilityMapping)
+    }
+
+    /// 転送欄では候補一覧を使わず、コメント末尾のローカルユーザー名にだけ印を付ける。
+    static func warmForwardComment(_ text: String) -> String? {
+        guard let last = text.lastIndex(where: { !$0.isWhitespace }) else { return nil }
+        let end = text.index(after: last)
+        guard let query = query(in: text, caret: end) else { return nil }
+        let token = String(text[query.range.lowerBound..<end])
+        guard token.range(of: #"^@[a-zA-Z0-9._-]+$"#, options: .regularExpression) != nil,
+              token.range(of: #"^@(channel|here)?\.*$"#, options: [.regularExpression, .caseInsensitive]) == nil else { return nil }
+        var result = text
+        result.insert(contentsOf: warmMark, at: end)
+        return result
     }
 
     static func candidates(people: [Person], query: String) -> [Candidate] {
@@ -194,7 +215,7 @@ enum MentionInput {
             !$0.is_deactivated && !["channel", "here"].contains($0.user_name.lowercased()) &&
             $0.user_name.range(of: #"^[A-Za-z0-9._-]+$"#, options: .regularExpression) != nil
         }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-            .map { Candidate(username: $0.user_name, name: $0.name, avatarURL: $0.avatarURL) }
+            .map { Candidate(username: $0.user_name, name: $0.name, avatarURL: $0.avatarURL, canWarm: !$0.is_bot) }
         return Array((broad + users).filter {
             query.isEmpty || $0.username.localizedStandardContains(query) ||
             $0.name.precomposedStringWithCompatibilityMapping.localizedStandardContains(query)

@@ -90,7 +90,8 @@ final class WorkspaceStore {
         case "20-home-setting":
             selectedTab = .profile
             profileSettingsShown = true
-        case "11-unsupported-media", "02-conversation", "03-conversation-dark", "04-channel-details", "10-attachment-size", "12-blocked-attachment", "13-encrypted-video":
+        case "11-unsupported-media", "02-conversation", "03-conversation-dark", "04-channel-details",
+             "10-attachment-size", "12-blocked-attachment", "13-encrypted-video", "23-warm-mention":
             guard let channel = channels.first(where: { $0.id == PreviewChatClient.channelID }) else { return }
             selectedTab = .channels
             channelPath = [.channel(channel.id)]

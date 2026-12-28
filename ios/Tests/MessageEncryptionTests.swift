@@ -506,22 +506,28 @@ struct MessageEncryptionTests {
         #expect(NotificationE2ee.body(userInfo: ["user_id": user], activeUserID: user, roots: [root], loadKey: { _ in storageKey }) == nil)
     }
 
-    @Test func メンションは平文のmentionsに付けて送り編集では付けない() async throws {
+    @Test(arguments: [false, true])
+    func メンションは平文のmentionsに付けて送り編集では付けない(warm: Bool) async throws {
         let (server, sender, receiver, encryption, _) = try await makePair()
         defer { sender.cleanUp(); receiver.cleanUp() }
-        let mentions = EncryptedMentions(userIDs: ["00000000-0000-4000-8000-0000000000aa"], channel: true, here: false)
-        try await encryption.send(channel: channel, id: messageID, parent: nil, body: "@alice @channel こんにちは", mentions: mentions)
+        let alice = "00000000-0000-4000-8000-0000000000aa"
+        let bob = "00000000-0000-4000-8000-0000000000bb"
+        let body = warm ? "@alice @bob🔕 こんにちは" : "@alice @channel こんにちは"
+        let mentions = EncryptedMentions.extract(from: body) { ["alice": alice, "bob": bob][$0] }
+        try await encryption.send(channel: channel, id: messageID, parent: nil, body: body, mentions: mentions)
         guard case .object(let sent)? = server.accepted["mentions"] else { Issue.record("mentions がありません"); return }
-        #expect(sent["user_ids"] == .array([.string("00000000-0000-4000-8000-0000000000aa")]))
-        #expect(sent["channel"] == .bool(true) && sent["here"] == .bool(false))
+        #expect(sent["user_ids"] == .array(warm ? [.string(alice), .string(bob)] : [.string(alice)]))
+        #expect(sent["warm_user_ids"] == (warm ? .array([.string(bob)]) : nil))
+        #expect(sent["channel"] == .bool(!warm) && sent["here"] == .bool(false))
         // 本文の暗号文の中にも入る（受信した端末が、メンションとして表示してよい `@name` を決める）。
         _ = try receiver.store.processToDevice(server.delivered, keysQuery: dump(.object(try await server.snapshot())))
         let decrypted = MessageEncryption(store: { receiver.store }, api: server).decrypt(row(server))
-        #expect(decrypted.payload?.mentions.userIds == mentions.userIDs && decrypted.payload?.mentions.channel == true)
+        #expect(decrypted.body == body)
+        #expect(decrypted.payload?.mentions.userIds == mentions.userIds && decrypted.payload?.mentions.channel == !warm)
         try await encryption.edit(row(server), body: "@alice 編集", mentions: mentions)
         #expect(server.accepted["mentions"] == nil)
         let edited = MessageEncryption(store: { receiver.store }, api: server).decrypt(row(server))
-        #expect(edited.payload?.mentions.userIds == mentions.userIDs && edited.payload?.mentions.channel == true)
+        #expect(edited.payload?.mentions.userIds == mentions.userIds && edited.payload?.mentions.channel == !warm)
     }
 
     @Test func 送信できると配布先を記録し自分だけの会話では要約は空のまま() async throws {
@@ -804,9 +810,11 @@ struct ConfirmedBodyTests {
         try #require(original.body == "確認した本文")
         let attachment = AttachmentInfo(attachmentId: UUID().uuidString.lowercased(), name: "資料.txt", mimetype: "text/plain",
             size: 3, width: nil, height: nil, sensitive: false, file: encryptAttachment(plaintext: Data("abc".utf8)).file)
+        var mentions = EncryptedMentions()
+        mentions.channel = change == "メンション"
         try await encryption.send(channel: channel, id: messageID, parent: nil,
             body: change == "本文" ? "異なる本文" : "確認した本文", attachments: change == "添付" ? [attachment] : [],
-            mentions: EncryptedMentions(channel: change == "メンション"))
+            mentions: mentions)
         capture.record(revision: 0)
         try sender.restart()
         let second = message()
