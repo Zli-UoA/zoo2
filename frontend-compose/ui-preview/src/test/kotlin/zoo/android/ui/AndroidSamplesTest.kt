@@ -1014,6 +1014,27 @@ class AndroidSamplesTest {
                     ui.onNodeWithTag("call-avatar").assertWidthIsEqualTo(88.dp).assertHeightIsEqualTo(88.dp)
                 }
                 capture("$name-${if (night) "dark" else "light"}")
+                if (example === channelSettings) {
+                    val theme = if (night) "dark" else "light"
+                    ui.mainClock.autoAdvance = false
+                    try {
+                        ui.onNodeWithText("通知").performClick()
+                        ui.waitForIdle()
+                        ui.mainClock.advanceTimeBy(128)
+                        ui.onNodeWithText("すべての投稿").assertIsDisplayed()
+                        ui.onNodeWithText("メンバー一覧", useUnmergedTree = true).assertIsDisplayed()
+                        capture("motion-channel-notifications-open-$theme")
+                        ui.mainClock.advanceTimeBy(300)
+                        ui.runOnIdle {
+                            androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot { screen = channelSettings }
+                        }
+                        ui.mainClock.advanceTimeBy(112)
+                        capture("motion-channel-notifications-back-$theme")
+                    } finally {
+                        ui.mainClock.autoAdvance = true
+                    }
+                    ui.waitForIdle()
+                }
                 if (name == "embedded-post") {
                     ui.onNodeWithContentDescription("リノート").assertIsDisplayed().performClick()
                     ui.onNodeWithText("引用リノート").assertIsDisplayed()
