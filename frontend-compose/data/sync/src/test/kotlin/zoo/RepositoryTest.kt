@@ -741,6 +741,59 @@ class RepositoryTest {
     }
 
     @Test
+    fun threadDetailsShareOneReadAndKeepParticipantsUntilAPostCanSupplyTheCompleteList() = runTest {
+        val received = CompletableDeferred<Unit>()
+        var gets = 0
+        var status = HttpStatusCode.OK
+        var data = """{"id":"t","channel_id":"c","membership":"joined","participants":[{"id":"one"}]}"""
+        val http = HttpClient(MockEngine) {
+            engine {
+                dispatcher = StandardTestDispatcher(testScheduler)
+                addHandler { request ->
+                    assertTrue(request.url.encodedPath.startsWith("/api/threads/t"))
+                    if (request.method == HttpMethod.Post)
+                        return@addHandler respond("""{"data":{"id":"t","channel_id":"c","membership":"left"}}""")
+                    gets++
+                    received.await()
+                    respond("""{"data":$data}""", status, headersOf(HttpHeaders.CacheControl, "no-store"))
+                }
+            }
+        }
+        val platform = FakePlatform()
+        val app = Session(Repository(config, platform, http, backgroundScope, synchronize = false),
+            backgroundScope, Environment())
+        val details = app.threadDetails
+        try {
+            val first = launch { details.refresh("c", "t") { true } }
+            val other = launch { details.refresh("c", "t") { true } }
+            runCurrent()
+            assertEquals(1, gets)
+            received.complete(Unit)
+            joinAll(first, other)
+            assertEquals("joined", details.get("c", "t", verified = true)?.text("membership"))
+            assertNull(details.get("other", "t"))
+
+            status = HttpStatusCode.ServiceUnavailable
+            details.change("c", "t", "leave") { true }
+            assertEquals(2, gets)
+            assertNull(details.get("c", "t", verified = true))
+            assertEquals("one", details.get("c", "t")?.array("participants")?.rows()?.single()?.text("id"))
+
+            status = HttpStatusCode.OK
+            data = """{"id":"t","channel_id":"c","membership":"left","participants":[]}"""
+            details.refresh("c", "t") { true }
+            assertTrue(details.get("c", "t")!!.array("participants").isEmpty())
+            assertEquals("left", details.get("c", "t", verified = true)?.text("membership"))
+            status = HttpStatusCode.Forbidden
+            details.refresh("c", "t") { true }
+            assertNull(details.get("c", "t"))
+            assertTrue(platform.cache.values.none { "participants" in it })
+        } finally {
+            app.close()
+        }
+    }
+
+    @Test
     fun sidebarReadsStartWhileBothSavedWindowsAreSlowAndRevocationWinsOverLateDisk() = runTest {
         val disk = CompletableDeferred<Unit>()
         val memory = FakePlatform()

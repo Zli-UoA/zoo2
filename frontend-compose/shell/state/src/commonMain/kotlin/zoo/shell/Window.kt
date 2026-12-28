@@ -31,7 +31,7 @@ data class Window(
         if (!online) return@buildSet
         add(WindowRead.Pins(target.route, connection))
         if (!denied && target.channel != null && target.thread != null) {
-            add(WindowRead.Thread(target.channel, target.thread))
+            add(WindowRead.Thread(target.channel, target.thread, connection))
         }
         if (!contentVisible) return@buildSet
         if (target.overlay == "people") add(WindowRead.People(peopleQuery))
@@ -46,7 +46,7 @@ sealed interface WindowRead {
     data object SavedPins : WindowRead
     data object PostSettings : WindowRead
     data class Pins(val route: String, val connection: Int = 0) : WindowRead
-    data class Thread(val channel: String, val thread: String) : WindowRead
+    data class Thread(val channel: String, val thread: String, val connection: Int = 0) : WindowRead
     data class People(val term: String) : WindowRead
     data object Bubble : WindowRead
     data class Notifications(val online: Boolean) : WindowRead

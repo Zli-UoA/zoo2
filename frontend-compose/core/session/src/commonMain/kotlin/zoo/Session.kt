@@ -493,6 +493,7 @@ class Session(
     val channelReadPositionsChecked get() = positions.checked
     val hasVerifiedReadPositions get() = positions.verified
     private val sidebarChanges = MutableStateFlow(0L)
+    val threadDetails = ThreadDetails(this)
     val joinedThreads = JoinedThreads(
         initial = initialJoinedThreads,
         save = { threads, isCurrent ->
@@ -514,7 +515,10 @@ class Session(
         repo.onSidebarChannelsChanged = { ids ->
             sidebarChanges.value++
             positions.remove(ids)
-            if (ids.isNotEmpty()) joinedThreads.removeChannels(ids)
+            if (ids.isNotEmpty()) {
+                threadDetails.removeChannels(ids)
+                joinedThreads.removeChannels(ids)
+            }
         }
     }
     private val sidebarDisplay = lazy { SidebarDisplay(scope, repo.directorySources, channelPins, positions, joinedThreads) }

@@ -20,7 +20,7 @@ import kotlinx.serialization.json.*
 data class JoinedThread(val id: String, val channelId: String, val content: String, val replies: Int)
 
 const val joinedThreadsCacheKey = "zoo-joined-threads:v1"
-private const val JOINED_THREADS_PROJECTION_LIMIT = 100
+internal const val JOINED_THREADS_PROJECTION_LIMIT = 100
 
 /** Server excerpts and activity cursors are deliberately absent from the local sidebar projection. */
 fun encodeJoinedThreads(threads: List<JoinedThread>): String = buildJsonArray {

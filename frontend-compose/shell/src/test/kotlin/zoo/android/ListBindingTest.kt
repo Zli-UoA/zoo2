@@ -288,6 +288,25 @@ class ListBindingTest {
         }
     }
 
+    @Test fun aThreadIdFromAnotherRoomCannotReuseParticipantsOrRestoreThemAfterRevocation() {
+        Window().use { window ->
+            window.reply.complete(Unit)
+            window.openThread()
+            window.awaitDirectory { it.scopeId == "root" && it.results.singleOrNull()?.id == "old" }
+            ui.runOnIdle {
+                window.state.overlay = null
+                window.navigation.back()
+                window.navigation.openChannelThread("other", "root")
+                assertTrue(window.state.channelWindow.threadDetails.isEmpty())
+                window.navigation.back()
+                window.navigation.openChannelThread("c", "root")
+                assertEquals("root", window.state.channelWindow.threadDetails.text("id"))
+            }
+            runBlocking { window.repo.invalidateChannel("c") }
+            ui.runOnIdle { assertTrue(window.state.channelWindow.threadDetails.isEmpty()) }
+        }
+    }
+
     @Test fun lateParticipantsCannotOverwriteAReopenedThreadWithTheSameId() {
         Window().use { window ->
             val old = window.openThread()
