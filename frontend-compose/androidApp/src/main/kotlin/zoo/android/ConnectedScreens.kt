@@ -111,13 +111,6 @@ private fun translationAvailable(session: Session, channelId: String): Boolean {
         session.translations.available(channelId)
 }
 
-internal suspend fun StartupAction.Screen.awaitAction(
-    navigation: NavigationHistory, waitingForDestination: () -> Boolean,
-): AndroidUiAction? {
-    snapshotFlow { !waitingForDestination() || navigation.revision != revision }.first { it }
-    return action.takeIf { navigation.revision == revision }
-}
-
 @Composable
 internal fun ConnectedScreens(
     session: Session,
@@ -131,7 +124,7 @@ internal fun ConnectedScreens(
     restoredHomeImages: DecodedImageCache? = null,
     cachedLinkPreviews: Map<String, PreviewData?> = emptyMap(),
     startupActions: SnapshotStateList<StartupAction>? = null,
-    checkingStartupNotification: Boolean = false,
+    startupEntry: ActivityEntryState? = null,
     startupChannelDrafts: Map<String, InputState> = emptyMap(),
     startupRecoveredSends: Map<String, RecoveredSend?> = emptyMap(),
     startupBubbleDraft: String = "",
@@ -1055,7 +1048,10 @@ internal fun ConnectedScreens(
     }
     val dispatch = feed.dispatcher(windowDispatch)
     val currentDispatch by rememberUpdatedState(dispatch)
-    val waitingForDestination by rememberUpdatedState(checkingStartupNotification || screen is AndroidScreen.OpeningConversation)
+    // 通知の照合から会話の読み込みに続けて移るときも、元の画面の操作は待たせずに取り除く。
+    val waitingRevision by rememberUpdatedState(navigation.revision.takeIf {
+        startupEntry?.request?.isStartupNotification == true || screen is AndroidScreen.OpeningConversation
+    })
     LaunchedEffect(state) {
         consumeStartupInputs()
         if (startupBubbleDraft.isNotEmpty()) {
@@ -1069,10 +1065,10 @@ internal fun ConnectedScreens(
             // Screen navigation can wait for a conversation without holding up writes.
             launch {
                 for (next in queued.filterIsInstance<StartupAction.Screen>()) {
-                    val action = next.awaitAction(navigation) { waitingForDestination }
+                    snapshotFlow { waitingRevision }.first { it != next.revision }
                     startupActions.remove(next)
-                    if (action != null) {
-                        currentDispatch(action)
+                    if (navigation.revision == next.revision) {
+                        currentDispatch(next.action)
                         withFrameNanos { }
                     }
                 }

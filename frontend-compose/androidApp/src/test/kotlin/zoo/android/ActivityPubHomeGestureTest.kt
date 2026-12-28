@@ -1,8 +1,11 @@
 package zoo.android
 
+import android.content.Intent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
@@ -33,6 +36,7 @@ import zoo.Repository
 import zoo.SavedHome
 import zoo.Session
 import zoo.android.phone.AndroidPhoneHost
+import zoo.android.ui.AndroidUiAction
 import zoo.android.ui.InputState
 import zoo.android.ui.ShareDestinationListState
 import zoo.android.ui.TopPage
@@ -44,6 +48,47 @@ import zoo.obj
 @OptIn(ExperimentalCoroutinesApi::class)
 class ActivityPubHomeGestureTest {
     @get:Rule val ui = createEmptyComposeRule()
+
+    @Test
+    fun acceptedNotificationOpensBeforeSavedHomeCanReplayTheComposer() = runTest {
+        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        val activity = controller.get()
+        val http = HttpClient(MockEngine { awaitCancellation() })
+        val config = zoo.Config("https://feeds.zoo.test", "/api/shapes", "me", false)
+        val platform = testAndroidPlatform(activity, http, config)
+        val session = Session(Repository(config, platform, http, backgroundScope, synchronize = false), backgroundScope, platform.env)
+        val phone = AndroidPhoneHost(activity, session, http) {}
+        val registry = ThemeTopicRegistry(backgroundScope, session.api, platform.folders, MutableStateFlow(0L))
+        val navigation = NavigationHistory("/home")
+        val entries = ActivityEntryStore(backgroundScope, ViewIntentHistory())
+        val request = LaunchRequest(Intent("zoo.notification.OPEN"), StartupPhase.Waiting)
+        val selected = StartupAction.Screen(navigation.revision, AndroidUiAction.ComposePost)
+        val pending = mutableStateListOf<StartupAction>(selected)
+        val scroll = HomeScrollState()
+        val share = ShareDestinationListState()
+        try {
+            entries.receive(request, navigation.current.id, null)
+            activity.setContent {
+                val entry by entries.state.collectAsState()
+                ConnectedScreens(session, platform, phone.controller, registry, {}, {},
+                    startupActions = pending, startupEntry = entry,
+                    homeScroll = scroll, shareList = share, navigation = navigation)
+            }
+            ui.runOnIdle {
+                assertEquals(selected, pending.singleOrNull())
+                navigation.openNotification("/channels/room?message=42")
+                entries.dispatch(ActivityEntryIntent.Resolve(request))
+            }
+            ui.runOnIdle { assertEquals(emptyList(), pending.toList()) }
+            ui.onNodeWithText("新しい投稿").assertDoesNotExist()
+        } finally {
+            controller.pause().stop().destroy()
+            entries.close()
+            phone.close()
+            session.close()
+            http.close()
+        }
+    }
 
     @Test
     fun homeSwipesAndTabsRestoreTheFeedAndItsPositionAfterComposing() = runTest {

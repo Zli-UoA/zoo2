@@ -13,7 +13,6 @@ import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
-import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
@@ -273,26 +272,11 @@ class MainActivityAppLinkTest {
             inputs.dispatch(StartupInputIntent.Action(home, AndroidUiAction.OpenPost("44")))
             // 通知先の照合に失敗したときは、履歴を進めずに起動要求だけ解決する。
             entries.dispatch(ActivityEntryIntent.Resolve(request))
-            val selected = assertNotNull(inputs.forAccount(account)).pending.single() as StartupAction.Screen
-            assertEquals(choice, selected.awaitAction(navigation) { false }, intent.action)
+            assertEquals(listOf<StartupAction>(StartupAction.Screen(home.revision, choice)),
+                assertNotNull(inputs.forAccount(account)).pending, intent.action)
             inputs.close()
             entries.close()
         }
-    }
-
-    @Test fun acceptedNotificationOpensBeforeSavedHomeCanReplayTheComposer() = runTest {
-        val navigation = NavigationHistory("/home")
-        val selected = StartupAction.Screen(navigation.revision, AndroidUiAction.ComposePost)
-        val request = LaunchRequest(Intent("zoo.notification.OPEN"), StartupPhase.Waiting)
-        val checking = androidx.compose.runtime.mutableStateOf(request.isStartupNotification)
-        val result = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
-            selected.awaitAction(navigation) { checking.value }
-        }
-        assertFalse(result.isCompleted)
-        navigation.openNotification("/channels/room?message=42")
-        checking.value = false
-        androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
-        assertNull(result.await())
     }
 
     @Test fun tabTapBeforeTheNextDisplayCannotDiscardANewOfflineLink() = runTest {

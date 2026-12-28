@@ -666,7 +666,7 @@ class MainActivity : ConversationHostActivity() {
                 restoredHomeImages = restoredImages,
                 cachedLinkPreviews = cachedLinkPreviews,
                 startupActions = startupActions,
-                checkingStartupNotification = entry.request?.isStartupNotification == true,
+                startupEntry = entry,
                 startupChannelDrafts = handoff?.drafts.orEmpty(),
                 startupRecoveredSends = handoff?.recovered.orEmpty(),
                 startupBubbleDraft = handoff?.bubble?.text.orEmpty(),
