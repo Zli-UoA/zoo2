@@ -175,7 +175,7 @@ PR とマージキューでは、次の順で検証を選びます。
 | --- | --- |
 | Web の独立した Storybook 設定・Playwright fixture | マージキューでも該当プロジェクトを選びます。通常のアプリ変更はキューで広く検証します。 |
 | Android のメディア・通話エンジン | [単独ビューア専用の4ファイル](android.md#android-ci-の検証範囲)だけの追加・編集では、ビューアのスモークテストを実行し、通話・FFI 検査、Gradle ビルド、APK の組み立て、画面撮影を省きます。FFI の変更は Android と iOS の両方で検証します。 |
-| TUI・Tauri | TUI は zoo-components → client-types → client-core → tui の変更元から利用先まで検証します。Tauri は配布スクリプト単独の変更だけを OS 別に絞り、共有 crate では全 OS を維持します。client-types のソースは Backend の App メンション互換試験にも使います。 |
+| TUI・Tauri | TUI は zoo-components → client-types → client-core → tui の変更元から利用先まで検証します。Tauri は配布スクリプト単独の変更を OS 別に絞り、共有 crate では全 OS を維持します。client-types のソースは Backend の App メンション互換試験にも使います。 |
 | App・Bot | イベント定義は Rust SDK と Backend、共通 SDK は GitHub Bot・MCP・認証、E2EE 専用 SDK は Wasm を使うサンプル Bot で検証します。Zoobot は実際に起動する App API と DB の変更も対象です。 |
 | 共通設定と SFU | ルートの Cargo 設定は Rust と Wasm の利用先を選びます。SFU は PR とキューの両方で Go の検証を実行し、キューの必須判定にも含めます。 |
 
@@ -221,7 +221,9 @@ auto-mergeかwrite権限のあるユーザーの有効な承認を必要とす�
 
 ## CI設定だけの変更
 
-設定ファイル自身を`paths`に含めることは維持し、設定変更を未検証で通さないようにします。その上で、PR・main・マージキューの差分がCI workflowとComposeのCIキャッシュ設定だけなら、変更行をジョブの範囲に対応付けます。変更したproducerの利用先を選び、そのジョブの`needs`を前提として追加します。前提を追加しただけで、その前提を共有するほかのconsumerまで選ばないようにします。グローバルなenv・権限・trigger、ジョブ構造の変更、未知の差分は従来の全体検証へ戻します。アプリの変更を含む場合もこの省略は使いません。
+設定ファイル自身を`paths`に含めることは維持し、設定変更を未検証で通さないようにします。その上で、PR・main・マージキューで判定対象の差分がCI workflowとComposeのCIキャッシュ設定だけなら、変更行をジョブの範囲に対応付けます。変更したproducerの利用先を選び、そのジョブの`needs`を前提として追加します。前提を追加しただけで、その前提を共有するほかのconsumerまで選ばないようにします。グローバルなenv・権限・trigger、ジョブ構造の変更、未知の差分、判定対象にアプリの変更を含む場合は従来の全体検証へ戻します。
+
+Tauri は `ci-desktop-tauri.yaml` の対象パスで差分を絞ってから、残った変更が CI 設定だけかを判定します。たとえば `backend/src/lib.rs` と Tauri のワークフローの Linux 用 `check` ジョブの環境変数を同時に変更した場合、Tauri では Linux の `check` だけを実行します。`client-core/` など Tauri が使うコードも変更した場合は、Linux・macOS・Windows で検証します。
 
 ComposeのCIキャッシュ設定はservice単位で差分を見て、対応するbackendイメージ検証・frontendコンテナ・proxyだけを選びます。例えばbackend/proxyのキャッシュ削除とTauriのLinux checkの環境変数変更なら、backendのdeploy-image・frontendのproxy・Tauriのcheckだけを実行します。macOS・Wasm・ブラウザー検証は選びません。軽量な選別と前提のRunner選択は必要です。
 

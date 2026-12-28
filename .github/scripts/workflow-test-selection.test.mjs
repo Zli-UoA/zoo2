@@ -355,6 +355,23 @@ test('client checks follow native and script consumers across both plan entry po
   }
 });
 
+test('Tauri narrows a Linux job edit mixed with backend code and keeps all OSes for shared code', () => {
+  const path = '.github/workflows/ci-desktop-tauri.yaml';
+  const before = readFileSync(new URL(`../../${path}`, import.meta.url), 'utf8');
+  const setting = '      CARGO_PROFILE_DEV_DEBUG: line-tables-only';
+  const line = before.split('\n').indexOf(setting) + 1;
+  assert.ok(line > 0);
+  const after = before.replace(setting, '      CARGO_PROFILE_DEV_DEBUG: full');
+  const git = (_, args) => args[0] === 'show' ? (args[1].startsWith('HEAD:') ? after : before) : `@@ -${line} +${line} @@`;
+  const options = { base: 'a'.repeat(40), git };
+  for (const event of ['pull_request', 'merge_group', 'push']) {
+    const select = file => selectAppleTests('ci-desktop-tauri', event,
+      [path, file].map(path => ({ status: 'M', path })), options);
+    assert.deepEqual(select('backend/src/lib.rs'), { check: true, macos: false, windows: false });
+    assert.deepEqual(select('client-core/src/lib.rs'), { check: true, macos: true, windows: true });
+  }
+});
+
 test('Android module changes from #1283 and launch changes from #1284 allocate no Apple runners', () => {
   const read = name => readFileSync(new URL(`../workflows/${name}.yaml`, import.meta.url), 'utf8');
   const paths1283 = [
