@@ -107,6 +107,52 @@ class AndroidNotificationsTest {
     )
 
     @Test @Config(sdk = [35])
+    fun pushConfigurationIsSharedUntilTheConnectionChangesAndLateRegistrationIsIgnored() = runTest {
+        val first = CompletableDeferred<Unit>()
+        var checks = 0
+        val engine = MockEngine(MockEngineConfig().apply {
+            dispatcher = StandardTestDispatcher(testScheduler)
+            addHandler { request ->
+                check(request.url.encodedPath == "/api/push/config")
+                val number = ++checks
+                when (number) {
+                    1 -> withContext(NonCancellable) { first.await() }
+                    3 -> return@addHandler respond("{}", io.ktor.http.HttpStatusCode.Forbidden)
+                }
+                respond(obj("fcmProjectId" to "project-$number", "fcmAtomicRegistration" to true).toString())
+            }
+        })
+        val f = Fixture(backgroundScope, engine = engine)
+        shadowOf(f.activity.application).denyPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        val push = AndroidPushRegistration(f.activity, f.app, f.app.api)
+        try {
+            runCurrent()
+            assertEquals(1, checks)
+            f.app.update(f.app.env, reconnect = true)
+            runCurrent()
+            assertEquals(2, checks)
+            first.complete(Unit)
+            push.refresh()
+            runCurrent()
+            assertEquals(2, checks)
+            f.app.update(f.app.env, reconnect = true)
+            runCurrent()
+            assertEquals(3, checks)
+            push.refresh()
+            runCurrent()
+            assertEquals(4, checks)
+            push.forget()
+            f.app.update(f.app.env, reconnect = true)
+            runCurrent()
+            assertEquals(4, checks)
+        } finally {
+            first.complete(Unit)
+            push.close()
+            f.close()
+        }
+    }
+
+    @Test @Config(sdk = [35])
     fun inAppOnlyRowsDoNotCreateOrReplaceDeviceNotifications() = runTest {
         val f = Fixture(backgroundScope)
         try {
