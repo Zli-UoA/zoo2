@@ -488,7 +488,9 @@ class RepositoryTest {
             }
             val lifetime = CoroutineScope(backgroundScope.coroutineContext + SupervisorJob(backgroundScope.coroutineContext[Job]))
             val repo = Repository(config, FakePlatform(), http, lifetime, synchronize = false)
-            val app = Session(repo, lifetime, Environment())
+            // 通知の取得前に読み込む表示キャッシュも runCurrent() の対象にする。
+            val app = Session(repo, lifetime, Environment(),
+                activityPubDisplayDispatcher = StandardTestDispatcher(testScheduler))
             try {
                 assertNull(app.activityPubAvailable)
                 val startedAt = currentTime
