@@ -34,7 +34,8 @@ class ThemeTopicRegistry(
         var received by mutableLongStateOf(-1)
         val sources by derivedStateOf {
             val current = if (version == received) history else shared
-            current.sources(connection().toInt())
+            val network = connection()
+            current.sources(network.toInt(), failed = failedAt == network)
         }
     }
 
@@ -43,6 +44,7 @@ class ThemeTopicRegistry(
     private val access = Mutex()
     val saving = mutableStateOf(false)
     val failed = mutableStateOf(false)
+    private var failedAt by mutableStateOf<Long?>(null)
 
     private fun publish(value: TopicRegistry?) {
         // 共通の保存値は同じ Snapshot 内で先に更新されている。保存不可の結果は購読中の窓だけに渡す。
@@ -50,6 +52,7 @@ class ThemeTopicRegistry(
         val display = reusable ?: value
         val network = connection().toInt()
         version++
+        failedAt = null
         if (reusable == null) shared.clear() else shared.confirm(reusable, network)
         for ((state, window) in windows) {
             state.value = value
@@ -63,7 +66,10 @@ class ThemeTopicRegistry(
     suspend fun reload() = access.withLock {
         val network = connection()
         val result = folders.registry.refresh(api, displayDispatcher, connection, ::publish)
-        if (connection() == network) failed.value = result == null
+        if (connection() == network) {
+            failed.value = result == null
+            failedAt = network.takeIf { failed.value }
+        }
     }
 
     fun matches(base: List<ThemeTopic>): Boolean =

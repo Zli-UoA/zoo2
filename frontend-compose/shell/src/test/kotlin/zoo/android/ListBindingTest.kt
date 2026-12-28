@@ -28,7 +28,8 @@ class ListBindingTest {
     @get:Rule val ui = createEmptyComposeRule()
 
     private inner class Window(
-        private val synchronize: Boolean = false, realFolders: Boolean = false,
+        private val synchronize: Boolean = false, realFolders: Boolean = false, savedDirectory: Boolean = true,
+        private val unavailable: String? = null,
         private val onDisplay: Window.(AndroidScreen.Channels) -> Unit = {},
     ) : AutoCloseable {
         private val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup()
@@ -42,10 +43,12 @@ class ListBindingTest {
             val path = request.url.encodedPath
             if (path == "/api/workspace/theme-topics") {
                 topics.await()
+                if (unavailable == "folders") return@MockEngine respond("{}", io.ktor.http.HttpStatusCode.ServiceUnavailable)
                 return@MockEngine respond("""{"topics":[]}""")
             }
             if (synchronize && path == "/api/channel-pins") {
                 order.await()
+                if (unavailable == "pins") return@MockEngine respond("{}", io.ktor.http.HttpStatusCode.ServiceUnavailable)
                 return@MockEngine respond("""{"version":2,"pins":[]}""")
             }
             if (synchronize && path.startsWith("/api/shapes/")) {
@@ -81,6 +84,7 @@ class ListBindingTest {
         private val platform = testAndroidPlatform(activity.get(), http, config).apply { online(true) }
         private val transport = object : Platform by platform {
             override suspend fun headers() = emptyMap<String, String>()
+            override suspend fun readCache(key: String) = if (savedDirectory) platform.readCache(key) else null
             override val startupPins = ChannelPinState(listOf("c"), 1).takeIf { synchronize }
         }
         private val channels = listOf(obj("id" to "c", "channel_name" to "開発"),
@@ -90,8 +94,10 @@ class ListBindingTest {
                 "is_bot" to true, "bot_dm_enabled" to true))
         private val members = listOf(obj("id" to "m", "channel_id" to "c", "user_id" to "me"),
             obj("id" to "m2", "channel_id" to "other", "user_id" to "me"))
-        val repo = Repository(config, transport, http, scope, synchronize = synchronize, initialChannels = channels,
-            initialUsers = users, initialMembers = members)
+        val repo = Repository(config, transport, http, scope, synchronize = synchronize,
+            initialChannels = if (savedDirectory) channels else emptyList(),
+            initialUsers = if (savedDirectory) users else emptyList(),
+            initialMembers = if (savedDirectory) members else emptyList())
         private val session = Session(repo, scope, platform.env,
             initialReadPositions = mapOf("c" to ChannelReadPosition(1L, true)),
             initialJoinedThreads = listOf(JoinedThread("root", "c", "進捗", 3)))
@@ -112,7 +118,10 @@ class ListBindingTest {
                 runBlocking { platform.folders.registry.publish(savedTopics, reusable = true) }
                 ThemeTopicRegistry(scope, session.api, platform.folders, kotlinx.coroutines.flow.MutableStateFlow(0L))
             } else null
-            if (synchronize) scope.launch { state.channelWindow.refreshPins() }
+            if (synchronize) scope.launch {
+                try { state.channelWindow.refreshPins() }
+                catch (failure: ApiException) { if (unavailable != "pins" || failure.status != 503) throw failure }
+            }
             activity.get().setContent {
                 val env = navigation.environment(platform.env)
                 val folders = if (registry == null) foldersReady else rememberThemeTopics(registry, env)
@@ -167,6 +176,27 @@ class ListBindingTest {
             phone.close()
             scope.cancel()
             http.close()
+        }
+    }
+
+    @Test fun cachedSortingWithoutSavedRoomsCannotBlockOrResortTheFirstDirectory() {
+        for (unavailable in listOf("pins", "folders")) {
+            val shown = mutableListOf<AndroidScreen.Channels>()
+            Window(synchronize = true, realFolders = true, savedDirectory = false, unavailable = unavailable) { screen ->
+                if (screen.sections.any { section -> section.channels.any { it.id == "c" } }) shown += screen
+            }.use { window ->
+                window.directory.complete(Unit)
+                ui.waitUntil(5_000) { ui.waitForIdle(); window.repo.directory.value.ready }
+                ui.waitForIdle()
+                assertTrue(shown.isEmpty())
+                window.order.complete(Unit)
+                window.clearTopics()
+                ui.waitUntil(5_000) { ui.waitForIdle(); shown.isNotEmpty() }
+                assertTrue(shown.all { screen ->
+                    screen.themeTopics.isEmpty() &&
+                        screen.sections.none { it.kind == ChannelSectionKind.Pinned && it.channels.isNotEmpty() }
+                })
+            }
         }
     }
 

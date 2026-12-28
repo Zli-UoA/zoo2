@@ -24,6 +24,7 @@ internal class WorkspaceDirectories(
 
     private val job = scope.launch(start = CoroutineStart.UNDISPATCHED) {
         var all: DisplayFrame<Rows>? = null
+        var lastConnection: WorkspaceDirectory? = null
         var active: DisplayFrame<Rows>? = null
         var aliases: DisplayFrame<List<Row>>? = null
         val channelInputs = channels.displaySources
@@ -56,16 +57,19 @@ internal class WorkspaceDirectories(
                 val prior = when {
                     together.denied -> null
                     // 再接続中に開いた別窓も、最後にそろった名簿を使う。最初の控えの参加情報には戻さない。
-                    all?.origin == DisplayOrigin.Current -> if (together.current == null) full else displays.value.saved
+                    together.current == null && all?.origin == DisplayOrigin.Current -> full
+                    lastConnection != null -> lastConnection
                     saved == null -> null
                     full.matches(saved.channels, saved.members, saved.users) && full.ready -> full
                     else -> prepare(saved, false, displays.value.saved ?: WorkspaceDirectory.Empty)
                 }
                 val now = full.takeIf { together.current != null && it.ready }
-                Triple(full, conversation, DisplaySources(prior, now, together.denied, together.valid))
+                Triple(full, conversation, DisplaySources(prior, now, together.denied, valid = together.valid))
             }
             if (!together.valid() || listed !== channelInputs.value || joined !== membershipInputs.value ||
                 people !== peopleInputs.value) return@collect
+            if (together.denied) lastConnection = null
+            else if (together.current == null && all?.origin == DisplayOrigin.Current) lastConnection = catalog
             all = next
             active = available
             aliases = nextAliases

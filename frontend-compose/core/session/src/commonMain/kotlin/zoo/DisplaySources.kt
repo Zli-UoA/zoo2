@@ -12,6 +12,8 @@ class DisplaySources<T : Any>(
     val saved: T? = null,
     val current: T? = null,
     val denied: Boolean = false,
+    /** 一時的な取得失敗。未着とも、明示的な空や失効とも区別する。 */
+    val failed: Boolean = false,
     val valid: () -> Boolean = { true },
 ) {
     fun <U : Any, V : Any> and(other: DisplaySources<U>, join: (T, U) -> V): DisplaySources<V> =
@@ -19,11 +21,12 @@ class DisplaySources<T : Any>(
             if (saved != null && other.saved != null) join(saved, other.saved) else null,
             if (current != null && other.current != null) join(current, other.current) else null,
             denied || other.denied,
+            failed || other.failed,
             { valid() && other.valid() },
         )
 
     fun <U : Any> map(project: (T) -> U): DisplaySources<U> =
-        DisplaySources(saved?.let(project), current?.let(project), denied, valid)
+        DisplaySources(saved?.let(project), current?.let(project), denied, failed, valid)
 
     /** 取得済みの画面を一部だけ差し替えない。取り直しや一時障害でも前の確定結果を保つ。 */
     fun select(previous: DisplayFrame<T>?): DisplayFrame<T>? = when {
@@ -47,8 +50,17 @@ class DisplayHistory<T : Any>(initial: T?) {
     private var confirmedAt by mutableStateOf<Int?>(null)
     val value get() = state.current ?: state.saved
 
-    fun sources(connection: Int) =
-        if (confirmedAt == null || confirmedAt == connection) state else DisplaySources(saved = value)
+    fun sources(connection: Int, failed: Boolean = false): DisplaySources<T> {
+        val snapshot = state
+        val active = confirmedAt == null || confirmedAt == connection
+        return DisplaySources(
+            saved = if (active) snapshot.saved else value,
+            current = snapshot.current.takeIf { active },
+            denied = snapshot.denied,
+            failed = failed,
+            valid = { state === snapshot },
+        )
+    }
 
     fun restore(saved: T) {
         if (value == null && !state.denied) state = DisplaySources(saved)

@@ -32,10 +32,11 @@ class ChannelPins internal constructor(private val session: Session) {
     private var sequence = 0L
     private var revision = 0L
     private val history = DisplayHistory(saved)
+    private var failedAt by mutableStateOf<Int?>(null)
     private val confirmed get() = history.value ?: ChannelPinState(emptyList(), 0L)
     private var pending by mutableStateOf<List<PendingPin>>(emptyList())
 
-    internal fun sources() = history.sources(session.networkRevision).map { it.ids }
+    internal fun sources() = history.sources(session.networkRevision, failed = failedAt == session.networkRevision).map { it.ids }
     val changes get() = pending
     val ids get() = pinsWithPending(confirmed.ids, pending)
 
@@ -56,8 +57,16 @@ class ChannelPins internal constructor(private val session: Session) {
         DisplayRead(
             saved = ::restoreOnce,
             latest = {
-                val body = session.readChannelPins()
-                session.prepareDisplay { requireNotNull(channelPinState(body)) }
+                try {
+                    val body = session.readChannelPins()
+                    session.prepareDisplay { requireNotNull(channelPinState(body)) }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    if (!failure.deniesDisplayAccess && request == revision && connection == session.networkRevision)
+                        failedAt = connection
+                    throw failure
+                }
             },
         ).collect(
             current = { session.scope.isActive && request == revision && (!refresh || connection == session.networkRevision) },
@@ -79,6 +88,7 @@ class ChannelPins internal constructor(private val session: Session) {
         // 最初のサーバー応答は端末の版より古くても採用する。
         if (fromServer && state.version < confirmed.version) return
         fromServer = true
+        failedAt = null
         history.confirm(state, session.networkRevision)
         persist(state)
     }

@@ -32,22 +32,21 @@ internal class SidebarDisplay(
     )
     private val inputs = MutableStateFlow<Inputs?>(null)
 
+    // 既存の一覧は名簿と並びがそろうまで保持する。名簿の控えがない初回に限り、
+    // 並びの取得に失敗したら通常の順で開く。古いピンやフォルダを新しい名簿に重ねない。
+    private fun <T : Any> DisplaySources<T>.ordering(default: T, firstDirectory: Boolean) = DisplaySources(
+        saved = if (denied) default else saved ?: default,
+        current = if (denied) default else current ?: default.takeIf { failed && firstDirectory },
+        valid = valid,
+    )
+
     private val job = scope.launch {
         val filters = snapshotFlow { Triple(pins.sources(), positions.sources(), threads.sources()) }
         combine(directories, filters, ::Pair).collect { (directory, sources) ->
             if (!directory.valid()) return@collect
             val (order, read, subscriptions) = sources
-            // 保存済みの並びがなければ通常の一覧から開始する。GET の失敗で最初の画面を塞がない。
-            val byRoom = when {
-                order.denied -> directory.map { SidebarRows(it, emptyList()) }
-                order.saved == null && order.current == null -> {
-                    // ピン未取得は空の確定ではない。保存済みの一覧がなければ届いた名簿だけを先に表示する。
-                    val available = directory.saved ?: directory.current
-                    DisplaySources(saved = available?.let { SidebarRows(it, emptyList()) }, denied = directory.denied)
-                }
-                else -> directory.and(DisplaySources(order.saved.orEmpty(), order.current)) { catalog, ids ->
-                    SidebarRows(catalog, ids)
-                }
+            val byRoom = directory.and(order.ordering(emptyList(), directory.saved == null)) { catalog, ids ->
+                SidebarRows(catalog, ids)
             }
             inputs.value = Inputs(byRoom, read, subscriptions, order.denied)
         }
@@ -60,14 +59,9 @@ internal class SidebarDisplay(
         var joined: DisplayFrame<SidebarRows>? = null
         combine(inputs.filterNotNull(), topics, ::Pair).collect { (source, folders) ->
             if (!source.rooms.valid() || !folders.valid()) return@collect
-            val byRoom = when {
-                folders.denied -> source.rooms
-                folders.saved == null && folders.current == null -> DisplaySources(
-                    saved = source.rooms.saved ?: source.rooms.current, denied = source.rooms.denied,
-                )
-                else -> source.rooms.and(DisplaySources(folders.saved ?: TopicRegistry(emptyList()), folders.current)) { list, group ->
-                    SidebarRows(list.directory, list.pins, topics = group.topics)
-                }
+            val groups = folders.ordering(TopicRegistry(emptyList()), source.rooms.saved == null)
+            val byRoom = source.rooms.and(groups) { list, group ->
+                SidebarRows(list.directory, list.pins, topics = group.topics)
             }
             if (source.reset || folders.denied) {
                 all = null
