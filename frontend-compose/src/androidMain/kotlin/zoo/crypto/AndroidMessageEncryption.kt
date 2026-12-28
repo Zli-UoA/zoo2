@@ -256,6 +256,9 @@ class AndroidMessageEncryption(
                                 if (!edit) put("mentions", buildJsonObject {
                                     put("user_ids", JsonArray(payloadMentions.userIds.map(::JsonPrimitive)))
                                     put("channel", payloadMentions.channel); put("here", payloadMentions.here)
+                                    if (!mentions?.warmUserIds.isNullOrEmpty()) {
+                                        put("warm_user_ids", JsonArray(mentions.warmUserIds.map(::JsonPrimitive)))
+                                    }
                                 })
                                 if (!edit && attachments.isNotEmpty()) {
                                     put("attachment_ids", JsonArray(attachments.map { JsonPrimitive(it.attachmentId) }))

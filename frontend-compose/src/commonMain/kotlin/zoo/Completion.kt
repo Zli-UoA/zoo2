@@ -8,7 +8,10 @@ data class CompletionRange(
     val kind: String = if (mfm) "mfm" else "mention",
 )
 
-data class CompletionOption(val name: String, val label: String, val appId: String? = null, val avatarUrl: String? = null)
+data class CompletionOption(
+    val name: String, val label: String, val appId: String? = null, val avatarUrl: String? = null,
+    val canWarm: Boolean = false,
+)
 
 val mfmFunctions =
     listOf(
@@ -134,7 +137,7 @@ fun completionOptions(
                 user.flag("is_bot") && !user.flag("bot_mentionable") ||
                 !mentionNamePattern.matches(name) || name.isBroadcastMention()
             ) continue
-            val option = CompletionOption(name, author(user))
+            val option = CompletionOption(name, author(user), canWarm = !user.flag("is_bot"))
             if (option.matchesMention(search)) add(option.copy(avatarUrl = avatar(user)))
             if (size == 8) break
         }
@@ -149,12 +152,12 @@ fun filterMentionOptions(options: List<CompletionOption>, query: String): List<C
     return options.filter { it.matchesMention(search) }.take(8)
 }
 
-fun insertCompletion(value: String, range: CompletionRange, name: String): Pair<String, Int> {
+fun insertCompletion(value: String, range: CompletionRange, name: String, warm: Boolean = false): Pair<String, Int> {
     if (!range.mfm) {
         val token = when (range.kind) {
             "channel" -> "#$name"
             "command" -> "/$name"
-            else -> "@$name"
+            else -> "@$name" + if (warm && !name.isBroadcastMention()) WARM_MENTION_MARK else ""
         }
         val after = value.drop(range.end)
         val tail = if (range.kind == "channel") {
@@ -165,7 +168,7 @@ fun insertCompletion(value: String, range: CompletionRange, name: String): Pair<
         } else if (range.kind == "command") {
             after.dropWhile { !it.isWhitespace() && it !in ".,!?<>()[]{}「」『』、。！？" }
         } else {
-            after.drop(mentionNamePattern.matchAt(after, 0)?.value?.length ?: 0)
+            after.drop(mentionNamePattern.matchAt(after, 0)?.value?.length ?: 0).removePrefix(WARM_MENTION_MARK)
         }
         return value.take(range.start) + token + (if (tail.startsWith(' ')) "" else " ") + tail to
             range.start + token.length + 1

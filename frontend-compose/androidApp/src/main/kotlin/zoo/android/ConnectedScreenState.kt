@@ -3254,7 +3254,7 @@ private val extensionlessViewerTypes = setOf(
     "video/mp4", "video/webm", "video/quicktime",
 )
 
-internal data class HomeReplyOptions(val visibility: String, val federate: Boolean)
+internal data class HomeReplyOptions(val visibility: String, val federate: Boolean, val channelId: String? = null)
 
 internal fun homeReplyOptions(saved: Row, parent: Row, activityPubAvailable: Boolean?): HomeReplyOptions? {
     val parentVisibility = parent.text("visibility").takeIf(String::isNotBlank) ?: return null
@@ -3263,7 +3263,8 @@ internal fun homeReplyOptions(saved: Row, parent: Row, activityPubAvailable: Boo
     }
     val wantsFederation = visibility != "local" && parent.flag("apub") && saved.flag("apub")
     if (wantsFederation && activityPubAvailable == null) return null
-    return HomeReplyOptions(visibility, wantsFederation && activityPubAvailable == true)
+    return HomeReplyOptions(visibility, wantsFederation && activityPubAvailable == true,
+        parent.text("channel_id").ifBlank { null })
 }
 
 internal fun homePostChannels(

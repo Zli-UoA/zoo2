@@ -238,20 +238,22 @@ class EncryptedDmTest {
         val (alice, aliceKey) = device(ALICE, "alice-1")
         val (bob, _) = device(BOB, "bob-1")
 
-        val fromAlice = sendAndDeliver(alice, "SECRET-FROM-ALICE @bob", EncryptedMentions(listOf(BOB)))
-        assertEquals("SECRET-FROM-ALICE @bob", bob.decrypt(fromAlice).body)
+        val body = "SECRET-FROM-ALICE @bob🔕"
+        val fromAlice = sendAndDeliver(alice, body, zoo.encryptedMentions(body, listOf(BOB to "bob")))
+        assertEquals(body, bob.decrypt(fromAlice).body)
         // 送る前に TOFU で信頼した相手（Alice は送るときに Bob のピンを置いた）。
         val fromBob = sendAndDeliver(bob, "SECRET-FROM-BOB")
         val readByAlice = alice.decrypt(fromBob)
         assertEquals("SECRET-FROM-BOB", readByAlice.body)
         assertNull(readByAlice.notice, "TOFU で信頼した相手は「未検証の送信者」にならない")
         // 自分が送ったメッセージも読める。
-        assertEquals("SECRET-FROM-ALICE @bob", alice.decrypt(fromAlice).body)
+        assertEquals(body, alice.decrypt(fromAlice).body)
 
         // サーバーには平文を渡さない。`content` は空で、`mentions` だけを平文で送る。
         assertTrue(wire.none { "SECRET-FROM" in it })
         assertEquals("", fromAlice.getValue("content").jsonPrimitive.content)
         assertEquals(listOf(BOB), fromAlice.getValue("mentions").jsonObject.getValue("user_ids").jsonArray.map { it.jsonPrimitive.content })
+        assertEquals(listOf(BOB), fromAlice.getValue("mentions").jsonObject.getValue("warm_user_ids").jsonArray.map { it.jsonPrimitive.content })
 
         // 新しい端末で解錠すると、鍵バックアップから過去のセッションを取り込んで読める。送信者は確かめられない。
         alice.setup.uploadKeyBackup()

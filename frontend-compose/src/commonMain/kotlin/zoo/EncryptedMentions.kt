@@ -13,6 +13,8 @@ data class EncryptedMentions(
     val userIds: List<String> = emptyList(),
     val channel: Boolean = false,
     val here: Boolean = false,
+    /** 通知用の平文にだけ追加する userIds の部分集合。 */
+    val warmUserIds: List<String> = emptyList(),
 )
 
 /** ユーザー名の末尾から外す句読点（`backend/domains/notify/src/notifications.rs` の `PUNCTUATION` と同じ）。 */
@@ -32,6 +34,7 @@ private fun isMentionNameChar(c: Char): Boolean =
 fun encryptedMentions(content: String, users: Iterable<Pair<String, String>>): EncryptedMentions {
     val byName = users.associate { (id, name) -> name to id }
     val userIds = mutableSetOf<String>()
+    val ordinary = mutableSetOf<String>()
     var channel = false
     var here = false
     var i = 0
@@ -46,7 +49,10 @@ fun encryptedMentions(content: String, users: Iterable<Pair<String, String>>): E
                 when {
                     trimmed.equals("channel", ignoreCase = true) -> channel = true
                     trimmed.equals("here", ignoreCase = true) -> here = true
-                    else -> (byName[raw] ?: byName[trimmed])?.let { userIds += it }
+                    else -> (byName[raw] ?: byName[trimmed])?.let {
+                        userIds += it
+                        if (!content.startsWith(WARM_MENTION_MARK, end)) ordinary += it
+                    }
                 }
                 i = end
                 continue
@@ -54,5 +60,6 @@ fun encryptedMentions(content: String, users: Iterable<Pair<String, String>>): E
         }
         i++
     }
-    return EncryptedMentions(userIds.sorted(), channel, here)
+    val ids = userIds.sorted()
+    return EncryptedMentions(ids, channel, here, if (channel || here) emptyList() else ids.filterNot(ordinary::contains))
 }

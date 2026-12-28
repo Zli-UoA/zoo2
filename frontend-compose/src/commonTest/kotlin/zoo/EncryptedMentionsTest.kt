@@ -9,6 +9,14 @@ class EncryptedMentionsTest {
     private val users = listOf("u1" to "alice", "u2" to "bob.k", "u3" to "carol")
 
     @Test
+    fun warmRecipientsExcludeOrdinaryMentionsInEitherOrderAndBroadcasts() {
+        val mentions = encryptedMentions("@alice🔕 @bob.k🔕 @carol @bob.k @carol🔕", users)
+        assertEquals(listOf("u1", "u2", "u3"), mentions.userIds)
+        assertEquals(listOf("u1"), mentions.warmUserIds)
+        assertTrue(encryptedMentions("@channel @alice🔕", users).warmUserIds.isEmpty())
+    }
+
+    @Test
     fun findsUsersChannelAndHereLikeTheServer() {
         val mentions = encryptedMentions("@alice と @bob.k. @Channel (@here) @nobody", users)
         assertEquals(listOf("u1", "u2"), mentions.userIds)

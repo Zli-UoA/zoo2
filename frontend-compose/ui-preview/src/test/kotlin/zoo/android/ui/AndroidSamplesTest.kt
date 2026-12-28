@@ -1706,6 +1706,15 @@ class AndroidSamplesTest {
             ui.runOnIdle { dark = theme == "dark" }
             capture("composer-mention-$theme")
         }
+        ui.onNodeWithContentDescription("@mika 温かいメンション · Zoo 内だけに通知").performClick()
+        field.performTextInput("@min")
+        ui.waitUntil(5_000) { ui.onAllNodesWithText("@minato").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText("@minato").performClick()
+        ui.runOnIdle {
+            assertEquals("担当は @mika🔕 @minato ", input.text)
+            assertEquals(androidx.compose.ui.text.TextRange(input.text.length), input.selection)
+        }
+        capture("composer-warm-mention")
         field.performTextReplacement("続きは#開")
         ui.waitUntil(5_000) { ui.onAllNodesWithText("#開発").fetchSemanticsNodes().isNotEmpty() }
         for (theme in listOf("light", "dark")) {

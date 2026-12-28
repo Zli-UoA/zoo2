@@ -429,7 +429,7 @@ private fun PostBodyEditor(
         val line = with(LocalDensity.current) { CompletionDesign.postLineHeight.toDp() }
         val completionHeight = maxHeight - line - design.gap * 2
         val showCompletion = completionHeight >= AndroidControlSize.target + CompletionDesign.panelPadding * 2
-        val completion = composerCompletion(value, focused, input.mentionCandidates, showCompletion, change)
+        val completion = composerCompletion(value, focused, input.mentionCandidates, showCompletion, input.allowWarmMentions, change)
         Column(Modifier.fillMaxSize()) {
             if (showCompletion) Box(Modifier.heightIn(max = completionHeight)) { completion.Panel(colors) }
             Column(Modifier.weight(1f).fillMaxWidth().background(colors.inputSurface, design.surfaceShape)
