@@ -2605,6 +2605,7 @@ CREATE TABLE notification_events (
   emoji jsonb,
   is_read boolean NOT NULL DEFAULT false,
   created_at timestamp(6) NOT NULL DEFAULT timezone('UTC', now()),
+  in_app_only boolean NOT NULL DEFAULT false,
   CONSTRAINT notification_events_source_shape CHECK ((source = 'channel' AND channel_id IS NOT NULL AND activity_id IS NULL
           AND (message_id IS NOT NULL OR notification_type = 'missed_call'))
       OR (source = 'activitypub' AND channel_id IS NULL AND message_id IS NULL AND activity_id IS NOT NULL

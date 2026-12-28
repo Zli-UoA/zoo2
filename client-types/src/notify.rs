@@ -220,6 +220,7 @@ pub fn notifications_to_show(store: &Store, batch: &Batch, ctx: &NotifyContext) 
                         level.shows(&notification.notification_type)
                     };
                 let show = level_allows
+                    && !notification.in_app_only
                     && !notification.is_read
                     && notification.actor_id != ctx.me
                     && ctx.focused_channel.as_deref() != Some(notification.channel_id.as_str());
@@ -371,13 +372,18 @@ mod tests {
 
     #[test]
     fn shows_only_new_unread_from_others() {
-        let store = synced_store(vec![row("old", "alice", "c1", false)]);
+        let mut store = synced_store(vec![row("old", "alice", "c1", false)]);
+        let mut quiet = row("quiet", "alice", "c1", false);
+        if let Change::Upsert { row, .. } = &mut quiet {
+            row.insert("in_app_only".into(), json!("true"));
+        }
         let incoming = batch(
             false,
             vec![
                 row("old", "alice", "c1", true),
                 row("mine", "me", "c1", false),
                 row("read", "alice", "c1", true),
+                quiet,
                 row("n1", "alice", "c1", false),
             ],
         );
@@ -387,6 +393,8 @@ mod tests {
         assert_eq!(toasts[0].body, "hi @me");
         assert_eq!(toasts[0].channel_id, "c1");
         assert_eq!(toasts[0].message_id.as_deref(), Some("m-n1"));
+        store.apply(&ShapeId::Notifications, incoming);
+        assert!(!store.notification("quiet").unwrap().is_read);
     }
 
     #[test]

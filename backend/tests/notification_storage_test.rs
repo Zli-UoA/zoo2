@@ -313,8 +313,7 @@ async fn shared_selection_accepts_both_sources_but_never_reads_other_users_or_un
 }
 
 #[tokio::test]
-async fn electric_stream_reads_the_common_store_without_changing_the_client_row_contract()
--> anyhow::Result<()> {
+async fn electric_stream_exposes_the_delivery_policy_on_the_existing_inbox() -> anyhow::Result<()> {
     use wiremock::{
         Mock, MockServer, ResponseTemplate,
         matchers::{method, path, query_param},
@@ -326,7 +325,7 @@ async fn electric_stream_reads_the_common_store_without_changing_the_client_row_
         .and(query_param("table", "notification_events"))
         .and(query_param(
             "columns",
-            "id,user_id,actor_id,channel_id,message_id,notification_type,is_read,created_at,display_data",
+            "id,user_id,actor_id,channel_id,message_id,notification_type,is_read,created_at,display_data,in_app_only",
         ))
         .and(query_param("params[1]", owner.as_str()))
         .respond_with(
@@ -373,6 +372,24 @@ async fn android_read_jobs_follow_committed_changes_only() -> anyhow::Result<()>
     let local = channel_notice(&mut db, &owner, &actor, &channel, &message).await?;
     let remote = remote_notice(&mut db, &owner).await?;
     sql(&mut db,"INSERT INTO push_subscriptions(id,user_id,endpoint,created_at) VALUES($1,$1,'fcm:device:'||$1,now()),('web-'||$1,$1,'https://example.invalid/'||$1,now()) RETURNING to_json(id)::text", &[&owner]).await?;
+    let quiet = channel_notice(&mut db, &owner, &actor, &channel, &message).await?;
+    sql(
+        &mut db,
+        "UPDATE notification_events SET in_app_only=true WHERE id=$1 RETURNING to_json(id)::text",
+        &[&quiet],
+    )
+    .await?;
+    let (status, read) = call(
+        &app,
+        "POST",
+        "/api/notifications/read",
+        &owner,
+        json!({"ids":[quiet]}),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(read["data"]["updated_count"], 1);
+    assert!(!read["txid"].is_null());
     for _ in 0..2 {
         let (status, _) = call(
             &app,

@@ -69,15 +69,19 @@ function DesktopBridgeInner({ channelId }: { channelId: string | null }) {
     // 全行の取得と購読の開始の間に await を挟まないので、その間の変化を取りこぼさない。
     void collection.stateWhenReady().then((state) => {
       if (cancelled) return;
-      const initial: DesktopChange[] = [...state].map(([key, row]) => ({
-        op: "upsert",
-        key: String(key),
-        row: row as unknown as Record<string, unknown>,
-      }));
+      // 古いデスクトップアプリでも OS 通知を出さないよう、WebView 側でも除く。
+      // Dock の未読数は上の useUnifiedNotifications で全件を数える。
+      const initial: DesktopChange[] = [...state]
+        .filter(([, row]) => !row.in_app_only)
+        .map(([key, row]) => ({
+          op: "upsert",
+          key: String(key),
+          row: row as unknown as Record<string, unknown>,
+        }));
       desktopReportNotifications({ reset: true, changes: initial, up_to_date: true });
       const subscription = collection.subscribeChanges((changes) => {
         const batch: DesktopChange[] = changes.map((change) =>
-          change.type === "delete"
+          change.type === "delete" || change.value.in_app_only
             ? { op: "delete", key: String(change.key) }
             : {
                 op: "upsert",

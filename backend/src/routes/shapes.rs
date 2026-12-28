@@ -812,7 +812,7 @@ async fn notifications_shape(
     }
     extra_params.push((
         "columns",
-        "id,user_id,actor_id,channel_id,message_id,notification_type,is_read,created_at,display_data",
+        "id,user_id,actor_id,channel_id,message_id,notification_type,is_read,created_at,display_data,in_app_only",
     ));
     let mut db = state.db.clone();
     if crate::apps::events::guest_in_db(&mut db, &auth_user.id).await? {
