@@ -22,10 +22,6 @@ fun ForwardConfirmation(
             ChannelLinkCardContent(preview, colors, open = null)
             LabeledField(androidLabel("messages.forwardCommentPlaceholder", "コメントを追加（任意）"),
                 comment, colors, singleLine = false, enabled = !busy, change = change)
-            zoo.warmMentionAtEnd(comment)?.let { warm ->
-                TextAction(warmMentionLabel(), colors, enabled = !busy,
-                    style = TextActionStyle.Plain, icon = UiIcon.BellOff) { change(warm) }
-            }
             if (length > 40_000) Text("$length / 40000", color = colors.unread)
             if (failed) Text(androidLabel("common.writeError", "送信できませんでした"), color = colors.unread)
             TextAction(if (busy) androidLabel("messages.forwarding", "転送中…") else androidLabel("messages.forwardSubmit", "転送する"),

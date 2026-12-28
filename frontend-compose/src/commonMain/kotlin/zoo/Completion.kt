@@ -6,12 +6,10 @@ data class CompletionRange(
     val query: String,
     val mfm: Boolean,
     val kind: String = if (mfm) "mfm" else "mention",
+    val warm: Boolean = false,
 )
 
-data class CompletionOption(
-    val name: String, val label: String, val appId: String? = null, val avatarUrl: String? = null,
-    val canWarm: Boolean = false,
-)
+data class CompletionOption(val name: String, val label: String, val appId: String? = null, val avatarUrl: String? = null)
 
 val mfmFunctions =
     listOf(
@@ -85,10 +83,11 @@ fun completionAt(value: String, caret: Int): CompletionRange? {
             return CompletionRange(mfm.range.first, caret, mfm.groupValues[1].lowercase(), true)
     }
     val mention = mentionQueryPattern.find(prefix) ?: return null
-    val query = mention.groupValues[1]
-    val start = caret - query.length - 1
+    val marker = mention.groupValues[1]
+    val query = mention.groupValues[2]
+    val start = caret - query.length - marker.length
     if (urlPrefix.containsMatchIn(prefix.take(start))) return null
-    return CompletionRange(start, caret, normalizeMentionSearch(query), false)
+    return CompletionRange(start, caret, normalizeMentionSearch(query), false, warm = marker == "@@")
 }
 
 fun completionOptions(
@@ -127,17 +126,17 @@ fun completionOptions(
         return mfmFunctions
             .filter { it.startsWith(range.query) }
             .map { CompletionOption(it, "mfm.functions.$it") }
-    val special = if (broadcast) listOf(CompletionOption("channel", "@channel"), CompletionOption("here", "@here")) else emptyList()
+    val special = if (broadcast && !range.warm) listOf(CompletionOption("channel", "@channel"), CompletionOption("here", "@here")) else emptyList()
     val search = normalizeMentionSearch(range.query)
     return buildList {
         addAll(special.filter { it.matchesMention(search) })
         for (user in users) {
             val name = user.text("user_name")
             if (user.text("id") !in memberIds || user.flag("is_deactivated") ||
-                user.flag("is_bot") && !user.flag("bot_mentionable") ||
+                user.flag("is_bot") && (range.warm || !user.flag("bot_mentionable")) ||
                 !mentionNamePattern.matches(name) || name.isBroadcastMention()
             ) continue
-            val option = CompletionOption(name, author(user), canWarm = !user.flag("is_bot"))
+            val option = CompletionOption(name, author(user))
             if (option.matchesMention(search)) add(option.copy(avatarUrl = avatar(user)))
             if (size == 8) break
         }
@@ -152,12 +151,12 @@ fun filterMentionOptions(options: List<CompletionOption>, query: String): List<C
     return options.filter { it.matchesMention(search) }.take(8)
 }
 
-fun insertCompletion(value: String, range: CompletionRange, name: String, warm: Boolean = false): Pair<String, Int> {
+fun insertCompletion(value: String, range: CompletionRange, name: String): Pair<String, Int> {
     if (!range.mfm) {
         val token = when (range.kind) {
             "channel" -> "#$name"
             "command" -> "/$name"
-            else -> "@$name" + if (warm && !name.isBroadcastMention()) WARM_MENTION_MARK else ""
+            else -> if (range.warm) "@@$name" else "@$name"
         }
         val after = value.drop(range.end)
         val tail = if (range.kind == "channel") {
@@ -168,7 +167,7 @@ fun insertCompletion(value: String, range: CompletionRange, name: String, warm: 
         } else if (range.kind == "command") {
             after.dropWhile { !it.isWhitespace() && it !in ".,!?<>()[]{}「」『』、。！？" }
         } else {
-            after.drop(mentionNamePattern.matchAt(after, 0)?.value?.length ?: 0).removePrefix(WARM_MENTION_MARK)
+            after.drop(mentionNamePattern.matchAt(after, 0)?.value?.length ?: 0)
         }
         return value.take(range.start) + token + (if (tail.startsWith(' ')) "" else " ") + tail to
             range.start + token.length + 1

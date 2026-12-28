@@ -91,34 +91,24 @@ internal fun feedEditor(
         val canSend = online && !state.saving && ready && !state.federationPending &&
             (!linked || channels?.allows(state, app) == true) && state.postFiles.canSend(state.postDraft)
         FeedEditor.Compose(
-            InputState(state.postDraft, mentionCandidates = mentions, canSend = canSend, selection = state.postSelection,
-                allowWarmMentions = linked && channels?.allows(state, app) == true),
+            InputState(state.postDraft, mentionCandidates = mentions, canSend = canSend, selection = state.postSelection),
             channels, state.postChannelId, pending, state.postVisibility.takeIf { ready },
             state.federatePost.takeIf { ready && (state.federationAvailable || state.federationPending) },
             state.federationPending)
     }
     FeedPage.Edit -> FeedEditor.Edit(
         InputState(state.editDraft, expanded = true, canSend = online && !state.saving && state.editDraft.isNotBlank(),
-            mentionCandidates = mentions, selection = state.editSelection, characterLimit = 40_000, allowWarmMentions = false),
+            mentionCandidates = mentions, selection = state.editSelection, characterLimit = 40_000),
         state.editing?.item?.body, if (state.editingPost) parent else TopPage.Channels)
     FeedPage.Post -> {
-        val options by remember(state, visit.id) { derivedStateOf { state.replyOptions(visit.id) } }
-        // 未参加のチャンネルへの返信はホームだけに届く。同期済みの参加情報で判定する。
-        val memberships by app.repo.members.connectionRows.collectChannelState()
-        val linked = remember(memberships, options?.channelId, app) {
-            val channel = options?.channelId
-            channel != null && memberships.orEmpty().any {
-                it.text("user_id") == app.config.userId && it.text("channel_id") == channel
-            }
-        }
+        val allowed by remember(state, visit.id) { derivedStateOf { state.replyOptions(visit.id) != null } }
         FeedEditor.Reply(
-            InputState(state.replyDraft, mentionCandidates = mentions, canSend = online && !state.saving && options != null,
-                allowWarmMentions = linked,
+            InputState(state.replyDraft, mentionCandidates = mentions, canSend = online && !state.saving && allowed,
                 characterLimit = 1000, selection = state.replySelection, focusRequest = state.replyFocusRequest,
                 lastSend = state.replyLastSend), visit.id)
     }
     FeedPage.Bubble -> FeedEditor.Live(
         InputState(state.bubble.input.collectChannelState().value, live = true, characterLimit = 1000,
-            mentionCandidates = mentions, allowWarmMentions = false))
+            mentionCandidates = mentions))
     else -> null
 }

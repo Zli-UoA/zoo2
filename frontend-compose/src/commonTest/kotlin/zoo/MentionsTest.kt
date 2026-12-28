@@ -23,6 +23,9 @@ class MentionsTest {
         assertEquals("alice", completionAt("@ＡＬＩＣＥ", 6)?.query)
         assertNull(completionAt("mail@alice", 10))
         assertNull(completionAt("＠alice", 6))
+        val warm = completionAt("@@", 2)!!
+        assertEquals(listOf("alice"), completionOptions(warm, users, setOf("a", "b", "c")).map { it.name })
+        assertEquals("@@alice に相談" to 8, insertCompletion("@@al.old-2に相談", completionAt("@@al", 4)!!, "alice"))
     }
 
     @Test

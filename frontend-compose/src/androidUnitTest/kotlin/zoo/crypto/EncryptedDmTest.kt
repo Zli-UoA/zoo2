@@ -238,7 +238,7 @@ class EncryptedDmTest {
         val (alice, aliceKey) = device(ALICE, "alice-1")
         val (bob, _) = device(BOB, "bob-1")
 
-        val body = "SECRET-FROM-ALICE @bob🔕"
+        val body = "SECRET-FROM-ALICE @@bob"
         val fromAlice = sendAndDeliver(alice, body, zoo.encryptedMentions(body, listOf(BOB to "bob")))
         assertEquals(body, bob.decrypt(fromAlice).body)
         // 送る前に TOFU で信頼した相手（Alice は送るときに Bob のピンを置いた）。

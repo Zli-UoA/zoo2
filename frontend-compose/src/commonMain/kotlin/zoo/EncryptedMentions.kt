@@ -28,7 +28,7 @@ private fun isMentionNameChar(c: Char): Boolean =
     (c in 'a'..'z') || (c in 'A'..'Z') || (c in '0'..'9') || c == '.' || c == '-' || c == '_'
 
 /**
- * 本文の `@name`、`@channel`、`@here` から `mentions` を作る。`users` は `(ユーザー ID, ユーザー名)`。
+ * 本文の `@name`、`@@name`、`@channel`、`@here` から `mentions` を作る。`users` は `(ユーザー ID, ユーザー名)`。
  * ユーザー名は、語のまま、なければ末尾の句読点を外して引く。引けない名前は入れない。
  */
 fun encryptedMentions(content: String, users: Iterable<Pair<String, String>>): EncryptedMentions {
@@ -40,18 +40,23 @@ fun encryptedMentions(content: String, users: Iterable<Pair<String, String>>): E
     var i = 0
     while (i < content.length) {
         if (content[i] == '@' && (i == 0 || isMentionBoundary(content[i - 1]))) {
-            val start = i + 1
+            val warm = content.getOrNull(i + 1) == '@'
+            val start = i + if (warm) 2 else 1
             var end = start
             while (end < content.length && isMentionNameChar(content[end])) end++
+            if (warm && invalidWarmSuffix(content.getOrNull(end))) {
+                i = end
+                continue
+            }
             if (end > start) {
                 val raw = content.substring(start, end)
                 val trimmed = raw.trimEnd { it in MENTION_PUNCTUATION }
                 when {
-                    trimmed.equals("channel", ignoreCase = true) -> channel = true
-                    trimmed.equals("here", ignoreCase = true) -> here = true
+                    trimmed.equals("channel", ignoreCase = true) -> if (!warm) channel = true
+                    trimmed.equals("here", ignoreCase = true) -> if (!warm) here = true
                     else -> (byName[raw] ?: byName[trimmed])?.let {
                         userIds += it
-                        if (!content.startsWith(WARM_MENTION_MARK, end)) ordinary += it
+                        if (!warm) ordinary += it
                     }
                 }
                 i = end

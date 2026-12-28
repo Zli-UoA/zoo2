@@ -16,7 +16,7 @@ internal fun hashtagBoundary(previous: Char?): Boolean =
         previous !in '0'..'9' && previous !in "@#"
 
 private val atoms = Regex(
-    "https?://[^\\s<>]+|$accountEmojiPattern|@[A-Za-z0-9._-]+(?:@[A-Za-z0-9.-]+)?|#[\\p{L}\\p{M}\\p{N}_-]+|:[a-zA-Z0-9_+-]+(?:@[A-Za-z0-9.-]+)?:"
+    "https?://[^\\s<>]+|$accountEmojiPattern|@@?[A-Za-z0-9._-]+(?:@[A-Za-z0-9.-]+)?|#[\\p{L}\\p{M}\\p{N}_-]+|:[a-zA-Z0-9_+-]+(?:@[A-Za-z0-9.-]+)?:"
 )
 // Shared emoji aliases may include Unicode and spaces. Only registered candidates become tokens.
 private val customEmojiShortcode = Regex(""":[^:\p{Cc}]{1,100}:""")
@@ -265,7 +265,9 @@ private class MfmScanner(length: Int) {
                             }
                             val previous = source.getOrNull(at - 1)
                             val boundary = when (kind) {
-                                "mention" -> previous == null || isMentionBoundary(previous)
+                                "mention" -> (previous == null || isMentionBoundary(previous)) &&
+                                    (!value.startsWith("@@") || ('@' !in value.drop(2) &&
+                                        !value.drop(2).isBroadcastMention() && !invalidWarmSuffix(source.getOrNull(match.range.last + 1))))
                                 // MFM は日本語の直後でも # を認識する。名前はサーバーの許可文字まで。
                                 "hashtag" -> hashtagBoundary(previous) &&
                                     value.drop(1).any { it !in '0'..'9' }

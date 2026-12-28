@@ -110,8 +110,6 @@ data class InputState(val text: String = "", val expanded: Boolean = false, val 
     val draftKey: String? = null,
     /** 投稿の下書きごとに端末ファイルと写真を受け取れる場合だけ有効にする。 */
     val postAttachmentsAvailable: Boolean = false,
-    /** 通知を作るチャンネル投稿と返信だけで選択する。 */
-    val allowWarmMentions: Boolean = true,
 ) : TimelineInput {
     override fun current() = this
 }
@@ -120,22 +118,15 @@ class MentionCandidates(
     val users: List<zoo.Row>,
     val memberIds: Set<String>,
     val broadcast: Boolean = true,
+    val warmMemberIds: Set<String> = memberIds,
     val avatar: (zoo.Row) -> String? = { it.text("avatar_url").ifBlank { null } },
 )
-
-@Composable
-internal fun warmMentionLabel(): String {
-    val warm = androidLabel("mentions.warm", "温かいメンション")
-    val hint = androidLabel("mentions.warmHint", "Zoo 内だけに通知")
-    return "$warm · $hint"
-}
 
 private val completionDispatcher = Dispatchers.Default.limitedParallelism(1)
 
 @Composable
 internal fun composerCompletion(
     field: TextFieldValue, focused: Boolean, candidates: MentionCandidates?, visible: Boolean,
-    allowWarmMentions: Boolean,
     change: (TextFieldValue) -> Unit,
 ): ComposerCompletion {
     var dismissed by remember(field.text, field.selection, focused) { mutableStateOf(false) }
@@ -152,10 +143,11 @@ internal fun composerCompletion(
         else Locale.forLanguageTag(locales[0].toLanguageTag())
     } else null
     // 候補の種類・閲覧範囲が変わったら、前の検索結果は表示しない。
-    val options = key(candidates, hashtags, locale) {
+    val options = key(candidates, hashtags, locale, range.warm) {
         val results by produceState(emptyList<zoo.CompletionOption>(), range.query) {
             value = withContext(completionDispatcher) {
-                zoo.completionOptions(range, candidates?.users.orEmpty(), candidates?.memberIds.orEmpty(),
+                val members = if (range.warm) candidates?.warmMemberIds else candidates?.memberIds
+                zoo.completionOptions(range, candidates?.users.orEmpty(), members.orEmpty(),
                     hashtagNames = hashtags?.ids?.keys.orEmpty(),
                     channelOrder = if (locale == null) naturalOrder<String>() else Comparator<String>(Collator.getInstance(locale)::compare),
                     broadcast = candidates?.broadcast == true, avatar = candidates?.avatar ?: { null })
@@ -169,21 +161,15 @@ internal fun composerCompletion(
     // 上下キーを押すまでは選択色を付けず、Enter・Tab では先頭を確定する。
     var selectedOption by remember(field.text, field.selection) { mutableStateOf<Int?>(null) }
     val activeOption = selectedOption?.coerceAtMost(options.lastIndex.coerceAtLeast(0))
-    val pick: (zoo.CompletionOption, Boolean) -> Unit = { option, warm ->
-        val (text, caret) = zoo.insertCompletion(field.text, range, option.name, warm)
+    val pick: (String) -> Unit = { name ->
+        val (text, caret) = zoo.insertCompletion(field.text, range, name)
         change(TextFieldValue(text, TextRange(caret)))
     }
     val keys = Modifier.onPreviewKeyEvent { event ->
-        val option = options.getOrNull(activeOption ?: 0)
         if (event.type != KeyEventType.KeyDown || field.composition != null || options.isEmpty() || !visible ||
-            event.isCtrlPressed || event.isMetaPressed || event.isShiftPressed
+            event.isCtrlPressed || event.isMetaPressed || event.isShiftPressed || event.isAltPressed
         ) {
             false
-        } else if (event.isAltPressed) {
-            if (event.key == Key.Enter && allowWarmMentions && option?.canWarm == true) {
-                pick(option, true)
-                true
-            } else false
         } else when (event.key) {
             Key.DirectionUp, Key.DirectionDown -> {
                 val down = event.key == Key.DirectionDown
@@ -195,7 +181,7 @@ internal fun composerCompletion(
                 true
             }
             Key.Enter, Key.Tab -> {
-                pick(options[activeOption ?: 0], false)
+                pick(options[activeOption ?: 0].name)
                 true
             }
             Key.Escape -> {
@@ -205,7 +191,7 @@ internal fun composerCompletion(
             else -> false
         }
     }
-    return ComposerCompletion(keys, options, activeOption, channel, allowWarmMentions, pick)
+    return ComposerCompletion(keys, options, activeOption, channel, range.warm, pick)
 }
 
 internal class ComposerCompletion(
@@ -213,8 +199,8 @@ internal class ComposerCompletion(
     private val options: List<zoo.CompletionOption> = emptyList(),
     private val activeOption: Int? = null,
     private val channel: Boolean = false,
-    private val allowWarmMentions: Boolean = false,
-    private val pick: (zoo.CompletionOption, Boolean) -> Unit = { _, _ -> },
+    private val warm: Boolean = false,
+    private val pick: (String) -> Unit = {},
 ) {
     @Composable
     fun Panel(colors: AndroidColors, suggestionsVisible: Boolean = true) {
@@ -228,16 +214,6 @@ internal class ComposerCompletion(
                     .semantics { if (!suggestionsVisible) hideFromAccessibility() }
                     .verticalScroll(rememberScrollState()),
             ) {
-                val warm = warmMentionLabel()
-                if (allowWarmMentions && options.any { it.canWarm }) {
-                    Row(Modifier.fillMaxWidth().padding(horizontal = CompletionDesign.rowInset),
-                        horizontalArrangement = Arrangement.spacedBy(CompletionDesign.rowGap, Alignment.End),
-                        verticalAlignment = Alignment.CenterVertically) {
-                        Text(warm, Modifier.weight(1f, fill = false), color = colors.secondary,
-                            fontSize = CompletionDesign.hintSize)
-                        UiGlyph(UiIcon.BellOff, colors.secondary, AndroidControlSize.inlineIcon)
-                    }
-                }
                 options.forEachIndexed { index, option ->
                     val bringIntoView = remember { BringIntoViewRequester() }
                     if (index == (activeOption ?: 0)) {
@@ -246,12 +222,12 @@ internal class ComposerCompletion(
                     Row(
                         Modifier.fillMaxWidth().heightIn(min = AndroidControlSize.target)
                             .bringIntoViewRequester(bringIntoView)
-                            .clip(CompletionDesign.rowShape)
+                            .clip(RoundedCornerShape(4.dp))
                             .background(if (index == activeOption) colors.suggestionSelected else Color.Transparent)
                             .semantics { selected = index == activeOption }
-                            .clickable(enabled = suggestionsVisible) { pick(option, false) }
-                            .padding(start = CompletionDesign.rowInset),
-                        horizontalArrangement = Arrangement.spacedBy(CompletionDesign.rowGap),
+                            .clickable(enabled = suggestionsVisible) { pick(option.name) }
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         if (!channel) {
@@ -261,18 +237,12 @@ internal class ComposerCompletion(
                                 else -> TimelineAvatar(option.label, option.avatarUrl, colors, CompletionDesign.avatar)
                             }
                         }
-                        Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(CompletionDesign.rowGap)) {
-                            Text((if (channel) "#" else "@") + option.name,
-                                color = colors.foreground, fontSize = CompletionDesign.labelSize, fontFamily = FontFamily.Monospace,
-                                maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            if (option.label.isNotBlank() && option.label.removePrefix("@") != option.name) {
-                                Text(option.label, Modifier.weight(1f), color = colors.secondary,
-                                    fontSize = CompletionDesign.labelSize, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                        }
-                        if (allowWarmMentions && option.canWarm) {
-                            UiIconButton(UiIcon.BellOff, "@${option.name} $warm", colors.foreground,
-                                { pick(option, true) }, enabled = suggestionsVisible)
+                        Text((if (channel) "#" else if (warm) "@@" else "@") + option.name,
+                            color = colors.foreground, fontSize = 14.sp, fontFamily = FontFamily.Monospace,
+                            maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                        if (option.label.isNotBlank() && option.label.removePrefix("@") != option.name) {
+                            Text(option.label, Modifier.weight(1f), color = colors.secondary, fontSize = 14.sp, maxLines = 1,
+                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                         }
                     }
                 }
@@ -354,7 +324,7 @@ fun ConversationInput(
             if (it.text != state.text) textChanged(it.text)
             if (state.selection != it.selection) onSelection(it.selection)
         }
-        val completion = composerCompletion(value, focused, state.mentionCandidates, suggestionsVisible, state.allowWarmMentions, change)
+        val completion = composerCompletion(value, focused, state.mentionCandidates, suggestionsVisible, change)
         val field: @Composable (Modifier) -> Unit = { placement ->
             if (editor.waiting) {
                 Box(placement.heightIn(min = AndroidControlSize.target).clip(CircleShape)

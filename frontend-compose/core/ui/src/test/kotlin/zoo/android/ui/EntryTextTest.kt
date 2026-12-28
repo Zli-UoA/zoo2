@@ -51,6 +51,18 @@ class EntryTextTest {
     }
 
     @Test
+    fun warmMentionsRespectTheEncryptedAllowlistAndUsernameBoundaries() {
+        val names = setOf("alice", "bob")
+        val message = "@@alice. @@bob @@here @@channel @@bob１"
+        assertTrue(bodyMentionsUser(message, "alice", names, setOf("alice"), emptySet()))
+        assertEquals(false, bodyMentionsUser(message, "bob", names, setOf("alice"), emptySet()))
+        assertEquals(false, bodyMentionsUser("@@here @@channel @@bob１", "bob", names, null, emptySet()))
+        val text = formatEntry(message, allowedMentions = setOf("alice"),
+            mentionProfiles = mapOf("alice" to obj("display_name" to "Alice")))
+        assertTrue(text.text.contains("@@Alice. @@bob @@here @@channel @@bob１"))
+    }
+
+    @Test
     fun encryptedBodyDecoratesOnlyListedMentionsAndKeepsPunctuationOutside() {
         val style = SpanStyle(background = Color.Yellow)
         val result = formatEntry(

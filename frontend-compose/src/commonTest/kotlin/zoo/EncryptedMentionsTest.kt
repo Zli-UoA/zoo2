@@ -10,10 +10,10 @@ class EncryptedMentionsTest {
 
     @Test
     fun warmRecipientsExcludeOrdinaryMentionsInEitherOrderAndBroadcasts() {
-        val mentions = encryptedMentions("@alice🔕 @bob.k🔕 @carol @bob.k @carol🔕", users)
+        val mentions = encryptedMentions("@@alice @@bob.k @carol @bob.k @@carol", users)
         assertEquals(listOf("u1", "u2", "u3"), mentions.userIds)
         assertEquals(listOf("u1"), mentions.warmUserIds)
-        assertTrue(encryptedMentions("@channel @alice🔕", users).warmUserIds.isEmpty())
+        assertTrue(encryptedMentions("@channel @@alice", users).warmUserIds.isEmpty())
     }
 
     @Test
@@ -26,7 +26,7 @@ class EncryptedMentionsTest {
 
     @Test
     fun ignoresMailAddressesAndUnknownNames() {
-        assertEquals(EncryptedMentions(), encryptedMentions("mail carol@example.com, @dave", users))
+        assertEquals(EncryptedMentions(), encryptedMentions("mail carol@example.com, @dave @@alice１ @@here @@channel @@alice@host @@@bob.k", users))
     }
 
     @Test

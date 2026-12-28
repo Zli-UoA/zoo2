@@ -136,11 +136,6 @@ internal object CompletionDesign {
     val panelPadding = PopupDesign.actionGap
     val avatar = 28.dp
     val maxHeight = 192.dp
-    val rowShape = RoundedCornerShape(4.dp)
-    val rowInset = 8.dp
-    val rowGap = 8.dp
-    val labelSize = 14.sp
-    val hintSize = 12.sp
 }
 
 object SettingsDesign {
