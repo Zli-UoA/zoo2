@@ -16,9 +16,9 @@ import zoo.*
 import zoo.android.ui.*
 
 @Composable
-internal fun EncryptionRoute(
+fun EncryptionRoute(
     session: Session,
-    platform: AndroidPlatform,
+    platform: ScreenPlatform,
     back: () -> Unit,
     navigate: (TopPage) -> Unit,
     visible: Boolean = platform.env.visible,

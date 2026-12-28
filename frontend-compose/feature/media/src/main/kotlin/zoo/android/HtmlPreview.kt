@@ -15,7 +15,7 @@ private class HtmlDisplay(val source: String, val encoded: String)
 
 @Composable
 internal fun HtmlPreview(
-    session: Session, attachments: AndroidPlatform.Attachments, source: DocumentSource,
+    session: Session, attachments: AttachmentActions, source: DocumentSource,
     type: String, dark: Boolean, active: Boolean, allowed: () -> Boolean, dismiss: () -> Unit,
 ) {
     var original by remember(session, source) { mutableStateOf<ByteArray?>(null) }

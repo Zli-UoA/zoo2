@@ -10,7 +10,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -38,12 +37,10 @@ import okhttp3.*
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import zoo.ApiException
 import zoo.AttachmentImageLinks
-import zoo.DecodedImageCache
-import zoo.endpoint
 import zoo.Session
 import zoo.android.ui.*
 
-internal fun cachedTimelineImage(session: Session, media: TimelineMedia): ImageBitmap? {
+fun cachedTimelineImage(session: Session, media: TimelineMedia): ImageBitmap? {
     val thumbnail = media.thumbnailUrl.takeIf { media.useThumbnail }
     thumbnail?.let { session.cachedImageBitmap(it, includeRestoredPreview = media.useThumbnail) }?.let { return it }
     val publicUrl = media.previewUrl ?: media.url
@@ -57,56 +54,7 @@ internal fun cachedTimelineImage(session: Session, media: TimelineMedia): ImageB
     return session.cachedImageBitmap("", signedAttachment = true, cacheKey = "$id:original", includeRestoredPreview = media.useThumbnail)
 }
 
-internal fun restoredTimelineImage(base: String, decoded: DecodedImageCache?, media: TimelineMedia): ImageBitmap? {
-    if (decoded == null) return null
-    val thumbnail = media.thumbnailUrl.takeIf { media.useThumbnail }
-    for (url in listOfNotNull(thumbnail, media.previewUrl, media.url)) {
-        val key = if (url.startsWith('/')) endpoint(base, url) else url
-        decoded.getIfPresent(key)?.let { return it }
-        decoded.getRestoredPreviewIfPresent(key)?.let { return it }
-    }
-    val id = media.attachmentId ?: return null
-    val variants = if (media.useThumbnail) listOf("thumbnail", "original") else listOf("original", "thumbnail")
-    return variants.firstNotNullOfOrNull { decoded.getRestoredPreviewIfPresent(DecodedImageCache.attachmentKey(0, "$id:$it")) }
-}
-
-internal suspend fun cachedHomeImage(
-    base: String, cache: AndroidImageCache, media: TimelineMedia, decoded: DecodedImageCache? = null,
-): ImageBitmap? = withContext(Dispatchers.IO) {
-    suspend fun read(key: String, bytes: suspend () -> ByteArray?): ImageBitmap? {
-        suspend fun decode(): ImageBitmap = withContext(Dispatchers.IO) {
-            val image = bytes() ?: throw IOException("Image is not cached")
-            decodeOrientedBitmap(image, maxEdge = 1024).asImageBitmap()
-        }
-        return try {
-            if (decoded == null) decode() else decoded.restoredPreview(key) { decode() }
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            null
-        }
-    }
-    media.attachmentId?.let { id ->
-        val variants = if (media.useThumbnail) listOf("thumbnail", "original") else listOf("original", "thumbnail")
-        for (variant in variants) {
-            val key = "$id:$variant"
-            // The signed-in cache verifies access against a per-attachment version before using this preview.
-            read(DecodedImageCache.attachmentKey(0, key)) { cache.cachedAttachmentPreview(key) }?.let { return@withContext it }
-        }
-    }
-    val urls = (listOfNotNull(media.thumbnailUrl.takeIf { media.useThumbnail }, media.previewUrl, media.url, media.thumbnailUrl) +
-        media.cachedPublicUrls).distinct()
-    for (url in urls) {
-        val source = normalizedImageSource(base, url)?.toString() ?: continue
-        val key = media.attachmentId?.let {
-            DecodedImageCache.attachmentKey(0, "$it:${if (media.useThumbnail) "thumbnail" else "original"}")
-        } ?: if (url.startsWith('/')) endpoint(base, url) else url
-        read(key) { cache.cachedPublicImage(source, limit = 20 * 1024 * 1024) }?.let { return@withContext it }
-    }
-    null
-}
-
-internal suspend fun timelineImage(
+suspend fun timelineImage(
     session: Session,
     media: TimelineMedia,
     retry: Boolean = false,
@@ -207,7 +155,7 @@ internal suspend fun timelineImage(
 }
 
 internal fun requestTimelineImageExport(
-    session: Session, attachments: AndroidPlatform.Attachments, item: TimelineMedia, action: ImageExport, allowed: () -> Boolean,
+    session: Session, attachments: AttachmentActions, item: TimelineMedia, action: ImageExport, allowed: () -> Boolean,
 ) {
     session.run("image-export:$action:${item.key}") {
         exportTimelineImage(session, attachments, item, action, allowed)
@@ -216,7 +164,7 @@ internal fun requestTimelineImageExport(
 
 // 表示と同じキャッシュキーで画像本体を取り出す。署名付き URL を共有先に渡さない。
 internal suspend fun exportTimelineImage(
-    session: Session, attachments: AndroidPlatform.Attachments, item: TimelineMedia, action: ImageExport, allowed: () -> Boolean,
+    session: Session, attachments: AttachmentActions, item: TimelineMedia, action: ImageExport, allowed: () -> Boolean,
 ) {
     try {
         val id = item.attachmentId
@@ -253,31 +201,6 @@ private fun Exception.isTemporaryImageFailure(): Boolean = when (this) {
     is IOException -> true
     else -> false
 }
-
-// Activity の再作成では表示中の動画を消さず、プロセスの初回だけ前回の残りを回収する。
-internal class VideoPreviewFiles {
-    private var initialized = false
-
-    @Synchronized
-    fun directory(cacheDir: File): File {
-        if (!initialized) {
-            clear(cacheDir)
-            initialized = true
-        }
-        return File(cacheDir, "video-preview").apply { mkdirs() }
-    }
-
-    @Synchronized
-    fun clear(cacheDir: File) {
-        File(cacheDir, "video-preview").listFiles()?.forEach { it.delete() }
-        // 旧版でキャッシュ直下に作った動画も対象にする。
-        cacheDir.listFiles()?.forEach {
-            if (it.name.startsWith("zoo-preview-") && it.name.endsWith(".video") && it.isFile) it.delete()
-        }
-    }
-}
-
-internal val videoPreviewFiles = VideoPreviewFiles()
 
 /** ファイルは閲覧中だけ所有する。VideoView は復帰ごとに作り直す。 */
 internal class PreviewPlayback(private val remove: (File) -> Unit = { it.delete() }) {
@@ -518,7 +441,6 @@ internal suspend fun downloadPreviewFile(
         }
         start(url, 0)
     }
-
 
 internal fun supportedVideoContainer(header: ByteArray): Boolean =
     header.size >= 8 && (

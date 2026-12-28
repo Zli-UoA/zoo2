@@ -26,7 +26,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.CoroutineScope
 import zoo.Session
 import zoo.android.ui.*
-import zoo.crypto.SasController
+import zoo.crypto.PeerVerification
 import zoo.crypto.SasEntry
 import zoo.crypto.SasErrorCode
 import zoo.crypto.SasSaveState
@@ -53,7 +53,7 @@ internal fun cancelledKey(code: String, byUs: Boolean): String = when (code) {
  * 終わった検証は、閉じるまで結果を出す。
  */
 @Composable
-internal fun VerificationHost(session: Session, platform: AndroidPlatform, entry: SasEntry) {
+fun VerificationHost(session: Session, platform: ScreenPlatform, entry: SasEntry) {
     val controller = platform.e2ee?.sas ?: return
     val scope = rememberCoroutineScope()
     val users by session.repo.users.rows.collectAsState()
@@ -67,7 +67,7 @@ internal fun VerificationHost(session: Session, platform: AndroidPlatform, entry
 }
 
 @Composable
-internal fun VerificationDialog(colors: AndroidColors, content: @Composable () -> Unit) {
+fun VerificationDialog(colors: AndroidColors, content: @Composable () -> Unit) {
     // ダイアログの表示中は、Activity に届いた戻る操作でも背後の画面を閉じない。
     BackHandler {}
     ZooDialogSurface(
@@ -79,7 +79,7 @@ internal fun VerificationDialog(colors: AndroidColors, content: @Composable () -
 }
 
 @Composable
-private fun AndroidShellColors(platform: AndroidPlatform, content: @Composable (AndroidColors) -> Unit) {
+private fun AndroidShellColors(platform: ScreenPlatform, content: @Composable (AndroidColors) -> Unit) {
     content(remember(platform.env.dark) { AndroidColors(platform.env.dark) })
 }
 
@@ -89,7 +89,7 @@ internal fun VerificationContent(
     name: String,
     colors: AndroidColors,
     t: (String, Array<out Pair<String, String>>) -> String,
-    controller: SasController?,
+    controller: PeerVerification?,
     scope: CoroutineScope,
 ) {
     val view = entry.view

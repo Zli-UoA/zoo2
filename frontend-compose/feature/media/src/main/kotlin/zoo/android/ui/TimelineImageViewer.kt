@@ -50,8 +50,6 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.sign
 
-val LocalTimelineImageRetry = staticCompositionLocalOf<suspend (TimelineMedia) -> ImageBitmap?> { { null } }
-
 @Composable
 fun TimelineImageViewer(
     selection: TimelineMediaSelection, dismiss: () -> Unit, openOriginal: (TimelineMedia) -> Unit,

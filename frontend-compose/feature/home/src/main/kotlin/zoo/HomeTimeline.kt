@@ -627,9 +627,7 @@ class HomeTimeline(
     private fun path(size: Int, before: String) = homeTimelinePath(timeline, actorId, size, before)
 
     companion object {
-        fun key(row: Row): String = row.nested("display").text("entry_id").ifBlank {
-            row.text("entry_id").ifBlank { row.nested("post").text("id").ifBlank { row.text("id") } }
-        }
+        fun key(row: Row) = homeTimelineKey(row)
 
         internal fun numericCompare(a: String, b: String): Int {
             fun clean(s: String) = s.trimStart('0').ifEmpty { "0" }

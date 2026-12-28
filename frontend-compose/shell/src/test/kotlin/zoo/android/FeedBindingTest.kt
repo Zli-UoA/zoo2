@@ -122,56 +122,6 @@ class FeedBindingTest {
         }
     }
 
-    @Test fun notificationListAndBadgeShareOneOfflineHeadAndRevokeItsActionsTogether() = runTest {
-        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
-        val http = HttpClient(MockEngine { awaitCancellation() })
-        val config = zoo.Config("https://feed.test", "/api/shapes", "me", false)
-        val platform = testAndroidPlatform(controller.get(), http, config)
-        platform.online(false)
-        var reads = 0
-        val transport = object : Platform by platform {
-            override suspend fun activityPubDisplayGeneration() = 0L
-            override suspend fun readCache(key: String): String? {
-                if (key != ActivityPubDisplay.notifications) return null
-                reads++
-                return """{"unread_count":1,"items":[{"id":"first","kind":"like","actor_id":"other",
-                    "post_id":"post","content":"saved","is_read":false}]}"""
-            }
-        }
-        val app = Session(Repository(config, transport, http, backgroundScope, synchronize = false),
-            backgroundScope, platform.env, activityPubDisplayDispatcher = StandardTestDispatcher(testScheduler))
-        val inbox = NotificationInboxBinding(app)
-        var screen: AndroidScreen.Notifications? = null
-        var count = -1
-        try {
-            app.activityPubNotifications.ensureLoaded()
-            runCurrent()
-            controller.get().setContent {
-                val shown = inbox.screen(app.repo.notifications.rows.collectChannelState().value)
-                val badge = notificationBadgeCount(app)
-                SideEffect {
-                    screen = shown
-                    count = badge
-                }
-            }
-            ui.waitUntil(5000) { count == 1 && screen?.items?.size == 1 }
-            val open = AndroidUiAction.OpenNotification(assertNotNull(screen?.items?.single()?.target))
-            ui.runOnIdle {
-                assertTrue(inbox.accepts(open))
-                app.activityPubNotifications.discardPost("post")
-                assertFalse(inbox.accepts(open))
-            }
-            ui.waitForIdle()
-            assertEquals(0, count)
-            assertTrue(assertNotNull(screen).items.isEmpty())
-            assertEquals(1, reads)
-        } finally {
-            controller.pause().stop().destroy()
-            app.close()
-            http.close()
-        }
-    }
-
     @Test fun hiddenTimelineCancelsItsReadAndRejectsTheOldResponseOnRevisit() = runTest {
         val started = CompletableDeferred<Unit>()
         val old = CompletableDeferred<Unit>()

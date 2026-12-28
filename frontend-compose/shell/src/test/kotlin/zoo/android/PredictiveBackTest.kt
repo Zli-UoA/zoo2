@@ -97,7 +97,7 @@ class PredictiveBackTest {
     @Test
     fun updatingSavedFeedKeepsTheUnreadWindowUntilTheNextVisit() {
         val navigation = NavigationHistory()
-        navigation.openHashtag("dev", "post", listOf(ConnectedScreenState.FeedOrigin.Surface("post")))
+        navigation.openHashtag("dev", "post", listOf(FeedOrigin.Surface("post")))
         lateinit var visit: UnreadVisit
         activity.setContent { visit = navigation.current.rememberUnreadVisit(null) }
         val original = ui.runOnIdle {

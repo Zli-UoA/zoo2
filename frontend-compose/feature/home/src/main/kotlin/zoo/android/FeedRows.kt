@@ -10,7 +10,7 @@ import kotlinx.serialization.json.JsonObject
 import zoo.*
 import zoo.android.ui.*
 
-internal class FeedOptions(
+class FeedOptions(
     val colors: Map<String, Int?> = emptyMap(),
     val operations: Map<Pair<String, EntryOperation>, EntryOperationStatus> = emptyMap(),
     val readOnly: Boolean = false,
@@ -28,7 +28,7 @@ internal class FeedAppearance(
 
 internal class FeedRow(val source: Row, val parentDisplay: Row?, val plain: TimelineItem, val shown: TimelineItem)
 
-internal class FeedResources(entries: List<TimelineItem>, includeParents: Boolean, bubble: Boolean) {
+class FeedResources(entries: List<TimelineItem>, includeParents: Boolean, bubble: Boolean) {
     val needsWorkspaceEmoji = entries.any { it.needsWorkspaceEmoji }
     val instanceHosts = if (bubble) emptyList() else buildSet {
         fun collect(item: TimelineItem) {
@@ -128,7 +128,7 @@ internal class FeedRowsInput(
 
 @Composable
 internal fun rememberFeedRows(
-    session: Session, state: ConnectedScreenState, platform: AndroidPlatform, users: Map<String, Row>,
+    session: Session, state: FeedWindow, platform: ScreenPlatform, users: Map<String, Row>,
     locale: String, visit: Any, rows: List<Row>, options: FeedOptions, enabled: Boolean,
     rootId: String? = null, bubble: Boolean = false, pending: List<Row> = emptyList(), preview: Boolean = false,
 ): FeedRows? {

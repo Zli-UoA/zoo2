@@ -21,7 +21,7 @@ import zoo.android.ui.TimelineMediaKind
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class MediaPreviewAccessTest {
-    private suspend fun TestScope.withSession(http: HttpClient, block: suspend (Session, AndroidPlatform.Attachments) -> Unit) {
+    private suspend fun TestScope.withSession(http: HttpClient, block: suspend (Session, AttachmentActions) -> Unit) {
         val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
         val config = zoo.Config("https://zoo.test", "/api/shapes", "me", false)
         val platform = testAndroidPlatform(activity, http, config)

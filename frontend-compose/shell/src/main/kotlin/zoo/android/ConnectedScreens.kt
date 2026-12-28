@@ -22,13 +22,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
-import io.ktor.http.Url
 import java.time.LocalDate
 import java.time.ZoneId
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
-import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
@@ -42,17 +40,6 @@ import zoo.conversation.BodyStatus
 import zoo.conversation.ConversationIntent
 import zoo.domain.ConversationTarget
 import zoo.phone.PhoneController
-
-/** channelLinkDestination がエンコードした ID を、行と照合する前に一度だけ戻す。 */
-internal fun focusMessageId(path: String): String? {
-    val encoded = path.substringAfter("?message=", "").substringBefore('&')
-    return runCatching { encoded.decodeURLPart() }.getOrNull()?.takeIf { it.isNotBlank() }
-}
-
-// 購読先が替わると collectAsState は次の通知まで以前の値を返す。
-// 新しいチャンネルの初回描画から、そのチャンネルの現在値を使う。
-@Composable
-internal fun <T> StateFlow<T>.collectChannelState(): State<T> = key(this) { collectAsState() }
 
 @Composable
 private fun conversationTable(
@@ -112,9 +99,9 @@ private fun translationAvailable(session: Session, channelId: String): Boolean {
 }
 
 @Composable
-internal fun ConnectedScreens(
+fun ConnectedScreens(
     session: Session,
-    platform: AndroidPlatform,
+    platform: ScreenPlatform,
     phone: PhoneController,
     registry: ThemeTopicRegistry,
     enableNotifications: () -> Unit,
@@ -131,6 +118,7 @@ internal fun ConnectedScreens(
     startupSearchInput: String? = null,
     consumeStartupInputs: () -> Unit = {},
     homeScroll: HomeScrollState,
+    shortcut: ShareShortcut? = null,
     incoming: IncomingShare? = null,
     finishShare: () -> Unit = {},
     shareList: ShareDestinationListState,
@@ -166,7 +154,7 @@ internal fun ConnectedScreens(
             attachments = platform.attachments(source), startupHomeTimeline = savedHomeDisplay?.timeline)
     }
     val homeTimeline = state.home.timeline
-    val homeAccountKey = accountCacheDirectory(activityContext, session.config.apiBaseUrl, session.config.userId).name
+    val homeAccountKey = platform.accountKey
     val homeListScroll = remember(homeScroll, homeAccountKey, homeTimeline) {
         homeScroll.open(homeAccountKey, homeTimeline)
     }
@@ -717,7 +705,7 @@ internal fun ConnectedScreens(
             else -> channel.text("channel_name")
         }
     }
-    ShareShortcutBinding(context, session, channelId, channel, member, conversationTitle, encrypted, env.visible)
+    ShareShortcutBinding(shortcut, session, channelId, channel, member, conversationTitle, encrypted, env.visible)
     val (syncedJoinedIds, candidates) = rememberComposerMembers(session, channelId)
     val feed = rememberFeedBinding(session, state, platform, env, route, usersById, postParent, candidates,
         state::feedOptions, homeStartup, active = !showFullCall && !channelDenied,
@@ -768,12 +756,13 @@ internal fun ConnectedScreens(
         ready = member && initialMessageSyncReady && !messageSyncFailed && !showSavedBase && !historyFromDisk, showFullCall = showFullCall)
     val settings = rememberSettingsBinding(session, state, platform, env.copy(visible = settingsVisible),
         route, settingsVersion, fullScreenAllowed, ::back, enableNotifications)
+    val feedScreen = feed.screen
     val screen = when {
         showFullCall -> checkNotNull(callScreen)
         channelDenied -> AndroidScreen.OpeningConversation("denied:$channelId",
             session.t("channelLink.channelUnavailable"), env.online, failed = true)
         lists.overlay != null -> lists.overlay
-        feed.screen != null -> feed.screen
+        feedScreen != null -> feedScreen
         state.overlay == "public-profile" -> checkNotNull(settings).screen
         state.overlay == "call-audio" -> calls.audioSettings()
         route == "/settings" && state.overlay == "call" -> calls.settings()
@@ -1264,74 +1253,7 @@ internal fun ConnectedScreens(
     }
 }
 
-@Composable
-internal fun EncryptDmConfirmDialog(
-    colors: AndroidColors,
-    title: String,
-    description: String,
-    points: List<String>,
-    confirmLabel: String,
-    cancelLabel: String,
-    busy: Boolean = false,
-    onDismiss: () -> Unit,
-    onConfirm: () -> Unit,
-) {
-    ZooDialog(
-        colors,
-        onDismissRequest = onDismiss,
-        title = { Text(title) },
-        text = {
-            Column {
-                Text("$description\n\n${points.joinToString("\n") { "• $it" }}")
-            }
-        },
-        confirmButton = { DialogAction(confirmLabel, UiIcon.Lock, enabled = !busy, click = onConfirm) },
-        dismissButton = { DialogAction(cancelLabel, UiIcon.Close, enabled = !busy, click = onDismiss) },
-    )
-}
-
-
 private const val MAX_RECENT_EMOJIS = 24
-
-internal fun threadFocusMessage(
-    message: String?, thread: String?, linkedThread: String?, parent: String?, showingFocus: Boolean,
-): String? = message.takeIf {
-    thread != null && (linkedThread == thread || parent == thread || showingFocus)
-}
-
-/**
- * スレッドを閉じるとき、履歴の現在位置をチャンネル本体に置き換えるか。返信の通知（`message` の親がスレッド）や、
- * 一覧・リンクから開いたスレッド（`?thread=`）が経路に残っていると、別の画面から戻ったときに閉じたスレッドが開き直す。
- */
-internal fun closingThreadLeavesRoute(path: String, thread: String, focusParent: String?): Boolean =
-    focusParent == thread || linkedThread(path) == thread
-
-// 未読への移動は会話内の位置変更なので、スレッドを閉じた後は元の画面へ直接戻る。
-internal fun NavigationHistory.backFromContent(
-    focusParent: String?,
-    backInHistory: () -> NavigationHistory.Entry? = { back() },
-    background: () -> Unit,
-) {
-    val currentThread = thread
-    when {
-        currentThread != null -> {
-            if (closingThreadLeavesRoute(current.path, currentThread, focusParent)) replace(current.path.substringBefore('?'))
-            thread = null
-        }
-        backInHistory() == null -> background()
-    }
-}
-
-// 通知は設定と会話の両方から開ける。戻る確定時と同じ親画面を使う。
-internal fun channelBackPreview(
-    overlay: String?,
-    settings: () -> AndroidScreen.ChannelSettings,
-    conversation: () -> AndroidScreen.Conversation?,
-): AndroidScreen? = if (settingsParent(overlay) == "channel-settings") settings() else conversation()
-
-// 履歴を開いたスレッドやその上の設定では、通常の会話と表示範囲が異なる。
-internal fun canPreviewLiveConversation(focusScope: PageScope?, fromUnreadWindow: Boolean): Boolean =
-    !fromUnreadWindow && focusScope == null
 
 private fun currentConversationDay(): Pair<ZoneId, LocalDate> {
     val zone = ZoneId.systemDefault()
@@ -1354,26 +1276,6 @@ private fun rememberConversationDay(context: Context): State<Pair<ZoneId, LocalD
         value = currentConversationDay()
         awaitDispose { context.unregisterReceiver(receiver) }
     }
-
-/** 投稿の詳細を重ねて開いた下の画面のタブ（会話の投稿リンクから開いたらチャンネル、ホームから開いたらホーム）。 */
-internal fun postParentTab(route: String, searching: Boolean, inChannel: Boolean): TopPage = when {
-    searching -> TopPage.Search
-    route == "/notifications" -> TopPage.Notifications
-    route == "/bubble" -> TopPage.Bubble
-    route == "/settings" -> TopPage.Settings
-    route == "/home" -> TopPage.Home
-    inChannel || route == "/" || route.startsWith("/channels") -> TopPage.Channels
-    else -> TopPage.Home
-}
-
-/**
- * 表示言語の辞書を、共通部品（ナビゲーションレールのタブ名など）へ渡す。設定の子画面（SIP・暗号化・アプリの更新）は
- * 会話などを包む `CompositionLocalProvider` の外で描くので、これで同じ翻訳を渡す。
- */
-@Composable
-internal fun SessionTranslation(session: Session, content: @Composable () -> Unit) {
-    CompositionLocalProvider(LocalAndroidTranslation provides { key, args -> session.t(key, *args) }, content = content)
-}
 
 private data class ComposerMembers(
     val joined: Set<String>?,
@@ -1423,7 +1325,7 @@ private fun SyncChannelDrafts(
 
 @Composable
 private fun rememberScreenImageLoader(
-    session: Session, platform: AndroidPlatform, home: Boolean, restoredImages: DecodedImageCache?,
+    session: Session, platform: ScreenPlatform, home: Boolean, restoredImages: DecodedImageCache?,
 ): suspend (TimelineMedia, ((ImageBitmap) -> Unit)?) -> ImageBitmap? {
     val onHome by rememberUpdatedState(home)
     val decoded by rememberUpdatedState(restoredImages)

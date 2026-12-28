@@ -6,7 +6,7 @@ import zoo.*
 import zoo.android.ui.*
 
 /** AndroidScreens だけがレールと余白を引いた実際のペイン幅を知る。戻るプレビューは数えない。 */
-internal class ChannelListPane {
+class ChannelListPane {
     private var readers by mutableIntStateOf(0)
     val visible get() = readers > 0
     val retain: () -> (() -> Unit) = {
@@ -14,29 +14,6 @@ internal class ChannelListPane {
         val release: () -> Unit = { readers-- }
         release
     }
-}
-
-/** 既知の暗号化を記録する操作は Main で行う。未確定の切り替えや別窓での観測も追う。 */
-@Composable
-internal fun rememberEncryptedIds(session: Session, channels: List<Row>): Set<String> {
-    val initial = remember(session, ListRef(channels)) { session.encryptedChannelIds(channels) }
-    return remember(session) { session.recordedEncryptedIds() }.collectAsState(initial).value
-}
-
-internal interface ChannelRows : ListProjection<List<ChannelSection>> {
-    fun stillAccessible(repo: Repository): Boolean
-}
-
-/** 復元時にすでに描いた一覧を、その窓の最初の変換が終わるまで引き継ぐ。 */
-internal class StartupChannelRows(
-    saved: CachedChannelList, private val locale: String, private val sections: List<ChannelSection>,
-) : ChannelRows {
-    private val channels = saved.channels
-    private val members = saved.memberships
-    override fun stillAccessible(repo: Repository) = channels === repo.channels.displayRows.value &&
-        members === repo.members.displayRows.value && repo.channelsWithoutAccess.value.isEmpty()
-    override fun prepare() = sections
-    fun initial(host: ListHost) = if (locale == host.env.locale && stillAccessible(host.repo)) PreparedList(this, sections) else null
 }
 
 internal class ChannelListInput(
@@ -62,12 +39,12 @@ internal class ChannelListInput(
             threads = { id -> byChannel[id].orEmpty().map { it.channelItem(text) } }, translate = text)
     }
 
-    override fun stillAccessible(repo: Repository) = channels === repo.channels.displayRows.value &&
+    override fun stillAccessible(repo: SessionRepository) = channels === repo.channels.displayRows.value &&
         members === repo.members.displayRows.value && denied === repo.channelsWithoutAccess.value
 }
 
 @Composable
-private fun channelListInput(host: ListHost): ChannelListInput {
+private fun channelListInput(host: ChannelListHost): ChannelListInput {
     val session = host.session
     val repo = host.repo
     val channels by repo.channels.displayRows.collectChannelState()
@@ -98,14 +75,14 @@ internal data class ChannelTabs(
     }
 }
 
-internal class ChannelListPage(
+class ChannelListPage(
     val page: ListPage<AndroidScreen.Channels>,
     val filter: MutableState<ChannelListFilter>,
 )
 
 @Composable
-internal fun rememberChannelList(
-    host: ListHost, shown: Boolean, topics: List<ThemeTopic>, filter: MutableState<ChannelListFilter>,
+fun rememberChannelList(
+    host: ChannelListHost, shown: Boolean, topics: List<ThemeTopic>, filter: MutableState<ChannelListFilter>,
     startupList: StartupChannelRows?, preview: Boolean,
 ): ChannelListPage {
     val session = host.session
@@ -141,7 +118,7 @@ internal fun rememberChannelList(
     // 戻るジェスチャーの間は既存の行だけを更新し、スレッドの取得と操作は確定後に開始する。
     val projecting = visible || host.visible && preview
     val input = if (projecting) channelListInput(host) else null
-    val (prepared, dispatch) = rememberListRows(host, projecting, input, initial = startupList?.initial(host)) { current, intent ->
+    val (prepared, dispatch) = rememberListRows(host, projecting, input, initial = startupList?.initial(host.env.locale, host.repo)) { current, intent ->
         if (!visible) return@rememberListRows
         val action = (intent as? ListIntent.Action)?.value ?: return@rememberListRows
         when (action) {

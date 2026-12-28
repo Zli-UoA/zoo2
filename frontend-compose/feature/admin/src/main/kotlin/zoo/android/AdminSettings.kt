@@ -1,108 +1,15 @@
 package zoo.android
 
 import androidx.compose.runtime.*
-import io.ktor.http.encodeURLParameter
 import kotlinx.coroutines.*
 import kotlinx.serialization.json.*
 import zoo.*
 import zoo.android.ui.AdminPage
 import zoo.mvi.*
 
-internal const val slackImports = "/api/admin/slack-imports"
-
-internal sealed class AdminRead(val path: String) {
-    data object Defaults : AdminRead("/api/workspace/default-channels")
-    data object Posting : AdminRead("/api/workspace/app-settings")
-    data object Timeline : AdminRead("/api/home/settings")
-    data object Apps : AdminRead("/api/apps")
-    data object Slack : AdminRead(slackImports)
-    data object Integrations : AdminRead("/api/integrations/status")
-}
-
-internal data class AdminDisplay(val value: JsonElement) : ReadProjection
-
-internal object AdminResource : ReadResource<AdminRead, AdminDisplay>(
-    "admin-settings",
-    object : ReadCodec<AdminDisplay> {
-        override val version = 1
-        override fun decode(value: JsonElement) = AdminDisplay(value)
-        override fun encode(display: AdminDisplay): String = error("Admin settings are never persisted")
-    },
-    CachePolicy.Excluded("管理権限の失効後に一覧や App の構成を復元しない"),
-) {
-    override fun path(params: AdminRead) = params.path
-}
-
-/** AndroidPlatform と同じログインセッションで共有し、Activity や表示中の下書きは保持しない。 */
-internal class SlackUpload {
-    var running by mutableStateOf(false)
-        private set
-    var completed by mutableIntStateOf(0)
-        private set
-    // 画面からの操作と ZIP 送信でエラーを共有し、次の操作の開始時にまとめて消す。
-    val error = mutableStateOf<String?>(null)
-    private var failure by error
-
-    var current by mutableStateOf<Row?>(null)
-        private set
-    var cancelling by mutableStateOf(false)
-        private set
-    private var transfer: Job? = null
-
-    fun cancel(app: Session, id: String) {
-        val job = transfer ?: return
-        if (current?.text("id") != id || cancelling || !app.canAdminister) return
-        failure = null
-        cancelling = true
-        app.scope.launch {
-            try {
-                app.api.request("$slackImports/${id.encodeURLParameter()}", "DELETE")
-                job.cancel()
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                failure = adminError(error, AdminPage.Slack)
-                if ((error as? ApiException)?.status == 403) app.refreshAdmins()
-                completed++
-            } finally {
-                cancelling = false
-            }
-        }
-    }
-
-    fun start(app: Session, send: suspend ((Row) -> Unit) -> Unit) {
-        if (running || cancelling || !app.canAdminister) return
-        running = true
-        failure = null
-        app.scope.launch {
-            try {
-                transfer = coroutineContext.job
-                send { current = it }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                failure = adminError(error, AdminPage.Slack)
-                if ((error as? ApiException)?.status == 403) app.refreshAdmins()
-            } finally {
-                current = null
-                transfer = null
-                running = false
-                completed++
-            }
-        }
-    }
-}
-
-private fun adminError(error: Exception, page: AdminPage) = when ((error as? ApiException)?.status) {
-    403 -> "common.errors.forbidden"
-    409 -> "common.errors.conflict"
-    400 -> if (page == AdminPage.Topics) "themeTopics.invalid" else "common.errors.badRequest"
-    else -> "common.writeError"
-}
-
 /** 訪問を離れると読み取りと画面への発行を止める。受理済みの変更だけはセッションに引き渡す。 */
 internal class AdminSettings(
-    val page: AdminPage, private val app: Session, private val platform: AndroidPlatform,
+    val page: AdminPage, private val app: Session, private val platform: ScreenPlatform,
     private val registry: ThemeTopicRegistry, owner: CoroutineScope,
     private val access: AdminAccess = AdminData(app, platform, registry),
     private val current: () -> Boolean = { true },

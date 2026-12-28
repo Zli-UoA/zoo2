@@ -20,7 +20,7 @@ import zoo.Session
 import zoo.android.ui.*
 
 /** 添付の PDF と HTML をアプリ内で開く。平文の添付は署名付き URL から、暗号化した添付は復号した内容から開く。 */
-internal sealed interface DocumentSource {
+sealed interface DocumentSource {
     val name: String
     /** HTML は文字コードを含む元の MIME 宣言を保持する。null は PDF。 */
     val htmlType: String?
@@ -35,7 +35,7 @@ internal sealed interface DocumentSource {
 }
 
 /** PDF として開く添付か（名前で判定する。中身は開くときに `%PDF-` で確かめる）。 */
-internal fun isPdfAttachment(name: String): Boolean = name.substringAfterLast('.', "").equals("pdf", ignoreCase = true)
+fun isPdfAttachment(name: String): Boolean = name.substringAfterLast('.', "").equals("pdf", ignoreCase = true)
 
 internal fun isPdfHeader(header: ByteArray): Boolean = header.size >= 5 && header.decodeToString(0, 5) == "%PDF-"
 
@@ -162,7 +162,7 @@ internal class PdfPages(file: File) : AutoCloseable {
  * プレビュー用の一時ファイルの置き場所。表示中にプロセスが終わると onDispose で消せないので、
  * プロセスで最初に使うとき（起動時にも呼ぶ）に前回の残りを消す。
  */
-internal object DocumentPreviewFiles {
+object DocumentPreviewFiles {
     private val purged = java.util.concurrent.atomic.AtomicBoolean(false)
 
     fun directory(cacheDir: File): File {
@@ -196,7 +196,7 @@ internal class SharedPreviewFile(val file: File) {
  */
 @Composable
 internal fun DocumentPreview(
-    session: Session, attachments: AndroidPlatform.Attachments, source: DocumentSource, dark: Boolean, active: Boolean = true,
+    session: Session, attachments: AttachmentActions, source: DocumentSource, dark: Boolean, active: Boolean = true,
     /** 平文の PDF の接続先が公開の HTTPS でない（VPN の中のストレージなど）ときに、対応するアプリで開く経路。 */
     openExternally: ((DocumentSource.Signed) -> Unit)? = null,
     dismiss: () -> Unit,

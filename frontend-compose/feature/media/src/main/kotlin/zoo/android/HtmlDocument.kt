@@ -10,15 +10,15 @@ import org.jsoup.parser.StreamParser
 import org.jsoup.safety.Cleaner
 import org.jsoup.safety.Safelist
 
-internal const val MaxHtmlBytes = 12L * 1024 * 1024
+const val MaxHtmlBytes = 12L * 1024 * 1024
 private const val MaxHtmlCharacters = 500_000
 private const val HtmlCsp = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'"
 
-internal fun isHtmlAttachment(name: String, type: String): Boolean =
+fun isHtmlAttachment(name: String, type: String): Boolean =
     type.substringBefore(';').trim().equals("text/html", ignoreCase = true) ||
         name.substringAfterLast('.', "").lowercase() in setOf("html", "htm")
 
-internal class HtmlDocument(val source: String, val rendered: String)
+class HtmlDocument(val source: String, val rendered: String)
 
 private val charsetParameter = Regex("""charset\s*=\s*["']?([^\s;"']+)""", RegexOption.IGNORE_CASE)
 private val metaCharset = Regex("""<meta\b[^>]*?charset\s*=\s*["']?\s*([^\s"';>/]+)""", RegexOption.IGNORE_CASE)
@@ -119,7 +119,7 @@ internal class HtmlOutput(private val checkActive: () -> Unit) : Appendable {
     override fun toString() = buffer.toString()
 }
 
-internal fun htmlDocument(bytes: ByteArray, type: String, checkActive: () -> Unit = {}): HtmlDocument {
+fun htmlDocument(bytes: ByteArray, type: String, checkActive: () -> Unit = {}): HtmlDocument {
     checkActive()
     require(bytes.size <= MaxHtmlBytes)
     val source = String(bytes, bytes.htmlCharset(type)).removePrefix("\uFEFF")

@@ -17,13 +17,13 @@ import zoo.Row
 import zoo.android.ui.*
 
 @Composable
-internal fun AdminRoute(page: AdminPage, app: Session, visible: Boolean, platform: AndroidPlatform, registry: ThemeTopicRegistry,
+internal fun AdminRoute(page: AdminPage, app: Session, visible: Boolean, platform: ScreenPlatform, registry: ThemeTopicRegistry,
     topics: TopicRegistry?, users: List<Row>, channels: List<Row>, back: () -> Unit,
     navigate: (TopPage) -> Unit) =
     AdminRoute(page, app, visible, platform, registry, topics, users, channels, back, { true }, navigate)
 
 @Composable
-internal fun AdminRoute(page: AdminPage, app: Session, visible: Boolean, platform: AndroidPlatform, registry: ThemeTopicRegistry,
+internal fun AdminRoute(page: AdminPage, app: Session, visible: Boolean, platform: ScreenPlatform, registry: ThemeTopicRegistry,
     topics: TopicRegistry?, users: List<Row>, channels: List<Row>, back: () -> Unit,
     current: () -> Boolean, navigate: (TopPage) -> Unit) {
     if (!app.canAdminister) return

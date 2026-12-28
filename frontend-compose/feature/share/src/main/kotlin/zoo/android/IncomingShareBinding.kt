@@ -1,6 +1,5 @@
 package zoo.android
 
-import android.content.Context
 import androidx.compose.runtime.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -18,8 +17,8 @@ import zoo.mvi.Transition
 
 /** 一覧はセッションが受け取った行だけから作る。新しい一覧の準備中も既存の候補を保つ。 */
 @Composable
-internal fun IncomingShareRoute(
-    session: Session, state: ConnectedScreenState, incoming: IncomingShare, env: Environment,
+fun IncomingShareRoute(
+    session: Session, state: ShareWindow, incoming: IncomingShare, env: Environment,
     channels: List<Row>, users: Map<String, Row>, members: List<Row>, loading: Boolean,
     cached: List<ChannelSection>, list: ShareDestinationListState, pending: PendingShareDestination?,
     consume: () -> Unit, receivedWithoutSession: Boolean, finish: () -> Unit, zap: ZapPresentation,
@@ -89,11 +88,11 @@ internal fun incomingShareStore(
 }
 
 @Composable
-internal fun ShareShortcutBinding(
-    context: Context, session: Session, channelId: String?, channel: Row?, member: Boolean,
+fun ShareShortcutBinding(
+    shortcut: ShareShortcut?, session: Session, channelId: String?, channel: Row?, member: Boolean,
     title: String, encrypted: Boolean, visible: Boolean,
 ) {
-    if (channelId == null || channel == null || !member || android.os.Build.VERSION.SDK_INT < 30) return
+    if (shortcut == null || channelId == null || channel == null || !member || android.os.Build.VERSION.SDK_INT < 30) return
     val read = remember(channelId, channel, title, encrypted) { Any() }
     rememberScreenStore<Any?, Nothing, Any>(session, read.takeIf { visible }, { setOfNotNull(it) }, {
         val rooms = session.repo.channels.connectionRows
@@ -106,7 +105,7 @@ internal fun ShareShortcutBinding(
                 session.groupShortcutTitle(channelId)
             } else title
             currentCoroutineContext().ensureActive()
-            context.recordConversation(ShareAccount(session.config.apiBaseUrl, session.config.userId), room,
+            shortcut.record(ShareAccount(session.config.apiBaseUrl, session.config.userId), room,
                 label, hidden = session.hideConversation(channelId, records))
         }
     }) { _, _ -> }

@@ -42,7 +42,7 @@ class PrepareConversationTest {
         val config = zoo.Config("https://zoo.test", "/api/shapes", "me", false)
         val http = HttpClient(MockEngine { error("表示の準備からは通信しない") })
         val platform = testAndroidPlatform(Robolectric.buildActivity(Activity::class.java).setup().get(), http, config)
-        val table = SyncedTable("messages", config, platform, http, backgroundScope, synchronize = false,
+        val table = ElectricTable("messages", config, platform, http, backgroundScope, synchronize = false,
             onDemand = true, initialRows = rows.toList(), initialCachedPage = PageState(loaded = true))
         return try { table.messageBatch.value } finally { table.close(); http.close() }
     }

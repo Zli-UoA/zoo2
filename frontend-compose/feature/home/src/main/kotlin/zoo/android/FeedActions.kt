@@ -13,7 +13,7 @@ internal enum class FeedPage { Home, Profile, Post, NewPost, Edit, Notifications
 internal data class FeedVisit(
     val window: String, val revision: Int, val page: FeedPage, val id: String,
 ) {
-    fun current(state: ConnectedScreenState): Boolean {
+    fun current(state: FeedWindow): Boolean {
         val navigation = state.navigation
         if (!navigation.visible || navigation.visitId != window || state.feedScreenRevision != revision) return false
         return when (page) {
@@ -40,7 +40,7 @@ internal data class FeedState(
     fun requests() = if (visible && visit.page == FeedPage.Profile && avatar != null)
         setOf(ProfileImage(avatar, online)) else emptySet()
 
-    private fun currentRows(state: ConnectedScreenState) = rows?.takeIf {
+    private fun currentRows(state: FeedWindow) = rows?.takeIf {
         it.source === when (visit.page) {
             FeedPage.Home -> state.home.posts
             FeedPage.Profile -> state.profileTimeline?.posts
@@ -51,7 +51,7 @@ internal data class FeedState(
     }
 
     /** 画面から届く行は操作対象の手掛かりだけに使う。権限と本文は受理済みの行で判定する。 */
-    private fun entry(state: ConnectedScreenState, action: AndroidUiAction.ActOnEntry): AndroidUiAction.ActOnEntry? {
+    private fun entry(state: FeedWindow, action: AndroidUiAction.ActOnEntry): AndroidUiAction.ActOnEntry? {
         val item = currentRows(state)?.find(action.item) ?: return null
         val allowed = when (action.operation) {
             EntryOperation.Edit, EntryOperation.Delete -> item.editable && !item.readOnlyPost
@@ -68,7 +68,7 @@ internal data class FeedState(
         return if (allowed) action.copy(item = item) else null
     }
 
-    private fun canSend(state: ConnectedScreenState, app: Session): Boolean {
+    private fun canSend(state: FeedWindow, app: Session): Boolean {
         if (!online || !app.env.online || state.saving) return false
         return when (visit.page) {
             FeedPage.NewPost -> editor is FeedEditor.Compose && editor.channelId == state.postChannelId &&
@@ -87,7 +87,7 @@ internal data class FeedState(
         }
     }
 
-    private fun resolve(action: AndroidUiAction, state: ConnectedScreenState, app: Session): AndroidUiAction? {
+    private fun resolve(action: AndroidUiAction, state: FeedWindow, app: Session): AndroidUiAction? {
         val page = visit.page
         return when (action) {
             is AndroidUiAction.ActOnEntry -> entry(state, action)
@@ -131,7 +131,7 @@ internal data class FeedState(
         }
     }
 
-    fun act(state: ConnectedScreenState, app: Session, intent: FeedIntent, openZap: () -> Unit) {
+    fun act(state: FeedWindow, app: Session, intent: FeedIntent, openZap: () -> Unit) {
         if (!visible || !visit.current(state) || !app.env.visible) return
         when (intent) {
             is FeedIntent.Ui -> resolve(intent.action, state, app)?.let(intent.perform)
@@ -143,7 +143,7 @@ internal data class FeedState(
                 }
             }
             is FeedIntent.Read -> if (focused && online && notices === intent.source && notices.current(app) &&
-                currentRows(state) != null && state.mediaPreview == null && state.documentPreview == null &&
+                currentRows(state) != null && !state.previewsOpen &&
                 state.inputMenu == null && state.confirmingEntry == null) {
                 app.notificationInbox.viewedIds(intent.ids.filter { it in notices.kinds })
             }
@@ -161,7 +161,7 @@ internal sealed interface FeedIntent {
     data object Zap : FeedIntent
 }
 
-internal class FeedBinding(
+class FeedBinding internal constructor(
     val screen: AndroidScreen?, val homePreview: AndroidScreen.Home?, val bubbleParticipants: List<SelectionItem>,
     private val store: Store<FeedState, FeedIntent>?, val resources: FeedResources? = null,
 ) {

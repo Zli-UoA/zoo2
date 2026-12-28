@@ -15,7 +15,7 @@ import zoo.conversation.ConversationInput
 import zoo.domain.UnreadBoundary
 
 /** 表示する履歴とその初期位置。同じ購読でも、別の訪問の履歴や未読位置は混ぜない。 */
-internal class ConversationWindow(
+class ConversationWindow(
     val thread: String?,
     val restore: ConversationRestore?,
     val history: MessageHistoryWindow?,
@@ -40,7 +40,7 @@ internal class ConversationWindow(
 }
 
 /** ブラウザーや Activity に依存する操作はここでは実行しない。辞書、言語、日付は入力時のものを使う。 */
-internal class ConversationAppearance(
+class ConversationAppearance(
     val base: String,
     val userId: String,
     val locale: String,
@@ -92,7 +92,7 @@ internal class ConversationAppearance(
 }
 
 /** 同時に確定した行・順序・未読・位置。StateFlow は一覧の中身を比較しない。 */
-internal class ConversationSnapshot(
+class ConversationSnapshot(
     val batch: MessageBatch,
     val window: ConversationWindow,
     val appearance: ConversationAppearance,

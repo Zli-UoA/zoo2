@@ -9,7 +9,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import zoo.crypto.QrScanResult
-import zoo.crypto.SasController
+import zoo.crypto.PeerVerification
 import zoo.crypto.SasEntry
 import zoo.crypto.ffi.SasPhase
 import zoo.mvi.StateMachine
@@ -17,7 +17,7 @@ import zoo.mvi.Transition
 
 /** 再認証を表示している間も同じ検証を保つ。非表示の間は新しい要求を開かない。 */
 @Composable
-internal fun rememberVerification(platform: AndroidPlatform, visible: Boolean): SasEntry? {
+fun rememberVerification(platform: ScreenPlatform, visible: Boolean): SasEntry? {
     val controller = platform.e2ee?.sas ?: return null
     var lastShown by remember(controller) { mutableStateOf<SasEntry?>(null) }
     if (!visible) return lastShown
@@ -75,7 +75,7 @@ internal fun verificationStore(
         try {
             if (current()) accepted = perform(intent)
         } catch (cancelled: CancellationException) { throw cancelled }
-        catch (_: Exception) { /* SasController が失敗を発行する。 */ }
+        catch (_: Exception) { /* PeerVerification が失敗を発行する。 */ }
         finally {
             if (intent is VerificationIntent.Read) intent.finish(accepted)
             send(VerificationIntent.Result(intent is VerificationIntent.Read && !accepted))
@@ -86,7 +86,7 @@ internal fun verificationStore(
 }
 
 @Composable
-internal fun rememberVerificationStore(entry: SasEntry, controller: SasController?, owner: CoroutineScope) =
+internal fun rememberVerificationStore(entry: SasEntry, controller: PeerVerification?, owner: CoroutineScope) =
     key(controller, entry.view.transactionId, entry.view.phase) {
         val txn = entry.view.transactionId
         val phase = entry.view.phase

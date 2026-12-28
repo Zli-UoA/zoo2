@@ -14,7 +14,7 @@ internal class SearchCatalog(
     val locale: String,
     val label: (String) -> String,
 ) {
-    fun current(repo: Repository) = channels === repo.channels.rows.value && members === repo.members.rows.value &&
+    fun current(repo: SessionRepository) = channels === repo.channels.rows.value && members === repo.members.rows.value &&
         people === repo.users.displayRows.value && denied === repo.channelsWithoutAccess.value
 
     val users by lazy { people.associateBy { it.text("id") } }
@@ -105,7 +105,7 @@ internal class SearchInput(
     private val pending: Map<String, Set<String>>,
     private val now: String,
 ) : ListProjection<SearchRows> {
-    fun matches(controls: SearchControls, repo: Repository): Boolean =
+    fun matches(controls: SearchControls, repo: SessionRepository): Boolean =
         selection == controls.selection() && catalog.current(repo) &&
             (!controls.matchesQuery() || items === controls.search.items)
 

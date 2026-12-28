@@ -22,7 +22,7 @@ class WindowNavigationTest {
         val http = HttpClient(MockEngine { awaitCancellation() })
         val config = zoo.Config("https://zoo.test", "/api/shapes", "me", false)
         val platform = testAndroidPlatform(activity, http, config)
-        val binding = PushBinding.Identity(config.apiBaseUrl, config.userId, "login")
+        val binding = PushIdentity(config.apiBaseUrl, config.userId, "login")
         val sessions = SharedSession<Session>(backgroundScope, { binding }, Session::close)
         val main = sessions.acquire {
             Session(Repository(config, platform, http, backgroundScope, synchronize = false), backgroundScope, platform.env)

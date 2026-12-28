@@ -30,7 +30,7 @@ private fun cachedHomeMedia(entry: TimelineItem): List<TimelineMedia> = buildLis
     }
 }
 
-internal class HomeStartup(
+class HomeStartup(
     val onVisiblePosts: (List<TimelineItem>) -> Unit,
     val onCachedMediaDrawn: (() -> Unit)?,
 )
@@ -63,8 +63,8 @@ private sealed interface HomeIntent {
 
 /** 復元した先頭の画像が描かれるまで通信でホームを置き換えない。購読は画面単位で解除する。 */
 @Composable
-internal fun rememberHomeStartup(
-    state: ConnectedScreenState, session: Session, platform: AndroidPlatform, savedHome: SavedHome?,
+fun rememberHomeStartup(
+    state: FeedWindow, session: Session, platform: ScreenPlatform, savedHome: SavedHome?,
     restoredHomeImages: DecodedImageCache?, homeOpen: Boolean, uncovered: Boolean,
     visible: Boolean, online: Boolean, previewService: String,
 ): HomeStartup {
@@ -134,7 +134,7 @@ internal fun rememberHomeStartup(
 }
 
 private suspend fun restoreHomeMedia(
-    firstCachedRows: List<TimelineItem>, session: Session, platform: AndroidPlatform, images: DecodedImageCache,
+    firstCachedRows: List<TimelineItem>, session: Session, platform: ScreenPlatform, images: DecodedImageCache,
 ) {
     coroutineScope {
         val previewImages = firstCachedRows.mapNotNull(TimelineItem::link).distinct().map { url ->

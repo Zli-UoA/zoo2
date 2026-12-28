@@ -14,8 +14,8 @@ import zoo.*
 // 同じメモリキャッシュへの読み書きを直列化する。鍵と平文を画面の保存状態に含めない。
 private val attachmentDecryption = Dispatchers.IO.limitedParallelism(1)
 
-internal fun openEncryptedFile(
-    app: Session, platform: AndroidPlatform, state: ConnectedScreenState, decryptedAttachments: DecryptedAttachmentCache,
+fun openEncryptedFile(
+    app: Session, platform: ScreenPlatform, state: MediaWindow, decryptedAttachments: DecryptedAttachmentCache,
     raw: String, preview: Boolean,
 ) {
     with(state) {

@@ -13,7 +13,7 @@ private fun Row.stringList(field: String) = array(field).map { (it as JsonPrimit
 private fun Row.zapApp() = ZapApp(text("id"), text("name"), text("description"), text("version"),
     flag("consented"), stringList("scopes"), stringList("origins"))
 
-internal class AndroidZapSource(private val api: ZooApi, private val context: Context) : ZapSource {
+internal class AndroidZapSource(private val api: RequestApi, private val context: Context) : ZapSource {
     override suspend fun catalog(cursor: String?, previous: ZapCatalogPage?): ZapCatalogPage {
         val suffix = cursor?.let { "?after=${it.encodeURLPathPart()}" }.orEmpty()
         val response = api.request("/api/zap$suffix") as Row
@@ -45,14 +45,8 @@ internal class AndroidZapSource(private val api: ZooApi, private val context: Co
     }
 }
 
-internal fun zapDestination(
-    channel: Row, joined: Boolean, user: String, admin: Boolean, encrypted: Boolean,
-): Boolean = !channel.isDmChannel() && channel.channelPolicy(user, admin, encrypted).run {
-    allowsForwarding && canPost(joined)
-}
-
 @Composable
-internal fun ZapRoute(
+fun ZapRoute(
     session: Session, env: Environment, zap: ZapPresentation, usersById: Map<String, Row>,
     channels: List<Row>, memberships: List<Row>,
 ) {

@@ -66,8 +66,8 @@ internal fun verificationPeers(
 }
 
 internal class AndroidEncryptionOperations(
-    private val session: Session, private val platform: AndroidPlatform,
-    private val manager: E2eeDeviceManager, private val ready: CryptoStore?,
+    private val session: Session, private val platform: ScreenPlatform,
+    private val manager: DeviceEncryption, private val ready: ActiveKeyStore?,
     private val screen: ActivityActions?,
 ) : EncryptionOperations {
     private val keys = EncryptionKeys<SetupSession>()
@@ -206,17 +206,17 @@ internal fun rememberEncryptionPeers(session: Session, active: Boolean): List<Pa
 }
 
 private class EncryptionApproval(
-    val target: ConnectedScreenState.DmConfirmation, val visit: String, val valid: Boolean,
+    val target: DmConfirmation, val visit: String, val valid: Boolean,
 )
 private enum class ApprovalAction { Approve, Dismiss }
 
-private fun ConnectedScreenState.stillEligible(session: Session, target: ConnectedScreenState.DmConfirmation): Boolean {
+private fun EncryptionWindow.stillEligible(session: Session, target: DmConfirmation): Boolean {
     val repo = session.repo
     val users = repo.users.displayRows.value.associateBy { it.text("id") }
     return when (target) {
-        is ConnectedScreenState.DmConfirmation.Create ->
+        is DmConfirmation.Create ->
             target.targets == dmTargets && dmEncryptionOption(users) == true
-        is ConnectedScreenState.DmConfirmation.Existing -> {
+        is DmConfirmation.Existing -> {
             if (target.id != navigation.channelId || target.id in repo.channelsWithoutAccess.value) return false
             val channel = repo.channels.rows.value.find { it.text("id") == target.id } ?: return false
             val members = repo.members.rows.value.filter { it.text("channel_id") == target.id }
@@ -227,17 +227,17 @@ private fun ConnectedScreenState.stillEligible(session: Session, target: Connect
 }
 
 @Composable
-internal fun EncryptionConfirmation(
-    session: Session, state: ConnectedScreenState, env: Environment, channelId: String?, channel: Row?,
+fun EncryptionConfirmation(
+    session: Session, state: EncryptionWindow, env: Environment, channelId: String?, channel: Row?,
     member: Boolean, channelMembers: List<Row>, usersById: Map<String, Row>,
-    onConfirm: (ConnectedScreenState.DmConfirmation) -> Unit,
+    onConfirm: (DmConfirmation) -> Unit,
 ) {
     val target = state.confirmingEncryptDm ?: return
     val visit = state.navigation.visitId
     val valid = when (target) {
-        is ConnectedScreenState.DmConfirmation.Create ->
+        is DmConfirmation.Create ->
             state.dmTargets == target.targets && state.dmEncryptionOption(usersById) == true
-        is ConnectedScreenState.DmConfirmation.Existing ->
+        is DmConfirmation.Existing ->
             target.id == channelId && member && channel != null && state.canEncryptDm(channel, channelMembers, usersById)
     }
     val frame = EncryptionApproval(target, visit, valid)

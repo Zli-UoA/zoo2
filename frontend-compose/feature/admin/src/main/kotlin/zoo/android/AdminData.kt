@@ -76,9 +76,9 @@ internal interface AdminAccess {
 }
 
 internal class AdminData(
-    private val app: Session, private val platform: AndroidPlatform, private val registry: ThemeTopicRegistry,
+    private val app: Session, private val platform: ScreenPlatform, private val registry: ThemeTopicRegistry,
 ) : AdminAccess {
-    private var entry: AccountReadStore.Entry<AdminRead, AdminDisplay>? = null
+    private var entry: DisplayEntry<AdminDisplay>? = null
     private var generation = 0L
     private fun checkRole() = check(app.canAdminister && app.scope.isActive)
 

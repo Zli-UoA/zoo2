@@ -1,7 +1,6 @@
 package zoo.android
 
 import android.app.Activity
-import android.content.Intent
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.runtime.snapshots.SnapshotStateObserver
 import androidx.compose.ui.text.TextRange
@@ -23,6 +22,8 @@ import zoo.android.ui.*
 @Config(sdk = [35])
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class RestoredSendReconnectTest {
+    private val AndroidPlatform.writer get() = inputWriter as TestInputWriter
+
     /**
      * 再接続のあと、参加情報が今の接続で追いつく前に照合の応答（`unavailable`）が届いても、未配信と決めない。
      * 切断中に非公開チャンネルから外され、あとで参加し直したときに元の ID で確かめ直し、二重投稿させない。
@@ -44,7 +45,7 @@ class RestoredSendReconnectTest {
         val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
         val config = zoo.Config("https://zoo.test", "/api/shapes", "me", false)
         val platform = testAndroidPlatform(activity, http, config)
-        platform.inputWriteContext = kotlin.coroutines.EmptyCoroutineContext
+        platform.writer.context = kotlin.coroutines.EmptyCoroutineContext
         val transport = memoryHistory(platform) { emptyMap() }
         val session = Session(Repository(config, transport, http, backgroundScope, synchronize = false), backgroundScope, platform.env)
         val phone = AndroidPhoneHost(activity, session, http) {}
@@ -267,32 +268,6 @@ class RestoredSendReconnectTest {
         }
     }
 
-    @Test fun newShareActivityCanSaveOfflineOnlyForTheLoginThatReceivedTheShare() = runTest {
-        val account = ShareAccount("https://zoo.test", "me")
-        val store = PushBinding(org.robolectric.RuntimeEnvironment.getApplication())
-        val send = Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_TEXT, "オフライン")
-        val signedOut = Robolectric.buildActivity(MainActivity::class.java, Intent(send)).create()
-        val beforeLogin = assertNotNull(signedOut.get().shared)
-        signedOut.destroy()
-        store.bind(account.server, account.userId)
-        val window = Robolectric.buildActivity(MainActivity::class.java, Intent(send)).create()
-        try {
-            val share = assertNotNull(window.get().shared)
-            withState(recordingEngine(mutableListOf())) { platform, state ->
-                suspend fun select(incoming: IncomingShare) = state.receiveShare(incoming, "room",
-                    receivedWithoutSession = !incoming.sameLogin(window.get(), account))
-                assertNotNull(select(beforeLogin))
-                assertEquals("", platform.readDraft("room"))
-                assertNull(select(share))
-                assertEquals("オフライン", platform.readDraft("room"))
-                store.forgetAll()
-                store.bind(account.server, account.userId)
-                assertNotNull(select(share))
-                assertEquals("オフライン", platform.readDraft("room"))
-            }
-        } finally { window.destroy() }
-    }
-
     @Test fun botDmHasNoEncryptionControlInCreationOrConversationSettings() = runTest {
         withState(recordingEngine(mutableListOf())) { _, state ->
             state.dispatch(AndroidUiAction.CreateDm, conversation, room, emptyList(), null, null) {}
@@ -430,7 +405,7 @@ class RestoredSendReconnectTest {
             // SharedPreferences は端末への書き込みに失敗しても、メモリ上の値は書き換える。送信の開始（下書き → 送信待ち）は書け、
             // コマンドの印だけ書けない。
             var flushes = 0
-            platform.flushInputHook = { ++flushes == 1 }
+            platform.writer.flush = { ++flushes == 1 }
             send(state, "/unsaved run")
             runCurrent()
             assertRestorable("/unsaved run")
@@ -852,10 +827,10 @@ class RestoredSendReconnectTest {
         withState(engine, joinedNow = { setOf("room") }, confirmed = null,
             startupDrafts = mapOf("room:thread" to InputState("スレッドの本文"))) { platform, state ->
             recover(platform, state)
-            val edits = platform.inputEdits
+            val edits = platform.writer.edits
             state.confirmDraftChannels(listOf(obj("id" to "room")))
             // 下書き・元の ID・送信待ちの削除は 1 回の編集（途中の状態が端末に残らない）。
-            assertEquals(edits + 1, platform.inputEdits)
+            assertEquals(edits + 1, platform.writer.edits)
             assertEquals("スレッドの本文", platform.readDraft("room:thread"))
             assertTrue(platform.readPendingSends().isEmpty())
             assertEquals("前回の本文", platform.readDraft("room"))
@@ -911,17 +886,17 @@ class RestoredSendReconnectTest {
             startupRecovered = mapOf("room" to null), confirmed = null, syncedChannels = notSynced) { platform, state ->
             platform.saveRecovered("戻す本文", "original")
             // 画面が同期した一覧で確認する（起動中の送信を送るより前）。
-            val edits = platform.inputEdits
+            val edits = platform.writer.edits
             state.confirmDraftChannels(listOf(room))
-            assertEquals(edits + 1, platform.inputEdits)
+            assertEquals(edits + 1, platform.writer.edits)
             assertEquals("", platform.readDraft("room"))
             assertNull(platform.readRecoveredSend("room"))
             assertEquals("戻す本文", platform.readPendingSends().getValue("original").text("text"))
 
             // 送る前に時間切れになった。送信待ちは、下書きと元の ID へ 1 回の書き込みで移す。
-            val beforeTimeout = platform.inputEdits
+            val beforeTimeout = platform.writer.edits
             state.replaySend(send)
-            assertEquals(beforeTimeout + 1, platform.inputEdits)
+            assertEquals(beforeTimeout + 1, platform.writer.edits)
             assertEquals("戻す本文", platform.readDraft("room"))
             assertEquals("original", platform.readRecoveredSend("room")?.text("id"))
             assertTrue(platform.readPendingSends().isEmpty())
@@ -951,9 +926,9 @@ class RestoredSendReconnectTest {
             // 要求がサーバーに届き、応答を待っている間に、平文と確認した。
             awaitUntil { arrived.isCompleted }
             assertTrue(arrived.isCompleted)
-            val edits = platform.inputEdits
+            val edits = platform.writer.edits
             state.confirmDraftChannels(listOf(obj("id" to "room")))
-            assertEquals(edits + 1, platform.inputEdits)
+            assertEquals(edits + 1, platform.writer.edits)
             assertEquals("", platform.readDraft("room"))
             assertNull(platform.readRecoveredSend("room"))
             assertEquals("戻す本文", platform.readPendingSends().getValue("original").text("text"))
@@ -1036,7 +1011,7 @@ class RestoredSendReconnectTest {
             platform.writeDraft("room", "/deploy production")
             // 送信 ID の記録は書け、下書きの削除だけ書けない。
             var flushes = 0
-            platform.flushInputHook = { ++flushes == 1 }
+            platform.writer.flush = { ++flushes == 1 }
             state.dispatch(AndroidUiAction.UseInputTool(InputTool.Send), conversation, room, emptyList(), null, null) {}
             repeat(100) {
                 runCurrent()
@@ -1093,7 +1068,7 @@ class RestoredSendReconnectTest {
             hold(platform, state)
             // 送信待ちの削除が書けない（確認前で、ほかに端末に書いた記録が無いので、確かめるのはこの削除だけ）。
             var flushes = 0
-            platform.flushInputHook = { flushes++; false }
+            platform.writer.flush = { flushes++; false }
             state.dispatch(AndroidUiAction.UseInputTool(InputTool.Send), conversation, room, emptyList(), null, null) {}
             repeat(100) {
                 runCurrent()
@@ -1108,7 +1083,7 @@ class RestoredSendReconnectTest {
         withState(engine, joinedNow = { setOf("room") }, confirmed = null) { platform, state ->
             saved = { platform.readDraft("room") to platform.readPendingSends().keys }
             hold(platform, state)
-            val edits = platform.inputEdits
+            val edits = platform.writer.edits
             state.dispatch(AndroidUiAction.UseInputTool(InputTool.Send), conversation, room, emptyList(), null, null) {}
             repeat(100) {
                 runCurrent()
@@ -1119,7 +1094,7 @@ class RestoredSendReconnectTest {
             assertEquals(listOf("/api/apps/commands/deploy"), commands)
             assertEquals("" to emptySet(), atRequest)
             assertFalse(command.isCompleted)
-            assertEquals(edits + 1, platform.inputEdits)
+            assertEquals(edits + 1, platform.writer.edits)
             assertTrue(platform.readPendingSends().isEmpty())
             assertEquals("", platform.readDraft("room"))
         }
@@ -1463,7 +1438,7 @@ class RestoredSendReconnectTest {
         val engine = heldEngine(sent, mutableListOf(), messages = { events += "request"; HttpStatusCode.OK })
         withState(engine, joinedNow = { setOf("room") }, confirmed = null) { platform, state ->
             platform.writeDraft("room", "保存した下書き")
-            platform.flushInputHook = { events += "flush"; true }
+            platform.writer.flush = { events += "flush"; true }
             state.sendInput()
             // 送信を押した時点で入力欄は空になり、端末への書き込みの確認は、送信の処理（UI のスレッドの外）で待つ。
             assertEquals("", state.draftText("room"))
@@ -1474,7 +1449,7 @@ class RestoredSendReconnectTest {
         // 書けなかった。要求を始めず、本文を戻せる（端末の下書きも残る）。
         withState(engine, joinedNow = { setOf("room") }, confirmed = null) { platform, state ->
             platform.writeDraft("room", "保存した下書き")
-            platform.flushInputHook = { false }
+            platform.writer.flush = { false }
             state.sendInput()
             awaitUntil { state.lastDelivery() == EntryDelivery.Failed }
             assertEquals(1, sent.size)
@@ -1483,7 +1458,7 @@ class RestoredSendReconnectTest {
         }
         // 確認済みのチャンネル: 下書きから送信待ちへ移せなければ、要求を始めない。
         withState(engine) { platform, state ->
-            platform.flushInputHook = { false }
+            platform.writer.flush = { false }
             send(state, "確認済みの本文")
             awaitUntil { state.lastDelivery() == EntryDelivery.Failed }
             assertEquals(1, sent.size)
@@ -1504,7 +1479,7 @@ class RestoredSendReconnectTest {
             confirmed = null, syncedChannels = synced) { platform, state ->
             platform.writeDraft("room", "起動中の本文")
             var flushes = 0
-            platform.flushInputHook = { flushes++; false }
+            platform.writer.flush = { flushes++; false }
             state.replaySend(send)
             runCurrent()
             // 送る前の確認と、確認の書き込みのあとの確認の 2 回。
@@ -1530,7 +1505,7 @@ class RestoredSendReconnectTest {
             awaitUntil { state.lastDelivery() == EntryDelivery.Failed }
             var flushes = 0
             var durable = false
-            platform.flushInputHook = { flushes++; durable }
+            platform.writer.flush = { flushes++; durable }
             state.confirmDraftChannels(listOf(room))
             runCurrent()
             assertEquals(1, flushes)
@@ -1557,7 +1532,7 @@ class RestoredSendReconnectTest {
         withState(heldEngine(mutableListOf(), commands), joinedNow = { setOf("room") }, confirmed = null) { platform, state ->
             platform.writeDraft("room", "/deploy production")
             var flushes = 0
-            platform.flushInputHook = {
+            platform.writer.flush = {
                 // 2 回目は下書きの削除。待つ間に DM と分かった。
                 if (++flushes == 2) {
                     state.confirmDraftChannels(listOf(obj("id" to "room", "is_dm" to true)))
@@ -1586,7 +1561,7 @@ class RestoredSendReconnectTest {
             platform.writeDraft("room", "/deploy production")
             var flushes = 0
             var durable = false
-            platform.flushInputHook = {
+            platform.writer.flush = {
                 // 1 回目は送信 ID の記録（書ける）、2 回目は下書きの削除（待つ間に DM と分かり、書けない）。
                 when (++flushes) {
                     1 -> true
@@ -1627,7 +1602,7 @@ class RestoredSendReconnectTest {
         withState(heldEngine(mutableListOf(), mutableListOf())) { platform, state ->
             runCurrent()
             var flushes = 0
-            platform.flushInputHook = { flushes++; true }
+            platform.writer.flush = { flushes++; true }
             assertEquals("", platform.readDraft("room"))
             state.purgeEncryptedDrafts(listOf(dm), listOf(dm))
             runCurrent()
@@ -1650,7 +1625,7 @@ class RestoredSendReconnectTest {
             platform.writeDraft("room", "平文の下書き")
             var flushes = 0
             var durable = false
-            platform.flushInputHook = { flushes++; durable }
+            platform.writer.flush = { flushes++; durable }
             state.purgeEncryptedDrafts(listOf(dm), listOf(dm))
             runCurrent()
             assertEquals(1, flushes)
@@ -1682,7 +1657,7 @@ class RestoredSendReconnectTest {
             platform.writeDraft("room", "平文の下書き")
             var flushes = 0
             var durable = false
-            platform.flushInputHook = { flushes++; durable }
+            platform.writer.flush = { flushes++; durable }
             state.purgeEncryptedDrafts(listOf(dm), listOf(dm))
             runCurrent()
             assertEquals(1, flushes)
@@ -1711,7 +1686,7 @@ class RestoredSendReconnectTest {
             // DM と分かったときの確認（消去の書き込み）を済ませておく。
             runCurrent()
             var flushes = 0
-            platform.flushInputHook = { flushes++; false }
+            platform.writer.flush = { flushes++; false }
             send(state, "DM の本文")
             awaitUntil { sent.isNotEmpty() }
             assertEquals(1, sent.size)
@@ -1722,7 +1697,7 @@ class RestoredSendReconnectTest {
         withState(engine, joinedNow = { setOf("room") }, startupSends = listOf(send), startupDrafts = mapOf("room" to InputState()),
             confirmed = null, syncedChannels = synced) { platform, state ->
             var flushes = 0
-            platform.flushInputHook = { flushes++; false }
+            platform.writer.flush = { flushes++; false }
             state.replaySend(send)
             awaitUntil { sent.size == 2 }
             assertEquals("startup", sent[1])
@@ -1740,7 +1715,7 @@ class RestoredSendReconnectTest {
             platform.writeDraft("room", "/deploy production")
             // 送信の開始と下書きの削除は書け、書き戻しだけ書けない。
             var flushes = 0
-            platform.flushInputHook = { ++flushes <= 2 }
+            platform.writer.flush = { ++flushes <= 2 }
             state.sendInput()
             awaitUntil { state.lastDelivery() == EntryDelivery.Failed }
             assertEquals(1, commands.size)
@@ -1834,7 +1809,7 @@ class RestoredSendReconnectTest {
             runCurrent()
             assertEquals(1, sent.size)
             var flushes = 0
-            platform.flushInputHook = { flushes++; false }
+            platform.writer.flush = { flushes++; false }
             state.confirmDraftChannels(listOf(obj("id" to "room", "is_dm" to true)))
             gate.complete(HttpStatusCode.OK)
             awaitUntil { sent.size == 2 && state.lastDelivery() != EntryDelivery.Sending }
@@ -1852,7 +1827,7 @@ class RestoredSendReconnectTest {
         withState(heldEngine(mutableListOf(), commands), joinedNow = { setOf("room") }, confirmed = null) { platform, state ->
             platform.writeDraft("room", "/deploy production")
             var flushes = 0
-            platform.flushInputHook = {
+            platform.writer.flush = {
                 // 2 回目は下書きの削除。待つ間に新しい下書きを入力し、平文と確認した。
                 if (++flushes == 2) {
                     state.type("新しい下書き")
@@ -1877,7 +1852,7 @@ class RestoredSendReconnectTest {
             holdP1(platform, state, "/deploy production")
             state.type("/deploy production ")
             var flushes = 0
-            platform.flushInputHook = {
+            platform.writer.flush = {
                 // 1 回目は復元元の送信待ちの削除。待つ間に平文と確認した。
                 if (++flushes == 1) {
                     state.confirmDraftChannels(listOf(obj("id" to "room")))
@@ -1899,7 +1874,7 @@ class RestoredSendReconnectTest {
         withState(heldEngine(mutableListOf(), commands), joinedNow = { setOf("room") }, confirmed = null) { platform, state ->
             platform.writeDraft("room", "/deploy production")
             var flushes = 0
-            platform.flushInputHook = {
+            platform.writer.flush = {
                 // 2 回目は下書きの削除（書けた）。待つ間に暗号化と分かった。
                 if (++flushes == 2) state.confirmDraftChannels(listOf(obj("id" to "room", "encrypted" to true)))
                 true
@@ -1920,7 +1895,7 @@ class RestoredSendReconnectTest {
         withState(engine, joinedNow = { setOf("room") }, confirmed = null) { platform, state ->
             platform.writeDraft("room", "/deploy production")
             var flushes = 0
-            platform.flushInputHook = {
+            platform.writer.flush = {
                 // 3 回目は書き戻し（書けた）。待つ間に暗号化と分かった。
                 if (++flushes == 3) state.confirmDraftChannels(listOf(obj("id" to "room", "encrypted" to true)))
                 true
@@ -2179,7 +2154,7 @@ class RestoredSendReconnectTest {
         val config = zoo.Config("https://zoo.test", "/api/shapes", "me", false)
         val platform = testAndroidPlatform(activity, http, config)
         // 端末への書き込みの確認は、呼び出し元で続けて実行する（実時間の IO を待たずに、runCurrent の中で送信まで進む）。
-        platform.inputWriteContext = kotlin.coroutines.EmptyCoroutineContext
+        platform.writer.context = kotlin.coroutines.EmptyCoroutineContext
         val transport = memoryHistory(platform, headers)
         val session = Session(Repository(config, transport, http, scope, synchronize = false), scope, platform.env)
         val phone = AndroidPhoneHost(activity, session, http) {}

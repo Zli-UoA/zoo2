@@ -45,9 +45,9 @@ internal class AdminPanel(
 }
 
 @Composable
-internal fun ConnectedAdminRoute(
-    page: AdminPage, app: Session, visible: Boolean, platform: AndroidPlatform, registry: ThemeTopicRegistry,
-    topics: TopicRegistry?, users: List<Row>, channels: List<Row>, state: ConnectedScreenState, back: () -> Unit,
+fun ConnectedAdminRoute(
+    page: AdminPage, app: Session, visible: Boolean, platform: ScreenPlatform, registry: ThemeTopicRegistry,
+    topics: TopicRegistry?, users: List<Row>, channels: List<Row>, state: SettingsWindow, back: () -> Unit,
 ) {
     val visit = SettingsVisit(state)
     key(visit) {
@@ -58,7 +58,7 @@ internal fun ConnectedAdminRoute(
 
 @Composable
 internal fun rememberAdminPanel(
-    model: AdminSettings, app: Session, visible: Boolean, platform: AndroidPlatform, users: List<Row>, channels: List<Row>,
+    model: AdminSettings, app: Session, visible: Boolean, platform: ScreenPlatform, users: List<Row>, channels: List<Row>,
     topics: TopicRegistry?, topicsFailed: Boolean,
 ): AdminPanel {
     val view by model.state.collectAsState()
@@ -130,7 +130,7 @@ private sealed interface RoleRead {
 }
 
 @Composable
-internal fun ObserveAdminRole(app: Session, state: ConnectedScreenState, route: String, env: Environment) {
+fun ObserveAdminRole(app: Session, state: SettingsWindow, route: String, env: Environment) {
     val denied = state.overlay?.startsWith("admin") == true && (!app.canAdminister || route != "/settings")
     val role = RoleCheck(route == "/settings" && env.online && env.visible, if (denied) SettingsVisit(state) else null)
     rememberScreenStore<RoleCheck, Nothing, RoleRead>(state, role, RoleCheck::requests, { request ->

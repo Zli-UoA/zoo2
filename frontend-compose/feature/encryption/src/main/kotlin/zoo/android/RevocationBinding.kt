@@ -14,8 +14,8 @@ import zoo.crypto.ffi.RevocationSummary
 /** 保留中の失効の初期読み出しは暗号化設定と共有する。ここでは summary を購読する。 */
 private class DeviceRevocation(
     private val session: Session,
-    private val platform: AndroidPlatform,
-    private val revocation: E2eeRevocation,
+    private val platform: ScreenPlatform,
+    private val revocation: DeviceRevocations,
     private val deviceId: String?,
     private val activity: ActivityActions?,
     private val onFinished: () -> Unit,
@@ -109,7 +109,7 @@ private class DeviceRevocation(
 
 @Composable
 internal fun rememberRevocationStore(
-    session: Session, platform: AndroidPlatform, revocation: E2eeRevocation, currentDeviceId: String?,
+    session: Session, platform: ScreenPlatform, revocation: DeviceRevocations, currentDeviceId: String?,
     enabled: Boolean, unlocked: Boolean, onFinished: () -> Unit,
 ): RevocationStore {
     val owner = rememberCoroutineScope()

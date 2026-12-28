@@ -9,7 +9,7 @@ import zoo.android.ui.*
 import zoo.searchQueryProblem
 
 /** 入力はこの窓だけで保持する。検索結果や経路の反映で、入力中の文字を巻き戻さない。 */
-internal class SearchControls(val search: GlobalSearchController) {
+class SearchControls(val search: GlobalSearchController) {
     var text by mutableStateOf(search.query)
         private set
     var directory by mutableStateOf<SearchDirectory?>(null)

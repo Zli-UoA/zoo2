@@ -51,30 +51,3 @@ sealed interface WindowRead {
     data class Notifications(val online: Boolean) : WindowRead
     data class Search(val term: String) : WindowRead
 }
-
-data class Feed(
-    val visit: Int,
-    val id: String,
-    val profile: Boolean,
-    val visible: Boolean,
-    val online: Boolean,
-    val restored: Boolean,
-    val contentRevision: Int,
-    val retryContent: Int,
-    val retryAccount: Int = 0,
-) {
-    fun subscriptions(): Set<FeedRead> = buildSet {
-        add(FeedRead.Restore(visit))
-        if (!restored || !online || !visible) return@buildSet
-        if (profile) add(FeedRead.Account(visit, id, retryAccount))
-        add(FeedRead.Timeline(visit, id, profile, contentRevision, retryContent))
-    }
-}
-
-sealed interface FeedRead {
-    data class Restore(val visit: Int) : FeedRead
-    data class Account(val visit: Int, val id: String, val retry: Int) : FeedRead
-    data class Timeline(
-        val visit: Int, val id: String, val profile: Boolean, val revision: Int, val retry: Int,
-    ) : FeedRead
-}

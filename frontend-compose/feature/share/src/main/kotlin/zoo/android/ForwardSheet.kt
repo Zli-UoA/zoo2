@@ -6,17 +6,6 @@ import kotlinx.coroutines.CancellationException
 import zoo.*
 import zoo.android.ui.*
 
-internal fun forwardChannelAvailable(channel: Row, knownEncrypted: Boolean): Boolean =
-    channel.channelPolicy(knownEncrypted = knownEncrypted).allowsForwarding
-
-internal fun forwardDestination(channel: Row, encrypted: Set<String>, userId: String, isAdmin: Boolean): Boolean =
-    channel.channelPolicy(userId, isAdmin, channel.text("id") in encrypted).run {
-        allowsForwarding && !archived && allowsPosting
-    }
-
-internal fun Session.forwardDestination(channel: Row, encrypted: Set<String>) =
-    forwardDestination(channel, encrypted, config.userId, canAdminister)
-
 private fun Session.forwardEncryptedIds(channels: List<Row>): Set<String> =
     encryptedChannelIds(channels) + channels.mapNotNull { row -> row.text("id").takeIf(repo::hasLoadedCiphertext) }
 
@@ -52,8 +41,8 @@ private suspend fun Session.sendForward(id: String, from: String, to: String, co
 }
 
 @Composable
-internal fun ForwardRoute(
-    session: Session, state: ConnectedScreenState, env: Environment, channel: Row?, channels: List<Row>,
+fun ForwardRoute(
+    session: Session, state: ShareWindow, env: Environment, channel: Row?, channels: List<Row>,
     lists: ChannelLinkLists, members: List<Row>, rows: Map<String, Row>, canForward: (String) -> Boolean,
 ) {
     val id = state.forwardingId ?: return

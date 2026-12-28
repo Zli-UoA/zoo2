@@ -11,7 +11,7 @@ import zoo.*
 import zoo.android.ui.*
 
 /** 最初の中断までに入力と宛先を確定し、二重送信を防ぐ。送信の完了はセッションが待つ。 */
-internal fun Session.acceptFeedSend(send: suspend () -> Unit) {
+fun Session.acceptFeedSend(send: suspend () -> Unit) {
     scope.launch(start = CoroutineStart.UNDISPATCHED) {
         try { send() }
         catch (cancelled: CancellationException) { throw cancelled }
@@ -19,10 +19,10 @@ internal fun Session.acceptFeedSend(send: suspend () -> Unit) {
     }
 }
 
-internal class RecentPostPhotos(val rows: List<RecentPhoto>, val bytes: Map<String, ByteArray>)
+class RecentPostPhotos(val rows: List<RecentPhoto>, val bytes: Map<String, ByteArray>)
 
 /** 権限要求は表示中の Activity だけで行い、サムネイルと JSON は Main の外で展開する。 */
-internal suspend fun recentPostPhotos(platform: Platform, current: () -> Boolean): RecentPostPhotos? {
+suspend fun recentPostPhotos(platform: Platform, current: () -> Boolean): RecentPostPhotos? {
     suspend fun read(action: String): Row {
         val raw = platform.invoke(action, "")
         return withContext(feedDispatcher) { json.parseToJsonElement(raw).jsonObject }
@@ -46,7 +46,7 @@ internal suspend fun recentPostPhotos(platform: Platform, current: () -> Boolean
 }
 
 /** 同じ本文を再入力した場合も、送信した版の下書きだけを消す。 */
-internal class ReplyDraft {
+class ReplyDraft {
     private var nextRevision = 0L
     var revision = 0L
         private set
@@ -81,7 +81,7 @@ internal sealed interface FeedEditor {
 
 @Composable
 internal fun feedEditor(
-    visit: FeedVisit, app: Session, state: ConnectedScreenState, online: Boolean, parent: TopPage,
+    visit: FeedVisit, app: Session, state: FeedWindow, online: Boolean, parent: TopPage,
     channels: PostChannels?, mentions: MentionCandidates?,
 ): FeedEditor? = when (visit.page) {
     FeedPage.NewPost -> {

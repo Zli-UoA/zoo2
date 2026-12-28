@@ -94,7 +94,7 @@ internal class DirectoryInput(
         return DirectoryRows(results, id, encryption, valid)
     }
 
-    fun current(host: ListHost): Boolean {
+    fun current(host: ChannelListHost): Boolean {
         val repo = host.repo
         if (host.state.query != query || host.state.overlay != kind.route) return false
         return when (kind) {
@@ -113,7 +113,7 @@ internal class DirectoryInput(
 
 @Composable
 private fun directoryInput(
-    host: ListHost, kind: DirectoryKind, channel: Row?, participants: List<SelectionItem>, denied: Set<String>,
+    host: ChannelListHost, kind: DirectoryKind, channel: Row?, participants: List<SelectionItem>, denied: Set<String>,
 ): DirectoryInput {
     val state = host.state
     val repo = host.repo
@@ -145,11 +145,12 @@ private fun directoryInput(
 
 private val EmptyThread = obj()
 
-private fun ListHost.directoryAction(
+private fun ChannelListHost.directoryAction(
     page: ListPageState<DirectoryRows>, intent: ListIntent,
 ) {
-    if (intent is ListIntent.Action && intent.value is AndroidUiAction.Search) {
-        state.query = intent.value.query
+    val search = (intent as? ListIntent.Action)?.value as? AndroidUiAction.Search
+    if (search != null) {
+        state.query = search.query
         return
     }
     val prepared = page.prepared ?: return
@@ -188,7 +189,7 @@ private fun ListHost.directoryAction(
             is ListConfirmation.Remove -> if (input.kind == DirectoryKind.Members && state.memberToRemove?.id == command.id &&
                 canChangeMember(channel, command.id, removing = true)) state.removeMember(checkNotNull(channel), command.id)
             is ListConfirmation.Encrypt -> {
-                val choice = command.value as? ConnectedScreenState.DmConfirmation.Create ?: return
+                val choice = command.value as? DmConfirmation.Create ?: return
                 if (input.kind == DirectoryKind.Dm && rows.validTargets && state.confirmingEncryptDm == choice &&
                     choice.targets == state.dmTargets && state.encryptedDm && platform.env.online) state.confirmEncryptDm()
             }
@@ -197,15 +198,15 @@ private fun ListHost.directoryAction(
     }
 }
 
-private fun ListHost.canChangeMember(channel: Row?, id: String, removing: Boolean): Boolean {
+private fun ChannelListHost.canChangeMember(channel: Row?, id: String, removing: Boolean): Boolean {
     if (channel == null || channel.isDmChannel() || !state.canEditMembers(channel) || removing && id == me) return false
     val members = repo.members.connectionRows.value ?: return false
     return members.any { it.text("channel_id") == visit.channel && it.text("user_id") == id && !it.present("deleted_at") } == removing
 }
 
 @Composable
-internal fun rememberDirectoryPage(
-    host: ListHost, channel: Row?, participants: List<SelectionItem>,
+fun rememberDirectoryPage(
+    host: ChannelListHost, channel: Row?, participants: List<SelectionItem>,
 ): ListPage<AndroidScreen.Directory>? {
     val kind = DirectoryKind.entries.firstOrNull { it.route == host.visit.overlay } ?: return null
     val denied by host.repo.channelsWithoutAccess.collectChannelState()

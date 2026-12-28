@@ -13,24 +13,15 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.longOrNull
-import kotlinx.serialization.json.put
 import zoo.array
 import zoo.flag
-import zoo.json
 import zoo.rows
 import zoo.Session
 import zoo.text
 
-/** サーバーで確定したピン留め（アーカイブ中を除いた位置順のチャンネル ID）と、その版。 */
-internal data class ChannelPinState(val ids: List<String>, val version: Long)
-
-/** 応答待ちのピン留め・解除。応答が届くまで、確定した一覧の上に重ねて表示する。`id` は操作ごとに一意。 */
-internal data class PendingPin(val id: Long, val channelId: String, val pinned: Boolean)
-
 /** 読み込みは窓の表示中だけ。受理済みの変更と保存はセッションの寿命で順に完了する。 */
-internal class ChannelPins(private val session: Session, private val platform: AndroidPlatform) {
+class ChannelPins(private val session: Session, private val platform: ScreenPlatform) {
     private val cacheKey = channelPinCacheKey(session.config.apiBaseUrl, session.config.userId)
     private val writes = Mutex()
     private val saves = Mutex()
@@ -121,24 +112,6 @@ internal fun channelPinState(response: JsonElement): ChannelPinState? {
 }
 
 /**
- * 起動直後（オフライン起動・セッションの復元中を含む）に使う控え。版も保存するが、表示の比較には使わず、
- * 最初のサーバー応答は版によらず採用する。保存済みと同じ状態を保存し直さない判定に使う。
- */
-internal fun encodeChannelPinCache(state: ChannelPinState): String = buildJsonObject {
-    put("version", state.version)
-    put("pins", JsonArray(state.ids.map(::JsonPrimitive)))
-}.toString()
-
-internal fun decodeChannelPinCache(raw: String): ChannelPinState? = try {
-    val value = json.parseToJsonElement(raw) as? JsonObject
-    val version = (value?.get("version") as? JsonPrimitive)?.longOrNull
-    val ids = (value?.get("pins") as? JsonArray)?.map { (it as? JsonPrimitive)?.takeIf { item -> item.isString }?.content }
-    if (version == null || ids == null || ids.any { it.isNullOrEmpty() }) null else ChannelPinState(ids.filterNotNull(), version)
-} catch (_: Exception) {
-    null
-}
-
-/**
  * 確定した並びに、応答待ちの操作を送った順に重ねる。書き込みは 1 件ずつ順に送るので、サーバーと同じ順になる。
  * ピン留めはサーバーと同じく末尾に足し（ピン済みなら位置を保つ）、解除はすぐ外す。
  */
@@ -151,7 +124,3 @@ internal fun pinsWithPending(confirmed: List<String>, pending: List<PendingPin>)
     }
     return ids
 }
-
-/** 端末内の控えのキー。サーバーとアカウントごとに分ける（ログアウト時はキャッシュごと消える）。 */
-internal fun channelPinCacheKey(apiBaseUrl: String, userId: String): String =
-    "zoo-compose:channel-pins:v1:$apiBaseUrl:$userId"

@@ -28,7 +28,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.view.WindowCompat
-import zoo.ZooApi
+import zoo.RequestApi
 import zoo.android.ui.AndroidColors
 import zoo.android.ui.AndroidControlSize
 import zoo.android.ui.AndroidShell
@@ -44,8 +44,8 @@ import zoo.android.ui.UiIconButton
 import zoo.android.ui.androidLabel
 
 @Composable
-internal fun ZapDialog(
-    api: ZooApi,
+fun ZapDialog(
+    api: RequestApi,
     dark: Boolean,
     language: String,
     displayName: String = "",

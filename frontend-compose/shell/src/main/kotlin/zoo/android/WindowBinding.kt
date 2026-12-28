@@ -1,15 +1,9 @@
 package zoo.android
 
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import zoo.Environment
@@ -17,46 +11,8 @@ import zoo.Session
 import zoo.android.ui.AndroidUiAction
 import zoo.mvi.ScreenStore
 import zoo.shell.Destination
-import zoo.shell.Feed
-import zoo.shell.FeedRead
 import zoo.shell.Window
 import zoo.shell.WindowRead
-import zoo.text
-
-/** 取得は構成を確定してから開始する。画面の差し替えで購読を閉じ、送信中の処理はセッションに残す。 */
-@Composable
-internal fun <S, A, R : Any> rememberScreenStore(
-    key: Any, state: S, requests: (S) -> Set<R>, observe: suspend (R) -> Unit, act: (S, A) -> Unit,
-): ScreenStore<S, A, R> {
-    val owner = rememberCoroutineScope()
-    val read by rememberUpdatedState(observe)
-    val dispatch by rememberUpdatedState(act)
-    val store = remember(key) {
-        ScreenStore<S, A, R>(owner, state, requests, { read(it) }) { current, intent -> dispatch(current, intent) }
-    }
-    DisposableEffect(store) { onDispose { store.close() } }
-    SideEffect { store.display(state) }
-    return store
-}
-
-@Composable
-internal fun ProfileEffects(state: ConnectedScreenState, env: Environment) {
-    val profile = state.overlay == "profile"
-    if (!profile && state.overlay != "post") return
-    val owner = LocalLifecycleOwner.current
-    val feed = Feed(state.feedScreenRevision, if (profile) state.profile.text("id") else state.openedPostId.orEmpty(),
-        profile, env.visible, env.online, state.feedDisplayReady, state.postRevision,
-        if (profile) state.profileReloadRequest else state.postReloadRequest, state.profileAccountRetry)
-    rememberScreenStore<Feed, Nothing, FeedRead>(owner to state, feed, Feed::subscriptions, { read ->
-        when (read) {
-            is FeedRead.Restore -> state.restoreFeedDisplay()
-            is FeedRead.Account -> owner.repeatOnLifecycle(Lifecycle.State.STARTED) { state.observeProfileAccount() }
-            is FeedRead.Timeline -> owner.repeatOnLifecycle(Lifecycle.State.STARTED) {
-                if (read.profile) state.refreshActiveProfile() else state.observeActivePost()
-            }
-        }
-    }) { _, _ -> }
-}
 
 private suspend fun readWindow(session: Session, state: ConnectedScreenState, read: WindowRead) {
     try {

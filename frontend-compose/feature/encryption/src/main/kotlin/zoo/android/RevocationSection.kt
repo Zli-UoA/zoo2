@@ -19,7 +19,7 @@ import zoo.Session
 import zoo.android.ui.*
 import zoo.crypto.AuthzRevocationStep
 import zoo.crypto.AuthzRevocationUrls
-import zoo.crypto.E2eeRevocation
+import zoo.crypto.DeviceRevocations
 import zoo.crypto.UnlockMethod
 import zoo.crypto.ffi.ResignNote
 import zoo.crypto.ffi.RevocationStage
@@ -36,8 +36,8 @@ private fun noteKey(note: ResignNote) = "e2ee.revocation.note." + note.name.lowe
 @Composable
 internal fun RevocationSection(
     session: Session,
-    platform: AndroidPlatform,
-    revocation: E2eeRevocation,
+    platform: ScreenPlatform,
+    revocation: DeviceRevocations,
     currentDeviceId: String?,
     colors: AndroidColors,
     enabled: Boolean,

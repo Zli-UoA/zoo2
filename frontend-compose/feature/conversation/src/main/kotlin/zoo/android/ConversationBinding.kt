@@ -17,8 +17,8 @@ import zoo.domain.ConversationTarget
 
 /** 外部の処理は呼び出し時にだけ触る。変換中は辞書と入力のスナップショットだけを読む。 */
 @Composable
-internal fun rememberConversationAppearance(
-    session: Session, platform: AndroidPlatform, state: ConnectedScreenState, channelId: String,
+fun rememberConversationAppearance(
+    session: Session, platform: ScreenPlatform, state: ConversationHost, channelId: String,
     users: Map<String, Row>, names: Set<String>, day: Pair<ZoneId, LocalDate>, locale: String,
     encrypted: Boolean, cryptoRevision: Long, interactive: Boolean, forward: Boolean,
     canTranslate: Boolean, detector: TranslationDetector,
@@ -53,7 +53,7 @@ internal fun rememberConversationAppearance(
 }
 
 private class VisitActions(
-    private val state: ConnectedScreenState,
+    private val state: ConversationHost,
     private val session: Session,
     private val table: SyncedTable,
 ) : ConversationActions {
@@ -74,13 +74,13 @@ private class ParentWindow {
 }
 
 /** 既読候補や変換中の印だけが変わっても、表示中の一覧は組み立て直さない。 */
-internal data class ConversationContent(
+data class ConversationContent(
     val body: ConversationSnapshot?, val status: BodyStatus, val canSend: Boolean,
 )
 
 private fun ConversationState<ConversationSnapshot>.content() = ConversationContent(body, status, canSend)
 
-internal class BoundConversation(
+class BoundConversation(
     val store: ConversationStore<ConversationSnapshot>,
     val view: ConversationContent,
     val parent: ConversationSnapshot?,
@@ -111,8 +111,8 @@ internal fun baseConversationWindows(
 }
 
 @Composable
-internal fun bindConversation(
-    state: ConnectedScreenState, session: Session, table: SyncedTable, target: ConversationTarget,
+fun bindConversation(
+    state: ConversationHost, session: Session, table: SyncedTable, target: ConversationTarget,
     batch: MessageBatch, window: ConversationWindow, appearance: ConversationAppearance,
     read: ChannelReadPosition?, writable: Boolean, failed: Boolean, visible: Boolean,
     focusRequest: String?, unreadVisit: String?, cryptoRevision: Long,

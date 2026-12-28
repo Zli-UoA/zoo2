@@ -50,7 +50,6 @@ class AdminSettingsTest {
             it.await()
         }
         val body = when (key) {
-            "GET /api/sip/lines" -> """{"enabled":true,"lines":[{"id":"office","name":"受付","shared":true,"can_manage":true,"can_connect":true,"member_ids":["me"]},{"id":"personal","name":"個人","shared":false,"can_manage":true,"can_connect":true}]}"""
             "GET /api/users/admins" -> """{"user_ids":["me","alice"],"protected_user_ids":["alice"]}"""
             "PATCH /api/users/me/admin" -> """{"is_admin":false}"""
             "GET /api/workspace/default-channels" -> """{"channel_ids":["1"],"channels":[{"id":"1","channel_name":"general"},{"id":"2","channel_name":"dev"}]}"""
@@ -140,34 +139,35 @@ class AdminSettingsTest {
     }
 
     @Test fun resumedSettingsRetryMissingRolesAndHiddenWindowSkipsDetailReads() {
-        val phone = zoo.android.phone.AndroidPhoneHost(activity, app, http) {}
         failAdminRead = true
         runBlocking { assertFalse(app.refreshAdmins()) }
         failAdminRead = false
-        val state = ConnectedScreenState(app, platform, phone.controller)
-        var visible by mutableStateOf(false)
-        try {
-            activity.setContent {
-                ObserveAdminRole(app, state, "/settings", app.env.copy(visible = visible))
-                SessionTranslation(app) {
-                    AdminRoute(AdminPage.Integrations, app, visible, platform, registry, null, emptyList(), emptyList(), {}) {}
-                }
-            }
-            ui.waitForIdle()
-            assertTrue(app.env.visible)
-            assertNull(app.admins)
-            assertEquals(1, requests.count { it == "GET /api/users/admins" })
-            assertFalse("GET /api/integrations/status" in requests)
-            ui.runOnIdle { visible = true }
-            ui.waitUntil(5000) {
-                ui.waitForIdle()
-                app.admins != null && "GET /api/integrations/status" in requests
-            }
-            assertEquals(2, requests.count { it == "GET /api/users/admins" })
-            assertTrue(app.canAdminister)
-        } finally {
-            phone.close()
+        val state = object : SettingsWindow {
+            override val navigation = NavigationHistory()
+            override val feedScreenRevision = 0
+            override var overlay: String? = null
+            override var query = ""
+            override fun navigateTab(page: TopPage) = error("No tab selection expected")
         }
+        var visible by mutableStateOf(false)
+        activity.setContent {
+            ObserveAdminRole(app, state, "/settings", app.env.copy(visible = visible))
+            SessionTranslation(app) {
+                AdminRoute(AdminPage.Integrations, app, visible, platform, registry, null, emptyList(), emptyList(), {}) {}
+            }
+        }
+        ui.waitForIdle()
+        assertTrue(app.env.visible)
+        assertNull(app.admins)
+        assertEquals(1, requests.count { it == "GET /api/users/admins" })
+        assertFalse("GET /api/integrations/status" in requests)
+        ui.runOnIdle { visible = true }
+        ui.waitUntil(5000) {
+            ui.waitForIdle()
+            app.admins != null && "GET /api/integrations/status" in requests
+        }
+        assertEquals(2, requests.count { it == "GET /api/users/admins" })
+        assertTrue(app.canAdminister)
     }
 
     @Test fun startingNewUploadClearsPreviousActionErrorDuringAndAfterTransfer() = runBlocking {
@@ -422,37 +422,6 @@ class AdminSettingsTest {
         ui.onNodeWithText(app.t("common.cancel")).performClick()
         ui.onNodeWithText("美術").assertExists()
         ui.onNodeWithText("開発").assertExists()
-    }
-
-    @Test fun sharedLineIsUsableInCallsButEditableOnlyInAdministration() {
-        val phone = zoo.android.phone.AndroidPhoneHost(activity, app, http) {}
-        var shared by mutableStateOf(false)
-        val users = listOf(obj("id" to "me", "display_name" to "はる"), obj("id" to "alice", "display_name" to "あかり"))
-        try {
-            activity.setContent {
-                key(shared) {
-                    SessionTranslation(app) {
-                        SipRoute(app, phone.controller, users, {}, shared) {}
-                    }
-                }
-            }
-            ui.waitUntil(5000) { phone.controller.lines.isNotEmpty() && !phone.controller.loading }
-            ui.onNodeWithText("受付").assertExists()
-            ui.onNodeWithText("個人").assertExists()
-            ui.onAllNodesWithText(app.t("sip.edit")).assertCountEquals(1)
-            ui.runOnIdle { shared = true }
-            ui.waitUntil(5000) { !phone.controller.loading }
-            ui.onNodeWithText("個人").assertDoesNotExist()
-            ui.onNodeWithText(app.t("sip.connect")).assertDoesNotExist()
-            ui.onNodeWithText(app.t("sip.edit")).performClick()
-            ui.onNodeWithText("はる").performScrollTo().assertIsOn()
-            ui.onNodeWithText("あかり").assertIsOff()
-            capture("admin-shared-sip-light")
-            ui.runOnIdle { app.env = app.env.copy(dark = true) }
-            capture("admin-shared-sip-dark")
-        } finally {
-            phone.close()
-        }
     }
 
     @Test fun settingsScreensAndRevisionBoundApproval() {

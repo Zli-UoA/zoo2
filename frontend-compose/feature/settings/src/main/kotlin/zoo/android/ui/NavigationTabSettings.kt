@@ -34,7 +34,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 
 @Composable
-internal fun NavigationTabSettings(colors: AndroidColors, scroll: ScrollState, viewport: Rect?, save: (NavigationTabs) -> Unit) {
+fun NavigationTabSettings(colors: AndroidColors, scroll: ScrollState, viewport: Rect?, save: (NavigationTabs) -> Unit) {
     val tabs = LocalNavigationTabs.current
     val centers = remember { mutableStateMapOf<TopPage, Float>() }
     var preview by remember { mutableStateOf<NavigationTabs?>(null) }

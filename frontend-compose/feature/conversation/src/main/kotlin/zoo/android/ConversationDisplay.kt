@@ -17,7 +17,7 @@ import zoo.android.ui.TimelineItem
 import zoo.android.ui.MessageTranslation
 
 /** 同じ表示条件の復元結果を使う。リアクションだけが変わった行は差分を反映する。 */
-internal class PreparedConversation(
+class PreparedConversation(
     private val source: ConversationRowMapper,
     val mapper: TimelineEntryMapper,
     val timestamps: Map<String, Long>,
@@ -55,7 +55,7 @@ internal class PreparedConversation(
 }
 
 /** セッションや操作状態を参照せず、SQLite の復号済み JSON から通常のメッセージだけを変換する。 */
-internal class ConversationRowMapper(
+class ConversationRowMapper(
     val users: Map<String, Row>,
     private val writable: Boolean,
     private val unknownAuthor: String,
@@ -96,12 +96,12 @@ internal class ConversationRowMapper(
     }
 }
 
-internal class ConversationRestore(
+class ConversationRestore(
     val saved: SavedConversation?, val rows: List<Row> = emptyList(), val history: MessageHistoryWindow? = null,
     val prepared: PreparedConversation? = null,
 )
 
-private suspend fun AndroidPlatform.restoreConversation(
+private suspend fun ScreenPlatform.restoreConversation(
     channel: String, slot: ConversationSlot, mapper: ConversationRowMapper?,
 ): ConversationRestore {
     val saved = readConversation(channel, slot) ?: return ConversationRestore(null)
@@ -123,8 +123,8 @@ private suspend fun AndroidPlatform.restoreConversation(
 }
 
 @Composable
-internal fun conversationRestore(
-    platform: AndroidPlatform, table: SyncedTable?, channel: String?, slot: ConversationSlot?,
+fun conversationRestore(
+    platform: ScreenPlatform, table: SyncedTable?, channel: String?, slot: ConversationSlot?,
     visible: Boolean, protect: Boolean = true, mapper: ConversationRowMapper? = null,
 ): StateFlow<ConversationRestore?> = key(platform, table, channel, slot) {
     val result = remember { MutableStateFlow<ConversationRestore?>(null) }
@@ -145,7 +145,7 @@ internal fun conversationRestore(
     result
 }
 
-internal data class ResumedConversation(
+data class ResumedConversation(
     val reader: SyncedTable.HistoryReader,
     val window: MessageHistoryWindow?,
     val showCachedRows: Boolean,
@@ -166,7 +166,7 @@ internal class ResumeCoverage(
 }
 
 @Composable
-internal fun resumeConversation(
+fun resumeConversation(
     messageTable: SyncedTable?, baseSlot: ConversationSlot, visitId: String, restore: ConversationRestore?,
     cachedRows: List<Row>, rows: List<Row>, basePage: PageState?, online: Boolean, visible: Boolean, enabled: Boolean,
     onDeleted: suspend (SavedConversation, String) -> Unit,
@@ -229,7 +229,7 @@ internal fun resumeConversation(
     }
 }
 
-internal fun displayedConversationSlot(
+fun displayedConversationSlot(
     base: ConversationSlot, focus: ConversationSlot.Focus?, focusWindow: MessageHistoryWindow?,
     displayedHistory: MessageHistoryWindow?, viewingUnread: Boolean,
 ): ConversationSlot = when {
@@ -238,7 +238,7 @@ internal fun displayedConversationSlot(
     else -> base
 }
 
-internal fun restoreCachedViewport(
+fun restoreCachedViewport(
     saved: ConversationViewport?, recent: ConversationViewport?, synchronizedRows: List<Row>?,
 ): ConversationViewport? = recent?.takeIf { position ->
     position.messageId != null && synchronizedRows?.any {
@@ -247,8 +247,8 @@ internal fun restoreCachedViewport(
 }?.copy(followTail = false) ?: saved
 
 @Composable
-internal fun persistConversationViewport(
-    platform: AndroidPlatform, messageTable: SyncedTable?, channelId: String?, positionSlot: ConversationSlot,
+fun persistConversationViewport(
+    platform: ScreenPlatform, messageTable: SyncedTable?, channelId: String?, positionSlot: ConversationSlot,
     resumedHistory: MessageHistoryWindow?, basePage: PageState?, generation: Int, restore: ConversationRestore?,
     savedHistory: ConversationRestore?, showSavedBase: Boolean, visible: Boolean,
     livePositionedHistory: MessageHistoryWindow?, historyReader: SyncedTable.HistoryReader,
@@ -291,18 +291,12 @@ internal fun persistConversationViewport(
 /** 投稿やスレッドの親をIDで取得するときの試行回数。 */
 private const val MAX_FOCUS_FAILURES = 3
 
-internal data class ConversationRows(
+data class ConversationRows(
     val displayed: List<Row>, val displayedOrder: List<Row>, val ordered: List<Row>,
     val historicalThreadParent: Row?, val threadFromUnreadWindow: Boolean,
 )
 
-internal fun showCachedRepliesForThreadLink(
-    thread: String?, linkedThread: String?, linkedMessage: String?, focusMessage: String?, rows: List<Row>,
-): Boolean = thread != null && linkedThread == thread && linkedMessage != null &&
-    (focusMessage == linkedMessage || linkedMessage == thread &&
-        rows.any { it.text("id") == thread && it.present("deleted_at") })
-
-internal fun conversationRows(
+fun conversationRows(
     rows: List<Row>, cachedBaseRows: List<Row>, currentThread: String?, unreadOpen: Boolean,
     viewingHistory: MessageHistoryWindow?, parentHistory: MessageHistoryWindow?, unreadWindow: MessageHistoryWindow?,
     showSavedBase: Boolean, historyFromDisk: Boolean, focusMessage: String?, online: Boolean,
@@ -358,8 +352,8 @@ internal fun conversationRows(
 }
 
 @Composable
-internal fun VerifyFocusedConversation(
-    session: Session, platform: AndroidPlatform, messageTable: SyncedTable?, channelId: String?,
+fun VerifyFocusedConversation(
+    session: Session, platform: ScreenPlatform, messageTable: SyncedTable?, channelId: String?,
     reader: SyncedTable.HistoryReader, focusMessage: String?, focusRequest: String?,
     generation: Int, online: Boolean, visible: Boolean, cachedFocusCovered: Boolean,
     savedHistory: MessageHistoryWindow?, cacheReady: Boolean,
@@ -429,7 +423,7 @@ internal fun VerifyFocusedConversation(
 }
 
 @Composable
-internal fun LoadConversationThread(
+fun LoadConversationThread(
     messageTable: SyncedTable?, currentThread: String?, online: Boolean, visible: Boolean,
     threadRetry: Int, threadFromUnreadWindow: Boolean, cachedRoot: Boolean, loadingFailed: (Boolean) -> Unit,
 ) {
@@ -463,7 +457,7 @@ internal fun LoadConversationThread(
 }
 
 @Composable
-internal fun ReturnToLiveAfterHistorySend(
+fun ReturnToLiveAfterHistorySend(
     table: SyncedTable?, focusRequest: String?, thread: String?,
     hasHistoryWindow: Boolean, showSavedBase: Boolean, lastSend: String?,
     awaitingViewport: Boolean = false,

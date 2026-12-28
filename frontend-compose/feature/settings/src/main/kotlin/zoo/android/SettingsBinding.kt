@@ -14,14 +14,6 @@ import kotlinx.coroutines.launch
 import zoo.*
 import zoo.android.ui.*
 
-/** 同じ設定を開き直したときも、退出する画面に残った操作とは区別する。 */
-internal data class SettingsVisit(val window: String, val revision: Int, val page: String?) {
-    constructor(state: ConnectedScreenState) : this(state.navigation.visitId, state.feedScreenRevision, state.overlay)
-
-    fun current(state: ConnectedScreenState) = window == state.navigation.visitId &&
-        revision == state.feedScreenRevision && page == state.overlay && state.navigation.visible
-}
-
 private sealed interface SettingsRead {
     data class Profile(val attempt: Int) : SettingsRead
     data class Notifications(val version: Int, val locale: String) : SettingsRead
@@ -56,7 +48,7 @@ private data class SettingsView(
     }
 }
 
-internal class SettingsBinding(
+class SettingsBinding(
     val screen: AndroidScreen, private val perform: (AndroidUiAction) -> Unit,
 ) {
     fun dispatch(action: AndroidUiAction, displayed: AndroidScreen): Boolean {
@@ -116,8 +108,8 @@ private val settingsDetails = setOf("theme", "language", "navigation-tabs", "not
     "navigation-cache", "attachment-cache")
 
 @Composable
-internal fun rememberSettingsBinding(
-    session: Session, state: ConnectedScreenState, platform: AndroidPlatform, env: Environment,
+fun rememberSettingsBinding(
+    session: Session, state: SettingsContent, platform: ScreenPlatform, env: Environment,
     route: String, settingsVersion: Int, fullScreenAllowed: Boolean?, back: () -> Unit, enableNotifications: () -> Unit,
 ): SettingsBinding? {
     if (route != "/settings" && state.overlay != "public-profile") return null
@@ -162,8 +154,8 @@ internal fun rememberSettingsBinding(
 }
 
 private fun applySettingsAction(
-    view: SettingsView, action: AndroidUiAction, editor: PublicProfileStore?, app: Session, state: ConnectedScreenState,
-    platform: AndroidPlatform, context: Context, back: () -> Unit, enableNotifications: () -> Unit,
+    view: SettingsView, action: AndroidUiAction, editor: PublicProfileStore?, app: Session, state: SettingsContent,
+    platform: ScreenPlatform, context: Context, back: () -> Unit, enableNotifications: () -> Unit,
 ) {
     val online = view.online && platform.env.online
     when (action) {

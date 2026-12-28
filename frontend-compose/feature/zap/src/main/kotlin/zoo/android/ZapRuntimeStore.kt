@@ -107,7 +107,7 @@ internal fun Session.canShareZap(channel: Pair<String, String>): Boolean {
 
 /** 宛先を確認したあと、認証ヘッダーを取得した時点でも再照合する。受理後はセッションが送信を所有する。 */
 internal suspend fun sendZapShare(
-    api: ZooApi, session: Session?, channel: Pair<String, String>?, content: String,
+    api: RequestApi, session: Session?, channel: Pair<String, String>?, content: String,
     current: () -> Boolean, eligible: () -> List<Pair<String, String>>,
 ) {
     fun validate() {

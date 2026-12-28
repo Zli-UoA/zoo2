@@ -26,7 +26,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Surface
@@ -87,7 +86,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.intOrNull
 import zoo.ApiException
 import zoo.Row
-import zoo.ZooApi
+import zoo.RequestApi
 import zoo.android.ui.AndroidColors
 import zoo.android.ui.AndroidControlSize
 import zoo.android.ui.TextAction
@@ -124,43 +123,6 @@ internal fun zapScopeLabel(scope: String): String = when (scope) {
     "notify" -> androidLabel("zap.scopes.notify", "Zoo 内に通知を表示する")
     "login" -> androidLabel("zap.scopes.login", "ミニアプリ用のサインインコードを発行する")
     else -> scope
-}
-
-internal data class ZapLaunchLink(
-    val appId: String,
-    val page: String?,
-    val preview: String? = null,
-    // 同じ URL の再受信でも、現在のページ履歴を破棄して指定ページを開く。
-    val requestId: UUID = UUID.randomUUID(),
-) {
-    companion object {
-        fun parse(incoming: Uri, workspace: Uri): ZapLaunchLink? {
-            val link = if (incoming.scheme == "zoo2-zap" && incoming.host == "open") {
-                Uri.parse(incoming.getQueryParameter("url") ?: return null)
-            } else incoming
-            if (!matchesOrigin(link, workspace)) return null
-            return parsePath(link)
-        }
-
-        fun webGuide(incoming: Uri, trustedWebHost: String): Uri? =
-            incoming.takeIf {
-                it.scheme == "https" && it.host?.equals(trustedWebHost, ignoreCase = true) == true && parsePath(it) != null
-            }
-
-        private fun matchesOrigin(link: Uri, origin: Uri): Boolean =
-            link.scheme == "https" && origin.scheme == "https" &&
-                link.host?.equals(origin.host, ignoreCase = true) == true &&
-                (if (link.port == -1) 443 else link.port) == (if (origin.port == -1) 443 else origin.port)
-
-        private fun parsePath(link: Uri): ZapLaunchLink? {
-            if (link.userInfo != null || link.pathSegments.size != 2 || link.pathSegments.first() != "zap") return null
-            val app = link.pathSegments[1]
-            if (!app.matches(Regex("[a-fA-F0-9-]{36}"))) return null
-            val preview = link.getQueryParameter("preview")
-            if (preview != null && !preview.matches(Regex("[a-fA-F0-9-]{36}"))) return null
-            return ZapLaunchLink(app.lowercase(), link.getQueryParameter("page")?.takeIf { it.length <= 2048 }, preview?.lowercase())
-        }
-    }
 }
 
 private val zapStorageLock = Mutex()
@@ -263,7 +225,7 @@ internal class ZapRuntimeControls {
 
 @Composable
 internal fun ZapRuntime(
-    api: ZooApi,
+    api: RequestApi,
     app: ZapApp,
     document: ZapDocument,
     controls: ZapRuntimeControls,

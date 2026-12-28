@@ -10,7 +10,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import zoo.*
 import zoo.android.ui.*
 
-internal val channelSettingActions = setOf(
+val channelSettingActions = setOf(
     "channel-info", "channel-notifications", "channel-notification-settings", "channel-private", "channel-sensitive",
     "channel-encrypted", "encrypt-dm", "members", "add-member", "pin", "unpin", "join", "leave", "archive",
     "unarchive", "thread-settings", "thread-members", "thread-join", "thread-leave", "thread-unarchive",
@@ -18,7 +18,7 @@ internal val channelSettingActions = setOf(
 )
 
 /** 入力欄を共用する公開プロフィールや、同じチャンネルを開き直した後の入力とは別の送信。 */
-internal data class ChannelEdit(
+data class ChannelEdit(
     val visit: ListVisit, val name: String, val description: String, val privateChannel: Boolean,
     val sensitive: Boolean, val encrypted: Boolean,
 ) {
@@ -49,26 +49,26 @@ internal data class ChannelEdit(
     }
 }
 
-internal fun ConnectedScreenState.channelEdit() =
+fun ChannelWindow.channelEdit() =
     ChannelEdit(listVisit(), channelName, channelDescription, channelPrivate, channelSensitive, channelEncrypted)
 
 /** 設定の表示には同期済みの控えを使えても、変更には現在の接続で確認した値が必要。 */
-internal fun ListHost.liveChannel(): Row? {
+internal fun ChannelListHost.liveChannel(): Row? {
     val id = visit.channel ?: return null
     if (id in repo.channelsWithoutAccess.value) return null
     return repo.channels.connectionRows.value?.firstOrNull { it.text("id") == id && !it.present("deleted_at") }
 }
 
-internal class ChannelContext(
+class ChannelContext(
     val channel: Row?, val title: String, val members: List<Row>, val users: Map<String, Row>, val member: Boolean,
     val count: String?, val encrypted: Boolean, val level: String?, val threadCanReopen: Boolean,
 ) {
-    fun settings(state: ConnectedScreenState, row: Row, notificationsOnly: Boolean) =
+    fun settings(state: ChannelWindow, row: Row, notificationsOnly: Boolean) =
         AndroidScreen.ChannelSettings(title,
             state.channelSettings(row, member, encrypted, level, members, users, count, notificationsOnly),
             row.text("id"), notificationsOnly)
 
-    fun screen(host: ListHost): AndroidScreen? {
+    fun screen(host: ChannelListHost): AndroidScreen? {
         val state = host.state
         val session = host.session
         val online = host.env.online
@@ -111,7 +111,7 @@ internal data class ChannelAccess(
     }
 }
 
-private fun ListHost.access(channel: Row, context: ChannelContext): ChannelAccess? {
+private fun ChannelListHost.access(channel: Row, context: ChannelContext): ChannelAccess? {
     val memberships = repo.members.connectionRows.value ?: return null
     val joined = !repo.sidebarChannelExcluded(channel.text("id")) &&
         memberships.any { it.text("channel_id") == visit.channel && it.text("user_id") == me && !it.present("deleted_at") }
@@ -121,7 +121,7 @@ private fun ListHost.access(channel: Row, context: ChannelContext): ChannelAcces
         context.threadCanReopen && policy.canPost(joined), thread?.text("membership"), thread?.present("thread_archive_at") == true)
 }
 
-private fun ListHost.canEncrypt(channel: Row): Boolean {
+private fun ChannelListHost.canEncrypt(channel: Row): Boolean {
     val members = repo.members.connectionRows.value?.filter {
         it.text("channel_id") == visit.channel && !it.present("deleted_at")
     } ?: return false
@@ -132,7 +132,7 @@ private fun ListHost.canEncrypt(channel: Row): Boolean {
     return state.canEncryptDm(channel, members, users)
 }
 
-private fun ListHost.confirmSetting(command: ListConfirmation, context: ChannelContext) {
+private fun ChannelListHost.confirmSetting(command: ListConfirmation, context: ChannelContext) {
     val channel = liveChannel() ?: return
     val access = access(channel, context) ?: return
     when (command) {
@@ -147,13 +147,13 @@ private fun ListHost.confirmSetting(command: ListConfirmation, context: ChannelC
             state.archiveChannel(channel, command.operation)
         }
         is ListConfirmation.Encrypt -> if (visit.overlay == "channel-settings" && command.value == state.confirmingEncryptDm &&
-            (command.value as? ConnectedScreenState.DmConfirmation.Existing)?.id == visit.channel &&
+            (command.value as? DmConfirmation.Existing)?.id == visit.channel &&
             access.permits("encrypt-dm") && canEncrypt(channel)) state.confirmEncryptDm()
         is ListConfirmation.Remove -> Unit
     }
 }
 
-private fun ListHost.settingAction(intent: ListIntent.Action, context: ChannelContext) {
+private fun ChannelListHost.settingAction(intent: ListIntent.Action, context: ChannelContext) {
     val action = intent.value
     val source = intent.source
     val channel = context.channel
@@ -222,7 +222,7 @@ private fun ListHost.settingAction(intent: ListIntent.Action, context: ChannelCo
 private data class SettingsPageState(val visit: ListVisit, val visible: Boolean, val screen: AndroidScreen?)
 
 @Composable
-internal fun rememberChannelSettings(host: ListHost, context: ChannelContext): ListPage<AndroidScreen?> {
+fun rememberChannelSettings(host: ChannelListHost, context: ChannelContext): ListPage<AndroidScreen?> {
     val state = host.state
     val visit = host.visit
     val page = SettingsPageState(visit, host.visible, context.screen(host))

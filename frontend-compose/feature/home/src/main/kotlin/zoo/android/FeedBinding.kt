@@ -19,7 +19,7 @@ internal class PostChannels(
         id !in app.repo.channelsWithoutAccess.value && channels === app.repo.channels.synchronizedRows.value &&
             members === app.repo.members.synchronizedRows.value && admin == app.canAdminister && id in ids
 
-    fun allows(state: ConnectedScreenState, app: Session): Boolean {
+    fun allows(state: FeedWindow, app: Session): Boolean {
         val id = state.postChannelId ?: return true
         if (state.postVisibility == "followers") return true
         return synchronized && selectable(id, app)
@@ -112,7 +112,7 @@ private fun rememberParticipants(
 }
 
 @Composable
-private fun newPost(state: ConnectedScreenState, editor: FeedEditor.Compose): AndroidScreen.NewPost {
+private fun newPost(state: FeedWindow, editor: FeedEditor.Compose): AndroidScreen.NewPost {
     val attachments by remember(state) {
         derivedStateOf {
             state.postFiles.items.map { draft ->
@@ -129,7 +129,7 @@ private fun newPost(state: ConnectedScreenState, editor: FeedEditor.Compose): An
 
 @Composable
 private fun profile(
-    app: Session, state: ConnectedScreenState, env: Environment, parent: TopPage, posts: List<TimelineItem>,
+    app: Session, state: FeedWindow, env: Environment, parent: TopPage, posts: List<TimelineItem>,
     reads: MessageNoticeReads?, avatar: androidx.compose.ui.graphics.ImageBitmap?,
 ): AndroidScreen.Profile {
     val profile = state.profile
@@ -153,7 +153,7 @@ private fun profile(
         parent = parent)
 }
 
-private fun ConnectedScreenState.feedVisit(route: String): FeedVisit? {
+private fun FeedWindow.feedVisit(route: String): FeedVisit? {
     fun visit(page: FeedPage, id: String = "") = FeedVisit(navigation.visitId, feedScreenRevision, page, id)
     return when (overlay) {
         "profile" -> visit(FeedPage.Profile, profile.text("id"))
@@ -171,8 +171,8 @@ private fun ConnectedScreenState.feedVisit(route: String): FeedVisit? {
 }
 
 @Composable
-internal fun rememberFeedBinding(
-    session: Session, state: ConnectedScreenState, platform: AndroidPlatform, env: Environment,
+fun rememberFeedBinding(
+    session: Session, state: FeedWindow, platform: ScreenPlatform, env: Environment,
     route: String, users: Map<String, Row>, parent: TopPage, candidates: MentionCandidates?,
     options: () -> FeedOptions, startup: HomeStartup, active: Boolean, covered: Boolean, openZap: () -> Unit,
 ): FeedBinding {
@@ -215,7 +215,7 @@ internal fun rememberFeedBinding(
                 visible, bubble = true)
             else -> null
         }
-        val focused = visible && env.focused && LocalWindowInfo.current.isWindowFocused && state.mediaPreview == null &&
+        val focused = visible && env.focused && LocalWindowInfo.current.isWindowFocused && !state.mediaOpen &&
             state.forwardingId == null && state.confirmingEntry == null && state.inputMenu == null
         val notices = if (focused && env.online && when (visit.page) {
             FeedPage.Home -> !state.home.loading && !state.home.error

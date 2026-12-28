@@ -9,8 +9,10 @@ private class SearchRouteInput(var startup: String?) {
     var entry: String? = null
 }
 
+private typealias SearchListHost = ListHost<ListWindow, SearchControls>
+
 @Composable
-private fun searchReads(host: ListHost, startup: String?, route: GlobalSearchRoute?): Set<ListRead> {
+private fun searchReads(host: SearchListHost, startup: String?, route: GlobalSearchRoute?): Set<ListRead> {
     val controls = host.data.search
     val search = controls.search
     val saved = remember(controls) { SearchRouteInput(startup) }
@@ -48,7 +50,7 @@ private fun searchReads(host: ListHost, startup: String?, route: GlobalSearchRou
 }
 
 @Composable
-private fun searchInput(host: ListHost, selection: SearchSelection): SearchInput {
+private fun searchInput(host: SearchListHost, selection: SearchSelection): SearchInput {
     val repo = host.repo
     val session = host.session
     val data = host.data
@@ -77,7 +79,7 @@ private fun searchInput(host: ListHost, selection: SearchSelection): SearchInput
     }
 }
 
-private fun PreparedList<SearchRows>.applicable(host: ListHost, input: SearchInput?): Boolean {
+private fun PreparedList<SearchRows>.applicable(host: SearchListHost, input: SearchInput?): Boolean {
     val original = this.input as SearchInput
     if (!original.matches(host.data.search, host.repo)) return false
     if (input == null || original === input) return true
@@ -85,7 +87,7 @@ private fun PreparedList<SearchRows>.applicable(host: ListHost, input: SearchInp
     return original.catalog.encrypted == input.catalog.encrypted
 }
 
-private fun ListHost.searchAction(
+private fun SearchListHost.searchAction(
     page: ListPageState<SearchRows>, action: AndroidUiAction, source: AndroidScreen,
 ) {
     val controls = data.search
@@ -113,7 +115,7 @@ private fun ListHost.searchAction(
 }
 
 @Composable
-internal fun rememberSearchPage(host: ListHost, startup: String?): ListPage<AndroidScreen.Search> {
+fun rememberSearchPage(host: SearchListHost, startup: String?): ListPage<AndroidScreen.Search> {
     val route = remember(host.env.path) { globalSearchRoute(host.env.path) }
     val controls = host.data.search
     val search = controls.search

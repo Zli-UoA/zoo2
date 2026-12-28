@@ -19,8 +19,8 @@ private sealed interface MediaIntent {
 }
 
 @Composable
-internal fun MediaPreviewRoute(
-    session: Session, state: ConnectedScreenState, env: Environment, channelDenied: Boolean,
+fun MediaPreviewRoute(
+    session: Session, state: MediaWindow, env: Environment, channelDenied: Boolean,
     showFullCall: Boolean, channels: List<Row>, memberships: List<Row>, users: List<Row>,
 ) {
     state.mediaPreview?.let { selection ->
