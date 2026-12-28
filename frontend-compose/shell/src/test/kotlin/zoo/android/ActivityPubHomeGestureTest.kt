@@ -266,7 +266,13 @@ class ActivityPubHomeGestureTest {
         }
     }
 
-    @Test fun postLinkRetainsItsAttachmentWhileTheConnectedHomeRowHasNoFile() = runTest {
+    @Test fun returningFromAStartupChannelKeepsThePostWhileItsDetailIsLoading() =
+        savedPostWhileLoading(returning = true)
+
+    @Test fun postLinkRetainsItsAttachmentWhileTheConnectedHomeRowHasNoFile() =
+        savedPostWhileLoading(returning = false)
+
+    private fun savedPostWhileLoading(returning: Boolean) = runTest {
         val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
         val activity = controller.get()
         val http = HttpClient(MockEngine { awaitCancellation() })
@@ -289,10 +295,15 @@ class ActivityPubHomeGestureTest {
         val home = obj("id" to "p", "content" to "散歩", "user_id" to "me", "visibility" to "public")
         val saved = SavedHomeDisplay("home", SavedHome("home", listOf(home)), emptyMap())
         val entry = TimelineItem("p", "me", "散歩", "", attachments = listOf("file" to "地図.pdf"))
-        val frame = StartupFrame(ShareAccount(config.apiBaseUrl, config.userId),
-            StartupDestination(navigation.visitId, TopPage.Home, null, null, null, null, "p"),
-            AndroidScreen.Post(entry.startupPost(), emptyList(), InputState()))
-        var link by mutableStateOf<ContentAppLink.Post?>(ContentAppLink.Post("p", "${config.apiBaseUrl}/home/posts/p"))
+        val account = ShareAccount(config.apiBaseUrl, config.userId)
+        navigation.bindAccount(account)
+        val post = AndroidScreen.Post(entry.startupPost(), emptyList(), InputState())
+        val frame = StartupFrame(account, StartupDestination(navigation.visitId, TopPage.Home, null, null, null, null, "p"), post)
+        var link by mutableStateOf<ContentAppLink.Post?>(null)
+        if (returning) {
+            val origin = FeedOrigin.Post("p", "", null, 0, null, null, startup = StartupPost(account, post))
+            navigation.navigate("/channels/room", origin = NavigationHistory.Origin(null, "post", listOf(origin)))
+        } else link = ContentAppLink.Post("p", "${config.apiBaseUrl}/home/posts/p")
         val scroll = HomeScrollState()
         val share = ShareDestinationListState()
         try {
@@ -301,7 +312,9 @@ class ActivityPubHomeGestureTest {
                     consumeContentLink = { link = null }, startupFrame = frame, savedHomeDisplay = saved,
                     homeScroll = scroll, shareList = share, navigation = navigation)
             }
+            if (returning) ui.runOnIdle { activity.onBackPressedDispatcher.onBackPressed() }
             ui.waitUntil(5_000) { reading.isCompleted }
+            ui.onNodeWithText("散歩").assertIsDisplayed()
             val file = ui.onNodeWithText("地図.pdf")
             file.assertIsDisplayed()
             file.performClick()

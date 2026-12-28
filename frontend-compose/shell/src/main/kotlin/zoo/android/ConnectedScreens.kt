@@ -95,10 +95,10 @@ fun ConnectedScreens(
         } else null
         state to initial
     }
+    val account = remember(session) { ShareAccount(session.config.apiBaseUrl, session.config.userId) }
     var firstFrame by remember(state) {
         mutableStateOf(startupFrame?.takeIf {
-            it.account == ShareAccount(session.config.apiBaseUrl, session.config.userId) &&
-                it.destination.visit == navigation.visitId
+            it.account == account && it.destination.visit == navigation.visitId
         })
     }
     val homeTimeline = state.feed.home.timeline
@@ -224,12 +224,20 @@ fun ConnectedScreens(
     // 投稿の詳細は下の画面に重ねて開くので、レールではその画面のタブを選択中にする。
     val postParent = postParentTab(route, searching, channelId != null)
     val sipRoute = route == "/settings" && env.path.substringAfter('?', "").split('&').contains("tab=sip")
+    fun backInHistory(): NavigationHistory.Entry? {
+        val post = navigation.current.origin?.feed?.lastOrNull() as? FeedOrigin.Post
+        val entry = state.feed.backInHistory() ?: return null
+        if (post != null && state.overlay == "post" && state.feed.openedPostId == post.id) {
+            firstFrame = post.returnFrame(account, navigation)
+        }
+        return entry
+    }
     fun back() {
         when {
             // 全画面の通話中は、背後のプレビューより先に通話を下げる（PDF の閲覧位置を保つ）。
             showFullCall -> calls.back()
             channelDenied -> {
-                if (navigation.canGoBack) state.feed.backInHistory()
+                if (navigation.canGoBack) backInHistory()
                 else if (navigation.conversation != null) background()
                 else navigation.replace("/")
             }
@@ -248,7 +256,7 @@ fun ConnectedScreens(
             state.overlay in setOf("archive", "unarchive") -> state.overlay = "channel-settings"
             state.overlay == "add-member" -> state.overlay = "members".takeIf { state.channelWindow.memberReturnOverlay != null }
             state.overlay != null -> state.overlay = settingsParent(state.overlay)
-            else -> navigation.backFromContent(conversation.backParent, state.feed::backInHistory, background)
+            else -> navigation.backFromContent(conversation.backParent, ::backInHistory, background)
         }
     }
     val verification = rememberVerification(platform, env.visible)

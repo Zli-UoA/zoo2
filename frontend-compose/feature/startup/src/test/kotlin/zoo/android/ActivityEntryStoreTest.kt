@@ -142,10 +142,11 @@ class ActivityEntryStoreTest {
             entries.receive(first, null, null)
             val target = assertNotNull(first.cacheTarget(snapshot, navigation.visitId, TopPage.Home))
             val post = AndroidScreen.Post(TimelineItem("42", "me", "最初に開いた投稿", ""), emptyList(), InputState())
-            entries.dispatch(ActivityEntryIntent.CacheRead(first, StartupFrame(account, target, post)))
+            val frame = StartupFrame(account, target, post)
+            entries.dispatch(ActivityEntryIntent.CacheRead(first, frame))
             val next = LaunchRequest(view("$server/channels/room"), restoring)
             entries.receive(next, null, null)
-            entries.openCachedChannel(next, navigation, owner, zoo.ChannelLinkTarget("room"))
+            entries.openCachedChannel(next, navigation, owner, zoo.ChannelLinkTarget("room"), frame)
             assertEquals("room", navigation.channelId)
             assertNull(entries.state.value.post)
             val origin = navigation.current.origin?.feed?.singleOrNull() as? FeedOrigin.Post
@@ -153,6 +154,7 @@ class ActivityEntryStoreTest {
             entries.backFromStartup(navigation, owner)
             assertEquals("/home", navigation.current.path)
             assertEquals((account to "42").takeIf { owner == account }, entries.state.value.post)
+            assertEquals(post.takeIf { owner == account }, entries.state.value.preview?.post(navigation.visitId, "42"))
             assertNull(entries.state.value.request)
             entries.close()
         }

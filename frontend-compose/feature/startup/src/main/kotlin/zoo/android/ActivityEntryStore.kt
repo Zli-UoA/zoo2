@@ -108,9 +108,11 @@ data class ActivityEntryState(
     val fallback: StartupLocation? = null,
 ) {
     // 投稿詳細はパスに含まれない。通常の投稿から会話を開いたときと同じ履歴で戻す。
-    internal fun postOrigin(account: ShareAccount, navigation: NavigationHistory): NavigationHistory.Origin? {
+    internal fun postOrigin(account: ShareAccount, navigation: NavigationHistory, frame: StartupFrame?): NavigationHistory.Origin? {
         val id = post?.takeIf { it.first == account }?.second ?: return null
-        val page = FeedOrigin.Post(id, draft = "", selection = null, focusRequest = 0, lastSend = null, quoteSourceId = null)
+        val displayed = frame?.takeIf { it.account == account }?.post(navigation.visitId, id)
+        val page = FeedOrigin.Post(id, draft = "", selection = null, focusRequest = 0, lastSend = null, quoteSourceId = null,
+            startup = displayed?.let { StartupPost(account, it) })
         return NavigationHistory.Origin(navigation.thread, "post", listOf(page))
     }
 
@@ -156,7 +158,7 @@ sealed interface ActivityEntryIntent {
         val call: Boolean = false,
         val consumed: Boolean = true,
     ) : ActivityEntryIntent
-    class Post(val request: LaunchRequest?, val account: ShareAccount, val id: String?) : ActivityEntryIntent
+    class Post(val request: LaunchRequest?, val account: ShareAccount, val id: String?, val restored: StartupFrame? = null) : ActivityEntryIntent
     class Consumed(val content: DeliveredContent) : ActivityEntryIntent
     class Reset(val keepRequest: Boolean) : ActivityEntryIntent
 }
@@ -172,10 +174,11 @@ class ActivityEntryStore(owner: CoroutineScope, private val history: ViewIntentH
 
     internal fun openCachedChannel(
         request: LaunchRequest, navigation: NavigationHistory, account: ShareAccount, target: ChannelLinkTarget,
+        frame: StartupFrame?,
     ) {
         val entry = state.value
         if (entry.request !== request) return
-        val origin = entry.postOrigin(account, navigation)
+        val origin = entry.postOrigin(account, navigation, frame)
         navigation.thread = target.threadId
         navigation.navigate(channelLinkDestination(target, target.threadId, kotlin.time.Clock.System.now().toEpochMilliseconds()),
             origin = origin)
@@ -183,10 +186,11 @@ class ActivityEntryStore(owner: CoroutineScope, private val history: ViewIntentH
     }
 
     fun backFromStartup(navigation: NavigationHistory, account: ShareAccount?) {
-        navigation.backFromStartup { origin ->
-            val post = origin.feed.lastOrNull() as? FeedOrigin.Post
-            if (account != null && post != null) dispatch(ActivityEntryIntent.Post(state.value.request, account, post.id))
-        }
+        var restored: FeedOrigin.Post? = null
+        navigation.backFromStartup { origin -> restored = origin.feed.lastOrNull() as? FeedOrigin.Post }
+        val post = restored ?: return
+        if (account == null || post.startup?.let { it.account != account } == true) return
+        dispatch(ActivityEntryIntent.Post(state.value.request, account, post.id, post.returnFrame(account, navigation)))
     }
     override fun close() = machine.close()
 
@@ -238,7 +242,7 @@ class ActivityEntryStore(owner: CoroutineScope, private val history: ViewIntentH
                 callPresentation = if (intent.call) state.callPresentation + 1 else state.callPresentation),
                 intent.request.takeIf { intent.consumed })
         is ActivityEntryIntent.Post -> if (state.request !== intent.request) Transition(state) else {
-            val selected = state.copy(post = intent.id?.let { intent.account to it })
+            val selected = state.copy(post = intent.id?.let { intent.account to it }, preview = intent.restored)
             if (state.fallback != null) selected.preferSavedScreen() else Transition(selected)
         }
         is ActivityEntryIntent.Consumed ->
@@ -289,7 +293,7 @@ private data class EntryWindow(
 fun <R : StartupConnection> ActivityEntryStore.bind(
     sessions: StartupHost<R>, window: StartupSessionStore<StartupSnapshot, R>,
     navigation: NavigationHistory, zap: ZapPresentation, reauthHost: String, openExternal: (Uri) -> Boolean,
-    reader: StartupReader?, onFrame: (StartupFrame) -> Unit,
+    reader: StartupReader?, displayedFrame: () -> StartupFrame?, onFrame: (StartupFrame) -> Unit,
 ): ActivityEntryState {
     val entry by state.collectAsState()
     val session by window.state.collectAsState()
@@ -347,13 +351,13 @@ fun <R : StartupConnection> ActivityEntryStore.bind(
                 dispatch(ActivityEntryIntent.CacheRead(pending, frame))
                 return@rememberScreenStore
             }
-            openCachedChannel(pending, navigation, snapshot.account, target)
+            openCachedChannel(pending, navigation, snapshot.account, target, displayedFrame())
             if (frame != null) onFrame(StartupFrame(snapshot.account, frame.destination.copy(visit = navigation.visitId), frame.screen))
             return@rememberScreenStore
         }
 
         val account = ShareAccount(current.session.config.apiBaseUrl, current.session.config.userId)
-        val origin = request.entry.postOrigin(account, navigation)
+        val origin = request.entry.postOrigin(account, navigation, displayedFrame())
         var link = request.entry.contentLink(account) { current.openInBrowser(it) }
         var call = false
         var consumed = true

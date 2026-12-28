@@ -48,6 +48,15 @@ class StartupFrame(val account: ShareAccount, val destination: StartupDestinatio
         (screen as? AndroidScreen.Post)?.takeIf { destination.visit == visit && it.root.id == id }
 }
 
+/** 戻ったときの訪問に本文だけを渡す。前の訪問で始めた読み込みは再利用しない。 */
+fun FeedOrigin.Post.returnFrame(account: ShareAccount, navigation: NavigationHistory): StartupFrame? {
+    val saved = startup?.takeIf { it.account == account && it.screen.root.id == id } ?: return null
+    val path = navigation.current.path
+    val target = StartupDestination(navigation.visitId, topPage(path), navigation.channelId, navigation.thread,
+        focusMessageId(path), zoo.linkedThread(path), id)
+    return StartupFrame(account, target, saved.screen)
+}
+
 data class StartupPageState(
     val destination: StartupDestination,
     val visible: Boolean,

@@ -311,7 +311,7 @@ class MainActivity : ConversationHostActivity() {
         }
         var startupFrame by remember(startupChannels, language) { mutableStateOf<StartupFrame?>(null) }
         val entry = entries.bind(sessions, sessionStore, navigation, zap,
-            works.zli.zoo.BuildConfig.REAUTH_HOST, ::openExternalBrowser, startupReader) {
+            works.zli.zoo.BuildConfig.REAUTH_HOST, ::openExternalBrowser, startupReader, displayedFrame = { startupFrame }) {
             startupFrame = it
         }
         val opening = entry.opening(sessionState)
@@ -422,7 +422,7 @@ class MainActivity : ConversationHostActivity() {
                 startupChannels = startupChannels,
                 visit = navigation.visitId,
                 onFrame = { startupFrame = it },
-                initialFrame = startupFrame,
+                initialFrame = entry.preview ?: startupFrame,
                 startupPostId = entry.post?.takeIf { it.first == startupAccount }?.second,
                 openStartupPost = startup.openPost,
                 channelListFilterState = channelListFilterState, collapsedThreadSections = collapsedThreadSections, threadId = navigation.thread,
