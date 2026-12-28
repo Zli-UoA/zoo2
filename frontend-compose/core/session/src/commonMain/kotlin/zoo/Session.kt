@@ -462,11 +462,29 @@ class Session(
         return roleLock.withLock {
             if (version != roleVersion) return@withLock true
             try {
-                val result = api.request("/api/users/admins").jsonObject
-                protectedAdmins = result.array("protected_user_ids").map { it.jsonPrimitive.content }.toSet()
-                admins = result.getValue("user_ids").jsonArray.map { it.jsonPrimitive.content }.toSet()
-                roleVersion++
-                true
+                val connection = networkRevision
+                var loaded = false
+                DisplayRead {
+                    val result = readDisplay("/api/users/admins", version.toLong()).jsonObject
+                    prepareDisplay {
+                        fun ids(name: String) = result.getValue(name).jsonArray.mapTo(mutableSetOf()) {
+                            require(it.jsonPrimitive.isString && it.jsonPrimitive.content.isNotBlank())
+                            it.jsonPrimitive.content
+                        }
+                        ids("user_ids") to ids("protected_user_ids")
+                    }
+                }.collect({ connection == networkRevision && roleVersion == version }, onDenied = {
+                    // 空集合で明示的に失効させる。未着を示す null は起動時の権限へ戻ってしまう。
+                    protectedAdmins = emptySet()
+                    admins = emptySet()
+                    roleVersion++
+                }) { (current, protected), _ ->
+                    protectedAdmins = protected
+                    admins = current
+                    roleVersion++
+                    loaded = true
+                }
+                loaded
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {

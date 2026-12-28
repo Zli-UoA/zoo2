@@ -40,10 +40,12 @@ class AdminSettingsTest {
     private var failPut = false
     private var conflictOnInstall = false
     private var failAdminRead = false
+    private var denyAdminRead = false
     private val started = CompletableDeferred<Unit>()
     private val http = HttpClient(MockEngine { request ->
         val key = "${request.method.value} ${request.url.encodedPath}"
         requests.add(key)
+        if (denyAdminRead && key == "GET /api/users/admins") return@MockEngine respondError(HttpStatusCode.Forbidden)
         if (failAdminRead && key == "GET /api/users/admins") return@MockEngine respondError(HttpStatusCode.ServiceUnavailable)
         blockRead?.let {
             started.complete(Unit)
@@ -136,6 +138,20 @@ class AdminSettingsTest {
         apps.dispatch(AdminIntent.App(selected, install = true))
         page(AdminPage.Integrations).load()
         assertEquals(listOf("GET /api/users/admins", "GET /api/apps", "PATCH /api/users/me/admin"), requests.toList())
+    }
+
+    @Test fun temporaryAdminReadFailurePreservesRolesButDenialRevokesBootstrapPermissions() = runBlocking {
+        assertTrue(app.refreshAdmins())
+        failAdminRead = true
+        assertFalse(app.refreshAdmins())
+        assertTrue(app.canAdminister)
+        assertEquals(setOf("alice"), app.protectedAdmins)
+        denyAdminRead = true
+        assertFalse(app.refreshAdmins())
+        assertFalse(app.canAdminister)
+        assertTrue(app.admins.orEmpty().isEmpty() && app.protectedAdmins.isEmpty())
+        page(AdminPage.Integrations).load()
+        assertFalse("GET /api/integrations/status" in requests)
     }
 
     @Test fun resumedSettingsRetryMissingRolesAndHiddenWindowSkipsDetailReads() {
