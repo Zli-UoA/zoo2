@@ -11,18 +11,28 @@ import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipe
 import androidx.compose.ui.unit.dp
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.mock.MockEngine
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancel
 import org.junit.After
 import org.junit.Rule
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import zoo.android.phone.AndroidPhoneHost
 import zoo.android.ui.*
+import zoo.obj
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], qualifiers = "ja-rJP-w360dp-h760dp-xhdpi")
@@ -66,6 +76,48 @@ class ConversationTapTest {
         ui.onNodeWithText(root.body).performTouchInput { longClick() }
         ui.onNodeWithText("本文をコピー").assertIsDisplayed()
         ui.onNodeWithText("スレッドを開く").assertDoesNotExist()
+    }
+
+    @Test fun forwardingOpensTheDestinationSheetOnlyWhileTheMessageIsAvailable() {
+        val activity = controller.get()
+        val http = HttpClient(MockEngine { awaitCancellation() })
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        val config = zoo.Config("https://zoo.test", "/api/shapes", "me", false)
+        val platform = testAndroidPlatform(activity, http, config)
+        val session = draftSession(platform, config, http, scope) { emptyMap() }
+        val phone = AndroidPhoneHost(activity, session, http) {}
+        val state = ConnectedScreenState(session, platform, phone.controller)
+        val channel = obj("id" to "room", "channel_name" to "開発")
+        val item = TimelineItem("original", "Alice", "この本文を転送します", "12:00", canForward = true)
+        val screen = AndroidScreen.Conversation("room", "開発", "", listOf(item), InputState())
+        val source = obj("id" to item.id, "channel_id" to "room", "content" to item.body)
+        var available by mutableStateOf(true)
+        try {
+            state.navigation.navigate("/channels/room")
+            activity.setContent {
+                AndroidScreens(screen, dark = false, foreground = true, language = "ja", dispatch = { action ->
+                    state.dispatch(action, screen, channel, listOf(source), null, null) {}
+                }) { _, _ -> }
+                val lists = rememberChannelLinkLists(session, { emptyMap() }, {})
+                ForwardRoute(session, state, platform.env, channel, listOf(channel), lists, emptyList(),
+                    mapOf(item.id to source)) { id -> available && id == item.id }
+            }
+            ui.onNodeWithText(item.body).performTouchInput { longClick() }
+            ui.onNodeWithText("メッセージを転送…").performClick()
+            ui.onNodeWithTag("share-targets").assertIsDisplayed()
+            ui.runOnIdle { available = false }
+            ui.onNodeWithTag("share-targets").assertDoesNotExist()
+            ui.runOnIdle { available = true }
+            ui.onNodeWithTag("share-targets").assertDoesNotExist()
+        } finally {
+            activity.setContent {}
+            state.close()
+            phone.close()
+            session.close()
+            platform.close()
+            scope.cancel()
+            http.close()
+        }
     }
 
     @Test fun draggingInsideTheRowIsNotATapWhenSwipeReplyIsOff() {

@@ -36,7 +36,8 @@ class AndroidEntriesTest {
         val manager = app.packageManager
         @Suppress("DEPRECATION")
         val installed = manager.getPackageInfo(app.packageName,
-            PackageManager.GET_ACTIVITIES or PackageManager.GET_SERVICES or PackageManager.GET_RECEIVERS)
+            PackageManager.GET_ACTIVITIES or PackageManager.GET_SERVICES or PackageManager.GET_RECEIVERS or
+                PackageManager.GET_PROVIDERS)
         val activities = installed.activities.orEmpty().associateBy { it.name }
         val services = installed.services.orEmpty().associateBy { it.name }
         val receivers = installed.receivers.orEmpty().associateBy { it.name }
@@ -47,9 +48,18 @@ class AndroidEntriesTest {
         }
         assertFalse(services.getValue(ZooMessagingService::class.java.name).exported)
         assertFalse(services.getValue(PhoneService::class.java.name).exported)
-        assertEquals(android.Manifest.permission.BIND_TELECOM_CONNECTION_SERVICE,
-            services.getValue(ZooConnectionService::class.java.name).permission)
+        val telecom = services.getValue(ZooConnectionService::class.java.name)
+        assertTrue(telecom.exported)
+        assertEquals(android.Manifest.permission.BIND_TELECOM_CONNECTION_SERVICE, telecom.permission)
         assertFalse(receivers.getValue(NotificationActionReceiver::class.java.name).exported)
         assertFalse(receivers.getValue(PhoneActionReceiver::class.java.name).exported)
+        val providers = installed.providers.orEmpty().associateBy { it.authority }
+        val files = providers.getValue("${app.packageName}.preview-files")
+        assertFalse(files.exported)
+        assertTrue(files.grantUriPermissions)
+        val shizuku = providers.getValue("${app.packageName}.shizuku")
+        assertTrue(shizuku.exported)
+        assertEquals("android.permission.INTERACT_ACROSS_USERS_FULL", shizuku.readPermission)
+        assertEquals(shizuku.readPermission, shizuku.writePermission)
     }
 }
