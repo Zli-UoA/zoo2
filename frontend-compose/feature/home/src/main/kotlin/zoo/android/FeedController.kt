@@ -213,7 +213,8 @@ class FeedController(
         }
     }
 
-    private var restoredFeedRevision = -1
+    private var restoredFeedRevision by mutableIntStateOf(-1)
+    val feedDisplayReady get() = restoredFeedRevision == feedScreenRevision
     internal val connection get() = app.networkRevision
 
     suspend fun restoreFeedDisplay() {
