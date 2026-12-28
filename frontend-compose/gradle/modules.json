@@ -8,7 +8,8 @@
   "core:ui": {"api": ["core:session"]},
   "core:content": {"api": ["core:ui", "core:mvi", "core:domain"], "robolectric": true},
   "core:navigation": {"api": ["core:content"], "robolectric": true},
-  "core:device": {"api": ["core:navigation"], "robolectric": true, "implementation": ["core:crypto"]},
+  "core:crypto": {},
+  "core:device": {"api": ["core:navigation", "core:crypto"], "robolectric": true},
   "data:sync": {"implementation": ["core:session", "electric4k"], "test": ["testing:session"]},
   "data:crypto": {"implementation": ["core:session", "electric4k", "core:crypto"], "test": ["data:sync"], "robolectric": true},
   "data:auth": {"implementation": ["core:device", "core:crypto"], "test": ["data:sync", "electric4k"], "robolectric": true},
@@ -34,6 +35,5 @@
   "feature:zap": {"implementation": ["core:navigation"], "test": ["testing:android"], "robolectric": true, "captures": true},
   "shell": {"implementation": ["core:device", "core:crypto", "shell:state", "platform:update", "feature:admin", "feature:auth", "feature:calls", "feature:channels", "feature:conversation", "feature:encryption", "feature:home", "feature:media", "feature:notifications", "feature:search", "feature:settings", "feature:share", "feature:startup", "feature:zap"], "test": ["testing:android", "data:crypto", "electric4k", "platform:phone"], "robolectric": true, "captures": true},
   "androidApp": {"kind": "app", "implementation": ["core:device", "data:sync", "data:crypto", "data:auth", "data:platform", "platform:notifications", "platform:phone", "platform:update", "shell", "feature:calls", "feature:media", "feature:notifications", "feature:share", "feature:startup", "feature:zap", "core:crypto", "feature:encryption"], "test": ["testing:android", "electric4k", "feature:conversation", "feature:home", "feature:channels", "feature:settings"], "robolectric": true, "captures": true},
-  "ui-preview": {"kind": "preview", "implementation": ["core:ui"], "test": ["shell", "feature:auth", "feature:calls", "feature:conversation", "feature:home", "feature:media", "feature:share"], "robolectric": true, "captures": true},
-  "core:crypto": {}
+  "ui-preview": {"kind": "preview", "implementation": ["core:ui"], "test": ["shell", "feature:auth", "feature:calls", "feature:conversation", "feature:home", "feature:media", "feature:share"], "robolectric": true, "captures": true}
 }

@@ -35,7 +35,7 @@ fun checkModule(name: String) {
     for (target in spec.edges("test")) {
         check(target in modules) { "Unknown Android test dependency: $name -> $target" }
         if (name.startsWith("feature:")) {
-            check(target.substringBefore(':') !in setOf("feature", "shell", "androidApp", "ui-preview")) {
+            check(target.substringBefore(':') in setOf("core", "data", "testing", "electric4k")) {
                 "Cross-feature tests belong to shell or androidApp: $name -> $target"
             }
         }
@@ -50,7 +50,8 @@ fun checkModule(name: String) {
             "platform" -> layer in setOf("core", "data", "platform") ||
                 (name == "platform:phone" && target == "feature:calls")
             "androidApp" -> layer !in setOf("testing", "ui-preview")
-            "testing", "ui-preview" -> true
+            "testing" -> layer in setOf("core", "data", "testing", "electric4k")
+            "ui-preview" -> layer in setOf("core", "feature", "shell")
             else -> false
         }
         check(allowed) { "Forbidden Android dependency: $name -> $target" }
