@@ -357,6 +357,8 @@ class AndroidPhoneHost(
         inviteTable?.refresh(reconnect = true)
     }
 
+    private class InviteDisplay(val rows: List<Row>, val valid: () -> Boolean)
+
     private fun updateInviteSubscription() {
         if (!controller.dmWaiting && ringback == null && controller.call?.kind != "channel") {
             invites?.cancel(); invites = null; inviteTable?.close(); inviteTable = null
@@ -364,10 +366,22 @@ class AndroidPhoneHost(
             val table = ElectricTable("call_invites", app.config, app.platform, http, app.scope, persist = false)
             inviteTable = table
             invites = app.scope.launch {
-                val inviteRows = table.connectionRows.filterNotNull().onEach(::updateRingbackInvites)
-                val callRows = combine(inviteRows, app.repo.conversationDirectory, app.repo.channelsWithoutAccess) { rows, directory, denied ->
-                    // Keep ringback and Telecom on Main. Join immutable replica snapshots off Main.
-                    if (rows.isEmpty()) emptyList() else withContext(inviteDispatcher) {
+                val inviteRows = table.displaySources.onEach { source ->
+                    if (source.valid()) {
+                        if (source.denied) updateRingbackInvites(emptyList())
+                        else source.current?.let(::updateRingbackInvites)
+                    }
+                }
+                val rooms = app.repo.conversationDirectory
+                val blocked = app.repo.channelsWithoutAccess
+                val callRows = combine(inviteRows, rooms, blocked) { source, directory, denied ->
+                    // 未確認も combine に伝える。切断中の名簿変更やプッシュで以前の招待を再評価しない。
+                    val rows = when {
+                        source.denied || directory.denied -> emptyList()
+                        source.current == null && controller.call?.target in denied -> emptyList()
+                        else -> source.current ?: return@combine null
+                    }
+                    val display = if (rows.isEmpty()) emptyList() else withContext(inviteDispatcher) {
                         rows.mapNotNull { row ->
                             val id = row.text("channel_id")
                             if (id in denied) return@mapNotNull null
@@ -381,10 +395,14 @@ class AndroidPhoneHost(
                             ))
                         }
                     }
+                    InviteDisplay(display) {
+                        source.valid() && rooms.value === directory && blocked.value === denied
+                    }
                 }
-                combine(callRows, pushedInvite, inviteEvaluation) { rows, selection, _ -> rows to selection }
-                    .collect { (rows, selection) ->
-                        if (current !== this@AndroidPhoneHost || table !== inviteTable) return@collect
+                combine(callRows, pushedInvite, inviteEvaluation) { page, selection, _ -> page to selection }
+                    .collect { (page, selection) ->
+                        if (current !== this@AndroidPhoneHost || table !== inviteTable || page?.valid() != true) return@collect
+                        val rows = page.rows
                         if (controller.dmWaiting) currentInviteRows = rows
                         val now = kotlin.time.Clock.System.now().toEpochMilliseconds()
                         val target = selection?.invite?.takeIf {
