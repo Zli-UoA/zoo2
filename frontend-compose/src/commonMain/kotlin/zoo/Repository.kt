@@ -1492,7 +1492,13 @@ class SyncedTable(
             val refetchWatcher = launch {
                 source.status.collect {
                     val status = source.status.value
-                    if (!refetchPending || !status.isUpToDate || status.paused) return@collect
+                    if (!status.isUpToDate || status.paused || status.error != null) return@collect
+                    // 通知では通常の再接続でも「途中の行、続いて 204」になる。行を渡す前に
+                    // status だけが進むので、今の接続が追いつき、購読先が処理を終えるのを待つ。
+                    val reconnect = reconnectSync.value
+                    val notificationsCaughtUp = notificationRows != null && reconnect != null &&
+                        status.lastSyncedAt != null && status.lastSyncedAt != reconnect.syncedBefore
+                    if (!refetchPending && !notificationsCaughtUp) return@collect
                     if (!onDemand) {
                         val epoch = refetchEpoch
                         val rows = try {
@@ -1502,13 +1508,18 @@ class SyncedTable(
                         } catch (_: Exception) {
                             return@collect // The stream and materializer subscribers report the failure.
                         }
-                        if (epoch == refetchEpoch) {
+                        if (epoch != refetchEpoch) return@collect
+                        if (!refetchPending && (reconnect !== reconnectSync.value || status != source.status.value)) return@collect
+                        if (!isUpToDate()) {
+                            acceptSnapshot(rows)
+                            acceptTxids()
+                        } else if (notificationsCaughtUp) {
+                            // 空の 204 で行に変更がないまま offset だけが進む場合もある。
+                            acceptedOffset.value = status.offset
+                        }
+                        // 通常の再接続は上の reconnectAnswered で offset まで確認して確定する。
+                        if (refetchPending) {
                             refetchPending = false
-                            if (!isUpToDate()) {
-                                acceptSnapshot(rows)
-                                acceptTxids()
-                            }
-                            // must-refetch で未確定に戻した行を、この世代で追いついた行で確定する。
                             markConnectionSynced()
                         }
                         return@collect
