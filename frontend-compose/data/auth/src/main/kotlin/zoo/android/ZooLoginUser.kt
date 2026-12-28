@@ -41,7 +41,7 @@ suspend fun fetchZooLoginUser(
             user
         }
     } catch (failure: ZooLoginApiFailure) {
-        if (failure.status == 401 || failure.status == 403) onUnauthorized()
+        if (failure.requiresLogin) onUnauthorized()
         throw failure
     } catch (failure: IOException) {
         throw zooTransportFailure(url, failure, receivedStatus)
