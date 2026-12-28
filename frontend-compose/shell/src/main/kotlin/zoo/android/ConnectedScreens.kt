@@ -103,9 +103,7 @@ fun ConnectedScreens(
     }
     val account = remember(session) { ShareAccount(session.config.apiBaseUrl, session.config.userId) }
     var firstFrame by remember(state) {
-        mutableStateOf(startupFrame?.takeIf {
-            it.account == account && it.destination.visit == navigation.visitId
-        })
+        mutableStateOf(startupFrame?.forVisit(session, navigation.visitId))
     }
     val homeTimeline = state.feed.home.timeline
     val homeAccountKey = platform.accountKey
@@ -129,7 +127,7 @@ fun ConnectedScreens(
     if (contentLink != null && contentLink === initialLink) {
         contentLink.opening()?.let {
             OpeningContent(it, platform.env.dark, platform.env.locale, navigation, consumeContentLink,
-                cached = firstFrame?.takeIf { frame ->
+                cached = firstFrame?.forVisit(session, navigation.visitId)?.takeIf { frame ->
                     frame.post(navigation.visitId, (contentLink as? ContentAppLink.Post)?.id) != null
                 }, restoredImages = restoredHomeImages, startupChannels = startupChannels,
                 cachedLinkPreviews = cachedLinkPreviews)
@@ -377,11 +375,10 @@ fun ConnectedScreens(
         route == "/settings" -> checkNotNull(settings).screen
         else -> conversationPages.screen() ?: lists.channels
     }
-    val retained = firstFrame?.let { frame ->
+    val retained = firstFrame?.forVisit(session, navigation.visitId)?.let { frame ->
         val target = frame.destination
         val channel = target.channel
         when {
-            target.visit != navigation.visitId -> null
             screen is AndroidScreen.PostLoading && state.feed.home.accessRevision == 0 ->
                 frame.post(navigation.visitId, screen.id)?.copy(loadFailed = screen.failed, online = screen.online)
             screen is AndroidScreen.Post && state.feed.home.accessRevision == 0 && feed.preparingPost ->

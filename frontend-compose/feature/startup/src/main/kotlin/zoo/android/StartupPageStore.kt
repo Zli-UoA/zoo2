@@ -68,10 +68,20 @@ class StartupFrame(
     val account: ShareAccount, val destination: StartupDestination, val screen: AndroidScreen,
     private val notifications: CachedNotifications? = null,
 ) {
+    fun forVisit(session: zoo.Session?, visit: String): StartupFrame? {
+        if (destination.visit != visit) return null
+        if (session == null) return this
+        if (account != ShareAccount(session.config.apiBaseUrl, session.config.userId)) return null
+        if (destination.post != null && !session.activityPubAccess.acceptsStartupPosts) return null
+        if (destination.channel != null && destination.channel in session.repo.channelsWithoutAccess.value) return null
+        return this
+    }
+
     fun inbox(session: zoo.Session, visit: String): CachedNotifications? =
         notifications?.takeIf {
-            destination.visit == visit && destination.page == TopPage.Notifications &&
-                screen is AndroidScreen.Notifications && account == ShareAccount(session.config.apiBaseUrl, session.config.userId)
+            forVisit(session, visit) != null && destination.page == TopPage.Notifications &&
+                screen is AndroidScreen.Notifications && session.activityPubAccess.acceptsStartupPosts &&
+                session.activityPubNotifications.accessRevision == 0
         }
 
     fun post(visit: String, id: String?): AndroidScreen.Post? =

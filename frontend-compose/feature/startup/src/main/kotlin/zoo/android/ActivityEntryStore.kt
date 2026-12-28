@@ -368,7 +368,7 @@ fun <R : StartupConnection> ActivityEntryStore.bind(
             // プッシュ通知は接続後の照合と既読処理まで要求を残す。
             val target = destination?.channelLink(screen)
             val frame = if (destination != null && screen != null && (destination.post != null || target != null))
-                StartupFrame(snapshot.account, destination, screen) else null
+                StartupFrame(snapshot.account, destination, screen).forVisit(sessions.active.value?.session, visit) else null
             if (target == null || intent?.action != Intent.ACTION_VIEW) {
                 // ホームだけに保存された投稿は、同じ復元処理のホームが届いた時点で照合する。
                 if (destination?.post != null && screen == null && snapshot.home == null) return@rememberScreenStore
@@ -409,7 +409,7 @@ fun <R : StartupConnection> ActivityEntryStore.bind(
                     window.state.value.visible && navigation.visible && navigation.visitId == visit) {
                     link = null
                     navigation.openNotification(path, origin)
-                    request.entry.preview?.takeIf { it.account == account && path == intent.getStringExtra("path") }?.let {
+                    request.entry.preview?.forVisit(current.session, visit)?.takeIf { path == intent.getStringExtra("path") }?.let {
                         onFrame(StartupFrame(account, it.destination.copy(visit = navigation.visitId), it.screen))
                     }
                 }

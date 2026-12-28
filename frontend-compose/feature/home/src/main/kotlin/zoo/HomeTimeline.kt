@@ -28,8 +28,10 @@ class HomeTimeline(
 
     private val isTimeline = actorId == null && postId == null
     private val initialHome = startupHome?.takeIf {
-        isTimeline && it.timeline == timeline && app.homeTimelines.acceptsStartup(timeline)
+        isTimeline && it.timeline == timeline && app.activityPubAccess.acceptsStartupPosts &&
+            app.homeTimelines.acceptsStartup(timeline)
     }
+    fun acceptedStartup(home: SavedHome?) = initialHome != null && initialHome === home && accessRevision == 0
     var posts by mutableStateOf(initialHome?.posts ?: listOfNotNull(initialPost), referentialEqualityPolicy())
         private set
 

@@ -205,7 +205,7 @@ fun rememberFeedBinding(
     // 引き継ぐのは接続をまたいでホームを表示し続けたときだけ。別タブや戻るプレビューには残さない。
     val saved = savedHomeDisplay?.takeIf {
         it.displayed(env.locale) != null && page == FeedPage.Home && !covered && homeRows == null &&
-            state.feed.home.accessRevision == 0 && it.timeline == state.feed.home.timeline && state.feed.home.posts.isNotEmpty()
+            state.feed.home.acceptedStartup(it.home) && it.timeline == state.feed.home.timeline && state.feed.home.posts.isNotEmpty()
     }
     if (saved == null && savedHomeDisplay != null) SideEffect { savedHomeDisplay.clear() }
     val home = if (showHome) {

@@ -295,7 +295,13 @@ class ActivityPubHomeGestureTest {
     }
 
     @Test
-    fun selectingAPostOnSavedHomeKeepsItsBodyAcrossTheFirstConnectedFrames() = runTest {
+    fun selectingAPostOnSavedHomeKeepsItsBodyAcrossTheFirstConnectedFrames() =
+        savedPostHandoff(removedInAnotherWindow = false)
+
+    @Test fun aSecondWindowNeverHandsOffAPostRemovedByTheFirst() =
+        savedPostHandoff(removedInAnotherWindow = true)
+
+    private fun savedPostHandoff(removedInAnotherWindow: Boolean) = runTest {
         val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
         val activity = controller.get()
         val http = HttpClient(MockEngine { awaitCancellation() })
@@ -342,6 +348,7 @@ class ActivityPubHomeGestureTest {
             body.assertIsDisplayed()
             ui.onNodeWithText("古い本文").assertDoesNotExist()
             ui.mainClock.autoAdvance = false
+            if (removedInAnotherWindow) session.activityPubAccess.revoke(zoo.ActivityPubAccess.Removal.Post("p"))
             ui.runOnIdle {
                 link = ContentAppLink.Post(checkNotNull(post), "${config.apiBaseUrl}/home/posts/p")
                 connected = true
@@ -349,11 +356,15 @@ class ActivityPubHomeGestureTest {
             }
             repeat(3) {
                 ui.mainClock.advanceTimeByFrame()
-                body.assertIsDisplayed()
+                if (removedInAnotherWindow) {
+                    body.assertDoesNotExist()
+                    ui.onNodeWithText("保存した返信").assertDoesNotExist()
+                } else body.assertIsDisplayed()
                 ui.onNodeWithTag("home-timeline").assertDoesNotExist()
             }
             ui.mainClock.autoAdvance = true
             ui.onNodeWithContentDescription("戻る").performClick()
+            if (removedInAnotherWindow) body.assertDoesNotExist()
             ui.onNodeWithTag("home-timeline").assertIsDisplayed()
         } finally {
             ui.mainClock.autoAdvance = true

@@ -379,11 +379,14 @@ class MainActivity : ConversationHostActivity() {
             LocalEmbedPolicy provides rememberEmbedPolicy(current?.session?.previews?.embedPolicy, startupAccount?.server),
         ) {
         if (opening != null) {
-            val preview = entry.preview?.takeIf { it.account == startupAccount && it.destination.visit == navigation.visitId }
+            val owner = (current ?: sessions.active.value)?.session
+            val preview = entry.preview?.forVisit(owner, navigation.visitId)?.takeIf { it.account == startupAccount }
             val selectedPost = entry.post?.takeIf { it.first == startupAccount && entry.request?.opening == null }
             OpeningContent(opening, windowDark, language, navigation,
                 cancel = { entries.dispatch(ActivityEntryIntent.Cancel(entry.request, sessionStore.state.value.cache, navigation.visitId)) },
-                cached = preview ?: startupFrame?.takeIf { it.post(navigation.visitId, selectedPost?.second) != null },
+                cached = preview ?: startupFrame?.forVisit(owner, navigation.visitId)?.takeIf {
+                    it.post(navigation.visitId, selectedPost?.second) != null
+                },
                 restoredImages = restoredImages,
                 startupChannels = startupChannels,
                 restoring = restoring,

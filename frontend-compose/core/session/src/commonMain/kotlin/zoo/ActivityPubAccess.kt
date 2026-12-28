@@ -1,5 +1,8 @@
 package zoo
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -18,6 +21,10 @@ class ActivityPubAccess internal constructor(private val app: Session) {
     private val windows = mutableSetOf<(Removal) -> Unit>()
     private val pending = MutableStateFlow(0)
 
+    /** 接続前に別の窓が用意した投稿には、このログインで判明した削除や公開範囲の変更が含まれない。 */
+    var acceptsStartupPosts by mutableStateOf(true)
+        private set
+
     fun observe(remove: (Removal) -> Unit): () -> Unit {
         windows.add(remove)
         return { windows.remove(remove) }
@@ -32,6 +39,7 @@ class ActivityPubAccess internal constructor(private val app: Session) {
     suspend fun revoke(change: Removal) {
         pending.update { it + 1 }
         try {
+            if (change is Removal.Post || change === Removal.Audience) acceptsStartupPosts = false
             when (change) {
                 is Removal.Post -> app.homeTimelines.remove(change.id)
                 is Removal.Actor -> {
