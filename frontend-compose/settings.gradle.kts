@@ -1,3 +1,5 @@
+import groovy.json.JsonSlurper
+
 pluginManagement {
     repositories {
         google()
@@ -23,9 +25,12 @@ dependencyResolutionManagement {
     }
 }
 rootProject.name = "zoo-compose"
-include(":electric4k")
 
-if (providers.gradleProperty("zoo.android").orNull == "true") {
-    include(":androidApp", ":core:ui", ":core:domain", ":core:mvi", ":feature:conversation", ":feature:shell")
-    if (providers.gradleProperty("zoo.uiPreview").orNull == "true") include(":ui-preview")
+@Suppress("UNCHECKED_CAST")
+val modules = JsonSlurper().parse(file("gradle/modules.json")) as Map<String, Map<String, Any>>
+val android = providers.gradleProperty("zoo.android").orNull == "true"
+val preview = providers.gradleProperty("zoo.uiPreview").orNull == "true"
+for ((module, spec) in modules) {
+    if (spec["kind"] == "preview" && !preview) continue
+    if (android || spec["kind"] in setOf("upstream", "shared")) include(":$module")
 }

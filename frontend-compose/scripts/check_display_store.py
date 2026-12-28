@@ -10,7 +10,7 @@ import tempfile
 import threading
 import time
 
-SOURCE = pathlib.Path(__file__).resolve().parents[1] / "androidApp/src/main/kotlin/zoo/android/DisplayDatabase.kt"
+SOURCE = pathlib.Path(__file__).resolve().parents[1] / "data/platform/src/main/kotlin/zoo/android/DisplayDatabase.kt"
 CODE = SOURCE.read_text()
 DDL = re.findall(r'db.execSQL\("{1,3}(CREATE .*?)"{1,3}\)', CODE, re.S)
 QUERIES = [
@@ -118,7 +118,7 @@ def trace_cases(db, path):
     for removed in (1, 8):
         source = SOURCE.parents[5] / "build" / f"display-{removed}.sql"
         if not source.exists():
-            raise SystemExit("Run :androidApp:testDebugUnitTest --tests '*DisplayDatabaseTest' --rerun first")
+            raise SystemExit("Run :data:platform:testDebugUnitTest --tests '*DisplayDatabaseTest' --rerun first")
         setup, revoke, prepare, trim = [
             section.strip().splitlines()
             for section in re.split(r"^-- (?:revoke|prepare|trim)$", source.read_text(), flags=re.M)
@@ -167,7 +167,7 @@ def trace_cases(db, path):
 def conversation_cases(db, path):
     source = SOURCE.parents[5] / "build" / "display-conversation.sql"
     if not source.exists():
-        raise SystemExit("Run :androidApp:testDebugUnitTest --tests '*DisplayDatabaseTest' --rerun first")
+        raise SystemExit("Run :data:platform:testDebugUnitTest --tests '*DisplayDatabaseTest' --rerun first")
     setup, save, read, position, missing, main_setup, main_rollover, return_live, delete_setup, delete_message, _ = [
         section.strip().splitlines()
         for section in re.split(r"^-- (?:save|read|position|missing|main-setup|main-rollover|return-to-live|remove-other-message|delete-message|end)$", source.read_text(), flags=re.M)
@@ -217,7 +217,7 @@ def conversation_cases(db, path):
 def activitypub_cases(db, path):
     source = SOURCE.parents[5] / "build" / "display-activitypub.sql"
     if not source.exists():
-        raise SystemExit("Run :androidApp:testDebugUnitTest --tests '*DisplayDatabaseTest' --rerun first")
+        raise SystemExit("Run :data:platform:testDebugUnitTest --tests '*DisplayDatabaseTest' --rerun first")
     setup, save, read, acknowledge, revoke, stale, _ = [
         section.strip().splitlines()
         for section in re.split(r"^-- (?:save|read|acknowledge|revoke|stale|end)$", source.read_text(), flags=re.M)
