@@ -11,6 +11,7 @@ const isIosSelectionInput = pathMatcher([
   '.github/scripts/ci-changes.mjs',
   '.github/scripts/ios-test-selection.mjs',
   '.github/scripts/merge-queue-changes.mjs',
+  '.github/scripts/workflow-test-selection.mjs',
 ]);
 const isIosUnitTestInput = pathMatcher([
   'ios/Tests/**',

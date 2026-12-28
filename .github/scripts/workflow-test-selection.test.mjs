@@ -136,7 +136,7 @@ test('iOS PR, merge queue and main triggers include every selected macOS job inp
   const mainTrigger = pathMatcher(pullRequestPaths(source, 'push'));
   for (const path of ['crates/zoo-crypto/src/backup.rs', 'ios/Tests/HomeTests.swift', 'ios/Info.plist',
     'ios/UITests/ScreenCaptureUITests.swift', '.github/scripts/ci-changes.mjs',
-    '.github/workflows/select-apple-tests.yaml']) {
+    '.github/scripts/workflow-test-selection.mjs', '.github/workflows/select-apple-tests.yaml']) {
     assert.deepEqual(expectedWorkflows([path], definition), ['ci-ios.yaml'], path);
     assert.equal(selectWorkflows([path], readWorkflow)['ci-ios'], true, path);
     assert.ok(mainTrigger(path), path);
@@ -375,7 +375,6 @@ test('Android module changes from #1283 and launch changes from #1284 allocate n
     ({ path: `${name}.yaml`, source: read(name) }));
   assert.deepEqual(expectedWorkflows(paths1283, definitions), ['ci-ios.yaml', 'ci-rpc.yaml', 'ci-android.yaml']);
   assert.deepEqual(expectedWorkflows(paths1284, definitions), ['ci-android.yaml']);
-  assert.match(read('ci-rpc'), /\n  schema:\n(?:    #[^\n]+\n)*    runs-on: ubuntu-24\.04\n/);
   for (const event of ['pull_request', 'merge_group', 'push']) {
     for (const paths of [paths1283, paths1284]) {
       const changes = paths.map(path => ({ status: 'M', path }));

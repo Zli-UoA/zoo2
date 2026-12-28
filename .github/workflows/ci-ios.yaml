@@ -25,6 +25,7 @@ on:
       - ".github/workflows/select-apple-tests.yaml"
       - ".github/scripts/apple-test-selection.mjs"
       - ".github/scripts/ci-changes.mjs"
+      - ".github/scripts/workflow-test-selection.mjs"
       # check・capture・unit の候補。最終判定は選別ジョブで行う。
       - "ios/**"
       - "!ios/**/*.md"
@@ -55,6 +56,7 @@ on:
       - ".github/workflows/select-apple-tests.yaml"
       - ".github/scripts/apple-test-selection.mjs"
       - ".github/scripts/ci-changes.mjs"
+      - ".github/scripts/workflow-test-selection.mjs"
       # check・capture・unit の候補。最終判定は選別ジョブで行う。
       - "ios/**"
       - "!ios/**/*.md"
