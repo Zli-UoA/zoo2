@@ -105,6 +105,18 @@ class ActivityPubNotificationsState(
         }
     }
 
+    /** 接続前に開いた一覧の控えも同じ失効処理に含める。確認済みの空や別の窓の新しい結果は上書きしない。 */
+    fun restoreStartup(inbox: PreparedInbox) {
+        val window = inbox.source.window
+        if (closed || !enabled || restoreAttempted || showingSaved || accessRevision != window.access ||
+            window.origin != DisplayOrigin.Saved || !app.activityPubAccess.acceptsStartupPosts ||
+            window.federated.isEmpty()) return
+        loadedItems = window.federated
+        loadedUnreadCount = window.unread
+        showingSaved = true
+        publish()
+    }
+
     fun ensureLoaded() {
         if (enabled && (!started || !startedOnline && app.env.online && app.env.visible) &&
             request?.isActive != true) refresh()
@@ -337,14 +349,8 @@ class ActivityPubNotificationsState(
         revokedWhileFetching?.add(id)
         val removed = loadedItems.filter { it.text("post_id") == id || it.text("target_post_id") == id }
         if (removed.isEmpty()) return
+        // 読み取りは続ける。同じ取得中の応答にも削除を反映し、残りの通知を更新する。
         accessRevision++
-        generation++
-        request?.cancel()
-        request = null
-        queuedMore?.cancel()
-        queuedMore = null
-        loadingHead = false
-        loadingMore = false
         savedHead = null
         loadedItems = loadedItems - removed.toSet()
         positions = loadedItems.mapIndexed { index, row -> row.text("id") to index }.toMap()

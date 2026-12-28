@@ -76,7 +76,10 @@ class NotificationInboxBinding(private val app: Session, startup: CachedNotifica
             saved == null || it.inbox.source.window.origin == DisplayOrigin.Current
         }).select(null)?.value
         if (initial != null && page !== initial) SideEffect { initial = null }
-        DisposableEffect(this) { onDispose { initial = null } }
+        DisposableEffect(this) {
+            saved?.let { app.activityPubNotifications.restoreStartup(it.inbox) }
+            onDispose { initial = null }
+        }
         val revoked = remember(page, blocked, channels.denied, inbox) {
             derivedStateOf { page?.let { inbox.revoked(it.inbox) }.orEmpty() }
         }.value

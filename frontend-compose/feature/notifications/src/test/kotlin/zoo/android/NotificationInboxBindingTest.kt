@@ -190,6 +190,61 @@ class NotificationInboxBindingTest {
         }
     }
 
+    @Test fun aPostRemovedInAnotherWindowCannotReturnDuringTheStartupHandoff() = runTest {
+        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        val http = HttpClient(MockEngine { awaitCancellation() })
+        val config = zoo.Config("https://feed.test", "/api/shapes", "me", false)
+        val platform = testAndroidPlatform(controller.get(), http, config)
+        platform.online(false)
+        val resume = CompletableDeferred<Unit>()
+        val notices = listOf("gone", "kept").map { id ->
+            obj("id" to id, "kind" to "like", "actor_id" to "other", "post_id" to id, "is_read" to false)
+        }
+        val transport = object : Platform by platform {
+            override suspend fun activityPubDisplayGeneration() = 0L
+            override suspend fun readCache(key: String): String? {
+                if (key != ActivityPubDisplay.notifications) return null
+                resume.await()
+                return obj("unread_count" to 2, "items" to kotlinx.serialization.json.JsonArray(notices)).toString()
+            }
+        }
+        val app = Session(Repository(config, transport, http, backgroundScope, synchronize = false),
+            backgroundScope, platform.env, activityPubDisplayDispatcher = StandardTestDispatcher(testScheduler))
+        val page = cachedNotificationPage(emptyList(), emptyList(), { key, _ -> key }, { it }, notices, 2)
+        val rows = page.items.map { it.inboxItem() }
+        val startup = CachedNotifications(rows, unreadCount = 2, page = InboxPage(page, rows))
+        val inbox = NotificationInboxBinding(app, startup)
+        val gone = AndroidUiAction.OpenNotification(assertNotNull(rows.first { it.id == "activitypub:gone" }.target))
+        val kept = AndroidUiAction.OpenNotification(assertNotNull(rows.first { it.id == "activitypub:kept" }.target))
+        var items = emptyList<InboxItem>()
+        var count = -1
+        try {
+            app.activityPubNotifications.ensureLoaded()
+            runCurrent()
+            controller.get().setContent {
+                val shown = inbox.screen(emptyMap(), visible = true)
+                val unread = notificationBadgeCount(app, startup)
+                SideEffect { items = shown.items; count = unread }
+            }
+            ui.waitUntil(5000) { runCurrent(); items.size == 2 && count == 2 }
+            app.activityPubAccess.revoke(ActivityPubAccess.Removal.Post("gone"))
+            assertFalse(inbox.accepts(gone))
+            assertTrue(inbox.accepts(kept))
+            ui.waitUntil(5000) { runCurrent(); items.singleOrNull()?.id == "activitypub:kept" && count == 1 }
+            resume.complete(Unit)
+            runCurrent()
+            ui.waitForIdle()
+            assertEquals("activitypub:kept", items.single().id)
+            assertEquals(1, count)
+            assertFalse(inbox.accepts(gone))
+        } finally {
+            resume.complete(Unit)
+            controller.pause().stop().destroy()
+            app.close()
+            http.close()
+        }
+    }
+
     @Test fun notificationListAndBadgeShareOneOfflineHeadAndRevokeItsActionsTogether() = runTest {
         val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
         val http = HttpClient(MockEngine { awaitCancellation() })
