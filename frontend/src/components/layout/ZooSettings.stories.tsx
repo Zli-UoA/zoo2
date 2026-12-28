@@ -122,7 +122,8 @@ export const Notifications: Story = {
     msw: { handlers: keywordHandlers },
   },
   play: playForImplementation(async () => {
-    await screen.findByRole("combobox", { name: "勉強会 · 通知の届け先" });
+    await expect(await screen.findByRole("switch", { name: "勉強会 · 端末通知" })).toBeChecked();
+    await expect(screen.getByRole("switch", { name: "リリース · 端末通知" })).not.toBeChecked();
   }),
 };
 export const ManageKeywords: Story = {
@@ -132,15 +133,17 @@ export const ManageKeywords: Story = {
   play: playForImplementation(async () => {
     const input = await screen.findByRole("textbox", { name: "キーワード" });
     await userEvent.type(input, "  Zoo2 ");
-    await userEvent.selectOptions(screen.getByRole("combobox", { name: "通知の届け先" }), "zoo");
+    const device = screen.getByRole("switch", { name: "端末通知" });
+    await expect(device).toBeChecked();
+    await userEvent.click(device);
     await userEvent.click(screen.getByRole("button", { name: "追加" }));
-    const delivery = await screen.findByRole("combobox", { name: "Zoo2 · 通知の届け先" });
-    await expect(delivery).toHaveValue("zoo");
+    const delivery = await screen.findByRole("switch", { name: "Zoo2 · 端末通知" });
+    await expect(delivery).not.toBeChecked();
     await userEvent.type(input, "Zoo2");
     await expect(screen.getByRole("button", { name: "追加" })).toBeDisabled();
     await userEvent.clear(input);
-    await userEvent.selectOptions(delivery, "device");
-    await waitFor(() => expect(delivery).toHaveValue("device"));
+    await userEvent.click(delivery);
+    await waitFor(() => expect(delivery).toBeChecked());
     await userEvent.click(screen.getByRole("button", { name: "Zoo2 · 削除" }));
     await waitFor(() => expect(delivery).not.toBeInTheDocument());
   }),

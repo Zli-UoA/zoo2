@@ -639,11 +639,9 @@
   },
   "notifications": {
     "keywordsTitle": "열쇠말 통지",
-    "keywordsHint": "참가한 통로의 글에 등록한 열쇠말이 들어있으면 알려줍니다. 대문자와 소문자를 구별합니다. 개인통보문, 암호화한 통로, 통지를 끈 통로는 제외합니다.",
+    "keywordsHint": "참가한 통로의 글에 등록한 열쇠말이 들어있으면 장치 통지를 꺼도 Zoo 통지목록에 표시됩니다. 대문자와 소문자를 구별합니다. 개인통보문, 암호화한 통로, 통지를 끈 통로는 제외합니다.",
     "keywordInput": "열쇠말",
-    "delivery": "통지 받을 곳",
-    "inAppOnly": "Zoo 안에서만",
-    "withDevice": "Zoo와 장치",
+    "keywordDevice": "장치 통지",
     "keywordAdd": "추가",
     "keywordRemove": "삭제",
     "keywordReload": "다시 읽기",

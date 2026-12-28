@@ -165,7 +165,10 @@ internal fun rememberSettingsBinding(
             }
         }
         val published by store.state.collectAsState()
-        remember(store, published.screen) { SettingsBinding(published.screen, store::dispatch) }
+        // 基本の入力欄には次のフレームで編集結果を返す。store からの再配信を待つと
+        // 連続入力中のカーソルと未確定テキストが一つ前の状態に戻る。
+        val displayed = if (keywords != null) screen else published.screen
+        remember(store, displayed) { SettingsBinding(displayed, store::dispatch) }
     }
 }
 

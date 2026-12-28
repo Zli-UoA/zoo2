@@ -639,11 +639,9 @@
   },
   "notifications": {
     "keywordsTitle": "關鍵字通知",
-    "keywordsHint": "你加入咗嘅頻道有帖文包含已登記嘅關鍵字時，就會通知你。會區分大小寫，唔包括私訊、加密同已靜音嘅頻道。",
+    "keywordsHint": "你加入咗嘅頻道有帖文包含已登記嘅關鍵字時，就算關咗裝置通知，Zoo 都會顯示通知。會區分大小寫，唔包括私訊、加密同已靜音嘅頻道。",
     "keywordInput": "關鍵字",
-    "delivery": "通知送去邊度",
-    "inAppOnly": "只限 Zoo 內",
-    "withDevice": "Zoo 內同裝置通知",
+    "keywordDevice": "裝置通知",
     "keywordAdd": "加入",
     "keywordRemove": "刪除",
     "keywordReload": "重新載入",

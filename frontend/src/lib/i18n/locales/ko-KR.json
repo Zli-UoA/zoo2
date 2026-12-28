@@ -639,11 +639,9 @@
   },
   "notifications": {
     "keywordsTitle": "키워드 알림",
-    "keywordsHint": "참여 중인 채널의 게시물에 등록한 키워드가 포함되면 알립니다. 대소문자를 구분합니다. DM, 암호화된 채널, 음소거한 채널은 제외됩니다.",
+    "keywordsHint": "참여 중인 채널에 키워드가 포함된 게시물이 올라오면 기기 알림을 꺼도 Zoo 알림 목록에 표시됩니다. 대소문자를 구분합니다. DM, 암호화된 채널과 음소거한 채널은 제외됩니다.",
     "keywordInput": "키워드",
-    "delivery": "알림 받을 곳",
-    "inAppOnly": "Zoo에서만",
-    "withDevice": "Zoo와 기기",
+    "keywordDevice": "기기 알림",
     "keywordAdd": "추가",
     "keywordRemove": "삭제",
     "keywordReload": "새로고침",

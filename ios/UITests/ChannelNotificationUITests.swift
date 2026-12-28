@@ -103,18 +103,18 @@ final class ChannelNotificationUITests: XCTestCase {
         keywords.tap()
         let input = app.textFields["keyword-input"]
         XCTAssertTrue(input.waitForExistence(timeout: 5))
-        let draft = app.buttons["keyword-draft-delivery"]
+        let draft = app.switches["keyword-draft-device"]
+        expectValue("1", in: draft)
         draft.tap()
-        app.buttons["Zoo 内のみ"].tap()
+        expectValue("0", in: draft)
         input.tap()
         input.typeText(" Zoo \n")
         app.buttons["keyword-add"].tap()
-        let saved = app.buttons["Zooの通知の届け先"]
+        let saved = app.switches["Zooの端末通知"]
         for _ in 0..<4 where !saved.isHittable { app.swipeUp() }
-        expectValue("Zoo 内のみ", in: saved)
+        expectValue("0", in: saved)
         saved.tap()
-        app.buttons["Zoo 内＋端末通知"].tap()
-        expectValue("Zoo 内＋端末通知", in: saved)
+        expectValue("1", in: saved)
         app.buttons["Zooを削除"].tap()
         XCTAssertTrue(saved.waitForNonExistence(timeout: 5))
         XCTAssertTrue(app.buttons["勉強会を削除"].exists)

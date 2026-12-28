@@ -1,10 +1,12 @@
 package zoo.android.ui
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.sp
@@ -48,7 +50,7 @@ internal fun NotificationKeywordSettings(state: KeywordSettings, colors: Android
                 colors.foreground, { send(KeywordAction.Reload) }, enabled = state.online && !state.busy)
         }
         Text(androidLabel("notifications.keywordsHint",
-            "参加中のチャンネルで、投稿に登録した語が含まれると通知します。大文字と小文字は区別します。DM、暗号化、ミュート中のチャンネルは対象外です。"),
+            "参加中のチャンネルで登録語を含む投稿があると、Zoo 内に通知します。端末通知をオフにしても一覧に残ります。大文字と小文字を区別します。DM、暗号化、ミュート中のチャンネルは対象外です。"),
             color = colors.secondary, fontSize = 14.sp)
         when {
             !state.online -> Text(androidLabel("offline.bannerTitle", "オフラインです"), color = colors.secondary)
@@ -68,7 +70,7 @@ internal fun NotificationKeywordSettings(state: KeywordSettings, colors: Android
                 else -> null
             }
             if (hint != null) Text(hint, color = colors.secondary, fontSize = 13.sp)
-            KeywordDelivery(null, state.draft.inAppOnly, state.enabled, colors) {
+            KeywordDeviceSwitch(null, state.draft.inAppOnly, state.enabled, colors) {
                 send(KeywordAction.Draft(state.draft.copy(inAppOnly = it)))
             }
             TextAction(androidLabel("notifications.keywordAdd", "追加"), colors, enabled = state.canAdd,
@@ -84,7 +86,7 @@ internal fun NotificationKeywordSettings(state: KeywordSettings, colors: Android
                 horizontalArrangement = Arrangement.spacedBy(SettingsDesign.actionGap)) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(SettingsDesign.actionGap)) {
                     Text(row.word, color = colors.foreground, fontWeight = AndroidWeights.emphasis)
-                    KeywordDelivery(row.word, row.inAppOnly, state.enabled, colors) {
+                    KeywordDeviceSwitch(row.word, row.inAppOnly, state.enabled, colors) {
                         send(KeywordAction.Save(KeywordChange.SetDelivery(row.copy(inAppOnly = it))))
                     }
                 }
@@ -96,18 +98,18 @@ internal fun NotificationKeywordSettings(state: KeywordSettings, colors: Android
 }
 
 @Composable
-private fun KeywordDelivery(word: String?, selected: Boolean, enabled: Boolean, colors: AndroidColors, change: (Boolean) -> Unit) {
-    var expanded by remember(enabled, word) { mutableStateOf(false) }
-    val zoo = androidLabel("notifications.inAppOnly", "Zoo 内のみ")
-    val device = androidLabel("notifications.withDevice", "Zoo 内＋端末通知")
-    val label = androidLabel("notifications.delivery", "通知の届け先")
-    Box {
-        TextAction(if (selected) zoo else device, colors, enabled, TextActionStyle.Outlined,
-            Modifier.fillMaxWidth().semantics { contentDescription = listOfNotNull(word, label).joinToString(" · ") },
-            icon = UiIcon.ExpandMore) { expanded = true }
-        ZooDropdownMenu(colors, expanded, { expanded = false }) {
-            MenuOption(zoo, colors, chosen = selected) { expanded = false; if (!selected) change(true) }
-            MenuOption(device, colors, chosen = !selected) { expanded = false; if (selected) change(false) }
-        }
+private fun KeywordDeviceSwitch(
+    word: String?, inAppOnly: Boolean, enabled: Boolean, colors: AndroidColors, change: (Boolean) -> Unit,
+) {
+    val label = androidLabel("notifications.keywordDevice", "端末通知")
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = AndroidControlSize.target)
+            .toggleable(!inAppOnly, enabled = enabled, role = Role.Switch) { change(!it) }
+            .semantics { contentDescription = listOfNotNull(word, label).joinToString(" · ") },
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(SettingsDesign.actionGap),
+    ) {
+        Text(label, Modifier.weight(1f), color = colors.foreground, fontWeight = AndroidWeights.label)
+        SettingsSwitch(checked = !inAppOnly, onCheckedChange = null, enabled = enabled)
     }
 }

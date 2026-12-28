@@ -2039,11 +2039,11 @@ fn status_notice(app: &App, width: usize, max_rows: usize) -> Option<Vec<Line<'s
 
 fn draw_keywords(frame: &mut Frame, app: &App) {
     let editor = &app.keywords;
-    let delivery = |only| {
+    let device = |only| {
         if only {
-            "Zoo 内のみ"
+            "端末通知 オフ"
         } else {
-            "Zoo 内＋端末通知"
+            "端末通知 オン"
         }
     };
     let width = frame.area().width.min(POPUP_WIDTH);
@@ -2055,49 +2055,46 @@ fn draw_keywords(frame: &mut Frame, app: &App) {
     }
     if let Some(draft) = &editor.draft {
         lines.push(Line::styled(format!("> {}▏", draft.word), ACCENT));
-        lines.push(Line::from(format!(
-            "通知の届け先  {}",
-            delivery(draft.in_app_only)
-        )));
+        lines.push(Line::from(device(draft.in_app_only)));
         if let Some(issue) = editor.issue() {
             lines.push(Line::from(issue));
         }
         lines.push(Line::styled(
-            "Tab: 届け先を変更 / Enter: 追加 / Esc: 戻る",
+            "Tab: 端末通知を切り替え / Enter: 追加 / Esc: 戻る",
             DIM,
         ));
     } else {
-        lines.push(Line::from("参加中のチャンネルの新しい投稿が対象です。"));
+        lines.push(Line::from("端末通知をオフにしても、Zoo 内には届きます。"));
         lines.push(Line::from(
-            "大文字と小文字を区別します。DM・暗号化・ミュートは対象外です。",
+            "参加中のチャンネルのみ。大文字と小文字を区別します。DM・暗号化・ミュートは対象外です。",
         ));
         lines.push(Line::styled(
-            "a: 追加 / j k: 選ぶ / Space: 届け先を変更",
+            "a: 追加 / j k: 選ぶ / Space: 端末通知を切り替え",
             DIM,
         ));
         lines.push(Line::styled("d: 削除 / r: 再読み込み / Esc: 閉じる", DIM));
-        if let Some(entry) = editor.entries.get(editor.index) {
-            // ほかの行は1行ずつ。操作対象の語だけは長くても全文を見せる。
-            lines.push(Line::styled(
-                format!("{}  {}", delivery(entry.in_app_only), entry.word),
-                ACCENT,
-            ));
-        }
-        let room = usize::from(frame.area().height).saturating_sub(popup_rows(&lines, width) + 2);
+        let inner = usize::from(width.saturating_sub(2)).max(1);
+        let selected = editor
+            .entries
+            .get(editor.index)
+            .map(|entry| {
+                let label = format!("▶ {}  {}", device(entry.in_app_only), entry.word);
+                timeline::wrap(Line::styled(label, ACCENT), inner)
+            })
+            .unwrap_or_default();
+        let extra = selected.len().saturating_sub(1);
+        let room = usize::from(frame.area().height)
+            .saturating_sub(popup_rows(&lines, width) + extra + 2)
+            .max(1);
         let first = (editor.index + 1).saturating_sub(room);
         for (i, entry) in editor.entries.iter().enumerate().skip(first).take(room) {
-            let (marker, style) = if i == editor.index {
-                ("▶", ACCENT)
+            if i == editor.index {
+                // 操作対象の語は長くても全文を見せる。ほかの語は1行ずつ表示する。
+                lines.extend_from_slice(&selected);
             } else {
-                (" ", Color::Reset)
-            };
-            let row = Line::styled(
-                format!("{marker} {}  {}", delivery(entry.in_app_only), entry.word),
-                style,
-            );
-            lines.push(
-                timeline::wrap(row, usize::from(width.saturating_sub(2)).max(1)).swap_remove(0),
-            );
+                let row = Line::from(format!("  {}  {}", device(entry.in_app_only), entry.word));
+                lines.push(timeline::wrap(row, inner).swap_remove(0));
+            }
         }
     }
     draw_popup(
@@ -2661,12 +2658,13 @@ mod tests {
         ])));
         let screen = render(&mut app);
         assert!(screen.contains("キーワード通知 (1/10)"), "{screen}");
-        assert!(screen.contains("Zoo 内のみ  内部用語"), "{screen}");
+        assert!(screen.contains("端末通知 オフ  内部用語"), "{screen}");
+        assert_eq!(screen.matches("内部用語").count(), 1);
         press(&mut app, KeyCode::Char('a'));
         app.on_terminal_event(Event::Paste("勉強会".into()));
-        assert!(render(&mut app).contains("Zoo 内＋端末通知"));
+        assert!(render(&mut app).contains("端末通知 オン"));
         press(&mut app, KeyCode::Tab);
-        assert!(render(&mut app).contains("Zoo 内のみ"));
+        assert!(render(&mut app).contains("端末通知 オフ"));
         press(&mut app, KeyCode::Esc);
         press(&mut app, KeyCode::Esc);
         app.on_shape(ShapeEvent::Batch(ShapeId::Notifications, batch(vec![("n1", json!({

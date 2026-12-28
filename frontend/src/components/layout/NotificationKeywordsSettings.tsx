@@ -9,28 +9,31 @@ import { useCollections } from "../../lib/electric/collections-context";
 import { Button } from "../ui/button";
 import { SettingsSection } from "../ui/control-panel";
 import { Input } from "../ui/input";
-import { Select } from "../ui/select";
+import { Switch } from "../ui/switch";
 
-function DeliverySelect({
+function DeviceNotificationSwitch({
   keyword,
   inAppOnly,
+  disabled,
   onChange,
 }: {
   keyword?: string;
   inAppOnly: boolean;
+  disabled: boolean;
   onChange: (inAppOnly: boolean) => void;
 }) {
   const { t } = useTranslation();
+  const label = t("notifications.keywordDevice");
   return (
-    <Select
-      aria-label={[keyword, t("notifications.delivery")].filter(Boolean).join(" · ")}
-      value={inAppOnly ? "zoo" : "device"}
-      onChange={(event) => onChange(event.target.value === "zoo")}
-      className="w-auto min-w-0"
-    >
-      <option value="zoo">{t("notifications.inAppOnly")}</option>
-      <option value="device">{t("notifications.withDevice")}</option>
-    </Select>
+    <label className="inline-flex min-w-0 items-center gap-2 text-sm">
+      {label}
+      <Switch
+        aria-label={[keyword, label].filter(Boolean).join(" · ")}
+        checked={!inAppOnly}
+        disabled={disabled}
+        onCheckedChange={(enabled) => onChange(!enabled)}
+      />
+    </label>
   );
 }
 
@@ -143,7 +146,11 @@ export function NotificationKeywordsSettings() {
               value={draft}
               onChange={(event) => setDraft(event.target.value)}
             />
-            <DeliverySelect inAppOnly={inAppOnly} onChange={setInAppOnly} />
+            <DeviceNotificationSwitch
+              inAppOnly={inAppOnly}
+              disabled={busy || failed}
+              onChange={setInAppOnly}
+            />
             <Button type="submit" disabled={!keyword || Boolean(error)}>
               {t("notifications.keywordAdd")}
             </Button>
@@ -160,8 +167,9 @@ export function NotificationKeywordsSettings() {
                   <bdi className="min-w-0 basis-40 grow text-sm font-medium [overflow-wrap:anywhere]">
                     {row.keyword}
                   </bdi>
-                  <DeliverySelect
+                  <DeviceNotificationSwitch
                     {...row}
+                    disabled={busy || failed}
                     onChange={(next) =>
                       void run({ case: "setDelivery", value: { ...row, inAppOnly: next } })
                     }

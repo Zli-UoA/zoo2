@@ -639,11 +639,9 @@
   },
   "notifications": {
     "keywordsTitle": "Keyword notifications",
-    "keywordsHint": "Get notified when a post in a channel you joined contains one of your keywords. Matches are case-sensitive. DMs, encrypted channels and muted channels are excluded.",
+    "keywordsHint": "Posts in channels you joined that contain a keyword appear in Zoo even when device notifications are off. Matching is case-sensitive. DMs, encrypted channels and muted channels are excluded.",
     "keywordInput": "Keyword",
-    "delivery": "Delivery",
-    "inAppOnly": "Zoo only",
-    "withDevice": "Zoo and device",
+    "keywordDevice": "Device notifications",
     "keywordAdd": "Add",
     "keywordRemove": "Remove",
     "keywordReload": "Reload",

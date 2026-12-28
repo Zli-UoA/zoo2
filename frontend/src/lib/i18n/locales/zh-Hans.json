@@ -639,11 +639,9 @@
   },
   "notifications": {
     "keywordsTitle": "关键词通知",
-    "keywordsHint": "已加入频道中的帖子包含已登记的关键词时通知你。区分大小写。私信、加密频道和已静音频道除外。",
+    "keywordsHint": "已加入频道中的帖子包含关键词时，即使关闭设备通知，Zoo 内仍会显示通知。区分大小写。私信、加密频道和已静音频道除外。",
     "keywordInput": "关键词",
-    "delivery": "通知方式",
-    "inAppOnly": "仅 Zoo 内",
-    "withDevice": "Zoo 内和设备通知",
+    "keywordDevice": "设备通知",
     "keywordAdd": "添加",
     "keywordRemove": "删除",
     "keywordReload": "重新加载",

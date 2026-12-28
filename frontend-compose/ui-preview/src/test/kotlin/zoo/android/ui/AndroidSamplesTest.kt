@@ -2463,9 +2463,10 @@ class AndroidSamplesTest {
             capture("settings-keywords-$width-$name-${if (night) "dark" else "light"}")
         }
         ui.runOnIdle { state = normal }
-        ui.onNodeWithContentDescription("勉強会 · 通知の届け先").performScrollTo().assertHasClickAction()
+        ui.onNodeWithContentDescription("端末通知").performScrollTo().assertIsOn()
+        ui.onNodeWithContentDescription("リリース · 端末通知").performScrollTo().assertIsOff()
+        ui.onNodeWithContentDescription("勉強会 · 端末通知").performScrollTo().assertIsOn()
             .assertHeightIsAtLeast(48.dp).performClick()
-        ui.onAllNodesWithText("Zoo 内のみ").onLast().performClick()
         ui.onNodeWithContentDescription("リリース · 削除").performScrollTo().assertHeightIsAtLeast(48.dp).performClick()
         ui.runOnIdle {
             assertEquals(listOf(

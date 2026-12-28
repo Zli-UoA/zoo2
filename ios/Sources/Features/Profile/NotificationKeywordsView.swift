@@ -4,17 +4,17 @@ struct NotificationKeywordsView: View {
     let settings: NotificationKeywords
     @Environment(\.scenePhase) private var scene
     @State private var word = ""
-    @State private var inAppOnly = false
+    @State private var deviceEnabled = true
     @FocusState private var entering: Bool
 
     private var draft: NotificationKeyword {
-        NotificationKeyword(word: word.trimmingCharacters(in: .whitespacesAndNewlines), inAppOnly: inAppOnly)
+        NotificationKeyword(word: word.trimmingCharacters(in: .whitespacesAndNewlines), inAppOnly: !deviceEnabled)
     }
 
     var body: some View {
         AppForm {
             Section {
-                Text("参加中のチャンネルで、投稿に登録した語が含まれると通知します。大文字と小文字は区別します。DM、暗号化、ミュート中のチャンネルは対象外です。")
+                Text("参加中のチャンネルで登録語を含む投稿があると、Zoo 内に通知します。端末通知をオフにしても一覧に残ります。大文字と小文字を区別します。DM、暗号化、ミュート中のチャンネルは対象外です。")
                     .font(.subheadline).foregroundStyle(.secondary)
                 if settings.busy { ProgressView("読み込み中…") }
                 if settings.failed {
@@ -28,7 +28,8 @@ struct NotificationKeywordsView: View {
                         .autocorrectionDisabled()
                         .textInputAutocapitalization(.never)
                         .accessibilityIdentifier("keyword-input")
-                    delivery($inAppOnly).accessibilityIdentifier("keyword-draft-delivery")
+                    Toggle("端末通知", isOn: $deviceEnabled)
+                        .accessibilityIdentifier("keyword-draft-device")
                     Button("追加", systemImage: "plus") {
                         entering = false
                         let value = draft
@@ -55,11 +56,11 @@ struct NotificationKeywordsView: View {
                                 .buttonStyle(.borderless)
                                 .accessibilityLabel("\(entry.word)を削除")
                             }
-                            delivery(Binding(get: { entry.inAppOnly }, set: { value in
-                                let updated = NotificationKeyword(word: entry.word, inAppOnly: value)
+                            Toggle("端末通知", isOn: Binding(get: { !entry.inAppOnly }, set: { enabled in
+                                let updated = NotificationKeyword(word: entry.word, inAppOnly: !enabled)
                                 Task { await settings.save(.setDelivery(updated)) }
                             }))
-                            .accessibilityLabel("\(entry.word)の通知の届け先")
+                            .accessibilityLabel("\(entry.word)の端末通知")
                         }
                     }
                 }
@@ -77,13 +78,5 @@ struct NotificationKeywordsView: View {
             else { settings.pause() }
         }
         .onDisappear { settings.pause() }
-    }
-
-    private func delivery(_ value: Binding<Bool>) -> some View {
-        Picker("通知の届け先", selection: value) {
-            Text("Zoo 内のみ").tag(true)
-            Text("Zoo 内＋端末通知").tag(false)
-        }
-        .pickerStyle(.menu)
     }
 }

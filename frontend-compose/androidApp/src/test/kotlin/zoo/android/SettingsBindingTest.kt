@@ -198,6 +198,11 @@ class SettingsBindingTest {
                 check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it))
             }
         }
+        ui.onNode(hasSetTextAction()).performTextInput("Zoo2Dev")
+        ui.onNodeWithContentDescription("端末通知").assertIsOn().performClick().assertIsOff()
+        ui.onNode(hasSetTextAction()).assertTextEquals("Zoo2Dev")
+        ui.onNodeWithContentDescription("勉強会 · 端末通知").assertIsOn()
+        ui.onNodeWithContentDescription("リリース · 端末通知").assertIsOff()
         ui.onNodeWithContentDescription("リリース · 削除").performScrollTo().performClick()
         ui.waitUntil(5000) { ui.waitForIdle(); calls.size == 2 }
         ui.onNodeWithText("リリース").assertDoesNotExist()
