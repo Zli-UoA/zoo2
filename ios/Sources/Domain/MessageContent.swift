@@ -1,5 +1,11 @@
 import Foundation
 
+/// 暗号化送信と表示で同じ文法を使う。全角英数字や連合先が続く名前を途中まで拾わない。
+enum MentionSyntax {
+    static let warm = #"@@(?!(?i:channel|here)\.*(?![A-Za-z0-9._-]))[A-Za-z0-9._-]+(?![A-Za-z0-9._@＠０-９Ａ-Ｚａ-ｚ＿－．-])"#
+    static let mfm = warm + #"|@[A-Za-z0-9._-]+(?:@[A-Za-z0-9.:-]+)?"#
+}
+
 enum MessageContent {
     enum Part: Equatable {
         case text(String)
@@ -19,7 +25,7 @@ enum MessageContent {
         return values
     }()
 
-    private static let mentions = try! NSRegularExpression(pattern: #"(?:^|[\s(\[{<（「『"'。、])(@[A-Za-z0-9._-]+)(?![@A-Za-z0-9._-])"#)
+    private static let mentions = try! NSRegularExpression(pattern: #"(?:^|[\s(\[{<（「『"'。、])(\#(MentionSyntax.warm)|@[A-Za-z0-9._-]+)(?![@A-Za-z0-9._-])"#)
 
     static func requiresMfm(_ text: String) -> Bool {
         text.rangeOfCharacter(from: CharacterSet(charactersIn: "*_~`<>[]\\#")) != nil ||
@@ -100,10 +106,11 @@ enum MessageContent {
             var range = match.range(at: 1)
             guard !overlaps(range), let swiftRange = Range(range, in: text) else { continue }
             var raw = String(text[swiftRange])
-            var resolved = mention(String(raw.dropFirst()))
+            let prefixLength = raw.hasPrefix("@@") ? 2 : 1
+            var resolved = mention(String(raw.dropFirst(prefixLength)))
             while resolved == nil, raw.hasSuffix(".") {
                 raw.removeLast(); range.length -= 1
-                resolved = mention(String(raw.dropFirst()))
+                resolved = mention(String(raw.dropFirst(prefixLength)))
             }
             if let isSelf = resolved { replacements.append((range, .mention(raw, isSelf: isSelf))) }
         }

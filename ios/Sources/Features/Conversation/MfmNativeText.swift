@@ -324,7 +324,9 @@ private final class MfmTextBuilder {
             if style.link == nil { style.link = key.channels[String(node.value.dropFirst())].flatMap(Self.safeURL) }
             return literal(node.value, style: style)
         case .mention:
-            let name = String(node.value.dropFirst())
+            let warm = node.value.hasPrefix("@@")
+            if warm && key.remoteHost != nil { return literal(node.value, style: style) }
+            let name = String(node.value.dropFirst(warm ? 2 : 1))
             let account = name.contains("@") ? name : name + (key.remoteHost.map { "@" + $0 } ?? "")
             if let separator = account.firstIndex(of: "@") {
                 if !key.restrictedMentions && style.link == nil {

@@ -14,7 +14,7 @@ extension EncryptedMentions {
         return .object(fields)
     }
 
-    private static let pattern = try! NSRegularExpression(pattern: #"(?:^|[\s(\[{<（「『"'。、])(@[a-zA-Z0-9._-]+)(🔕)?"#)
+    private static let pattern = try! NSRegularExpression(pattern: #"(?:^|[\s(\[{<（「『"'。、])(\#(MentionSyntax.warm)|@[a-zA-Z0-9._-]+)"#)
     private static let punctuation = CharacterSet(charactersIn: ".,!?:;。、！？")
 
     /// `userIDForName` は、ユーザー名（大文字小文字は区別する）から、チャンネルのメンバーでなくてもよいユーザー ID を引く
@@ -25,14 +25,16 @@ extension EncryptedMentions {
         var result = EncryptedMentions()
         let text = content as NSString
         for match in pattern.matches(in: content, range: NSRange(location: 0, length: text.length)) {
-            let raw = String(text.substring(with: match.range(at: 1)).dropFirst())
+            let token = text.substring(with: match.range(at: 1))
+            let warm = token.hasPrefix("@@")
+            let raw = String(token.dropFirst(warm ? 2 : 1))
             var trimmed = raw
             while let last = trimmed.unicodeScalars.last, punctuation.contains(last) { trimmed.unicodeScalars.removeLast() }
             if trimmed.lowercased() == "channel" { result.channel = true }
             else if trimmed.lowercased() == "here" { result.here = true }
             else if let id = userIDForName(raw) ?? userIDForName(trimmed) {
                 ids.insert(id)
-                if match.range(at: 2).location == NSNotFound { ordinary.insert(id) }
+                if !warm { ordinary.insert(id) }
             }
         }
         // サーバーの上限は 200 件。

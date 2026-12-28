@@ -512,7 +512,7 @@ struct MessageEncryptionTests {
         defer { sender.cleanUp(); receiver.cleanUp() }
         let alice = "00000000-0000-4000-8000-0000000000aa"
         let bob = "00000000-0000-4000-8000-0000000000bb"
-        let body = warm ? "@alice @bob🔕 こんにちは" : "@alice @channel こんにちは"
+        let body = warm ? "@alice @@bob こんにちは" : "@alice @channel こんにちは"
         let mentions = EncryptedMentions.extract(from: body) { ["alice": alice, "bob": bob][$0] }
         try await encryption.send(channel: channel, id: messageID, parent: nil, body: body, mentions: mentions)
         guard case .object(let sent)? = server.accepted["mentions"] else { Issue.record("mentions がありません"); return }

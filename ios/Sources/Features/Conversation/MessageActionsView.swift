@@ -278,12 +278,6 @@ private struct ForwardForm: View {
                         MessageEmbedContent(workspace: workspace, channel: store.channel, linked: message)
                         TextField("コメントを追加（任意）", text: $comment, axis: .vertical).lineLimit(3...8)
                             .accessibilityIdentifier("forward-comment")
-                        if let warm = MentionInput.warmForwardComment(comment) {
-                            Button { comment = warm } label: {
-                                Label("温かいメンション · Zoo 内だけに通知", systemImage: "bell.slash")
-                            }
-                            .accessibilityIdentifier("forward-warm-mention")
-                        }
                         if !store.validContent(content) { Text("リンクを含めて40,000文字以内で入力してください。").foregroundStyle(.red) }
                         if failed { Text("転送できませんでした。もう一度お試しください。").foregroundStyle(.red) }
                         Button {

@@ -35,23 +35,27 @@ struct ChatPresentationTests {
         #expect(MentionInput.query(in: "😀", caret: ascii.index(after: ascii.startIndex)) == nil)
     }
 
-    @Test("人だけに温かい候補を出し、選び直すと印を含めて置き換える")
+    @Test("@@ では人だけを候補にし、名前の途中から選び直しても接頭辞と後の文を保つ")
     func warmMention() throws {
         let people = [Person(id: "a", user_name: "sakura", display_name: "さくら"),
                       Person(id: "b", user_name: "zoobot", display_name: "Bot", is_bot: true)]
-        let choices = MentionInput.candidates(people: people, query: "")
-        #expect(choices.filter(\.canWarm).map(\.username) == ["sakura"])
-        let person = try #require(choices.first(where: \.canWarm))
-        #expect(person.insertion(warm: true) == "@sakura🔕 ")
-        var text = "🌸 @sakura🔕 です"
-        let caret = try #require(text.range(of: "@sak")?.upperBound)
+        var text = "🌸 @aoi @@sakura です"
+        let caret = try #require(text.range(of: "@@sak")?.upperBound)
         let query = try #require(MentionInput.query(in: text, caret: caret))
-        text.replaceSubrange(query.range, with: person.insertion())
-        #expect(text == "🌸 @sakura です")
-        #expect(MentionInput.warmForwardComment("@aoi @sakura ") == "@aoi @sakura🔕 ")
-        for invalid in ["@here.", "@CHANNEL", "mail@sakura", "@sakura🔕", "@hana@example.org", "@全角"] {
-            #expect(MentionInput.warmForwardComment(invalid) == nil)
-        }
+        #expect(query.warm && query.text == "sak")
+        let choices = MentionInput.candidates(people: people, query: "", warm: query.warm)
+        #expect(choices.map(\.username) == ["sakura"])
+        text.replaceSubrange(query.range, with: query.prefix + "mika ")
+        #expect(text == "🌸 @aoi @@mika です")
+        #expect(MentionInput.candidates(people: people, query: "").filter { $0.username == "sakura" }.count == 1)
+    }
+
+    @Test("通常表示と MFM のどちらも、温かい個人宛てだけをメンションにする")
+    func warmMentionRendering() {
+        let text = "@@sakura @@here @@aoi１ @@sakura@other"
+        let parsed = MessageContent.parse(text, mention: { $0 == "sakura" ? true : nil }, detectsLinks: false) { _ in nil }
+        #expect(parsed == [.mention("@@sakura", isSelf: true), .text(" @@here @@aoi１ @@sakura@other")])
+        #expect(MfmDocument(text).nodes.filter { $0.kind == .mention }.map(\.value) == ["@@sakura"])
     }
 
     @Test("Electricの文字列型の寸法とセンシティブ属性を復号する")

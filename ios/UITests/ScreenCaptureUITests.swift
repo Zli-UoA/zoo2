@@ -64,8 +64,8 @@ final class ScreenCaptureUITests: XCTestCase {
             }
             if name == "23-warm-mention" {
                 ready(app).tap()
-                ready(app).typeText("@aoi @sak")
-                XCTAssertTrue(app.buttons["warm-mention-sakura"].waitForExistence(timeout: 5))
+                ready(app).typeText("@aoi @@sak")
+                XCTAssertTrue(app.buttons["mention-sakura"].waitForExistence(timeout: 5))
             }
             if name == "15-pdf-navigation" {
                 ready(app).tap()

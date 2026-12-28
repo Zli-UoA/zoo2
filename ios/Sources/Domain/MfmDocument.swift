@@ -318,7 +318,7 @@ private final class MfmScanner {
                     textStart = at; continue
                 }
             }
-            if let mention = match(#"@[A-Za-z0-9._-]+(?:@[A-Za-z0-9.:-]+)?"#, at: at, end: end), at == from || !isWord(units[at - 1]) {
+            if let mention = match(MentionSyntax.mfm, at: at, end: end), at == from || !isWord(units[at - 1]) {
                 appendText(until: at)
                 var stop = NSMaxRange(mention.range)
                 while stop > at + 1 && units[stop - 1] == 46 { stop -= 1 }

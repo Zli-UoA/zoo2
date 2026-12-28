@@ -158,20 +158,16 @@ enum MentionInput {
     struct Query: Equatable {
         let range: Range<String.Index>
         let text: String
+        let prefix: String
+        var warm: Bool { prefix == "@@" }
     }
     struct Candidate: Identifiable {
         let username: String
         let name: String
         let avatarURL: URL?
-        var canWarm = false
         var id: String { username }
-
-        func insertion(warm: Bool = false) -> String {
-            "@\(username)" + (warm && canWarm ? warmMark : "") + " "
-        }
     }
-    private static let warmMark = "🔕"
-    private static let pattern = try! NSRegularExpression(pattern: #"(?:^|[\s(\[{<（「『\"'。、])@([\p{L}\p{M}\p{N}._-]*)\z"#)
+    private static let pattern = try! NSRegularExpression(pattern: #"(?:^|[\s(\[{<（「『\"'。、])(@@?)([\p{L}\p{M}\p{N}._-]*)\z"#)
     private static let code = try! NSRegularExpression(pattern: #"(?s)```.*?(?:```|$)|`[^`\n]*(?:`|$)"#)
 
     static func query(in text: String, caret: String.Index) -> Query? {
@@ -180,8 +176,9 @@ enum MentionInput {
         let prefix = String(text[..<caret])
         let full = NSRange(prefix.startIndex..., in: prefix)
         guard let match = pattern.firstMatch(in: prefix, range: full) else { return nil }
-        let name = match.range(at: 1)
-        let token = NSRange(location: name.location - 1, length: name.length + 1)
+        let marker = match.range(at: 1)
+        let name = match.range(at: 2)
+        let token = NSUnionRange(marker, name)
         guard !code.matches(in: prefix, range: full).contains(where: { NSIntersectionRange($0.range, token).length > 0 }),
               let start = Range(token, in: text)?.lowerBound,
               let nameRange = Range(name, in: prefix) else { return nil }
@@ -190,32 +187,19 @@ enum MentionInput {
         while end < text.endIndex, text[end].unicodeScalars.allSatisfy({ CharacterSet.alphanumerics.union(.init(charactersIn: "._-")).contains($0) }) {
             end = text.index(after: end)
         }
-        if end < text.endIndex, text[end] == Character(warmMark) { end = text.index(after: end) }
         if end < text.endIndex, text[end] == " " { end = text.index(after: end) }
-        return Query(range: start..<end, text: String(prefix[nameRange]).precomposedStringWithCompatibilityMapping)
+        return Query(range: start..<end, text: String(prefix[nameRange]).precomposedStringWithCompatibilityMapping,
+                     prefix: (prefix as NSString).substring(with: marker))
     }
 
-    /// 転送欄では候補一覧を使わず、コメント末尾のローカルユーザー名にだけ印を付ける。
-    static func warmForwardComment(_ text: String) -> String? {
-        guard let last = text.lastIndex(where: { !$0.isWhitespace }) else { return nil }
-        let end = text.index(after: last)
-        guard let query = query(in: text, caret: end) else { return nil }
-        let token = String(text[query.range.lowerBound..<end])
-        guard token.range(of: #"^@[a-zA-Z0-9._-]+$"#, options: .regularExpression) != nil,
-              token.range(of: #"^@(channel|here)?\.*$"#, options: [.regularExpression, .caseInsensitive]) == nil else { return nil }
-        var result = text
-        result.insert(contentsOf: warmMark, at: end)
-        return result
-    }
-
-    static func candidates(people: [Person], query: String) -> [Candidate] {
-        let broad = [Candidate(username: "channel", name: "チャンネル全員", avatarURL: nil),
+    static func candidates(people: [Person], query: String, warm: Bool = false) -> [Candidate] {
+        let broad = warm ? [] : [Candidate(username: "channel", name: "チャンネル全員", avatarURL: nil),
                      Candidate(username: "here", name: "オンラインのメンバー", avatarURL: nil)]
         let users = people.filter {
-            !$0.is_deactivated && !["channel", "here"].contains($0.user_name.lowercased()) &&
+            !$0.is_deactivated && (!warm || !$0.is_bot) && !["channel", "here"].contains($0.user_name.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))) &&
             $0.user_name.range(of: #"^[A-Za-z0-9._-]+$"#, options: .regularExpression) != nil
         }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-            .map { Candidate(username: $0.user_name, name: $0.name, avatarURL: $0.avatarURL, canWarm: !$0.is_bot) }
+            .map { Candidate(username: $0.user_name, name: $0.name, avatarURL: $0.avatarURL) }
         return Array((broad + users).filter {
             query.isEmpty || $0.username.localizedStandardContains(query) ||
             $0.name.precomposedStringWithCompatibilityMapping.localizedStandardContains(query)
