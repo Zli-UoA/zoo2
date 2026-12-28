@@ -130,7 +130,7 @@ pub fn is_mention_boundary(prev: char) -> bool {
         )
 }
 
-/// メッセージ本文からメンション (@username, @username🔕, @channel, @here) を抽出する。
+/// メッセージ本文からメンション (@username, @@username, @channel, @here) を抽出する。
 ///
 /// [P3] @ の直前が行頭・空白・開き括弧などの区切り文字であることを要求する (メールアドレスやURLの除外)。
 /// また、Thanks @bob. のように文末に句読点がある場合でもユーザー名候補として照合できるよう、
@@ -148,7 +148,8 @@ pub fn extract_mentions(content: &str) -> MentionTargets {
         if chars[i] == '@' {
             let is_boundary = i == 0 || is_mention_boundary(chars[i - 1]);
             if is_boundary {
-                let start = i + 1;
+                let warm = chars.get(i + 1) == Some(&'@');
+                let start = i + 1 + usize::from(warm);
                 let mut end = start;
                 while end < len {
                     let c = chars[end];
@@ -159,14 +160,33 @@ pub fn extract_mentions(content: &str) -> MentionTargets {
                     }
                 }
 
+                // 連合先や全角英数字を含む入力を、途中まで同じ別の利用者に届けない。
+                if warm
+                    && matches!(
+                        chars.get(end),
+                        Some(
+                            '@'
+                            | '＠'
+                            | '０'..='９'
+                            | 'Ａ'..='Ｚ'
+                            | 'ａ'..='ｚ'
+                            | '＿'
+                            | '－'
+                            | '．',
+                        )
+                    )
+                {
+                    i = end;
+                    continue;
+                }
                 if end > start {
                     let token: String = chars[start..end].iter().collect();
                     let trimmed_token = token.trim_end_matches(PUNCTUATION);
 
                     if trimmed_token.eq_ignore_ascii_case("channel") {
-                        has_channel = true;
+                        has_channel |= !warm;
                     } else if trimmed_token.eq_ignore_ascii_case("here") {
-                        has_here = true;
+                        has_here |= !warm;
                     } else {
                         let trimmed = if trimmed_token != token && !trimmed_token.is_empty() {
                             Some(trimmed_token.to_string())
@@ -176,7 +196,7 @@ pub fn extract_mentions(content: &str) -> MentionTargets {
                         user_candidates.push(MentionUserCandidate {
                             raw: token,
                             trimmed,
-                            warm: chars.get(end) == Some(&'🔕'),
+                            warm,
                         });
                     }
                     i = end;
@@ -684,6 +704,28 @@ mod tests {
         assert_eq!(targets.user_candidates, ordinary.user_candidates);
         assert!(!targets.has_here);
         assert!(!targets.has_channel);
+    }
+
+    #[test]
+    fn warm_prefix_is_reserved_for_local_people() {
+        let targets = extract_mentions(
+            "（@@alice、@bob @@ALICE. @@here @@Channel. @@@alice me@@alice @@alice@remote @@alice１ @@bobＡ @@aliceです",
+        );
+        assert!(!targets.has_channel && !targets.has_here);
+        let names: Vec<_> = targets
+            .user_candidates
+            .iter()
+            .map(|u| (u.raw.as_str(), u.warm))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                ("alice", true),
+                ("bob", false),
+                ("ALICE.", true),
+                ("alice", true)
+            ]
+        );
     }
 
     #[test]

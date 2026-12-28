@@ -873,7 +873,7 @@ async fn warm_mentions_only_enqueue_devices_for_ordinary_recipients() -> anyhow:
     }
     set_level(&app, &warm, &channel, "mute").await?;
     let id = uuid::Uuid::new_v4().to_string();
-    let post = format!("@warm-{suffix}🔕 @normal-{suffix} @outside-{suffix}🔕 @sender-{suffix}🔕");
+    let post = format!("@@warm-{suffix} @normal-{suffix} @@outside-{suffix} @@sender-{suffix}");
     for _ in 0..2 {
         send_message(&app, &sender, &channel, &id, &post, None).await?;
     }
@@ -882,7 +882,7 @@ async fn warm_mentions_only_enqueue_devices_for_ordinary_recipients() -> anyhow:
         &sender,
         "PATCH",
         &format!("/api/messages/{id}"),
-        json!({"content":format!("@warm-{suffix} @normal-{suffix}🔕")}),
+        json!({"content":format!("@warm-{suffix} @@normal-{suffix}")}),
     )
     .await?;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -940,10 +940,10 @@ async fn home_replies_keep_one_mention_and_ordinary_delivery_wins_in_either_orde
     .await?;
     assert_eq!(status, StatusCode::CREATED);
     for (content, quiet) in [
-        (format!("@{name}🔕"), true),
-        (format!("@{name}🔕 @{name}"), false),
-        (format!("@{name} @{name}🔕"), false),
-        (format!("@{name}🔕 @channel"), false),
+        (format!("@@{name}"), true),
+        (format!("@@{name} @{name}"), false),
+        (format!("@{name} @@{name}"), false),
+        (format!("@@{name} @channel"), false),
     ] {
         let (status, reply) = post_json(
             &app,
