@@ -114,10 +114,22 @@ internal class RevocationStore(
     override val state = screen.state
     override fun dispatch(intent: RevocationCommand) = screen.dispatch(intent)
 
-    fun display(visible: Boolean, enabled: Boolean, unlocked: Boolean) {
+    fun display(visible: Boolean, enabled: Boolean, unlocked: Boolean, devices: List<DeviceOption>? = null) {
         val view = state.value
-        screen.display(view.copy(visible = visible, enabled = enabled, unlocked = unlocked,
-            loadingDevices = view.loadingDevices && unlocked))
+        val step = view.step
+        val selecting = step is RevocationStep.Select ||
+            (step is RevocationStep.Unlock && step.resumeId == null && !step.alreadyDeleted)
+        val next = when {
+            view.working || !selecting -> view
+            !unlocked -> RevocationView(pending = view.pending)
+            devices == null -> view
+            step is RevocationStep.Select && step.devices != devices ||
+                step is RevocationStep.Unlock && step.deleted.any { id -> devices.none { it.deviceId == id && !it.current } } ->
+                view.copy(step = RevocationStep.Select(devices), selected = emptySet(), authzDone = false)
+            else -> view
+        }
+        screen.display(next.copy(visible = visible, enabled = enabled, unlocked = unlocked,
+            loadingDevices = next.loadingDevices && unlocked))
     }
 
     override fun close() {

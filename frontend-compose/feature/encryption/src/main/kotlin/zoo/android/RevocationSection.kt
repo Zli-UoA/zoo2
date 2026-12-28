@@ -43,9 +43,10 @@ internal fun RevocationSection(
     enabled: Boolean,
     /** 解錠しているか。解錠していなくても、終わっていない失効は続けられる（Web の `DevicesSettingsView` と同じ）。 */
     unlocked: Boolean,
+    devices: List<DeviceOption>?,
     onFinished: () -> Unit,
 ) {
-    val store = rememberRevocationStore(session, platform, revocation, currentDeviceId, enabled, unlocked, onFinished)
+    val store = rememberRevocationStore(session, platform, revocation, currentDeviceId, enabled, unlocked, devices, onFinished)
     val view by key(store) { store.state.collectAsState() }
     val step = view.step
     val selected = view.selected

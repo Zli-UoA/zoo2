@@ -18,6 +18,7 @@ private class DeviceRevocation(
     private val revocation: DeviceRevocations,
     private val deviceId: String?,
     private val activity: ActivityActions?,
+    private val devices: () -> List<DeviceOption>?,
     private val onFinished: () -> Unit,
 ) : RevocationAccess {
     private val visit = activity?.navigation?.visitId
@@ -29,14 +30,7 @@ private class DeviceRevocation(
 
     override suspend fun devices(): List<DeviceOption> {
         check(current())
-        val locale = session.env.locale
-        return withContext(Dispatchers.Default) {
-            fun date(value: String) = androidFormatTimestamp(value, "yyyy/MM/dd", locale) + " " +
-                androidFormatTimestamp(value, "HH:mm", locale)
-            revocation.loadDevices(deviceId).map {
-                DeviceOption(it.deviceId, it.displayName, date(it.createdAt), it.lastSeenAt?.let(::date), it.current, it.signed)
-            }
-        }
+        return checkNotNull(devices.invoke())
     }
 
     override fun names(notes: List<NotResignedUser>): Flow<Map<String, String>> = session.repo.users.displayRows.map { rows ->
@@ -58,6 +52,7 @@ private class DeviceRevocation(
         if (step.resumeId == null) {
             if (!step.alreadyDeleted) {
                 revocation.deleteSelectedDevices(step.deleted)
+                if (platform.e2ee?.revocation === revocation) platform.e2ee?.directory?.invalidate(step.deleted.toSet())
                 prepared(step.copy(alreadyDeleted = true))
             }
             return begin(step.scope, step.deleted)
@@ -110,17 +105,18 @@ private class DeviceRevocation(
 @Composable
 internal fun rememberRevocationStore(
     session: Session, platform: ScreenPlatform, revocation: DeviceRevocations, currentDeviceId: String?,
-    enabled: Boolean, unlocked: Boolean, onFinished: () -> Unit,
+    enabled: Boolean, unlocked: Boolean, devices: List<DeviceOption>?, onFinished: () -> Unit,
 ): RevocationStore {
     val owner = rememberCoroutineScope()
     val screen = LocalActivityActions.current
     val finished by rememberUpdatedState(onFinished)
+    val options by rememberUpdatedState(devices)
     val access = remember(session, revocation, screen, currentDeviceId, screen?.navigation?.visitId) {
-        DeviceRevocation(session, platform, revocation, currentDeviceId, screen) { finished() }
+        DeviceRevocation(session, platform, revocation, currentDeviceId, screen, { options }) { finished() }
     }
     val store = remember(access) { RevocationStore(owner, access, access::current) }
     DisposableEffect(store) { onDispose(store::close) }
     val visible = access.current()
-    SideEffect { store.display(visible, enabled, unlocked) }
+    SideEffect { store.display(visible, enabled, unlocked, devices) }
     return store
 }
