@@ -20,61 +20,68 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlin.math.abs
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
+import zoo.android.phone.MicrophoneIntent
+import zoo.android.phone.MicrophoneStore
 
-/** Read only local peaks. The effect is removed on navigation, logout or receiving a call. */
+private fun microphonePeaks(context: android.content.Context) = flow {
+    check(context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
+    val rate = 48_000
+    val channel = AudioFormat.CHANNEL_IN_MONO
+    val pcm = AudioFormat.ENCODING_PCM_16BIT
+    val buffer = ShortArray(rate / 10)
+    val recorder = AudioRecord(MediaRecorder.AudioSource.VOICE_COMMUNICATION, rate, channel, pcm,
+        maxOf(buffer.size * 2, AudioRecord.getMinBufferSize(rate, channel, pcm)))
+    try {
+        recorder.startRecording()
+        while (currentCoroutineContext().isActive) {
+            val count = recorder.read(buffer, 0, buffer.size)
+            check(count > 0)
+            var peak = 0
+            for (index in 0 until count) peak = maxOf(peak, abs(buffer[index].toInt()))
+            emit(peak / 32768f)
+        }
+    } finally { recorder.release() }
+}.flowOn(Dispatchers.IO)
+
 @Composable
-internal fun MicrophoneTest(colors: AndroidColors, prepare: suspend () -> Unit) {
+internal fun MicrophoneTest(colors: AndroidColors, prepare: suspend () -> Unit) =
+    MicrophoneTest(colors, prepare, visible = true)
+
+@Composable
+internal fun MicrophoneTest(colors: AndroidColors, prepare: suspend () -> Unit, visible: Boolean) {
     val context = LocalContext.current
     val owner = LocalLifecycleOwner.current
-    var testing by remember { mutableStateOf(false) }
-    var level by remember { mutableFloatStateOf(0f) }
-    var failed by remember { mutableStateOf(false) }
-    DisposableEffect(owner) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP) testing = false
+    val scope = rememberCoroutineScope()
+    val request by rememberUpdatedState(prepare)
+    val store = remember(owner, context) {
+        MicrophoneStore(scope, {
+            check(owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
+            request()
+            check(owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
+        }) { microphonePeaks(context) }
+    }
+    DisposableEffect(store) { onDispose { store.close() } }
+    DisposableEffect(store, visible) {
+        val observer = LifecycleEventObserver { _, _ ->
+            store.dispatch(MicrophoneIntent.Visible(visible && owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)))
         }
         owner.lifecycle.addObserver(observer)
+        store.dispatch(MicrophoneIntent.Visible(visible && owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)))
         onDispose { owner.lifecycle.removeObserver(observer) }
     }
-    LaunchedEffect(testing) {
-        if (!testing) return@LaunchedEffect
-        try {
-            prepare()
-            check(owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
-            withTimeoutOrNull(30_000) {
-                withContext(Dispatchers.IO) {
-                    check(context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
-                    val rate = 48_000
-                    val channel = AudioFormat.CHANNEL_IN_MONO
-                    val pcm = AudioFormat.ENCODING_PCM_16BIT
-                    val buffer = ShortArray(rate / 10)
-                    val recorder = AudioRecord(MediaRecorder.AudioSource.VOICE_COMMUNICATION, rate, channel, pcm,
-                        maxOf(buffer.size * 2, AudioRecord.getMinBufferSize(rate, channel, pcm)))
-                    try {
-                        recorder.startRecording()
-                        while (isActive) {
-                            val count = recorder.read(buffer, 0, buffer.size)
-                            check(count > 0)
-                            var peak = 0
-                            for (index in 0 until count) peak = maxOf(peak, abs(buffer[index].toInt()))
-                            level = peak / 32768f
-                        }
-                    } finally { recorder.release() }
-                }
-            }
-        } catch (cancel: CancellationException) { throw cancel }
-        catch (_: Exception) { failed = true }
-        testing = false
-    }
+    val state by key(store) { store.state.collectAsState() }
+    val revision = state.revision
+    val testing = state.testing
+    val failed = state.failed
     val title = if (testing) androidLabel("call.stopMic", "テストを終了") else androidLabel("call.checkMic", "マイクをテスト")
     val detail = if (failed) androidLabel("call.micTestError", "マイクの権限と端末の設定を確認してください")
         else androidLabel("call.micLevel", "マイクの入力レベル")
     Box(Modifier.fillMaxWidth().settingsSegment(colors)) {
         LabeledRow(title, detail, colors, Modifier.heightIn(min = SettingsDesign.rowHeight).clickable(role = Role.Button) {
-            level = 0f
-            failed = false
-            testing = !testing
+            store.dispatch(MicrophoneIntent.Toggle(revision))
         })
-        if (testing) LinearProgressIndicator(progress = { level }, modifier = Modifier.align(Alignment.BottomCenter))
+        if (testing) LinearProgressIndicator(progress = { state.level }, modifier = Modifier.align(Alignment.BottomCenter))
     }
 }

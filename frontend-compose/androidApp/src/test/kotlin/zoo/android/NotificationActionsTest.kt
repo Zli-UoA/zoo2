@@ -25,22 +25,25 @@ class NotificationActionsTest {
     }
 
     @Test fun synchronizedRetryUsesTheSamePostIdAsTheTimedOutPush() = runTest {
-        val f = Fixture("render")
+        val f = Fixture(backgroundScope, "render")
         f.actions.receive("notice", "reply", " hello ")
         assertEquals(pushReplyId("render", "hello"), f.calls.first().third.text("id"))
     }
 
-    private class Fixture(render: String? = null) {
+    private class Fixture(owner: CoroutineScope, render: String? = null) {
         val shown = mutableMapOf("notice" to obj("id" to "notice", "channel_id" to "channel"))
         val calls = mutableListOf<Triple<String, String, Row>>()
         val errors = mutableListOf<String>()
         private var sequence = 0
         var response: suspend (String, String, Row) -> Unit = { _, _, _ -> }
+        var onError: () -> Unit = {}
         var canReply = true
         /** 認証ヘッダーを待つ間に起きることを、`beforeSend` の前に差し込む。 */
         var beforeHeaders: () -> Unit = {}
         var requirePlaintext: suspend (String) -> Unit = {}
-        val actions = NotificationActions(shown,
+        var current = true
+        var parent = "root"
+        val actions = NotificationActions(shown, owner, "session", { current },
             request = { path, method, body, beforeSend ->
                 beforeHeaders()
                 beforeSend?.invoke()
@@ -48,13 +51,14 @@ class NotificationActionsTest {
             },
             pushRender = { render },
             uuid = { "reply-${++sequence}" }, canReply = { canReply },
-            requirePlaintext = { requirePlaintext(it) }, replyParent = { "root" },
-            showError = { _, key -> errors += key }, dismiss = { shown.remove(it) })
+            requirePlaintext = { requirePlaintext(it) }, replyParent = { parent },
+            showError = { _, key -> errors += key; onError() }, dismiss = { shown.remove(it) })
     }
 
     @Test fun successfulReplyDoesNotAcceptAnotherReplyAfterReadFailure() = runTest {
-        val f = Fixture()
+        val f = Fixture(backgroundScope)
         f.response = { _, method, _ -> if (method == "PATCH") error("read failed") }
+        f.onError = { assertTrue(f.actions.hasReplied("notice"), "The read error must rebuild without a reply action") }
         f.actions.receive("notice", "reply", "reply A")
         assertTrue(f.actions.hasReplied("notice"), "The notification must hide its reply action")
         assertEquals(listOf("notifications.readError"), f.errors)
@@ -67,9 +71,42 @@ class NotificationActionsTest {
         assertEquals(1, f.calls.count { it.second == "POST" })
     }
 
+    @Test fun changingTheReplyParentDuringAuthorizationDoesNotRedirectTheReply() = runTest {
+        val f = Fixture(backgroundScope)
+        f.requirePlaintext = { f.parent = "different-root" }
+        f.actions.receive("notice", "reply", "message")
+        assertTrue(f.calls.isEmpty())
+        assertFalse(f.actions.hasReplied("notice"))
+        assertTrue(f.actions.state.value.pending.isEmpty())
+    }
+
+    @Test fun retiringTheSessionDuringHeadersCannotPostOrChangeTheReplacementNotification() = runTest {
+        val f = Fixture(backgroundScope)
+        f.beforeHeaders = { f.current = false }
+        f.actions.receive("notice", "reply", "message")
+        assertTrue(f.calls.isEmpty())
+        assertTrue(f.errors.isEmpty())
+        assertTrue("notice" in f.shown)
+    }
+
+    @Test fun concurrentReadAndDuplicateReplyCannotOvertakeTheAcceptedPost() = runTest {
+        val f = Fixture(backgroundScope)
+        val release = CompletableDeferred<Unit>()
+        f.response = { _, method, _ -> if (method == "POST") release.await() }
+        val post = launch { f.actions.receive("notice", "reply", "text") }
+        runCurrent()
+        f.actions.readConversation("notice", listOf("earlier", "notice")) { fail("Read before reply") }
+        f.actions.receive("notice", "reply", "text")
+        assertEquals(listOf("/api/messages"), f.calls.map { it.first })
+        release.complete(Unit)
+        post.join()
+        assertEquals(listOf("/api/messages", "/api/notifications/notice/read"), f.calls.map { it.first })
+        assertTrue(f.actions.state.value.pending.isEmpty())
+    }
+
     @Test fun asyncFailuresDoNotReviveDismissedOrReadNotifications() = runTest {
         for (action in listOf("reply", "read")) {
-            val f = Fixture()
+            val f = Fixture(backgroundScope)
             val gate = CompletableDeferred<Unit>()
             f.response = { _, _, _ -> gate.await(); error("network failed") }
             val job = launch { f.actions.receive("notice", action, "text") }
@@ -82,7 +119,7 @@ class NotificationActionsTest {
     }
 
     @Test fun timeoutUpdatesTheNotificationAndReleasesTheBusyState() = runTest {
-        val f = Fixture()
+        val f = Fixture(backgroundScope)
         f.response = { _, _, _ -> awaitCancellation() }
         f.actions.receive("notice", "reply", "text", timeoutMillis = 10)
         assertEquals(listOf("common.writeError"), f.errors)
@@ -93,7 +130,7 @@ class NotificationActionsTest {
     }
 
     @Test fun uncertainRepliesKeepIdsPerBodyWithoutLosingANewlyEnteredReply() = runTest {
-        val f = Fixture()
+        val f = Fixture(backgroundScope)
         val saved = mutableMapOf<String, String>()
         var loseResponse = true
         f.response = { _, method, body ->
@@ -123,7 +160,7 @@ class NotificationActionsTest {
     }
 
     @Test fun timeoutAfterSendingOnlyOffersReadRetry() = runTest {
-        val f = Fixture()
+        val f = Fixture(backgroundScope)
         f.response = { _, method, _ -> if (method == "PATCH") awaitCancellation() }
         f.actions.receive("notice", "reply", "text", timeoutMillis = 10)
         assertTrue(f.actions.hasReplied("notice"))
@@ -131,7 +168,7 @@ class NotificationActionsTest {
     }
 
     @Test fun sessionCancellationPropagatesWithoutPostingAnError() = runTest {
-        val f = Fixture()
+        val f = Fixture(backgroundScope)
         f.response = { _, _, _ -> awaitCancellation() }
         val job = launch { f.actions.receive("notice", "reply", "text") }
         runCurrent()
@@ -141,7 +178,7 @@ class NotificationActionsTest {
     }
 
     @Test fun timeoutDoesNotReviveANotificationRemovedWhileWaiting() = runTest {
-        val f = Fixture()
+        val f = Fixture(backgroundScope)
         f.response = { _, _, _ -> awaitCancellation() }
         val job = launch { f.actions.receive("notice", "reply", "text", timeoutMillis = 10) }
         runCurrent()
@@ -151,7 +188,7 @@ class NotificationActionsTest {
     }
 
     @Test fun replyIsNotSentWhenTheChannelTurnsOutEncryptedWhileWaitingForHeaders() = runTest {
-        val f = Fixture()
+        val f = Fixture(backgroundScope)
         f.beforeHeaders = { f.canReply = false }
         f.actions.receive("notice", "reply", "secret text")
         assertTrue(f.calls.isEmpty(), "No request may carry the plaintext body: ${f.calls}")
@@ -160,7 +197,7 @@ class NotificationActionsTest {
     }
 
     @Test fun replyToAChannelAlreadyKnownEncryptedIsRejectedBeforeAnyRequest() = runTest {
-        val f = Fixture()
+        val f = Fixture(backgroundScope)
         f.canReply = false
         f.actions.receive("notice", "reply", "secret text")
         assertTrue(f.calls.isEmpty())
@@ -168,7 +205,7 @@ class NotificationActionsTest {
     }
 
     @Test fun replyIsNotSentWhenTheSavedEncryptionHistoryCannotBeRead() = runTest {
-        val f = Fixture()
+        val f = Fixture(backgroundScope)
         val checked = mutableListOf<String>()
         f.requirePlaintext = { checked += it; error("history unreadable") }
         f.actions.receive("notice", "reply", "secret text")

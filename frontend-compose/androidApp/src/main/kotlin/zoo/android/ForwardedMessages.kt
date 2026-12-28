@@ -2,6 +2,9 @@ package zoo.android
 
 import androidx.compose.runtime.*
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
@@ -31,7 +34,7 @@ internal class ForwardedMessages(
     },
 ) {
     sealed interface Result {
-        data class Found(val row: Row) : Result
+        class Found(val row: Row) : Result
         data object Deleted : Result
         data object Unavailable : Result
         data object Failed : Result
@@ -71,9 +74,14 @@ internal class ForwardedMessages(
         changed.trySend(Unit)
     }
 
+    private var generation = 0L
+
     suspend fun run() {
+        val visit = ++generation
+        cache.clear()
         try {
             while (true) {
+                currentCoroutineContext().ensureActive()
                 val time = now()
                 cache.entries.removeAll { it.value.expires <= time }
                 val excess = cache.size - 256
@@ -83,7 +91,7 @@ internal class ForwardedMessages(
                 if (active.keys.any { it !in cache }) {
                     delay(20)
                     val batch = active.keys.filterNot(cache::containsKey).take(100)
-                    if (batch.isNotEmpty()) load(batch)
+                    if (batch.isNotEmpty()) load(batch, visit)
                 } else {
                     val expiry = active.keys.mapNotNull { cache[it]?.expires?.takeIf { end -> end != Long.MAX_VALUE } }.minOrNull()
                     if (expiry == null) changed.receive()
@@ -92,11 +100,11 @@ internal class ForwardedMessages(
             }
         } finally {
             // Revalidate after returning to the foreground or reconnecting.
-            cache.clear()
+            if (generation == visit) cache.clear()
         }
     }
 
-    private suspend fun load(ids: List<String>) {
+    private suspend fun load(ids: List<String>, visit: Long) {
         val invalidated = mutableSetOf<String>()
         invalidatedDuringRequest = invalidated
         val items = try {
@@ -106,10 +114,13 @@ internal class ForwardedMessages(
         } catch (_: Exception) {
             null
         } finally {
-            invalidatedDuringRequest = null
+            if (invalidatedDuringRequest === invalidated) invalidatedDuringRequest = null
         }
+        currentCoroutineContext().ensureActive()
+        if (generation != visit) return
         val time = now()
         for (id in ids) {
+            if (id !in active) continue
             val row = items?.nested(id)
             if (forwardIdentity(id) in invalidated || row?.text("id")?.let { forwardIdentity(it) in invalidated } == true) continue
             val result = when (row?.text("status")) {
@@ -136,6 +147,12 @@ internal fun createForwardedMessages(session: Session) = ForwardedMessages(reque
     checkNotNull(response.nested("data")["items"] as? Row)
 })
 
+private data class ForwardCard(val id: String, val enabled: Boolean, val result: ForwardedMessages.Result?)
+private sealed interface ForwardCardIntent {
+    data object Retry : ForwardCardIntent
+    class Open(val row: Row) : ForwardCardIntent
+}
+
 @Composable
 internal fun rememberForwardedMessages(
     session: Session,
@@ -144,19 +161,37 @@ internal fun rememberForwardedMessages(
     enabled: Boolean,
     open: (ChannelLinkTarget, String?) -> Unit,
 ): ForwardedMessageContent {
-    LaunchedEffect(resolver, enabled) { if (enabled) resolver.run() }
+    rememberScreenStore<Boolean, Nothing, Unit>(
+        resolver, enabled, { if (it) setOf(Unit) else emptySet() }, { resolver.run() },
+    ) { _, _ -> }
     return { id, colors, menu ->
-        DisposableEffect(resolver, id) {
-            val stop = resolver.observe(id)
-            onDispose(stop)
+        val card = ForwardCard(id, enabled, resolver.result(id).takeIf { enabled })
+        val store = rememberScreenStore<ForwardCard, ForwardCardIntent, String>(resolver to id, card,
+            { setOfNotNull(it.id.takeIf { _ -> it.enabled }) }, { target ->
+                val stop = resolver.observe(target)
+                try { awaitCancellation() } finally { stop() }
+            }) { current, intent ->
+            if (!current.enabled || resolver.result(current.id) !== current.result) return@rememberScreenStore
+            when (intent) {
+                ForwardCardIntent.Retry -> if (current.result == ForwardedMessages.Result.Failed) resolver.retry(current.id)
+                is ForwardCardIntent.Open -> {
+                    val row = (current.result as? ForwardedMessages.Result.Found)?.row ?: return@rememberScreenStore
+                    val channel = row.text("channel_id")
+                    if (row === intent.row && lists.channels.value[channel] != null &&
+                        channel !in session.repo.channelsWithoutAccess.value && !row.present("deleted_at")) {
+                        open(ChannelLinkTarget(channel, row.text("id")), row.text("parent_id").ifBlank { null })
+                    }
+                }
+            }
         }
-        when (val result = resolver.result(id).takeIf { enabled }) {
+        val viewState by store.state.collectChannelState()
+        when (val result = viewState.result.takeIf { enabled && it === card.result }) {
             null -> ForwardNotice(session.t(if (enabled) "channelLink.loading" else "channelLink.loadFailed"), colors)
             ForwardedMessages.Result.Deleted, ForwardedMessages.Result.Unavailable ->
                 ForwardNotice(session.t("channelLink.messageUnavailable"), colors)
             ForwardedMessages.Result.Failed -> ForwardNotice(
                 session.t("channelLink.loadFailed"), colors, session.t("attachments.retry"),
-            ) { resolver.retry(id) }
+            ) { store.dispatch(ForwardCardIntent.Retry) }
             is ForwardedMessages.Result.Found -> {
                 val row = result.row
                 val channelId = row.text("channel_id")
@@ -165,7 +200,7 @@ internal fun rememberForwardedMessages(
                 else {
                     val view = forwardMessageView(session, forwardRow(row), channel, lists)
                     ChannelLinkCardContent(view, colors, menu = menu) {
-                        if (menu != null) open(ChannelLinkTarget(channel.id, row.text("id")), row.text("parent_id").ifBlank { null })
+                        if (menu != null) store.dispatch(ForwardCardIntent.Open(row))
                     }
                 }
             }

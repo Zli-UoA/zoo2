@@ -15,7 +15,10 @@ class ActivityPubNotificationsState(
     // 設定で「ホームを表示」をオフにしているあいだは、取得済みの通知も件数も外に出さない（オンに戻すと取り直す）。
     private val enabled: Boolean get() = app.env.homeVisible
 
-    private var loadedItems by mutableStateOf<List<Row>>(emptyList())
+    private var loadedItems by mutableStateOf<List<Row>>(emptyList(), referentialEqualityPolicy())
+    private var positions = emptyMap<String, Int>()
+    var accessRevision by mutableIntStateOf(0)
+        private set
     val items: List<Row> get() = if (enabled) loadedItems else emptyList()
 
     private var showingSaved = false
@@ -58,7 +61,7 @@ class ActivityPubNotificationsState(
     private var visibilityEpoch = 0
     fun viewport(ids: List<String>) {
         val next = ids.take(100)
-        if (enabled && next != visibleIds && next.any { id -> loadedItems.indexOfFirst { it.text("id") == id } >= 100 }) updates.request()
+        if (enabled && next != visibleIds && next.any { id -> (positions[id] ?: -1) >= 100 }) updates.request()
         visibleIds = next
     }
     private var generation = 0
@@ -70,6 +73,22 @@ class ActivityPubNotificationsState(
     private var closed = false
     private var queuedMore: Job? = null
     private val updates = CoalescedRefresh(app.scope, allowed = { !closed && enabled && app.env.visible && app.env.online }) { refresh().join() }
+
+    // バッジと一覧の取得はセッション内で共有する。全ウィンドウが隠れたら通信を取り消す。
+    private val foreground = app.scope.launch {
+        snapshotFlow { app.env.visible && app.env.online }.collect { available ->
+            if (!available && startedOnline && !closed) {
+                generation++
+                request?.cancel()
+                request = null
+                queuedMore?.cancel()
+                queuedMore = null
+                loadingMore = false
+                deferred = false
+                startedOnline = false
+            }
+        }
+    }
 
     fun ensureLoaded() {
         if (enabled && (!started || !startedOnline && app.env.online && app.env.visible) &&
@@ -87,11 +106,11 @@ class ActivityPubNotificationsState(
             do {
                 deferred = false
                 restore(ticket)
-                if (app.env.online && app.env.visible) {
+                if (ticket == generation && app.env.online && app.env.visible) {
                     startedOnline = true
                     fetch(append = false, ticket = ticket)
                 }
-            } while (deferred && !closed && enabled && app.env.visible && app.env.online)
+            } while (ticket == generation && deferred && !closed && enabled && app.env.visible && app.env.online)
         }.also { request = it; it.start() }
     }
 
@@ -111,7 +130,7 @@ class ActivityPubNotificationsState(
         loadingMore = true
         app.scope.launch(start = CoroutineStart.LAZY) {
             fetch(append = true, ticket = ticket)
-            if (deferred && !closed) { request = null; refresh() }
+            if (ticket == generation && deferred && !closed) { request = null; refresh() }
         }.also { request = it; it.start() }
     }
 
@@ -142,70 +161,117 @@ class ActivityPubNotificationsState(
         }
     }
 
+    private var revokedWhileFetching: MutableSet<String>? = null
+
+    /** 取得・既読・失効の重なりを解決してから、一覧とページ境界を一度に反映する。 */
+    private class Page(
+        val rows: List<Row>, val cursor: String?, val gap: Gap?, val head: SavedHead?,
+        val positions: Map<String, Int>, val removed: Boolean,
+    )
+
+    private fun mergePage(
+        response: Row, append: Boolean, diskGeneration: Long, previous: List<Row>, saved: Boolean,
+        previousCursor: String?, previousGap: Gap?, check: Set<String>, checked: List<Row>,
+        confirmed: Set<String>, revoked: Set<String>,
+    ): Page {
+        fun invalid(row: Row) = row.text("post_id") in revoked || row.text("target_post_id") in revoked
+        val (discarded, incoming) = response.array("items").rows().partition(::invalid)
+        val headIds = incoming.mapTo(mutableSetOf()) { it.text("id") }
+        val updates = (incoming + checked.filterNot(::invalid)).associateBy { it.text("id") }
+        val retained = if (saved) previous.filter { it.text("id") in updates } else previous
+        val latest = retained.associateBy { it.text("id") }
+        var cursor = response.text("next_cursor").takeIf { it.isNotEmpty() }
+        var gap = previousGap
+        val combined = if (append) retained + incoming.filterNot { it.text("id") in latest }
+            else incoming + if (cursor != null) retained.filterNot { it.text("id") in headIds } else emptyList()
+        val rows = combined.mapNotNull { row ->
+            val id = row.text("id")
+            if (id in check && id !in updates) return@mapNotNull null
+            val updated = updates[id] ?: row
+            if ((!saved && latest[id]?.flag("is_read") == true) || id in confirmed)
+                JsonObject(updated + ("is_read" to JsonPrimitive(true))) else updated
+        }.let { result ->
+            if (result.any { it.text("created_at").isEmpty() }) result
+            else result.sortedWith(compareByDescending<Row> { notificationTimestamp(it.text("created_at")) }
+                .thenByDescending { it.text("id") })
+        }
+        if (append) {
+            if (previousGap != null && headIds.any { it in previousGap.anchors }) {
+                cursor = previousGap.resume
+                gap = null
+            } else if (cursor == null) gap = null
+        } else if (saved || cursor == null || retained.isEmpty()) {
+            gap = null
+        } else if (latest.keys.none { it in headIds }) {
+            if (gap == null) gap = Gap(latest.keys.toSet(), previousCursor)
+        } else if (gap != null || previousCursor == null || !latest.keys.all { it in headIds }) {
+            cursor = previousCursor
+        }
+        val head = if (append) null else {
+            val count = (response["unread_count"] as? JsonPrimitive)?.intOrNull ?: 0
+            val unread = (count - discarded.count { !it.flag("is_read") }).coerceAtLeast(0)
+            val reconciled = ActivityPubDisplay.acknowledge(
+                obj("items" to JsonArray(incoming), "unread_count" to unread), confirmed, all = false)
+            SavedHead(reconciled.array("items").rows(),
+                reconciled["unread_count"]?.jsonPrimitive?.intOrNull ?: 0, diskGeneration)
+        }
+        val positions = rows.mapIndexed { index, row -> row.text("id") to index }.toMap()
+        return Page(rows, cursor, gap, head, positions, previous.any { it.text("id") !in positions })
+    }
+
     private suspend fun fetch(append: Boolean, ticket: Int) {
         val confirmed = if (append) null else mutableSetOf<String>().also { readsDuringHead = it }
+        val revoked = mutableSetOf<String>().also { revokedWhileFetching = it }
+        fun active() = ticket == generation && !closed && enabled && app.env.online && app.env.visible
         try {
             val diskGeneration = app.platform.activityPubDisplayGeneration()
+            if (!active()) return
             val suffix = if (append) loadedNextCursor?.let { "?before=${it.encodeURLParameter()}" }.orEmpty() else ""
-            val response = app.api.request("/api/activitypub/notifications$suffix").objectOrEmpty()
-            if (ticket != generation) return
-            val incoming = response["items"]?.rows().orEmpty()
-            val headIds = incoming.map { it.text("id") }.toSet()
-            val check = if (append) emptyList() else visibleIds.filterNot { it in headIds }
+            val response = app.readActivityPub("/api/activitypub/notifications$suffix", diskGeneration).objectOrEmpty()
+            if (!active()) return
+            val headIds = response.array("items").rows().mapTo(mutableSetOf()) { it.text("id") }
+            val check = if (append) emptySet() else visibleIds.toSet() - headIds
             val checked = if (check.isEmpty()) emptyList() else app.api.request(
                 "/api/activitypub/notifications/entries", "POST", obj("entries" to JsonArray(check.map(::JsonPrimitive))),
             ).objectOrEmpty()["items"]?.rows().orEmpty()
-            if (ticket != generation) return
-            val updates = (incoming + checked).associateBy { it.text("id") }
-            val retained = if (showingSaved) loadedItems.filter { it.text("id") in updates } else loadedItems
-            val firstAfterRestore = showingSaved
-            val latest = if (showingSaved) emptyMap() else retained.associateBy { it.text("id") }
-            val cursor = response.text("next_cursor").takeIf { it.isNotEmpty() }
-            loadedItems = (if (append) retained + incoming.filterNot { row -> retained.any { it.text("id") == row.text("id") } }
-                else incoming + (if (cursor != null) retained.filterNot { it.text("id") in headIds } else emptyList()))
-                .filter { it.text("id") !in check || it.text("id") in updates }
-                .map { row -> (updates[row.text("id")] ?: row).let { updated ->
-                    if (latest[row.text("id")]?.flag("is_read") == true || row.text("id") in confirmed.orEmpty())
-                        JsonObject(updated + ("is_read" to JsonPrimitive(true))) else updated
-                } }
-                .let { rows -> if (rows.any { it.text("created_at").isEmpty() }) rows else rows.sortedWith(compareByDescending<Row> { notificationTimestamp(it.text("created_at")) }.thenByDescending { it.text("id") }) }
-            if (append) {
+            while (active()) {
+                val previous = loadedItems
+                val saved = showingSaved
+                val cursor = loadedNextCursor
                 val missing = gap
-                if (missing != null && incoming.any { it.text("id") in missing.anchors }) {
-                    loadedNextCursor = missing.resume
-                    gap = null
-                } else {
-                    loadedNextCursor = cursor
-                    if (cursor == null) gap = null
+                val read = confirmed.orEmpty().toSet()
+                val denied = revoked.toSet()
+                val page = withContext(displayDispatcher) {
+                    mergePage(response, append, diskGeneration, previous, saved, cursor, missing, check,
+                        checked, read, denied)
                 }
-            } else if (firstAfterRestore || cursor == null || retained.isEmpty()) {
-                loadedNextCursor = cursor
-                gap = null
-            } else if (retained.none { it.text("id") in headIds }) {
-                if (gap == null) gap = Gap(retained.map { it.text("id") }.toSet(), loadedNextCursor)
-                loadedNextCursor = cursor
-            } else if (gap == null && loadedNextCursor != null && retained.all { it.text("id") in headIds }) {
-                loadedNextCursor = cursor
-            }
-            if (append || loadedNextCursor == null) loadedAppendError = false
-            loadError = false
-            showingSaved = false
-            if (!append) {
-                val head = obj("items" to JsonArray(incoming), "unread_count" to
-                    (response["unread_count"]?.jsonPrimitive?.intOrNull ?: 0))
-                // Only this response can say whether a row was still unread at its snapshot.
-                val reconciled = ActivityPubDisplay.acknowledge(head, confirmed.orEmpty(), all = false)
-                loadedUnreadCount = reconciled["unread_count"]?.jsonPrimitive?.intOrNull ?: 0
-                savedHead = SavedHead(reconciled.array("items").rows(), loadedUnreadCount, diskGeneration)
-                headRevision++
-                saveHead()
+                if (!active()) return
+                // 表示変換の間の既読・削除だけを反映し直す。HTTP は再実行しない。
+                if (previous !== loadedItems || confirmed.orEmpty().size != read.size || revoked.size != denied.size) continue
+                if (page.removed) accessRevision++
+                loadedItems = page.rows
+                positions = page.positions
+                loadedNextCursor = page.cursor
+                gap = page.gap
+                if (append || loadedNextCursor == null) loadedAppendError = false
+                loadError = false
+                showingSaved = false
+                if (page.head != null) {
+                    loadedUnreadCount = page.head.count
+                    savedHead = page.head
+                    headRevision++
+                    saveHead()
+                }
+                break
             }
         } catch (e: CancellationException) {
             throw e
         } catch (failure: Exception) {
-            if (ticket == generation) {
+            if (active()) {
                 if (append) loadedAppendError = true else loadError = true
-                if (!append && (failure as? ApiException)?.status in listOf(403, 404)) {
+                if (!append && (failure as? ApiException)?.status in listOf(403, 404, 410)) {
+                    accessRevision++
+                    positions = emptyMap()
                     loadedItems = emptyList()
                     loadedUnreadCount = 0
                     loadedNextCursor = null
@@ -216,6 +282,7 @@ class ActivityPubNotificationsState(
                 }
             }
         } finally {
+            if (revokedWhileFetching === revoked) revokedWhileFetching = null
             if (readsDuringHead === confirmed) readsDuringHead = null
             if (ticket == generation) {
                 if (append) loadingMore = false else loadingHead = false
@@ -225,8 +292,10 @@ class ActivityPubNotificationsState(
 
     fun discardPost(id: String) {
         revokedWhileRestoring?.add(id)
+        revokedWhileFetching?.add(id)
         val removed = loadedItems.filter { it.text("post_id") == id || it.text("target_post_id") == id }
         if (removed.isEmpty()) return
+        accessRevision++
         generation++
         request?.cancel()
         request = null
@@ -236,6 +305,7 @@ class ActivityPubNotificationsState(
         loadingMore = false
         savedHead = null
         loadedItems = loadedItems - removed.toSet()
+        positions = loadedItems.mapIndexed { index, row -> row.text("id") to index }.toMap()
         loadedUnreadCount = (loadedUnreadCount - removed.count { !it.flag("is_read") }).coerceAtLeast(0)
     }
 
@@ -247,7 +317,7 @@ class ActivityPubNotificationsState(
         val changed = loadedItems.filter { !it.flag("is_read") && (allInMemory || it.text("id") in ids) }
             .mapTo(mutableSetOf()) { it.text("id") }
         readsDuringHead?.addAll(ids)
-        loadedItems = loadedItems.map { if (it.text("id") in changed) JsonObject(it + ("is_read" to JsonPrimitive(true))) else it }
+        if (changed.isNotEmpty()) loadedItems = loadedItems.map { if (it.text("id") in changed) JsonObject(it + ("is_read" to JsonPrimitive(true))) else it }
         loadedUnreadCount = if (allInMemory) 0 else (loadedUnreadCount - changed.size).coerceAtLeast(0)
         diskWrites.withLock { app.platform.acknowledgeActivityPubDisplay(ids, allThroughVersion, changed) }
     }
@@ -284,6 +354,8 @@ class ActivityPubNotificationsState(
         }
         generation++
         visibilityEpoch++
+        accessRevision++
+        positions = emptyMap()
         request?.cancel()
         request = null
         queuedMore?.cancel()
@@ -314,6 +386,7 @@ class ActivityPubNotificationsState(
 
     fun close() {
         closed = true
+        foreground.cancel()
         updates.close()
         queuedMore?.cancel()
         generation++

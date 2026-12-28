@@ -150,7 +150,10 @@ enum class UiIcon(val pathData: String, val outlined: Boolean = false) {
     FilterAlt("M7 6h10l-5.01 6.3L7 6zm-2.75-.39C6.27 8.2 10 13 10 13v6c0 .55.45 1 1 1h2c.55 0 1-.45 1-1v-6s3.72-4.8 5.74-7.39c.51-.66.04-1.61-.79-1.61H5.04c-.83 0-1.3.95-.79 1.61z"),
     // Filled filter_alt: shows that the channel list is filtered.
     FilterAltFilled("M4.25 5.61C6.27 8.2 10 13 10 13v6c0 .55.45 1 1 1h2c.55 0 1-.45 1-1v-6s3.72-4.8 5.74-7.39c.51-.66.04-1.61-.79-1.61H5.04c-.83 0-1.3.95-.79 1.61z"),
-    Calendar("M20 3h-1V1h-2v2H7V1H5v2H4c-1.1 0-2 .9-2 2v16c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm0 18H4V10h16v11zm0-13H4V5h16v3z"),
+    Calendar("M20 3h-1V1h-2v2H7V1H5v2H4c-1.1 0-2 .9-2 2v16c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm0 18H4V10h16v11zm0-13H4V5h16v3z");
+
+    // メニューを開き直したときや同じアイコンを複数行に置くときも、固定のパスを一度だけ解析する。
+    internal val path by lazy { PathParser().parsePathString(pathData).toPath() }
 }
 
 @Composable
@@ -217,7 +220,7 @@ internal fun MaterialIconAction(
 
 @Composable
 fun UiGlyph(icon: UiIcon, color: Color, iconSize: Dp = AndroidControlSize.icon) {
-    val path = remember(icon) { PathParser().parsePathString(icon.pathData).toPath() }
+    val path = icon.path
     Canvas(Modifier.size(iconSize)) {
         scale(size.width / 24f, size.height / 24f, pivot = Offset.Zero) {
             if (icon.outlined) {

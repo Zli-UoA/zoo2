@@ -1,0 +1,220 @@
+package zoo.android
+
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.respond
+import io.ktor.http.encodedPath
+import io.ktor.http.headersOf
+import kotlin.test.*
+import kotlinx.coroutines.*
+import org.junit.Rule
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import zoo.*
+import zoo.android.phone.AndroidPhoneHost
+import zoo.android.ui.*
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], qualifiers = "ja-rJP")
+class ListBindingTest {
+    @get:Rule val ui = createEmptyComposeRule()
+
+    private inner class Window : AutoCloseable {
+        private val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        val sent = CompletableDeferred<Unit>()
+        val reply = CompletableDeferred<Unit>()
+        private val http = HttpClient(MockEngine { request ->
+            if (request.url.encodedPath == "/api/threads/root") {
+                val old = sent.complete(Unit)
+                if (old) reply.await()
+                val participant = if (old) "old" else "current"
+                return@MockEngine respond(
+                    """{"data":{"id":"root","channel_id":"c","participants":[{"id":"$participant","user_name":"$participant"}]}}""",
+                    headers = headersOf("content-type", "application/json"))
+            }
+            if (request.url.encodedPath != "/api/channels" || request.method.value != "POST") awaitCancellation()
+            sent.complete(Unit)
+            reply.await()
+            respond("""{"data":{"id":"created"}}""", headers = headersOf("content-type", "application/json"))
+        })
+        private val config = zoo.Config("https://list.test", "/api/shapes", "me", false, txidMode = "none")
+        private val platform = testAndroidPlatform(activity.get(), http, config).apply { online(true) }
+        private val transport = object : Platform by platform {
+            override suspend fun headers() = emptyMap<String, String>()
+        }
+        private val channels = listOf(obj("id" to "c", "channel_name" to "開発"))
+        private val users = listOf(obj("id" to "me", "user_name" to "me"),
+            obj("id" to "peer", "user_name" to "alice"), obj("id" to "bot", "user_name" to "robot",
+                "is_bot" to true, "bot_dm_enabled" to true))
+        private val members = listOf(obj("id" to "m", "channel_id" to "c", "user_id" to "me"))
+        val repo = Repository(config, transport, http, scope, synchronize = false, initialChannels = channels,
+            initialUsers = users, initialMembers = members)
+        private val session = Session(repo, scope, platform.env,
+            initialReadPositions = mapOf("c" to ChannelReadPosition(1L, true)),
+            initialJoinedThreads = listOf(JoinedThread("root", "c", "進捗", 3)))
+        private val phone = AndroidPhoneHost(activity.get(), session, http) {}
+        val navigation = NavigationHistory("/")
+        val state = ConnectedScreenState(session, platform, phone.controller, navigation = navigation)
+        val filter = mutableStateOf(ChannelListFilter.All)
+        private val data = ListData(SearchControls(state.globalSearch), SearchPreviewLinks(),
+            { emptyList<String>() to emptyList() }, { emptyList() }, { emptyMap() }, { emptyList() })
+        lateinit var binding: ListBinding
+
+        init {
+            activity.get().setContent {
+                val env = navigation.environment(platform.env)
+                val lists = rememberListBinding(session, platform, state, data, env, env.visible, null,
+                    emptyList(), filter, emptyList(), emptyMap(), null, "", emptyList(), false, null, false, null, false)
+                DisposableEffect(lists.retain) {
+                    val release = lists.retain()
+                    onDispose { release() }
+                }
+                SideEffect { binding = lists }
+            }
+            ui.waitForIdle()
+        }
+
+        fun act(action: AndroidUiAction) = ui.runOnIdle {
+            assertTrue(binding.dispatch(action, binding.overlay ?: binding.channels))
+        }
+
+        fun openThread() = ui.runOnIdle {
+            navigation.openChannelThread("c", "root")
+            state.overlay = "thread-members"
+            scope.launch { state.loadThread("root") }
+        }
+
+        fun awaitDirectory(predicate: (AndroidScreen.Directory) -> Boolean) {
+            ui.waitUntil(5_000) {
+                ui.waitForIdle()
+                (binding.overlay as? AndroidScreen.Directory)?.let(predicate) == true
+            }
+        }
+
+        override fun close() {
+            activity.pause().stop().destroy()
+            state.close()
+            phone.close()
+            scope.cancel()
+            http.close()
+        }
+    }
+
+    @Test fun sidebarRoutesTheSelectedThreadButRejectsHiddenAndRevokedRows() {
+        Window().use { window ->
+            ui.waitUntil(5_000) {
+                ui.waitForIdle()
+                window.binding.channels.sections.any { it.channels.any { row -> row.threads.singleOrNull()?.id == "root" } }
+            }
+            val action = AndroidUiAction.OpenChannelThread("c", "root")
+            ui.runOnIdle {
+                val binding = window.binding
+                binding.filter.value = ChannelListFilter.Unread
+                assertEquals(ChannelListFilter.Unread, window.filter.value)
+                binding.filter.value = ChannelListFilter.JoinedThreads
+                assertEquals(ChannelListFilter.JoinedThreads, window.filter.value)
+                window.navigation.visible = false
+                binding.dispatch(action, binding.channels)
+                assertNull(window.navigation.channelId)
+            }
+            ui.runOnIdle { window.navigation.visible = true }
+            window.act(action)
+            ui.runOnIdle {
+                assertEquals("root", window.navigation.thread)
+                window.navigation.back()
+            }
+            val previous = ui.runOnIdle { window.binding }
+            runBlocking { window.repo.invalidateChannel("c") }
+            ui.runOnIdle {
+                previous.dispatch(action, previous.channels)
+                assertNull(window.navigation.channelId)
+            }
+        }
+    }
+
+    @Test fun delayedCreationDoesNotDismissAnotherVisitToTheSameEditor() {
+        Window().use { window ->
+            window.act(AndroidUiAction.CreateChannel)
+            window.act(AndroidUiAction.ChannelNameChanged("開発中"))
+            val previous = ui.runOnIdle { window.binding }
+            window.act(AndroidUiAction.SubmitChannel)
+            ui.waitUntil(5_000) { window.sent.isCompleted }
+            ui.runOnIdle { window.state.overlay = null }
+            window.act(AndroidUiAction.CreateChannel)
+            window.act(AndroidUiAction.ChannelNameChanged("開発中"))
+            ui.runOnIdle {
+                previous.dispatch(AndroidUiAction.ChannelNameChanged("古い操作"), checkNotNull(previous.overlay))
+                window.reply.complete(Unit)
+            }
+            ui.waitUntil(5_000) { ui.waitForIdle(); !window.state.saving }
+            ui.runOnIdle {
+                val editor = assertIs<AndroidScreen.EditChannel>(window.binding.overlay)
+                assertEquals("開発中", editor.name)
+                assertTrue(editor.canSubmit)
+                assertNull(editor.saveError)
+            }
+        }
+    }
+
+    @Test fun creationDoesNotDiscardTextEditedWhileWaitingForTheResponse() {
+        Window().use { window ->
+            window.act(AndroidUiAction.CreateChannel)
+            window.act(AndroidUiAction.ChannelNameChanged("開発"))
+            window.act(AndroidUiAction.SubmitChannel)
+            ui.waitUntil(5_000) { window.sent.isCompleted }
+            window.act(AndroidUiAction.ChannelDescriptionChanged("送信後の追記"))
+            window.reply.complete(Unit)
+            ui.waitUntil(5_000) { ui.waitForIdle(); !window.state.saving }
+            ui.runOnIdle {
+                val editor = assertIs<AndroidScreen.EditChannel>(window.binding.overlay)
+                assertEquals("送信後の追記", editor.description)
+                assertTrue(editor.canSubmit)
+            }
+        }
+    }
+
+    @Test fun lateParticipantsCannotOverwriteAReopenedThreadWithTheSameId() {
+        Window().use { window ->
+            val old = window.openThread()
+            ui.waitUntil(5_000) { window.sent.isCompleted }
+            ui.runOnIdle {
+                window.state.overlay = null
+                window.navigation.back()
+            }
+            window.openThread()
+            window.awaitDirectory { it.scopeId == "root" && it.results.singleOrNull()?.id == "current" }
+            window.reply.complete(Unit)
+            ui.waitUntil(5_000) { ui.waitForIdle(); old.isCompleted }
+            ui.runOnIdle {
+                assertEquals("current", window.state.threadDetails.array("participants").rows().single().text("id"))
+                assertEquals("current", (window.binding.overlay as AndroidScreen.Directory).results.single().id)
+            }
+        }
+    }
+
+    @Test fun encryptedDirectoryExcludesBotsAndSelfAndIgnoresPreviousQueryResults() {
+        Window().use { window ->
+            window.act(AndroidUiAction.CreateDm)
+            window.awaitDirectory { it.results.size == 3 }
+            window.act(AndroidUiAction.Search("@alice"))
+            window.awaitDirectory { it.results.singleOrNull()?.id == "peer" }
+            window.act(AndroidUiAction.SelectResult("bot"))
+            ui.runOnIdle { assertTrue(window.state.dmTargets.isEmpty()) }
+            window.act(AndroidUiAction.SelectResult("peer"))
+            window.awaitDirectory { it.canSubmit }
+            window.act(AndroidUiAction.OpenSetting("encrypted-dm"))
+            window.act(AndroidUiAction.Search(""))
+            window.awaitDirectory { it.encryption == true && it.results.singleOrNull()?.selected == true }
+            ui.runOnIdle { assertEquals(setOf("peer"), window.state.dmTargets) }
+        }
+    }
+}

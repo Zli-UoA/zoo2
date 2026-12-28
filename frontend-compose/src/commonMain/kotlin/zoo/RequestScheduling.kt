@@ -3,6 +3,8 @@ package zoo
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /** One active request and one trailing invalidation, without restarting slow requests. */
 internal class CoalescedRefresh(
@@ -28,6 +30,42 @@ internal class CoalescedRefresh(
 
     fun request() { pending.trySend(Unit) }
     fun close() { pending.close(); worker.cancel() }
+}
+
+/**
+ * Shares the work that is still running for the same source, key and revision.
+ * The caller owns policy, publication and persistence. Completed values are not retained here.
+ */
+class SharedReadRequests<K : Any, V>(owner: CoroutineScope) {
+    private class Request<V>(val task: Deferred<V>, var readers: Int = 0)
+
+    private val scope = CoroutineScope(owner.coroutineContext + SupervisorJob(owner.coroutineContext[Job]))
+    private val mutex = Mutex()
+    private val pending = mutableMapOf<K, Request<V>>()
+
+    fun close() = scope.cancel()
+
+    suspend fun read(key: K, load: suspend () -> V): V {
+        val request = mutex.withLock {
+            scope.coroutineContext.ensureActive()
+            val active = pending[key]?.takeUnless { it.task.isCompleted }
+                ?: Request(scope.async(start = CoroutineStart.LAZY) { load() }).also { pending[key] = it }
+            active.readers++
+            active
+        }
+        try {
+            return request.task.await()
+        } finally {
+            withContext(NonCancellable) {
+                mutex.withLock {
+                    if (--request.readers == 0) {
+                        if (pending[key] === request) pending.remove(key)
+                        request.task.cancel()
+                    }
+                }
+            }
+        }
+    }
 }
 
 /** Serial polling: idle work backs off; visibility and explicit changes wake it immediately. */

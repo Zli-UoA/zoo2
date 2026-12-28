@@ -3,6 +3,8 @@ package zoo
 import androidx.compose.runtime.*
 import io.ktor.http.encodeURLParameter
 import kotlinx.coroutines.*
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.datetime.atStartOfDayIn
 import kotlinx.datetime.offsetAt
 import kotlinx.datetime.plus
@@ -17,7 +19,11 @@ import kotlinx.datetime.toLocalDateTime
  * Android's ConnectedScreenState owns one controller per window. Returning from a
  * result keeps the loaded pages without changing the search in another window.
  */
-class GlobalSearchController(private val app: Session, private val scope: CoroutineScope = app.scope) {
+class GlobalSearchController(
+    private val app: Session,
+    private val scope: CoroutineScope = app.scope,
+    initiallyVisible: Boolean = true,
+) {
     var query by mutableStateOf("")
         private set
 
@@ -27,7 +33,7 @@ class GlobalSearchController(private val app: Session, private val scope: Corout
     var filters by mutableStateOf(GlobalSearchFilters())
         private set
 
-    var items by mutableStateOf<List<Row>>(emptyList())
+    var items by mutableStateOf<List<Row>>(emptyList(), referentialEqualityPolicy())
         private set
 
     var nextCursor by mutableStateOf<String?>(null)
@@ -60,18 +66,23 @@ class GlobalSearchController(private val app: Session, private val scope: Corout
 
     private var generation = 0
     private var pending: Request? = null
+    private var running: Request? = null
+    private var visible = initiallyVisible
     private var failed: Request? = null
     private var worker: Job? = null
+    private val requests = Mutex()
 
     /** When the current first page arrived (epoch ms); `null` until then. */
     private var fetchedAt: Long? = null
 
     private val deletedMessages = linkedSetOf<Pair<String, String>>()
+    private var deletion = 0L
 
     fun removeDeletedMessage(channelId: String, messageId: String) {
         if (messageId.isBlank()) return
         val key = channelId to messageId
         if (!deletedMessages.add(key)) return
+        deletion++
         if (deletedMessages.size > 512) deletedMessages.remove(deletedMessages.first())
         items = items.filterNot { messageKey(it, type) == key }
     }
@@ -154,15 +165,35 @@ class GlobalSearchController(private val app: Session, private val scope: Corout
 
     private fun enqueue(request: Request) {
         pending = request
-        if (worker?.isActive == true) return
-        worker =
-            scope.launch {
-                while (true) {
+        startWorker()
+    }
+
+    /** 非表示では窓ごとに停止する。中断したページだけを、同じ語・条件・カーソルで再開する。 */
+    fun setVisible(value: Boolean) {
+        if (visible == value) return
+        visible = value
+        if (value) {
+            startWorker()
+        } else {
+            val current = pending ?: running?.takeIf { it.generation == generation }
+            if (current != null) pending = current.copy(generation = ++generation)
+            worker?.cancel()
+        }
+    }
+
+    private fun startWorker() {
+        if (!visible || pending == null || worker?.isActive == true) return
+        worker = scope.launch {
+            // 取り消しをすぐ受け付けない通信でも、再訪と重ねない。
+            requests.withLock {
+                while (isActive && visible) {
                     val next = pending ?: break
                     pending = null
-                    fetch(next)
+                    running = next
+                    try { fetch(next) } finally { running = null }
                 }
             }
+        }
     }
 
     private suspend fun fetch(request: Request) {
@@ -171,14 +202,25 @@ class GlobalSearchController(private val app: Session, private val scope: Corout
                 app.api.request(globalSearchRequestPath(request.query, request.type, request.filters, request.cursor))
                     .objectOrEmpty()
             if (request.generation != generation) return
-            val incoming = response["items"]?.rows().orEmpty()
-                .filterNot { messageKey(it, request.type) in deletedMessages }
-            items =
-                if (request.cursor == null) incoming
-                else {
-                    val seen = items.map { globalSearchKey(it, request.type) }.toSet()
-                    items + incoming.filterNot { globalSearchKey(it, request.type) in seen }
+            // 削除が変換中に届いたら、同じ応答に新しい削除情報を適用する。再取得はしない。
+            while (true) {
+                val version = deletion
+                val removed = deletedMessages.toSet()
+                val previous = items
+                val merged = withContext(app.repo.platform.messageDispatcher ?: kotlin.coroutines.EmptyCoroutineContext) {
+                    val incoming = response["items"]?.rows().orEmpty()
+                        .filterNot { messageKey(it, request.type) in removed }
+                    if (request.cursor == null) incoming else {
+                        val seen = previous.mapTo(mutableSetOf()) { globalSearchKey(it, request.type) }
+                        previous + incoming.filter { seen.add(globalSearchKey(it, request.type)) }
+                    }
                 }
+                currentCoroutineContext().ensureActive()
+                if (request.generation != generation) return
+                if (version != deletion) continue
+                items = merged
+                break
+            }
             nextCursor = response.text("next_cursor").ifEmpty { null }
             searchedUntil = response.text("searched_until").ifEmpty { null }
             if (request.cursor == null) fetchedAt = nowMillis()

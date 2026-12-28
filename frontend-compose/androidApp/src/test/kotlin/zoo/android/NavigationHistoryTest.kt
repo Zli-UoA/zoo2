@@ -24,6 +24,23 @@ class NavigationHistoryTest {
     }
 
     @Test
+    fun cachedThreadBackRestoresItsParentForBothInlineAndLinkedReplies() {
+        val history = NavigationHistory("/")
+        val channel = history.navigate("/channels/one")
+        history.thread = "inline"
+        history.backFromStartup()
+        assertNull(history.thread)
+        assertEquals(channel.id, history.current.id)
+        history.openChannelThread("one", "link")
+        assertEquals("link", history.thread)
+        history.backFromStartup()
+        assertNull(history.thread)
+        assertEquals(channel.id, history.current.id)
+        history.backFromStartup()
+        assertEquals("/", history.current.path)
+    }
+
+    @Test
     fun denialClosesOnlyTheBubbleForThatChannel() {
         val history = NavigationHistory("/channels/one", conversation = "one")
         var closed = false

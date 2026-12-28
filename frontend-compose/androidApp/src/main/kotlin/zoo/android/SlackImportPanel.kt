@@ -1,8 +1,5 @@
 package zoo.android
 
-import android.net.Uri
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -12,76 +9,63 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
-import io.ktor.http.encodeURLParameter
-import kotlinx.serialization.json.*
-import zoo.*
-import zoo.Row
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import zoo.android.ui.*
 
 @Composable
-internal fun SlackImportPanel(model: AdminSettings, colors: AndroidColors, platform: AndroidPlatform, channels: List<Row>) {
+internal fun SlackImportPanel(model: AdminPanel, colors: AndroidColors) {
     val app = model.app
-    var pending by remember { mutableStateOf<Uri?>(null) }
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { pending = it }
-    LaunchedEffect(pending, model.enabled) {
-        if (model.enabled) pending?.let { uri ->
-            pending = null
-            platform.uploadSlackExport(app, uri)
-        }
-    }
-    val history = model.data?.jsonObject?.array("imports")?.rows().orEmpty()
-    val upload = platform.slackUpload
-    val current = upload.current
-    val jobs = if (current != null && history.none { it.text("id") == current.text("id") }) listOf(current) + history else history
-    val export = model.mapping
+    val history = (model.state.data as? AdminDocument.Slack)?.jobs.orEmpty()
+    val current = model.current
+    val jobs = if (current != null && history.none { it.id == current.id }) listOf(current) + history else history
+    val export = model.state.mapping
     if (export != null) {
-        key(model.selectedImport) { MappingEditor(model, colors, export, channels) { model.selectedImport = null } }
+        key(export.id) { MappingEditor(model, colors, export) { model.dispatch(AdminIntent.ShowMapping(null)) } }
         return
     }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(SettingsDesign.inset),
         verticalArrangement = Arrangement.spacedBy(SettingsDesign.gap)) {
         item {
             TextAction(app.t("slackImport.chooseFile"), colors, !model.busy &&
-                jobs.none { it.text("status") in setOf("uploading", "analyzing") }, icon = UiIcon.Upload) {
-                picker.launch(arrayOf("application/zip", "application/x-zip-compressed"))
+                jobs.none { it.status in setOf("uploading", "analyzing") }, icon = UiIcon.Upload) {
+                model.dispatch(AdminIntent.ChooseExport)
             }
             Text(app.t("slackImport.history"), color = colors.secondary)
         }
-        items(jobs, key = { it.text("id") }) { job ->
-            val status = job.text("status")
-            val name = job.text("file_name")
-            val source = !job.present("source_id")
-            val path = "$slackImports/${job.text("id").encodeURLParameter()}"
-            var confirm by remember { mutableStateOf(false) }
+        items(jobs, key = { it.id }) { job ->
+            val status = job.status
+            val name = job.name
+            val source = job.source
+            var confirm by remember(job) { mutableStateOf(false) }
             Text(if (source) name else app.t("slackImport.runTitle", "name" to name), color = colors.foreground,
                 fontWeight = AndroidWeights.emphasis)
-            Text(app.t("slackImport.status.$status") + " · " + job.text("created_at"), color = colors.secondary)
+            Text(app.t("slackImport.status.$status") + " · " + job.created, color = colors.secondary)
             if (!source) {
-                for (kind in listOf("messages", "files")) {
+                for ((kind, progress) in job.progress) {
                     Text(app.t(if (kind == "messages") "slackImport.progressMessages" else "slackImport.progressFiles",
-                        "done" to job.text("processed_$kind"), "total" to job.text("total_$kind")), color = colors.secondary)
+                        "done" to progress.first, "total" to progress.second), color = colors.secondary)
                 }
             }
-            if (status == "failed") Text(job.text("error"), color = colors.destructive)
-            if (status == "ready" && source) {
-                TextAction(app.t("slackImport.title"), colors, !model.busy, icon = UiIcon.Download) { model.selectedImport = job.text("id") }
+            if (status == "failed") Text(job.error, color = colors.destructive)
+            if (job.canMap) {
+                TextAction(app.t("slackImport.title"), colors, !model.busy, icon = UiIcon.Download) { model.dispatch(AdminIntent.ShowMapping(job)) }
             }
-            if (status == "completed" && listOf("pending_files", "failed_files", "skipped_files").any { (job.text(it).toLongOrNull() ?: 0) > 0 }) {
+            if (job.canFetch) {
                 TextAction(app.t("slackImport.fetchFiles"), colors, !model.busy, icon = UiIcon.Download) {
-                    model.execute { app.api.request("$path/fetch-files", "POST"); model.refresh() }
+                    model.dispatch(AdminIntent.FetchFiles(job))
                 }
             }
-            if (status == "failed" || (source && status in setOf("uploading", "ready"))) {
+            if (job.canCancel) {
                 val label = app.t(if (source) "slackImport.cancel" else "slackImport.dismiss")
-                val sending = status == "uploading" && current?.text("id") == job.text("id")
-                val canCancel = sending && model.canRefresh && !upload.cancelling
+                val sending = status == "uploading" && current?.id == job.id
+                val canCancel = sending && model.canRefresh && !model.cancelling
                 TextAction(label, colors, !model.busy || canCancel, TextActionStyle.Plain, icon = if (source) UiIcon.Delete else UiIcon.Archive) {
                     confirm = true
                 }
                 if (confirm) AdminConfirm(app, colors, label,
                     if (source) name + "\n" + app.t("slackImport.cancelDescription") else name, source, { confirm = false }) {
-                    if (sending) upload.cancel(app, job.text("id"))
-                    else model.execute { app.api.request(path, "DELETE"); model.refresh() }
+                    model.dispatch(AdminIntent.Cancel(job))
                 }
             }
         }
@@ -89,86 +73,77 @@ internal fun SlackImportPanel(model: AdminSettings, colors: AndroidColors, platf
 }
 
 @Composable
-private fun MappingEditor(model: AdminSettings, colors: AndroidColors, export: Row, channels: List<Row>, close: () -> Unit) {
+private fun MappingEditor(model: AdminPanel, colors: AndroidColors, export: SlackJob, close: () -> Unit) {
     val app = model.app
-    val sources = remember(export) { export.nested("analysis").array("channels").rows() }
-    val drafts = remember { mutableStateMapOf<String, Mapping>() }
+    val sources = export.channels
+    val drafts = model.state.drafts
     val enabled = !model.busy
     val creates = drafts.values.filter { it.name != null }
     val allArchive = creates.isNotEmpty() && creates.all { it.archive }
     Column(Modifier.fillMaxSize().imePadding().padding(SettingsDesign.inset)) {
         LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(SettingsDesign.gap)) {
             item {
-                Text(export.text("file_name"), color = colors.foreground)
+                Text(export.name, color = colors.foreground)
                 Text(app.t("slackImport.summary", "channels" to sources.size.toString(),
-                    "users" to export.nested("analysis").text("user_count")), color = colors.secondary)
+                    "users" to export.userCount), color = colors.secondary)
                 TextAction(app.t("slackImport.bulkCreate"), colors, enabled, TextActionStyle.Neutral, icon = UiIcon.Add) {
-                    sources.filter { it.canCreateTarget() }.forEach {
-                        val id = it.text("slack_channel_id")
-                        if (drafts[id]?.name == null) drafts[id] = Mapping(name = it.text("suggested_name"))
-                    }
+                    model.dispatch(AdminIntent.CreateAll)
                 }
-                TextAction(app.t("slackImport.bulkSkip"), colors, enabled, TextActionStyle.Plain, icon = UiIcon.Close) { drafts.clear() }
+                TextAction(app.t("slackImport.bulkSkip"), colors, enabled, TextActionStyle.Plain, icon = UiIcon.Close) { model.dispatch(AdminIntent.SkipAll) }
                 AdminToggle(app.t("slackImport.bulkArchive"), allArchive, colors, enabled && creates.isNotEmpty()) { archive ->
-                    drafts.toMap().forEach { (id, draft) -> if (draft.name != null) drafts[id] = draft.copy(archive = archive) }
+                    model.dispatch(AdminIntent.ArchiveAll(archive))
                 }
             }
-            items(sources, key = { it.text("slack_channel_id") }) { source ->
-                val id = source.text("slack_channel_id")
-                val name = source.text("name")
+            items(sources, key = { it.id }) { source ->
+                val id = source.id
+                val name = source.name
                 val draft = drafts[id] ?: Mapping()
-                val targets = remember(source, channels) { slackTargets(source, channels) }
-                Text("#$name" + if (source.flag("is_private")) " · " + app.t("slackImport.private") else "",
+                val targets = model.state.targets.forSource(source)
+                fun edit(value: Mapping) = model.dispatch(AdminIntent.EditMapping(id, value))
+                Text("#$name" + if (source.isPrivate) " · " + app.t("slackImport.private") else "",
                     color = colors.foreground, fontWeight = AndroidWeights.emphasis)
-                Text(app.t("slackImport.channelStats", "messages" to source.text("message_count"),
-                    "members" to source.text("members")), color = colors.secondary)
-                if (source.present("deleted_channel")) Text(app.t("slackImport.deletedTarget",
-                    "name" to source.text("deleted_channel")), color = colors.secondary)
-                val fixed = source.nested("existing_channel")
-                if (fixed.isNotEmpty()) Text(app.t(when (fixed.text("import_kind")) {
+                Text(app.t("slackImport.channelStats", "messages" to source.messages,
+                    "members" to source.members), color = colors.secondary)
+                if (source.deleted != null) Text(app.t("slackImport.deletedTarget",
+                    "name" to source.deleted), color = colors.secondary)
+                val fixed = source.fixed
+                if (fixed != null) Text(app.t(when (source.importKind) {
                     "created" -> "slackImport.importedToCreated"
                     "existing" -> "slackImport.importedToExisting"
                     else -> "slackImport.importedTo"
-                }, "name" to fixed.text("name"), "date" to fixed.text("imported_at")), color = colors.secondary)
+                }, "name" to fixed.name, "date" to source.importedAt), color = colors.secondary)
                 Column(Modifier.selectableGroup()) {
-                    ImportChoice(app.t("slackImport.actionSkip"), draft == Mapping(), enabled, colors) { drafts.remove(id) }
-                    if (source.canCreateTarget()) ImportChoice(app.t("slackImport.actionCreate"), draft.name != null, enabled, colors) {
-                        drafts[id] = Mapping(name = source.text("suggested_name"))
+                    ImportChoice(app.t("slackImport.actionSkip"), draft == Mapping(), enabled, colors) { edit(Mapping()) }
+                    if (source.canCreate) ImportChoice(app.t("slackImport.actionCreate"), draft.name != null, enabled, colors) {
+                        edit(Mapping(name = source.suggested))
                     }
                     if (targets.isNotEmpty()) ImportChoice(app.t("slackImport.actionExisting"), draft.target != null, enabled, colors) {
-                        drafts[id] = Mapping(target = targets.first().text("id"))
+                        edit(Mapping(target = targets.first().id))
                     }
                 }
                 if (draft.name != null) {
                     LabeledField(app.t("slackImport.channelName", "name" to name), draft.name, colors, enabled = enabled) {
-                        drafts[id] = draft.copy(name = it)
+                        edit(draft.copy(name = it))
                     }
                     if (draft.name.isBlank()) Text(app.t("common.errors.badRequest"), color = colors.destructive)
-                    AdminToggle(app.t("slackImport.archive"), draft.archive, colors, enabled) { drafts[id] = draft.copy(archive = it) }
+                    AdminToggle(app.t("slackImport.archive"), draft.archive, colors, enabled) { edit(draft.copy(archive = it)) }
                 }
                 if (draft.target != null) {
                     var query by remember { mutableStateOf("") }
                     LabeledField(app.t("slackImport.targetChannel", "name" to name), query, colors, enabled = enabled) { query = it }
                     Column(Modifier.selectableGroup()) {
-                        targets.filter { it.text("id") == draft.target || it.text("channel_name").contains(query, true) }
-                            .sortedByDescending { it.text("id") == draft.target }.take(10).forEach { target ->
-                                ImportChoice("#" + target.text("channel_name"), draft.target == target.text("id"), enabled, colors) {
-                                    drafts[id] = Mapping(target = target.text("id"))
-                                }
+                        matchingChannels(targets, draft.target, query, enabled).forEach { target ->
+                            ImportChoice("#" + target.name, draft.target == target.id, enabled, colors) {
+                                edit(Mapping(target = target.id))
                             }
+                        }
                     }
                 }
             }
         }
         TextAction(app.tCount("slackImport.start", drafts.size), colors,
             enabled && drafts.isNotEmpty() && creates.none { it.name.isNullOrBlank() }, icon = UiIcon.Download) {
-            val mappings = JsonArray(sources.map { (drafts[it.text("slack_channel_id")] ?: Mapping()).body(it) })
-            model.execute {
-                val id = export.text("id").encodeURLParameter()
-                app.api.request("$slackImports/$id/start", "POST", obj("mappings" to mappings))
-                close()
-                model.refresh()
-            }
+            model.dispatch(AdminIntent.StartImport)
         }
         TextAction(app.t("common.cancel"), colors, enabled, TextActionStyle.Plain, icon = UiIcon.Close, click = close)
     }
@@ -179,4 +154,25 @@ private fun ImportChoice(label: String, selected: Boolean, enabled: Boolean, col
     LabeledRow(label, null, colors, Modifier.selectable(selected, enabled = enabled, role = Role.RadioButton, onClick = { if (!selected) choose() })) {
         if (selected) UiGlyph(UiIcon.Check, colors.foreground)
     }
+}
+
+private class TargetFilter(val channels: List<AdminChannel>, val selected: String, val query: String)
+
+@Composable
+private fun matchingChannels(
+    channels: List<AdminChannel>, selected: String, query: String, enabled: Boolean,
+): List<AdminChannel> {
+    var shown by remember { mutableStateOf(emptyList<AdminChannel>()) }
+    val filter = remember(channels, selected, query) { TargetFilter(channels, selected, query) }
+    rememberScreenStore<TargetFilter?, Nothing, TargetFilter>(
+        Unit, filter.takeIf { enabled }, { setOfNotNull(it) }, { request ->
+            shown = withContext(Dispatchers.Default) {
+                val selection = request.channels.firstOrNull { it.id == request.selected }
+                (listOfNotNull(selection) + request.channels.asSequence().filter {
+                    it.id != request.selected && it.name.contains(request.query, true)
+                }.take(10).toList()).take(10)
+            }
+        },
+    ) { _, _ -> }
+    return shown
 }

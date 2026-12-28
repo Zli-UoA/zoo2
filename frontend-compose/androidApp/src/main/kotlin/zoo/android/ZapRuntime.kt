@@ -32,14 +32,14 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -68,6 +68,12 @@ import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -88,7 +94,7 @@ import zoo.android.ui.TextAction
 import zoo.android.ui.TextActionStyle
 import zoo.android.ui.androidLabel
 import zoo.array
-import zoo.flag
+import zoo.Session
 import zoo.nested
 import zoo.obj
 import zoo.text
@@ -157,13 +163,22 @@ internal data class ZapLaunchLink(
     }
 }
 
-private data class ZapPrompt(
-    val title: String,
-    val description: String,
-    val alternatives: List<String>,
-    val confirmIcon: UiIcon?,
-    val complete: (Int) -> Unit,
-)
+private val zapStorageLock = Mutex()
+private val zapMessages = Dispatchers.Default.limitedParallelism(1)
+
+private sealed interface ZapRuntimeRead {
+    data object Start : ZapRuntimeRead
+    data class Appearance(val document: Int, val dark: Boolean, val language: String) : ZapRuntimeRead
+    data class Foreground(val document: Int, val active: Boolean) : ZapRuntimeRead
+}
+
+private data class ZapWindow(val document: Int, val active: Boolean, val dark: Boolean, val language: String) {
+    fun requests(): Set<ZapRuntimeRead> = when {
+        document == 0 -> if (active) setOf(ZapRuntimeRead.Start) else emptySet()
+        active -> setOf(ZapRuntimeRead.Appearance(document, dark, language), ZapRuntimeRead.Foreground(document, true))
+        else -> setOf(ZapRuntimeRead.Foreground(document, false))
+    }
+}
 
 internal class ZapPhotoPicker {
     private var pending: ((Uri?) -> Unit)? = null
@@ -249,8 +264,8 @@ internal class ZapRuntimeControls {
 @Composable
 internal fun ZapRuntime(
     api: ZooApi,
-    app: Row,
-    bundle: Row,
+    app: ZapApp,
+    document: ZapDocument,
     controls: ZapRuntimeControls,
     colors: AndroidColors,
     dark: Boolean,
@@ -259,7 +274,7 @@ internal fun ZapRuntime(
     shareChannels: List<Pair<String, String>>,
     launchUrl: String?,
     preview: Boolean = false,
-    webOrigin: String,
+    session: Session?, visible: Boolean, current: () -> Boolean,
     onFailure: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -273,26 +288,26 @@ internal fun ZapRuntime(
     }
     val view = LocalView.current
     val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+    val active = visible && lifecycle.isAtLeast(Lifecycle.State.RESUMED)
+    val foreground by rememberUpdatedState(active)
+    val isCurrent by rememberUpdatedState(current)
     val state by rememberUpdatedState(Triple(dark, language, displayName))
     val eligibleChannels by rememberUpdatedState(shareChannels)
     val failure by rememberUpdatedState(onFailure)
     val scope = rememberCoroutineScope()
-    val base = "/api/zap/${app.text("id").encodeURLPathPart()}"
-    val version = app.text("version")
-    val storageKey = JsonArray(listOf(api.config.apiBaseUrl, api.config.userId, app.text("id")).map(::JsonPrimitive)).toString()
-    val preferences = remember(context) { context.getSharedPreferences("zap-storage", Context.MODE_PRIVATE) }
-    val manifest = bundle.nested("manifest")
-    val verified = remember(bundle) { ZapWebBundle.parse(bundle) }
-    var previewStorage by remember { mutableStateOf("{}") }
-    var callsInFlight by remember { mutableStateOf(0) }
-    val declared = manifest.array("scopes").mapNotNull { (it as? JsonPrimitive)?.content }.toSet()
+    val base = "/api/zap/${app.id.encodeURLPathPart()}"
+    val version = app.version
+    val storageKey = JsonArray(listOf(api.config.apiBaseUrl, api.config.userId, app.id).map(::JsonPrimitive)).toString()
+    val verified = document.bundle
+    val webOrigin = document.webOrigin
+    val runtime = remember(document) { ZapRuntimeStore(scope) }
+    DisposableEffect(runtime) { onDispose { runtime.close() } }
+    val frame by runtime.state.collectChannelState()
+    val declared = document.scopes
     val grants = remember { mutableSetOf<String>() }
-    var readyDocuments by remember { mutableIntStateOf(0) }
-    val started = readyDocuments != 0
+    val calls = remember { ZapCalls() }
+    val previewStorage = remember { java.util.concurrent.atomic.AtomicReference("{}") }
     var wasBackgrounded by remember { mutableStateOf(false) }
-    var loading by remember { mutableStateOf<String?>(null) }
-    var prompt by remember { mutableStateOf<ZapPrompt?>(null) }
-    var image by remember { mutableStateOf<Bitmap?>(null) }
     var previousNotice by remember { mutableStateOf(-10000L) }
     val photoPicker = remember { ZapPhotoPicker() }
     var locationResult by remember { mutableStateOf<((Boolean) -> Unit)?>(null) }
@@ -317,26 +332,32 @@ internal fun ZapRuntime(
         "login" to zapScopeLabel("login"),
     )
 
+    fun requireCurrent() {
+        if (!isCurrent() || controls.webView == null || !foreground) error("ZAP_CANCELLED")
+    }
+    // OS は選択結果を Activity の RESUMED より先に渡す場合がある。
+    suspend fun awaitForeground() {
+        withTimeoutOrNull(15_000) { snapshotFlow { foreground }.first { it } } ?: error("ZAP_CANCELLED")
+        requireCurrent()
+    }
+
     suspend fun check(permission: String) {
+        requireCurrent()
         if (preview) error("ZAP_PREVIEW_ONLY")
-        api.request("$base/run", "POST", obj("version" to version, "check" to permission))
+        api.request("$base/run", "POST", obj("version" to version, "check" to permission),
+            beforeSend = { requireCurrent() })
+        currentCoroutineContext().ensureActive()
+        requireCurrent()
     }
 
     // 投稿先などの選択リストは候補が1件でも確定操作と区別する。
-    suspend fun choose(title: String, description: String, alternatives: List<String>, confirmIcon: UiIcon? = null): Int =
-        suspendCancellableCoroutine { result ->
-            if (prompt != null) {
-                result.resume(-1)
-            } else {
-                prompt = ZapPrompt(title, description, alternatives, confirmIcon) {
-                    prompt = null
-                    if (result.isActive) result.resume(it)
-                }
-            }
-        }
+    suspend fun choose(title: String, description: String, alternatives: List<String>, confirmIcon: UiIcon? = null): Int {
+        requireCurrent()
+        return runtime.choose(ZapPrompt(title, description, alternatives, confirmIcon))
+    }
 
     suspend fun confirm(title: String) {
-        if (choose(app.text("name"), title, listOf(allow), UiIcon.Check) != 0) error("ZAP_CANCELLED")
+        if (choose(app.name, title, listOf(allow), UiIcon.Check) != 0) error("ZAP_CANCELLED")
     }
 
     fun limited(value: String, size: Int): String {
@@ -350,6 +371,7 @@ internal fun ZapRuntime(
         val uri = photoPicker.pick {
             pickPhoto.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
         }
+        awaitForeground()
         return checkedZapPhoto({ check("media") }) {
             val (bytes, type) = withContext(Dispatchers.IO) {
                 val type = context.contentResolver.getType(uri)
@@ -363,6 +385,8 @@ internal fun ZapRuntime(
     }
 
     suspend fun invoke(method: String, args: Row): JsonElement {
+        requireCurrent()
+        val generation = runtime.state.value.document
         operationScopes[method]?.let { required ->
             if (required !in grants) error("ZAP_PERMISSION_DENIED")
             if (required != "network") check(required)
@@ -372,11 +396,10 @@ internal fun ZapRuntime(
                 val requested = args.text("scope")
                 if (requested !in declared) error("ZAP_PERMISSION_DENIED")
                 check(requested)
-                val hosts = if (requested == "network") manifest.array("origins")
-                    .joinToString(", ") { (it as JsonPrimitive).content } else ""
+                val hosts = if (requested == "network") document.origins.joinToString(", ") else ""
                 val description = listOf(translations.getValue(requested), hosts).filter(String::isNotBlank).joinToString("\n")
-                if (prompt != null) error("ZAP_BUSY")
-                if (choose(app.text("name"), description, listOf(allow), UiIcon.Check) != 0) return JsonPrimitive(false)
+                if (runtime.state.value.prompt != null) error("ZAP_BUSY")
+                if (choose(app.name, description, listOf(allow), UiIcon.Check) != 0) return JsonPrimitive(false)
                 check(requested)
                 grants.add(requested)
                 JsonPrimitive(true)
@@ -391,10 +414,10 @@ internal fun ZapRuntime(
                 controls.barColor = Color(android.graphics.Color.parseColor(color))
                 JsonNull
             }
-            "validatePage" -> JsonPrimitive(verified?.containsPage(args.text("path")) == true)
+            "validatePage" -> JsonPrimitive(verified.containsPage(args.text("path")))
             "readAssetChunk" -> {
                 val offset = args.text("offset").toIntOrNull() ?: error("ZAP_INVALID_ASSET")
-                JsonPrimitive(verified?.assetChunk(args.text("path"), offset) ?: error("ZAP_INVALID_ASSET"))
+                withContext(Dispatchers.Default) { JsonPrimitive(verified.assetChunk(args.text("path"), offset)) }
             }
             "getSystemInfo" -> obj(
                 "platform" to "android", "os" to "Android ${Build.VERSION.RELEASE}",
@@ -405,7 +428,7 @@ internal fun ZapRuntime(
                 limited(args.text("title"), 120), limited(args.text("content"), 2000), listOf(ok), UiIcon.Check,
             ) == 0))
             "showActionSheet" -> obj("tapIndex" to choose(
-                app.text("name"), "", args.array("items").take(8).map { limited((it as JsonPrimitive).content, 80) },
+                app.name, "", args.array("items").take(8).map { limited((it as JsonPrimitive).content, 80) },
             ))
             "getSetting" -> JsonObject(declared.associateWith { JsonPrimitive(it in grants) })
             "showToast" -> {
@@ -413,40 +436,46 @@ internal fun ZapRuntime(
                 JsonNull
             }
             "showLoading" -> {
-                loading = limited(args.text("title"), 120)
+                runtime.dispatch(ZapRuntimeIntent.Loading(limited(args.text("title"), 120)))
                 JsonNull
             }
             "hideLoading" -> {
-                loading = null
+                runtime.dispatch(ZapRuntimeIntent.Loading(null))
                 JsonNull
             }
             "setStorage", "getStorage", "removeStorage", "clearStorage", "getStorageInfo" -> {
-                val stored = if (preview) previewStorage else preferences.getString(storageKey, "{}") ?: "{}"
-                val entries = (Json.parseToJsonElement(stored) as JsonObject).toMutableMap()
-                val key = limited(args.text("key"), 96)
-                when (method) {
-                    "getStorage" -> entries[key] ?: JsonNull
-                    "getStorageInfo" -> obj(
-                        "keys" to JsonArray(entries.keys.map(::JsonPrimitive)), "bytes" to stored.toByteArray().size,
-                        "limit" to storageBytes,
-                    )
-                    else -> {
+                // 同じアカウント・アプリを別の窓で開いた場合も、読み出しから書き込みまでを直列にする。
+                zapStorageLock.withLock {
+                    withContext(Dispatchers.IO) {
+                        val preferences = context.getSharedPreferences("zap-storage", Context.MODE_PRIVATE)
+                        val stored = if (preview) previewStorage.get() else preferences.getString(storageKey, "{}") ?: "{}"
+                        val entries = (Json.parseToJsonElement(stored) as JsonObject).toMutableMap()
+                        val key = limited(args.text("key"), 96)
                         when (method) {
-                            "setStorage" -> entries[key] = args["data"] ?: JsonNull
-                            "removeStorage" -> entries.remove(key)
-                            else -> entries.clear()
+                            "getStorage" -> entries[key] ?: JsonNull
+                            "getStorageInfo" -> obj(
+                                "keys" to JsonArray(entries.keys.map(::JsonPrimitive)), "bytes" to stored.toByteArray().size,
+                                "limit" to storageBytes,
+                            )
+                            else -> {
+                                when (method) {
+                                    "setStorage" -> entries[key] = args["data"] ?: JsonNull
+                                    "removeStorage" -> entries.remove(key)
+                                    else -> entries.clear()
+                                }
+                                val encoded = JsonObject(entries).toString()
+                                if (encoded.toByteArray().size > storageBytes) error("ZAP_STORAGE_LIMIT")
+                                if (preview) previewStorage.set(encoded) else preferences.edit().putString(storageKey, encoded).apply()
+                                JsonNull
+                            }
                         }
-                        val encoded = JsonObject(entries).toString()
-                        if (encoded.toByteArray().size > storageBytes) error("ZAP_STORAGE_LIMIT")
-                        if (preview) previewStorage = encoded else preferences.edit().putString(storageKey, encoded).apply()
-                        JsonNull
                     }
                 }
             }
             "connectSocket" -> api.request("$base/socket", "POST", obj(
                 "version" to version, "url" to limited(args.text("url"), 2048),
                 "messages" to args.array("messages"), "receive" to (args["receive"] ?: JsonPrimitive(1)),
-            ))
+            ), beforeSend = { requireCurrent() })
             "request", "uploadFile", "downloadFile" -> api.request("$base/request", "POST", obj(
                 "version" to version, "url" to limited(args.text("url"), 2048),
                 "method" to when (method) {
@@ -455,7 +484,7 @@ internal fun ZapRuntime(
                     else -> args.text("method").ifBlank { "GET" }
                 },
                 "body" to args["body"], "content_type" to args["contentType"],
-            ))
+            ), beforeSend = { requireCurrent() })
             "getUserProfile" -> obj("displayName" to state.third)
             "login" -> {
                 val redirect = limited(args.text("redirectUri"), 2048)
@@ -466,16 +495,17 @@ internal fun ZapRuntime(
                 check("login")
                 val nonce = UUID.randomUUID().toString()
                 val response = api.request("/api/apps/oauth/authorize", "POST", obj(
-                    "app_id" to app.text("id"), "redirect_uri" to redirect, "code_challenge" to challenge,
+                    "app_id" to app.id, "redirect_uri" to redirect, "code_challenge" to challenge,
                     "scopes" to JsonArray(emptyList()), "state" to nonce,
-                )) as Row
+                ), beforeSend = { requireCurrent() }) as Row
+                requireCurrent()
                 val issued = Uri.parse(response.text("redirect_uri"))
                 obj("code" to zapLoginCode(issued, nonce))
             }
             "share" -> {
-                val route = verified?.canonicalPage(limited(args.text("url"), 2048))
+                val route = verified.canonicalPage(limited(args.text("url"), 2048))
                     ?: error("ZAP_INVALID_ROUTE")
-                val url = zapShareUrl(webOrigin.ifBlank { api.config.apiBaseUrl }, app.text("id"), route)
+                val url = zapShareUrl(webOrigin.ifBlank { api.config.apiBaseUrl }, app.id, route)
                 when (args.text("target")) {
                     "qr" -> withContext(Dispatchers.Default) { obj("url" to url, "qr" to zapShareQr(url)) }
                     "timeline", "channel" -> {
@@ -486,22 +516,19 @@ internal fun ZapRuntime(
                         val options = eligibleChannels
                         val channel = if (args.text("target") == "channel") {
                             if (options.isEmpty()) error("ZAP_NO_DESTINATION")
-                            val index = choose(app.text("name"), pickChannel, options.map { it.second })
+                            val index = choose(app.name, pickChannel, options.map { it.second })
                             options.getOrNull(index) ?: error("ZAP_CANCELLED")
                         } else null
                         val destination = channel?.let { "#${it.second}" } ?: timeline
-                        if (choose(app.text("name"), "$destination\n\n$content", listOf(post), UiIcon.Send) != 0) error("ZAP_CANCELLED")
+                        if (choose(app.name, "$destination\n\n$content", listOf(post), UiIcon.Send) != 0) error("ZAP_CANCELLED")
                         check("share")
-                        if (channel == null) api.request("/api/home", "POST", obj(
-                            "visibility" to "local", "apub" to false, "content" to content,
-                        ))
-                        else api.request("/api/messages", "POST", obj(
-                            "id" to UUID.randomUUID().toString(), "channel_id" to channel.first, "content" to content,
-                        ))
+                        sendZapShare(api, session, channel, content,
+                            current = { generation == runtime.state.value.document && isCurrent() && foreground && controls.webView != null },
+                            eligible = { eligibleChannels })
                         obj("url" to url)
                     }
                     else -> {
-                        if (choose(app.text("name"), url, listOf(copy), UiIcon.Copy) != 0) error("ZAP_CANCELLED")
+                        if (choose(app.name, url, listOf(copy), UiIcon.Copy) != 0) error("ZAP_CANCELLED")
                         check("share")
                         context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("ZAP", url))
                         obj("url" to url)
@@ -525,8 +552,11 @@ internal fun ZapRuntime(
             "scanCode" -> readPhoto(zapScanInputBytes) { bytes, _ -> obj("result" to scanZapCode(bytes)) }
             "previewImage" -> {
                 if (args.text("contentType") !in imageTypes) error("ZAP_INVALID_IMAGE")
-                val bytes = Base64.decode(limited(args.text("body"), 350000), Base64.DEFAULT)
-                image = withContext(Dispatchers.Default) { decodeZapImage(bytes) }
+                val bitmap = withContext(Dispatchers.Default) {
+                    decodeZapImage(Base64.decode(limited(args.text("body"), 350000), Base64.DEFAULT))
+                }
+                requireCurrent()
+                runtime.dispatch(ZapRuntimeIntent.Image(bitmap))
                 JsonNull
             }
             "vibrateShort" -> {
@@ -537,7 +567,7 @@ internal fun ZapRuntime(
                 val now = android.os.SystemClock.elapsedRealtime()
                 if (now - previousNotice < 10000) error("ZAP_BUSY")
                 previousNotice = now
-                Toast.makeText(context, "${app.text("name")}\n${limited(args.text("title"), 160)}", Toast.LENGTH_SHORT).show()
+                Toast.makeText(context, "${app.name}\n${limited(args.text("title"), 160)}", Toast.LENGTH_SHORT).show()
                 JsonNull
             }
             "getLocation" -> {
@@ -552,6 +582,7 @@ internal fun ZapRuntime(
                         }
                     }
                 if (!allowed) error("ZAP_PERMISSION_DENIED")
+                awaitForeground()
                 check("location")
                 val manager = context.getSystemService(LocationManager::class.java)
                 val provider = LocationManager.NETWORK_PROVIDER
@@ -570,36 +601,31 @@ internal fun ZapRuntime(
         }
     }
 
-    LaunchedEffect(started) {
-        if (!started) {
-            delay(8000)
-            failure()
-        }
-    }
-
-    LaunchedEffect(dark, language, readyDocuments) {
-        if (started) controls.send(obj(
-            "type" to "appearance", "theme" to if (dark) "dark" else "light", "language" to language,
-        ))
-    }
-    LaunchedEffect(lifecycle, started) {
-        if (!started) return@LaunchedEffect
-        val visible = lifecycle.isAtLeast(Lifecycle.State.RESUMED)
-        controls.send(obj("type" to "visibility", "visible" to visible))
-        if (!visible) wasBackgrounded = true
-        else if (wasBackgrounded && !preview) {
-            wasBackgrounded = false
-            try {
-                check("runtime")
-            } catch (denied: ApiException) {
-                if (denied.status in setOf(401, 403, 404)) failure()
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                // Local pages remain usable while reconnecting.
+    val window = ZapWindow(frame.document, active, dark, language)
+    rememberScreenStore<ZapWindow, Nothing, ZapRuntimeRead>(runtime, window, ZapWindow::requests, { read ->
+        when (read) {
+            ZapRuntimeRead.Start -> {
+                delay(8000)
+                if (runtime.state.value.document == 0 && isCurrent()) failure()
+            }
+            is ZapRuntimeRead.Appearance -> controls.send(obj(
+                "type" to "appearance", "theme" to if (read.dark) "dark" else "light", "language" to read.language,
+            ))
+            is ZapRuntimeRead.Foreground -> {
+                controls.send(obj("type" to "visibility", "visible" to read.active))
+                if (!read.active) wasBackgrounded = true
+                else if (wasBackgrounded && !preview) {
+                    try {
+                        check("runtime")
+                        wasBackgrounded = false
+                    } catch (denied: ApiException) {
+                        if (denied.status in setOf(401, 403, 404) && isCurrent()) failure()
+                    } catch (cancelled: CancellationException) { throw cancelled }
+                    catch (_: Exception) { /* 再接続中もローカルのページを表示する。 */ }
+                }
             }
         }
-    }
+    }) { _, _ -> }
 
     Box(Modifier.fillMaxSize()) {
         AndroidView(
@@ -610,49 +636,58 @@ internal fun ZapRuntime(
                 controls.webView = browser
                 val handle: (String) -> Unit = message@{ raw ->
                     if (raw.length > 400000) return@message
-                    browser.post {
-                        if (controls.webView !== browser) return@post
-                        val message = runCatching { Json.parseToJsonElement(raw) as? JsonObject }.getOrNull() ?: return@post
+                    scope.launch {
+                        val message = withContext(zapMessages) {
+                            runCatching { Json.parseToJsonElement(raw) as? JsonObject }.getOrNull()
+                        } ?: return@launch
+                        if (controls.webView !== browser || !isCurrent()) return@launch
                         when (message.text("type")) {
-                            "ready" -> readyDocuments++
+                            "ready" -> {
+                                calls.reset()
+                                runtime.dispatch(ZapRuntimeIntent.Ready)
+                            }
                             "call" -> {
-                                val id = (message["id"] as? JsonPrimitive)?.intOrNull ?: return@post
+                                val id = (message["id"] as? JsonPrimitive)?.intOrNull ?: return@launch
                                 val token = message.text("token").take(64)
-                                if (callsInFlight >= 16) {
+                                val method = message.text("method")
+                                val generation = runtime.state.value.document
+                                val job = currentCoroutineContext().job
+                                if (!calls.begin(token, id, method == "share", job)) {
                                     controls.send(obj("type" to "reply", "id" to id, "token" to token, "error" to "ZAP_BUSY"))
-                                    return@post
+                                    return@launch
                                 }
-                                callsInFlight++
-                                scope.launch {
-                                    val reply = try {
-                                        obj("type" to "reply", "id" to id, "token" to token, "result" to invoke(message.text("method"), message.nested("args")))
-                                    } catch (cancelled: CancellationException) {
-                                        throw cancelled
-                                    } catch (error: Exception) {
-                                        val code = error.message?.takeIf { it.matches(Regex("ZAP_[A-Z_]+")) } ?: "ZAP_FAILED"
-                                        obj("type" to "reply", "id" to id, "token" to token, "error" to code)
-                                    } finally {
-                                        callsInFlight--
-                                    }
-                                    controls.send(reply)
+                                val reply = try {
+                                    obj("type" to "reply", "id" to id, "token" to token, "result" to invoke(method, message.nested("args")))
+                                } catch (cancelled: CancellationException) {
+                                    throw cancelled
+                                } catch (error: Exception) {
+                                    val code = error.message?.takeIf { it.matches(Regex("ZAP_[A-Z_]+")) } ?: "ZAP_FAILED"
+                                    obj("type" to "reply", "id" to id, "token" to token, "error" to code)
+                                } finally {
+                                    calls.end(token, id, job)
+                                }
+                                val encoded = withContext(Dispatchers.Default) { JsonPrimitive(reply.toString()).toString() }
+                                if (controls.webView === browser && isCurrent() && generation == runtime.state.value.document) {
+                                    browser.evaluateJavascript("globalThis.zapReceive(JSON.parse($encoded))", null)
                                 }
                             }
                         }
                     }
                 }
-                if (verified != null && configureZapBundle(browser, runtimeOrigin, verified, { controls.canGoBack = it }, handle)) {
+                if (configureZapBundle(browser, runtimeOrigin, verified, document.bridge, { controls.canGoBack = it }, handle)) {
                     val route = launchUrl?.let(verified::canonicalPage) ?: verified.entry
                     browser.loadUrl("$runtimeOrigin/$route")
                 } else browser.post { failure() }
                 browser
             },
             onRelease = { browser ->
+                calls.reset()
                 controls.detach()
                 browser.stopLoading()
                 browser.destroy()
             },
         )
-        loading?.let { title ->
+        frame.loading?.let { title ->
             Surface(
                 modifier = Modifier.align(Alignment.Center),
                 shape = androidx.compose.material3.MaterialTheme.shapes.medium,
@@ -670,21 +705,24 @@ internal fun ZapRuntime(
         }
     }
 
-    prompt?.let { request ->
+    frame.prompt?.let { request ->
+        fun answer(index: Int) {
+            if (isCurrent() && foreground) runtime.dispatch(ZapRuntimeIntent.Answer(request, index))
+        }
         val cancel = androidLabel("common.cancel", "キャンセル")
         val icon = request.confirmIcon
         if (icon != null) {
             ZooDialog(
                 colors,
-                onDismissRequest = { request.complete(-1) },
+                onDismissRequest = { answer(-1) },
                 title = { Text(request.title) },
                 text = { if (request.description.isNotEmpty()) Text(request.description) },
-                dismissButton = { DialogAction(cancel, UiIcon.Close) { request.complete(-1) } },
-                confirmButton = { DialogAction(request.alternatives.single(), icon) { request.complete(0) } },
+                dismissButton = { DialogAction(cancel, UiIcon.Close) { answer(-1) } },
+                confirmButton = { DialogAction(request.alternatives.single(), icon) { answer(0) } },
             )
         } else ZooDialog(
             colors,
-            onDismissRequest = { request.complete(-1) },
+            onDismissRequest = { answer(-1) },
             title = { Text(request.title) },
             text = {
                 Column(
@@ -692,22 +730,22 @@ internal fun ZapRuntime(
                 ) {
                     if (request.description.isNotEmpty()) Text(request.description)
                     request.alternatives.forEachIndexed { index, label ->
-                        TextAction(label, colors, style = TextActionStyle.Neutral) { request.complete(index) }
+                        TextAction(label, colors, style = TextActionStyle.Neutral) { answer(index) }
                     }
                 }
             },
             confirmButton = {
                 TextAction(cancel, colors, style = TextActionStyle.Plain, icon = UiIcon.Close) {
-                    request.complete(-1)
+                    answer(-1)
                 }
             },
         )
     }
-    image?.let { bitmap ->
+    frame.image?.let { bitmap ->
         ZooDialog(
-            colors, onDismissRequest = { image = null },
+            colors, onDismissRequest = { runtime.dispatch(ZapRuntimeIntent.Image(null)) },
             text = { Image(bitmap.asImageBitmap(), translations.getValue("media")) },
-            confirmButton = { DialogAction(androidLabel("apps.close", "閉じる"), UiIcon.Close) { image = null } },
+            confirmButton = { DialogAction(androidLabel("apps.close", "閉じる"), UiIcon.Close) { runtime.dispatch(ZapRuntimeIntent.Image(null)) } },
         )
     }
 }

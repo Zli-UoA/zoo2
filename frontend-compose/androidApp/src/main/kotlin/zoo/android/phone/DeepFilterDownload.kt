@@ -108,36 +108,42 @@ internal class DeepFilterDownload(
     private val scope: CoroutineScope,
 ) : DeepFilterSource {
     private val dir = File(root, deepFilterStoreName(base))
-    override var state by mutableStateOf(DeepFilterState(if (installed() != null) DeepFilterStatus.Ready else DeepFilterStatus.Idle))
+    override var state by mutableStateOf(DeepFilterState())
         private set
+    private val restore = scope.launch {
+        if (withContext(Dispatchers.IO) { installed() != null }) state = DeepFilterState(DeepFilterStatus.Ready, 1f)
+    }
     private var job: Job? = null
 
     override fun ensure() {
         if (job?.isActive == true || base.isBlank()) return
-        job = scope.launch { refresh() }
+        job = scope.launch { restore.join(); refresh() }
     }
 
     /** 取得中なら終わるまで待つ（テスト用）。 */
-    internal suspend fun join() { job?.join() }
+    internal suspend fun join() { restore.join(); job?.join() }
 
     private suspend fun refresh() {
-        val ready = installed() != null
+        val local = withContext(Dispatchers.IO) { installed() }
+        val ready = local != null
         if (!ready) state = DeepFilterState(DeepFilterStatus.Downloading, 0f)
         try {
             val manifest = http.prepareGet(endpoint(base, "${DEEPFILTER_PATH}manifest.json")).execute { response ->
                 check(response.status.value == 200) { "manifest: ${response.status.value}" }
-                parseDeepFilterManifest(json.parseToJsonElement(readManifest(response.bodyAsChannel())))
+                val raw = readManifest(response.bodyAsChannel())
+                withContext(Dispatchers.Default) { parseDeepFilterManifest(json.parseToJsonElement(raw)) }
             }
-            if (installed()?.version != manifest.version) install(manifest, showProgress = !ready)
+            if (local?.version != manifest.version) install(manifest, showProgress = !ready)
             state = DeepFilterState(DeepFilterStatus.Ready, 1f)
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (_: Exception) {
-            state = if (installed() != null) DeepFilterState(DeepFilterStatus.Ready, 1f) else DeepFilterState(DeepFilterStatus.Failed)
+            state = if (withContext(Dispatchers.IO) { installed() != null }) DeepFilterState(DeepFilterStatus.Ready, 1f) else DeepFilterState(DeepFilterStatus.Failed)
         }
     }
 
     private suspend fun install(manifest: DeepFilterManifest, showProgress: Boolean) {
+        val publisher = currentCoroutineContext().minusKey(Job)
         val total = manifest.files.sumOf { it.size }.coerceAtLeast(1)
         var done = 0L
         val staging = File(dir, "${manifest.version}.partial")
@@ -164,9 +170,10 @@ internal class DeepFilterDownload(
                                 output.write(buffer, 0, count)
                                 val progress = (done + size).toFloat() / total
                                 if (showProgress && progress - reported >= 0.01f) {
-                                    // Compose の状態はどのスレッドから書いてもよい
                                     reported = progress
-                                    state = DeepFilterState(DeepFilterStatus.Downloading, progress)
+                                    withContext(publisher) {
+                                        state = DeepFilterState(DeepFilterStatus.Downloading, progress)
+                                    }
                                 }
                             }
                         }

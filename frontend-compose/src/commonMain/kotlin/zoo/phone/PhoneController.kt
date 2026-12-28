@@ -97,6 +97,7 @@ class PhoneController(
     private val requestMicrophone: suspend () -> Unit = prepare,
 ) {
     private val lifetime = SupervisorJob(parent.coroutineContext[Job])
+    val isOpen: Boolean get() = lifetime.isActive
     private val scope = CoroutineScope(parent.coroutineContext + lifetime)
     var call by mutableStateOf<PhoneCall?>(null); private set
     var remoteAudioLevel by mutableFloatStateOf(0f); private set
@@ -148,6 +149,7 @@ class PhoneController(
     /** 最後に heartbeat が成功してからの秒数。通信状況を開いている間は 1 秒ごとに進める。 */
     var heartbeatAgeSeconds by mutableStateOf<Long?>(null); private set
     private var diagnosticsWatched = false
+    private val diagnosticsOwners = mutableSetOf<Any>()
     private var diagnosticsClock: Job? = null
     var outgoingInvites by mutableStateOf<List<Row>>(emptyList()); private set
     var inviteBusy by mutableStateOf(false); private set
@@ -209,12 +211,14 @@ class PhoneController(
             }
         }
     }
-    private var roomCapacity = 0
+    private var roomCapacity by mutableIntStateOf(0)
     private val outgoingDeadlines = mutableMapOf<String, TimeMark>()
     private var outgoingExpiry: Job? = null
     var dmWaiting by mutableStateOf(false); private set
     private var read: Job? = null
     private var readAgain = false
+    private var screenReaders = 0
+    private var sessionRead = false
     private var sipEpoch = 0
     private var callEpoch = 0
     private var sip: PhoneMedia? = null
@@ -225,7 +229,7 @@ class PhoneController(
     private var sipJob: Job? = null
     private var callJob: Job? = null
     private var heartbeat: Job? = null
-    private var sessionId: String? = null
+    private var sessionId by mutableStateOf<String?>(null)
     private var invite: Row? = null
     private var answeringInvite: String? = null
     private var setupExpiry: Job? = null
@@ -241,24 +245,55 @@ class PhoneController(
     private suspend fun api(path: String, method: String = "GET", body: Row? = null) = withTimeout(15_000) { request(path, method, body) }
     private fun path(id: String) = "/api/sip/lines/${id.encodeURLPathPart()}"
 
-    fun refresh(force: Boolean = false) {
+    /** Visible settings windows share one read. An accepted write owns its follow-up read until completion. */
+    fun refresh(force: Boolean = false) = refreshLines(force, session = true)
+
+    suspend fun readLinesForScreen() {
+        screenReaders++
+        try {
+            refreshLines(force = false, session = false)
+            read?.join()
+        } finally {
+            if (--screenReaders == 0 && !sessionRead) {
+                val last = read
+                read = null
+                last?.cancel()
+                loading = false
+            }
+        }
+    }
+
+    private fun refreshLines(force: Boolean, session: Boolean) {
         if (!lifetime.isActive) return
-        if (read?.isActive == true) { if (force) readAgain = true; return }
+        if (read?.isActive == true) {
+            if (session) sessionRead = true
+            if (force) readAgain = true
+            return
+        }
+        sessionRead = session
         loading = true; loadError = false
-        read = scope.launch {
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            val owner = coroutineContext.job
             try {
                 do {
                     readAgain = false
                     val result = api("/api/sip/lines").jsonObject
                     ensureActive()
+                    if (read !== owner) return@launch
+                    // An accepted write invalidates a read which started before the write.
+                    if (readAgain) continue
                     enabled = result.flag("enabled"); lines = result["lines"]?.rows().orEmpty(); loaded = true
                     registration.lineId?.let { id -> if (lines.none { it.text("id") == id && it.flag("can_connect") }) disconnectSip() }
                 } while (readAgain)
-            } catch (_: TimeoutCancellationException) { loadError = true }
+            } catch (_: TimeoutCancellationException) { if (read === owner) loadError = true }
             catch (cancel: CancellationException) { throw cancel }
-            catch (_: Exception) { loadError = true }
-            finally { loading = false; read = null }
+            catch (_: Exception) { if (read === owner) loadError = true }
+            finally {
+                if (read === owner) { loading = false; read = null; sessionRead = false }
+            }
         }
+        read = job
+        job.start()
     }
     fun save(id: String?, body: Row, done: () -> Unit) {
         if (writing || !lifetime.isActive) return
@@ -914,7 +949,9 @@ class PhoneController(
         sendCallState(channel, session, epoch)
     }
     /** 通信状況のシートを開いたら true、閉じたら false。開いている間だけ、音声エンジンが 2 秒ごとに統計を送る。 */
-    fun watchDiagnostics(on: Boolean) {
+    fun watchDiagnostics(enabled: Boolean, owner: Any = this) {
+        if (enabled && lifetime.isActive) diagnosticsOwners += owner else diagnosticsOwners -= owner
+        val on = diagnosticsOwners.isNotEmpty()
         if (diagnosticsWatched == on) return
         diagnosticsWatched = on
         diagnosticsClock?.cancel(); diagnosticsClock = null
@@ -979,6 +1016,10 @@ class PhoneController(
     }
     private fun finishCall() {
         val previous = call
+        diagnosticsOwners.clear()
+        diagnosticsWatched = false
+        diagnosticsClock?.cancel()
+        diagnosticsClock = null
         // つながる前に抜けた。失敗を先に送っていれば何もしない。
         connectTimer.abandon()?.let(::sendCallConnect)
         peerCandidates.clear()

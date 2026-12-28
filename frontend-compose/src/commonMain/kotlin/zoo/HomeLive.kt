@@ -59,7 +59,7 @@ class HomeLive internal constructor(
                 coroutineScope {
                     launch {
                         // 設定で「ホームを表示」をオフにしているあいだは接続しない（オンに戻すとつなぎ直す）。
-                        snapshotFlow { (app.env.online && app.env.homeVisible) to app.networkRevision }
+                        snapshotFlow { (app.env.visible && app.env.online && app.env.homeVisible) to app.networkRevision }
                             .collectLatest { (online) ->
                                 if (online) {
                                     // home_live は購読直後に必ず refresh を送る。切断からの自動再接続では欠落分も取り直す。
@@ -86,8 +86,10 @@ class HomeLive internal constructor(
                                                     .replaceFirst(Regex("^https:"), "wss:")
                                                     .replaceFirst(Regex("^http:"), "ws:")
                                             val done = CompletableDeferred<Unit>()
+                                            val current = currentCoroutineContext()
                                             val dispose =
                                                 connect(url, auth, {
+                                                    if (!current.isActive || done.isCompleted) return@connect
                                                     invalidate(if (initial) Refresh.Resume else Refresh.Change)
                                                     initial = false
                                                 }) {

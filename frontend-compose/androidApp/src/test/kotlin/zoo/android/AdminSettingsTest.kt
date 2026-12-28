@@ -15,6 +15,7 @@ import java.io.File
 import kotlin.test.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.serialization.json.*
 import org.junit.Rule
 import org.junit.runner.RunWith
@@ -53,7 +54,24 @@ class AdminSettingsTest {
             "GET /api/users/admins" -> """{"user_ids":["me","alice"],"protected_user_ids":["alice"]}"""
             "PATCH /api/users/me/admin" -> """{"is_admin":false}"""
             "GET /api/workspace/default-channels" -> """{"channel_ids":["1"],"channels":[{"id":"1","channel_name":"general"},{"id":"2","channel_name":"dev"}]}"""
+            "PATCH /api/workspace/default-channels" -> {
+                assertEquals("""{"channel_ids":["2"]}""", request.body.toByteArray().decodeToString())
+                """{"channel_ids":["2"],"channels":[{"id":"2","channel_name":"renamed"}]}"""
+            }
             "GET /api/workspace/app-settings" -> """{"unjoined_posts_enabled":true}"""
+            "PATCH /api/workspace/app-settings" -> {
+                assertEquals("""{"unjoined_posts_enabled":false}""", request.body.toByteArray().decodeToString())
+                """{"unjoined_posts_enabled":false}"""
+            }
+            "PUT /api/home/settings" -> {
+                assertEquals("""{"ltl_channel_pattern":"^group-"}""", request.body.toByteArray().decodeToString())
+                "{}"
+            }
+            "POST /api/admin/slack-imports/archive/start" -> {
+                assertEquals("""{"mappings":[{"slack_channel_id":"C1","action":"existing","channel_id":"destination"}]}""",
+                    request.body.toByteArray().decodeToString())
+                "{}"
+            }
             "GET /api/home/settings" -> """{"can_manage":true,"ltl_channel_pattern":"^public-.*$"}"""
             "GET /api/integrations/status" -> """[{"id":"slack","name":"Slack","enabled":true,"configured":true,"worker_mode":"dedicated","queue":{"due":2,"capped":false}}]"""
             "POST /api/admin/slack-imports" -> """{"upload_url":"https://storage.test/export","upload_headers":{"content-type":"application/zip"},"import":{"id":"new","file_name":"new.zip","status":"uploading","created_at":"2026-12-02"}}"""
@@ -63,6 +81,7 @@ class AdminSettingsTest {
                 if (failPut) return@MockEngine respondError(HttpStatusCode.BadGateway)
                 ""
             }
+            "DELETE /api/admin/slack-imports/archive" -> return@MockEngine respondError(HttpStatusCode.Conflict)
             "DELETE /api/admin/slack-imports/new" -> """{"status":"cancelled"}"""
             "POST /api/admin/slack-imports/new/uploaded" -> "{}"
             "GET /api/admin/slack-imports" -> """{"imports":[{"id":"archive","file_name":"workspace.zip","status":"ready","created_at":"2026-12-01","analysis":{"user_count":2,"channels":[{"slack_channel_id":"C1","name":"dev","suggested_name":"dev","message_count":15,"members":2}]}}]}"""
@@ -106,13 +125,16 @@ class AdminSettingsTest {
         val apps = page(AdminPage.Apps)
         assertTrue(app.refreshAdmins())
         apps.load()
+        val selected = (apps.state.value.data as AdminDocument.Apps).apps.single()
+        apps.dispatch(AdminIntent.ShowApp(selected))
+        assertEquals(selected, apps.state.value.selectedApp)
         assertFailsWith<IllegalStateException> { app.changeAdmin("alice", false) }
         val managersOnly = obj("id" to "staff", "posting_policy" to "managers")
         assertTrue(app.forwardDestination(managersOnly, emptySet()))
         app.changeAdmin("me", false)
         assertFalse(app.forwardDestination(managersOnly, emptySet()))
         assertFalse(app.canAdminister)
-        apps.appAction(apps.data!!.rows().single(), "install")
+        apps.dispatch(AdminIntent.App(selected, install = true))
         page(AdminPage.Integrations).load()
         assertEquals(listOf("GET /api/users/admins", "GET /api/apps", "PATCH /api/users/me/admin"), requests.toList())
     }
@@ -150,15 +172,20 @@ class AdminSettingsTest {
 
     @Test fun startingNewUploadClearsPreviousActionErrorDuringAndAfterTransfer() = runBlocking {
         val model = page(AdminPage.Slack)
-        model.execute { throw ApiException(409) }
-        assertEquals("common.errors.conflict", model.failure)
+        model.load()
+        val job = (model.state.value.data as AdminDocument.Slack).jobs.single()
+        model.dispatch(AdminIntent.Cancel(job))
+        withTimeout(5000) { model.state.first { !it.writing } }
+        assertTrue("DELETE /api/admin/slack-imports/archive" in requests)
+        assertEquals("common.errors.conflict", platform.slackUpload.error.value)
         platform.slackUpload.start(app) { finishUpload.await() }
         assertTrue(platform.slackUpload.running)
-        assertNull(model.failure)
+        assertNull(model.state.value.failure)
+        assertNull(platform.slackUpload.error.value)
         finishUpload.complete(Unit)
         assertFalse(platform.slackUpload.running)
-        model.load()
-        assertNull(model.failure)
+        page(AdminPage.Slack).load()
+        assertNull(platform.slackUpload.error.value)
     }
 
     @Test fun reopenedUploadShowsHistoryAndSupportsRefreshCancellationAndRetry() {
@@ -260,7 +287,7 @@ class AdminSettingsTest {
         assertTrue(app.refreshAdmins())
         for (entry in listOf(AdminPage.Roles, AdminPage.Topics)) {
             val model = page(entry)
-            model.refresh()
+            model.dispatch(AdminIntent.Refresh)
             model.load()
             model.load()
         }
@@ -279,12 +306,98 @@ class AdminSettingsTest {
         first.cancelAndJoin()
         gate.complete(Unit)
         model.load()
-        assertNull(model.data)
+        assertNull(model.state.value.data)
         assertEquals(1, requests.size)
         app.env = app.env.copy(visible = true)
         model.load()
-        assertEquals("Slack", model.data!!.rows().single().text("name"))
+        assertEquals("Slack", (model.state.value.data as AdminDocument.Integrations).items.single().name)
         assertEquals(2, requests.size)
+    }
+
+    @Test fun reentryCanFinishBeforeACancelledReadReturns() = runBlocking {
+        val blocked = CompletableDeferred<Unit>()
+        val access = object : AdminAccess {
+            var reads = 0
+            override suspend fun read(page: AdminPage, manual: Boolean): AdminDocument {
+                if (++reads == 1) {
+                    withContext(NonCancellable) { blocked.await() }
+                    return AdminDocument.Posting(false)
+                }
+                return AdminDocument.Posting(true)
+            }
+            override suspend fun write(change: AdminWrite) = error("unexpected write")
+        }
+        val model = AdminSettings(AdminPage.Posting, app, platform, registry, scope, access)
+        val old = launch(start = CoroutineStart.UNDISPATCHED) { model.load() }
+        old.cancel()
+        try {
+            model.load()
+            assertEquals(AdminDocument.Posting(true), model.state.value.data)
+            assertFalse(model.state.value.loading)
+        } finally {
+            blocked.complete(Unit)
+            old.join()
+        }
+        assertEquals(AdminDocument.Posting(true), model.state.value.data)
+        assertNull(model.state.value.failure)
+    }
+
+    @Test fun defaultChannelsWriteOnceAndReplaceDraftWithServerResponse() = runBlocking {
+        val model = page(AdminPage.Defaults)
+        model.load()
+        model.dispatch(AdminIntent.CheckChannel("missing", true))
+        model.dispatch(AdminIntent.CheckChannel("1", false))
+        model.dispatch(AdminIntent.CheckChannel("2", true))
+        val gate = CompletableDeferred<Unit>()
+        blockRead = gate
+        model.dispatch(AdminIntent.Save)
+        withTimeout(5000) { started.await() }
+        model.dispatch(AdminIntent.Save)
+        model.dispatch(AdminIntent.CheckChannel("1", true))
+        assertEquals(setOf("2"), model.state.value.selected)
+        gate.complete(Unit)
+        val saved = withTimeout(5000) { model.state.first { !it.writing } }
+        assertNull(saved.selected)
+        assertEquals(AdminDocument.Defaults(listOf(AdminChannel("2", "renamed")), setOf("2")), saved.data)
+        assertEquals(listOf("GET /api/workspace/default-channels", "PATCH /api/workspace/default-channels"), requests.toList())
+    }
+
+    @Test fun timelineAndPostingUpdateOnlyTheirOwnResources() = runBlocking {
+        val posting = page(AdminPage.Posting)
+        val timeline = page(AdminPage.Timeline)
+        posting.load()
+        timeline.load()
+        posting.dispatch(AdminIntent.Pattern("ignored"))
+        posting.dispatch(AdminIntent.Save)
+        timeline.dispatch(AdminIntent.Posting(false))
+        timeline.dispatch(AdminIntent.Pattern("^group-"))
+        timeline.dispatch(AdminIntent.Save)
+        val saved = withTimeout(5000) { timeline.state.first { !it.writing } }
+        assertNull(saved.pattern)
+        assertEquals(AdminDocument.Timeline("^group-", true), saved.data)
+        posting.dispatch(AdminIntent.Posting(false))
+        assertEquals(AdminDocument.Posting(false), withTimeout(5000) { posting.state.first { !it.writing } }.data)
+        assertEquals(listOf("GET /api/workspace/app-settings", "GET /api/home/settings", "PUT /api/home/settings",
+            "PATCH /api/workspace/app-settings"), requests.toList())
+    }
+
+    @Test fun slackStartRejectsDisappearedTargetsAndSubmitsOnlyTheCurrentMapping() = runBlocking {
+        val model = page(AdminPage.Slack)
+        model.load()
+        val job = (model.state.value.data as AdminDocument.Slack).jobs.single()
+        model.dispatch(AdminIntent.ShowMapping(job))
+        model.channels(listOf(obj("id" to "old")))
+        model.dispatch(AdminIntent.EditMapping("C1", Mapping(target = "old")))
+        model.channels(listOf(obj("id" to "destination")))
+        model.dispatch(AdminIntent.StartImport)
+        withTimeout(5000) { model.state.first { !it.writing } }
+        assertEquals(listOf("GET /api/admin/slack-imports"), requests.toList())
+        model.dispatch(AdminIntent.EditMapping("C1", Mapping(target = "destination")))
+        model.dispatch(AdminIntent.StartImport)
+        val done = withTimeout(5000) { model.state.first { !it.writing } }
+        assertNull(done.mapping)
+        assertTrue(done.drafts.isEmpty())
+        assertEquals(listOf("GET /api/admin/slack-imports", "POST /api/admin/slack-imports/archive/start"), requests.toList())
     }
 
     @Test fun topicSavePublishesTheServerResponseWithoutAnotherRead() = runBlocking {
@@ -294,13 +407,10 @@ class AdminSettingsTest {
     }
 
     @Test fun refreshedTopicsBlockStaleReplacementUntilDraftIsDiscarded() {
-        val model = page(AdminPage.Topics)
         var topics by mutableStateOf(TopicRegistry(listOf(ThemeTopic("dev-", "開発"))))
         activity.setContent {
             SessionTranslation(app) {
-                AndroidShell(null, false, {}, "ja", section = TopPage.Settings) { colors ->
-                    AdminContent(model, colors, topics, false, emptyList(), {}) {}
-                }
+                AdminRoute(AdminPage.Topics, app, true, platform, registry, topics, emptyList(), emptyList(), {}) {}
             }
         }
         ui.onNodeWithText("開発").performTextReplacement("技術")
@@ -349,30 +459,35 @@ class AdminSettingsTest {
         val users = listOf(obj("id" to "me", "display_name" to "はる", "user_name" to "haru"),
             obj("id" to "alice", "display_name" to "あかり", "user_name" to "akari"),
             obj("id" to "bob", "display_name" to "ゆい", "user_name" to "yui"))
-        var model by mutableStateOf(page(AdminPage.Roles))
-        var dark by mutableStateOf(false)
-        runBlocking { model.load() }
+        var page by mutableStateOf(AdminPage.Roles)
+        val channels = listOf(obj("id" to "1", "channel_name" to "general"), obj("id" to "2", "channel_name" to "team"))
         activity.setContent {
-            key(model, dark) {
-                SessionTranslation(app) {
-                    AndroidShell(null, dark, {}, "ja", section = TopPage.Settings) { colors ->
-                        AdminContent(model, colors, TopicRegistry(listOf(ThemeTopic("dev-", "開発"))), false, users, {}) {
-                            SlackImportPanel(model, colors, platform, listOf(
-                                obj("id" to "1", "channel_name" to "general"), obj("id" to "2", "channel_name" to "team")))
-                        }
-                    }
-                }
+            SessionTranslation(app) {
+                AdminRoute(page, app, true, platform, registry, TopicRegistry(listOf(ThemeTopic("dev-", "開発"))),
+                    users, channels, {}) {}
             }
         }
         val pages = AdminPage.entries.filterNot { it == AdminPage.SharedSip || it == AdminPage.Apps } + AdminPage.Apps
         for (entry in pages) {
-            val next = page(entry)
-            runBlocking { next.load() }
-            assertNull(next.failure, entry.id)
             for (night in listOf(false, true)) {
-                ui.runOnIdle { model = next; dark = night }
+                ui.runOnIdle {
+                    page = entry
+                    app.env = app.env.copy(dark = night)
+                }
+                val label = when (entry) {
+                    AdminPage.Roles -> "はる · @haru"
+                    AdminPage.Defaults -> "#general"
+                    AdminPage.Topics -> "開発"
+                    AdminPage.Timeline -> app.t("home.ruleHint")
+                    AdminPage.Posting -> app.t("appPostingSettings.toggle")
+                    AdminPage.Slack -> "workspace.zip"
+                    AdminPage.Integrations -> "Slack"
+                    AdminPage.Apps -> "Calendar"
+                    AdminPage.SharedSip -> error("Dedicated screen")
+                }
+                ui.waitUntil(5_000) { ui.onAllNodesWithText(label).fetchSemanticsNodes().isNotEmpty() }
                 if (entry == AdminPage.Apps) {
-                    ui.onNodeWithText("Calendar").performClick()
+                    if (!night) ui.onNodeWithText("Calendar").performClick()
                     ui.onNodeWithText(app.t("apps.transport") + " · http").assertExists()
                     for (path in listOf("events", "auth", "mobile")) {
                         ui.onNodeWithText("https://calendar.test/$path").assertExists()
@@ -386,6 +501,7 @@ class AdminSettingsTest {
                     capture(entry.id + if (night) "-mapping-dark" else "-mapping-light")
                     val existing = ui.onNodeWithText(app.t("slackImport.actionExisting"))
                     existing.performScrollTo().performClick()
+                    ui.waitUntil(5_000) { ui.onAllNodesWithText("#team").fetchSemanticsNodes().isNotEmpty() }
                     ui.onNodeWithText("#team").performScrollTo().performClick()
                     existing.performScrollTo().performClick()
                     ui.onNodeWithText("#team").assertIsSelected()
@@ -400,13 +516,19 @@ class AdminSettingsTest {
                     if (night) ui.runOnUiThread { activity.onBackPressedDispatcher.onBackPressed() }
                     else ui.onNodeWithContentDescription(app.t("home.back")).performClick()
                     ui.onNodeWithText(app.t("slackImport.history")).assertIsDisplayed()
+                    // 次の配色も、取り込み先の設定で畳んだ見出しを展開してから撮影する。
+                    if (!night) ui.onRoot().performTouchInput { swipeDown() }
                 }
             }
         }
         ui.onNodeWithText(app.t("appConsole.install.approve", "revision" to "7")).performScrollTo().performClick()
-        ui.waitUntil(5000) { !model.writing }
-        assertNull(model.failure)
-        assertEquals(listOf("GET /api/apps", "POST /api/apps/calendar/actions/install"), requests.filter { "/api/apps" in it })
+        ui.waitUntil(5000) {
+            ui.waitForIdle()
+            requests.count { it == "GET /api/apps" } == 2
+        }
+        ui.onNodeWithText(app.t("common.writeError")).assertDoesNotExist()
+        assertEquals(listOf("GET /api/apps", "POST /api/apps/calendar/actions/install", "GET /api/apps"),
+            requests.filter { "/api/apps" in it })
     }
 
     private fun capture(name: String) = ui.runOnIdle {
@@ -420,11 +542,19 @@ class AdminSettingsTest {
         val source = obj("slack_channel_id" to "C1", "is_private" to true)
         val channels = listOf(obj("id" to "public"), obj("id" to "private", "is_private" to true),
             obj("id" to "encrypted", "is_private" to true, "encrypted" to true))
-        assertEquals(listOf("private"), slackTargets(source, channels).map { it.text("id") })
+        val targets = slackTargets(channels)
+        fun export(row: Row) = obj("status" to "ready", "analysis" to obj("channels" to JsonArray(listOf(row)))).slackJob()
+        val job = export(source)
+        assertEquals(listOf("private"), targets.forSource(job.channels.single()).map { it.id })
+        val start = AdminWrite.Start(job, mapOf("C1" to Mapping(name = "dev", archive = true)), targets)
         assertEquals(obj("slack_channel_id" to "C1", "action" to "create", "name" to "dev",
-            "is_private" to true, "archive" to true), Mapping(name = "dev", archive = true).body(source))
-        val fixed = JsonObject(source + obj("existing_channel" to obj("id" to "original", "name" to "dev")))
-        assertFalse(fixed.canCreateTarget())
-        assertEquals("original", slackTargets(fixed, channels).single().text("id"))
+            "is_private" to true, "archive" to true), start.body().array("mappings").single())
+        assertFailsWith<IllegalArgumentException> {
+            start.copy(mappings = mapOf("C1" to Mapping(target = "public"))).body()
+        }
+        val fixed = export(JsonObject(source + obj("existing_channel" to obj("id" to "original", "name" to "dev"))))
+        assertFalse(fixed.channels.single().canCreate)
+        assertEquals("original", targets.forSource(fixed.channels.single()).single().id)
+        assertFailsWith<IllegalArgumentException> { start.copy(job = fixed).body() }
     }
 }

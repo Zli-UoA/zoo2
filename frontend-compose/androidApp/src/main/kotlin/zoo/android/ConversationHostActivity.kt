@@ -8,76 +8,80 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
+/** Android can deliver a result after its caller has been cancelled. Keep that slot until delivery. */
+internal class WindowRequest<T> {
+    private var pending: CompletableDeferred<T>? = null
+    val busy get() = pending != null
+
+    suspend fun await(launch: () -> Unit): T {
+        check(!busy) { "ファイル選択中です" }
+        val answer = CompletableDeferred<T>()
+        pending = answer
+        try {
+            launch()
+        } catch (failure: Throwable) {
+            if (pending === answer) pending = null
+            throw failure
+        }
+        return try { answer.await() } finally { answer.cancel() }
+    }
+
+    fun complete(value: T) {
+        val answer = pending
+        pending = null
+        answer?.complete(value)
+    }
+
+    fun cancel() { pending?.cancel() }
+}
+
 /** File pickers and their results belong to the window that launched them. */
 abstract class ConversationHostActivity : ComponentActivity() {
     private val recentPhotos by lazy { RecentPhotos(this) }
-    private var photoPermissionResult: CompletableDeferred<Unit>? = null
+    private val photoPermissionResult = WindowRequest<Unit>()
     private val photoPermissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
-        photoPermissionResult?.complete(Unit)
-        photoPermissionResult = null
+        photoPermissionResult.complete(Unit)
     }
 
-    protected suspend fun requestRecentPhotos() {
-        if (photoPermissionResult != null || recentPhotos.permissions().isEmpty()) return
-        val result = CompletableDeferred<Unit>()
-        photoPermissionResult = result
-        try {
-            photoPermissions.launch(recentPhotos.permissions())
-            result.await()
-        } finally {
-            if (photoPermissionResult === result) photoPermissionResult = null
-        }
+    protected suspend fun requestRecentPhotos() = withContext(Dispatchers.Main.immediate) {
+        if (photoPermissionResult.busy) return@withContext
+        val permissions = recentPhotos.permissions()
+        if (permissions.isNotEmpty()) photoPermissionResult.await { photoPermissions.launch(permissions) }
     }
 
-    private var saveResult: CompletableDeferred<Uri?>? = null
+    private val saveResult = WindowRequest<Uri?>()
     private val savePicker = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
-        saveResult?.complete(it.data?.data.takeIf { _ -> it.resultCode == RESULT_OK })
-        saveResult = null
+        saveResult.complete(it.data?.data.takeIf { _ -> it.resultCode == RESULT_OK })
     }
+
     protected suspend fun saveFile(bytes: ByteArray, name: String, type: String) {
-        check(saveResult == null)
-        val answer = CompletableDeferred<Uri?>()
-        saveResult = answer
-        val destination = try {
-            savePicker.launch(Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
-                .setType(type.ifBlank { "application/octet-stream" }).putExtra(Intent.EXTRA_TITLE, name))
-            answer.await()
-        } finally { if (saveResult === answer) saveResult = null }
+        val destination = withContext(Dispatchers.Main.immediate) {
+            saveResult.await {
+                savePicker.launch(Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                    .setType(type.ifBlank { "application/octet-stream" }).putExtra(Intent.EXTRA_TITLE, name))
+            }
+        }
         if (destination != null) withContext(Dispatchers.IO) {
             checkNotNull(contentResolver.openOutputStream(destination, "wt")).use { it.write(bytes) }
         }
     }
 
-    private var fileResult: CompletableDeferred<List<Uri>>? = null
-    private val picker =
-        registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) {
-            fileResult?.complete(it)
-            fileResult = null
-        }
-
+    private val fileResult = WindowRequest<List<Uri>>()
+    private val picker = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments(), fileResult::complete)
     private val photoPicker =
-        registerForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(10)) {
-            fileResult?.complete(it)
-            fileResult = null
-        }
+        registerForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(10), fileResult::complete)
 
-    protected suspend fun chooseFiles(photos: Boolean): List<Uri> {
-        check(fileResult == null) { "ファイル選択中です" }
-        val result = CompletableDeferred<List<Uri>>()
-        fileResult = result
-        return try {
+    protected suspend fun chooseFiles(photos: Boolean): List<Uri> = withContext(Dispatchers.Main.immediate) {
+        fileResult.await {
             if (photos) photoPicker.launch(
                 androidx.activity.result.PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
             ) else picker.launch(arrayOf("*/*"))
-            result.await()
-        } finally {
-            if (fileResult === result) fileResult = null
         }
     }
 
     protected fun cancelFileRequests() {
-        photoPermissionResult?.cancel()
-        saveResult?.cancel()
-        fileResult?.cancel()
+        photoPermissionResult.cancel()
+        saveResult.cancel()
+        fileResult.cancel()
     }
 }

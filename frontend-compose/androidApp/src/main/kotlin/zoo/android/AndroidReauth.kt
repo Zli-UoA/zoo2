@@ -8,6 +8,8 @@ import android.os.Bundle
 import androidx.browser.auth.AuthTabIntent
 import androidx.browser.customtabs.CustomTabsClient
 import androidx.browser.customtabs.CustomTabsIntent
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
 import io.ktor.client.HttpClient
 import io.ktor.client.plugins.timeout
 import io.ktor.client.statement.bodyAsText
@@ -15,6 +17,7 @@ import io.ktor.http.URLProtocol
 import io.ktor.http.Url
 import io.ktor.http.parameters
 import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -39,13 +42,25 @@ internal class AndroidReauth(
     private val http: HttpClient,
     private val connection: LoginConnection,
     private val launchAuthTab: (AuthTabIntent, Uri, Uri, (AuthTabIntent.AuthResult) -> Unit) -> Boolean,
+    private val currentLogin: () -> Boolean,
 ) {
     private class Pending(val request: ReauthRequest, val result: CompletableDeferred<ReauthCallback>)
 
     private val pending = AtomicReference<Pending?>(null)
+    private var closed = false
+
+    fun close() {
+        closed = true
+        pending.getAndSet(null)?.result?.cancel()
+    }
+
+    private fun checkLogin() {
+        if (closed || !currentLogin() || activity.isFinishing || activity.isDestroyed) throw CancellationException("Login changed")
+    }
 
     /** App Links で受け取った URI を渡す。待っている再認証の `state` と合えば真。 */
     fun deliver(uri: String): Boolean {
+        if (closed || !currentLogin()) return false
         val current = pending.get() ?: return false
         val callback = ReauthCallbacks.parse(uri, current.request) ?: return false
         return current.result.complete(callback)
@@ -56,9 +71,17 @@ internal class AndroidReauth(
 
     suspend fun signIn(stage: (LoginStage) -> Unit): BrowserAuthorization = authorize(forceReauth = false, stage = stage)
 
-    private suspend fun authorize(forceReauth: Boolean, stage: (LoginStage) -> Unit = {}): BrowserAuthorization {
+    private suspend fun authorize(forceReauth: Boolean, stage: (LoginStage) -> Unit = {}): BrowserAuthorization =
+        withContext(Dispatchers.Main.immediate) { authorizeCurrent(forceReauth, stage) }
+
+    private suspend fun authorizeCurrent(forceReauth: Boolean, stage: (LoginStage) -> Unit): BrowserAuthorization {
+        checkLogin()
         stage(LoginStage.Discovery)
         val discovery = discover()
+        checkLogin()
+        // Discovery may finish while the user is in another app. Returning from an already
+        // launched Auth Tab, on the other hand, can legitimately precede onStart.
+        if (!activity.canLaunchAuthentication()) throw CancellationException("Window hidden")
         val request =
             ReauthRequest.create(
                 authorizationEndpoint = discovery.text("authorization_endpoint")
@@ -73,16 +96,14 @@ internal class AndroidReauth(
         check(pending.compareAndSet(null, waiting)) { "認証はすでに進行中です" }
         try {
             stage(LoginStage.OpenBrowser)
-            withContext(Dispatchers.Main) {
-                try {
-                    val url = Uri.parse(request.url)
-                    if (!openAuthTab(url, waiting)) {
-                        CustomTabsIntent.Builder().setShareState(CustomTabsIntent.SHARE_STATE_OFF).build()
-                            .launchUrl(activity, url)
-                    }
-                } catch (failure: ActivityNotFoundException) {
-                    throw ReauthException(ReauthException.Reason.BROWSER_UNAVAILABLE, "ブラウザーを開けません")
+            try {
+                val url = Uri.parse(request.url)
+                if (!openAuthTab(url, waiting)) {
+                    CustomTabsIntent.Builder().setShareState(CustomTabsIntent.SHARE_STATE_OFF).build()
+                        .launchUrl(activity, url)
                 }
+            } catch (failure: ActivityNotFoundException) {
+                throw ReauthException(ReauthException.Reason.BROWSER_UNAVAILABLE, "ブラウザーを開けません")
             }
             stage(LoginStage.BrowserCallback)
             val code =
@@ -92,8 +113,9 @@ internal class AndroidReauth(
                     is ReauthCallback.Code -> callback.code
                     is ReauthCallback.Error -> throw ReauthException(ReauthException.Reason.DENIED, "認証が取り消されました")
                 }
+            checkLogin()
             stage(LoginStage.Exchange)
-            return exchange(discovery, request, code)
+            return exchange(discovery, request, code).also { checkLogin() }
         } finally {
             pending.compareAndSet(waiting, null)
         }
@@ -105,7 +127,7 @@ internal class AndroidReauth(
         val tab = AuthTabIntent.Builder().build().apply { intent.setPackage(browser) }
         return try {
             launchAuthTab(tab, url, Uri.parse(waiting.request.redirectUri)) { result ->
-                if (pending.get() === waiting) {
+                if (pending.get() === waiting && currentLogin()) {
                     try {
                         waiting.result.complete(authTabCallback(result.resultCode, result.resultUri?.toString(), waiting.request))
                     } catch (failure: ReauthException) {
@@ -149,7 +171,10 @@ internal class AndroidReauth(
             )
         val result =
             try {
-                json.parseToJsonElement(response.bodyAsText()) as JsonObject
+                val raw = response.bodyAsText()
+                withContext(Dispatchers.Default) { json.parseToJsonElement(raw) as JsonObject }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (_: Exception) {
                 JsonObject(emptyMap())
             }
@@ -161,6 +186,10 @@ internal class AndroidReauth(
         return BrowserAuthorization(endpoint, result)
     }
 }
+
+internal fun Activity.canLaunchAuthentication(): Boolean =
+    !isFinishing && !isDestroyed &&
+        (this as? LifecycleOwner)?.lifecycle?.currentState?.isAtLeast(Lifecycle.State.STARTED) != false
 
 internal suspend fun readOidcDiscovery(http: HttpClient, issuer: String): JsonObject =
     http.loginGet("${issuer.trimEnd('/')}/.well-known/openid-configuration", {

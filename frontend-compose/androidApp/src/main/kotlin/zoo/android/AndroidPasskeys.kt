@@ -1,6 +1,9 @@
 package zoo.android
 
 import android.app.Activity
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.credentials.CredentialManager
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.GetPublicKeyCredentialOption
@@ -24,7 +27,10 @@ import zoo.crypto.ffi.PasskeySlot
  * PRF の結果を得られるかは、実機で確かめる（docs/e2ee.md の「使えない環境」）。結果がなければ
  * [PasskeyError.PRF_UNSUPPORTED] にして、リカバリーキーを案内する。
  */
-internal class AndroidPasskeys(private val activity: Activity) : PasskeyClient {
+internal class AndroidPasskeys(
+    private val activity: Activity,
+    private val current: () -> Boolean,
+) : PasskeyClient {
     private val manager = CredentialManager.create(activity)
 
     override suspend fun prfForNewSlot(rpId: String, prfSalt: ByteArray): PrfResult =
@@ -33,7 +39,8 @@ internal class AndroidPasskeys(private val activity: Activity) : PasskeyClient {
     override suspend fun prfForUnlock(rpId: String, slots: List<PasskeySlot>): PrfResult =
         evaluate(PasskeyJson.unlockRequest(rpId, slots))
 
-    private suspend fun evaluate(requestJson: String): PrfResult {
+    private suspend fun evaluate(requestJson: String): PrfResult = withContext(Dispatchers.Main.immediate) {
+        if (!current() || !activity.canLaunchAuthentication()) throw CancellationException("Window changed")
         val response =
             try {
                 manager.getCredential(activity, GetCredentialRequest(listOf(GetPublicKeyCredentialOption(requestJson))))
@@ -56,6 +63,8 @@ internal class AndroidPasskeys(private val activity: Activity) : PasskeyClient {
         val credential =
             response.credential as? PublicKeyCredential
                 ?: throw PasskeyException(PasskeyError.CANCELLED, "パスキーが選ばれませんでした")
-        return PasskeyJson.parseResponse(credential.authenticationResponseJson)
+        val result = withContext(Dispatchers.Default) { PasskeyJson.parseResponse(credential.authenticationResponseJson) }
+        if (!current()) throw CancellationException("Login changed")
+        result
     }
 }

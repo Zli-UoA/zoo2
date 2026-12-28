@@ -4,10 +4,24 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
 import zoo.ChannelLinkTarget
+import zoo.obj
 
 class ContentAppLinkTest {
     private val server = "https://zoo.example:8443"
     private val parent = "019503a2-2290-701b-bf20-1a3338885566"
+
+    @Test
+    fun startupLinkRequiresTheSavedAccountsMembership() {
+        val account = ShareAccount(server, "me")
+        val channel = obj("id" to "private", "is_private" to true)
+        val membership = obj("channel_id" to "private", "user_id" to "me")
+        val saved = CachedChannelList(listOf(channel), emptyMap(), listOf(membership))
+        val url = "$server/channels/private?thread=$parent"
+        assertEquals(ChannelLinkTarget("private", threadId = parent), cachedChannelLink(url, account, saved))
+        assertNull(cachedChannelLink(url, account.copy(userId = "different"), saved))
+        assertNull(cachedChannelLink(url, account.copy(server = "https://other.example"), saved))
+        assertNull(cachedChannelLink(url, account, saved.copy(channels = listOf(obj("id" to "private", "archive_at" to "01")))))
+    }
 
     @Test
     fun acceptsWorkspaceLinksAndKeepsFederatedPostIdsIntact() {

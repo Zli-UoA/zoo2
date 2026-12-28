@@ -65,6 +65,7 @@ class ActivityPubNotificationsStateTest {
             ),
             backgroundScope,
             Environment(),
+            activityPubDisplayDispatcher = StandardTestDispatcher(testScheduler),
         )
     }
 

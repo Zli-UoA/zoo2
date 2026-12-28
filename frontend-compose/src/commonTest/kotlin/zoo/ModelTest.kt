@@ -16,6 +16,25 @@ class ModelTest {
     private fun row(value: String): Row = json.parseToJsonElement(value).jsonObject
 
     @Test
+    fun rowFieldsAcceptBothInlineAndStringEncodedJsonAndIgnoreMissingValues() {
+        val author = obj("id" to "alice")
+        val replies = JsonArray(listOf(author))
+        for (message in listOf(
+            obj("author" to author, "replies" to replies),
+            obj("author" to author.toString(), "replies" to replies.toString()),
+        )) {
+            assertEquals(author, message.nested("author"))
+            assertEquals(replies, message.array("replies"))
+        }
+
+        val incomplete = obj("null" to null, "blank" to " ", "broken" to "{", "number" to 1)
+        for (key in listOf("missing", "null", "blank", "broken", "number")) {
+            assertTrue(incomplete.nested(key).isEmpty())
+            assertTrue(incomplete.array(key).isEmpty())
+        }
+    }
+
+    @Test
     fun electricStringBooleansDoNotTreatFalseAsTrue() {
         assertFalse(row("""{"is_private":"false"}""").flag("is_private"))
         assertTrue(row("""{"is_private":"true"}""").flag("is_private"))

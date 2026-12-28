@@ -118,6 +118,35 @@ class MainActivityAppLinkTest {
         restored.destroy()
     }
 
+    @Test fun aResolvedNotificationIsNotReplayedOnRotationButAnIdenticalNewTapIsAccepted() = runTest {
+        val history = ViewIntentHistory()
+        val entries = ActivityEntryStore(backgroundScope, history)
+        val first = LaunchRequest(view("$server/channels/general"))
+        entries.dispatch(ActivityEntryIntent.Receive(first))
+        val push = Intent(AndroidPushRegistration.OPEN_ACTION).putExtra("path", "/channels/general")
+        val latest = LaunchRequest(push)
+        entries.dispatch(ActivityEntryIntent.Receive(latest))
+        entries.dispatch(ActivityEntryIntent.Resolve(first))
+        assertEquals(latest, entries.state.value.request)
+        entries.dispatch(ActivityEntryIntent.Resolve(latest))
+        val restored = ViewIntentHistory()
+        assertFalse(restored.receive(Intent(push), android.os.Bundle().also(history::save)))
+        assertTrue(restored.receive(Intent(push)))
+        assertNull(entries.state.value.request)
+        entries.close()
+    }
+
+    @Test fun authenticationCallbacksNeverReplaceAnUnconsumedContentLink() {
+        val controller = Robolectric.buildActivity(MainActivity::class.java, view("$server/home/posts/42")).create()
+        try {
+            controller.newIntent(Intent(ReauthCallbackActivity.ACTION_REAUTH_CALLBACK, Uri.parse("$server/android/reauth-callback")))
+            assertEquals(ContentAppLink.Post("42", "$server/home/posts/42"), controller.get().takeContentLink(server))
+            assertNull(controller.get().takeContentLink(server))
+        } finally {
+            controller.destroy()
+        }
+    }
+
     @Test fun launcherRestoresSavedPostAndExplicitLinkTakesPriority() {
         val saved = ContentAppLink.Post("42", "$server/home/posts/42")
         val controller = Robolectric.buildActivity(MainActivity::class.java, Intent(Intent.ACTION_MAIN)).create()

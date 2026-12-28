@@ -133,11 +133,15 @@ class RichTextResumeTest {
         val share = ShareDestinationListState()
         try {
             ui.runOnIdle { platform.online(true); session.update(platform.env) }
-            backgroundScope.launch { session.loadAccountProfiles() }
+            // 名簿の作成はテスト用の時計とは別のワーカーで動く。初期表示の前に取得の完了を待つ。
+            session.loadAccountProfiles()
             runCurrent()
             activity.setContent {
                 ConnectedScreens(session, platform, phone.controller, registry, {}, {}, savedHomeDisplay = saved,
                     homeScroll = homeScroll, shareList = share, navigation = navigation)
+            }
+            ui.waitUntil(5_000) {
+                ui.onNodeWithText(marker, substring = true, useUnmergedTree = true).isDisplayed()
             }
             val initial = bodyLayout(marker)
             val painted = initial.layoutInput.text
@@ -165,13 +169,14 @@ class RichTextResumeTest {
 
             invalidate = true
             ui.runOnIdle { platform.online(true); session.update(platform.env) }
-            backgroundScope.launch { session.loadAccountProfiles(force = true) }
+            val revalidation = backgroundScope.launch { session.loadAccountProfiles(force = true) }
             runCurrent()
             assertEquals(shapes.keys, replacementReads.toSet())
             assertSameFrame()
 
             // プロフィールの失敗だけ先に届いても、本文のメンションを崩さない。
             profilesResponse.complete(Unit)
+            revalidation.join()
             runCurrent()
             assertSameFrame()
 

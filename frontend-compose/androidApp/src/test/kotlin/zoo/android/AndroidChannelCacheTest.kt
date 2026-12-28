@@ -3,8 +3,11 @@ package zoo.android
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import zoo.android.ui.AndroidScreen
 import kotlin.test.assertTrue
 import org.junit.runner.RunWith
@@ -21,7 +24,7 @@ import zoo.timestampMillis
 @Config(sdk = [35], manifest = Config.NONE)
 class AndroidChannelCacheTest {
     @Test
-    fun startupHeaderUsesOnlyKnownVisibilityFromTheAccountCache() {
+    fun startupHeaderUsesOnlyKnownVisibilityFromTheAccountCache() = runBlocking {
         val context = RuntimeEnvironment.getApplication()
         val account = ShareAccount("https://zoo.test", "viewer")
         val config = zoo.Config(account.server, "/api/shapes", account.userId, false)
@@ -73,7 +76,7 @@ class AndroidChannelCacheTest {
     }
 
     @Test
-    fun legacyPlaintextDmIsNotRestored() {
+    fun legacyPlaintextDmIsNotRestored() = runBlocking {
         val context = RuntimeEnvironment.getApplication()
         val account = ShareAccount("https://zoo.test", "viewer")
         val config = zoo.Config(account.server, "/api/shapes", account.userId, false)
@@ -100,6 +103,7 @@ class AndroidChannelCacheTest {
         val channel = zoo.obj("id" to "room", "channel_name" to "Room", "is_private" to false,
             "is_dm" to false, "encrypted" to false)
         store.write(shapeCacheKey(config, "channels"), "[$channel]")
+        store.write(shapeCacheKey(config, "channel_users"), """[{"user_id":"me","channel_id":"room"}]""")
         val epoch = checkNotNull(store.db.transaction { generation("room") })
         val root = """{"id":"root","channel_id":"room","content":"親投稿"}"""
         val reply = """{"id":"reply","channel_id":"room","parent_id":"root","content":"保存した返信"}"""
@@ -120,12 +124,37 @@ class AndroidChannelCacheTest {
         val ordinary = assertIs<AndroidScreen.Thread>(cache.openConversation(channel, "Room", emptyMap(), "ja",
             "root", "root", null, this) { it })
         assertEquals(position, ordinary.initialViewport)
+        assertNull(cache.openConversation(channel, "Room", emptyMap(), "ja", "root", "missing", "root", this) { it })
+        val startup = StartupChannels(context, account)
+        val navigation = NavigationHistory("/channels")
+        navigation.openChannelThread("room", "root")
+        val visit = navigation.visitId
+        val target = StartupDestination(visit, zoo.android.ui.TopPage.Channels, "room", "root", "reply", "root", null)
+        val reader = StartupCacheReader(startup, "ja") { key, _ -> key }
+        val pages = StartupPageStore(this, StartupPageState(target, true, null), reader) {}
+        pages.display(target, true, null)
+        val prepared = assertIs<AndroidScreen.Thread>(withTimeout(5_000) {
+            pages.state.first { it.detail != null }.detail?.screen
+        })
+        assertEquals("reply", prepared.focusMessage)
+        assertEquals("保存した返信", prepared.replies.single().body)
+        navigation.back()
+        navigation.openChannelThread("room", "root")
+        // 会話内で返信を開いた場合は、直前にリンクで開いた本文の位置を引き継がない。
+        pages.display(target.copy(visit = navigation.visitId, linkedThread = null, focus = "older-message"), true, null)
+        assertNull(pages.state.value.detail)
+        val reopened = assertIs<AndroidScreen.Thread>(withTimeout(5_000) {
+            pages.state.first { it.detail != null }.detail?.screen
+        })
+        assertNull(reopened.focusMessage)
+        assertEquals(position, reopened.initialViewport)
+        pages.close()
         store.revoke(setOf("room"))
         assertNull(cache.openConversation(channel, "Room", emptyMap(), "ja", "root", "root", "root", this) { it })
     }
 
     @Test
-    fun normalAccountSnapshotsSupplyChannelListAndMessages() {
+    fun normalAccountSnapshotsSupplyChannelListAndMessages() = runBlocking {
         val context = RuntimeEnvironment.getApplication()
         val account = ShareAccount("https://zoo.test", "me")
         val config = zoo.Config(account.server, "/api/shapes", account.userId, false)

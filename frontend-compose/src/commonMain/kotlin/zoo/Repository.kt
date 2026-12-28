@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.*
+import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TimeMark
 import kotlin.time.TimeSource
@@ -65,6 +66,9 @@ class ZooApi(val config: Config, val platform: Platform, private val http: HttpC
         /** 応答のステータスと ETag を受け取る。 */
         onResponse: ((status: Int, etag: String?) -> Unit)? = null,
     ): JsonElement {
+        val decoding = platform.dataDispatcher ?: EmptyCoroutineContext
+        // 権限を再確認する beforeSend と送信の間に、本文の変換や別スレッドの待ちを挟まない。
+        val encoded = body?.let { withContext(decoding) { it.toString() } }
         val auth = platform.headers() + extraHeaders
         beforeSend?.invoke()
         val (response, raw) =
@@ -76,12 +80,12 @@ class ZooApi(val config: Config, val platform: Platform, private val http: HttpC
                             auth.forEach { (key, value) -> append(key, value) }
                             if (ifNoneMatch != null) append("If-None-Match", ifNoneMatch)
                         }
-                        if (body != null) {
+                        if (encoded != null) {
                             contentType(ContentType.Application.Json)
-                            setBody(body.toString())
+                            setBody(encoded)
                         }
                     }
-                result to result.bodyAsText()
+                result to withContext(decoding) { result.bodyAsText() }
             } catch (failure: Throwable) {
                 // Wasm fetch rejects with kotlin.Error. Feature effects catch Exception;
                 // letting an Error escape cancels the composition before cached rows paint.
@@ -97,12 +101,14 @@ class ZooApi(val config: Config, val platform: Platform, private val http: HttpC
             throw ApiException(
                 response.status.value,
                 try {
-                    json.parseToJsonElement(raw) as? JsonObject
+                    withContext(decoding) { json.parseToJsonElement(raw) as? JsonObject }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
                 } catch (_: Exception) {
                     null
                 },
             )
-        return if (raw.isBlank()) JsonNull else json.parseToJsonElement(raw)
+        return withContext(decoding) { if (raw.isBlank()) JsonNull else json.parseToJsonElement(raw) }
     }
 
     /**
@@ -132,7 +138,12 @@ class ZooApi(val config: Config, val platform: Platform, private val http: HttpC
             while (true) {
                 val line = source.readUTF8Line(65_536) ?: break
                 if (line.isEmpty()) {
-                    if (data.isNotEmpty()) event(name, json.parseToJsonElement(data.toString()).jsonObject)
+                    if (data.isNotEmpty()) {
+                        val row = withContext(platform.dataDispatcher ?: EmptyCoroutineContext) {
+                            json.parseToJsonElement(data.toString()).jsonObject
+                        }
+                        event(name, row)
+                    }
                     name = "message"; data.clear()
                 } else if (line.startsWith("event:")) name = line.substringAfter(':').trim()
                 else if (line.startsWith("data:")) {
@@ -365,6 +376,29 @@ data class PageState(
     val oldest: Pair<String, String>? = null,
 )
 
+/**
+ * 1 回の反映を終えた時点の会話。確定行に楽観更新を混ぜず、表示する行とページの端を同時に渡す。
+ * revision は行と表示範囲の版。ページの通信中フラグだけが変わるときは、本文を変換し直さない。
+ */
+class MessageBatch internal constructor(
+    val generation: Int,
+    val revision: Long,
+    val confirmed: List<Row>,
+    val rows: List<Row>,
+    val pages: Map<PageScope, PageState>,
+    val cachedMainPage: PageState?,
+    internal val pending: Map<String, Row?>,
+)
+
+private fun mergePending(rows: List<Row>, pending: Map<String, Row?>): List<Row> {
+    if (pending.isEmpty()) return rows
+    val merged = rows.associateByTo(linkedMapOf(), ::rowKey)
+    pending.forEach { (key, row) ->
+        if (row == null) merged.remove(key) else merged[key] = row
+    }
+    return merged.values.toList()
+}
+
 /** `created_at` の降順に、同じ時刻でも順序が決まるよう `id` を足した並び。 */
 /**
  * 再接続のあと、今の接続の応答で追いついたか。追いついた応答（200 の up-to-date・204）は `lastSyncedAt` を進めるので、
@@ -522,6 +556,8 @@ class SyncedTable(
 ) {
     private val tableScope =
         CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext[Job]))
+    private val messageContext = (if (onDemand) platform.messageDispatcher else platform.dataDispatcher)
+        ?: EmptyCoroutineContext
     private val serverRows = MutableStateFlow(initialRows)
     val replicatedRows: StateFlow<List<Row>> = serverRows.asStateFlow()
     private val navigationCache = MutableStateFlow<CachedFeed?>(null)
@@ -543,15 +579,12 @@ class SyncedTable(
         MutableStateFlow(source.value).also { output ->
             tableScope.launch {
                 combine(source, optimistic) { rows, pending ->
-                    val merged = rows.associateBy(::rowKey).toMutableMap()
-                    pending.forEach { (key, row) ->
-                        if (row == null) merged.remove(key) else merged[key] = row
-                    }
-                    merged.values.toList()
+                    // 通常の同期結果はそのまま表示に渡す。送信待ちがある場合だけ一覧を作り直す。
+                    if (pending.isEmpty()) rows else withContext(messageContext) { mergePending(rows, pending) }
                 }.collect { output.value = it }
             }
         }
-    private val visibleRows = withOptimisticChanges(serverRows)
+    private val visibleRows = if (onDemand) MutableStateFlow(initialRows) else withOptimisticChanges(serverRows)
     val rows = visibleRows.asStateFlow()
     // 409 で同期用の行を消しても、一覧と本文の参照表示には直前の名簿を使う。
     private val listSnapshot = if (!onDemand && (name == "channels" || name == "channel_users" || name == "users"))
@@ -612,12 +645,33 @@ class SyncedTable(
     private var refetchEpoch = 0
     private val generation = MutableStateFlow(0)
     val pageGeneration: StateFlow<Int> = generation.asStateFlow()
+    private val batches = MutableStateFlow(
+        if (onDemand) MessageBatch(0, 0, initialRows, initialRows, emptyMap(), initialCachedPage, emptyMap())
+        else MessageBatch(0, 0, emptyList(), emptyList(), emptyMap(), null, emptyMap())
+    )
+    val messageBatch = batches.asStateFlow()
+
+    /** セッション上で同期、取り直し、楽観更新を確定した箇所からだけ呼ぶ。 */
+    private fun publishMessages(loadingOnly: Boolean = false) {
+        if (!onDemand) return
+        val previous = batches.value
+        val confirmed = serverRows.value
+        val pending = optimistic.value
+        val rowsChanged = previous.confirmed !== confirmed || previous.pending !== pending
+        if (!rowsChanged && previous.pages === pages.value && previous.cachedMainPage === cachedPage.value &&
+            previous.generation == generation.value) return
+        val displayed = if (rowsChanged) mergePending(confirmed, pending) else previous.rows
+        val revision = if (loadingOnly && !rowsChanged && previous.cachedMainPage === cachedPage.value &&
+            previous.generation == generation.value) previous.revision else previous.revision + 1
+        batches.value = MessageBatch(generation.value, revision, confirmed, displayed,
+            pages.value, cachedPage.value, pending)
+        visibleRows.value = displayed
+    }
     /** 取り直しのジョブと、まだ取り直していない範囲。must-refetch が続いても、範囲を引き継ぐ。 */
     private var refetchJob: Job? = null
     private var refetchTargets = emptyList<Requested>()
     private var streamReady = CompletableDeferred<ShapeStream>()
     private var acceptNow: () -> Unit = {}
-    private var saveMainCache: () -> Unit = {}
     private data class EmptyReplyPage(
         val snapshot: SnapshotMetadata? = null,
         val inserts: Map<String, JsonElement> = emptyMap(),
@@ -753,15 +807,13 @@ class SyncedTable(
     private suspend fun fetchSubset(subset: SubsetParams, idleTimeoutMillis: Long? = null): SubsetSnapshot {
         val source = streamReady.await()
         val snapshot = try {
-            subsetRequests.request { source.requestSnapshot(subset, idleTimeoutMillis) }
+            subsetRequests.request { withContext(messageContext) { source.requestSnapshot(subset, idleTimeoutMillis) } }
         } catch (failure: ShapeHttpException) {
             if (failure.deniesChannelShapeAccess()) onAccessDenied?.invoke()
             throw failure
         }
         observeSnapshot(snapshot)
         snapshotMetas.update { (it + snapshot.metadata).takeLast(32) }
-        // 行は snapshot の配信の中で Shape に入っている。最初のメインのページが届いたら、画面へ反映する。
-        if (accepting.value) acceptNow()
         return snapshot
     }
 
@@ -785,6 +837,7 @@ class SyncedTable(
         if (current.loading || (current.loaded && !current.hasOlder)) return false
         if (requested.value.none { it.scope == scope }) requested.update { it + Requested(scope, null) }
         pages.update { it + (scope to current.copy(loading = true)) }
+        publishMessages(loadingOnly = true)
         val epoch = refetchEpoch
         val firstReplies = (scope as? PageScope.Replies)?.rootId?.takeUnless { current.loaded }
         if (firstReplies != null) liveRepliesAfterEmpty.update { it + (firstReplies to EmptyReplyPage()) }
@@ -806,7 +859,9 @@ class SyncedTable(
                 if (access != null) {
                     val channel = params.getValue("channel_id")
                     val root = serverRows.value.firstOrNull { it.text("id") == firstReplies }
-                    val raw = root?.let { encodeAcceptedReplies(listOf(it), firstReplies, PageState(loaded = true)) }
+                    val raw = root?.let {
+                        withContext(messageContext) { encodeAcceptedReplies(listOf(it), firstReplies, PageState(loaded = true)) }
+                    }
                     platform.confirmEmptyReplies(channel, firstReplies, raw, access) {
                         displayCacheGeneration(epoch) == access
                     }
@@ -827,17 +882,19 @@ class SyncedTable(
                 initialPageFailure.value = false
                 accepting.value = true
                 acceptNow()
-                saveMainCache()
             } else if (scope is PageScope.Replies) {
+                if (accepting.value) acceptNow() else publishMessages()
                 saveRepliesCache(setOf(scope.rootId))
             }
             return true
         } catch (e: CancellationException) {
             if (epoch == refetchEpoch) pages.update { it + (scope to current) }
+            publishMessages(loadingOnly = true)
             throw e
         } catch (_: Exception) {
             if (epoch == refetchEpoch) {
                 pages.update { it + (scope to current) }
+                publishMessages(loadingOnly = true)
                 if (scope == PageScope.Main && !current.loaded) initialPageFailure.value = true
             }
             return false
@@ -855,7 +912,9 @@ class SyncedTable(
                     limit = 1,
                     orderBy = "created_at DESC, id DESC",
                 )
-            Result.success(fetchSubset(subset).data.isNotEmpty())
+            val result = fetchSubset(subset)
+            if (accepting.value) acceptNow()
+            Result.success(result.data.isNotEmpty())
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -933,7 +992,7 @@ class SyncedTable(
             // 未読境界の前後など、複数の範囲は並べて取る（応答の順は subsets の順のまま）。
             // 片側の応答が遅い場合も、先に届いた側の暗号文をすぐ記録する。
             val snapshots = coroutineScope {
-                subsets.map { async { source.fetchSnapshot(it).also(::observeSnapshot) } }.awaitAll()
+                subsets.map { async { withContext(messageContext) { source.fetchSnapshot(it) }.also(::observeSnapshot) } }.awaitAll()
             }
             if (epoch != refetchEpoch) return null
             val changes = pending.value ?: return null
@@ -1076,6 +1135,7 @@ class SyncedTable(
         requested.value = emptyList()
         pages.value = emptyMap()
         generation.value = refetchEpoch
+        publishMessages()
         cacheAccessGeneration = null
         return tableScope.launch {
             if (!synchronize) {
@@ -1093,14 +1153,16 @@ class SyncedTable(
             }
             try {
                 (if (persist && readCache && serverRows.value.isEmpty()) platform.readCache(cacheKey) else null)?.let { raw ->
-                    val value = json.parseToJsonElement(raw)
                     if (onDemand) {
-                        val cache = CachedFeed.decode(value)
+                        val cache = withContext(messageContext) { CachedFeed.decode(json.parseToJsonElement(raw)) }
                         cache.rows.forEach(::observeMessage)
                         serverRows.value = cache.rows
                         cachedPage.value = cache.page
+                        publishMessages()
                     } else {
-                        serverRows.value = value.jsonArray.map { it.jsonObject }
+                        serverRows.value = withContext(messageContext) {
+                            json.parseToJsonElement(raw).jsonArray.map { it.jsonObject }
+                        }
                         listSnapshot?.value = serverRows.value
                     }
                     loading.value = false
@@ -1142,11 +1204,14 @@ class SyncedTable(
                             put("params[1]", config.userId)
                         }
                     }
+            // 別スレッドで開始する購読が、最初の受信より前にすべての購読先を登録できるようにする。
+            val subscribed = CompletableDeferred<Unit>()
+            val ownerContext = coroutineContext.minusKey(Job)
             val shapeClient =
                 ShapeClient(
                     path,
                     httpClient = http,
-                    headers = { if (direct) emptyMap() else platform.headers() },
+                    headers = { subscribed.await(); if (direct) emptyMap() else platform.headers() },
                     queryParams = { shapeParams },
                 )
             val source =
@@ -1154,7 +1219,7 @@ class SyncedTable(
                     shapeClient,
                     request =
                         if (onDemand) ShapeRequest(log = LogMode.ChangesOnly) else ShapeRequest(),
-                    scope = this,
+                    scope = this + messageContext,
                     // 応答ごとに lastSyncedAt が変わるようにする（同じミリ秒の応答でも、再接続の前後を区別できる）。
                     options = streamOptions.copy(clock = strictlyIncreasing(streamOptions.clock)),
                 )
@@ -1166,6 +1231,7 @@ class SyncedTable(
                 pendingTxids.clear()
             }
             val snapshots = Channel<CachedFeed>(Channel.CONFLATED)
+            var queuedMain: CachedFeed? = null
             val pendingDeletes = MutableStateFlow(emptySet<String>())
             // Keep the cached rows and their verified page coverage in the same write.
             val cacheWriter = launch {
@@ -1174,33 +1240,49 @@ class SyncedTable(
                     val deleted = pendingDeletes.value
                     try {
                         if (persist) {
-                            val snapshot = if (deleted.isEmpty()) queued else
-                                queued.copy(rows = queued.rows.filterNot { it.text("id") in deleted })
-                            val encoded = if (onDemand) snapshot.encode() else JsonArray(snapshot.rows).toString()
-                            if (onDemand) {
-                                if (!platform.saveChannel(cacheKey, encoded, epoch, deleted)) continue
-                                pendingDeletes.update { it - deleted }
-                            } else platform.writeCache(cacheKey, encoded)
-                            if (onDemand) {
-                                navigationCache.value = snapshot.takeIf { encoded.length <= 2 * 1024 * 1024 }
-                                val newestOtherMessageAt = snapshot.rows.asSequence()
+                            if (!onDemand) {
+                                val raw = withContext(messageContext) { JsonArray(queued.rows).toString() }
+                                platform.writeCache(cacheKey, raw)
+                                continue
+                            }
+                            val (snapshot, encoded, newestOtherMessageAt) = withContext(messageContext) {
+                                val selected = cacheFeed(queued.rows, checkNotNull(queued.page))
+                                val retained = if (deleted.isEmpty()) selected else
+                                    selected.copy(rows = selected.rows.filterNot { it.text("id") in deleted })
+                                val latest = retained.rows.asSequence()
                                     .filter { it.text("user_id") != config.userId }
                                     .mapNotNull { timestampMillis(it.text("created_at")) }
                                     .maxOrNull()
+                                Triple(retained, retained.encode(), latest)
+                            }
+                            if (!platform.saveChannel(cacheKey, encoded, epoch, deleted)) {
+                                if (queuedMain === queued) queuedMain = null
+                                continue
+                            }
+                            pendingDeletes.update { it - deleted }
+                            if (queued.rows === serverRows.value && queued.page == pages.value[PageScope.Main]) {
+                                navigationCache.value = snapshot.takeIf { encoded.length <= 2 * 1024 * 1024 }
                                 savedMessagePage.value = SavedMessagePage(cacheClock.markNow(), newestOtherMessageAt)
                             }
                         }
                     } catch (e: CancellationException) {
                         throw e
                     } catch (_: Exception) {
+                        if (queuedMain === queued) queuedMain = null
                         persistenceError.value = true
                     }
                 }
             }
-            saveMainCache = {
-                if (persist) pages.value[PageScope.Main]?.takeIf { it.loaded }?.let { page ->
-                    snapshots.trySend(cacheFeed(serverRows.value, page))
-                }
+            fun saveMainCache() {
+                val page = pages.value[PageScope.Main]?.takeIf { persist && it.loaded } ?: return
+                // 直後に届く up-to-date は、同じ行・同じ範囲の保存を繰り返さない。
+                // 範囲外の削除は、表示する行に変化がなくても保存窓から取り除く。
+                val previous = queuedMain
+                if (previous?.rows === serverRows.value && previous.page === page && pendingDeletes.value.isEmpty()) return
+                navigationCache.value = null
+                val next = CachedFeed(serverRows.value, page)
+                queuedMain = next
+                snapshots.trySend(next)
             }
             val repliesToSave = MutableStateFlow(emptySet<String>())
             val replyWrites = Channel<Unit>(Channel.CONFLATED)
@@ -1242,27 +1324,34 @@ class SyncedTable(
                 }
             }
             fun acceptSnapshot(rows: List<Row>) {
+                val before = serverRows.value
+                serverRows.value = rows
                 if (onDemand) {
                     cachedPage.value = null
-                    if (serverRows.value != rows) mainDisplayRevision.update { it + 1 }
+                    if (before !== serverRows.value) mainDisplayRevision.update { it + 1 }
                 }
-                serverRows.value = rows
                 listSnapshot?.value = rows
                 error.value = null
                 loading.value = false
                 if (onDemand) {
-                    navigationCache.value = null
+                    publishMessages()
                     saveMainCache()
                 } else {
-                    successfulSnapshot.value = rows.toList()
+                    successfulSnapshot.value = rows
                     // 今の接続で追いついたあとの変更だけ反映する（再接続中は null のまま）。
                     connectionSnapshot.update { synced -> if (synced != null) successfulSnapshot.value else null }
                     // 応答の状態は行を渡す前に更新されるので、ここで読む位置は、いま受け入れた行の位置。
                     acceptedOffset.value = source.status.value.offset
-                    snapshots.trySend(CachedFeed(rows.toList()))
+                    snapshots.trySend(CachedFeed(rows))
                 }
             }
-            acceptNow = { acceptSnapshot(materialized.currentRows) }
+            // 同じ一括応答の行とページ境界を受理する際に、Main で全行をリストに戻さない。
+            var preparedRows: Pair<Map<String, Row>, List<Row>>? = null
+            fun receivedRows(): List<Row> {
+                val current = materialized.currentValue
+                return preparedRows?.takeIf { it.first === current }?.second ?: current.values.toList()
+            }
+            acceptNow = { acceptSnapshot(receivedRows()) }
             fun control(message: JsonElement): String? =
                 message.jsonObject["headers"]?.jsonObject?.get("control")?.jsonPrimitive?.content
             // Shape is subscribed first, so this observes its consistent materialized snapshot.
@@ -1270,124 +1359,99 @@ class SyncedTable(
                 source.subscribe(
                     { batch ->
                         val upToDate = batch.any { control(it) == "up-to-date" }
-                        val changed =
-                            batch.any { it.jsonObject["headers"]?.jsonObject?.containsKey("operation") == true }
-                        if (batch.any { control(it) == "must-refetch" }) {
-                            readers.value.forEach { it.clear() }
-                            pendingTxids.clear()
-                            refetchEpoch++
-                            refetchPending = true
-                            if (onDemand) {
-                                // 表示中の行は、取り直した範囲で置き換わるまで残す。
-                                accepting.value = false
-                                refetching.value = true
-                                // 先に世代を進めてから、進行中の取り直しを止める。止めたジョブの結果は、範囲にも
-                                // `refetching` にも触れない。まだ取っていない範囲は、次の取り直しへ引き継ぐ。
-                                refetchJob?.cancel()
-                                refetchJob = null
-                                liveRepliesAfterEmpty.value = emptyMap()
-                                refetchTargets = (refetchTargets + requested.value).distinctBy { it.scope to it.aroundId }
-                                requested.value = emptyList()
-                                pages.value = emptyMap()
-                                generation.value = refetchEpoch
-                                if (serverRows.value.isEmpty()) loading.value = true
-                            } else {
-                                serverRows.value = emptyList()
-                                loading.value = true
-                                // 取り直しが追いつくまで、直前の行を「今の接続で追いついたもの」として使わせない（再接続と同じ）。
-                                connectionSnapshot.value = null
-                            }
+                        val changed = batch.any { it.jsonObject["headers"]?.jsonObject?.containsKey("operation") == true }
+                        val refetch = batch.any { control(it) == "must-refetch" }
+                        val subset = batch.any { control(it) == "subset-end" }
+                        val txids = batch.flatMap { message ->
+                            (message.jsonObject["headers"]?.jsonObject?.get("txids") as? JsonArray)
+                                ?.map { it.jsonPrimitive.content }.orEmpty()
                         }
-                        val txids =
-                            batch.flatMap { message ->
-                                (message.jsonObject["headers"]?.jsonObject?.get("txids")
-                                        as? JsonArray)
-                                    ?.map { it.jsonPrimitive.content }
-                                    .orEmpty()
-                            }
-                        pendingTxids.addAll(txids)
-                        if (onDemand) {
-                            if (changed && !observedCiphertext && onCiphertext != null) batch.forEach {
-                                (it.jsonObject["value"] as? JsonObject)?.let(::observeMessage)
-                            }
-                            if (changed) {
-                                // Subset snapshots also publish inserts. Only stream inserts extend an empty first page.
-                                if (liveRepliesAfterEmpty.value.isNotEmpty() && batch.none { control(it) == "subset-end" }) {
-                                    for (entry in batch) {
-                                        val message = entry.jsonObject
-                                        if (message["headers"]?.jsonObject?.text("operation") != "insert") continue
-                                        val row = message["value"] as? JsonObject ?: continue
-                                        val parent = row.text("parent_id")
-                                        val id = row.text("id")
-                                        if (parent.isEmpty() || id.isEmpty()) continue
-                                        liveRepliesAfterEmpty.update { tracked ->
-                                            val emptyPage = tracked[parent] ?: return@update tracked
-                                            if (emptyPage.snapshot?.let { historyChangeInSnapshot(entry, it) } == true) return@update tracked
-                                            val inserts = (emptyPage.inserts + (id to entry)).toList()
-                                                .takeLast(MESSAGE_PAGE_SIZE * 2).toMap()
-                                            tracked + (parent to emptyPage.copy(inserts = inserts))
-                                        }
-                                    }
-                                }
-                                val deletes = if (persist) {
-                                    batch.mapNotNull { entry ->
-                                        val change = entry.jsonObject
-                                        val value = change["value"] as? JsonObject
-                                        val operation = change["headers"]?.jsonObject?.text("operation")
-                                        when {
-                                            operation == "delete" -> value?.text("id")?.takeIf(String::isNotBlank)
-                                                ?: change.text("key").substringAfterLast('/').trim('"').takeIf(String::isNotBlank)
-                                            value?.present("deleted_at") == true -> value.text("id").takeIf(String::isNotBlank)
-                                            else -> null
-                                        }
-                                    }
-                                } else emptyList()
-                                val unresolved = mutableSetOf<String>()
-                                val changedRoots = batch.mapNotNullTo(mutableSetOf()) { entry ->
-                                    val change = entry.jsonObject
-                                    val row = change["value"] as? JsonObject
-                                    if (row?.containsKey("parent_id") == true) {
-                                        row.text("parent_id").ifEmpty { row.text("id") }.takeIf(String::isNotEmpty)
-                                    } else {
-                                        val id = row?.text("id").orEmpty().ifEmpty {
-                                            change.text("key").substringAfterLast('/').trim('"')
-                                        }
-                                        if (id.isNotEmpty()) unresolved += id
-                                        null
-                                    }
-                                }
-                                val materializedRows = materialized.currentRows
-                                for (source in listOf(materializedRows, serverRows.value)) {
-                                    if (unresolved.isEmpty()) break
-                                    for (row in source) {
-                                        val id = row.text("id")
-                                        if (unresolved.remove(id)) changedRoots += row.text("parent_id").ifEmpty { id }
-                                    }
-                                }
-                                val loadedReplies = pages.value.filterValues { it.loaded }.keys.filterIsInstance<PageScope.Replies>()
-                                // A deletion of a row outside the materialized range can still affect a saved window.
-                                val dirty = loadedReplies.filter { it.rootId in changedRoots || unresolved.any { id -> id in deletes } }
-                                    .mapTo(mutableSetOf()) { it.rootId }
-                                replyRevisions.update { revisions ->
-                                    revisions + dirty.associateWith { (revisions[it] ?: 0) + 1 }
-                                }
-                                if (deletes.isNotEmpty()) pendingDeletes.update { it + deletes }
-                                if (accepting.value) acceptSnapshot(materializedRows)
-                                saveRepliesCache(dirty)
-                                readers.value.forEach { reader ->
-                                    val before = reader.history.value
-                                    reader.history.update { it?.applyChanges(batch) }
-                                    reader.history.value?.let { window ->
-                                        val parent = (window.scope as? PageScope.Replies)?.rootId
-                                        if (window !== before || parent in changedRoots) persistHistory(reader, window)
-                                    }
+                        // 通常の Shape はここで不変の一覧を用意し、受理と保存の両方へ同じ参照を渡す。
+                        val fullRows = if (!onDemand && materialized.isUpToDate) materialized.currentRows else null
+                        val changes = if (onDemand && changed) {
+                            MessageChanges(materialized.currentValue, serverRows.value, batch, persist, subset)
+                        } else null
+                        val histories = if (changes == null) emptyMap() else readers.value.associateWith { reader ->
+                            val before = reader.history.value
+                            before to before?.applyChanges(batch)
+                        }
+                        withContext(ownerContext) {
+                            if (!tableScope.isActive) return@withContext
+                            if (refetch) {
+                                readers.value.forEach { it.clear() }
+                                pendingTxids.clear()
+                                refetchEpoch++
+                                refetchPending = true
+                                if (onDemand) {
+                                    // 表示中の行は、取り直した範囲で置き換わるまで残す。
+                                    accepting.value = false
+                                    refetching.value = true
+                                    // 先に世代を進めてから、進行中の取り直しを止める。止めたジョブの結果は、範囲にも
+                                    // `refetching` にも触れない。まだ取っていない範囲は、次の取り直しへ引き継ぐ。
+                                    refetchJob?.cancel()
+                                    refetchJob = null
+                                    liveRepliesAfterEmpty.value = emptyMap()
+                                    refetchTargets = (refetchTargets + requested.value).distinctBy { it.scope to it.aroundId }
+                                    requested.value = emptyList()
+                                    pages.value = emptyMap()
+                                    generation.value = refetchEpoch
+                                    publishMessages()
+                                    if (serverRows.value.isEmpty()) loading.value = true
+                                } else {
+                                    serverRows.value = emptyList()
+                                    loading.value = true
+                                    // 取り直しが追いつくまで、直前の行を「今の接続で追いついたもの」として使わせない（再接続と同じ）。
+                                    connectionSnapshot.value = null
                                 }
                             }
-                            if (accepting.value && upToDate && !changed) acceptSnapshot(materialized.currentRows)
-                            if (upToDate || (accepting.value && changed)) acceptTxids()
-                        } else if (materialized.isUpToDate) {
-                            acceptSnapshot(materialized.currentRows)
-                            acceptTxids()
+                            pendingTxids.addAll(txids)
+                            if (onDemand) {
+                                if (changes != null) {
+                                    changes.encrypted?.let(::observeMessage)
+                                    preparedRows = changes.current to changes.rows
+                                    if (liveRepliesAfterEmpty.value.isNotEmpty()) {
+                                        for (reply in changes.insertedReplies) {
+                                            liveRepliesAfterEmpty.update { tracked ->
+                                                val emptyPage = tracked[reply.parent] ?: return@update tracked
+                                                if (emptyPage.snapshot?.let { historyChangeInSnapshot(reply.change, it) } == true) return@update tracked
+                                                val inserts = (emptyPage.inserts + (reply.id to reply.change)).toList()
+                                                    .takeLast(MESSAGE_PAGE_SIZE * 2).toMap()
+                                                tracked + (reply.parent to emptyPage.copy(inserts = inserts))
+                                            }
+                                        }
+                                    }
+                                    val loadedReplies = pages.value.filterValues { it.loaded }.keys.filterIsInstance<PageScope.Replies>()
+                                    // A deletion of a row outside the materialized range can still affect a saved window.
+                                    val dirty = loadedReplies.filter { it.rootId in changes.changedRoots || changes.unresolvedDeletion }
+                                        .mapTo(mutableSetOf()) { it.rootId }
+                                    replyRevisions.update { revisions ->
+                                        revisions + dirty.associateWith { (revisions[it] ?: 0) + 1 }
+                                    }
+                                    if (changes.deletes.isNotEmpty()) pendingDeletes.update { it + changes.deletes }
+                                    // subset の行は loadPage で範囲と一緒に、単一行は fetchAround で反映する。
+                                    if (accepting.value && !subset) acceptSnapshot(changes.rows)
+                                    saveRepliesCache(dirty)
+                                    readers.value.forEach { reader ->
+                                        val prepared = histories[reader]
+                                        var before = reader.history.value ?: return@forEach
+                                        var after = if (prepared != null && prepared.first === before) prepared.second else null
+                                        // 別のウィンドウが履歴を追加した場合は現在の範囲でやり直す。
+                                        while (after == null || reader.history.value !== before) {
+                                            before = reader.history.value ?: return@forEach
+                                            after = withContext(messageContext) { before.applyChanges(batch) }
+                                        }
+                                        if (reader !in readers.value) return@forEach
+                                        reader.history.value = after
+                                        val parent = (after.scope as? PageScope.Replies)?.rootId
+                                        if (after !== before || parent in changes.changedRoots) persistHistory(reader, after)
+                                    }
+                                }
+                                if (accepting.value && upToDate && !changed) acceptSnapshot(receivedRows())
+                                if (upToDate || (accepting.value && changed)) acceptTxids()
+                            } else if (fullRows != null) {
+                                acceptSnapshot(fullRows)
+                                acceptTxids()
+                            }
                         }
                     },
                     {
@@ -1396,15 +1460,14 @@ class SyncedTable(
                         connectionSnapshot.value = null
                     },
                 )
-            materialized.subscribe { change ->
+            materialized.subscribe {
                 val failure = materialized.error
                 if (failure != null) {
                     reportShapeError(failure)
                     loading.value = false
-                } else if (!onDemand && materialized.isUpToDate) {
-                    acceptSnapshot(change.rows)
                 }
             }
+            subscribed.complete(Unit)
             // 再接続の確定。今の接続の応答を受け取り（204 を含む）、追いついた位置までの行を受け入れてから、今の接続の行として出す。
             if (!onDemand) launch {
                 combine(source.status, reconnectSync, acceptedOffset) { status, pending, offset ->
@@ -1422,7 +1485,7 @@ class SyncedTable(
                     if (!onDemand) {
                         val epoch = refetchEpoch
                         val rows = try {
-                            materialized.awaitRows()
+                            withContext(messageContext) { materialized.awaitRows() }
                         } catch (cancelled: CancellationException) {
                             throw cancelled
                         } catch (_: Exception) {
@@ -1444,6 +1507,7 @@ class SyncedTable(
                     refetchTargets = targets
                     requested.value = emptyList()
                     pages.value = emptyMap()
+                    publishMessages()
                     val epoch = refetchEpoch
                     refetchJob =
                         launch {
@@ -1488,10 +1552,13 @@ class SyncedTable(
                 }
             } else null
             try {
-                materialized.awaitRows()
+                val initial = withContext(messageContext) {
+                    val value = materialized.awaitValue()
+                    if (onDemand) null else value to value.values.toList()
+                }
                 initialSyncCompleted.value = true
-                if (!onDemand) {
-                    acceptSnapshot(materialized.currentRows)
+                if (initial != null) {
+                    if (materialized.currentValue === initial.first) acceptSnapshot(initial.second)
                     markConnectionSynced()
                 }
                 awaitCancellation()
@@ -1504,7 +1571,6 @@ class SyncedTable(
                 ready.completeExceptionally(IllegalStateException("Shape stream closed"))
                 firstPage?.cancel()
                 acceptNow = {}
-                saveMainCache = {}
                 saveRepliesCache = {}
                 cacheWriter.cancel()
                 refetchWatcher.cancel()
@@ -1531,7 +1597,10 @@ class SyncedTable(
         // 待った後で、キーの保留を検査してから登録する（間に中断点を置かない）。
         if (onDemand && synchronize) withTimeoutOrNull(10_000) { accepting.first { it } }
         check(key == null || !optimistic.value.containsKey(key)) { "Write already pending" }
-        if (key != null) optimistic.update { it + (key to row) }
+        if (key != null) {
+            optimistic.update { it + (key to row) }
+            publishMessages()
+        }
         try {
             val result = api.request(path, method, body, beforeSend = beforeSend)
             // Android renders a server-acknowledged row until replicatedRows confirms its ID.
@@ -1579,7 +1648,10 @@ class SyncedTable(
             }
             return result
         } finally {
-            if (key != null) optimistic.update { it - key }
+            if (key != null) {
+                optimistic.update { it - key }
+                publishMessages()
+            }
         }
     }
 
@@ -1602,6 +1674,7 @@ class SyncedTable(
         cachedPage.value = null
         savedMessagePage.value = null
         pages.value = emptyMap()
+        publishMessages()
         readers.value.forEach { it.clear() }
     }
 

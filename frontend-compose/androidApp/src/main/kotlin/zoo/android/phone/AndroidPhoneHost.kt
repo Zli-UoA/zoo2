@@ -29,6 +29,7 @@ import java.io.File
 import java.util.UUID
 import zoo.*
 import zoo.android.PushBinding
+import zoo.android.phoneDisplayDispatcher
 import zoo.phone.*
 
 private const val CALL_AUDIO_PROCESSING_KEY = "call-audio-processing"
@@ -58,6 +59,7 @@ internal class AndroidPhoneHost(
     private val context: Context,
     val app: Session,
     private val http: HttpClient,
+    private val inviteDispatcher: CoroutineDispatcher = phoneDisplayDispatcher,
     prepare: suspend () -> Unit,
 ) : PhoneTelecom, ConnectionActions {
     val token = UUID.randomUUID().toString()
@@ -167,16 +169,10 @@ internal class AndroidPhoneHost(
             catch (failure: Exception) { android.util.Log.w("ZooTelemetry", "call_connect の送信に失敗しました: ${failure::class.simpleName}") }
         }
     }
-    private val sipAvailability: Job
     private val state: Job
     init {
         current?.close(); current = this
         available = runCatching { manager.registerPhoneAccount(PhoneAccount.builder(handle, "Zoo").setCapabilities(PhoneAccount.CAPABILITY_SELF_MANAGED).setSupportedUriSchemes(listOf(PhoneAccount.SCHEME_TEL, PhoneAccount.SCHEME_SIP)).build()) }.isSuccess
-        sipAvailability = app.scope.launch {
-            snapshotFlow { app.env.online to app.env.visible }.collect { (online, visible) ->
-                if (online && visible && !controller.loaded) controller.refresh()
-            }
-        }
         state = app.scope.launch {
             snapshotFlow { controller.call?.let { Triple(it.id, it.status, controller.busy) } }.collect {
                 val call = controller.call
@@ -365,25 +361,33 @@ internal class AndroidPhoneHost(
             invites = app.scope.launch {
                 val inviteRows = table.synchronizedRows.filterNotNull().onEach(::updateRingbackInvites)
                 val callRows = combine(inviteRows, app.repo.channels.replicatedRows, app.repo.users.replicatedRows) { rows, channels, users ->
-                    rows.mapNotNull { row ->
-                        val channel = channels.find { it.text("id") == row.text("channel_id") } ?: return@mapNotNull null
-                        val user = users.find { it.text("id") == row.text("inviter_id") }
-                        val dm = channel.isDmChannel()
-                        kotlinx.serialization.json.JsonObject(row + obj(
-                            "inviter_name" to user?.text("display_name").orEmpty().ifBlank { user?.text("user_name").orEmpty() },
-                            "call_kind" to if (dm) "dm" else "channel",
-                            "channel_label" to if (dm) "" else channel.text("channel_name"),
-                        ))
+                    // Keep ringback and Telecom on Main. Join immutable replica snapshots off Main.
+                    if (rows.isEmpty()) emptyList() else withContext(inviteDispatcher) {
+                        val byChannel = channels.associateBy { it.text("id") }
+                        val byUser = users.associateBy { it.text("id") }
+                        rows.mapNotNull { row ->
+                            val channel = byChannel[row.text("channel_id")] ?: return@mapNotNull null
+                            val user = byUser[row.text("inviter_id")]
+                            val dm = channel.isDmChannel()
+                            kotlinx.serialization.json.JsonObject(row + obj(
+                                "inviter_name" to user?.text("display_name").orEmpty().ifBlank { user?.text("user_name").orEmpty() },
+                                "call_kind" to if (dm) "dm" else "channel",
+                                "channel_label" to if (dm) "" else channel.text("channel_name"),
+                            ))
+                        }
                     }
                 }
                 combine(callRows, pushedInvite, inviteEvaluation) { rows, selection, _ -> rows to selection }
                     .collect { (rows, selection) ->
+                        if (current !== this@AndroidPhoneHost || table !== inviteTable) return@collect
                         if (controller.dmWaiting) currentInviteRows = rows
                         val now = kotlin.time.Clock.System.now().toEpochMilliseconds()
                         val target = selection?.invite?.takeIf {
-                            controller.dmWaiting && it.remainingMillis() > 0 && !pushBinding.dmInviteEnded(it.id)
+                            controller.dmWaiting && selection === pushedInvite.value &&
+                                pushBinding.matches(it.binding, app.config.userId) && it.remainingMillis() > 0 &&
+                                !pushBinding.dmInviteEnded(it.id)
                         }?.id
-                        if (target != null && selection?.answer == false) {
+                        if (target != null && !selection.answer) {
                             val row = rows.firstOrNull {
                                 it.text("id") == target && it.text("invitee_id") == app.config.userId &&
                                     it.text("status") == "pending" && (timestampMillis(it.text("expires_at")) ?: 0L) > now
@@ -394,7 +398,7 @@ internal class AndroidPhoneHost(
                             }
                         }
                         controller.invites(rows, app.config.userId, now,
-                            preferredInviteId = target?.takeIf { selection?.answer == true })
+                            preferredInviteId = target?.takeIf { selection.answer })
                 }
             }
         }
@@ -466,19 +470,21 @@ internal class AndroidPhoneHost(
 
     private fun openPushedInviteIfReady() {
         val selection = pushedInvite.value?.takeIf { it.answer } ?: return
-        if (selection.invite.remainingMillis() <= 0 || pushBinding.dmInviteEnded(selection.invite.id)) {
+        if (current !== this || !pushBinding.matches(selection.invite.binding, app.config.userId) ||
+            selection.invite.remainingMillis() <= 0 || pushBinding.dmInviteEnded(selection.invite.id)) {
             clearPushedInvite()
             return
         }
         val call = controller.call ?: return
-        if (controller.ringingInviteId != selection.invite.id || connection?.id != call.id) return
+        if (call.status != "incoming" || controller.ringingInviteId != selection.invite.id || connection?.id != call.id) return
         clearPushedInvite()
         selection.navigate("/channels/${call.target.encodeURLPathPart()}")
-        controller.answer()
+        if (valid(call.id) && controller.ringingInviteId == selection.invite.id) controller.answer()
     }
 
     fun open(intent: Intent, navigate: (String) -> Unit = app::navigate, present: () -> Unit = {}): Boolean {
         if (intent.action == DM_PUSH_ANSWER_ACTION || intent.action == DM_PUSH_OPEN_ACTION) {
+            if (current !== this) return true
             val invite = DmCallPushAnswer.fromIntent(intent) ?: return true
             val remaining = invite.remainingMillis()
             if (available && pushBinding.matches(invite.binding, app.config.userId) &&
@@ -501,7 +507,8 @@ internal class AndroidPhoneHost(
         if (!matches(intent.getStringExtra(PHONE_SESSION), intent.getStringExtra(PHONE_CALL))) return true
         val call = controller.call ?: return true
         present()
-        if (intent.action == "zoo.phone.ANSWER") controller.answer()
+        if (!valid(call.id)) return true
+        if (intent.action == "zoo.phone.ANSWER" && controller.call?.status == "incoming") controller.answer()
         navigate(if (call.kind != "sip") "/channels/${call.target.encodeURLPathPart()}" else "/settings?tab=sip")
         return true
     }
@@ -512,7 +519,7 @@ internal class AndroidPhoneHost(
     }
     fun close() {
         if (current !== this) return
-        current = null; sipAvailability.cancel(); state.cancel(); invites?.cancel(); inviteTable?.close(); controller.close(); downloadHttp.close()
+        current = null; state.cancel(); invites?.cancel(); inviteTable?.close(); controller.close(); downloadHttp.close()
         connection?.setDisconnected(DisconnectCause(DisconnectCause.LOCAL)); connection?.destroy(); connection = null
         runCatching { manager.unregisterPhoneAccount(handle) }
         clearIncomingNotification()

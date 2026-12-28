@@ -408,12 +408,14 @@ internal class AndroidPushRegistration(
 
     fun open(intent: Intent, dismissed: (String) -> Unit = {}, navigate: (String) -> Unit = app::navigate): Boolean {
         if (intent.action != OPEN_ACTION) return false
-        if (!store.matches(intent.getStringExtra("binding"), app.repo.config.userId)) {
+        if (closed || active !== this || !app.scope.isActive) return true
+        if (intent.getStringExtra("binding") != binding || !store.matches(binding, app.repo.config.userId)) {
             app.toast = app.t("android.notifications.accountChanged")
             return true
         }
         val path = pushDestination(intent.getStringExtra("path")) ?: return false
         navigate(path)
+        if (closed || active !== this || !store.matches(binding, app.repo.config.userId)) return true
         intent.getStringExtra("tag")?.takeIf { it.startsWith("zoo:${app.config.userId}:") }?.let {
             dismissed(it)
             val manager = context.getSystemService(NotificationManager::class.java)

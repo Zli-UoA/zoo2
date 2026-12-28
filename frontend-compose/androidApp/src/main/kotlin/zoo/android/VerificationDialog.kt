@@ -20,13 +20,12 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
-import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.async
-import kotlinx.coroutines.launch
 import zoo.Session
 import zoo.android.ui.*
-import zoo.crypto.QrScanResult
 import zoo.crypto.SasController
 import zoo.crypto.SasEntry
 import zoo.crypto.SasErrorCode
@@ -96,23 +95,13 @@ internal fun VerificationContent(
     val view = entry.view
     val txn = view.transactionId
     fun tr(key: String) = t(key, arrayOf("name" to name, "section" to t("settings.security", emptyArray())))
-    fun run(block: suspend SasController.() -> Unit) {
-        val target = controller ?: return
-        scope.launch {
-            try { target.block() } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { }
-        }
-    }
-    /** 押したときに再認証を始める（Web と同じく、押した操作の中でログインの画面を開く）。 */
-    // 再認証の取り消しや時間切れは値（null）にする。例外のまま返すと、親のスコープまで取り消され、ダイアログの
-    // ボタンが効かなくなるため。
-    val authenticator = LocalActivityActions.current?.reauth
-    fun reauth() = scope.async {
-        try { authenticator?.reauthenticate() } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { null }
-    }
-    var scanning by remember(txn) { mutableStateOf(false) }
-    var camera by remember(txn) { mutableStateOf<CameraState?>(null) }
-    var otherCode by remember(txn) { mutableStateOf(false) }
-    val enabled = !entry.busy
+    val store = rememberVerificationStore(entry, controller, scope)
+    val state by store.state.collectChannelState()
+    val scanning = state.scanning
+    val camera = state.camera
+    val otherCode = state.otherCode
+    val enabled = !entry.busy && !state.running
+    val dispatch = store::dispatch
     Column(
         Modifier.fillMaxWidth().padding(PopupDesign.inset)
             .verticalScroll(rememberScrollState()).testTag("verification-$txn"),
@@ -121,14 +110,14 @@ internal fun VerificationContent(
         @Composable fun title(key: String) = Text(tr(key), color = colors.foreground, fontSize = 18.sp, fontWeight = AndroidWeights.emphasis)
         @Composable fun body(text: String) = Text(text, color = colors.secondary, fontSize = 14.sp)
         @Composable fun cancel() = TextAction(tr("e2ee.sas.cancel"), colors, enabled, TextActionStyle.Neutral, icon = UiIcon.Close) {
-            run { cancel(txn) }
+            dispatch(VerificationIntent.Action.Cancel)
         }
         when (view.phase) {
             SasPhase.INCOMING -> {
                 title("e2ee.sas.incomingTitle")
                 body(tr("e2ee.sas.incomingDescription"))
-                TextAction(tr("e2ee.sas.accept"), colors, enabled, icon = UiIcon.Check) { run { accept(txn) } }
-                TextAction(tr("e2ee.sas.decline"), colors, enabled, TextActionStyle.Neutral, icon = UiIcon.Close) { run { cancel(txn) } }
+                TextAction(tr("e2ee.sas.accept"), colors, enabled, icon = UiIcon.Check) { dispatch(VerificationIntent.Action.Accept) }
+                TextAction(tr("e2ee.sas.decline"), colors, enabled, TextActionStyle.Neutral, icon = UiIcon.Close) { dispatch(VerificationIntent.Action.Cancel) }
             }
             SasPhase.REQUESTED -> {
                 title("e2ee.sas.requestedTitle")
@@ -151,12 +140,13 @@ internal fun VerificationContent(
                     }
                     if (camera != CameraState.DENIED && camera != CameraState.NO_CAMERA && camera != CameraState.FAILED) {
                         QrScanner(tr("e2ee.qr.camera.label"), onCode = { bytes ->
-                            val result = controller?.scanQr(txn, bytes)
-                            otherCode = result == QrScanResult.RETRY
-                            result == QrScanResult.ACCEPTED
-                        }, onState = { camera = it })
+                            if (store.state.value.running || !store.state.value.scanning) return@QrScanner false
+                            val result = CompletableDeferred<Boolean>()
+                            dispatch(VerificationIntent.Read(bytes.copyOf(), result))
+                            result.await()
+                        }, onState = { dispatch(VerificationIntent.Camera(it)) })
                     }
-                    if (qr != null) TextAction(tr("e2ee.qr.showOwn"), colors, enabled, TextActionStyle.Neutral) { scanning = false }
+                    if (qr != null) TextAction(tr("e2ee.qr.showOwn"), colors, enabled, TextActionStyle.Neutral) { dispatch(VerificationIntent.ShowCode) }
                 } else {
                     // Web と同じく、出せるときは自分の QR を先に出し、相手の QR を読み取る操作を添える。
                     if (qr != null) {
@@ -164,10 +154,10 @@ internal fun VerificationContent(
                         body(tr("e2ee.qr.showHint"))
                     }
                     if (view.canScanQrCode) TextAction(tr("e2ee.qr.scan"), colors, enabled,
-                        if (qr != null) TextActionStyle.Neutral else TextActionStyle.Primary, icon = UiIcon.Photo) { scanning = true }
+                        if (qr != null) TextActionStyle.Neutral else TextActionStyle.Primary, icon = UiIcon.Photo) { dispatch(VerificationIntent.Scan) }
                 }
                 if (view.canStartSas) TextAction(tr("e2ee.qr.useEmoji"), colors, enabled, TextActionStyle.Neutral, icon = UiIcon.Emoji) {
-                    run { startSas(txn) }
+                    dispatch(VerificationIntent.Action.Emoji)
                 }
                 cancel()
             }
@@ -179,8 +169,8 @@ internal fun VerificationContent(
             SasPhase.QR_CONFIRM -> {
                 title("e2ee.qr.confirmTitle")
                 body(tr("e2ee.qr.confirmDescription"))
-                TextAction(tr("e2ee.qr.confirmYes"), colors, enabled, icon = UiIcon.Check) { val token = reauth(); run { confirmQr(txn, token) } }
-                TextAction(tr("e2ee.qr.confirmNo"), colors, enabled, TextActionStyle.Neutral, icon = UiIcon.Close) { run { cancel(txn) } }
+                TextAction(tr("e2ee.qr.confirmYes"), colors, enabled, icon = UiIcon.Check) { dispatch(VerificationIntent.Action.ConfirmQr) }
+                TextAction(tr("e2ee.qr.confirmNo"), colors, enabled, TextActionStyle.Neutral, icon = UiIcon.Close) { dispatch(VerificationIntent.Action.Cancel) }
             }
             SasPhase.EXCHANGING -> {
                 body(tr("e2ee.sas.exchanging"))
@@ -190,8 +180,8 @@ internal fun VerificationContent(
                 title("e2ee.sas.compareTitle")
                 body(tr("e2ee.sas.compareDescription"))
                 view.emoji?.let { EmojiRow(it, colors, tr("e2ee.sas.emojiList")) { key -> t(key, emptyArray()) } }
-                TextAction(tr("e2ee.sas.match"), colors, enabled, icon = UiIcon.Check) { val token = reauth(); run { confirm(txn, token) } }
-                TextAction(tr("e2ee.sas.mismatch"), colors, enabled, TextActionStyle.Neutral, icon = UiIcon.Close) { run { mismatch(txn) } }
+                TextAction(tr("e2ee.sas.match"), colors, enabled, icon = UiIcon.Check) { dispatch(VerificationIntent.Action.Confirm) }
+                TextAction(tr("e2ee.sas.mismatch"), colors, enabled, TextActionStyle.Neutral, icon = UiIcon.Close) { dispatch(VerificationIntent.Action.Mismatch) }
             }
             SasPhase.CONFIRMED -> {
                 body(tr("e2ee.sas.confirmed"))
@@ -204,22 +194,22 @@ internal fun VerificationContent(
                     SasSaveState.SAVED -> body(tr("e2ee.sas.savedDescription"))
                     SasSaveState.LOGIN -> {
                         body(tr("e2ee.qr.needsLogin"))
-                        TextAction(tr("e2ee.qr.login"), colors, enabled, icon = UiIcon.SignIn) { val token = reauth(); run { retrySave(txn, token) } }
+                        TextAction(tr("e2ee.qr.login"), colors, enabled, icon = UiIcon.SignIn) { dispatch(VerificationIntent.Action.RetrySave) }
                     }
                     SasSaveState.REAUTH, SasSaveState.FAILED -> {
                         body(tr(if (entry.save == SasSaveState.REAUTH) "e2ee.sas.reauth" else "e2ee.sas.saveFailed"))
-                        TextAction(tr("e2ee.sas.retrySave"), colors, enabled, icon = UiIcon.Refresh) { val token = reauth(); run { retrySave(txn, token) } }
+                        TextAction(tr("e2ee.sas.retrySave"), colors, enabled, icon = UiIcon.Refresh) { dispatch(VerificationIntent.Action.RetrySave) }
                     }
                     SasSaveState.IDLE -> Unit
                 }
                 if (entry.save != SasSaveState.SAVING) {
-                    TextAction(tr("e2ee.sas.close"), colors, enabled, TextActionStyle.Neutral) { run { dismiss(txn) } }
+                    TextAction(tr("e2ee.sas.close"), colors, enabled, TextActionStyle.Neutral) { dispatch(VerificationIntent.Action.Dismiss) }
                 }
             }
             SasPhase.CANCELLED -> {
                 title("e2ee.sas.cancelledTitle")
                 view.cancel?.let { body(tr(cancelledKey(it.code, it.byUs))) }
-                TextAction(tr("e2ee.sas.close"), colors, true, TextActionStyle.Neutral) { run { dismiss(txn) } }
+                TextAction(tr("e2ee.sas.close"), colors, true, TextActionStyle.Neutral) { dispatch(VerificationIntent.Action.Dismiss) }
             }
         }
         entry.error?.let { error ->
@@ -255,10 +245,16 @@ private fun EmojiRow(indices: ByteArray, colors: AndroidColors, label: String, t
 /** 検証の QR（白地に黒。周りに 4 モジュールの余白）。 */
 @Composable
 internal fun QrImage(bytes: ByteArray, label: String) {
-    val modules = remember(bytes.contentHashCode()) { qrModules(bytes) }
+    // 別の取引でハッシュが衝突しても、前の QR を一瞬も表示しない。
+    val modules by key(bytes) {
+        produceState<List<BooleanArray>>(emptyList()) {
+            value = withContext(Dispatchers.Default) { qrModules(bytes) }
+        }
+    }
     Canvas(Modifier.fillMaxWidth().aspectRatio(1f).background(Color.White)
         .semantics { contentDescription = label }) {
         // 四辺に 4 モジュールの余白（クワイエットゾーン）を、モジュールの大きさから取る。
+        if (modules.isEmpty()) return@Canvas
         val quiet = 4
         val cell = size.minDimension / (modules.size + quiet * 2)
         // セルの継ぎ目を埋めるために少し大きく描くので、QR の本体の範囲で切り、余白を削らない。

@@ -232,6 +232,17 @@ internal class NavigationHistory(initialPath: String = "/home", val conversation
         revision++
     }
 
+    /** 起動中も会話内の返信は履歴を増やさず閉じる。リンクは同じ会話からでも元の画面に戻す。 */
+    fun backFromStartup() {
+        if (thread != null && (linkedThread(current.path) == null || !canGoBack)) {
+            backFromContent(focusParent = null) {}
+        } else {
+            // 同じ会話内のリンクを離れる場合にも、戻り先のリンクや origin だけから返信先を復元する。
+            thread = null
+            back()
+        }
+    }
+
     fun back(restoreOrigin: (Origin) -> Unit = {}): Entry? {
         if (entries.size == 1) return null
         changePath(entries[entries.lastIndex - 1].path)

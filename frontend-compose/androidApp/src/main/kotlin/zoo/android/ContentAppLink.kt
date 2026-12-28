@@ -6,6 +6,7 @@ import zoo.isMessageId
 import zoo.localPostLink
 import zoo.parseChannelLink
 import zoo.publicUrl
+import zoo.text
 
 internal sealed interface ContentAppLink {
     data class Channel(val target: ChannelLinkTarget) : ContentAppLink
@@ -14,6 +15,15 @@ internal sealed interface ContentAppLink {
 }
 
 private val localId = Regex("[A-Za-z0-9_-]+")
+
+/** 起動中は、保存済みアカウント自身が参加していた部屋だけをローカルで開ける。 */
+internal fun cachedChannelLink(url: String, account: ShareAccount, saved: CachedChannelList): ChannelLinkTarget? {
+    val target = (parseContentAppLink(url, account.server) as? ContentAppLink.Channel)?.target ?: return null
+    val channel = saved.channels.firstOrNull { it.text("id") == target.channelId } ?: return null
+    if (!shareChannelAvailable(channel, saved.memberships, account.userId)) return null
+    val encryptedPeers = encryptedDmsByPeer(saved.channels, account.userId, saved.encryptedIds)
+    return target.takeUnless { channel.supersededDm(account.userId, encryptedPeers) }
+}
 
 /** 本文リンクと同じ origin・経路の規則を使い、外部 Intent からは遷移に必要な ID だけを渡す。 */
 internal fun parseContentAppLink(url: String, server: String): ContentAppLink? {

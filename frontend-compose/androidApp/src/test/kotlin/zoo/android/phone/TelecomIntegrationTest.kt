@@ -16,7 +16,9 @@ import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respondError
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.encodedPath
+import kotlin.coroutines.ContinuationInterceptor
 import kotlin.test.*
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -77,7 +79,8 @@ class TelecomIntegrationTest {
         val session = Session(Repository(config, platform, http, scope, synchronize = false),
             scope, Environment(visible = false))
         var microphoneAllowed = true
-        val host = AndroidPhoneHost(context, session, http, prepare = { check(microphoneAllowed) })
+        val host = AndroidPhoneHost(context, session, http,
+            inviteDispatcher = scope.coroutineContext[ContinuationInterceptor] as CoroutineDispatcher) { check(microphoneAllowed) }
 
         fun ring(inviteId: String = "invite"): ZooConnection {
             host.controller.invites(listOf(obj(
@@ -387,6 +390,41 @@ class TelecomIntegrationTest {
             // 接続を待ってから移ったものも、通知から移ったものとして知らせる（開いていた PDF を閉じる）。
             assertEquals(1, receivingWindow.notificationNavigation)
             assertNotNull(it.shadow.nextStartedService)
+        }
+    }
+
+    @Test fun retiringThePushRegistrationWhileWaitingDoesNotAnswerOrNavigate() = runTest {
+        Fixture(backgroundScope).use {
+            val store = PushBinding(it.context)
+            val binding = store.bind("https://zoo.test", "alice")
+            val id = "5f3d960a-49bd-4ebf-beae-4090a7e96950"
+            val answer = Intent(DM_PUSH_ANSWER_ACTION).putExtra("invite", id)
+                .putExtra("binding", binding).putExtra("expiresAt", System.currentTimeMillis() / 1000L + 30)
+            assertTrue(it.host.open(answer))
+            store.forgetAll()
+            it.ring(id)
+            runCurrent()
+            assertEquals("incoming", it.host.controller.call?.status)
+            assertTrue(it.routes.isEmpty())
+            assertNull(it.shadow.nextStartedService)
+        }
+    }
+
+    @Test fun bringingTheAppForwardCannotRedirectAnAnswerToAnotherCall() = runTest {
+        Fixture(backgroundScope).use { fixture ->
+            fixture.ring()
+            val incoming = fixture.notifications.activeNotifications.single().notification
+            val action = incoming.actions.single {
+                shadowOf(it.actionIntent).savedIntent.action == "zoo.phone.ANSWER"
+            }
+            fixture.host.open(shadowOf(action.actionIntent).savedIntent, present = {
+                fixture.setCall(PhoneCall("other", "dm", "another-dm", "Carol", "incoming"))
+            })
+            runCurrent()
+            assertEquals("other", fixture.host.controller.call?.id)
+            assertEquals("incoming", fixture.host.controller.call?.status)
+            assertTrue(fixture.routes.isEmpty())
+            assertNull(fixture.shadow.nextStartedService)
         }
     }
 

@@ -123,6 +123,7 @@ internal fun configureZapBundle(
     browser: WebView,
     origin: String,
     bundle: ZapWebBundle,
+    bridge: String,
     onHistory: (Boolean) -> Unit,
     onMessage: (String) -> Unit,
 ): Boolean {
@@ -155,7 +156,6 @@ internal fun configureZapBundle(
     WebViewCompat.addWebMessageListener(browser, "ZapNative", setOf(origin)) { _, message, source, main, _ ->
         if (main && source.toString() == origin) message.data?.let(onMessage)
     }
-    val bridge = browser.context.assets.open("zap-native/zap-bridge.js").bufferedReader().use { it.readText() }
     WebViewCompat.addDocumentStartJavaScript(browser, bridge, setOf("*"))
     return true
 }

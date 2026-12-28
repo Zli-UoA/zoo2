@@ -6,6 +6,7 @@ import io.ktor.client.engine.mock.*
 import io.ktor.http.*
 import kotlin.test.*
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.*
 
 class WorkspaceEmojisTest {
@@ -64,8 +65,9 @@ class WorkspaceEmojisTest {
         val session = app(profiles = """{"accounts":[{"username":"alice","display_name":"AuthZ name","avatar_url":null}]}""") { request ->
             error("Account profiles must not request the custom catalog: ${request.url}")
         }
-        session.loadAccountProfiles()
+        session.accountProfileUpdates.first()
         assertEquals("AuthZ name", session.accountProfiles.single().text("display_name"))
+        assertSame(session.accountProfiles.single(), session.mentionProfiles["alice"])
         assertTrue(session.workspaceEmojis.isEmpty())
     }
 
