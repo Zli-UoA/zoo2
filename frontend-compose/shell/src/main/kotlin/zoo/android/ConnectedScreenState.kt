@@ -554,7 +554,7 @@ class ConnectedScreenState(
     }
 
     fun close() {
-        closePreviews()
+        previews.close()
         outbox.close()
         feed.close()
     }

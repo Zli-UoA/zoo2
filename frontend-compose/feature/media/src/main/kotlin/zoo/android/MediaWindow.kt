@@ -3,7 +3,10 @@ package zoo.android
 import androidx.compose.runtime.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlin.coroutines.EmptyCoroutineContext
 import zoo.*
 import zoo.android.ui.*
 
@@ -27,13 +30,17 @@ class MediaWindow(
         }
 
     /** 開いた暗号化添付の平文（メモリだけ。この画面の状態といっしょに、ログアウト・アカウント切替で捨てる。#945）。 */
-    private val decryptedAttachments = zoo.DecryptedAttachmentCache()
+    private val decryptedAttachments = DecryptedAttachmentCache()
+    private var stopEvicting: (() -> Unit)? = null
 
     /**
      * 暗号化した添付を取得して復号し、開くか保存する。[preview] で PDF・HTML ならアプリ内のビューアー、それ以外は Android の対応ビューアーで開く（ハッシュが合わなければ開かない）。平文の添付ならサーバーが
      * 拒否する種類は、取得も保存もしない（Web の `receivedAttachmentView`）。
      */
     private fun openEncryptedAttachment(raw: String, preview: Boolean) {
+        if (stopEvicting == null) stopEvicting = app.attachmentLinks.onRevoked { id ->
+            withContext(attachmentDecryption) { decryptedAttachments.remove(id) }
+        }
         openEncryptedFile(app, platform, this, decryptedAttachments, raw, preview)
     }
 
@@ -46,6 +53,7 @@ class MediaWindow(
     }
 
     fun openAttachment(action: AndroidUiAction.ActOnEntry, preview: Boolean) {
+        if (closed) return
         action.item.encryptedFiles[action.value]?.let { openEncryptedAttachment(it, preview); return }
         val name = action.item.attachments.firstOrNull { it.first == action.value }?.second ?: return
         val type = action.item.attachmentTypes[action.value].orEmpty()
@@ -53,12 +61,12 @@ class MediaWindow(
             if ((action.item.attachmentSizes[action.value]?.toLongOrNull() ?: 0) > MaxHtmlBytes) {
                 app.toast = app.t("attachments.previewLimit")
             } else {
-                documentPreview = DocumentSource.Signed(action.value, name, type)
+                documentPreview = DocumentSource.Signed(DocumentAccess(app, action.value), name, type)
             }
             return
         }
         if (preview && (isPdfAttachment(name) || action.value in action.item.pdfAttachments)) {
-            documentPreview = DocumentSource.Signed(action.value, name)
+            documentPreview = DocumentSource.Signed(DocumentAccess(app, action.value), name)
             return
         }
         fetchAttachment(action.value, name, type, preview)
@@ -69,23 +77,44 @@ class MediaWindow(
      * ほかの添付と同じ経路（署名付き URL から取得して、対応するアプリに渡す）で開く。
      */
     internal fun openPdfExternally(source: DocumentSource.Signed) {
-        if (documentPreview === source) documentPreview = null
+        if (documentPreview !== source || !source.access.allowed(app)) return
+        documentPreview = null
         fetchAttachment(source.attachmentId, source.name, "application/pdf", preview = true)
     }
 
+    private var closed = false
+    private var generation = 0L
+
+    internal fun fileVisit(access: DocumentAccess): () -> Boolean {
+        val visit = navigation.visitId
+        val window = generation
+        val network = app.networkRevision
+        return {
+            !closed && app.scope.isActive && visit == navigation.visitId && window == generation &&
+                network == app.networkRevision && !access.revoked(app)
+        }
+    }
+
     private fun fetchAttachment(id: String, name: String, declared: String, preview: Boolean) {
+        val access = DocumentAccess(app, id)
+        val current = fileVisit(access)
         app.scope.launch {
             try {
-                val bytes = app.api.getBytes(app.attachmentLinks.get(id))
-                if (preview) {
-                    attachments.previewFile(bytes, name, attachmentViewerType(name, declared))
-                } else {
-                    attachments.saveFile(bytes, name, attachmentType(name, declared) ?: "application/octet-stream")
+                DisplayRead {
+                    val link = app.attachmentLinks.get(id)
+                    withContext(app.platform.dataDispatcher ?: EmptyCoroutineContext) { app.api.getBytes(link) }
+                }.collect(current) { bytes, _ ->
+                    if (!app.env.visible || !access.allowed(app)) return@collect
+                    if (preview) {
+                        attachments.previewFile(bytes, name, attachmentViewerType(name, declared))
+                    } else {
+                        attachments.saveFile(bytes, name, attachmentType(name, declared) ?: "application/octet-stream")
+                    }
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
-                app.toast = app.t(if (preview) "attachments.loadError" else "attachments.downloadError")
+                if (current() && app.env.visible) app.toast = app.t(if (preview) "attachments.loadError" else "attachments.downloadError")
             }
         }
     }
@@ -103,7 +132,17 @@ class MediaWindow(
         if (mediaPreview == selection && searchAccess.unavailable(selection, message)) mediaPreview = null
     }
 
+    fun close() {
+        closed = true
+        closePreviews()
+        val stop = stopEvicting ?: return
+        stop()
+        stopEvicting = null
+        app.scope.launch(attachmentDecryption) { decryptedAttachments.clear() }
+    }
+
     fun closePreviews() {
+        generation++
         mediaPreview = null
         documentPreview = null
     }
