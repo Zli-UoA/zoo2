@@ -36,6 +36,8 @@ class HomePostChannelsTest {
             obj("user_id" to "me", "channel_id" to "linked"),
             obj("user_id" to "alice", "channel_id" to "linked"),
             obj("user_id" to "bob", "channel_id" to "other"),
+            obj("user_id" to "left", "channel_id" to "linked", "deleted_at" to "2026-12-01"),
+            obj("user_id" to "", "channel_id" to "linked"),
         )
         val channel = homeReplyOptions(obj("visibility" to "public"),
             obj("channel_id" to "linked", "visibility" to "public"), false)?.channelId
@@ -43,6 +45,7 @@ class HomePostChannelsTest {
         assertEquals(emptySet<String>(), homeWarmRecipients(null, memberships, "me"))
         assertEquals(emptySet<String>(), homeWarmRecipients(channel, null, "me"))
         assertEquals(emptySet<String>(), homeWarmRecipients(channel, memberships, "bob"))
+        assertEquals(emptySet<String>(), homeWarmRecipients(channel, memberships, "left"))
         assertEquals(emptySet<String>(), homeWarmRecipients("other", memberships, "me"))
     }
 

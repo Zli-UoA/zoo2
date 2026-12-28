@@ -70,7 +70,9 @@ private fun rememberPostNotices(app: Session, visit: FeedVisit): PostNotices? {
 /** 未参加者がホームから返信するとチャンネルには同期されない。同期済みの参加者だけを候補にする。 */
 internal fun homeWarmRecipients(channel: String?, members: List<Row>?, me: String): Set<String> {
     if (channel.isNullOrBlank() || members == null || me.isBlank()) return emptySet()
-    val ids = members.asSequence().filter { it.text("channel_id") == channel }.map { it.text("user_id") }.toSet()
+    val ids = members.asSequence()
+        .filter { it.text("channel_id") == channel && !it.present("deleted_at") }
+        .map { it.text("user_id") }.filter { it.isNotBlank() }.toSet()
     return if (me in ids) ids else emptySet()
 }
 
@@ -78,7 +80,7 @@ internal fun homeWarmRecipients(channel: String?, members: List<Row>?, me: Strin
 private fun rememberPostCandidates(app: Session, visit: FeedVisit, visible: Boolean, channel: String?): MentionCandidates? {
     val people = app.repo.users.connectionRows.collectChannelState().value.orEmpty()
     val members = if (channel != null && channel !in app.repo.channelsWithoutAccess.collectChannelState().value)
-        app.repo.members.synchronizedRows.collectChannelState().value else null
+        app.repo.members.connectionRows.collectChannelState().value else null
     val input = remember(app, FeedRef(people), channel, FeedRef(members)) {
         val base = app.config.apiBaseUrl
         FeedInput<MentionCandidates> {
