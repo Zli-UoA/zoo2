@@ -11,6 +11,7 @@ import java.io.File
 import java.security.MessageDigest
 import kotlinx.coroutines.*
 import kotlinx.serialization.json.*
+import zoo.DisplayRead
 import zoo.endpoint
 import zoo.json
 import zoo.phone.DeepFilterSource
@@ -106,39 +107,51 @@ class DeepFilterDownload(
     private val base: String,
     private val http: HttpClient,
     private val scope: CoroutineScope,
+    private val io: CoroutineDispatcher = Dispatchers.IO,
 ) : DeepFilterSource {
     private val dir = File(root, deepFilterStoreName(base))
     override var state by mutableStateOf(DeepFilterState())
         private set
-    private val restore = scope.launch {
-        if (withContext(Dispatchers.IO) { installed() != null }) state = DeepFilterState(DeepFilterStatus.Ready, 1f)
-    }
+    private val restore = scope.async { readInstalled() }
     private var job: Job? = null
 
     override fun ensure() {
         if (job?.isActive == true || base.isBlank()) return
-        job = scope.launch { restore.join(); refresh() }
+        job = scope.launch { refresh() }
     }
 
     /** 取得中なら終わるまで待つ（テスト用）。 */
     internal suspend fun join() { restore.join(); job?.join() }
 
-    private suspend fun refresh() {
-        val local = withContext(Dispatchers.IO) { installed() }
-        val ready = local != null
-        if (!ready) state = DeepFilterState(DeepFilterStatus.Downloading, 0f)
-        try {
-            val manifest = http.prepareGet(endpoint(base, "${DEEPFILTER_PATH}manifest.json")).execute { response ->
-                check(response.status.value == 200) { "manifest: ${response.status.value}" }
+    private suspend fun readInstalled(): DeepFilterManifest? {
+        val local = withContext(io) { installed() }
+        if (local != null) state = DeepFilterState(DeepFilterStatus.Ready, 1f)
+        return local
+    }
+
+    private suspend fun fetchManifest() =
+        http.prepareGet(endpoint(base, "${DEEPFILTER_PATH}manifest.json")).execute { response ->
+            check(response.status.value == 200) { "manifest: ${response.status.value}" }
+            withContext(Dispatchers.Default) {
                 val raw = readManifest(response.bodyAsChannel())
-                withContext(Dispatchers.Default) { parseDeepFilterManifest(json.parseToJsonElement(raw)) }
+                parseDeepFilterManifest(json.parseToJsonElement(raw))
             }
-            if (local?.version != manifest.version) install(manifest, showProgress = !ready)
+        }
+
+    private suspend fun refresh() {
+        try {
+            val (local, manifest) = DisplayRead.parallel({
+                // 初回の照合中でも配布情報を取りに行く。次回は新しく置いた版と比較する。
+                val saved = if (restore.isCompleted) readInstalled() else restore.await()
+                if (saved == null) state = DeepFilterState(DeepFilterStatus.Downloading, 0f)
+                saved
+            }, ::fetchManifest)
+            if (local?.version != manifest.version) install(manifest, showProgress = local == null)
             state = DeepFilterState(DeepFilterStatus.Ready, 1f)
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (_: Exception) {
-            state = if (withContext(Dispatchers.IO) { installed() != null }) DeepFilterState(DeepFilterStatus.Ready, 1f) else DeepFilterState(DeepFilterStatus.Failed)
+            state = if (withContext(io) { installed() != null }) DeepFilterState(DeepFilterStatus.Ready, 1f) else DeepFilterState(DeepFilterStatus.Failed)
         }
     }
 
@@ -147,7 +160,7 @@ class DeepFilterDownload(
         val total = manifest.files.sumOf { it.size }.coerceAtLeast(1)
         var done = 0L
         val staging = File(dir, "${manifest.version}.partial")
-        withContext(Dispatchers.IO) { staging.deleteRecursively(); staging.mkdirs() }
+        withContext(io) { staging.deleteRecursively(); staging.mkdirs() }
         try {
             for (file in manifest.files) {
                 val digest = MessageDigest.getInstance("SHA-256")
@@ -156,7 +169,7 @@ class DeepFilterDownload(
                 http.prepareGet(endpoint(base, "$DEEPFILTER_PATH${manifest.version}/${file.name}")).execute { response ->
                     check(response.status.value == 200) { "${file.name}: ${response.status.value}" }
                     val channel = response.bodyAsChannel()
-                    withContext(Dispatchers.IO) {
+                    withContext(io) {
                         target.outputStream().buffered().use { output ->
                             val buffer = ByteArray(64 * 1024)
                             var reported = 0f
@@ -184,7 +197,7 @@ class DeepFilterDownload(
                 }
                 done += size
             }
-            withContext(Dispatchers.IO) {
+            withContext(io) {
                 val installedDir = File(dir, manifest.version)
                 installedDir.deleteRecursively()
                 check(staging.renameTo(installedDir)) { "rename failed" }
@@ -195,7 +208,7 @@ class DeepFilterDownload(
                 dir.listFiles()?.filter { it.isDirectory && it.name != manifest.version }?.forEach { it.deleteRecursively() }
             }
         } finally {
-            withContext(NonCancellable + Dispatchers.IO) { staging.deleteRecursively() }
+            withContext(NonCancellable + io) { staging.deleteRecursively() }
         }
     }
 
