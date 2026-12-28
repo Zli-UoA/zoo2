@@ -2189,7 +2189,7 @@ internal class ConnectedScreenState(
                 else -> putDraft(draftKey, draft(draftKey).copy(text = action.text))
             }
             is AndroidUiAction.UseInputTool -> inputTool(action.tool, screen, channel, draftKey, rows)
-            is AndroidUiAction.OpenPost -> openPost(action.id)
+            is AndroidUiAction.OpenPost, AndroidUiAction.ComposePost -> openHomeSelection(action)
             AndroidUiAction.RetryPost -> postReloadRequest++
             AndroidUiAction.OpenPostOriginal -> if (screen is AndroidScreen.Post) {
                 postOriginalUrl()?.let { platform.action("open:$it") }
@@ -2371,7 +2371,6 @@ internal class ConnectedScreenState(
                 overlay = "dm"
             }
             AndroidUiAction.RemoveQuote -> quoteDraft = null
-            AndroidUiAction.ComposePost -> overlay = "new-post"
             AndroidUiAction.SystemPhotos -> postFiles.pick(photos = true)
             is AndroidUiAction.SelectPhoto -> request { postFiles.add(platform.invoke("pickRecentPhoto", action.id)) }
             is AndroidUiAction.SelectTimeline -> if (action.id != home.timeline) {
@@ -3146,6 +3145,16 @@ internal class ConnectedScreenState(
             is FeedOrigin.Surface -> overlay = previous.overlay
             null -> overlay = null
         }
+    }
+
+    /** 初回描画にも使える、投稿の表示と作成だけを扱う。送信や返信は通常の操作時に照合する。 */
+    fun openHomeSelection(action: AndroidUiAction): Boolean {
+        when (action) {
+            is AndroidUiAction.OpenPost -> openPost(action.id)
+            AndroidUiAction.ComposePost -> overlay = "new-post"
+            else -> return false
+        }
+        return true
     }
 
     private fun openPost(id: String, focusReply: Boolean = false, quoteSourceId: String? = null) {

@@ -149,6 +149,18 @@ internal fun Context.localeText(locale: String): (String) -> String {
     return { key -> translateDictionary(dictionary, locale, key, emptyMap()) }
 }
 
+internal fun activeMemberChannels(
+    channels: List<Row>, members: List<Row>, userId: String, encryptedIds: Set<String>,
+): List<Row> {
+    val joined = members.asSequence().filter { it.text("user_id") == userId }.map { it.text("channel_id") }.toSet()
+    // 共有・転送の可否を判定する前に解決する。暗号化先が対象外でも旧 DM で代替しない。
+    val encryptedPeers = encryptedDmsByPeer(channels, userId, encryptedIds)
+    return channels.filter {
+        it.text("id") in joined && !it.present("deleted_at") && !it.present("archive_at") &&
+            !it.supersededDm(userId, encryptedPeers)
+    }
+}
+
 internal fun channelSections(
     channels: List<Row>, users: Map<String, Row>, members: List<Row>, userId: String, locale: String,
     apiBaseUrl: String,
@@ -162,16 +174,8 @@ internal fun channelSections(
     encryptedIds: Set<String> = emptySet(),
     eligible: (Row) -> Boolean = { true },
 ): List<ChannelSection> {
-    val joined = members.filter { it.text("user_id") == userId }.map { it.text("channel_id") }.toSet()
-    val joinedChannels = channels.filter {
-        it.text("id") in joined && !it.present("deleted_at") && !it.present("archive_at")
-    }
     fun encrypted(row: Row) = row.indicatesEncryption() || row.text("id") in encryptedIds
-    // 共有・転送の可否を判定する前に解決する。暗号化先が対象外でも旧 DM で代替しない。
-    val encryptedPeers = encryptedDmsByPeer(channels, userId, encryptedIds)
-    val active = joinedChannels.filter {
-        eligible(it) && !it.supersededDm(userId, encryptedPeers)
-    }.sortedWith { left, right ->
+    val active = activeMemberChannels(channels, members, userId, encryptedIds).filter(eligible).sortedWith { left, right ->
         compareLocaleText(left.text("channel_name"), right.text("channel_name"), locale)
     }
     val peersByChannel = members.filter { it.text("user_id") != userId }.groupBy { it.text("channel_id") }

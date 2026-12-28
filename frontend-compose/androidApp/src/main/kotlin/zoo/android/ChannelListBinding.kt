@@ -24,19 +24,28 @@ internal fun rememberEncryptedIds(session: Session, channels: List<Row>): Set<St
 }
 
 internal interface ChannelRows : ListProjection<List<ChannelSection>> {
-    fun stillAccessible(repo: Repository): Boolean
+    fun matchesDirectory(repo: Repository): Boolean
 }
+
+/** 一覧を再変換する間は、最新の参加情報で表示とタップを同じように絞る。 */
+private fun ListHost.openableIds(channels: List<Row>, members: List<Row>) =
+    activeMemberChannels(channels, members, me, session.encryptedChannelIds(channels)).mapTo(hashSetOf()) { it.text("id") }
+
+private fun ListHost.canOpen(id: String, available: Set<String>?) =
+    !repo.sidebarChannelExcluded(id) && (available == null || id == SelfDmPendingId || id in available)
 
 /** 復元時にすでに描いた一覧を、その窓の最初の変換が終わるまで引き継ぐ。 */
 internal class StartupChannelRows(
-    saved: CachedChannelList, private val locale: String, private val sections: List<ChannelSection>,
+    startup: StartupChannels, private val locale: String, private val sections: List<ChannelSection>,
 ) : ChannelRows {
-    private val channels = saved.channels
-    private val members = saved.memberships
-    override fun stillAccessible(repo: Repository) = channels === repo.channels.displayRows.value &&
+    private val account = startup.folders.account
+    private val channels = startup.saved.channels
+    private val members = startup.saved.memberships
+    override fun matchesDirectory(repo: Repository) = channels === repo.channels.displayRows.value &&
         members === repo.members.displayRows.value && repo.channelsWithoutAccess.value.isEmpty()
     override fun prepare() = sections
-    fun initial(host: ListHost) = if (locale == host.env.locale && stillAccessible(host.repo)) PreparedList(this, sections) else null
+    fun initial(host: ListHost) = if (locale == host.env.locale && account == host.platform.folders.account)
+        PreparedList(this, sections) else null
 }
 
 internal class ChannelListInput(
@@ -62,7 +71,7 @@ internal class ChannelListInput(
             threads = { id -> byChannel[id].orEmpty().map { it.channelItem(text) } }, translate = text)
     }
 
-    override fun stillAccessible(repo: Repository) = channels === repo.channels.displayRows.value &&
+    override fun matchesDirectory(repo: Repository) = channels === repo.channels.displayRows.value &&
         members === repo.members.displayRows.value && denied === repo.channelsWithoutAccess.value
 }
 
@@ -154,12 +163,13 @@ internal fun rememberChannelList(
                 host.perform(action, AndroidScreen.Channels(emptyList()))
             is AndroidUiAction.OpenChannel, is AndroidUiAction.OpenChannelThread -> {
                 val ready = current.prepared ?: return@rememberListRows
-                if (!(ready.input as ChannelRows).stillAccessible(host.repo)) return@rememberListRows
                 val thread = action as? AndroidUiAction.OpenChannelThread
                 val id = thread?.channelId ?: (action as AndroidUiAction.OpenChannel).id
                 val row = ready.rows.firstNotNullOfOrNull { group -> group.channels.find { it.id == id } }
                     ?: return@rememberListRows
-                if (id in host.repo.channelsWithoutAccess.value) return@rememberListRows
+                val available = if ((ready.input as ChannelRows).matchesDirectory(host.repo)) null
+                    else host.openableIds(host.repo.channels.displayRows.value, host.repo.members.displayRows.value)
+                if (!host.canOpen(id, available)) return@rememberListRows
                 if (thread != null && (row.threads.none { it.id == thread.threadId } ||
                         threads.threads.none { it.id == thread.threadId && it.channelId == id })) return@rememberListRows
                 host.perform(action, AndroidScreen.Channels(ready.rows), host.repo.channels.rows.value
@@ -168,7 +178,18 @@ internal fun rememberChannelList(
             else -> Unit
         }
     }
-    val sections = prepared?.takeIf { (it.input as ChannelRows).stillAccessible(host.repo) }?.rows.orEmpty()
+    val sections = when {
+        prepared == null -> emptyList()
+        (prepared.input as ChannelRows).matchesDirectory(host.repo) -> prepared.rows
+        else -> {
+            val available = input?.let {
+                remember(session, ListRef(it.channels), ListRef(it.members)) { host.openableIds(it.channels, it.members) }
+            }
+            prepared.rows.map { section ->
+                section.copy(channels = section.channels.filter { host.canOpen(it.id, available) })
+            }
+        }
+    }
     val screen = AndroidScreen.Channels(sections, moreThreads = tabState.more, threadsFailed = tabState.threadsFailed,
         threadsLoading = tabState.loading, themeTopics = topics, unreadReady = tabState.unreadReady,
         threadsLoaded = tabState.threadsLoaded)

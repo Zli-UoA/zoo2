@@ -2525,6 +2525,7 @@
       "diagnosticsCopied": "Copied the diagnostic log",
       "tryAnyway": "Try anyway",
       "browserHint": "Finish authenticating in the browser to return to Zoo.",
+      "showSaved": "View saved screen",
       "retryAutoLogin": "Retry automatic login"
     },
     "channels": {

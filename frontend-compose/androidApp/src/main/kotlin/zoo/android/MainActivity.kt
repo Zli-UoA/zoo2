@@ -19,6 +19,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import io.ktor.http.*
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.StateFlow
 import zoo.*
 import zoo.android.phone.PhonePermissionRequest
 import zoo.android.phone.PhonePictureInPictureActivity
@@ -103,6 +104,8 @@ class MainActivity : ConversationHostActivity() {
         private set
     private val viewIntents = ViewIntentHistory()
     private val entries by lazy { ActivityEntryStore(lifecycleScope, viewIntents) }
+    private var windowSession: StateFlow<WindowSession>? = null
+    private var latestInputs: StartupInputStore? = null
 
     private val notificationPermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) {
@@ -230,14 +233,25 @@ class MainActivity : ConversationHostActivity() {
     private fun receiveLaunchIntent(intent: Intent) {
         if (intent.action == Intent.ACTION_SEND || intent.action == Intent.ACTION_SEND_MULTIPLE) {
             shared = incomingShare(intent)
-            if (shared == null) android.widget.Toast.makeText(this, appText("android.share.openFailed"), android.widget.Toast.LENGTH_SHORT).show()
+            if (shared == null) {
+                android.widget.Toast.makeText(this, appText("android.share.openFailed"), android.widget.Toast.LENGTH_SHORT).show()
+            } else {
+                entries.state.value.request?.takeIf { it.opening != null || it.intent.action == Intent.ACTION_VIEW }?.let {
+                    entries.dispatch(ActivityEntryIntent.Resolve(it))
+                }
+            }
         } else {
             if (shared?.waitingForDirect == true && (intent.action == Intent.ACTION_VIEW ||
                     intent.action == AndroidPushRegistration.OPEN_ACTION || intent.action == "zoo.notification.OPEN")) {
                 shared?.cancelDirect()
                 finishShare()
             }
-            entries.dispatch(ActivityEntryIntent.Receive(LaunchRequest(intent)))
+            // singleTop で要求を受け直しても、このウィンドウが復元中なら起動時と同じ扱いにする。
+            val session = windowSession?.value
+            val request = LaunchRequest(intent, session)
+            val saved = if (request.opening != null && session?.phase == StartupPhase.Waiting &&
+                session.cache != null && entries.state.value.opening(session) == null) screen.navigation.startupLocation else null
+            entries.receive(request, saved, latestInputs)
         }
     }
 
@@ -288,7 +302,6 @@ class MainActivity : ConversationHostActivity() {
         val scope = rememberCoroutineScope()
         val homeScroll = rememberSaveable(saver = HomeScrollState.Saver) { HomeScrollState() }
         var pendingDestination by remember { mutableStateOf<PendingShareDestination?>(null) }
-        var latestInputs by remember { mutableStateOf<StartupInputStore?>(null) }
         val sessionStore = remember(sessions) {
             val source = StartupSessionBinding(this, sessions, networkLifecycle, initialRestore) { before, next ->
                 val cached = next.cache
@@ -325,7 +338,13 @@ class MainActivity : ConversationHostActivity() {
             }
             StartupSessionStore(scope, source)
         }
-        DisposableEffect(sessionStore) { onDispose { sessionStore.close() } }
+        DisposableEffect(sessionStore) {
+            windowSession = sessionStore.state
+            onDispose {
+                windowSession = null
+                sessionStore.close()
+            }
+        }
         val sessionState by sessionStore.state.collectAsState()
         val current = sessionState.running
         val restoring = sessionState.phase == StartupPhase.Restoring
@@ -410,9 +429,11 @@ class MainActivity : ConversationHostActivity() {
             }, initial)
         }
         DisposableEffect(inputStore) {
+            latestInputs = inputStore
             val cache = sessionState.cache
             if (cache != null) retainedInputs.clearPending()
             onDispose {
+                latestInputs = null
                 if (isChangingConfigurations && cache != null && sessions.acceptsStartupCache(cache.attempt)) {
                     retainedInputs.retain(cache.account, cache.attempt.identity, inputStore.state.value)
                 }
@@ -421,7 +442,6 @@ class MainActivity : ConversationHostActivity() {
         }
         val accepting = current == null && navigation.visible && sessionState.visible
         SideEffect {
-            latestInputs = inputStore
             inputStore.dispatch(StartupInputIntent.Display(inputTarget.takeIf { accepting }))
         }
         val inputs by key(inputStore) { inputStore.state.collectAsState() }
@@ -467,6 +487,7 @@ class MainActivity : ConversationHostActivity() {
         }
         val zap = remember(current) { ZapPresentation() }
         val entry = entries.bind(sessions, sessionStore, navigation, zap, ::openExternalBrowser)
+        val opening = entry.opening(sessionState)
         val content = entry.content?.takeIf { it.session === current }
         LaunchedEffect(current, sessionState.visible) {
             if (current != null && sessionState.visible && current === sessions.active.value &&
@@ -502,7 +523,20 @@ class MainActivity : ConversationHostActivity() {
             LocalNavigationRailPreference provides railPreference,
             LocalEmbedPolicy provides rememberEmbedPolicy(current?.session?.previews?.embedPolicy, startupAccount?.server),
         ) {
-        if (current == null) {
+        if (opening != null) {
+            fun showSaved() {
+                val request = entry.request ?: return
+                val latest = sessionStore.state.value
+                val cache = latest.cache ?: return
+                if (latest.visible && navigation.visible && latest.phase == StartupPhase.Restoring &&
+                    cache.channels === startupChannels && sessions.acceptsStartupCache(cache.attempt)) {
+                    entries.dispatch(ActivityEntryIntent.ShowingCache(request, navigation))
+                }
+            }
+            OpeningContent(opening.page, windowDark, language, navigation,
+                cancel = { entries.dispatch(ActivityEntryIntent.Resolve(entry.request)) },
+                showSaved = if (opening.canShowSaved) ::showSaved else null)
+        } else if (current == null) {
             if (showOfflinePicker && cachedAccount != null && cachedDestinations.isNotEmpty()) {
                 val selected = pendingDestination?.takeIf { it.share === incoming }
                 LaunchedEffect(selected, cachedDestinations, sessionState.visible) {
@@ -558,7 +592,9 @@ class MainActivity : ConversationHostActivity() {
                 selectedPage = startupPage,
                 selectPage = { inputStore.dispatch(StartupInputIntent.Action(inputTarget, AndroidUiAction.Navigate(it))) },
                 channelId = startupChannelId,
-                dispatch = { inputStore.dispatch(StartupInputIntent.Action(inputTarget, it)) },
+                dispatch = { action ->
+                    entries.dispatchFromCache(entry, inputStore, navigation, StartupInputIntent.Action(inputTarget, action))
+                },
                 draft = when (startupPage) {
                     TopPage.Channels -> (startupChannelId?.let(inputs::draft) ?: InputState())
                         .copy(canSend = !restoreOnReconnect && startupChannelId in startupChannels?.initialIndex?.channels.orEmpty())
@@ -579,7 +615,7 @@ class MainActivity : ConversationHostActivity() {
                     val latest = sessionStore.state.value
                     if (startupAccount != null && latest.running == null && latest.visible &&
                         latest.cache?.channels === startupChannels && navigation.visitId == inputTarget.visit) {
-                        entries.dispatch(ActivityEntryIntent.Post(startupAccount, id))
+                        entries.dispatch(ActivityEntryIntent.Post(entry.request, startupAccount, id))
                     }
                 },
                 channelListFilterState = channelListFilterState, collapsedThreadSections = collapsedThreadSections, threadId = navigation.thread,
@@ -630,6 +666,7 @@ class MainActivity : ConversationHostActivity() {
                 restoredHomeImages = restoredImages,
                 cachedLinkPreviews = cachedLinkPreviews,
                 startupActions = startupActions,
+                startupEntry = entry,
                 startupChannelDrafts = handoff?.drafts.orEmpty(),
                 startupRecoveredSends = handoff?.recovered.orEmpty(),
                 startupBubbleDraft = handoff?.bubble?.text.orEmpty(),

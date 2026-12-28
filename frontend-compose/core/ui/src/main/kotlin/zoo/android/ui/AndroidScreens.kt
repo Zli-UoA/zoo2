@@ -368,9 +368,13 @@ sealed interface AndroidScreen {
         val key: String, val title: String, val online: Boolean, val failed: Boolean = false,
         val loadingDetail: String? = null,
         val retry: (() -> Unit)? = null,
+        val showSaved: (() -> Unit)? = null,
     ) : AndroidScreen
     /** [parent] はレールで選択中にするタブ（投稿を開いた元の画面のタブ）。 */
-    data class PostLoading(val online: Boolean, val failed: Boolean, val parent: TopPage = TopPage.Home, val id: String? = null) : AndroidScreen
+    data class PostLoading(
+        val online: Boolean, val failed: Boolean, val parent: TopPage = TopPage.Home, val id: String? = null,
+        val showSaved: (() -> Unit)? = null,
+    ) : AndroidScreen
     /** [parent] はレールで選択中にするタブ（会話の投稿リンクから開いたらチャンネル）。 */
     data class Post(
         val root: TimelineItem, val replies: List<TimelineItem>, val input: InputState,
@@ -1088,6 +1092,7 @@ private fun RenderAndroidScreen(
                 PageHeader(androidLabel("android.post.title", "投稿"), colors, onBack = back)
                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                     LoadingStatus(screen.online, screen.failed, colors, { dispatch(AndroidUiAction.RetryPost) })
+                    screen.showSaved?.let { SavedScreenAction(colors, it) }
                 }
             }
             is AndroidScreen.Post -> {
@@ -1527,7 +1532,15 @@ fun ColumnScope.OpeningConversationPage(
     PageHeader(screen.title, colors, onBack = back)
     Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
         LoadingStatus(screen.online, screen.failed, colors, screen.retry, screen.loadingDetail.takeIf { showLoadingDetail })
+        screen.showSaved?.let { SavedScreenAction(colors, it) }
     }
+}
+
+@Composable
+private fun BoxScope.SavedScreenAction(colors: AndroidColors, showSaved: () -> Unit) {
+    TextAction(androidLabel("android.signIn.showSaved", "保存済みの画面を見る"), colors,
+        style = TextActionStyle.Outlined, modifier = Modifier.align(Alignment.BottomCenter).padding(PageHeaderDesign.inset),
+        click = showSaved)
 }
 
 @Composable

@@ -1,6 +1,7 @@
 package zoo.android
 
 import zoo.android.ui.NavigationTabs
+import zoo.android.ui.TimelineItem
 import zoo.android.ui.TopPage
 import android.content.ActivityNotFoundException
 import android.content.pm.PackageManager
@@ -103,7 +104,10 @@ internal data class SavedHomeDisplay(
     val timeline: String,
     val home: SavedHome?,
     val instanceColors: Map<String, Int>,
-)
+) {
+    // このウィンドウで実際に描いた投稿だけを、接続後の最初の変換まで引き継ぐ。
+    var displayed: List<TimelineItem>? = null
+}
 
 internal fun readSavedHomeDisplay(context: android.content.Context, account: ShareAccount): SavedHomeDisplay {
     val (base, userId) = account
