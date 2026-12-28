@@ -92,6 +92,32 @@ class DisplayReadTest {
         }
     }
 
+    @Test fun aRequiredSourceCanRevokeThePageBeforeAnotherRequestStops() = runTest {
+        for (leftDenies in listOf(true, false)) {
+            val late = CompletableDeferred<Unit>()
+            val denied = CompletableDeferred<Unit>()
+            val shown = mutableListOf("previous")
+            val slow = DisplayRead { withContext(NonCancellable) { late.await() }; "old" }
+            val refuses = DisplayRead<String> { denied.await(); throw ApiException(403) }
+            val read = if (leftDenies) refuses.and(slow) else slow.and(refuses)
+            val job = launch {
+                assertFailsWith<ApiException> {
+                    read.collect({ true }, onDenied = { shown.clear() }) { page, _ -> shown += page.first }
+                }
+            }
+            runCurrent()
+            denied.complete(Unit)
+            runCurrent()
+            try {
+                assertTrue(shown.isEmpty(), "a revoked page must disappear before its other source releases")
+            } finally {
+                late.complete(Unit)
+            }
+            job.join()
+            assertTrue(shown.isEmpty())
+        }
+    }
+
     @Test fun transientFailureDoesNotMaskRevocationByTheOtherSource() = runTest {
         val denial = CompletableDeferred<Unit>()
         val shown = mutableListOf("visible")

@@ -1,6 +1,7 @@
 package zoo
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -13,11 +14,19 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.EmptyCoroutineContext
 
 /** 失効は通信障害と区別する。取り消された要求からは失効も発行しない。 */
 val Throwable.deniesDisplayAccess: Boolean
     get() = this is ApiException && (status == 401 || status == 403 || status == 404 || status == 410)
+
+/** 必須の読み取りの失効だけを、ほかの子のキャンセル完了より先に親へ渡す。 */
+private class DisplayDenial : AbstractCoroutineContextElement(Key) {
+    companion object Key : CoroutineContext.Key<DisplayDenial>
+    val cause = CompletableDeferred<ApiException>()
+}
 
 enum class DisplayOrigin { Saved, Current }
 
@@ -80,14 +89,19 @@ class DisplayRead<T : Any>(
         }
         try {
             supervisorScope {
-                val remote = async { latest() }
+                val denied = DisplayDenial()
+                val remote = async(denied) { latest() }
                 val savedFirst = cache != null && select {
+                    denied.cause.onJoin { false }
                     remote.onJoin { false }
                     cache.onJoin { true }
                 }
                 if (savedFirst) restore()
                 val result = try {
-                    remote.await()
+                    select<T> {
+                        denied.cause.onAwait { throw it }
+                        remote.onAwait { it }
+                    }
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (failure: Exception) {
@@ -122,7 +136,11 @@ class DisplayRead<T : Any>(
         private suspend fun <A> readSource(read: suspend () -> A): Result<A> = try {
             Result.success(read())
         } catch (failure: Exception) {
-            if (failure is CancellationException || failure.deniesDisplayAccess) throw failure
+            if (failure is CancellationException) throw failure
+            if (failure is ApiException && failure.deniesDisplayAccess) {
+                currentCoroutineContext()[DisplayDenial]?.cause?.complete(failure)
+                throw failure
+            }
             Result.failure(failure)
         }
     }
