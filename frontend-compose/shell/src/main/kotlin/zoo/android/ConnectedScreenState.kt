@@ -1,6 +1,5 @@
 package zoo.android
 
-import android.util.Base64
 import androidx.compose.ui.text.TextRange
 import androidx.compose.runtime.*
 import io.ktor.http.encodeURLParameter
@@ -87,7 +86,6 @@ class ConnectedScreenState(
 
     override val interaction = InteractionSettingsBinding(platform)
     val photoBytes = mutableStateMapOf<String, ByteArray>()
-    private val channelFiles = mutableMapOf<String, AttachmentDrafts>()
     private val pendingEntries = PendingEntryMapper { row, users, files, allowPreview ->
         entry(row, users, files, allowPreview = allowPreview)
     }
@@ -98,44 +96,10 @@ class ConnectedScreenState(
     override fun clearFeedConfirmation() { confirmingEntry = null }
 
     override val outbox = ConversationOutbox(
-        app, platform, navigation, pendingEntries, channelFiles, channelWindow::pendingDm, { channelWindow.loadThread(it) },
+        app, platform, navigation, pendingEntries, channelWindow::pendingDm, { channelWindow.loadThread(it) },
         startupChannelDrafts, startupSends, startupRecoveredSends, syncedChannelRows, currentJoinedChannels,
     )
-    /** 暗号化した添付として上げる下書き（[channelFiles] のキー）。 */
-    private val encryptedFileKeys = mutableSetOf<String>()
-
-    /**
-     * チャンネルの添付の下書きを返す。チャンネルの暗号化の状態が、下書きを作ったときと違えば（既存のチャンネルを
-     * 暗号化に切り替えた、など）、作り直す（古い上げ方を使い続けないため）。
-     */
-    override fun attachmentDrafts(key: String, channelId: String): AttachmentDrafts {
-        val encrypted = app.isEncryptedChannel(channelId)
-        channelFiles[key]?.let { existing ->
-            if ((key in encryptedFileKeys) == encrypted) return existing
-            existing.close()
-        }
-        return channelAttachments(channelId).also {
-            channelFiles[key] = it
-            if (encrypted) encryptedFileKeys += key else encryptedFileKeys -= key
-        }
-    }
-
-    /**
-     * チャンネルの添付の下書き。暗号化チャンネルでは、端末で暗号化してから上げ、本文の `attachments` に入れる値を
-     * `encrypted` に持つ（docs/e2ee.md の「暗号化した添付」。平文はサーバーにも S3 にも渡さない）。
-     */
-    private fun channelAttachments(channelId: String): AttachmentDrafts {
-        val encryption = platform.messageEncryption
-        val upload: (suspend (Row) -> Row)? = if (!app.isEncryptedChannel(channelId)) null else { file ->
-            val cipher = checkNotNull(encryption) { "e2ee.sendUnavailable" }.attachmentCipher
-            val bytes = Base64.decode(platform.invoke("fileRead", file.text("id")), Base64.DEFAULT)
-            val info = uploadEncryptedAttachment(app.api, cipher, channelId, bytes,
-                file.text("name").ifBlank { "attachment" },
-                attachmentType(file.text("name"), file.text("type")) ?: "application/octet-stream")
-            obj("id" to info.text("attachment_id"), "encrypted" to info)
-        }
-        return AttachmentDrafts(app, channelId, app.scope, upload).apply { enabled = true }
-    }
+    override fun attachmentDrafts(key: String, channelId: String) = outbox.attachments.forChannel(key, channelId)
 
     override var feedScreenRevision by mutableIntStateOf(0)
         private set
@@ -201,10 +165,7 @@ class ConnectedScreenState(
     override var query by mutableStateOf("")
     private var photoRequest = 0
     override val bubble = BubbleController(app)
-    val typing = TypingPresence({ path, method, body -> app.api.request(path, method, body) }, platform.uuid())
-
-    /** [typing] に渡す、会話・スレッドの下書きの本文（スナップショットの読み取り）。 */
-    fun draftText(key: String): String = outbox.draft(key).text
+    override val typing = TypingPresence({ path, method, body -> app.api.request(path, method, body) }, platform.uuid())
 
     override var photosOpen by mutableStateOf(false)
     override var recent by mutableStateOf<List<RecentPhoto>>(emptyList())
@@ -255,10 +216,10 @@ class ConnectedScreenState(
         }
     }
 
-    fun withOperationStatuses(entries: List<TimelineItem>): List<TimelineItem> =
+    override fun withOperationStatuses(entries: List<TimelineItem>): List<TimelineItem> =
         if (operationStates.isEmpty()) entries else entries.map(::withOperationStatus)
 
-    fun withOperationStatus(entry: TimelineItem): TimelineItem {
+    override fun withOperationStatus(entry: TimelineItem): TimelineItem {
         val parent = entry.replyTo?.post
         if (operationStates.isEmpty() && entry.operationStatus.isEmpty() && parent?.operationStatus.isNullOrEmpty()) return entry
         val reply = if (parent == null) entry.replyTo else ReplyParent(parent.copy(
@@ -389,38 +350,6 @@ class ConnectedScreenState(
         }
     }
 
-    fun input(
-        key: String, canPost: Boolean, candidates: MentionCandidates? = null, sensitiveChannel: Boolean = false,
-        notices: List<String> = emptyList(), typing: String? = null,
-    ): TimelineInput = object : TimelineInput {
-        override val lastSend by derivedStateOf { outbox.draft(key).lastSend }
-
-        override fun current() = composerState(key, canPost, sensitiveChannel).copy(
-            mentionCandidates = candidates, notices = notices, typing = typing,
-            draftKey = key,
-        )
-    }
-
-    private fun composerState(key: String, canPost: Boolean, sensitiveChannel: Boolean): InputState {
-        val draft = outbox.draft(key)
-        val files = channelFiles[key]
-        return draft.copy(
-            canSend = canPost && !saving && (files == null || files.canSend(draft.text)),
-            hasAttachments = files?.items?.isNotEmpty() == true,
-            thumbnails = files?.items.orEmpty().mapNotNull { item -> item.bitmap?.let { item.file.text("id") to it } }.toMap(),
-            failedFiles = files?.items?.filter { it.failed }?.map { it.file.text("id") }?.toSet().orEmpty(),
-            files = files?.items?.map { it.file.text("id") to it.name }.orEmpty(),
-            // 暗号化チャンネルの添付は、本文に入れて暗号化するので、添付ごとのセンシティブ指定を送れない。
-            sensitiveFiles = when {
-                key in encryptedFileKeys -> null
-                // NSFW チャンネルでは、サーバーがすべての添付をセンシティブにする。解除できないので、オンのまま固定する。
-                sensitiveChannel -> files?.items?.map { it.file.text("id") }.orEmpty().toSet()
-                else -> files?.items?.filter { it.sensitive }?.map { it.file.text("id") }.orEmpty().toSet()
-            },
-            sensitiveLocked = sensitiveChannel && key !in encryptedFileKeys,
-        )
-    }
-
     override fun forgetSearchPreviews(rows: List<Row>) = search.forgetSearchPreviews(rows)
 
     val listData = ListData(search.controls, search.links,
@@ -471,14 +400,12 @@ class ConnectedScreenState(
             is AndroidUiAction.DescribePhoto -> if (screen is AndroidScreen.NewPost && action.description.codePointCount(0, action.description.length) <= 1000) {
                 composer.postFiles.items.find { it.file.text("id") == action.id }?.description = action.description
             }
-            is AndroidUiAction.RetryFile -> (if (screen is AndroidScreen.NewPost) composer.postFiles else channelFiles[draftKey])?.retry(action.id)
+            is AndroidUiAction.RetryFile -> (if (screen is AndroidScreen.NewPost) composer.postFiles else outbox.attachments[draftKey])?.retry(action.id)
             is AndroidUiAction.RemoveFile -> {
-                val attachments = if (screen is AndroidScreen.NewPost) composer.postFiles else channelFiles[draftKey]
+                val attachments = if (screen is AndroidScreen.NewPost) composer.postFiles else outbox.attachments[draftKey]
                 attachments?.items?.firstOrNull { it.file.text("id") == action.id }?.let { attachments.remove(it) }
             }
-            is AndroidUiAction.ToggleFileSensitive -> if (draftKey !in encryptedFileKeys) {
-                channelFiles[draftKey]?.items?.firstOrNull { it.file.text("id") == action.id }?.let { it.sensitive = !it.sensitive }
-            }
+            is AndroidUiAction.ToggleFileSensitive -> outbox.attachments.toggleSensitive(draftKey, action.id)
             AndroidUiAction.RetryNotifications -> app.activityPubNotifications.refresh()
             AndroidUiAction.LoadMoreNotifications -> app.activityPubNotifications.loadMore()
             is AndroidUiAction.ViewedNotification -> inbox.dispatch(action)
@@ -691,6 +618,5 @@ class ConnectedScreenState(
         closePreviews()
         outbox.close()
         feed.close()
-        channelFiles.values.forEach { it.close() }
     }
 }

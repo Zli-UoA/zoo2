@@ -1853,7 +1853,7 @@ class ConversationOutboxTest {
         val platform = testAndroidPlatform(activity, http, config)
         val session = draftSession(platform, config, http, scope, headers)
         val state = ConversationOutbox(session, platform, NavigationHistory(), testPendingEntries(session, platform),
-            emptyMap(), pendingDm = { null }, loadThread = { error("No thread expected") },
+            pendingDm = { null }, loadThread = { error("No thread expected") },
             startupChannelDrafts = startupDrafts, startupSends = startupSends, currentJoinedChannels = joinedNow,
             startupRecoveredSends = startupRecovered,
             syncedChannelRows = syncedChannels ?: session.repo.channels.synchronizedRows)

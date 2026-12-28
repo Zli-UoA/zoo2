@@ -24,7 +24,6 @@ class ConversationOutbox(
     private val platform: ScreenPlatform,
     private val navigation: NavigationHistory,
     private val entries: PendingEntryMapper,
-    private val channelFiles: Map<String, AttachmentDrafts>,
     private val pendingDm: (String) -> Row?,
     private val loadThread: suspend (String) -> Unit,
     startupChannelDrafts: Map<String, InputState> = emptyMap(),
@@ -35,6 +34,8 @@ class ConversationOutbox(
         syncedJoinedChannels(app.repo.members.connectionRows.value, app.config.userId)
     },
 ) : ConversationDrafts {
+    val attachments = ConversationAttachments(app, platform)
+
     fun markPrivate(channel: String) {
         memoryOnlyDraftChannels.add(channel)
     }
@@ -555,7 +556,7 @@ class ConversationOutbox(
                     retryDelivery = null,
                     recoverDraft = {
                         // 入力欄に本文か添付があるときは戻さない（別の投稿用の添付が、戻した本文に付かないように）。
-                        if (draft(key).text.isNotEmpty() || !channelFiles[key]?.items.isNullOrEmpty()) {
+                        if (draft(key).text.isNotEmpty() || !attachments[key]?.items.isNullOrEmpty()) {
                             app.toast = app.t("android.composer.sendDraftFirst")
                         } else {
                             outgoing.removeAll { it.entry.id == id }
@@ -603,7 +604,7 @@ class ConversationOutbox(
             draft(key)
             return null
         }
-        val files = if (restoredSend != null) null else channelFiles[key]
+        val files = if (restoredSend != null) null else attachments[key]
         val text = restoredSend?.text ?: draft(key).text
         if (files?.canSend(text) == false || (text.isBlank() && files?.items.isNullOrEmpty())) return null
         val sent = files?.items.orEmpty().toList()
@@ -830,5 +831,6 @@ class ConversationOutbox(
     fun close() {
         waitingForSends?.cancel()
         flushRetry.cancel()
+        attachments.close()
     }
 }
