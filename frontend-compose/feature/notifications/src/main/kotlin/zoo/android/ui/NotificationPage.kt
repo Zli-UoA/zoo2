@@ -6,6 +6,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -14,7 +15,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.Role
@@ -42,6 +42,7 @@ fun NotificationPage(
     appendFailed: Boolean = false,
     retry: () -> Unit,
     respond: (String, String, Boolean) -> Unit,
+    scroll: LazyListState = rememberLazyListState(),
     sessionActions: (@Composable () -> Unit)? = null,
 ) {
     TopPageHeader(androidLabel("notifications.title", "通知"), colors, paintBackground = false)
@@ -52,9 +53,8 @@ fun NotificationPage(
             TextAction(androidLabel("offline.retry", "再試行"), colors, icon = UiIcon.Refresh, style = TextActionStyle.Plain, click = retry)
         }
     }
-    val scroll = rememberLazyListState()
     if (items.isEmpty()) return
-    val visible by remember {
+    val visible by remember(scroll) {
         derivedStateOf {
             val layout = scroll.layoutInfo
             layout.visibleItemsInfo.mapNotNull { row ->
@@ -87,7 +87,7 @@ fun NotificationPage(
             val target = item.target
             Row(
                 Modifier.fillMaxWidth().clip(InboxDesign.rowShape)
-                    .background(if (item.unread) colors.suggestionSelected.copy(alpha = .5f) else Color.Transparent)
+                    .selectionBackground(item.unread, colors.suggestionSelected.copy(alpha = .5f))
                     .then(if (target != null) Modifier.clickable(role = Role.Button) { viewed(item.id); onOpen(target) } else Modifier)
                     .padding(horizontal = 16.dp, vertical = 12.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),

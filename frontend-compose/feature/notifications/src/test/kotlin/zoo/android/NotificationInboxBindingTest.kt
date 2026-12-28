@@ -3,6 +3,7 @@ package zoo.android
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
@@ -44,13 +45,16 @@ class NotificationInboxBindingTest {
         val app = Session(Repository(config, transport, http, backgroundScope, synchronize = false),
             backgroundScope, platform.env, activityPubDisplayDispatcher = StandardTestDispatcher(testScheduler))
         val inbox = NotificationInboxBinding(app)
+        val showingList = mutableStateOf(true)
         var screen: AndroidScreen.Notifications? = null
         var count = -1
         try {
             app.activityPubNotifications.ensureLoaded()
             runCurrent()
             controller.get().setContent {
-                val shown = inbox.screen(app.repo.notifications.rows.collectChannelState().value, emptyMap(), app.env.visible)
+                val shown = if (showingList.value) {
+                    inbox.screen(app.repo.notifications.rows.collectChannelState().value, emptyMap(), app.env.visible)
+                } else null
                 val badge = notificationBadgeCount(app)
                 SideEffect {
                     screen = shown
@@ -61,8 +65,15 @@ class NotificationInboxBindingTest {
             val open = AndroidUiAction.OpenNotification(assertNotNull(screen?.items?.single()?.target))
             ui.runOnIdle {
                 assertTrue(inbox.accepts(open))
-                app.activityPubNotifications.discardPost("post")
+                showingList.value = false
+            }
+            ui.runOnIdle {
                 assertFalse(inbox.accepts(open))
+                assertEquals(open.path, inbox.preview(emptyMap())?.items?.single()?.target)
+                app.activityPubNotifications.discardPost("post")
+                assertNull(inbox.preview(emptyMap()))
+                assertFalse(inbox.accepts(open))
+                showingList.value = true
             }
             ui.waitForIdle()
             assertEquals(0, count)

@@ -24,7 +24,10 @@ fun notificationBadgeCount(app: Session): Int = key(app) {
     rememberPreparedFeed(Triple(app, app.env.homeVisible, federated.accessRevision), input.takeIf { visible })?.content ?: 0
 }
 
-private class InboxPage(val inbox: PreparedInbox, val items: List<InboxItem>) {
+private class InboxPage(
+    val inbox: PreparedInbox, val items: List<InboxItem>,
+    val people: List<Row>, val language: String, val responses: Map<String, FollowResponse>,
+) {
     val ids = items.associateBy { it.id }
     val follows = items.mapNotNull { item ->
         item.followActivity?.let { activity -> activity to item.followActor }
@@ -36,6 +39,19 @@ private class InboxPage(val inbox: PreparedInbox, val items: List<InboxItem>) {
 class NotificationInboxBinding(private val app: Session) : InboxContent {
     private val inbox = app.notificationInbox
     private var displayed: InboxPage? = null
+    private var last: InboxPage? = null
+
+    // ジェスチャー中は購読や既読処理を始めない。通知・閲覧権限・表示条件が変わった場合は使わない。
+    private fun previous(responses: Map<String, FollowResponse>) = last?.takeIf {
+        it.language == app.env.locale && it.people === app.repo.users.rows.value &&
+            it.responses == responses && inbox.current(it.inbox)
+    }
+
+    fun preview(responses: Map<String, FollowResponse>): AndroidScreen.Notifications? =
+        previous(responses)?.let { page(it.items) }
+
+    private fun page(items: List<InboxItem>) = AndroidScreen.Notifications(items, nextCursor = inbox.nextCursor,
+        loadFailed = inbox.loadFailed, appendFailed = app.activityPubNotifications.appendError)
 
     @Composable
     override fun screen(
@@ -51,6 +67,7 @@ class NotificationInboxBinding(private val app: Session) : InboxContent {
         val actions = if (responses is androidx.compose.runtime.snapshots.SnapshotStateMap) responses.toMap() else responses
         val input = remember(source, dictionary, FeedRef(actions)) {
             val snapshot = source
+            val people = users
             FeedInput<InboxPage> {
                 val labels = withContext(Dispatchers.IO) { dictionary.value }
                 val time = androidTimestampFormatter("HH:mm", locale)
@@ -59,21 +76,21 @@ class NotificationInboxBinding(private val app: Session) : InboxContent {
                     val count = args["count"]?.toIntOrNull()
                     translateDictionary(labels, locale, if (count == null) key else pluralKey(key, count), args)
                 }, { stamp -> "${date(stamp)} ${time(stamp)}" })
-                InboxPage(ready, ready.items.map { it.inboxItem(actions[it.followActivity]) })
+                InboxPage(ready, ready.items.map { it.inboxItem(actions[it.followActivity]) }, people, locale, actions)
             }
         }
         val prepared = rememberPreparedFeed(app to app.env.homeVisible, input.takeIf { visible })
-        val page = prepared?.content?.takeIf { inbox.displayable(it.inbox) }
+        val page = prepared?.content?.takeIf { inbox.displayable(it.inbox) } ?: previous(actions)
         if (visible) DisposableEffect(inbox) {
             val unsubscribe = inbox.observe()
             onDispose { unsubscribe() }
         }
         DisposableEffect(this, page, visible) {
             displayed = page.takeIf { visible }
+            if (visible) last = page
             onDispose { displayed = null }
         }
-        return AndroidScreen.Notifications(page?.items.orEmpty(), nextCursor = inbox.nextCursor,
-            loadFailed = inbox.loadFailed, appendFailed = app.activityPubNotifications.appendError)
+        return page(page?.items.orEmpty())
     }
 
     override fun accepts(action: AndroidUiAction): Boolean {

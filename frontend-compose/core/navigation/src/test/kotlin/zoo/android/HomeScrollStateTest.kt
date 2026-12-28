@@ -10,6 +10,9 @@ class HomeScrollStateTest {
     @Test
     fun switchingTimelinesAndRecreatingTheActivityRetainsEachViewportForTheSameAccount() {
         val saver = HomeScrollState.Saver
+        val withHeader = checkNotNull(saver.restore(listOf("account-a", 2, "home", 5, 24, 144, false)))
+        assertEquals(24, withHeader.open("account-a", "home").firstVisibleItemScrollOffset)
+        assertEquals(false, withHeader.header("account-a", "home").visible)
         val original = checkNotNull(saver.restore(listOf("account-a", "home", 5, 24)))
         val legacyHeader = original.header("account-a", "home")
         assertEquals(true, legacyHeader.visible)

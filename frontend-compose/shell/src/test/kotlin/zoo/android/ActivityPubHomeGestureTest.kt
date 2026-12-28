@@ -7,6 +7,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.SaverScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.*
@@ -133,6 +134,44 @@ class ActivityPubHomeGestureTest {
             phone.close()
             session.close()
             http.close()
+        }
+    }
+
+    @Test
+    fun recreatedHomeKeepsTheSameVisiblePostsAcrossInsertionAndDeletion() {
+        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        val startup = StartupChannels(controller.get(), ShareAccount("https://feeds.zoo.test", "me"), zoo.crypto.AndroidCachedMessages)
+        fun feed(ids: List<Int>) = SavedHomeDisplay("home", SavedHome("home", ids.map { id ->
+            obj("id" to "post-$id", "user_name" to "はる", "user_id" to "haru", "content" to "投稿 $id", "visibility" to "public")
+        }), emptyMap())
+        var saved by mutableStateOf(feed((1..35).toList()))
+        var scroll by mutableStateOf(HomeScrollState())
+        fun position(id: Int) = ui.onNodeWithText("投稿 $id").assertIsDisplayed().getUnclippedBoundsInRoot().top
+        fun recreate(ids: List<Int>) {
+            ui.runOnIdle {
+                val parcel = with(HomeScrollState.Saver) { SaverScope { true }.save(scroll) }
+                scroll = checkNotNull(HomeScrollState.Saver.restore(checkNotNull(parcel)))
+                saved = feed(ids)
+            }
+            ui.waitUntil(5_000) { ui.onAllNodesWithText("投稿 14").fetchSemanticsNodes().isNotEmpty() }
+        }
+        try {
+            controller.get().setContent {
+                androidx.compose.runtime.key(scroll) {
+                    SignInRoute(false, "ja", true, saved, TopPage.Home, {}, null, {}, InputState(), emptyList(),
+                        "", GlobalSearchType.entries.first(), emptyMap(), {}, "", scroll, startup, null, {}, "", { _, _ -> })
+                }
+            }
+            ui.waitUntil(5_000) { ui.onAllNodesWithText("投稿 1").fetchSemanticsNodes().isNotEmpty() }
+            ui.onNode(hasScrollToIndexAction() and hasAnyAncestor(hasTestTag("home-timeline"))).performScrollToIndex(12)
+            val top = position(13)
+            val next = position(14)
+            recreate((-1..35).toList())
+            assertEquals(top, position(13))
+            recreate((-3..35).filterNot { it == 13 })
+            assertEquals(next, position(14))
+        } finally {
+            controller.pause().stop().destroy()
         }
     }
 
