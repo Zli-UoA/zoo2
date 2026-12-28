@@ -16,6 +16,7 @@ use super::{
     app::{
         App, Focus, Mode, SELF_DM_LABEL, SidebarItem, Target,
         commands::{CommandMenu, CommandPostConfirm, Listing, MENU_ROWS, ShortcutPicker},
+        status::{Field, STATUS_MAX_CHARS, expiry_label, now_utc, short_emoji},
     },
     e2ee_chat::{self, ChannelEncryption, CreateForm, CreateKind},
     encryption::Screen,
@@ -140,6 +141,11 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         Mode::Help => draw_help(frame),
         Mode::Inbox { index } => draw_inbox(frame, app, *index),
         Mode::Keywords => draw_keywords(frame, app),
+        Mode::StatusEditor => draw_status_editor(frame, app),
+        Mode::UserDetail { user_id } => {
+            let user_id = user_id.clone();
+            draw_user_detail(frame, app, &user_id);
+        }
         Mode::ConfirmDelete { .. } => draw_popup(
             frame,
             "削除の確認",
@@ -688,6 +694,7 @@ fn draw_sidebar(frame: &mut Frame, app: &mut App, area: Rect) {
         _ => None,
     };
     let sidebar_items = app.sidebar_items();
+    let now_utc = now_utc();
     let items: Vec<ListItem> = sidebar_items
         .iter()
         .enumerate()
@@ -803,6 +810,15 @@ fn draw_sidebar(frame: &mut Frame, app: &mut App, area: Rect) {
                 app.store.channel_label(channel, &app.me.id),
                 style,
             ));
+            // 1 対 1 DM には相手のステータスの絵文字を添える（期限切れは出さない）。
+            if let Some(status) = app
+                .store
+                .dm_peer(channel, &app.me.id)
+                .and_then(|peer| app.store.user_status(peer, now_utc))
+                .filter(|status| !status.emoji.is_empty())
+            {
+                spans.push(Span::raw(format!(" {}", short_emoji(&status.emoji))));
+            }
             if channel.is_private && !channel.is_dm {
                 spans.push(Span::styled(" 🔒", DIM));
             }
@@ -2104,6 +2120,120 @@ fn draw_keywords(frame: &mut Frame, app: &App) {
     );
 }
 
+fn draw_status_editor(frame: &mut Frame, app: &App) {
+    let editor = &app.status_editor;
+    let now = jiff::Timestamp::now();
+    let field = |field: Field, label: &str, value: String| {
+        let focused = editor.field == field;
+        let marker = if focused { "▶ " } else { "  " };
+        let style = if focused {
+            Style::new().fg(ACCENT)
+        } else {
+            Style::new()
+        };
+        Line::styled(format!("{marker}{label}: {value}"), style)
+    };
+    let caret = |field: Field| if editor.field == field { "▏" } else { "" };
+    let expiry = editor.expiry();
+    let until = expiry
+        .at(now)
+        .map(|at| expiry_label(at.to_zoned(jiff::tz::TimeZone::UTC).datetime()))
+        .unwrap_or_else(|| "期限なし".into());
+    let mut lines = vec![
+        field(
+            Field::Emoji,
+            "絵文字",
+            format!("{}{}", editor.emoji, caret(Field::Emoji)),
+        ),
+        field(
+            Field::Text,
+            "ステータス",
+            format!("{}{}", editor.text, caret(Field::Text)),
+        ),
+        field(
+            Field::Expiry,
+            "期限",
+            format!("◀ {} ▶ ({until})", expiry.label()),
+        ),
+        Line::styled(
+            format!(
+                "  {}/{STATUS_MAX_CHARS} 文字。絵文字は 🎉・tada・:name: で入力",
+                editor.text.trim().chars().count()
+            ),
+            DIM,
+        ),
+    ];
+    if editor.busy {
+        lines.push(Line::from("保存中…"));
+    } else if let Some(error) = &editor.error {
+        lines.push(Line::styled(
+            sanitize_display(error).into_owned(),
+            Style::new().fg(Color::Red),
+        ));
+    } else if let Some(issue) = editor.issue(now) {
+        lines.push(Line::styled(issue, Style::new().fg(Color::Yellow)));
+    }
+    lines.push(Line::from(""));
+    lines.push(Line::styled(
+        "Tab: 項目を移動 / ←→: 期限を選ぶ / Enter: 保存",
+        DIM,
+    ));
+    lines.push(Line::styled("Ctrl+D: ステータスを消す / Esc: やめる", DIM));
+    lines.push(Line::styled(
+        "ステータスは zoo のメンバーと、読み取りを許可した App に表示されます。",
+        DIM,
+    ));
+    draw_popup(frame, "ステータス", lines);
+}
+
+fn draw_user_detail(frame: &mut Frame, app: &App, user_id: &str) {
+    let mut lines = Vec::new();
+    let user = app.store.user(user_id);
+    let mut name = vec![Span::styled(
+        app.store.display_name(user_id),
+        Style::new().add_modifier(Modifier::BOLD),
+    )];
+    if let Some(user) = user {
+        name.push(Span::raw(format!(
+            " (@{})",
+            sanitize_display(&user.user_name)
+        )));
+        if user.is_bot {
+            name.push(Span::styled(" [bot]", DIM));
+        }
+        if user.is_guest {
+            name.push(Span::styled(" [ゲスト]", DIM));
+        }
+    }
+    lines.push(Line::from(name));
+    lines.push(Line::from(""));
+    match app.store.user_status(user_id, now_utc()) {
+        Some(status) => {
+            let label = [status.emoji, status.text]
+                .into_iter()
+                .filter(|part| !part.is_empty())
+                .collect::<Vec<_>>()
+                .join(" ");
+            lines.push(Line::from(format!("ステータス: {label}")));
+            lines.push(Line::from(format!(
+                "期限: {}",
+                status
+                    .expires_at
+                    .map(expiry_label)
+                    .unwrap_or_else(|| "自動で解除しない".into())
+            )));
+        }
+        None => lines.push(Line::from("ステータス: 未設定")),
+    }
+    lines.push(Line::from(""));
+    if user_id == app.me.id {
+        lines.push(Line::styled("s: ステータスを編集 / Esc: 閉じる", DIM));
+    } else {
+        lines.push(Line::styled("Esc: 閉じる", DIM));
+    }
+    draw_popup(frame, "ユーザーの詳細", lines);
+}
+
 fn draw_inbox(frame: &mut Frame, app: &App, index: usize) {
     let room = usize::from(frame.area().height).saturating_sub(4).max(1);
     let width = usize::from(frame.area().width.min(POPUP_WIDTH).saturating_sub(2)).max(1);
@@ -2196,6 +2326,24 @@ fn draw_status(frame: &mut Frame, app: &App, area: Rect) {
             ),
             DIM,
         )];
+        // 自分のステータス。長い文は先頭だけにする（全文は U で見る）。
+        match app.store.user_status(&app.me.id, now_utc()) {
+            Some(status) => {
+                let text: String = status.text.chars().take(20).collect();
+                let more = if status.text.chars().count() > 20 {
+                    "…"
+                } else {
+                    ""
+                };
+                let label = [short_emoji(&status.emoji), format!("{text}{more}")]
+                    .into_iter()
+                    .filter(|part| !part.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                spans.push(Span::raw(format!(" {label}")));
+            }
+            None => spans.push(Span::styled("  s: ステータス", DIM)),
+        }
         if !app.unread_messages.is_empty() {
             spans.push(Span::styled(
                 format!("  n: 未読 {}", app.unread_messages.len()),
@@ -2255,6 +2403,8 @@ const HELP: &[(&str, &str)] = &[
     ("J / L", "チャンネル・スレッドに参加 / 退出"),
     ("n", "未読のメッセージ通知を開く"),
     ("K", "キーワード通知の追加・届け先の変更・削除"),
+    ("s", "自分のステータスを設定 / 消す"),
+    ("U", "ユーザーの詳細 (投稿者 / DM の相手 / 自分)"),
     ("N", "通知レベルを変更 (すべて / メンション / ミュート)"),
     ("Y", "カスタム絵文字を同期"),
     ("/", "チャンネル・スレッドを検索"),
@@ -6697,6 +6847,103 @@ mod tests {
             }],
         });
         assert!(app.active_threads[0].thread_archive_at.is_none());
+    }
+
+    #[tokio::test]
+    async fn status_emoji_follows_names_and_detail_shows_text_and_expiry() {
+        let mut app = app();
+        app.on_shape(ShapeEvent::Batch(
+            ShapeId::Users,
+            batch(vec![
+                (
+                    "u1",
+                    json!({ "id": "u1", "user_name": "alice", "display_name": "Alice",
+                        "status_emoji": "🍵", "status_text": "休憩中", "status_expires_at": null }),
+                ),
+                (
+                    "u2",
+                    json!({ "id": "u2", "user_name": "bob", "display_name": "Bob", "is_bot": "t",
+                        "status_emoji": ":tada:", "status_text": "休暇中\u{1b}[2J",
+                        "status_expires_at": "2099-01-01 00:00:00+00" }),
+                ),
+                (
+                    "u3",
+                    json!({ "id": "u3", "user_name": "carol", "display_name": "Carol",
+                        "status_emoji": "🌙", "status_text": "古い",
+                        "status_expires_at": "2000-01-01 00:00:00+00" }),
+                ),
+            ]),
+        ));
+        app.on_shape(ShapeEvent::Batch(
+            ShapeId::Channels,
+            batch(vec![
+                (
+                    "d1",
+                    json!({ "id": "d1", "channel_name": "dm:u1:u2", "is_private": "t", "is_dm": "t" }),
+                ),
+                (
+                    "d2",
+                    json!({ "id": "d2", "channel_name": "dm:u1:u3", "is_private": "t", "is_dm": "t" }),
+                ),
+            ]),
+        ));
+        app.on_shape(ShapeEvent::Batch(
+            ShapeId::ChannelUsers,
+            batch(vec![
+                ("a", json!({ "user_id": "u1", "channel_id": "d1" })),
+                ("b", json!({ "user_id": "u2", "channel_id": "d1" })),
+                ("c", json!({ "user_id": "u1", "channel_id": "d2" })),
+                ("d", json!({ "user_id": "u3", "channel_id": "d2" })),
+            ]),
+        ));
+        press(&mut app, KeyCode::Enter);
+        let screen = render(&mut app);
+        // 一覧では絵文字だけ。文は詳細で見る。期限切れ（Carol）は出さない。
+        assert!(screen.contains("Bob 🎉 [bot]"), "{screen}");
+        assert!(screen.contains("@Bob 🎉"), "{screen}");
+        assert!(screen.contains("@Carol"), "{screen}");
+        assert!(!screen.contains("🌙"), "{screen}");
+        assert!(!screen.contains("休暇中"), "{screen}");
+        assert!(screen.contains("Alice (@alice) 🍵 休憩中"), "{screen}");
+
+        press(&mut app, KeyCode::Char('k'));
+        press(&mut app, KeyCode::Char('U'));
+        assert_eq!(
+            app.mode,
+            Mode::UserDetail {
+                user_id: "u2".into()
+            }
+        );
+        let screen = render(&mut app);
+        assert!(screen.contains("ユーザーの詳細"), "{screen}");
+        assert!(screen.contains("Bob (@bob) [bot]"), "{screen}");
+        assert!(
+            screen.contains("ステータス: 🎉 休暇中\u{FFFD}[2J"),
+            "{screen}"
+        );
+        assert!(screen.contains("期限: 2099/01/01"), "{screen}");
+        assert!(screen.contains(" まで"), "{screen}");
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(app.mode, Mode::Normal);
+
+        app.mode = Mode::UserDetail {
+            user_id: "u3".into(),
+        };
+        let screen = render(&mut app);
+        assert!(screen.contains("ステータス: 未設定"), "{screen}");
+        assert!(!screen.contains("古い"), "{screen}");
+        press(&mut app, KeyCode::Esc);
+
+        press(&mut app, KeyCode::Char('s'));
+        let screen = render(&mut app);
+        assert!(screen.contains("絵文字: 🍵"), "{screen}");
+        assert!(screen.contains("ステータス: 休憩中"), "{screen}");
+        assert!(
+            screen.contains("◀ 自動で解除しない ▶ (期限なし)"),
+            "{screen}"
+        );
+        assert!(HELP.iter().any(|(key, _)| *key == "U"));
+        assert!(HELP.iter().any(|(key, _)| *key == "s"));
     }
 
     #[tokio::test]

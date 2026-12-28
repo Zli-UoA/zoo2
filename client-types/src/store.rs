@@ -429,6 +429,25 @@ impl Store {
             .find(|att| att.id == attachment_id)
     }
 
+    /// 1 対 1 の DM の相手。自分自身との DM、グループ DM、DM 以外は None。
+    pub fn dm_peer<'a>(&'a self, channel: &Channel, me: &str) -> Option<&'a str> {
+        if !channel.is_dm || is_self_dm_name(&channel.channel_name, me) {
+            return None;
+        }
+        let mut others = self.member_ids(&channel.id).filter(|id| *id != me);
+        let peer = others.next()?;
+        others.next().is_none().then_some(peer.as_str())
+    }
+
+    /// `now`（UTC）の時点で見せるユーザーのステータス（期限切れは None）。
+    pub fn user_status(
+        &self,
+        user_id: &str,
+        now: jiff::civil::DateTime,
+    ) -> Option<crate::rows::UserStatus> {
+        self.user(user_id)?.status_at(now)
+    }
+
     /// 一覧に出す名前。DM は `dm:<id>:<id>` という内部名なので、自分以外の参加者の名前にする。
     pub fn channel_label(&self, channel: &Channel, me: &str) -> String {
         if !channel.is_dm {
@@ -706,6 +725,56 @@ mod tests {
         assert!(store.attachments_by_message("c").is_empty());
         assert!(store.attachment("c", "a").is_none());
         assert_eq!(store.invalid_rows, 0);
+    }
+
+    #[test]
+    fn dm_peer_status_hides_expired_rows_from_the_users_shape() {
+        let mut store = Store::default();
+        store.apply(
+            &ShapeId::Users,
+            batch(vec![
+                upsert("u1", json!({"id":"u1","user_name":"alice"})),
+                upsert(
+                    "u2",
+                    json!({"id":"u2","user_name":"bob","status_emoji":":tada:",
+                    "status_text":"休暇中","status_expires_at":"2026-12-27 03:15:00+00"}),
+                ),
+            ]),
+        );
+        store.apply(
+            &ShapeId::Channels,
+            batch(vec![
+                upsert(
+                    "d",
+                    json!({"id":"d","channel_name":"dm:u1:u2","is_private":"t","is_dm":"t"}),
+                ),
+                upsert(
+                    "s",
+                    json!({"id":"s","channel_name":"dm:u1:u1","is_private":"t","is_dm":"t"}),
+                ),
+            ]),
+        );
+        store.apply(
+            &ShapeId::ChannelUsers,
+            batch(vec![
+                upsert("a", json!({"user_id":"u1","channel_id":"d"})),
+                upsert("b", json!({"user_id":"u2","channel_id":"d"})),
+                upsert("c", json!({"user_id":"u1","channel_id":"s"})),
+            ]),
+        );
+        let dm = store.channel("d").unwrap().clone();
+        assert_eq!(store.dm_peer(&dm, "u1"), Some("u2"));
+        assert_eq!(
+            store.dm_peer(&store.channel("s").unwrap().clone(), "u1"),
+            None
+        );
+        let before: jiff::civil::DateTime = "2026-12-27T03:00:00".parse().unwrap();
+        let after: jiff::civil::DateTime = "2026-12-27T03:15:01".parse().unwrap();
+        let status = store.user_status("u2", before).unwrap();
+        assert_eq!(status.text, "休暇中");
+        assert!(!status.emoji.is_empty());
+        assert_eq!(store.user_status("u2", after), None);
+        assert_eq!(store.user_status("u1", before), None);
     }
 
     #[test]

@@ -126,9 +126,9 @@ iOSは`MessageContentView`で本文とカードを共有し、チャンネルと
 | TauriのDND・自動更新 | OS通知の抑制にはウィンドウを閉じた間もDNDの設定が必要なため、プロフィールをセッションにつき起動時と5分ごとに逐次取得する。ログアウト・セッション切替で停止する。自動更新は有効な配布ビルドだけ起動30秒後と6時間ごとに逐次確認し、設定で無効化できる。専用の常設接続は増やさない。 |
 | Presence・Bubble Chat | 短いリースと入力共有に必要な既存通信。Presenceは表示中だけ30秒更新。Bubble Chatは表示中の逐次ポーリングと入力送信の間引きを維持する。 |
 | Slack取り込み進捗 | 取り込み中に限った既存ポーリングを維持する。 |
+| ユーザーのステータス | 表示は既存の users Shape の `status_text`・`status_emoji`・`status_expires_at` を共有モデルで使い、相手ごとにプロフィールを取り直さない。期限は端末内の共有タイマー1本と表示復帰時に判定する。保存は `PATCH /api/users/me/profile` の1回。Web と Android は応答の保存済みプロフィールを Shape の反映まで使い、TUI は Shape の反映を待つ。Android は `Session.userStatuses`（`UserStatusClock`）がアカウントで1つのタイマーを持ち、表示復帰（`env.visible`）でも読み直す。本人が名簿にいないときの取得はしない。Web は本人が名簿 Shape にいないとき（所属0件・ゲスト）だけ `GET /api/users/me/profile` を1回読む。ポーリングは追加しない（[ステータスの設計](user-status.md)）。 |
 
 アプリUI・入力中表示などのポーリングを完全に除くには、権限を守った利用者／チャンネル単位のpushが必要。Homeの全体更新通知へ入力イベントなどを混ぜると全利用者の再取得を増やすため、その代用にはしない。今後の追加は少数の共有接続へ対象を購読する設計を優先する。
-| ユーザーのステータス | 表示は既存の users Shape の `status_text`・`status_emoji`・`status_expires_at` を共有モデルで使い、相手ごとにプロフィールを取り直さない。期限は端末内の共有タイマー1本と表示復帰時に判定する。保存は `PATCH /api/users/me/profile` の1回で、応答の保存済みプロフィールを Shape の反映まで使う。Web は本人が名簿 Shape にいないとき（所属0件・ゲスト）だけ `GET /api/users/me/profile` を1回読む。Android は `Session.userStatuses`（`UserStatusClock`）がアカウントで1つのタイマーを持ち、表示復帰（`env.visible`）でも読み直す。本人が名簿にいないときの取得はしない。ポーリングは追加しない（[ステータスの設計](user-status.md)）。 |
 
 ## プラットフォームごとの適用
 
