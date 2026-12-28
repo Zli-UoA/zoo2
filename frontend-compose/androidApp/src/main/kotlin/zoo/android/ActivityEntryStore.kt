@@ -4,6 +4,7 @@ import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import io.ktor.http.encodeURLParameter
@@ -12,7 +13,6 @@ import kotlinx.coroutines.withContext
 import zoo.android.ui.AndroidScreen
 import zoo.android.ui.AndroidScreens
 import zoo.android.ui.AndroidUiAction
-import zoo.android.ui.TopPage
 import zoo.channelLinkDestination
 import zoo.endpoint
 import zoo.mvi.StateMachine
@@ -48,16 +48,18 @@ internal data class ActivityEntryState(
     val callPresentation: Int = 0,
     val revision: Long = 0,
     val cacheMiss: Boolean = false,
+    val fallbackVisit: String? = null,
 ) {
     fun opening(session: WindowSession) = request?.opening?.takeIf {
-        session.phase == StartupPhase.Restoring || session.phase == StartupPhase.Connected ||
-            (session.cache != null && request.intent.action == Intent.ACTION_VIEW && !cacheMiss)
+        fallbackVisit == null && (session.phase == StartupPhase.Restoring || session.phase == StartupPhase.Connected ||
+            session.cache != null && request.intent.action == Intent.ACTION_VIEW && !cacheMiss)
     }
 }
 
 internal sealed interface ActivityEntryIntent {
     class Receive(val request: LaunchRequest) : ActivityEntryIntent
     class CacheMiss(val request: LaunchRequest) : ActivityEntryIntent
+    class ShowingCache(val request: LaunchRequest, val visit: String) : ActivityEntryIntent
     class Resolve(
         val request: LaunchRequest?,
         val content: DeliveredContent? = null,
@@ -92,9 +94,15 @@ internal class ActivityEntryStore(owner: CoroutineScope, private val history: Vi
         state: ActivityEntryState, intent: ActivityEntryIntent,
     ): Transition<ActivityEntryState, LaunchRequest> = when (intent) {
         is ActivityEntryIntent.Receive -> Transition(state.copy(
-            request = intent.request, revision = state.revision + 1, cacheMiss = false))
+            request = intent.request, revision = state.revision + 1, cacheMiss = false, fallbackVisit = null))
         is ActivityEntryIntent.CacheMiss ->
             Transition(if (state.request === intent.request) state.copy(cacheMiss = true) else state)
+        is ActivityEntryIntent.ShowingCache -> when {
+            state.request !== intent.request || state.fallbackVisit == intent.visit -> Transition(state)
+            state.fallbackVisit == null -> Transition(state.copy(fallbackVisit = intent.visit))
+            // 接続を待つ間に別の画面を選んだ。後から古いリンクでその画面を覆わない。
+            else -> Transition(state.copy(request = null), intent.request)
+        }
         is ActivityEntryIntent.Resolve -> if (state.request !== intent.request) Transition(state)
             else Transition(state.copy(request = null, post = null, content = intent.content,
                 callPresentation = if (intent.call) state.callPresentation + 1 else state.callPresentation),
@@ -129,6 +137,12 @@ internal fun ActivityEntryStore.bind(
 ): ActivityEntryState {
     val entry by state.collectAsState()
     val session by window.state.collectAsState()
+    val launch = entry.request
+    if (launch?.opening != null && session.cache != null && (entry.fallbackVisit != null ||
+            session.phase == StartupPhase.Waiting && entry.opening(session) == null)) {
+        val visit = navigation.visitId
+        if (entry.fallbackVisit != visit) SideEffect { dispatch(ActivityEntryIntent.ShowingCache(launch, visit)) }
+    }
     val shown = EntryWindow(entry, session.visible, session.running, session.cache?.channels)
     rememberScreenStore<EntryWindow, Nothing, EntryWindow>(this, shown, EntryWindow::requests, { request ->
         val current = request.running
