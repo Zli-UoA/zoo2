@@ -25,6 +25,7 @@ private object TopicCodec : ReadCodec<TopicRegistry> {
 }
 
 object ThemeTopics : ReadResource<Unit, TopicRegistry>("theme-topics", TopicCodec) {
+    override val startup = true
     override fun path(params: Unit) = "/api/workspace/theme-topics"
     override fun legacyKey(server: String, userId: String) = "zoo-compose:theme-topics:v1:$server:$userId"
     fun legacyKey(account: ShareAccount) = legacyKey(account.server, account.userId)

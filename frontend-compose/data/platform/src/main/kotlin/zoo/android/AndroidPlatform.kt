@@ -496,12 +496,14 @@ class AndroidPlatform(
     private fun pendingSend(value: Any?): JsonObject? =
         (value as? String)?.let { runCatching { json.parseToJsonElement(it).jsonObject }.getOrNull() }
 
-    override fun readRecentEmojis(): List<String> =
+    override val recentEmojis = RecentEmojis(::readRecentEmojis, ::writeRecentEmojis)
+
+    private fun readRecentEmojis(): List<String> =
         accountInput.getString("recent-emojis", null)?.let { saved ->
             runCatching { json.parseToJsonElement(saved).jsonArray.mapNotNull { it.jsonPrimitive.contentOrNull } }.getOrNull()
         }.orEmpty()
 
-    override fun writeRecentEmojis(values: List<String>) {
+    private fun writeRecentEmojis(values: List<String>) {
         editInput().putString("recent-emojis", JsonArray(values.map(::JsonPrimitive)).toString()).apply()
     }
 

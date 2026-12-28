@@ -95,21 +95,24 @@ class Session(
 ) {
     val homeTimelines = HomeTimelineCache()
     val homeTimelineDiskCache = HomeTimelineDiskCache(repo.platform)
-    private data class DisplayKey(val path: String, val connection: Int, val revision: Long)
-    internal class DisplayResponse(val body: JsonElement, val reusable: Boolean)
+    private data class DisplayKey(val path: String, val connection: Int, val revision: Long, val etag: String?)
+    internal class DisplayResponse(val body: JsonElement, val reusable: Boolean, val status: Int, val etag: String?)
     private val displayReads = SharedReadRequests<DisplayKey, DisplayResponse>(scope)
 
     /** 同じログイン、接続、取得条件の GET だけを共有する。応答の保持と失効は各表示データの所有者が行う。 */
     suspend fun readDisplay(path: String, revision: Long = 0): JsonElement = displayResponse(path, revision).body
 
-    internal suspend fun displayResponse(path: String, revision: Long): DisplayResponse {
+    internal suspend fun displayResponse(path: String, revision: Long, etag: String? = null): DisplayResponse {
         require(path.startsWith("/api/"))
-        val key = DisplayKey(path, networkRevision, revision)
+        val key = DisplayKey(path, networkRevision, revision, etag)
         val response = try {
             displayReads.read(key) {
                 var reusable = true
-                val body = api.request(path, onNoStore = { reusable = false })
-                DisplayResponse(body, reusable)
+                var status = 200
+                var received: String? = null
+                val body = api.request(path, ifNoneMatch = etag, onNoStore = { reusable = false },
+                    onResponse = { code, tag -> status = code; received = tag })
+                DisplayResponse(body, reusable, status, received)
             }
         } catch (failure: Exception) {
             currentCoroutineContext().ensureActive()
@@ -228,42 +231,28 @@ class Session(
     val config
         get() = repo.config
 
+    private var federation by mutableStateOf<FederationStatus?>(null)
     var activityPubAvailable by mutableStateOf<Boolean?>(null)
         private set
-
-    var activityPubActor by mutableStateOf<String?>(null)
-        private set
+    val federationDisplayEnabled get() = federation?.enabled
+    val activityPubActor get() = federation?.actor
 
     private suspend fun loadActivityPubAvailability() {
-        if (!env.online || activityPubAvailable != null) return
-        activityPubAvailable = try {
-            val status = api.request("/api/activitypub/status") as Row
-            activityPubActor = status.text("actor").takeIf { it.isNotBlank() }
-            status.flag("enabled")
+        if (activityPubAvailable != null) return
+        try {
+            readProjection(FederationStatusResource, 0, env.online, restore = federation == null,
+                current = { env.homeVisible }, denied = { federation = null },
+            ) { status, origin ->
+                federation = status
+                if (origin == DisplayOrigin.Current) activityPubAvailable = status.enabled
+            }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
-            null
+            // 連合の状態が不明なときは、投稿の送信に控えを使わない。
         }
     }
 
-    var standardShortcodes by mutableStateOf<Row?>(null)
-        private set
-    private var standardChecked = 0L
-    private val standardMutex = kotlinx.coroutines.sync.Mutex()
-    suspend fun loadShortcodes() {
-        standardMutex.lock()
-        try {
-            val now = kotlin.time.Clock.System.now().toEpochMilliseconds()
-            if (standardChecked != 0L && now - standardChecked < 3_600_000) return
-            val rows = api.request("/api/emoji-shortcodes").jsonObject["shortcodes"]?.jsonObject
-            if (rows != null && rows.isNotEmpty()) standardShortcodes = rows
-            standardChecked = now
-        } finally { standardMutex.unlock() }
-    }
-    private class AccountDirectory(val rows: List<Row>) {
-        val byUsername = rows.associateBy { it.text("username") }
-    }
     private var accountDirectory by mutableStateOf(AccountDirectory(emptyList()))
     val accountProfiles get() = accountDirectory.rows
     val mentionProfiles get() = accountDirectory.byUsername
@@ -279,158 +268,45 @@ class Session(
         }.shareIn(scope, SharingStarted.WhileSubscribed())
     }
     private var accountProfilesChecked = 0L
-    private val accountProfilesMutex = kotlinx.coroutines.sync.Mutex()
-    suspend fun loadAccountProfiles(force: Boolean = false) {
-        accountProfilesMutex.lock()
-        try {
-            val now = kotlin.time.Clock.System.now().toEpochMilliseconds()
-            if (!force && accountProfilesChecked != 0L && now - accountProfilesChecked < 60_000) return
-            accountProfilesChecked = now
-            try {
-                val result = api.request("/api/emoji-accounts")
-                val previous = accountDirectory
-                accountDirectory = withContext(platform.dataDispatcher ?: activityPubDisplayDispatcher) {
-                    val rows = result.jsonObject.getValue("accounts").jsonArray.rows()
-                    if (rows == previous.rows) previous else AccountDirectory(rows)
-                }
-            } catch (e: CancellationException) {
-                accountProfilesChecked = 0L
-                throw e
-            }
-            catch (e: Exception) {
-                // 通信に失敗しても、表示済みのメンションから名前やアバターを外さない。
-                if (e is ApiException && e.status in listOf(401, 403)) accountDirectory = AccountDirectory(emptyList())
-            }
-        } finally { accountProfilesMutex.unlock() }
-    }
-    var workspaceEmojis by mutableStateOf<List<Row>>(emptyList())
-        private set
-    var workspaceEmojiLoading by mutableStateOf(false)
-        private set
-    var workspaceEmojiError by mutableStateOf(false)
-        private set
-    private var workspaceEmojiChecked by mutableLongStateOf(0L)
-    private var workspaceEmojiEtag: String? = null
-    private var workspaceEmojiHydrated = false
-    private fun workspaceEmojiCacheKey() =
-        config.userId.takeIf { it.isNotEmpty() }?.let { "emoji-catalog:v1:${config.apiBaseUrl}:$it" }
+    private var profileConnection = -1
+    private var restoredProfiles = false
+    private val accountProfilesMutex = Mutex()
 
-    /** 前回の一覧を端末から読み、起動直後でもすぐ表示する（取得済みなら上書きしない）。 */
-    private suspend fun hydrateWorkspaceEmojis() {
-        if (workspaceEmojiHydrated) return
-        workspaceEmojiHydrated = true
-        val key = workspaceEmojiCacheKey() ?: return
-        try {
-            val saved = json.parseToJsonElement(platform.readCache(key) ?: return) as? JsonObject ?: return
-            if (workspaceEmojiChecked != 0L) return
-            workspaceEmojis = saved["emojis"]?.rows() ?: return
-            workspaceEmojiEtag = (saved["etag"] as? JsonPrimitive)?.contentOrNull
-            workspaceEmojiChecked = (saved["checked"] as? JsonPrimitive)?.longOrNull ?: 0L
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            // 壊れた保存は無視して、通常どおり取得する。
-        }
-    }
-
-    private suspend fun saveWorkspaceEmojis() {
-        val key = workspaceEmojiCacheKey() ?: return
-        try {
-            platform.writeCache(
-                key,
-                obj(
-                    "etag" to workspaceEmojiEtag,
-                    "checked" to workspaceEmojiChecked,
-                    "emojis" to JsonArray(workspaceEmojis),
-                ).toString(),
-            )
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            // 保存できなくても、メモリのキャッシュで動く。
-        }
-    }
-
-    fun workspaceEmojiCatalogIsFresh(): Boolean =
-        workspaceEmojiCatalogIsFresh(kotlin.time.Clock.System.now().toEpochMilliseconds())
-
-    /** カスタム絵文字はほぼ変わらないので、セッション内では24時間保つ。手動の同期は force で行う。 */
-    private val WORKSPACE_EMOJI_FRESH_MS = 24 * 60 * 60 * 1000L
-    internal fun workspaceEmojiCatalogIsFresh(now: Long): Boolean =
-        workspaceEmojiChecked != 0L && now - workspaceEmojiChecked < WORKSPACE_EMOJI_FRESH_MS
-
-    private var emojiNamesFor: List<Row>? = null
-    private var emojiNames: Set<String> = emptySet()
-    private val emojiMisses = HashMap<String, String?>()
-    private var emojiMissAt = 0L
-
-    /**
-     * 表示データにあるのに一覧にない名前は、追加された可能性があるので再検証する。一覧が未取得なら何もしない。
-     * 同じETagのまま同じ名前では再試行せず、全体で最短5分間隔にする（進行中の取得にも重ねない）。
-     */
-    fun noteUnknownEmojis(names: Collection<String>) {
-        if (names.isEmpty() || workspaceEmojiChecked == 0L || workspaceEmojiLoading) return
-        if (emojiNamesFor !== workspaceEmojis) {
-            emojiNamesFor = workspaceEmojis
-            emojiNames = workspaceEmojis.flatMapTo(HashSet()) { emoji ->
-                listOf(emoji.text("name")) + emoji.array("aliases").mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
-            }
-        }
-        // 連合リアクション（`apub:`）はワークスペースの一覧にないので、再検証の理由にしない。
-        val unknown = names.map { it.trim(':') }.filter {
-            it.isNotBlank() && !it.startsWith("apub:") && it !in emojiNames && !(emojiMisses.containsKey(it) && emojiMisses[it] == workspaceEmojiEtag)
-        }
-        if (unknown.isEmpty()) return
+    suspend fun loadAccountProfiles(force: Boolean = false, refresh: Boolean = env.online) = accountProfilesMutex.withLock {
         val now = kotlin.time.Clock.System.now().toEpochMilliseconds()
-        if (now - emojiMissAt < 5 * 60_000L) return
-        emojiMissAt = now
-        if (emojiMisses.size > 512) emojiMisses.clear()
-        val tried = workspaceEmojiEtag
-        unknown.forEach { emojiMisses[it] = tried }
-        scope.launch {
-            try { loadWorkspaceEmojis(force = true) }
-            catch (cancelled: CancellationException) { throw cancelled }
-            catch (_: Exception) {
-                // 失敗した再検証は確認済みにしない（5分後に同じ名前でやり直せる）。
-                unknown.forEach { if (emojiMisses[it] == tried) emojiMisses.remove(it) }
+        if (!force && profileConnection == networkRevision && now - accountProfilesChecked in 0 until 60_000L) return@withLock
+        val connection = networkRevision
+        try {
+            readProjection(MentionResource, 0, refresh && env.online, restore = !restoredProfiles,
+                current = { connection == networkRevision },
+                denied = { accountDirectory = AccountDirectory(emptyList()) },
+            ) { directory, _ ->
+                accountDirectory = directory
             }
+            restoredProfiles = true
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // 一時的な障害で表示中の名前やアバターを外さない。
+        }
+        if (refresh && env.online && connection == networkRevision) {
+            accountProfilesChecked = now
+            profileConnection = connection
         }
     }
 
-    private val workspaceEmojiMutex = kotlinx.coroutines.sync.Mutex()
-    suspend fun loadWorkspaceEmojis(force: Boolean = false, sync: Boolean = false) {
-        workspaceEmojiMutex.lock()
-        try {
-            hydrateWorkspaceEmojis()
-            val now = kotlin.time.Clock.System.now().toEpochMilliseconds()
-            if (!force && !sync && workspaceEmojiCatalogIsFresh(now)) return
-            workspaceEmojiLoading = true
-            workspaceEmojiError = false
-            try {
-                // 同期は共有カタログの再検証も依頼する（バックエンドの60秒ゲートが最短間隔）。
-                if (sync) runCatching { api.request("/api/emojis/sync", "POST") }
-                var status = 0
-                var etag: String? = null
-                val body = api.request(
-                    "/api/emojis",
-                    ifNoneMatch = workspaceEmojiEtag,
-                    onResponse = { code, tag -> status = code; etag = tag },
-                )
-                if (status != 304) {
-                    workspaceEmojis = body.rows()
-                    workspaceEmojiEtag = etag
-                }
-                workspaceEmojiChecked = now
-                saveWorkspaceEmojis()
-            } catch (e: CancellationException) {
-                workspaceEmojiChecked = 0L
-                throw e
-            } catch (e: Exception) {
-                workspaceEmojiError = true
-                throw e
-            } finally { workspaceEmojiLoading = false }
-        } finally { workspaceEmojiMutex.unlock() }
-    }
+    private val emojiCatalog = WorkspaceEmojiCatalog(this)
+    val workspaceEmojis get() = emojiCatalog.rows
+    val workspaceEmojiIndex get() = emojiCatalog.images
+    val workspaceEmojiRestored get() = emojiCatalog.hydrated
+    val workspaceEmojiLoading get() = emojiCatalog.loading
+    val workspaceEmojiError get() = emojiCatalog.error
+    fun workspaceEmojiCatalogIsFresh() = emojiCatalog.fresh(kotlin.time.Clock.System.now().toEpochMilliseconds())
+    internal fun workspaceEmojiCatalogIsFresh(now: Long) = emojiCatalog.fresh(now)
+    fun noteUnknownEmojis(names: Collection<String>) = emojiCatalog.noteUnknownEmojis(names)
+    suspend fun loadWorkspaceEmojis(force: Boolean = false, sync: Boolean = false, refresh: Boolean = env.online) =
+        emojiCatalog.load(force, sync, refresh)
+
     internal val surfaceChanges = MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = kotlinx.coroutines.channels.BufferOverflow.DROP_OLDEST)
     private var surfaceWatchUntil = 0L
     internal fun watchingSurfaces() = kotlin.time.Clock.System.now().toEpochMilliseconds() < surfaceWatchUntil
@@ -824,6 +700,10 @@ class Session(
                     "chat"
                 else "sidebar"
         }
+        if (old.online && !next.online) {
+            networkRevision++
+            positions.reconnect()
+        }
         if (reconnect && old.online && old.visible && next.online && next.visible) sidebarReconnectRevision++
         if (next.online && (reconnect || !old.online || (!old.visible && next.visible))) {
             if (inboxState.isInitialized()) notificationInbox.reset()
@@ -947,8 +827,8 @@ class Session(
         scope.launch {
             var initialCheck = true
             // ActivityPub が使えるかはホームの投稿でだけ使う。ホームを隠しているあいだは問い合わせない。
-            snapshotFlow { Triple(env.online, env.visible, env.homeVisible) }.first { (online, visible, homeVisible) ->
-                if (homeVisible && online && (initialCheck || visible)) {
+            snapshotFlow { Triple(networkRevision, env.visible, env.homeVisible) }.first { (_, visible, homeVisible) ->
+                if (homeVisible && (initialCheck || visible)) {
                     loadActivityPubAvailability()
                 }
                 if (homeVisible) initialCheck = false

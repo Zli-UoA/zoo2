@@ -149,9 +149,7 @@ class ConnectedScreenState(
         if (active) linkEmojiDemandVersion++
     }
 
-    override val workspaceEmojiIndex by derivedStateOf {
-        workspaceEmojiImages(app.config.apiBaseUrl, app.workspaceEmojis)
-    }
+    override val workspaceEmojiIndex get() = app.workspaceEmojiIndex
 
     fun entry(
         row: Row, users: Map<String, Row>, attachments: List<Row> = emptyList(),

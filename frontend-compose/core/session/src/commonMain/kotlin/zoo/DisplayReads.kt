@@ -29,6 +29,8 @@ abstract class ReadResource<P, D : ReadProjection>(
     val codec: ReadCodec<D>,
     val policy: CachePolicy = CachePolicy.Default,
 ) {
+    /** 起動時に欠かせない設定だけを容量による追い出しから保護する。 */
+    open val startup = false
     /** 正規化した GET パス（ワークスペース、クエリを含む）を通信とキーで共用する。 */
     abstract fun path(params: P): String
     open fun legacyKey(server: String, userId: String): String? = null

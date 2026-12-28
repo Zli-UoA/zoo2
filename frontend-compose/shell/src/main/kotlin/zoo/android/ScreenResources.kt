@@ -11,9 +11,9 @@ import zoo.android.ui.AndroidScreen
 import zoo.android.ui.TimelineItem
 
 private sealed interface ResourceRead {
-    data object Profiles : ResourceRead
-    data class Emoji(val picker: Boolean, val entries: Boolean, val link: Long?) : ResourceRead
-    data class Colors(val hosts: List<String>) : ResourceRead
+    data class Profiles(val connection: Int, val online: Boolean) : ResourceRead
+    data class Emoji(val picker: Boolean, val entries: Boolean, val link: Long?, val connection: Int, val online: Boolean) : ResourceRead
+    data class Colors(val hosts: List<String>, val connection: Int) : ResourceRead
 }
 
 private class Resources(val emoji: Boolean = false, val hosts: List<String> = emptyList())
@@ -50,9 +50,9 @@ internal fun instanceHosts(screen: AndroidScreen): List<String> {
     }.sorted()
 }
 
-private suspend fun loadEmoji(session: Session, force: Boolean = false) {
+private suspend fun loadEmoji(session: Session, online: Boolean, force: Boolean = false) {
     try {
-        session.loadWorkspaceEmojis(force = force)
+        session.loadWorkspaceEmojis(force = force, refresh = online)
     } catch (cancelled: CancellationException) {
         throw cancelled
     } catch (_: Exception) {
@@ -63,7 +63,7 @@ private suspend fun loadEmoji(session: Session, force: Boolean = false) {
 /** 表示中の一覧で必要な読み取りだけを維持する。入力欄の変更では投稿を調べ直さない。 */
 @Composable
 internal fun rememberScreenResources(
-    session: Session, state: ConnectedScreenState, screen: AndroidScreen, active: Boolean,
+    session: Session, state: ConnectedScreenState, screen: AndroidScreen, active: Boolean, online: Boolean,
     pickerOpen: Boolean, allowAccountEmoji: Boolean, feed: FeedResources?,
 ): () -> Unit {
     val usesAccountProfiles = when (screen) {
@@ -86,7 +86,7 @@ internal fun rememberScreenResources(
         is AndroidScreen.Post -> screen.root
         else -> null
     }
-    val resources = remember(screen::class, entries, root, active, feed) {
+    val resources = remember(screen::class, ListRef(entries), ListRef(root), active, feed) {
         mutableStateOf(if (feed == null) Resources() else Resources(feed.needsWorkspaceEmoji, feed.instanceHosts))
     }
     if (active && feed == null && (root != null || !entries.isNullOrEmpty())) {
@@ -97,22 +97,24 @@ internal fun rememberScreenResources(
     val demand by resources
     val reads = buildSet<ResourceRead> {
         if (!active) return@buildSet
-        if (usesAccountProfiles) add(ResourceRead.Profiles)
+        val connection = session.networkRevision
+        if (usesAccountProfiles) add(ResourceRead.Profiles(connection, online))
         val link = state.linkEmojiDemandVersion.takeIf { state.linkEmojiDemandCount > 0 }
-        if (pickerOpen || demand.emoji || link != null) add(ResourceRead.Emoji(pickerOpen, demand.emoji, link))
-        if (demand.hosts.isNotEmpty()) add(ResourceRead.Colors(demand.hosts))
+        if (pickerOpen || demand.emoji || link != null) add(ResourceRead.Emoji(pickerOpen, demand.emoji, link, connection, online))
+        if (online && demand.hosts.isNotEmpty()) add(ResourceRead.Colors(demand.hosts, connection))
     }
     val owner = rememberCoroutineScope()
     val requests = rememberScreenStore<Set<ResourceRead>, Unit, ResourceRead>(
         state, reads, { it }, { read ->
             when (read) {
-                ResourceRead.Profiles -> session.accountProfileUpdates.collect()
-                is ResourceRead.Emoji -> loadEmoji(session)
+                is ResourceRead.Profiles -> if (read.online) session.accountProfileUpdates.collect()
+                    else session.loadAccountProfiles(refresh = false)
+                is ResourceRead.Emoji -> loadEmoji(session, read.online)
                 is ResourceRead.Colors -> state.feed.loadInstanceColors(read.hosts)
             }
         },
     ) { current, _ ->
-        if (current.any { it is ResourceRead.Emoji && it.picker }) owner.launch { loadEmoji(session, force = true) }
+        if (current.any { it is ResourceRead.Emoji && it.picker && it.online }) owner.launch { loadEmoji(session, online = true, force = true) }
     }
     return remember(requests) { { requests.dispatch(Unit) } }
 }

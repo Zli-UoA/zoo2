@@ -400,7 +400,7 @@ fun ConnectedScreens(
     val allowAccountEmoji = reaction == null || screen !is AndroidScreen.Home &&
         screen !is AndroidScreen.Post && screen !is AndroidScreen.Profile
     val retryEmoji = rememberScreenResources(session, state, screen,
-        env.visible && env.online && !documentCovering && !zapCovering && state.previews.mediaPreview == null && !showFullCall,
+        env.visible && !documentCovering && !zapCovering && state.previews.mediaPreview == null && !showFullCall, env.online,
         pickerOpen, allowAccountEmoji, feed.resources)
     val loadImage = rememberScreenImageLoader(session, platform, screen is AndroidScreen.Home, restoredHomeImages)
     val previewRequest = rememberPagePreviewRequest(session, screen, previewService.takeIf {
@@ -562,20 +562,28 @@ fun ConnectedScreens(
     calls.ErrorDialog()
     if (channelDenied) return
     // 最近使った絵文字（標準とカスタム）。アカウント単位で端末に残す（iOS と同じ）。
-    val recentEmojis = remember(session) { mutableStateListOf<String>().apply { addAll(platform.readRecentEmojis()) } }
+    val recentEmojis = platform.recentEmojis
     if (pickerOpen) {
+        LaunchedEffect(recentEmojis) { recentEmojis.restore() }
         val unicode by produceState(emptyList<EmojiChoice>(), emojiCatalog) { value = emojiCatalog.unicode() }
+        val workspace = session.workspaceEmojis
+        val profiles = if (allowAccountEmoji) session.accountProfiles else emptyList()
+        val accountCategory = session.t("reactions.accountEmojiCategory")
+        val custom by key(session, allowAccountEmoji) {
+            produceState(emptyList<EmojiChoice>(), ListRef(workspace), ListRef(profiles), env.locale) {
+                value = session.prepareDisplay {
+                    workspaceEmojiChoices(workspace, uncategorizedEmoji) + accountEmojiChoices(profiles, accountCategory)
+                }
+            }
+        }
         val dismiss = { state.inputMenu = null; state.confirmingEntry = null }
         CompositionLocalProvider(LocalAndroidTranslation provides { key, args -> session.t(key, *args) }) {
         EmojiPicker(
             title = if (reaction == null) session.t("reactions.tabEmoji") else session.t("reactions.picker"),
             colors = AndroidColors(env.dark),
             unicode = unicode,
-            custom = remember(session.workspaceEmojis, session.accountProfiles, allowAccountEmoji, env.locale) {
-                workspaceEmojiChoices(session.workspaceEmojis, uncategorizedEmoji) +
-                    (if (allowAccountEmoji) accountEmojiChoices(session.accountProfiles, session.t("reactions.accountEmojiCategory")) else emptyList())
-            },
-            recent = recentEmojis.toList(),
+            custom = custom,
+            recent = recentEmojis.values,
             recentCategory = session.t("reactions.recent"),
             customLoading = session.workspaceEmojiLoading,
             customError = session.workspaceEmojiError,
@@ -594,10 +602,7 @@ fun ConnectedScreens(
         ) { choice ->
             // Emoji Kitchen の組み合わせは、部品の一覧から選び直すので残さない。
             if (!choice.value.startsWith("kitchen:") && (choice.image != null || choice.glyph.isNotBlank())) {
-                recentEmojis.remove(choice.value)
-                recentEmojis.add(0, choice.value)
-                while (recentEmojis.size > MAX_RECENT_EMOJIS) recentEmojis.removeAt(recentEmojis.lastIndex)
-                platform.writeRecentEmojis(recentEmojis.toList())
+                session.scope.launch { recentEmojis.select(choice.value) }
             }
             if (reaction != null) {
                 dismiss()
@@ -665,7 +670,6 @@ fun ConnectedScreens(
     }
 }
 
-private const val MAX_RECENT_EMOJIS = 24
 
 private data class ComposerMembers(
     val joined: Set<String>?,

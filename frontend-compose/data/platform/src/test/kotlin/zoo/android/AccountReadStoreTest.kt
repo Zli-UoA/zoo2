@@ -11,6 +11,8 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.test.*
 import kotlinx.coroutines.*
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
@@ -38,6 +40,79 @@ class AccountReadStoreTest {
     }
 
     private fun restart() = AccountReadStore.Registry().open(activity, account)
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test fun mentionDirectoryAndActorSurviveOfflineButCannotAuthorizeFederation() = runTest {
+        var profileReads = 0
+        var statusReads = 0
+        var phase = 0
+        suspend fun open(online: Boolean, who: ShareAccount = account, check: suspend (Session) -> Unit) {
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            val http = HttpClient(MockEngine(MockEngineConfig().apply {
+                this.dispatcher = dispatcher
+                addHandler { request ->
+                    when (request.url.encodedPath) {
+                        "/api/emoji-accounts" -> {
+                            profileReads++
+                            if (phase == 0) respond("""{"accounts":[{"username":"alice","display_name":"アリス","avatar_url":"https://test/avatar?signature=x","other":"ignored"}]}""")
+                            else respond("""{"accounts":[]}""")
+                        }
+                        "/api/activitypub/status" -> {
+                            statusReads++
+                            if (phase == 0) respond("""{"enabled":true,"actor":"https://test/users/me"}""")
+                            else respond("{}", HttpStatusCode.Forbidden)
+                        }
+                        else -> awaitCancellation()
+                    }
+                }
+            }))
+            val registry = AccountReadStore.Registry(dispatcher)
+            val store = registry.open(activity, who)
+            val config = zoo.Config(who.server, "/api/shapes", who.userId, false)
+            val platform = testAndroidPlatform(activity, http, config)
+            val transport = object : Platform by platform {
+                override val displayReads = store
+                override suspend fun headers() = emptyMap<String, String>()
+            }
+            val lifetime = CoroutineScope(backgroundScope.coroutineContext + SupervisorJob(backgroundScope.coroutineContext[Job]))
+            val session = Session(Repository(config, transport, http, lifetime, synchronize = false),
+                lifetime, Environment(online = online), activityPubDisplayDispatcher = dispatcher)
+            try {
+                session.start()
+                session.loadAccountProfiles()
+                runCurrent()
+                check(session)
+            } finally {
+                lifetime.cancel()
+                session.close()
+                platform.close()
+                registry.logout(store, erase = false)
+                http.close()
+            }
+        }
+        open(online = true) { assertEquals(true, it.activityPubAvailable) }
+        open(online = false) {
+            val alice = it.mentionProfiles.getValue("alice")
+            assertEquals("アリス", alice.text("display_name"))
+            assertFalse(alice.present("other") || alice.present("avatar_url"))
+            assertEquals("https://test/users/me", it.activityPubActor)
+            assertNull(it.activityPubAvailable)
+        }
+        open(online = false, who = account.copy(userId = "other")) {
+            assertTrue(it.accountProfiles.isEmpty())
+            assertNull(it.activityPubActor)
+        }
+        assertEquals(1, profileReads)
+        assertEquals(1, statusReads)
+        phase++
+        open(online = true) { assertTrue(it.accountProfiles.isEmpty()) }
+        open(online = false) {
+            assertNull(it.activityPubActor)
+            assertTrue(it.accountProfiles.isEmpty())
+        }
+        assertEquals(2, profileReads)
+        assertEquals(2, statusReads)
+    }
 
     @Test fun failedMigrationLeavesLegacyIntactAndRetriesOnRestart() {
         val legacy = AccountCache(root)

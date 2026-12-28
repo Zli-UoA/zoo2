@@ -5,7 +5,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import zoo.Row
 import zoo.array
-import zoo.endpoint
+import zoo.displayImageUrl
 import zoo.findCustomEmojiShortcodes
 import zoo.flag
 import zoo.isWorkspaceEmojiCandidate
@@ -23,10 +23,7 @@ private val remoteReactionPattern = Regex("apub:([a-f0-9]{64}):(:[A-Za-z0-9_+-]+
 
 internal fun imageId(value: String): String? = value.takeIf(imageIdPattern::matches)
 
-fun timelineImageUrl(base: String, raw: String): String? {
-    val url = if (raw.startsWith('/') && !raw.startsWith("//")) endpoint(base, raw) else raw
-    return publicUrl(url)?.takeIf { it.protocol.name == "https" }?.toString()
-}
+fun timelineImageUrl(base: String, raw: String): String? = displayImageUrl(base, raw)
 
 internal fun timelineEmojiUrl(base: String, emoji: Row): String? =
     if (emoji.flag("local")) timelineImageUrl(base, emoji.text("url"))
@@ -66,14 +63,6 @@ fun timelineReactionEmoji(base: String, value: String, known: Map<String, String
         return label to timelineImageUrl(base, "/api/activitypub/emoji-images/$id")
     }
     return value to known[value]
-}
-
-fun workspaceEmojiImages(base: String, emojis: List<Row>): Map<String, String> = buildMap {
-    for (emoji in emojis) {
-        val url = timelineImageUrl(base, emoji.text("url")) ?: continue
-        val names = listOf(emoji.text("name")) + emoji.array("aliases").mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
-        names.map { it.trim(':') }.filter { it.isNotBlank() }.forEach { put(":$it:", url) }
-    }
 }
 
 fun timelineBodyEmojis(

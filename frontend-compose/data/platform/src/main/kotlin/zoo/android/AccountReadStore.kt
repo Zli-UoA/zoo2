@@ -143,14 +143,14 @@ class AccountReadStore private constructor(
                         delete(slot)
                         return@transaction null
                     }
-                    if (current == null) importWindow(DisplayWindow.projection(slot, version, codec.encode(display)))
+                    if (current == null) importWindow(DisplayWindow.projection(slot, version, codec.encode(display), resource.startup))
                     display
                 }
             } catch (_: Exception) { null }
         }
 
         private fun write(display: D) {
-            val window = DisplayWindow.projection(slot, version, codec.encode(display))
+            val window = DisplayWindow.projection(slot, version, codec.encode(display), resource.startup)
             db.transaction {
                 put(window)
                 afterCommit(::cleanup)

@@ -19,8 +19,8 @@ internal class DisplayWindow private constructor(
         private val notice = setOf("id", "channel_id", "actor_id", "message_id", "notification_type",
             "is_read", "created_at", "user_id", "parent_id")
 
-        fun projection(key: String, version: String, encoded: String) =
-            DisplayWindow(key, "read", version + encoded, startup = true)
+        fun projection(key: String, version: String, encoded: String, startup: Boolean = true) =
+            DisplayWindow(key, "read", version + encoded, startup = startup)
 
         private val cipherFields = setOf("algorithm", "sender_key", "session_id", "device_id", "ciphertext")
 

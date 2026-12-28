@@ -40,7 +40,7 @@ class PostComposer(
     var federatePost by mutableStateOf(false)
         private set
     val federationAvailable: Boolean
-        get() = app.activityPubAvailable == true
+        get() = app.federationDisplayEnabled == true
     val federationPending: Boolean
         get() = federatePost && app.activityPubAvailable == null
     override var postSelection by mutableStateOf<TextRange?>(null)
@@ -119,7 +119,7 @@ class PostComposer(
         val quoted = quoteDraft
         val visibility = postVisibility
         val federationPreference = federatePost
-        val federate = federationPreference && federationAvailable
+        val federate = federationPreference && app.activityPubAvailable == true
         if (!postSettingsReady || federationPending) return
         val linkedChannelId = postChannelId?.takeUnless { visibility == "followers" }
         val linkedChannel = linkedChannelId?.let { id ->
