@@ -124,10 +124,11 @@ internal fun rememberSipBinding(
     val store = remember(app, controller, shared, owner) {
         val directories = SipDirectories(shared)
         SipStore(scope, shared, input, directory = {
-            snapshotFlow { controller.lineSources to if (shared) people else null }
-                .mapNotNull { (lines, members) ->
+            snapshotFlow { Triple(controller.lineSources, if (shared) people else null, app.networkRevision) }
+                .mapNotNull { (lines, members, connection) ->
+                    // 回線の有効性は prepare が元の履歴で照合する。別スレッドで作った包みの参照は使わない。
                     directories.prepare(lines, members) {
-                        controller.lineSources === lines && (!shared || people === members)
+                        app.networkRevision == connection && (!shared || people === members)
                     }
                 }
                 .flowOn(phoneDisplayDispatcher)

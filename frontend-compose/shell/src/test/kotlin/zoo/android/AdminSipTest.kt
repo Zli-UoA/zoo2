@@ -73,12 +73,16 @@ class AdminSipTest {
                     }
                 }
             }
-            ui.waitUntil(5000) { phone.controller.lines.isNotEmpty() && !phone.controller.loading }
+            // 通信の終了後、表示用の回線一覧は別のスレッドで用意される。
+            ui.waitUntil(5000) { ui.onAllNodesWithText("受付").fetchSemanticsNodes().isNotEmpty() }
             ui.onNodeWithText("受付").assertExists()
             ui.onNodeWithText("個人").assertExists()
             ui.onAllNodesWithText(app.t("sip.edit")).assertCountEquals(1)
             ui.runOnIdle { shared = true }
-            ui.waitUntil(5000) { !phone.controller.loading }
+            ui.waitUntil(5000) {
+                ui.onAllNodesWithText("個人").fetchSemanticsNodes().isEmpty() &&
+                    ui.onAllNodes(hasText(app.t("sip.edit")) and isEnabled()).fetchSemanticsNodes().size == 1
+            }
             ui.onNodeWithText("個人").assertDoesNotExist()
             ui.onNodeWithText(app.t("sip.connect")).assertDoesNotExist()
             ui.onNodeWithText(app.t("sip.edit")).performClick()
