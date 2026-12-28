@@ -511,6 +511,7 @@ pub fn show_main(app: &AppHandle) {
         let _ = window.unminimize();
         let _ = window.show();
         let _ = window.set_focus();
+        let _ = app.emit_to(MAIN, event::MAIN_WINDOW, true);
     }
 }
 
@@ -529,6 +530,7 @@ pub fn on_window_event(window: &Window, event: &WindowEvent) {
         WindowEvent::CloseRequested { api, .. } => {
             api.prevent_close();
             let _ = window.hide();
+            let _ = window.emit_to(MAIN, event::MAIN_WINDOW, false);
         }
         WindowEvent::Focused(focused) => {
             let core = window.state::<Arc<Core>>().inner().clone();

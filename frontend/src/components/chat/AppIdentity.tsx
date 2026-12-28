@@ -18,6 +18,7 @@ export function isAvatarSource(src: string | null | undefined): src is string {
 
 export function AppAvatar({
   userId,
+  channelId,
   label,
   isBot,
   src,
@@ -27,6 +28,8 @@ export function AppAvatar({
   "aria-hidden": ariaHidden,
 }: {
   userId?: string;
+  /** A channel shared with the user, for guests reading presence. */
+  channelId?: string;
   label?: string;
   isBot?: boolean;
   src?: string | null;
@@ -47,7 +50,7 @@ export function AppAvatar({
           initials(label)
         )}
       </AvatarFallback>
-      {!isBot && userId && status?.badge(userId)}
+      {!isBot && userId && status?.badge(userId, channelId)}
     </Avatar>
   );
 }

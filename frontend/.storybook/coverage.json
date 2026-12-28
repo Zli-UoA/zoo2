@@ -15,10 +15,10 @@
         "Paused",
         "Settings",
         "Update",
-        "StatusOnlyChannel",
-        "StatusOnlyMenu",
-        "StatusOnlyEdit",
-        "StatusOnlySettings"
+        "ShippedChannel",
+        "ShippedMenu",
+        "ShippedEdit",
+        "ShippedSettings"
       ]
     },
     {
@@ -930,7 +930,7 @@
     },
     {
       "file": "src/components/profile/LiveUserStatus.tsx",
-      "reason": "users Shape と保存 API を UserStatus に渡すだけの接続部品。表示と操作は UserStatus の Story で確認し、期限切れの非表示と保存失敗時の入力保持はブラウザーテストで確認する。",
+      "reason": "users Shape・在席の共有照会・保存 API を UserStatus に渡す接続部品。表示と操作は UserStatus の Story で確認し、期限切れの非表示、照会の集約、手動離席と通知の一時停止の送信、保存失敗時の入力保持はブラウザーテストで確認する。",
       "checks": ["src/components/profile/LiveUserStatus.browser.test.tsx"]
     },
     {

@@ -51,16 +51,20 @@ function Glyph({ emoji }: { emoji: string }) {
   );
 }
 
-function Lamp({ member }: { member: StatusMember }) {
+/** Presence lamp on an avatar. Unknown presence shows nothing. */
+export function PresenceBadge({ presence }: { presence?: "active" | "away" }) {
   const { t } = useTranslation();
-  if (!member.presence) return null;
+  if (!presence) return null;
   return (
-    <AvatarBadge presence={member.presence}>
+    <AvatarBadge presence={presence}>
       <span className="sr-only">
-        {member.presence === "active" ? t("userStatus.active") : t("userStatus.away")}
+        {presence === "active" ? t("userStatus.active") : t("userStatus.away")}
       </span>
     </AvatarBadge>
   );
+}
+function Lamp({ member }: { member: StatusMember }) {
+  return <PresenceBadge presence={member.presence} />;
 }
 function StatusAvatar({ member, large = false }: { member: StatusMember; large?: boolean }) {
   return (
@@ -486,6 +490,7 @@ export function UserStatusProvider({
   onPause,
   pausedUntil,
   zone,
+  renderBadge,
 }: {
   members: StatusMember[];
   selfId: string;
@@ -500,6 +505,8 @@ export function UserStatusProvider({
   pausedUntil?: number | null;
   /** Time zone setting shown only in Settings. */
   zone?: { value: string; manual: boolean; onChange: (zone: string | null) => void };
+  /** Live lamps that read presence themselves instead of from `members`. */
+  renderBadge?: (userId: string, channelId?: string) => ReactNode;
 }) {
   const { t } = useTranslation();
   const [editing, setEditing] = useState(false);
@@ -532,7 +539,8 @@ export function UserStatusProvider({
         settings: zone && (
           <ZoneSettings zone={zone.value} manual={zone.manual} onChange={zone.onChange} />
         ),
-        badge: (id) => {
+        badge: (id, channelId) => {
+          if (renderBadge && id !== selfId) return renderBadge(id, channelId);
           const member = byId.get(id);
           return member && <Lamp member={member} />;
         },

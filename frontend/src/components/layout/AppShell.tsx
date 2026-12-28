@@ -8,7 +8,7 @@ import { useTranslation } from "react-i18next";
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { isUuid } from "../../lib/api/path";
-import { usePresence, useConversationView } from "../../hooks/usePresence";
+import { useConversationView } from "../../hooks/usePresence";
 import { AppSurfaceHost } from "../chat/AppSurfaceHost";
 import { useActiveChannels } from "../../hooks/useRealtime";
 import { useCall } from "../../lib/call/call-context";
@@ -64,7 +64,6 @@ import { useVisualViewport } from "./useVisualViewport";
 function AppShellContent({ children }: { children: ReactNode }) {
   const { t } = useTranslation();
   const accounts = useAuthZAccounts();
-  usePresence();
   const viewportRef = useVisualViewport();
   const shellRef = useRef<HTMLDivElement | null>(null);
   const setShellElement = useCallback(

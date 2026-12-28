@@ -19,8 +19,11 @@ export function MemberRow({
   badge,
   actions,
   user,
+  channelId,
 }: {
   userId: string;
+  /** The channel the list belongs to, for guests reading presence. */
+  channelId?: string;
   /** Roster row used when the user is outside the shared users Shape. */
   user?: StatusRow;
   label: string;
@@ -40,7 +43,14 @@ export function MemberRow({
   const { t } = useTranslation();
   return (
     <li className="flex items-center gap-2.5 rounded-lg px-2 py-1.5 hover:bg-accent/60">
-      <AppAvatar userId={userId} label={label} isBot={isBot} src={avatarUrl} size="sm" />
+      <AppAvatar
+        userId={userId}
+        channelId={channelId}
+        label={label}
+        isBot={isBot}
+        src={avatarUrl}
+        size="sm"
+      />
       <span className="min-w-0 flex-1 truncate text-sm">
         {isBot && appId ? (
           <button type="button" onClick={() => openApp(appId)}>
