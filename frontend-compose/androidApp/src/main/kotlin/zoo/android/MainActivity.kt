@@ -24,11 +24,8 @@ import zoo.android.phone.PhonePermissionRequest
 import zoo.android.phone.PhonePictureInPictureActivity
 import zoo.android.ui.AndroidColors
 import zoo.android.ui.AndroidUiAction
-import zoo.android.ui.InputState
 import zoo.android.ui.TopPage
 import zoo.android.ui.ChannelListFilter
-import zoo.android.ui.ChannelSection
-import zoo.android.ui.ShareDestinationListState
 import zoo.android.ui.ZooDialog
 import zoo.android.ui.LocalAndroidTranslation
 import zoo.android.ui.LocalEmbedPolicy
@@ -249,7 +246,13 @@ class MainActivity : ConversationHostActivity() {
         val sessions = (application as ZooApplication).sessions
         val scope = rememberCoroutineScope()
         val homeScroll = rememberSaveable(saver = HomeScrollState.Saver) { HomeScrollState() }
-        var pendingDestination by remember { mutableStateOf<PendingShareDestination?>(null) }
+        val shares = remember {
+            ShareEntry(
+                this, { shared }, ::finishShare,
+                readSavedDraft = { account, id -> readSavedDraft(this, account, id) },
+                cachedShareDestinations = { account, locale, saved -> cachedShareDestinations(account, locale, saved) },
+            )
+        }
         val startupWindow = remember(sessions) {
             StartupWindow(
                 this, sessions, navigation, homeScroll, entries, retainedInputs,
@@ -266,17 +269,14 @@ class MainActivity : ConversationHostActivity() {
                 screen.reauth = null
                 screen.passkey = null
                 cancelFileRequests()
-                pendingDestination = null
+                shares.clear()
             },
-            onWaiting = { onReconnect ->
-                if (!onReconnect || shared?.offlineText != true || pendingDestination?.channelId == null) pendingDestination = null
-            },
+            onWaiting = shares::waiting,
             onConnected = { bindAuthentication(sessions, it) },
         )
         val sessionState by sessionStore.state.collectAsState()
         val current = sessionState.running
         val restoring = sessionState.phase == StartupPhase.Restoring
-        val restoreOnReconnect = sessionState.failure.onReconnect
         val canRestore = sessionState.failure.retry
         val restoreError = sessionState.failure.error
         val restoreDiagnostics = sessionState.failure.diagnostics
@@ -291,7 +291,6 @@ class MainActivity : ConversationHostActivity() {
         val startup = startupWindow.rememberInputs(scope, sessionStore, sessionState)
         val inputStore = startup.store
         val startupPage = startup.target.page
-        val incoming = shared
         val channelListAccount = current?.session?.config?.let { ShareAccount(it.apiBaseUrl, it.userId) } ?: startupAccount
         val channelListFilterState = key(channelListAccount) {
             rememberSaveable { mutableStateOf(ChannelListFilter.All) }
@@ -299,28 +298,10 @@ class MainActivity : ConversationHostActivity() {
         val collapsedThreadSections = key(channelListAccount) {
             rememberSaveable { mutableStateOf(arrayListOf<String>()) }
         }
-        val offlinePicker = current == null && !restoring && restoreOnReconnect && canRestore &&
-            incoming?.offlineText == true
-        val cachedAccount = startupAccount.takeIf { restoring || current != null || offlinePicker }
-        val shareAccount = current?.let { ShareAccount(it.session.config.apiBaseUrl, it.session.config.userId) }
-            ?: cachedAccount
-        val sameShareLogin = remember(incoming, current, shareAccount) {
-            incoming != null && shareAccount != null && incoming.sameLogin(shareAccount)
-        }
-        val shareList = remember(incoming, shareAccount) { ShareDestinationListState() }
-        val showOfflinePicker = offlinePicker && sameShareLogin
-        val shareListSource = startupChannels?.saved
-        val cachedDestinations = if (incoming != null && cachedAccount != null && cachedAccount == shareAccount &&
-            shareListSource != null && (current == null || !sameShareLogin)) {
-            key(shareListSource, cachedAccount, language) {
-                val sections by produceState(emptyList<ChannelSection>(), sessionState.visible) {
-                    if (sessionState.visible && value.isEmpty()) {
-                        value = withContext(Dispatchers.IO) { cachedShareDestinations(cachedAccount, language, shareListSource) }
-                    }
-                }
-                sections
-            }
-        } else emptyList()
+        val picker = shares.rememberPicker(
+            current?.session, startupAccount, startupChannels, language, sessionState.visible, restoring,
+            sessionState.failure.onReconnect, canRestore,
+        )
         val windowDark = current?.platform?.env?.dark ?: dark
         DisposableEffect(windowDark) {
             window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(AndroidColors(windowDark).background.toArgb()))
@@ -369,56 +350,16 @@ class MainActivity : ConversationHostActivity() {
             LocalEmbedPolicy provides rememberEmbedPolicy(current?.session?.previews?.embedPolicy, startupAccount?.server),
         ) {
         if (current == null) {
-            if (showOfflinePicker && cachedAccount != null && cachedDestinations.isNotEmpty()) {
-                val selected = pendingDestination?.takeIf { it.share === incoming }
-                LaunchedEffect(selected, cachedDestinations, sessionState.visible) {
-                    if (!sessionStore.state.value.visible) return@LaunchedEffect
-                    val channelId = selected?.channelId ?: return@LaunchedEffect
-                    val channels = startupChannels ?: return@LaunchedEffect
-                    val channel = channels.rowsById[channelId] ?: return@LaunchedEffect
-                    val (append, saved) = withContext(Dispatchers.IO) {
-                        channels.cache.prepareOfflineShare(channel, incoming::appendTo) to
-                            readSavedDraft(this@MainActivity, cachedAccount, channelId)
-                    }
-                    if (pendingDestination !== selected || !sessionStore.state.value.visible) return@LaunchedEffect
-                    pendingDestination = null
-                    if (shared !== incoming || selected.account != cachedAccount || channels !== sessionStore.state.value.cache?.channels || sessionStore.state.value.running != null ||
-                        !incoming.sameLogin(cachedAccount) ||
-                        cachedDestinations.none { section -> section.channels.any { it.id == channelId } }) return@LaunchedEffect
-                    val old = inputStore.state.value.drafts[channelId] ?: InputState(text = saved)
-                    val text = append(old.text)
-                    inputStore.dispatch(StartupInputIntent.Shared(channelId,
-                        old.copy(text = text, selection = androidx.compose.ui.text.TextRange(text.length))))
-                    navigation.navigate("/channels/${channelId.encodeURLParameter()}")
-                    finishShare()
-                }
-            }
-            if ((restoring || showOfflinePicker) && incoming != null && incoming.target == null) {
-                key(incoming) {
-                    // ログインの復元中は Session がないので、表示言語の辞書を直接渡す。
-                    CompositionLocalProvider(LocalAndroidTranslation provides { key, args -> this@MainActivity.appText(key, *args) }) {
-                        IncomingShareSheet(language, incoming, cachedDestinations, dark,
-                            busy = pendingDestination?.share === incoming,
-                            error = null,
-                            cancel = {
-                                if (shared === incoming) {
-                                    pendingDestination = null
-                                    finishShare()
-                                }
-                            },
-                            allowCancelWhileBusy = true,
-                            state = shareList,
-                            allowSelection = cachedAccount != null,
-                            channelsOnly = showOfflinePicker,
-                        ) { channelId ->
-                            if (cachedAccount != null && shared === incoming && sessionStore.state.value.visible &&
-                                pendingDestination?.share !== incoming) {
-                                pendingDestination = PendingShareDestination(incoming, cachedAccount, channelId)
-                            }
-                        }
-                    }
-                }
-            }
+            shares.OfflinePicker(
+                picker, startupChannels, navigation, language, dark, restoring, sessionState.visible,
+                isVisible = { sessionStore.state.value.visible },
+                isCurrent = { channels ->
+                    val latest = sessionStore.state.value
+                    latest.cache?.channels === channels && latest.running == null
+                },
+                draft = { inputStore.state.value.drafts[it] },
+                onDraft = { id, draft -> inputStore.dispatch(StartupInputIntent.Shared(id, draft)) },
+            )
             SignInRoute(
                 dark, language, restoring, savedHomeDisplay,
                 selectedPage = startupPage,
@@ -493,20 +434,13 @@ class MainActivity : ConversationHostActivity() {
                 startupSearchInput = handoff?.search?.takeIf { startupPage == TopPage.Search && it.isNotEmpty() },
                 consumeStartupInputs = { inputStore.dispatch(StartupInputIntent.Consumed) },
                 homeScroll = homeScroll,
-                incoming = incoming,
-                shareList = shareList,
-                shareReceivedWithoutSession = !sameShareLogin,
-                cachedShareDestinations = cachedDestinations,
-                pendingDestination = pendingDestination?.takeIf { it.share === incoming },
-                consumeDestination = {
-                    if (pendingDestination?.share === incoming) pendingDestination = null
-                },
-                finishShare = {
-                    if (shared === incoming) {
-                        pendingDestination = null
-                        finishShare()
-                    }
-                },
+                incoming = picker.incoming,
+                shareList = picker.list,
+                shareReceivedWithoutSession = !picker.sameLogin,
+                cachedShareDestinations = picker.destinations,
+                pendingDestination = shares.pending(picker.incoming),
+                consumeDestination = { shares.consume(picker.incoming) },
+                finishShare = { shares.finish(picker.incoming) },
                 enableNotifications = ::enableNotifications,
                 background = { moveTaskToBack(true) },
                 callPresentation = entry.callPresentation,
