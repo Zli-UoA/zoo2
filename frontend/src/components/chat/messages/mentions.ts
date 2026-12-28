@@ -1,9 +1,11 @@
 import type { UserRow } from "../../../lib/electric/types";
 import type { NotificationMentions } from "../../../lib/e2ee/channelSend";
+import { insertSuggestion } from "./composerSuggestions";
 
 // Keep boundaries and username characters aligned with backend/domains/notify/src/notifications.rs.
 export const MENTION_PATTERN = /(^|[\s([{<（「『"'。、])(@[a-zA-Z0-9._-]+)/g;
-const WARM_MARK = "🔕";
+export const WARM_MARK = "🔕";
+const mentionSuffix = new RegExp(`^[a-zA-Z0-9._-]*${WARM_MARK}?`, "u");
 
 export function mentionQuery(value: string, caret: number) {
   const match = /(?:^|[\s([{<（「『"'。、])@([\p{L}\p{M}\p{N}._-]*)$/u.exec(value.slice(0, caret));
@@ -62,22 +64,18 @@ export function insertMention(
   name: string,
   warm = false,
 ) {
-  const inserted = `@${name}${warm ? WARM_MARK : ""} `;
-  return {
-    value: value.slice(0, range.start) + inserted + value.slice(range.end),
-    caret: range.start + inserted.length,
-  };
+  return insertSuggestion(value, range, `@${name}${warm ? WARM_MARK : ""}`, mentionSuffix);
 }
 
-/** 候補一覧を持たないホームの入力欄では、カーソルの直前の個人宛てに印を付ける。 */
+/** 候補一覧を持たないホーム・転送欄では、カーソルの直前の個人宛てに印を付ける。 */
 export function warmMentionAtCaret(value: string, caret: number) {
   if (caret < 0 || caret > value.length) return null;
   const end = value.slice(0, caret).trimEnd().length;
   const range = mentionQuery(value, end);
   if (
     !range ||
-    !/^[a-zA-Z0-9._-]+$/.test(range.query) ||
-    /^(channel|here)\.*$/i.test(range.query) ||
+    !/^[a-zA-Z0-9._-]+$/.test(value.slice(range.start + 1, end)) ||
+    /^(channel|here)?\.*$/i.test(range.query) ||
     /^[a-zA-Z0-9._@-]/.test(value.slice(end)) ||
     value.startsWith(WARM_MARK, end)
   )

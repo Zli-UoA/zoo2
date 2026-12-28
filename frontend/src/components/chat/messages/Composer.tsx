@@ -29,7 +29,13 @@ import { Button } from "../../ui/button";
 import { AppAvatar } from "../AppIdentity";
 import { Spinner } from "../../ui/spinner";
 
-import { insertMention, mentionOptions, mentionQuery, type MentionOption } from "./mentions";
+import {
+  insertMention,
+  mentionOptions,
+  mentionQuery,
+  WARM_MARK,
+  type MentionOption,
+} from "./mentions";
 import { insertMfm, mfmOptions, mfmQuery } from "./mfmSuggestions";
 import type { MFM_FUNCTIONS } from "./mfmFunctions";
 import type { UserRow } from "../../../lib/electric/types";
@@ -642,7 +648,7 @@ export function Composer({
                     ? `#${option.name}`
                     : mfmRange
                       ? `$[${option.name}]`
-                      : `@${option.name}${option.warm ? "🔕" : ""}`}
+                      : `@${option.name}${option.warm ? WARM_MARK : ""}`}
               </span>
               {option.warm ? (
                 <span className="min-w-0">

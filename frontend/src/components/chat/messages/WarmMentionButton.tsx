@@ -3,7 +3,7 @@ import { flushSync } from "react-dom";
 import { useTranslation } from "react-i18next";
 
 import { Button } from "../../ui/button";
-import { warmMentionAtCaret } from "./mentions";
+import { WARM_MARK, warmMentionAtCaret } from "./mentions";
 
 /** ホームと転送コメントは候補一覧がないため、入力済みの @name に対して操作する。 */
 export function WarmMentionButton({
@@ -39,7 +39,7 @@ export function WarmMentionButton({
         textareaRef.current?.setSelectionRange(warm.caret, warm.caret);
       }}
     >
-      🔕 {t("mentions.warm")}
+      {WARM_MARK} {t("mentions.warm")}
       <span className="text-xs text-muted-foreground">{t("mentions.warmHint")}</span>
     </Button>
   );
