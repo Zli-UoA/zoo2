@@ -275,7 +275,8 @@ fn cut_snippet(text: &str, cut_start: bool, cut_end: bool) -> String {
 /// スレッドは `IN (SELECT …)` にして、ハッシュの SubPlan で 1 行あたり O(1) で照合する。
 /// Bot 用の is_mention は変えない。温かい宛先は完全一致を先に調べ、末尾の
 /// ピリオドを全て除いた名前への読み替えは、元の名前に一致する利用者がいない時だけ行う。
-/// URL 内の @@ は除く。温かいメンションの候補で URL がある時だけ本文を 1 回置換する。
+/// URL 内の @@ は除く。該当しうる候補だけを文字列長に比例する時間で確認する。
+/// 対応の取れない開き括弧の先読みは 1 つの URL につき最大 1,024 文字。
 /// 同名にピリオドを足した名前の集合は本文と相関しない。月ごとに 1 回、最大 79 個の
 /// 候補を users_user_name_key で引く。追加の探索量は候補本文の総長 B、利用者数 U、
 /// 名前の候補数 D に対して O(B + D log U)。
@@ -288,7 +289,7 @@ fn involving_message(alias: &str) -> String {
                 AND EXISTS (
                     SELECT FROM regexp_matches(
                         CASE WHEN strpos({alias}.content, '://') > 0
-                            THEN regexp_replace({alias}.content, 'https?://[][a-zA-Z0-9._,/:%#@$&?!~=+()-]*', '/', 'gi')
+                            THEN mask_mention_urls({alias}.content)
                             ELSE {alias}.content END,
                         '(?:^|[[:space:]([{{<（「『"''。、]|[*][*]|~~|<(?:b|i|s|small|center)>)@@('
                         || replace($12, '.', '[.]') || '[.]*)(?![a-zA-Z0-9._@＠０-９Ａ-Ｚａ-ｚ＿－．-])', 'g') AS token

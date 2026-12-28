@@ -112,7 +112,8 @@ async fn search_queries_have_bounded_work() -> anyhow::Result<()> {
     // 所属外のメッセージも含め、本文から温かいメンションを探す条件を通す。
     let content = "CASE WHEN i%10<3 THEN 'よろしくお願いします、です '||i WHEN i%50 IN (3,4) THEN '明日の会議の資料 '||i ELSE 'hello world message '||i END \
                    || CASE WHEN i%33=0 THEN ' **@@search-actor**' WHEN i%33=11 THEN ' @@search-actor.' \
-                           WHEN i%33=22 THEN ' @@search-actor..' WHEN i%33=8 THEN ' https://example.org/~~@@search-actor' ELSE '' END";
+                           WHEN i%33=22 THEN ' @@search-actor..' WHEN i%33=8 THEN ' https://example.org/(x[y])~~@@search-actor' \
+                           WHEN i%33=7 THEN ' [docs](https://example.org)~~@@search-actor~~' ELSE '' END";
     let channels = PUBLIC + PRIVATE + ENCRYPTED;
     let noise = n / 10;
     db.batch_execute(&format!(r#"
