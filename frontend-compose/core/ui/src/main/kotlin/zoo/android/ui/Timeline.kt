@@ -391,7 +391,7 @@ fun ColumnScope.TimelineWithInput(
     if (!awaitingViewport && preview != null && conversationRoute != null) {
         DisposableEffect(preview, conversationRoute, scroll) {
             onDispose {
-                preview.position = anchor?.takeUnless { followEnd }?.let {
+                preview.position = anchor?.takeUnless { followEnd && threadParentId == null }?.let {
                     ConversationPosition(conversationRoute, it, scroll.firstVisibleItemScrollOffset)
                 }
             }

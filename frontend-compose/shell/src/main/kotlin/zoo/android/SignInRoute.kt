@@ -214,7 +214,8 @@ fun SignInRoute(
                     if (accountKey == null || startupTimeline == null) null else homeScroll.open(accountKey, startupTimeline)
                 }
                 if (accountKey != null && startupTimeline != null) SideEffect {
-                    homeScroll.restoreAnchor(accountKey, startupTimeline, posts, header = sessionActions != null)
+                    homeScroll.restoreAnchor(accountKey, startupTimeline, posts,
+                        header = sessionActions != null, allowFallback = false)
                 }
                 CompositionLocalProvider(
                     LocalTimelineImage provides loadCachedImage,

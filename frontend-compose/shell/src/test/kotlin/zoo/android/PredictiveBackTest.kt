@@ -167,6 +167,42 @@ class PredictiveBackTest {
         ui.runOnIdle { assertEquals("/channels/other", history.current.path) }
     }
 
+    @Test fun aNewPostInvalidatesTheSwipeButReducingMotionDoesNot() {
+        val history = NavigationHistory("/home")
+        var post by mutableStateOf("first")
+        var revision by mutableStateOf(1)
+        var reducedMotion by mutableStateOf(false)
+        lateinit var gesture: BackGesture
+        activity.setContent {
+            gesture = ScreenBackHandler(history, "post", false, false, reducedMotion, feedRevision = revision) {
+                post = "home"
+            }
+            Text(post)
+        }
+        swipe(.7f)
+        ui.runOnIdle {
+            post = "second"
+            revision++
+        }
+        ui.runOnIdle {
+            assertFalse(gesture.active)
+            dispatcher.onBackPressed()
+        }
+        ui.onNodeWithText("second").assertIsDisplayed()
+
+        swipe(.7f)
+        ui.runOnIdle { reducedMotion = true }
+        ui.runOnIdle {
+            assertFalse(gesture.active)
+            dispatcher.dispatchOnBackProgressed(BackEventCompat(100f, 0f, .85f, BackEventCompat.EDGE_LEFT))
+        }
+        ui.runOnIdle {
+            assertFalse(gesture.active)
+            dispatcher.onBackPressed()
+        }
+        ui.onNodeWithText("home").assertIsDisplayed()
+    }
+
     @Test fun threadTracksTheGestureUntilCancellationOrCommit() {
         val navigation = NavigationHistory("/channels/team").apply { thread = "root" }
         val root = TimelineItem("root", "Alice", "Hello", "12:00")
@@ -525,6 +561,33 @@ class PredictiveBackTest {
 
     @Test fun channelSettingsPreviewRestoresTheScrolledConversation() =
         returnToScrolledConversation(cancelFirst = false, fromSettings = true)
+
+    @Test fun threadSettingsPreviewKeepsTheVisibleReplyAtTheSameHeight() {
+        val navigation = NavigationHistory("/channels/team").apply { thread = "root" }
+        val root = TimelineItem("root", "Alice", "Thread parent", "12:00")
+        val replies = (1..50).map { TimelineItem("r$it", "Bob", "reply $it", "12:05") }
+        val thread = AndroidScreen.Thread("Team", root, replies, InputState(), visitId = "thread-visit")
+        val settings = AndroidScreen.SettingsDetail("Thread settings", emptyList(), parent = TopPage.Channels)
+        var showingSettings by mutableStateOf(false)
+        activity.setContent {
+            val gesture = ScreenBackHandler(navigation, "thread-settings".takeIf { showingSettings }, false, false, false) {
+                showingSettings = false
+            }
+            AndroidScreens(if (showingSettings) settings else thread, false, true,
+                dispatch = {}, backGesture = gesture, backPreview = { thread }) { _, _ -> }
+        }
+        ui.onNodeWithTag("conversation-timeline").performScrollToNode(hasText("reply 30"))
+        fun replyTop() = ui.onNodeWithText("reply 30", useUnmergedTree = true)
+            .fetchSemanticsNode().boundsInRoot.top
+        val before = replyTop()
+        ui.runOnIdle { showingSettings = true }
+        ui.onNodeWithText("Thread settings").assertIsDisplayed()
+        swipe(.75f)
+        assertEquals(before, replyTop(), 1f)
+        ui.runOnIdle { dispatcher.onBackPressed() }
+        ui.onNodeWithText("Thread settings").assertDoesNotExist()
+        assertEquals(before, replyTop(), 1f)
+    }
 
     private fun returnToScrolledConversation(cancelFirst: Boolean, fromSettings: Boolean = false) {
         val navigation = NavigationHistory("/channels/team?message=m3")

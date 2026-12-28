@@ -10,7 +10,7 @@ class HomeScrollState {
     private var account = ""
     private val headers = mutableMapOf<String, CollapsingHeaderState>()
     private val viewports = mutableMapOf<String, LazyListState>()
-    private data class Anchor(val first: String, val next: String, val nextOffset: Int)
+    private data class Anchor(val first: String, val offset: Int, val next: String, val nextOffset: Int)
     private val restored = mutableMapOf<String, Anchor>()
 
     fun open(account: String, timeline: String): LazyListState {
@@ -27,15 +27,19 @@ class HomeScrollState {
     }
 
     // 空の読み込み画面や戻るプレビューでは消費しない。行が削除された場合は次の行を元の高さに置く。
-    fun restoreAnchor(account: String, timeline: String, posts: List<TimelineItem>, header: Boolean) {
+    fun restoreAnchor(account: String, timeline: String, posts: List<TimelineItem>, header: Boolean, allowFallback: Boolean = true) {
         if (this.account != account || posts.isEmpty()) return
-        val anchor = restored.remove(timeline) ?: return
+        val anchor = restored[timeline] ?: return
         val scroll = viewports[timeline] ?: return
-        if (scroll.isScrollInProgress) return
+        if (scroll.isScrollInProgress) {
+            restored.remove(timeline)
+            return
+        }
         val first = posts.indexOfFirst { it.entryKey == anchor.first }
-        val index = if (first >= 0) first else posts.indexOfFirst { it.entryKey == anchor.next }
-        if (index >= 0) scroll.requestScrollToItem(index + if (header) 1 else 0,
-            if (first >= 0) scroll.firstVisibleItemScrollOffset else anchor.nextOffset)
+        val index = if (first >= 0 || !allowFallback) first else posts.indexOfFirst { it.entryKey == anchor.next }
+        if (index < 0) return
+        restored.remove(timeline)
+        scroll.requestScrollToItem(index + if (header) 1 else 0, if (first >= 0) anchor.offset else anchor.nextOffset)
     }
 
     private fun anchor(timeline: String, scroll: LazyListState): Anchor? {
@@ -46,7 +50,8 @@ class HomeScrollState {
         val first = rows.indexOfFirst { it.index == index }
         if (first < 0) return null
         val next = rows.getOrNull(first + 1)
-        return Anchor(rows[first].key as? String ?: "", next?.key as? String ?: "", -(next?.offset ?: 0))
+        return Anchor(rows[first].key as? String ?: "", scroll.firstVisibleItemScrollOffset,
+            next?.key as? String ?: "", -(next?.offset ?: 0))
     }
 
     fun clear() {
@@ -68,10 +73,10 @@ class HomeScrollState {
                     for ((timeline, scroll) in state.viewports) {
                         add(timeline)
                         add(scroll.firstVisibleItemIndex)
-                        add(scroll.firstVisibleItemScrollOffset)
+                        val anchor = state.anchor(timeline, scroll)
+                        add(anchor?.offset ?: scroll.firstVisibleItemScrollOffset)
                         add(state.headers[timeline]?.height ?: 0)
                         add(state.headers[timeline]?.visible ?: true)
-                        val anchor = state.anchor(timeline, scroll)
                         add(anchor?.first.orEmpty())
                         add(anchor?.next.orEmpty())
                         add(anchor?.nextOffset ?: 0)
@@ -95,7 +100,7 @@ class HomeScrollState {
                             visible = entry[4] as Boolean
                         }
                         if (version == ANCHOR_VERSION && entry[5] != "") {
-                            restored[timeline] = Anchor(entry[5] as String, entry[6] as String, entry[7] as Int)
+                            restored[timeline] = Anchor(entry[5] as String, offset, entry[6] as String, entry[7] as Int)
                         }
                     }
                 }

@@ -14,6 +14,11 @@ import androidx.compose.ui.MotionDurationScale
 
 // 本画面の保存状態を消費せず、直前の会話の表示位置だけを戻るプレビューに渡す。
 data class ConversationPosition(val route: String, val anchor: String, val offset: Int)
+fun AndroidScreen.previewPositionKey(): String = when (this) {
+    is AndroidScreen.Thread -> "${routeKey()}:$visitId"
+    else -> routeKey()
+}
+
 class ConversationPreview {
     var position: ConversationPosition? = null
     var header: ConversationHeaderPosition? = null

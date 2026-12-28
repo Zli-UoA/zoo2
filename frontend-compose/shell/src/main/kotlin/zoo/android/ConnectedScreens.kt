@@ -249,6 +249,7 @@ fun ConnectedScreens(
             sipRoute,
         reducedMotion = reducedMotion,
         verifying = verification != null,
+        feedRevision = state.feedScreenRevision,
         back = ::back,
     )
     val zapCovering = zap.visible

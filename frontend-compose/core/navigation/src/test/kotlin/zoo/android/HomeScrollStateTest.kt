@@ -5,8 +5,25 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotSame
 import kotlin.test.assertSame
+import zoo.android.ui.TimelineItem
 
 class HomeScrollStateTest {
+    @Test
+    fun restoresTheSavedRowWhenItArrivesAfterUnrelatedCachedPosts() {
+        val home = checkNotNull(HomeScrollState.Saver.restore(
+            listOf("account", 3, "home", 5, 24, 144, false, "saved", "next", -80),
+        ))
+        val scroll = home.open("account", "home")
+        val cached = TimelineItem("cached", "Alice", "Cached post", "12:00")
+        val saved = TimelineItem("saved", "Alice", "Saved post", "12:05")
+
+        home.restoreAnchor("account", "home", listOf(cached), header = false)
+        home.restoreAnchor("account", "home", listOf(cached, saved), header = false)
+
+        assertEquals(1, scroll.firstVisibleItemIndex)
+        assertEquals(24, scroll.firstVisibleItemScrollOffset)
+    }
+
     @Test
     fun switchingTimelinesAndRecreatingTheActivityRetainsEachViewportForTheSameAccount() {
         val saver = HomeScrollState.Saver

@@ -84,6 +84,7 @@ fun ColumnScope.ThreadPage(
     ThreadChannelName(screen.channelName, screen.lockedTitle, colors)
     val entries = remember(screen.root, screen.replies) { listOf(screen.root) + screen.replies }
     TimelineWithInput(entries, screen.input, colors, dispatch,
+        conversationRoute = screen.previewPositionKey(),
         awaitingViewport = screen.awaitingViewport,
         focusMessage = screen.focusMessage,
         focusRequest = screen.focusRequest,

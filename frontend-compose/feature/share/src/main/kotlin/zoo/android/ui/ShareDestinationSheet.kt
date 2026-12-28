@@ -31,6 +31,7 @@ class ShareDestinationListState internal constructor(private val sheet: ShareShe
     val list = LazyListState()
     var query by mutableStateOf("")
     var scope by mutableStateOf(ShareScope.All)
+    internal var searchShown by mutableStateOf(false)
 
     @Composable
     internal fun present(colors: AndroidColors, dismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
@@ -69,7 +70,8 @@ fun ShareDestinationSheet(
     // 復元や候補の計算中に短いシートを開くと、検索欄や一覧が画面の外に残ることがある。
     val preparing = sections == null
     val choices = sections.orEmpty()
-    val searchable = choices.sumOf { it.channels.size } > 6
+    val searchable = state.searchShown || choices.sumOf { it.channels.size } > 6
+    if (searchable && !state.searchShown) SideEffect { state.searchShown = true }
     val term = query.trim().takeIf { searchable }.orEmpty()
     val hasBothTypes = searchable && choices.any { it.channels.any(ChannelItem::direct) } &&
         choices.any { section -> section.channels.any { !it.direct } }

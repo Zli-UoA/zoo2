@@ -2038,7 +2038,11 @@ class AndroidSamplesTest {
             val state = remember { ShareDestinationListState() }
             key(connected) {
                 val source = if (connected) "connected" else "restoring"
-                ShareDestinationSheet("ja", "展示会場はこちらです。", 0, sections, AndroidColors(false),
+                val destinations = if (connected) listOf(
+                    sections[0],
+                    sections[1].copy(channels = sections[1].channels.takeLast(5)),
+                ) else sections
+                ShareDestinationSheet("ja", "展示会場はこちらです。", 0, destinations, AndroidColors(false),
                     false, null, {}, state = state, select = { selected = "$source:$it" })
             }
         }

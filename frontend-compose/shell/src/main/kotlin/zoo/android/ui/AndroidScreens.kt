@@ -215,7 +215,7 @@ fun AndroidScreens(
                 CompositionLocalProvider(
                     LocalPageInteractive provides false,
                     LocalPageActive provides false,
-                    LocalPreviewPosition provides conversationPreview.position?.takeIf { it.route == preview.routeKey() },
+                    LocalPreviewPosition provides conversationPreview.position?.takeIf { it.route == preview.previewPositionKey() },
                     LocalPreviewHeader provides conversationPreview.header?.takeIf { it.route == preview.routeKey() },
                     LocalSaveableStateRegistry provides null,
                     LocalSearchPosition provides previewSearch,
