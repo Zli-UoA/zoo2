@@ -121,8 +121,8 @@ class NavigationHistory(initialPath: String = "/home", val conversation: String?
     var notificationNavigation by mutableIntStateOf(0)
         private set
 
-    fun openNotification(path: String) {
-        navigate(path)
+    fun openNotification(path: String, origin: Origin? = null) {
+        navigate(path, origin = origin)
         notificationNavigation++
     }
 
@@ -147,15 +147,15 @@ class NavigationHistory(initialPath: String = "/home", val conversation: String?
     var revision = 0L
         private set
 
-    private fun entry(path: String, state: Row, index: Int) =
-        Entry(path, state).atIndex(index)
+    private fun entry(path: String, state: Row, index: Int, origin: Origin? = null) =
+        Entry(path, state, origin = origin).atIndex(index)
 
-    fun navigate(path: String, state: Row = JsonObject(emptyMap())): Entry {
+    fun navigate(path: String, state: Row = JsonObject(emptyMap()), origin: Origin? = null): Entry {
         if (conversation != null && channelIdFromPath(path) != conversation) return current
         if (path == current.path && focusMessageId(path) == null) return current
         changePath(path)
         revision++
-        return entry(path, state, entries.size).also { entries.add(it) }
+        return entry(path, state, entries.size, origin).also { entries.add(it) }
     }
 
     fun openChannelThread(channelId: String, threadId: String) {
@@ -171,10 +171,9 @@ class NavigationHistory(initialPath: String = "/home", val conversation: String?
         val from = Origin(thread, overlay, feed)
         val path = channelLinkDestination(ChannelLinkTarget(id), null, kotlin.time.Clock.System.now().toEpochMilliseconds())
         val before = current
-        val target = navigate(path)
+        val target = navigate(path, origin = from)
         if (before === target) return
         thread = null
-        entries[entries.lastIndex] = target.copy(origin = from)
     }
 
     /** 退避した投稿やプロフィールにも、表示中の履歴と同じ送信結果・削除を反映する。 */
@@ -233,13 +232,13 @@ class NavigationHistory(initialPath: String = "/home", val conversation: String?
     }
 
     /** 起動中も会話内の返信は履歴を増やさず閉じる。リンクは同じ会話からでも元の画面に戻す。 */
-    fun backFromStartup() {
+    fun backFromStartup(restoreOrigin: (Origin) -> Unit = {}) {
         if (thread != null && (linkedThread(current.path) == null || !canGoBack)) {
             backFromContent(focusParent = null) {}
         } else {
             // 同じ会話内のリンクを離れる場合にも、戻り先のリンクや origin だけから返信先を復元する。
             thread = null
-            back()
+            back(restoreOrigin)
         }
     }
 

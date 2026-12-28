@@ -114,7 +114,7 @@ fun ConnectedScreens(
     }
     LaunchedEffect(state, contentLink) {
         if (contentLink != null) {
-            state.openContentLink(contentLink, zap)
+            state.openContentLink(contentLink, zap, startupEntry?.content?.takeIf { it.link === contentLink }?.origin)
             consumeContentLink()
         }
     }

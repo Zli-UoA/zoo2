@@ -155,7 +155,7 @@ class StartupWindow<R : StartupConnection>(
                         is AndroidUiAction.OpenThread -> if (navigation.channelId in snapshot?.initialIndex?.channels.orEmpty()) {
                             navigation.thread = action.id
                         }
-                        AndroidUiAction.Back -> navigation.backFromStartup()
+                        AndroidUiAction.Back -> entries.backFromStartup(navigation, account)
                         else -> Unit
                     }
                 }

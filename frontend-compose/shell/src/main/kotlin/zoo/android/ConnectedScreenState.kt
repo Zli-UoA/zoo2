@@ -85,7 +85,7 @@ class ConnectedScreenState(
     override var forwardingId by mutableStateOf<String?>(null)
     override var editing by mutableStateOf<AndroidUiAction.ActOnEntry?>(null)
         private set
-    fun openContentLink(link: ContentAppLink, zap: ZapPresentation) {
+    fun openContentLink(link: ContentAppLink, zap: ZapPresentation, origin: NavigationHistory.Origin? = null) {
         fun dismissOverlays() {
             zap.close()
             closePreviews()
@@ -98,7 +98,7 @@ class ConnectedScreenState(
             }
             is ContentAppLink.Channel -> {
                 dismissOverlays()
-                openChannelLink(link.target, null)
+                openChannelLink(link.target, null, origin)
             }
         }
     }
@@ -530,11 +530,12 @@ class ConnectedScreenState(
     }
 
     /** 本文のリンクと埋め込みカードから、アプリ内でチャンネル・メッセージへ移動する。 */
-    fun openChannelLink(target: ChannelLinkTarget, parentId: String?) {
+    fun openChannelLink(target: ChannelLinkTarget, parentId: String?, origin: NavigationHistory.Origin? = null) {
         overlay = null
         val next = parentId ?: target.threadId
         if (navigation.channelId == target.channelId) navigation.thread = next
-        navigation.navigate(channelLinkDestination(target, next, kotlin.time.Clock.System.now().toEpochMilliseconds()))
+        navigation.navigate(channelLinkDestination(target, next, kotlin.time.Clock.System.now().toEpochMilliseconds()),
+            origin = origin)
     }
 
     fun finishEditing() {

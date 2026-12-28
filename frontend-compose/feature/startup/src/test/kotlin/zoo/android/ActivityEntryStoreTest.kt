@@ -129,6 +129,35 @@ class ActivityEntryStoreTest {
         entries.close()
     }
 
+    @Test fun backFromACachedChannelLinkRestoresOnlyTheSameAccountsDisplayedPost() = runTest {
+        val restoring = restoringWithCache()
+        val snapshot = assertNotNull(restoring.cache)
+        val account = snapshot.account
+        val other = account.copy(userId = "other")
+        for (owner in listOf(account, other)) {
+            val entries = ActivityEntryStore(backgroundScope, ViewIntentHistory())
+            val navigation = NavigationHistory("/home")
+            navigation.bindAccount(owner)
+            val first = LaunchRequest(view("$server/home/posts/42"), restoring)
+            entries.receive(first, null, null)
+            val target = assertNotNull(first.cacheTarget(snapshot, navigation.visitId, TopPage.Home))
+            val post = AndroidScreen.Post(TimelineItem("42", "me", "最初に開いた投稿", ""), emptyList(), InputState())
+            entries.dispatch(ActivityEntryIntent.CacheRead(first, StartupFrame(account, target, post)))
+            val next = LaunchRequest(view("$server/channels/room"), restoring)
+            entries.receive(next, null, null)
+            entries.openCachedChannel(next, navigation, owner, zoo.ChannelLinkTarget("room"))
+            assertEquals("room", navigation.channelId)
+            assertNull(entries.state.value.post)
+            val origin = navigation.current.origin?.feed?.singleOrNull() as? FeedOrigin.Post
+            assertEquals("42".takeIf { owner == account }, origin?.id)
+            entries.backFromStartup(navigation, owner)
+            assertEquals("/home", navigation.current.path)
+            assertEquals((account to "42").takeIf { owner == account }, entries.state.value.post)
+            assertNull(entries.state.value.request)
+            entries.close()
+        }
+    }
+
     @Test fun editingSavedSearchCancelsThePendingNotification() = runTest {
         val navigation = NavigationHistory("/search")
         val target = StartupInputTarget(navigation.visitId, navigation.revision, TopPage.Search, null, null)

@@ -90,7 +90,9 @@ fun ContentAppLink.opening() = when (this) {
     is ContentAppLink.Browser -> null
 }
 
-class DeliveredContent(val session: StartupConnection, val link: ContentAppLink)
+class DeliveredContent(
+    val session: StartupConnection, val link: ContentAppLink, val origin: NavigationHistory.Origin? = null,
+)
 // 検索条件を復元しても履歴項目は変わらない。同じ会話内で返信を閉じるとスレッドだけが変わる。
 data class StartupLocation(val entryId: String, val thread: String?)
 val NavigationHistory.startupLocation get() = StartupLocation(current.id, thread)
@@ -105,6 +107,13 @@ data class ActivityEntryState(
     val preview: StartupFrame? = null,
     val fallback: StartupLocation? = null,
 ) {
+    // 投稿詳細はパスに含まれない。通常の投稿から会話を開いたときと同じ履歴で戻す。
+    internal fun postOrigin(account: ShareAccount, navigation: NavigationHistory): NavigationHistory.Origin? {
+        val id = post?.takeIf { it.first == account }?.second ?: return null
+        val page = FeedOrigin.Post(id, draft = "", selection = null, focusRequest = 0, lastSend = null, quoteSourceId = null)
+        return NavigationHistory.Origin(navigation.thread, "post", listOf(page))
+    }
+
     fun contentLink(account: ShareAccount, openBrowser: (Uri) -> Unit): ContentAppLink? {
         val saved = post?.takeIf { it.first == account }?.second?.let {
             ContentAppLink.Post(it, endpoint(account.server, "/home/posts/${it.encodeURLParameter()}"))
@@ -160,6 +169,25 @@ class ActivityEntryStore(owner: CoroutineScope, private val history: ViewIntentH
 
     override val state = machine.state
     override fun dispatch(intent: ActivityEntryIntent) = machine.dispatch(intent)
+
+    internal fun openCachedChannel(
+        request: LaunchRequest, navigation: NavigationHistory, account: ShareAccount, target: ChannelLinkTarget,
+    ) {
+        val entry = state.value
+        if (entry.request !== request) return
+        val origin = entry.postOrigin(account, navigation)
+        navigation.thread = target.threadId
+        navigation.navigate(channelLinkDestination(target, target.threadId, kotlin.time.Clock.System.now().toEpochMilliseconds()),
+            origin = origin)
+        dispatch(ActivityEntryIntent.Resolve(request))
+    }
+
+    fun backFromStartup(navigation: NavigationHistory, account: ShareAccount?) {
+        navigation.backFromStartup { origin ->
+            val post = origin.feed.lastOrNull() as? FeedOrigin.Post
+            if (account != null && post != null) dispatch(ActivityEntryIntent.Post(state.value.request, account, post.id))
+        }
+    }
     override fun close() = machine.close()
 
     fun receive(request: LaunchRequest, savedLocation: StartupLocation?, inputs: StartupInputStore?) {
@@ -319,14 +347,13 @@ fun <R : StartupConnection> ActivityEntryStore.bind(
                 dispatch(ActivityEntryIntent.CacheRead(pending, frame))
                 return@rememberScreenStore
             }
-            dispatch(ActivityEntryIntent.Resolve(pending))
-            navigation.thread = target.threadId
-            navigation.navigate(channelLinkDestination(target, target.threadId, kotlin.time.Clock.System.now().toEpochMilliseconds()))
+            openCachedChannel(pending, navigation, snapshot.account, target)
             if (frame != null) onFrame(StartupFrame(snapshot.account, frame.destination.copy(visit = navigation.visitId), frame.screen))
             return@rememberScreenStore
         }
 
         val account = ShareAccount(current.session.config.apiBaseUrl, current.session.config.userId)
+        val origin = request.entry.postOrigin(account, navigation)
         var link = request.entry.contentLink(account) { current.openInBrowser(it) }
         var call = false
         var consumed = true
@@ -352,7 +379,7 @@ fun <R : StartupConnection> ActivityEntryStore.bind(
                     !current.ended.isCompleted && window.state.value.running === current &&
                     window.state.value.visible && navigation.visible && navigation.visitId == visit) {
                     link = null
-                    navigation.openNotification(path)
+                    navigation.openNotification(path, origin)
                     request.entry.preview?.takeIf { it.account == account && path == intent.getStringExtra("path") }?.let {
                         onFrame(StartupFrame(account, it.destination.copy(visit = navigation.visitId), it.screen))
                     }
@@ -361,7 +388,7 @@ fun <R : StartupConnection> ActivityEntryStore.bind(
             current.openSystemIntent(intent, navigate) { call = true; link = null }
         }
         if (currentWindow()) {
-            dispatch(ActivityEntryIntent.Resolve(pending, link?.let { DeliveredContent(current, it) }, call, consumed))
+            dispatch(ActivityEntryIntent.Resolve(pending, link?.let { DeliveredContent(current, it, origin) }, call, consumed))
         }
     }) { _, _ -> }
     return entry

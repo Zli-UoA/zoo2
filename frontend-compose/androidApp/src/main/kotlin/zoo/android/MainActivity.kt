@@ -303,7 +303,7 @@ class MainActivity : ConversationHostActivity() {
         val savedHomeDisplay = sessionState.cache?.home
         val loginGeneration = sessions.generation
         BackHandler(current == null && (navigation.canGoBack || navigation.thread != null)) {
-            navigation.backFromStartup()
+            entries.backFromStartup(navigation, startupAccount)
         }
         val zap = remember(current) { ZapPresentation() }
         val startupReader = remember(startupChannels, language) {
