@@ -139,6 +139,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     match &app.mode {
         Mode::Help => draw_help(frame),
         Mode::Inbox { index } => draw_inbox(frame, app, *index),
+        Mode::Keywords => draw_keywords(frame, app),
         Mode::ConfirmDelete { .. } => draw_popup(
             frame,
             "削除の確認",
@@ -2036,6 +2037,76 @@ fn status_notice(app: &App, width: usize, max_rows: usize) -> Option<Vec<Line<'s
     Some(lines)
 }
 
+fn draw_keywords(frame: &mut Frame, app: &App) {
+    let editor = &app.keywords;
+    let delivery = |only| {
+        if only {
+            "Zoo 内のみ"
+        } else {
+            "Zoo 内＋端末通知"
+        }
+    };
+    let width = frame.area().width.min(POPUP_WIDTH);
+    let mut lines = Vec::new();
+    if editor.failed {
+        lines.push(Line::from("通信に失敗しました。r: 再読み込み / Esc: 戻る"));
+    } else if editor.busy {
+        lines.push(Line::from("通信中…"));
+    }
+    if let Some(draft) = &editor.draft {
+        lines.push(Line::styled(format!("> {}▏", draft.word), ACCENT));
+        lines.push(Line::from(format!(
+            "通知の届け先  {}",
+            delivery(draft.in_app_only)
+        )));
+        if let Some(issue) = editor.issue() {
+            lines.push(Line::from(issue));
+        }
+        lines.push(Line::styled(
+            "Tab: 届け先を変更 / Enter: 追加 / Esc: 戻る",
+            DIM,
+        ));
+    } else {
+        lines.push(Line::from("参加中のチャンネルの新しい投稿が対象です。"));
+        lines.push(Line::from(
+            "大文字と小文字を区別します。DM・暗号化・ミュートは対象外です。",
+        ));
+        lines.push(Line::styled(
+            "a: 追加 / j k: 選ぶ / Space: 届け先を変更",
+            DIM,
+        ));
+        lines.push(Line::styled("d: 削除 / r: 再読み込み / Esc: 閉じる", DIM));
+        if let Some(entry) = editor.entries.get(editor.index) {
+            // ほかの行は1行ずつ。操作対象の語だけは長くても全文を見せる。
+            lines.push(Line::styled(
+                format!("{}  {}", delivery(entry.in_app_only), entry.word),
+                ACCENT,
+            ));
+        }
+        let room = usize::from(frame.area().height).saturating_sub(popup_rows(&lines, width) + 2);
+        let first = (editor.index + 1).saturating_sub(room);
+        for (i, entry) in editor.entries.iter().enumerate().skip(first).take(room) {
+            let (marker, style) = if i == editor.index {
+                ("▶", ACCENT)
+            } else {
+                (" ", Color::Reset)
+            };
+            let row = Line::styled(
+                format!("{marker} {}  {}", delivery(entry.in_app_only), entry.word),
+                style,
+            );
+            lines.push(
+                timeline::wrap(row, usize::from(width.saturating_sub(2)).max(1)).swap_remove(0),
+            );
+        }
+    }
+    draw_popup(
+        frame,
+        &format!("キーワード通知 ({}/10)", editor.entries.len()),
+        lines,
+    );
+}
+
 fn draw_inbox(frame: &mut Frame, app: &App, index: usize) {
     let room = usize::from(frame.area().height).saturating_sub(4).max(1);
     let width = usize::from(frame.area().width.min(POPUP_WIDTH).saturating_sub(2)).max(1);
@@ -2186,6 +2257,7 @@ const HELP: &[(&str, &str)] = &[
     ("[ / ] / Alt+↑↓", "ピン留めを上 / 下へ (ピン留め選択中)"),
     ("J / L", "チャンネル・スレッドに参加 / 退出"),
     ("n", "未読のメッセージ通知を開く"),
+    ("K", "キーワード通知の追加・届け先の変更・削除"),
     ("N", "通知レベルを変更 (すべて / メンション / ミュート)"),
     ("Y", "カスタム絵文字を同期"),
     ("/", "チャンネル・スレッドを検索"),
@@ -2575,6 +2647,40 @@ mod tests {
             ],
         );
         app
+    }
+
+    #[tokio::test]
+    async fn keyword_dialog_and_inbox_open_the_matching_post_without_showing_the_saved_term() {
+        let mut app = app();
+        press(&mut app, KeyCode::Char('K'));
+        app.on_app_event(AppEvent::KeywordResult(Some(vec![
+            crate::api::NotificationKeyword {
+                word: "内部用語".to_owned(),
+                in_app_only: true,
+            },
+        ])));
+        let screen = render(&mut app);
+        assert!(screen.contains("キーワード通知 (1/10)"), "{screen}");
+        assert!(screen.contains("Zoo 内のみ  内部用語"), "{screen}");
+        press(&mut app, KeyCode::Char('a'));
+        app.on_terminal_event(Event::Paste("勉強会".into()));
+        assert!(render(&mut app).contains("Zoo 内＋端末通知"));
+        press(&mut app, KeyCode::Tab);
+        assert!(render(&mut app).contains("Zoo 内のみ"));
+        press(&mut app, KeyCode::Esc);
+        press(&mut app, KeyCode::Esc);
+        app.on_shape(ShapeEvent::Batch(ShapeId::Notifications, batch(vec![("n1", json!({
+            "id":"1","user_id":"u1","actor_id":"u2","channel_id":"c1","message_id":"m1",
+            "notification_type":"keyword","in_app_only":"t","is_read":"f","created_at":"2026-11-01 03:04:00",
+        }))])));
+        press(&mut app, KeyCode::Char('n'));
+        let screen = render(&mut app);
+        assert!(screen.contains("キーワード（Zoo 内のみ）"), "{screen}");
+        assert!(!screen.contains("内部用語"));
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.mode, Mode::Normal);
+        assert_eq!(app.current.as_deref(), Some("c1"));
+        assert_eq!(app.selected.as_deref(), Some("m1"));
     }
 
     #[tokio::test]
