@@ -9,6 +9,7 @@ import zoo.instanceColorsCacheKey
 import zoo.channelPinCacheKey
 import zoo.ActivityPubDisplay
 import zoo.JoinedThreads
+import zoo.TopicRegistry
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
@@ -55,6 +56,34 @@ class DisplayDatabaseTest {
                 else -> android.database.DatabaseUtils.sqlEscapeString(value.toString())
             }
         }
+    }
+
+    @Test fun projectedSettingRestoresConfirmedEmptyAndCannotReturnAfterRevocation() = runBlocking {
+        val account = user.copy(userId = "settings")
+        val trace = mutableListOf<String>()
+        val db = DisplayDatabase.open(context, account) { sql, args -> trace += traceSql(sql, args) }
+        fun read() = AccountReadStore.Registry().open(context, account).entry(ThemeTopics, Unit)
+        trace += "-- missing"
+        val first = read()
+        assertNull(first.value)
+        val named = TopicRegistry(listOf(zoo.android.ui.ThemeTopic("team", "Team")))
+        trace += "-- save"
+        first.publish(named, reusable = true)
+        trace += "-- read"
+        val restored = read()
+        assertEquals(named, restored.value)
+        trace += "-- empty"
+        restored.publish(TopicRegistry(emptyList()), reusable = true)
+        trace += "-- confirmed"
+        val empty = read()
+        assertEquals(TopicRegistry(emptyList()), empty.value)
+        trace += "-- revoke"
+        empty.invalidate()
+        trace += "-- revoked"
+        assertNull(read().value)
+        trace += "-- end"
+        java.io.File("build/display-settings.sql").writeText(trace.joinToString("\n"))
+        db.close(erase = true)
     }
 
     @Test fun aDeniedTimelineCannotReopenThroughAnOldFileOrAnEarlierWrite() {
