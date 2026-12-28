@@ -21,7 +21,7 @@
   "feature:admin": {"implementation": ["core:device"], "robolectric": true, "captures": true, "test": ["testing:android"]},
   "feature:auth": {"implementation": ["core:device"], "robolectric": true},
   "feature:calls": {"implementation": ["core:device"], "robolectric": true},
-  "feature:channels": {"implementation": ["core:device"], "robolectric": true},
+  "feature:channels": {"implementation": ["core:device"], "robolectric": true, "test": ["testing:android"]},
   "feature:conversation": {"api": ["feature:conversation:state"], "implementation": ["core:device"], "test": ["testing:android"], "robolectric": true},
   "feature:encryption": {"implementation": ["core:device", "core:crypto"], "robolectric": true, "captures": true},
   "feature:home": {"implementation": ["core:device"], "test": ["testing:android", "testing:session"], "robolectric": true},

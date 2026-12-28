@@ -67,7 +67,7 @@ private fun rememberMessageNoticeReads(
     val windowFocused = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
     return if (windowFocused && channelId != null && ready &&
         env.online && env.visible && env.focused && !showFullCall && state.overlay == null &&
-        state.previews.mediaPreview == null && state.forwardingId == null && state.confirmingEncryptDm == null) {
+        state.previews.mediaPreview == null && state.forwardingId == null && state.channelWindow.confirmingEncryptDm == null) {
         val rows = session.repo.notifications.connectionRows.collectChannelState().value ?: return null
         val federated = session.activityPubNotifications.items
         val visit = remember(session, state.navigation.visitId, channelId) { Any() }
@@ -192,12 +192,12 @@ fun ConnectedScreens(
     val listedChannels = remember(directory, deniedChannels) { directory.filterNot { it.text("id") in deniedChannels } }
     val listedMembers by session.repo.members.displayRows.collectChannelState()
     val syncedChannel = channels.find { it.text("id") == channelId }
-    val pendingDm = state.pendingDm(channelId)
+    val pendingDm = state.channelWindow.pendingDm(channelId)
     val channel = if (channelDenied) null else listedChannels.find { it.text("id") == channelId } ?: pendingDm
     val channelMembers = memberships.filter { it.text("channel_id") == channelId }
     val member = channelMembers.any { it.text("user_id") == session.config.userId }
     LaunchedEffect(channels, memberships, pendingDm) {
-        state.clearSyncedDms(channels, memberships)
+        state.channelWindow.clearSyncedDms(channels, memberships)
     }
     val dmSyncPending = pendingDm != null && (syncedChannel == null || !member)
     var dmSyncDelayed by remember(channelId) { mutableStateOf(false) }
@@ -231,7 +231,7 @@ fun ConnectedScreens(
     val memberCount = if (channel != null && (channelMembers.isNotEmpty() || !membershipsLoading && syncedChannel != null)) {
         session.tCount("android.channel.memberCount", channelMembers.size)
     } else null
-    val channelDetails = channel?.let { state.channelHeaderDetails(it, member, encrypted, notificationLevel, memberCount) }
+    val channelDetails = channel?.let { state.channelWindow.channelHeaderDetails(it, member, encrypted, notificationLevel, memberCount) }
     val historyEntry = navigation.current
     var focusFailed by remember(messageTable, historyEntry.id, env.path) { mutableStateOf(false) }
     val unreadVisit = historyEntry.rememberUnreadVisit(messageTable)
@@ -320,7 +320,7 @@ fun ConnectedScreens(
     if (incoming != null) key(incoming, session) {
         IncomingShareRoute(session, state, incoming, env, channels, usersById, memberships,
             channelsLoading || membershipsLoading, cachedShareDestinations, shareList, pendingDestination,
-            consumeDestination, shareReceivedWithoutSession, finishShare, zap, unreadVisit, pins = state.pins)
+            consumeDestination, shareReceivedWithoutSession, finishShare, zap, unreadVisit, pins = state.channelWindow.pins)
     }
 
     fun openUnreadWindow() {
@@ -424,7 +424,7 @@ fun ConnectedScreens(
         ?.let { session.t("messages.typing", "names" to it.joinToString(session.t("messages.typingSeparator"))) }
     var threadLoadFailed by remember(channelId, currentThread) { mutableStateOf(false) }
     var threadRetry by remember(channelId, currentThread) { mutableIntStateOf(0) }
-    val threadDetail = state.threadDetails.takeIf { it.text("id") == currentThread } ?: obj()
+    val threadDetail = state.channelWindow.threadDetails.takeIf { it.text("id") == currentThread } ?: obj()
     val threadArchived = currentThread != null &&
         if (threadDetail.text("id") == currentThread) threadDetail.present("thread_archive_at")
         else rowsById[currentThread]?.present("thread_archive_at") == true
@@ -656,9 +656,9 @@ fun ConnectedScreens(
             state.overlay == "profile" -> state.feed.closeProfile()
             state.overlay == "thread-members" -> state.overlay = "thread-settings"
             state.overlay == "thread-settings" -> state.overlay = null
-            state.overlay == "members" -> state.overlay = state.memberReturnOverlay
+            state.overlay == "members" -> state.overlay = state.channelWindow.memberReturnOverlay
             state.overlay in setOf("archive", "unarchive") -> state.overlay = "channel-settings"
-            state.overlay == "add-member" -> state.overlay = "members".takeIf { state.memberReturnOverlay != null }
+            state.overlay == "add-member" -> state.overlay = "members".takeIf { state.channelWindow.memberReturnOverlay != null }
             state.overlay != null -> state.overlay = settingsParent(state.overlay)
             else -> navigation.backFromContent(focusParent, state.feed::backInHistory, background)
         }
@@ -701,7 +701,7 @@ fun ConnectedScreens(
     val conversationTitle = remember(state, channel, pendingDm, usersById, listedMembers, env.locale) {
         when {
             channel == null -> ""
-            pendingDm != null || channel.isDmChannel() -> state.dmTitle(channel, usersById, listedMembers)
+            pendingDm != null || channel.isDmChannel() -> state.channelWindow.dmTitle(channel, usersById, listedMembers)
             else -> channel.text("channel_name")
         }
     }
@@ -1212,30 +1212,30 @@ fun ConnectedScreens(
                 { state.previews.attachmentAction = null }, state.previews::downloadAttachment)
         }
     }
-    state.memberToRemove?.let { user ->
+    state.channelWindow.memberToRemove?.let { user ->
         ZooDialog(
             AndroidColors(env.dark),
             destructive = true,
-            onDismissRequest = { state.memberToRemove = null },
+            onDismissRequest = { state.channelWindow.memberToRemove = null },
             title = { Text(session.t("android.members.removeTitle")) },
             text = { Text(user.title) },
             confirmButton = { DialogAction(session.t("messages.delete"), UiIcon.Delete) { lists.confirm(ListConfirmation.Remove(user.id)) } },
-            dismissButton = { DialogAction(session.t("common.cancel"), UiIcon.Close) { state.memberToRemove = null } },
+            dismissButton = { DialogAction(session.t("common.cancel"), UiIcon.Close) { state.channelWindow.memberToRemove = null } },
         )
     }
-    state.leaveTarget?.let { target ->
+    state.channelWindow.leaveTarget?.let { target ->
         ZooDialog(
             AndroidColors(env.dark),
             destructive = true,
-            onDismissRequest = { state.leaveTarget = null },
+            onDismissRequest = { state.channelWindow.leaveTarget = null },
             title = { Text(if (target.second == null) session.t("android.leave.channelTitle") else session.t("android.leave.threadTitle")) },
             text = { Text(if (target.second == null) session.t("android.leave.channelDescription", "name" to conversationTitle)
                 else session.t("android.leave.threadDescription")) },
             confirmButton = { DialogAction(session.t("android.leave.confirm"), UiIcon.Back) { lists.confirm(ListConfirmation.Leave(target)) } },
-            dismissButton = { DialogAction(session.t("common.cancel"), UiIcon.Close) { state.leaveTarget = null } },
+            dismissButton = { DialogAction(session.t("common.cancel"), UiIcon.Close) { state.channelWindow.leaveTarget = null } },
         )
     }
-    EncryptionConfirmation(session, state, env, channelId, channel, member, channelMembers, usersById) { confirmation ->
+    EncryptionConfirmation(session, state.channelWindow, env, channelId, channel, member, channelMembers, usersById) { confirmation ->
         lists.confirm(ListConfirmation.Encrypt(confirmation))
     }
     val archive = state.overlay?.takeIf { it == "archive" || it == "unarchive" }

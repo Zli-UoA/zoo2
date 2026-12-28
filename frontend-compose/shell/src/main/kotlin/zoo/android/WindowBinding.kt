@@ -17,10 +17,10 @@ import zoo.shell.WindowRead
 private suspend fun readWindow(session: Session, state: ConnectedScreenState, read: WindowRead) {
     try {
         when (read) {
-            WindowRead.SavedPins -> state.loadCachedPins()
+            WindowRead.SavedPins -> state.channelWindow.loadCachedPins()
             WindowRead.PostSettings -> state.composer.restorePostSettings()
-            is WindowRead.Pins -> state.refreshPins()
-            is WindowRead.Thread -> state.loadThread(read.thread)
+            is WindowRead.Pins -> state.channelWindow.refreshPins()
+            is WindowRead.Thread -> state.channelWindow.loadThread(read.thread)
             is WindowRead.People -> {
                 delay(300)
                 state.feed.searchPeople(read.term)

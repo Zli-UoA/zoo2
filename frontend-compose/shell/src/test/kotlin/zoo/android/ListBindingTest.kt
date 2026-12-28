@@ -90,7 +90,7 @@ class ListBindingTest {
         fun openThread() = ui.runOnIdle {
             navigation.openChannelThread("c", "root")
             state.overlay = "thread-members"
-            scope.launch { state.loadThread("root") }
+            scope.launch { state.channelWindow.loadThread("root") }
         }
 
         fun awaitDirectory(predicate: (AndroidScreen.Directory) -> Boolean) {
@@ -195,7 +195,7 @@ class ListBindingTest {
             window.reply.complete(Unit)
             ui.waitUntil(5_000) { ui.waitForIdle(); old.isCompleted }
             ui.runOnIdle {
-                assertEquals("current", window.state.threadDetails.array("participants").rows().single().text("id"))
+                assertEquals("current", window.state.channelWindow.threadDetails.array("participants").rows().single().text("id"))
                 assertEquals("current", (window.binding.overlay as AndroidScreen.Directory).results.single().id)
             }
         }
@@ -208,13 +208,13 @@ class ListBindingTest {
             window.act(AndroidUiAction.Search("@alice"))
             window.awaitDirectory { it.results.singleOrNull()?.id == "peer" }
             window.act(AndroidUiAction.SelectResult("bot"))
-            ui.runOnIdle { assertTrue(window.state.dmTargets.isEmpty()) }
+            ui.runOnIdle { assertTrue(window.state.channelWindow.dmTargets.isEmpty()) }
             window.act(AndroidUiAction.SelectResult("peer"))
             window.awaitDirectory { it.canSubmit }
             window.act(AndroidUiAction.OpenSetting("encrypted-dm"))
             window.act(AndroidUiAction.Search(""))
             window.awaitDirectory { it.encryption == true && it.results.singleOrNull()?.selected == true }
-            ui.runOnIdle { assertEquals(setOf("peer"), window.state.dmTargets) }
+            ui.runOnIdle { assertEquals(setOf("peer"), window.state.channelWindow.dmTargets) }
         }
     }
 }

@@ -70,17 +70,18 @@ internal fun rememberListBinding(
     backPreviewActive: Boolean = false,
 ): ListBinding {
     val host = ListHost(session, platform, state, data, env, visible)
+    val channelHost = ListHost(session, platform, state.channelWindow, data, env, visible)
     val pane = remember(state) { ChannelListPane() }
     // 復元中に受けた作成・一覧操作は最初のフレームから届く。分割時だけ実測を待つ。
     val listRoot = env.path.substringBefore('?') == "/" && host.visit.overlay == null
     val preview = backPreviewActive && host.previewsList(channel)
-    val channels = rememberChannelList(host, listRoot || pane.visible, themeTopics, filter, startupList, preview)
+    val channels = rememberChannelList(channelHost, listRoot || pane.visible, themeTopics, filter, startupList, preview)
     val search = rememberSearchPage(host, startupSearchInput)
-    val directory = rememberDirectoryPage(host, channel, bubbleParticipants)
+    val directory = rememberDirectoryPage(channelHost, channel, bubbleParticipants)
     val context = ChannelContext(channel, title, channelMembers, users, member, memberCount, encrypted, notificationLevel,
         threadCanReopen)
-    val settings = rememberChannelSettings(host, context)
+    val settings = rememberChannelSettings(channelHost, context)
     return ListBinding(channels.page, search, directory, settings, pane.retain, channels.filter) { row ->
-        context.settings(state, row, notificationsOnly = false)
+        context.settings(state.channelWindow, row, notificationsOnly = false)
     }
 }

@@ -30,14 +30,14 @@ class WindowDraftTest {
             state.dispatch(AndroidUiAction.SelectResult("bob"), conversation, room, emptyList(), null, null) {}
             val dm = obj("id" to "dm", "channel_name" to "dm:bob:me", "is_dm" to true)
             fun offersConversion(users: Map<String, Row>) =
-                state.channelSettings(dm, true, false, null, emptyList(), users)
+                state.channelWindow.channelSettings(dm, true, false, null, emptyList(), users)
                     .flatMap { it.entries }.any { it.id == "encrypt-dm" }
             val bot = mapOf("bob" to obj("is_bot" to true, "bot_dm_enabled" to true))
             val person = mapOf("bob" to obj("is_bot" to false))
-            assertNull(state.dmEncryptionOption(bot))
+            assertNull(state.channelWindow.dmEncryptionOption(bot))
             assertFalse(offersConversion(bot))
             assertFalse(offersConversion(emptyMap()))
-            assertEquals(false, state.dmEncryptionOption(person))
+            assertEquals(false, state.channelWindow.dmEncryptionOption(person))
             assertTrue(offersConversion(person))
         }
     }
@@ -49,11 +49,11 @@ class WindowDraftTest {
             val plain = obj("id" to "dm", "channel_name" to "dm:bob:me", "is_dm" to true)
             val encrypted = obj("id" to "dm", "channel_name" to "edm:bob:me")
             state.outbox.purgeEncryptedDrafts(listOf(encrypted))
-            assertTrue(state.channelSections(listOf(plain), emptyMap(),
+            assertTrue(state.channelWindow.channelSections(listOf(plain), emptyMap(),
                 listOf(obj("channel_id" to "dm", "user_id" to "me"))).flatMap { it.channels }.single().encrypted)
-            assertNull(state.selectedEncryptedDmId(listOf(plain)))
-            assertEquals("dm", state.selectedEncryptedDmId(listOf(encrypted)))
-            assertEquals("dm", state.selectedEncryptedDmId(listOf(obj("id" to "dm", "channel_name" to "dm:bob:me", "encrypted" to true))))
+            assertNull(state.channelWindow.selectedEncryptedDmId(listOf(plain)))
+            assertEquals("dm", state.channelWindow.selectedEncryptedDmId(listOf(encrypted)))
+            assertEquals("dm", state.channelWindow.selectedEncryptedDmId(listOf(obj("id" to "dm", "channel_name" to "dm:bob:me", "encrypted" to true))))
         }
     }
 

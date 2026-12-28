@@ -125,7 +125,7 @@ class ChannelSettingsCaptureTest {
         header().performClick()
         panelAction("メンバー").performClick()
         assertEquals("members", fixture.state.overlay)
-        assertNull(fixture.state.memberReturnOverlay)
+        assertNull(fixture.state.channelWindow.memberReturnOverlay)
     }
 
     @Test fun settingsActionsFollowChannelPermissions() = withChannel { fixture ->
@@ -178,8 +178,8 @@ class ChannelSettingsCaptureTest {
                 if (access != Access.Archived) {
                     checkRow("退出")
                     ui.runOnIdle {
-                        assertEquals(fixture.channel.text("id") to null, fixture.state.leaveTarget)
-                        fixture.state.leaveTarget = null
+                        assertEquals(fixture.channel.text("id") to null, fixture.state.channelWindow.leaveTarget)
+                        fixture.state.channelWindow.leaveTarget = null
                     }
                 }
                 if (access != Access.Member) {
@@ -219,7 +219,7 @@ class ChannelSettingsCaptureTest {
                 capture(fixture.activity, "channel-info-${access.name.lowercase()}-${theme(dark)}")
                 if (access == Access.Manager) {
                     ui.onNodeWithContentDescription("チャンネル名").performTextReplacement("展示室")
-                    assertEquals("展示室", fixture.state.channelName)
+                    assertEquals("展示室", fixture.state.channelWindow.channelName)
                     ui.onNodeWithText("非公開").performClick().assertIsOn()
                 }
                 ui.onNodeWithContentDescription("戻る").performClick()
@@ -227,8 +227,8 @@ class ChannelSettingsCaptureTest {
                 checkRow("メンバー一覧")
                 ui.runOnIdle {
                     assertEquals("members", fixture.state.overlay)
-                    assertEquals("channel-settings", fixture.state.memberReturnOverlay)
-                    fixture.state.overlay = fixture.state.memberReturnOverlay
+                    assertEquals("channel-settings", fixture.state.channelWindow.memberReturnOverlay)
+                    fixture.state.overlay = fixture.state.channelWindow.memberReturnOverlay
                 }
                 ui.onNodeWithContentDescription("戻る").performClick()
                 header().assertIsDisplayed()
@@ -385,13 +385,13 @@ class ChannelSettingsCaptureTest {
         val gesture = BackGesture()
         fun preview() = channelBackPreview(state.overlay, { settings(false) }, ::conversation)
         fun settings(notificationsOnly: Boolean = state.overlay in setOf("channel-notifications", "channel-notification-settings")) = AndroidScreen.ChannelSettings(channel.text("channel_name"),
-            state.channelSettings(channel, member, encrypted, level, emptyList(), emptyMap(), count,
+            state.channelWindow.channelSettings(channel, member, encrypted, level, emptyList(), emptyMap(), count,
                 notificationsOnly = notificationsOnly),
             channel.text("id"), notificationsOnly = notificationsOnly)
         fun conversation() = AndroidScreen.Conversation(channel.text("id"), channel.text("channel_name"), channel.text("description"),
             messages,
             InputState(text = draft), canCall = !channel.present("archive_at"),
-            channelDetails = state.channelHeaderDetails(channel, true, encrypted, level, count))
+            channelDetails = state.channelWindow.channelHeaderDetails(channel, true, encrypted, level, count))
     }
 
     private fun withChannel(fontScale: Float = 1f, reducedMotion: Boolean = false, test: (Fixture) -> Unit) {
@@ -417,7 +417,7 @@ class ChannelSettingsCaptureTest {
                     BackHandler { fixture.parentBacks++ }
                     val screen = when (state.overlay) {
                         "channel-settings", "channel-notifications", "channel-notification-settings", "archive", "unarchive" -> fixture.settings()
-                        "channel-info" -> state.channelInformation(fixture.channel, fixture.channel.text("channel_name"), fixture.encrypted, true)
+                        "channel-info" -> state.channelWindow.channelInformation(fixture.channel, fixture.channel.text("channel_name"), fixture.encrypted, true)
                         "members" -> AndroidScreen.Directory("メンバー", "", emptyList())
                         else -> fixture.conversation()
                     }

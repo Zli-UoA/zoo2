@@ -27,7 +27,6 @@ import zoo.Repository
 import zoo.Session
 import zoo.obj
 import zoo.text
-import zoo.android.phone.AndroidPhoneHost
 import zoo.android.ui.AndroidScreen
 import zoo.android.ui.AndroidUiAction
 import zoo.android.ui.ChannelSectionKind
@@ -40,7 +39,7 @@ class ChannelPinStateTest {
     private val members = listOf("a", "b", "c").map { obj("channel_id" to it, "user_id" to "me") }
 
     private class Harness(
-        val state: ConnectedScreenState,
+        val state: ChannelController,
         val session: Session,
         val platform: AndroidPlatform,
         val requests: MutableList<String>,
@@ -54,7 +53,6 @@ class ChannelPinStateTest {
             dispatcher = StandardTestDispatcher(testScheduler)
             addHandler { request ->
                 val key = "${request.method.value} ${request.url.encodedPath}"
-                // 通話などの部品が起動時に送る要求は、ピンの検証から外す。
                 if (!request.url.encodedPath.startsWith("/api/channel-pins")) return@addHandler respond("", HttpStatusCode.NotFound)
                 requests += key
                 val body = respond(key)
@@ -70,9 +68,24 @@ class ChannelPinStateTest {
             override suspend fun headers() = emptyMap<String, String>()
         }
         val session = Session(Repository(config, transport, http, backgroundScope, synchronize = false), backgroundScope, platform.env)
-        val phone = AndroidPhoneHost(activity, session, http) {}
-        val state = ConnectedScreenState(session, platform, phone.controller)
-        return Harness(state, session, platform, requests) { state.close(); phone.close(); http.close() }
+        val state = ChannelController(session, platform, object : ChannelHost {
+            override val navigation = NavigationHistory()
+            override val feedScreenRevision = 0
+            override var overlay: String? = null
+            override var query = ""
+            override val previewsOpen = false
+            override val workspaceEmojiIndex = emptyMap<String, String>()
+            override var saving = false
+            override fun markPrivate(channelId: String) = error("No direct messages expected")
+            override fun performListAction(action: AndroidUiAction, screen: AndroidScreen, channel: zoo.Row?) =
+                error("Unexpected navigation")
+            override fun request(block: suspend () -> Unit) = error("Pins manage their own requests")
+        })
+        return Harness(state, session, platform, requests) {
+            session.close()
+            platform.close()
+            http.close()
+        }
     }
 
     private fun Harness.pinned(): List<String> =
@@ -80,8 +93,8 @@ class ChannelPinStateTest {
 
     private fun Harness.toggle(id: String, pin: Boolean) = state.dispatch(
         AndroidUiAction.OpenSetting(if (pin) "pin" else "unpin"), AndroidScreen.Settings(emptyList()),
-        channels.first { it.text("id") == id }, emptyList(), null, null,
-    ) {}
+        channels.first { it.text("id") == id },
+    )
 
     /** 控えの保存は IO スレッドで動くので、テストの時計を進めながら条件がそろうまで待つ。 */
     private suspend fun TestScope.settle(condition: suspend () -> Boolean) {
