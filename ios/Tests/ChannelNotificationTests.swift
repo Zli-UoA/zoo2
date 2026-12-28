@@ -34,6 +34,79 @@ struct ChannelNotificationTests {
         #expect(requests.withLock { $0 } == ["GET", "PATCH"])
     }
 
+    @Test("キーワードはログイン中の本人のRPCで追加・変更・削除し、再訪時に他端末の変更を受け取る")
+    func keywordDelivery() async throws {
+        let harness = try ChatHarness()
+        defer { harness.close() }
+        let stage = Mutex(0)
+        let quiet = NotificationKeyword(word: "Zoo", inAppOnly: true)
+        let device = NotificationKeyword(word: "Zoo", inAppOnly: false)
+        harness.stub { request in
+            let step = stage.withLock { value in defer { value += 1 }; return value }
+            let method = [0, 4].contains(step) ? "GetNotificationKeywords" : "UpdateNotificationKeyword"
+            #expect(request.url?.path == "/api/rpc/zoo.keywords.v1.KeywordService/\(method)")
+            #expect(request.httpMethod == "POST")
+            #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer test-access")
+            let headers = ["Content-Type": "application/proto"]
+            // NotificationKeyword { keyword: "Zoo" } と、in_app_only を有効にした同じ語。
+            let word: [UInt8] = [0x0a, 3] + Array("Zoo".utf8)
+            let only = word + [0x10, 1]
+            switch step {
+            case 0: return (200, headers, Data())
+            case 1:
+                #expect(try StubProtocol.body(request) == Data([0x0a, 7] + only))
+                return (200, headers, Data([0x0a, 7] + only))
+            case 2:
+                #expect(try StubProtocol.body(request) == Data([0x1a, 5] + word))
+                return (200, headers, Data([0x0a, 5] + word))
+            case 3:
+                #expect(try StubProtocol.body(request) == Data([0x12, 3] + "Zoo".utf8))
+                return (200, headers, Data())
+            case 4: return (200, headers, Data([0x0a, 7] + only))
+            default: throw URLError(.badServerResponse)
+            }
+        }
+        let store = NotificationKeywords(client: harness.client)
+        await store.refresh()
+        #expect(store.entries == [])
+        await store.save(.add(quiet))
+        #expect(store.entries == [quiet])
+        await store.save(.add(device))
+        #expect(store.entries == [quiet])
+        await store.save(.setDelivery(device))
+        #expect(store.entries == [device])
+        await store.save(.remove("Zoo"))
+        #expect(store.entries == [])
+        await store.refresh()
+        #expect(store.entries == [quiet])
+        #expect(stage.withLock { $0 } == 5)
+        store.shutdown()
+        #expect(store.entries == nil)
+    }
+
+    @Test("キーワード取得中の再表示は集約し、ログアウト前の遅い応答を破棄する")
+    func keywordSessionEnds() async throws {
+        @MainActor final class Delayed: NotificationKeywordClient {
+            var requests = 0
+            var response: CheckedContinuation<[NotificationKeyword], Never>?
+            func notificationKeywords(_ change: NotificationKeywordChange?) async throws -> [NotificationKeyword] {
+                requests += 1
+                return await withCheckedContinuation { response = $0 }
+            }
+        }
+        let api = Delayed()
+        let store = NotificationKeywords(client: api)
+        let read = Task { await store.refresh() }
+        while api.response == nil { try Task.checkCancellation(); await Task.yield() }
+        await store.refresh()
+        #expect(api.requests == 1)
+        store.shutdown()
+        api.response?.resume(returning: [NotificationKeyword(word: "Zoo", inAppOnly: false)])
+        await read.value
+        #expect(store.entries == nil)
+        #expect(!store.enabled)
+    }
+
     @Test("本人の専用Shapeだけを購読し、キャンセルで通信を終える")
     func subscription() async throws {
         let harness = try ChatHarness()
