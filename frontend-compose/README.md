@@ -10,13 +10,19 @@ Android 版はこのディレクトリ（`frontend-compose/`）で開発・検�
 
 | パス | 役割 |
 | --- | --- |
-| `core/ui/` | アプリと撮影テストが共用する Compose の画面・部品・デザイントークン |
-| `androidApp/` | Android アプリ本体（画面 UI・ナビゲーション・Activity・FCM・署名・Gradle 設定） |
-| `src/commonMain/` | プラットフォーム非依存の共有 Kotlin 層（データモデル・リポジトリ・MFM／数式解析・E2EE 制御・状態管理・翻訳資源） |
-| `src/androidMain/` | Android 固有の実装（`AndroidActuals.kt`、`zoo-crypto-ffi` 連携、Android リソース） |
-| `electric4k/` | ElectricSQL クライアント（Electric4k）のソースアーカイブ取得・組み込みモジュール |
-| `ui-preview/` | Robolectric 上で Android Compose 部品の描画確認とキャプチャ検証を行うモジュール |
-| `src/commonTest/`・`src/androidUnitTest/` | 共有 Kotlin 層と Android 固有層の単体テスト |
+| `androidApp/` | Activity、サービス、Receiver、機能とデータの接続、APK の生成と署名 |
+| `shell/`、`shell/state/` | 画面遷移、画面をまたぐ操作、表示中のウィンドウが必要とする購読の判定 |
+| `feature/` | 機能別の画面、Store、状態と操作の接続 |
+| `core/domain/`、`core/mvi/` | Android から独立した業務規則と状態管理 |
+| `core/session/`、`core/crypto/`、`core/device/` | 共有 Kotlin 層、同期・暗号・端末機能の契約と共通モデル |
+| `core/ui/`、`core/content/`、`core/navigation/` | Compose 部品とデザイン、行の表示用変換、履歴と経路 |
+| `data/` | 同期、通信、認証、暗号、端末への保存の実装 |
+| `platform/` | OS 通知、通話と Telecom、アプリ更新 |
+| `electric4k/` | Electric4k のソースアーカイブの取得と組み込み |
+| `testing/`、`ui-preview/` | 複数のテストが使う準備コードと、固定データを使った画面撮影 |
+
+各機能の単体テストはそのモジュールに置きます。複数画面を行き来するテストは `shell`、実際のアプリの入口を使うテストは `androidApp` で実行します。
+[モジュールと検証範囲](../docs/android-modules.md) に各画面の実装とテストの一覧があります。
 
 ## 関連ドキュメント
 

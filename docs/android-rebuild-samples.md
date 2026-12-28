@@ -47,10 +47,10 @@
 | チャンネル情報・閲覧のみ | [ライト](images/android-design/channel-settings/channel-info-member-light.png) | [ダーク](images/android-design/channel-settings/channel-info-member-dark.png) |
 | チャンネル情報・アーカイブ済み | [ライト](images/android-design/channel-settings/channel-info-archived-light.png) | [ダーク](images/android-design/channel-settings/channel-info-archived-dark.png) |
 
-`frontend-compose` で次を実行すると、`androidApp/build/reports/ui/` に上記の PNG と、320dp・文字倍率180%および600dpの確認用 PNG が生成される。
+`frontend-compose` で次を実行すると、`shell/build/reports/ui/` に上記の PNG と、320dp・文字倍率180%および600dpの確認用 PNG が生成される。
 
 ```sh
-./gradlew -Pzoo.android=true :androidApp:testDebugUnitTest --tests '*.ChannelSettingsCaptureTest'
+./gradlew -Pzoo.android=true :shell:testDebugUnitTest --tests '*.ChannelSettingsCaptureTest'
 ```
 
 ## 音声処理の設定と通話中のシート

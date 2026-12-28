@@ -136,8 +136,8 @@ Home の新着への移動で複数ページをつなぐ場合は、同じ取得
 
 ## ローカル SQLite の測定
 
-先に frontend-compose で `./gradlew -Pzoo.android=true :androidApp:testDebugUnitTest --tests "*DisplayDatabaseTest" --rerun` を実行する。
-合成データ専用のテストで、発行した SQL とバインド値を `androidApp/build/display-{1,8}.sql`、`androidApp/build/display-conversation.sql`、`androidApp/build/display-activitypub.sql`、`androidApp/build/display-migration.sql`、`androidApp/build/display-reply-lookup.sql`、`androidApp/build/display-reply-empty.sql`、`androidApp/build/display-reply-resume.sql` に記録する。
+先に frontend-compose で `./gradlew -Pzoo.android=true :data:platform:testDebugUnitTest --tests "*DisplayDatabaseTest" --rerun` を実行する。
+合成データ専用のテストで、発行した SQL とバインド値を `data/platform/build/display-{1,8}.sql`、`data/platform/build/display-conversation.sql`、`data/platform/build/display-activitypub.sql`、`data/platform/build/display-migration.sql`、`data/platform/build/display-reply-lookup.sql`、`data/platform/build/display-reply-empty.sql`、`data/platform/build/display-reply-resume.sql` に記録する。
 次にルートで `python3 frontend-compose/scripts/check_display_store.py` を実行する。
 Python が使用する SQLite は ENABLE_STMT_SCANSTATUS が必要。実装の DDL を読み、
 macOS arm64、SQLite 3.54.0、外部キー有効、ANALYZE 後に測定した。

@@ -3,9 +3,9 @@
 Android 8.0（API 26）以降を対象にした Compose Multiplatform クライアントです。
 このプロジェクトの Compose for Android に廃止予定はなく、開発・検証・配布を継続します。
 実験を終了したのは Compose for Web のみです。`frontend-compose/` 全体や、Android が利用する共有 Kotlin コードは廃止対象ではありません。
-共通 Kotlin の `frontend-compose/src/commonMain` にある `ZooApp`、画面・部品、
-`Session`、`Repository`、REST API、Electric4k の同期処理をそのまま使います。
-Android 用に別のチャット画面や同期クライアントは持ちません。
+`androidApp` が一つのアプリとして各機能と端末のサービスを組み立てます。
+同じログインの各画面は `Session` と Electric4k の購読を共有します。
+画面、起動経路、テストの置き場所は [Android のモジュールと検証範囲](android-modules.md) にまとめています。
 
 ## ビルド
 
@@ -22,13 +22,12 @@ Linux x86_64 の Android 開発シェルには端末テスト用のエミュレ�
 ```sh
 cd frontend-compose
 ./gradlew -Pzoo.android=true :androidApp:assembleDebug
-./gradlew -Pzoo.android=true -Pzoo.uiPreview=true testDebugUnitTest :core:ui:lintDebug :androidApp:lintDebug
+./gradlew --parallel -Pzoo.android=true -Pzoo.uiPreview=true :androidApp:assembleDebugAndroidTest testDebugUnitTest jvmTest lintDebug
 adb install -r androidApp/build/outputs/apk/debug/androidApp-debug.apk
 ```
 
 Android ターゲットは `zoo.android=true` で明示的に有効にします。
-`:androidApp` と撮影テスト用の `:ui-preview`（`zoo.uiPreview=true` で追加）は、`:core:ui` がコンパイルした Compose の画面と部品を使います。
-`:core:ui` はルートプロジェクト（`:`）の共有 Kotlin 層に依存します。Activity、通知、共有先への送信など、端末との連携は `:androidApp` が担当します。
+撮影テスト用の `:ui-preview` は `zoo.uiPreview=true` で追加します。`testDebugUnitTest` が Android の単体テスト、`jvmTest` が Android に依存しない業務規則と状態管理のテストを実行します。
 JVM の単体テストだけを実行する場合、暗号ライブラリは開発機向けにだけビルドします。
 APK・AAR を作るときは、cargo-ndk と `ANDROID_NDK_HOME` で指定した NDK を使って
 arm64-v8a、armeabi-v7a、x86_64 向けにもビルドします。
@@ -52,6 +51,8 @@ Android だけの文言は `android.*` に置き、7 言語すべてに入れま
 CI Android はビルド・テスト・lint を実行し、debug APK を artifact に保存します。単独ビューア専用ファイルだけの追加・編集ではビルド、APK の組み立て、画面撮影を省きます。
 
 ### Android CI の検証範囲
+
+PR とマージキューで機能ごとの Kotlin コードを追加・編集すると、CI は変更したモジュールと、それを直接または間接的に使うモジュールを検証します。テストだけを変更した場合は、そのモジュールから利用側へは対象を広げません。どちらも起動・認証・通知の確認、撮影と APK の組み立てを行います。共通部品やビルド設定の変更、削除、分類できない変更は全件を検証します。[対象を決める手順](android-modules.md#ci-の対象を決める手順) に、画面をまたぐテストの選び方とローカルでの確認方法があります。
 
 PR・マージキュー・main への push で、差分が次の4ファイルの追加・編集だけなら、単独ビューアのスモークテストを実行します。
 
@@ -143,10 +144,10 @@ Homeのタイムライン選択には横スクロール可能なタブ、更新�
 320dpと600dpのナビゲーション、明暗テーマ、文字倍率180%での日本語入力、タッチ領域と無効状態、
 エラーからの再試行を検査します。キャプチャの保存先はモジュールごとに異なります。
 
-- `:androidApp` は `frontend-compose/androidApp/build/reports/ui/`
+- `:androidApp`、`:shell`、`:feature:admin`、`:feature:encryption`、`:feature:zap` は各モジュールの `build/reports/ui/`
 - `:ui-preview` は `frontend-compose/ui-preview/build/reports/android-ui/`
 
-CI は両方のキャプチャをテストレポートと一緒に `zoo-android-test-reports` artifact に収録します。
+CI は各モジュールの `ui/` の画像を `androidApp/build/reports/ui/` に集め、`ui-preview` の画像とテストレポートも一緒に `zoo-android-test-reports` artifact に収録します。
 main と異なるキャプチャは、PRのコメントに自動で貼ります（[CIの画像をPRに貼る](pr-images.md)）。
 キャプチャは確認用で、自動の画像差分判定や実機のTalkBack検証ではありません。
 
@@ -375,9 +376,11 @@ Android 11（API 30）以降では、個人 DM、グループ DM、一般チャ�
 
 ## Android との接続
 
-- `androidApp` は起動、デバイス認証、ナビゲーション履歴、外部ブラウザー、クリップボード、
-  ファイル選択と署名付き URL へのアップロード、翻訳、アカウント別キャッシュを接続します。
-- `src/androidMain` は文字照合、テキストスタイル、Home の WebSocket の実装です。
+- `androidApp` は Activity、OS の権限、外部ブラウザー、ファイル選択と各サービスの接続を担当します。
+- `shell` が画面遷移と画面間の操作をつなぎ、`core/navigation` が履歴を保持します。
+- `data/auth` が端末認証を担当します。`data/platform` はアカウント別キャッシュ、ファイルの読み書き、クリップボードと翻訳を扱います。
+- `data/sync` が通信、同期、署名付き URL へのアップロードを担当します。
+- `core/session/src/androidMain` に文字照合、テキストスタイル、Home の WebSocket の実装があります。
 - 戻る操作はオーバーレイ、スレッド、画面履歴の順に閉じます。
 - システムバーと IME の領域を避け、テーマと表示状態を共有セッションへ渡します。
 - 公開画像・URL プレビュー・署名付き添付 URL には Zoo の認証ヘッダーを送りません。
