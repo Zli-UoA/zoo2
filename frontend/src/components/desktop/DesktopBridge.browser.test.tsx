@@ -1,16 +1,18 @@
 import { act, render, screen } from "@testing-library/react";
 import { expect, it, vi } from "vite-plus/test";
 
-import type { DesktopOpenTarget } from "../../lib/desktop";
+import {
+  desktopReportNotifications,
+  desktopSetBadge,
+  type DesktopOpenTarget,
+} from "../../lib/desktop";
 import { CallScreenProvider, useCallScreen } from "../call/call-screen-context";
 import { DesktopBridge } from "./DesktopBridge";
 
 const mocks = vi.hoisted(() => ({
   navigate: vi.fn(),
-  badge: vi.fn(),
-  report: vi.fn(),
   notifications: vi.fn(),
-  account: null as string | null,
+  user: null as string | null,
   href: "/channels/ch-0",
   open: null as ((target: DesktopOpenTarget) => void) | null,
 }));
@@ -35,16 +37,16 @@ vi.mock("../../lib/desktop", () => ({
     if (event === "zoo://open") mocks.open = handler as (target: DesktopOpenTarget) => void;
     return () => {};
   },
-  desktopReportNotifications: mocks.report,
-  desktopSetBadge: mocks.badge,
+  desktopReportNotifications: vi.fn(),
+  desktopSetBadge: vi.fn(),
   desktopSetFocus: vi.fn(),
   desktopTakeCallAccept: vi.fn(async () => null),
 }));
 vi.mock("../../hooks/useCurrentUser", () => ({
-  useCurrentUser: () => ({ currentUserId: mocks.account }),
+  useCurrentUser: () => ({ currentUserId: mocks.user }),
 }));
 vi.mock("../../hooks/useUnifiedNotifications", () => ({
-  useUnifiedNotifications: () => ({ unreadCount: mocks.account ? 2 : 0 }),
+  useUnifiedNotifications: () => ({ unreadCount: mocks.user ? 2 : 0 }),
 }));
 vi.mock("../../lib/electric/collections-context", () => ({
   useCollections: () => ({ notifications: mocks.notifications }),
@@ -57,7 +59,7 @@ function hrefOf(to: { params: { channelId: string }; search: { message?: string 
 }
 
 it("Zoo 内だけの未読はバッジに数え、初回同期と更新のどちらでも OS 通知の内容を渡さない", async () => {
-  const quiet = { id: "q", in_app_only: true };
+  const quiet = { id: "q", notification_type: "mention", in_app_only: true };
   const ordinary = { id: "o" }; // 追加列のない旧行
   const subscribeChanges = vi.fn<
     (update: (changes: unknown[]) => void) => { unsubscribe: () => void }
@@ -70,7 +72,7 @@ it("Zoo 内だけの未読はバッジに数え、初回同期と更新のどち
       ]),
     subscribeChanges,
   });
-  mocks.account = "reader";
+  mocks.user = "reader";
   const view = render(
     <CallScreenProvider>
       <DesktopBridge channelId="ch-1" />
@@ -78,19 +80,19 @@ it("Zoo 内だけの未読はバッジに数え、初回同期と更新のどち
   );
   try {
     await vi.waitFor(() =>
-      expect(mocks.report).toHaveBeenCalledWith({
+      expect(desktopReportNotifications).toHaveBeenCalledWith({
         reset: true,
         up_to_date: true,
         changes: [{ op: "upsert", key: "o", row: ordinary }],
       }),
     );
-    expect(mocks.badge).toHaveBeenLastCalledWith(2);
+    expect(desktopSetBadge).toHaveBeenLastCalledWith(2);
     const [update] = subscribeChanges.mock.calls[0]!;
     update([
       { type: "insert", key: "q", value: quiet },
       { type: "insert", key: "o", value: ordinary },
     ]);
-    expect(mocks.report).toHaveBeenLastCalledWith({
+    expect(desktopReportNotifications).toHaveBeenLastCalledWith({
       reset: false,
       up_to_date: true,
       changes: [
@@ -100,7 +102,7 @@ it("Zoo 内だけの未読はバッジに数え、初回同期と更新のどち
     });
   } finally {
     view.unmount();
-    mocks.account = null;
+    mocks.user = null;
   }
 });
 
