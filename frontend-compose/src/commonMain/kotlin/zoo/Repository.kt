@@ -1226,7 +1226,15 @@ class SyncedTable(
                     options = streamOptions.copy(clock = strictlyIncreasing(streamOptions.clock)),
                 )
             stream = source
-            val materialized = Shape(source)
+            val notificationRows = if (name == "notifications") NotificationRows() else null
+            val materialized = if (notificationRows == null) Shape(source) else null
+            fun currentValue() = notificationRows?.currentValue ?: checkNotNull(materialized).currentValue
+            fun isUpToDate() = notificationRows?.isUpToDate ?: checkNotNull(materialized).isUpToDate
+            suspend fun awaitValue(): Map<String, Row> {
+                if (materialized != null) return materialized.awaitValue()
+                source.awaitDelivery()
+                return currentValue()
+            }
             val pendingTxids = mutableSetOf<String>()
             fun acceptTxids() {
                 seenTxids.value = (seenTxids.value.toList() + pendingTxids).takeLast(512).toSet()
@@ -1304,7 +1312,7 @@ class SyncedTable(
                     val deleted = pendingDeletes.value
                     val liveReplies = liveRepliesAfterEmpty.value
                     val byRoot = withContext(Dispatchers.Default) {
-                        materialized.currentRows.asSequence().mapNotNull { row ->
+                        currentValue().values.asSequence().mapNotNull { row ->
                             val root = row.text("parent_id").ifEmpty { row.text("id") }
                             if (root in roots) root to row else null
                         }.groupBy({ it.first }, { it.second })
@@ -1350,13 +1358,13 @@ class SyncedTable(
             // 同じ一括応答の行とページ境界を受理する際に、Main で全行をリストに戻さない。
             var preparedRows: Pair<Map<String, Row>, List<Row>>? = null
             fun receivedRows(): List<Row> {
-                val current = materialized.currentValue
+                val current = currentValue()
                 return preparedRows?.takeIf { it.first === current }?.second ?: current.values.toList()
             }
             acceptNow = { acceptSnapshot(receivedRows()) }
             fun control(message: JsonElement): String? =
                 message.jsonObject["headers"]?.jsonObject?.get("control")?.jsonPrimitive?.content
-            // Shape is subscribed first, so this observes its consistent materialized snapshot.
+            // 通知は行と閲覧条件を同じ購読先で処理し、どの経路でも閲覧できる行だけを受理する。
             val unsubscribeTx =
                 source.subscribe(
                     { batch ->
@@ -1369,9 +1377,10 @@ class SyncedTable(
                                 ?.map { it.jsonPrimitive.content }.orEmpty()
                         }
                         // 通常の Shape はここで不変の一覧を用意し、受理と保存の両方へ同じ参照を渡す。
-                        val fullRows = if (!onDemand && materialized.isUpToDate) materialized.currentRows else null
+                        notificationRows?.apply(batch)
+                        val fullRows = if (!onDemand && isUpToDate()) currentValue().values.toList() else null
                         val changes = if (onDemand && changed) {
-                            MessageChanges(materialized.currentValue, serverRows.value, batch, persist, subset)
+                            MessageChanges(currentValue(), serverRows.value, batch, persist, subset)
                         } else null
                         val histories = if (changes == null) emptyMap() else readers.value.associateWith { reader ->
                             val before = reader.history.value
@@ -1462,7 +1471,7 @@ class SyncedTable(
                         connectionSnapshot.value = null
                     },
                 )
-            materialized.subscribe {
+            materialized?.subscribe {
                 val failure = materialized.error
                 if (failure != null) {
                     reportShapeError(failure)
@@ -1487,7 +1496,7 @@ class SyncedTable(
                     if (!onDemand) {
                         val epoch = refetchEpoch
                         val rows = try {
-                            withContext(messageContext) { materialized.awaitRows() }
+                            withContext(messageContext) { awaitValue().values.toList() }
                         } catch (cancelled: CancellationException) {
                             throw cancelled
                         } catch (_: Exception) {
@@ -1495,7 +1504,7 @@ class SyncedTable(
                         }
                         if (epoch == refetchEpoch) {
                             refetchPending = false
-                            if (!materialized.isUpToDate) {
+                            if (!isUpToDate()) {
                                 acceptSnapshot(rows)
                                 acceptTxids()
                             }
@@ -1555,12 +1564,12 @@ class SyncedTable(
             } else null
             try {
                 val initial = withContext(messageContext) {
-                    val value = materialized.awaitValue()
+                    val value = awaitValue()
                     if (onDemand) null else value to value.values.toList()
                 }
                 initialSyncCompleted.value = true
                 if (initial != null) {
-                    if (materialized.currentValue === initial.first) acceptSnapshot(initial.second)
+                    if (currentValue() === initial.first) acceptSnapshot(initial.second)
                     markConnectionSynced()
                 }
                 awaitCancellation()
@@ -1577,7 +1586,7 @@ class SyncedTable(
                 cacheWriter.cancel()
                 refetchWatcher.cancel()
                 unsubscribeTx()
-                materialized.close()
+                materialized?.close()
                 source.close()
                 shapeClient.close()
             }
