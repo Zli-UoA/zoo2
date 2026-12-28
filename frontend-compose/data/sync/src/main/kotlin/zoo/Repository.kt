@@ -1494,6 +1494,7 @@ class Repository(
     override val members = ElectricTable("channel_users", config, platform, http, scope, synchronize = synchronize, initialRows = initialMembers)
     private val directories = WorkspaceDirectories(channels, members, users, platform, scope)
     override val directory get() = directories.catalog
+    override val directorySources get() = directories.sources
     override val conversationDirectory get() = directories.conversations
     override val notificationSettings = ElectricTable("channel_notification_settings", config, platform, http, scope, synchronize = synchronize)
     override val notifications = ElectricTable("notifications", config, platform, http, scope, synchronize = synchronize)

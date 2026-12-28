@@ -517,6 +517,8 @@ class Session(
             if (ids.isNotEmpty()) joinedThreads.removeChannels(ids)
         }
     }
+    private val sidebarDisplay = lazy { SidebarDisplay(scope, repo.directorySources, channelPins, positions, joinedThreads) }
+    val sidebar get() = sidebarDisplay.value.state
     private var joinedThreadReaders by mutableIntStateOf(0)
     private val joinedThreadChanges = MutableStateFlow(0L)
 
@@ -1257,6 +1259,7 @@ class Session(
 
     fun close() {
         displayReads.close()
+        if (sidebarDisplay.isInitialized()) sidebarDisplay.value.close()
         if (translationClient.isInitialized()) translations.close()
         if (homeLiveState.isInitialized()) homeLiveState.value.close()
         notificationReads.close()

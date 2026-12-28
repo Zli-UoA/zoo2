@@ -51,7 +51,8 @@ internal class ChannelListInput(
 }
 
 @Composable
-private fun channelListInput(host: ChannelListHost, directory: WorkspaceDirectory): ChannelListInput {
+private fun channelListInput(host: ChannelListHost, rows: SidebarRows): ChannelListInput {
+    val directory = rows.directory
     val session = host.session
     val repo = host.repo
     val channels = directory.channels
@@ -59,9 +60,9 @@ private fun channelListInput(host: ChannelListHost, directory: WorkspaceDirector
     val users = directory.users
     val notices by repo.notifications.displayRows.collectChannelState()
     val denied by repo.channelsWithoutAccess.collectChannelState()
-    val positions = session.channelReadPositions
-    val threads = session.joinedThreads.threads
-    val pins = host.data.pins()
+    val positions = rows.unread ?: session.channelReadPositions
+    val threads = rows.joined ?: session.joinedThreads.threads
+    val pins = rows.pins to session.channelPins.changes
     val encrypted = rememberEncryptedIds(session, channels)
     val locale = host.env.locale
     return remember(session, locale, ListRef(channels), ListRef(users), ListRef(members), ListRef(notices),
@@ -125,7 +126,13 @@ fun rememberChannelList(
     // 戻るジェスチャーの間は既存の行だけを更新し、スレッドの取得と操作は確定後に開始する。
     val projecting = visible || host.visible && preview
     val directory by host.repo.directory.collectChannelState()
-    val input = if (projecting && directory.ready) channelListInput(host, directory) else null
+    val pagesToShow by session.sidebar.collectChannelState()
+    val rows = when (tabState.selected) {
+        ChannelListFilter.All -> pagesToShow.all
+        ChannelListFilter.Unread -> pagesToShow.unread
+        ChannelListFilter.JoinedThreads -> pagesToShow.joined
+    }
+    val input = if (projecting && rows != null) channelListInput(host, rows) else null
     val (prepared, dispatch) = rememberListRows(host, projecting, input, initial = startupList?.initial(host.env.locale, host.platform.folders.account)) { current, intent ->
         if (!visible) return@rememberListRows
         val action = (intent as? ListIntent.Action)?.value ?: return@rememberListRows
@@ -156,10 +163,14 @@ fun rememberChannelList(
     }
     val sections = when {
         prepared == null || directory.denied -> emptyList()
+        tabState.selected == ChannelListFilter.Unread && !session.channelReadPositionsAvailable -> emptyList()
+        tabState.selected == ChannelListFilter.JoinedThreads && !threads.loaded -> emptyList()
         (prepared.input as ChannelRows).matchesDirectory(host.repo) -> prepared.rows
         else -> {
-            val available = input?.let {
-                remember(session, ListRef(it.channels), ListRef(it.members)) { host.openableIds(it.channels, it.members) }
+            val available = directory.takeIf { it.ready }?.let {
+                remember(session, ListRef(directory.channels), ListRef(directory.members)) {
+                    host.openableIds(directory.channels, directory.members)
+                }
             }
             prepared.rows.map { section ->
                 section.copy(channels = section.channels.filter { host.canOpen(it.id, available) })

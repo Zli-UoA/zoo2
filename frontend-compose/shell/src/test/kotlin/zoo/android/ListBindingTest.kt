@@ -27,12 +27,35 @@ import zoo.android.ui.*
 class ListBindingTest {
     @get:Rule val ui = createEmptyComposeRule()
 
-    private inner class Window(private val onDisplay: Window.(AndroidScreen.Channels) -> Unit = {}) : AutoCloseable {
+    private inner class Window(private val synchronize: Boolean = false, private val onDisplay: Window.(AndroidScreen.Channels) -> Unit = {}) : AutoCloseable {
         private val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup()
         private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         val sent = CompletableDeferred<Unit>()
         val reply = CompletableDeferred<Unit>()
+        val directory = CompletableDeferred<Unit>()
+        val order = CompletableDeferred<Unit>()
         private val http = HttpClient(MockEngine { request ->
+            val path = request.url.encodedPath
+            if (synchronize && path == "/api/channel-pins") {
+                order.await()
+                return@MockEngine respond("""{"version":2,"pins":[]}""")
+            }
+            if (synchronize && path.startsWith("/api/shapes/")) {
+                if (request.url.parameters["live"] == "true" || request.url.parameters["live_sse"] == "true") awaitCancellation()
+                directory.await()
+                val rows = when (path.substringAfterLast('/')) {
+                    "channels" -> listOf(obj("id" to "c", "channel_name" to "開発部"), channels.last())
+                    "channel_users" -> members
+                    "users" -> users
+                    else -> awaitCancellation()
+                }
+                val updates = rows.joinToString(",") { """{"key":"${it.text("id")}","value":$it,"headers":{"operation":"insert"}}""" }
+                return@MockEngine respond("""[$updates,{"headers":{"control":"up-to-date"}}]""", headers = headersOf(
+                    "electric-handle" to listOf("first"), "electric-offset" to listOf("1_0"),
+                    "electric-cursor" to listOf("1"), "electric-schema" to listOf("{}"),
+                    "content-type" to listOf("application/json"),
+                ))
+            }
             if (request.url.encodedPath == "/api/threads/root") {
                 val old = sent.complete(Unit)
                 if (old) reply.await()
@@ -50,6 +73,7 @@ class ListBindingTest {
         private val platform = testAndroidPlatform(activity.get(), http, config).apply { online(true) }
         private val transport = object : Platform by platform {
             override suspend fun headers() = emptyMap<String, String>()
+            override val startupPins = ChannelPinState(listOf("c"), 1).takeIf { synchronize }
         }
         private val channels = listOf(obj("id" to "c", "channel_name" to "開発"),
             obj("id" to "other", "channel_name" to "広報"))
@@ -58,7 +82,7 @@ class ListBindingTest {
                 "is_bot" to true, "bot_dm_enabled" to true))
         private val members = listOf(obj("id" to "m", "channel_id" to "c", "user_id" to "me"),
             obj("id" to "m2", "channel_id" to "other", "user_id" to "me"))
-        val repo = Repository(config, transport, http, scope, synchronize = false, initialChannels = channels,
+        val repo = Repository(config, transport, http, scope, synchronize = synchronize, initialChannels = channels,
             initialUsers = users, initialMembers = members)
         private val session = Session(repo, scope, platform.env,
             initialReadPositions = mapOf("c" to ChannelReadPosition(1L, true)),
@@ -68,10 +92,11 @@ class ListBindingTest {
         val state = ConnectedScreenState(session, platform, phone.controller, navigation = navigation)
         val filter = mutableStateOf(ChannelListFilter.All)
         private val data = ListData(SearchControls(state.search.results), SearchPreviewLinks(),
-            { emptyList<String>() to emptyList() }, { emptyList() }, { emptyMap() }, { emptyList() })
+            { emptyList() }, { emptyMap() }, { emptyList() })
         lateinit var binding: ListBinding
 
         init {
+            if (synchronize) scope.launch { state.channelWindow.refreshPins() }
             activity.get().setContent {
                 val env = navigation.environment(platform.env)
                 val lists = rememberListBinding(session, platform, state, data, env, env.visible, null,
@@ -125,6 +150,33 @@ class ListBindingTest {
             phone.close()
             scope.cancel()
             http.close()
+        }
+    }
+
+    @Test fun sidebarChangesTheRoomAndTheConfirmedEmptyPinOrderTogether() {
+        for (orderFirst in listOf(true, false)) {
+            val frames = mutableListOf<Pair<String?, Boolean>>()
+            Window(synchronize = true) { screen ->
+                val title = screen.sections.firstNotNullOfOrNull { group -> group.channels.find { it.id == "c" }?.title }
+                val pinned = screen.sections.any { it.kind == ChannelSectionKind.Pinned && it.channels.any { row -> row.id == "c" } }
+                frames += title to pinned
+            }.use { window ->
+                val old = "開発" to true
+                val fresh = "開発部" to false
+                ui.waitUntil(5_000) { ui.waitForIdle(); frames.lastOrNull() == old }
+                if (orderFirst) {
+                    window.order.complete(Unit)
+                    ui.waitUntil(5_000) { ui.waitForIdle(); window.state.channelWindow.pins.isEmpty() }
+                } else {
+                    window.directory.complete(Unit)
+                    ui.waitUntil(5_000) { ui.waitForIdle(); window.repo.directory.value.byId["c"]?.text("channel_name") == "開発部" }
+                }
+                ui.waitForIdle()
+                window.directory.complete(Unit)
+                window.order.complete(Unit)
+                ui.waitUntil(5_000) { ui.waitForIdle(); frames.lastOrNull() == fresh }
+                assertEquals(listOf(old, fresh), frames.dropWhile { it.first == null }.distinct())
+            }
         }
     }
 

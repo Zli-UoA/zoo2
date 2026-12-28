@@ -52,10 +52,10 @@ internal class ChannelReadPositions(
 
     var checked by mutableStateOf(false)
         private set
-    var available by mutableStateOf(initial != null)
-        private set
-    var rows by mutableStateOf(initial.orEmpty(), referentialEqualityPolicy())
-        private set
+    private val history = DisplayHistory(initial)
+    fun sources() = history.sources(session.networkRevision)
+    val available get() = history.value != null
+    val rows get() = history.value.orEmpty()
     var updates by mutableIntStateOf(0)
         private set
     var verified by mutableStateOf(false)
@@ -72,7 +72,7 @@ internal class ChannelReadPositions(
 
     fun remove(ids: Set<String>) {
         revision.value++
-        rows = rows - ids
+        history.remove { it - ids }
     }
 
     /** 通信や既読の書き込みを待たせない。遅れて届いた控えを再採用しない。 */
@@ -85,8 +85,7 @@ internal class ChannelReadPositions(
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (_: Exception) { return }
         if (started == revision.value && !available) {
-            rows = saved
-            available = true
+            history.restore(saved)
         }
     }
 
@@ -106,15 +105,13 @@ internal class ChannelReadPositions(
             }
         }.collect(::current, onDenied = {
             revision.value++
-            rows = emptyMap()
+            history.clear()
             verified = false
-            available = false
             checked = true
             withContext(NonCancellable) { session.platform.removeCache(key) }
         }) { accepted, _ ->
             val changed = !available || accepted !== rows
-            rows = accepted
-            available = true
+            history.confirm(accepted, connection)
             verified = true
             updates++
             // 保存中も先読みや会話の表示を開始できる。
@@ -139,7 +136,7 @@ internal class ChannelReadPositions(
             obj("message_id" to messageId),
         ).jsonObject.getValue("data").jsonObject.channelReadPosition()
         if (started != revision.value || connection != session.networkRevision || channelId !in rows) return@withLock
-        rows = rows + (channelId to result)
+        history.confirm(rows + (channelId to result), connection)
         persist()
     }
 

@@ -208,8 +208,7 @@ private fun ChannelListHost.settingAction(intent: ListIntent.Action, context: Ch
                     if (key == "encrypt-dm" && !canEncrypt(latest)) return
                     if (key == "channel-private" && (latest.indicatesEncryption() || session.isEncryptedChannel(latest.text("id")))) return
                     if (key == "pin" || key == "unpin") {
-                        val (confirmed, pending) = data.pins()
-                        if ((id in pinsWithPending(confirmed, pending)) != (key == "unpin")) return
+                        if ((id in session.channelPins.ids) != (key == "unpin")) return
                     }
                     perform(action, source, latest)
                 }

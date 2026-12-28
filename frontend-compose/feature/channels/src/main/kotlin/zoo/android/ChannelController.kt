@@ -37,7 +37,6 @@ class ChannelController(
 
     val pendingDmRows get() = pendingDms.values
     fun pendingMembers() = pendingDms.entries.associate { it.value.text("id") to it.key.members }
-    fun pinSnapshot() = channelPins.snapshot()
 
     var memberReturnOverlay: String? = "channel-settings"
         private set

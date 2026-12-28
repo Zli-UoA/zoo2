@@ -2,7 +2,6 @@ package zoo
 
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.referentialEqualityPolicy
 import androidx.compose.runtime.setValue
 import io.ktor.http.encodeURLParameter
 import kotlin.coroutines.EmptyCoroutineContext
@@ -61,12 +60,12 @@ class JoinedThreads(
     private val dispatcher: CoroutineDispatcher? = null,
     private val request: suspend (String) -> JsonElement,
 ) {
-    var threads by mutableStateOf(initial.orEmpty(), referentialEqualityPolicy())
-        private set
+    private val history = DisplayHistory(initial)
+    internal fun sources() = history.sources(connection())
+    val threads get() = history.value.orEmpty()
     var hasMore by mutableStateOf(false)
         private set
-    var loaded by mutableStateOf(initial != null)
-        private set
+    val loaded get() = history.value != null
     var loading by mutableStateOf(false)
         private set
     var error by mutableStateOf(false)
@@ -75,8 +74,6 @@ class JoinedThreads(
     private val lock = Mutex()
     private val revision = MutableStateFlow(0L)
     private var cursor: String? = null
-    internal var confirmedConnection by mutableStateOf<Int?>(null)
-        private set
     private var expanded = false
     /** 失敗した取得（追加ページなら true）。[retry] で同じ取得をやり直す。 */
     private var failedAppend: Boolean? = null
@@ -93,8 +90,7 @@ class JoinedThreads(
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (_: Exception) { return }
         if (!loaded && current == revision.value) {
-            threads = saved
-            loaded = true
+            history.restore(saved)
         }
     }
 
@@ -117,12 +113,12 @@ class JoinedThreads(
 
     fun removeChannels(ids: Set<String>) {
         revision.value++
-        threads = threads.filterNot { it.channelId in ids }
+        history.remove { values -> values.filterNot { it.channelId in ids } }
     }
 
     suspend fun removeThread(id: String) {
         revision.value++
-        threads = threads.filterNot { it.id == id }
+        history.remove { values -> values.filterNot { it.id == id } }
         withContext(NonCancellable) { delete(id) }
     }
 
@@ -139,9 +135,7 @@ class JoinedThreads(
 
     fun clear() {
         revision.value++
-        threads = emptyList()
-        loaded = false
-        confirmedConnection = null
+        history.clear()
         cursor = null
         expanded = false
         hasMore = false
@@ -202,12 +196,10 @@ class JoinedThreads(
                 withContext(NonCancellable) { revoke() }
             }) { page, _ ->
                 revision.value++
-                threads = page.threads
+                history.confirm(page.threads, network)
                 cursor = page.cursor
                 expanded = append || rebuild
                 hasMore = cursor != null
-                loaded = true
-                confirmedConnection = network
                 error = false
                 failedAppend = null
                 persist()

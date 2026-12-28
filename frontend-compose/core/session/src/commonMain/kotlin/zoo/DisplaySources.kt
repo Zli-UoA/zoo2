@@ -1,5 +1,9 @@
 package zoo
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+
 /**
  * 継続して更新される読み取りの一時点。未着は null、確認済みの空は値として扱う。
  * 所有者は同じアカウントと宛先でだけインスタンスを共有し、接続を替えた時点で current を外す。
@@ -18,6 +22,9 @@ class DisplaySources<T : Any>(
             { valid() && other.valid() },
         )
 
+    fun <U : Any> map(project: (T) -> U): DisplaySources<U> =
+        DisplaySources(saved?.let(project), current?.let(project), denied, valid)
+
     /** 取得済みの画面を一部だけ差し替えない。取り直しや一時障害でも前の確定結果を保つ。 */
     fun select(previous: DisplayFrame<T>?): DisplayFrame<T>? = when {
         denied -> null
@@ -29,3 +36,35 @@ class DisplaySources<T : Any>(
 }
 
 class DisplayFrame<T : Any>(val value: T, val origin: DisplayOrigin)
+
+/**
+ * 先に更新が終わった読み取りでも、同じ画面のほかの必須項目が揃うまで前回値を渡せるようにする。
+ * 一つ前の接続の確定値を次の接続では控えとして扱う。削除は両方に反映する。
+ */
+internal class DisplayHistory<T : Any>(initial: T?) {
+    private var state by mutableStateOf(DisplaySources(initial))
+    private var confirmedAt by mutableStateOf<Int?>(null)
+    val value get() = state.current ?: state.saved
+
+    fun sources(connection: Int) =
+        if (confirmedAt == null || confirmedAt == connection) state else DisplaySources(saved = value)
+
+    fun restore(saved: T) {
+        if (value == null && !state.denied) state = DisplaySources(saved)
+    }
+
+    fun confirm(display: T, connection: Int) {
+        val previous = if (connection == confirmedAt) state.saved else value
+        state = DisplaySources(previous, display)
+        confirmedAt = connection
+    }
+
+    fun remove(filter: (T) -> T) {
+        state = state.map(filter)
+    }
+
+    fun clear() {
+        state = DisplaySources(denied = true)
+        confirmedAt = null
+    }
+}

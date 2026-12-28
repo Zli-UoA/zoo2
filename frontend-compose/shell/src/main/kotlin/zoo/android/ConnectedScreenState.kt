@@ -307,7 +307,6 @@ class ConnectedScreenState(
     override fun forgetSearchPreviews(rows: List<Row>) = search.forgetSearchPreviews(rows)
 
     val listData = ListData(search.controls, search.links,
-        pins = channelWindow::pinSnapshot,
         people = feed::peopleForQuery,
         pendingDms = channelWindow::pendingMembers,
         pendingRows = { pendingDmRows.toList() })

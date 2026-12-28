@@ -6,7 +6,6 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import zoo.Environment
-import zoo.PendingPin
 import zoo.Row
 import zoo.Session
 import zoo.android.ui.*
@@ -23,7 +22,6 @@ fun WindowNavigation.listVisit() =
 class ListData<out Search>(
     val search: Search,
     val links: SearchPreviewLinks,
-    val pins: () -> Pair<List<String>, List<PendingPin>>,
     val people: () -> List<Row>,
     val pendingDms: () -> Map<String, Set<String>>,
     val pendingRows: () -> List<Row>,

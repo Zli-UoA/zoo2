@@ -31,10 +31,12 @@ class ChannelPins internal constructor(private val session: Session) {
     private var fromServer = false
     private var sequence = 0L
     private var revision = 0L
-    private var confirmed by mutableStateOf(saved ?: ChannelPinState(emptyList(), 0L))
+    private val history = DisplayHistory(saved)
+    private val confirmed get() = history.value ?: ChannelPinState(emptyList(), 0L)
     private var pending by mutableStateOf<List<PendingPin>>(emptyList())
 
-    fun snapshot() = confirmed.ids to pending
+    internal fun sources() = history.sources(session.networkRevision).map { it.ids }
+    val changes get() = pending
     val ids get() = pinsWithPending(confirmed.ids, pending)
 
     private suspend fun restoreOnce(): ChannelPinState? = reads.withLock {
@@ -63,13 +65,13 @@ class ChannelPins internal constructor(private val session: Session) {
             onDenied = {
                 revision++
                 fromServer = true
-                confirmed = ChannelPinState(emptyList(), 0L)
+                history.clear()
                 pending = emptyList()
                 persist(null)
             },
         ) { state, origin ->
             if (origin == DisplayOrigin.Current) adopt(state)
-            else if (!fromServer) confirmed = state
+            else if (!fromServer) history.restore(state)
         }
     }
 
@@ -77,7 +79,7 @@ class ChannelPins internal constructor(private val session: Session) {
         // 最初のサーバー応答は端末の版より古くても採用する。
         if (fromServer && state.version < confirmed.version) return
         fromServer = true
-        confirmed = state
+        history.confirm(state, session.networkRevision)
         persist(state)
     }
 

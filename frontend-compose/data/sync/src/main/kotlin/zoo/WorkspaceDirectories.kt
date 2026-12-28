@@ -15,6 +15,8 @@ internal class WorkspaceDirectories(
 ) {
     private val complete = MutableStateFlow(WorkspaceDirectory.Empty)
     private val rooms = MutableStateFlow(WorkspaceDirectory.Empty)
+    private val displays = MutableStateFlow(DisplaySources<WorkspaceDirectory>())
+    val sources = displays.asStateFlow()
     val catalog = complete.asStateFlow()
     val conversations = rooms.asStateFlow()
 
@@ -35,25 +37,36 @@ internal class WorkspaceDirectories(
             // 参加資格が未着なら以前の組を保つ。会話では別の利用者の表示名の取得を待たない。
             val nextAliases = people.select(aliases)
             val labels = nextAliases?.value.orEmpty()
-            val (catalog, conversation) = withContext(platform.dataDispatcher ?: EmptyCoroutineContext) {
+            val (catalog, conversation, snapshots) = withContext(platform.dataDispatcher ?: EmptyCoroutineContext) {
                 fun prepare(rows: Rows?, denied: Boolean, previous: WorkspaceDirectory, names: List<Row>? = rows?.users): WorkspaceDirectory {
                     if (denied) return WorkspaceDirectory.Denied
                     if (rows == null || names == null) return WorkspaceDirectory.Empty
                     fun matches(old: WorkspaceDirectory) = old.ready && old.matches(rows.channels, rows.members, names)
                     return complete.value.takeIf(::matches) ?: rooms.value.takeIf(::matches)
+                        ?: displays.value.saved?.takeIf(::matches)
                         ?: WorkspaceDirectory(rows.channels, rows.members, names, previous = previous)
                 }
                 val full = prepare(next?.value, together.denied, complete.value)
                 val open = available?.value
                 val conversation = if (open != null && full.ready && full.matches(open.channels, open.members, labels))
                     full else prepare(open, roster.denied, rooms.value, labels)
-                full to conversation
+                // ピンの並びや未読位置が先着しても、古い名簿に新しい順序を重ねない。
+                // 表示名の控えが欠けても、参加とチャンネルの控えだけで通常の一覧は作れる。
+                val saved = together.saved ?: roster.saved
+                val prior = when {
+                    together.denied || saved == null -> null
+                    full.matches(saved.channels, saved.members, saved.users) && full.ready -> full
+                    else -> prepare(saved, false, displays.value.saved ?: WorkspaceDirectory.Empty)
+                }
+                val now = full.takeIf { together.current != null && it.ready }
+                Triple(full, conversation, DisplaySources(prior, now, together.denied, together.valid))
             }
             if (!together.valid() || listed !== channelInputs.value || joined !== membershipInputs.value ||
                 people !== peopleInputs.value) return@collect
             all = next
             active = available
             aliases = nextAliases
+            displays.value = snapshots
             complete.value = catalog
             rooms.value = conversation
         }
