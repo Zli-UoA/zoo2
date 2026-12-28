@@ -4,6 +4,10 @@ plugins {
     id("com.android.library")
 }
 
+abstract class CryptoBindings : Exec() {
+    @get:OutputDirectory abstract val outputDirectory: DirectoryProperty
+}
+
 val jnaVersion = "5.17.0"
 dependencies {
     implementation("net.java.dev.jna:jna:$jnaVersion@aar")
@@ -92,21 +96,24 @@ run {
             cryptoCrate.resolve("target/debug/${hostLibrary.name}").copyTo(hostLibrary, overwrite = true)
         }
     }
-    val cryptoBindingsDir = layout.buildDirectory.dir("generated/uniffi/kotlin").get().asFile
-    val generateCryptoBindings by tasks.registering(Exec::class) {
-        description = "Generate the Kotlin bindings of zoo-crypto-ffi with uniffi-bindgen."
-        dependsOn(buildCryptoHost)
-        inputs.file(hostLibrary).withPathSensitivity(PathSensitivity.RELATIVE)
-        outputs.dir(cryptoBindingsDir)
-        doFirst { cryptoBindingsDir.deleteRecursively() }
-        cryptoCommand(listOf(
-            "run", "--locked", "--quiet", "--features", "cli", "--bin", "uniffi-bindgen", "--",
-            "generate", hostLibrary.relativeTo(cryptoCrate).path, "--language", "kotlin", "--no-format",
-            "--out-dir", cryptoBindingsDir.relativeTo(cryptoCrate).path,
-        ))
+    // UniFFI の生成先を AGP に登録し、ソースを読むコンパイルと Lint の両方に生成タスクを伝える。
+    androidComponents.onVariants { variant ->
+        val bindings = tasks.register<CryptoBindings>("generate" + variant.name.replaceFirstChar(Char::uppercase) + "CryptoBindings") {
+            description = "Generate the Kotlin bindings of zoo-crypto-ffi with uniffi-bindgen."
+            dependsOn(buildCryptoHost)
+            inputs.file(hostLibrary).withPathSensitivity(PathSensitivity.RELATIVE)
+            cryptoCommand(listOf(
+                "run", "--locked", "--quiet", "--features", "cli", "--bin", "uniffi-bindgen", "--",
+                "generate", hostLibrary.relativeTo(cryptoCrate).path, "--language", "kotlin", "--no-format",
+            ))
+            doFirst {
+                val target = outputDirectory.get().asFile
+                target.deleteRecursively()
+                args("--out-dir", target.relativeTo(cryptoCrate).path)
+            }
+        }
+        variant.sources.java?.addGeneratedSourceDirectory(bindings, CryptoBindings::outputDirectory)
     }
-    android.sourceSets.named("main") { java.srcDir(cryptoBindingsDir) }
-    tasks.named("preBuild") { dependsOn(generateCryptoBindings) }
 
     // docs/e2ee.md の「共有の暗号コア」の【決定】と同じ ABI。flake.nix の androidRustTargets と合わせる。
     val cryptoAbis = mapOf(
