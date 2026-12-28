@@ -79,18 +79,22 @@ function DesktopBridgeInner({ channelId }: { channelId: string | null }) {
           row: row as unknown as Record<string, unknown>,
         }));
       desktopReportNotifications({ reset: true, changes: initial, up_to_date: true });
-      const subscription = collection.subscribeChanges((changes) => {
-        const batch: DesktopChange[] = changes.map((change) =>
-          change.type === "delete" || change.value.in_app_only
-            ? { op: "delete", key: String(change.key) }
-            : {
-                op: "upsert",
-                key: String(change.key),
-                row: change.value as unknown as Record<string, unknown>,
-              },
-        );
-        desktopReportNotifications({ reset: false, changes: batch, up_to_date: true });
-      });
+      // 初期行は上で送信済み。false を明示しないと、TanStack DB はその行の削除を購読者に渡さない。
+      const subscription = collection.subscribeChanges(
+        (changes) => {
+          const batch: DesktopChange[] = changes.map((change) =>
+            change.type === "delete" || change.value.in_app_only
+              ? { op: "delete", key: String(change.key) }
+              : {
+                  op: "upsert",
+                  key: String(change.key),
+                  row: change.value as unknown as Record<string, unknown>,
+                },
+          );
+          desktopReportNotifications({ reset: false, changes: batch, up_to_date: true });
+        },
+        { includeInitialState: false },
+      );
       unsubscribe = () => subscription.unsubscribe();
     });
     return () => {
