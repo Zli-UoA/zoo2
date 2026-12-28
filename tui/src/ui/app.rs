@@ -38,6 +38,7 @@ use crate::{
 pub(super) mod commands;
 mod inbox;
 mod keywords;
+pub(super) mod status;
 
 const NOTICE_TTL: Duration = Duration::from_secs(6);
 /// 暗号化したメッセージを、本文の代わりに出すところ（スレッドの一覧など）。
@@ -81,6 +82,11 @@ enum SyncWait {
 #[derive(Debug)]
 pub enum AppEvent {
     KeywordResult(Option<Vec<crate::api::NotificationKeyword>>),
+    /// ステータスの保存の結果（保存の番号, 消したか / 失敗の文）。
+    StatusSaved {
+        seq: u64,
+        result: Result<bool, String>,
+    },
     NoticesWritten(Vec<String>, bool),
     Forwards(u64, Vec<(String, forwards::Source)>),
     ForwardSent(String, bool),
@@ -374,6 +380,12 @@ pub enum Mode {
     GlobalSearch,
     Help,
     Keywords,
+    /// 自分のステータスを編集する（状態は `App::status_editor`）。
+    StatusEditor,
+    /// ユーザーの詳細（表示名、ユーザー名、ステータスと期限）。
+    UserDetail {
+        user_id: String,
+    },
     /// 通知の未読 Shape に含まれる、メッセージを開ける通知。
     Inbox {
         index: usize,
@@ -531,6 +543,7 @@ pub struct App {
     pub visible_bodies: HashSet<String>,
     pub(super) unread_messages: Vec<String>,
     pub(super) keywords: keywords::Editor,
+    pub(super) status_editor: status::Editor,
     notice_since: HashMap<String, Instant>,
     notice_sent: HashSet<String>,
     notice_failed: HashSet<String>,
@@ -716,6 +729,7 @@ impl App {
             notice_sent: HashSet::new(),
             unread_messages: Vec::new(),
             keywords: keywords::Editor::default(),
+            status_editor: status::Editor::default(),
             notice_failed: HashSet::new(),
             notice_busy: false,
             newest_shown: None,
@@ -1213,6 +1227,7 @@ impl App {
     fn apply_app_event(&mut self, event: AppEvent) {
         match event {
             AppEvent::KeywordResult(result) => self.finish_keywords(result),
+            AppEvent::StatusSaved { seq, result } => self.finish_status(seq, result),
             AppEvent::NoticesWritten(ids, ok) => {
                 self.notice_busy = false;
                 if !ok {
@@ -2506,6 +2521,8 @@ impl App {
             Mode::Normal => self.on_normal_key(key),
             Mode::Inbox { index } => self.on_inbox_key(key, index),
             Mode::Keywords => self.on_keyword_key(key),
+            Mode::StatusEditor => self.on_status_key(key),
+            Mode::UserDetail { user_id } => self.on_user_detail_key(key, user_id),
             Mode::Forward(form) => self.on_forward_key(key, form),
             Mode::Links { targets, index } => self.on_links_key(key, targets, index),
             Mode::Shortcuts(picker) => self.on_shortcuts_key(key, picker),
@@ -2627,6 +2644,8 @@ impl App {
                 self.mode = Mode::Keywords;
                 self.request_keywords(None);
             }
+            KeyCode::Char('s') => self.open_status_editor(),
+            KeyCode::Char('U') => self.open_user_detail(),
             KeyCode::Char('E') => {
                 self.mode = Mode::Encryption;
                 self.encryption.open();
@@ -3463,6 +3482,10 @@ impl App {
     fn on_paste(&mut self, text: &str) {
         if self.mode == Mode::Keywords {
             self.keywords.append(text);
+            return;
+        }
+        if self.mode == Mode::StatusEditor {
+            self.on_status_paste(text);
             return;
         }
         if let Mode::Forward(form) = &mut self.mode {

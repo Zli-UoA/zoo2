@@ -216,6 +216,14 @@ pub struct MyProfile {
     /// timestamptz の JSON 文字列。`notify::parse_dnd_until` で読む。
     #[serde(default)]
     pub dnd_until: Option<String>,
+    /// ステータス（docs/user-status.md）。`update_status` の応答でも使う。
+    #[serde(default)]
+    pub status_text: Option<String>,
+    #[serde(default)]
+    pub status_emoji: Option<String>,
+    /// timestamptz の JSON 文字列。期限なしなら None。
+    #[serde(default)]
+    pub status_expires_at: Option<String>,
 }
 
 /// 書き込み API の `{data, txid}`。`txid` が null のときは何も変わっていない。
@@ -672,6 +680,27 @@ impl ApiClient {
     /// `dnd_until` は `preferences:read` の scope がないと返らない (None になる)。
     pub async fn my_profile(&self) -> Result<MyProfile> {
         self.get("/api/users/me/profile").await
+    }
+
+    /// `PATCH /api/users/me/profile` で自分のステータスを保存する（docs/user-status.md）。
+    /// 旧 App の部分更新と混ざらないよう、文・絵文字・期限の 3 つを必ず一緒に送る。消すときは
+    /// `("", "", None)`。`expires_at` は RFC 3339。過去の期限はサーバーが 400 で拒む。
+    pub async fn update_status(
+        &self,
+        text: &str,
+        emoji: &str,
+        expires_at: Option<String>,
+    ) -> Result<MyProfile> {
+        let body = json!({
+            "status_text": text,
+            "status_emoji": emoji,
+            "status_expires_at": expires_at,
+        });
+        Ok(self
+            .send(Method::PATCH, "/api/users/me/profile", Some(body))
+            .await?
+            .json()
+            .await?)
     }
 
     /// `id` はクライアントで採番する (frontend と同じく、送信直後の行と突き合わせるため)。
@@ -1180,6 +1209,71 @@ mod tests {
         let requests = server.received_requests().await.unwrap();
         assert_eq!(requests[0].body_json::<Value>().unwrap()["active"], true);
         assert_eq!(requests[1].body_json::<Value>().unwrap()["active"], false);
+    }
+
+    #[tokio::test]
+    async fn update_status_sends_all_three_fields_and_reads_the_saved_profile() {
+        let server = MockServer::start().await;
+        Mock::given(method("PATCH"))
+            .and(path("/api/users/me/profile"))
+            .and(header("X-Dev-User", "u1"))
+            .and(body_json(json!({
+                "status_text": "会議中",
+                "status_emoji": "📅",
+                "status_expires_at": "2026-12-27T03:15:00Z",
+            })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "id": "u1", "status_text": "会議中", "status_emoji": "📅",
+                "status_expires_at": "2026-12-27T03:15:00+00:00", "presence_override": null,
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("PATCH"))
+            .and(path("/api/users/me/profile"))
+            .and(body_json(json!({
+                "status_text": "", "status_emoji": "", "status_expires_at": null,
+            })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "id": "u1", "status_text": "", "status_emoji": "", "status_expires_at": null,
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let api = client(&server);
+        let saved = api
+            .update_status("会議中", "📅", Some("2026-12-27T03:15:00Z".into()))
+            .await
+            .unwrap();
+        assert_eq!(saved.status_text.as_deref(), Some("会議中"));
+        assert_eq!(
+            saved.status_expires_at.as_deref(),
+            Some("2026-12-27T03:15:00+00:00")
+        );
+        let cleared = api.update_status("", "", None).await.unwrap();
+        assert_eq!(cleared.status_expires_at, None);
+        server.verify().await;
+    }
+
+    #[tokio::test]
+    async fn update_status_reports_a_rejected_expiry() {
+        let server = MockServer::start().await;
+        Mock::given(method("PATCH"))
+            .and(path("/api/users/me/profile"))
+            .respond_with(
+                ResponseTemplate::new(400)
+                    .set_body_json(json!({"error": "Status expiry must be in the future"})),
+            )
+            .mount(&server)
+            .await;
+        let err = client(&server)
+            .update_status("x", "", Some("2000-01-01T00:00:00Z".into()))
+            .await
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("400") || err.to_string().contains("future"),
+            "{err}"
+        );
     }
 
     #[tokio::test]

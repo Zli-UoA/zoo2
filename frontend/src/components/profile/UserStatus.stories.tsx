@@ -61,6 +61,7 @@ function Preview({
           : { value: zone, manual: manualZone !== null, onChange: setManualZone }
       }
       now={now}
+      clock={() => now}
       pausedUntil={pausedUntil}
       onPause={statusOnly ? undefined : onPause}
       onSave={async (next) =>
