@@ -61,6 +61,16 @@ fun checkModule(name: String) {
 }
 modules.keys.forEach(::checkModule)
 
+// 分割前にルートで実行した単体テストは、JVM へ移したテストも含めて検証する。
+if (androidEnabled) tasks.register("testDebugUnitTest") {
+    group = "verification"
+    description = "Run all Android debug and JVM unit tests"
+    dependsOn(modules.mapNotNull { (module, spec) ->
+        if (spec["kind"] == "upstream" || findProject(":$module") == null) null
+        else if (spec["kind"] == "jvm") ":$module:jvmTest" else ":$module:testDebugUnitTest"
+    })
+}
+
 // Robolectric の各 SDK は一度だけ展開し、機能ごとの JVM から共有する。
 val sdkDirectory = layout.buildDirectory.dir("robolectric-sdks")
 val prepareRobolectricSdks by tasks.registering(Sync::class) {
@@ -131,7 +141,10 @@ subprojects {
             systemProperty("robolectric.offline", "true")
             systemProperty("robolectric.dependency.dir", sdkDirectory.get().asFile.absolutePath)
             if (spec["captures"] == true) {
-                val captures = layout.buildDirectory.dir(if (kind == "preview") "reports/android-ui" else "reports/ui")
+                val legacy = module in (gradle.extra["legacyCaptures"] as Set<*>)
+                val captures = if (legacy) rootProject.layout.projectDirectory.dir("androidApp/build/reports/ui")
+                    else layout.buildDirectory.dir(if (kind == "preview") "reports/android-ui" else "reports/ui").get()
+                if (legacy) systemProperty("zoo.uiScreenshotDir", captures.asFile.absolutePath)
                 if (name == "testReleaseUnitTest") mustRunAfter("testDebugUnitTest")
                 if (name == "testDebugUnitTest") outputs.dir(captures)
                 outputs.doNotCacheIf("CI uploads UI captures written by the tests") { true }
