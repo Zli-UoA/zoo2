@@ -27,7 +27,7 @@ import zoo.android.ui.*
 class ListBindingTest {
     @get:Rule val ui = createEmptyComposeRule()
 
-    private inner class Window : AutoCloseable {
+    private inner class Window(private val onDisplay: (AndroidScreen.Channels) -> Unit = {}) : AutoCloseable {
         private val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup()
         private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         val sent = CompletableDeferred<Unit>()
@@ -78,13 +78,20 @@ class ListBindingTest {
                     val release = lists.retain()
                     onDispose { release() }
                 }
-                SideEffect { binding = lists }
+                SideEffect {
+                    binding = lists
+                    onDisplay(lists.channels)
+                }
             }
             ui.waitForIdle()
         }
 
         fun act(action: AndroidUiAction) = ui.runOnIdle {
             assertTrue(binding.dispatch(action, binding.overlay ?: binding.channels))
+        }
+
+        fun renameChannel() = scope.launch {
+            repo.channels.write(session.api, "/api/channels/c", "PATCH", row = obj("id" to "c", "channel_name" to "開発部"))
         }
 
         fun openThread() = ui.runOnIdle {
@@ -106,6 +113,18 @@ class ListBindingTest {
             phone.close()
             scope.cancel()
             http.close()
+        }
+    }
+
+    @Test fun sidebarKeepsTheChannelVisibleWhilePreparingItsNewName() {
+        val titles = mutableListOf<String?>()
+        Window { screen ->
+            titles += screen.sections.firstNotNullOfOrNull { section -> section.channels.find { it.id == "c" }?.title }
+        }.use { window ->
+            ui.waitUntil(5_000) { ui.waitForIdle(); titles.lastOrNull() == "開発" }
+            ui.runOnIdle { window.renameChannel() }
+            ui.waitUntil(5_000) { ui.waitForIdle(); titles.lastOrNull() == "開発部" }
+            assertEquals(listOf("開発", "開発部"), titles.dropWhile { it == null }.distinct())
         }
     }
 
@@ -135,6 +154,7 @@ class ListBindingTest {
             val previous = ui.runOnIdle { window.binding }
             runBlocking { window.repo.invalidateChannel("c") }
             ui.runOnIdle {
+                assertFalse(window.binding.channels.sections.any { section -> section.channels.any { it.id == "c" } })
                 previous.dispatch(action, previous.channels)
                 assertNull(window.navigation.channelId)
             }

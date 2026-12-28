@@ -24,19 +24,21 @@ internal fun rememberEncryptedIds(session: Session, channels: List<Row>): Set<St
 }
 
 internal interface ChannelRows : ListProjection<List<ChannelSection>> {
-    fun stillAccessible(repo: Repository): Boolean
+    fun matchesDirectory(repo: Repository): Boolean
 }
 
 /** 復元時にすでに描いた一覧を、その窓の最初の変換が終わるまで引き継ぐ。 */
 internal class StartupChannelRows(
-    saved: CachedChannelList, private val locale: String, private val sections: List<ChannelSection>,
+    startup: StartupChannels, private val locale: String, private val sections: List<ChannelSection>,
 ) : ChannelRows {
-    private val channels = saved.channels
-    private val members = saved.memberships
-    override fun stillAccessible(repo: Repository) = channels === repo.channels.displayRows.value &&
+    private val account = startup.folders.account
+    private val channels = startup.saved.channels
+    private val members = startup.saved.memberships
+    override fun matchesDirectory(repo: Repository) = channels === repo.channels.displayRows.value &&
         members === repo.members.displayRows.value && repo.channelsWithoutAccess.value.isEmpty()
     override fun prepare() = sections
-    fun initial(host: ListHost) = if (locale == host.env.locale && stillAccessible(host.repo)) PreparedList(this, sections) else null
+    fun initial(host: ListHost) = if (locale == host.env.locale && account == host.platform.folders.account)
+        PreparedList(this, sections) else null
 }
 
 internal class ChannelListInput(
@@ -62,7 +64,7 @@ internal class ChannelListInput(
             threads = { id -> byChannel[id].orEmpty().map { it.channelItem(text) } }, translate = text)
     }
 
-    override fun stillAccessible(repo: Repository) = channels === repo.channels.displayRows.value &&
+    override fun matchesDirectory(repo: Repository) = channels === repo.channels.displayRows.value &&
         members === repo.members.displayRows.value && denied === repo.channelsWithoutAccess.value
 }
 
@@ -154,7 +156,7 @@ internal fun rememberChannelList(
                 host.perform(action, AndroidScreen.Channels(emptyList()))
             is AndroidUiAction.OpenChannel, is AndroidUiAction.OpenChannelThread -> {
                 val ready = current.prepared ?: return@rememberListRows
-                if (!(ready.input as ChannelRows).stillAccessible(host.repo)) return@rememberListRows
+                if (!(ready.input as ChannelRows).matchesDirectory(host.repo)) return@rememberListRows
                 val thread = action as? AndroidUiAction.OpenChannelThread
                 val id = thread?.channelId ?: (action as AndroidUiAction.OpenChannel).id
                 val row = ready.rows.firstNotNullOfOrNull { group -> group.channels.find { it.id == id } }
@@ -168,7 +170,15 @@ internal fun rememberChannelList(
             else -> Unit
         }
     }
-    val sections = prepared?.takeIf { (it.input as ChannelRows).stillAccessible(host.repo) }?.rows.orEmpty()
+    // 名簿や参加情報が先に届いても一覧を空にしない。離脱・失効した行は直ちに隠し、
+    // 操作は上で新しい名簿との一致も確認する。
+    val sections = when {
+        prepared == null -> emptyList()
+        (prepared.input as ChannelRows).matchesDirectory(host.repo) -> prepared.rows
+        else -> prepared.rows.map { section ->
+            section.copy(channels = section.channels.filterNot { host.repo.sidebarChannelExcluded(it.id) })
+        }
+    }
     val screen = AndroidScreen.Channels(sections, moreThreads = tabState.more, threadsFailed = tabState.threadsFailed,
         threadsLoading = tabState.loading, themeTopics = topics, unreadReady = tabState.unreadReady,
         threadsLoaded = tabState.threadsLoaded)
