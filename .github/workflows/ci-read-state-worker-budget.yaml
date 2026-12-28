@@ -21,7 +21,8 @@ jobs:
         run: |
           docker build -t zoo2-postgres-bigm:16 infra/db/postgres
           docker run -d --name postgres -p 5432:5432 -e POSTGRES_USER=root \
-            -e POSTGRES_PASSWORD=password -e POSTGRES_DB=zoo zoo2-postgres-bigm:16
+            -e POSTGRES_PASSWORD=password -e POSTGRES_DB=zoo zoo2-postgres-bigm:16 \
+            -c shared_preload_libraries=pg_stat_statements
           for _ in $(seq 60); do
             docker exec postgres pg_isready -U root -d zoo -h 127.0.0.1 && exit 0
             sleep 2
@@ -97,7 +98,7 @@ jobs:
             python3 backend/tests/notify/federated_write_budget.py "$count" --output "performance-results/federated-notify-${count}.json"
           done
           python3 infra/db/compare-thread-participants-work.py performance-results/participants-300000-plans performance-results/participants-1000000-plans | tee performance-results/participants-plan-comparison.txt
-      - name: Check keyword notifications with 300k and 1m registered accounts
+      - name: Check keyword fanout with 300k and 1m accounts, notifications and jobs
         shell: bash
         env:
           ZOO_NOTIFY_MODE: dedicated
