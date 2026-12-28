@@ -50,6 +50,17 @@ struct MfmTests {
     }
     private func kinds(_ nodes: [MfmNode]) -> [MfmNode.Kind] { nodes.flatMap { [$0.kind] + kinds($0.children) } }
 
+    @Test("連合先の本文ではユーザー名の後の句点をリンクから外す")
+    func federatedMentionPunctuation() throws {
+        var options = key()
+        options.remoteHost = "social.example"
+        let state = MfmNativeState(content: "@bob.")
+        let block = try #require(state.prepare(key: options, images: [:]).first)
+        #expect(block.accessibilityLabel == "@bob.")
+        #expect(block.imageLinks.map(\.label) == ["@bob"])
+        #expect(block.imageLinks.first?.url.absoluteString == "https://social.example/@bob")
+    }
+
     @Test("見出し・装飾・数式・コード・引用・関数をSwiftで解析する")
     func syntax() {
         let document = MfmDocument("# 見出し\n**太字** <i>斜体</i> ~~取消~~\n$[ruby 漢字 かんじ] $[spin.speed=2s 回転]\n\\(x^2\\)\n```swift\nlet x = 1\n```\n> 引用\n<center>中央</center>")

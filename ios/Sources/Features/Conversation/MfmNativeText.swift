@@ -326,7 +326,8 @@ private final class MfmTextBuilder {
         case .mention:
             let warm = node.value.hasPrefix("@@")
             if warm && key.remoteHost != nil { return literal(node.value, style: style) }
-            var name = String(node.value.dropFirst(warm ? 2 : 1))
+            let rawName = String(node.value.dropFirst(warm ? 2 : 1))
+            var name = rawName
             if key.remoteHost != nil {
                 while name.hasSuffix(".") { name.removeLast() }
             }
@@ -341,12 +342,13 @@ private final class MfmTextBuilder {
                 style.bold = true
                 style.foreground = match.isSelf ? AppDesign.selectionForeground : AppDesign.link
                 style.background = match.isSelf ? AppDesign.selectionBackground : AppDesign.accentBackground
-                let suffix = name.count - match.name.count
-                if suffix > 0 {
-                    let token = literal(String(node.value.dropLast(suffix)), style: style)
-                    let punctuation = literal(String(node.value.suffix(suffix)), style: inherited)
-                    return Text("\(token)\(punctuation)")
-                }
+                name = match.name
+            }
+            let suffix = rawName.count - name.count
+            if suffix > 0 {
+                let token = literal(String(node.value.dropLast(suffix)), style: style)
+                let punctuation = literal(String(node.value.suffix(suffix)), style: inherited)
+                return Text("\(token)\(punctuation)")
             }
             return literal(node.value, style: style)
         case .search:
