@@ -1,0 +1,176 @@
+package zoo.android
+
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import io.ktor.http.encodeURLParameter
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.withContext
+import zoo.channelLinkDestination
+import zoo.endpoint
+import zoo.mvi.StateMachine
+import zoo.mvi.Store
+import zoo.mvi.Transition
+
+/** Repeated taps on the same link are separate requests. Recomposition is not a new request. */
+internal class LaunchRequest(val intent: Intent)
+internal class DeliveredContent(val session: RunningSession, val link: ContentAppLink)
+internal data class ActivityEntryState(
+    val request: LaunchRequest? = null,
+    val post: Pair<ShareAccount, String>? = null,
+    val content: DeliveredContent? = null,
+    val callPresentation: Int = 0,
+    val revision: Long = 0,
+)
+
+internal sealed interface ActivityEntryIntent {
+    class Receive(val request: LaunchRequest) : ActivityEntryIntent
+    class Resolve(
+        val request: LaunchRequest?,
+        val content: DeliveredContent? = null,
+        val call: Boolean = false,
+        val consumed: Boolean = true,
+    ) : ActivityEntryIntent
+    class Post(val account: ShareAccount, val id: String?) : ActivityEntryIntent
+    class Consumed(val content: DeliveredContent) : ActivityEntryIntent
+    class Reset(val keepRequest: Boolean) : ActivityEntryIntent
+}
+
+internal class ActivityEntryStore(owner: CoroutineScope, private val history: ViewIntentHistory) :
+    Store<ActivityEntryState, ActivityEntryIntent> {
+    private val machine = StateMachine<ActivityEntryState, ActivityEntryState, ActivityEntryIntent, LaunchRequest>(
+        owner, ActivityEntryState(), { it }, ::reduce,
+    ) { request, _ -> history.consume(request.intent) }
+
+    override val state = machine.state
+    override fun dispatch(intent: ActivityEntryIntent) = machine.dispatch(intent)
+    override fun close() = machine.close()
+
+    fun takeContentLink(server: String?, savedPost: ContentAppLink.Post? = null): ContentAppLink? {
+        if (server == null) return null
+        val pending = state.value.request ?: return savedPost
+        if (pending.intent.action != Intent.ACTION_VIEW) return savedPost
+        val link = pending.contentLink(server)
+        dispatch(ActivityEntryIntent.Resolve(pending))
+        return link ?: savedPost
+    }
+
+    private fun reduce(
+        state: ActivityEntryState, intent: ActivityEntryIntent,
+    ): Transition<ActivityEntryState, LaunchRequest> = when (intent) {
+        is ActivityEntryIntent.Receive -> Transition(state.copy(request = intent.request, revision = state.revision + 1))
+        is ActivityEntryIntent.Resolve -> if (state.request !== intent.request) Transition(state)
+            else Transition(state.copy(request = null, post = null, content = intent.content,
+                callPresentation = if (intent.call) state.callPresentation + 1 else state.callPresentation),
+                intent.request.takeIf { intent.consumed })
+        is ActivityEntryIntent.Post -> Transition(state.copy(post = intent.id?.let { intent.account to it }))
+        is ActivityEntryIntent.Consumed ->
+            Transition(if (state.content === intent.content) state.copy(content = null) else state)
+        is ActivityEntryIntent.Reset -> Transition(
+            ActivityEntryState(request = state.request.takeIf { intent.keepRequest }, revision = state.revision + 1),
+            state.request.takeUnless { intent.keepRequest })
+    }
+}
+
+private fun LaunchRequest.contentLink(server: String) = intent.dataString?.let { parseContentAppLink(it, server) }
+
+private data class EntryWindow(
+    val entry: ActivityEntryState, val visible: Boolean, val running: RunningSession?, val cache: StartupChannels?,
+) {
+    fun requests(): Set<EntryWindow> = when {
+        !visible -> emptySet()
+        running != null && (entry.request != null || entry.post != null) -> setOf(this)
+        running == null && cache != null && entry.request?.intent?.action == Intent.ACTION_VIEW -> setOf(this)
+        else -> emptySet()
+    }
+}
+
+/** A cached channel and the connected screen compete for the same launch, never two copies of it. */
+@Composable
+internal fun ActivityEntryStore.bind(
+    sessions: AndroidSessions, window: StartupSessionStore<StartupSnapshot, RunningSession>,
+    navigation: NavigationHistory, zap: ZapPresentation, openExternal: (Uri) -> Boolean,
+): ActivityEntryState {
+    val entry by state.collectAsState()
+    val session by window.state.collectAsState()
+    val shown = EntryWindow(entry, session.visible, session.running, session.cache?.channels)
+    rememberScreenStore<EntryWindow, Nothing, EntryWindow>(this, shown, EntryWindow::requests, { request ->
+        val current = request.running
+        val pending = request.entry.request
+        val intent = pending?.intent
+        val visit = navigation.visitId
+        fun currentWindow(): Boolean {
+            val latest = window.state.value
+            if (!latest.visible || !navigation.visible || state.value.request !== pending ||
+                state.value.revision != request.entry.revision || state.value.post != request.entry.post ||
+                latest.running !== current) return false
+            if (current != null) return sessions.active.value === current && !current.ended.isCompleted
+            val cache = latest.cache ?: return false
+            return cache.channels === request.cache && sessions.acceptsStartupCache(cache.attempt)
+        }
+
+        if (!currentWindow()) return@rememberScreenStore
+        if (current == null) {
+            val channels = request.cache ?: return@rememberScreenStore
+            val url = intent?.dataString ?: return@rememberScreenStore
+            val target = withContext(startupDisplayDispatcher) {
+                cachedChannelLink(url, channels.folders.account, channels.saved)
+            } ?: return@rememberScreenStore
+            if (!currentWindow()) return@rememberScreenStore
+            if (navigation.visitId != visit) {
+                // A newer user navigation superseded this lookup. Do not reopen it at connection.
+                dispatch(ActivityEntryIntent.Resolve(pending))
+                return@rememberScreenStore
+            }
+            dispatch(ActivityEntryIntent.Resolve(pending))
+            navigation.thread = target.threadId
+            navigation.navigate(channelLinkDestination(target, target.threadId, kotlin.time.Clock.System.now().toEpochMilliseconds()))
+            return@rememberScreenStore
+        }
+
+        val account = ShareAccount(current.session.config.apiBaseUrl, current.session.config.userId)
+        val saved = request.entry.post?.takeIf { it.first == account }?.second?.let {
+            ContentAppLink.Post(it, endpoint(account.server, "/home/posts/${it.encodeURLParameter()}"))
+        }
+        var link: ContentAppLink? = saved
+        var call = false
+        var consumed = true
+        if (intent?.action == Intent.ACTION_VIEW) {
+            val url = intent.data
+            val launch = url?.let { ZapLaunchLink.parse(it, Uri.parse(account.server)) }
+            val guide = url?.let { ZapLaunchLink.webGuide(it, works.zli.zoo.BuildConfig.REAUTH_HOST) }
+            when {
+                launch != null -> {
+                    zap.open(launch)
+                    link = null
+                }
+                guide != null -> {
+                    consumed = openExternal(guide)
+                    if (consumed) link = null
+                    else current.session.toast = current.session.t("android.login.reauth.browserUnavailable")
+                }
+                else -> link = pending.contentLink(account.server) ?: saved
+            }
+        } else if (intent != null) {
+            // DM call invites may resolve after open() returns. Check the original window again then.
+            val navigate: (String) -> Unit = { path ->
+                if (state.value.revision == request.entry.revision && sessions.active.value === current &&
+                    !current.ended.isCompleted && window.state.value.running === current &&
+                    window.state.value.visible && navigation.visible && navigation.visitId == visit) {
+                    link = null
+                    navigation.openNotification(path)
+                }
+            }
+            if (!current.phone.open(intent, navigate) { call = true; link = null } &&
+                !current.push.open(intent, current.notifications::dismissTag, navigate)) {
+                current.notifications.open(intent, navigate)
+            }
+        }
+        if (currentWindow()) {
+            dispatch(ActivityEntryIntent.Resolve(pending, link?.let { DeliveredContent(current, it) }, call, consumed))
+        }
+    }) { _, _ -> }
+    return entry
+}

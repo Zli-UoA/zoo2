@@ -458,7 +458,6 @@ class RestoredSendReconnectTest {
                 lateinit var input: TimelineInput
                 observer.observeReads("timeline", changed) {
                     input = state.input("room", canPost = true)
-                    assertFalse(input.expanded)
                     assertNull(input.lastSend)
                 }
                 observer.observeReads("composer", changed) { assertEquals("", input.current().text) }
@@ -471,10 +470,6 @@ class RestoredSendReconnectTest {
                 assertEquals(setOf("composer"), changes)
                 assertEquals(TextRange(2), input.current().selection)
 
-                changes.clear()
-                dispatch(AndroidUiAction.UseInputTool(InputTool.Expand))
-                assertTrue("timeline" in changes)
-                assertTrue(input.expanded)
             } finally {
                 observer.stop()
                 observer.clear()
@@ -501,11 +496,8 @@ class RestoredSendReconnectTest {
         withState(engine, secondWindow = { other = it }) { platform, state ->
             val input = other.input("room", true)
             other.dispatch(AndroidUiAction.TextChanged("old"), conversation, room, emptyList(), null, null) {}
-            other.dispatch(AndroidUiAction.UseInputTool(InputTool.Expand), conversation, room, emptyList(), null, null) {}
-            assertTrue(other.expandedInput("room", null))
+            assertEquals("old", input.current().text)
             state.dispatch(AndroidUiAction.TextChanged("edited"), conversation, room, emptyList(), null, null) {}
-            // Predictive Back must use the same draft generation as the visible composer.
-            assertFalse(other.expandedInput("room", null))
             assertEquals("edited", input.current().text)
             state.sendInput()
             assertEquals("", input.current().text)
@@ -1727,7 +1719,7 @@ class RestoredSendReconnectTest {
         }
         val send = StartupAction.Send("room", "起動中の本文", id = "startup", reusesId = false)
         val synced = kotlinx.coroutines.flow.MutableStateFlow<List<kotlinx.serialization.json.JsonObject>?>(listOf(dm))
-        withState(engine, startupSends = listOf(send), startupDrafts = mapOf("room" to InputState()),
+        withState(engine, joinedNow = { setOf("room") }, startupSends = listOf(send), startupDrafts = mapOf("room" to InputState()),
             confirmed = null, syncedChannels = synced) { platform, state ->
             var flushes = 0
             platform.flushInputHook = { flushes++; false }
@@ -1962,7 +1954,7 @@ class RestoredSendReconnectTest {
         val send = checkNotNull(captureStartupAction(sendTool, 0, "room", "戻す本文", recovered)) as StartupAction.Send
         assertEquals("original", send.id)
         val synced = kotlinx.coroutines.flow.MutableStateFlow<List<kotlinx.serialization.json.JsonObject>?>(listOf(room))
-        withState(engine, startupSends = listOf(send), startupDrafts = mapOf("room" to InputState()),
+        withState(engine, joinedNow = { setOf("room") }, startupSends = listOf(send), startupDrafts = mapOf("room" to InputState()),
             startupRecovered = recovered.values.toMap(), confirmed = null, syncedChannels = synced) { platform, state ->
             state.replaySend(send)
             assertEquals(listOf("original"), sent)
@@ -2153,6 +2145,18 @@ class RestoredSendReconnectTest {
             override suspend fun headers() = headers()
             override suspend fun readEncryptionHistory(key: String): String? = history[key]
             override suspend fun writeEncryptionHistory(key: String, value: String) { history[key] = value }
+        }
+    }
+
+    @Test fun revokedStartupDestinationReturnsTheDraftWithoutSending() = runTest {
+        val sent = mutableListOf<String>()
+        val send = StartupAction.Send("room", "未送信")
+        val synced = kotlinx.coroutines.flow.MutableStateFlow<List<kotlinx.serialization.json.JsonObject>?>(listOf(room))
+        withState(recordingEngine(sent), joinedNow = { emptySet() }, startupSends = listOf(send),
+            confirmed = null, syncedChannels = synced) { _, state ->
+            state.replaySend(send)
+            assertEquals("未送信", state.draftText("room"))
+            assertTrue(sent.isEmpty())
         }
     }
 

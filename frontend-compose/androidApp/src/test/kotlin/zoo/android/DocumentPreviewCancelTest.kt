@@ -28,7 +28,10 @@ class DocumentPreviewCancelTest {
     private val clip = TimelineMedia("video", "clip.mp4", TimelineMediaKind.Video, attachmentId = "video")
     private val video = TimelineMediaSelection(listOf(clip), 0)
 
-    private fun withScreen(encryptedHtml: ByteArray? = null, stallFirst: Boolean = false, block: suspend (ConnectedScreenState, Session) -> Unit) = runTest {
+    private fun withScreen(
+        encryptedHtml: ByteArray? = null, stallFirst: Boolean = false,
+        setup: (AndroidPlatform) -> Unit = {}, block: suspend (ConnectedScreenState, Session) -> Unit,
+    ) = runTest {
         var stall = stallFirst
         val http = HttpClient(MockEngine) {
             engine {
@@ -64,6 +67,7 @@ class DocumentPreviewCancelTest {
         val phone = AndroidPhoneHost(activity, session, http) {}
         val state = ConnectedScreenState(session, platform, phone.controller)
         try {
+            setup(platform)
             block(state, session)
         } finally {
             state.close()
@@ -99,6 +103,37 @@ class DocumentPreviewCancelTest {
             retried.job!!.join()
             val opened = assertIs<DocumentSource.Decrypted>(state.documentPreview)
             assertEquals(source, htmlDocument(opened.bytes, assertNotNull(opened.htmlType)).source)
+        }
+    }
+
+    @Test fun decryptionFinishesOffTheScreenThreadAndCannotReopenARevokedVisit() {
+        val bytes = "test".encodeToByteArray()
+        lateinit var platform: AndroidPlatform
+        val screenThread = Thread.currentThread()
+        val decryptedOn = kotlinx.coroutines.CompletableDeferred<Thread>()
+        withScreen(bytes.reversedArray(), setup = { android ->
+            platform = android
+            val encryption = checkNotNull(android.messageEncryption)
+            android.messageEncryption = object : MessageEncryption by encryption {
+                override val attachmentCipher = object : AttachmentCipher by encryption.attachmentCipher {
+                    override fun decrypt(file: Row, ciphertext: ByteArray): ByteArray {
+                        decryptedOn.complete(Thread.currentThread())
+                        return ciphertext.reversedArray()
+                    }
+                }
+            }
+        }) { state, session ->
+            val info = encryptedAttachmentInfo("html", "notes", "text/html", bytes.size, obj())
+            val cache = DecryptedAttachmentCache()
+            openEncryptedFile(session, platform, state, cache, info.toString(), preview = true)
+            val pending = assertIs<DocumentSource.Decrypting>(state.documentPreview)
+            state.navigation.navigate("/channels/other")
+            pending.job!!.join()
+            assertNotSame(screenThread, decryptedOn.await())
+            assertNull(state.documentPreview)
+            openEncryptedFile(session, platform, state, cache, info.toString(), preview = true)
+            assertIs<DocumentSource.Decrypting>(state.documentPreview).job!!.join()
+            assertContentEquals(bytes, assertIs<DocumentSource.Decrypted>(state.documentPreview).bytes)
         }
     }
 

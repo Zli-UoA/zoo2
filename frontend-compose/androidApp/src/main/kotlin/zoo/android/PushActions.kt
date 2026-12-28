@@ -54,8 +54,25 @@ internal fun Notification.Builder.pushActions(
 
 internal fun Notification.hasPushError() = extras.containsKey(ACTION_ERROR)
 
+internal fun Notification.withPushError(context: Context, error: String): Notification =
+    Notification.Builder.recoverBuilder(context, this).setContentText(error).apply {
+        if (this@withPushError.extras.containsKey(CONVERSATION_NOTICE)) {
+            setSubText(error)
+        } else {
+            // recoverBuilder は以前のリアクションの本文を両方の表示に残す。
+            setCustomContentView(null)
+            setCustomBigContentView(null)
+            setStyle(Notification.BigTextStyle().bigText(error))
+        }
+    }.setOnlyAlertOnce(true).build().apply { extras.putBoolean(ACTION_ERROR, true) }
+
 // Both the receiver and the synchronized renderer own action state on Main.
-internal val pendingPushReplies = mutableSetOf<Pair<String, String>>()
+private val pushActions by lazy {
+    NotificationActionStore(CoroutineScope(Dispatchers.Main.immediate), retainPosted = false)
+}
+
+internal fun pushReplyPending(binding: String, id: String) =
+    pushActions.state.value.pending[NoticeId(binding, id)]?.reply == true
 
 internal class PushActionSession(val session: Session, val http: HttpClient, val auth: DeviceAuth)
 
@@ -70,7 +87,7 @@ internal suspend fun receivePushAction(
     existing: suspend () -> PushActionSession? = { null },
     engine: () -> io.ktor.client.engine.HttpClientEngine = { SessionHttpEngine() },
 ) {
-    val uri = intent.data ?: return
+    val uri = intent.data?.takeIf { it.scheme == "zoo-push-action" } ?: return
     val binding = uri.host ?: return
     val (id, render, action) = uri.pathSegments.takeIf { it.size == 3 } ?: return
     if (!isCanonicalUuid(id) || action != intent.action) return
@@ -99,21 +116,27 @@ internal suspend fun receivePushAction(
     if (source.getString(PUSH_RENDER) != render && source.getString(PUSH_ACTION_RENDER) != render) return
     val channel = source.getString(READ_CHANNEL).orEmpty()
     val target = source.getString(REPLY_TARGET)
-    val reply = when (action) {
-        "read" -> null
-        "reply" -> {
-            if (source.getBoolean(PUSH_REPLIED) || target == null || !isCanonicalUuid(target) || !isCanonicalUuid(channel)) return
-            RemoteInput.getResultsFromIntent(intent)?.getCharSequence("reply")?.toString()?.trim()
-                ?.takeIf { it.isNotEmpty() } ?: return
-        }
-        else -> return
-    }
+    val input = notificationInput(action, if (action == "reply")
+        RemoteInput.getResultsFromIntent(intent)?.getCharSequence("reply")?.toString() else null) ?: return
+    val reply = (input as? NotificationInput.Reply)?.text
+    if (reply != null && (source.getBoolean(PUSH_REPLIED) || target == null ||
+        !isCanonicalUuid(target) || !isCanonicalUuid(channel))) return
     // A queued action belongs to the stack ending at the tapped post, not later arrivals.
     val readIds = if (reply == null) messages.take(index + 1).map { it.noticeId }
         .filter(::isCanonicalUuid).ifEmpty { listOf(id) } else listOf(id)
     // A newer arrival can take over the tag while authentication is in flight.
-    fun stillVisible() = reply != null || current() != null ||
-        manager.messageExtras(user, id)?.getString(PUSH_ACTION_RENDER) == render
+    fun stillVisible(): Boolean {
+        val latest = manager.messageExtras(user, id)
+        if (reply == null) return current() != null || latest?.getString(PUSH_ACTION_RENDER) == render
+        // A reply already accepted by System UI survives dismissal. A replacement with a different
+        // destination or a revoked reply action must not authorize a send under the old render token.
+        if (latest == null) return true
+        if (latest.getBoolean(PUSH_REPLIED)) return false
+        if (latest.getString(READ_CHANNEL) != channel) return false
+        if (latest.getString(PUSH_RENDER) == render) return latest.getString(REPLY_TARGET) == target
+        return latest.getString(PUSH_ACTION_RENDER) == render
+    }
+    val pending = NoticeRequest(NoticeId(binding, id), reply != null, readIds.map { NoticeId(binding, it) })
     var sent = false
     var errorKey = if (reply == null) "notifications.readError" else "common.writeError"
     suspend fun perform(http: HttpClient, auth: DeviceAuth, session: Session?) {
@@ -125,9 +148,14 @@ internal suspend fun receivePushAction(
                 withContext(Dispatchers.IO) {
                     check(!AndroidChannelCache(context, ShareAccount(base, user)).recordedEncryption(channel))
                 }
+                if (session != null) {
+                    check(session.scope.isActive && !session.isEncryptedChannel(channel))
+                    check(channel !in session.repo.channelsWithoutAccess.value)
+                }
                 errorKey = "common.writeError"
             }
-            check(push.identity() == account && stillVisible())
+            currentCoroutineContext().ensureActive()
+            check(push.identity() == account && (sent || stillVisible()))
             val result = http.request(endpoint(base, path)) {
                 method = verb
                 headers { credentials.forEach { (k, v) -> append(k, v) } }
@@ -141,7 +169,8 @@ internal suspend fun receivePushAction(
         }
         if (reply != null) {
             // A channel can be archived or encrypted after FCM delivery.
-            val row = json.parseToJsonElement(request("/api/channels/$channel", HttpMethod.Get)).jsonObject
+            val channelJson = request("/api/channels/$channel", HttpMethod.Get)
+            val row = withContext(Dispatchers.Default) { json.parseToJsonElement(channelJson).jsonObject }
             errorKey = "e2ee.sendUnavailable"
             check(row.text("id") == channel)
             if (row.indicatesEncryption()) {
@@ -164,7 +193,9 @@ internal suspend fun receivePushAction(
                         require(isCanonicalUuid(id))
                         val raw = request("/api/messages/forwards/resolve", HttpMethod.Post,
                             obj("ids" to JsonArray(listOf(JsonPrimitive(id)))))
-                        val item = json.parseToJsonElement(raw).jsonObject.nested("data").nested("items").nested(id)
+                        val item = withContext(Dispatchers.Default) {
+                            json.parseToJsonElement(raw).jsonObject.nested("data").nested("items").nested(id)
+                        }
                         check(item.text("status") == "ok" && item.text("id") == id &&
                             item.text("channel_id") == channel && "parent_id" in item)
                         return item
@@ -179,6 +210,7 @@ internal suspend fun receivePushAction(
             request("/api/messages", HttpMethod.Post, obj("id" to messageId, "channel_id" to channel,
                 "parent_id" to parent, "content" to reply))
             sent = true
+            pushActions.posted(pending.target, pending)
             errorKey = "notifications.readError"
             manager.cancelUnsentReply(user, messageId)
         }
@@ -199,36 +231,43 @@ internal suspend fun receivePushAction(
         try { manager.notify("zoo:$user:unsent:$render", 0, failure) } catch (_: SecurityException) { }
     }
 
-    val pending = binding to id
-    if (reply != null && !pendingPushReplies.add(pending)) return
     var requiresLogin = false
-    val success = try {
-        withTimeoutOrNull(8_000) {
-            actionLock.withLock {
-                check(push.identity() == account && stillVisible())
-                val running = existing()
-                if (running != null) {
-                    check(running.session.config.userId == user && running.session.config.apiBaseUrl == base)
-                    return@withLock perform(running.http, running.auth, running.session)
-                }
-                withContext(Dispatchers.IO) {
+    var accepted = false
+    var success: Boolean? = false
+    pushActions.receive(pending) {
+        accepted = true
+        success = try {
+            withTimeoutOrNull(8_000) {
+                actionLock.withLock {
                     check(push.identity() == account && stillVisible())
-                    withPushLogin(store, base, user, engine, expired = {
-                        synchronized(PushBinding.lock) {
-                            if (push.identity() == account) {
-                                push.forgetAll(expired = true)
+                    val running = existing()
+                    check(push.identity() == account && stillVisible())
+                    if (running != null) {
+                        check(running.session.config.userId == user && running.session.config.apiBaseUrl == base)
+                        return@withLock perform(running.http, running.auth, running.session)
+                    }
+                    // Login storage belongs on IO. Return to the receiver's dispatcher for OS and Store events.
+                    val receiver = currentCoroutineContext().minusKey(Job)
+                    withContext(Dispatchers.IO) {
+                        check(push.identity() == account)
+                        withPushLogin(store, base, user, engine, expired = {
+                            synchronized(PushBinding.lock) {
+                                if (push.identity() == account) push.forgetAll(expired = true)
                             }
-                        }
-                    }) { http, auth -> perform(http, auth, null) }
+                        }) { http, auth -> withContext(receiver) { perform(http, auth, null) } }
+                    }
                 }
+                true
             }
-            true
-        }
-    } catch (failure: LoginFailure) {
-        requiresLogin = failure.requiresLogin
-        false
-    } catch (_: Exception) { false }
-    finally { if (reply != null) pendingPushReplies.remove(pending) }
+        } catch (failure: LoginFailure) {
+            requiresLogin = failure.requiresLogin
+            false
+        } catch (cancel: CancellationException) {
+            currentCoroutineContext().ensureActive()
+            false
+        } catch (_: Exception) { false }
+    }
+    if (!accepted) return
     synchronized(PushBinding.lock) {
         if (push.expiredWhileWaiting(binding) || (requiresLogin && push.identity() == account)) {
             showUnsentReply("android.login.sessionExpired", expired = true)
@@ -247,14 +286,7 @@ internal suspend fun receivePushAction(
         if (active == null) return
         if (active.extras.getString(PUSH_ACTION_RENDER) == render &&
             AndroidNotifications.active?.pushFailed(account, id, sent, errorKey) == true) return
-        val error = context.appText(errorKey)
-        val updated = Notification.Builder.recoverBuilder(context, active)
-            .setContentText(error).apply {
-                if (active.extras.containsKey(CONVERSATION_NOTICE)) setSubText(error)
-                else setStyle(Notification.BigTextStyle().bigText(error))
-            }
-            .setOnlyAlertOnce(true).build()
-        updated.extras.putBoolean(ACTION_ERROR, true)
+        val updated = active.withPushError(context, context.appText(errorKey))
         if (sent) updated.extras.putBoolean(PUSH_REPLIED, true)
         if (sent || replyUnavailable) {
             updated.extras.remove(REPLY_TARGET)

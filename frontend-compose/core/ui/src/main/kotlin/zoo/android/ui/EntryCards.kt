@@ -28,6 +28,7 @@ import androidx.compose.material3.ProvideTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -211,8 +212,11 @@ private fun IntegrationField(field: EntryCardField, colors: AndroidColors, modif
 
 @Composable
 private fun SummalyCard(card: EntryCard, colors: AndroidColors, open: ((String) -> Unit)?) {
-    val url = card.url?.let({ zoo.publicUrlString(it) })
-    val host = url?.let { android.net.Uri.parse(it).host }.orEmpty()
+    val url = remember(card.url) { card.url?.let { zoo.publicUrlString(it) } }
+    val host = remember(url) { url?.let { android.net.Uri.parse(it).host }.orEmpty() }
+    val site = remember(card.caption, host) {
+        listOf(card.caption, host).filter { it.isNotBlank() }.distinctBy { it.lowercase() }.joinToString(" · ")
+    }
     val shape = RoundedCornerShape(12.dp)
     val openArticleLabel = androidLabel("android.post.openArticle", "記事を開く")
     Column(Modifier.fillMaxWidth().clip(shape).background(colors.background).border(1.dp, colors.inputBoundary, shape)
@@ -228,7 +232,7 @@ private fun SummalyCard(card: EntryCard, colors: AndroidColors, open: ((String) 
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                 UiGlyph(UiIcon.External, colors.secondary, 14.dp)
-                Text(listOf(card.caption, host).filter { it.isNotBlank() }.distinctBy { it.lowercase() }.joinToString(" · "),
+                Text(site,
                     color = colors.secondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             Text(card.title.ifBlank { host }, color = if (url != null && open != null) colors.link else colors.foreground,
@@ -300,6 +304,9 @@ fun interface LinkPreviewRequest {
 val LocalLinkPreviewRequest =
     androidx.compose.runtime.compositionLocalOf<LinkPreviewRequest?> { null }
 
+// 最新のメッセージに追従している会話だけが、末尾の目印の位置を渡す。
+internal val LocalFollowingEnd = androidx.compose.runtime.compositionLocalOf<Int?> { null }
+
 @Composable
 internal fun EntryLinkPreview(
     entry: TimelineItem, colors: AndroidColors, conversationScroll: LazyListState?, open: (String) -> Unit,
@@ -337,6 +344,20 @@ internal fun EntryLinkPreview(
     }
     val card = entry.linkCard ?: remember(url, preview, entry.attachedImageUrls) {
         preview?.let { summalyCard(url, it, entry.attachedImageUrls) }
+    }
+    if (conversationScroll != null) {
+        val end = LocalFollowingEnd.current
+        val shown = remember(conversationScroll, entry.entryKey, url) { mutableStateOf(card) }
+        SideEffect {
+            // 配置結果を観測してから末尾に戻すと、カードが伸びた1フレームだけ本文が下にずれる。
+            if (shown.value != card) {
+                shown.value = card
+                if (end != null && !conversationScroll.isScrollInProgress &&
+                    conversationScroll.layoutInfo.visibleItemsInfo.any { it.key == entry.entryKey }) {
+                    conversationScroll.requestScrollToItem(end)
+                }
+            }
+        }
     }
     TimelineLinkPreview(url, card, colors, open)
 }

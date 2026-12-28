@@ -22,5 +22,8 @@ class ReplyParticipantsTest {
             ReplyParticipant("bob", "https://zoo.test/bob.png"),
             ReplyParticipant("carol", "https://zoo.test/carol.png"),
         ), item.replyParticipants)
+        val withoutReplies = conversationEntries(listOf(root), listOf(root), users, "https://zoo.test") { item }.single()
+        assertEquals(emptyList(), withoutReplies.replyParticipants)
+        assertEquals(8, withoutReplies.replyCount)
     }
 }

@@ -3,15 +3,21 @@ package zoo.android.ui
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.indication
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -36,11 +42,17 @@ fun SettingsSwitch(
     val progress = animateFloatAsState(
         if (checked) 1f else 0f, tween(design.durationMillis), label = "SettingsSwitch",
     )
-    val target = if (onCheckedChange == null) modifier else modifier
-        .toggleable(checked, enabled = enabled, role = Role.Switch, onValueChange = onCheckedChange)
-        .heightIn(min = AndroidControlSize.target)
+    var track = Modifier.size(design.width, design.height)
+    val target = if (onCheckedChange == null) modifier else {
+        val interactions = remember { MutableInteractionSource() }
+        val ink = if (checked) colors.checkedThumbColor else colors.uncheckedThumbColor
+        track = track.clip(CircleShape).indication(interactions, ripple(bounded = false, color = ink))
+        modifier.heightIn(min = AndroidControlSize.target).toggleable(
+            checked, interactions, indication = null, enabled = enabled, role = Role.Switch, onValueChange = onCheckedChange,
+        )
+    }
     Box(target, contentAlignment = Alignment.Center) {
-        Canvas(Modifier.size(design.width, design.height)) {
+        Canvas(track) {
             // 進捗はここだけで読み、つまみの移動・拡縮と配色を同じフレームで描く。
             val t = progress.value
             val track = if (enabled) lerp(colors.uncheckedTrackColor, colors.checkedTrackColor, t)

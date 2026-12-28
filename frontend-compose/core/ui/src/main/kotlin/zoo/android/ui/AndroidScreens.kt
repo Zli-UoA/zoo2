@@ -10,6 +10,7 @@ import androidx.compose.animation.core.Transition
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.updateTransition
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedContentTransitionScope
@@ -20,6 +21,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -35,6 +37,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.clickable
@@ -67,6 +71,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.key
@@ -76,6 +81,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.mutableStateOf
@@ -112,6 +118,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.layoutId
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInParent
@@ -139,8 +146,6 @@ import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.withSaveLayer
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.style.LineBreak
@@ -148,7 +153,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -157,6 +161,7 @@ import kotlin.math.roundToInt
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 enum class EntryOperation { Forward, Edit, Delete, React, Repost, QuoteRenote, Attachment, AttachmentPreview, Link, Media, Quote }
@@ -337,6 +342,7 @@ sealed interface AndroidScreen {
         val initialViewport: ConversationViewport? = null,
         val onViewport: ((ConversationViewport) -> Unit)? = null,
         val channelDetails: ChannelHeaderDetails = ChannelHeaderDetails(),
+        val awaitingViewport: Boolean = false,
     ) : AndroidScreen
     data class Thread(
         val channelName: String, val root: TimelineItem, val replies: List<TimelineItem>, val input: TimelineInput,
@@ -355,6 +361,8 @@ sealed interface AndroidScreen {
         val returnToLatest: (() -> Unit)? = null,
         val initialViewport: ConversationViewport? = null,
         val onViewport: ((ConversationViewport) -> Unit)? = null,
+        val visitId: String = "",
+        val awaitingViewport: Boolean = false,
     ) : AndroidScreen
     data class OpeningConversation(
         val key: String, val title: String, val online: Boolean, val failed: Boolean = false,
@@ -362,7 +370,7 @@ sealed interface AndroidScreen {
         val retry: (() -> Unit)? = null,
     ) : AndroidScreen
     /** [parent] はレールで選択中にするタブ（投稿を開いた元の画面のタブ）。 */
-    data class PostLoading(val online: Boolean, val failed: Boolean, val parent: TopPage = TopPage.Home) : AndroidScreen
+    data class PostLoading(val online: Boolean, val failed: Boolean, val parent: TopPage = TopPage.Home, val id: String? = null) : AndroidScreen
     /** [parent] はレールで選択中にするタブ（会話の投稿リンクから開いたらチャンネル）。 */
     data class Post(
         val root: TimelineItem, val replies: List<TimelineItem>, val input: InputState,
@@ -568,8 +576,9 @@ private val LocalConversationPreview = staticCompositionLocalOf<ConversationPrev
 private val LocalPreviewPosition = staticCompositionLocalOf<ConversationPosition?> { null }
 private val LocalPreviewHeader = staticCompositionLocalOf<ConversationHeaderPosition?> { null }
 
-internal val LocalPageInteractive = staticCompositionLocalOf { true }
-internal val LocalPageActive = staticCompositionLocalOf { true }
+// 遷移の開始と終了で変わる。入力や既読判定など、状態を読む箇所だけを再構成する。
+internal val LocalPageInteractive = compositionLocalOf { true }
+internal val LocalPageActive = compositionLocalOf { true }
 
 // 退出中も画面は描く。下の画面へのタップの通り抜けと、開始済みの操作の確定を防ぐ。
 private val inactivePage = Modifier.clearAndSetSemantics {}
@@ -584,14 +593,20 @@ private val inactivePage = Modifier.clearAndSetSemantics {}
 class BackGesture {
     val progress = Animatable(0f)
     private var previewRoute: String? = null
-    var releasedProgress by mutableFloatStateOf(0f)
+    private var releasedRoute: String? = null
+    internal var releasedProgress by mutableFloatStateOf(0f)
+
+    fun release() {
+        releasedRoute = previewRoute
+        releasedProgress = progress.value
+    }
 
     internal fun previewing(screen: AndroidScreen?) {
-        previewRoute = screen?.routeKey()
+        previewRoute = screen?.motionRouteKey()
     }
 
     internal fun releaseFor(screen: AndroidScreen) =
-        if (previewRoute == screen.routeKey()) releasedProgress else 0f
+        if (releasedRoute == screen.motionRouteKey()) releasedProgress else 0f
     val active by derivedStateOf { progress.value != 0f }
 }
 
@@ -609,6 +624,8 @@ fun AndroidScreens(
     pageState: SaveableStateHolder = rememberSaveableStateHolder(),
     /** 幅の広い画面で、会話の横に並べるチャンネル一覧。 */
     sidebar: AndroidScreen.Channels? = null,
+    /** 表示中のチャンネル一覧が使う共有取得を保持し、一覧が消えたときに解放する。 */
+    retainChannelList: (() -> (() -> Unit))? = null,
     themeTopicFolderState: ThemeTopicFolderState? = null,
     /** チャンネル一覧のスクロール位置。会話ごとの保存状態の外（呼び出し側）で持つ。 */
     channelListState: LazyListState = rememberLazyListState(),
@@ -621,6 +638,7 @@ fun AndroidScreens(
     homeHeader: CollapsingHeaderState? = null,
     backGesture: BackGesture? = null,
     backPreview: () -> AndroidScreen? = { null },
+    historyEntryIds: Set<String>? = null,
     photo: @Composable (RecentPhoto, Modifier) -> Unit,
 ) {
     val layoutDirection = androidx.compose.ui.platform.LocalLayoutDirection.current
@@ -650,17 +668,22 @@ fun AndroidScreens(
     }
     pageState.SaveableStateProvider("screen-history") {
         var recentRoutes by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
-        val route = screen.routeKey()
-        LaunchedEffect(pageState, route) {
+        val route = screen.pageStateKey(homeScroll != null)
+        LaunchedEffect(pageState, route, historyEntryIds) {
             val updated = recentRoutes.filterNot { it == route } + route
-            val retained = updated.takeLast(32)
-            updated.dropLast(retained.size).forEach(pageState::removeState)
+            val retained = updated.filter { key ->
+                !key.startsWith(THREAD_VISIT_STATE_PREFIX) || historyEntryIds == null ||
+                    key.removePrefix(THREAD_VISIT_STATE_PREFIX).substringBefore(':') in historyEntryIds
+            }.takeLast(32)
+            updated.filterNot { it in retained }.forEach(pageState::removeState)
             recentRoutes = ArrayList(retained)
         }
     }
     val conversationPreview = remember(pageState) { ConversationPreview() }
     val collapsedChannelSections = rememberSaveable { mutableStateOf(arrayListOf<String>()) }
+    val railPreference = LocalNavigationRailPreference.current ?: rememberSaveable { mutableStateOf<Boolean?>(null) }
     CompositionLocalProvider(
+        LocalNavigationRailPreference provides railPreference,
         LocalHapticFeedback provides haptics,
         LocalChannelListState provides channelListState,
         LocalSearchPosition provides searchPosition,
@@ -670,8 +693,11 @@ fun AndroidScreens(
         LocalThemeTopicFolderState provides themeTopicFolderState,
     ) {
         val currentRoute by rememberUpdatedState(screen.routeKey())
+        // 退出中の画面に新しいコールバックを配り直さず、操作時に有効な経路と処理を参照する。
+        val currentDispatch by rememberUpdatedState(dispatch)
+        val currentMotionRoute = screen.motionRouteKey()
         val destination = if (!interaction.reducedMotion && backGesture?.active == true) {
-            backPreview()?.takeIf { it.routeKey() != currentRoute }
+            backPreview()?.takeIf { it.motionRouteKey() != currentMotionRoute }
         } else null
         val previewLayer: @Composable (AndroidScreen, ChatPane?) -> Unit = { preview, detailColors ->
             if (backGesture != null) Box(Modifier.fillMaxSize().then(inactivePage)) {
@@ -681,6 +707,11 @@ fun AndroidScreens(
                         androidx.compose.foundation.ScrollState(searchPosition.scopeScroll.value))
                 }
                 val previewHome = remember(homeScroll) { homeScroll?.let { it.first to it.second.previewCopy() } }
+                val previewHomeHeader = remember(homeHeader, preview) {
+                    homeHeader?.takeIf { preview is AndroidScreen.Home }?.let { header ->
+                        CollapsingHeaderState().apply { height = header.height; visible = header.visible }
+                    }
+                }
                 CompositionLocalProvider(
                     LocalPageInteractive provides false,
                     LocalPageActive provides false,
@@ -691,7 +722,7 @@ fun AndroidScreens(
                     LocalChannelListState provides remember(channelListState) { channelListState.previewCopy() },
                 ) {
                     RenderAndroidScreen(preview, dark, false, {}, language, interaction, { 0f }, { null }, {},
-                        false, previewHome, null, { _, _ -> }, detailColors)
+                        false, previewHome, previewHomeHeader, { _, _ -> }, detailColors)
                 }
                 Box(Modifier.matchParentSize().pointerInput(Unit) { detectTapGestures {} }.drawBehind {
                     drawRect(Color.Black, alpha = BackMotion.previewScrim * (1f - kotlin.math.abs(backGesture.progress.value)))
@@ -699,12 +730,12 @@ fun AndroidScreens(
             }
         }
       ChatPanes(screen, sidebar, dark, language, dispatch, interaction.reducedMotion,
-          backGesture, destination, previewLayer) { pageScreen, detailColors, railNavigation ->
+          backGesture, destination, previewLayer, retainChannelList) { pageScreen, detailColors, railNavigation ->
         val render: @Composable (AndroidScreen, Boolean) -> Unit = { visibleScreen, interactive ->
             val id = visibleScreen.routeKey()
             val active = id == currentRoute
             val acceptInput by rememberUpdatedState(interactive)
-            pageState.SaveableStateProvider(id) {
+            pageState.SaveableStateProvider(visibleScreen.pageStateKey(homeScroll != null)) {
                 CompositionLocalProvider(
                     LocalPageInteractive provides (active && interactive),
                     LocalPageActive provides active,
@@ -714,7 +745,7 @@ fun AndroidScreens(
                         RenderAndroidScreen(visibleScreen, dark, foreground && active,
                             { action ->
                                 if (id == currentRoute && (acceptInput || action == AndroidUiAction.LoadOlderMessages)) {
-                                    dispatch(action)
+                                    currentDispatch(action)
                                 }
                             },
                             language, interaction, remoteAudioLevel, loadNotificationAvatar, loadNotificationReactions,
@@ -729,13 +760,14 @@ fun AndroidScreens(
         }
         // 読み込み完了や新着で画面データが変わっても、同じ経路の移動は中断しない。
         // 遷移元は離れる直前の内容を保持する。
-        val route = key(pageScreen.motionRouteKey()) { rememberUpdatedState(pageScreen) }
+        val route = key(if (pageScreen is AndroidScreen.Home) pageScreen.pageStateKey(homeScroll != null)
+            else pageScreen.motionRouteKey()) { rememberUpdatedState(pageScreen) }
         val transition = key(railNavigation) { updateTransition(route, label = "Android screen") }
         // 中断時の currentState は開きかけの画面を指すため、直近の遷移完了時の画面を覚えておく。
-        var settledRoute by remember { mutableStateOf(pageScreen.routeKey()) }
+        var settledRoute by remember { mutableStateOf(pageScreen.motionRouteKey()) }
         val settled = !transition.isRunning && transition.currentState == transition.targetState
         if (settled) {
-            SideEffect { settledRoute = pageScreen.routeKey() }
+            SideEffect { settledRoute = pageScreen.motionRouteKey() }
         }
         val direction = if (layoutDirection == androidx.compose.ui.unit.LayoutDirection.Ltr) 1 else -1
         val from = transition.segment.initialState.value
@@ -745,20 +777,21 @@ fun AndroidScreens(
         val returning = chat && from.chatDepth() > to.chatDepth() &&
             (transition.isRunning || transition.currentState != transition.targetState)
         // 指を離した位置と向きは、履歴の更新後もこの遷移が終わるまで保つ。
-        val released = remember(from.routeKey(), to.routeKey()) { backGesture?.releaseFor(to) ?: 0f }
+        val released = remember(from.motionRouteKey(), to.motionRouteKey()) { backGesture?.releaseFor(to) ?: 0f }
         val settingsRelease = released.takeIf { from.isSettingsDetailOf(to) } ?: 0f
         val settingsPreview = destination != null &&
             (pageScreen is AndroidScreen.Settings || pageScreen.isSettingsDetailOf(destination))
         // 設定の子画面が退出中でも、現在の設定画面から戻り先をプレビューできる。
         val preview = destination?.takeIf {
             ((settingsPreview && (settingsRelease != 0f || settled)) ||
-                (settledRoute == currentRoute && !transition.isRunning)) &&
+                (settledRoute == currentMotionRoute && !transition.isRunning)) &&
                 (detailColors == null || it.chatDepth() >= 0)
         }
         // 進捗だけの変化は描画レイヤーで扱う。設定では現在の画面だけを動かす。
         val previewMotion = if (preview == null || backGesture == null) Modifier else Modifier.graphicsLayer {
             translationX = size.width * BackMotion.travelFraction * backGesture.progress.value
         }
+        val postRelease = released.takeIf { from.isHomeDetailOf(to) } ?: 0f
         if (pageScreen.routeKey() == currentRoute) SideEffect {
             backGesture?.previewing(if (detailColors != null && destination?.chatDepth() == -1) destination else preview)
         }
@@ -773,8 +806,39 @@ fun AndroidScreens(
         // 背後で移動中の画面を終点に飛ばさない。
         val conversation = transition.animateChatLayer(1, released != 0f && from.chatDepth() == 1)
         val thread = transition.animateChatLayer(2, released != 0f && from.chatDepth() == 2)
+        // 1ペインの一覧だけは、会話の背後で LazyColumn の構成と最終寸法を保つ。
+        // アカウントの切り替え、他のタブへの移動、レール表示では破棄する。
+        val keepList = detailColors != null && !detailColors.rail
+        val listPreview = (preview as? AndroidScreen.Channels)?.takeIf { keepList }
+        val channelList = if (keepList) {
+            var last by remember(channelListState) { mutableStateOf<AndroidScreen.Channels?>(null) }
+            if (pageScreen is AndroidScreen.Channels) SideEffect { last = pageScreen }
+            pageScreen as? AndroidScreen.Channels ?: listPreview ?: last
+        } else null
         Box {
-            if (preview != null && backGesture != null) {
+            if (channelList != null) {
+                val current = pageScreen is AndroidScreen.Channels
+                val shown = current || listPreview != null || (!settled && from is AndroidScreen.Channels)
+                val background = if (shown) Modifier.drawWithContent {
+                    drawContent()
+                    val covered = maxOf(conversation.value, thread.value).coerceIn(0f, 1f)
+                    val progress = if (listPreview != null && backGesture != null) backGesture.progress.value else released
+                    if (covered > 0f) drawRect(Color.Black, alpha = BackMotion.previewScrim * covered *
+                        (1f - kotlin.math.abs(progress)))
+                } else Modifier.layout { _, _ -> layout(0, 0) {} }
+                Box(background) {
+                    // 戻る操作中は一覧を二重に作らず、キャンセル時に元の位置へ書き戻さない。
+                    val scroll = if (listPreview != null) remember(channelListState) { channelListState.previewCopy() }
+                        else channelListState
+                    CompositionLocalProvider(
+                        LocalChannelListState provides scroll,
+                        LocalHomeRowVisible provides if (shown) null else false,
+                    ) {
+                        render(channelList, current)
+                    }
+                }
+            }
+            if (preview != null && listPreview == null && backGesture != null) {
                 previewLayer(preview, detailColors)
             }
             transition.AnimatedContent(
@@ -807,9 +871,11 @@ fun AndroidScreens(
                                 targetContentZIndex = if (target is AndroidScreen.Settings) -2f else -1f
                             } using null
                         }
+                        target.isHomeDetailOf(source) || source.isHomeDetailOf(target) ->
+                            homeDetailTransition(opening, direction, postRelease)
                         released != 0f -> EnterTransition.None togetherWith ExitTransition.None
                         // 遷移の途中で戻ると、元の画面が下に残っている。手前の画面だけを消す。
-                        settledRoute == target.routeKey() && source.routeKey() != settledRoute ->
+                        settledRoute == target.motionRouteKey() && source.motionRouteKey() != settledRoute ->
                             EnterTransition.None togetherWith fadeOut(tween(90))
                         opening || closing -> detailTransition(opening, layoutDirection)
                         else -> EnterTransition.None togetherWith ExitTransition.None
@@ -817,6 +883,10 @@ fun AndroidScreens(
                 },
             ) { state ->
                 val page = state.value
+                if (keepList && page is AndroidScreen.Channels) {
+                    Spacer(Modifier.fillMaxSize())
+                    return@AnimatedContent
+                }
                 // フレームごとの読み取りは描画レイヤーだけ。戻り先の一覧と下部バーは固定する。
                 val layer = page.chatDepth()
                 // 連続して戻ると、先に退出し始めたスレッドもまだ画面上に残っている。
@@ -826,7 +896,12 @@ fun AndroidScreens(
                 val settingsOffset = remember(this.transition.targetState == EnterExitState.PostExit) {
                     settingsRelease.takeIf { page.routeKey() == from.routeKey() } ?: 0f
                 }
-                val motion = if (settingsOffset != 0f) {
+                val postOffset = remember(this.transition.targetState == EnterExitState.PostExit) {
+                    postRelease.takeIf { page.routeKey() == from.routeKey() } ?: 0f
+                }
+                val motion = if (postOffset != 0f) Modifier.graphicsLayer {
+                    translationX = size.width * BackMotion.travelFraction * postOffset
+                } else if (settingsOffset != 0f) {
                     // slideOutHorizontally は、指を離した位置から残りの距離だけ動かす。
                     Modifier.graphicsLayer { translationX = size.width * BackMotion.travelFraction * settingsOffset }
                 } else if (settingsPreview && state == route) previewMotion else if (!chat) Modifier else {
@@ -857,7 +932,7 @@ fun AndroidScreens(
                     drawContent()
                     drawRect(Color.Black, alpha = settingsScrim.value)
                 }
-                Box(motion.then(scrim)) { key(page.routeKey()) { render(page, !(returning && page is AndroidScreen.Conversation)) } }
+                Box(motion.then(scrim)) { key(page.pageStateKey(homeScroll != null)) { render(page, !(returning && page is AndroidScreen.Conversation)) } }
             }
         }
       }
@@ -908,10 +983,14 @@ private fun AndroidScreen.isDetailOf(parent: AndroidScreen): Boolean = when (thi
         (parent is AndroidScreen.SettingsDetail && parent.settingsId == "account")
     is AndroidScreen.SettingsDetail -> parent is AndroidScreen.Settings || parent is AndroidScreen.ChannelSettings ||
         (parent is AndroidScreen.SettingsDetail && parent.settingsId != null && settingsParent(settingsId) == parent.settingsId)
-    is AndroidScreen.Post -> parent is AndroidScreen.Home || parent is AndroidScreen.Conversation || parent is AndroidScreen.Profile
+    is AndroidScreen.Post, is AndroidScreen.PostLoading -> parent is AndroidScreen.Home || parent is AndroidScreen.Conversation || parent is AndroidScreen.Profile
     is AndroidScreen.NewPost, is AndroidScreen.Profile -> parent is AndroidScreen.Home
     else -> false
 }
+
+private fun AndroidScreen.isHomeDetailOf(parent: AndroidScreen) =
+    parent is AndroidScreen.Home && (this is AndroidScreen.NewPost || this is AndroidScreen.Post ||
+        this is AndroidScreen.PostLoading || this is AndroidScreen.Profile)
 
 private fun AndroidScreen.routeKey(): String = when (this) {
     is AndroidScreen.Home -> "home:$timeline"
@@ -919,6 +998,7 @@ private fun AndroidScreen.routeKey(): String = when (this) {
     is AndroidScreen.OpeningConversation -> key
     is AndroidScreen.Thread -> "thread:${root.id}"
     is AndroidScreen.Post -> "post:${root.id}"
+    is AndroidScreen.PostLoading -> id?.let { "post:$it" } ?: "post-loading"
     is AndroidScreen.Profile -> if (postsPending && posts.isEmpty()) "profile-loading:$id" else "profile:$id"
     is AndroidScreen.ChannelSettings -> if (notificationsOnly) "channel-notifications:$id" else "channel-settings:$id"
     is AndroidScreen.SettingsDetail -> "settings-detail:${settingsId ?: title}"
@@ -926,9 +1006,16 @@ private fun AndroidScreen.routeKey(): String = when (this) {
     else -> this::class.simpleName.orEmpty()
 }
 
-// 投稿へのリンクでは、読み込み後に履歴の表示範囲が変わる。同じ会話を表示する移動は続ける。
+private const val THREAD_VISIT_STATE_PREFIX = "thread-visit:"
+
+// 同じ親を開いた別の履歴項目には、リンク処理やスクロール位置を引き継がない。
+private fun AndroidScreen.pageStateKey(externalHomeViewport: Boolean): String =
+    if (this is AndroidScreen.Thread && visitId.isNotEmpty()) "$THREAD_VISIT_STATE_PREFIX$visitId:${root.id}"
+    else if (this is AndroidScreen.Home && externalHomeViewport) "home" else routeKey()
+
+// 通常・未読・リンク先の履歴で保存位置が変わっても、同じ会話として移動を続ける。
 private fun AndroidScreen.motionRouteKey() =
-    if (this is AndroidScreen.Conversation && !hideComposer) "channel:$id" else routeKey()
+    if (this is AndroidScreen.Conversation) "channel:$id" else routeKey()
 
 @Composable
 private fun RenderAndroidScreen(
@@ -977,7 +1064,7 @@ private fun RenderAndroidScreen(
         when (screen) {
             is AndroidScreen.Home -> HomePage(if (foreground) screen else screen.copy(noticeReads = null, onCachedMediaDrawn = null), colors, dispatch,
                 scroll = homeScroll?.takeIf { it.first == screen.timeline }?.second ?: rememberLazyListState(),
-                headerState = homeHeader, foreground = foreground)
+                headerState = homeHeader, foreground = foreground, reducedMotion = interaction.reducedMotion)
             is AndroidScreen.Channels -> ChannelPage(screen, colors, dispatch, reducedMotion = interaction.reducedMotion)
             is AndroidScreen.Notifications -> NotificationPage(screen.items, foreground, colors,
                 nextCursor = screen.nextCursor, loadAvatar = loadNotificationAvatar, loadReactions = loadNotificationReactions,
@@ -1012,7 +1099,9 @@ private fun RenderAndroidScreen(
                     dispatch(AndroidUiAction.RetryPost)
                 }
                 TimelineWithInput(listOf(screen.root) + screen.replies, screen.input, colors, dispatch,
-                    noticeReads = screen.noticeReads.takeIf { foreground }, posts = true, canResize = false, hideComposer = screen.root.readOnlyPost)
+                    noticeReads = screen.noticeReads.takeIf { foreground }, posts = true, hideComposer = screen.root.readOnlyPost,
+                    reducedMotion = interaction.reducedMotion,
+                    composerHint = androidLabel("home.replyTo", "${screen.root.author}さんに返信", "name" to screen.root.author))
             }
             is AndroidScreen.EditEntry -> {
                 PageHeader(androidLabel("messages.edit", "編集"), colors, onBack = back)
@@ -1024,7 +1113,7 @@ private fun RenderAndroidScreen(
                 }
                 ConversationInput(screen.input, colors, { dispatch(AndroidUiAction.TextChanged(it)) },
                     { dispatch(AndroidUiAction.UseInputTool(it)) }, Modifier.weight(1f),
-                    onSelection = { dispatch(AndroidUiAction.SelectInput(it)) }, canResize = false)
+                    onSelection = { dispatch(AndroidUiAction.SelectInput(it)) })
             }
             is AndroidScreen.SettingsDetail -> SettingsPage(screen.groups, colors, openSetting, toggle, screen.title, back,
                 scopeNote = screen.scopeNote) { scroll, viewport ->
@@ -1104,7 +1193,7 @@ private fun RenderAndroidScreen(
             } else if (!detailColors.rail && screen is AndroidScreen.Channels) {
                 // 下部タブを一覧と一緒に残し、会話の開閉中に一覧の高さを変えない。
                 Column(Modifier.weight(1f).fillMaxWidth()) { body(colors) }
-                BottomNavigationRow(TopPage.Channels, colors) { dispatch(AndroidUiAction.Navigate(it)) }
+                AppNavigationBar(TopPage.Channels, colors) { dispatch(AndroidUiAction.Navigate(it)) }
             } else body(colors)
         }
         return
@@ -1125,6 +1214,19 @@ private fun AnimatedContentTransitionScope<*>.detailTransition(
     return (fadeIn(tween(160)) + slide) togetherWith ExitTransition.KeepUntilTransitionsFinished
 }
 
+private fun AnimatedContentTransitionScope<*>.homeDetailTransition(opening: Boolean, direction: Int, release: Float): androidx.compose.animation.ContentTransform =
+    if (opening) {
+        (slideInHorizontally(tween(BackMotion.openMillis, easing = EaseInOutSine)) { it * direction }
+            togetherWith ExitTransition.KeepUntilTransitionsFinished) using null
+    } else {
+        // 戻り先を固定し、手前の画面だけを指を離した位置から画面端まで送る。
+        val travel = if (release == 0f) direction.toFloat() else kotlin.math.sign(release) - release * BackMotion.travelFraction
+        val slide = slideOutHorizontally(tween(BackMotion.closeMillis, easing = LinearOutSlowInEasing)) {
+            (it * travel).roundToInt()
+        }
+        (EnterTransition.None togetherWith slide).apply { targetContentZIndex = -1f } using null
+    }
+
 private data class ChatPane(val colors: AndroidColors, val split: Boolean, val rail: Boolean)
 
 private fun AndroidScreen.opensConversationFrom(parent: AndroidScreen) =
@@ -1137,6 +1239,7 @@ private fun ChatPanes(
     screen: AndroidScreen, list: AndroidScreen.Channels?, dark: Boolean, language: String?,
     dispatch: (AndroidUiAction) -> Unit, reduced: Boolean, gesture: BackGesture?, preview: AndroidScreen?,
     previewLayer: @Composable (AndroidScreen, ChatPane?) -> Unit,
+    retainChannelList: (() -> (() -> Unit))?,
     content: @Composable (AndroidScreen, ChatPane?, Int) -> Unit,
 ) {
     val direction = androidx.compose.ui.platform.LocalLayoutDirection.current
@@ -1208,16 +1311,31 @@ private fun ChatPanes(
                 }
                 val safe = WindowInsets.safeDrawing.asPaddingValues()
                 val width = this@BoxWithConstraints.maxWidth - safe.calculateLeftPadding(direction) - safe.calculateRightPadding(direction)
-                val split = rail && sidebar != null && width >= AndroidLayout.railWidth + AndroidLayout.listDetailMinWidth
                 AndroidShell(null, dark, {
                     if (it != TopPage.Channels || page !is AndroidScreen.Channels) railNavigation++
                     dispatch(AndroidUiAction.Navigate(it))
                 }, language,
-                    section = TopPage.Channels, allowRail = allowRail, headerKey = page.routeKey()) { colors ->
+                    section = TopPage.Channels, allowRail = allowRail, headerKey = page.routeKey(),
+                    hasBottomBar = page is AndroidScreen.Channels) { colors ->
+                    // レールのアニメーション中の実測値でペイン構成を切り替えると、ばねの揺れで一覧が出入りする。
+                    val paneWidth = width - LocalNavigationRailTargetWidth.current
+                    val split = rail && sidebar != null && width >= AndroidLayout.listDetailMinWindowWidth &&
+                        paneWidth >= AndroidLayout.listPaneWidth + 1.dp + AndroidLayout.detailPaneMinWidth
+                    if (!outgoing && (page is AndroidScreen.Channels || split) && retainChannelList != null) {
+                        DisposableEffect(retainChannelList) {
+                            val release = retainChannelList()
+                            onDispose { release() }
+                        }
+                    }
                     Row(Modifier.fillMaxSize()) {
                         if (split) {
-                            Column(Modifier.width(AndroidLayout.listPaneWidth).fillMaxHeight().testTag("channel-list-pane")) {
-                                ChannelPage(sidebar, colors, dispatch, reducedMotion = reduced)
+                            BoxWithConstraints {
+                                // 折りたたみ中に一覧が戻っても、一時的に会話を狭くしない。
+                                val listWidth = (maxWidth - AndroidLayout.detailPaneMinWidth - 1.dp)
+                                    .coerceIn(0.dp, AndroidLayout.listPaneWidth)
+                                Column(Modifier.width(listWidth).fillMaxHeight().testTag("channel-list-pane")) {
+                                    ChannelPage(sidebar, colors, dispatch, reducedMotion = reduced)
+                                }
                             }
                             Box(Modifier.width(1.dp).fillMaxHeight().background(colors.inputBoundary))
                         }
@@ -1243,6 +1361,24 @@ fun LoginRequiredPage(colors: AndroidColors, actions: @Composable () -> Unit) {
 }
 
 @Composable
+private fun rememberFeedOffset(timeline: String?, reducedMotion: Boolean): State<Float> {
+    var previous by remember { mutableStateOf(timeline) }
+    val direction = if (androidx.compose.ui.platform.LocalLayoutDirection.current == LayoutDirection.Ltr) 1 else -1
+    val offset = remember(timeline, reducedMotion) {
+        val from = homeTimelineIds.indexOf(previous)
+        val to = homeTimelineIds.indexOf(timeline)
+        // キャッシュ済みの一覧は直ちに描画し、取得や位置の復元をアニメーションに依存させない。
+        Animatable(if (!reducedMotion && from >= 0 && to >= 0 && from != to)
+            direction * (to - from).compareTo(0) * BackMotion.feedTravelFraction else 0f)
+    }
+    SideEffect { previous = timeline }
+    LaunchedEffect(offset) {
+        if (offset.value != 0f) offset.animateTo(0f, tween(SelectionTrackDesign.motionMillis, easing = LinearOutSlowInEasing))
+    }
+    return offset.asState()
+}
+
+@Composable
 fun HomePage(
     screen: AndroidScreen.Home,
     colors: AndroidColors,
@@ -1251,7 +1387,12 @@ fun HomePage(
     scroll: LazyListState = rememberLazyListState(),
     headerState: CollapsingHeaderState? = null,
     foreground: Boolean = true,
+    reducedMotion: Boolean = false,
 ) {
+    val selectTimeline: (String) -> Unit = { id ->
+        if (id != screen.timeline) dispatch(AndroidUiAction.SelectTimeline(id))
+    }
+    val feedOffset = rememberFeedOffset(screen.timeline, reducedMotion)
     var newNotesAnchor by remember(scroll, screen.timeline) { mutableStateOf<Pair<Any, Int>?>(null) }
     var previousPostKeys by remember(scroll, screen.timeline) { mutableStateOf<Set<String>>(emptySet()) }
     val canScrollToNewNotes by rememberUpdatedState(screen.newNoteCount > 0 && !screen.loadingNewNotes)
@@ -1299,45 +1440,41 @@ fun HomePage(
     }
     val drawScope = rememberCoroutineScope()
     CollapsingHeader(forceVisible = screen.posts.isEmpty(), sharedState = headerState, header = {
-        Column(Modifier.background(colors.background)) {
-            TopPageHeader(androidLabel("home.title", "ホーム"), colors) {
-                screen.openZap?.let { UiIconButton(UiIcon.Zap, "ZAP", colors.foreground, it) }
-                UiIconButton(UiIcon.Search, androidLabel("home.userSearch", "ユーザーを検索"), colors.foreground,
-                    { dispatch(AndroidUiAction.OpenSetting("people")) })
-            }
-            if (screen.timeline != null) Row(Modifier.fillMaxWidth().selectableGroup()) {
-                for ((id, title) in listOf("home" to "ホーム", "local" to "ローカル", "social" to "ソーシャル")) {
-                    ScopeTab(androidLabel("home.timelineLabels.$id", title), id == screen.timeline, colors, Modifier.weight(1f)) { dispatch(AndroidUiAction.SelectTimeline(id)) }
-                }
-            }
-        }
+        HomeControls(screen.timeline, screen.openZap, colors, selectTimeline, dispatch)
     }) { headerHeight, headerVisible ->
         val density = LocalDensity.current
         val visibleHeaderHeight = if (headerVisible) headerHeight else 0.dp
+        // ボタンはフィードを切り替えても同じ位置に残る。再計測前も覆われた行を既読にしない。
         var newNotesHeight by remember { mutableStateOf(0.dp) }
         Box(Modifier.fillMaxSize().nestedScroll(newerScroll).drawWithContent {
             drawContent()
             screen.onCachedMediaDrawn?.let { onDrawn -> drawScope.launch { onDrawn() } }
         }) {
-            Timeline(
-                screen.posts, colors, Modifier.fillMaxSize(), dispatch, posts = true, showReplyContext = true,
-                noticeReads = screen.noticeReads,
-                noticeTopInset = if (screen.newNoteCount > 0) newNotesHeight else 0.dp,
-                topContentPadding = headerHeight,
-                headerOverlayHeight = visibleHeaderHeight,
-                homeForeground = foreground,
-                onVisibleHomePosts = screen.onVisiblePosts,
-                loadOlder = if (screen.loadOlder) { { dispatch(AndroidUiAction.LoadOlderPosts) } } else null,
-                scroll = if (screen.posts.isEmpty()) rememberLazyListState() else scroll,
-                header = if (!hasListHeader) null else ({
-                    Column {
-                        sessionActions?.invoke()
-                        if (showError) {
-                            TimelineLoadError(colors) { dispatch(AndroidUiAction.RetryTimeline) }
-                        }
-                    }
-                }),
-            )
+            val feedSwipe = screen.timeline?.let { Modifier.swipeSelection(homeTimelineIds, it, selectTimeline) } ?: Modifier
+            Box(Modifier.fillMaxSize().clipToBounds().then(feedSwipe).testTag("home-timeline")) {
+                key(screen.timeline) {
+                    Timeline(
+                        screen.posts, colors, Modifier.fillMaxSize().graphicsLayer { translationX = size.width * feedOffset.value }, dispatch,
+                        posts = true, showReplyContext = true,
+                        noticeReads = screen.noticeReads,
+                        noticeTopInset = if (screen.newNoteCount > 0) newNotesHeight else 0.dp,
+                        topContentPadding = headerHeight,
+                        headerOverlayHeight = visibleHeaderHeight,
+                        homeForeground = foreground,
+                        onVisibleHomePosts = screen.onVisiblePosts,
+                        loadOlder = if (screen.loadOlder) { { dispatch(AndroidUiAction.LoadOlderPosts) } } else null,
+                        scroll = if (screen.posts.isEmpty()) rememberLazyListState() else scroll,
+                        header = if (!hasListHeader) null else ({
+                            Column {
+                                sessionActions?.invoke()
+                                if (showError) {
+                                    TimelineLoadError(colors) { dispatch(AndroidUiAction.RetryTimeline) }
+                                }
+                            }
+                        }),
+                    )
+                }
+            }
             if (screen.newNoteCount > 0) {
                 if (screen.loadingNewNotes) {
                     LoadingBar(colors.accent, Modifier.align(Alignment.TopCenter).padding(top = visibleHeaderHeight))
@@ -1461,7 +1598,7 @@ fun ColumnScope.BubblePage(
         color = colors.secondary, fontSize = 13.sp)
     // 入力途中の URL は展開しない。#チャンネル は同期済みの一覧だけで解決する。
     CompositionLocalProvider(LocalChannelLinks provides null) {
-        TimelineWithInput(screen.entries, screen.input, colors, dispatch, canResize = false)
+        TimelineWithInput(screen.entries, screen.input, colors, dispatch)
     }
 }
 
@@ -1497,8 +1634,14 @@ fun ColumnScope.ThreadPage(
         Text("# ${screen.channelName}", Modifier.weight(1f, fill = false),
             color = colors.secondary, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
-    TimelineWithInput(listOf(screen.root) + screen.replies, screen.input, colors, dispatch,
-        focusMessage = screen.focusMessage, focusRequest = screen.focusRequest, hideIdleHandle = true, historyReady = screen.historyReady, reducedMotion = reducedMotion,
+    val entries = remember(screen.root, screen.replies) { listOf(screen.root) + screen.replies }
+    TimelineWithInput(entries, screen.input, colors, dispatch,
+        awaitingViewport = screen.awaitingViewport,
+        focusMessage = screen.focusMessage,
+        focusRequest = screen.focusRequest,
+        threadParentId = screen.root.id,
+        visitId = screen.visitId,
+        historyReady = screen.historyReady, reducedMotion = reducedMotion,
         noticeReads = screen.noticeReads.takeIf { foreground },
         historicalWindow = screen.historicalWindow,
         hideComposer = !settingsAvailable,
@@ -1506,6 +1649,7 @@ fun ColumnScope.ThreadPage(
         initialViewport = screen.initialViewport,
         onViewport = screen.onViewport.takeIf { foreground },
         conversationPreviews = true,
+        channelComposer = true,
         loadEarlier = screen.loadEarlierHistory ?: if (screen.loadOlder) { { dispatch(AndroidUiAction.LoadOlderMessages) } } else null,
         loadLater = screen.loadLaterHistory)
 }
@@ -1533,9 +1677,23 @@ fun ColumnScope.ConversationPage(
     val route = screen.routeKey()
     val density = LocalDensity.current
     val active = LocalPageActive.current
-    CollapsingHeader(header = {
-        ConversationChannelHeader(screen, colors, dispatch, back, interaction.reducedMotion)
-    }, sharedState = headerState) { headerHeight, headerVisible ->
+    val interactive = LocalPageInteractive.current
+    val menu = remember(screen.id, screen.visitId, interactive) { MutableTransitionState(false) }
+    // 開閉中も既読の報告を止める。メニューの状態は報告先がある本文だけで読む。
+    val menuVisible by remember(menu) {
+        derivedStateOf { menu.targetState || menu.currentState || !menu.isIdle }
+    }
+    CollapsingHeader(
+        header = {
+            ConversationChannelHeader(screen, colors, dispatch, back, menu,
+                onDismiss = { menu.targetState = false },
+                onToggle = { if (interactive) menu.targetState = !menu.targetState },
+                reducedMotion = interaction.reducedMotion)
+        },
+        sharedState = headerState,
+        motionMillis = if (interaction.reducedMotion) 0 else ChannelConversationDesign.scrollMotionMillis,
+        bodyModifier = { height, headerProgress -> Modifier.conversationSurface(colors, height, headerProgress) },
+    ) { headerHeight, headerVisible ->
         if (preview != null && active) SideEffect {
             preview.header = ConversationHeaderPosition(route, with(density) { headerHeight.roundToPx() }, headerVisible)
         }
@@ -1548,11 +1706,13 @@ fun ColumnScope.ConversationPage(
         // ページ取得の前後で引数内のラムダの有無が変わると、Compose が一覧のスクロール状態を作り直す。
         val loadOlder = { dispatch(AndroidUiAction.LoadOlderMessages) }
         val loadEarlier = screen.loadEarlierHistory ?: loadOlder.takeIf { screen.loadOlder }
-        TimelineWithInput(screen.entries, screen.input, colors, dispatch, swipeReply = interaction.swipeReply, allowThreads = true, focusMessage = screen.focusMessage, focusRequest = screen.focusRequest, hideIdleHandle = true, historyReady = screen.historyReady, reducedMotion = interaction.reducedMotion,
+        TimelineWithInput(screen.entries, screen.input, colors, dispatch, swipeReply = interaction.swipeReply, allowThreads = true, focusMessage = screen.focusMessage, focusRequest = screen.focusRequest, historyReady = screen.historyReady, reducedMotion = interaction.reducedMotion,
             conversationRoute = route,
+            awaitingViewport = screen.awaitingViewport,
             initialViewport = screen.initialViewport,
             onViewport = screen.onViewport.takeIf { foreground },
             conversationPreviews = true,
+            channelComposer = true,
             visitId = screen.visitId,
             unreadPositionPending = screen.unreadPositionPending,
             showPendingHistory = screen.showPendingHistory,
@@ -1565,8 +1725,8 @@ fun ColumnScope.ConversationPage(
             historicalWindow = screen.historicalWindow,
             hideComposer = screen.hideComposer,
             onUnreadPositioned = screen.onUnreadPositioned,
-            noticeReads = screen.noticeReads.takeIf { foreground },
-            onReadThrough = screen.onReadThrough.takeIf { foreground && !screen.unreadHistoryIncomplete },
+            noticeReads = screen.noticeReads?.takeIf { foreground && !menuVisible },
+            onReadThrough = screen.onReadThrough?.takeIf { foreground && !screen.unreadHistoryIncomplete && !menuVisible },
             headerMeasured = headerHeight > 0.dp,
             topContentPadding = if (hasStatusAboveHistory) 0.dp else headerHeight,
             headerOverlayHeight = if (hasStatusAboveHistory) 0.dp else visibleHeaderHeight,
@@ -1575,46 +1735,23 @@ fun ColumnScope.ConversationPage(
     }
 }
 
-@Composable
-private fun ChannelListFilters(
-    filter: ChannelListFilter, availableFilters: List<ChannelListFilter>, colors: AndroidColors, reducedMotion: Boolean,
-    onSelect: (ChannelListFilter) -> Unit,
-) {
-    val design = ChannelListDesign
-    val labelStyle = LocalTextStyle.current.copy(lineBreak = LineBreak.Heading, letterSpacing = TextUnit.Unspecified)
-    Box(
-        Modifier.padding(horizontal = design.inset).fillMaxWidth()
-            .clip(design.filterTrackShape).background(colors.inputSurface),
-    ) {
-        BoxWithConstraints(Modifier.matchParentSize()) {
-            val width = maxWidth / ChannelListFilter.entries.size
-            val motion = if (reducedMotion) snap() else tween<Float>(design.filterMotionMillis)
-            val position by animateFloatAsState(filter.ordinal.toFloat(), motion, label = "Channel filter position")
-            Box(Modifier.offset(x = width * position).width(width).fillMaxHeight().padding(design.filterPadding)
-                .background(colors.inputBoundary, design.filterSelectionShape))
-        }
-        Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).selectableGroup()) {
-            ChannelListFilter.entries.forEach { option ->
-                val label = when (option) {
-                    ChannelListFilter.All -> androidLabel("notifications.filterAll", "すべて")
-                    ChannelListFilter.Unread -> androidLabel("notifications.unreadStatus", "未読")
-                    ChannelListFilter.JoinedThreads -> androidLabel("android.channels.joinedThreads", "スレッド")
-                }
-                val selected = filter == option
-                val enabled = option in availableFilters
-                Box(
-                    Modifier.weight(1f).fillMaxHeight().heightIn(min = AndroidControlSize.target)
-                        .testTag(if (option == ChannelListFilter.Unread) "channel-unread-only" else "channel-filter-${option.name}")
-                        .clip(design.filterSelectionShape)
-                        .selectable(selected, enabled = enabled, role = Role.Tab, onClick = { onSelect(option) }),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(label, Modifier.fillMaxWidth().padding(design.filterPadding),
-                        color = if (enabled) colors.foreground else colors.secondary,
-                        fontSize = design.filterLabelSize, lineHeight = design.filterLabelLineHeight, style = labelStyle,
-                        fontWeight = if (selected) AndroidWeights.emphasis else AndroidWeights.label, textAlign = TextAlign.Center)
-                }
-            }
+private fun Modifier.conversationSurface(
+    colors: AndroidColors,
+    headerHeight: Dp,
+    headerProgress: State<Float>,
+) = drawWithCache {
+    val reveal = headerProgress.value
+    val design = ChannelConversationDesign
+    val top = (headerHeight.toPx() * reveal).coerceAtMost(size.height)
+    val corner = CornerRadius(design.topCorner.toPx() * reveal)
+    val outline = Path().apply {
+        addRoundRect(RoundRect(Rect(0f, top, size.width, size.height), topLeft = corner, topRight = corner))
+    }
+    onDrawWithContent {
+        drawRect(colors.headerLight)
+        clipPath(outline) {
+            drawRect(colors.background)
+            this@onDrawWithContent.drawContent()
         }
     }
 }
@@ -1640,12 +1777,6 @@ fun ColumnScope.ChannelPage(
     }
     // 復元したフィルターが使えるようになるまで、全件を表示する。
     val filter = requestedFilter.takeIf { it in availableFilters } ?: ChannelListFilter.All
-    TopPageHeader(androidLabel("channels.title", "チャンネル"), colors) {
-        UiIconButton(UiIcon.Search, androidLabel("channels.browseTitle", "チャンネルを探す"), colors.foreground,
-            { dispatch(AndroidUiAction.Browse) })
-        UiIconButton(UiIcon.Add, androidLabel("channels.createTitle", "チャンネルを作成"), colors.foreground,
-            { dispatch(AndroidUiAction.CreateChannel) })
-    }
     val collapsedState: MutableState<ArrayList<String>> = LocalCollapsedChannelSections.current
         ?: rememberSaveable { mutableStateOf(arrayListOf<String>()) }
     val filteringThreads = filter == ChannelListFilter.JoinedThreads
@@ -1663,7 +1794,7 @@ fun ColumnScope.ChannelPage(
             scroll.requestScrollToItem(0)
         }
     }
-    ChannelListFilters(filter, availableFilters, colors, reducedMotion, ::selectFilter)
+    ChannelControls(filter, availableFilters, colors, ::selectFilter, dispatch)
     val swipeDirection = if (androidx.compose.ui.platform.LocalLayoutDirection.current == LayoutDirection.Ltr) 1 else -1
     val chooseFilter by rememberUpdatedState<(ChannelListFilter) -> Unit>(::selectFilter)
     val filterSwipe = Modifier.pointerInput(filter, availableFilters, swipeDirection) {
@@ -1695,6 +1826,13 @@ fun ColumnScope.ChannelPage(
                 section.copy(channels = channels).takeIf { channels.isNotEmpty() }
             }
         }
+    }
+    // 未読の最初の子が入れ替わっても、見出しは全件表示の順を保つ。
+    val joinedEntries = remember(screen.sections, screen.themeTopics, sections) {
+        val joined = screen.sections.firstOrNull { it.kind == ChannelSectionKind.Joined }
+        val visible = sections.firstOrNull { it.kind == ChannelSectionKind.Joined }
+        if (joined == null || visible == null || screen.themeTopics.isEmpty()) emptyList()
+        else themeTopicFolders(joined.channels, screen.themeTopics, visible.channels)
     }
     val hasJoinedThreads = filteringThreads && sections.any { section -> section.channels.any { it.threads.isNotEmpty() } }
     // スレッドだけに絞った結果が空でも、失敗した取得の再試行や次ページを開ける。
@@ -1754,7 +1892,7 @@ fun ColumnScope.ChannelPage(
             }
             if (!expanded) return@forEach
             if (section.kind == ChannelSectionKind.Joined && screen.themeTopics.isNotEmpty()) {
-                themeTopicFolders(section.channels, screen.themeTopics).forEach { entry ->
+                joinedEntries.forEach { entry ->
                     when (entry) {
                         is ChannelListEntry.Channel -> channelRows(listOf(entry.channel))
                         is ChannelListEntry.Folder -> {
@@ -1764,7 +1902,8 @@ fun ColumnScope.ChannelPage(
                                 it.hasUnreadActivity || it.id == screen.openChannelId || (filteringUnread && it.id in keepChannels)
                             }
                             item(key = folderKey) {
-                                val motion = if (reducedMotion) Modifier else Modifier.animateItem()
+                                // 消える見出しを元の位置に重ねず、残る項目だけを移動する。
+                                val motion = if (reducedMotion) Modifier else Modifier.animateItem(fadeOutSpec = null)
                                 ChannelSectionHeader(entry.topic.name, colors, folderOpen, reducedMotion, onCreateDm = null,
                                     modifier = motion.channelGroupSurface(colors, first = true, last = visibleChannels.isEmpty()),
                                     icon = UiIcon.Folder, unread = entry.channels.any(ChannelItem::hasUnreadActivity),
@@ -1825,37 +1964,40 @@ private fun ChannelSectionHeader(
         animationSpec = if (reducedMotion) snap() else tween(ChannelListDesign.folderMotionMillis),
         label = "Channel folder chevron",
     )
-    Row(
-        modifier.fillMaxWidth()
-            .heightIn(min = AndroidControlSize.target)
-            .clickable(role = Role.Button, onClickLabel = if (expanded) close else open, onClick = onToggle)
-            .semantics {
-                heading()
-                if (unread) stateDescription = unreadLabel
-                val toggleSection = {
-                    onToggle()
-                    true
+    Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            Modifier.weight(1f)
+                .heightIn(min = AndroidControlSize.target)
+                .clip(if (icon == null) ChannelListDesign.selectionShape else PopupDesign.menuShape)
+                .clickable(role = Role.Button, onClickLabel = if (expanded) close else open, onClick = onToggle)
+                .semantics {
+                    heading()
+                    if (unread) stateDescription = unreadLabel
+                    val toggleSection = {
+                        onToggle()
+                        true
+                    }
+                    if (expanded) collapse(close, toggleSection) else expand(open, toggleSection)
+                }.padding(start = if (icon == null) ChannelListDesign.rowInset else ChannelListDesign.rowInset + ChannelListDesign.selectionInset),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (icon != null) {
+                ChannelRowIconSlot { UiGlyph(icon, colors.secondary, AndroidControlSize.inlineIcon) }
+                Spacer(Modifier.width(ChannelListDesign.gap))
+                ChannelRowTitle(title, colors, unread, Modifier.weight(1f))
+            } else {
+                Text(title, Modifier.weight(1f), color = if (unread) colors.unreadConversationName else colors.secondary,
+                    fontSize = 13.sp, fontWeight = if (unread) AndroidWeights.unreadConversation else AndroidWeights.label)
+            }
+            Box(Modifier.size(AndroidControlSize.target), contentAlignment = Alignment.Center) {
+                Box(Modifier.graphicsLayer { rotationZ = rotation }) {
+                    UiGlyph(UiIcon.ExpandMore, colors.secondary, AndroidControlSize.inlineIcon)
                 }
-                if (expanded) collapse(close, toggleSection) else expand(open, toggleSection)
-            }.padding(start = if (icon == null) ChannelListDesign.rowInset else ChannelListDesign.rowInset + ChannelListDesign.selectionInset),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        if (icon != null) {
-            ChannelRowIconSlot { UiGlyph(icon, colors.secondary, AndroidControlSize.inlineIcon) }
-            Spacer(Modifier.width(ChannelListDesign.gap))
-            ChannelRowTitle(title, colors, unread, Modifier.weight(1f))
-        } else {
-            Text(title, Modifier.weight(1f), color = if (unread) colors.unreadConversationName else colors.secondary,
-                fontSize = 13.sp, fontWeight = if (unread) AndroidWeights.unreadConversation else AndroidWeights.label)
+            }
         }
         if (onCreateDm != null) {
-            UiIconButton(UiIcon.Add, androidLabel("android.channels.createDm", "DMを作成"), colors.secondary,
+            MaterialIconAction(UiIcon.Add, androidLabel("android.channels.createDm", "DMを作成"), colors.secondary,
                 onCreateDm, iconSize = AndroidControlSize.inlineIcon)
-        }
-        Box(Modifier.size(AndroidControlSize.target), contentAlignment = Alignment.Center) {
-            Box(Modifier.graphicsLayer { rotationZ = rotation }) {
-                UiGlyph(UiIcon.ExpandMore, colors.secondary, AndroidControlSize.inlineIcon)
-            }
         }
     }
 }
@@ -1869,7 +2011,8 @@ private fun ChannelTreeRow(
     Row(
         modifier.fillMaxWidth().padding(horizontal = ChannelListDesign.selectionInset)
             .heightIn(min = AndroidControlSize.target)
-            .then(if (selected) Modifier.clip(ChannelListDesign.selectionShape).background(colors.headerLight) else Modifier)
+            .clip(ChannelListDesign.selectionShape)
+            .then(if (selected) Modifier.background(colors.headerLight) else Modifier)
             .clickable(role = Role.Button, onClick = onOpen)
             .semantics {
                 this.selected = selected
@@ -1985,6 +2128,38 @@ private fun ChannelThreadRow(
 
 private const val ConversationEndKey = "conversation:end"
 
+/** The first layout already has a scroll request from composition. Confirm it without measuring twice. */
+private class TimelinePlacement(private val scroll: LazyListState) {
+    private data class Request(val index: Int, val offset: Int, val previousLayout: LazyListLayoutInfo)
+
+    private var pending: Request? = null
+
+    fun clear() {
+        pending = null
+    }
+
+    fun request(index: Int, offset: Int = 0) {
+        if (pending?.let { it.index == index && it.offset == offset } == true) return
+        pending = Request(index, offset, scroll.layoutInfo)
+        scroll.requestScrollToItem(index, offset)
+    }
+
+    suspend fun complete(index: Int, offset: Int = 0, requireVisible: Boolean = false) {
+        val request = pending
+        if (request != null && request.index == index && request.offset == offset) {
+            snapshotFlow {
+                val layout = scroll.layoutInfo
+                layout !== request.previousLayout && layout.totalItemsCount > 0 &&
+                    (!requireVisible || layout.visibleItemsInfo.any { it.index == index })
+            }.first { it }
+            if (pending === request) clear()
+        } else {
+            clear()
+            scroll.scrollToItem(index, offset)
+        }
+    }
+}
+
 /**
  * 末尾の目印 (高さ 0) だけが表示範囲の下に残っているか。目印の直前の行が下端に揃うと、目印は表示範囲に
  * 入らず `canScrollForward` が真のまま残る。そこで末尾へのスクロールを要求すると同じ位置に戻り、
@@ -2015,14 +2190,16 @@ private fun ConversationJumpButton(
     enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
+    val interactions = remember { MutableInteractionSource() }
     Box(
         Modifier.heightIn(min = AndroidControlSize.target)
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
+            .clickable(interactions, indication = null, enabled = enabled, role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             label,
-            Modifier.background(if (enabled) colors.accent else colors.inputBoundary, CircleShape)
+            Modifier.clip(CircleShape).background(if (enabled) colors.accent else colors.inputBoundary)
+                .indication(interactions, ripple(bounded = false, color = Color.Black))
                 .padding(horizontal = 12.dp, vertical = 6.dp),
             color = if (enabled) Color.Black else colors.secondary,
             fontSize = 12.sp,
@@ -2068,8 +2245,6 @@ fun ColumnScope.TimelineWithInput(
     focusMessage: String? = null,
     focusRequest: String? = focusMessage,
     posts: Boolean = false,
-    hideIdleHandle: Boolean = false,
-    canResize: Boolean = true,
     historyReady: Boolean = true,
     loadEarlier: (() -> Unit)? = null,
     loadLater: (() -> Unit)? = null,
@@ -2094,21 +2269,22 @@ fun ColumnScope.TimelineWithInput(
     imeInsets: WindowInsets = WindowInsets.ime.exclude(WindowInsets.systemBars),
     conversationRoute: String? = null,
     conversationPreviews: Boolean = false,
+    channelComposer: Boolean = false,
     initialViewport: ConversationViewport? = null,
     onViewport: ((ConversationViewport) -> Unit)? = null,
+    threadParentId: String? = null,
+    composerHint: String? = null,
+    awaitingViewport: Boolean = false,
 ) {
     val previewPosition = LocalPreviewPosition.current
     val scroll = rememberLazyListState()
+    val placement = remember(scroll) { TimelinePlacement(scroll) }
     val scrollScope = rememberCoroutineScope()
     val endIndex = if (allowThreads) entries.size else entries.lastIndex
     var latestButtonHeight by remember {
         mutableStateOf(AndroidControlSize.target + AndroidControlSize.postActionInset)
     }
     val density = LocalDensity.current
-    val expanded by rememberUpdatedState(input.expanded)
-    var resizing by remember { mutableStateOf(false) }
-    val overlayInput = input.expanded || resizing
-    var compactInputHeight by remember { mutableIntStateOf(0) }
     var positioned by rememberSaveable { mutableStateOf(previewPosition != null) }
     // スレッドは、親が先頭にあるので、最初から先頭に見える。利用者がスクロールするまでは、古い返信を読まない。
     var drags by remember { mutableIntStateOf(0) }
@@ -2117,6 +2293,7 @@ fun ColumnScope.TimelineWithInput(
         snapshotFlow { scroll.isScrollInProgress }.collect { if (it) drags++ }
     }
     var openedTarget by rememberSaveable { mutableStateOf<String?>(null) }
+    var automaticLinkPosition by rememberSaveable { mutableStateOf(false) }
     val emptyUnreadHistory = historicalWindow && focusRequest != null && focusMessage == null && entries.isEmpty()
     val readyToPage = positioned && (focusRequest == null || openedTarget == focusRequest)
     val atTop by remember(historicalWindow) {
@@ -2135,7 +2312,7 @@ fun ColumnScope.TimelineWithInput(
             adjacentPage?.invoke()
         }
     }
-    var jumpRequest by remember { mutableStateOf<String?>(null) }
+    var jumpRequest by remember(visitId) { mutableStateOf<String?>(null) }
     var jumpIntensity by remember { mutableFloatStateOf(0f) }
     LaunchedEffect(jumpRequest, focusRequest, reducedMotion) {
         jumpIntensity = 0f
@@ -2156,16 +2333,21 @@ fun ColumnScope.TimelineWithInput(
     var seenFocusRequest by rememberSaveable { mutableStateOf<String?>(null) }
     var followedSend by rememberSaveable { mutableStateOf<String?>(null) }
     var anchor by rememberSaveable { mutableStateOf<String?>(null) }
-    val savedViewport = remember {
+    val savedViewport = remember(awaitingViewport) {
         initialViewport.takeIf { focusRequest == null && previewPosition == null && anchor == null && !positioned }
     }
-    val restoredAnchor = remember { previewPosition?.anchor ?: anchor ?: savedViewport?.messageId }
-    val restoredOffset = remember {
+    val restoredAnchor = remember(awaitingViewport) { previewPosition?.anchor ?: anchor ?: savedViewport?.messageId }
+    val restoredOffset = remember(awaitingViewport) {
         previewPosition?.offset ?: savedViewport?.offset ?: scroll.firstVisibleItemScrollOffset
     }
-    var followEnd by rememberSaveable { mutableStateOf(false) }
+    // 保存した末尾を表示中は、既読位置の確定前でもカードや画像の高さの変化に追従する。
+    // 未読への移動は確定時に行うため、ここでは positioned や consumedVisit を進めない。
+    // ヘッダーだけが表示された段階では、復元対象の末尾追従を消費しない。
+    var followEnd by if (awaitingViewport) remember { mutableStateOf(false) } else rememberSaveable {
+        mutableStateOf(savedViewport?.followTail == true && !historicalWindow && unreadPositionPending && showPendingHistory)
+    }
     val preview = LocalConversationPreview.current
-    if (preview != null && conversationRoute != null) {
+    if (!awaitingViewport && preview != null && conversationRoute != null) {
         DisposableEffect(preview, conversationRoute, scroll) {
             onDispose {
                 preview.position = anchor?.takeUnless { followEnd }?.let {
@@ -2174,22 +2356,28 @@ fun ColumnScope.TimelineWithInput(
             }
         }
     }
-    var restorePending by remember { mutableStateOf(restoredAnchor != null && !followEnd) }
+    var restorePending by remember(awaitingViewport) { mutableStateOf(restoredAnchor != null && !followEnd) }
     // 最新への復帰や未読の先頭が消えたときは、末尾で要求を完了する。次のページの投稿には再移動しない。
     val focusEnd = allowThreads && focusRequest != null && focusMessage == null
-    val historyViewportIndex = if (focusRequest?.startsWith("unread:") == true && !focusEnd && initialViewport?.messageId != null)
-        entries.indexOfFirst { it.id == initialViewport.messageId } else -1
+    val restoringThreadParent = historicalWindow && threadParentId != null && initialViewport?.messageId == threadParentId
+    val historyViewportIndex = if (
+        focusRequest != null && !focusEnd && initialViewport?.messageId != null &&
+        (focusRequest.startsWith("unread:") || restoringThreadParent)
+    ) {
+        entries.indexOfFirst { it.id == initialViewport.messageId }
+    } else -1
     val focusedIndex = when {
         focusEnd -> endIndex
         historyViewportIndex >= 0 -> historyViewportIndex
         else -> entries.indexOfFirst { it.id == focusMessage }
     }
     val focusPending = focusRequest != null && openedTarget != focusRequest
-    // A new target takes precedence over the disk position, while the back preview keeps its viewport.
+    // Generic disk restoration yields to a new focus request. A saved position for
+    // that request is handled above and completes the request just like a jump.
     val restoredIndex = if (restorePending && !followEnd && (!focusPending || savedViewport == null)) {
         entries.indexOfFirst { it.entryKey == restoredAnchor || it.id == restoredAnchor }
     } else -1
-    val unreadIndex = entries.indexOfFirst { it.unreadDivider != null }
+    val unreadIndex = remember(entries) { entries.indexOfFirst { it.unreadDivider != null } }
     val unreadKey = entries.getOrNull(unreadIndex)?.entryKey
     // 下端の行から最新までの件数は、描画中の行の位置と項目数だけで求める（一覧を走査しない）。
     // 項目は [見出し] + メッセージ + [末尾の目印 (allowThreads)] の順で、見出しは下の件数に関係しない。
@@ -2203,17 +2391,22 @@ fun ColumnScope.TimelineWithInput(
     }
     var viewport by remember { mutableStateOf<Pair<Float, Float>?>(null) }
     var unreadBounds by remember(unreadKey) { mutableStateOf<Pair<Float, Float>?>(null) }
-    val visibleUnreadRow = scroll.layoutInfo.visibleItemsInfo.any { it.key == unreadKey }
     val headerHeightPx = with(density) { headerOverlayHeight.toPx() }
-    val focusOffset = if (historicalWindow && !focusEnd) -headerHeightPx.roundToInt() else 0
-    val unreadDividerVisible = visibleUnreadRow && viewport?.let { (top, bottom) ->
-        unreadBounds?.let { (dividerTop, dividerBottom) ->
-            dividerTop >= top + headerHeightPx && dividerBottom <= bottom
+    val focusOffset = if (historicalWindow && !focusEnd) {
+        initialViewport?.takeIf { it.messageId == focusMessage }?.offset ?: -headerHeightPx.roundToInt()
+    } else 0
+    val unreadDividerVisible by remember(scroll, unreadKey, headerHeightPx) {
+        derivedStateOf {
+            unreadKey != null && viewport?.let { (top, bottom) ->
+                unreadBounds?.let { (dividerTop, dividerBottom) ->
+                    dividerTop >= top + headerHeightPx && dividerBottom <= bottom
+                }
+            } == true && scroll.layoutInfo.visibleItemsInfo.any { it.key == unreadKey }
         }
-    } == true
+    }
     var seenUnreadKey by rememberSaveable { mutableStateOf<String?>(null) }
-    LaunchedEffect(unreadKey, unreadDividerVisible, overlayInput, unreadPositionPending) {
-        if (unreadDividerVisible && !overlayInput && !unreadPositionPending) seenUnreadKey = unreadKey
+    LaunchedEffect(unreadKey, unreadDividerVisible, unreadPositionPending) {
+        if (unreadDividerVisible && !unreadPositionPending) seenUnreadKey = unreadKey
     }
     // 既読位置の確定は、キャッシュで未読を表示した後や、利用者が読み始めた後にも届く。
     // その場合も確定は通知するが、表示位置は変えない。
@@ -2223,7 +2416,7 @@ fun ColumnScope.TimelineWithInput(
         consumedVisit != visitId && (seekUnread || (!positioned && !restorePending))
     var firstLayoutRequested by remember { mutableStateOf(false) }
     val waitingForPosition = when {
-        !headerMeasured -> true
+        awaitingViewport || !headerMeasured -> true
         focusRequest != null -> focusPending && focusedIndex < 0 && restoredIndex < 0
         else -> (unreadPositionPending && !showPendingHistory && !firstLayoutRequested) ||
             (restorePending && restoredIndex < 0 && !historyReady && !shouldPositionUnread)
@@ -2234,52 +2427,55 @@ fun ColumnScope.TimelineWithInput(
     SideEffect {
         if (waitingForPosition) {
             firstLayoutRequested = false
-        } else if (entries.isNotEmpty() && !input.expanded) {
+            placement.clear()
+        } else if (entries.isNotEmpty()) {
             // Prime the list before it is measured or exposed at a different position.
             // The effect below completes the request before enabling read reporting.
             when {
                 !firstLayoutRequested && savedViewport != null && restoredIndex >= 0 ->
-                    scroll.requestScrollToItem(restoredIndex, restoredOffset)
-                focusPending && focusedIndex >= 0 ->
-                    scroll.requestScrollToItem(focusedIndex, requestedFocusOffset)
+                    placement.request(restoredIndex, restoredOffset)
+                !firstLayoutRequested && focusPending && focusedIndex >= 0 ->
+                    placement.request(focusedIndex, requestedFocusOffset)
                 !firstLayoutRequested && shouldPositionUnread ->
-                    scroll.requestScrollToItem(unreadIndex, -with(density) { headerOverlayHeight.roundToPx() })
+                    placement.request(unreadIndex, -with(density) { headerOverlayHeight.roundToPx() })
                 !firstLayoutRequested && restoredIndex >= 0 ->
                     scroll.requestScrollToItem(restoredIndex, restoredOffset)
                 !firstLayoutRequested && (savedViewport?.followTail == true ||
                     allowThreads && (!positioned || followEnd || restorePending)) ->
-                    scroll.requestScrollToItem(endIndex)
+                    placement.request(endIndex)
             }
             firstLayoutRequested = true
         }
     }
     val active = LocalPageActive.current
-    LaunchedEffect(active, input.expanded, input.lastSend, focusRequest, focusedIndex, entries.isNotEmpty(),
+    LaunchedEffect(active, visitId, input.lastSend, awaitingViewport, focusRequest, focusedIndex, entries.isNotEmpty(),
         restoredIndex, historyReady, headerMeasured, unreadPositionPending, unreadIndex, seekUnread) {
         if (seenFocusRequest != focusRequest) {
             seenFocusRequest = focusRequest
-            if (focusRequest != null) {
+            if (focusRequest != null && openedTarget != focusRequest) {
                 followedSend = input.lastSend
                 followEnd = false
-            } else {
+            } else if (focusRequest == null && threadParentId == null) {
                 openedTarget = null
             }
         }
-        if (!headerMeasured || input.expanded || entries.isEmpty()) return@LaunchedEffect
+        if (awaitingViewport || !headerMeasured || entries.isEmpty()) return@LaunchedEffect
         when {
             active && input.lastSend != null && input.lastSend != followedSend -> {
+                placement.clear()
                 followedSend = input.lastSend
-                openedTarget = focusRequest
+                if (focusRequest != null || threadParentId == null) openedTarget = focusRequest
                 restorePending = false
                 consumedVisit = visitId
                 followEnd = true
                 positioned = true
                 scroll.requestScrollToItem(endIndex)
+                automaticLinkPosition = false
                 onUnreadPositioned?.invoke()
                 return@LaunchedEffect
             }
             savedViewport != null && restoredIndex >= 0 -> {
-                scroll.scrollToItem(restoredIndex, restoredOffset)
+                placement.complete(restoredIndex, restoredOffset)
                 restorePending = false
                 openedTarget = focusRequest
                 consumedVisit = visitId
@@ -2289,7 +2485,9 @@ fun ColumnScope.TimelineWithInput(
                 restorePending = false
                 followEnd = false
                 // Complete the layout before the read observer can see this request as handled.
-                scroll.scrollToItem(focusedIndex, requestedFocusOffset)
+                automaticLinkPosition = threadParentId != null && focusRequest != null
+                placement.request(focusedIndex, requestedFocusOffset)
+                placement.complete(focusedIndex, requestedFocusOffset, requireVisible = !focusEnd)
                 if (focusEnd) {
                     followEnd = !historicalWindow
                     consumedVisit = visitId
@@ -2302,7 +2500,7 @@ fun ColumnScope.TimelineWithInput(
             shouldPositionUnread -> {
                 restorePending = false
                 followEnd = false
-                scroll.scrollToItem(unreadIndex, -with(density) { headerOverlayHeight.roundToPx() })
+                placement.complete(unreadIndex, -with(density) { headerOverlayHeight.roundToPx() })
                 consumedVisit = visitId
                 followEnd = !historicalWindow && scroll.reachedEnd(allowThreads)
                 positioned = true
@@ -2325,7 +2523,7 @@ fun ColumnScope.TimelineWithInput(
             }
             focusMessage == null && (allowThreads || savedViewport?.followTail == true) &&
                 !positioned && (!unreadPositionPending || savedViewport?.followTail == false) -> {
-                scroll.scrollToItem(endIndex)
+                placement.complete(endIndex)
                 if (!allowUnreadReposition || savedViewport?.followTail == false) consumedVisit = visitId
                 followEnd = !historicalWindow
                 positioned = true
@@ -2339,7 +2537,7 @@ fun ColumnScope.TimelineWithInput(
     val currentHeaderHeight by rememberUpdatedState(headerHeightPx)
     val reachedUnreadDivider = unreadKey == null || seenUnreadKey == unreadKey
     val canReportRead = onReadThrough != null && historyReady && !unreadPositionPending && !seekUnread &&
-        !overlayInput && reachedUnreadDivider
+        reachedUnreadDivider
     LaunchedEffect(scroll, canReportRead, focusRequest) {
         if (!canReportRead) return@LaunchedEffect
         val report = reportReadThrough ?: return@LaunchedEffect
@@ -2363,10 +2561,22 @@ fun ColumnScope.TimelineWithInput(
     val liveWindow by rememberUpdatedState(!historicalWindow)
     val viewportEntries by rememberUpdatedState(remember(entries) { entries.associateBy(TimelineItem::entryKey) })
     val reportViewport by rememberUpdatedState(onViewport)
-    LaunchedEffect(scroll, active, onViewport != null, focusRequest) {
+    val viewportScroll = remember(visitId) {
+        object : NestedScrollConnection {
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.UserInput && consumed.y != 0f) automaticLinkPosition = false
+                return Offset.Zero
+            }
+        }
+    }
+    LaunchedEffect(scroll, active, onViewport != null, focusRequest, visitId) {
         if (!active || onViewport == null) return@LaunchedEffect
         snapshotFlow {
-            if (scroll.isScrollInProgress || expanded || resizing || restorePending ||
+            // The automatic link jump can leave the parent as the first visible row in a short thread.
+            if (automaticLinkPosition && !(liveWindow && followEnd)) {
+                return@snapshotFlow null
+            }
+            if (scroll.isScrollInProgress || restorePending ||
                 (allowThreads && !positioned) || (focusRequest != null && openedTarget != focusRequest)
             ) return@snapshotFlow null
             val layout = scroll.layoutInfo
@@ -2382,16 +2592,18 @@ fun ColumnScope.TimelineWithInput(
     val currentVisit by rememberUpdatedState(visitId)
     val cancelPendingJump by rememberUpdatedState(cancelUnreadJump)
     val waitingWithCachedHistory by rememberUpdatedState(unreadPositionPending && showPendingHistory)
-    FollowHistoryDuringIme(scroll, entries, imeInsets, input.expanded, followEnd && liveWindow, focusRequest,
+    val requestedFocus by rememberUpdatedState(focusRequest)
+    FollowHistoryDuringIme(scroll, entries, imeInsets, followEnd && liveWindow, focusRequest,
         focusRequest != null && openedTarget != focusRequest)
 
     // Viewport, row height and item count can all change without user scrolling.
     // Only follow those changes while the reader is at the end or has just sent a message.
-    LaunchedEffect(scroll) {
+    LaunchedEffect(scroll, awaitingViewport) {
+        if (awaitingViewport) return@LaunchedEffect
         var wasScrolling = false
-        snapshotFlow { Triple(scroll.isScrollInProgress, scroll.layoutInfo, (followEnd && liveWindow) to (expanded || resizing)) }
-            .collect { (scrolling, layout, tracking) ->
-                if (tracking.second) return@collect
+        snapshotFlow { Triple(scroll.isScrollInProgress, scroll.layoutInfo, followEnd && liveWindow) }
+            .collect { (scrolling, layout, _) ->
+                if (requestedFocus?.let { it != openedTarget } == true) return@collect
                 if (scrolling) {
                     wasScrolling = true
                     consumedVisit = currentVisit
@@ -2416,43 +2628,41 @@ fun ColumnScope.TimelineWithInput(
             }
     }
 
-    // During the gesture the editor covers the list. Its compact height still
-    // determines the list viewport, so changing the editor height cannot scroll it.
     Layout(modifier = Modifier.weight(1f).fillMaxWidth(), content = {
-        BoxWithConstraints(
-            if (input.expanded) Modifier
-                .focusProperties { onEnter = { cancelFocusChange() } }
-                .focusGroup()
-                .clearAndSetSemantics { hideFromAccessibility() }
-            else Modifier,
-        ) {
+        BoxWithConstraints {
             if (maxHeight > 0.dp && waitingForPosition) {
-                if (!input.expanded) {
-                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        ChannelLoadingIndicator(colors, loadingDetail)
-                    }
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    ChannelLoadingIndicator(colors, loadingDetail)
                 }
-            } else if (maxHeight > 0.dp && entries.isNotEmpty() && (!input.expanded || resizing)) {
-                Timeline(entries, colors, Modifier.fillMaxSize().testTag("conversation-timeline").onGloballyPositioned {
-                    val top = it.positionInRoot().y
-                    viewport = top to (top + it.size.height)
-                }, dispatch, posts = posts,
-                    swipeReply = swipeReply, allowThreads = allowThreads, scroll = scroll, topContentPadding = topContentPadding,
-                    conversationPreviews = conversationPreviews,
-                    // A thread without a jump starts at its parent without a positioning request.
-                    noticeReads = noticeReads.takeIf { historyReady && !focusPending && (positioned || !allowThreads) && !restorePending &&
-                        !unreadPositionPending && !seekUnread && !overlayInput },
-                    bottomContentPadding = if (returnToLatest != null) latestButtonHeight else 0.dp,
-                    headerOverlayHeight = headerOverlayHeight, endAnchor = allowThreads,
-                    focusMessage = focusMessage.takeIf { jumpRequest == focusRequest },
-                    focusIntensity = { jumpIntensity },
-                    unreadDividerModifier = Modifier.onGloballyPositioned {
-                        val top = it.positionInRoot().y
-                        unreadBounds = top to (top + it.size.height)
-                    })
+            } else if (maxHeight > 0.dp && entries.isNotEmpty()) {
+                // 既読位置を待つ間も、保存済みの末尾を追っていればカードの伸縮に合わせる。
+                // 未読への移動が決まったときは、その配置を優先する。
+                val follow = active && allowThreads && followEnd && liveWindow && !focusPending &&
+                    !restorePending && !seekUnread && !shouldPositionUnread
+                CompositionLocalProvider(LocalFollowingEnd provides endIndex.takeIf { follow }) {
+                    Timeline(entries, colors, Modifier.fillMaxSize().testTag("conversation-timeline")
+                        .then(if (threadParentId != null) Modifier.nestedScroll(viewportScroll) else Modifier)
+                        .onGloballyPositioned {
+                            val top = it.positionInRoot().y
+                            viewport = top to (top + it.size.height)
+                        }, dispatch, posts = posts,
+                        swipeReply = swipeReply, allowThreads = allowThreads, scroll = scroll, topContentPadding = topContentPadding,
+                        conversationPreviews = conversationPreviews,
+                        // A thread without a jump starts at its parent without a positioning request.
+                        noticeReads = noticeReads.takeIf { historyReady && !focusPending && (positioned || !allowThreads) && !restorePending &&
+                            !unreadPositionPending && !seekUnread },
+                        bottomContentPadding = if (returnToLatest != null) latestButtonHeight else 0.dp,
+                        headerOverlayHeight = headerOverlayHeight, endAnchor = allowThreads,
+                        focusMessage = focusMessage.takeIf { jumpRequest == focusRequest },
+                        focusIntensity = { jumpIntensity },
+                        unreadDividerModifier = Modifier.onGloballyPositioned {
+                            val top = it.positionInRoot().y
+                            unreadBounds = top to (top + it.size.height)
+                        })
+                }
                 val canJumpToLoadedUnread = !unreadPositionPending && unreadIndex >= 0 && !unreadDividerVisible
                 val showUnreadAction = jumpToUnread != null || canJumpToLoadedUnread || unreadJumpOffline
-                if (allowThreads && !overlayInput && showUnreadAction) {
+                if (allowThreads && showUnreadAction) {
                     Box(Modifier.align(Alignment.TopCenter).padding(top = headerOverlayHeight)) {
                         val label = if (cancelUnreadJump != null) androidLabel("common.loading", "読み込み中")
                             else androidLabel("threads.jumpToUnread", "未読へ移動")
@@ -2469,7 +2679,7 @@ fun ColumnScope.TimelineWithInput(
             }
             // 未読履歴では、末尾や空の状態からも入力欄のある通常の会話へ戻れる。
             val showLatest = !historicalWindow && !waitingForPosition && entries.isNotEmpty() && farFromLatest
-            if (!overlayInput && (returnToLatest != null || showLatest)) {
+            if (returnToLatest != null || showLatest) {
                 Box(Modifier.align(Alignment.BottomCenter)
                     .onSizeChanged { latestButtonHeight = with(density) { it.height.toDp() } }
                     .padding(bottom = AndroidControlSize.postActionInset)) {
@@ -2480,29 +2690,28 @@ fun ColumnScope.TimelineWithInput(
                         } else scrollScope.launch {
                             followEnd = true
                             scroll.scrollToItem(endIndex)
+                            automaticLinkPosition = false
                         }
                     }
                 }
             }
         }
         if (hideComposer) Spacer(Modifier.height(0.dp))
-        else Box(Modifier.onSizeChanged { if (!overlayInput) compactInputHeight = it.height }
-            .then(if (input.expanded) Modifier.pointerInput(Unit) { detectTapGestures {} } else Modifier)) {
-            ConversationInput(input, colors, { dispatch(AndroidUiAction.TextChanged(it)) },
-                { dispatch(AndroidUiAction.UseInputTool(it)) },
+        else ConversationInput(input, colors, { dispatch(AndroidUiAction.TextChanged(it)) },
+                { tool ->
+                    if (posts && tool == InputTool.Photos) dispatch(AndroidUiAction.SystemPhotos)
+                    else dispatch(AndroidUiAction.UseInputTool(tool))
+                },
                 onSelection = { dispatch(AndroidUiAction.SelectInput(it)) },
                 onRetryFile = { dispatch(AndroidUiAction.RetryFile(it)) },
                 onRemoveFile = { dispatch(AndroidUiAction.RemoveFile(it)) },
                 onToggleFileSensitive = { dispatch(AndroidUiAction.ToggleFileSensitive(it)) },
-                hideIdleHandle = hideIdleHandle, canResize = canResize,
-                onResizeChanged = { resizing = it })
-        }
+                channelComposer = channelComposer, composerHint = composerHint, postReply = posts, reducedMotion = reducedMotion)
     }) { children, constraints ->
         val editor = children[1].measure(
             constraints.copy(minHeight = 0, maxHeight = (constraints.maxHeight - headerOverlayHeight.roundToPx()).coerceAtLeast(0)),
         )
-        val reserved = if (overlayInput) compactInputHeight else editor.height
-        val list = children[0].measure(Constraints.fixed(constraints.maxWidth, (constraints.maxHeight - reserved).coerceAtLeast(0)))
+        val list = children[0].measure(Constraints.fixed(constraints.maxWidth, (constraints.maxHeight - editor.height).coerceAtLeast(0)))
         layout(constraints.maxWidth, constraints.maxHeight) {
             list.placeRelative(0, 0)
             editor.placeRelative(0, constraints.maxHeight - editor.height)
@@ -2522,7 +2731,6 @@ private fun FollowHistoryDuringIme(
     scroll: LazyListState,
     entries: List<TimelineItem>,
     imeInsets: WindowInsets,
-    expanded: Boolean,
     followEnd: Boolean,
     focusRequest: String?,
     focusPending: Boolean,
@@ -2530,7 +2738,6 @@ private fun FollowHistoryDuringIme(
     val density = LocalDensity.current
     val insets by rememberUpdatedState(imeInsets)
     val currentEntries by rememberUpdatedState(entries)
-    val editorExpanded by rememberUpdatedState(expanded)
     val followingEnd by rememberUpdatedState(followEnd)
     var anchor by rememberSaveable(focusRequest, stateSaver = ImeHistoryAnchorSaver) {
         mutableStateOf<ImeHistoryAnchor?>(null)
@@ -2542,10 +2749,8 @@ private fun FollowHistoryDuringIme(
         }
         var previousInset = insets.getBottom(density)
         snapshotFlow {
-            Triple(insets.getBottom(density), scroll.isScrollInProgress, editorExpanded) to
-                scroll.layoutInfo.viewportSize.height
-        }.collect { (ime, viewportHeight) ->
-            val (inset, scrolling, fullEditor) = ime
+            Triple(insets.getBottom(density), scroll.isScrollInProgress, scroll.layoutInfo.viewportSize.height)
+        }.collect { (inset, scrolling, viewportHeight) ->
             val opening = inset > previousInset
             val originalInset = previousInset
             previousInset = inset
@@ -2553,14 +2758,14 @@ private fun FollowHistoryDuringIme(
                 anchor = null
                 return@collect
             }
-            if (anchor == null && opening && (fullEditor || viewportHeight > 0)) {
+            if (anchor == null && opening && viewportHeight > 0) {
                 val index = scroll.firstVisibleItemIndex
                 val key = scroll.layoutInfo.visibleItemsInfo.firstOrNull { it.index == index }?.key as? String
                 if (key != null) {
                     anchor = ImeHistoryAnchor(key, index, scroll.firstVisibleItemScrollOffset, originalInset)
                 }
             }
-            if (fullEditor || viewportHeight <= 0) return@collect
+            if (viewportHeight <= 0) return@collect
             val current = anchor ?: return@collect
             val index = if (currentEntries.getOrNull(current.index)?.entryKey == current.itemKey) current.index
                 else currentEntries.indexOfFirst { it.entryKey == current.itemKey }
@@ -2779,6 +2984,8 @@ private fun Timeline(
             }
         }
     }
+    // 会話の既読判定は上の NoticeTimer が担当する。前面に出入りするたびに行を作り直さない。
+    val postNoticeReads = noticeReads.takeIf { showReplyContext }
     WithHeaderBringIntoView(headerOverlayHeight) { inheritedBringIntoView ->
         val viewportModifier = if (homeForeground == null) modifier else modifier.onGloballyPositioned { coordinates ->
             val origin = coordinates.positionInRoot()
@@ -2787,7 +2994,9 @@ private fun Timeline(
         LazyColumn(viewportModifier, state = scroll, contentPadding = PaddingValues(top = topContentPadding, bottom = bottomContentPadding)) {
             if (header != null) item(key = "timeline-header") { header() }
             itemsIndexed(entries, key = { _, item -> item.entryKey }) { index, item ->
-                if (showReplyContext && index > 0) HorizontalDivider(color = colors.inputBoundary)
+                if (showReplyContext && index > 0) {
+                    HorizontalDivider(Modifier.padding(horizontal = ReplyDesign.postInset), color = colors.inputBoundary)
+                }
                 TimelineGroup(item, colors, showReplyContext, inheritedBringIntoView,
                     post = { entry, repost, content ->
                         if (homeForeground == null) {
@@ -2833,19 +3042,17 @@ private fun Timeline(
                     val translate = translateAction(entry)
                     val sending = entry.delivery == EntryDelivery.Sending
                     val awaitingSync = entry.delivery == EntryDelivery.AwaitingSync
-                    val sentLabel = androidLabel("android.message.sent", "送信済み")
-                    val sendingLabel = androidLabel("android.message.sending", "送信中")
+                    val sentLabel = if (awaitingSync) androidLabel("android.message.sent", "送信済み") else null
+                    val deliveryLabel = if (sending) androidLabel("android.message.sending", "送信中") else sentLabel
                     val showAddReaction = confirmed && !posts && entry.canReact && entry.reactions.isNotEmpty()
                     entry.dateDivider?.let { ConversationDivider(it, colors) }
                     entry.unreadDivider?.let { ConversationDivider(it, colors, unread = true, labelModifier = unreadDividerModifier) }
                     Column(
                         Modifier.fillMaxWidth().testTag("timeline-entry-${entry.id}")
-                            .then(if (showReplyContext) postNoticeModifier(entry, noticeReads, scroll,
+                            .then(if (showReplyContext) postNoticeModifier(entry, postNoticeReads, scroll,
                                 headerOverlayHeight + noticeTopInset, menuTarget != null, parent, homeViewport) else Modifier)
                             .then(if (replyLabel != null) Modifier.semantics { stateDescription = replyLabel } else Modifier)
-                            .then(if (sending || awaitingSync) Modifier.semantics {
-                                stateDescription = if (sending) sendingLabel else sentLabel
-                            } else Modifier)
+                            .then(if (deliveryLabel != null) Modifier.semantics { stateDescription = deliveryLabel } else Modifier)
                             .then(if (entry.mentionsCurrentUser || entry.id == focusMessage) Modifier.drawBehind {
                                 val accentWidth = 3.dp.toPx()
                                 val start = if (layoutDirection == androidx.compose.ui.unit.LayoutDirection.Ltr) 0f
@@ -2933,44 +3140,9 @@ private fun Timeline(
                                         fontSize = metadataTextSize,
                                     )
                                 }
-                                EntryBlocks(entry.richContent.blocks, colors, entryTextSize, entry.emoji)
-                                entry.attachments.forEach { (id, name) ->
-                                    TimelineAttachmentRow(
-                                        name, colors, confirmed,
-                                        size = entry.attachmentSizes[id]?.takeIf { it.toLongOrNull() != null }?.let(::attachmentSize),
-                                        sensitive = id in entry.sensitiveAttachments,
-                                        preview = { dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.AttachmentPreview, id)) },
-                                        download = { dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.Attachment, id)) },
-                                    )
-                                }
-                                TimelineMediaGroup(entry.media, colors, apub = posts) { media ->
-                                    if (confirmed) dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.Media, media.key))
-                                }
-                                entry.quote?.let { quote ->
-                                    TimelineQuoteCard(quote, colors,
-                                        open = { if (confirmed) dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.Quote)) },
-                                        openMedia = {
-                                            if (confirmed) dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.Media, it.key, quotedMedia = true))
-                                        })
-                                }
-                                val forwardedMessage = LocalForwardedMessage.current
-                                entry.forwardedIds.forEach { id ->
-                                    key(id) {
-                                        if (forwardedMessage == null) {
-                                            ForwardNotice(androidLabel("channelLink.loadFailed", "リンク先を読み込めませんでした"), colors)
-                                        } else {
-                                            forwardedMessage(id, colors, if (confirmed) { openMenu } else null)
-                                        }
-                                    }
-                                }
-                                entry.channelLinks.forEach { url ->
-                                    ChannelLinkCard(url, colors, menu = { if (confirmed) openMenu() })
-                                }
-                                entry.postLinks.forEach { (url, id) ->
-                                    PostLinkCard(url, id, colors) { dispatch(AndroidUiAction.OpenPost(id)) }
-                                }
-                                EntryLinkPreview(entry, colors, scroll.takeIf { conversationPreviews }) { url ->
-                                    dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.Link, url))
+                                if (entry.hasEmbeddedContent()) {
+                                    TimelineEmbeddedContent(entry, colors, posts, confirmed,
+                                        scroll.takeIf { conversationPreviews }, openMenu, dispatch)
                                 }
                                 if (entry.reactions.isNotEmpty()) {
                                     TimelineReactions(entry, colors, showAdd = showAddReaction, dispatch = dispatch)
@@ -2998,7 +3170,7 @@ private fun Timeline(
                                 }
                             }
                         }
-                        if (awaitingSync) {
+                        if (sentLabel != null) {
                             Text(sentLabel, color = colors.secondary, fontSize = metadataTextSize,
                                 modifier = Modifier.semantics { hideFromAccessibility() })
                         } else if (sending && entry.retryDelivery != null) {
@@ -3039,6 +3211,57 @@ internal fun WithHeaderBringIntoView(headerOverlayHeight: Dp, content: @Composab
         }
     }
     CompositionLocalProvider(LocalBringIntoViewSpec provides bringIntoView) { content(inheritedBringIntoView) }
+}
+
+// 本文だけの行では、添付や転送の操作、リンクの監視に使う構成を作らない。
+private fun TimelineItem.hasEmbeddedContent() = richContent.blocks.isNotEmpty() || attachments.isNotEmpty() ||
+    media.isNotEmpty() || quote != null || forwardedIds.isNotEmpty() || channelLinks.isNotEmpty() ||
+    postLinks.isNotEmpty() || link != null || linkCard != null
+
+@Composable
+private fun TimelineEmbeddedContent(
+    entry: TimelineItem, colors: AndroidColors, posts: Boolean, confirmed: Boolean,
+    conversationScroll: LazyListState?, openMenu: () -> Unit, dispatch: (AndroidUiAction) -> Unit,
+) {
+    EntryBlocks(entry.richContent.blocks, colors, entryTextSize, entry.emoji)
+    entry.attachments.forEach { (id, name) ->
+        TimelineAttachmentRow(
+            name, colors, confirmed,
+            size = entry.attachmentSizes[id]?.takeIf { it.toLongOrNull() != null }?.let(::attachmentSize),
+            sensitive = id in entry.sensitiveAttachments,
+            preview = { dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.AttachmentPreview, id)) },
+            download = { dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.Attachment, id)) },
+        )
+    }
+    TimelineMediaGroup(entry.media, colors, apub = posts) { media ->
+        if (confirmed) dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.Media, media.key))
+    }
+    entry.quote?.let { quote ->
+        TimelineQuoteCard(quote, colors,
+            open = { if (confirmed) dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.Quote)) },
+            openMedia = {
+                if (confirmed) dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.Media, it.key, quotedMedia = true))
+            })
+    }
+    val forwardedMessage = if (entry.forwardedIds.isEmpty()) null else LocalForwardedMessage.current
+    entry.forwardedIds.forEach { id ->
+        key(id) {
+            if (forwardedMessage == null) {
+                ForwardNotice(androidLabel("channelLink.loadFailed", "リンク先を読み込めませんでした"), colors)
+            } else {
+                forwardedMessage(id, colors, if (confirmed) { openMenu } else null)
+            }
+        }
+    }
+    entry.channelLinks.forEach { url ->
+        ChannelLinkCard(url, colors, menu = { if (confirmed) openMenu() })
+    }
+    entry.postLinks.forEach { (url, id) ->
+        PostLinkCard(url, id, colors) { dispatch(AndroidUiAction.OpenPost(id)) }
+    }
+    EntryLinkPreview(entry, colors, conversationScroll) { url ->
+        dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.Link, url))
+    }
 }
 
 private enum class MessagePart { Card, Replies }
@@ -3286,8 +3509,8 @@ private fun conversationGestures(
     val currentOpen by rememberUpdatedState(open)
     val currentMenu by rememberUpdatedState(menu)
     val haptics = LocalHapticFeedback.current
-    val openThreadLabel = androidLabel("threads.open", "スレッドを開く")
-    val translateLabel = androidLabel("translation.translateMessage", "翻訳")
+    val openThreadLabel = if (open != null) androidLabel("threads.open", "スレッドを開く") else null
+    val translateLabel = if (translate != null) androidLabel("translation.translateMessage", "翻訳") else null
     val messageActionsLabel = androidLabel("android.message.actions", "メッセージの操作")
     var keyboardFocused by remember { mutableStateOf(false) }
     return swipeReplyGesture(if (swipeReply) open else null)
@@ -3337,11 +3560,11 @@ private fun conversationGestures(
         }
         .semantics {
             customActions = buildList {
-                if (open != null) add(CustomAccessibilityAction(openThreadLabel) {
+                if (openThreadLabel != null) add(CustomAccessibilityAction(openThreadLabel) {
                     currentOpen?.invoke()
                     true
                 })
-                if (translate != null) add(CustomAccessibilityAction(translateLabel) { translate(); true })
+                if (translateLabel != null && translate != null) add(CustomAccessibilityAction(translateLabel) { translate(); true })
                 add(CustomAccessibilityAction(messageActionsLabel) {
                     currentMenu()
                     true

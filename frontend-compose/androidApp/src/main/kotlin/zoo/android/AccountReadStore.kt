@@ -7,6 +7,8 @@ import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.runtime.mutableStateOf
 import java.io.File
 import kotlinx.coroutines.*
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import zoo.ZooApi
@@ -76,6 +78,9 @@ internal class AccountReadStore private constructor(
         val header get() = "v$schemaVersion\n"
     }
     private val entries = mutableMapOf<Key, Entry<*, *>>()
+    private class Flight<D : ReadProjection>(val request: Deferred<ReadResult<D>?>) {
+        val observers = mutableListOf<(D?) -> Unit>()
+    }
 
     @Volatile private var eraseRequested = false
 
@@ -115,8 +120,9 @@ internal class AccountReadStore private constructor(
         private val codec = resource.codec
         private val state = mutableStateOf(restore())
         override val value get() = state.value
-        private var flight: Deferred<ReadResult<D>?>? = null
-        private val observers = mutableListOf<(D?) -> Unit>()
+        private var flight: Flight<D>? = null
+        private val changes = Mutex()
+        private var generation = 0L
         @Volatile private var revision = 0L
         private val writeLock = Any()
 
@@ -132,7 +138,10 @@ internal class AccountReadStore private constructor(
         }
 
         private fun discard() {
-            if (db.transaction { delete(slot) } != null) cleanup()
+            db.transaction {
+                delete(slot)
+                afterCommit(::cleanup)
+            }
         }
 
         private fun restore(): D? {
@@ -141,11 +150,15 @@ internal class AccountReadStore private constructor(
                 return null
             }
             return try {
-                val restored = db.transaction {
+                db.transaction {
                     val current = read(slot)
-                    if (current == null && meta("m:$slot") != null) return@transaction null
+                    if (current == null && meta("m:$slot") != null) {
+                        afterCommit(::cleanup)
+                        return@transaction null
+                    }
                     val raw = current ?: oldReads.read(key)
                     val value = raw ?: legacyKey?.let(legacy::read) ?: return@transaction null
+                    afterCommit(::cleanup)
                     val display = try {
                         if (raw != null) require(value.startsWith(version))
                         codec.decode(Json.parseToJsonElement(if (raw == null) value else value.removePrefix(version)))
@@ -153,67 +166,115 @@ internal class AccountReadStore private constructor(
                         delete(slot)
                         return@transaction null
                     }
-                    if (current == null) put(DisplayWindow.projection(slot, version, codec.encode(display)))
+                    if (current == null) importWindow(DisplayWindow.projection(slot, version, codec.encode(display)))
                     display
                 }
-                if (db.transaction { meta("m:$slot") } != null) cleanup()
-                restored
             } catch (_: Exception) { null }
         }
 
         private fun write(display: D) {
             val window = DisplayWindow.projection(slot, version, codec.encode(display))
-            if (db.transaction { put(window) } != null) cleanup()
+            db.transaction {
+                put(window)
+                afterCommit(::cleanup)
+            }
+        }
+
+        /** 保存中の再訪は応答を待つ。保存前の GET は別のウィンドウからでも引き継がない。 */
+        suspend fun <T : Any> readLatest(
+            api: ZooApi, checkAccess: () -> Unit, project: suspend (D) -> T,
+        ): Pair<Long, T> {
+            while (true) {
+                val started = changes.withLock { generation }
+                checkAccess()
+                val result = refresh(api)
+                val value = result?.let { project(it.display) }
+                if (changes.withLock { generation == started }) {
+                    lifetime.ensureActive()
+                    checkAccess()
+                    return started to checkNotNull(value)
+                }
+            }
+        }
+
+        /** 永続化しない管理設定の変更。処理中の GET が遅れても新しい読み取りに影響させない。 */
+        suspend fun <T> change(expected: Long, block: suspend () -> T): Pair<Long, T>? = changes.withLock {
+            check(resource.policy is CachePolicy.Excluded)
+            lifetime.ensureActive()
+            if (expected != generation) return@withLock null
+            val result = block()
+            synchronized(this@AccountReadStore) {
+                generation++
+                revision++
+                flight = null
+            }
+            generation to result
         }
 
         /** 最後の利用者が離れたときだけ通信を中断する。 */
         suspend fun refresh(api: ZooApi, transient: MutableState<D?>? = null): ReadResult<D>? =
             refresh(api) { transient?.value = it }
 
-        suspend fun refresh(api: ZooApi, publish: (D?) -> Unit): ReadResult<D>? {
+        suspend fun refresh(
+            api: ZooApi, displayDispatcher: CoroutineDispatcher = Dispatchers.Default, publish: (D?) -> Unit,
+        ): ReadResult<D>? {
             require(api.config.apiBaseUrl == account.server && api.config.userId == account.userId)
             val context = currentCoroutineContext()
-            val request = synchronized(this@AccountReadStore) {
-                observers.add(publish)
-                flight ?: CoroutineScope(context + lifetime).async(start = CoroutineStart.LAZY) {
-                    fetch(api)
-                }.also { flight = it }
+            val active = synchronized(this@AccountReadStore) {
+                val shared = flight ?: run {
+                    val requestedRevision = revision
+                    val request = CoroutineScope(context + lifetime).async(start = CoroutineStart.LAZY) {
+                        fetch(api, requestedRevision, displayDispatcher)
+                    }
+                    Flight(request).also { flight = it }
+                }
+                shared.observers.add(publish)
+                shared
             }
             return try {
-                request.await()
+                active.request.await()
             } finally {
                 synchronized(this@AccountReadStore) {
-                    observers.remove(publish)
-                    if (observers.isEmpty()) {
-                        flight = null
-                        request.cancel()
+                    active.observers.remove(publish)
+                    if (active.observers.isEmpty()) {
+                        if (flight === active) flight = null
+                        active.request.cancel()
                     }
                 }
             }
         }
 
-        private suspend fun fetch(api: ZooApi): ReadResult<D>? {
+        private suspend fun fetch(
+            api: ZooApi, requestedRevision: Long, displayDispatcher: CoroutineDispatcher,
+        ): ReadResult<D>? {
             var reusable = resource.policy == CachePolicy.Default
             val display = try {
-                codec.decode(api.request(path, onNoStore = { reusable = false }))
+                val result = api.request(path, onNoStore = { reusable = false })
+                withContext(displayDispatcher) { codec.decode(result) }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
                 return null
             }
-            return publish(display, reusable)
+            return publishIfCurrent(display, reusable, requestedRevision) {}
         }
 
         /** 書き込みの応答も GET と同じ表示・保存と失効の経路を通す。 */
-        suspend fun publish(display: D, reusable: Boolean, transient: (D?) -> Unit = {}): ReadResult<D> {
+        suspend fun publish(display: D, reusable: Boolean, transient: (D?) -> Unit = {}): ReadResult<D> =
+            checkNotNull(publishIfCurrent(display, reusable, null, transient))
+
+        private suspend fun publishIfCurrent(
+            display: D, reusable: Boolean, requestedRevision: Long?, transient: (D?) -> Unit,
+        ): ReadResult<D>? {
             val job = currentCoroutineContext().job
             val accepted = synchronized(this@AccountReadStore) {
                 job.ensureActive()
                 lifetime.ensureActive()
+                if (requestedRevision != null && requestedRevision != revision) return null
                 // no-store でも画面の値が途切れないよう、呼び出し元への引き渡しと共有値の失効を同時に公開する。
                 Snapshot.withMutableSnapshot {
                     transient(display.takeUnless { reusable })
-                    observers.forEach { it(display.takeUnless { reusable }) }
+                    flight?.observers?.forEach { it(display.takeUnless { reusable }) }
                     state.value = display.takeIf { reusable }
                 }
                 ++revision
@@ -225,7 +286,7 @@ internal class AccountReadStore private constructor(
                         try {
                             if (reusable) write(display) else discard()
                         } catch (_: Exception) {
-                            runCatching { discard() }
+                            if (!reusable) runCatching { discard() }
                         }
                     }
                 }

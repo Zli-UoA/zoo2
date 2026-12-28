@@ -6,6 +6,7 @@ import kotlinx.coroutines.*
 import kotlinx.serialization.json.*
 import zoo.*
 import zoo.android.ui.AdminPage
+import zoo.mvi.*
 
 internal const val slackImports = "/api/admin/slack-imports"
 
@@ -99,135 +100,168 @@ private fun adminError(error: Exception, page: AdminPage) = when ((error as? Api
     else -> "common.writeError"
 }
 
-/** 管理画面単位の表示。読み取りはアカウントで共有し、行ごとの取得や常設接続は作らない。 */
+/** 訪問を離れると読み取りと画面への発行を止める。受理済みの変更だけはセッションに引き渡す。 */
 internal class AdminSettings(
-    val page: AdminPage,
-    val app: Session,
-    private val platform: AndroidPlatform,
-    private val registry: ThemeTopicRegistry,
-    private val scope: CoroutineScope,
-) {
-    private val resource = when (page) {
-        AdminPage.Defaults -> AdminRead.Defaults
-        AdminPage.Timeline -> AdminRead.Timeline
-        AdminPage.Posting -> AdminRead.Posting
-        AdminPage.Apps -> AdminRead.Apps
-        AdminPage.Slack -> AdminRead.Slack
-        AdminPage.Integrations -> AdminRead.Integrations
-        else -> null
-    }
-    var data by mutableStateOf<JsonElement?>(null)
-        private set
-    var selectedImport by mutableStateOf<String?>(null)
-    val mapping get() = data?.jsonObject?.array("imports")?.rows()?.find {
-        it.text("id") == selectedImport && it.text("status") == "ready"
+    val page: AdminPage, private val app: Session, private val platform: AndroidPlatform,
+    private val registry: ThemeTopicRegistry, owner: CoroutineScope,
+    private val access: AdminAccess = AdminData(app, platform, registry),
+    private val current: () -> Boolean = { true },
+) : Store<AdminState, AdminIntent> {
+    private sealed interface Event {
+        data class Action(val intent: AdminIntent) : Event
+        data object Loading : Event
+        data class Read(val document: AdminDocument?) : Event
+        data class Stopped(val failed: Boolean) : Event
+        data class People(val people: List<AdminPerson>) : Event
+        data class Channels(val targets: SlackTargets) : Event
+        data class Written(val write: AdminWrite, val result: AdminDocument?, val error: String?, val refresh: Boolean) : Event
     }
 
-    var loading by mutableStateOf(false)
-        private set
-    var writing by mutableStateOf(false)
-        private set
-    val upload = platform.slackUpload.takeIf { page == AdminPage.Slack }
-    var failure by (upload?.error ?: mutableStateOf<String?>(null))
-        private set
-    var revision by mutableIntStateOf(0)
-        private set
-    private val readable get() = app.canAdminister && app.env.online && app.env.visible && !loading && !writing
-    val canRefresh get() = readable && !(page == AdminPage.Topics && registry.saving.value)
-    val enabled get() = canRefresh && upload?.running != true && upload?.cancelling != true
-    val busy get() = !enabled
-    private var consumedRevision = 0
-    private var refreshPending = false
-
-    private suspend fun read(target: AdminRead): JsonElement {
-        check(app.canAdminister)
-        val entry = withContext(Dispatchers.IO) { platform.folders.store.entry(AdminResource, target) }
-        val result = entry.refresh(app.api) ?: error("Read failed")
-        currentCoroutineContext().ensureActive()
-        check(app.canAdminister)
-        return result.display.value
-    }
-
-    suspend fun load() {
-        if (writing) {
-            refreshPending = true
-            return
-        }
-        if (!readable) return
-        // 復帰時の権限・テーマは監視側で取得する。手動更新は中断時も再実行しない。
-        val requested = revision != consumedRevision
-        consumedRevision = revision
-        loading = true
-        if (failure == "apps.actionError") failure = null
-        try {
-            when (page) {
-                AdminPage.Roles -> if (app.admins == null || requested) check(app.refreshAdmins())
-                AdminPage.Topics -> if (requested) registry.reload()
-                else -> resource?.let { data = read(it) }
-            }
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            failure = "apps.actionError"
-            if (resource != null) app.refreshAdmins()
-        } finally {
-            loading = false
-        }
-    }
-
-    fun refresh() {
-        failure = null
-        if (writing) refreshPending = true else if (!loading) revision++
-    }
-
-    fun execute(block: suspend () -> Unit) {
-        if (busy) return
-        writing = true
-        failure = null
-        scope.launch {
-            try {
+    private val machine = StateMachine<AdminState, AdminState, Event, AdminWrite>(
+        owner, AdminState(page), { it }, ::reduce,
+    ) { change, publish ->
+        app.scope.launch {
+            var failure: String? = null
+            val result = try {
                 check(app.canAdminister)
-                block()
+                access.write(change)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
                 failure = adminError(error, page)
-                refreshPending = true
                 if ((error as? ApiException)?.status == 403) app.refreshAdmins()
-            } finally {
-                writing = false
-                if (refreshPending) {
-                    refreshPending = false
-                    revision++
+                null
+            }
+            ensureActive()
+            if (!app.canAdminister) return@launch
+            if (page == AdminPage.Slack) upload?.error?.value = failure
+            publish(Event.Written(change, result, failure, refreshPending))
+            refreshPending = false
+            if (failure == null && available && (change is AdminWrite.Defaults || change is AdminWrite.Timeline ||
+                change is AdminWrite.Posting || change is AdminWrite.Topics)) {
+                app.toast = app.t("activitypubSettings.saved")
+            }
+        }
+    }
+    override val state = machine.state
+    private val upload = platform.slackUpload.takeIf { page == AdminPage.Slack }
+    private var activeRead: Job? = null
+    private var consumedRevision = 0
+    private var refreshPending = false
+    private var closed = false
+    private val available get() = !closed && app.scope.isActive && current() && app.env.visible && app.canAdminister
+    val canRefresh get() = available && app.env.online && !state.value.loading && !state.value.writing &&
+        !(page == AdminPage.Topics && registry.saving.value)
+    val enabled get() = canRefresh && upload?.running != true && upload?.cancelling != true
+
+    val canUpload get() = enabled && upload != null &&
+        (state.value.data as? AdminDocument.Slack)?.jobs.orEmpty().none { it.status == "uploading" || it.status == "analyzing" }
+
+    override fun close() {
+        closed = true
+        machine.close()
+    }
+
+    override fun dispatch(intent: AdminIntent) {
+        if (intent is AdminIntent.ShowMapping && intent.job == null && available) {
+            machine.dispatch(Event.Action(intent))
+            return
+        }
+        if (!canRefresh) return
+        if (intent is AdminIntent.Cancel && upload?.current?.text("id") == intent.job.id) {
+            upload.cancel(app, intent.job.id)
+            return
+        }
+        if (intent != AdminIntent.Refresh && !enabled) return
+        if (intent is AdminIntent.Upload) {
+            if (canUpload) platform.uploadSlackExport(app, android.net.Uri.parse(intent.uri))
+            return
+        }
+        if (intent is AdminIntent.Role) {
+            val admins = app.admins ?: return
+            if (intent.id in app.protectedAdmins || (intent.id in admins) == intent.grant ||
+                !intent.grant && admins.size <= 1) return
+        }
+        if (intent == AdminIntent.Refresh || intent is AdminIntent.Cancel || intent is AdminIntent.FetchFiles ||
+            intent == AdminIntent.StartImport) upload?.error?.value = null
+        machine.dispatch(Event.Action(intent))
+    }
+
+    suspend fun load() {
+        if (!available || !app.env.online) return
+        if (state.value.writing) {
+            refreshPending = true
+            return
+        }
+        // 非表示で中止した読み取りの後処理を待たず、復帰後の取得を始められるようにする。
+        val reader = currentCoroutineContext().job
+        reader.ensureActive()
+        if (activeRead?.isActive == true) return
+        activeRead = reader
+        val requested = state.value.revision != consumedRevision
+        consumedRevision = state.value.revision
+        machine.dispatch(Event.Loading)
+        try {
+            val value = access.read(page, requested)
+            currentCoroutineContext().ensureActive()
+            if (available && app.env.online) machine.dispatch(Event.Read(value))
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            currentCoroutineContext().ensureActive()
+            if (available) {
+                machine.dispatch(Event.Stopped(true))
+                if (page != AdminPage.Roles && page != AdminPage.Topics) app.refreshAdmins()
+            }
+        } finally {
+            if (activeRead === reader) {
+                activeRead = null
+                if (state.value.loading) machine.dispatch(Event.Stopped(false))
+            }
+        }
+    }
+
+    suspend fun people(rows: List<Row>) {
+        val result = withContext(Dispatchers.Default) {
+            rows.asSequence().filterNot { it.flag("is_bot") || it.flag("is_deactivated") }
+                .map { AdminPerson(it.text("id"), author(it), it.text("user_name")) }.sortedBy { it.name }.toList()
+        }
+        if (available) machine.dispatch(Event.People(result))
+    }
+
+    suspend fun channels(rows: List<Row>) {
+        val result = withContext(Dispatchers.Default) { slackTargets(rows) }
+        if (available) machine.dispatch(Event.Channels(result))
+    }
+
+    private fun reduce(model: AdminState, event: Event): Transition<AdminState, AdminWrite> {
+        val next = when (event) {
+            is Event.Action -> {
+                val write = model.write(event.intent)
+                if (write != null) return Transition(model.copy(writing = true, failure = null), write)
+                model.edit(event.intent)
+            }
+            Event.Loading -> model.copy(loading = true, failure = model.failure?.takeUnless { it == "apps.actionError" })
+            is Event.Read -> model.loaded(event.document)
+            is Event.Stopped -> model.copy(loading = false, failure = if (event.failed) "apps.actionError" else model.failure)
+            is Event.People -> model.copy(people = event.people)
+            is Event.Channels -> model.copy(targets = event.targets)
+            is Event.Written -> {
+                val reload = event.refresh || event.error != null || event.write is AdminWrite.App ||
+                    event.write is AdminWrite.Slack || event.write is AdminWrite.Start
+                // Slack の操作失敗は再訪時にも見せ、次の送信開始で消える共有のエラーだけに置く。
+                val done = model.copy(writing = false, failure = event.error.takeUnless { page == AdminPage.Slack },
+                    revision = model.revision + if (reload) 1 else 0)
+                when {
+                    event.error != null -> done
+                    event.write is AdminWrite.Topics -> done.copy(topics = null)
+                    event.write is AdminWrite.App -> done.copy(data = null, selectedApp = null)
+                    event.write is AdminWrite.Start -> done.copy(selectedImport = null, drafts = emptyMap())
+                    event.result != null -> done.loaded(event.result).copy(pattern = null, selected = null)
+                    else -> done
                 }
             }
         }
-    }
-
-    fun save(body: Row, saved: () -> Unit = {}) = execute {
-        when (page) {
-            AdminPage.Topics -> registry.save(body)
-            AdminPage.Defaults, AdminPage.Posting, AdminPage.Timeline -> {
-                val timeline = page == AdminPage.Timeline
-                val response = app.api.request(checkNotNull(resource).path, if (timeline) "PUT" else "PATCH", body)
-                data = if (timeline) JsonObject(data!!.jsonObject + body) else response
-            }
-            else -> error("Unsupported form")
-        }
-        saved()
-        app.toast = app.t("activitypubSettings.saved")
-    }
-
-    fun appAction(selected: Row, action: String) = execute {
-        check(page == AdminPage.Apps && selected in data!!.rows() && selected.flag("can_manage") && action in setOf("disable", "install"))
-        val path = "/api/apps/${selected.text("id").encodeURLParameter()}"
-        val body = if (action == "install") {
-            check(selected.text("status") == "pending")
-            obj("revision" to selected.getValue("revision").jsonPrimitive.long)
-        } else null
-        app.api.request("$path/actions/$action", "POST", body)
-        // 再取得の前に、承認済みのリビジョンをもう一度操作できないようにする。
-        data = null
-        refresh()
+        return Transition(next)
     }
 }

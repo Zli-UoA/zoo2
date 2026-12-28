@@ -5,7 +5,10 @@ import kotlinx.serialization.json.*
 
 class ParityTest {
     @Test
-    fun publicUrlsRejectMissingSchemesAndEmptyMedia() {
+    fun publicUrlsAcceptHttpSchemesAtTheLengthLimitAndRejectMissingSchemesAndEmptyMedia() {
+        val atLimit = "HtTpS://example.com/".padEnd(4096, 'x')
+        assertEquals("example.com", publicUrl(atLimit)?.host)
+        assertNull(publicUrl(atLimit + "x"))
         assertNull(publicUrl(""))
         assertNull(publicUrl("/relative"))
         assertNull(publicUrl("example.com"))

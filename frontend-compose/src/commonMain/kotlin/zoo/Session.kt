@@ -122,17 +122,60 @@ class Session(
     private val restoredBitmaps: DecodedImageCache? = null,
     initialReadPositions: Map<String, ChannelReadPosition>? = null,
     initialJoinedThreads: List<JoinedThread>? = null,
+    private val activityPubDisplayDispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) {
     internal val homeTimelines = HomeTimelineCache()
     internal val homeTimelineDiskCache = HomeTimelineDiskCache(repo.platform)
+    private val displayReads = SharedReadRequests<Pair<String, Long>, JsonElement>(scope)
+
+    private suspend fun readDisplay(path: String, revision: Long): JsonElement =
+        displayReads.read(path to revision) { api.request(path) }
+
+    /** Share a GET within the same account and display revision. The caller publishes its typed window. */
+    suspend fun readActivityPub(path: String, displayGeneration: Long): JsonElement {
+        require(path == "/api/home" || path.startsWith("/api/home?") || path.startsWith("/api/home/") ||
+            path.startsWith("/api/activitypub/"))
+        return readDisplay(path, displayGeneration)
+    }
+
+    private val publicProfileWrite = Mutex()
+    private var publicProfileRevision = 0L
+
+    /** 編集画面を開き直したとき、保存前に始めた GET の内容を新しい初期値にしない。 */
+    suspend fun readPublicProfile(): Row {
+        while (true) {
+            val revision = publicProfileWrite.withLock { publicProfileRevision }
+            val profile = readDisplay("/api/activitypub/profile", revision).jsonObject
+            if (publicProfileWrite.withLock { revision == publicProfileRevision }) return profile
+        }
+    }
+
+    suspend fun savePublicProfile(name: String, summary: String): Row = publicProfileWrite.withLock {
+        val saved = api.request("/api/activitypub/profile", "PUT",
+            obj("display_name" to name, "summary" to summary)).jsonObject
+        publicProfileRevision++
+        saved
+    }
+
+    private val pinRevision = MutableStateFlow(0L)
+
+    suspend fun readChannelPins(): JsonElement = readDisplay("/api/channel-pins", pinRevision.value)
+
+    suspend fun setChannelPinned(channelId: String, pinned: Boolean): JsonElement {
+        val response = if (pinned) api.request("/api/channel-pins", "POST", obj("channel_id" to channelId))
+            else api.request("/api/channel-pins/${channelId.encodeURLParameter()}", "DELETE")
+        // 応答に並びがなく取り直すときは、書き込みより前の GET を引き継がない。
+        pinRevision.update { it + 1 }
+        return response
+    }
 
     internal fun clearHomeTimelineDiskCache() {
         scope.launch(start = CoroutineStart.UNDISPATCHED) { homeTimelineDiskCache.clear() }
     }
 
-    internal fun saveHomeTimelineWindow(timeline: String, window: List<Row>) {
-        if (homeTimelines.limit > 0) scope.launch(start = CoroutineStart.UNDISPATCHED) {
-            homeTimelineDiskCache.replace(timeline, window)
+    internal fun saveHomeTimelineWindow(timeline: String, window: List<Row>, generation: Long, unavailable: Set<String> = emptySet()) {
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            homeTimelineDiskCache.replace(timeline, window, generation, unavailable)
         }
     }
 
@@ -141,6 +184,9 @@ class Session(
 
     fun clearNavigationCache() {
         homeTimelines.clear()
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            platform.revokeActivityPubDisplay(setOf(ActivityPubDisplay.navigation))
+        }
         clearHomeTimelineDiskCache()
         val limit = repo.navigationCacheLimit
         repo.navigationCacheLimit = 0
@@ -149,9 +195,10 @@ class Session(
     }
 
     fun setNavigationCacheLimit(limit: Int) {
-        if (limit == 0) clearHomeTimelineDiskCache()
         homeTimelines.limit = limit.coerceIn(0, 16)
+        if (repo.navigationCacheLimit == homeTimelines.limit) return
         repo.navigationCacheLimit = limit
+        navigationCacheRevision++
     }
 
     fun cachedHomeDetail(key: String): List<Row> =
@@ -211,8 +258,23 @@ class Session(
             standardChecked = now
         } finally { standardMutex.unlock() }
     }
-    var accountProfiles by mutableStateOf<List<Row>>(emptyList())
-        private set
+    private class AccountDirectory(val rows: List<Row>) {
+        val byUsername = rows.associateBy { it.text("username") }
+    }
+    private var accountDirectory by mutableStateOf(AccountDirectory(emptyList()))
+    val accountProfiles get() = accountDirectory.rows
+    val mentionProfiles get() = accountDirectory.byUsername
+
+    // 参加者の名前と画像を更新する間隔はアカウントごとに 1 分。最後の画面が離れたら取得も止める。
+    val accountProfileUpdates: SharedFlow<Unit> by lazy {
+        flow {
+            while (currentCoroutineContext().isActive) {
+                loadAccountProfiles()
+                emit(Unit)
+                delay(60_000)
+            }
+        }.shareIn(scope, SharingStarted.WhileSubscribed())
+    }
     private var accountProfilesChecked = 0L
     private val accountProfilesMutex = kotlinx.coroutines.sync.Mutex()
     suspend fun loadAccountProfiles(force: Boolean = false) {
@@ -221,11 +283,20 @@ class Session(
             val now = kotlin.time.Clock.System.now().toEpochMilliseconds()
             if (!force && accountProfilesChecked != 0L && now - accountProfilesChecked < 60_000) return
             accountProfilesChecked = now
-            try { accountProfiles = api.request("/api/emoji-accounts").jsonObject.getValue("accounts").jsonArray.rows() }
-            catch (e: CancellationException) { accountProfilesChecked = 0L; throw e }
+            try {
+                val result = api.request("/api/emoji-accounts")
+                val previous = accountDirectory
+                accountDirectory = withContext(platform.dataDispatcher ?: activityPubDisplayDispatcher) {
+                    val rows = result.jsonObject.getValue("accounts").jsonArray.rows()
+                    if (rows == previous.rows) previous else AccountDirectory(rows)
+                }
+            } catch (e: CancellationException) {
+                accountProfilesChecked = 0L
+                throw e
+            }
             catch (e: Exception) {
                 // 通信に失敗しても、表示済みのメンションから名前やアバターを外さない。
-                if (e is ApiException && e.status in listOf(401, 403)) accountProfiles = emptyList()
+                if (e is ApiException && e.status in listOf(401, 403)) accountDirectory = AccountDirectory(emptyList())
             }
         } finally { accountProfilesMutex.unlock() }
     }
@@ -458,15 +529,17 @@ class Session(
         ready: () -> Boolean,
     ) {
         val plans = snapshotFlow {
-            val members = if (env.online && env.visible) memberIds() else emptySet()
+            // 確認の失敗・タイムアウトでも一覧は復元するが、古い未読だけで購読を始めない。
+            val members = if (env.online && env.visible && hasVerifiedReadPositions && repo.navigationCacheLimit > 0)
+                memberIds() else emptySet()
             val active = activeChannel()
             val inMemory = (repo.navigationCacheLimit / 2).coerceAtLeast(1)
             val targets = if (members.isNotEmpty() && ready()) {
                 prefetchTargets(recentConversationIds, channelReadPositions) { id -> id != active && id in members }
             } else emptyList()
             // 既読状態が同じ応答でも、保存から時間が経った控えは取り直せるようにする。
-            channelReadPollRevision to PrefetchPlan(targets, members, active, inMemory)
-        }.map { (_, plan) -> plan }
+            Triple(channelReadPollRevision, navigationCacheRevision, PrefetchPlan(targets, members, active, inMemory))
+        }.map { it.third }
         runPrefetches(plans, needsPrefetch = { repo.canPrefetchChannel(it.channelId, it.unreadSince) }) { id, unreadSince, keepInMemory ->
             repo.prefetchChannel(id, unreadSince, keepInMemory, activeChannel)
         }
@@ -567,7 +640,7 @@ class Session(
     var target by mutableStateOf<String?>(null)
     private val assetClient = HttpClient()
     val assets = mutableMapOf<String, JsonElement>()
-    val activityPubNotifications by lazy { ActivityPubNotificationsState(this) }
+    val activityPubNotifications by lazy { ActivityPubNotificationsState(this, activityPubDisplayDispatcher) }
     internal val notificationReads = NotificationReadQueue(this)
     val previews = PreviewLoader(this)
     val attachmentLinks = AttachmentLinks(this)
@@ -962,6 +1035,8 @@ class Session(
                             channelReadPositionsAvailable = true
                             hasVerifiedReadPositions = true
                             channelReadPollRevision++
+                            // 確認済みの既読位置は、端末への保存を待たず先読みの条件に使う。
+                            channelReadPositionsChecked = true
                             if (changed) persistChannelReadPositions(revision)
                         }
                     }
@@ -1231,6 +1306,7 @@ class Session(
         get() = homeLiveState.value
 
     fun close() {
+        displayReads.close()
         if (translationClient.isInitialized()) translations.close()
         if (homeLiveState.isInitialized()) homeLiveState.value.close()
         notificationReads.close()

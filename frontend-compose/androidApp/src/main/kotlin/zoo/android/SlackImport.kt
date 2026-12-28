@@ -24,8 +24,10 @@ internal suspend fun uploadExport(app: Session, resolver: ContentResolver, http:
             it.getString(0) to it.getLong(1)
         }
     }
+    check(app.canAdminister)
     require(size > 0 && name.endsWith(".zip", ignoreCase = true))
     val created = app.api.request(slackImports, "POST", obj("file_name" to name, "file_size" to size)).jsonObject
+    check(app.canAdminister)
     onCreated(created.nested("import"))
     val url = Url(created.text("upload_url"))
     require(url.protocol == URLProtocol.HTTPS)
@@ -56,24 +58,31 @@ internal suspend fun uploadExport(app: Session, resolver: ContentResolver, http:
     app.api.request("$slackImports/$id/uploaded", "POST")
 }
 
-internal data class Mapping(val name: String? = null, val target: String? = null, val archive: Boolean = false) {
-    fun body(source: Row): Row {
-        val id = source.text("slack_channel_id")
-        return when {
-            name != null -> obj("slack_channel_id" to id, "action" to "create", "name" to name,
-                "is_private" to source.flag("is_private"), "archive" to archive)
-            target != null -> obj("slack_channel_id" to id, "action" to "existing", "channel_id" to target)
+internal data class Mapping(val name: String? = null, val target: String? = null, val archive: Boolean = false)
+
+internal fun AdminWrite.Start.body(): Row {
+    val visible = targets.all.mapTo(mutableSetOf()) { it.id }
+    val privateIds = targets.privateChannels.mapTo(mutableSetOf()) { it.id }
+    require(job.canMap && mappings.isNotEmpty() && mappings.keys.all(job.channels.map { it.id }.toSet()::contains))
+    return obj("mappings" to JsonArray(job.channels.map { source ->
+        val mapping = mappings[source.id] ?: Mapping()
+        val id = source.id
+        when {
+            mapping.name != null -> {
+                require(source.canCreate && mapping.name.isNotBlank() && mapping.target == null)
+                obj("slack_channel_id" to id, "action" to "create", "name" to mapping.name,
+                    "is_private" to source.isPrivate, "archive" to mapping.archive)
+            }
+            mapping.target != null -> {
+                require(source.deleted == null && !source.hidden)
+                require(when {
+                    source.fixed != null -> source.fixed.id == mapping.target
+                    source.isPrivate -> mapping.target in privateIds
+                    else -> mapping.target in visible
+                })
+                obj("slack_channel_id" to id, "action" to "existing", "channel_id" to mapping.target)
+            }
             else -> obj("slack_channel_id" to id, "action" to "skip")
         }
-    }
-}
-
-internal fun Row.canCreateTarget() = !present("deleted_channel") && !flag("existing_hidden") && nested("existing_channel").isEmpty()
-
-internal fun slackTargets(source: Row, channels: List<Row>): List<Row> {
-    if (source.present("deleted_channel") || source.flag("existing_hidden")) return emptyList()
-    val fixed = source.nested("existing_channel")
-    if (fixed.isNotEmpty()) return listOf(obj("id" to fixed.text("id"), "channel_name" to fixed.text("name")))
-    return channels.filterNot { it.flag("is_dm") || it.flag("encrypted") || it.present("deleted_at") ||
-        (source.flag("is_private") && !it.flag("is_private")) }
+    }))
 }

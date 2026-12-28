@@ -177,9 +177,8 @@ class PhoneActionReceiver : BroadcastReceiver() {
         }
         if (intent.action != "zoo.phone.END") return
         val host = AndroidPhoneHost.current ?: return
-        if (host.matches(intent.getStringExtra(PHONE_SESSION), intent.getStringExtra(PHONE_CALL))) {
-            host.controller.hangup()
-        }
+        val id = intent.getStringExtra(PHONE_CALL) ?: return
+        if (host.matches(intent.getStringExtra(PHONE_SESSION), id)) host.end(id)
     }
 }
 

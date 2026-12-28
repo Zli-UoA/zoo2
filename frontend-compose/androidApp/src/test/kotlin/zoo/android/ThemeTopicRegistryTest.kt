@@ -50,7 +50,7 @@ class ThemeTopicRegistryTest {
         val api = zoo.ZooApi(config, object : Platform by platform {
             override suspend fun headers() = emptyMap<String, String>()
         }, http)
-        val registry = ThemeTopicRegistry(backgroundScope, api, platform.folders, MutableStateFlow(0L))
+        val registry = ThemeTopicRegistry(backgroundScope, api, platform.folders, MutableStateFlow(0L), StandardTestDispatcher(testScheduler))
         val windows = List(3) { mutableStateOf<TopicRegistry?>(null) }
         val observers = windows.take(2).map { backgroundScope.launch { registry.observe(it) } }
         try {
@@ -101,7 +101,7 @@ class ThemeTopicRegistryTest {
         }
         val session = Session(Repository(config, transport, http, backgroundScope, synchronize = false), backgroundScope, platform.env)
         val reconnects = MutableStateFlow(0L)
-        val registry = ThemeTopicRegistry(backgroundScope, session.api, platform.folders, reconnects)
+        val registry = ThemeTopicRegistry(backgroundScope, session.api, platform.folders, reconnects, StandardTestDispatcher(testScheduler))
         val refresh = backgroundScope.launch { registry.observe(mutableStateOf(null)) }
         val second = backgroundScope.launch { registry.observe(mutableStateOf(null)) }
         try {

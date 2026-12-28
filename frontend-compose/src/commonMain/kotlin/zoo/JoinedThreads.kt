@@ -2,10 +2,15 @@ package zoo
 
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.referentialEqualityPolicy
 import androidx.compose.runtime.setValue
 import io.ktor.http.encodeURLParameter
+import kotlin.coroutines.EmptyCoroutineContext
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.sync.Mutex
@@ -52,7 +57,7 @@ class JoinedThreads(
     private val excluded: (String) -> Boolean = { false },
     private val request: suspend (String) -> JsonElement,
 ) {
-    var threads by mutableStateOf(initial.orEmpty())
+    var threads by mutableStateOf(initial.orEmpty(), referentialEqualityPolicy())
         private set
     var hasMore by mutableStateOf(false)
         private set
@@ -140,24 +145,33 @@ class JoinedThreads(
                     through?.let { add("through=${it.encodeURLParameter()}") }
                 }.joinToString("&").let { if (it.isEmpty()) "" else "?$it" }
                 val page = request("/api/threads$query").jsonObject
+                currentCoroutineContext().ensureActive()
+                if (revision.value != current) return
                 rows += page.array("items").rows()
                 val next = page.text("next_cursor").ifBlank { null }
                 if (next != null && next in seen) throw IllegalStateException("Repeated thread cursor")
                 before = next
             } while (rebuild && before != null)
-            if (revision.value != current) return
-            val fetched = rows.map {
-                JoinedThread(it.text("id"), it.text("channel_id"), it.text("content"),
-                    it.text("reply_count").toIntOrNull() ?: 0) to it.present("thread_archive_at")
+            val previous = threads
+            // 先頭が 0〜1 件なら結合は発生しない。追加取得では既存の全ページも変換する。
+            val context = if (!append && rows.size < 2) EmptyCoroutineContext else Dispatchers.Default
+            val candidates = withContext(context) {
+                // 更新中にページの境目で重複した場合は、新しい方を使い、最初の位置を保つ。
+                val merged = linkedMapOf<String, JoinedThread>()
+                if (append) previous.associateByTo(merged) { it.id }
+                for (row in rows) {
+                    val id = row.text("id")
+                    val replies = row.text("reply_count").toIntOrNull() ?: 0
+                    if (replies <= 0 || row.present("thread_archive_at")) merged.remove(id)
+                    else merged[id] = JoinedThread(id, row.text("channel_id"), row.text("content"), replies)
+                }
+                merged.values.toList()
             }
-            // 更新中に並びが変わったスレッドは、ページの境目で重複することがある。新しい方を使う。
-            val merged = LinkedHashMap<String, Pair<JoinedThread, Boolean>>()
-            if (append) threads.forEach { merged[it.id] = it to false }
-            fetched.forEach { merged[it.first.id] = it }
+            if (revision.value != current) return
+            // excluded は Repository の可変状態を読む。確定直前にセッションのスレッドで確認する。
+            val accepted = candidates.filterNot { excluded(it.channelId) }
             revision.value++
-            threads = merged.values.filter { (thread, archived) ->
-                thread.replies > 0 && !archived && !excluded(thread.channelId)
-            }.map { it.first }
+            threads = accepted
             cursor = if (rebuild) through else before
             expanded = append || rebuild
             hasMore = cursor != null
@@ -168,6 +182,8 @@ class JoinedThreads(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
+            currentCoroutineContext().ensureActive()
+            if (current != revision.value) return
             error = true
             failedAppend = append
         } finally {

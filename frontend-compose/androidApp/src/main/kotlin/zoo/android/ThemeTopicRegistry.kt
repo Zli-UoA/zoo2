@@ -1,14 +1,16 @@
 package zoo.android
 
-import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
 import zoo.ZooApi
+import zoo.ApiException
+import zoo.android.ui.ThemeTopic
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonElement
-import androidx.compose.runtime.mutableStateOf
+import zoo.Environment
 
 /** 再接続はセッションごとに一度だけ処理する。no-store の一覧は応答時の画面だけに渡す。 */
 internal class ThemeTopicRegistry(
@@ -16,6 +18,7 @@ internal class ThemeTopicRegistry(
     private val api: ZooApi,
     private val folders: AccountFolders,
     private val reconnects: StateFlow<Long>,
+    private val displayDispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) {
     private val windows = mutableSetOf<MutableState<TopicRegistry?>>()
     private var refresh: Job? = null
@@ -29,17 +32,23 @@ internal class ThemeTopicRegistry(
     }
 
     suspend fun reload() = access.withLock {
-        failed.value = folders.registry.refresh(api, ::publish) == null
+        failed.value = folders.registry.refresh(api, displayDispatcher, ::publish) == null
     }
 
-    suspend fun save(body: JsonElement) = scope.async(start = CoroutineStart.UNDISPATCHED) {
+    fun matches(base: List<ThemeTopic>): Boolean =
+        (folders.registry.value ?: windows.firstNotNullOfOrNull { it.value })?.topics == base
+
+    suspend fun save(body: JsonElement, allowed: () -> Boolean = { true }) = scope.async(start = CoroutineStart.UNDISPATCHED) {
         check(!saving.value)
         saving.value = true
         try {
             access.withLock {
+                // 保存待ちの間に再接続で元データや権限が変わった場合は上書きしない。
+                if (!allowed()) throw ApiException(409)
                 var reusable = true
                 val response = api.request(ThemeTopics.path(Unit), "PATCH", body, onNoStore = { reusable = false })
-                folders.registry.publish(ThemeTopics.codec.decode(response), reusable, ::publish)
+                val topics = withContext(displayDispatcher) { ThemeTopics.codec.decode(response) }
+                folders.registry.publish(topics, reusable, ::publish)
                 failed.value = false
             }
         } finally {
@@ -66,4 +75,21 @@ internal class ThemeTopicRegistry(
             }
         }
     }
+}
+
+private data class WindowTopics(val connected: Boolean, val data: TopicRegistry?) {
+    fun requests() = if (connected) setOf(Unit) else emptySet()
+}
+
+/** 一覧と管理画面で同じ窓の結果を使う。永続化しない応答は別の窓へ引き継がない。 */
+@Composable
+internal fun rememberThemeTopics(
+    registry: ThemeTopicRegistry, platform: AndroidPlatform, env: Environment,
+): TopicRegistry? = key(registry) {
+    val transient = remember { mutableStateOf<TopicRegistry?>(null) }
+    val current = WindowTopics(env.visible && env.online, platform.folders.registry.value ?: transient.value)
+    val store = rememberScreenStore<WindowTopics, Nothing, Unit>(
+        registry, current, WindowTopics::requests, { registry.observe(transient) },
+    ) { _, _ -> }
+    store.state.collectAsState().value.data
 }

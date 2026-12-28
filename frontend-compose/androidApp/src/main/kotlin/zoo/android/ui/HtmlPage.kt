@@ -1,7 +1,6 @@
 package zoo.android.ui
 
 import android.content.Context
-import android.util.Base64
 import android.view.View
 import android.webkit.*
 import android.widget.FrameLayout
@@ -59,8 +58,9 @@ internal fun htmlWebView(context: Context, client: HtmlClient) = WebView(context
 }
 
 @Composable
-internal fun HtmlPage(markup: String, scroll: android.graphics.Point, failed: () -> Unit) {
+internal fun HtmlPage(encodedMarkup: String, scroll: android.graphics.Point, failed: () -> Unit) {
     var loaded by remember { mutableStateOf(false) }
+    var released by remember { mutableStateOf(false) }
     LaunchedEffect(loaded) {
         if (!loaded) {
             delay(15_000)
@@ -73,19 +73,21 @@ internal fun HtmlPage(markup: String, scroll: android.graphics.Point, failed: ()
             FrameLayout(context).apply {
                 try {
                     val web = htmlWebView(context, HtmlClient({ view ->
+                        if (released) return@HtmlClient
                         loaded = true
                         view.scrollTo(scroll.x, scroll.y)
                         view.setOnScrollChangeListener { _, x, y, _, _ -> scroll.set(x, y) }
-                    }, failed))
+                    }, { if (!released) failed() }))
                     addView(web)
                     // 署名付き URL やアプリのオリジンを継承しない。
-                    web.loadData(Base64.encodeToString(markup.encodeToByteArray(), Base64.NO_WRAP), "text/html;charset=utf-8", "base64")
+                    web.loadData(encodedMarkup, "text/html;charset=utf-8", "base64")
                 } catch (_: RuntimeException) {
                     failed()
                 }
             }
         },
         onRelease = { frame ->
+            released = true
             val web = frame.getChildAt(0) as? WebView
             frame.removeAllViews()
             web?.destroy()

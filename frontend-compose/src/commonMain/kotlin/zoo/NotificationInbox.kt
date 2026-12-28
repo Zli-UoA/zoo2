@@ -2,6 +2,9 @@ package zoo
 
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateSetOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.setValue
 import io.ktor.http.encodeURLPathPart
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
@@ -21,7 +24,26 @@ data class NotificationReactionContext(
     val networkRevision: Int = 0,
 )
 
-private data class ReactionPreview(val available: Boolean, val badge: NotificationReaction?)
+internal data class ReactionPreview(val available: Boolean, val badge: NotificationReaction?)
+
+/** 絵文字の補完や再接続をまたいで、古いグループを既読にしないための表示入力。 */
+class InboxSource internal constructor(
+    internal val notices: List<Row>, internal val federated: List<Row>, internal val hasOlder: Boolean,
+    private val people: List<Row>, internal val revision: Int, internal val previewRevision: Int,
+    internal val accessRevision: Int, internal val deniedRevision: Int,
+    private val unavailable: Set<String>, private val previews: Map<NotificationReactionContext, ReactionPreview>,
+) {
+    fun prepare(translate: (String, Map<String, String>) -> String, time: (String) -> String): PreparedInbox {
+        val groups = unifiedNotificationFeed(notices, federated, hasOlder).entries.associateBy { it.key }
+        return PreparedInbox(this, groups,
+            notificationDisplays(groups, people, translate, time, revision, unavailable, previews::get))
+    }
+}
+
+class PreparedInbox internal constructor(
+    internal val source: InboxSource, internal val groups: Map<String, UnifiedNotificationEntry>,
+    val items: List<NotificationDisplay>,
+)
 
 private fun Row.missingReactionContext(revision: Int, display: Row = nested("display_data")): NotificationReactionContext? {
     if (text("notification_type") != "reaction" || text("id").isBlank()) return null
@@ -55,6 +77,18 @@ class NotificationInbox internal constructor(private val session: Session) {
     // A reconnect invalidates the response, but a denied link stays hidden during revalidation.
     private val unavailableIds = mutableStateSetOf<String>()
     private val pending = mutableMapOf<NotificationReactionContext, Job>()
+    private var previewRevision by mutableIntStateOf(0)
+    private var deniedRevision by mutableIntStateOf(0)
+    private var readers = 0
+
+    /** 複数のウィンドウで同じ補完を使う。最後の一覧を離れたら未完の読み取りだけを止める。 */
+    fun observe(): () -> Unit {
+        readers++
+        return {
+            readers--
+            if (readers == 0) cancelPending()
+        }
+    }
 
     // Keep read receipts out of the key. A removed notification must also lose its cached permission.
     private val changes = session.scope.launch {
@@ -64,13 +98,19 @@ class NotificationInbox internal constructor(private val session: Session) {
             previews.keys.retainAll(current)
             if (unavailableIds.isNotEmpty()) unavailableIds.retainAll(current.mapTo(mutableSetOf()) { it.id })
             (pending.keys - current).forEach { pending.remove(it)?.cancel() }
+            previewRevision++
         }
     }
 
-    internal fun reset() {
+    private fun cancelPending() {
         pending.values.toList().forEach { it.cancel() }
         pending.clear()
+    }
+
+    internal fun reset() {
+        cancelPending()
         previews.clear()
+        previewRevision++
     }
 
     internal fun close() {
@@ -81,6 +121,29 @@ class NotificationInbox internal constructor(private val session: Session) {
 
     val loadFailed: Boolean get() = session.activityPubNotifications.error
     val nextCursor: String? get() = session.activityPubNotifications.nextCursor
+
+    fun source(notifications: List<Row>, people: List<Row>) = InboxSource(notifications,
+        session.activityPubNotifications.items, nextCursor != null, people, session.networkRevision,
+        previewRevision, session.activityPubNotifications.accessRevision, deniedRevision,
+        unavailableIds.toSet(), previews.toMap())
+
+    fun displayable(inbox: PreparedInbox): Boolean = with(inbox.source) {
+        notices === session.repo.notifications.rows.value && revision == session.networkRevision &&
+            accessRevision == session.activityPubNotifications.accessRevision &&
+            deniedRevision == this@NotificationInbox.deniedRevision
+    }
+
+    fun current(inbox: PreparedInbox): Boolean = with(inbox.source) {
+        displayable(inbox) && federated === session.activityPubNotifications.items &&
+            hasOlder == (nextCursor != null) &&
+            previewRevision == this@NotificationInbox.previewRevision
+    }
+
+    fun viewed(inbox: PreparedInbox, id: String) {
+        if (session.env.visible && session.env.focused && session.env.online && current(inbox)) {
+            inbox.groups[id]?.let(session.notificationReads::viewed)
+        }
+    }
 
     fun snapshot(
         notifications: List<Row> = session.repo.notifications.rows.value,
@@ -103,8 +166,10 @@ class NotificationInbox internal constructor(private val session: Session) {
                 if (preview == null) {
                     delay(5_000) // Suppress rapid retries on transient errors.
                 } else if (pending[context] === coroutineContext[Job] && isCurrent(context)) {
-                    if (preview.available) unavailableIds.remove(context.id) else unavailableIds.add(context.id)
+                    if (preview.available) unavailableIds.remove(context.id)
+                    else if (unavailableIds.add(context.id)) deniedRevision++
                     previews[context] = preview
+                    previewRevision++
                 }
             } finally {
                 if (pending[context] === coroutineContext[Job]) pending.remove(context)
@@ -191,8 +256,9 @@ fun cachedNotificationDisplays(
     people: List<Row>,
     translate: (String, Map<String, String>) -> String,
     time: (String) -> String,
+    federated: List<Row> = emptyList(),
 ): List<NotificationDisplay> = notificationDisplays(
-    unifiedNotificationFeed(notifications, emptyList(), false).entries.associateBy { it.key },
+    unifiedNotificationFeed(notifications, federated, false).entries.associateBy { it.key },
     people, translate, time,
 )
 

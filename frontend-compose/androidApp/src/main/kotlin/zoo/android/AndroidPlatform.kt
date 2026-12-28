@@ -52,14 +52,24 @@ internal const val BytesPerMiB = 1024L * 1024
 
 internal fun androidFormatTimestamp(timestamp: String, pattern: String, locale: String): String =
     try {
-        val instant =
-            Instant.ofEpochMilli(timestampMillis(timestamp) ?: throw IllegalArgumentException())
-        DateTimeFormatter.ofPattern(pattern, java.util.Locale.forLanguageTag(locale))
-            .withZone(ZoneId.systemDefault())
-            .format(instant)
+        val instant = Instant.ofEpochMilli(timestampMillis(timestamp) ?: throw IllegalArgumentException())
+        androidDateTimeFormatter(pattern, locale).format(instant)
     } catch (_: Exception) {
         timestamp
     }
+
+internal fun androidTimestampFormatter(
+    pattern: String, locale: String, parse: (String) -> Long? = ::timestampMillis,
+    zone: ZoneId = ZoneId.systemDefault(),
+): (String) -> String {
+    val formatter = androidDateTimeFormatter(pattern, locale, zone)
+    return { timestamp ->
+        parse(timestamp)?.let { formatter.format(Instant.ofEpochMilli(it)) } ?: timestamp
+    }
+}
+
+private fun androidDateTimeFormatter(pattern: String, locale: String, zone: ZoneId = ZoneId.systemDefault()) =
+    DateTimeFormatter.ofPattern(pattern, java.util.Locale.forLanguageTag(locale)).withZone(zone)
 
 internal fun accountCacheDirectory(context: android.content.Context, base: String, user: String) =
     context.cacheDir.resolve("accounts/${AttachmentImageDiskCache.digest("$base:$user")}")
@@ -90,24 +100,22 @@ internal fun accountImageDirectory(context: android.content.Context, base: Strin
     context.noBackupFilesDir.resolve("image-cache/${AttachmentImageDiskCache.digest("$base:$user")}/images")
 
 internal data class SavedHomeDisplay(
+    val timeline: String,
     val home: SavedHome?,
     val instanceColors: Map<String, Int>,
 )
 
 internal fun readSavedHomeDisplay(context: android.content.Context, account: ShareAccount): SavedHomeDisplay {
-    val home = runCatching { readSavedHomeForAccount(context, account) }.getOrNull()
-    val colors = runCatching { readInstanceColors(context, account) }.getOrDefault(emptyMap())
-    return SavedHomeDisplay(home, colors)
-}
-
-private fun readSavedHomeForAccount(context: android.content.Context, account: ShareAccount): SavedHome {
     val (base, userId) = account
     val prefs = context.getSharedPreferences("preferences", android.content.Context.MODE_PRIVATE)
     val preference = homePreferenceKey(base, userId, homeTimelinePreferencePrefix)
     val timeline = savedHomeTimeline(prefs.getString("$base:$userId:$preference", "").orEmpty())
-    if (prefs.getInt("navigation-cache-limit", 8) == 0) return SavedHome(timeline, emptyList())
-    val cache = DisplayCache(context, ShareAccount(base, userId))
-    return readSavedHome(timeline, cache.read(homeTimelineCacheKey(timeline)) ?: cache.read(legacyStartupHomeCacheKey))
+    val home = runCatching {
+        val cache = DisplayCache(context, account)
+        readSavedHome(timeline, cache.read(homeTimelineCacheKey(timeline)) ?: cache.read(legacyStartupHomeCacheKey))
+    }.getOrNull()
+    val colors = runCatching { readInstanceColors(context, account) }.getOrDefault(emptyMap())
+    return SavedHomeDisplay(timeline, home, colors)
 }
 
 internal const val instanceColorsCacheKey = "activitypub-instance-colors"
@@ -183,7 +191,10 @@ internal class AndroidPlatform(
     private val screens: SessionScreens<ActivityActions>,
     val folders: AccountFolders = AccountFolders(context, ShareAccount(base, userId)),
     val startupPins: ChannelPinState? = null,
+    override val dataDispatcher: kotlinx.coroutines.CoroutineDispatcher? = null,
 ) : Platform {
+    override val messageDispatcher = Dispatchers.Default.limitedParallelism(1)
+
     /** E2EE の端末（#359）。ログインしたあとに設定する。 */
     override var messageEncryption: zoo.MessageEncryption? = null
     private val screen get() = screens.current ?: throw CancellationException("Screen closed")
@@ -252,6 +263,18 @@ internal class AndroidPlatform(
     private val files = java.util.concurrent.ConcurrentHashMap<String, Uri>()
     private val cacheDirectory = accountCacheDirectory(context, base, userId)
     private val cache = DisplayCache(context, ShareAccount(base, userId))
+    private val displayReadScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val conversationReads = SharedReadRequests<ConversationReadKey, SavedConversation?>(displayReadScope)
+    private val displayReadRevisions = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val conversationWindowReaders = mutableMapOf<Pair<String, ConversationSlot>, Int>()
+    private val conversationWindowLock = Mutex()
+    // 別の訪問が書き込んだ後に、新しい読み手が以前の読み出しを共有しないようにする。
+    private val completedWrites = java.util.concurrent.atomic.AtomicLong()
+    private data class ConversationReadKey(val channel: String, val slot: ConversationSlot, val revision: Long, val writes: Long)
+
+    private inline fun <T> updateConversation(block: () -> T): T =
+        try { block() } finally { completedWrites.incrementAndGet() }
+
     private val previewRoot = java.io.File(context.cacheDir, "preview-files")
     private val previewDirectory = java.io.File(previewRoot, cacheDirectory.name)
     private val previewLock = Mutex()
@@ -284,7 +307,7 @@ internal class AndroidPlatform(
             images.resizeAttachmentCache(sizeMiB * BytesPerMiB)
         }
     }
-    private val dictionaries = mutableMapOf<String, Row>()
+    private val dictionaries = java.util.concurrent.ConcurrentHashMap<String, Row>()
 
     /** アカウント単位の、端末だけに置く入力の状態（会話の下書き、最近使った絵文字）。ログアウトで消す。 */
     private val accountInput = accountInputPreferences(context, cacheDirectory)
@@ -569,6 +592,23 @@ internal class AndroidPlatform(
         withContext(Dispatchers.IO) { cache.write(key, value, isCurrent = isCurrent) }
     }
 
+    override suspend fun activityPubDisplayGeneration() = withContext(Dispatchers.IO) {
+        cache.activityPubGeneration()
+    }
+
+    override suspend fun writeActivityPubDisplay(
+        key: String, value: String, generation: Long, unavailable: Set<String>,
+    ): Boolean {
+        withContext(Dispatchers.IO) { cache.writeActivityPub(key, value, generation, unavailable) }
+        return true
+    }
+
+    override suspend fun acknowledgeActivityPubDisplay(ids: Set<String>, allThroughVersion: Long?, knownUnread: Set<String>) =
+        withContext(Dispatchers.IO) { cache.acknowledgeActivityPub(ids, allThroughVersion, knownUnread) }
+
+    override suspend fun revokeActivityPubDisplay(targets: Set<String>, generation: Long?) =
+        withContext(Dispatchers.IO) { cache.revokeActivityPub(targets, generation) }
+
     override suspend fun forgetJoinedThread(id: String) =
         withContext(Dispatchers.IO) { cache.forgetJoinedThread(id) }
 
@@ -579,28 +619,144 @@ internal class AndroidPlatform(
         runCatching { cache.db.transaction { generation(id) } }.getOrNull() ?: -1L
     }
 
-    suspend fun readConversation(channel: String, slot: ConversationSlot) = withContext(Dispatchers.IO) {
-        if (slot == ConversationSlot.Main || slot is ConversationSlot.Replies) cache.readBaseConversation(channel, slot)
-        else cache.readConversation(channel, slot)
+    internal fun conversationRevision(channel: String): Long = displayReadRevisions[channel] ?: 0L
+
+    suspend fun readConversation(channel: String, slot: ConversationSlot): SavedConversation? {
+        val revision = conversationRevision(channel)
+        return conversationReads.read(ConversationReadKey(channel, slot, revision, completedWrites.get())) {
+            when (slot) {
+                ConversationSlot.Main, is ConversationSlot.Replies -> cache.readBaseConversation(channel, slot)
+                is ConversationSlot.Focus -> cache.readFocusedConversation(channel, slot)
+                else -> cache.readConversation(channel, slot)
+            }
+        }?.takeIf { conversationRevision(channel) == revision }
     }
 
     suspend fun writeConversation(
-        channel: String, slot: ConversationSlot, generation: Long, raw: String?, position: ConversationViewport?, live: Boolean = false,
-    ) = withContext(Dispatchers.IO) { cache.writeConversation(channel, slot, generation, raw, position, live) }
+        channel: String, slot: ConversationSlot, generation: Long, raw: String?, position: ConversationViewport?,
+        live: Boolean = false, fallbackToResume: Boolean = false,
+    ) = withContext(Dispatchers.IO) {
+        updateConversation { cache.writeConversation(channel, slot, generation, raw, position, live, fallbackToResume = fallbackToResume) }
+    }
+
+    suspend fun saveInferredFocusViewport(
+        channel: String, focus: ConversationSlot.Focus, replies: ConversationSlot.Replies, generation: Long,
+        position: ConversationViewport,
+    ) = withContext(Dispatchers.IO) {
+        updateConversation { cache.saveInferredFocusViewport(channel, focus, replies, generation, position) }
+    }
+
+    override suspend fun replyHistoryGeneration(channel: String, root: String) =
+        withContext(Dispatchers.IO) { cache.replyHistoryGeneration(channel, root) }
+
+    override suspend fun confirmEmptyReplies(
+        channel: String, root: String, raw: String?, generation: Long, isCurrent: () -> Boolean,
+    ) = withContext(Dispatchers.IO) {
+        updateConversation { cache.confirmEmptyReplies(channel, root, raw, generation, isCurrent) }
+    }
+
+    override suspend fun saveResumeDisplay(
+        channel: String, parent: String?, raw: String, position: ConversationViewport, generation: Long,
+        historyGeneration: Long, isCurrent: () -> Boolean,
+    ) {
+        withContext(Dispatchers.IO) {
+            updateConversation {
+                cache.writeConversation(channel, ConversationSlot.Resume(parent), generation, raw, position, isCurrent = isCurrent,
+                    historyGeneration = historyGeneration, historyParent = parent)
+            }
+        }
+    }
+
+    override suspend fun saveReplyDisplay(
+        channel: String, root: String, raw: String, generation: Long, deleted: Set<String>, confirmed: List<Row>, isCurrent: () -> Boolean,
+    ) {
+        withContext(Dispatchers.IO) {
+            updateConversation { cache.saveAcceptedReplies(channel, root, raw, generation, deleted, confirmed, isCurrent) }
+        }
+    }
+
+    override suspend fun saveHistoryDisplay(
+        channel: String, window: MessageHistoryWindow, root: Row?, resume: Boolean, viewport: ConversationViewport?, generation: Long,
+        isCurrent: () -> Boolean,
+    ) {
+        val target = window.targetId ?: return
+        val parent = (window.scope as? PageScope.Replies)?.rootId
+        val slot = when {
+            window.isUnread -> ConversationSlot.Unread(window.cursor)
+            resume -> ConversationSlot.Resume(parent)
+            else -> ConversationSlot.Focus(target)
+        }
+        val anchor = viewport?.takeIf { position ->
+            (root != null && root.text("id") == position.messageId) || window.rows.any { it.text("id") == position.messageId }
+        }
+        val position = anchor ?: ConversationViewport(target, 0, false)
+        val raw = withContext(Dispatchers.Default) {
+            when {
+                !resume -> window.encodeDisplayHistory(viewportId = anchor?.messageId, threadRoot = root)
+                root != null && parent != null ->
+                    encodeDisplayReplies(listOf(root) + window.rows, parent, window.displayPage, position.messageId)
+                parent == null -> encodeDisplayMain(window.rows, window.displayPage, position)
+                else -> null
+            }
+        } ?: return
+        withContext(Dispatchers.IO) {
+            updateConversation {
+                cache.writeConversation(channel, slot, generation, raw, anchor, isCurrent = isCurrent,
+                    defaultAnchor = target.takeIf { resume }, historyGeneration = window.replyHistoryGeneration, historyParent = parent)
+            }
+        }
+    }
 
     suspend fun discardSavedMessage(channel: String, id: String, generation: Long) =
-        withContext(Dispatchers.IO) { cache.discardMessage(channel, id, generation) }
+        withContext(Dispatchers.IO) { updateConversation { cache.discardMessage(channel, id, generation) } }
 
     suspend fun discardConversation(channel: String, slot: ConversationSlot, epoch: Long) =
-        withContext(Dispatchers.IO) { cache.discardConversation(channel, slot, epoch) }
+        withContext(Dispatchers.IO) { updateConversation { cache.discardConversation(channel, slot, epoch) } }
 
-    suspend fun showConversation(channel: String, slot: ConversationSlot, visible: Boolean) =
+    /** Pins only the selected display window for the lifetime of its reader. */
+    internal suspend fun observeConversationWindow(
+        channel: String, slot: ConversationSlot, protect: Boolean, restore: suspend () -> Unit,
+    ) {
+        if (!protect) {
+            restore()
+            return
+        }
+        val key = channel to slot
+        withContext(NonCancellable) {
+            conversationWindowLock.withLock {
+                val readers = conversationWindowReaders[key] ?: 0
+                if (readers == 0) showConversation(channel, slot, true)
+                conversationWindowReaders[key] = readers + 1
+            }
+        }
+        try {
+            restore()
+            awaitCancellation()
+        } finally {
+            withContext(NonCancellable) {
+                conversationWindowLock.withLock {
+                    val readers = conversationWindowReaders.getValue(key)
+                    if (readers == 1) {
+                        conversationWindowReaders.remove(key)
+                        showConversation(channel, slot, false)
+                    } else conversationWindowReaders[key] = readers - 1
+                }
+            }
+        }
+    }
+
+    private suspend fun showConversation(channel: String, slot: ConversationSlot, visible: Boolean) =
         withContext(Dispatchers.IO) { cache.showConversation(channel, slot, visible) }
 
     override suspend fun saveChannel(key: String, value: String, generation: Long, deleted: Set<String>) =
-        withContext(Dispatchers.IO) { cache.write(key, value, generation, deleted) }
+        withContext(Dispatchers.IO) { updateConversation { cache.write(key, value, generation, deleted) } }
 
-    override suspend fun revokeChannels(ids: Set<String>) = withContext(Dispatchers.IO) { cache.revoke(ids) }
+    override suspend fun revokeChannels(ids: Set<String>) {
+        withContext(Dispatchers.IO) {
+            cache.revoke(ids)
+            ids.forEach { id -> displayReadRevisions.merge(id, 1L, Long::plus) }
+        }
+    }
 
     override suspend fun showChannel(id: String, visible: Boolean) = withContext(Dispatchers.IO) {
         cache.show(id, visible)
@@ -609,6 +765,7 @@ internal class AndroidPlatform(
     override suspend fun removeCache(key: String) = withContext(Dispatchers.IO) { cache.delete(key) }
 
     fun close() {
+        displayReadScope.cancel()
         images.close()
     }
 
@@ -656,9 +813,16 @@ internal class AndroidPlatform(
         if (env.theme == "system") env = env.copy(dark = value)
     }
 
+    /** 辞書は Main で選び、表示変換からは選択後の辞書だけを参照する。 */
+    fun conversationLabels(locale: String): (String) -> String {
+        val dictionary = dictionaries.getOrPut(locale) { readAndroidDictionary(context, locale) }
+        return { key -> translateDictionary(dictionary, locale, key, emptyMap()) }
+    }
+
     override fun translate(key: String, args: Map<String, String>): String {
-        val dictionary = dictionaries.getOrPut(env.locale) { readAndroidDictionary(context, env.locale) }
-        return translateDictionary(dictionary, env.locale, key, args)
+        val locale = env.locale
+        val dictionary = dictionaries.getOrPut(locale) { readAndroidDictionary(context, locale) }
+        return translateDictionary(dictionary, locale, key, args)
     }
 
     private fun format(timestamp: String, pattern: String) = androidFormatTimestamp(timestamp, pattern, env.locale)

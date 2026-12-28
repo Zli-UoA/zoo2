@@ -5,9 +5,12 @@ import androidx.activity.compose.setContent
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
+import androidx.compose.ui.unit.dp
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
@@ -63,6 +66,92 @@ class ConnectedSearchTest {
     private val account = obj("id" to "me", "user_name" to "me")
     private val sender = obj("id" to "haru", "user_name" to "haru", "display_name" to "春野")
     private val field get() = ui.onNodeWithTag("global-search-field")
+
+    // 候補の絞り込みと並べ替えは Compose の時計とは別の Default で進む。
+    private fun awaitCandidate(matcher: SemanticsMatcher): SemanticsNodeInteraction {
+        ui.waitUntil(5_000) { ui.onAllNodes(matcher).fetchSemanticsNodes().isNotEmpty() }
+        return ui.onNode(matcher).assertIsDisplayed()
+    }
+
+    @Test
+    fun hidingSearchCancelsThePendingPageAndResumesOnlyTheCurrentWindow() {
+        val requests = ConcurrentLinkedQueue<String>()
+        val released = CompletableDeferred<Unit>()
+        val http = HttpClient(MockEngine { request ->
+            if (request.url.encodedPath != "/api/search") awaitCancellation()
+            val term = request.url.parameters["q"].orEmpty()
+            requests.add(term)
+            if (requests.size == 1) {
+                try { awaitCancellation() } finally { released.complete(Unit) }
+            }
+            val item = obj("id" to "m", "kind" to "message", "channel_id" to "team",
+                "user_id" to "haru", "snippet" to "復帰後の結果", "created_at" to "2026-11-21T12:05:00Z")
+            respond(obj("items" to JsonArray(listOf(item))).toString(), headers = headersOf("content-type", "application/json"))
+        })
+        Window(http, channels = listOf(channel("team", "開発")), path = "/search?q=再開&type=messages").use { window ->
+            activity.setContent { window.Content() }
+            ui.waitUntil(5_000) { requests.size == 1 }
+            ui.runOnIdle { window.navigation.visible = false }
+            ui.waitForIdle()
+            ui.waitUntil(5_000) { released.isCompleted }
+            ui.runOnIdle { window.navigation.replace("/search?q=別の語&type=messages") }
+            ui.runOnIdle { assertEquals(listOf("再開"), requests.toList()) }
+            ui.runOnIdle { window.navigation.visible = true }
+            ui.waitUntil(5_000) { ui.onAllNodesWithText("復帰後の結果").fetchSemanticsNodes().isNotEmpty() }
+            field.assertTextContains("別の語")
+            assertEquals(listOf("再開", "別の語"), requests.toList())
+        }
+    }
+
+    @Test
+    fun hidingTheUserDirectoryKeepsTheUnsubmittedInputAndDoesNotRunFullTextSearch() {
+        val requests = ConcurrentLinkedQueue<String>()
+        val http = HttpClient(MockEngine { request ->
+            if (request.url.encodedPath == "/api/search") requests.add(request.url.parameters["q"].orEmpty())
+            awaitCancellation()
+        })
+        Window(http).use { window ->
+            activity.setContent { window.Content() }
+            ui.onNodeWithTag("search-scope-users").performScrollTo().performClick()
+            field.performTextInput("@haru ")
+            val candidate = hasText("春野") and hasText("ユーザー · @haru")
+            awaitCandidate(candidate)
+            ui.runOnIdle { window.navigation.visible = false }
+            ui.mainClock.advanceTimeBy(500)
+            ui.runOnIdle { window.navigation.visible = true }
+            ui.mainClock.advanceTimeBy(500)
+            awaitCandidate(candidate)
+            field.assertTextContains("@haru ")
+            assertEquals(emptyList(), requests.toList())
+        }
+    }
+
+    @Test
+    fun resetClearsOnlyTheFiltersAndRunsOneSearch() {
+        val queries = ConcurrentLinkedQueue<Pair<String?, String?>>()
+        val http = HttpClient(MockEngine { request ->
+            if (request.url.encodedPath != "/api/search") awaitCancellation()
+            val params = request.url.parameters
+            queries.add(params["q"] to params["user_id"])
+            respond("""{"items":[]}""", headers = headersOf("content-type", "application/json"))
+        })
+        Window(http, path = "/search?q=会議&type=messages&from=haru").use { window ->
+            activity.setContent { window.Content() }
+            ui.waitUntil(5_000) { queries.isNotEmpty() }
+            val reset = ui.onNodeWithText("条件をリセット")
+            reset.performScrollTo().assertIsDisplayed().assertTouchHeightIsEqualTo(48.dp)
+                .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button))
+                .performTouchInput { click(center.copy(y = center.y - 23.dp.toPx())) }
+            ui.waitUntil(5_000) { queries.size >= 2 }
+            reset.assertDoesNotExist()
+            assertEquals(listOf("会議" to "haru", "会議" to null), queries.toList())
+            ui.runOnIdle {
+                val route = checkNotNull(globalSearchRoute(window.navigation.current.path))
+                assertEquals(GlobalSearchType.Messages, route.type)
+                check(!route.filters.active)
+            }
+        }
+    }
 
     @Test
     fun historyRestoresTheRequestAndBackRestoresTheScrolledResults() {
@@ -136,11 +225,11 @@ class ConnectedSearchTest {
             members = listOf(obj("id" to "member", "channel_id" to "exact", "user_id" to "me"))).use { window ->
             activity.setContent { window.Content() }
             field.performTextInput("#zoo")
-            val result = ui.onNode(hasText("zoo") and hasText("チャンネル"))
-            result.assertIsDisplayed()
+            val exactMatch = hasText("zoo") and hasText("チャンネル")
+            awaitCandidate(exactMatch)
             ui.onNodeWithText("a-03-zoo").assertDoesNotExist()
             ui.onNodeWithTag("search-scope-channels").performClick()
-            result.assertIsDisplayed()
+            val result = awaitCandidate(exactMatch)
             val staleClick = result.fetchSemanticsNode().config[SemanticsActions.OnClick].action!!
             runBlocking { window.session.repo.invalidateChannel("exact") }
             ui.runOnIdle {
@@ -149,7 +238,7 @@ class ConnectedSearchTest {
                 assertEquals(null, window.navigation.channelId)
             }
             result.assertDoesNotExist()
-            ui.onNodeWithText("a-03-zoo").assertIsDisplayed()
+            awaitCandidate(hasText("a-03-zoo"))
         }
     }
 
@@ -189,14 +278,14 @@ class ConnectedSearchTest {
             dispatcher.scheduler.runCurrent()
             activity.setContent { window.Content() }
             field.performTextInput("@haru")
-            val candidate = ui.onNode(hasText("春野") and hasText("ユーザー · @haru"))
-            candidate.assertIsDisplayed()
+            val exactMatch = hasText("春野") and hasText("ユーザー · @haru")
+            awaitCandidate(exactMatch)
             ui.onNodeWithText("a-03-haru").assertDoesNotExist()
             ui.onNodeWithTag("search-scope-users").performScrollTo().performClick()
             replace.complete(Unit)
             dispatcher.scheduler.runCurrent()
             assertEquals(emptyList(), window.session.repo.users.rows.value)
-            candidate.assertIsDisplayed().performClick()
+            val candidate = awaitCandidate(exactMatch).performClick()
             candidate.assertDoesNotExist()
             ui.onNodeWithText("春野").assertIsDisplayed()
         }

@@ -9,6 +9,10 @@ import androidx.compose.ui.platform.LocalContext
 import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -26,6 +30,7 @@ internal sealed interface DocumentSource {
     class Decrypting(override val name: String, override val htmlType: String? = null) : DocumentSource {
         var job: kotlinx.coroutines.Job? = null
         var retry by mutableStateOf<(() -> Unit)?>(null)
+        var restart: (() -> Unit)? = null
     }
 }
 
@@ -196,71 +201,74 @@ internal fun DocumentPreview(
     openExternally: ((DocumentSource.Signed) -> Unit)? = null,
     dismiss: () -> Unit,
 ) {
+    val attachmentId = (source as? DocumentSource.Signed)?.attachmentId
+    val version = remember(session, source) { attachmentId?.let(session.attachmentLinks::accessVersion) }
+    fun allowed() = attachmentId == null || (!session.attachmentLinks.isDenied(attachmentId) &&
+        session.attachmentLinks.accessVersion(attachmentId) == version)
     source.htmlType?.let { type ->
-        HtmlPreview(session, attachments, source, type, dark, active, dismiss)
+        HtmlPreview(session, attachments, source, type, dark, active, ::allowed, dismiss)
         return
     }
     val context = LocalContext.current
     val currentOpenExternally by rememberUpdatedState(openExternally)
     var file by remember(source) { mutableStateOf<SharedPreviewFile?>(null) }
-    var pages by remember(source) { mutableStateOf<PdfPages?>(null) }
-    var failed by remember(source) { mutableStateOf(false) }
-    var attempt by remember(source) { mutableIntStateOf(0) }
     // 閲覧位置（縦・拡大率・横）は文書ごとに持つ。裏に回ってビューアーを外しても、戻ったら読んでいた所から続ける。
     val list = remember(source) { androidx.compose.foundation.lazy.LazyListState() }
     val zoom = remember(source) { DocumentZoom() }
     val selectedPage = remember(source) { mutableIntStateOf(-1) }
     val horizontal = remember(source) { androidx.compose.foundation.ScrollState(0) }
     // 画面の持ち分だけ外す。保存・共有が写している間は、写し終えたときに消える。
-    DisposableEffect(source) { onDispose { pages?.close(); file?.release() } }
-    LaunchedEffect(source, attempt) {
-        failed = false
-        pages?.close(); pages = null
-        // 復号が終わると、呼び出し元が Decrypted に置き換える。それまでは読み込み中のまま待つ。
-        if (source is DocumentSource.Decrypting) return@LaunchedEffect
+    DisposableEffect(source) { onDispose { file?.let { held -> previewCleanup { held.release() } } } }
+    suspend fun read(): PdfPages? {
+        if (source is DocumentSource.Decrypting) awaitCancellation()
         try {
-            // 取得済みのファイルがあれば（描画だけ失敗した）、同じファイルで開き直す。取得に失敗したときだけ取り直す。
             val downloaded = file?.file ?: when (source) {
                 is DocumentSource.Signed -> downloadPdf(session.attachmentLinks.get(source.attachmentId),
-                    DocumentPreviewFiles.directory(context.cacheDir))
+                    withContext(Dispatchers.IO) { DocumentPreviewFiles.directory(context.cacheDir) })
                 is DocumentSource.Decrypted -> {
                     require(isPdfHeader(source.bytes.copyOf(minOf(source.bytes.size, 8))))
-                    val temporary = File.createTempFile("zoo-preview-", ".pdf", DocumentPreviewFiles.directory(context.cacheDir))
-                    // 画面に引き渡すまでは、ここで消す責任を持つ（書き込み中に閉じた・失敗したときも残さない）。
-                    try { withContext(Dispatchers.IO) { temporary.writeBytes(source.bytes) }; temporary }
-                    catch (failure: Throwable) { temporary.delete(); throw failure }
+                    var temporary: File? = null
+                    try {
+                        withContext(Dispatchers.IO) {
+                            File.createTempFile("zoo-preview-", ".pdf", DocumentPreviewFiles.directory(context.cacheDir))
+                                .also { temporary = it; it.writeBytes(source.bytes) }
+                        }
+                    } catch (failure: Throwable) {
+                        withContext(NonCancellable + Dispatchers.IO) { temporary?.delete() }
+                        throw failure
+                    }
                 }
-                is DocumentSource.Decrypting -> return@LaunchedEffect
+                is DocumentSource.Decrypting -> awaitCancellation()
             }
-            // 開けない PDF（パスワード付きなど）でも共有できるよう、取得したファイルは閉じるまで残す（onDispose で消す）。
+            // 暗号化やパスワードで開けない PDF も、取得と検査が済んでいれば共有できる。
             if (file == null) file = SharedPreviewFile(downloaded)
-            pages = openClosingOnCancel(Dispatchers.IO) { PdfPages(downloaded) }
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (failure: Exception) {
-            // アプリ内のビューアーは公開の HTTPS からだけ取る。それ以外の接続先（VPN の中など）は、従来の添付の経路で
-            // 対応するアプリに渡す（端末からは開けることがある）。
-            val external = currentOpenExternally
-            if (source is DocumentSource.Signed && file == null && external != null && failure.isNonPublicPreviewDestination()) {
-                external(source)
-            } else failed = true
+            return openClosingOnCancel(Dispatchers.IO) { PdfPages(downloaded) }
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (failure: Exception) {
+            currentCoroutineContext().ensureActive()
+            if (source is DocumentSource.Signed && file == null && failure.isNonPublicPreviewDestination()) {
+                currentOpenExternally?.invoke(source)
+            }
+            return null
         }
     }
+    val saveKey = "pdf-save:${System.identityHashCode(source)}"
+    val shareKey = "pdf-share:${System.identityHashCode(source)}"
     val save = {
         val fetched = file
         // 画面を閉じても写し終えるまでファイルを残すよう、押した時点で持ち主に加わる（閉じたあとなら取り直す）。
         val held = fetched?.takeIf { source is DocumentSource.Signed && it.retain() }
         when (source) {
             // 表示のために取得したファイルがあれば、それを保存先へ写す（取り直さない）。まだ無いときだけ署名付き URL から保存する。
-            is DocumentSource.Signed -> if (held != null) session.run {
-                try { attachments.saveToDownloads(held.file, source.name, "application/pdf") }
+            is DocumentSource.Signed -> if (held != null) session.run(saveKey) {
+                try { if (allowed()) attachments.saveToDownloads(held.file, source.name, "application/pdf") }
                 catch (cancelled: CancellationException) { throw cancelled }
                 catch (_: Exception) { session.toast = session.t("attachments.downloadError") }
-                finally { held.release() }
+                finally { withContext(NonCancellable + Dispatchers.IO) { held.release() } }
             } else session.attachmentLinks.download(
-                zoo.obj("id" to source.attachmentId, "file_name" to source.name), save = attachments::downloadAttachment,
+                zoo.obj("id" to source.attachmentId, "file_name" to source.name), save = { url, name -> if (allowed()) attachments.downloadAttachment(url, name) },
             )
-            is DocumentSource.Decrypted -> session.run {
+            is DocumentSource.Decrypted -> session.run(saveKey) {
                 try { attachments.saveToDownloads(source.bytes, source.name, "application/pdf") }
                 catch (cancelled: CancellationException) { throw cancelled }
                 catch (_: Exception) { session.toast = session.t("attachments.downloadError") }
@@ -273,30 +281,42 @@ internal fun DocumentPreview(
     // 一時ファイルへ取り直して渡す。条件を満たさない接続先や、PDF でない応答（HTML のエラーページなど）は共有しない。
     // 取得と検証は済んで描画だけ失敗した PDF（パスワード付きなど）は、手元のファイルをそのまま共有する。
     val downloaded = file
-    val canShare = downloaded != null || source is DocumentSource.Decrypted || (failed && source is DocumentSource.Signed)
     val share: () -> Unit = {
         val held = downloaded?.takeIf { it.retain() }
-        session.run {
+        session.run(shareKey) {
             try {
                 when {
-                    held != null -> try { attachments.shareFile(held.file, source.name, "application/pdf") } finally { held.release() }
+                    held != null -> try { if (allowed()) attachments.shareFile(held.file, source.name, "application/pdf") } finally { withContext(NonCancellable + Dispatchers.IO) { held.release() } }
                     source is DocumentSource.Decrypted -> attachments.shareFile(source.bytes, source.name, "application/pdf")
                     source is DocumentSource.Signed -> {
                         val fetched = downloadPdf(session.attachmentLinks.get(source.attachmentId),
-                            DocumentPreviewFiles.directory(context.cacheDir))
-                        try { attachments.shareFile(fetched, source.name, "application/pdf") } finally { fetched.delete() }
+                            withContext(Dispatchers.IO) { DocumentPreviewFiles.directory(context.cacheDir) })
+                        try { if (allowed()) attachments.shareFile(fetched, source.name, "application/pdf") } finally { withContext(NonCancellable + Dispatchers.IO) { fetched.delete() } }
                     }
                 }
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) { session.toast = session.t("attachments.downloadError") }
         }
     }
-    val document = pages
+    val store = rememberDocumentPreview(session to source, active, load = ::read,
+        release = { pages -> previewCleanup { pages.close() } }) { action ->
+        when (action) {
+            PreviewAction.Dismiss -> dismiss()
+            PreviewAction.Save -> if (allowed() && saveKey !in session.pending) save()
+            PreviewAction.Share -> if (allowed() && shareKey !in session.pending) share()
+            else -> Unit
+        }
+    }
+    val frame by store.state.collectChannelState()
+    val attempt = frame.attempt
+    fun dispatch(action: PreviewAction) = store.dispatch(PreviewIntent(attempt, action))
+    val document = frame.content
+    val canShare = downloaded != null || source is DocumentSource.Decrypted || (frame.failed && source is DocumentSource.Signed)
     if (!active) return
     DocumentViewer(
         source.name, dark,
         state = when {
-            failed -> DocumentViewerState.Failed
+            frame.failed -> DocumentViewerState.Failed
             document == null -> DocumentViewerState.Loading
             // ページがないと報告された文書は、開けないものとして失敗の画面にする。
             document.count <= 0 -> DocumentViewerState.Failed
@@ -305,10 +325,16 @@ internal fun DocumentPreview(
         ratio = { index -> document?.let { nullOnFailure { it.ratio(index) } } },
         // 描けなかったページは null を返し、ビューアーがそのページに「再試行」を出す（取り消しは失敗にしない）。
         page = { index, width -> document?.let { nullOnFailure { it.render(index, width).asImageBitmap() } } },
-        save = save, retry = { attempt++ }, dismiss = dismiss, share = share, canShare = canShare,
+        save = { dispatch(PreviewAction.Save) }, retry = { dispatch(PreviewAction.Retry) },
+        dismiss = { dispatch(PreviewAction.Dismiss) }, share = { dispatch(PreviewAction.Share) }, canShare = canShare,
         // 復号が終わるまでは保存するものがないので、押せないようにする。
         canSave = source !is DocumentSource.Decrypting, list = list, zoom = zoom, horizontal = horizontal, selectedPage = selectedPage,
     )
+}
+
+// 画面を閉じる処理を待たせず、既に取り消された画面のスコープにも依存しない。
+internal fun previewCleanup(block: () -> Unit) {
+    Dispatchers.IO.dispatch(kotlin.coroutines.EmptyCoroutineContext, Runnable(block))
 }
 
 private const val MaxDocumentBytes = 64L * 1024 * 1024

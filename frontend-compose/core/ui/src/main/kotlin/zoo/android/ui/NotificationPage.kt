@@ -9,14 +9,15 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
@@ -105,10 +106,9 @@ fun NotificationPage(
             }
             val target = item.target
             Row(
-                Modifier.fillMaxWidth()
-                    .then(if (target != null) Modifier.clickable { viewed(item.id); onOpen(target) } else Modifier)
-                    .background(if (item.unread) colors.suggestionSelected.copy(alpha = .5f)
-                        else Color.Transparent, RoundedCornerShape(8.dp))
+                Modifier.fillMaxWidth().clip(InboxDesign.rowShape)
+                    .background(if (item.unread) colors.suggestionSelected.copy(alpha = .5f) else Color.Transparent)
+                    .then(if (target != null) Modifier.clickable(role = Role.Button) { viewed(item.id); onOpen(target) } else Modifier)
                     .padding(horizontal = 16.dp, vertical = 12.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {

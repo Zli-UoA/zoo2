@@ -48,6 +48,10 @@ fun isMember(rows: List<Row>, channelId: String, userId: String) =
     rows.any { it.text("channel_id") == channelId && it.text("user_id") == userId }
 
 interface Platform {
+    /** 会話の同期と保存データの変換を直列に実行する。指定がなければセッションの実行環境を使う。 */
+    val messageDispatcher: kotlinx.coroutines.CoroutineDispatcher? get() = null
+    /** チャンネル一覧などの共有購読と、HTTP の本文を変換する。UI の処理は呼び出し元に戻す。 */
+    val dataDispatcher: kotlinx.coroutines.CoroutineDispatcher? get() = null
     val messageTranslationEnabled: Boolean get() = false
     val messageEncryption: MessageEncryption? get() = null
 
@@ -110,6 +114,11 @@ interface Platform {
     suspend fun writeDisplayProjection(key: String, value: String, isCurrent: () -> Boolean) {
         if (isCurrent()) writeCache(key, value)
     }
+    suspend fun activityPubDisplayGeneration(): Long = 0
+    suspend fun writeActivityPubDisplay(key: String, value: String, generation: Long, unavailable: Set<String> = emptySet()): Boolean = false
+    suspend fun acknowledgeActivityPubDisplay(ids: Set<String>, allThroughVersion: Long? = null, knownUnread: Set<String> = emptySet()) {}
+    suspend fun revokeActivityPubDisplay(targets: Set<String>, generation: Long? = null) {}
+
     suspend fun forgetChannelMemberships(ids: Set<String>) {}
     suspend fun forgetJoinedThread(id: String) {}
     suspend fun writeCache(key: String, value: String)
@@ -118,6 +127,22 @@ interface Platform {
         writeCache(key, value)
         return true
     }
+    suspend fun replyHistoryGeneration(channel: String, root: String): Long = 0
+    suspend fun confirmEmptyReplies(
+        channel: String, root: String, raw: String?, generation: Long, isCurrent: () -> Boolean,
+    ) {}
+    suspend fun saveResumeDisplay(
+        channel: String, parent: String?, raw: String, position: ConversationViewport, generation: Long,
+        historyGeneration: Long,
+        isCurrent: () -> Boolean,
+    ) {}
+    suspend fun saveReplyDisplay(
+        channel: String, root: String, raw: String, generation: Long, deleted: Set<String>, confirmed: List<Row>, isCurrent: () -> Boolean,
+    ) {}
+    suspend fun saveHistoryDisplay(
+        channel: String, window: MessageHistoryWindow, root: Row?, resume: Boolean, viewport: ConversationViewport?, generation: Long,
+        isCurrent: () -> Boolean,
+    ) {}
     suspend fun revokeChannels(ids: Set<String>) {}
     suspend fun showChannel(id: String, visible: Boolean) {}
 

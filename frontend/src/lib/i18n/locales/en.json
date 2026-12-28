@@ -2215,6 +2215,10 @@
     "description": "Stores images for this account on this device. Lowering the limit removes the least recently used images first. Turning it off clears saved images."
   },
   "androidTabs": {
+    "railExpand": "Expand navigation",
+    "railCollapse": "Collapse navigation",
+    "railExpanded": "Expanded",
+    "railCollapsed": "Collapsed",
     "reorder": "Reorder {{title}}",
     "reorderHint": "Drag the handle up or down to reorder tabs.",
     "title": "Bottom navigation",
@@ -2458,6 +2462,7 @@
       "editNameIcon": "Edit name and icon",
       "viewPublicPage": "View public page",
       "receiveDmCalls": "Receive DM calls",
+      "messageTranslationDescription": "Off by default. Translating a received message sends its text to your Zoo server for PLaMo 3 Translate. It stays inside the cluster. Unavailable in encrypted conversations.",
       "themeSystem": "Use device setting",
       "openOsNotifications": "Open Android notification settings",
       "allowed": "Allowed",

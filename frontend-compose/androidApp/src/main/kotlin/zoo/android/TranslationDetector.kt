@@ -2,22 +2,37 @@ package zoo.android
 
 import java.lang.Character.UnicodeScript
 import java.nio.charset.Charset
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.withContext
 
 /** Web の translationDetect.ts と同じ規則。表示中の行だけを端末内で調べる。 */
-internal class TranslationDetector {
-    private val memo = linkedMapOf<Pair<String, String>, String?>()
+internal class TranslationDetector(private val scope: CoroutineScope) {
+    // アカウント、表示言語、設定、閲覧権限の境界で作り直す。本文や判定結果は端末に書かない。
+    data class Source(val id: String, val version: String, val text: String, val target: String)
+    private val memo = linkedMapOf<Source, Boolean>()
+    private val pending = mutableMapOf<Source, Deferred<Boolean>>()
 
-    suspend fun suggest(id: String, text: String, target: String): Boolean {
-        val key = id to text
-        if (key !in memo) {
-            val script = withContext(Dispatchers.Default) { detectScript(text) }
-            memo[key] = script
-            if (memo.size > 1000) memo.remove(memo.keys.first())
+    fun cached(source: Source): Boolean? = memo[source]
+
+    suspend fun suggest(source: Source): Boolean {
+        memo[source]?.let { return it }
+        pending[source]?.let { return it.await() }
+        val request = scope.async(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+            try {
+                val script = withContext(Dispatchers.Default) { detectScript(source.text) }
+                val result = script != null && script != "other" && script != source.target.substringBefore('-')
+                memo[source] = result
+                if (memo.size > 1000) memo.remove(memo.keys.first())
+                result
+            } finally {
+                pending.remove(source)
+            }
         }
-        val script = memo[key] ?: return false
-        return script != "other" && script != target.substringBefore('-')
+        pending[source] = request
+        return request.await()
     }
 }
 

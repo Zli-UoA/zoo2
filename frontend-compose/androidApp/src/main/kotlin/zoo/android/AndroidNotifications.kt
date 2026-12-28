@@ -16,11 +16,25 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.collectLatest
 import zoo.*
+import zoo.android.ui.ConversationBubbleDesign
 
 internal const val READ_CHANNEL = "zoo.notification.channel"
 internal const val READ_MESSAGE = "zoo.notification.message"
 
 internal const val READ_ROOT_AT = "zoo.notification.rootAt"
+
+internal data class NotificationAvatar(val sender: Bitmap, val shortcut: Bitmap)
+
+internal fun decodeNotificationAvatar(bytes: ByteArray): NotificationAvatar {
+    // デコーダーは 2 の累乗で間引く。96px を指定すると 256px や 512px の画像が
+    // 64px になるので、従来の上限で一度だけ読み、用途ごとに縮小する。
+    val source = decodeOrientedBitmap(bytes, maxEdge = 256)
+    val edge = maxOf(source.width, source.height)
+    fun thumbnail(limit: Int): Bitmap = if (edge <= limit) source else Bitmap.createScaledBitmap(
+        source, (source.width * limit / edge).coerceAtLeast(1), (source.height * limit / edge).coerceAtLeast(1), true,
+    )
+    return NotificationAvatar(thumbnail(SENDER_ICON_EDGE), thumbnail(ConversationBubbleDesign.adaptiveIconSizePx))
+}
 
 private fun Row.rootAt(): Long? =
     if (text("notification_type") in setOf("reaction", "reply")) null
@@ -92,7 +106,7 @@ internal class AndroidNotifications(
     private val shown = mutableMapOf<String, Row>()
     private val removedChildren = mutableSetOf<String>()
     private val errors = mutableMapOf<String, String>()
-    private val avatars = linkedMapOf<String, Bitmap>()
+    private val avatars = linkedMapOf<String, NotificationAvatar>()
     private val avatarJobs = mutableMapOf<String, Job>()
     private val pictures = linkedMapOf<String, Bitmap?>()
     private val pendingPictures = linkedSetOf<String>()
@@ -101,6 +115,10 @@ internal class AndroidNotifications(
     private var closed = false
     private val actions = NotificationActions(
         shown = shown,
+        owner = app.scope,
+        session = token,
+        current = { !closed && active === this && app.scope.isActive &&
+            (binding == null || store.matches(binding, app.config.userId)) },
         request = { path, method, body, beforeSend -> app.api.request(path, method, body, beforeSend = beforeSend); Unit },
         uuid = app.platform::uuid,
         pushRender = { id ->
@@ -219,11 +237,12 @@ internal class AndroidNotifications(
 
     private fun canReply(row: Row): Boolean {
         val binding = store.identity().binding
-        if (binding != null && (binding to row.text("id")) in pendingPushReplies) return false
+        if (binding != null && pushReplyPending(binding, row.text("id"))) return false
         val id = row.text("channel_id")
         val channel = app.repo.channels.rows.value.find { it.text("id") == id }
         // 行の `encrypted` だけでなく、これまでに暗号化と確認したチャンネルも平文で返信しない。
-        return channel != null && !app.isEncryptedChannel(id) && !channel.present("archive_at") &&
+        return channel != null && id !in app.repo.channelsWithoutAccess.value &&
+            !app.isEncryptedChannel(id) && !channel.present("archive_at") &&
             replyParent(row) != null
     }
 
@@ -360,8 +379,11 @@ internal class AndroidNotifications(
         val decrypted = prior?.getString(PUSH_DECRYPTED_BODY)
         val body = decrypted ?: notificationBody(row) { key, name -> app.t(key, "actor" to name) }
         val sensitive = isSensitive(row)
-        val avatar = if (sensitive) null else avatars[notificationAvatar(row)]
         val conversation = binding?.let { store.conversation(ConversationTarget(it, row.text("channel_id"))) }
+        val hideAvatars = sensitive || conversation == ConversationKind.Hidden ||
+            row.nested("display_data").nested("channel").flag("encrypted") || app.isEncryptedChannel(row.text("channel_id"))
+        val images = if (hideAvatars) null else avatars[notificationAvatar(row)]
+        val avatar = images?.sender
         val image = if (conversation != null || sensitive || suppressPicture) null else previewImage(row)
         val pictureId = image?.text("id")?.takeIf {
             !app.attachmentLinks.isDenied(it) && pictureVersions[it] == app.attachmentLinks.accessVersion(it)
@@ -382,6 +404,7 @@ internal class AndroidNotifications(
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
             .setAutoCancel(true)
             .setExtras(Bundle().apply {
+                putString(PUSH_KIND, kind)
                 putString(READ_CHANNEL, row.text("channel_id"))
                 render?.let { putString(PUSH_ACTION_RENDER, it) }
                 if (replied) putBoolean(PUSH_REPLIED, true)
@@ -422,7 +445,7 @@ internal class AndroidNotifications(
                 val hidden = sensitive || reactionHidden(row)
                 val label = if (hidden) "" else manager.activeNotifications.firstOrNull { it.tag == tag && it.id == 0 }
                     ?.notification?.extras?.getString(REACTION_LABEL)?.takeIf { it.isNotEmpty() } ?: reactionKey(row)
-                builder.reactionIcon(row, label)
+                builder.reactionIcon(row, label, error ?: latest ?: body)
                 // An empty label also prevents a delayed push from restoring a hidden reaction.
                 if (label.isNotBlank() || hidden) builder.addExtras(Bundle().apply { putString(REACTION_LABEL, label) })
                 if (label.isCustomReaction()) app.scope.launch {
@@ -435,11 +458,10 @@ internal class AndroidNotifications(
                 val groupTitle = if (!hidden && conversation == ConversationKind.Group) {
                     app.groupShortcutTitle(row.text("channel_id"))
                 } else null
-                builder.conversation(context, binding, row, avatar, hidden, groupTitle = groupTitle)
+                builder.conversation(context, binding, row, images?.shortcut, hidden, groupTitle = groupTitle)
             }
             try {
-                val child = builder.build().withUnread(context, current, newPost, token)
-                child.extras.putString(PUSH_KIND, kind)
+                val child = builder.build().withUnread(context, current, newPost, token, hideAvatars)
                 child.extras.putString(PUSH_TITLE, conversationName(row) ?: notificationActor(row))
                 val sender = notificationSender(row, child.extras.getString(REACTION_LABEL))
                 child.extras.putString(PUSH_LINE, "$sender: ${latest ?: body}")
@@ -454,7 +476,7 @@ internal class AndroidNotifications(
             } catch (_: SecurityException) { /* Permission may be revoked while building the notification. */ }
         }
         if (refreshSummary) updateSummaries()
-        if (!sensitive && kind != "reaction") loadAvatar(row)
+        if (!hideAvatars && kind != "reaction") loadAvatar(row)
         if (error == null && image != null) loadPicture(image.text("id"))
     }
 
@@ -519,7 +541,7 @@ internal class AndroidNotifications(
                     val bytes = app.image(url)
                     avatarSlots.withPermit {
                         withContext(avatarDispatcher) {
-                            decodeOrientedBitmap(bytes, maxEdge = 256)
+                            decodeNotificationAvatar(bytes)
                         }
                     }
                 }
@@ -556,7 +578,7 @@ internal class AndroidNotifications(
     }
 
     fun open(intent: Intent, navigate: (String) -> Unit = app::navigate) {
-        if (intent.getStringExtra("session") != token) return
+        if (closed || active !== this || intent.getStringExtra("session") != token) return
         val row = shown[intent.getStringExtra("notification")] ?: return
         navigate("/channels/${row.text("channel_id")}?message=${row.text("message_id")}")
         dismiss(row.text("id"))
@@ -587,8 +609,10 @@ internal class AndroidNotifications(
     }
 
     suspend fun receive(intent: Intent) {
-        if (intent.getStringExtra("session") != token) return
+        if (closed || active !== this || intent.getStringExtra("session") != token) return
         val id = intent.getStringExtra("notification") ?: return
+        // A mutable RemoteInput can add extras, but cannot change the PendingIntent's original URI.
+        if (intent.data != Uri.parse("zoo-notification://$token/$id/${intent.action}")) return
         if (intent.action == "dismissGroup") {
             shown.values.filter { notificationGroup(it) == id }.map { it.text("id") }
                 .forEach { dismiss(it, refreshSummary = false) }
@@ -599,15 +623,17 @@ internal class AndroidNotifications(
             val tag = deliveryTag(shown.getValue(id))
             val ids = manager.activeNotifications.firstOrNull { it.id == 0 && it.tag == tag }
                 ?.notification?.conversationMessages().orEmpty().map { it.noticeId }
-            if (id in ids && ids.size > 1) {
-                actions.readConversation(id, ids) {
+            val tapped = ids.indexOf(id)
+            if (tapped > 0) {
+                val accepted = ids.take(tapped + 1)
+                actions.readConversation(id, accepted) {
                     synchronized(PushBinding.lock) {
                         // Only remove the posts that were visible before the request started.
                         val current = manager.activeNotifications.firstOrNull { it.id == 0 && it.tag == tag }
                         if (current == null) manager.cancel(tag, 0)
-                        else manager.removeMessages(context, tag, current.notification, ids.toSet())
+                        else manager.removeMessages(context, tag, current.notification, accepted.toSet())
                     }
-                    ids.forEach { dismiss(it, refreshSummary = false, cancel = false) }
+                    accepted.forEach { dismiss(it, refreshSummary = false, cancel = false) }
                 }
                 return
             }
@@ -619,6 +645,7 @@ internal class AndroidNotifications(
 
     fun close(preserveNotifications: Boolean = false) {
         closed = true
+        actions.close()
         observer.cancel()
         pictureAccessObserver.cancel()
         pictureVersions.clear()

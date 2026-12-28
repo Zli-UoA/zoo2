@@ -10,11 +10,14 @@ import io.ktor.client.engine.mock.respond
 import java.io.ByteArrayOutputStream
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.test.assertSame
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -34,6 +37,7 @@ import zoo.android.phone.AndroidPhoneHost
 import zoo.homeTimelineCacheKey
 import zoo.homePreferenceKey
 import zoo.homeTimelinePreferencePrefix
+import zoo.legacyStartupHomeCacheKey
 import zoo.obj
 import zoo.android.ui.TimelineMedia
 import zoo.android.ui.TimelineMediaKind
@@ -46,6 +50,7 @@ class StartupHomeTest {
     fun reconnectLoadsTheUncachedTimelineAfterCancellingThePreviousGet() = runTest {
         val requests = mutableListOf<String>()
         var cancelled = false
+        val started = kotlinx.coroutines.CompletableDeferred<Unit>()
         val http = HttpClient(MockEngine) {
             engine {
                 dispatcher = StandardTestDispatcher(testScheduler)
@@ -54,6 +59,7 @@ class StartupHomeTest {
                     val timeline = checkNotNull(request.url.parameters["timeline"])
                     requests += timeline
                     if (timeline == "home") {
+                        started.complete(Unit)
                         try { awaitCancellation() } finally { cancelled = true }
                     }
                     respond("""[{"id":"local-post"}]""")
@@ -74,7 +80,7 @@ class StartupHomeTest {
         val state = ConnectedScreenState(session, platform, phone.controller)
         try {
             state.home.refresh()
-            runCurrent()
+            started.await()
             assertEquals(listOf("home"), requests)
 
             session.env = session.env.copy(online = false)
@@ -87,13 +93,76 @@ class StartupHomeTest {
             session.env = session.env.copy(online = true)
             state.resumeHome()
             state.resumeHome()
-            runCurrent()
+            state.home.awaitUpdate()
             assertEquals(listOf("home", "local"), requests)
             assertEquals(listOf(obj("id" to "local-post")), state.home.posts)
         } finally {
             state.close()
             phone.close()
             session.close()
+            http.close()
+            activity.pause().stop().destroy()
+        }
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
+    fun startupWithZeroMemoryWindowsShowsTheSavedTimelineOfflineAndDuringRefresh() = runTest {
+        val activity = Robolectric.buildActivity(Activity::class.java).setup()
+        val context = activity.get()
+        val account = ShareAccount("https://zoo.example", "reader")
+        val post = obj("id" to "local-post", "content" to "保存済み")
+        val preference = homePreferenceKey(account.server, account.userId, homeTimelinePreferencePrefix)
+        context.getSharedPreferences("preferences", Context.MODE_PRIVATE).edit()
+            .putString("${account.server}:${account.userId}:$preference", "local")
+            .putInt("navigation-cache-limit", 0).commit()
+        DisplayCache(context, account).write(homeTimelineCacheKey("local"),
+            obj("timeline" to "local", "posts" to JsonArray(listOf(post))).toString())
+        val requestStarted = CompletableDeferred<String>()
+        val response = CompletableDeferred<Unit>()
+        val http = HttpClient(MockEngine) {
+            engine {
+                dispatcher = StandardTestDispatcher(testScheduler)
+                addHandler { request ->
+                    if (request.url.encodedPath != "/api/home") return@addHandler respond("[]")
+                    requestStarted.complete(checkNotNull(request.url.parameters["timeline"]))
+                    response.await()
+                    respond("[]")
+                }
+            }
+        }
+        val config = zoo.Config(account.server, "/api/shapes", account.userId, false)
+        val platform = testAndroidPlatform(context, http, config)
+        val transport = object : Platform by platform {
+            override suspend fun headers() = emptyMap<String, String>()
+        }
+        val session = Session(Repository(config, transport, http, backgroundScope, synchronize = false),
+            backgroundScope, platform.env.copy(online = false))
+        session.setNavigationCacheLimit(platform.navigationCacheLimit)
+        val phone = AndroidPhoneHost(context, session, http) {}
+        val startup = assertNotNull(readSavedHomeDisplay(context, account).home)
+        val state = ConnectedScreenState(session, platform, phone.controller, startupHome = startup)
+        try {
+            state.home.restoreSelection()
+            assertEquals("local", state.home.timeline)
+            assertEquals(listOf(post), state.home.posts)
+            assertTrue(state.home.showingSavedHead)
+            session.cacheHomeDetail("post:local-post", listOf(post))
+            assertTrue(session.cachedHomeDetail("post:local-post").isEmpty())
+            assertFalse(requestStarted.isCompleted)
+
+            session.env = session.env.copy(online = true)
+            state.resumeHome()
+            assertEquals("local", requestStarted.await())
+            assertEquals(listOf(post), state.home.posts)
+            response.complete(Unit)
+            state.home.awaitUpdate()
+            assertTrue(state.home.posts.isEmpty())
+        } finally {
+            state.close()
+            phone.close()
+            session.close()
+            platform.close()
             http.close()
             activity.pause().stop().destroy()
         }
@@ -117,8 +186,19 @@ class StartupHomeTest {
         assertEquals("local", home.timeline)
         assertEquals(listOf(obj("id" to "saved-second", "content" to "saved-second")), home.posts)
 
-        DisplayCache(context, second).delete(homeTimelineCacheKey("local"))
+        assertNull(readSavedHomeDisplay(context, second.copy(userId = "uncached")).home)
+        val cache = DisplayCache(context, second)
+        cache.write(homeTimelineCacheKey("local"), obj("timeline" to "local", "posts" to JsonArray(emptyList())).toString())
         assertTrue(assertNotNull(readSavedHomeDisplay(context, second).home).posts.isEmpty())
+
+        saveLocal(second, "saved-before-revocation")
+        cache.revokeActivityPub(setOf(zoo.ActivityPubDisplay.navigation), expected = null)
+        assertNull(readSavedHomeDisplay(context, second).home)
+
+        saveLocal(second, "saved-after-revalidation")
+        assertEquals(1, assertNotNull(readSavedHomeDisplay(context, second).home).posts.size)
+        AccountFolders(context, second).logout()
+        assertNull(readSavedHomeDisplay(context, second).home)
         assertEquals(1, assertNotNull(readSavedHomeDisplay(context, first).home).posts.size)
     }
 
@@ -168,7 +248,9 @@ class StartupHomeTest {
             "user_id" to "https://remote.example/users/author", "remote" to true)
         val accountDirectory = accountCacheDirectory(context, account.server, account.userId)
         val cache = AccountCache(accountDirectory)
-        cache.write(homeTimelineCacheKey("home"), obj("timeline" to "home", "posts" to JsonArray(listOf(post))).toString())
+        context.getSharedPreferences("preferences", Context.MODE_PRIVATE).edit()
+            .putInt("navigation-cache-limit", 0).commit()
+        cache.write(legacyStartupHomeCacheKey, obj("timeline" to "home", "posts" to JsonArray(listOf(post))).toString())
         cache.write(instanceColorsCacheKey, obj("remote.example" to 0x48a582).toString())
         val previews = AccountCache(context.noBackupFilesDir.resolve("link-previews/${accountDirectory.name}"))
         previews.write(article, obj("title" to "記事", "thumbnail" to "https://article.example/photo.png").toString())

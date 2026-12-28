@@ -54,6 +54,7 @@ import zoo.GlobalSearchType
 import zoo.Row
 import zoo.obj
 import zoo.Repository
+import zoo.SavedHome
 import zoo.Session
 import zoo.Platform
 import zoo.shapeCacheKey
@@ -204,9 +205,11 @@ class PredictiveBackTest {
                 if (it == AndroidUiAction.LoadOlderMessages) historyRequests++
             }, backGesture = gesture, backPreview = { parent }) { _, _ -> }
         }
+        ui.onNodeWithText("親の下書き").performClick()
         val exposedSend = ui.onNodeWithContentDescription("送信").fetchSemanticsNode().boundsInRoot.center
         ui.runOnIdle { navigation.thread = "root" }
         ui.onNodeWithText("# Team").assertIsDisplayed()
+        ui.onNodeWithText("返信の下書き").performClick()
         ui.runOnIdle {
             dispatcher.dispatchOnBackStarted(BackEventCompat(720f, 0f, 0f, BackEventCompat.EDGE_RIGHT))
             dispatcher.dispatchOnBackProgressed(BackEventCompat(500f, 0f, 0.6f, BackEventCompat.EDGE_RIGHT))
@@ -226,6 +229,7 @@ class PredictiveBackTest {
         } finally {
             ui.mainClock.autoAdvance = true
         }
+        ui.onNodeWithText("親の下書き").performClick()
         ui.onNodeWithContentDescription("送信").performClick()
         assertEquals(listOf<String?>(null), sent)
     }
@@ -378,21 +382,17 @@ class PredictiveBackTest {
 
     @Test fun mentionsUpdateTheChannelListOnlyWhenItIsShown() {
         val config = zoo.Config("https://channel-back.test", "/api/shapes", "me", false)
+        val requests = AtomicInteger()
         val http = HttpClient(MockEngine { request ->
             if (request.url.encodedPath == "/api/threads") {
+                requests.incrementAndGet()
                 respond("{}", HttpStatusCode.InternalServerError,
                     headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()))
             } else awaitCancellation()
         })
         val platform = testAndroidPlatform(activity, http, config)
-        val listReads = AtomicInteger()
         val transport = object : Platform by platform {
             override suspend fun headers() = emptyMap<String, String>()
-
-            override fun translate(key: String, args: Map<String, String>): String {
-                if (key == "channelPins.title") listReads.incrementAndGet()
-                return platform.translate(key, args)
-            }
         }
         val navigation = NavigationHistory("/")
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -416,21 +416,29 @@ class PredictiveBackTest {
             ui.waitUntil(5_000) { runCatching { error.fetchSemanticsNode() }.isSuccess }
             ui.onNodeWithTag("channel-filter-JoinedThreads").performClick()
             error.assertIsDisplayed()
+            ui.onNodeWithTag("channel-filter-All").performClick()
+            ui.onNodeWithText("Team").assertIsDisplayed()
             ui.runOnIdle { navigation.navigate("/channels/team") }
             ui.onNodeWithTag("channel-filter-JoinedThreads").assertDoesNotExist()
-            val readsBeforeMention = listReads.get()
+            val readsBeforeMention = requests.get()
             val mention = obj("id" to "notice", "notification_type" to "mention", "channel_id" to "team", "is_read" to "false")
             val notifications = repository.notifications
             ui.runOnIdle {
                 scope.launch { notifications.write(session.api, "/test-notification", "POST", row = mention) }
             }
             ui.waitUntil(5_000) { notifications.rows.value.contains(mention) }
-            ui.runOnIdle { assertEquals(readsBeforeMention, listReads.get()) }
+            val mentionLabel = "Team, ${session.t("notifications.mentionContext")}, ${session.t("notifications.unreadStatus")} 1"
+            val badge = ui.onNodeWithContentDescription(mentionLabel, useUnmergedTree = true)
+            badge.assertDoesNotExist()
+            assertEquals(readsBeforeMention, requests.get())
 
             swipe(0.85f)
+            ui.waitUntil(5_000) { runCatching { badge.fetchSemanticsNode() }.isSuccess }
+            badge.assertIsDisplayed()
             ui.onNodeWithTag("threads-error", useUnmergedTree = true).assertIsDisplayed()
-            assertTrue(listReads.get() > readsBeforeMention)
+            assertEquals(readsBeforeMention, requests.get())
             ui.runOnIdle { dispatcher.onBackPressed() }
+            badge.assertIsDisplayed()
             error.assertIsDisplayed()
         } finally {
             phone.close()
@@ -683,10 +691,11 @@ class PredictiveBackTest {
         assertEquals(top, resultTop())
     }
 
-    @Test fun parentLinkShowsCachedRepliesUntilTheLivePageIsConfirmed() {
+    @Test fun threadLinksShowCachedRepliesUntilTheLivePageIsConfirmed() {
         var online by mutableStateOf(false)
         var page by mutableStateOf(zoo.PageState())
         var deleted by mutableStateOf(false)
+        var linkTarget by mutableStateOf("root")
         val root = zoo.obj("id" to "root", "created_at" to "01")
         val cachedReply = zoo.obj("id" to "cached", "parent_id" to "root", "created_at" to "02")
         val liveReply = zoo.obj("id" to "live", "parent_id" to "root", "created_at" to "03")
@@ -702,11 +711,11 @@ class PredictiveBackTest {
                 deleted -> listOf(deletedMarker(root), deletedMarker(cachedReply))
                 else -> emptyList()
             }
-            val focus = "root".takeUnless { deleted }
+            val focus = linkTarget.takeUnless { deleted }
             val resume = resumeConversation(null, slot, "visit", ConversationRestore(saved, cached),
                 cached, rows, page, online, visible = true, enabled = false,
                 onDeleted = { _, _ -> error("The parent link must not try to restore the saved reply") },
-                showCachedBodyBeforeSync = showCachedRepliesForParentLink("root", "root", "root", focus, rows))
+                showCachedBodyBeforeSync = showCachedRepliesForThreadLink("root", "root", linkTarget, focus, rows))
             val display = conversationRows(rows, cached, "root", false, resume.window, null, null,
                 resume.showCachedRows, false, focus, online, page.loaded, false)
             val visibleRoot = display.displayedOrder.firstOrNull { it.text("id") == "root" }
@@ -717,15 +726,15 @@ class PredictiveBackTest {
                 }
                 val parent = TimelineItem("root", "Alice", if (deletedRoot) "削除された親" else "元の親本文", "12:00")
                 AndroidScreens(AndroidScreen.Thread("Room", parent, replies, InputState(),
-                    focusMessage = focus, focusRequest = focus?.let { "message=root&thread=root" }),
+                    focusMessage = focus, focusRequest = focus?.let { "message=$it&thread=root" }),
                     dark = false, foreground = true, dispatch = {}) { _, _ -> }
             }
         }
         ui.onNodeWithText("元の親本文").assertIsDisplayed()
         ui.onNodeWithTag("timeline-entry-cached").assertIsDisplayed()
-        ui.runOnIdle { online = true; page = zoo.PageState(loading = true) }
+        ui.runOnIdle { linkTarget = "cached"; online = true; page = zoo.PageState(loading = true) }
         ui.onNodeWithTag("timeline-entry-cached").assertIsDisplayed()
-        ui.runOnIdle { deleted = true }
+        ui.runOnIdle { linkTarget = "root"; deleted = true }
         fun assertCachedRepliesUnderDeletedParent() {
             ui.onNodeWithText("削除された親").assertIsDisplayed()
             ui.onNodeWithText("元の親本文").assertDoesNotExist()
@@ -770,6 +779,30 @@ class PredictiveBackTest {
         assertEquals(saved, restoreCachedViewport(saved, position, rows.take(20)))
     }
 
+    @Test fun sendingWhileRestoringAThreadReturnsToLiveWhenSavedHistoryAppears() {
+        var thread by mutableStateOf("first")
+        var waiting by mutableStateOf(true)
+        var sent by mutableStateOf("previous")
+        val returned = mutableListOf<String>()
+        activity.setContent {
+            ReturnToLiveAfterHistorySend(null, null, thread, hasHistoryWindow = false,
+                showSavedBase = !waiting, lastSend = sent, awaitingViewport = waiting) { returned += sent }
+        }
+        // 開く前の送信 ID だけでは、読んでいた履歴から移動しない。
+        ui.runOnIdle { waiting = false }
+        ui.runOnIdle {
+            assertTrue(returned.isEmpty())
+            thread = "second"
+            waiting = true
+        }
+        ui.runOnIdle { sent = "new" }
+        ui.runOnIdle {
+            assertTrue(returned.isEmpty())
+            waiting = false
+        }
+        ui.runOnIdle { assertEquals(listOf("new"), returned) }
+    }
+
     @Test fun sendingFromTheSavedFallbackShowsTheConfirmedMessageInLiveHistory() {
         var showSavedBase by mutableStateOf(true)
         var sent by mutableStateOf<String?>(null)
@@ -803,11 +836,15 @@ class PredictiveBackTest {
         val registry = ThemeTopicRegistry(scope, session.api, platform.folders, MutableStateFlow(0L))
         val home = HomeScrollState()
         val share = ShareDestinationListState()
+        val savedPost = "保存済みのホーム投稿"
+        val savedHome = SavedHomeDisplay("home", SavedHome("home", listOf(obj(
+            "id" to "saved-post", "content" to savedPost, "visibility" to "public", "user_id" to "me",
+        ))), emptyMap())
         try {
             activity.setContent {
                 SessionTranslation(session) {
                     ConnectedScreens(session, platform, phone.controller, registry, {}, {},
-                        navigation = navigation, homeScroll = home, shareList = share)
+                        navigation = navigation, homeScroll = home, shareList = share, savedHomeDisplay = savedHome)
                 }
             }
             ui.onNodeWithText(session.t("settings.administration")).assertDoesNotExist()
@@ -875,7 +912,11 @@ class PredictiveBackTest {
             consecutiveBack(cancelSecond = false)
             navigationSetting.assertDoesNotExist()
             top.assertIsDisplayed()
+            swipe(0.35f)
+            val homePost = ui.onNodeWithText(savedPost, useUnmergedTree = true)
+            homePost.assertExists()
             ui.runOnIdle { dispatcher.onBackPressed() }
+            homePost.assertIsDisplayed()
             ui.runOnIdle {
                 assertEquals("/home", navigation.current.path)
                 assertFalse(dispatcher.hasEnabledCallbacks())

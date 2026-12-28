@@ -6,14 +6,13 @@ import io.ktor.client.engine.mock.*
 import io.ktor.http.*
 import kotlin.test.*
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.*
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import zoo.*
-import zoo.android.phone.AndroidPhoneHost
-import zoo.android.ui.*
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
@@ -25,6 +24,8 @@ class PublicProfileEditTest {
      */
     @Test fun aSaveResponseIsNotAppliedToAReopenedEditor() = runTest {
         val saved = CompletableDeferred<Unit>()
+        val reopened = CompletableDeferred<Unit>()
+        var reads = 0
         val engine = MockEngine(MockEngineConfig().apply {
             dispatcher = StandardTestDispatcher(testScheduler)
             addHandler { request ->
@@ -35,55 +36,107 @@ class PublicProfileEditTest {
                         saved.await()
                         respond("""{"display_name":"Saved","summary":"Saved bio"}""", headers = json)
                     }
-                    else -> respond("""{"display_name":"Haru","summary":"Bio"}""", headers = json)
+                    else -> {
+                        if (++reads > 1) reopened.await()
+                        respond("""{"display_name":"Haru","summary":"Bio"}""", headers = json)
+                    }
                 }
             }
         })
-        withState(engine) { state ->
-            fun dispatch(action: AndroidUiAction) =
-                state.dispatch(action, AndroidScreen.Settings(emptyList()), null, emptyList(), null, null) {}
-            dispatch(AndroidUiAction.OpenSetting("public-profile"))
-            state.loadPublicProfile()
-            assertEquals("Haru", state.channelName)
-
-            dispatch(AndroidUiAction.ChannelNameChanged("Haru 2"))
-            dispatch(AndroidUiAction.SubmitChannel)
+        withSession(engine) { app ->
+            fun open() = PublicProfileStore(backgroundScope, app.scope, SessionProfile(app))
+            val first = open()
+            first.read(0)
+            assertEquals("Haru", first.state.value.name)
+            first.dispatch(ProfileEdit.Name("Haru 2"))
+            first.dispatch(ProfileEdit.Save)
             runCurrent()
-            assertTrue(state.saving)
+            assertTrue(first.state.value.saving)
 
             // 保存の応答を待つ間に閉じて、開き直す。
-            state.overlay = null
-            dispatch(AndroidUiAction.OpenSetting("public-profile"))
+            first.close()
+            val editor = open()
+            val load = launch { editor.read(0) }
+            runCurrent()
+            assertEquals(1, reads)
             saved.complete(Unit)
             runCurrent()
-            assertNull(state.publicProfile)
-            assertEquals("", state.channelName)
-            assertFalse(state.publicProfileSaved)
+            assertEquals(2, reads)
+            assertNull(editor.state.value.profile)
+            assertEquals("", editor.state.value.name)
+            assertFalse(editor.state.value.saved)
+            assertFalse(editor.state.value.canSave)
 
-            // 開き直した画面の読み込みは入る。
-            state.loadPublicProfile()
-            assertEquals("Haru", state.channelName)
-            assertEquals("Bio", state.channelDescription)
+            reopened.complete(Unit)
+            load.join()
+            assertEquals("Haru", editor.state.value.name)
+            assertEquals("Bio", editor.state.value.summary)
+            editor.close()
         }
     }
 
-    /** 読み込みを待つ間に書き始めた欄は、届いた値で上書きしない（書いていない欄は読み込んだ値で始める）。 */
-    @Test fun aLateLoadDoesNotOverwriteTypedFields() = runTest {
+    @Test fun aSharedLoadDoesNotOverwriteTypedFieldsWhenOneReaderLeaves() = runTest {
+        var reads = 0
+        val release = CompletableDeferred<Unit>()
         val engine = MockEngine(MockEngineConfig().apply {
             dispatcher = StandardTestDispatcher(testScheduler)
-            addHandler { respond("""{"display_name":"Haru","summary":"Bio"}""", headers = headersOf(HttpHeaders.ContentType, "application/json")) }
+            addHandler {
+                if (it.url.encodedPath != "/api/activitypub/profile") return@addHandler respond("[]")
+                reads++
+                release.await()
+                respond("""{"display_name":"Haru","summary":"Bio"}""", headers = headersOf(HttpHeaders.ContentType, "application/json"))
+            }
         })
-        withState(engine) { state ->
-            state.dispatch(AndroidUiAction.OpenSetting("public-profile"), AndroidScreen.Settings(emptyList()), null, emptyList(), null, null) {}
-            state.dispatch(AndroidUiAction.ChannelNameChanged("Typed"), AndroidScreen.Settings(emptyList()), null, emptyList(), null, null) {}
-            state.loadPublicProfile()
-            assertEquals("Typed", state.channelName)
-            assertEquals("Bio", state.channelDescription)
-            assertNotNull(state.publicProfile)
+        withSession(engine) { app ->
+            val other = PublicProfileStore(backgroundScope, app.scope, SessionProfile(app))
+            val editor = PublicProfileStore(backgroundScope, app.scope, SessionProfile(app))
+            val old = launch { other.read(0) }
+            val active = launch { editor.read(0) }
+            runCurrent()
+            old.cancel()
+            other.close()
+            editor.dispatch(ProfileEdit.Name("Typed"))
+            release.complete(Unit)
+            active.join()
+            assertEquals(1, reads)
+            assertEquals("Typed", editor.state.value.name)
+            assertEquals("Bio", editor.state.value.summary)
+            assertNotNull(editor.state.value.profile)
+            editor.close()
         }
     }
 
-    private suspend fun TestScope.withState(engine: MockEngine, block: suspend (ConnectedScreenState) -> Unit) {
+    @Test fun retryAndWriteKeepEditsMadeAfterSubmission() = runTest {
+        var failed = true
+        val answer = CompletableDeferred<PublicProfile>()
+        val store = PublicProfileStore(backgroundScope, backgroundScope, object : PublicProfileAccess {
+            override suspend fun read(): PublicProfile {
+                if (failed) error("offline")
+                return PublicProfile("Haru", "Bio", null)
+            }
+            override suspend fun save(name: String, summary: String): PublicProfile = answer.await()
+        })
+        store.read(0)
+        assertTrue(store.state.value.failed)
+        failed = false
+        store.dispatch(ProfileEdit.Retry)
+        store.read(store.state.value.attempt)
+        store.dispatch(ProfileEdit.Name("😀".repeat(101)))
+        assertFalse(store.state.value.canSave)
+        store.dispatch(ProfileEdit.Name("😀".repeat(100)))
+        assertTrue(store.state.value.canSave)
+        store.dispatch(ProfileEdit.Save)
+        store.dispatch(ProfileEdit.Summary("more"))
+        answer.complete(PublicProfile("Saved", "Bio", null))
+        runCurrent()
+        assertEquals("Saved", store.state.value.name)
+        assertEquals("more", store.state.value.summary)
+        assertFalse(store.state.value.saved)
+        assertTrue(store.state.value.canSave)
+        store.close()
+    }
+
+    private suspend fun TestScope.withSession(engine: MockEngine, block: suspend (Session) -> Unit) {
         val http = HttpClient(engine)
         val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
         val config = zoo.Config("https://zoo.test", "/api/shapes", "me", false)
@@ -92,12 +145,11 @@ class PublicProfileEditTest {
             override suspend fun headers() = emptyMap<String, String>()
         }
         val session = Session(Repository(config, transport, http, backgroundScope, synchronize = false), backgroundScope, platform.env)
-        val phone = AndroidPhoneHost(activity, session, http) {}
-        val state = ConnectedScreenState(session, platform, phone.controller)
-        try { block(state) }
+        try { block(session) }
         finally {
-            state.close()
-            phone.close()
+            session.close()
+            platform.close()
+            activity.finish()
             http.close()
         }
     }

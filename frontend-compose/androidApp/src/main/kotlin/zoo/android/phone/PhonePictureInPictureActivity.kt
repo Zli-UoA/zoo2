@@ -16,23 +16,24 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.material3.Text
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import works.zli.zoo.R
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.launch
+import zoo.android.callPeerId
+import zoo.android.phoneDisplayDispatcher
 import zoo.text
 import zoo.android.ui.*
 
 /** A separate activity keeps the caller display and controls independent of the chat UI. */
 class PhonePictureInPictureActivity : ComponentActivity() {
-    private var inPictureInPicture by mutableStateOf(false)
-    private var enterOnResume = true
-    private var parameters: PictureInPictureParams? = null
+    private var store: DeviceCallStore? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -45,34 +46,49 @@ class PhonePictureInPictureActivity : ComponentActivity() {
             return
         }
         val call = checkNotNull(host.controller.call)
-        inPictureInPicture = isInPictureInPictureMode
-        enterOnResume = savedInstanceState == null && !inPictureInPicture
+        val small = isInPictureInPictureMode
         val hangup = host.app.t("sip.hangup")
         val open = callActivity(this, host, id, "OPEN")
         val end = endCall(this, host, id)
-        parameters = PictureInPictureParams.Builder()
+        val parameters = PictureInPictureParams.Builder()
             .setAspectRatio(Rational(1, 1))
             .setActions(listOf(RemoteAction(Icon.createWithResource(this, R.drawable.ic_phone_hangup), hangup, hangup, end)))
             .build()
+        val session = intent.getStringExtra(PHONE_SESSION)
+        fun valid() = !isFinishing && host.matches(session, id) && host.controller.call?.status == "active"
+        val surface = DeviceCallStore(lifecycleScope, DeviceCall(
+            id, call.label, incoming = false, hasUser = call.kind == "dm", channelRoom = call.kind == "channel",
+            small = small, enterOnResume = savedInstanceState == null && !small,
+        ), ::valid, avatars = {
+            if (call.kind != "dm") flowOf(null) else {
+                val members = if (call.peerUserId == null) host.app.repo.members.rows else flowOf(emptyList())
+                combine(host.app.repo.users.replicatedRows, members) { users, rows ->
+                    val peer = call.peerUserId ?: callPeerId(call.target, host.app.config.userId, rows)
+                    users.firstOrNull { it.text("id") == peer }?.text("avatar_url")
+                }.flowOn(phoneDisplayDispatcher)
+            }
+        }, finish = ::finish, enter = {
+            val entered = runCatching { enterPictureInPictureMode(parameters) }.getOrDefault(false)
+            if (!entered) Toast.makeText(this, phoneLabel(this, "androidPhone.pipUnavailable",
+                "Check Picture-in-picture in Android settings."), Toast.LENGTH_LONG).show()
+            entered
+        }) { action -> runCatching { (if (action == DeviceControl.Expand) open else end).send() } }
+        store = surface
+        // Ending the call must also remove an obscured PiP task. Only directory/image reads stop on hide.
         lifecycleScope.launch {
             snapshotFlow { host.valid(id) && host.controller.call?.status == "active" }.collect { active ->
-                if (!active) finish()
+                if (!active) surface.dispatch(DeviceIntent.Closed)
             }
         }
         setContent {
-            val avatar = if (call.kind == "dm") {
-                val users by host.app.repo.users.replicatedRows.collectAsState()
-                val members by host.app.repo.members.rows.collectAsState()
-                val peerId = call.peerUserId ?: members.filter {
-                    it.text("channel_id") == call.target && it.text("user_id") != host.app.config.userId
-                }.map { it.text("user_id") }.distinct().singleOrNull()
-                rememberCallImage(host.app, users.firstOrNull { it.text("id") == peerId }?.text("avatar_url"))
-            } else null
+            val state by surface.state.collectAsState()
+            val visit = state.visit
+            val avatar = rememberCallImage(host.app, state.avatar, state.visible)
             val colors = AndroidColors(dark = true)
             BoxWithConstraints(Modifier.fillMaxSize().background(colors.background), contentAlignment = Alignment.Center) {
-                if (inPictureInPicture) {
-                    CallPortrait(AndroidScreen.Call(call.label, incoming = false, active = true, avatar = avatar,
-                        hasUser = call.kind == "dm", channelRoom = call.kind == "channel"), colors, minOf(maxWidth, maxHeight) * .64f)
+                if (state.small) {
+                    CallPortrait(AndroidScreen.Call(state.label, incoming = false, active = true, avatar = avatar,
+                        hasUser = state.hasUser, channelRoom = state.channelRoom), colors, minOf(maxWidth, maxHeight) * .64f)
                 } else Column(
                     Modifier.safeDrawingPadding().padding(12.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -80,11 +96,10 @@ class PhonePictureInPictureActivity : ComponentActivity() {
                 ) {
                     Text(host.app.t("sip.status.active"), color = colors.foreground)
                     TextAction(host.app.t("androidPhone.expandCall"), colors, icon = UiIcon.Phone) {
-                        runCatching { open.send() }
-                        finish()
+                        surface.dispatch(DeviceIntent.Action(visit, DeviceControl.Expand))
                     }
                     TextAction(hangup, colors, style = TextActionStyle.Neutral, icon = UiIcon.PhoneOff) {
-                        runCatching { end.send() }
+                        surface.dispatch(DeviceIntent.Action(visit, DeviceControl.End))
                     }
                 }
             }
@@ -101,25 +116,32 @@ class PhonePictureInPictureActivity : ComponentActivity() {
         ) return
 
         setIntent(intent)
-        enterOnResume = !isInPictureInPictureMode
+        store?.dispatch(DeviceIntent.Reopen(isInPictureInPictureMode))
+    }
+
+    override fun onStart() {
+        super.onStart()
+        store?.dispatch(DeviceIntent.Visible(true))
+    }
+
+    override fun onStop() {
+        store?.dispatch(DeviceIntent.Visible(false))
+        super.onStop()
+    }
+
+    override fun onDestroy() {
+        store?.close()
+        super.onDestroy()
     }
 
     override fun onPostResume() {
         super.onPostResume()
-        val params = parameters ?: return
-        if (!enterOnResume || isFinishing) return
-        enterOnResume = false
-        if (isInPictureInPictureMode) return
-        if (!runCatching { enterPictureInPictureMode(params) }.getOrDefault(false)) {
-            Toast.makeText(this, phoneLabel(this, "androidPhone.pipUnavailable",
-                "Check Picture-in-picture in Android settings."), Toast.LENGTH_LONG).show()
-            finish()
-        }
+        store?.dispatch(DeviceIntent.Resume(isInPictureInPictureMode))
     }
 
     override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
-        inPictureInPicture = isInPictureInPictureMode
+        store?.dispatch(DeviceIntent.Mode(isInPictureInPictureMode))
     }
 
     companion object {

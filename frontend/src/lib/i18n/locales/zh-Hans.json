@@ -2215,6 +2215,10 @@
     "description": "将此账号的图片保存在设备上。降低上限时，优先删除最久未使用的图片。关闭后会清除已保存的图片。"
   },
   "androidTabs": {
+    "railExpand": "展开导航",
+    "railCollapse": "收起导航",
+    "railExpanded": "已展开",
+    "railCollapsed": "已收起",
     "reorder": "调整{{title}}的顺序",
     "reorderHint": "上下拖动手柄可调整标签页的顺序。",
     "title": "底部导航",
@@ -2458,6 +2462,7 @@
       "editNameIcon": "编辑名称和头像",
       "viewPublicPage": "查看公开页面",
       "receiveDmCalls": "接听私信来电",
+      "messageTranslationDescription": "默认关闭。翻译收到的消息时，会将正文发送到所连接的 Zoo 服务器，使用 PLaMo 3 Translate 翻译。内容不会发到集群外。加密会话中不可用。",
       "themeSystem": "跟随设备",
       "openOsNotifications": "打开 Android 通知设置",
       "allowed": "已允许",

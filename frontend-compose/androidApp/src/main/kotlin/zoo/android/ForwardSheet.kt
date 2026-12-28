@@ -3,16 +3,16 @@ package zoo.android
 import androidx.compose.runtime.*
 import io.ktor.http.encodeURLParameter
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.launch
 import zoo.*
 import zoo.android.ui.*
 
 internal fun forwardChannelAvailable(channel: Row, knownEncrypted: Boolean): Boolean =
-    !channel.present("deleted_at") && !channel.indicatesEncryption() && !knownEncrypted
+    channel.channelPolicy(knownEncrypted = knownEncrypted).allowsForwarding
 
 internal fun forwardDestination(channel: Row, encrypted: Set<String>, userId: String, isAdmin: Boolean): Boolean =
-    forwardChannelAvailable(channel, channel.text("id") in encrypted) && !channel.present("archive_at") &&
-        channel.allowsPosting(userId, isAdmin)
+    channel.channelPolicy(userId, isAdmin, channel.text("id") in encrypted).run {
+        allowsForwarding && !archived && allowsPosting
+    }
 
 internal fun Session.forwardDestination(channel: Row, encrypted: Set<String>) =
     forwardDestination(channel, encrypted, config.userId, canAdminister)
@@ -27,83 +27,120 @@ internal fun forwardContent(base: String, channelId: String, source: Row, commen
     comment.trim().takeIf(String::isNotEmpty)?.let { append('\n').append(it) }
 }
 
+// 参照元が開いた履歴の窓にしかない場合もある。新しい購読はせず、届いている削除や暗号化を優先する。
+internal fun forwardSourceAvailable(message: Row, replicated: List<Row>): Boolean {
+    val latest = replicated.find { it.text("id") == message.text("id") } ?: message
+    return !latest.present("deleted_at") && !latest.present("ciphertext") &&
+        latest.text("parent_id") == message.text("parent_id")
+}
+
 // 転送先の会話を開かず、下書きにも触れずに通常の投稿を1件送る。
-private suspend fun Session.sendForward(id: String, from: String, to: String, content: String) {
+private suspend fun Session.sendForward(id: String, from: String, to: String, content: String, message: Row) {
     api.request("/api/messages", "POST", obj("id" to id, "channel_id" to to, "content" to content), beforeSend = {
         val channels = checkNotNull(repo.channels.synchronizedRows.value)
         val members = checkNotNull(repo.members.synchronizedRows.value)
         val destination = channels.first { it.text("id") == to }
         val source = channels.first { it.text("id") == from }
         val encrypted = forwardEncryptedIds(listOf(source, destination))
+        check(env.online && from !in repo.channelsWithoutAccess.value && to !in repo.channelsWithoutAccess.value)
         check(currentEncryptionRecords == EncryptionRecords.Loaded)
-        check(forwardChannelAvailable(source, from in encrypted))
+        check(forwardChannelAvailable(source, from in encrypted) && forwardSourceAvailable(message, repo.cachedMessages(from)))
         check(shareChannelAvailable(destination, members, config.userId))
         check(forwardDestination(destination, encrypted))
+        check(!destination.supersededDm(config.userId, encryptedDmsByPeer(channels, config.userId, encryptedChannelIds(channels))))
     })
+}
+
+@Composable
+internal fun ForwardRoute(
+    session: Session, state: ConnectedScreenState, env: Environment, channel: Row?, channels: List<Row>,
+    lists: ChannelLinkLists, members: List<Row>, rows: Map<String, Row>, canForward: (String) -> Boolean,
+) {
+    val id = state.forwardingId ?: return
+    val source = rows[id]
+    val visit = state.navigation.visitId
+    val from = channel?.text("id")
+    val current by rememberUpdatedState(canForward)
+    fun sameVisit() = state.navigation.visitId == visit && state.navigation.channelId == from && state.forwardingId == id
+    val dismiss = { if (sameVisit()) state.forwardingId = null }
+    if (channel == null || source == null || !canForward(id)) {
+        SideEffect { if (state.forwardingId == id) state.forwardingId = null }
+    } else key(session, visit, from, id) {
+        ForwardSheet(session, source, channel, channels, lists, members, dismiss, env.visible) {
+            sameVisit() && current(id)
+        }
+    }
 }
 
 @Composable
 internal fun ForwardSheet(
     session: Session, source: Row, channel: Row, channels: List<Row>, lists: ChannelLinkLists,
-    memberships: List<Row>, dismiss: () -> Unit,
+    memberships: List<Row>, dismiss: () -> Unit, visible: Boolean = session.env.visible,
+    current: () -> Boolean = { true },
 ) {
     val config = session.config
     val colors = remember(session.env.dark) { AndroidColors(session.env.dark) }
     val list = remember { ShareDestinationListState() }
-    val scope = rememberCoroutineScope()
+    val owner = rememberCoroutineScope()
     val from = channel.text("id")
     val users = lists.users.value
-    val ciphertext by session.repo.linkedMessages.channelsWithCiphertext.collectAsState()
+    val active by rememberUpdatedState(visible)
+    val close by rememberUpdatedState(dismiss)
+    val isCurrent by rememberUpdatedState(current)
+    val latest by rememberUpdatedState(source)
+    val message = source.text("id")
+    var selectedTitle by remember { mutableStateOf("") }
+    val store = remember(session, from, message) {
+        forwardStore(owner, submit = { draft, id, complete ->
+            val to = requireNotNull(draft.destination)
+            val original = latest
+            val content = forwardContent(config.apiBaseUrl, from, original, draft.comment)
+            val key = "forward:$from:$message:$to"
+            if (!active || !isCurrent() || !session.env.online || content.codePointCount() > 40_000 ||
+                !forwardSourceAvailable(original, emptyList()) || key in session.pending) {
+                complete(false)
+            } else {
+                val title = selectedTitle
+                // 投稿の寿命は訪問から分離する。旧画面の完了で次の転送シートを閉じない。
+                session.run(key) {
+                    try {
+                        session.sendForward(id, from, to, content, original)
+                        session.toast = session.t("messages.forwardedTo", "channel" to title)
+                        complete(true)
+                    } catch (cancelled: CancellationException) { throw cancelled }
+                    catch (_: Exception) { complete(false) }
+                }
+            }
+        }, close = { close() })
+    }
+    DisposableEffect(store) { onDispose { store.close() } }
+    val draft by store.state.collectChannelState()
+    if (!visible || draft.closed) return
+    val ciphertext by session.repo.linkedMessages.channelsWithCiphertext.collectChannelState()
     val records by remember(session) { session.encryptionRecords() }.collectAsState(session.currentEncryptionRecords)
-    // 本文を表示しない種類の投稿でも、転送する前に元と宛先の暗号化記録が必要。
     val preview = when (records) {
         EncryptionRecords.Loading -> channelLinkView(session, ChannelLinkInfo.Loading)
         EncryptionRecords.Unreadable -> channelLinkView(session, ChannelLinkInfo.EncryptionCheckFailed)
         EncryptionRecords.Loaded -> forwardMessageView(session, source, linkedChannel(listOf(channel), from) ?: return, lists)
     }
-    val encrypted = remember(session, channels, ciphertext, records) {
-        session.forwardEncryptedIds(channels)
-    }
-    val sections = remember(channels, users, memberships, encrypted, session.env.locale, session.canAdminister) {
-        channelSections(channels, users, memberships, config.userId, session.env.locale, config.apiBaseUrl,
-            translate = { session.t(it) }, encryptedIds = encrypted,
-            eligible = { session.forwardDestination(it, encrypted) })
-    }
-    var destinationId by remember { mutableStateOf<String?>(null) }
-    var comment by remember { mutableStateOf("") }
-    var busy by remember { mutableStateOf(false) }
-    var failed by remember { mutableStateOf(false) }
-    val destination = sections.firstNotNullOfOrNull { section -> section.channels.find { it.id == destinationId } }
-    val content = forwardContent(config.apiBaseUrl, from, source, comment)
-    val length = content.codePointCount()
-    val requestId = remember(destinationId, content) { session.platform.uuid() }
+    val encrypted = remember(session, channels, ciphertext, records) { session.forwardEncryptedIds(channels) }
+    val locale = session.env.locale
+    val sections = rememberShareTargets(session, SharePurpose.Forward, visible, channels, memberships,
+        encrypted, users)?.sections.orEmpty()
+    val destination = sections.firstNotNullOfOrNull { section -> section.channels.find { it.id == draft.destination } }
     if (destination == null) {
-        ShareDestinationSheet(session.env.locale, "", 0, sections, colors, busy, null, dismiss,
+        ShareDestinationSheet(locale, "", 0, sections, colors, draft.busy, null,
+            { store.dispatch(ForwardIntent.Close) },
             preview = { ChannelLinkCardContent(preview, colors, open = null) },
-            state = list, forwarding = true) { destinationId = it }
+            state = list, forwarding = true) { id -> store.dispatch(ForwardIntent.Choose(id)) }
         return
     }
-    ForwardConfirmation(destination, preview, comment, colors, busy, failed, length,
-        canSend = session.env.online && preview is ChannelLinkView.Message && from !in encrypted && length <= 40_000,
-        change = { comment = it; failed = false },
-        back = { destinationId = null; failed = false },
-        submit = {
-            if (!busy) {
-                busy = true
-                failed = false
-                scope.launch {
-                    try {
-                        session.sendForward(requestId, from, destination.id, content)
-                        session.toast = session.t("messages.forwardedTo", "channel" to destination.title)
-                        dismiss()
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (_: Exception) {
-                        failed = true
-                    } finally {
-                        busy = false
-                    }
-                }
-            }
-        })
+    SideEffect { selectedTitle = destination.title }
+    val length = forwardContent(config.apiBaseUrl, from, source, draft.comment).codePointCount()
+    val canSend = session.env.online && preview is ChannelLinkView.Message && from !in encrypted && length <= 40_000
+    ForwardConfirmation(destination, preview, draft.comment, colors, draft.busy, draft.failed, length,
+        canSend = canSend,
+        change = { store.dispatch(ForwardIntent.Edit(it)) },
+        back = { store.dispatch(ForwardIntent.Choose(null)) },
+        submit = { if (canSend) store.dispatch(ForwardIntent.Submit(draft, draft.requestId ?: session.platform.uuid())) })
 }

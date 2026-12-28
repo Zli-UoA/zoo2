@@ -5,6 +5,7 @@ import androidx.activity.compose.setContent
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performSemanticsAction
@@ -126,17 +127,21 @@ class RichTextResumeTest {
         }
         val marker = "詳細はこちら"
         val body = "$marker #開発チーム @alice @bob https://resume.zoo.test/channels/dev https://example.org/a/long-article"
-        val saved = SavedHomeDisplay(SavedHome("home", listOf(obj("id" to "post", "content" to body,
+        val saved = SavedHomeDisplay("home", SavedHome("home", listOf(obj("id" to "post", "content" to body,
             "visibility" to "public", "user_id" to "alice", "user_name" to "投稿者"))), emptyMap())
         val homeScroll = HomeScrollState()
         val share = ShareDestinationListState()
         try {
             ui.runOnIdle { platform.online(true); session.update(platform.env) }
-            backgroundScope.launch { session.loadAccountProfiles() }
+            // 名簿の作成はテスト用の時計とは別のワーカーで動く。初期表示の前に取得の完了を待つ。
+            session.loadAccountProfiles()
             runCurrent()
             activity.setContent {
                 ConnectedScreens(session, platform, phone.controller, registry, {}, {}, savedHomeDisplay = saved,
                     homeScroll = homeScroll, shareList = share, navigation = navigation)
+            }
+            ui.waitUntil(5_000) {
+                ui.onNodeWithText(marker, substring = true, useUnmergedTree = true).isDisplayed()
             }
             val initial = bodyLayout(marker)
             val painted = initial.layoutInput.text
@@ -164,13 +169,14 @@ class RichTextResumeTest {
 
             invalidate = true
             ui.runOnIdle { platform.online(true); session.update(platform.env) }
-            backgroundScope.launch { session.loadAccountProfiles(force = true) }
+            val revalidation = backgroundScope.launch { session.loadAccountProfiles(force = true) }
             runCurrent()
             assertEquals(shapes.keys, replacementReads.toSet())
             assertSameFrame()
 
             // プロフィールの失敗だけ先に届いても、本文のメンションを崩さない。
             profilesResponse.complete(Unit)
+            revalidation.join()
             runCurrent()
             assertSameFrame()
 
@@ -189,8 +195,12 @@ class RichTextResumeTest {
             // 閲覧できない会話へ移動しても、別の暗号化会話で入力中の下書きを失わない。
             ui.runOnIdle { navigation.navigate("/channels/other") }
             ui.onNode(hasSetTextAction()).performTextInput("端末内だけの下書き")
+            val draft = ui.onNodeWithText("端末内だけの下書き")
+            draft.assertIsDisplayed()
             ui.runOnIdle { navigation.navigate("/channels/dev") }
-            ui.onNodeWithText("端末内だけの下書き").assertIsDisplayed()
+            // 閲覧できない会話を履歴から除いた後、元の入力欄が再び画面に現れるまで待つ。
+            ui.waitUntil(5_000) { ui.runOnIdle { navigation.channelId == "other" } && draft.isDisplayed() }
+            draft.assertIsDisplayed()
             ui.runOnIdle { assertEquals("other", navigation.channelId) }
         } finally {
             unbind()

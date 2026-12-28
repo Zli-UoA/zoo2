@@ -104,25 +104,42 @@ internal class DisplayDatabase private constructor(
         }
     }
 
-    @Synchronized fun <T> transaction(block: Tx.() -> T): T? {
+    @Synchronized fun <T> transaction(commitIf: () -> Boolean = { true }, block: Tx.() -> T): T? {
         if (closed) return null
         file.parentFile!!.mkdirs()
         if (pending.exists() && !purge()) return null
         val db = helper.writableDatabase
+        val tx = Tx(db)
         db.beginTransaction()
-        try {
-            val tx = Tx(db)
+        val result = try {
             if (tx.meta("login_generation") != login) return null
             val result = tx.block()
-            if (closed || !tx.trim()) return null
+            if (closed || !tx.trim() || !commitIf()) return null
             db.setTransactionSuccessful()
-            return result
+            result
         } finally {
             db.endTransaction()
         }
+        tx.finishCommit()
+        return result
     }
 
     inner class Tx(private val db: SQLiteDatabase) {
+        private val cleanup = mutableListOf<() -> Unit>()
+        private val imports = mutableSetOf<String>()
+
+        fun afterCommit(action: () -> Unit) {
+            cleanup += action
+        }
+
+        fun finishCommit() {
+            cleanup.forEach { runCatching(it) }
+        }
+
+        fun importWindow(window: DisplayWindow) {
+            put(window)
+            imports += window.id
+        }
         private fun execute(sql: String, args: Array<out Any?>) {
             trace?.invoke(sql, args)
             db.execSQL(sql, args)
@@ -153,6 +170,12 @@ internal class DisplayDatabase private constructor(
         fun referringTo(id: String) = references(
             "SELECT window_id FROM window_members WHERE entity_id=?", id)
 
+        // The replies key prefix ends in colon. Semicolon is its exclusive binary successor.
+        fun replyWindowContaining(id: String, prefix: String): String? = scalar(
+            "SELECT window_id FROM window_members WHERE entity_id=? AND window_id>=? AND window_id<? ORDER BY window_id LIMIT 1",
+            id, prefix, prefix.dropLast(1) + ";",
+        )
+
         fun blockedTargets(ids: Collection<String>): Set<String> = buildSet {
             // Stay within the parameter limit on API 26 and avoid enumerating past revocations.
             ids.distinct().chunked(400).forEach { batch ->
@@ -164,6 +187,8 @@ internal class DisplayDatabase private constructor(
             }
         }
 
+        fun windowScope(id: String): String? = scalar("SELECT scope FROM windows WHERE id=?", id)
+
         fun generation(target: String) = scalar(
             "SELECT target_generation FROM invalidation_marks WHERE target=?", target)?.toLong() ?: 0L
         fun blocked(target: String) = scalar("SELECT blocked FROM invalidation_marks WHERE target=?", target) == "1"
@@ -171,12 +196,49 @@ internal class DisplayDatabase private constructor(
         fun invalidate(target: String, block: Boolean = true) {
             execute("INSERT OR REPLACE INTO invalidation_marks VALUES (?,?,?)",
                 arrayOf<Any?>(target, generation(target) + 1, if (block) 1 else 0))
-            references("SELECT window_id FROM dependencies WHERE target=?", target).forEach(::delete)
-            increment("committed_version")
+            revokeDisplay(setOf(target))
+        }
+
+        fun displayGeneration(): Long = meta("display_generation")?.toLong() ?: 0L
+
+        fun displayVersion(): Long = meta("committed_version")!!.toLong()
+
+        fun replyHistoryGeneration(repliesKey: String): Long =
+            meta("reply-history:$repliesKey")?.toLong() ?: 0
+
+        fun clearReplyHistory(repliesKey: String) {
+            set("reply-history:$repliesKey", version.toString())
+        }
+
+        fun containsMessage(key: String, id: String): Boolean =
+            scalar("SELECT 1 FROM window_members WHERE entity_id=? AND window_id=?", id, key) != null
+
+        fun windowVersion(key: String): Long? =
+            scalar("SELECT committed_version FROM windows WHERE id=?", key)?.toLong()
+
+        fun supersededDisplay(key: String, expected: Long): Boolean =
+            (key != zoo.ActivityPubDisplay.notifications &&
+                (windowVersion(key) ?: 0) > expected) ||
+                (meta("apub_audience_version")?.toLong() ?: 0) > expected
+
+        fun hasNewerPostDisplay(target: String, expected: Long): Boolean = scalar(
+            "SELECT 1 FROM dependencies AS d INDEXED BY reverse_targets CROSS JOIN windows w ON w.id=d.window_id " +
+                "WHERE d.target=? AND w.committed_version>CAST(? AS INTEGER) AND w.id<>? LIMIT 1",
+            target, expected.toString(), zoo.ActivityPubDisplay.notifications,
+        ) != null
+
+        fun revokeDisplay(targets: Set<String>) {
+            if (targets.isEmpty()) return
+            targets.flatMapTo(mutableSetOf()) {
+                references("SELECT window_id FROM dependencies WHERE target=?", it)
+            }.forEach(::delete)
+            val version = increment("committed_version").toString()
+            set("display_generation", version)
+            if (zoo.ActivityPubDisplay.audience in targets) set("apub_audience_version", version)
         }
 
         fun delete(id: String) {
-            if (!id.startsWith("conversation:")) mark(id)
+            if (!id.startsWith("conversation:") && !id.startsWith(zoo.ActivityPubDisplay.prefix)) mark(id)
             val size = scalar("SELECT bytes FROM windows WHERE id=?", id)?.toLong() ?: return
             execute("DELETE FROM windows WHERE id=?", arrayOf<Any?>(id))
             increment("bytes", -size)
@@ -212,7 +274,7 @@ internal class DisplayDatabase private constructor(
         // Null means no write, false means the missing anchor was cleared.
         fun saveViewport(id: String, position: ConversationViewport, clearMissing: Boolean = false): Boolean? {
             val found = position.followTail || position.messageId?.let {
-                scalar("SELECT 1 FROM window_members WHERE entity_id=? AND window_id=?", it, id) != null
+                containsMessage(id, it)
             } == true
             if (!found && !clearMissing) return null
             val updated = update("UPDATE windows SET anchor_id=?, anchor_px=?, follow_tail=? WHERE id=?",
@@ -226,11 +288,11 @@ internal class DisplayDatabase private constructor(
             require(size.toLong() in 0..budget)
             val body = ByteArray(size)
             var offset = 0
-            query("SELECT body FROM entities WHERE id=? ORDER BY part", arrayOf(id)).use {
-                while (it.moveToNext()) {
-                    val chunk = it.getBlob(0)
-                    chunk.copyInto(body, offset)
-                    offset += chunk.size
+            query("SELECT body FROM entities WHERE id=? ORDER BY part", arrayOf(id)).use { cursor ->
+                while (cursor.moveToNext()) {
+                    val part = cursor.getBlob(0)
+                    part.copyInto(body, offset)
+                    offset += part.size
                 }
             }
             if (offset != size) {
@@ -244,7 +306,7 @@ internal class DisplayDatabase private constructor(
 
         private val version by lazy { increment("committed_version") }
 
-        fun put(window: DisplayWindow) = with(window) {
+        fun put(window: DisplayWindow, retainedVersion: Long? = null) = with(window) {
             require(blockedTargets(targets).isEmpty())
             val data = json.toByteArray()
             require(data.size <= budget)
@@ -252,10 +314,10 @@ internal class DisplayDatabase private constructor(
             delete(id)
             execute("INSERT INTO windows VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", arrayOf<Any?>(
                 id, scope, parent, first?.first, first?.second, last?.first, last?.second,
-                hasOlder, hasNewer, anchor, pixels, followTail, version, data.size, increment("clock"),
+                hasOlder, hasNewer, anchor, pixels, followTail, retainedVersion ?: version, data.size, increment("clock"),
                 if (startup) 1 else if (visible || pinned) 2 else 0))
             val now = System.currentTimeMillis()
-            val epoch = targets.singleOrNull()?.let(::generation) ?: version
+            val epoch = targets.singleOrNull()?.let(::generation) ?: retainedVersion ?: version
             // Keep each CursorWindow row below the platform limit even for large Shape snapshots.
             val chunkSize = 256 * 1024
             for (start in data.indices step chunkSize) {
@@ -274,6 +336,8 @@ internal class DisplayDatabase private constructor(
         fun trim(): Boolean {
             while (meta("bytes")!!.toLong() > budget) {
                 val victim = scalar("SELECT id FROM windows WHERE protected=0 ORDER BY accessed,id LIMIT 1") ?: return false
+                // Keep the source and its migration mark pending if the imported window cannot fit.
+                if (victim in imports) return false
                 delete(victim)
             }
             return true

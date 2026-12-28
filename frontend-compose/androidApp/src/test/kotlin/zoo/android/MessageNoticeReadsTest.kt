@@ -6,7 +6,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.activity.compose.setContent
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.assertIsDisplayed
 import org.robolectric.Robolectric
@@ -56,6 +61,13 @@ class MessageNoticeReadsTest {
         advance(800)
         assertTrue(viewed.isEmpty())
         ui.runOnIdle { foreground = true }
+        advance(100)
+        // 会話に戻ってもメニューで隠れたままなら、通知の既読待ちを再開しない。
+        ui.onNodeWithText("Team").performClick()
+        advance(800)
+        ui.onNodeWithTag("channel-quick-panel").assertIsDisplayed()
+        assertTrue(viewed.isEmpty())
+        ui.onNode(hasText("Team") and hasAnyAncestor(hasTestTag("channel-quick-panel"))).performClick()
         advance(800)
         assertEquals(listOf("mention"), viewed)
         ui.runOnIdle { ids = mapOf("root" to setOf("reaction"), "child" to setOf("reply")) }
@@ -126,16 +138,26 @@ class MessageNoticeReadsTest {
         assertEquals(listOf("like", "boost"), viewed)
     }
 
-    @Test fun newPostButtonCoversOnlyTheFirstRow() {
-        val posts = (1..12).map { TimelineItem("p$it", "Alice", "Post $it", "12:00") }
+    @Test fun newPostButtonKeepsCoveringTheFirstRowAfterChangingFeeds() {
+        val scroll = HomeScrollState()
+        var feed by mutableStateOf("home")
         val viewed = mutableListOf<String>()
-        val reads = MessageNoticeReads(mapOf("p1" to setOf("covered"), "p3" to setOf("visible")), { viewed.addAll(it) })
         controller.get().setContent {
-            AndroidScreens(AndroidScreen.Home(posts, newNoteCount = 1, noticeReads = reads),
-                dark = true, foreground = true, dispatch = {}) { _, _ -> }
+            val posts = (1..12).map { TimelineItem("$feed-$it", "Alice", "Post $it", "12:00") }
+            val reads = MessageNoticeReads(mapOf("$feed-1" to setOf("$feed-covered"), "$feed-3" to setOf("$feed-visible")),
+                { viewed.addAll(it) })
+            AndroidScreens(AndroidScreen.Home(posts, timeline = feed, newNoteCount = 1, noticeReads = reads),
+                dark = true, foreground = true, language = "ja", homeScroll = feed to scroll.open("me", feed),
+                homeHeader = scroll.header("me", feed), dispatch = {
+                    if (it is AndroidUiAction.SelectTimeline) feed = it.id
+                }) { _, _ -> }
         }
-        ui.onNodeWithTag("timeline-entry-p3").assertIsDisplayed()
+        ui.onNodeWithTag("timeline-entry-home-3").assertIsDisplayed()
         advance(600)
-        assertEquals(listOf("visible"), viewed)
+        assertEquals(listOf("home-visible"), viewed)
+        ui.onNodeWithText("ローカル").performClick()
+        ui.onNodeWithTag("timeline-entry-local-3").assertIsDisplayed()
+        advance(600)
+        assertEquals(listOf("home-visible", "local-visible"), viewed)
     }
 }

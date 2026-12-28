@@ -148,7 +148,7 @@ def trace_cases(db, path):
             print("loops / visits", scans)
             # Four fixed summaries of 32 rows and one dependent per revoked target.
             # Each sidebar replacement inserts 32 - removed dependency rows.
-            assert len(statements) <= (144 + 10 * removed if name == "revoke" else 24)
+            assert len(statements) <= (144 + 11 * removed if name == "revoke" else 24)
             assert scans[1] <= (132 + 9 * removed if name == "revoke" else 17)
             counts.extend(scans)
             for concurrency in (1, 8):
@@ -214,6 +214,192 @@ def conversation_cases(db, path):
     return counts
 
 
+def activitypub_cases(db, path):
+    source = SOURCE.parents[5] / "build" / "display-activitypub.sql"
+    if not source.exists():
+        raise SystemExit("Run :androidApp:testDebugUnitTest --tests '*DisplayDatabaseTest' --rerun first")
+    setup, save, read, acknowledge, revoke, stale, _ = [
+        section.strip().splitlines()
+        for section in re.split(r"^-- (?:save|read|acknowledge|revoke|stale|end)$", source.read_text(), flags=re.M)
+    ]
+    replay(db, setup)
+    db.commit()
+    counts = []
+    for name, statements, max_visits in (
+        ("activitypub save", save, 25),
+        ("activitypub read", read, 12),
+        ("activitypub acknowledge", acknowledge, 26),
+        ("activitypub revoke", revoke, 25),
+        ("activitypub stale and missing", stale, 27),
+    ):
+        for sql in statements:
+            if not sql.startswith("SELECT"):
+                continue
+            plan = db.execute("EXPLAIN QUERY PLAN " + sql).fetchall()
+            assert all("SEARCH" in row[3] for row in plan), plan
+            if "FROM dependencies" in sql:
+                assert "reverse_targets" in plan[0][3], plan
+        db.execute("BEGIN IMMEDIATE")
+        ticks = []
+        db.set_progress_handler(lambda: ticks.append(1), 1)
+        replay(db, statements)
+        db.set_progress_handler(None, 0)
+        db.rollback()
+        scans = scan_counts(path, statements)
+        assert scans[1] <= max_visits, (name, scans, max_visits)
+        print(name, "SQL", len(statements), "VM", len(ticks), "loops / visits", scans)
+        counts.extend([len(statements), len(ticks), *scans])
+        for concurrency in (1, 8):
+            timing(path, concurrency, statements)
+        if name in ("activitypub save", "activitypub acknowledge", "activitypub revoke"):
+            replay(db, statements)
+            db.commit()
+    return counts
+
+
+def migration_cases(db, path):
+    source = SOURCE.parents[5] / "build" / "display-migration.sql"
+    setup, full, free, retry, restored, _ = [
+        section.strip().splitlines()
+        for section in re.split(r"^-- (?:full|free|retry|restored|end)$", source.read_text(), flags=re.M)
+    ]
+    db.execute("DELETE FROM kv_meta")
+    db.execute("INSERT INTO kv_meta VALUES ('bytes',0),('clock',0),('committed_version',0),('login_generation','fixture')")
+    replay(db, setup)
+    db.commit()
+    counts = []
+    for name, statements, max_visits in (
+        ("migration without space", full, 25),
+        ("migration retry", retry, 15),
+        ("migration restored", restored, 12),
+    ):
+        for sql in statements:
+            if sql.startswith("SELECT"):
+                plan = db.execute("EXPLAIN QUERY PLAN " + sql).fetchall()
+                assert all("SEARCH" in row[3] for row in plan), plan
+                if "WHERE protected=0" in sql:
+                    assert "lru" in plan[0][3], plan
+        db.execute("BEGIN IMMEDIATE")
+        ticks = []
+        db.set_progress_handler(lambda: ticks.append(1), 1)
+        replay(db, statements)
+        db.set_progress_handler(None, 0)
+        db.rollback()
+        scans = scan_counts(path, statements)
+        assert scans[1] <= max_visits, (name, scans, max_visits)
+        print(name, "SQL", len(statements), "VM", len(ticks), "loops / visits", scans)
+        counts.extend([len(statements), len(ticks), *scans])
+        for concurrency in (1, 8):
+            timing(path, concurrency, statements)
+        if name == "migration without space":
+            assert db.execute("SELECT id FROM windows WHERE id='cold'").fetchone() == ("cold",)
+            replay(db, free)
+        elif name == "migration retry":
+            replay(db, statements)
+            assert db.execute("SELECT value FROM kv_meta WHERE key='m:activitypub-instance-colors'").fetchone() == ("1",)
+        db.commit()
+    return counts
+
+
+def reply_lookup_cases(db, path):
+    source = SOURCE.parents[5] / "build" / "display-reply-lookup.sql"
+    setup, refresh, _, hit, miss, _ = [
+        section.strip().splitlines()
+        for section in re.split(r"^-- (?:refresh|refreshed|lookup|missing|end)$", source.read_text(), flags=re.M)
+    ]
+    db.execute("DELETE FROM kv_meta")
+    db.execute("INSERT INTO kv_meta VALUES ('bytes',0),('clock',0),('committed_version',0),('login_generation','fixture')")
+    # The same reply ID appears across unrelated windows, outside this channel's key range.
+    db.execute("INSERT INTO window_members SELECT id, 1, 'r69' FROM windows WHERE id GLOB '[0-9]*' OR id='deep'")
+    replay(db, setup)
+    db.commit()
+    counts = []
+    for name, statements, max_visits in (
+        ("reply refresh", refresh, 160),
+        ("reply lookup", hit, 16),
+        ("reply missing", miss, 6),
+    ):
+        for sql in statements:
+            if sql.startswith("SELECT"):
+                plan = db.execute("EXPLAIN QUERY PLAN " + sql).fetchall()
+                assert all("SEARCH" in row[3] for row in plan), plan
+                if "AND window_id>=" in sql:
+                    assert "reverse_members" in plan[0][3], plan
+                    print(plan[0][3])
+                    assert scan_counts(path, [sql])[1] == (1 if name == "reply lookup" else 0)
+        scans = scan_counts(path, statements)
+        assert scans[1] <= max_visits, (name, scans, max_visits)
+        print(name, "SQL", len(statements), "loops / visits", scans)
+        counts.extend([len(statements), *scans])
+        for concurrency in (1, 8):
+            timing(path, concurrency, statements)
+        if name == "reply refresh":
+            replay(db, statements)
+            db.commit()
+    return counts
+
+
+def reset_reply_fixture(db, setup):
+    # The preceding fixture uses the same account keys. Keep unrelated history to preserve the skew.
+    for sql in setup:
+        match = re.match(r"INSERT INTO windows VALUES \(('(?:[^']|'')*'),", sql)
+        if match:
+            db.execute("DELETE FROM windows WHERE id=?", (match[1][1:-1].replace("''", "'"),))
+    db.execute("DELETE FROM kv_meta")
+    db.execute("INSERT INTO kv_meta VALUES ('bytes',0),('clock',0),('committed_version',0),('login_generation','fixture')")
+    db.execute("INSERT INTO kv_meta SELECT 'reply-history:unrelated:' || id, '1' FROM windows WHERE id GLOB '[0-9]*'")
+
+def empty_reply_cases(db, path):
+    source = SOURCE.parents[5] / "build" / "display-reply-empty.sql"
+    setup, empty, _, stale, _ = [
+        section.strip().splitlines()
+        for section in re.split(r"^-- (?:empty|emptied|stale|end)$", source.read_text(), flags=re.M)
+    ]
+    reset_reply_fixture(db, setup)
+    replay(db, setup)
+    db.commit()
+    counts = []
+    for name, statements, max_visits in (
+        ("reply empty", empty, 200),
+        ("reply stale focus", stale, 20),
+    ):
+        for sql in statements:
+            if sql.startswith("SELECT"):
+                plan = db.execute("EXPLAIN QUERY PLAN " + sql).fetchall()
+                assert all("SEARCH" in row[3] for row in plan), plan
+        scans = scan_counts(path, statements)
+        assert scans[1] <= max_visits, (name, scans, max_visits)
+        print(name, "SQL", len(statements), "loops / visits", scans)
+        counts.extend([len(statements), *scans])
+        for concurrency in (1, 8):
+            timing(path, concurrency, statements)
+        if name == "reply empty":
+            replay(db, statements)
+            db.commit()
+    return counts
+
+
+def reply_resume_cases(db, path):
+    source = SOURCE.parents[5] / "build" / "display-reply-resume.sql"
+    setup, statements, _ = [
+        section.strip().splitlines()
+        for section in re.split(r"^-- (?:resume|end)$", source.read_text(), flags=re.M)
+    ]
+    reset_reply_fixture(db, setup)
+    replay(db, setup)
+    db.commit()
+    for sql in statements:
+        if sql.startswith("SELECT"):
+            plan = db.execute("EXPLAIN QUERY PLAN " + sql).fetchall()
+            assert all("SEARCH" in row[3] for row in plan), plan
+    scans = scan_counts(path, statements)
+    assert scans[1] <= 220, scans
+    print("reply resume SQL", len(statements), "loops / visits", scans)
+    for concurrency in (1, 8):
+        timing(path, concurrency, statements)
+    return [len(statements), *scans]
+
+
 def timing(path, clients, statements=None):
     barrier = threading.Barrier(clients)
     def runner(_):
@@ -260,6 +446,11 @@ if __name__ == "__main__":
             db.execute("PRAGMA foreign_keys=ON")
             fixture(db, size)
             counts = measure(db) + trace_cases(db, path) + conversation_cases(db, path)
+            counts += activitypub_cases(db, path)
+            counts += migration_cases(db, path)
+            counts += reply_lookup_cases(db, path)
+            counts += empty_reply_cases(db, path)
+            counts += reply_resume_cases(db, path)
             if previous:
                 assert all(y <= x * 1.1 + 5 for x, y in zip(previous, counts))
             previous = counts

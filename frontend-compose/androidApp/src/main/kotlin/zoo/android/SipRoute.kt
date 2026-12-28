@@ -18,75 +18,48 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlinx.serialization.json.*
+import zoo.android.phone.*
 import zoo.*
 import zoo.android.ui.*
 import zoo.phone.PhoneController
 
-private class PhoneDraft(row: Row? = null) {
-    var name by mutableStateOf(row?.text("name").orEmpty())
-    var shared by mutableStateOf(row?.flag("shared") ?: false)
-    var path by mutableStateOf(row?.text("websocket_path") ?: "/sip/ws")
-    var domain by mutableStateOf(row?.text("sip_domain").orEmpty())
-    var username by mutableStateOf(row?.text("username").orEmpty())
+private class PhoneDraft(val line: SipLine) {
+    var name by mutableStateOf(line.name)
+    val shared = line.shared
+    var domain by mutableStateOf(line.domain)
+    var username by mutableStateOf(line.username)
     var password by mutableStateOf("")
-    var number by mutableStateOf(row?.text("phone_number").orEmpty())
-    val members = mutableStateListOf<String>().apply {
-        addAll(row?.array("member_ids")?.map { it.jsonPrimitive.content }.orEmpty())
-    }
-    val phones = mutableStateListOf<Row>().apply { addAll(row?.array("phones")?.rows().orEmpty()) }
+    var number by mutableStateOf(line.number)
+    val members = line.members.toMutableStateList()
+    val selected by derivedStateOf { members.toSet() }
+    val phones = line.phones.toMutableStateList()
 
-    fun body() = obj(
-        "name" to name.trim(), "shared" to shared, "websocket_path" to path,
-        "sip_domain" to domain, "username" to username, "password" to password, "phone_number" to number,
-        "member_ids" to JsonArray(members.map(::JsonPrimitive)), "phones" to JsonArray(phones),
-    )
-
-    fun valid(existing: Boolean): Boolean =
-        name.isNotBlank() && name.length <= 100 && path.startsWith("/sip/") &&
-            Regex("/[A-Za-z0-9/_.-]+").matches(path) && !path.contains("..") &&
-            listOf(domain, username).all { Regex("[A-Za-z0-9._-]{1,128}").matches(it) } &&
-            (existing || password.isNotEmpty()) && password.length <= 1024 &&
-            (number.isEmpty() || dialNumber(number)) && phones.all {
-                val label = it.text("name")
-                label.isNotBlank() && label.length <= 100 && dialNumber(it.text("extension"))
-            }
+    fun submission() = SipSubmission(SipLine(line.id, line.shared, name, number, line.path, domain, username,
+        members.toList(), phones.toList()), password)
 }
-private fun dialNumber(value: String) = Regex("\\+?[0-9]{1,32}").matches(value)
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun SipRoute(app: Session, controller: PhoneController, users: List<Row>, back: () -> Unit,
     sharedManagement: Boolean = false, navigate: (TopPage) -> Unit) {
     if (sharedManagement && !app.canAdminister) return
-    val lines = controller.lines.filter {
-        if (sharedManagement) it.flag("shared") && it.flag("can_manage")
-        else !it.flag("shared") || it.flag("can_connect")
-    }
-    val online = app.env.online
-    var refreshStarted by remember(controller, online) { mutableStateOf(false) }
-    LaunchedEffect(controller, online) {
-        if (online) {
-            controller.refresh(force = true)
-            refreshStarted = true
-        }
-    }
-    val canManageLines = refreshStarted && !controller.loading && !controller.loadError && !controller.writing
-    var draft by remember { mutableStateOf<PhoneDraft?>(null) }
-    var editingId by remember { mutableStateOf<String?>(null) }
-    var deleting by remember { mutableStateOf<Row?>(null) }
-    var number by remember { mutableStateOf("") }
-    val canDial = controller.registration.status == "ready" && controller.call == null && !controller.busy
+    val binding = rememberSipBinding(app, controller, users, sharedManagement, back, navigate)
+    val state = binding.state
+    val frame = state.frame
+    val lines = state.directory.lines
+    val send = binding.send
+    val canManageLines = state.canManage
+    val draft = state.editor?.let { remember(it) { PhoneDraft(it) } }
+    val editingId = state.editor?.id
+    var number by remember(controller, sharedManagement, frame.registration.lineId) { mutableStateOf("") }
+    val canDial = state.canDial
     // 幅の広い画面では、ほかの設定の子画面と同じくレールを出し、設定を選択中にする。
-    AndroidShell(null, app.env.dark, navigate, app.env.locale, section = TopPage.Settings, settingsSurface = true) { colors ->
-        SettingsFrame(app.t(if (sharedManagement) "settings.sharedSip" else "sip.title"), colors, onBack = back, actions = {
+    AndroidShell(null, app.env.dark, { send(SipIntent.Navigate(it)) }, app.env.locale, section = TopPage.Settings, settingsSurface = true) { colors ->
+        SettingsFrame(app.t(if (sharedManagement) "settings.sharedSip" else "sip.title"), colors, onBack = { send(SipIntent.Navigate(null)) }, actions = {
             UiIconButton(UiIcon.Refresh, app.t("sip.refresh"), colors.foreground,
-                { controller.refresh() }, enabled = online && !controller.loading)
-            if (controller.enabled) UiIconButton(UiIcon.Add, app.t("sip.addLine"), colors.foreground,
-                {
-                    editingId = null
-                    draft = PhoneDraft().apply { shared = sharedManagement }
-                }, enabled = canManageLines)
+                { send(SipIntent.Refresh) }, enabled = frame.online && !frame.loading)
+            if (frame.enabled) UiIconButton(UiIcon.Add, app.t("sip.addLine"), colors.foreground,
+                { send(SipIntent.Edit(null)) }, enabled = canManageLines)
         }) {
             Column(
                 Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState()).padding(16.dp),
@@ -94,55 +67,54 @@ internal fun SipRoute(app: Session, controller: PhoneController, users: List<Row
             ) {
                 Text(app.t(if (sharedManagement) "settings.scopeWorkspace" else "settings.scopeAccount"), color = colors.secondary)
                 when {
-                    controller.loading -> Text(app.t("sip.loading"), color = colors.secondary)
-                    controller.loadError -> SipError(app.t("sip.loadError"))
-                    !controller.enabled -> Text(app.t("sip.disabled"), color = colors.secondary)
+                    frame.loading -> Text(app.t("sip.loading"), color = colors.secondary)
+                    frame.error -> SipError(app.t("sip.loadError"))
+                    !frame.enabled -> Text(app.t("sip.disabled"), color = colors.secondary)
                     lines.isEmpty() -> Text(app.t("sip.empty"), color = colors.secondary)
                 }
-                if (!sharedManagement && controller.registration.lineId != null) {
-                    val status = if (controller.registration.status == "ready") "ready" else "connecting"
+                if (!sharedManagement && frame.registration.lineId != null) {
+                    val status = if (frame.registration.status == "ready") "ready" else "connecting"
                     Text(app.t("sip.status.$status"), color = colors.foreground)
                     SipField(colors, number, app.t("sip.number"), 33, true, KeyboardType.Phone) { number = it }
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         TextAction(app.t("sip.dial"), colors, canDial && dialNumber(number), icon = UiIcon.Phone) {
-                            controller.dialSip(number)
+                            send(SipIntent.Dial(checkNotNull(frame.registration.lineId), number))
                         }
-                        TextAction(app.t("sip.disconnect"), colors, style = TextActionStyle.Neutral) { controller.disconnectSip() }
+                        TextAction(app.t("sip.disconnect"), colors, style = TextActionStyle.Neutral) { send(SipIntent.Disconnect(checkNotNull(frame.registration.lineId))) }
                     }
                 }
                 for (line in lines) {
-                    val id = line.text("id")
-                    Text(line.text("name"), color = colors.foreground, fontSize = 16.sp, fontWeight = AndroidWeights.emphasis)
-                    Text(listOf(app.t(if (line.flag("shared")) "sip.shared" else "sip.personal"), line.text("phone_number"))
+                    val id = checkNotNull(line.id)
+                    Text(line.name, color = colors.foreground, fontSize = 16.sp, fontWeight = AndroidWeights.emphasis)
+                    Text(listOf(app.t(if (line.shared) "sip.shared" else "sip.personal"), line.number)
                         .filter { it.isNotBlank() }.joinToString(" · "), color = colors.secondary, fontSize = 13.sp)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (!sharedManagement && line.flag("can_connect")) TextAction(app.t("sip.connect"), colors,
-                            controller.registration.status == "offline" && !controller.busy, icon = UiIcon.Phone) {
-                            controller.connectSip(id)
+                        if (!sharedManagement && line.connect) TextAction(app.t("sip.connect"), colors,
+                            frame.registration.status == "offline" && !frame.busy, icon = UiIcon.Phone) {
+                            send(SipIntent.Connect(id))
                         }
-                        if (line.flag("can_manage") && line.flag("shared") == sharedManagement) {
+                        if (state.manages(line)) {
                             TextAction(app.t("sip.edit"), colors, canManageLines, TextActionStyle.Plain, icon = UiIcon.Format) {
-                                editingId = id
-                                draft = PhoneDraft(line)
+                                send(SipIntent.Edit(id))
                             }
                             TextAction(app.t("sip.delete"), colors, canManageLines, TextActionStyle.Plain, icon = UiIcon.Delete) {
-                                deleting = line
+                                send(SipIntent.Delete(id))
                             }
                         }
                     }
-                    if (controller.sipConnectionError == id) SipError(app.t("sip.callError"))
-                    if (!sharedManagement) for (contact in line.array("phones").rows()) {
+                    if (frame.connectionError == id) SipError(app.t("sip.callError"))
+                    if (!sharedManagement) for (contact in line.phones) {
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Text("${contact.text("name")} · ${contact.text("extension")}", Modifier.weight(1f), color = colors.foreground)
+                            Text("${contact.name} · ${contact.extension}", Modifier.weight(1f), color = colors.foreground)
                             UiIconButton(UiIcon.Phone, app.t("sip.dial"), colors.secondary, {
-                                controller.dialSip(contact.text("extension"))
-                            }, enabled = controller.registration.lineId == id && canDial)
+                                send(SipIntent.Dial(id, contact.extension, contact = true))
+                            }, enabled = frame.registration.lineId == id && canDial)
                         }
                     }
                     Spacer(Modifier.height(8.dp))
                 }
                 draft?.let { editor ->
-                    val editable = !controller.writing
+                    val editable = !frame.writing
                     Text(app.t(if (editingId == null) "sip.addLine" else "sip.edit"), color = colors.foreground,
                         fontSize = 18.sp, fontWeight = AndroidWeights.emphasis)
                     SipField(colors, editor.name, app.t("sip.name"), 100, editable) { editor.name = it }
@@ -153,66 +125,65 @@ internal fun SipRoute(app: Session, controller: PhoneController, users: List<Row
                         1024, editable, KeyboardType.Password) { editor.password = it }
                     if (editor.shared) {
                         Text(app.t("sip.membersHelp"), color = colors.secondary)
-                        val available = users.filterNot { it.flag("is_bot") || it.flag("is_deactivated") }
-                        for (user in available) {
-                            val id = user.text("id")
-                            SipToggle(author(user), id in editor.members, editable, colors) {
+                        val available = state.directory.members
+                        for ((id, label) in available) {
+                            SipToggle(label, id in editor.selected, editable, colors) {
                                 if (it) editor.members.add(id) else editor.members.remove(id)
                             }
                         }
-                        for (id in editor.members.filter { current -> available.none { it.text("id") == current } }) {
+                        for (id in editor.members.filterNot(available::containsKey)) {
                             SipToggle("${app.t("sip.unavailableMember")} · $id", true, editable, colors) { editor.members.remove(id) }
                         }
                     }
                     Text(app.t("sip.phonesHelp"), color = colors.secondary)
                     editor.phones.toList().forEachIndexed { index, contact ->
-                        SipField(colors, contact.text("name"), app.t("sip.phoneName"), 100, editable) {
-                            editor.phones[index] = JsonObject(editor.phones[index] + obj("name" to it))
+                        SipField(colors, contact.name, app.t("sip.phoneName"), 100, editable) {
+                            editor.phones[index] = editor.phones[index].copy(name = it)
                         }
-                        SipField(colors, contact.text("extension"), app.t("sip.extension"), 33, editable, KeyboardType.Phone) {
-                            editor.phones[index] = JsonObject(editor.phones[index] + obj("extension" to it))
+                        SipField(colors, contact.extension, app.t("sip.extension"), 33, editable, KeyboardType.Phone) {
+                            editor.phones[index] = editor.phones[index].copy(extension = it)
                         }
                         TextAction(app.t("sip.removePhone"), colors, editable, TextActionStyle.Plain, icon = UiIcon.Delete) {
                             editor.phones.removeAt(index)
                         }
                     }
                     TextAction(app.t("sip.addPhone"), colors, editable && editor.phones.size < 100, TextActionStyle.Neutral, icon = UiIcon.Add) {
-                        editor.phones.add(obj("name" to "", "extension" to ""))
+                        editor.phones.add(SipContact("", ""))
                     }
                     Text(app.t("sip.pbxHelp"), color = colors.secondary)
-                    if (controller.writeError) SipError(app.t("sip.writeError"))
+                    if (frame.writeError) SipError(app.t("sip.writeError"))
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         TextAction(app.t(if (editable) "sip.save" else "sip.saving"), colors,
-                            editable && editor.valid(editingId != null), icon = UiIcon.Save) {
-                            if (!editor.shared || app.canAdminister) controller.save(editingId, editor.body()) { draft = null }
+                            editable && canManageLines && editor.submission().valid(), icon = UiIcon.Save) {
+                            send(SipIntent.Save(editor.submission()))
                         }
                         TextAction(app.t("sip.cancel"), colors, editable, TextActionStyle.Neutral) {
                             editor.password = ""
-                            draft = null
+                            send(SipIntent.CancelEdit)
                         }
                     }
                 }
             }
-            deleting?.let { line ->
+            state.deleting?.let { line ->
                 ZooDialog(
                     colors,
                     destructive = true,
-                    onDismissRequest = { if (!controller.writing) deleting = null },
+                    onDismissRequest = { send(SipIntent.CancelDelete) },
                     title = { Text(app.t("sip.deleteTitle")) },
                     text = {
                         Column {
-                            Text(line.text("name"))
+                            Text(line.name)
                             Text(app.t("sip.deleteHelp"))
-                            if (controller.writeError) SipError(app.t("sip.writeError"))
+                            if (frame.writeError) SipError(app.t("sip.writeError"))
                         }
                     },
                     confirmButton = {
-                        DialogAction(app.t("sip.delete"), UiIcon.Delete, enabled = !controller.writing) {
-                            if (!line.flag("shared") || app.canAdminister) controller.remove(line.text("id")) { deleting = null }
+                        DialogAction(app.t("sip.delete"), UiIcon.Delete, enabled = canManageLines) {
+                            send(SipIntent.Confirm(checkNotNull(line.id)))
                         }
                     },
                     dismissButton = {
-                        DialogAction(app.t("sip.cancel"), UiIcon.Close, enabled = !controller.writing) { deleting = null }
+                        DialogAction(app.t("sip.cancel"), UiIcon.Close, enabled = !frame.writing) { send(SipIntent.CancelDelete) }
                     },
                 )
             }

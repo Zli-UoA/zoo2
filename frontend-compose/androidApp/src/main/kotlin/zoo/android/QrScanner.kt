@@ -15,6 +15,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.currentStateAsState
+import androidx.lifecycle.Lifecycle
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.viewinterop.AndroidView
@@ -39,15 +41,28 @@ internal fun QrScanner(
 ) {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current
+    val life by lifecycle.lifecycle.currentStateAsState()
+    val latestOnState by rememberUpdatedState(onState)
     var granted by remember {
         mutableStateOf(ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED)
     }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
         granted = allowed
-        if (!allowed) onState(CameraState.DENIED)
+        if (!allowed) latestOnState(CameraState.DENIED)
     }
-    LaunchedEffect(Unit) { if (!granted) permission.launch(Manifest.permission.CAMERA) }
-    if (!granted) return
+    var requested by remember { mutableStateOf(false) }
+    val resumed = life.isAtLeast(Lifecycle.State.RESUMED)
+    val hasPermission = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+    rememberScreenStore<Boolean, Nothing, Unit>(lifecycle, resumed && !requested && !granted,
+        { if (it) setOf(Unit) else emptySet() }, {
+            requested = true
+            permission.launch(Manifest.permission.CAMERA)
+        }) { _, _ -> }
+    if (!resumed || !granted) return
+    if (!hasPermission) {
+        SideEffect { latestOnState(CameraState.DENIED) }
+        return
+    }
     val latestOnCode by rememberUpdatedState(onCode)
     val scope = rememberCoroutineScope()
     val executor = remember { Executors.newSingleThreadExecutor() }
@@ -56,7 +71,7 @@ internal fun QrScanner(
     // 画面から外したか（初期化が終わる前に外したら、あとから届いた初期化の通知でカメラを bind しない）と、bind した
     // provider（外すときに、初期化を待たずに unbind する）。どちらも main thread だけで読み書きする。
     val released = remember { AtomicBoolean(false) }
-    var bound by remember { mutableStateOf<ProcessCameraProvider?>(null) }
+    var unbind by remember { mutableStateOf<(() -> Unit)?>(null) }
     DisposableEffect(Unit) { onDispose { executor.shutdown() } }
     AndroidView(
         factory = { viewContext ->
@@ -64,9 +79,9 @@ internal fun QrScanner(
             val future = ProcessCameraProvider.getInstance(viewContext)
             future.addListener({
                 if (released.get()) return@addListener
-                val provider = try { future.get() } catch (_: Exception) { onState(CameraState.FAILED); return@addListener }
+                val provider = try { future.get() } catch (_: Exception) { latestOnState(CameraState.FAILED); return@addListener }
                 if (!provider.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA) && !provider.hasCamera(CameraSelector.DEFAULT_FRONT_CAMERA)) {
-                    onState(CameraState.NO_CAMERA)
+                    latestOnState(CameraState.NO_CAMERA)
                     return@addListener
                 }
                 val selector = if (provider.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA)) CameraSelector.DEFAULT_BACK_CAMERA
@@ -74,14 +89,19 @@ internal fun QrScanner(
                 val analysis = ImageAnalysis.Builder().setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST).build()
                 analysis.setAnalyzer(executor) { image ->
                     try {
-                        if (checking.get()) return@setAnalyzer
+                        if (released.get() || checking.get()) return@setAnalyzer
                         val plane = image.planes[0]
                         val buffer = plane.buffer
                         val bytes = ByteArray(buffer.remaining()).also { buffer.get(it) }
                         val code = decodeQr(bytes, image.width, image.height, plane.rowStride) ?: return@setAnalyzer
                         checking.set(true)
                         scope.launch {
-                            try { if (latestOnCode(code)) return@launch } finally { checking.set(false) }
+                            var accepted = false
+                            try { if (!released.get()) accepted = latestOnCode(code) }
+                            finally {
+                                code.fill(0)
+                                if (!accepted) checking.set(false)
+                            }
                         }
                     } catch (_: Exception) {
                         // 読み取れない映像は捨てて、次の映像を待つ。
@@ -91,12 +111,11 @@ internal fun QrScanner(
                 }
                 val previewUse = Preview.Builder().build().also { it.surfaceProvider = preview.surfaceProvider }
                 try {
-                    provider.unbindAll()
                     provider.bindToLifecycle(lifecycle, selector, previewUse, analysis)
-                    bound = provider
-                    onState(CameraState.RUNNING)
+                    unbind = { analysis.clearAnalyzer(); provider.unbind(previewUse, analysis) }
+                    latestOnState(CameraState.RUNNING)
                 } catch (_: Exception) {
-                    onState(CameraState.FAILED)
+                    latestOnState(CameraState.FAILED)
                 }
             }, ContextCompat.getMainExecutor(viewContext))
             preview
@@ -104,8 +123,8 @@ internal fun QrScanner(
         onRelease = {
             released.set(true)
             // 初期化の完了を待たない（UI thread を止めないため）。bind 済みのときだけ外す。
-            try { bound?.unbindAll() } catch (_: Exception) { }
-            bound = null
+            try { unbind?.invoke() } catch (_: Exception) { }
+            unbind = null
         },
         modifier = modifier.fillMaxWidth().aspectRatio(1f).semantics { contentDescription = label },
     )

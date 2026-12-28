@@ -408,12 +408,14 @@ internal class AndroidPushRegistration(
 
     fun open(intent: Intent, dismissed: (String) -> Unit = {}, navigate: (String) -> Unit = app::navigate): Boolean {
         if (intent.action != OPEN_ACTION) return false
-        if (!store.matches(intent.getStringExtra("binding"), app.repo.config.userId)) {
+        if (closed || active !== this || !app.scope.isActive) return true
+        if (intent.getStringExtra("binding") != binding || !store.matches(binding, app.repo.config.userId)) {
             app.toast = app.t("android.notifications.accountChanged")
             return true
         }
         val path = pushDestination(intent.getStringExtra("path")) ?: return false
         navigate(path)
+        if (closed || active !== this || !store.matches(binding, app.repo.config.userId)) return true
         intent.getStringExtra("tag")?.takeIf { it.startsWith("zoo:${app.config.userId}:") }?.let {
             dismissed(it)
             val manager = context.getSystemService(NotificationManager::class.java)
@@ -538,6 +540,7 @@ internal data class PostedPush(
     val user: String,
     val tag: String,
     val render: String,
+    val channel: String,
     val avatarUrl: String?,
     val imageUrl: String?,
     val build: (Bitmap?, Bitmap?) -> Notification,
@@ -640,7 +643,8 @@ internal fun showPushNotification(
             val changedReaction = reaction?.takeIf { existing.extras.getString(REACTION_LABEL) != it }
             if (changedReaction == null && decryptedBody == null) return@synchronized null
             val builder = Notification.Builder.recoverBuilder(context, existing)
-            if (changedReaction != null) builder.reactionIcon(row, changedReaction)
+            if (changedReaction != null) builder.reactionIcon(row, changedReaction,
+                decryptedBody ?: existing.extras.getCharSequence(Notification.EXTRA_TEXT) ?: "")
             if (decryptedBody != null) {
                 val avatar = existing.getLargeIcon()?.loadDrawable(context)?.let {
                     (it as? android.graphics.drawable.BitmapDrawable)?.bitmap
@@ -654,7 +658,7 @@ internal fun showPushNotification(
             decryptedBody?.let { updated.extras.putString(PUSH_DECRYPTED_BODY, it) }
             val text = decryptedBody ?: updated.extras.getCharSequence(Notification.EXTRA_TEXT) ?: ""
             updated.extras.putString(PUSH_LINE, "${notificationSender(row, reaction)}: $text")
-            try { publish(updated.withUnread(context, existing)) } catch (_: SecurityException) { }
+            try { publish(updated.withUnread(context, existing, hideAvatars = encrypted)) } catch (_: SecurityException) { }
             return@synchronized null
         }
         val delivery = deliveryChannel(kind.orEmpty())
@@ -665,15 +669,17 @@ internal fun showPushNotification(
         val render = UUID.randomUUID().toString()
         val group = notificationGroup(row)
         val metadata = store.conversation(ConversationTarget(binding, row.text("channel_id")))
-        val avatarUrl = if (metadata == ConversationKind.Hidden || encrypted || kind == "reaction") null else pushAvatarUrl(base, data["avatarUrl"])
+        val hideAvatars = metadata == ConversationKind.Hidden || encrypted ||
+            (metadata != null || data["avatarUrl"] != null) && history.recordedEncryption(channelId)
+        val avatarUrl = if (hideAvatars || kind == "reaction") null else pushAvatarUrl(base, data["avatarUrl"])
         val imageUrl = data["imageId"]?.takeIf { metadata == null && !encrypted && kind != "reaction" && kind != "dm" && isCanonicalUuid(it) }
             ?.let { endpoint(base, "/api/home/images/$it") }
-        val posted = PostedPush(binding, user, tag, render, avatarUrl, imageUrl) { avatar, picture ->
+        val posted = PostedPush(binding, user, tag, render, channelId, avatarUrl, imageUrl) { avatar, picture ->
             messageNotification(context, "zoo.$channel", row)
                 .setContentText(body)
                 .setStyle(if (picture != null) Notification.BigPictureStyle().bigPicture(picture).setSummaryText(body)
                     else notificationStyle(row, body, "Zoo", avatar, metadata == ConversationKind.Group))
-                .apply { if (kind == "reaction") reactionIcon(row, reaction.orEmpty()) else setLargeIcon(avatar) }
+                .apply { if (kind == "reaction") reactionIcon(row, reaction.orEmpty(), body) else setLargeIcon(avatar) }
                 .setGroup(if (tag == notificationTag(user, id)) "zoo:$user:$group" else null)
                 .setExtras(Bundle().apply {
                     rootAt?.let { readRoot(channelId, path.substringAfter("?message=", ""), it) }
@@ -695,7 +701,7 @@ internal fun showPushNotification(
                 .build()
         }
         try {
-            publish(posted.build(null, null).withUnread(context, previous, newPost = true))
+            publish(posted.build(null, null).withUnread(context, previous, newPost = true, hideAvatars = hideAvatars))
             posted
         } catch (_: SecurityException) { null }
     }
@@ -721,7 +727,7 @@ internal suspend fun enrichPushNotification(
     } catch (cancelled: CancellationException) {
         throw cancelled
     } catch (_: Exception) { null }
-    val avatar = async { media(posted.avatarUrl, 256) }
+    val avatar = async { media(posted.avatarUrl, SENDER_ICON_EDGE) }
     val picture = async { media(posted.imageUrl, 720) }
     val icon = avatar.await()
     val image = picture.await()
@@ -731,9 +737,21 @@ internal suspend fun enrichPushNotification(
             return@synchronized
         val manager = context.getSystemService(NotificationManager::class.java)
         val current = manager.activeNotifications.firstOrNull { it.tag == posted.tag && it.id == 0 }
-        if (current?.notification?.extras?.getString(PUSH_RENDER) != posted.render) return@synchronized
-        if (current.notification.hasPushError()) return@synchronized
+        if (current == null || current.notification.hasPushError()) return@synchronized
         if (Build.VERSION.SDK_INT >= 30 && current.notification.bubbleMetadata?.isNotificationSuppressed == true) return@synchronized
+        if (icon != null) {
+            val store = PushBinding(context)
+            val kind = store.conversation(ConversationTarget(posted.binding, posted.channel))
+            val base = store.base(posted.binding) ?: return@synchronized
+            if (kind == ConversationKind.Hidden || (kind == null && current.notification.extras.containsKey(CONVERSATION_NOTICE)) ||
+                AndroidChannelCache(context, ShareAccount(base, posted.user)).recordedEncryption(posted.channel)) return@synchronized
+        }
+        if (current.notification.extras.getString(PUSH_RENDER) != posted.render) {
+            if (Build.VERSION.SDK_INT < 30 || icon == null) return@synchronized
+            val updated = current.notification.withMessageAvatar(context, posted.render, icon) ?: return@synchronized
+            try { manager.notify(posted.tag, 0, updated) } catch (_: SecurityException) { }
+            return@synchronized
+        }
         val replacement = posted.build(icon, image)
         // 画像を待つあいだに、端末で復号した本文がこの通知に反映されていたら、サーバーの本文の古い組み立てで戻さない
         // （本文の反映では PUSH_RENDER が変わらないため、ここで確かめる。#510）。

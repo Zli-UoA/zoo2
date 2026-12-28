@@ -2,6 +2,19 @@ package zoo.android
 
 import zoo.*
 
+internal sealed interface NotificationInput {
+    data object Read : NotificationInput
+    data object Dismiss : NotificationInput
+    class Reply(val text: String) : NotificationInput
+}
+
+internal fun notificationInput(action: String, text: String?): NotificationInput? = when (action) {
+    "dismiss" -> NotificationInput.Dismiss
+    "read" -> NotificationInput.Read
+    "reply" -> text?.trim()?.takeIf(String::isNotEmpty)?.let(NotificationInput::Reply)
+    else -> null
+}
+
 /** Missing/deleted targets require opening the channel before replying, never guessing a root. */
 internal fun notificationReplyParent(notification: Row, messages: List<Row>): String? {
     val target = messages.find {

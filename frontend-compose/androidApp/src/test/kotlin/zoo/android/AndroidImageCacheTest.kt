@@ -229,7 +229,7 @@ class AndroidImageCacheTest {
             f.server.enqueue(MockResponse().setHeader("Cache-Control", "no-store, must-revalidate")
                 .setHeader("Vary", "*").setBody("cached"))
             f.cache().use { it.signedImage("${f.url}?token=old", key) }
-            f.cache().use {
+            f.cache(configure = { error("A disk cache hit must not create a network client") }).use {
                 assertEquals("cached", it.cachedAttachmentPreview(key)?.decodeToString())
                 assertEquals("cached", it.signedImage("${f.url}?token=new", key).decodeToString())
             }
