@@ -118,6 +118,17 @@ class MainActivityAppLinkTest {
         restored.destroy()
     }
 
+    @Test fun newShareReplacesThePendingStartupLink() {
+        val controller = Robolectric.buildActivity(MainActivity::class.java, view("$server/home/posts/42")).create()
+        try {
+            controller.newIntent(Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_TEXT, "共有"))
+            assertEquals("共有", controller.get().shared?.text)
+            assertNull(controller.get().takeContentLink(server))
+        } finally {
+            controller.destroy()
+        }
+    }
+
     @Test fun reconnectKeepsTheOfflineConversationChosenAfterAnUncachedLink() = runTest {
         val history = ViewIntentHistory()
         val entries = ActivityEntryStore(backgroundScope, history)

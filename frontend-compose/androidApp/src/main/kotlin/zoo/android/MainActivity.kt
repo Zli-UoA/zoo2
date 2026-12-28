@@ -230,7 +230,13 @@ class MainActivity : ConversationHostActivity() {
     private fun receiveLaunchIntent(intent: Intent, initial: Boolean = false) {
         if (intent.action == Intent.ACTION_SEND || intent.action == Intent.ACTION_SEND_MULTIPLE) {
             shared = incomingShare(intent)
-            if (shared == null) android.widget.Toast.makeText(this, appText("android.share.openFailed"), android.widget.Toast.LENGTH_SHORT).show()
+            if (shared == null) {
+                android.widget.Toast.makeText(this, appText("android.share.openFailed"), android.widget.Toast.LENGTH_SHORT).show()
+            } else {
+                entries.state.value.request?.takeIf { it.opening != null }?.let {
+                    entries.dispatch(ActivityEntryIntent.Resolve(it))
+                }
+            }
         } else {
             if (shared?.waitingForDirect == true && (intent.action == Intent.ACTION_VIEW ||
                     intent.action == AndroidPushRegistration.OPEN_ACTION || intent.action == "zoo.notification.OPEN")) {
