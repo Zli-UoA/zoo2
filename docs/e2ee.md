@@ -1203,7 +1203,7 @@ const prf = credential.getClientExtensionResults().prf?.results?.first;
 - `DELETE /api/messages/{id}`：暗号化チャンネルでは、論理削除と同時に `ciphertext` を消す（API ではなく、DB のトリガーで `deleted_at` が入った行の `ciphertext` を NULL にする。履歴の消去 `clear_history` も同じ）。すでに取得した端末のキャッシュは消せない。
 - `mentions` は平文で、サーバーはメンション通知と Web Push の宛先、およびスレッド返信での自動参加（個別メンションされた有効なメンバーが参加する）に使う（[機能ごとの扱い](#機能ごとの扱い)）。【決定】（#358）
   - 形は `{"user_ids": [<ユーザー ID>], "channel": false, "here": false}`。どの項目も省略でき、`mentions` 自体を省いたときはメンションなしとして扱う。
-  - [温かいメンション](notifications.md#温かいメンション)は送信側で `@name🔕` を読み取り、`user_ids` に含まれる ID のうち、Zoo 内だけに通知する宛先を `warm_user_ids` にも入れる。同じ人への通常のメンションがある場合は `warm_user_ids` から外す。上限は 200 件で、`user_ids` にない ID は 400 で拒否する。従来の投稿 API で [MessageMentions](../proto/zoo/mentions/v1/mentions.proto) のフィールド名を使い、本文やユーザー名を平文で送らない。
+  - [温かいメンション](notifications.md#温かいメンション)は送信側で `@@name` を読み取り、`user_ids` に含まれる ID のうち、Zoo 内だけに通知する宛先を `warm_user_ids` にも入れる。同じ人への通常のメンションがある場合は `warm_user_ids` から外す。上限は 200 件で、`user_ids` にない ID は 400 で拒否する。従来の投稿 API で [MessageMentions](../proto/zoo/mentions/v1/mentions.proto) のフィールド名を使い、本文やユーザー名を平文で送らない。
   - `user_ids` は UUID だけを受け付け（違えば 400）、200 件まで（暗号化チャンネルのメンバー数の上限と同じ。超えたら 400 `E2EE_LIMIT_EXCEEDED`、`limit` は `mentions`）。重複は 1 件の通知にまとめる。
   - 通知を作るのは、チャンネルのメンバーで、送信者自身でなく、Bot でも無効化済みでもないユーザーだけ（平文チャンネルの本文のメンションと同じ規則）。メンバーでない ID は黙って無視し、400 にしない（送信のあいだに退出した人がいても送信を止めないため）。`channel` と `here` は、平文チャンネルの `@channel` と `@here` と同じく、送信者以外のメンバー全員に通知する。
   - 平文チャンネルでは `mentions` を使わず、今までどおり本文から作る（送っても 400 にはせず、無視する）。
