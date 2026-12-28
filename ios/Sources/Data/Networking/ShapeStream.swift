@@ -160,6 +160,13 @@ struct ShapeStream {
     let api: APIClient
     var sync: SyncSession? = nil
 
+    // 通知の対応状況はリクエストにだけ付ける。権限を失ったときに破棄するキャッシュのキーは変えない。
+    private func requestQuery(_ path: String, _ query: [String: String], _ cursor: [String: String]) -> [String: String] {
+        var params = query.merging(cursor) { _, new in new }
+        if path == "api/shapes/notifications" { params["include_in_app_only"] = "true" }
+        return params
+    }
+
     private func cacheKey(_ path: String, query: [String: String], prefix: String) -> String {
         prefix + path + query.sorted { $0.key < $1.key }.map { "|\($0.key)=\($0.value)" }.joined()
     }
@@ -182,7 +189,7 @@ struct ShapeStream {
         state.isLive = false
         do {
             while !Task.isCancelled {
-                let request = try await api.request(path, query: query.merging(state.query) { _, new in new })
+                let request = try await api.request(path, query: requestQuery(path, query, state.query))
                 let (data, response) = try await api.transport.send(request)
                 try Task.checkCancellation()
                 let result = try await applyShape(state, data: data, response: response, as: type)
@@ -230,7 +237,7 @@ struct ShapeStream {
         do {
             while !Task.isCancelled {
                 try sync?.check(channelID: query["channel_id"])
-                let parameters = query.merging(state.query) { _, new in new }
+                let parameters = requestQuery(path, query, state.query)
                 let useSSE = sync != nil && state.isLive && sseFailures < 3
                 let started = ContinuousClock.now
                 do {

@@ -333,33 +333,40 @@ async fn electric_stream_exposes_the_delivery_policy_on_the_existing_inbox() -> 
                 .insert_header("electric-handle", "common-inbox")
                 .set_body_json(json!([])),
         )
-        .expect(1)
+        .expect(2)
         .mount(&electric)
         .await;
     let mut config = Config::from_env();
     config.dev_auth_enabled = true;
     config.electric_url = electric.uri();
     let app = create_router(AppState::new(db, config));
-    let (status, _) = call(
-        &app,
-        "GET",
-        "/api/shapes/notifications?offset=-1&unread_only=true&table=apub_notifications&columns=emoji",
-        &owner,
-        json!({}),
-    )
-    .await?;
-    assert_eq!(status, StatusCode::OK);
+    // 旧 Android は未読行から OS 通知を作る。新しいクライアントだけが全件を購読する。
+    for capability in ["", "&include_in_app_only=true"] {
+        let (status, _) = call(
+            &app,
+            "GET",
+            &format!("/api/shapes/notifications?offset=-1&unread_only=true&table=apub_notifications&columns=emoji&where=true{capability}"),
+            &owner,
+            json!({}),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::OK);
+    }
     let requests = electric.received_requests().await.unwrap();
-    let params: std::collections::HashMap<_, _> =
-        requests[0].url.query_pairs().into_owned().collect();
-    let filter = &params["where"];
-    assert!(filter.contains("source = 'channel'"));
-    assert!(filter.contains("user_id = $1"));
-    assert!(filter.contains("message_deleted = false"));
-    assert!(filter.contains("is_read = false"));
-    assert!(!filter.contains("FROM messages"));
-    assert!(filter.contains("deleted_at IS NULL"));
-    assert!(filter.contains("channel_user"));
+    for (request, legacy) in requests.iter().zip([true, false]) {
+        let params: std::collections::HashMap<_, _> =
+            request.url.query_pairs().into_owned().collect();
+        let filter = &params["where"];
+        assert_eq!(filter.contains("in_app_only = false"), legacy, "{filter}");
+        assert!(!params.contains_key("include_in_app_only"));
+        assert!(filter.contains("source = 'channel'"));
+        assert!(filter.contains("user_id = $1"));
+        assert!(filter.contains("message_deleted = false"));
+        assert!(filter.contains("is_read = false"));
+        assert!(!filter.contains("FROM messages"));
+        assert!(filter.contains("deleted_at IS NULL"));
+        assert!(filter.contains("channel_user"));
+    }
     electric.verify().await;
     Ok(())
 }
