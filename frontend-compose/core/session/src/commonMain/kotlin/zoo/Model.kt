@@ -208,7 +208,6 @@ data class Config(
     val assetsBaseUrl: String = "",
     val previewUsers: List<Row> = emptyList(),
     val summalyUrl: String = "",
-    val mediaProxyUrl: String = "",
 )
 
 data class Environment(

@@ -4,6 +4,7 @@ import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import kotlin.test.*
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.test.*
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -24,6 +25,40 @@ class PreviewLoaderTest {
         override suspend fun invoke(name: String, payload: String): String {
             assertEquals("publicGet", name)
             return fetch()
+        }
+    }
+
+    @Test fun theFirstEndpointResponseCannotSetTheServiceOnANewConnection() = runTest {
+        val slow = CompletableDeferred<Unit>()
+        var calls = 0
+        val platform = PublicPlatform {
+            val attempt = ++calls
+            if (attempt == 1) withContext(NonCancellable) { slow.await() }
+            obj("contentType" to "text/plain", "body" to "https://service$attempt.example/url").toString()
+        }
+        val http = HttpClient(MockEngine { error("Unexpected API request") })
+        val app = Session(Repository(Config("https://zoo.test", "/shapes", "alice", false,
+            assetsBaseUrl = "https://zoo.test"), platform, http, backgroundScope, synchronize = false),
+            backgroundScope, Environment())
+        val endpoint = app.previews.summalyEndpoint
+        val first = backgroundScope.launch { endpoint.collect() }
+        val second = backgroundScope.launch { endpoint.collect() }
+        try {
+            runCurrent()
+            assertEquals(1, calls)
+            app.update(app.env, reconnect = true)
+            runCurrent()
+            assertEquals("https://service2.example/url", endpoint.value)
+            slow.complete(Unit)
+            runCurrent()
+            assertEquals("https://service2.example/url", endpoint.value)
+            assertEquals(2, calls)
+        } finally {
+            slow.complete(Unit)
+            first.cancel()
+            second.cancel()
+            app.close()
+            http.close()
         }
     }
 

@@ -3,6 +3,8 @@ package zoo
 import io.ktor.http.*
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateSetOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.Semaphore
@@ -202,17 +204,28 @@ private fun parseSavedPreview(data: Row, target: Url, policy: EmbedPolicy): Prev
     parsePreview(data, target.toString(), policy).takeIf { it.hasContentFor(target) }
         ?.copy(sourceService = data.text("sourceService"))
 
+/** 公開設定は空、同じ配信元の絶対パス、または認証情報などを含まない HTTPS URL。 */
+fun publicServiceEndpoint(contentType: String?, raw: String): String {
+    require(contentType?.substringBefore(';')?.trim().equals("text/plain", ignoreCase = true))
+    val value = raw.trim()
+    require(value.none { it <= ' ' || it == '\\' || it == '?' || it == '#' })
+    require(value.isEmpty() || value.startsWith('/') && !value.startsWith("//") ||
+        publicUrl(value)?.protocol == URLProtocol.HTTPS)
+    return value
+}
+
 class PreviewLoader(private val app: Session, private val clock: TimeSource = TimeSource.Monotonic) {
     val embedPolicy = EmbedPolicy(app.config.apiBaseUrl, app.config.assetsBaseUrl)
     private val cache = mutableStateMapOf<String, PreviewData>()
     private val order = linkedSetOf<String>()
     private val revoked = mutableStateSetOf<String>()
+    private val disabled = mutableStateOf(false)
     private val uncheckedPlayers = mutableSetOf<String>()
     private val emptyResults = linkedMapOf<String, TimeMark>()
 
     fun cached(url: String, service: String = summalyEndpoint.value, startup: PreviewData? = null): PreviewData? {
         val normalized = if (url in cache) url else publicUrlString(url) ?: return null
-        if (normalized in revoked) return null
+        if (normalized in revoked || (service.isBlank() && disabled.value)) return null
         val card = cache[normalized] ?: startup
         return card?.takeIf { it.matches(service) }
     }
@@ -235,52 +248,47 @@ class PreviewLoader(private val app: Session, private val clock: TimeSource = Ti
     private val requests = SharedReadRequests<Request, PreviewData?>(app.scope)
     private val writes = Mutex()
     private val previewRequests = Semaphore(2)
-    val summalyEndpoint = runtimeEndpoint("/summaly-endpoint", app.config.summalyUrl)
-    val mediaProxyEndpoint = runtimeEndpoint("/media-proxy-endpoint", app.config.mediaProxyUrl)
-    val endpoints =
-        summalyEndpoint.combine(mediaProxyEndpoint) { summaly, media -> summaly to media }
-            .stateIn(
-                app.scope,
-                SharingStarted.WhileSubscribed(0),
-                app.config.summalyUrl to app.config.mediaProxyUrl,
-            )
+    val summalyEndpoint = runtimeEndpoint()
 
-    private fun runtimeEndpoint(path: String, fallback: String): StateFlow<String> {
+    /** 配信先は外部に URL を送る許可にもなるため、端末のカードから復元しない。 */
+    private fun runtimeEndpoint(): StateFlow<String> {
+        val fallback = app.config.summalyUrl
+        val reads = SharedReadRequests<Int, String>(app.scope)
         var resolved: String? = null
-        return flow {
-            resolved?.let {
-                emit(it)
-                return@flow
-            }
-            var wait = 2000L
-            while (currentCoroutineContext().isActive) {
-                if (!app.env.online || !app.env.visible) {
-                    delay(wait)
-                    continue
+        return channelFlow {
+            resolved?.let { send(it); return@channelFlow }
+            snapshotFlow { Triple(app.networkRevision, app.env.online, app.env.visible) }
+                .collectLatest { (revision, online, visible) ->
+                    if (!online || !visible || resolved != null) return@collectLatest
+                    fun current() = revision == app.networkRevision && app.env.online && app.env.visible
+                    suspend fun accept(value: String) {
+                        resolved = value
+                        disabled.value = value.isBlank()
+                        send(value)
+                    }
+                    var wait = 2000L
+                    while (current() && resolved == null) {
+                        try {
+                            DisplayRead {
+                                reads.read(revision) {
+                                    val url = endpoint(app.config.assetsBaseUrl, "/summaly-endpoint")
+                                    val raw = app.platform.invoke("publicGet", obj("url" to url).toString())
+                                    app.prepareDisplay {
+                                        val value = json.parseToJsonElement(raw).jsonObject
+                                        publicServiceEndpoint(value.text("contentType"), value.text("body"))
+                                    }
+                                }
+                            }.collect(::current, onDenied = { accept("") }) { value, _ -> accept(value) }
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: Exception) {
+                            if (resolved != null || !current()) break
+                            delay(wait)
+                            wait = (wait * 2).coerceAtMost(30000)
+                        }
+                    }
                 }
-                val configured = try {
-                    val value = json.parseToJsonElement(
-                        app.platform.invoke(
-                            "publicGet",
-                            obj("url" to endpoint(app.config.assetsBaseUrl, path)).toString(),
-                        )
-                    ).jsonObject
-                    if (value.text("contentType").startsWith("text/plain"))
-                        value.text("body").trim()
-                    else ""
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                    delay(wait)
-                    wait = (wait * 2).coerceAtMost(30000)
-                    continue
-                }
-                val value = configured.ifEmpty { fallback }
-                resolved = value
-                emit(value)
-                break
-            }
-        }.stateIn(app.scope, SharingStarted.WhileSubscribed(0), fallback)
+        }.stateIn(app.scope, SharingStarted.WhileSubscribed(), fallback)
     }
 
     private fun rememberEmpty(key: String) {
@@ -384,7 +392,7 @@ class PreviewLoader(private val app: Session, private val clock: TimeSource = Ti
 
     private suspend fun restoreCard(service: String, target: Url, key: String): PreviewData? {
         val url = target.toString()
-        if (url in revoked) return null
+        if (url in revoked || (service.isBlank() && disabled.value)) return null
         val before = cache[url]
         try {
             val raw = app.platform.readLinkPreview(url)
