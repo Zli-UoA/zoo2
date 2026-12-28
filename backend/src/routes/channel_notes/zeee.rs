@@ -105,20 +105,24 @@ async fn identity(
 }
 
 impl Client {
-    pub(crate) async fn connected(
+    pub(crate) async fn connected_revision(
         &self,
         tx: &mut toasty::Transaction<'_>,
         actor: &str,
-    ) -> Result<bool, AppError> {
+    ) -> Result<Option<String>, AppError> {
         let rows = query(
             tx,
-            "SELECT EXISTS (SELECT FROM zeee_oauth_accounts a WHERE a.identity_id=i.id
-             AND (a.credentials IS NOT NULL OR a.refreshing_until>now()))::text
-             FROM user_identities i WHERE i.user_id=$1 AND i.iss=$2 LIMIT 2",
+            "SELECT json_build_object('revision', a.revision)::text
+             FROM user_identities i LEFT JOIN zeee_oauth_accounts a ON a.identity_id=i.id
+             AND (a.credentials IS NOT NULL OR a.refreshing_until>now())
+             WHERE i.user_id=$1 AND i.iss=$2 LIMIT 2",
             &[actor, &self.issuer],
         )
         .await?;
-        Ok(rows.len() == 1 && rows[0] == true)
+        Ok(match rows.as_slice() {
+            [row] => row["revision"].as_str().map(str::to_owned),
+            _ => None,
+        })
     }
 
     pub fn from_env(config: &Config, role: ApiRole) -> anyhow::Result<Option<Self>> {

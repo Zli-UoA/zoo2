@@ -152,6 +152,7 @@ async fn zeee_sync_uses_the_linked_identity_and_never_overwrites_a_detached_note
         .1;
     assert_eq!(viewer["zeee_enabled"], true);
     assert_eq!(viewer["zeee_connected"], false);
+    assert!(viewer.get("zeee_revision").is_none());
     let auth = reqwest::Url::parse(start["authorize_url"].as_str().unwrap())?;
     let params = auth
         .query_pairs()
@@ -190,12 +191,11 @@ async fn zeee_sync_uses_the_linked_identity_and_never_overwrites_a_detached_note
         request(&app, "GET", &callback, &owner, Value::Null).await.0,
         StatusCode::FORBIDDEN
     );
-    assert_eq!(
-        request(&app, "GET", "/api/users/me", &owner, Value::Null)
-            .await
-            .1["zeee_connected"],
-        true
-    );
+    let viewer = request(&app, "GET", "/api/users/me", &owner, Value::Null)
+        .await
+        .1;
+    assert_eq!(viewer["zeee_connected"], true);
+    let initial_revision = viewer["zeee_revision"].as_str().unwrap();
     Mock::given(path("/pages"))
         .and(body_json(json!({"query":"missing","cursor":null})))
         .respond_with(ResponseTemplate::new(403))
@@ -705,6 +705,12 @@ async fn zeee_sync_uses_the_linked_identity_and_never_overwrites_a_detached_note
         let ready = toasty::sql::query("SELECT note_id FROM channel_note_zeee_links WHERE note_id=$1 AND next_sync_at<=now() AND attempt IS NULL AND failed")
             .bind(new_id).exec(&mut db.clone()).await?;
         assert_eq!(ready.len(), usize::from(expected.is_empty()));
+        if expected.is_empty() {
+            let viewer = request(&app, "GET", "/api/users/me", &owner, Value::Null)
+                .await
+                .1;
+            assert_ne!(viewer["zeee_revision"].as_str().unwrap(), initial_revision);
+        }
         if let Some((code, cancel)) = revoke_status {
             let revoked = Mock::given(path("/oauth2/revoke"))
                 .and(body_string_contains("token=current"))

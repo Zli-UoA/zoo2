@@ -504,6 +504,29 @@ it.each([true, false])(
   },
 );
 
+it.each(["original", "new"])(
+  "checks the %s grant after a tab closes without pagehide",
+  async (grant) => {
+    offlineBrowser();
+    setTokenProvider(() => "token");
+    const load = async (revision?: string) => {
+      const store = createCurrentUserStore(OIDC_CONFIG, {
+        fetch: async () =>
+          jsonResponse({
+            ...userResponse("alice"),
+            zeee_connected: !!revision,
+            zeee_revision: revision,
+          }),
+      });
+      await store.ensureLoaded();
+      return store;
+    };
+    (await load("original")).beginZeeeDisconnect();
+    await load(grant);
+    expect(Boolean((await load()).getState().me?.zeeeRevocationUnknown)).toBe(grant === "original");
+  },
+);
+
 it("records a disconnect even when the local profile still says disconnected", async () => {
   offlineBrowser();
   setTokenProvider(() => "token");

@@ -35,6 +35,7 @@ interface MeResponse extends UserResponse {
   is_admin?: boolean;
   zeee_enabled?: boolean;
   zeee_connected?: boolean;
+  zeee_revision?: string;
   avatar_url?: string | null;
 }
 
@@ -42,7 +43,12 @@ interface MeResponse extends UserResponse {
 export type CurrentUserProfile = Pick<
   UserRow,
   "id" | "user_name" | "display_name" | "avatar_url" | "created_at" | "updated_at"
-> & { zeee_enabled?: boolean; zeee_connected?: boolean; zeeeRevocationUnknown?: boolean };
+> & {
+  zeee_enabled?: boolean;
+  zeee_connected?: boolean;
+  zeee_revision?: string;
+  zeeeRevocationUnknown?: boolean;
+};
 
 /** 現在ユーザーの解決結果。プロフィールの最新値は `users` Shape から別途引く。 */
 export interface CurrentUserState {
@@ -102,6 +108,7 @@ export async function resolveCurrentUser(
         id: me.id,
         zeee_enabled: me.zeee_enabled,
         zeee_connected: me.zeee_connected,
+        zeee_revision: me.zeee_revision,
         user_name: me.user_name,
         display_name: me.display_name,
         avatar_url: me.avatar_url ?? null,
@@ -273,6 +280,7 @@ export function createCurrentUserStore(
       return {
         ...me,
         zeee_connected: state.me?.zeee_connected,
+        zeee_revision: state.me?.zeee_revision,
         zeeeRevocationUnknown: state.me?.zeeeRevocationUnknown,
       };
     }
@@ -280,8 +288,19 @@ export function createCurrentUserStore(
     const saved = readWarning(key);
     if (me.zeee_connected) {
       // A connected profile can still precede the DELETE commit, even in another tab.
-      if (inFlight(saved) || (saved === "unknown" && start.id === me.id && start.warning !== saved))
-        return me;
+      if (inFlight(saved)) {
+        // Only a different grant can retire an attempt whose tab vanished without pagehide.
+        const grant = saved?.split(":")[2];
+        if (
+          !grant ||
+          grant === "confirmed" || // Older pending records had no grant ID.
+          !me.zeee_revision ||
+          grant === me.zeee_revision ||
+          (start.id === me.id && start.warning !== saved)
+        )
+          return me;
+      }
+      if (saved === "unknown" && start.id === me.id && start.warning !== saved) return me;
       if (start.id === me.id && saved !== null && saved !== start.warning) {
         return { ...me, zeee_connected: false, zeeeRevocationUnknown: saved === "1" };
       }
@@ -418,7 +437,8 @@ export function createCurrentUserStore(
       // A reload can interrupt DELETE after the server has already removed the grant.
       const previous = readWarning(key);
       if (previous === "1") return;
-      const attempt = "pending:" + crypto.randomUUID() + (previous === "0" ? ":confirmed" : "");
+      const grant = state.me.zeee_revision ?? "";
+      const attempt = `pending:${crypto.randomUUID()}:${grant}${previous === "0" ? ":confirmed" : ""}`;
       saveWarning(key, attempt);
       return (rejected) => {
         // A delayed failure must not erase a newer attempt or a confirmed result.
@@ -440,7 +460,12 @@ export function createCurrentUserStore(
         saveWarning(key, unknown ? "1" : "0");
       setState({
         ...state,
-        me: { ...state.me, zeee_connected: false, zeeeRevocationUnknown: unknown },
+        me: {
+          ...state.me,
+          zeee_connected: false,
+          zeee_revision: undefined,
+          zeeeRevocationUnknown: unknown,
+        },
       });
       return unknown;
     },
