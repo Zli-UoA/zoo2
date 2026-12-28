@@ -261,8 +261,9 @@ sealed interface AndroidScreen {
         val nameHint: String? = null,
         val description2: String? = null,
         val loading: Boolean = false,
-        /** 既存の値を読めなかった（編集欄の代わりに、取得エラーと再試行を出す）。 */
+        /** 最新の値を確認できなかったため、取得エラーと再試行を出す。 */
         val loadFailed: Boolean = false,
+        val hasCachedValues: Boolean = false,
         /** 既存の値をまだ読めておらず、オフラインのため取得を始めていない。 */
         val offline: Boolean = false,
         val notice: String? = null,

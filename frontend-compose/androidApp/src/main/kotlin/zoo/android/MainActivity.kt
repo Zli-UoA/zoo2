@@ -288,6 +288,7 @@ class MainActivity : ConversationHostActivity() {
             onDispose { windowSession = null }
         }
         val sessionState by sessionStore.state.collectAsState()
+        val active by sessions.active.collectAsState()
         val current = sessionState.running
         val restoring = sessionState.phase == StartupPhase.Restoring
         val canRestore = sessionState.failure.retry
@@ -379,7 +380,7 @@ class MainActivity : ConversationHostActivity() {
             LocalEmbedPolicy provides rememberEmbedPolicy(current?.session?.previews?.embedPolicy, startupAccount?.server),
         ) {
         if (opening != null) {
-            val owner = (current ?: sessions.active.value)?.session
+            val owner = (current ?: active)?.session
             val preview = entry.preview?.forVisit(owner, navigation.visitId)?.takeIf { it.account == startupAccount }
             val selectedPost = entry.post?.takeIf { it.first == startupAccount && entry.request?.opening == null }
             OpeningContent(opening, windowDark, language, navigation,

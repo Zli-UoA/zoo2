@@ -72,7 +72,7 @@ class AttachmentWindowTest {
             testScheduler.runCurrent()
             assertEquals(listOf("first/report.txt"), saved)
 
-            suspend fun delayedDownload(waiting: suspend () -> Unit) {
+            suspend fun delayedDownload(expectedSaves: Int = 1, waiting: suspend () -> Unit) {
                 started = CompletableDeferred()
                 release = CompletableDeferred()
                 state.previews.attachmentAction = AndroidUiAction.ActOnEntry(item, EntryOperation.Attachment, "file")
@@ -81,7 +81,13 @@ class AttachmentWindowTest {
                 waiting()
                 release.complete(Unit)
                 testScheduler.runCurrent()
-                assertEquals(listOf("first/report.txt"), saved)
+                if (expectedSaves > 1) {
+                    assertEquals(listOf("first/report.txt"), saved)
+                    session.update(session.env.copy(visible = true), reconnect = true)
+                    testScheduler.runCurrent()
+                }
+                assertEquals(List(expectedSaves) { "first/report.txt" }, saved)
+                if (expectedSaves > 1) saved.removeAt(saved.lastIndex)
             }
             // 同じ URL でも、取り消された閲覧権限で取得を始めた本文は渡さない。
             delayedDownload {
@@ -91,7 +97,9 @@ class AttachmentWindowTest {
                 session.attachmentLinks.get("file", force = true)
             }
             delayedDownload { state.navigation.navigate("/notifications") }
-            delayedDownload { session.update(session.env, reconnect = true) }
+            delayedDownload(expectedSaves = 2) {
+                session.update(session.env.copy(visible = false), reconnect = true)
+            }
             delayedDownload { state.closePreviews() }
             delayedDownload { state.close() }
 

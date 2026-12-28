@@ -241,7 +241,7 @@ class HomeTimeline(
         if (source.timeline != timeline || source === pendingRead) return
         sharedUpdate?.cancel()
         olderJob?.cancel()
-        if (head.isNotEmpty() && readingEnabled && !showingSavedHead && posts.isNotEmpty()) {
+        if (head.isNotEmpty() && !showingSavedHead && posts.isNotEmpty()) {
             val version = generation
             val network = app.networkRevision
             sharedUpdate = scope.launch {

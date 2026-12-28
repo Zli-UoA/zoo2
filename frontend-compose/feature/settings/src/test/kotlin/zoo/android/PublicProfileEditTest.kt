@@ -75,6 +75,32 @@ class PublicProfileEditTest {
         }
     }
 
+    @Test fun aFailedRefreshKeepsTheSavedProfileAndAllowsRetry() = runTest {
+        var response = HttpStatusCode.OK
+        val engine = MockEngine {
+            respond("""{"display_name":"Haru","summary":"Bio"}""", status = response)
+        }
+        withSession(engine) { app ->
+            val editor = PublicProfileStore(backgroundScope, app.scope, SessionProfile(app))
+            editor.read(0)
+            response = HttpStatusCode.ServiceUnavailable
+            editor.dispatch(ProfileEdit.Name("Draft"))
+            editor.read(0)
+            assertEquals("Draft", editor.state.value.name)
+            assertEquals("Bio", editor.state.value.summary)
+            assertTrue(editor.state.value.failed)
+            assertFalse(editor.state.value.canSave)
+            editor.dispatch(ProfileEdit.Retry)
+            assertEquals(1, editor.state.value.attempt)
+
+            response = HttpStatusCode.OK
+            editor.read(1)
+            assertEquals("Draft", editor.state.value.name)
+            assertTrue(editor.state.value.canSave)
+            editor.close()
+        }
+    }
+
     @Test fun offlineProfileAndSearchEngineUseOnlyTheSameAccountAndKeepEditsThroughRefresh() = runTest {
         val fresh = CompletableDeferred<Unit>()
         var phase = 0

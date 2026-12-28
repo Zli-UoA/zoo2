@@ -834,6 +834,16 @@ class HomeRefreshStateTest {
             feed.refresh(true, includeHead = false); runCurrent()
             assertEquals(1, calls.size - checkedBefore, "Moving within history must not refetch the head")
             assertTrue(calls.last().endsWith("/api/home/entries"))
+            feed.setActive(false)
+            val otherWindow = HomeTimeline(app, backgroundScope)
+            try {
+                otherWindow.refresh()
+                otherWindow.awaitUpdate()
+                runCurrent()
+                assertEquals(199, feed.posts.size)
+                assertEquals("edited", feed.posts.first { it.text("id") == "400" }.text("content"))
+            } finally { otherWindow.close() }
+            feed.setActive(true)
             feed.close(101, 17)
             val restored = HomeTimeline(app, backgroundScope)
             assertEquals(101, restored.restore()?.index)

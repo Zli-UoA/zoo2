@@ -85,10 +85,11 @@ private fun ProfileEditor.screen(app: Session, online: Boolean) = AndroidScreen.
         app.t("activitypubSettings.description") + "\n" + app.t("activitypubSettings.nameHint"),
     offline = profile == null && !online,
     loading = profile == null && !failed && online,
-    loadFailed = profile == null && failed && online,
+    loadFailed = failed && !verified && online,
+    hasCachedValues = profile != null,
     notice = when {
         saved -> app.t("activitypubSettings.saved")
-        failed && profile != null -> app.t("common.writeError")
+        failed && verified -> app.t("common.writeError")
         else -> null
     },
     parent = TopPage.Settings,

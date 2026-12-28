@@ -83,28 +83,30 @@ class MediaWindow(
     }
 
     private var closed = false
-    private var generation = 0L
+    private var generation by mutableStateOf(0L)
 
-    internal fun fileVisit(access: DocumentAccess): () -> Boolean {
+    internal fun fileVisit(access: DocumentAccess, requireSameNetwork: Boolean = true): () -> Boolean {
         val visit = navigation.visitId
         val window = generation
         val network = app.networkRevision
         return {
-            !closed && app.scope.isActive && visit == navigation.visitId && window == generation &&
-                network == app.networkRevision && !access.revoked(app)
+            window == generation && !closed && app.scope.isActive && visit == navigation.visitId &&
+                (!requireSameNetwork || network == app.networkRevision) && !access.revoked(app)
         }
     }
 
     private fun fetchAttachment(id: String, name: String, declared: String, preview: Boolean) {
         val access = DocumentAccess(app, id)
-        val current = fileVisit(access)
+        val current = fileVisit(access, requireSameNetwork = preview)
         app.scope.launch {
             try {
                 DisplayRead {
                     val link = app.attachmentLinks.get(id)
                     withContext(app.platform.dataDispatcher ?: EmptyCoroutineContext) { app.api.getBytes(link) }
                 }.collect(current) { bytes, _ ->
-                    if (!app.env.visible || !access.allowed(app)) return@collect
+                    // 保存先の選択は、取得を指示した画面が前面に戻るまで待つ。
+                    if (!preview) snapshotFlow { !current() || app.env.visible }.first { it }
+                    if (!current() || !app.env.visible || !access.allowed(app)) return@collect
                     if (preview) {
                         attachments.previewFile(bytes, name, attachmentViewerType(name, declared))
                     } else {
@@ -114,7 +116,7 @@ class MediaWindow(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
-                if (current() && app.env.visible) app.toast = app.t(if (preview) "attachments.loadError" else "attachments.downloadError")
+                if (current() && (!preview || app.env.visible)) app.toast = app.t(if (preview) "attachments.loadError" else "attachments.downloadError")
             }
         }
     }

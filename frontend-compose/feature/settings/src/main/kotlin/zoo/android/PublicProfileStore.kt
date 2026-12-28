@@ -104,7 +104,7 @@ internal class PublicProfileStore(
             is Event.Edit -> when (val edit = event.change) {
                 is ProfileEdit.Name -> model.copy(name = edit.value, nameEdited = true, saved = false)
                 is ProfileEdit.Summary -> model.copy(summary = edit.value, summaryEdited = true, saved = false)
-                ProfileEdit.Retry -> if (model.profile == null && model.failed)
+                ProfileEdit.Retry -> if (model.failed && !model.verified)
                     model.copy(failed = false, attempt = model.attempt + 1) else model
                 ProfileEdit.Save -> if (model.canSave) {
                     return Transition(model.copy(saving = true, failed = false), Write(model.name, model.summary))
@@ -114,7 +114,7 @@ internal class PublicProfileStore(
             is Event.Failed -> when {
                 event.attempt != model.attempt -> model
                 event.denied -> ProfileEditor(attempt = event.attempt, failed = true)
-                else -> model.copy(failed = model.profile == null)
+                else -> model.copy(failed = true, verified = false)
             }
             is Event.Loaded -> when {
                 event.attempt != model.attempt || model.saving -> model
