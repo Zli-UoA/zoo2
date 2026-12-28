@@ -184,9 +184,10 @@ enum MentionInput {
               let nameRange = Range(name, in: prefix) else { return nil }
         var end = caret
         // カーソルが名前の途中にある場合も、置換後に元の接尾辞を残さない。
-        while end < text.endIndex, text[end].unicodeScalars.allSatisfy({ CharacterSet.alphanumerics.union(.init(charactersIn: "._-")).contains($0) }) {
+        while end < text.endIndex, text[end].isASCII, text[end].isLetter || text[end].isNumber || "._-".contains(text[end]) {
             end = text.index(after: end)
         }
+        if end < text.endIndex, text[end] == "@" { return nil }
         if end < text.endIndex, text[end] == " " { end = text.index(after: end) }
         return Query(range: start..<end, text: String(prefix[nameRange]).precomposedStringWithCompatibilityMapping,
                      prefix: (prefix as NSString).substring(with: marker))
@@ -196,7 +197,8 @@ enum MentionInput {
         let broad = warm ? [] : [Candidate(username: "channel", name: "チャンネル全員", avatarURL: nil),
                      Candidate(username: "here", name: "オンラインのメンバー", avatarURL: nil)]
         let users = people.filter {
-            !$0.is_deactivated && (!warm || !$0.is_bot) && !["channel", "here"].contains($0.user_name.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))) &&
+            !$0.is_deactivated && (!warm || !$0.is_bot) &&
+            $0.user_name.range(of: #"^(channel|here)\.*$"#, options: [.regularExpression, .caseInsensitive]) == nil &&
             $0.user_name.range(of: #"^[A-Za-z0-9._-]+$"#, options: .regularExpression) != nil
         }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
             .map { Candidate(username: $0.user_name, name: $0.name, avatarURL: $0.avatarURL) }

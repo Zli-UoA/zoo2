@@ -1,5 +1,5 @@
 import { expect, it } from "vite-plus/test";
-import { insertMention, mentionQuery, mentionTokens } from "./mentions";
+import { insertMention, mentionOptions, mentionQuery, mentionTokens } from "./mentions";
 
 it.each(["@", "@@"])("名前の途中の補完でも入力した %s を保ち、元の名前を残さない", (prefix) => {
   const first = `担当は ${prefix}alice です`;
@@ -14,6 +14,24 @@ it("補完は正規化した名前を検索するが、未確定の全角接尾�
   expect(query.query).toBe("alice1");
   expect(insertMention(value, query, "alice1").value).toBe("@@alice1 ");
   expect([...mentionTokens(value)]).toEqual([]);
+});
+
+it("二つの @ の間や連合先アカウントの途中で補完しない", () => {
+  expect(mentionQuery("@@alice", 1)).toBeNull();
+  expect(mentionQuery("@@alice@other", 4)).toBeNull();
+  const users = ["here.", "CHANNEL", "alice", "other", "bot"].map((name) => ({
+    id: name,
+    user_name: name,
+    display_name: name,
+    created_at: "",
+    updated_at: null,
+    is_bot: name === "bot",
+  }));
+  expect(
+    mentionOptions(users, new Set(["here.", "CHANNEL", "alice", "bot"]), "", true).map(
+      (item) => item.name,
+    ),
+  ).toEqual(["alice"]);
 });
 
 it("メールや連合先、全員宛ての文字列は温かいメンションとして扱わない", () => {

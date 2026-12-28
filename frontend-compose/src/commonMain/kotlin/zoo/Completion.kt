@@ -83,6 +83,8 @@ fun completionAt(value: String, caret: Int): CompletionRange? {
             return CompletionRange(mfm.range.first, caret, mfm.groupValues[1].lowercase(), true)
     }
     val mention = mentionQueryPattern.find(prefix) ?: return null
+    val suffix = mentionNamePattern.matchAt(value, caret)?.value.orEmpty()
+    if (value.getOrNull(caret + suffix.length) == '@') return null
     val marker = mention.groupValues[1]
     val query = mention.groupValues[2]
     val start = caret - query.length - marker.length

@@ -9,7 +9,8 @@ export function mentionQuery(value: string, caret: number) {
   const match = /(?:^|[\s([{<（「『"'。、])(@@?)([\p{L}\p{M}\p{N}._-]*)$/u.exec(
     value.slice(0, caret),
   );
-  if (!match) return null;
+  // @@ の途中や連合先の名前を、別の通常メンションに分割しない。
+  if (!match || /^[a-zA-Z0-9._-]*@/.test(value.slice(caret))) return null;
   return {
     start: caret - match[1]!.length - match[2]!.length,
     end: caret,
@@ -47,7 +48,7 @@ export function mentionOptions(
           // Slack から取り込んだ未連携のプレースホルダなど、無効化済みのユーザーは選ばせない
           !user.is_deactivated &&
           /^[a-zA-Z0-9._-]+$/.test(user.user_name) &&
-          !["channel", "here"].includes(user.user_name.toLowerCase()),
+          !/^(channel|here)\.*$/i.test(user.user_name),
       )
       .map((user) => ({
         name: user.user_name,

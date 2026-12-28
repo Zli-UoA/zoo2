@@ -39,7 +39,10 @@ struct ChatPresentationTests {
     func warmMention() throws {
         let people = [Person(id: "a", user_name: "sakura", display_name: "さくら"),
                       Person(id: "b", user_name: "zoobot", display_name: "Bot", is_bot: true)]
-        var text = "🌸 @aoi @@sakura です"
+        for token in ["@@sakura", "@@sakura@other"] {
+            #expect(MentionInput.query(in: token, caret: token.index(after: token.startIndex)) == nil)
+        }
+        var text = "🌸 @aoi @@sakuraです"
         let caret = try #require(text.range(of: "@@sak")?.upperBound)
         let query = try #require(MentionInput.query(in: text, caret: caret))
         #expect(query.warm && query.text == "sak")
