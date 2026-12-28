@@ -199,6 +199,14 @@ class AndroidChannelCacheTest {
             assertEquals(target, route)
             assertEquals(id, route.channelLink(screen)?.messageId)
         }
+        val thread = assertNotNull(link("/channels/room?thread=$id").cacheTarget(snapshot, "link", page))
+        assertNull(thread.channelLink(screen))
+        val savedThread = assertIs<AndroidScreen.Thread>(reader.conversation(thread, this))
+        assertEquals("案内", savedThread.root.body)
+        assertTrue(savedThread.replies.isEmpty())
+        assertEquals(id, thread.channelLink(savedThread)?.threadId)
+        assertNull(thread.copy(thread = "other").channelLink(savedThread))
+        assertEquals(position, store.readConversation("room", ConversationSlot.Main)?.viewport)
         val missing = path.replace(id, "33333333-3333-4333-8333-333333333333")
         for (request in listOf(link(missing), LaunchRequest(account, missing, StartupPhase.Waiting))) {
             val route = assertNotNull(request.cacheTarget(snapshot, "link", page))

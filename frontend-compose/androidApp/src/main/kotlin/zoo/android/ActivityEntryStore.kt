@@ -81,8 +81,7 @@ internal fun StartupDestination.channelLink(screen: AndroidScreen?): ChannelLink
     val id = channel ?: return null
     if (focus != null) {
         val found = when (screen) {
-            is AndroidScreen.Conversation -> screen.id == id && screen.focusMessage == focus &&
-                (thread == null || thread == focus)
+            is AndroidScreen.Conversation -> thread == null && screen.id == id && screen.focusMessage == focus
             is AndroidScreen.Thread -> screen.focusMessage == focus && (thread == null || screen.root.id == thread)
             else -> false
         }

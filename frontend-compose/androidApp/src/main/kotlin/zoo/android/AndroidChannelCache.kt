@@ -314,7 +314,7 @@ internal class AndroidChannelCache(private val context: Context, private val acc
             }
         }
         if (focusedMessage != null) {
-            return focusedConversation(channel, focusedMessage, title, users, locale, viewportScope, translate)
+            return focusedConversation(channel, focusedMessage, title, users, locale, viewportScope, threadId, translate)
         }
         return if (threadId != null) thread(channel, threadId, title, users, locale, viewportScope, translate)
         else conversation(channel, title, users, locale, viewportScope, snapshot, translate)
@@ -322,14 +322,24 @@ internal class AndroidChannelCache(private val context: Context, private val acc
 
     suspend fun focusedConversation(
         channel: Row, target: String, title: String, users: Map<String, Row>,
-        locale: String, viewportScope: CoroutineScope, translate: (String) -> String,
+        locale: String, viewportScope: CoroutineScope, threadId: String? = null, translate: (String) -> String,
     ): AndroidScreen? {
         val saved = withContext(Dispatchers.IO) {
             cache.readFocusedConversation(channel.text("id"), ConversationSlot.Focus(target))
         } ?: return null
         val encrypted = withContext(Dispatchers.IO) { isEncrypted(channel) }
         val window = decodeDisplayHistory(saved.raw) ?: return null
-        val focus = target.takeIf { window.rows.any { row -> row.text("id") == target } } ?: return null
+        val focused = window.rows.firstOrNull { it.text("id") == target } ?: return null
+        // 返信が未保存でも、通常の履歴に残る親だけで指定のスレッドを開ける。
+        if (threadId != null) when (val scope = window.scope) {
+            PageScope.Main -> {
+                if (target != threadId) return null
+                val root = conversationEntries(listOf(focused), users, locale, translate, encrypted).single()
+                return AndroidScreen.Thread(title, root, emptyList(), InputState(), focusMessage = target,
+                    historicalWindow = true, lockedTitle = channel.isDmChannel() && encrypted)
+            }
+            is PageScope.Replies -> if (scope.rootId != threadId) return null
+        }
         val rememberViewport = if (saved.slot is ConversationSlot.Replies) {
             saveViewport(saved.viewport, viewportScope) { position ->
                 cache.saveInferredFocusViewport(channel.text("id"), ConversationSlot.Focus(target),
@@ -344,7 +354,7 @@ internal class AndroidChannelCache(private val context: Context, private val acc
                     channel.text("id"), title, channel.text("description"),
                     withConversationDividers(entries, null, java.time.ZoneId.systemDefault(), date, translate("messages.new")),
                     InputState(), lockedTitle = channel.isDmChannel() && encrypted,
-                    historicalWindow = true, focusMessage = focus, onViewport = rememberViewport,
+                    historicalWindow = true, focusMessage = target, onViewport = rememberViewport,
                     channelDetails = cachedChannelHeader(channel, encrypted, translate),
                 )
             }
@@ -353,7 +363,7 @@ internal class AndroidChannelCache(private val context: Context, private val acc
                     conversationEntries(listOf(it), users, locale, translate, encrypted).single()
                 } ?: thread(channel, scope.rootId, title, users, locale, translate = translate)?.root ?: return null
                 AndroidScreen.Thread(title, root, conversationEntries(window.rows, users, locale, translate, encrypted),
-                    InputState(), focusMessage = focus, historicalWindow = true,
+                    InputState(), focusMessage = target, historicalWindow = true,
                     lockedTitle = channel.isDmChannel() && encrypted,
                     initialViewport = saved.viewport,
                     onViewport = rememberViewport)
