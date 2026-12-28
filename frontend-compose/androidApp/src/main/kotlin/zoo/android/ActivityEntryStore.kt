@@ -20,9 +20,9 @@ import zoo.mvi.Store
 import zoo.mvi.Transition
 
 /** Repeated taps on the same link are separate requests. Recomposition is not a new request. */
-internal class LaunchRequest(val intent: Intent, initial: Boolean = false) {
+internal class LaunchRequest(val intent: Intent, phase: StartupPhase) {
     // 起動時に出す枠だけを選ぶ。アカウント・参加・通知の照合が済むまで宛先は開かない。
-    val opening = if (!initial) null else when (intent.action) {
+    val opening = if (phase == StartupPhase.Connected) null else when (intent.action) {
         Intent.ACTION_VIEW -> intent.dataString?.let { parseContentAppLink(it, it)?.opening() }
         AndroidPushRegistration.OPEN_ACTION -> OpeningPage.Conversation.takeIf {
             pushDestination(intent.getStringExtra("path")) != null
@@ -66,7 +66,7 @@ internal data class ActivityEntryState(
 }
 
 internal sealed interface ActivityEntryIntent {
-    class Receive(val request: LaunchRequest) : ActivityEntryIntent
+    class Receive(val request: LaunchRequest, val savedEntryId: String? = null) : ActivityEntryIntent
     class CacheMiss(val request: LaunchRequest) : ActivityEntryIntent
     class ShowingCache(val request: LaunchRequest, navigation: NavigationHistory) : ActivityEntryIntent {
         // 接続時の検索条件の復元では、表示中の履歴項目は同じままパスだけが変わる。
@@ -106,7 +106,7 @@ internal class ActivityEntryStore(owner: CoroutineScope, private val history: Vi
         state: ActivityEntryState, intent: ActivityEntryIntent,
     ): Transition<ActivityEntryState, LaunchRequest> = when (intent) {
         is ActivityEntryIntent.Receive -> Transition(state.copy(
-            request = intent.request, revision = state.revision + 1, cacheMiss = false, fallbackEntryId = null))
+            request = intent.request, revision = state.revision + 1, cacheMiss = false, fallbackEntryId = intent.savedEntryId))
         is ActivityEntryIntent.CacheMiss ->
             Transition(if (state.request === intent.request) state.copy(cacheMiss = true) else state)
         is ActivityEntryIntent.ShowingCache -> when {

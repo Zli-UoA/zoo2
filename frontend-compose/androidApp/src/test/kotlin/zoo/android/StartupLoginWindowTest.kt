@@ -24,10 +24,13 @@ import org.robolectric.annotation.Config
 class StartupLoginWindowTest {
     @get:Rule val ui = createEmptyComposeRule()
 
-    @Test fun pendingLinkAndEditedServerSurviveStoppingAndResumingTheLoginWindow() {
+    @Test fun latestStartupLinkAndEditedServerSurviveStoppingAndResumingTheLoginWindow() {
         val url = "https://chat.example.test/home/posts/42"
         ui.mainClock.autoAdvance = false
-        val controller = Robolectric.buildActivity(MainActivity::class.java, Intent(Intent.ACTION_VIEW, Uri.parse(url))).setup()
+        val controller = Robolectric.buildActivity(MainActivity::class.java, Intent(Intent.ACTION_VIEW,
+            Uri.parse("https://chat.example.test/channels/first"))).create()
+        controller.newIntent(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+        controller.start().resume().visible()
         val activity = controller.get()
         try {
             ui.onNodeWithText(activity.appText("android.post.title")).assertIsDisplayed()

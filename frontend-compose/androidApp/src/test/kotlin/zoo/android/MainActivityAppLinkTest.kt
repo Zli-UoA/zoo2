@@ -137,7 +137,7 @@ class MainActivityAppLinkTest {
     @Test fun reconnectKeepsTheOfflineConversationChosenAfterAnUncachedLink() = runTest {
         val history = ViewIntentHistory()
         val entries = ActivityEntryStore(backgroundScope, history)
-        val request = LaunchRequest(view("$server/home/posts/42"), initial = true)
+        val request = LaunchRequest(view("$server/home/posts/42"), StartupPhase.Restoring)
         val navigation = NavigationHistory("/search")
         val restoring = restoringWithCache()
         entries.dispatch(ActivityEntryIntent.Receive(request))
@@ -162,11 +162,11 @@ class MainActivityAppLinkTest {
     @Test fun aResolvedNotificationIsNotReplayedOnRotationButAnIdenticalNewTapIsAccepted() = runTest {
         val history = ViewIntentHistory()
         val entries = ActivityEntryStore(backgroundScope, history)
-        val first = LaunchRequest(view("$server/channels/general"))
+        val first = LaunchRequest(view("$server/channels/general"), StartupPhase.Restoring)
         entries.dispatch(ActivityEntryIntent.Receive(first))
         val push = Intent(AndroidPushRegistration.OPEN_ACTION).putExtra("path",
             "/channels/11111111-1111-4111-8111-111111111111?message=22222222-2222-4222-8222-222222222222")
-        val latest = LaunchRequest(push, initial = true)
+        val latest = LaunchRequest(push, StartupPhase.Restoring)
         entries.dispatch(ActivityEntryIntent.Receive(latest))
         entries.dispatch(ActivityEntryIntent.Resolve(first))
         assertEquals(latest, entries.state.value.request)

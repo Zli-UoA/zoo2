@@ -19,6 +19,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import io.ktor.http.*
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.StateFlow
 import zoo.*
 import zoo.android.phone.PhonePermissionRequest
 import zoo.android.phone.PhonePictureInPictureActivity
@@ -103,6 +104,7 @@ class MainActivity : ConversationHostActivity() {
         private set
     private val viewIntents = ViewIntentHistory()
     private val entries by lazy { ActivityEntryStore(lifecycleScope, viewIntents) }
+    private var windowSession: StateFlow<WindowSession>? = null
 
     private val notificationPermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) {
@@ -183,7 +185,7 @@ class MainActivity : ConversationHostActivity() {
         lifecycle.addObserver(networkLifecycle)
         enableEdgeToEdge()
         if (intent.action != ReauthCallbackActivity.ACTION_REAUTH_CALLBACK &&
-            viewIntents.receive(intent, savedInstanceState)) receiveLaunchIntent(intent, initial = true)
+            viewIntents.receive(intent, savedInstanceState)) receiveLaunchIntent(intent)
         // 前回のプロセスが PDF の表示中に終わったときの一時ファイル（復号した内容を含みうる）を消す。
         DocumentPreviewFiles.directory(cacheDir)
         videoPreviewFiles.directory(cacheDir)
@@ -227,7 +229,7 @@ class MainActivity : ConversationHostActivity() {
         }
     }
 
-    private fun receiveLaunchIntent(intent: Intent, initial: Boolean = false) {
+    private fun receiveLaunchIntent(intent: Intent) {
         if (intent.action == Intent.ACTION_SEND || intent.action == Intent.ACTION_SEND_MULTIPLE) {
             shared = incomingShare(intent)
             if (shared == null) {
@@ -243,7 +245,12 @@ class MainActivity : ConversationHostActivity() {
                 shared?.cancelDirect()
                 finishShare()
             }
-            entries.dispatch(ActivityEntryIntent.Receive(LaunchRequest(intent, initial)))
+            // singleTop で要求を受け直しても、このウィンドウが復元中なら起動時と同じ扱いにする。
+            val session = windowSession?.value
+            val request = LaunchRequest(intent, session?.phase ?: StartupPhase.Restoring)
+            val saved = if (request.opening != null && session?.phase == StartupPhase.Waiting &&
+                session.cache != null && entries.state.value.opening(session) == null) screen.navigation.current.id else null
+            entries.dispatch(ActivityEntryIntent.Receive(request, saved))
         }
     }
 
@@ -331,7 +338,13 @@ class MainActivity : ConversationHostActivity() {
             }
             StartupSessionStore(scope, source)
         }
-        DisposableEffect(sessionStore) { onDispose { sessionStore.close() } }
+        DisposableEffect(sessionStore) {
+            windowSession = sessionStore.state
+            onDispose {
+                windowSession = null
+                sessionStore.close()
+            }
+        }
         val sessionState by sessionStore.state.collectAsState()
         val current = sessionState.running
         val restoring = sessionState.phase == StartupPhase.Restoring
