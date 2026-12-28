@@ -294,7 +294,7 @@ fun ConversationSelection.bindConversationRoute(
     // A search/link and the unread button both select the same kind of paged history.
     val verifiedFocus = liveHistory?.takeIf { !it.isUnread && it.targetId == focusMessage }
     val focusWindow = verifiedFocus ?: savedFocus.takeUnless { verifiedLiveFocus || focusFailed }
-    LaunchedEffect(focusWindow?.scope) {
+    LaunchedEffect(navigation.visitId, focusWindow?.scope) {
         (focusWindow?.scope as? PageScope.Replies)?.rootId?.let { navigation.thread = it }
     }
     val focusIsInMain = focusWindow?.scope == PageScope.Main || (focusMessage != null && rows.any {
@@ -493,7 +493,7 @@ fun ConversationSelection.bindConversationRoute(
     val focusParent = focusRow?.text("parent_id")
     // Keep a deleted parent's thread readable and prevent replies to it.
     val deletedRoot = body?.deletedRoot == true
-    LaunchedEffect(focusMessage, focusParent) {
+    LaunchedEffect(navigation.visitId, focusMessage, focusParent) {
         if (!focusParent.isNullOrBlank()) navigation.thread = focusParent
     }
     LaunchedEffect(messageTable, focusSlot, mainPageReady, generation) {

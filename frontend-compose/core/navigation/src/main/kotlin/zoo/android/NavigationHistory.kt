@@ -122,7 +122,9 @@ class NavigationHistory(initialPath: String = "/home", val conversation: String?
         private set
 
     fun openNotification(path: String, origin: Origin? = null) {
-        navigate(path, origin = origin)
+        val selected = navigate(path, origin = origin)
+        // 同じチャンネルでも通知が指定したメッセージを優先する。返信の親は照合後に開く。
+        if (selected.path == path && focusMessageId(path) != null) thread = linkedThread(path)
         notificationNavigation++
     }
 
