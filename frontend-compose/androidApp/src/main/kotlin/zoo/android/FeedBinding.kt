@@ -196,8 +196,10 @@ internal fun rememberFeedBinding(
     val home = if (showHome) {
         // スクロール位置の復元に使う新着数と本文は、同じ範囲のものを一度に反映する。
         val count = homeRows?.newNoteCount ?: if (state.home.posts.isEmpty()) state.home.pendingPosts.size else 0
+        // 同じ投稿を返す初回応答でも posts の参照は替わる。通常の行と同じく、
+        // タイムラインや閲覧世代が替わったときと、空が確定したときに以前の表示を外す。
         val saved = savedHomeDisplay?.takeIf {
-            state.home.accessRevision == 0 && it.timeline == state.home.timeline && it.home?.posts === state.home.posts
+            state.home.accessRevision == 0 && it.timeline == state.home.timeline && state.home.posts.isNotEmpty()
         }
         val entries = homeRows?.entries ?: saved?.displayed.orEmpty()
         if (savedHomeDisplay?.displayed != null && (homeRows != null || saved == null)) {
