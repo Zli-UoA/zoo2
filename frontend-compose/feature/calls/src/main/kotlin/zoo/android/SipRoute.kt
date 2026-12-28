@@ -40,7 +40,7 @@ private class PhoneDraft(val line: SipLine) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun SipRoute(app: Session, controller: PhoneController, users: List<Row>, back: () -> Unit,
+fun SipRoute(app: Session, controller: PhoneController, users: DisplaySources<List<Row>>?, back: () -> Unit,
     sharedManagement: Boolean = false, navigate: (TopPage) -> Unit) {
     if (sharedManagement && !app.canAdminister) return
     val binding = rememberSipBinding(app, controller, users, sharedManagement, back, navigate)
@@ -58,7 +58,7 @@ fun SipRoute(app: Session, controller: PhoneController, users: List<Row>, back: 
         SettingsFrame(app.t(if (sharedManagement) "settings.sharedSip" else "sip.title"), colors, onBack = { send(SipIntent.Navigate(null)) }, actions = {
             UiIconButton(UiIcon.Refresh, app.t("sip.refresh"), colors.foreground,
                 { send(SipIntent.Refresh) }, enabled = frame.online && !frame.loading)
-            if (frame.enabled) UiIconButton(UiIcon.Add, app.t("sip.addLine"), colors.foreground,
+            if (state.directory.enabled == true) UiIconButton(UiIcon.Add, app.t("sip.addLine"), colors.foreground,
                 { send(SipIntent.Edit(null)) }, enabled = canManageLines)
         }) {
             Column(
@@ -69,8 +69,9 @@ fun SipRoute(app: Session, controller: PhoneController, users: List<Row>, back: 
                 when {
                     frame.loading -> Text(app.t("sip.loading"), color = colors.secondary)
                     frame.error -> SipError(app.t("sip.loadError"))
-                    !frame.enabled -> Text(app.t("sip.disabled"), color = colors.secondary)
-                    lines.isEmpty() -> Text(app.t("sip.empty"), color = colors.secondary)
+                    state.directory.enabled == null && frame.online -> Text(app.t("sip.loading"), color = colors.secondary)
+                    state.directory.enabled == false -> Text(app.t("sip.disabled"), color = colors.secondary)
+                    state.directory.enabled == true && lines.isEmpty() -> Text(app.t("sip.empty"), color = colors.secondary)
                 }
                 if (!sharedManagement && frame.registration.lineId != null) {
                     val status = if (frame.registration.status == "ready") "ready" else "connecting"
@@ -90,7 +91,7 @@ fun SipRoute(app: Session, controller: PhoneController, users: List<Row>, back: 
                         .filter { it.isNotBlank() }.joinToString(" · "), color = colors.secondary, fontSize = 13.sp)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (!sharedManagement && line.connect) TextAction(app.t("sip.connect"), colors,
-                            frame.registration.status == "offline" && !frame.busy, icon = UiIcon.Phone) {
+                            state.canConnect, icon = UiIcon.Phone) {
                             send(SipIntent.Connect(id))
                         }
                         if (state.manages(line)) {

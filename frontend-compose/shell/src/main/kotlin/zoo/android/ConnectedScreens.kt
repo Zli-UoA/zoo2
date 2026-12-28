@@ -498,7 +498,8 @@ fun ConnectedScreens(
                 }
             } else if (!showFullCall && (sharedManagement || state.overlay == "sip" || (state.overlay == null && sipRoute))) {
                 pageState.SaveableStateProvider(if (sharedManagement) "admin-shared-sip" else "sip") {
-                    SessionTranslation(session) { SipRoute(session, phone, users, ::back, sharedManagement, state::navigateTab) }
+                    val members = if (sharedManagement) session.repo.users.displaySources.collectChannelState().value else null
+                    SessionTranslation(session) { SipRoute(session, phone, members, ::back, sharedManagement, state::navigateTab) }
                 }
             } else {
                 CompositionLocalProvider(

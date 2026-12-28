@@ -41,7 +41,7 @@ class DisplayFrame<T : Any>(val value: T, val origin: DisplayOrigin)
  * 先に更新が終わった読み取りでも、同じ画面のほかの必須項目が揃うまで前回値を渡せるようにする。
  * 一つ前の接続の確定値を次の接続では控えとして扱う。削除は両方に反映する。
  */
-internal class DisplayHistory<T : Any>(initial: T?) {
+class DisplayHistory<T : Any>(initial: T?) {
     private var state by mutableStateOf(DisplaySources(initial))
     private var confirmedAt by mutableStateOf<Int?>(null)
     val value get() = state.current ?: state.saved

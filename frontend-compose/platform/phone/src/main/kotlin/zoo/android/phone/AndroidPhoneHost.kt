@@ -106,7 +106,11 @@ class AndroidPhoneHost(
 
     val controller: PhoneController = PhoneController(
         app.scope,
-        request = { path, method, body -> app.api.request(path, method, body) },
+        request = { path, method, body ->
+            if (method == "GET") app.readDisplay(path) else app.api.request(path, method, body)
+        },
+        connection = { app.networkRevision },
+        dataDispatcher = phoneDisplayDispatcher,
         stream = { channel, session, event -> app.api.streamCall(channel, session, event, video = videoSupported) },
         phoneStream = app.api::streamPhone,
         media = { kind, events ->

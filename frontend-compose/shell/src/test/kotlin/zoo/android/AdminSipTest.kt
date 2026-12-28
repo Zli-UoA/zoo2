@@ -68,7 +68,8 @@ class AdminSipTest {
             activity.setContent {
                 key(shared) {
                     SessionTranslation(app) {
-                        SipRoute(app, phone.controller, users, {}, shared) {}
+                        val members = remember(users) { zoo.DisplaySources(current = users) }
+                        SipRoute(app, phone.controller, members, {}, shared) {}
                     }
                 }
             }
