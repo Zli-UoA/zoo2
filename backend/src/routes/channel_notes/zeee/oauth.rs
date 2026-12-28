@@ -251,7 +251,7 @@ pub async fn disconnect(
             None => false,
         };
         Ok(Json(
-            json!({"connected":false,"revocation_confirmed":confirmed}),
+            json!({"connected":false,"revocation_confirmed":confirmed,"already_disconnected":old.is_none()}),
         ))
     })
     .await

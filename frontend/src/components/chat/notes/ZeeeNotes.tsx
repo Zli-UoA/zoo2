@@ -206,7 +206,7 @@ function Picker({
       } else {
         const result = await api.disconnectZeee();
         request.current?.abort();
-        setRevocationUnknown(!result.revocation_confirmed);
+        setRevocationUnknown(!result.already_disconnected && !result.revocation_confirmed);
         select("");
         setResult(null);
         setAccount("connect");

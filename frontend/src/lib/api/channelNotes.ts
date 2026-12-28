@@ -77,9 +77,14 @@ export interface ZeeeCatalogue {
   cursor: string | null;
 }
 
+interface ZeeeDisconnectResult {
+  revocation_confirmed: boolean;
+  already_disconnected?: boolean;
+}
+
 export interface ChannelNotesApi {
   startZeeeOAuth(channelId: string, signal: AbortSignal): Promise<{ authorize_url: string }>;
-  disconnectZeee(): Promise<{ revocation_confirmed: boolean }>;
+  disconnectZeee(): Promise<ZeeeDisconnectResult>;
   listZeee(
     channelId: string,
     query: string,
@@ -200,7 +205,7 @@ function expectObject<T>(value: unknown): T {
 
 export function createChannelNotesApi(
   client: ApiClient,
-  onZeeeDisconnected?: (confirmed: boolean) => void,
+  onZeeeDisconnected?: (confirmed: boolean | undefined) => void,
 ): ChannelNotesApi {
   return {
     startZeeeOAuth: (channelId, signal) =>
@@ -210,11 +215,13 @@ export function createChannelNotesApi(
       }),
     disconnectZeee: async () => {
       const generation = getAuthSessionGeneration();
-      const result = await client.request<{ revocation_confirmed: boolean }>("/api/zeee/oauth", {
+      const result = await client.request<ZeeeDisconnectResult>("/api/zeee/oauth", {
         method: "DELETE",
       });
       if (generation === getAuthSessionGeneration())
-        onZeeeDisconnected?.(result.revocation_confirmed === true);
+        onZeeeDisconnected?.(
+          result.already_disconnected ? undefined : result.revocation_confirmed === true,
+        );
       return result;
     },
     listZeee: async (channelId, query, cursor, signal) => {

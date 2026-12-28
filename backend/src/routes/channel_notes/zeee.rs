@@ -446,9 +446,10 @@ const CLAIM: &str = "
         FROM locked WHERE l.note_id=locked.note_id
         RETURNING l.note_id, l.channel_id, l.page_id, l.identity_id, l.synced_version, l.attempt
     )
-    SELECT (to_jsonb(c) || jsonb_build_object('created_user_id', n.created_user_id))::text
-    FROM claimed c JOIN channel_notes n ON n.id=c.note_id AND n.channel_id=c.channel_id
-    WHERE c.attempt IS NOT NULL AND n.deleted_at IS NULL";
+    SELECT CASE WHEN n.id IS NULL THEN 'null'
+        ELSE (to_jsonb(c) || jsonb_build_object('created_user_id', n.created_user_id))::text END
+    FROM claimed c LEFT JOIN channel_notes n ON n.id=c.note_id AND n.channel_id=c.channel_id
+        AND c.attempt IS NOT NULL AND n.deleted_at IS NULL";
 
 impl Client {
     pub async fn run(self, db: toasty::Db) {
@@ -466,7 +467,9 @@ impl Client {
         let mut db = db.clone();
         let attempt = Uuid::new_v4().to_string();
         let mut tx = db.transaction().await?;
-        let jobs: Vec<Job> = query(&mut tx, CLAIM, &[&attempt])
+        // A skipped row still consumed a slot. Count it so a full batch
+        // immediately drains the next due links, without fetching its page.
+        let jobs: Vec<Option<Job>> = query(&mut tx, CLAIM, &[&attempt])
             .await?
             .into_iter()
             .map(serde_json::from_value)
@@ -475,7 +478,7 @@ impl Client {
         tx.commit().await?;
         let count = jobs.len();
         let attempt = attempt.as_str();
-        stream::iter(jobs)
+        stream::iter(jobs.into_iter().flatten())
             .for_each_concurrent(4, |job| {
                 let mut db = db.clone();
                 async move {

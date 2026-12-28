@@ -451,16 +451,29 @@ function ZeeeAccountSettings({
   const { config } = useCollections();
   const [open, setOpen] = useState(false);
   const [pending, setPending] = useState(false);
-  const [result, setResult] = useState<"done" | "unknown" | "error" | null>(null);
-  if (!connected && !revocationUnknown && result !== "done" && result !== "unknown") return null;
+  const [result, setResult] = useState<"done" | "error" | null>(null);
+  if (!connected && !revocationUnknown && result !== "done") return null;
   const label = t("notes.zeeeDisconnect");
   const help = t("notes.zeeeDisconnectHelp");
   return (
     <SettingsSection title="Zeee" description={help}>
       {!connected ? (
-        <p role="status">
-          {result === "done" ? t("notes.zeeeDisconnected") : t("notes.zeeeRevocationUnknown")}
-        </p>
+        <div className="flex items-center gap-2">
+          <p role="status">
+            {revocationUnknown ? t("notes.zeeeRevocationUnknown") : t("notes.zeeeDisconnected")}
+          </p>
+          {revocationUnknown ? (
+            <Button
+              variant="outline"
+              onClick={() => {
+                setResult(null);
+                getCurrentUserStore(config).dismissZeeeWarning();
+              }}
+            >
+              {t("common.close")}
+            </Button>
+          ) : null}
+        </div>
       ) : (
         <>
           {result === "error" ? <p role="alert">{t("notes.zeeeUnavailable")}</p> : null}
@@ -481,8 +494,8 @@ function ZeeeAccountSettings({
                   createConfiguredApiClient(config),
                   getCurrentUserStore(config).markZeeeDisconnected,
                 );
-                const response = await api.disconnectZeee();
-                setResult(response.revocation_confirmed ? "done" : "unknown");
+                await api.disconnectZeee();
+                setResult("done");
               } catch {
                 setResult("error");
               } finally {

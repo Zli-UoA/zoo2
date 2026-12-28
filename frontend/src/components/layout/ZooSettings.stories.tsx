@@ -217,7 +217,13 @@ function disconnectZeeeStory(confirmed: boolean): Story {
       await userEvent.click(screen.getByRole("tab", { name: "アカウントとプロフィール" }));
       await screen.findByRole("button", { name: "ログアウト" });
       await expect(screen.queryByRole("button", { name })).not.toBeInTheDocument();
-      if (!confirmed) await expect(await screen.findByText(notice)).toBeVisible();
+      if (!confirmed) {
+        const warning = await screen.findByText(notice);
+        await userEvent.click(
+          within(warning.parentElement!).getByRole("button", { name: "閉じる" }),
+        );
+        await expect(screen.queryByText(notice)).not.toBeInTheDocument();
+      }
     }),
   };
 }

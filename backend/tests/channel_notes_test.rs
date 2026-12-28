@@ -334,7 +334,7 @@ async fn zeee_sync_uses_the_linked_identity_and_never_overwrites_a_detached_note
         .exec(&mut db.clone())
         .await?;
     due().await;
-    client.sync_due(&db).await?;
+    assert_eq!(client.sync_due(&db).await?, 1);
     let stopped = toasty::sql::query(
         "SELECT note_id FROM channel_note_zeee_links WHERE note_id=$1 AND next_sync_at='infinity' AND attempt IS NULL",
     ).bind(id).exec(&mut db.clone()).await?;
@@ -365,7 +365,7 @@ async fn zeee_sync_uses_the_linked_identity_and_never_overwrites_a_detached_note
     assert_eq!(read().await["content"], "# Original");
     assert_eq!(read().await["zeee"]["failed"], true);
     due().await;
-    client.sync_due(&db).await?;
+    assert_eq!(client.sync_due(&db).await?, 1);
     let delayed = toasty::sql::query(
         "SELECT note_id FROM channel_note_zeee_links WHERE note_id=$1 AND attempt IS NULL AND next_sync_at > now()+interval '14 minutes' AND isfinite(next_sync_at)",
     ).bind(id).exec(&mut db.clone()).await?;
@@ -744,6 +744,12 @@ async fn zeee_sync_uses_the_linked_identity_and_never_overwrites_a_detached_note
                     request(&app, "DELETE", "/api/zeee/oauth", &owner, Value::Null).await;
                 assert_eq!(status, StatusCode::OK);
                 assert_eq!(result["revocation_confirmed"], code == 200);
+                assert_eq!(result["already_disconnected"], false);
+                let (status, repeated) =
+                    request(&app, "DELETE", "/api/zeee/oauth", &owner, Value::Null).await;
+                assert_eq!(status, StatusCode::OK);
+                assert_eq!(repeated["already_disconnected"], true);
+                assert_eq!(repeated["revocation_confirmed"], false);
             }
             assert_eq!(
                 request(&app, "GET", &import, &owner, Value::Null).await.0,
