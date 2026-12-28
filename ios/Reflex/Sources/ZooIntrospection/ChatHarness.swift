@@ -17,6 +17,7 @@ private struct PreviewPost: ChatRow {
     var updatedDate: Date? { date }
     var deleted_at: String? { nil }
     var files = [PreviewFile]()
+    var encrypted = false
     func retainingDisplay(from remote: Self?) -> Self { self }
 }
 
@@ -148,12 +149,12 @@ private final class PreviewConversation {
         return PreviewFile(id: id, name: name)
     }
 
-    func post(parentID: String?, canPost: Bool) async {
+    func post(parentID: String?, canPost: Bool, encrypted: Bool) async {
         _ = await composer.submit(parentID: parentID, canPost: canPost, expired: {}) { post in
             self.composer.attempted(post)
             let date = (self.timeline.messages.last?.date ?? Date(timeIntervalSince1970: 0)).addingTimeInterval(1)
             self.timeline.send(action: .posted(PreviewPost(id: post.id, channel_id: self.id, user_id: "me",
-                content: post.content, date: date, parent_id: parentID, files: post.files)))
+                content: post.content, date: date, parent_id: parentID, files: post.files, encrypted: encrypted)))
             return post.id
         }
     }
@@ -173,25 +174,28 @@ final class ChatHarness {
     private struct Save: Decodable { let fileID: UUID; let destination: ChatAttachmentExport<PreviewFile>.Destination }
 
     private struct Post: Encodable {
-        let text: String
+        let text: String?
         let mine: Bool
         let files: [PreviewFile]
         let reactions: [ReactionGroup]
         let replyCount: Int
     }
 
-    private struct State: Encodable {
+    private struct HistoryState: Encodable {
         let messages: [String: Post]
         let order: [String]
+        let readThrough: String?
+        let viewingHistory: Bool
+        let hasOlder: Bool
+        let hasNewer: Bool
+    }
+
+    private struct State: Encodable {
         let draft: String
         let canSend: Bool
         let files: [PreviewFile]
         let sendError: String?
-        let readThrough: String?
         let typing: String?
-        let viewingHistory: Bool
-        let hasOlder: Bool
-        let hasNewer: Bool
         let revealedFileIDs: [String]
         let exportedFile: String?
         let saveNotice: String?
@@ -238,12 +242,14 @@ final class ChatHarness {
         }
     }
 
-    func parentIDs(channelID: String) -> [String] {
-        conversation(channelID).timeline.roots.map(\.id)
+    func parentIDs(channelID: String, canPost: Bool) -> [String] {
+        let timeline = conversation(channelID).timeline
+        return timeline.roots.filter { canPost || timeline.replies[$0.id]?.isEmpty == false }.map(\.id)
     }
 
-    func node(_ base: Node, channelID: String, parentID: String?, canPost: Bool, forwardTargets: [String],
-              onParentDeleted: @escaping () -> Void) -> Node {
+    func node(_ base: Node, channel: Channel, parentID: String?, locked: Bool, canPost: Bool,
+              forwardTargets: [String], onParentDeleted: @escaping () -> Void) -> Node {
+        let channelID = channel.id
         let chat = conversation(channelID)
         let timeline = chat.timeline
         let composer = chat.composer
@@ -252,21 +258,45 @@ final class ChatHarness {
         let visible = parentID.map { id in
             [timeline.byID[id]].compactMap { $0 } + (timeline.replies[id] ?? [])
         } ?? timeline.roots
-        let posts = visible.map { row in
-            (row.id, Post(text: row.content, mine: row.user_id == "me", files: row.files,
+        let posts = Dictionary(uniqueKeysWithValues: visible.map { row in
+            let hidden = locked && row.encrypted
+            return (row.id, Post(text: hidden ? nil : row.content, mine: row.user_id == "me", files: hidden ? [] : row.files,
                 reactions: chat.reactions.reactions(for: row.id), replyCount: timeline.replies[row.id]?.count ?? 0))
-        }
+        })
         let order = visible.map(\.id)
-        let postedFiles = visible.flatMap(\.files)
         let history = chat.history
-        let state = State(messages: Dictionary(uniqueKeysWithValues: posts), order: order,
-            draft: composer.drafts[key] ?? "", canSend: composer.canSend(parentID: parentID, canPost: canPost),
-            files: files, sendError: composer.errors[key], readThrough: timeline.lastReadID, typing: chat.typing[key],
-            viewingHistory: history.viewingHistory, hasOlder: history.hasOlder(parentID: parentID),
-            hasNewer: history.historyHasNewer, revealedFileIDs: postedFiles.filter { chat.display($0.id).revealed }.map { $0.id.uuidString },
-            exportedFile: chat.export.exportedFile?.name, saveNotice: chat.export.notice?.message, recentEmoji: recent.values)
-        let own = ["messageID": visible.filter { $0.user_id == "me" }.map(\.id)]
         let selection = ["messageID": order]
+        let reading: [Operation] = directory.isJoined(channelID) ? [
+            Operation("markRead", ["messageID": "string"], choices: selection) { (input: Target) in
+                await self.directory.markRead(in: channelID, through: input.messageID,
+                    history: history.viewingHistory || history.openingHistory, timeline: timeline)
+            }
+        ] : []
+        let historyState = HistoryState(messages: posts, order: order, readThrough: timeline.lastReadID,
+            viewingHistory: history.viewingHistory, hasOlder: history.hasOlder(parentID: parentID), hasNewer: history.historyHasNewer)
+        let list = base.adding(state: historyState, actions: reading + [
+            Operation("openHistory", ["messageID": "string"], choices: selection) { (input: Target) in
+                guard let date = timeline.byID[input.messageID]?.date else { return }
+                history.openHistory(around: input.messageID, createdAt: date.ISO8601Format(), allowed: parentID == nil)
+                chat.receiveHistory()
+            },
+            Operation("closeHistory") { history.closeHistory(); chat.receiveHistory() },
+            Operation("loadOlder") {
+                history.selectFeed(parentID: parentID, focusedMessageID: nil)
+                chat.loadOlder(parentID: parentID)
+            },
+            Operation("loadNewer") { history.loadNewer(allowed: parentID == nil); chat.receiveHistory() }
+        ])
+        if locked {
+            return list.adding(state: ["encryptionLocked": true, "canSend": false])
+        }
+        let postedFiles = visible.flatMap(\.files)
+        let state = State(draft: composer.drafts[key] ?? "", canSend: composer.canSend(parentID: parentID, canPost: canPost),
+            files: files, sendError: composer.errors[key], typing: chat.typing[key],
+            revealedFileIDs: postedFiles.filter { chat.display($0.id).revealed }.map { $0.id.uuidString },
+            exportedFile: chat.export.exportedFile?.name, saveNotice: chat.export.notice?.message, recentEmoji: recent.values)
+        let own = visible.filter { $0.user_id == "me" }
+        let editable = own.filter { channel.encrypted != true || $0.encrypted }
         let attachments = ["fileID": files.map { $0.id.uuidString }]
         let forwardable = order.filter(MessageLink.validID)
         let writing: [Operation] = canPost ? [
@@ -282,15 +312,17 @@ final class ChatHarness {
             Operation("setSensitive", ["fileID": "string", "sensitive": "boolean"], choices: attachments) { (input: Sensitivity) in
                 composer.send(action: .sensitive(input.fileID, input.sensitive, parentID: parentID))
             },
-            Operation("sendMessage") { await chat.post(parentID: parentID, canPost: canPost) },
-            Operation("editMessage", ["messageID": "string", "text": "string"], choices: own) { (input: Edit) in
+            Operation("sendMessage") {
+                await chat.post(parentID: parentID, canPost: canPost, encrypted: channel.encrypted == true)
+            },
+            Operation("editMessage", ["messageID": "string", "text": "string"], choices: ["messageID": editable.map(\.id)]) { (input: Edit) in
                 guard var row = timeline.byID[input.messageID] else { return }
                 _ = await timeline.mutate(.edit(row, input.text), canPost: canPost, expired: {}) {
                     row.content = input.text
                     return row
                 }
             },
-            Operation("deleteMessage", ["messageID": "string"], choices: own) { (input: Target) in
+            Operation("deleteMessage", ["messageID": "string"], choices: ["messageID": own.map(\.id)]) { (input: Target) in
                 guard let row = timeline.byID[input.messageID] else { return }
                 let deleted = await timeline.mutate(.delete(row), canPost: canPost, expired: {}) { nil }
                 guard deleted else { return }
@@ -304,7 +336,7 @@ final class ChatHarness {
                     remove: { _ in }, expired: {}, added: { self.recent.record($0) })
             }
         ] : []
-        let result = base.adding(state: state, actions: writing + [
+        let result = list.adding(state: state, actions: writing + [
             Operation("forwardMessage", ["messageID": "string", "channelID": "string", "comment": "string"],
                       choices: ["messageID": forwardable, "channelID": forwardTargets]) { (input: Forward) in
                 guard let row = timeline.byID[input.messageID],
@@ -314,31 +346,12 @@ final class ChatHarness {
                 guard ChatTimeline<PreviewPost>.validContent(text) else { throw InvalidInput(message: "転送する本文が長すぎます。") }
                 try await self.shortcut(channelID: input.channelID, content: text, draft: false)
             },
-            Operation("openHistory", ["messageID": "string"], choices: selection) { (input: Target) in
-                guard let date = timeline.byID[input.messageID]?.date else { return }
-                history.openHistory(around: input.messageID, createdAt: date.ISO8601Format(), allowed: parentID == nil)
-                chat.receiveHistory()
-            },
-            Operation("closeHistory") { history.closeHistory(); chat.receiveHistory() },
-            Operation("loadOlder") {
-                history.selectFeed(parentID: parentID, focusedMessageID: nil)
-                chat.loadOlder(parentID: parentID)
-            },
-            Operation("loadNewer") { history.loadNewer(allowed: parentID == nil); chat.receiveHistory() },
             Operation("receiveTyping", ["name": "string"]) { (input: FileInput) in
                 let users = input.name.isEmpty ? [] : [PreviewTyper(id: "sakura", display_name: input.name)]
                 chat.typing[key] = ChatTyping<PreviewTyper>.summary(users)
             }
         ])
-        var withFiles = attachmentNode(result, chat: chat, files: postedFiles)
-        if directory.isJoined(channelID) {
-            withFiles = withFiles.adding(actions: [
-                Operation("markRead", ["messageID": "string"], choices: selection) { (input: Target) in
-                    await self.directory.markRead(in: channelID, through: input.messageID,
-                        history: history.viewingHistory || history.openingHistory, timeline: timeline)
-                }
-            ])
-        }
+        let withFiles = attachmentNode(result, chat: chat, files: postedFiles)
         guard order.contains(chat.form.target.messageID ?? ""), canPost else { return withFiles }
         return formNode(withFiles, chat: chat)
     }

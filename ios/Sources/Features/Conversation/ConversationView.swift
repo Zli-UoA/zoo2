@@ -53,10 +53,10 @@ struct ConversationView: View {
             if store.channel.encrypted == true && !store.supportsEncryption {
                 ContentUnavailableView("暗号化された会話", systemImage: "lock.shield",
                                        description: Text("この iOS 版では暗号化された会話をまだ開けません。対応済みの Zoo クライアントをご利用ください。"))
-            } else if let e2ee = workspace.e2ee, store.channel.requiresUnlock(encryptionReady: e2ee.isReady) {
-                EncryptionUnlockBanner(e2ee: e2ee) { workspace.presentedSheet = .encryption }
-                Spacer()
             } else {
+                if let e2ee = workspace.e2ee, store.channel.requiresUnlock(encryptionReady: e2ee.isReady) {
+                    EncryptionUnlockBanner(e2ee: e2ee) { workspace.presentedSheet = .encryption }
+                }
                 if let summary = store.recipientSummary {
                     VStack(alignment: .leading, spacing: 6) {
                         if !summary.added.isEmpty {

@@ -365,8 +365,8 @@ GitHub Actionsの[iOSビルド環境の検証](../.github/workflows/ci-ios.yaml)
 PR、マージキュー、main への push では `.github/scripts/ios-test-selection.mjs` が検証を選びます。
 
 - `check` は暗号コアと FFI、固定 Rust 版、Cargo と Nix の設定、RPC、配布準備やプライバシー申告の変更を検証します。
-- `unit` は `ZooTests` を実行します。テストファイル、`Sources`・`Shared`・`WatchShared`・`CallActivityShared`、プロジェクト設定、共通 RPC、暗号コアや FFI が対象です。撮影も選ばれた場合は同じランナーを使います。ワークフロー自体を変えた場合は、単独の `unit` ジョブで実行します。
-- `capture` はアプリの画面・リソース・権限、RPC や FFI の境界、撮影用の UI テスト・設定、Nix 設定の変更で実行します。単体テスト、暗号コア、固定 Rust 版だけの変更では撮影を省きます。
+- `unit` は macOS で `swift test --package-path ios/Reflex` を実行し、続いてシミュレーターで `ZooTests` を実行します。テストファイル、`Reflex`・`Sources`・`Shared`・`WatchShared`・`CallActivityShared`、プロジェクト設定、共通 RPC、暗号コアや FFI が対象です。撮影も選ばれた場合は同じランナーを使います。ワークフロー自体を変えた場合は、単独の `unit` ジョブで実行します。
+- `capture` はアプリの画面・リソース・権限、RPC や FFI の境界、撮影用の UI テスト・設定、Nix 設定の変更で実行します。単体テスト、CLI 専用のコード、操作シナリオ、暗号コア、固定 Rust 版だけの変更では撮影を省きます。
 
 README、`ios/artifacts/`、`ios/app-store/` などアプリに含まれない説明や画像は対象外です。Swift の先頭にある行コメントだけを同じ行で書き換えたと確認できた場合も、その差分を省きます。差分の取得や判定ができないときは検証を残します。
 撮影は `ios/UITests/ScreenCaptureUITests.swift` が、UIテストと同じテスト用の固定データ（`--uitesting-workspace`）で

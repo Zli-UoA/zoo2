@@ -70,7 +70,7 @@ WebView、WebPage、JavaScript ブリッジ、Web 側からの準備完了通知
 
 ログアウト時はアカウントに属する各 Store の処理を止めます。権限が変わったときは、古い会話の応答を適用しません。検索結果を開く途中で別のタブへ移った場合は、元のタブに戻った後も古い操作で画面を切り替えません。
 
-複数の機能をまたぐ操作も一連のシナリオとして確認できます。[チャンネルの参加と退出](../Reflex/Tests/ZooCoreTests/Journeys/membership.json)では、会話を既読にした後の一覧、退出後の下書きと添付の破棄、一覧を絞り込んだときの転送先を確認します。[暗号化した会話](../Reflex/Tests/ZooCoreTests/Journeys/encrypted-chat.json)では、解錠後に投稿し、再ロック後に本文・添付・リンクのプレビューと送信操作が隠れることを確認します。
+複数の機能をまたぐ操作も一連のシナリオとして確認できます。[チャンネルの参加と退出](../Reflex/Tests/ZooCoreTests/Journeys/membership.json)では、会話を既読にした後の一覧、退出後の下書きと添付の破棄、一覧を絞り込んだときの転送先を確認します。[暗号化した会話](../Reflex/Tests/ZooCoreTests/Journeys/encrypted-chat.json)では、解錠後に投稿し、再ロック後に CLI が暗号化された投稿の本文や添付、リンクのプレビューと送信操作を隠すことを確認します。iOS は未解錠でも案内の下に投稿一覧を表示し、暗号化前の投稿を読んで既読にできます。[DM の操作例](../Reflex/Tests/ZooCoreTests/Journeys/directory-dm.json)でも、暗号化前の投稿を未解錠で既読にできることを確認します。
 
 ### 操作テストを追加する
 

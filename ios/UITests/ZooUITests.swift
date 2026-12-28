@@ -1071,6 +1071,23 @@ final class ZooUITests: XCTestCase {
     }
 
     @MainActor
+    func testLockedConversationShowsHistoryBelowUnlockBanner() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--uitesting-workspace", "--uitesting-e2ee", "--uitesting-e2ee-locked"]
+        app.launch()
+        let channel = app.buttons["channel-77777777-7777-4777-8777-777777777777"]
+        XCTAssertTrue(channel.waitForExistence(timeout: 10))
+        channel.tap()
+        let banner = app.descendants(matching: .any)["encryption-unlock-banner"].firstMatch
+        XCTAssertTrue(banner.waitForExistence(timeout: 5))
+        let previous = app.staticTexts["message-content-77777777-7777-4777-8777-777777777700"]
+        XCTAssertTrue(previous.waitForExistence(timeout: 5))
+        XCTAssertEqual(previous.label, "これは暗号化に切り替える前の平文です")
+        XCTAssertGreaterThanOrEqual(previous.frame.minY, banner.frame.maxY)
+    }
+
+    @MainActor
     func testEncryptedConversationCannotSendPlaintext() {
         let app = launchWorkspace()
         app.buttons["channel-77777777-7777-4777-8777-777777777777"].tap()

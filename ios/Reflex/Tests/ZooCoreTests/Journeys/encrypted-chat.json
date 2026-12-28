@@ -11,5 +11,5 @@
   {"command":"do","action":"sendMessage","expect":{"state":{"messages":{"post-1":{"text":"確認"}}},"choices":{"forwardMessage":{"channelID":[]}}}},
   {"command":"do","action":"selectTab","input":{"tab":"profile"},"expect":{"name":"settings"}},
   {"command":"do","action":"encryptionRelocked","expect":{"state":{"encryption":{"status":"locked"}}}},
-  {"command":"do","action":"selectTab","input":{"tab":"channels"},"expect":{"name":"conversation","state":{"encryptionLocked":true,"messages":null,"parentIDs":[],"files":null,"linkPreview":null},"actions":{"sendMessage":null,"previewLink":null,"saveAttachment":null}}}
+  {"command":"do","action":"selectTab","input":{"tab":"channels"},"expect":{"name":"conversation","state":{"encryptionLocked":true,"messages":{"post-1":{"text":null,"files":[]}},"parentIDs":[],"files":null,"linkPreview":null},"actions":{"sendMessage":null,"previewLink":null,"saveAttachment":null}}}
 ]

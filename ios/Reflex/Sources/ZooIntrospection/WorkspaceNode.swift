@@ -99,6 +99,7 @@ final class WorkspaceHarness {
         let route = state.path.last
         let channel = route.flatMap { directory.channel(id: $0.channelID) }
         let locked = channel?.requiresUnlock(encryptionReady: encryption.isReady) == true
+        let canPost = channel.map { directory.isJoined($0.id) && $0.allowsPosting(encryptionReady: encryption.isReady) } ?? false
         switch tab {
         case .home:
             screen = home.node()
@@ -113,13 +114,13 @@ final class WorkspaceHarness {
                     }
                 ])
             case .channel(let id):
-                let parents = locked ? [] : chat.parentIDs(channelID: id)
+                let parents = chat.parentIDs(channelID: id, canPost: canPost)
                 let route = RouteState(channelID: id, focusedMessageID: content.focusedMessageID(channelID: id, parentID: nil),
                                        parentIDs: parents)
                 screen = Node("conversation", state: route, actions: [
                     Operation("openThread", ["parentID": "string", "focusComposer": "boolean"],
                               choices: ["parentID": parents]) { (input: ThreadInput) in
-                        nav.send(action: .openThread(parentID: input.parentID, focusComposer: input.focusComposer))
+                        nav.send(action: .openThread(parentID: input.parentID, focusComposer: canPost && input.focusComposer))
                     }
                 ])
             case .thread(let id, let parent, let focus):
@@ -142,12 +143,9 @@ final class WorkspaceHarness {
         if let modal = personal.modal(account: account) ?? directory.modal() { return modal }
 
         var leaf = screen
-        if locked {
-            leaf = leaf.adding(state: ["encryptionLocked": true, "canSend": false])
-        } else if let route, let channel {
-            let canPost = directory.isJoined(channel.id) && channel.allowsPosting(encryptionReady: encryption.isReady)
-            leaf = chat.node(leaf, channelID: channel.id, parentID: route.parentID,
-                             canPost: canPost, forwardTargets: channel.encrypted == true ? [] : directory.forwardTargets) {
+        if let route, let channel {
+            leaf = chat.node(leaf, channel: channel, parentID: route.parentID, locked: locked, canPost: canPost,
+                             forwardTargets: channel.encrypted == true ? [] : directory.forwardTargets) {
                 if nav.state.path.last == route { nav.send(action: .goBack) }
             }
         }

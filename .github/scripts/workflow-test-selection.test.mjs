@@ -143,7 +143,7 @@ test('iOS PR, merge queue and main triggers include every selected macOS job inp
   }
   const unit = source.split('\n  unit:\n')[1];
   assert.match(unit, /\.unit && \(!fromJSON\(needs\.test-selection\.outputs\.ios\)\.capture \|\| fromJSON\(needs\.test-selection\.outputs\.ios\)\.standaloneUnit\)/);
-  assert.match(source, /\.unit && !fromJSON\(needs\.test-selection\.outputs\.ios\)\.standaloneUnit \}\}\n +run: &simulator-unit \|\n[^]*?-only-testing:ZooTests\s/);
+  assert.match(source, /\.unit && !fromJSON\(needs\.test-selection\.outputs\.ios\)\.standaloneUnit \}\}\n +run: &simulator-unit \|\n[^]*?swift test --package-path ios\/Reflex\s[^]*?-only-testing:ZooTests\s/);
   assert.match(unit, /run: \*simulator-unit/);
   assert.doesNotMatch(unit, /ScreenCaptureUITests|upload-artifact/);
   const marker = source.split('\n  capture-skipped:\n')[1].split('\n  check:\n')[0];
