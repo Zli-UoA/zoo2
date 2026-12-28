@@ -27,7 +27,7 @@ adb install -r androidApp/build/outputs/apk/debug/androidApp-debug.apk
 ```
 
 Android ターゲットは `zoo.android=true` で明示的に有効にします。
-撮影テスト用の `:ui-preview` は `zoo.uiPreview=true` で追加します。`testDebugUnitTest` が Android の単体テスト、`jvmTest` が Android に依存しない業務規則と状態管理のテストを実行します。
+撮影テスト用の `:ui-preview` は `zoo.uiPreview=true` で追加します。以前のルートタスク `:testDebugUnitTest` でも、Android と JVM の単体テストをすべて実行できます。Android に依存しない業務規則と状態管理だけを検証するには `jvmTest` を使います。
 JVM の単体テストだけを実行する場合、暗号ライブラリは開発機向けにだけビルドします。
 APK・AAR を作るときは、cargo-ndk と `ANDROID_NDK_HOME` で指定した NDK を使って
 arm64-v8a、armeabi-v7a、x86_64 向けにもビルドします。

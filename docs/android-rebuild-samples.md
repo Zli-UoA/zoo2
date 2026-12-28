@@ -53,6 +53,8 @@
 ./gradlew -Pzoo.android=true :shell:testDebugUnitTest --tests '*.ChannelSettingsCaptureTest'
 ```
 
+以前の `./gradlew -Pzoo.android=true :androidApp:testDebugUnitTest --tests '*.ChannelSettingsCaptureTest'` でも同じテストを実行できる。この場合の出力先は従来どおり `androidApp/build/reports/ui/` になる。
+
 ## 音声処理の設定と通話中のシート
 
 設定画面では「マイクをテスト」もカードにまとめる。通話中のシートでは、カードとシートの縁の間に余白を置く。
