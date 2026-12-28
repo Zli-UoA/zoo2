@@ -11,6 +11,7 @@ import zoo.android.ui.ChannelSection
 import zoo.android.ui.InputState
 import zoo.android.ui.LocalAndroidTranslation
 import zoo.android.ui.ShareDestinationListState
+import zoo.android.ui.ShareSheet
 
 class ShareEntryState internal constructor(
     val incoming: IncomingShare?,
@@ -66,7 +67,8 @@ class ShareEntry(
         val sameShareLogin = remember(incoming, current, shareAccount) {
             incoming != null && shareAccount != null && incoming.sameLogin(shareAccount)
         }
-        val shareList = remember(incoming, shareAccount) { ShareDestinationListState() }
+        val sheet = remember(incoming) { ShareSheet() }
+        val shareList = remember(sheet, shareAccount) { ShareDestinationListState(sheet) }
         val showOfflinePicker = offlinePicker && sameShareLogin
         val shareListSource = startupChannels?.saved
         // 接続直後、同期した候補を用意する間も同じ共有要求で表示中の一覧を引き継ぐ。

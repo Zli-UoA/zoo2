@@ -48,9 +48,9 @@ class NotificationInboxBinding(private val app: Session) : InboxContent {
     }
 
     fun preview(responses: Map<String, FollowResponse>): AndroidScreen.Notifications? =
-        previous(responses)?.let { page(it.items) }
+        previous(responses)?.let { notificationScreen(it.items) }
 
-    private fun page(items: List<InboxItem>) = AndroidScreen.Notifications(items, nextCursor = inbox.nextCursor,
+    private fun notificationScreen(items: List<InboxItem>) = AndroidScreen.Notifications(items, nextCursor = inbox.nextCursor,
         loadFailed = inbox.loadFailed, appendFailed = app.activityPubNotifications.appendError)
 
     @Composable
@@ -90,7 +90,7 @@ class NotificationInboxBinding(private val app: Session) : InboxContent {
             if (visible) last = page
             onDispose { displayed = null }
         }
-        return page(page?.items.orEmpty())
+        return notificationScreen(page?.items.orEmpty())
     }
 
     override fun accepts(action: AndroidUiAction): Boolean {

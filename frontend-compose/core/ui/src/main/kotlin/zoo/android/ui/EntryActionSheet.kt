@@ -27,7 +27,13 @@ internal fun EntryActionSheet(
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
     SelectionSheet(colors, dismiss, skipPartial = false) { finish ->
-        fun act(operation: EntryOperation) = finish { action(operation, "") }
+        fun act(operation: EntryOperation) = finish {
+            // 別のシートや確認ダイアログを開くとき、前の窓と暗幕を二重に残さない。
+            if (operation == EntryOperation.Forward || operation == EntryOperation.Delete || operation == EntryOperation.React) {
+                dismiss()
+            }
+            action(operation, "")
+        }
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 16.dp)) {
             Text(entry.body, Modifier.padding(horizontal = 16.dp), color = colors.secondary, fontSize = entryTextSize, maxLines = 2, overflow = TextOverflow.Ellipsis)
             Spacer(Modifier.height(12.dp))

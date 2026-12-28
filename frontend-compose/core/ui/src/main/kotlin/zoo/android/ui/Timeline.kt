@@ -1507,14 +1507,9 @@ internal fun swipeReplyGesture(open: (() -> Unit)?): Modifier {
                     }
                     // 途中でつかみ直した場合も、確定には今回の指の移動量だけを使う。
                     var distance = 0f
-                    var reached = false
                     fun move(delta: Float) {
                         distance = (distance + delta).coerceIn(-limit, 0f)
                         drag = (drag + delta).coerceIn(-limit, 0f)
-                        if (!reached && distance <= -threshold) {
-                            reached = true
-                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                        }
                     }
                     val start = awaitHorizontalTouchSlopOrCancellation(down.id) { change, overSlop ->
                         returning?.cancel()
@@ -1531,7 +1526,10 @@ internal fun swipeReplyGesture(open: (() -> Unit)?): Modifier {
                             drag = x
                         }
                     }
-                    if (released && distance <= -threshold) currentOpen()
+                    if (released && distance <= -threshold) {
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        currentOpen()
+                    }
                 }
             } finally {
                 drag = 0f

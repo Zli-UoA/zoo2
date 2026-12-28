@@ -2,9 +2,13 @@ package zoo.android
 
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.hapticfeedback.HapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
@@ -104,7 +108,16 @@ class ConversationTapTest {
                     mapOf(item.id to source)) { id -> available && id == item.id }
             }
             ui.onNodeWithText(item.body).performTouchInput { longClick() }
-            ui.onNodeWithText("メッセージを転送…").performClick()
+            val forward = ui.onNodeWithText("メッセージを転送…")
+            ui.mainClock.autoAdvance = false
+            try {
+                forward.performClick()
+                ui.mainClock.advanceTimeByFrame()
+                ui.onNodeWithTag("share-targets").assertExists()
+                forward.assertDoesNotExist()
+            } finally {
+                ui.mainClock.autoAdvance = true
+            }
             ui.onNodeWithTag("share-targets").assertIsDisplayed()
             ui.runOnIdle { available = false }
             ui.onNodeWithTag("share-targets").assertDoesNotExist()
@@ -125,10 +138,18 @@ class ConversationTapTest {
         val root = TimelineItem("root", "Alice", "資料です", "12:00")
         val opened = mutableListOf<String>()
         var reduced by mutableStateOf(false)
+        val feedback = mutableListOf<HapticFeedbackType>()
+        val haptics = object : HapticFeedback {
+            override fun performHapticFeedback(hapticFeedbackType: HapticFeedbackType) {
+                feedback.add(hapticFeedbackType)
+            }
+        }
         controller.get().setContent {
-            AndroidScreens(AndroidScreen.Conversation("team", "Team", "", listOf(root), InputState()),
-                dark = false, foreground = true, interaction = AndroidInteractionSettings(reducedMotion = reduced),
-                dispatch = { if (it is AndroidUiAction.OpenThread) opened += it.id }) { _, _ -> }
+            CompositionLocalProvider(LocalHapticFeedback provides haptics) {
+                AndroidScreens(AndroidScreen.Conversation("team", "Team", "", listOf(root), InputState()),
+                    dark = false, foreground = true, interaction = AndroidInteractionSettings(reducedMotion = reduced),
+                    dispatch = { if (it is AndroidUiAction.OpenThread) opened += it.id }) { _, _ -> }
+            }
         }
         val row = ui.onNodeWithTag("timeline-entry-root")
         fun left() = ui.onNodeWithText(root.body, useUnmergedTree = true).fetchSemanticsNode().positionInRoot.x
@@ -151,9 +172,22 @@ class ConversationTapTest {
         } finally {
             ui.mainClock.autoAdvance = true
         }
-        ui.runOnIdle { reduced = true }
+        row.performTouchInput {
+            down(center)
+            moveTo(center.copy(x = center.x - 98.dp.toPx()))
+            moveTo(center)
+            up()
+        }
+        ui.runOnIdle {
+            assertTrue(opened.isEmpty())
+            assertTrue(feedback.isEmpty())
+            reduced = true
+        }
         row.performTouchInput { swipe(center, center.copy(x = center.x - 98.dp.toPx()), 160) }
-        ui.runOnIdle { assertEquals(listOf(root.id), opened) }
+        ui.runOnIdle {
+            assertEquals(listOf(root.id), opened)
+            assertEquals(listOf(HapticFeedbackType.LongPress), feedback)
+        }
         assertEquals(origin, left(), 1f)
     }
 

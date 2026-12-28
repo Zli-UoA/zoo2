@@ -1,5 +1,7 @@
 package zoo.android.ui
 
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.selection.selectableGroup
@@ -25,14 +27,32 @@ enum class ShareScope(val key: String, val label: String) {
     All("globalSearch.kinds.all", "すべて"), Channels("channels.title", "チャンネル"), Direct("android.share.scopeDirect", "DM")
 }
 
-class ShareDestinationListState(val list: LazyListState = LazyListState()) {
+class ShareDestinationListState internal constructor(private val sheet: ShareSheet) {
+    constructor() : this(ShareSheet())
+
+    val list = LazyListState()
     var query by mutableStateOf("")
     var scope by mutableStateOf(ShareScope.All)
 
-    // 接続で呼び出し元が替わっても、同じ共有要求とアカウントなら Dialog と IME を維持する。
-    internal val present = movableContentOf {
+    @Composable
+    internal fun present(colors: AndroidColors, dismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+        sheet.present(colors, dismiss) {
+            // アカウントが替わったら、入力中の文字や選択、フォーカスを次の候補へ持ち越さない。
+            key(this@ShareDestinationListState) { content() }
+        }
+    }
+}
+
+// 一つの共有要求が表示する Dialog は一つ。接続時や転送の確認時にも開き直さない。
+@OptIn(ExperimentalLayoutApi::class)
+internal class ShareSheet {
+    val present = movableContentOf {
         colors: AndroidColors, dismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit ->
-        ActionSheet(colors, dismiss, skipPartial = true, content = content)
+        ActionSheet(colors, dismiss, skipPartial = true) {
+            val motion = if (LocalReducedMotion.current || WindowInsets.isImeVisible) Modifier
+                else Modifier.animateContentSize(tween(SelectionTrackDesign.motionMillis))
+            Column(motion.fillMaxWidth(), content = content)
+        }
     }
 }
 
