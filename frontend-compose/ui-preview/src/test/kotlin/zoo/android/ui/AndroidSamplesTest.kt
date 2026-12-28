@@ -694,6 +694,7 @@ class AndroidSamplesTest {
                 description = sampleSettingLabel("notifications.settingsHint"))), scopeNote = sampleSettingLabel("settings.scopeDevice")),
             "login" to AndroidScreen.SignIn(false),
             "login-restoring" to AndroidScreen.SignIn(true),
+            "startup-post-link" to AndroidScreen.PostLoading(online = true, failed = false, showSaved = {}),
             "call" to AndroidScreen.Call("はる", true, avatar = avatar, hasUser = true),
             "call-active" to AndroidScreen.Call("はる", false, active = true, muted = true, speaker = true,
                 avatar = avatar, hasUser = true, minimize = true, pictureInPicture = true,
