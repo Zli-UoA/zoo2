@@ -432,17 +432,36 @@ it("restores unconfirmed Zeee revocation only for the same account until confirm
   const restored = await load("alice");
   expect(restored.getState().me?.zeeeRevocationUnknown).toBe(true);
   await load("alice", true);
-  restored.markZeeeDisconnected(undefined);
-  expect(restored.getState().me?.zeeeRevocationUnknown).toBeFalsy();
   expect((await load("alice")).getState().me?.zeeeRevocationUnknown).toBeFalsy();
   restored.markZeeeDisconnected(false);
   restored.markZeeeDisconnected(undefined);
   expect(restored.getState().me?.zeeeRevocationUnknown).toBe(true);
   restored.dismissZeeeWarning();
+  restored.markZeeeDisconnected(undefined);
   expect((await load("alice")).getState().me?.zeeeRevocationUnknown).toBeFalsy();
   restored.markZeeeDisconnected(true);
   restored.markZeeeDisconnected(undefined);
   expect((await load("alice")).getState().me?.zeeeRevocationUnknown).toBeFalsy();
+});
+
+it("warns on a retried disconnect with no response record for this grant", async () => {
+  offlineBrowser();
+  setTokenProvider(() => "token");
+  let connected = true;
+  const load = async () => {
+    const store = createCurrentUserStore(OIDC_CONFIG, {
+      fetch: async () => jsonResponse({ ...userResponse("alice"), zeee_connected: connected }),
+    });
+    await store.ensureLoaded();
+    return store;
+  };
+  const store = await load();
+  store.markZeeeDisconnected(true);
+  await store.refresh(); // A new grant must discard the earlier confirmation.
+  connected = false;
+  store.markZeeeDisconnected(undefined);
+  expect(store.getState().me?.zeeeRevocationUnknown).toBe(true);
+  expect((await load()).getState().me?.zeeeRevocationUnknown).toBe(true);
 });
 
 it("clears a Zeee warning on another tab's confirmation without waiting for /me", async () => {

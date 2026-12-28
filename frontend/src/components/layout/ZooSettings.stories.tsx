@@ -182,7 +182,9 @@ export const GeneralWithLogout: Story = {
 export const DisconnectZeee = disconnectZeeeStory(true);
 export const UnconfirmedZeeeRevocation = disconnectZeeeStory(false);
 
-function disconnectZeeeStory(confirmed: boolean): Story {
+export const RetryZeeeDisconnect = disconnectZeeeStory(false, true);
+
+function disconnectZeeeStory(confirmed: boolean, alreadyDisconnected = false): Story {
   return {
     parameters: {
       ...GeneralWithLogout.parameters,
@@ -199,7 +201,11 @@ function disconnectZeeeStory(confirmed: boolean): Story {
             }),
           ),
           http.delete("*/api/zeee/oauth", () =>
-            HttpResponse.json({ connected: false, revocation_confirmed: confirmed }),
+            HttpResponse.json({
+              connected: false,
+              revocation_confirmed: confirmed,
+              already_disconnected: alreadyDisconnected,
+            }),
           ),
         ],
       },

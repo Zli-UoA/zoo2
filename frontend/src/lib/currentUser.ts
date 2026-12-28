@@ -18,7 +18,7 @@ import {
   rememberOfflineViewer,
 } from "./offline/identity";
 import type { OidcClient } from "./oidc/client";
-import { readStorageValue, subscribeStorage, writeStorageValue } from "./storage";
+import { readStorageValue, subscribeStorage } from "./storage";
 
 /**
  * バックエンドの開発用固定管理者。`backend/src/auth.rs` の
@@ -138,7 +138,7 @@ export interface CurrentUserStore {
   /** 起動時の解決を開始する。2 回目以降は進行中の Promise を使い回す。 */
   ensureLoaded(): Promise<void>;
   refresh(): Promise<void>;
-  markZeeeDisconnected: (confirmed: boolean | undefined) => void;
+  markZeeeDisconnected: (confirmed: boolean | undefined) => boolean;
   dismissZeeeWarning: () => void;
   retryVerification(): void;
   setOfflineLoginError(error: string | null): void;
@@ -209,10 +209,18 @@ export function createCurrentUserStore(
     "zoo.zeee.revocation:" + JSON.stringify([config.apiBaseUrl, config.oidc?.issuer, id]);
 
   // A failed write can leave a readable but stale value in localStorage.
-  let unsavedWarning: { key: string; value: string } | null = null;
-  function saveWarning(key: string, value: "0" | "1") {
-    writeStorageValue(key, value);
-    unsavedWarning = readStorageValue(key) === value ? null : { key, value };
+  let unsavedWarning: { key: string; value: string | null } | null = null;
+  function readWarning(key: string) {
+    return unsavedWarning?.key === key ? unsavedWarning.value : readStorageValue(key);
+  }
+  function saveWarning(key: string, value: "0" | "1" | null) {
+    try {
+      if (value === null) window.localStorage.removeItem(key);
+      else window.localStorage.setItem(key, value);
+      unsavedWarning = null;
+    } catch {
+      unsavedWarning = { key, value };
+    }
   }
 
   let unsubscribeWarning: (() => void) | undefined;
@@ -224,8 +232,12 @@ export function createCurrentUserStore(
     const update = () => {
       const me = state.me;
       if (!me || warningKey(me.id) !== key) return;
-      const saved = readStorageValue(key);
-      if (saved !== "0" && saved !== "1") return;
+      let saved: string | null;
+      try {
+        saved = window.localStorage.getItem(key);
+      } catch {
+        return;
+      }
       unsavedWarning = null;
       if (!me.zeee_connected && Boolean(me.zeeeRevocationUnknown) !== (saved === "1")) {
         setState({ ...state, me: { ...me, zeeeRevocationUnknown: saved === "1" } });
@@ -246,9 +258,9 @@ export function createCurrentUserStore(
       };
     }
     const key = warningKey(me.id);
-    const saved = unsavedWarning?.key === key ? unsavedWarning.value : readStorageValue(key);
+    const saved = readWarning(key);
     if (me.zeee_connected) {
-      if (saved === "1") saveWarning(key, "0");
+      if (saved !== null) saveWarning(key, null);
     } else if (
       saved === "1" ||
       (saved === null && me.id === state.currentUserId && state.me?.zeeeRevocationUnknown)
@@ -375,19 +387,18 @@ export function createCurrentUserStore(
     markZeeeDisconnected: (confirmed) => {
       syncAuthGeneration();
       zeeeRevision += 1;
-      if (!state.me) return;
+      if (!state.me) return confirmed !== true;
       const key = warningKey(state.me.id);
-      // Another tab may have already removed the grant. A repeat DELETE
-      // tells us nothing about the original revocation.
-      if (confirmed !== undefined) saveWarning(key, confirmed ? "0" : "1");
-      const me = { ...state.me, zeee_connected: false, zeeeRevocationUnknown: false };
+      // A repeat DELETE cannot confirm revocation. Preserve a prior confirmation
+      // or dismissal, but warn if the original response never reached this browser.
+      const saved = readWarning(key);
+      const unknown = confirmed === undefined ? saved !== "0" : !confirmed;
+      if (confirmed !== undefined || saved === null) saveWarning(key, unknown ? "1" : "0");
       setState({
         ...state,
-        me:
-          confirmed === undefined
-            ? profileAfterRead(me, zeeeRevision)
-            : { ...me, zeeeRevocationUnknown: !confirmed },
+        me: { ...state.me, zeee_connected: false, zeeeRevocationUnknown: unknown },
       });
+      return unknown;
     },
     dismissZeeeWarning: () => {
       if (!state.me?.zeeeRevocationUnknown) return;
