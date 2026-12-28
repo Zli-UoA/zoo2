@@ -336,8 +336,9 @@ class ElectricTable(
     private var refetchEpoch = 0
     private val generation = MutableStateFlow(0)
     override val pageGeneration: StateFlow<Int> = generation.asStateFlow()
+    private var messageConnection = false
     private val batches = MutableStateFlow(
-        if (onDemand) MessageBatch(0, 0, initialRows, initialRows, emptyMap(), initialCachedPage, emptyMap())
+        if (onDemand) MessageBatch(0, 0, initialRows, initialRows, emptyMap(), initialCachedPage, emptyMap(), false)
         else MessageBatch(0, 0, emptyList(), emptyList(), emptyMap(), null, emptyMap())
     )
     override val messageBatch = batches.asStateFlow()
@@ -349,13 +350,14 @@ class ElectricTable(
         val confirmed = serverRows.value
         val pending = optimistic.value
         val rowsChanged = previous.confirmed !== confirmed || previous.pending !== pending
-        if (!rowsChanged && previous.pages === pages.value && previous.cachedMainPage === cachedPage.value &&
+        val connectionChanged = messageConnection != previous.connectionConfirmed
+        if (!connectionChanged && !rowsChanged && previous.pages === pages.value && previous.cachedMainPage === cachedPage.value &&
             previous.generation == generation.value) return
         val displayed = if (rowsChanged) mergePending(confirmed, pending) else previous.rows
-        val revision = if (loadingOnly && !rowsChanged && previous.cachedMainPage === cachedPage.value &&
+        val revision = if (loadingOnly && !connectionChanged && !rowsChanged && previous.cachedMainPage === cachedPage.value &&
             previous.generation == generation.value) previous.revision else previous.revision + 1
         batches.value = MessageBatch(generation.value, revision, confirmed, displayed,
-            pages.value, cachedPage.value, pending)
+            pages.value, cachedPage.value, pending, messageConnection)
         visibleRows.value = displayed
     }
     /** 取り直しのジョブと、まだ取り直していない範囲。must-refetch が続いても、範囲を引き継ぐ。 */
@@ -559,6 +561,7 @@ class ElectricTable(
             if (scope == PageScope.Main) {
                 initialPageFailure.value = false
                 accepting.value = true
+                if (reconnectSync.value == null) messageConnection = true
                 acceptNow()
             } else if (scope is PageScope.Replies) {
                 if (accepting.value) acceptNow() else publishMessages()
@@ -797,6 +800,7 @@ class ElectricTable(
         liveRepliesAfterEmpty.value = emptyMap()
         readers.value.forEach { it.clear() }
         initialSyncCompleted.value = false
+        messageConnection = false
         connectionSnapshot.value = null
         // 新しい接続は、最初に追いついたときに確定する（前の接続の再接続の印は使わない）。
         reconnectSync.value = null
@@ -1085,6 +1089,7 @@ class ElectricTable(
                                 if (onDemand) {
                                     // 表示中の行は、取り直した範囲で置き換わるまで残す。
                                     accepting.value = false
+                                    messageConnection = false
                                     refetching.value = true
                                     // 先に世代を進めてから、進行中の取り直しを止める。止めたジョブの結果は、範囲にも
                                     // `refetching` にも触れない。まだ取っていない範囲は、次の取り直しへ引き継ぐ。
@@ -1169,7 +1174,20 @@ class ElectricTable(
             }
             subscribed.complete(Unit)
             // 再接続の確定。今の接続の応答を受け取り（204 を含む）、追いついた位置までの行を受け入れてから、今の接続の行として出す。
-            if (!onDemand) launch {
+            if (onDemand) launch {
+                combine(source.status, reconnectSync, ::Pair).collect { (status, pending) ->
+                    if (pending == null || status.lastSyncedAt == null || status.lastSyncedAt == pending.syncedBefore ||
+                        !status.isUpToDate || status.paused || status.error != null) return@collect
+                    // 204 には行の通知がない。200 のときも、行と既存の履歴窓への配信を終えてから確認する。
+                    try { source.awaitDelivery() }
+                    catch (cancelled: CancellationException) { throw cancelled }
+                    catch (_: Exception) { return@collect }
+                    if (status == source.status.value && reconnectSync.compareAndSet(pending, null) && accepting.value) {
+                        messageConnection = true
+                        publishMessages()
+                    }
+                }
+            } else launch {
                 combine(source.status, reconnectSync, acceptedOffset) { status, pending, offset ->
                     pending?.takeIf { reconnectAnswered(status, it.syncedBefore, offset) }
                 }.collect { pending ->
@@ -1393,6 +1411,7 @@ class ElectricTable(
     internal fun discardMessageDisplay() {
         close()
         accepting.value = false
+        messageConnection = false
         serverRows.value = emptyList()
         visibleRows.value = emptyList()
         optimistic.value = emptyMap()
@@ -1423,6 +1442,10 @@ class ElectricTable(
         if (reconnect) {
             connectionSnapshot.value = null
             reconnectSync.value = null
+            if (onDemand) {
+                messageConnection = false
+                publishMessages()
+            }
         }
         refreshJob = tableScope.launch {
             if (reconnect) {
@@ -1440,12 +1463,13 @@ class ElectricTable(
                 worker = startSync(readCache = false)
                 return@launch
             }
+            if (reconnect && onDemand && source != null) reconnectSync.value = ReconnectSync(source.status.value.lastSyncedAt)
             // A subset read pauses live and resumes it when the read is retried.
             if (reconnect && subsetRequests.reconnect()) return@launch
             if (source == null || source.isPaused() || (!reconnect && loading.value)) return@launch
             try {
                 // 確定は startSync の監視が行う（この接続の応答を受け入れてから。下の戻りだけでは決めない）。
-                if (reconnect) reconnectSync.value = ReconnectSync(source.status.value.lastSyncedAt)
+                if (reconnect && !onDemand) reconnectSync.value = ReconnectSync(source.status.value.lastSyncedAt)
                 source.forceDisconnectAndRefresh()
             } catch (e: CancellationException) {
                 throw e

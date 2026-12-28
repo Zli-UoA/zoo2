@@ -195,6 +195,8 @@ class MessageBatch(
     val pages: Map<PageScope, PageState>,
     val cachedMainPage: PageState?,
     val pending: Map<String, Row?>,
+    /** 現在の接続で確認できた範囲だけを、別の最新の取得と組み合わせる。 */
+    val connectionConfirmed: Boolean = true,
 )
 
 fun compareNewestFirst(a: Row, b: Row): Int {

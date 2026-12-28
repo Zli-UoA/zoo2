@@ -3045,6 +3045,61 @@ class RepositoryTest {
     }
 
     @Test
+    fun aMessagePageStaysReadableButIsNotCurrentBeforeTheNewConnectionCatchesUp() = runTest {
+        for (updated in listOf(false, true)) {
+            val release = CompletableDeferred<Unit>()
+            var reconnect = false
+            var subsets = 0
+            val http = HttpClient(MockEngine) {
+                engine {
+                    dispatcher = StandardTestDispatcher(testScheduler)
+                    addHandler { request ->
+                        val parameters = request.url.parameters
+                        when {
+                            request.url.encodedPath != "/api/shapes/messages" -> awaitCancellation()
+                            parameters["subset__where"] != null -> {
+                                subsets++
+                                respond(snapshot(listOf(message(1))), headers = protocolHeaders())
+                            }
+                            parameters["live"] == "true" || parameters["live_sse"] == "true" -> awaitCancellation()
+                            !reconnect -> respond("""[{"headers":{"control":"up-to-date"}}]""", headers = protocolHeaders())
+                            else -> {
+                                release.await()
+                                if (updated) respond("""[${message(2)},{"headers":{"control":"up-to-date"}}]""",
+                                    headers = protocolHeaders(offset = "2_0", cursor = "2"))
+                                else respond("", HttpStatusCode.NoContent, protocolHeaders(cursor = "2"))
+                            }
+                        }
+                    }
+                }
+            }
+            val repo = Repository(config, FakePlatform(), http, backgroundScope)
+            val table = repo.messages("test")
+            try {
+                runCurrent()
+                val first = table.messageBatch.value
+                assertTrue(first.connectionConfirmed)
+                assertEquals("m001", first.rows.single().text("id"))
+                reconnect = true
+                table.refresh(reconnect = true)
+                runCurrent()
+                val previous = table.messageBatch.value
+                assertFalse(previous.connectionConfirmed)
+                assertSame(first.rows, previous.rows)
+                release.complete(Unit)
+                runCurrent()
+                val latest = table.messageBatch.value
+                assertTrue(latest.connectionConfirmed)
+                assertTrue(latest.revision > previous.revision)
+                assertEquals(if (updated) setOf("m001", "m002") else setOf("m001"), latest.rows.map { it.text("id") }.toSet())
+                assertEquals(1, subsets)
+            } finally {
+                repo.close()
+            }
+        }
+    }
+
+    @Test
     fun foregroundRecoveryRefetchesWhenElectricSuppressesAReplayedControlMessage() =
         assertForegroundRecoveryAfterInvalidation("resume-replayed-cursor", HttpStatusCode.OK)
 
