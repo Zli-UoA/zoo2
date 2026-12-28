@@ -134,7 +134,8 @@ impl Editor {
         if emoji.chars().count() > STATUS_MAX_CHARS {
             return Some("絵文字は100文字までです。");
         }
-        if !emoji.is_empty() && resolve_emoji(emoji).is_none() {
+        // Web などで選んだ Emoji Kitchen（kitchen:a_b）は、そのまま残して保存できる。
+        if !emoji.is_empty() && !emoji.starts_with("kitchen:") && resolve_emoji(emoji).is_none() {
             return Some("絵文字を読み取れません（例: 🎉、tada、:name:）。");
         }
         if self.has_status() && self.expiry().at(now).is_some_and(|at| at <= now) {
@@ -526,6 +527,9 @@ mod tests {
         assert_eq!(app.status_editor.text, "");
         assert_eq!(app.status_editor.expiry(), Expiry::Never);
         app.status_editor.emoji = ":@bob:".into();
+        assert_eq!(app.status_editor.issue(Timestamp::now()), None);
+        // Web で選んだ Emoji Kitchen を残したまま、本文や期限を変えられる。
+        app.status_editor.emoji = "kitchen:🐱_🌙".into();
         assert_eq!(app.status_editor.issue(Timestamp::now()), None);
         press(&mut app, KeyCode::Esc);
         assert_eq!(app.mode, Mode::Normal);

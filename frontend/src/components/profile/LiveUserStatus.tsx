@@ -47,12 +47,14 @@ export function LiveUserStatus({ children }: { children: ReactNode }) {
   const { config } = useCollections();
   const client = useMemo(() => createConfiguredApiClient(config), [config]);
   const { currentUserId, me } = useCurrentUser();
-  const rows = useUsers().data;
-  // The saved profile bridges the gap until the Shape delivers the same row.
-  const [saved, setSaved] = useState<OwnProfile | null>(null);
+  const usersQuery = useUsers();
+  const rows = usersQuery.data;
+  // The saved profile bridges the gap until the Shape delivers a newer row.
+  const [saved, setSaved] = useState<{ profile: OwnProfile; before?: StatusRow } | null>(null);
   const [fallback, setFallback] = useState<OwnProfile | null>(null);
   const selfRow = rows?.find((row) => row.id === currentUserId);
-  const loaded = rows !== undefined;
+  // useLiveQuery returns [] before the first sync; only a synced roster proves absence.
+  const loaded = usersQuery.isReady;
 
   // Guests and users without channels are absent from the shared Shape.
   useEffect(() => {
@@ -73,12 +75,13 @@ export function LiveUserStatus({ children }: { children: ReactNode }) {
     setFallback(null);
   }, [currentUserId]);
 
+  // Any change of the own row after saving (ours, another tab's or cleanup) supersedes it.
   useEffect(() => {
-    if (saved && sameStatus(saved, selfRow)) setSaved(null);
+    if (saved && selfRow && !sameStatus(saved.before ?? {}, selfRow)) setSaved(null);
   }, [saved, selfRow]);
   const ownSource =
-    saved && saved.id === currentUserId
-      ? saved
+    saved && saved.profile.id === currentUserId
+      ? saved.profile
       : (selfRow ?? (fallback?.id === currentUserId ? fallback : undefined));
   const sources = useMemo(() => {
     const list: (StatusRow & {
@@ -124,12 +127,20 @@ export function LiveUserStatus({ children }: { children: ReactNode }) {
               next.expiresAt === null ? null : new Date(next.expiresAt).toISOString(),
           },
         });
-        setSaved(profile);
+        setSaved({ profile, before: selfRow && pickStatus(selfRow) });
       }}
     >
       {children}
     </UserStatusProvider>
   );
+}
+
+function pickStatus(row: StatusRow): StatusRow {
+  return {
+    status_text: row.status_text,
+    status_emoji: row.status_emoji,
+    status_expires_at: row.status_expires_at,
+  };
 }
 
 function sameStatus(a: StatusRow, b: StatusRow | undefined) {

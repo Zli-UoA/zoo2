@@ -2179,6 +2179,10 @@ fn draw_status_editor(frame: &mut Frame, app: &App) {
         DIM,
     ));
     lines.push(Line::styled("Ctrl+D: ステータスを消す / Esc: やめる", DIM));
+    lines.push(Line::styled(
+        "ステータスは zoo のメンバーと、読み取りを許可した App に表示されます。",
+        DIM,
+    ));
     draw_popup(frame, "ステータス", lines);
 }
 

@@ -87,8 +87,12 @@ impl User {
 
 /// ステータスの絵文字を表示用の文字にする。`:name:` は Unicode の絵文字に引けたらそれを、
 /// 引けなければ `:name:` のまま返す（カスタム・アカウント絵文字の画像は端末では出さない）。
+/// Emoji Kitchen の `kitchen:a_b` は、リアクションと同じく `a+b` と書く。
 pub fn status_emoji_label(emoji: &str) -> String {
     let emoji = emoji.trim();
+    if let Some(pair) = emoji.strip_prefix("kitchen:") {
+        return crate::text::sanitize_display(&pair.replacen('_', "+", 1)).into_owned();
+    }
     if let Some(name) = emoji
         .strip_prefix(':')
         .and_then(|rest| rest.strip_suffix(':'))
@@ -720,6 +724,8 @@ mod tests {
             ":zoo_party_parrot_x:"
         );
         assert_eq!(status_emoji_label(""), "");
+        // Web で選んだ Emoji Kitchen はリアクションと同じ書き方で出す。
+        assert_eq!(status_emoji_label("kitchen:🐱_🌙"), "🐱+🌙");
     }
 
     #[test]

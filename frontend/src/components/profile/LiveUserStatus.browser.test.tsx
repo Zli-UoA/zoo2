@@ -8,6 +8,7 @@ import { useStatusView } from "./status-context";
 
 const state = vi.hoisted(() => ({
   rows: [] as Record<string, unknown>[],
+  ready: true,
   request: vi.fn(),
   get: vi.fn(),
 }));
@@ -17,7 +18,9 @@ vi.mock("../../hooks/useCurrentUser", () => ({
     me: { id: "me", user_name: "alice", display_name: "Alice" },
   }),
 }));
-vi.mock("../../hooks/useRealtime", () => ({ useUsers: () => ({ data: state.rows }) }));
+vi.mock("../../hooks/useRealtime", () => ({
+  useUsers: () => ({ data: state.rows, isReady: state.ready }),
+}));
 vi.mock("../../lib/electric/collections-context", () => ({
   useCollections: () => ({ config: {} }),
 }));
@@ -54,6 +57,8 @@ describe("LiveUserStatus", () => {
     localStorage.setItem("zoo:locale", "ja");
     state.request.mockReset();
     state.get.mockReset();
+    state.get.mockResolvedValue({ id: "me", status_text: "", status_emoji: "" });
+    state.ready = true;
     state.rows = [
       { id: "me", user_name: "alice", display_name: "Alice", status_text: "", status_emoji: "" },
       {
@@ -81,6 +86,23 @@ describe("LiveUserStatus", () => {
     expect(screen.getByTestId("stale").textContent).toBe("");
     expect(screen.getByTestId("outside").textContent).toContain("🌙");
     expect(state.get).not.toHaveBeenCalled();
+  });
+
+  it("reads the own profile only when a synced roster lacks the own row", async () => {
+    state.rows = [];
+    state.ready = false;
+    const view = renderSlots();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(state.get).not.toHaveBeenCalled();
+    state.ready = true;
+    view.rerender(
+      <LocaleProvider>
+        <LiveUserStatus>
+          <Slots />
+        </LiveUserStatus>
+      </LocaleProvider>,
+    );
+    await waitFor(() => expect(state.get).toHaveBeenCalledTimes(1));
   });
 
   it("saves all status fields together and keeps the input when saving fails", async () => {

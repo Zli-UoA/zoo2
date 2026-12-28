@@ -87,6 +87,7 @@ function Identity({ member, large = false }: { member: StatusMember; large?: boo
 export function StatusMenu({
   member,
   now,
+  clock,
   onEdit,
   onManualAway,
   pausedUntil,
@@ -94,6 +95,8 @@ export function StatusMenu({
 }: {
   member: StatusMember;
   now: number;
+  /** Current time for new pause deadlines; `now` may lag behind while nothing expires. */
+  clock: () => number;
   onEdit: () => void;
   onManualAway?: (away: boolean) => void;
   pausedUntil?: number | null;
@@ -168,7 +171,10 @@ export function StatusMenu({
                     [120, t("userStatus.hours2")],
                   ] as const
                 ).map(([minutes, label]) => (
-                  <DropdownMenuItem key={minutes} onClick={() => onPause(now + minutes * 60000)}>
+                  <DropdownMenuItem
+                    key={minutes}
+                    onClick={() => onPause(clock() + minutes * 60000)}
+                  >
                     <span className="py-1">{label}</span>
                   </DropdownMenuItem>
                 ))}
@@ -194,16 +200,18 @@ function localTime(timestamp: number, locale: string, timeZone?: string) {
 
 function StatusEditor({
   member,
-  now,
+  clock,
   onSave,
   onCancel,
 }: {
   member: StatusMember;
-  now: number;
+  /** Read at each render so relative expiries start from the moment of editing. */
+  clock: () => number;
   onSave: (next: StatusMember) => Promise<void>;
   onCancel: () => void;
 }) {
   const { t } = useTranslation();
+  const now = clock();
   const [picker, setPicker] = useState(false);
   const [saving, setSaving] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -338,11 +346,7 @@ function StatusEditor({
         </Button>
         <Button
           type="submit"
-          disabled={
-            saving ||
-            tooLong ||
-            (hasStatus && expiresAt !== null && !(expiresAt > Math.max(now, Date.now())))
-          }
+          disabled={saving || tooLong || (hasStatus && expiresAt !== null && !(expiresAt > now))}
         >
           {t("common.save")}
         </Button>
@@ -466,6 +470,7 @@ export function UserStatusProvider({
   members,
   selfId,
   now,
+  clock = Date.now,
   children,
   onSave,
   onManualAway,
@@ -477,6 +482,8 @@ export function UserStatusProvider({
   selfId: string;
   now: number;
   children: ReactNode;
+  /** Wall clock for new deadlines. Stories pass a fixed time. */
+  clock?: () => number;
   /** Rejects when saving fails; the editor stays open with the input. */
   onSave: (member: StatusMember) => Promise<void>;
   onManualAway?: (away: boolean) => void;
@@ -506,6 +513,7 @@ export function UserStatusProvider({
           <StatusMenu
             member={me}
             now={now}
+            clock={clock}
             onEdit={() => setEditing(true)}
             onManualAway={onManualAway}
             pausedUntil={pausedUntil}
@@ -539,7 +547,7 @@ export function UserStatusProvider({
           <DialogTitle>{t("userStatus.edit")}</DialogTitle>
           <StatusEditor
             member={me}
-            now={now}
+            clock={clock}
             onCancel={() => setEditing(false)}
             onSave={async (next) => {
               await onSave(next);
