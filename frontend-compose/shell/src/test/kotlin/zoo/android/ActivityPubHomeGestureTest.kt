@@ -304,6 +304,8 @@ class ActivityPubHomeGestureTest {
             ui.waitUntil(5_000) { reading.isCompleted }
             val file = ui.onNodeWithText("地図.pdf")
             file.assertIsDisplayed()
+            file.performClick()
+            ui.runOnIdle { assertEquals(session.t("common.loading"), session.toast) }
             detail.complete("""{"posts":[
                 {"id":"p","content":"散歩","user_id":"me","attachments":[{"id":"file","file_name":"地図.pdf"}]},
                 {"id":"r","content":"近道","user_id":"me"}

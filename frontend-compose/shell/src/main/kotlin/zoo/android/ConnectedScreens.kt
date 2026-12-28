@@ -413,7 +413,21 @@ fun ConnectedScreens(
             else -> state.dispatch(action, visibleScreen, channel, conversation.displayedRows, null, null, enableNotifications)
         }
     }
-    val dispatch = feed.dispatcher(windowDispatch)
+    val feedDispatch = feed.dispatcher(windowDispatch)
+    // 保存した添付は最新の投稿で確認するまで開かない。操作を保留すると別の画面で開く恐れがある。
+    val dispatch: (AndroidUiAction) -> Unit = if (retained !is AndroidScreen.Post) feedDispatch else { action ->
+        when ((action as? AndroidUiAction.ActOnEntry)?.operation) {
+            EntryOperation.Attachment, EntryOperation.AttachmentPreview, EntryOperation.Media -> {
+                val label = when {
+                    !env.online -> "android.message.retryAfterReconnect"
+                    retained.loadFailed -> "common.errors.network"
+                    else -> "common.loading"
+                }
+                session.showToast(session.t(label))
+            }
+            else -> feedDispatch(action)
+        }
+    }
     val currentDispatch by rememberUpdatedState(dispatch)
     // 通知の照合から会話の読み込みに続けて移るときも、元の画面の操作は待たせずに取り除く。
     val waitingRevision by rememberUpdatedState(navigation.revision.takeIf {
