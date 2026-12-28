@@ -232,8 +232,8 @@ class Session(
 
     fun removeCachedHomeDetail(key: String) = homeTimelines.removeEntry("detail:$key")
 
-    fun cacheHomeDetail(key: String, rows: List<Row>) {
-        homeTimelines.save("detail:$key", HomeTimelineSnapshot(rows, false, 0, 0, 0))
+    fun cacheHomeDetail(key: String, rows: List<Row>, prepared: HomeTimelineCache.Prepared? = null) {
+        homeTimelines.save("detail:$key", HomeTimelineSnapshot(rows, false, 0, 0, 0), prepared)
     }
     private val inboxState = lazy { NotificationInbox(this) }
     val notificationInbox by inboxState

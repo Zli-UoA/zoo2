@@ -46,6 +46,69 @@ class FeedControllerTest {
         }
     }
 
+    @Test fun updatedDetailReachesBothWindowsBeforeOlderWriteAndNeverRestoresRemovedReplies() = runTest {
+        val old = obj("id" to "story", "content" to "以前")
+        val reply = obj("id" to "reply", "parent_id" to "story")
+        val edited = obj("id" to "story", "content" to "更新")
+        val writing = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        var saved = """{"posts":[$old,$reply]}"""
+        var requests = 0
+        val http = HttpClient(MockEngine(MockEngineConfig().apply {
+            dispatcher = StandardTestDispatcher(testScheduler)
+            addHandler { request ->
+                if (request.url.encodedPath != "/api/home/story/thread") awaitCancellation()
+                respond(if (++requests == 1) "[$old,$reply]" else "[$edited]")
+            }
+        }))
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        val config = zoo.Config("https://feed.test", "/api/shapes", "windows", false)
+        val platform = testAndroidPlatform(activity, http, config)
+        val key = zoo.ActivityPubDisplay.thread("story")
+        val transport = object : Platform by platform {
+            override suspend fun headers() = emptyMap<String, String>()
+            override suspend fun activityPubDisplayGeneration() = 0L
+            override suspend fun readCache(key: String) = saved.takeIf { key == zoo.ActivityPubDisplay.thread("story") }
+            override suspend fun writeActivityPubDisplay(
+                key: String, value: String, generation: Long, unavailable: Set<String>,
+            ): Boolean {
+                if (key != zoo.ActivityPubDisplay.thread("story")) return false
+                if (writing.complete(Unit)) release.await()
+                saved = value
+                return true
+            }
+        }
+        val session = Session(Repository(config, transport, http, backgroundScope, synchronize = false),
+            backgroundScope, platform.env)
+        val mapper = testPendingEntries(session, platform)
+        val windows = List(3) { FeedController(session, platform, Window(), mapper) }
+        val (first, second, third) = windows
+        try {
+            first.openPost("story")
+            second.openPost("story")
+            val earlier = launch { first.reloadActivePost() }
+            writing.await()
+            val latest = launch { second.reloadActivePost(revalidate = true) }
+            testScheduler.runCurrent()
+            assertEquals(listOf(edited), second.postDetail)
+            assertEquals(listOf(edited), first.postDetail)
+            third.openPost("story")
+            assertEquals(listOf(edited), third.postDetail)
+            third.restoreFeedDisplay()
+            assertEquals(listOf(edited), third.postDetail)
+            release.complete(Unit)
+            earlier.join()
+            latest.join()
+            assertEquals(2, requests)
+            assertEquals("""{"posts":[$edited]}""", transport.readCache(key))
+        } finally {
+            release.complete(Unit)
+            windows.forEach { it.close() }
+            session.close()
+            http.close()
+        }
+    }
+
     @Test fun deletionReachesOtherWindowsAndNewVisitsBeforeSlowStorageOrAnOlderResponse() = runTest {
         val post = obj("id" to "gone", "content" to "消した投稿")
         val quote = obj("id" to "keep", "quote" to obj("post" to post))

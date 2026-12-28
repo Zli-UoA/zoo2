@@ -72,6 +72,7 @@ class HomeTimelineCache(
     }
 
     private val entries = linkedMapOf<String, Entry>()
+    val pages = DisplayUpdates<Prepared>()
 
     /** 三つの一覧の取得順だけを残す。本文の保持は引き続きナビゲーションの件数と容量に従う。 */
     class Request internal constructor(val timeline: String, internal val order: Long)
@@ -177,6 +178,7 @@ class HomeTimelineCache(
     }
 
     fun remove(postId: String) {
+        pages.invalidate(ActivityPubDisplay.thread(postId))
         discard { key, entry ->
             if (entry.ready == null) entry.removed += postId
             key.startsWith("detail:quote:${postId.length}:$postId") || entry.ready?.postIds?.contains(postId) == true
@@ -184,6 +186,7 @@ class HomeTimelineCache(
     }
 
     fun removeActor(id: String) {
+        pages.invalidate(ActivityPubDisplay.profilePosts(id))
         discard { _, entry -> entry.snapshot.profile?.text("id") == id }
     }
 

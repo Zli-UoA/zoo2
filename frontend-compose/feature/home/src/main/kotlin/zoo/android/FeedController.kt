@@ -188,6 +188,20 @@ class FeedController(
         return obj("reactions" to JsonArray(next), "likes" to (likes + delta).coerceAtLeast(0L))
     }
 
+    private var closed = false
+    private val stopDetails = app.homeTimelines.pages.observe { key, page ->
+        val id = openedPostId
+        if (id != null && overlay == "post" && key == ActivityPubDisplay.thread(id)) {
+            postDetail = page.snapshot.posts
+            quoteDetailReadOnly = false
+            confirmedQuoteSourceId = null
+            directPostDenied = false
+            restoredFeedRevision = feedScreenRevision
+            postDetailRevision = postRevision
+            postLoadFailed = false
+        }
+    }
+
     private val stopAccess = app.activityPubAccess.observe { change ->
         when (change) {
             is ActivityPubAccess.Removal.Post -> discardPost(change.id)
@@ -270,32 +284,44 @@ class FeedController(
     }
 
     private suspend fun refreshOpenPost(id: String, online: Boolean = true) {
+        app.homeTimelines.pages.read(ActivityPubDisplay.thread(id)) { request ->
+            readPost(id, online, request)
+        }
+    }
+
+    private suspend fun readPost(
+        id: String, online: Boolean, request: DisplayUpdates<HomeTimelineCache.Prepared>.Request,
+    ) {
         val revision = postRevision
         val screen = feedScreenRevision
         val network = connection
-        fun isCurrent() = overlay == "post" && openedPostId == id && postRevision == revision &&
+        fun isCurrent() = !closed && request.current && overlay == "post" && openedPostId == id && postRevision == revision &&
             feedScreenRevision == screen && (!online || network == connection)
         val quoteSourceId = openedQuoteSourceId
         val diskGeneration = app.activityPubAccess.generation(online)
-        val restore = restoredFeedRevision != screen && !directPostDenied
-        val page = DisplayRead(
-            saved = if (restore) ({ savedPost(id, quoteSourceId) }) else null,
-            latest = {
-                val body = app.readActivityPub("/api/home/${id.encodeURLParameter()}/thread", diskGeneration)
-                app.prepareDisplay { body.confirmedRows() }
-            },
-        )
+        val restore = restoredFeedRevision != screen && !directPostDenied && request.canRestore &&
+            (quoteSourceId != null || app.cachedHomeDetail("post:$id").isEmpty())
         try {
-            page.collect(::isCurrent, refresh = online) { detail, origin ->
-                restoredFeedRevision = screen
-                if (origin == DisplayOrigin.Saved) {
-                    if (!directPostDenied) {
-                        confirmedQuoteSourceId = null
-                        postDetail = detail
+            val page = DisplayRead.awaitCurrent<List<Row>, HomeTimelineCache.Prepared>(
+                saved = if (restore) ({ savedPost(id, quoteSourceId) }) else null,
+                latest = {
+                    val body = app.readActivityPub("/api/home/${id.encodeURLParameter()}/thread", diskGeneration)
+                    app.prepareDisplay {
+                        val posts = body.confirmedRows().takeIf { rows -> rows.any { it.postId() == id } }.orEmpty()
+                        app.homeTimelines.prepare(HomeTimelineSnapshot(posts, false, 0, 0, 0))
                     }
-                } else {
-                    acceptPostDetail(id, detail, screen, revision, diskGeneration)
+                },
+                current = ::isCurrent, refresh = online,
+            ) { detail ->
+                if (!directPostDenied && request.canRestore) {
+                    restoredFeedRevision = screen
+                    confirmedQuoteSourceId = null
+                    postDetail = detail
                 }
+            } ?: return
+            if (isCurrent()) {
+                if (page.snapshot.posts.isEmpty()) closeUnavailablePost(id, screen)
+                else acceptPostDetail(id, page, request, diskGeneration, ::isCurrent)
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -349,20 +375,16 @@ class FeedController(
     }
 
     private suspend fun acceptPostDetail(
-        id: String, detail: List<Row>, screen: Int, revision: Int, diskGeneration: Long,
+        id: String, page: HomeTimelineCache.Prepared, request: DisplayUpdates<HomeTimelineCache.Prepared>.Request,
+        diskGeneration: Long, current: () -> Boolean,
     ) {
-        if (detail.none { it.postId() == id }) {
-            closeUnavailablePost(id, screen)
-        } else {
-            quoteDetailReadOnly = false
-            confirmedQuoteSourceId = null
-            directPostDenied = false
-            postDetail = detail
-            app.cacheHomeDetail("post:$id", detail)
-            postDetailRevision = revision
+        val detail = page.snapshot.posts
+        app.cacheHomeDetail("post:$id", detail, page)
+        request.publish(page)
+        request.save {
             val rows = ActivityPubDisplay.rows(detail, 1_000)
-            // Detail page membership can change without a post being deleted.
-            // A missing reply alone is not proof of a 404.
+            if (!current()) return@save
+            // 一覧から消えた返信だけで、投稿そのものの削除とは判断しない。
             if (rows.rows().any { it.postId() == id }) {
                 app.platform.saveActivityPubDisplay(ActivityPubDisplay.thread(id), obj("posts" to rows), diskGeneration)
             } else {
@@ -719,6 +741,8 @@ class FeedController(
     }
 
     fun close() {
+        closed = true
+        stopDetails()
         stopAccess()
         follows?.close()
         home.close()
