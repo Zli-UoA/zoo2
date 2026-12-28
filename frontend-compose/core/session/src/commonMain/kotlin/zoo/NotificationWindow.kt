@@ -25,6 +25,14 @@ internal class NotificationWindows(private val session: Session) {
     val state = selected.asStateFlow()
 
     private var frame: DisplayFrame<NotificationWindow>? = null
+    private var confirmedChannels: DisplaySources<List<Row>>? = null
+    private var confirmedActivity: DisplaySources<ActivityPubNotificationsState.Head>? = null
+
+    fun confirmed(window: NotificationWindow): Boolean =
+        window === selected.value && confirmedChannels === local.value && confirmedActivity === remote.value &&
+            local.value.valid() && window.deniedChannels === denied.value &&
+            window.access == session.activityPubNotifications.accessRevision
+
     private val collection = session.scope.launch(start = CoroutineStart.UNDISPATCHED) {
         combine(local, remote, denied, ::Triple).collect { (channels, activity, blocked) ->
             val previous = frame?.takeIf {
@@ -55,7 +63,9 @@ internal class NotificationWindows(private val session: Session) {
                 }
                 DisplaySources(saved, together.current).select(retained)
             }
-            if (channels !== local.value || activity !== remote.value || blocked !== denied.value) return@collect
+            if (!channels.valid() || channels !== local.value || activity !== remote.value || blocked !== denied.value) return@collect
+            confirmedChannels = channels.takeIf { it.current != null }
+            confirmedActivity = activity.takeIf { it.current != null }
             frame = next
             selected.value = next?.value
         }

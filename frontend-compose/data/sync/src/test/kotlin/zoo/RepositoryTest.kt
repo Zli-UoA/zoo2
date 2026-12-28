@@ -69,6 +69,81 @@ private class FakePlatform : Platform {
 @OptIn(ExperimentalCoroutinesApi::class)
 class RepositoryTest {
     @Test
+    fun directoryReplacesAllThreeListsOnceAndKeepsTheConfirmedEmptyListAfterRestart() = runTest {
+        val arrivals = listOf("channels", "channel_users", "users").associateWith { CompletableDeferred<Unit>() }
+        val started = mutableListOf<String>()
+        val saved = mapOf("channels" to obj("id" to "c", "channel_name" to "old", "is_private" to false),
+            "channel_users" to obj("channel_id" to "c", "user_id" to config.userId),
+            "users" to obj("id" to config.userId, "user_name" to "before"))
+        val platform = FakePlatform()
+        for ((name, row) in saved) platform.cache[shapeCacheKey(config, name)] = "[$row]"
+        val http = HttpClient(MockEngine) {
+            engine {
+                dispatcher = StandardTestDispatcher(testScheduler)
+                addHandler { request ->
+                    val table = request.url.encodedPath.substringAfterLast('/')
+                    if (request.url.parameters["live"] == "true" || table !in arrivals) awaitCancellation()
+                    started += table
+                    arrivals.getValue(table).await()
+                    val row = when (table) {
+                        "channels" -> obj("id" to "c", "channel_name" to "new", "is_private" to false)
+                        "users" -> obj("id" to config.userId, "user_name" to "after")
+                        else -> null
+                    }
+                    val insert = row?.let { """{"key":"row","value":$it,"headers":{"operation":"insert"}},""" }.orEmpty()
+                    respond("""[$insert{"headers":{"control":"up-to-date"}}]""", headers = protocolHeaders())
+                }
+            }
+        }
+        fun WorkspaceDirectory.keys() = listOf(byId.getValue("c").text("channel_name"),
+            members.size.toString(), usersById.getValue(config.userId).text("user_name"))
+        val deferredRead = CompletableDeferred<Unit>()
+        val transport = object : Platform by platform {
+            override suspend fun readCache(key: String): String? {
+                if (key == shapeCacheKey(config, "users")) deferredRead.await()
+                return platform.readCache(key)
+            }
+        }
+        val repo = Repository(config, transport, http, backgroundScope)
+        val frames = mutableListOf<List<String>>()
+        val watcher = backgroundScope.launch {
+            repo.directory.collect { directory ->
+                if (directory.ready) frames += directory.keys()
+            }
+        }
+        val old = listOf("old", "1", "before")
+        val fresh = listOf("new", "0", "after")
+        try {
+            runCurrent()
+            assertEquals(arrivals.keys, started.toSet())
+            arrivals.getValue("users").complete(Unit)
+            runCurrent()
+            assertTrue(frames.isEmpty())
+            deferredRead.complete(Unit)
+            runCurrent()
+            assertEquals(listOf(old), frames.distinct())
+            arrivals.getValue("channels").complete(Unit)
+            runCurrent()
+            assertEquals(listOf(old), frames.distinct())
+            arrivals.getValue("channel_users").complete(Unit)
+            runCurrent()
+            assertEquals(listOf(old, fresh), frames.distinct())
+            assertEquals(3, started.size)
+            assertEquals("[]", platform.cache[shapeCacheKey(config, "channel_users")])
+        } finally {
+            watcher.cancel()
+            repo.close()
+        }
+        val offline = Repository(config, platform, HttpClient(MockEngine { awaitCancellation() }), backgroundScope)
+        try {
+            runCurrent()
+            assertTrue(offline.directory.value.ready)
+            assertEquals(fresh, offline.directory.value.keys())
+            assertNull(offline.members.connectionRows.value)
+        } finally { offline.close() }
+    }
+
+    @Test
     fun coldStartDropsOnlyCachedConversationsWithConfirmedAccessLoss() = runTest {
         val privateRoom = obj("id" to "private", "channel_name" to "private", "is_private" to true)
         val dm = obj("id" to "dm", "channel_name" to "dm:alice:bob", "is_private" to true)
@@ -1571,7 +1646,7 @@ class RepositoryTest {
             release.complete(Unit)
             runCurrent()
             assertTrue(table.displayRows.value.isEmpty())
-            assertNull(snapshots.value.saved)
+            assertEquals(emptyList(), snapshots.value.select(null)?.value)
             assertEquals(emptyList(), snapshots.value.current)
         } finally { release.complete(Unit); table.close(); http.close() }
     }

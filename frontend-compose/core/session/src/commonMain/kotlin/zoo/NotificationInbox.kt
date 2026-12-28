@@ -74,6 +74,7 @@ private fun UnifiedNotificationEntry.representative(): Row = item ?: channel!!.f
 class NotificationInbox internal constructor(private val session: Session) {
     private val windows = NotificationWindows(session)
     val display get() = windows.state
+    fun confirmed(window: NotificationWindow): Boolean = windows.confirmed(window)
     private val targetFields = listOf("user_id", "actor_id", "channel_id", "message_id", "post_id", "target_post_id",
         "activity_id", "notification_type", "kind", "pending")
     private val previews = mutableStateMapOf<NotificationReactionContext, ReactionPreview>()
@@ -174,7 +175,7 @@ class NotificationInbox internal constructor(private val session: Session) {
 
     fun snapshot(
         notifications: List<Row> = session.repo.notifications.displayRows.value,
-        people: List<Row> = session.repo.users.rows.value,
+        people: List<Row> = session.repo.users.displayRows.value,
     ): List<NotificationDisplay> = notificationDisplays(
         groups(notifications), people, { key, args ->
             val count = args["count"]?.toIntOrNull()

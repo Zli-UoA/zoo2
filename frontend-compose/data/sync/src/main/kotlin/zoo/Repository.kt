@@ -283,10 +283,13 @@ class ElectricTable(
     override val displaySources: StateFlow<DisplaySources<List<Row>>> by lazy {
         val confirmed = if (synchronize) connectionRows else replicatedRows
         combine(savedList, confirmed, displayDenied, optimistic) { saved, current, denied, pending ->
-            if (denied) DisplaySources(denied = true)
-            else if (pending.isEmpty()) DisplaySources(saved, current)
+            fun valid() = displayDenied.value == denied && savedList.value === saved &&
+                confirmed.value === current && optimistic.value === pending
+            if (denied) DisplaySources(denied = true, valid = ::valid)
+            else if (pending.isEmpty()) DisplaySources(saved, current, valid = ::valid)
             else withContext(messageContext) {
-                DisplaySources(saved?.let { mergePending(it, pending) }, current?.let { mergePending(it, pending) })
+                DisplaySources(saved?.let { mergePending(it, pending) }, current?.let { mergePending(it, pending) },
+                    valid = ::valid)
             }
         }.stateIn(tableScope, SharingStarted.Eagerly,
             DisplaySources(savedList.value, confirmed.value, displayDenied.value))
@@ -821,10 +824,10 @@ class ElectricTable(
             val epoch = if (onDemand && persist) platform.channelGeneration(params.getValue("channel_id")) else 0L
             if (onDemand && persist) cacheAccessGeneration = epoch
             val restoreEpoch = refetchEpoch
-            if (persist && readCache) launch restore@{
+            val restored = if (persist && readCache) launch restore@{
                 try {
                     if (onDemand) legacyCacheKeys.forEach { platform.removeCache(it) }
-                    if (serverRows.value.isNotEmpty()) return@restore
+                    if (if (onDemand) serverRows.value.isNotEmpty() else savedList.value != null) return@restore
                     val raw = platform.readCache(cacheKey) ?: return@restore
                     fun current() = restoreEpoch == refetchEpoch && !displayDenied.value && serverRows.value.isEmpty() &&
                         successfulSnapshot.value == null && pages.value[PageScope.Main]?.loaded != true
@@ -839,8 +842,10 @@ class ElectricTable(
                     } else {
                         val saved = withContext(messageContext) { json.parseToJsonElement(raw).confirmedRows() }
                         ensureActive()
-                        if (!current()) return@restore
+                        // 他の表が未着なら、名簿全体の控えにはまだ必要。単表の確定済みデータは戻さない。
+                        if (restoreEpoch != refetchEpoch || displayDenied.value) return@restore
                         savedList.value = saved
+                        if (!current()) return@restore
                         serverRows.value = saved
                         listSnapshot?.value = saved
                     }
@@ -850,7 +855,7 @@ class ElectricTable(
                 } catch (_: Exception) {
                     persistenceError.value = true
                 }
-            }
+            } else null
             val direct = config.shapeMode == "direct"
             val path =
                 if (direct) config.electricShapeUrl
@@ -930,6 +935,8 @@ class ElectricTable(
                     try {
                         if (persist) {
                             if (!onDemand) {
+                                // 保存と復元の順だけを保証する。Shape の受信・表示・失効は待たない。
+                                restored?.join()
                                 val raw = withContext(messageContext) { JsonArray(queued.rows).toString() }
                                 listWrites.withLock {
                                     if (!displayDenied.value && serverRows.value === queued.rows) platform.writeCache(cacheKey, raw)
@@ -1485,6 +1492,9 @@ class Repository(
     override val channels = ElectricTable("channels", config, platform, http, scope, synchronize = synchronize, initialRows = initialChannels)
     override val users = ElectricTable("users", config, platform, http, scope, synchronize = synchronize, initialRows = initialUsers)
     override val members = ElectricTable("channel_users", config, platform, http, scope, synchronize = synchronize, initialRows = initialMembers)
+    private val directories = WorkspaceDirectories(channels, members, users, platform, scope)
+    override val directory get() = directories.catalog
+    override val conversationDirectory get() = directories.conversations
     override val notificationSettings = ElectricTable("channel_notification_settings", config, platform, http, scope, synchronize = synchronize)
     override val notifications = ElectricTable("notifications", config, platform, http, scope, synchronize = synchronize)
     private val dynamic = mutableMapOf<Pair<String, String>, ElectricTable>()
@@ -1778,6 +1788,7 @@ class Repository(
     }
 
     override fun close() {
+        directories.close()
         if (linked.isInitialized()) linked.value.close()
         (listOf(channels, users, members, notificationSettings, notifications) + dynamic.values).forEach { it.close() }
         dynamic.clear()

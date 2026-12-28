@@ -11,6 +11,10 @@ interface SessionRepository {
     val channels: SyncedTable
     val users: SyncedTable
     val members: SyncedTable
+    /** チャンネル一覧・検索・共有先。表示名までそろった名簿。 */
+    val directory: StateFlow<WorkspaceDirectory>
+    /** 会話の入室先。参加者名は補足で、チャンネルと参加がそろえば本文を開ける。 */
+    val conversationDirectory: StateFlow<WorkspaceDirectory>
     val notificationSettings: SyncedTable
     val notifications: SyncedTable
     val channelsWithoutAccess: StateFlow<Set<String>>

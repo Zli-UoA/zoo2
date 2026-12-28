@@ -1142,7 +1142,7 @@ class Session(
                 return false
             }
             return try {
-                val users = repo.users.rows.value.map { it.text("id") to it.text("user_name") }
+                val users = repo.users.displayRows.value.map { it.text("id") to it.text("user_name") }
                 encryption.send(channel, messageId, parent, content, encryptedMentions(content, users), encryptedAttachments)
                 true
             } catch (failure: CancellationException) { throw failure }
