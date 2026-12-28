@@ -448,7 +448,11 @@ impl Client {
         owner: &Identity,
     ) -> Result<String, AppError> {
         let rev = owner.revision.as_deref().ok_or_else(account_required)?;
-        for _ in 0..40 {
+        // The token exchange and two UserInfo attempts can take 18.25s.
+        // Wait through the database lease without polling faster over time.
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(20);
+        let mut delay_ms = 100;
+        loop {
             let mut tx = db.transaction().await?;
             let row = query(
                 &mut tx,
@@ -464,7 +468,11 @@ impl Client {
             .ok_or_else(account_required)?;
             if row["busy"] == true {
                 tx.commit().await?;
-                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                if tokio::time::Instant::now() >= deadline {
+                    return Err(unavailable());
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+                delay_ms = (delay_ms * 2).min(500);
                 continue;
             }
             let old = self.open(row["value"].as_str().ok_or_else(account_required)?)?;
@@ -541,7 +549,6 @@ impl Client {
             }
             return Ok(tokens.access_token);
         }
-        Err(unavailable())
     }
 }
 

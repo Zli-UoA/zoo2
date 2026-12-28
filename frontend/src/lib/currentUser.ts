@@ -18,7 +18,7 @@ import {
   rememberOfflineViewer,
 } from "./offline/identity";
 import type { OidcClient } from "./oidc/client";
-import { subscribeStorage } from "./storage";
+import { readStorageValue, subscribeStorage, writeStorageValue } from "./storage";
 
 /**
  * バックエンドの開発用固定管理者。`backend/src/auth.rs` の
@@ -42,7 +42,7 @@ interface MeResponse extends UserResponse {
 export type CurrentUserProfile = Pick<
   UserRow,
   "id" | "user_name" | "display_name" | "avatar_url" | "created_at" | "updated_at"
-> & { zeee_enabled?: boolean; zeee_connected?: boolean };
+> & { zeee_enabled?: boolean; zeee_connected?: boolean; zeeeRevocationUnknown?: boolean };
 
 /** 現在ユーザーの解決結果。プロフィールの最新値は `users` Shape から別途引く。 */
 export interface CurrentUserState {
@@ -138,7 +138,7 @@ export interface CurrentUserStore {
   /** 起動時の解決を開始する。2 回目以降は進行中の Promise を使い回す。 */
   ensureLoaded(): Promise<void>;
   refresh(): Promise<void>;
-  markZeeeDisconnected: () => void;
+  markZeeeDisconnected: (confirmed: boolean) => void;
   retryVerification(): void;
   setOfflineLoginError(error: string | null): void;
   waitForStartupVerification(request?: {
@@ -204,11 +204,27 @@ export function createCurrentUserStore(
   let requestGeneration = 0;
   let zeeeRevision = 0;
 
+  const warningKey = (id: string) =>
+    "zoo.zeee.revocation:" + JSON.stringify([config.apiBaseUrl, config.oidc?.issuer, id]);
+
   // A /me read that started before DELETE may still return the old link.
   function profileAfterRead(me: CurrentUserProfile | null, revision: number) {
-    return me && revision !== zeeeRevision && me.id === state.currentUserId
-      ? { ...me, zeee_connected: state.me?.zeee_connected }
-      : me;
+    if (!me) return null;
+    if (me.id === state.currentUserId && revision !== zeeeRevision) {
+      return {
+        ...me,
+        zeee_connected: state.me?.zeee_connected,
+        zeeeRevocationUnknown: state.me?.zeeeRevocationUnknown,
+      };
+    }
+    if (
+      !me.zeee_connected &&
+      ((me.id === state.currentUserId && state.me?.zeeeRevocationUnknown) ||
+        readStorageValue(warningKey(me.id)) === "1")
+    ) {
+      return { ...me, zeeeRevocationUnknown: true };
+    }
+    return me;
   }
   let verification: Promise<boolean> | null = null;
   let finishVerification: ((verified: boolean) => void) | null = null;
@@ -318,10 +334,15 @@ export function createCurrentUserStore(
         listeners.delete(listener);
       };
     },
-    markZeeeDisconnected: () => {
+    markZeeeDisconnected: (confirmed) => {
       syncAuthGeneration();
       zeeeRevision += 1;
-      if (state.me) setState({ ...state, me: { ...state.me, zeee_connected: false } });
+      if (!state.me) return;
+      writeStorageValue(warningKey(state.me.id), confirmed ? "0" : "1");
+      setState({
+        ...state,
+        me: { ...state.me, zeee_connected: false, zeeeRevocationUnknown: !confirmed },
+      });
     },
     refresh: () => {
       syncAuthGeneration();

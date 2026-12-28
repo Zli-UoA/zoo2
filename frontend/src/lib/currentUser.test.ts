@@ -417,13 +417,31 @@ it("refreshes administrator status without dropping the current identity and ded
   expect(store.getState().isAdmin).toBe(false);
 });
 
+it("restores unconfirmed Zeee revocation only for the same account until confirmation", async () => {
+  offlineBrowser();
+  setTokenProvider(() => "token");
+  const load = async (id: string) => {
+    const store = createCurrentUserStore(OIDC_CONFIG, {
+      fetch: async () => jsonResponse({ ...userResponse(id), zeee_connected: false }),
+    });
+    await store.ensureLoaded();
+    return store;
+  };
+  (await load("alice")).markZeeeDisconnected(false);
+  expect((await load("bob")).getState().me?.zeeeRevocationUnknown).toBeFalsy();
+  const restored = await load("alice");
+  expect(restored.getState().me?.zeeeRevocationUnknown).toBe(true);
+  restored.markZeeeDisconnected(true);
+  expect((await load("alice")).getState().me?.zeeeRevocationUnknown).toBeFalsy();
+});
+
 it("keeps a Zeee disconnect when an earlier profile refresh completes", async () => {
   setTokenProvider(() => "token-123");
   const linked = { ...userResponse("user-1"), zeee_connected: true };
   const store = createCurrentUserStore(OIDC_CONFIG, { fetch: async () => jsonResponse(linked) });
   await store.ensureLoaded();
   const stale = store.refresh();
-  store.markZeeeDisconnected();
+  store.markZeeeDisconnected(true);
   await stale;
   expect(store.getState().me?.zeee_connected).toBe(false);
   await store.refresh();

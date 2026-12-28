@@ -179,39 +179,48 @@ export const GeneralWithLogout: Story = {
     },
   },
 };
-export const DisconnectZeee: Story = {
-  parameters: {
-    ...GeneralWithLogout.parameters,
-    msw: {
-      handlers: [
-        http.get("*/api/users/me", () =>
-          HttpResponse.json({
-            id: "user-alice",
-            user_name: "alice",
-            display_name: "Alice",
-            is_admin: false,
-            zeee_enabled: true,
-            zeee_connected: true,
-          }),
-        ),
-        http.delete("*/api/zeee/oauth", () =>
-          HttpResponse.json({ connected: false, revocation_confirmed: true }),
-        ),
-      ],
+export const DisconnectZeee = disconnectZeeeStory(true);
+export const UnconfirmedZeeeRevocation = disconnectZeeeStory(false);
+
+function disconnectZeeeStory(confirmed: boolean): Story {
+  return {
+    parameters: {
+      ...GeneralWithLogout.parameters,
+      msw: {
+        handlers: [
+          http.get("*/api/users/me", () =>
+            HttpResponse.json({
+              id: "user-alice",
+              user_name: "alice",
+              display_name: "Alice",
+              is_admin: false,
+              zeee_enabled: true,
+              zeee_connected: true,
+            }),
+          ),
+          http.delete("*/api/zeee/oauth", () =>
+            HttpResponse.json({ connected: false, revocation_confirmed: confirmed }),
+          ),
+        ],
+      },
     },
-  },
-  play: playForImplementation(async () => {
-    const name = "アカウント連携を解除";
-    await userEvent.click(await screen.findByRole("button", { name }));
-    const dialog = await screen.findByRole("alertdialog");
-    await userEvent.click(within(dialog).getByRole("button", { name }));
-    await expect(await screen.findByText("Zeee のアカウント連携を解除しました。")).toBeVisible();
-    await userEvent.click(screen.getByRole("tab", { name: "表示と操作" }));
-    await userEvent.click(screen.getByRole("tab", { name: "アカウントとプロフィール" }));
-    await screen.findByRole("button", { name: "ログアウト" });
-    await expect(screen.queryByRole("button", { name })).not.toBeInTheDocument();
-  }),
-};
+    play: playForImplementation(async () => {
+      const name = "アカウント連携を解除";
+      await userEvent.click(await screen.findByRole("button", { name }));
+      const dialog = await screen.findByRole("alertdialog");
+      await userEvent.click(within(dialog).getByRole("button", { name }));
+      const notice = confirmed
+        ? "Zeee のアカウント連携を解除しました。"
+        : /AuthZ 側の失効を確認できなかった/;
+      await expect(await screen.findByText(notice)).toBeVisible();
+      await userEvent.click(screen.getByRole("tab", { name: "表示と操作" }));
+      await userEvent.click(screen.getByRole("tab", { name: "アカウントとプロフィール" }));
+      await screen.findByRole("button", { name: "ログアウト" });
+      await expect(screen.queryByRole("button", { name })).not.toBeInTheDocument();
+      if (!confirmed) await expect(await screen.findByText(notice)).toBeVisible();
+    }),
+  };
+}
 
 export const Apps: Story = {
   play: playForImplementation(async () => {

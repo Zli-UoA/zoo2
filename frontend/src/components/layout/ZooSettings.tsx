@@ -227,6 +227,7 @@ export function ZooSettings() {
                   <ZeeeAccountSettings
                     key={`zeee-${currentUserId}`}
                     connected={me.zeee_connected === true}
+                    revocationUnknown={me.zeeeRevocationUnknown === true}
                   />
                 ) : null}
                 {homeVisible ? <ActivityPubSettings key={currentUserId} /> : null}
@@ -439,13 +440,19 @@ export function ZooSettings() {
   );
 }
 
-function ZeeeAccountSettings({ connected }: { connected: boolean }) {
+function ZeeeAccountSettings({
+  connected,
+  revocationUnknown,
+}: {
+  connected: boolean;
+  revocationUnknown: boolean;
+}) {
   const { t } = useTranslation();
   const { config } = useCollections();
   const [open, setOpen] = useState(false);
   const [pending, setPending] = useState(false);
   const [result, setResult] = useState<"done" | "unknown" | "error" | null>(null);
-  if (!connected && result !== "done" && result !== "unknown") return null;
+  if (!connected && !revocationUnknown && result !== "done" && result !== "unknown") return null;
   const label = t("notes.zeeeDisconnect");
   const help = t("notes.zeeeDisconnectHelp");
   return (

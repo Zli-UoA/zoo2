@@ -200,7 +200,7 @@ function expectObject<T>(value: unknown): T {
 
 export function createChannelNotesApi(
   client: ApiClient,
-  onZeeeDisconnected?: () => void,
+  onZeeeDisconnected?: (confirmed: boolean) => void,
 ): ChannelNotesApi {
   return {
     startZeeeOAuth: (channelId, signal) =>
@@ -213,7 +213,8 @@ export function createChannelNotesApi(
       const result = await client.request<{ revocation_confirmed: boolean }>("/api/zeee/oauth", {
         method: "DELETE",
       });
-      if (generation === getAuthSessionGeneration()) onZeeeDisconnected?.();
+      if (generation === getAuthSessionGeneration())
+        onZeeeDisconnected?.(result.revocation_confirmed === true);
       return result;
     },
     listZeee: async (channelId, query, cursor, signal) => {

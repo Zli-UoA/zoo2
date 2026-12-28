@@ -172,7 +172,7 @@ async fn zeee_sync_uses_the_linked_identity_and_never_overwrites_a_detached_note
         .respond_with(move |_: &wiremock::Request| {
             notice.notify_one();
             ResponseTemplate::new(200)
-                .set_delay(std::time::Duration::from_millis(300))
+                .set_delay(std::time::Duration::from_millis(4600))
                 .set_body_json(&refreshed)
         })
         .expect(1)
@@ -328,6 +328,21 @@ async fn zeee_sync_uses_the_linked_identity_and_never_overwrites_a_detached_note
     };
     let read =
         || async { request(&app, "GET", &note, &owner, Value::Null).await.1["data"].clone() };
+    // A deleted channel must leave the queue even if its notes still exist.
+    toasty::sql::statement("UPDATE channels SET deleted_at=now() WHERE id=$1")
+        .bind(channel.as_str())
+        .exec(&mut db.clone())
+        .await?;
+    due().await;
+    client.sync_due(&db).await?;
+    let stopped = toasty::sql::query(
+        "SELECT note_id FROM channel_note_zeee_links WHERE note_id=$1 AND next_sync_at='infinity' AND attempt IS NULL",
+    ).bind(id).exec(&mut db.clone()).await?;
+    assert_eq!(stopped.len(), 1);
+    toasty::sql::statement("UPDATE channels SET deleted_at=NULL WHERE id=$1")
+        .bind(channel.as_str())
+        .exec(&mut db.clone())
+        .await?;
     // The owner remains a member, but making the channel private pauses Zeee access.
     toasty::sql::statement("UPDATE channels SET is_private=true WHERE id=$1")
         .bind(channel.as_str())
@@ -352,7 +367,7 @@ async fn zeee_sync_uses_the_linked_identity_and_never_overwrites_a_detached_note
     due().await;
     client.sync_due(&db).await?;
     let delayed = toasty::sql::query(
-        "SELECT note_id FROM channel_note_zeee_links WHERE note_id=$1 AND next_sync_at > now()+interval '14 minutes'",
+        "SELECT note_id FROM channel_note_zeee_links WHERE note_id=$1 AND attempt IS NULL AND next_sync_at > now()+interval '14 minutes' AND isfinite(next_sync_at)",
     ).bind(id).exec(&mut db.clone()).await?;
     assert_eq!(delayed.len(), 1);
     assert_eq!(server.received_requests().await.unwrap().len(), before);

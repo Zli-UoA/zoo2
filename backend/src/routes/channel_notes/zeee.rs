@@ -431,17 +431,24 @@ const CLAIM: &str = "
         SELECT note_id FROM channel_note_zeee_links
         WHERE next_sync_at <= statement_timestamp() ORDER BY next_sync_at, note_id LIMIT 8
     ), locked AS MATERIALIZED (
-        SELECT l.note_id FROM due JOIN channel_note_zeee_links l USING (note_id)
+        SELECT l.note_id, ch.deleted_at IS NOT NULL AS deleted, ch.is_private
+        FROM due JOIN channel_note_zeee_links l USING (note_id)
+        JOIN channels ch ON ch.id=l.channel_id
         WHERE l.next_sync_at <= statement_timestamp() FOR UPDATE OF l SKIP LOCKED
     ), claimed AS (
         UPDATE channel_note_zeee_links l
-        SET attempt=$1::text::uuid, next_sync_at=statement_timestamp() + interval '1 minute'
+        SET attempt=CASE WHEN NOT (locked.deleted OR locked.is_private) THEN $1::text::uuid END,
+            failed=l.failed OR locked.deleted OR locked.is_private,
+            next_sync_at=CASE
+                WHEN locked.deleted THEN 'infinity'::timestamptz
+                WHEN locked.is_private THEN statement_timestamp() + interval '15 minutes'
+                ELSE statement_timestamp() + interval '1 minute' END
         FROM locked WHERE l.note_id=locked.note_id
-        RETURNING l.note_id, l.channel_id, l.page_id, l.identity_id, l.synced_version
+        RETURNING l.note_id, l.channel_id, l.page_id, l.identity_id, l.synced_version, l.attempt
     )
     SELECT (to_jsonb(c) || jsonb_build_object('created_user_id', n.created_user_id))::text
     FROM claimed c JOIN channel_notes n ON n.id=c.note_id AND n.channel_id=c.channel_id
-    WHERE n.deleted_at IS NULL";
+    WHERE c.attempt IS NOT NULL AND n.deleted_at IS NULL";
 
 impl Client {
     pub async fn run(self, db: toasty::Db) {
