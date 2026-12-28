@@ -1,3 +1,4 @@
+import { createCollection, localOnlyCollectionOptions } from "@tanstack/react-db";
 import { act, render, screen } from "@testing-library/react";
 import { expect, it, vi } from "vite-plus/test";
 
@@ -110,39 +111,54 @@ it("通知を押したら、通話の画面が格納したチャットを開く�
   expect(mocks.navigate.mock.calls[1]?.[0]).toMatchObject({ replace: true });
 });
 
-it("keeps both keyword badges but only forwards the device-enabled row to Tauri", async () => {
-  const quiet = { id: "only", notification_type: "keyword", in_app_only: true };
-  const enabled = { ...quiet, id: "both", in_app_only: false };
-  const subscribeChanges = vi.fn(() => ({ unsubscribe: vi.fn() }));
+it("Zoo 内だけの通知はバッジに数え、閲覧権限を失った初回同期の行も端末から除く", async () => {
+  const old = { id: "old", notification_type: "mention" }; // 新しい列のない旧行
+  const quiet = { id: "quiet", notification_type: "mention", in_app_only: true };
+  const notifications = createCollection(
+    localOnlyCollectionOptions<{ id: string; notification_type: string; in_app_only?: boolean }>({
+      getKey: (row) => row.id,
+      initialData: [old, quiet],
+    }),
+  );
   mocks.user = "reader";
-  mocks.notifications.mockReturnValue({
-    stateWhenReady: async () => new Map([[quiet.id, quiet]]),
-    subscribeChanges,
-  });
+  mocks.notifications.mockReturnValue(notifications);
+  const view = render(
+    <CallScreenProvider>
+      <DesktopBridge channelId="other" />
+    </CallScreenProvider>,
+  );
   try {
-    render(
-      <CallScreenProvider>
-        <DesktopBridge channelId="other" />
-      </CallScreenProvider>,
+    await vi.waitFor(() =>
+      expect(desktopReportNotifications).toHaveBeenCalledWith({
+        reset: true,
+        up_to_date: true,
+        changes: [{ op: "upsert", key: old.id, row: expect.objectContaining(old) }],
+      }),
     );
-    await vi.waitFor(() => expect(subscribeChanges).toHaveBeenCalled());
-    expect(desktopReportNotifications).toHaveBeenCalledWith({
-      reset: true,
-      changes: [],
+    expect(desktopSetBadge).toHaveBeenLastCalledWith(2);
+
+    // 退出時に Electric の move-out がコレクションの delete となって届く。
+    notifications.delete(old.id);
+    expect(desktopReportNotifications).toHaveBeenLastCalledWith({
+      reset: false,
       up_to_date: true,
+      changes: [{ op: "delete", key: old.id }],
     });
-    const [deliver] = subscribeChanges.mock.calls[0] as unknown as [(batch: unknown[]) => void];
-    deliver([quiet, enabled].map((value) => ({ type: "insert", key: value.id, value })));
+
+    const only = { id: "only", notification_type: "keyword", in_app_only: true };
+    const both = { ...only, id: "both", in_app_only: false };
+    notifications.insert([only, both]);
     expect(desktopReportNotifications).toHaveBeenLastCalledWith({
       reset: false,
       up_to_date: true,
       changes: [
-        { op: "delete", key: quiet.id },
-        { op: "upsert", key: enabled.id, row: enabled },
+        { op: "delete", key: only.id },
+        { op: "upsert", key: both.id, row: expect.objectContaining(both) },
       ],
     });
-    expect(desktopSetBadge).toHaveBeenCalledWith(2);
   } finally {
+    view.unmount();
     mocks.user = null;
+    await notifications.cleanup();
   }
 });
