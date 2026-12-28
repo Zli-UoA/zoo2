@@ -183,7 +183,7 @@ class MainActivity : ConversationHostActivity() {
         lifecycle.addObserver(networkLifecycle)
         enableEdgeToEdge()
         if (intent.action != ReauthCallbackActivity.ACTION_REAUTH_CALLBACK &&
-            viewIntents.receive(intent, savedInstanceState)) receiveLaunchIntent(intent)
+            viewIntents.receive(intent, savedInstanceState)) receiveLaunchIntent(intent, initial = true)
         // 前回のプロセスが PDF の表示中に終わったときの一時ファイル（復号した内容を含みうる）を消す。
         DocumentPreviewFiles.directory(cacheDir)
         videoPreviewFiles.directory(cacheDir)
@@ -227,7 +227,7 @@ class MainActivity : ConversationHostActivity() {
         }
     }
 
-    private fun receiveLaunchIntent(intent: Intent) {
+    private fun receiveLaunchIntent(intent: Intent, initial: Boolean = false) {
         if (intent.action == Intent.ACTION_SEND || intent.action == Intent.ACTION_SEND_MULTIPLE) {
             shared = incomingShare(intent)
             if (shared == null) android.widget.Toast.makeText(this, appText("android.share.openFailed"), android.widget.Toast.LENGTH_SHORT).show()
@@ -237,7 +237,7 @@ class MainActivity : ConversationHostActivity() {
                 shared?.cancelDirect()
                 finishShare()
             }
-            entries.dispatch(ActivityEntryIntent.Receive(LaunchRequest(intent)))
+            entries.dispatch(ActivityEntryIntent.Receive(LaunchRequest(intent, initial)))
         }
     }
 
@@ -467,6 +467,7 @@ class MainActivity : ConversationHostActivity() {
         }
         val zap = remember(current) { ZapPresentation() }
         val entry = entries.bind(sessions, sessionStore, navigation, zap, ::openExternalBrowser)
+        val opening = entry.opening(sessionState)
         val content = entry.content?.takeIf { it.session === current }
         LaunchedEffect(current, sessionState.visible) {
             if (current != null && sessionState.visible && current === sessions.active.value &&
@@ -502,7 +503,11 @@ class MainActivity : ConversationHostActivity() {
             LocalNavigationRailPreference provides railPreference,
             LocalEmbedPolicy provides rememberEmbedPolicy(current?.session?.previews?.embedPolicy, startupAccount?.server),
         ) {
-        if (current == null) {
+        if (opening != null) {
+            OpeningContent(opening, windowDark, language, navigation) {
+                entries.dispatch(ActivityEntryIntent.Resolve(entry.request))
+            }
+        } else if (current == null) {
             if (showOfflinePicker && cachedAccount != null && cachedDestinations.isNotEmpty()) {
                 val selected = pendingDestination?.takeIf { it.share === incoming }
                 LaunchedEffect(selected, cachedDestinations, sessionState.visible) {

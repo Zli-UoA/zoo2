@@ -2,12 +2,17 @@ package zoo.android
 
 import android.content.Intent
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import io.ktor.http.encodeURLParameter
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.withContext
+import zoo.android.ui.AndroidScreen
+import zoo.android.ui.AndroidScreens
+import zoo.android.ui.AndroidUiAction
+import zoo.android.ui.TopPage
 import zoo.channelLinkDestination
 import zoo.endpoint
 import zoo.mvi.StateMachine
@@ -15,7 +20,26 @@ import zoo.mvi.Store
 import zoo.mvi.Transition
 
 /** Repeated taps on the same link are separate requests. Recomposition is not a new request. */
-internal class LaunchRequest(val intent: Intent)
+internal class LaunchRequest(val intent: Intent, initial: Boolean = false) {
+    // 起動時に出す枠だけを選ぶ。アカウント・参加・通知の照合が済むまで宛先は開かない。
+    val opening = if (!initial) null else when (intent.action) {
+        Intent.ACTION_VIEW -> intent.dataString?.let { parseContentAppLink(it, it)?.opening() }
+        AndroidPushRegistration.OPEN_ACTION -> OpeningPage.Conversation.takeIf {
+            pushDestination(intent.getStringExtra("path")) != null
+        }
+        "zoo.notification.OPEN" -> OpeningPage.Conversation
+        else -> null
+    }
+}
+
+internal enum class OpeningPage { Conversation, Post }
+
+internal fun ContentAppLink.opening() = when (this) {
+    is ContentAppLink.Channel -> OpeningPage.Conversation
+    is ContentAppLink.Post -> OpeningPage.Post
+    is ContentAppLink.Browser -> null
+}
+
 internal class DeliveredContent(val session: RunningSession, val link: ContentAppLink)
 internal data class ActivityEntryState(
     val request: LaunchRequest? = null,
@@ -23,10 +47,17 @@ internal data class ActivityEntryState(
     val content: DeliveredContent? = null,
     val callPresentation: Int = 0,
     val revision: Long = 0,
-)
+    val cacheMiss: Boolean = false,
+) {
+    fun opening(session: WindowSession) = request?.opening?.takeIf {
+        session.phase == StartupPhase.Restoring || session.phase == StartupPhase.Connected ||
+            (session.cache != null && request.intent.action == Intent.ACTION_VIEW && !cacheMiss)
+    }
+}
 
 internal sealed interface ActivityEntryIntent {
     class Receive(val request: LaunchRequest) : ActivityEntryIntent
+    class CacheMiss(val request: LaunchRequest) : ActivityEntryIntent
     class Resolve(
         val request: LaunchRequest?,
         val content: DeliveredContent? = null,
@@ -60,7 +91,10 @@ internal class ActivityEntryStore(owner: CoroutineScope, private val history: Vi
     private fun reduce(
         state: ActivityEntryState, intent: ActivityEntryIntent,
     ): Transition<ActivityEntryState, LaunchRequest> = when (intent) {
-        is ActivityEntryIntent.Receive -> Transition(state.copy(request = intent.request, revision = state.revision + 1))
+        is ActivityEntryIntent.Receive -> Transition(state.copy(
+            request = intent.request, revision = state.revision + 1, cacheMiss = false))
+        is ActivityEntryIntent.CacheMiss ->
+            Transition(if (state.request === intent.request) state.copy(cacheMiss = true) else state)
         is ActivityEntryIntent.Resolve -> if (state.request !== intent.request) Transition(state)
             else Transition(state.copy(request = null, post = null, content = intent.content,
                 callPresentation = if (intent.call) state.callPresentation + 1 else state.callPresentation),
@@ -82,7 +116,7 @@ private data class EntryWindow(
     fun requests(): Set<EntryWindow> = when {
         !visible -> emptySet()
         running != null && (entry.request != null || entry.post != null) -> setOf(this)
-        running == null && cache != null && entry.request?.intent?.action == Intent.ACTION_VIEW -> setOf(this)
+        running == null && cache != null && !entry.cacheMiss && entry.request?.intent?.action == Intent.ACTION_VIEW -> setOf(this)
         else -> emptySet()
     }
 }
@@ -117,8 +151,13 @@ internal fun ActivityEntryStore.bind(
             val url = intent?.dataString ?: return@rememberScreenStore
             val target = withContext(startupDisplayDispatcher) {
                 cachedChannelLink(url, channels.folders.account, channels.saved)
-            } ?: return@rememberScreenStore
+            }
             if (!currentWindow()) return@rememberScreenStore
+            if (target == null) {
+                // オフラインで開けない場合は保存したタブを使い、リンクは接続時のために残す。
+                if (pending.opening != null) dispatch(ActivityEntryIntent.CacheMiss(pending))
+                return@rememberScreenStore
+            }
             if (navigation.visitId != visit) {
                 // A newer user navigation superseded this lookup. Do not reopen it at connection.
                 dispatch(ActivityEntryIntent.Resolve(pending))
@@ -173,4 +212,25 @@ internal fun ActivityEntryStore.bind(
         }
     }) { _, _ -> }
     return entry
+}
+
+@Composable
+internal fun OpeningContent(
+    page: OpeningPage, dark: Boolean, language: String, navigation: NavigationHistory, cancel: () -> Unit,
+) {
+    val screen = when (page) {
+        OpeningPage.Conversation -> AndroidScreen.OpeningConversation("launch", "Zoo", online = true)
+        OpeningPage.Post -> AndroidScreen.PostLoading(online = true, failed = false, parent = topPage(navigation.current.path))
+    }
+    BackHandler(onBack = cancel)
+    AndroidScreens(screen, dark, foreground = false, language = language, dispatch = { action ->
+        when (action) {
+            AndroidUiAction.Back -> cancel()
+            is AndroidUiAction.Navigate -> {
+                cancel()
+                navigation.navigate(action.page.path())
+            }
+            else -> Unit
+        }
+    }) { _, _ -> }
 }

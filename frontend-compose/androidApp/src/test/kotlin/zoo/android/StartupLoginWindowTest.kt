@@ -26,9 +26,12 @@ class StartupLoginWindowTest {
 
     @Test fun pendingLinkAndEditedServerSurviveStoppingAndResumingTheLoginWindow() {
         val url = "https://chat.example.test/home/posts/42"
+        ui.mainClock.autoAdvance = false
         val controller = Robolectric.buildActivity(MainActivity::class.java, Intent(Intent.ACTION_VIEW, Uri.parse(url))).setup()
         val activity = controller.get()
         try {
+            ui.onNodeWithText(activity.appText("android.post.title")).assertIsDisplayed()
+            ui.mainClock.autoAdvance = true
             val settings = activity.appText("android.signIn.connectionSettings")
             ui.waitUntil(5_000) { ui.onAllNodesWithText(settings).fetchSemanticsNodes().isNotEmpty() }
             ui.onNodeWithText(settings).performClick()

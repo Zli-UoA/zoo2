@@ -182,6 +182,14 @@ internal fun ConnectedScreens(
             consumeContentLink()
         }
     }
+    // 初回のリンクを反映する前に戻り先を描くと、そこからの画面遷移まで再生される。
+    val initialLink = remember(state) { contentLink }
+    if (contentLink != null && contentLink === initialLink) {
+        contentLink.opening()?.let {
+            OpeningContent(it, platform.env.dark, platform.env.locale, navigation, consumeContentLink)
+            return
+        }
+    }
     val openChannelLink = remember(state) { { target: ChannelLinkTarget, parent: String? -> state.openChannelLink(target, parent) } }
     val linkLists = rememberChannelLinkLists(session, state::workspaceEmojiIndex, state::setLinkEmojiDemand)
     val channelLinks = rememberChannelLinks(session, linkLists, openChannelLink)
