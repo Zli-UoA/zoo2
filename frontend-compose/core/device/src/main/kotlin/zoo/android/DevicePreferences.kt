@@ -45,6 +45,5 @@ data class SavedHomeDisplay(
     var displayed: List<zoo.android.ui.TimelineItem>? = null
 }
 
-const val instanceColorsCacheKey = "activitypub-instance-colors"
 /** ログアウトの確認で、終わっていない失効があることを知らせる（鍵の件数の代わりに渡す値）。 */
 const val REVOCATION_PENDING_PROMPT = Int.MIN_VALUE

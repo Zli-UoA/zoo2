@@ -117,9 +117,7 @@ fun android.content.SharedPreferences.navigationTabs(): NavigationTabs {
 private fun readInstanceColors(context: android.content.Context, account: ShareAccount): Map<String, Int> {
     val cache = DisplayCache(context, account)
     val saved = cache.read(instanceColorsCacheKey) ?: return emptyMap()
-    return Json.parseToJsonElement(saved).jsonObject.mapNotNull { (host, value) ->
-        (value as? JsonPrimitive)?.intOrNull?.takeIf { it in 0..0xffffff }?.let { host to it }
-    }.toMap()
+    return decodeInstanceColors(saved)
 }
 
 private fun linkPreviewCache(context: android.content.Context, accountDirectory: java.io.File) =

@@ -8,6 +8,10 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.test.StandardTestDispatcher
 import io.ktor.client.engine.mock.respond
 import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpStatusCode
+import kotlinx.coroutines.coroutineScope
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
 import io.ktor.http.headersOf
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -37,6 +41,101 @@ class FeedControllerTest {
         override fun closeFeedMedia() = Unit
         override fun clearFeedConfirmation() = Unit
         override fun request(block: suspend () -> Unit) = error("No user action expected")
+    }
+
+    @Test fun profileRestoresColorsWithoutAStartupHomeAndDropsAResponseThatForbidsStorage() = runTest {
+        val http = HttpClient(MockEngine(MockEngineConfig().apply {
+            dispatcher = StandardTestDispatcher(testScheduler)
+            addHandler { request ->
+                if (!request.url.encodedPath.endsWith("/instance-colors")) awaitCancellation()
+                respond("""{"remote.example":"#112233"}""",
+                    headers = headersOf(HttpHeaders.CacheControl, "private, no-store"))
+            }
+        }))
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        val config = zoo.Config("https://zoo.test", "/api/shapes", "offline-colors", false)
+        val platform = testAndroidPlatform(activity, http, config)
+        val transport = object : Platform by platform {
+            override suspend fun headers() = emptyMap<String, String>()
+        }
+        val session = Session(Repository(config, transport, http, backgroundScope, synchronize = false),
+            backgroundScope, platform.env.copy(online = false))
+        val reader = FeedController(session, platform, Window(), testPendingEntries(session, platform))
+        val account = ShareAccount(config.apiBaseUrl, config.userId)
+        try {
+            platform.writeCache(zoo.instanceColorsCacheKey, obj("remote.example" to 777, "other.example" to 888).toString())
+            reader.loadInstanceColors(listOf("remote.example"))
+            assertEquals(777, reader.instanceColors["remote.example"])
+            session.update(session.env.copy(online = true))
+            reader.loadInstanceColors(listOf("remote.example"))
+            assertEquals(0x112233, reader.instanceColors["remote.example"])
+            assertEquals(mapOf("other.example" to 888), readSavedHomeDisplay(activity, account).instanceColors)
+        } finally {
+            reader.close()
+            session.close()
+            http.close()
+        }
+    }
+
+    @Test fun twoWindowsMergeInstanceColorsAndOnlyTheCurrentConnectionCanRemoveThem() = runTest {
+        val paths = mutableListOf<String?>()
+        val http = HttpClient(MockEngine(MockEngineConfig().apply {
+            dispatcher = StandardTestDispatcher(testScheduler)
+            addHandler { request ->
+                if (!request.url.encodedPath.endsWith("/instance-colors")) awaitCancellation()
+                val name = request.url.parameters["hosts"]
+                paths += name
+                when (paths.size) {
+                    1 -> respond("""{"red.example":"#FF0000"}""")
+                    2 -> respond("""{"blue.example":"#0000ff"}""")
+                    3 -> respond("{}", HttpStatusCode.ServiceUnavailable)
+                    4 -> respond("""{"red.example":null}""")
+                    else -> respond("{}", HttpStatusCode.Forbidden)
+                }
+            }
+        }))
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        val config = zoo.Config("https://zoo.test", "/api/shapes", "colors", false)
+        val account = ShareAccount(config.apiBaseUrl, config.userId)
+        val platform = testAndroidPlatform(activity, http, config)
+        val transport = object : Platform by platform {
+            override suspend fun headers() = emptyMap<String, String>()
+        }
+        val session = Session(Repository(config, transport, http, backgroundScope, synchronize = false),
+            backgroundScope, platform.env)
+        fun open() = FeedController(session, platform, Window(), testPendingEntries(session, platform))
+        val first = open()
+        val second = open()
+        val red = listOf("red.example")
+        val blue = listOf("blue.example")
+        fun disk() = readSavedHomeDisplay(activity, account).instanceColors
+        try {
+            first.loadInstanceColors(red)
+            assertEquals(0xff0000, second.instanceColors["red.example"])
+            second.loadInstanceColors(blue)
+            coroutineScope {
+                launch { first.loadInstanceColors(red + blue) }
+                launch { second.loadInstanceColors(blue + red) }
+            }
+            assertEquals(listOf<String?>("red.example", "blue.example"), paths)
+            assertEquals(mapOf("red.example" to 0xff0000, "blue.example" to 255), disk())
+            session.update(session.env, reconnect = true)
+            first.loadInstanceColors(red)
+            assertEquals(0xff0000, second.instanceColors["red.example"])
+            session.update(session.env, reconnect = true)
+            second.loadInstanceColors(red)
+            assertNull(first.instanceColors["red.example"])
+            assertEquals(mapOf("blue.example" to 255), disk())
+            second.loadInstanceColors(blue)
+            assertNull(first.instanceColors["blue.example"])
+            assertTrue(disk().isEmpty())
+            assertEquals(5, paths.size)
+        } finally {
+            first.close()
+            second.close()
+            session.close()
+            http.close()
+        }
     }
 
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)

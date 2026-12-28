@@ -313,6 +313,7 @@ class Session(
         }
     }
 
+    val instanceColors by lazy { InstanceColors(this) }
     private val emojiCatalog = WorkspaceEmojiCatalog(this)
     val workspaceEmojis get() = emojiCatalog.rows
     val workspaceEmojiIndex get() = emojiCatalog.images

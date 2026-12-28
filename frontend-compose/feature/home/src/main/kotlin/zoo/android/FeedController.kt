@@ -10,7 +10,6 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.delay
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import zoo.*
 import zoo.android.ui.*
@@ -28,39 +27,11 @@ class FeedController(
     val home = HomeTimeline(app, app.scope, startupHome = startupHome, deferNewNotes = true, startupTimeline = startupHomeTimeline)
     private var homeNeedsLiveRefresh = false
 
-    val instanceColors: Map<String, Int?> get() = colors
-    private val colors = mutableStateMapOf<String, Int?>().apply { putAll(startupInstanceColors) }
+    init { app.instanceColors.seed(startupInstanceColors) }
+    val instanceColors get() = app.instanceColors.value
 
-    private val checkedInstanceColors = mutableSetOf<String>()
-
-    suspend fun loadInstanceColors(hosts: List<String>) {
-        for (batch in hosts.filterNot(checkedInstanceColors::contains).chunked(12)) {
-            val query = batch.joinToString(",").encodeURLParameter()
-            val response = try {
-                app.readDisplay("/api/activitypub/instance-colors?hosts=$query").jsonObject
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                return
-            }
-            batch.filter(response::containsKey).forEach { host ->
-                checkedInstanceColors.add(host)
-                colors[host] = response.text(host).removePrefix("#")
-                    .takeIf { it.length == 6 }?.toIntOrNull(16)
-            }
-            try {
-                val snapshot = colors.toMap()
-                val raw = app.prepareDisplay {
-                    JsonObject(snapshot.mapNotNull { (host, rgb) -> rgb?.let { host to JsonPrimitive(it) } }.toMap()).toString()
-                }
-                platform.writeCache(instanceColorsCacheKey, raw)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                // 保存できなくても、現在のセッションでは取得した色を使う。
-            }
-        }
-    }
+    suspend fun loadInstanceColors(hosts: List<String>, online: Boolean = app.env.online) =
+        app.instanceColors.load(hosts, online)
 
     private val postLiveRevision = kotlinx.coroutines.flow.MutableStateFlow(0)
 

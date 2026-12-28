@@ -13,7 +13,7 @@ import zoo.android.ui.TimelineItem
 private sealed interface ResourceRead {
     data class Profiles(val connection: Int, val online: Boolean) : ResourceRead
     data class Emoji(val picker: Boolean, val entries: Boolean, val link: Long?, val connection: Int, val online: Boolean) : ResourceRead
-    data class Colors(val hosts: List<String>, val connection: Int) : ResourceRead
+    data class Colors(val hosts: List<String>, val connection: Int, val online: Boolean) : ResourceRead
 }
 
 private class Resources(val emoji: Boolean = false, val hosts: List<String> = emptyList())
@@ -101,7 +101,7 @@ internal fun rememberScreenResources(
         if (usesAccountProfiles) add(ResourceRead.Profiles(connection, online))
         val link = state.linkEmojiDemandVersion.takeIf { state.linkEmojiDemandCount > 0 }
         if (pickerOpen || demand.emoji || link != null) add(ResourceRead.Emoji(pickerOpen, demand.emoji, link, connection, online))
-        if (online && demand.hosts.isNotEmpty()) add(ResourceRead.Colors(demand.hosts, connection))
+        if (demand.hosts.isNotEmpty()) add(ResourceRead.Colors(demand.hosts, connection, online))
     }
     val owner = rememberCoroutineScope()
     val requests = rememberScreenStore<Set<ResourceRead>, Unit, ResourceRead>(
@@ -110,7 +110,7 @@ internal fun rememberScreenResources(
                 is ResourceRead.Profiles -> if (read.online) session.accountProfileUpdates.collect()
                     else session.loadAccountProfiles(refresh = false)
                 is ResourceRead.Emoji -> loadEmoji(session, read.online)
-                is ResourceRead.Colors -> state.feed.loadInstanceColors(read.hosts)
+                is ResourceRead.Colors -> state.feed.loadInstanceColors(read.hosts, read.online)
             }
         },
     ) { current, _ ->

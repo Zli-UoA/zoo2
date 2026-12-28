@@ -5,6 +5,7 @@ import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import kotlin.test.*
 import kotlinx.coroutines.*
+import zoo.instanceColorsCacheKey
 import zoo.channelPinCacheKey
 import zoo.ActivityPubDisplay
 import zoo.JoinedThreads
