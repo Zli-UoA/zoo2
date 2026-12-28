@@ -5,6 +5,7 @@ import android.net.Network
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -42,7 +43,11 @@ class StartupSessionBindingTest {
         override fun acceptsStartupCache(attempt: RestoreProgress) = identity == attempt.identity
         override fun imagesFor(account: ShareAccount?): DecodedImageCache? = null
         private val home = SavedHomeDisplay("home", null, emptyMap())
-        override suspend fun savedHome(attempt: RestoreProgress, account: ShareAccount) = home
+        val requestedHome = CompletableDeferred<ShareAccount>()
+        override suspend fun savedHome(attempt: RestoreProgress, account: ShareAccount): SavedHomeDisplay {
+            requestedHome.complete(account)
+            return home
+        }
         override fun watchRetry(listener: (Network?) -> Unit) = {}
         override suspend fun restore() = error("Unexpected second restore")
     }
@@ -59,6 +64,32 @@ class StartupSessionBindingTest {
             assertNull(binding.restore(null) { shown += it })
             if (id == identity) assertEquals("home", shown.last().home?.timeline)
             else assertTrue(shown.isEmpty(), "A different server or user must not adopt the previous channel list")
+        }
+    }
+
+    @Test fun savedHomeDoesNotWaitForTheChannelIndexAndCannotCrossAccounts() = runTest {
+        for (other in listOf(true, false)) {
+            val host = Host(identity)
+            val release = CompletableDeferred<Unit>()
+            val sessions = SharedSession<StartupConnection>(backgroundScope, { identity }) { error("Unexpected session") }
+            val saved = if (other) account.copy(userId = "another") else account
+            val (progress, result) = sessions.acquire { attempt ->
+                attempt.withChannels({ release.await(); channels.takeUnless { other } }, saved) { null }
+            }
+            val displayed = mutableListOf<StartupSnapshot>()
+            val load = launch { window(host, progress, result).restore(null) { displayed += it } }
+            runCurrent()
+            assertEquals(!other, host.requestedHome.isCompleted)
+            assertTrue(displayed.isEmpty())
+            release.complete(Unit)
+            load.join()
+            if (other) {
+                assertTrue(displayed.isEmpty())
+                assertFalse(host.requestedHome.isCompleted)
+            } else {
+                assertEquals(account, host.requestedHome.await())
+                assertEquals(account, displayed.last().account)
+            }
         }
     }
 

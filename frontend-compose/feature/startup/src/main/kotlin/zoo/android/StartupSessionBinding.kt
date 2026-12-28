@@ -3,7 +3,7 @@ package zoo.android
 import android.app.Activity
 import android.net.ConnectivityManager
 import kotlinx.coroutines.Deferred
-import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
@@ -16,7 +16,6 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
-import kotlinx.coroutines.withContext
 import zoo.DecodedImageCache
 import zoo.DisplayRead
 
@@ -109,14 +108,31 @@ class StartupSessionBinding<R : StartupConnection>(
     private suspend fun readSnapshot(
         progress: RestoreProgress, previous: StartupSnapshot?, publish: (StartupSnapshot) -> Unit,
     ): StartupSnapshot? {
-        val channels = progress.channels.await() ?: return null
-        val account = channels.folders.account
+        // アカウントを確かめたら、一覧の読み出しや索引を待たずにホームも開く。
+        val account = select<ShareAccount?> {
+            progress.savedAccount.onAwait { it }
+            progress.channels.onAwait { it?.folders?.account }
+        } ?: return null
         fun allowed() = attempt === progress && progress.owns(account) && sessions.acceptsStartupCache(progress)
         if (!allowed()) return null
-        val existing = previous?.takeIf { it.channels === channels && validCache(it, null) }?.home
-        if (existing != null) return StartupSnapshot(progress, channels, sessions.imagesFor(account), existing)
         return coroutineScope {
-            val home = async(Dispatchers.IO) { sessions.savedHome(progress, account) }
+            val existing = previous?.takeIf { it.account == account && validCache(it, null) }
+            val home = async {
+                if (existing?.home != null && progress.channels.await() === existing.channels) return@async existing.home
+                try {
+                    // 読み出しを共有しても、各窓が実際に描いた行とその破棄は共有しない。
+                    sessions.savedHome(progress, account).copy()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    null
+                }
+            }
+            val channels = progress.channels.await()
+            if (channels == null || channels.folders.account != account || !allowed()) {
+                home.cancel()
+                return@coroutineScope null
+            }
             channels.prepareDisplay()
             ensureActive()
             if (!allowed()) {
@@ -124,10 +140,9 @@ class StartupSessionBinding<R : StartupConnection>(
                 return@coroutineScope null
             }
             val images = sessions.imagesFor(account)
-            // 一覧とホームは異なる宛先。片方の変換中も一覧、通知とリンクへの操作を受け付ける。
-            publish(StartupSnapshot(progress, channels, images))
-            // 読み出しを共有しても、各窓が実際に描いた行とその破棄は共有しない。
-            StartupSnapshot(progress, channels, images, home.await().copy())
+            // 別の宛先の読み出し中でも一覧への操作を受け付ける。再試行時には表示中の本文を保つ。
+            if (existing == null || existing.channels !== channels || existing.home == null) publish(StartupSnapshot(progress, channels, images))
+            home.await()?.let { StartupSnapshot(progress, channels, images, it) }
         }
     }
 

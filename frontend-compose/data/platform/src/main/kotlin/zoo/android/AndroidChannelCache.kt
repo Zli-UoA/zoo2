@@ -139,15 +139,19 @@ class AndroidChannelCache(
         canOpenChannel: (String) -> Boolean,
         translate: (String, Map<String, String>) -> String,
     ): CachedNotifications = withContext(startupDisplayDispatcher) {
-        val (raw, people) = withContext(Dispatchers.IO) {
-            cache.read(shapeCacheKey(config, "notifications")) to (users ?: rows("users"))
-        }
-        val notifications = runCatching {
-            raw?.let { json.parseToJsonElement(it).jsonArray.map { item -> item.jsonObject } }.orEmpty()
-        }.getOrDefault(emptyList())
+        // 保存済みの両方の通知と表示名を同じ一覧として渡す。既に読んだ利用者は再取得しない。
+        val (local, saved) = DisplayRead.parallel(
+            {
+                DisplayRead.parallel(
+                    { withContext(Dispatchers.IO) { rows("notifications") } },
+                    { users ?: withContext(Dispatchers.IO) { rows("users") } },
+                )
+            },
+            { activityPubSnapshot(ActivityPubDisplay.notifications) },
+        )
+        val (notifications, people) = local
         val dateTime = DateTimeFormatter.ofPattern("yyyy/MM/dd HH:mm", Locale.forLanguageTag(locale))
             .withZone(ZoneId.systemDefault())
-        val saved = activityPubSnapshot(ActivityPubDisplay.notifications)
         val federated = saved.array("items").rows()
         val unread = (saved["unread_count"] as? JsonPrimitive)?.intOrNull ?: 0
         val prepared = cachedNotificationPage(notifications, people.toList(), translate, { timestamp ->

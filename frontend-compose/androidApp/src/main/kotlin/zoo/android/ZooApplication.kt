@@ -95,7 +95,7 @@ internal class AndroidSessions(private val app: Application) : StartupHost<Runni
     override suspend fun savedHome(attempt: RestoreProgress, account: ShareAccount) =
         homes.read(attempt to account) {
             withContext(Dispatchers.IO) { readSavedHomeDisplay(app, account) }
-        }.copy() // 描画した行の引き継ぎは窓ごと。
+        }
 
     override fun imagesFor(account: ShareAccount?): DecodedImageCache? {
         if (account != cacheAccount) {
@@ -125,7 +125,7 @@ internal class AndroidSessions(private val app: Application) : StartupHost<Runni
             val bitmaps = imagesFor(account)
             attempt.offline = saved != null && connectivity.activeInternetNetwork() == null
             try {
-                attempt.withChannels({ channelsFor(account) }) { initial ->
+                attempt.withChannels({ channelsFor(account) }, account) { initial ->
                     when {
                         saved == null -> { withContext(Dispatchers.IO) { binding.forgetAll() }; null }
                         attempt.offline -> null

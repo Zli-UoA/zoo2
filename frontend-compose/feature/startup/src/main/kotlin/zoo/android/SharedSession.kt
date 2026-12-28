@@ -5,6 +5,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 class RestoreProgress(var identity: PushIdentity) {
+    internal val savedAccount = CompletableDeferred<ShareAccount>()
     val channels = CompletableDeferred<StartupDisplaySource?>()
     val stages = mutableListOf(LoginStage.SavedSession)
     var offline = false
@@ -29,8 +30,9 @@ class RestoreProgress(var identity: PushIdentity) {
 
     /** 保存済みの認証情報を確認した時点で、一覧の読み出しと接続を同時に始める。 */
     suspend fun <C : StartupDisplaySource, R : Any> withChannels(
-        read: suspend () -> C?, connect: suspend (Deferred<C?>) -> R?,
+        read: suspend () -> C?, account: ShareAccount? = null, connect: suspend (Deferred<C?>) -> R?,
     ): R? = coroutineScope {
+        if (account != null && owns(account)) savedAccount.complete(account)
         val startup = async {
             val snapshot = read()
             ensureActive()
