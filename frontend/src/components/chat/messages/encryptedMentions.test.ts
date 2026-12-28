@@ -11,6 +11,12 @@ describe("encryptedMentions", () => {
   it("装飾された温かいメンションの宛先を保つ", () => {
     expect(
       encryptedMentions(
+        "[資料](https://example.org/a(b))~~@@alice~~ https://example.org/(b[c])~~@@bob.smith~~",
+        users,
+      ),
+    ).toEqual(encryptedMentions("@@alice", users));
+    expect(
+      encryptedMentions(
         "https://example.org/~~@@alice HTTP://a.co/(@@alice) ~~@@bob.smith~~",
         users,
       ),

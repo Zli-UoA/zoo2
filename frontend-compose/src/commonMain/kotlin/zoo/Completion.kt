@@ -52,7 +52,7 @@ private val mfmTemplates =
 
 private val channelQuery = Regex("""#([\p{L}\p{M}\p{N}_-]*)\z""")
 // URL の後に日本語の本文が続いたら、そこで URL を抜ける。入力途中の括弧も URL に含める。
-private val urlPrefix = Regex(mentionUrl.pattern + "\\z", RegexOption.IGNORE_CASE)
+private val urlPrefix = Regex("""https?://[a-zA-Z0-9._,/:%#@$&?!~=+()\[\]-]*\z""", RegexOption.IGNORE_CASE)
 private val mentionSuffix = Regex("[a-zA-Z0-9._０-９Ａ-Ｚａ-ｚ＿－．-]+")
 
 private fun insideLinkDestination(prefix: String): Boolean {
@@ -89,7 +89,9 @@ fun completionAt(value: String, caret: Int): CompletionRange? {
     val marker = mention.groupValues[1]
     val query = mention.groupValues[2]
     val start = caret - query.length - marker.length
-    if (urlPrefix.containsMatchIn(prefix.take(start))) return null
+    if (marker == "@@") {
+        if (mentionUrls(value).any { start in it }) return null
+    } else if (urlPrefix.containsMatchIn(prefix.take(start))) return null
     return CompletionRange(start, caret, normalizeMentionSearch(query), false, warm = marker == "@@")
 }
 

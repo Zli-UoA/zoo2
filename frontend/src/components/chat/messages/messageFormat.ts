@@ -1,4 +1,4 @@
-import { mentionTokens } from "./mentions";
+import { mentionTokens, mfmUrlEnd } from "./mentions";
 import type { MegolmCiphertext, MessageDisplayData } from "../../../lib/electric/types";
 import type { TFunction } from "i18next";
 import { DEFAULT_LOCALE, INTL_LOCALES, type Locale } from "../../../lib/i18n/locale";
@@ -120,7 +120,12 @@ export function messageTextSegments(
   let cursor = 0;
   for (const match of content.matchAll(URL_PATTERN)) {
     const start = match.index ?? 0;
-    const url = trimUrlEnd(match[0]);
+    // [資料](https://example.org)~~@@alice~~ では、行の強調にもリンクの後の宛先を残す。
+    const candidate = match[0];
+    const end = candidate.includes("@@")
+      ? mfmUrlEnd(candidate, candidate.indexOf("://") + 3)
+      : candidate.length;
+    const url = trimUrlEnd(candidate.slice(0, end));
     if (!url || !URL_HAS_HOST.test(url)) {
       continue;
     }

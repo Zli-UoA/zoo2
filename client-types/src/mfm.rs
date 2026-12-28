@@ -775,7 +775,10 @@ const URL_BRACKET_LOOKAHEAD: usize = 1024;
 pub(crate) fn leading_url(text: &str) -> Option<&str> {
     let scheme = ["https://", "http://"]
         .into_iter()
-        .find(|scheme| text.starts_with(scheme))?
+        .find(|scheme| {
+            text.get(..scheme.len())
+                .is_some_and(|s| s.eq_ignore_ascii_case(scheme))
+        })?
         .len();
     // 閉じていない括弧の位置と、対応する閉じ括弧。
     let mut open: Vec<(usize, char)> = Vec::new();

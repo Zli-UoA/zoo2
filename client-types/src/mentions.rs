@@ -31,19 +31,19 @@ fn is_boundary(prev: char) -> bool {
         )
 }
 
-// URL のパスに含まれる ~~ や括弧の直後にある @@ は宛先にしない。
-// 文頭からの再走査を避け、URL を構成する ASCII 文字が続く間だけ状態を保つ。
-fn in_mention_url(chars: &[char], i: usize, inside: bool) -> bool {
-    if inside {
-        return chars[i].is_ascii_alphanumeric() || "._,/:%#@$&?!~=+()[]-".contains(chars[i]);
-    }
-    matches!(chars[i], 'h' | 'H')
-        && ["https://", "http://"].iter().any(|prefix| {
-            chars[i..]
-                .iter()
-                .take(prefix.len())
-                .map(char::to_ascii_lowercase)
-                .eq(prefix.chars())
+// URL の文字は ASCII に限られるため、検出した URL のバイト数は文字数と同じ。
+// 表示と同じ位置で URL を終え、閉じ括弧の外にある @@ は宛先に残す。
+fn mention_urls(content: &str) -> impl Iterator<Item = std::ops::Range<usize>> + '_ {
+    let mut end = 0;
+    content
+        .char_indices()
+        .enumerate()
+        .filter_map(move |(i, (byte, ch))| {
+            if i < end || !matches!(ch, 'h' | 'H') {
+                return None;
+            }
+            end = i + crate::mfm::leading_url(&content[byte..])?.len();
+            Some(i..end)
         })
 }
 
@@ -81,16 +81,21 @@ pub fn encrypted_mentions<'a>(
     let mut ordinary = BTreeSet::new();
     let mut mentions = Mentions::default();
     let mut i = 0;
-    let mut in_url = false;
+    let mut urls = mention_urls(content).peekable();
     while i < chars.len() {
-        in_url = in_mention_url(&chars, i, in_url);
         let warm = chars.get(i + 1) == Some(&'@');
         if chars[i] == '@'
-            && !(warm && in_url)
             && (i == 0
                 || is_boundary(chars[i - 1])
                 || (warm && follows_mfm_decoration(&chars[..i])))
         {
+            if warm {
+                while urls.next_if(|url| url.end <= i).is_some() {}
+                if urls.peek().is_some_and(|url| url.contains(&i)) {
+                    i += 2;
+                    continue;
+                }
+            }
             let start = i + 1 + usize::from(warm);
             let mut end = start;
             while end < chars.len() && is_name_char(chars[end]) {
@@ -158,6 +163,13 @@ mod tests {
                 USERS
             ),
             encrypted_mentions("@@carol", USERS)
+        );
+        assert_eq!(
+            encrypted_mentions(
+                "[資料](https://example.org/a(b))~~@@alice~~ https://example.org/(b[c])~~@@carol~~",
+                USERS
+            ),
+            encrypted_mentions("@@alice", USERS)
         );
         assert_eq!(
             encrypted_mentions("@@.", [("dot", ".")]).warm_user_ids,

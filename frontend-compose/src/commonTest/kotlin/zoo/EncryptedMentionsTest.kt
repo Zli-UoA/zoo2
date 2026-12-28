@@ -11,6 +11,10 @@ class EncryptedMentionsTest {
     @Test
     fun decorationPreservesWarmRecipients() {
         assertEquals(
+            encryptedMentions("@@alice", users),
+            encryptedMentions("[資料](https://example.org/a(b))~~@@alice~~ https://example.org/(b[c])~~@@carol~~", users),
+        )
+        assertEquals(
             encryptedMentions("@@carol", users),
             encryptedMentions("https://example.org/~~@@alice HTTP://a.co/(@@bob.k) ~~@@carol~~", users),
         )

@@ -5,21 +5,25 @@ enum MentionSyntax {
     static let boundary = #"(?:^|[\s(\[{<（「『"'。、]|(?:\*\*|~~|<(?:b|i|s|small|center)>)(?=@@))"#
     static let warm = #"@@(?!(?i:channel|here)\.*(?![A-Za-z0-9._-]))[A-Za-z0-9._-]+(?![A-Za-z0-9._@＠０-９Ａ-Ｚａ-ｚ＿－．-])"#
     static let mfm = warm + #"|@[A-Za-z0-9._-]+(?:@[A-Za-z0-9.:-]+)?"#
-    private static let url = try! NSRegularExpression(pattern: #"(?i)https?://[a-zA-Z0-9._,/:%#@$&?!~=+()\[\]-]*"#)
+    private static let url = try! NSRegularExpression(pattern: #"(?i)https?://"#)
 
     /// 最初のグループは @ から始まる。URL 内の ~~ や括弧に続く @@ は候補から外す。
-    static func matches(_ pattern: NSRegularExpression, in text: String) -> [NSTextCheckingResult] {
+    static func matches(_ pattern: NSRegularExpression, in text: String, range: NSRange? = nil) -> [NSTextCheckingResult] {
         let full = NSRange(text.startIndex..., in: text)
-        let matches = pattern.matches(in: text, range: full)
+        let matches = pattern.matches(in: text, range: range ?? full)
         guard !matches.isEmpty, text.contains("@@"), text.contains("://") else { return matches }
         let urls = url.matches(in: text, range: full)
-        let source = text as NSString
-        var index = 0
+        let units = Array(text.utf16)
+        var index = 0, end = 0
         return matches.filter { match in
             let token = match.range(at: 1)
-            guard source.substring(with: token).hasPrefix("@@") else { return true }
-            while index < urls.count && NSMaxRange(urls[index].range) <= token.location { index += 1 }
-            return index == urls.count || token.location < urls[index].range.location
+            guard token.length >= 2, units[token.location + 1] == 64 else { return true }
+            while index < urls.count && urls[index].range.location < token.location {
+                let start = urls[index].range.location
+                if start >= end { end = mfmUrlEnd(in: units, from: start, end: units.count) }
+                index += 1
+            }
+            return token.location >= end
         }
     }
 }

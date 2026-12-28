@@ -60,6 +60,10 @@ struct ChatPresentationTests {
     func mentionBeforePunctuation(prefix: String) throws {
         let url = "https://example.org/~~@@al"
         #expect(MentionInput.query(in: url, caret: url.endIndex) == nil)
+        let link = "[資料](https://example.org/a(b))~~@@al"
+        #expect(MentionInput.query(in: link, caret: link.endIndex)?.text == "al")
+        let path = "https://example.org/a(b[c])~~@@al"
+        #expect(MentionInput.query(in: path, caret: path.endIndex) == nil)
         var mixed = "\(prefix)alice１です"
         let inside = try #require(mixed.range(of: "al")?.upperBound)
         let choice = try #require(MentionInput.query(in: mixed, caret: inside))

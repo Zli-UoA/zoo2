@@ -4,6 +4,10 @@ import { insertMention, mentionOptions, mentionQuery, mentionTokens } from "./me
 it("太字の内側で温かい宛先を補完する", () => {
   const url = "https://example.org/~~@@al";
   expect(mentionQuery(url, url.length)).toBeNull();
+  const link = "[資料](https://example.org/a(b))~~@@al";
+  expect(mentionQuery(link, link.length)?.query).toBe("al");
+  const path = "https://example.org/a(b[c])~~@@al";
+  expect(mentionQuery(path, path.length)).toBeNull();
   const value = "**@@al**";
   expect(insertMention(value, mentionQuery(value, 6)!, "alice")).toEqual({
     value: "**@@alice **",

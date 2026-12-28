@@ -130,20 +130,40 @@ pub fn is_mention_boundary(prev: char) -> bool {
         )
 }
 
-// URL のパスに含まれる ~~ や括弧の直後にある @@ は宛先にしない。
-// 文頭からの再走査を避け、URL を構成する ASCII 文字が続く間だけ状態を保つ。
-fn in_mention_url(chars: &[char], i: usize, inside: bool) -> bool {
-    if inside {
-        return chars[i].is_ascii_alphanumeric() || "._,/:%#@$&?!~=+()[]-".contains(chars[i]);
+// URL 内の ~~ と括弧は宛先の区切りにしない。表示側の leading_url と同じく、
+// 対応のない括弧で URL を終え、閉じ括弧の先読みを 1,024 文字に限る。
+fn mention_url_len(chars: &[char]) -> usize {
+    if !["https://", "http://"].iter().any(|prefix| {
+        chars
+            .iter()
+            .take(prefix.len())
+            .map(char::to_ascii_lowercase)
+            .eq(prefix.chars())
+    }) {
+        return 0;
     }
-    matches!(chars[i], 'h' | 'H')
-        && ["https://", "http://"].iter().any(|prefix| {
-            chars[i..]
-                .iter()
-                .take(prefix.len())
-                .map(char::to_ascii_lowercase)
-                .eq(prefix.chars())
-        })
+    let mut stack = Vec::new();
+    let mut end = 0;
+    for (i, &ch) in chars.iter().enumerate() {
+        if i - end > 1024 && !stack.is_empty() {
+            break;
+        }
+        match ch {
+            '(' => stack.push(')'),
+            '[' => stack.push(']'),
+            ')' | ']' => {
+                if stack.pop() != Some(ch) {
+                    break;
+                }
+            }
+            _ if !ch.is_ascii_alphanumeric() && !"._,/:%#@$&?!~=+-".contains(ch) => break,
+            _ => {}
+        }
+        if stack.is_empty() {
+            end = i + 1;
+        }
+    }
+    end
 }
 
 /// 本文の描画で独立したテキストになる MFM の装飾の内側でも、@@ の宛先を保つ。
@@ -171,13 +191,15 @@ pub fn extract_mentions(content: &str) -> MentionTargets {
     let chars: Vec<char> = content.chars().collect();
     let len = chars.len();
     let mut i = 0;
-    let mut in_url = false;
+    let mut url_end = 0;
 
     while i < len {
-        in_url = in_mention_url(&chars, i, in_url);
+        if i >= url_end && matches!(chars[i], 'h' | 'H') {
+            url_end = i + mention_url_len(&chars[i..]);
+        }
         if chars[i] == '@' {
             let warm = chars.get(i + 1) == Some(&'@');
-            if !(warm && in_url)
+            if !(warm && i < url_end)
                 && (i == 0
                     || is_mention_boundary(chars[i - 1])
                     || (warm && follows_mfm_decoration(&chars[..i])))
@@ -788,6 +810,22 @@ mod tests {
             "https://example.org/~~@@alice HTTP://example.org/~~@@bob~~ http://a.co/(@@carol) ~~@@dave~~",
         );
         assert_eq!(linked, extract_mentions("@@dave"));
+        for text in [
+            "[資料](https://example.org)~~@@alice~~",
+            "https://example.org]~~@@alice~~",
+            "https://example.org/(@@alice",
+            "[資料](https://example.org/a(b)[c])~~@@alice~~",
+        ] {
+            assert_eq!(
+                extract_mentions(text),
+                extract_mentions("@@alice"),
+                "{text}"
+            );
+        }
+        assert_eq!(
+            extract_mentions("https://example.org/a(b[c])~~@@alice~~"),
+            extract_mentions("")
+        );
     }
 
     #[test]

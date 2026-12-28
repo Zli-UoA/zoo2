@@ -425,7 +425,7 @@ private const val URL_BRACKET_LOOKAHEAD = 1024
  * 表示と、本文のリンクの抽出（[previewUrls]）で同じ位置で切る。
  */
 internal fun leadingUrl(text: String, start: Int = 0): String? {
-    val scheme = listOf("https://", "http://").firstOrNull { text.startsWith(it, start) } ?: return null
+    val scheme = listOf("https://", "http://").firstOrNull { text.startsWith(it, start, ignoreCase = true) } ?: return null
     // 閉じていない括弧の位置と、対応する閉じ括弧。
     val open = mutableListOf<Pair<Int, Char>>()
     var end = start + scheme.length

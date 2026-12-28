@@ -50,6 +50,25 @@ struct MfmDocument {
     }
 }
 
+// メンションの候補と暗号化送信でも、MFM の表示と同じ位置で URL を終える。
+func mfmUrlEnd(in units: [UInt16], from: Int, end: Int, step: () -> Bool = { true }) -> Int {
+    var at = from
+    var brackets: [(Int, UInt16)] = []
+    while at < end && step() {
+        let unit = units[at]
+        if let first = brackets.first, at - first.0 > 1024 { break }
+        if unit == 40 || unit == 91 { brackets.append((at, unit == 40 ? 41 : 93)) }
+        else if unit == 41 || unit == 93 {
+            guard brackets.last?.1 == unit else { break }
+            brackets.removeLast()
+        } else if !((48...57).contains(unit) || (65...90).contains(unit) || (97...122).contains(unit) || "._,/:%#@$&?!~=+-".utf16.contains(unit)) { break }
+        at += 1
+    }
+    at = brackets.first?.0 ?? at
+    while at > from && [UInt16(46), 44].contains(units[at - 1]) { at -= 1 }
+    return at
+}
+
 private final class MfmScanner {
     private let source: String
     private let units: [UInt16]
@@ -339,20 +358,7 @@ private final class MfmScanner {
     }
     private func isWord(_ unit: UInt16) -> Bool { (48...57).contains(unit) || (65...90).contains(unit) || (97...122).contains(unit) || unit == 95 || unit == 47 || unit == 64 }
     private func urlEnd(from: Int, end: Int, before close: String? = nil) -> Int {
-        var at = from
-        var brackets: [(Int, UInt16)] = []
-        while at < end && step() {
-            let unit = units[at]
-            if let first = brackets.first, at - first.0 > 1024 { break }
-            if unit == 40 || unit == 91 { brackets.append((at, unit == 40 ? 41 : 93)) }
-            else if unit == 41 || unit == 93 {
-                guard brackets.last?.1 == unit else { break }
-                brackets.removeLast()
-            } else if !((48...57).contains(unit) || (65...90).contains(unit) || (97...122).contains(unit) || "._,/:%#@$&?!~=+-".utf16.contains(unit)) { break }
-            at += 1
-        }
-        at = brackets.first?.0 ?? at
-        while at > from && [UInt16(46), 44].contains(units[at - 1]) { at -= 1 }
+        let at = mfmUrlEnd(in: units, from: from, end: end, step: step)
         guard let close, ["_", "__", "~~"].contains(close) else { return at }
         let length = close.utf16.count
         var cursor = from

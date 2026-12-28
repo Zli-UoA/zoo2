@@ -175,7 +175,7 @@ enum MentionInput {
               caret == text.endIndex || text.indices.contains(caret) else { return nil }
         let prefix = String(text[..<caret])
         let full = NSRange(prefix.startIndex..., in: prefix)
-        guard let match = MentionSyntax.matches(pattern, in: prefix).first else { return nil }
+        guard let match = MentionSyntax.matches(pattern, in: text, range: full).first else { return nil }
         let marker = match.range(at: 1)
         let name = match.range(at: 2)
         let token = NSUnionRange(marker, name)

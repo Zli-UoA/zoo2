@@ -7,13 +7,36 @@ const MENTION_BOUNDARY = String.raw`(?:^|[\s([{<（「『"'。、]|(?:\*\*|~~|<(
 const MENTION_PATTERN = new RegExp(`(${MENTION_BOUNDARY})(@@?[a-zA-Z0-9._-]+)`, "g");
 const MENTION_QUERY = new RegExp(String.raw`${MENTION_BOUNDARY}(@@?)([\p{L}\p{M}\p{N}._-]*)$`, "u");
 
-// URL 内にある ~~ や括弧の後の @@ は宛先にしない。本文の先頭から順に照合する。
+// MFM の URL と同じく、対応する括弧だけを含める。閉じ括弧の先読みは 1,024 文字まで。
+export function mfmUrlEnd(content: string, afterScheme: number) {
+  let end = afterScheme;
+  const stack: string[] = [];
+  for (let i = end; i < content.length && i - end <= 1024; i++) {
+    const ch = content[i]!;
+    if (ch === "(" || ch === "[") stack.push(ch === "(" ? ")" : "]");
+    else if (ch === ")" || ch === "]") {
+      if (stack.pop() !== ch) break;
+    } else if (!/[a-zA-Z0-9._,/:%#@$&?!~=+-]/.test(ch)) break;
+    if (stack.length === 0) end = i + 1;
+  }
+  return end;
+}
+
+function* mentionUrls(content: string) {
+  const scheme = /https?:\/\//gi;
+  for (let match = scheme.exec(content); match; match = scheme.exec(content)) {
+    const end = mfmUrlEnd(content, scheme.lastIndex);
+    scheme.lastIndex = end;
+    yield { start: match.index, end };
+  }
+}
+
 function mentionUrlCheck(content: string) {
-  const urls = content.matchAll(/https?:\/\/[a-zA-Z0-9._,/:%#@$&?!~=+()[\]-]*/gi);
+  const urls = mentionUrls(content);
   let url = urls.next().value;
   return (start: number) => {
-    while (url && url.index + url[0].length <= start) url = urls.next().value;
-    return url && url.index <= start;
+    while (url && url.end <= start) url = urls.next().value;
+    return url && url.start <= start;
   };
 }
 

@@ -14,6 +14,7 @@ struct EncryptedMentionsTests {
     @Test func 装飾された温かいメンションの宛先を保つ() {
         #expect(extract("**@@alice** ~~@@bob.smith~~ <b>@@carol</b> **@@here**") == extract("@@alice @@bob.smith @@carol"))
         #expect(extract("https://example.org/~~@@alice HTTP://a.co/(@@bob.smith) ~~@@carol~~") == extract("@@carol"))
+        #expect(extract("[資料](https://example.org/a(b))~~@@alice~~ https://example.org/(b[c])~~@@carol~~") == extract("@@alice"))
         let dot = EncryptedMentions.extract(from: "@@.") { $0 == "." ? "dot" : nil }
         #expect(dot.warmUserIds == ["dot"])
     }

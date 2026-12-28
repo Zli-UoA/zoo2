@@ -3,7 +3,19 @@ package zoo
 private const val mentionBoundary = """[\s\p{Zs}\u2028\u2029\uFEFF(\[{<（「『"'。、]"""
 private const val mentionName = "[a-zA-Z0-9._-]+"
 internal val mentionNamePattern = Regex(mentionName)
-internal val mentionUrl = Regex("""https?://[a-zA-Z0-9._,/:%#@$&?!~=+()\[\]-]*""", RegexOption.IGNORE_CASE)
+private val mentionUrl = Regex("https?://", RegexOption.IGNORE_CASE)
+
+// 表示と同じく、URL 内の括弧とリンクを閉じる括弧を区別する。
+internal fun mentionUrls(text: String): Sequence<IntRange> = sequence {
+    var start = 0
+    while (start < text.length) {
+        val match = mentionUrl.find(text, start) ?: break
+        val at = match.range.first
+        val url = leadingUrl(text, at)
+        start = if (url == null) match.range.last + 1 else at + url.length
+        if (url != null) yield(at until start)
+    }
+}
 private val mfmDecorations = listOf("**", "~~", "<b>", "<i>", "<s>", "<small>", "<center>")
 private val mfmDecoration = mfmDecorations.joinToString("|", "(?:", ")", transform = Regex::escape)
 internal val mentionQueryPattern = Regex("""(?:^|$mentionBoundary|$mfmDecoration(?=@@))(@@?)([\p{L}\p{M}\p{N}._-]*)\z""")

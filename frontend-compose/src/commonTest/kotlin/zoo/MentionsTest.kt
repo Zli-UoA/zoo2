@@ -39,6 +39,10 @@ class MentionsTest {
         assertNull(completionAt("＠alice", 6))
         assertNull(completionAt("@@alice", 1))
         assertNull(completionAt("@@alice@other", 4))
+        val link = "[資料](https://example.org/a(b))~~@@al"
+        assertEquals("al", completionAt(link, link.length)?.query)
+        val path = "https://example.org/a(b[c])~~@@al"
+        assertNull(completionAt(path, path.length))
         assertEquals("**@@alice **" to 10, insertCompletion("**@@al**", completionAt("**@@al**", 6)!!, "alice"))
         val warm = completionAt("@@", 2)!!
         assertEquals(listOf("alice"), completionOptions(warm, users, setOf("a", "b", "c")).map { it.name })
