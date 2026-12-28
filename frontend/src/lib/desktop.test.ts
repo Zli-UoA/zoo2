@@ -18,6 +18,13 @@ import {
   isDesktopSession,
   resetDesktopForTest,
 } from "./desktop";
+import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
+import {
+  GetNotificationKeywordsResponseSchema,
+  UpdateNotificationKeywordRequestSchema,
+  UpdateNotificationKeywordResponseSchema,
+} from "./api/generated/zoo/keywords/v1/keywords_pb";
+import { createApiClient, type FetchLike, type NotificationKeyword } from "./api/client";
 import type { AppConfig } from "./config";
 import { ReauthError, startReauth } from "./e2ee/reauth";
 
@@ -278,4 +285,64 @@ describe("desktopSetBadge", () => {
     expect(internals.invoke).toHaveBeenLastCalledWith("zoo_set_badge", { count: 0 });
     releases[1]?.();
   });
+});
+
+it("shares keyword settings between Web and the authenticated Tauri WebView", async () => {
+  install((cmd) =>
+    cmd === "zoo_session"
+      ? session(DESKTOP_PROTOCOL_VERSION, "remote")
+      : { access_token: "desktop", expires_at: Date.now() / 1000 + 300 },
+  );
+  expect(await detectDesktop()).toBe(true);
+  const headers: string[] = [];
+  let rows: NotificationKeyword[] = [];
+  const fetch: FetchLike = async (url, options) => {
+    const h = new Headers(options?.headers);
+    headers.push(h.get("Authorization") ?? "");
+    expect(h.get("Content-Type")).toBe("application/proto");
+    expect(options?.redirect).toBe("error");
+    const get = url.endsWith("/GetNotificationKeywords");
+    if (!get) {
+      expect(url).toBe(
+        "https://zli.chat/api/rpc/zoo.keywords.v1.KeywordService/UpdateNotificationKeyword",
+      );
+      const body = await new Response(options?.body).arrayBuffer();
+      const { change } = fromBinary(UpdateNotificationKeywordRequestSchema, new Uint8Array(body));
+      if (change.case === "remove") rows = rows.filter((row) => row.keyword !== change.value);
+      else if (change.case) rows = [change.value];
+    }
+    const bytes = get
+      ? toBinary(
+          GetNotificationKeywordsResponseSchema,
+          create(GetNotificationKeywordsResponseSchema, { keywords: rows }),
+        )
+      : toBinary(
+          UpdateNotificationKeywordResponseSchema,
+          create(UpdateNotificationKeywordResponseSchema, { keywords: rows }),
+        );
+    return new Response(new Uint8Array(bytes), {
+      headers: { "Content-Type": "application/proto" },
+    });
+  };
+  const options = { baseUrl: "https://zli.chat", fetch };
+  const desktop = createApiClient({ ...options, getToken: desktopAccessToken });
+  const web = createApiClient({ ...options, getToken: () => "web" });
+  const word = { keyword: "開発", inAppOnly: true };
+  await desktop.updateNotificationKeyword({ case: "add", value: word });
+  expect(await web.getNotificationKeywords()).toMatchObject([word]);
+  await web.updateNotificationKeyword({
+    case: "setDelivery",
+    value: { ...word, inAppOnly: false },
+  });
+  expect(await desktop.getNotificationKeywords()).toMatchObject([{ ...word, inAppOnly: false }]);
+  await desktop.updateNotificationKeyword({ case: "remove", value: word.keyword });
+  expect(await web.getNotificationKeywords()).toEqual([]);
+  expect(headers).toEqual([
+    "Bearer desktop",
+    "Bearer web",
+    "Bearer web",
+    "Bearer desktop",
+    "Bearer desktop",
+    "Bearer web",
+  ]);
 });

@@ -1,12 +1,18 @@
 import { act, render, screen } from "@testing-library/react";
 import { expect, it, vi } from "vite-plus/test";
 
-import type { DesktopOpenTarget } from "../../lib/desktop";
+import {
+  desktopReportNotifications,
+  desktopSetBadge,
+  type DesktopOpenTarget,
+} from "../../lib/desktop";
 import { CallScreenProvider, useCallScreen } from "../call/call-screen-context";
 import { DesktopBridge } from "./DesktopBridge";
 
 const mocks = vi.hoisted(() => ({
   navigate: vi.fn(),
+  notifications: vi.fn(),
+  user: null as string | null,
   href: "/channels/ch-0",
   open: null as ((target: DesktopOpenTarget) => void) | null,
 }));
@@ -37,12 +43,14 @@ vi.mock("../../lib/desktop", () => ({
   desktopTakeCallAccept: vi.fn(async () => null),
 }));
 vi.mock("../../hooks/useCurrentUser", () => ({
-  useCurrentUser: () => ({ currentUserId: null }),
+  useCurrentUser: () => ({ currentUserId: mocks.user }),
 }));
 vi.mock("../../hooks/useUnifiedNotifications", () => ({
-  useUnifiedNotifications: () => ({ unreadCount: 0 }),
+  useUnifiedNotifications: () => ({ unreadCount: mocks.user ? 2 : 0 }),
 }));
-vi.mock("../../lib/electric/collections-context", () => ({ useCollections: () => null }));
+vi.mock("../../lib/electric/collections-context", () => ({
+  useCollections: () => ({ notifications: mocks.notifications }),
+}));
 vi.mock("../../lib/call/call-invites", () => ({ requestAcceptCallInvite: vi.fn() }));
 
 function hrefOf(to: { params: { channelId: string }; search: { message?: string } }) {
@@ -100,4 +108,41 @@ it("通知を押したら、通話の画面が格納したチャットを開く�
   expect(jumpOf(1)?.nonce).not.toBe(first?.nonce);
   // 表示中と同じ URL では置き換える（「戻る」1回で元の画面へ戻れる）
   expect(mocks.navigate.mock.calls[1]?.[0]).toMatchObject({ replace: true });
+});
+
+it("keeps both keyword badges but only forwards the device-enabled row to Tauri", async () => {
+  const quiet = { id: "only", notification_type: "keyword", in_app_only: true };
+  const enabled = { ...quiet, id: "both", in_app_only: false };
+  const subscribeChanges = vi.fn(() => ({ unsubscribe: vi.fn() }));
+  mocks.user = "reader";
+  mocks.notifications.mockReturnValue({
+    stateWhenReady: async () => new Map([[quiet.id, quiet]]),
+    subscribeChanges,
+  });
+  try {
+    render(
+      <CallScreenProvider>
+        <DesktopBridge channelId="other" />
+      </CallScreenProvider>,
+    );
+    await vi.waitFor(() => expect(subscribeChanges).toHaveBeenCalled());
+    expect(desktopReportNotifications).toHaveBeenCalledWith({
+      reset: true,
+      changes: [],
+      up_to_date: true,
+    });
+    const [deliver] = subscribeChanges.mock.calls[0] as unknown as [(batch: unknown[]) => void];
+    deliver([quiet, enabled].map((value) => ({ type: "insert", key: value.id, value })));
+    expect(desktopReportNotifications).toHaveBeenLastCalledWith({
+      reset: false,
+      up_to_date: true,
+      changes: [
+        { op: "delete", key: quiet.id },
+        { op: "upsert", key: enabled.id, row: enabled },
+      ],
+    });
+    expect(desktopSetBadge).toHaveBeenCalledWith(2);
+  } finally {
+    mocks.user = null;
+  }
 });

@@ -13,6 +13,7 @@ import {
 import { useTranslation } from "react-i18next";
 import {
   SmilePlusIcon,
+  SearchIcon,
   MessageCircleIcon,
   MessageSquareIcon,
   AtSignIcon,
@@ -131,6 +132,7 @@ export const NotificationCard = memo(function NotificationCard({
   // 不在着信にはメッセージがない。チャンネルへのリンクだけを出す。
   const isMissedCall = notification.notification_type === "missed_call";
   const isChannelMessage = notification.notification_type === "channel_message";
+  const isKeyword = notification.notification_type === "keyword";
   const label =
     isReaction && group.actorIds.length > 1
       ? t("notifications.reactionGroup", { actor, count: group.actorIds.length - 1 })
@@ -139,24 +141,28 @@ export const NotificationCard = memo(function NotificationCard({
             ? "notifications.reaction"
             : isMissedCall
               ? "notifications.missedCall"
-              : isChannelMessage
-                ? "notifications.channelMessage"
-                : notification.notification_type === "mention"
-                  ? "notifications.mention"
-                  : notification.notification_type === "dm"
-                    ? "notifications.dm"
-                    : "notifications.reply",
+              : isKeyword
+                ? "notifications.keyword"
+                : isChannelMessage
+                  ? "notifications.channelMessage"
+                  : notification.notification_type === "mention"
+                    ? "notifications.mention"
+                    : notification.notification_type === "dm"
+                      ? "notifications.dm"
+                      : "notifications.reply",
           { actor },
         );
   const Icon = isReaction
     ? SmilePlusIcon
     : isMissedCall
       ? PhoneMissedIcon
-      : isChannelMessage
-        ? MessageSquareIcon
-        : notification.notification_type === "mention"
-          ? AtSignIcon
-          : MessageCircleIcon;
+      : isKeyword
+        ? SearchIcon
+        : isChannelMessage
+          ? MessageSquareIcon
+          : notification.notification_type === "mention"
+            ? AtSignIcon
+            : MessageCircleIcon;
   const canOpen = Boolean(channel && (message || isMissedCall));
 
   const channelLabel = channel?.is_dm
@@ -181,13 +187,15 @@ export const NotificationCard = memo(function NotificationCard({
       ? "notifications.reactionContext"
       : isMissedCall
         ? "notifications.missedCallContext"
-        : isChannelMessage
-          ? "notifications.channelMessageContext"
-          : notification.notification_type === "mention"
-            ? "notifications.mentionContext"
-            : notification.notification_type === "dm"
-              ? "notifications.dmContext"
-              : "notifications.replyContext",
+        : isKeyword
+          ? "notifications.keywordContext"
+          : isChannelMessage
+            ? "notifications.channelMessageContext"
+            : notification.notification_type === "mention"
+              ? "notifications.mentionContext"
+              : notification.notification_type === "dm"
+                ? "notifications.dmContext"
+                : "notifications.replyContext",
   );
   const actorSummary =
     group.actorIds.length > 1
