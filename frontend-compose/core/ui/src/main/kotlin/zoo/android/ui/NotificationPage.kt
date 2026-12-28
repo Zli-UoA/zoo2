@@ -215,6 +215,7 @@ private fun String?.activityIcon(): UiIcon = when (this) {
     "like" -> UiIcon.AddReaction
     "missed_call" -> UiIcon.PhoneOff
     "channel_message" -> UiIcon.Bubble
+    "keyword" -> UiIcon.Search
     "reply", "dm" -> UiIcon.Bubble
     "mention" -> UiIcon.AlternateEmail
     "repost" -> UiIcon.Repost

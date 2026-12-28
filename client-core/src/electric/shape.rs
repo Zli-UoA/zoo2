@@ -6,6 +6,7 @@
 //!
 //! update は既定 (`replica=default`) で変更列と主キーだけが届くため、ここで行を保持して
 //! マージし、呼び出し側には常に完全な行を渡す。
+//! サブクエリで絞る Shape では move-out でも閲覧対象から外れた行を削除する。
 //!
 //! `log=changes_only` の subset snapshot のあとの live は、取得前の位置から読む。snapshot に
 //! 入っている変更が届いても、取得した行には重ねない（Electric のクライアントの `SnapshotTracker`
@@ -45,8 +46,14 @@ struct SubsetMetadata {
     database_lsn: Option<Value>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
 struct MessageHeaders {
+    event: Option<String>,
+    patterns: Vec<MovePattern>,
+    tags: Vec<String>,
+    removed_tags: Vec<String>,
+    active_conditions: Vec<bool>,
     operation: Option<String>,
     control: Option<String>,
     /// 変更を行ったトランザクション。
@@ -55,6 +62,48 @@ struct MessageHeaders {
     lsn: Option<Value>,
     /// `up-to-date` までに読み終えた WAL の位置。
     global_last_seen_lsn: Option<Value>,
+}
+
+#[derive(Debug, Deserialize)]
+struct MovePattern {
+    pos: usize,
+    value: String,
+}
+
+/// タグの各位置は AND 条件、複数のタグは OR 条件。空の位置はそのタグに無関係。
+#[derive(Default)]
+struct Visibility {
+    tags: HashSet<String>,
+    conditions: Vec<bool>,
+}
+
+impl Visibility {
+    fn visible(&self) -> bool {
+        self.tags.iter().any(|tag| {
+            self.conditions.is_empty()
+                || tag
+                    .split('/')
+                    .enumerate()
+                    .all(|(pos, value)| value.is_empty() || self.conditions.get(pos) == Some(&true))
+        })
+    }
+
+    fn apply_move(&mut self, patterns: &HashSet<(usize, &str)>, entering: bool) {
+        self.tags.retain(|tag| {
+            for (pos, value) in tag.split('/').enumerate() {
+                if value.is_empty() || !patterns.contains(&(pos, value)) {
+                    continue;
+                }
+                if let Some(active) = self.conditions.get_mut(pos) {
+                    *active = entering;
+                } else if !entering {
+                    // active_conditions がない Shape は、一致したタグだけを失う。
+                    return false;
+                }
+            }
+            true
+        });
+    }
 }
 
 fn number(value: &Value) -> Option<u64> {
@@ -117,6 +166,7 @@ pub struct ShapeStream {
     live: bool,
     cache_buster: Option<String>,
     rows: HashMap<String, Row>,
+    visibility: HashMap<String, Visibility>,
     /// `log=changes_only` の購読の開始位置は `now`、通常は `-1`。
     initial_offset: &'static str,
     snapshots: Vec<Snapshot>,
@@ -141,6 +191,7 @@ impl ShapeStream {
             live: false,
             cache_buster: None,
             rows: HashMap::new(),
+            visibility: HashMap::new(),
             initial_offset: "-1",
             snapshots: Vec::new(),
         }
@@ -216,7 +267,7 @@ impl ShapeStream {
         let mut keys = HashSet::new();
         for message in snapshot.data {
             if let Some(Change::Upsert { key, row }) =
-                self.apply("insert", message.key, message.value)
+                self.apply("insert", message.key, message.value, &message.headers)
             {
                 keys.insert(key);
                 rows.push(row);
@@ -228,9 +279,10 @@ impl ShapeStream {
     }
 
     /// 保持している行のうち、`keep` が偽の行を捨てる。一部の行だけを使う購読で、行がたまらないように
-    /// する。捨てた行の update は、変わった列だけになる。
+    /// する。changes_only では捨てた行の update は変わった列だけになる。
     pub fn retain(&mut self, keep: impl Fn(&Row) -> bool) {
         self.rows.retain(|_, row| keep(row));
+        self.visibility.retain(|key, _| self.rows.contains_key(key));
     }
 
     /// 保持している行のうち、`id` 列が `id` の行のキー。
@@ -305,11 +357,13 @@ impl ShapeStream {
                     if self.in_snapshot(message.key.as_deref(), message.headers.txids.as_deref()) {
                         continue;
                     }
-                    if let Some(change) = self.apply(operation, message.key, message.value) {
+                    if let Some(change) =
+                        self.apply(operation, message.key, message.value, &message.headers)
+                    {
                         batch.changes.push(change);
                     }
                 }
-                (None, None) => {}
+                (None, None) => self.apply_move(&message.headers, &mut batch.changes),
             }
         }
         if batch.up_to_date {
@@ -348,6 +402,7 @@ impl ShapeStream {
         self.cursor = None;
         self.live = false;
         self.rows.clear();
+        self.visibility.clear();
         self.snapshots.clear();
         self.cache_buster = Some(uuid::Uuid::new_v4().simple().to_string());
     }
@@ -376,13 +431,62 @@ impl ShapeStream {
         })
     }
 
+    /// 退出・キックで失効した行を通常の削除として渡す。再取得やチャンネルごとの照会は不要。
+    fn apply_move(&mut self, headers: &MessageHeaders, changes: &mut Vec<Change>) {
+        let entering = match headers.event.as_deref() {
+            Some("move-in") => true,
+            Some("move-out") => false,
+            _ => return,
+        };
+        let patterns: HashSet<_> = headers
+            .patterns
+            .iter()
+            .map(|p| (p.pos, p.value.as_str()))
+            .collect();
+        self.visibility.retain(|key, row| {
+            row.apply_move(&patterns, entering);
+            if !entering && !row.visible() {
+                self.rows.remove(key);
+                changes.push(Change::Delete { key: key.clone() });
+                return false;
+            }
+            true
+        });
+    }
+
     fn apply(
         &mut self,
         operation: &str,
         key: Option<String>,
         value: Option<Row>,
+        headers: &MessageHeaders,
     ) -> Option<Change> {
         let key = key?;
+        // 全件購読では、退出後の遅れた部分更新で行を復活させない。
+        // changes_only は未取得の行の変更も呼び出し元で利用する。
+        if operation == "update" && self.initial_offset == "-1" && !self.rows.contains_key(&key) {
+            return None;
+        }
+        if matches!(operation, "insert" | "delete") {
+            self.visibility.remove(&key);
+        }
+        if matches!(operation, "insert" | "update")
+            && (!headers.tags.is_empty() || self.visibility.contains_key(&key))
+        {
+            let state = self.visibility.entry(key.clone()).or_default();
+            state.tags.extend(headers.tags.iter().cloned());
+            for tag in &headers.removed_tags {
+                state.tags.remove(tag);
+            }
+            if !headers.active_conditions.is_empty() {
+                state.conditions.clone_from(&headers.active_conditions);
+            }
+            if !state.visible() {
+                self.visibility.remove(&key);
+                self.rows.remove(&key);
+                return Some(Change::Delete { key });
+            }
+        }
         match operation {
             "insert" => {
                 let row = value.unwrap_or_default();
@@ -492,6 +596,80 @@ mod tests {
             ]
         );
         assert_eq!(stream.offset, "1_0");
+    }
+
+    #[tokio::test]
+    async fn losing_private_channel_access_removes_only_its_unread_notifications() {
+        let server = MockServer::start().await;
+        let (name, mut params) = crate::electric::ShapeId::Notifications.path_and_params();
+        params.push(("unread_only".into(), "true".into()));
+        let mut stream = ShapeStream::new(
+            reqwest::Client::new(),
+            format!("{}/api/shapes/{name}", server.uri()),
+            params,
+            Credentials::Dev("reader".into()),
+        );
+        let insert = |key: &str, channel: &str| {
+            json!({
+                "key":key, "value":{"id":key,"notification_type":"keyword","channel_id":channel},
+                "headers":{"operation":"insert","tags":[format!("1/1/1/{channel}/1")],
+                           "active_conditions":[true,true,true,true,true]}
+            })
+        };
+        let initial = json!([
+            insert("a", "private"), insert("b", "public"),
+            { "key":"a", "value":{"display_data":"preview"}, "headers":{"operation":"update"} },
+            { "headers":{"control":"up-to-date"} }
+        ]);
+        // Electric は限定チャンネルの退出を通知ごとの delete ではなく 1 件のイベントで伝える。
+        let leave = json!([
+            { "headers":{"event":"move-out","patterns":[{"pos":3,"value":"private"}]} },
+            { "key":"a", "value":{"id":"a","display_data":"late preview"}, "headers":{"operation":"update"} },
+            { "headers":{"control":"up-to-date"} }
+        ]);
+        for (offset, next, messages) in [("-1", "1_0", initial), ("1_0", "2_0", leave)] {
+            Mock::given(path("/api/shapes/notifications"))
+                .and(query_param("offset", offset))
+                .and(query_param("unread_only", "true"))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .insert_header("electric-handle", "h")
+                        .insert_header("electric-offset", next)
+                        .set_body_json(messages),
+                )
+                .expect(1)
+                .mount(&server)
+                .await;
+        }
+        assert_eq!(stream.next_batch().await.unwrap().changes.len(), 3);
+        let live = stream.next_batch().await.unwrap();
+        assert_eq!(live.changes, [Change::Delete { key: "a".into() }]);
+        assert_eq!(stream.key_of("a"), None);
+        assert_eq!(stream.key_of("b").as_deref(), Some("b"));
+    }
+
+    #[tokio::test]
+    async fn retains_access_through_another_condition_until_it_also_expires() {
+        let server = MockServer::start().await;
+        let messages = json!([
+            { "key":"c", "value":{"id":"c"},
+              "headers":{"operation":"insert","tags":["member/","/public"],"active_conditions":[true,true]} },
+            { "headers":{"event":"move-out","patterns":[{"pos":0,"value":"member"}]} },
+            { "headers":{"event":"move-in","patterns":[{"pos":0,"value":"member"}]} },
+            { "headers":{"event":"move-out","patterns":[{"pos":1,"value":"public"}]} },
+            { "key":"c", "value":{"id":"c","content":"still accessible"}, "headers":{"operation":"update"} },
+            { "headers":{"event":"move-out","patterns":[{"pos":0,"value":"member"}]} }
+        ]);
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(messages))
+            .mount(&server)
+            .await;
+        let mut stream = stream(&server);
+        let batch = stream.next_batch().await.unwrap();
+        assert!(matches!(&batch.changes[..],
+            [Change::Upsert { .. }, Change::Upsert { .. }, Change::Delete { key }] if key == "c"
+        ));
+        assert_eq!(stream.key_of("c"), None);
     }
 
     #[tokio::test]
@@ -645,7 +823,12 @@ mod tests {
             Credentials::Dev("u1".into()),
         );
         for id in ["m1", "m2"] {
-            stream.apply("insert", Some(id.into()), Some(row(json!({ "id": id }))));
+            stream.apply(
+                "insert",
+                Some(id.into()),
+                Some(row(json!({ "id": id }))),
+                &MessageHeaders::default(),
+            );
         }
         stream.retain(|row| row.get("id").and_then(Value::as_str) == Some("m2"));
         assert_eq!(stream.key_of("m1"), None);

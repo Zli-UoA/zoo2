@@ -389,7 +389,8 @@ sealed interface AndroidScreen {
         val editTabs: Boolean = false,
         val settingsId: String? = null,
         val microphoneTest: (@Composable (AndroidColors) -> Unit)? = null,
-        val scopeNote: String? = null) : AndroidScreen
+        val scopeNote: String? = null,
+        val keywords: KeywordSettings? = null) : AndroidScreen
     data class EditChannel(
         val title: String,
         val name: String,
@@ -468,6 +469,7 @@ sealed interface AndroidScreen {
 
 sealed interface AndroidUiAction {
     data class SaveTabs(val tabs: NavigationTabs) : AndroidUiAction
+    data class EditKeywords(val action: KeywordAction) : AndroidUiAction
     data class Navigate(val page: TopPage) : AndroidUiAction
     data class OpenNotification(val path: String) : AndroidUiAction
     data object RetryNotifications : AndroidUiAction
@@ -1119,6 +1121,9 @@ private fun RenderAndroidScreen(
                 scopeNote = screen.scopeNote) { scroll, viewport ->
                 if (screen.editTabs) NavigationTabSettings(colors, scroll, viewport) { dispatch(AndroidUiAction.SaveTabs(it)) }
                 screen.microphoneTest?.invoke(colors)
+                screen.keywords?.let { NotificationKeywordSettings(it, colors) { action ->
+                    dispatch(AndroidUiAction.EditKeywords(action))
+                } }
             }
             is AndroidScreen.ChannelSettings -> SettingsPage(
                 screen.groups, colors, openSetting, toggle,

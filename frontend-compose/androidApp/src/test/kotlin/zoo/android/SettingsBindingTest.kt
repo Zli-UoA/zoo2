@@ -1,8 +1,14 @@
 package zoo.android
 
+import android.graphics.Bitmap
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.mutableStateOf
+import android.view.View
+import androidx.core.view.drawToBitmap
+import androidx.compose.ui.test.*
+import java.io.File
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.*
@@ -15,7 +21,10 @@ import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 import zoo.Platform
+import zoo.KeywordChange
+import zoo.NotificationKeyword
 import zoo.Repository
 import zoo.Session
 import zoo.android.phone.AndroidPhoneHost
@@ -51,12 +60,17 @@ class SettingsBindingTest {
     private lateinit var binding: SettingsBinding
     private var requestedNotifications = 0
 
-    private fun open(overlay: String) {
+    private fun open(
+        overlay: String,
+        renderDark: (() -> Boolean)? = null,
+        keywords: suspend (KeywordChange?) -> List<NotificationKeyword> = { error("Unexpected keyword request") },
+    ) {
         val config = zoo.Config("https://settings.test", "/api/shapes", "me", false)
         platform = testAndroidPlatform(activity.setup().get(), http, config)
         platform.online(true)
         val transport = object : Platform by platform {
             override suspend fun headers() = emptyMap<String, String>()
+            override suspend fun notificationKeywords(change: KeywordChange?) = keywords(change)
         }
         session = Session(Repository(config, transport, http, scope, synchronize = false), scope, platform.env)
         phone = AndroidPhoneHost(activity.get(), session, http) {}
@@ -66,6 +80,10 @@ class SettingsBindingTest {
             val current = rememberSettingsBinding(session, state, platform, navigation.environment(platform.env),
                 "/settings", 0, null, { state.overlay = settingsParent(state.overlay) }, { requestedNotifications++ })!!
             SideEffect { binding = current }
+            if (renderDark != null) SessionTranslation(session) {
+                AndroidScreens(current.screen, renderDark(), true, language = "ja",
+                    dispatch = { current.dispatch(it, current.screen) }) { _, _ -> }
+            }
         }
         ui.waitForIdle()
     }
@@ -107,6 +125,117 @@ class SettingsBindingTest {
         ui.waitForIdle()
         assertEquals("Haru", (binding.screen as AndroidScreen.EditChannel).name)
         assertEquals(listOf("GET /api/activitypub/profile", "GET /api/activitypub/profile"), requests.toList())
+    }
+
+    @Test fun keywordActionsBelongToTheCurrentVisitAndRefreshAfterOtherDevicesChangeSettings() {
+        val calls = mutableListOf<KeywordChange?>()
+        val word = NotificationKeyword("勉強会", true)
+        val changed = word.copy(inAppOnly = false)
+        var remote = emptyList<NotificationKeyword>()
+        open("notifications") { change ->
+            calls += change
+            if (change is KeywordChange.Add) release.await()
+            remote = when (change) {
+                null -> remote
+                is KeywordChange.Add -> listOf(change.value)
+                is KeywordChange.SetDelivery -> listOf(change.value)
+                is KeywordChange.Remove -> emptyList()
+            }
+            remote
+        }
+        assertTrue(calls.isEmpty())
+        val enter = AndroidUiAction.OpenSetting("notification-keywords")
+        dispatch(enter)
+        fun editor() = (binding.screen as AndroidScreen.SettingsDetail).keywords!!
+        fun edit(action: KeywordAction) = dispatch(AndroidUiAction.EditKeywords(action))
+        ui.waitUntil(5000) { ui.waitForIdle(); editor().enabled }
+        edit(KeywordAction.Draft(word.copy(word = " 勉強会 ")))
+        assertTrue(editor().canAdd)
+        val old = binding
+        edit(KeywordAction.Save(KeywordChange.Add(word)))
+        assertTrue(editor().busy)
+        edit(KeywordAction.Save(KeywordChange.Add(word)))
+        dispatch(AndroidUiAction.Back)
+        assertEquals("notifications", state.overlay)
+        dispatch(enter)
+        ui.runOnIdle { release.complete(Unit) }
+        ui.waitUntil(5000) { ui.waitForIdle(); editor().entries == listOf(word) }
+        ui.runOnIdle { old.dispatch(AndroidUiAction.EditKeywords(KeywordAction.Save(KeywordChange.Remove(word.word))), old.screen) }
+        edit(KeywordAction.Save(KeywordChange.SetDelivery(changed)))
+        ui.waitUntil(5000) { ui.waitForIdle(); editor().entries == listOf(changed) }
+        edit(KeywordAction.Save(KeywordChange.Remove(word.word)))
+        ui.waitUntil(5000) { ui.waitForIdle(); editor().entries?.isEmpty() == true }
+        assertEquals(listOf(null, KeywordChange.Add(word), null, KeywordChange.SetDelivery(changed),
+            KeywordChange.Remove(word.word)), calls)
+        ui.runOnIdle { navigation.visible = false }
+        ui.waitForIdle()
+        remote = listOf(changed)
+        ui.runOnIdle { navigation.visible = true }
+        ui.waitUntil(5000) { ui.waitForIdle(); editor().entries == remote }
+        assertEquals(6, calls.size)
+    }
+
+    @Test
+    @Config(qualifiers = "ja-rJP-w400dp-h920dp-xhdpi")
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun keywordScreenUsesTheAccountEntriesAndDispatchesTheSelectedRemoval() {
+        val dark = mutableStateOf(false)
+        val entries = mutableListOf(NotificationKeyword("勉強会", false), NotificationKeyword("リリース", true))
+        val calls = mutableListOf<KeywordChange?>()
+        open("notifications", { dark.value }) { change ->
+            calls += change
+            if (change is KeywordChange.Remove) entries.removeAll { it.word == change.word }
+            entries.toList()
+        }
+        ui.onNodeWithText("キーワード通知").performScrollTo().performClick()
+        ui.waitUntil(5000) { ui.waitForIdle(); (binding.screen as? AndroidScreen.SettingsDetail)?.keywords?.enabled == true }
+        ui.onNodeWithText("勉強会").assertIsDisplayed()
+        val directory = File(System.getProperty("zoo.uiScreenshotDir") ?: "build/reports/ui").apply { mkdirs() }
+        for (theme in listOf("light", "dark")) {
+            ui.runOnIdle { dark.value = theme == "dark" }
+            val bitmap = ui.runOnIdle { activity.get().findViewById<View>(android.R.id.content).drawToBitmap() }
+            directory.resolve("settings-keywords-connected-$theme.png").outputStream().use {
+                check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it))
+            }
+        }
+        ui.onNode(hasSetTextAction()).performTextInput("Zoo2Dev")
+        ui.onNodeWithContentDescription("端末通知").assertIsOn().performClick().assertIsOff()
+        ui.onNode(hasSetTextAction()).assertTextEquals("Zoo2Dev")
+        ui.onNodeWithContentDescription("勉強会 · 端末通知").assertIsOn()
+        ui.onNodeWithContentDescription("リリース · 端末通知").assertIsOff()
+        ui.onNodeWithContentDescription("リリース · 削除").performScrollTo().performClick()
+        ui.waitUntil(5000) { ui.waitForIdle(); calls.size == 2 }
+        ui.onNodeWithText("リリース").assertDoesNotExist()
+        assertEquals(listOf<KeywordChange?>(null, KeywordChange.Remove("リリース")), calls)
+    }
+
+    @Test fun foregroundDuringSaveReadsTheLatestAccountListOnceAfterSaving() {
+        val saved = NotificationKeyword("Zoo", false)
+        val remote = NotificationKeyword("別端末", true)
+        val calls = mutableListOf<KeywordChange?>()
+        open("notification-keywords") { change ->
+            calls += change
+            when {
+                change != null -> { release.await(); listOf(saved) }
+                calls.size == 1 -> emptyList()
+                else -> listOf(remote)
+            }
+        }
+        fun editor() = (binding.screen as AndroidScreen.SettingsDetail).keywords!!
+        ui.waitUntil(5000) { ui.waitForIdle(); editor().enabled }
+        dispatch(AndroidUiAction.EditKeywords(KeywordAction.Draft(saved)))
+        dispatch(AndroidUiAction.EditKeywords(KeywordAction.Save(KeywordChange.Add(saved))))
+        repeat(2) {
+            ui.runOnIdle { navigation.visible = false }
+            ui.waitForIdle()
+            ui.runOnIdle { navigation.visible = true }
+            ui.waitForIdle()
+        }
+        assertEquals(2, calls.size)
+        ui.runOnIdle { release.complete(Unit) }
+        ui.waitUntil(5000) { ui.waitForIdle(); editor().enabled }
+        assertEquals(listOf(remote), editor().entries)
+        assertEquals(listOf<KeywordChange?>(null, KeywordChange.Add(saved), null), calls)
     }
 
     @Test fun devicePreferencesAndShortcutsFollowTheCurrentPage() {

@@ -1,3 +1,5 @@
+import type { DescService } from "@bufbuild/protobuf";
+import type { CallOptions, Client } from "@connectrpc/connect";
 import type { SessionUser } from "./generated/zoo/session/v1/session_pb";
 import {
   getToken as defaultGetToken,
@@ -183,11 +185,31 @@ function parseBody(text: string): unknown {
   }
 }
 
-interface BootstrapApi {
-  getBootstrap(signal?: AbortSignal): Promise<SessionUser>;
+export interface NotificationKeyword {
+  keyword: string;
+  inAppOnly: boolean;
 }
 
-export function createApiClient(options: ApiClientOptions = {}): ApiClient & BootstrapApi {
+export type KeywordChange =
+  | { case: "add"; value: NotificationKeyword }
+  | { case: "setDelivery"; value: NotificationKeyword }
+  | { case: "remove"; value: string };
+
+interface RpcApi {
+  getBootstrap(signal?: AbortSignal): Promise<SessionUser>;
+  getNotificationKeywords(signal?: AbortSignal): Promise<NotificationKeyword[]>;
+  updateNotificationKeyword(
+    change: KeywordChange,
+    signal?: AbortSignal,
+  ): Promise<NotificationKeyword[]>;
+}
+
+const loadSessionService = async () =>
+  (await import("./generated/zoo/session/v1/session_pb")).SessionService;
+const loadKeywordService = async () =>
+  (await import("./generated/zoo/keywords/v1/keywords_pb")).KeywordService;
+
+export function createApiClient(options: ApiClientOptions = {}): ApiClient & RpcApi {
   const baseUrl = options.baseUrl ?? "";
   const devUserId = options.devUserId ?? null;
   const tokenProvider = options.getToken ?? defaultGetToken;
@@ -362,54 +384,53 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient & Boo
     return body as T;
   }
 
-  async function getBootstrap(signal?: AbortSignal, retryToken?: string): Promise<SessionUser> {
+  async function rpc<S extends DescService, T>(
+    service: () => Promise<S>,
+    call: (client: Client<S>, options: CallOptions) => Promise<T>,
+    signal?: AbortSignal,
+    retryToken?: string,
+  ): Promise<T> {
     const sessionGeneration = getAuthSessionGeneration();
     const requestGeneration = getAuthRequestGeneration();
     const providerGeneration = getTokenProviderGeneration();
     assertRequestStillValid(signal, sessionGeneration, providerGeneration);
-    const [
-      headers,
-      { createClient, Code, ConnectError },
-      { createConnectTransport },
-      { SessionService },
-    ] = await abortable(
-      Promise.all([
-        buildAuthHeaders({
-          getToken: () => retryToken ?? tokenProvider({ signal, verifyViewer: true }),
-          devUserId,
-        }),
-        import("@connectrpc/connect"),
-        import("@connectrpc/connect-web"),
-        import("./generated/zoo/session/v1/session_pb"),
-      ]),
-      signal,
-    );
+    const [headers, { createClient, Code, ConnectError }, { createConnectTransport }, descriptor] =
+      await abortable(
+        Promise.all([
+          buildAuthHeaders({
+            getToken: () => retryToken ?? tokenProvider({ signal, verifyViewer: true }),
+            devUserId,
+          }),
+          import("@connectrpc/connect"),
+          import("@connectrpc/connect-web"),
+          service(),
+        ]),
+        signal,
+      );
     assertRequestStillValid(signal, sessionGeneration, providerGeneration);
     lastAuthHeaders = new Headers(headers);
-    const bootstrapClient = createClient(
-      SessionService,
-      createConnectTransport({
-        baseUrl: joinUrl(baseUrl, "/api/rpc"),
-        useBinaryFormat: true,
-        defaultTimeoutMs: 8_000,
-        fetch: (input, init) =>
-          doFetch(input instanceof Request ? input.url : input.toString(), {
-            ...init,
-            redirect: "error",
-          }),
-      }),
-    );
+    const transport = createConnectTransport({
+      baseUrl: joinUrl(baseUrl, "/api/rpc"),
+      useBinaryFormat: true,
+      defaultTimeoutMs: 8_000,
+      fetch: (input, init) => {
+        assertRequestStillValid(signal, sessionGeneration, providerGeneration);
+        return doFetch(input instanceof Request ? input.url : input.toString(), {
+          ...init,
+          redirect: "error",
+        });
+      },
+    });
     const currentRequest = () =>
       sessionGeneration === getAuthSessionGeneration() &&
       requestGeneration === getAuthRequestGeneration() &&
       (options.getToken !== undefined || providerGeneration === getTokenProviderGeneration());
 
     try {
-      const response = await bootstrapClient.getBootstrap({}, { headers, signal });
+      const response = await call(createClient(descriptor, transport), { headers, signal });
       assertRequestStillValid(signal, sessionGeneration, providerGeneration);
-      if (!response.self?.id) throw new Error("Bootstrap response has no user");
       if (currentRequest()) onAuthorized();
-      return response.self;
+      return response;
     } catch (error) {
       if (
         error instanceof ConnectError &&
@@ -423,7 +444,7 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient & Boo
         const stillRejected =
           !retryToken || (await abortable(isTokenStillRejected(headers), signal));
         if (currentRequest() && !signal?.aborted) {
-          if (recovered) return getBootstrap(signal, recovered);
+          if (recovered) return rpc(service, call, signal, recovered);
           if (stillRejected) onUnauthorized();
           else throw new SessionVerificationError(false);
         }
@@ -445,7 +466,29 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient & Boo
         ? sendKeepaliveRequest(joinUrl(baseUrl, path), body, lastAuthHeaders, doFetch)
         : Promise.reject(new Error("No resolved authentication for keepalive request")),
     getAuthGenerations: currentAuthGenerations,
-    getBootstrap,
+    getBootstrap: (signal) =>
+      rpc(
+        loadSessionService,
+        async (session, opts) => {
+          const response = await session.getBootstrap({}, opts);
+          if (!response.self?.id) throw new Error("Bootstrap response has no user");
+          return response.self;
+        },
+        signal,
+      ),
+    getNotificationKeywords: (signal) =>
+      rpc(
+        loadKeywordService,
+        async (keywords, opts) => (await keywords.getNotificationKeywords({}, opts)).keywords,
+        signal,
+      ),
+    updateNotificationKeyword: (change, signal) =>
+      rpc(
+        loadKeywordService,
+        async (keywords, opts) =>
+          (await keywords.updateNotificationKeyword({ change }, opts)).keywords,
+        signal,
+      ),
     request,
     requestWithTx,
     get: (path, requestOptions) => request(path, { ...requestOptions, method: "GET" }),
@@ -460,7 +503,7 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient & Boo
 export function createConfiguredApiClient(
   config: AppConfig,
   options: Omit<ApiClientOptions, "baseUrl" | "devUserId"> = {},
-): ApiClient & BootstrapApi {
+): ApiClient & RpcApi {
   return createApiClient({
     baseUrl: config.apiBaseUrl,
     devUserId: config.devUserId,

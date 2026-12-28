@@ -18,9 +18,13 @@ const budgetInputs = {
   'ci-read-state-worker-budget': [
     'backend/src/routes/read_states*', 'backend/src/display_refresh*', 'backend/src/slack/**', 'backend/src/integrations/slack.rs',
     'backend/src/routes/threads*', 'backend/src/notifications.rs', 'backend/domains/notify/src/notifications.rs',
+    'backend/domains/notify/src/keywords.rs', 'backend/domains/notify/src/keywords/**',
     'backend/tests/notify/**', 'backend/tests/support/spread.rs',
     'backend/tests/thread_participants_scale_test.rs', 'infra/db/compare-thread-participants-work.py',
     'backend/tests/read_state_worker_scale_test.rs', 'backend/tests/fixtures/legacy_slack_claim.sql',
+    'backend/tests/fixtures/inbox_delivery_plans.py', 'backend/tests/fixtures/read_history.sql',
+    'backend/tests/fixtures/read_plans.py', 'backend/domains/notify/src/insert_channel_notifications.sql',
+    'backend/domains/notify/src/read_*.sql',
     'infra/db/compare-read-state-worker-work.py', 'infra/db/test-read-state-worker-work.py',
   ],
   'ci-phone-query-budget': [

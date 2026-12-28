@@ -5,6 +5,7 @@ edition = "2024"
 publish = false
 
 [dependencies]
+aho-corasick = "1"
 jiff = { version = "0.2", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -41,4 +42,5 @@ tables = [
     "notifications",
     "push_subscriptions",
     "user_channel_notification_settings",
+    "user_notification_keywords",
 ]

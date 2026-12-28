@@ -1,0 +1,38 @@
+syntax = "proto3";
+
+package zoo.keywords.v1;
+
+option java_multiple_files = true;
+option java_package = "jp.zli.zoo.rpc.keywords.v1";
+
+// Private to the authenticated account. No user ID is accepted from a client.
+service KeywordService {
+  rpc GetNotificationKeywords(GetNotificationKeywordsRequest) returns (GetNotificationKeywordsResponse);
+  rpc UpdateNotificationKeyword(UpdateNotificationKeywordRequest) returns (UpdateNotificationKeywordResponse);
+}
+
+message GetNotificationKeywordsRequest {}
+
+message NotificationKeyword {
+  string keyword = 1;
+  // False permits device delivery subject to all existing notification settings.
+  bool in_app_only = 2;
+}
+
+message GetNotificationKeywordsResponse {
+  repeated NotificationKeyword keywords = 1;
+}
+
+// Change just one word so another client's changes are preserved on a stale screen.
+message UpdateNotificationKeywordRequest {
+  oneof change {
+    NotificationKeyword add = 1;
+    string remove = 2;
+    // Changing delivery must never recreate a word removed on another device.
+    NotificationKeyword set_delivery = 3;
+  }
+}
+
+message UpdateNotificationKeywordResponse {
+  repeated NotificationKeyword keywords = 1;
+}

@@ -29,29 +29,29 @@ struct NotificationPreviewTests {
         return content
     }
 
-    private func channelMessageContent(message: String?) throws -> UNMutableNotificationContent {
+    private func channelMessageContent(_ kind: String, message: String?) throws -> UNMutableNotificationContent {
         let original = content("")
         original.userInfo["message_id"] = message
         let aad = Data(["zoo-preview-v1", userID, noticeID, channelID, message ?? ""].joined(separator: "|").utf8)
         let plaintext = try JSONEncoder().encode([
-            "title": "送信者 · #動物園", "body": "通常投稿の本文", "notificationType": "channel_message"
+            "title": "送信者 · #動物園", "body": "通常投稿の本文", "notificationType": kind
         ])
         let sealed = try AES.GCM.seal(plaintext, using: SymmetricKey(data: key.key), authenticating: aad)
         original.userInfo["preview_v1"] = try #require(sealed.combined).base64EncodedString()
         return original
     }
 
-    @Test("すべて通知で届く通常投稿は送信者と本文を表示する")
-    func channelMessagePreview() throws {
-        let rendered = NotificationPreview.content(for: try channelMessageContent(message: messageID), key: key)
+    @Test("通常投稿とキーワード通知は送信者と本文を表示する", arguments: ["channel_message", "keyword"])
+    func channelMessagePreview(_ kind: String) throws {
+        let rendered = NotificationPreview.content(for: try channelMessageContent(kind, message: messageID), key: key)
         #expect(rendered.title == "送信者 · #動物園")
         #expect(rendered.body == "通常投稿の本文")
         #expect(rendered.userInfo[NotificationPreview.renderedKey] as? Bool == true)
     }
 
-    @Test("通常投稿の通知は認証済みでもメッセージIDがなければ本文を表示しない")
-    func channelMessageRequiresMessageID() throws {
-        let original = try channelMessageContent(message: nil)
+    @Test("通常投稿とキーワード通知は認証済みでもメッセージIDがなければ本文を表示しない", arguments: ["channel_message", "keyword"])
+    func channelMessageRequiresMessageID(_ kind: String) throws {
+        let original = try channelMessageContent(kind, message: nil)
         let rendered = NotificationPreview.content(for: original, key: key)
         #expect(rendered.title == original.title)
         #expect(rendered.body == original.body)
