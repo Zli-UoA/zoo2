@@ -44,6 +44,60 @@ pub struct User {
     pub is_bot: bool,
     pub bot_mentionable: bool,
     pub is_guest: bool,
+    /// ステータスの文（docs/user-status.md）。未設定なら空。期限切れの判定は [`User::status_at`] で行う。
+    #[serde(default)]
+    pub status_text: String,
+    /// ステータスの絵文字。Unicode の絵文字、`:name:`（カスタム絵文字）、`:@user_name:`（アカウント絵文字）。
+    #[serde(default)]
+    pub status_emoji: String,
+    /// ステータスの期限（UTC）。None なら自動では消えない。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status_expires_at: Option<DateTime>,
+}
+
+/// 表示してよいステータス（期限切れを除き、端末の制御文字を取り除いたもの）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UserStatus {
+    /// 一覧に添える短い絵文字。Unicode に引けないカスタム絵文字は `:name:` の文字のまま。
+    pub emoji: String,
+    pub text: String,
+    /// 期限（UTC）。
+    pub expires_at: Option<DateTime>,
+}
+
+impl User {
+    /// `now`（UTC）の時点で見せるステータス。期限切れ（`expires_at <= now`）や、文も絵文字も
+    /// 空なら None。期限の処理がサーバーで遅れても、表示は端末の時計で消す。
+    pub fn status_at(&self, now: DateTime) -> Option<UserStatus> {
+        if self.status_expires_at.is_some_and(|at| at <= now) {
+            return None;
+        }
+        let emoji = status_emoji_label(&self.status_emoji);
+        let text = crate::text::sanitize_display(self.status_text.trim()).into_owned();
+        if emoji.is_empty() && text.is_empty() {
+            return None;
+        }
+        Some(UserStatus {
+            emoji,
+            text,
+            expires_at: self.status_expires_at,
+        })
+    }
+}
+
+/// ステータスの絵文字を表示用の文字にする。`:name:` は Unicode の絵文字に引けたらそれを、
+/// 引けなければ `:name:` のまま返す（カスタム・アカウント絵文字の画像は端末では出さない）。
+pub fn status_emoji_label(emoji: &str) -> String {
+    let emoji = emoji.trim();
+    if let Some(name) = emoji
+        .strip_prefix(':')
+        .and_then(|rest| rest.strip_suffix(':'))
+        .filter(|name| !name.is_empty() && !name.starts_with('@'))
+        && let Some(unicode) = crate::mfm::unicode_shortcode(name)
+    {
+        return crate::text::sanitize_display(&unicode).into_owned();
+    }
+    crate::text::sanitize_display(emoji).into_owned()
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -278,6 +332,18 @@ impl FromRow for Channel {
 
 impl FromRow for User {
     fn from_row(row: &Row) -> Result<Self> {
+        let mut status_text = opt_text(row, "status_text").unwrap_or_default();
+        let mut status_emoji = opt_text(row, "status_emoji").unwrap_or_default();
+        let raw_expiry = opt_text(row, "status_expires_at").filter(|value| !value.is_empty());
+        let status_expires_at = raw_expiry
+            .as_deref()
+            .and_then(crate::notify::parse_timestamptz);
+        // 読めない期限は「期限なし」にせず、ステータスを出さない（消えるはずの表示を残さない）。
+        // 名前は使うので、行は捨てない。
+        if raw_expiry.is_some() && status_expires_at.is_none() {
+            status_text.clear();
+            status_emoji.clear();
+        }
         Ok(Self {
             id: text(row, "id")?,
             user_name: text(row, "user_name")?,
@@ -285,6 +351,9 @@ impl FromRow for User {
             is_bot: opt_boolean(row, "is_bot")?.unwrap_or(false),
             bot_mentionable: opt_boolean(row, "bot_mentionable")?.unwrap_or(false),
             is_guest: opt_boolean(row, "is_guest")?.unwrap_or(false),
+            status_text,
+            status_emoji,
+            status_expires_at,
         })
     }
 }
@@ -608,6 +677,49 @@ mod tests {
         assert!(!channel.is_dm);
         assert!(!channel.is_nsfw);
         assert!(!channel.encrypted);
+    }
+
+    #[test]
+    fn user_status_hides_expired_and_sanitizes() {
+        let user = |expires: Value| {
+            User::from_row(&row(json!({
+                "id": "u1", "user_name": "alice", "status_text": " 会議中\u{1b}[2J ",
+                "status_emoji": "📅", "status_expires_at": expires
+            })))
+            .unwrap()
+        };
+        let now: DateTime = "2026-12-27T03:00:00".parse().unwrap();
+        let active = user(json!("2026-12-27 03:15:00+00"));
+        assert_eq!(
+            active.status_expires_at,
+            Some("2026-12-27T03:15:00".parse().unwrap())
+        );
+        let status = active.status_at(now).unwrap();
+        assert_eq!(status.emoji, "📅");
+        assert_eq!(status.text, "会議中\u{FFFD}[2J");
+        // 期限ちょうどと、それ以降は表示しない。
+        assert_eq!(
+            active.status_at("2026-12-27T03:15:00".parse().unwrap()),
+            None
+        );
+        assert_eq!(user(json!("2026-12-27 12:00:00+09")).status_at(now), None);
+        assert!(user(Value::Null).status_at(now).is_some());
+        assert_eq!(user(json!("nonsense")).status_at(now), None);
+
+        let empty = User::from_row(&row(json!({ "id": "u2", "user_name": "bob" }))).unwrap();
+        assert_eq!(empty.status_text, "");
+        assert_eq!(empty.status_at(now), None);
+    }
+
+    #[test]
+    fn status_emoji_label_keeps_custom_codes_as_text() {
+        assert_eq!(status_emoji_label("🎉"), "🎉");
+        assert_eq!(status_emoji_label(":@alice:"), ":@alice:");
+        assert_eq!(
+            status_emoji_label(":zoo_party_parrot_x:"),
+            ":zoo_party_parrot_x:"
+        );
+        assert_eq!(status_emoji_label(""), "");
     }
 
     #[test]
