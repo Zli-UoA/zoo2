@@ -164,15 +164,23 @@ class AttachmentLinks(private val app: Session) {
     }
 
     val errors = mutableStateMapOf<String, Boolean>()
-    private val cache = mutableMapOf<String, Pair<AttachmentImageLinks, Long>>()
-    /** 添付ごとに、`/url` で閲覧権限を最後に確かめた時刻（ミリ秒）。 */
-    private val confirmedAt = mutableMapOf<String, Long>()
+    private class Cached(
+        val links: AttachmentImageLinks, val expires: Long, val connection: Int, var confirmedAt: Long?,
+    )
+    private val cache = mutableMapOf<String, Cached>()
     private data class Access(val id: String, val connection: Int)
-    // 最後の表示が閉じても、既に始めた確認で拒否された端末画像は取り除く。
-    private val requests = SharedReadRequests<Access, AttachmentImageLinks>(app.scope, finishWithoutReaders = true)
+    private val requests = SharedReadRequests<Access, AttachmentImageLinks>(app.scope)
     private val disk = Mutex()
     private val denied = mutableStateMapOf<String, Boolean>()
     private val accessVersions = mutableStateMapOf<String, Long>()
+
+    private val revocations = mutableSetOf<suspend (String) -> Unit>()
+
+    /** 各ウィンドウが持つ復号済みの内容も、別の画面で受けた拒否で破棄する。 */
+    fun onRevoked(evict: suspend (String) -> Unit): () -> Unit {
+        revocations.add(evict)
+        return { revocations.remove(evict) }
+    }
 
     fun isDenied(id: String): Boolean = denied[id] == true
 
@@ -184,7 +192,7 @@ class AttachmentLinks(private val app: Session) {
         cachedLinks(id, timestampMillis(app.platform.now()) ?: 0L)
 
     private fun cachedLinks(id: String, now: Long): AttachmentImageLinks? =
-        cache[id]?.takeIf { it.second - now > 5_000 }?.first
+        cache[id]?.takeIf { it.connection == app.networkRevision && it.expires - now > 5_000 }?.links
 
     /**
      * [RECONFIRM_AFTER_MILLIS] 以内に `/url` で閲覧権限を確かめ、まだ使えるリンクを持っているか。
@@ -193,11 +201,11 @@ class AttachmentLinks(private val app: Session) {
      */
     fun recentlyConfirmed(id: String): Boolean {
         val now = timestampMillis(app.platform.now()) ?: return false
-        val at = confirmedAt[id] ?: return false
+        val at = cache[id]?.confirmedAt ?: return false
         return !isDenied(id) && now - at in 0 until RECONFIRM_AFTER_MILLIS && cachedLinks(id, now) != null
     }
 
-    suspend fun get(id: String, force: Boolean = false): String = getLinks(id, force).original
+    suspend fun get(id: String, force: Boolean = false): String = requestLinks(id, force, keepChecking = false).original
 
     /** 復帰前に始まった確認の結果では再生しない。先行する通信を待ち、復帰後の確認だけを共有する。 */
     suspend fun getAfterResume(id: String): String {
@@ -207,11 +215,15 @@ class AttachmentLinks(private val app: Session) {
         return get(id, force = true)
     }
 
-    suspend fun getLinks(id: String, force: Boolean = false): AttachmentImageLinks {
+    /** 保存済みの画像は最後の表示が閉じても、既に始めた確認で拒否されたら取り除く。 */
+    suspend fun getLinks(id: String, force: Boolean = false): AttachmentImageLinks =
+        requestLinks(id, force, keepChecking = true)
+
+    private suspend fun requestLinks(id: String, force: Boolean, keepChecking: Boolean): AttachmentImageLinks {
         val access = Access(id, app.networkRevision)
         val now = timestampMillis(app.platform.now()) ?: 0L
         if (!force && requests.running(access) == null) cachedLinks(id, now)?.let { return it }
-        val result = requests.read(access) {
+        val result = requests.read(access, finishWithoutReaders = keepChecking) {
             check(access.connection == app.networkRevision)
             errors.remove(id)
             try {
@@ -230,10 +242,8 @@ class AttachmentLinks(private val app: Session) {
                 currentCoroutineContext().ensureActive()
                 check(access.connection == app.networkRevision)
                 if (cache.size >= 200 && id !in cache) cache.remove(cache.keys.first())
-                cache[id] = links to expires
-                if (confirmedAt.size >= 200 && id !in confirmedAt) confirmedAt.remove(confirmedAt.keys.first())
-                // 応答を受けた時刻から数える。切り替え前の確認結果では時刻を更新しない。
-                confirmedAt[id] = timestampMillis(app.platform.now()) ?: now
+                // 応答を受けた時刻から数える。接続を切り替えたら署名 URL も取り直す。
+                cache[id] = Cached(links, expires, access.connection, timestampMillis(app.platform.now()) ?: now)
                 denied.remove(id)
                 links
             } catch (cancelled: CancellationException) {
@@ -242,7 +252,7 @@ class AttachmentLinks(private val app: Session) {
                 currentCoroutineContext().ensureActive()
                 if (access.connection != app.networkRevision) throw failure
                 // 一時障害でも次回は再確認する。閲覧が失効したときだけ保存済みの画像を破棄する。
-                confirmedAt.remove(id)
+                cache[id]?.confirmedAt = null
                 if (errors.size >= 200) errors.remove(errors.keys.first())
                 errors[id] = true
                 if (failure.deniesDisplayAccess) {
@@ -250,7 +260,12 @@ class AttachmentLinks(private val app: Session) {
                     denied[id] = true
                     accessVersions[id] = accessVersion(id) + 1
                     cache.remove(id)
-                    withContext(NonCancellable) { disk.withLock { app.platform.removeAttachmentImages(id) } }
+                    withContext(NonCancellable) {
+                        disk.withLock {
+                            revocations.toList().forEach { it(id) }
+                            app.platform.removeAttachmentImages(id)
+                        }
+                    }
                 }
                 throw failure
             }
@@ -261,8 +276,8 @@ class AttachmentLinks(private val app: Session) {
 
     internal fun close() {
         requests.close()
+        revocations.clear()
         cache.clear()
-        confirmedAt.clear()
     }
 
     fun download(file: Row, force: Boolean = false, save: suspend (url: String, name: String) -> Unit) {

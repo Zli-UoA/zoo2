@@ -69,6 +69,23 @@ class SharedReadRequestsTest {
     }
 
     @Test
+    fun aJoinedImageCheckFinishesEvenWhenTheDocumentAndImageBothClose() = runTest {
+        val reads = SharedReadRequests<String, String>(backgroundScope)
+        val release = CompletableDeferred<Unit>()
+        val document = async { reads.read("file") { release.await(); "denied" } }
+        runCurrent()
+        val image = async { reads.read("file", finishWithoutReaders = true) { error("already checking") } }
+        runCurrent()
+        document.cancelAndJoin()
+        image.cancelAndJoin()
+        val next = async { reads.read("file") { "unverified" } }
+        runCurrent()
+        release.complete(Unit)
+        assertEquals("denied", next.await())
+        assertEquals("new", reads.read("file") { "new" })
+    }
+
+    @Test
     fun anOlderRevisionCannotSupplyTheNewRead() = runTest {
         val reads = SharedReadRequests<Pair<String, Long>, String>(backgroundScope)
         val release = CompletableDeferred<Unit>()

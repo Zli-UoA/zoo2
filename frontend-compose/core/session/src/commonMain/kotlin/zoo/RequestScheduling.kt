@@ -36,12 +36,8 @@ class CoalescedRefresh(
  * Shares the work that is still running for the same source, key and revision.
  * The caller owns policy, publication and persistence. Completed values are not retained here.
  */
-class SharedReadRequests<K : Any, V>(
-    owner: CoroutineScope,
-    /** 表示を閉じても、端末に残るデータの失効まで済ませる必要がある確認に限る。 */
-    private val finishWithoutReaders: Boolean = false,
-) {
-    private class Request<V>(val task: Deferred<V>, var readers: Int = 0)
+class SharedReadRequests<K : Any, V>(owner: CoroutineScope) {
+    private class Request<V>(val task: Deferred<V>, var finishWithoutReaders: Boolean, var readers: Int = 1)
 
     private val scope = CoroutineScope(owner.coroutineContext + SupervisorJob(owner.coroutineContext[Job]))
     private val mutex = Mutex()
@@ -52,17 +48,17 @@ class SharedReadRequests<K : Any, V>(
     /** 復帰前の認可を引き継げない場合に、同じキーの処理の終了だけを待てる。 */
     internal suspend fun running(key: K): Job? = mutex.withLock { pending[key]?.task?.takeUnless { it.isCompleted } }
 
-    private suspend fun acquire(key: K, load: suspend () -> V): Request<V> {
+    private suspend fun acquire(key: K, finishWithoutReaders: Boolean, load: suspend () -> V): Request<V> {
         while (true) {
             val stopping = mutex.withLock {
                 scope.coroutineContext.ensureActive()
                 val active = pending[key]?.takeUnless { it.task.isCompleted }
-                    ?: Request(scope.async(start = CoroutineStart.LAZY) { load() }).also {
+                    ?: Request(scope.async(start = CoroutineStart.LAZY) { load() }, finishWithoutReaders).also {
                         pending[key] = it
-                        it.readers++
                         return it
                     }
-                if (active.readers > 0 || finishWithoutReaders) {
+                if (active.readers > 0 || active.finishWithoutReaders) {
+                    if (finishWithoutReaders) active.finishWithoutReaders = true
                     active.readers++
                     return active
                 }
@@ -73,15 +69,16 @@ class SharedReadRequests<K : Any, V>(
         }
     }
 
-    suspend fun read(key: K, load: suspend () -> V): V {
-        val request = acquire(key, load)
+    /** [finishWithoutReaders] は、表示を閉じても端末データの失効まで済ませる必要がある確認に限る。 */
+    suspend fun read(key: K, finishWithoutReaders: Boolean = false, load: suspend () -> V): V {
+        val request = acquire(key, finishWithoutReaders, load)
         try {
             return request.task.await()
         } finally {
             withContext(NonCancellable) {
                 mutex.withLock {
                     if (--request.readers == 0) {
-                        if (!finishWithoutReaders) request.task.cancel()
+                        if (!request.finishWithoutReaders) request.task.cancel()
                         if (request.task.isCompleted) {
                             if (pending[key] === request) pending.remove(key)
                         } else scope.launch {

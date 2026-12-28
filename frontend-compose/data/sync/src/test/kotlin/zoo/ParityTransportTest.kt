@@ -769,6 +769,13 @@ class ParityTransportTest {
                 assertEquals(!oldDenied, files.isDenied("asset"))
                 assertEquals(oldDenied, files.recentlyConfirmed("asset"))
                 assertEquals(!oldDenied, files.errors["asset"] == true)
+                if (oldDenied) {
+                    app.update(app.env, reconnect = true)
+                    assertFalse(files.recentlyConfirmed("asset"))
+                    assertNull(files.cachedUrl("asset"))
+                    assertEquals("https://storage.test/asset", files.get("asset"))
+                    assertEquals(3, calls)
+                }
             } finally {
                 before.complete(Unit)
                 after.complete(Unit)
