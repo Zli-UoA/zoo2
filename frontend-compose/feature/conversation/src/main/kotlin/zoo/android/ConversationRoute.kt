@@ -508,10 +508,10 @@ fun ConversationSelection.bindConversationRoute(
         }
     }
     val canPageHistory = viewingHistory != null && !historyFromDisk && env.online && env.visible && historyPageRequest == null
-    val loadEarlierHistory: (() -> Unit)? = if (canPageHistory && viewingHistory?.hasOlder == true) {
+    val loadEarlierHistory: (() -> Unit)? = if (canPageHistory && viewingHistory.hasOlder) {
         { if (historyPageRequest == null) historyPageRequest = false }
     } else null
-    val loadLaterHistory: (() -> Unit)? = if (canPageHistory && viewingHistory?.hasNewer == true) {
+    val loadLaterHistory: (() -> Unit)? = if (canPageHistory && viewingHistory.hasNewer) {
         { if (historyPageRequest == null) historyPageRequest = true }
     } else null
 
@@ -581,49 +581,49 @@ fun ConversationSelection.bindConversationRoute(
                 channel != null && awaitingViewport -> AndroidScreen.OpeningConversation(
                     currentThread?.let { "thread:$it" } ?: "channel:$channelId", conversationTitle, env.online)
                 channel != null && (threadRoot != null || deletedRoot) -> {
-                  val threadHeaderAction = when {
-                    !member || threadRoot == null || channel.present("archive_at") -> null
-                    // 参加状態が未取得の間は、再Openだけを実行しないよう、静的なアーカイブ表記にする。
-                    threadArchived && !threadMembershipKnown -> null
-                    threadArchived && threadCanReopen && threadNotJoined -> ThreadHeaderAction(
-                        "thread-reopen-and-join",
-                        session.t("threads.reopenAndJoinHeader"),
-                        enabled = env.online && !state.saving,
+                    val threadHeaderAction = when {
+                        !member || threadRoot == null || channel.present("archive_at") -> null
+                        // 参加状態が未取得の間は、再Openだけを実行しないよう、静的なアーカイブ表記にする。
+                        threadArchived && !threadMembershipKnown -> null
+                        threadArchived && threadCanReopen && threadNotJoined -> ThreadHeaderAction(
+                            "thread-reopen-and-join",
+                            session.t("threads.reopenAndJoinHeader"),
+                            enabled = env.online && !state.saving,
+                        )
+                        threadArchived && threadCanReopen -> ThreadHeaderAction(
+                            "thread-unarchive",
+                            session.t("threads.reopen"),
+                            enabled = env.online && !state.saving,
+                        )
+                        !threadArchived && threadNotJoined -> ThreadHeaderAction(
+                            "thread-join",
+                            session.t("threads.join"),
+                            enabled = env.online && !state.saving,
+                        )
+                        else -> null
+                    }
+                    AndroidScreen.Thread(
+                        conversationTitle,
+                        threadRoot ?: TimelineItem(currentThread.orEmpty(), "", session.t("threads.rootDeleted"), ""),
+                        state.withOperationStatuses(body?.entries.orEmpty()),
+                        threadInput(), threadFocus,
+                        focusRequest = focusRequest.takeIf { threadFocus != null },
+                        visitId = historyEntry.id,
+                        historicalWindow = viewingHistory != null,
+                        returnToLatest = resume.finish.takeIf { resumedHistory != null || (showSavedBase && resume.historyFailed) },
+                        lockedTitle = channel.isDmChannel() && encrypted,
+                        loadEarlierHistory = loadEarlierHistory,
+                        loadLaterHistory = loadLaterHistory,
+                        noticeReads = noticeReads,
+                        headerAction = threadHeaderAction,
+                        archivedBadge = threadArchived && threadHeaderAction == null,
+                        loadOlder = viewingHistory == null && !showSavedBase && pageStates[PageScope.Replies(currentThread.orEmpty())]?.let { it.hasOlder && !it.loading } == true,
+                        historyReady = !env.online || showSavedBase || viewingHistory != null ||
+                            pageStates[PageScope.Replies(currentThread.orEmpty())]?.loaded == true,
+                        // 新しいリンクは、以前に同じ返信を開いたときの位置よりリンク先を優先する。
+                        initialViewport = initialViewport.takeIf { threadFocus == null || historyEntry.restored },
+                        onViewport = rememberViewport,
                     )
-                    threadArchived && threadCanReopen -> ThreadHeaderAction(
-                        "thread-unarchive",
-                        session.t("threads.reopen"),
-                        enabled = env.online && !state.saving,
-                    )
-                    !threadArchived && threadNotJoined -> ThreadHeaderAction(
-                        "thread-join",
-                        session.t("threads.join"),
-                        enabled = env.online && !state.saving,
-                    )
-                    else -> null
-                  }
-                  AndroidScreen.Thread(
-                    conversationTitle,
-                    threadRoot ?: TimelineItem(currentThread.orEmpty(), "", session.t("threads.rootDeleted"), ""),
-                    state.withOperationStatuses(body?.entries.orEmpty()),
-                    threadInput(), threadFocus,
-                    focusRequest = focusRequest.takeIf { threadFocus != null },
-                    visitId = historyEntry.id,
-                    historicalWindow = viewingHistory != null,
-                    returnToLatest = resume.finish.takeIf { resumedHistory != null || (showSavedBase && resume.historyFailed) },
-                    lockedTitle = channel.isDmChannel() && encrypted,
-                    loadEarlierHistory = loadEarlierHistory,
-                    loadLaterHistory = loadLaterHistory,
-                    noticeReads = noticeReads,
-                    headerAction = threadHeaderAction,
-                    archivedBadge = threadArchived && threadHeaderAction == null,
-                    loadOlder = viewingHistory == null && !showSavedBase && pageStates[PageScope.Replies(currentThread.orEmpty())]?.let { it.hasOlder && !it.loading } == true,
-                    historyReady = !env.online || showSavedBase || viewingHistory != null ||
-                        pageStates[PageScope.Replies(currentThread.orEmpty())]?.loaded == true,
-                    // 新しいリンクは、以前に同じ返信を開いたときの位置よりリンク先を優先する。
-                    initialViewport = initialViewport.takeIf { threadFocus == null || historyEntry.restored },
-                    onViewport = rememberViewport,
-                  )
                 }
                 currentThread != null && channelId != null && (channel != null || channelsLoading) -> AndroidScreen.OpeningConversation(
                     "thread:$currentThread", session.t("threads.title"), env.online, threadLoadFailed) { threadRetry++ }
@@ -767,7 +767,7 @@ fun ConversationSelection.bindConversationRoute(
                 (historyReadContinuous || viewingHistory == null && unreadPositioned &&
                     !unreadPositionPending && !unreadHistoryOutsideWindow)
             LaunchedEffect(session, channelId, messageTable, store, readEnabled) {
-                if (!readEnabled || channelId == null || messageTable == null || store == null) return@LaunchedEffect
+                if (!readEnabled || messageTable == null || store == null) return@LaunchedEffect
                 store.state.combine(messageTable.messageBatch) { view, latest ->
                     val snapshot = view.body?.takeIf { it.batch.revision == latest.revision } ?: return@combine null
                     val id = view.readThrough ?: return@combine null
