@@ -305,6 +305,12 @@ jobs:
             done
           fi
           grep -Fx 'assets/phone/engine.js' "$RUNNER_TEMP/android-apk-entries"
+          resources=assets/composeResources/zoo_compose.generated.resources
+          for resource in core/session/build/downloadedFonts/*.ttf core/session/src/commonMain/composeResources/files/*; do
+            kind=files
+            if [[ "$resource" == *.ttf ]]; then kind=font; fi
+            cmp "$resource" <(unzip -p androidApp/build/outputs/apk/debug/androidApp-debug.apk "$resources/$kind/${resource##*/}")
+          done
           for dictionary in ../frontend/src/lib/i18n/locales/*.json; do
             cmp "$dictionary" <(unzip -p androidApp/build/outputs/apk/debug/androidApp-debug.apk "assets/locales/${dictionary##*/}")
           done

@@ -118,6 +118,8 @@ val catalogResources by tasks.registering(Sync::class) {
     into(layout.buildDirectory.dir("generated/composeResources"))
 }
 compose.resources {
+    // モジュールを移しても APK 内のフォントとライセンスのパスを変えない。
+    packageOfResClass = "zoo_compose.generated.resources"
     customDirectory("commonMain", catalogResources.map { layout.buildDirectory.dir("generated/composeResources").get() })
 }
 
