@@ -38,6 +38,33 @@ class LinkedPostPreviewsTest {
         observer.cancelAndJoin()
     }
 
+    @Test fun deletionDropsBothAnActiveRequestAndAnIdleCopyWithoutClearingOtherRows() = runTest {
+        val started = CompletableDeferred<Unit>()
+        val finish = CompletableDeferred<Unit>()
+        var calls = 0
+        val source = LinkedPostPreviews({ ids ->
+            if (++calls == 2) {
+                started.complete(Unit)
+                finish.await()
+            }
+            ids.map { obj("id" to it, "content" to it, "visibility" to "public") }
+        }, "https://zoo.example", noName)
+        val ids = setOf("active", "idle", "keep")
+        ids.forEach(source::watch)
+        source.refresh(ids, false)
+        source.release("idle")
+        val reading = launch { source.refresh(ids - "idle", true) }
+        started.await()
+        source.discard(ActivityPubAccess.Removal.Post("active"))
+        source.discard(ActivityPubAccess.Removal.Post("idle"))
+        finish.complete(Unit)
+        reading.join()
+        source.watch("idle")
+        assertEquals(PostPreview.Unavailable, source.read("active"))
+        assertEquals(PostPreview.Loading, source.read("idle"))
+        assertEquals("keep", (source.read("keep") as PostPreview.Loaded).body)
+    }
+
     @Test fun goneResponseDropsTheDisplayedPostIncludingAfterARevisit() = runTest {
         var gone = false
         val source = LinkedPostPreviews({ ids ->

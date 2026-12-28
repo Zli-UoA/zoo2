@@ -187,14 +187,25 @@ class FeedController(
         return obj("reactions" to JsonArray(next), "likes" to (likes + delta).coerceAtLeast(0L))
     }
 
+    private val stopAccess = app.activityPubAccess.observe { change ->
+        when (change) {
+            is ActivityPubAccess.Removal.Post -> discardPost(change.id)
+        }
+    }
+
     private fun discardPost(id: String) {
         postRevision++
         window.closeFeedMedia()
         home.remove(id)
-        app.activityPubNotifications.discardPost(id)
-        updateFeedHistory { item -> item.takeUnless { it is FeedOrigin.Post && it.id == id } }
-        profileTimeline?.remove(id)
+        updateFeedHistory { item -> item.takeUnless { it is FeedOrigin.Post && (it.id == id || it.quoteSourceId == id) } }
+        profileTimeline?.let {
+            if (it.updating) profileReloadRequest++
+            it.remove(id)
+        }
         postDetail = postDetail.mapNotNull { it.withoutUnavailableHomePost(id) }
+        if (openedPostId == id || openedQuoteSourceId == id) {
+            if (overlay == "post") closePost() else clearPost()
+        }
     }
 
     fun refreshActiveProfile(includeHead: Boolean = true) {
@@ -258,7 +269,7 @@ class FeedController(
         fun isCurrent() = overlay == "post" && openedPostId == id && postRevision == revision &&
             feedScreenRevision == screen && (!online || network == connection)
         val quoteSourceId = openedQuoteSourceId
-        val diskGeneration = if (online) app.platform.activityPubDisplayGeneration() else -1L
+        val diskGeneration = app.activityPubAccess.generation(online)
         val restore = restoredFeedRevision != screen && !directPostDenied
         val page = DisplayRead(
             saved = if (restore) ({ savedPost(id, quoteSourceId) }) else null,
@@ -354,14 +365,13 @@ class FeedController(
     }
 
     private suspend fun closeUnavailablePost(id: String, screen: Int, status: Int? = null) {
+        if (overlay != "post" || openedPostId != id || feedScreenRevision != screen) return
         app.toast = app.t(when (status) {
             403 -> "common.errors.forbidden"
             404 -> "common.errors.notFound"
             else -> "home.postUnavailable"
         })
-        discardPost(id)
-        if (overlay == "post" && openedPostId == id && feedScreenRevision == screen) closePost()
-        withContext(NonCancellable) { app.platform.revokeActivityPubDisplay(setOf(ActivityPubDisplay.post(id))) }
+        app.activityPubAccess.revoke(ActivityPubAccess.Removal.Post(id))
         if (platform.env.path == "/home") home.refresh(retain = true)
     }
 
@@ -734,15 +744,12 @@ class FeedController(
     }
 
     suspend fun postDeleted(deletedId: String) {
-        app.platform.revokeActivityPubDisplay(setOf(ActivityPubDisplay.post(deletedId)))
-        discardPost(deletedId)
-        if (openedPostId == deletedId) {
-            if (overlay == "post") closePost() else clearPost()
-        }
-        refreshPost()
+        app.activityPubAccess.revoke(ActivityPubAccess.Removal.Post(deletedId))
+        home.refresh(retain = true)
     }
 
     fun close() {
+        stopAccess()
         home.close()
         profileTimeline?.close()
         composer.postFiles.close()

@@ -277,7 +277,7 @@ class HomeTimeline(
         error = false
         val read = launch(start = CoroutineStart.LAZY) {
             try {
-                val diskGeneration = if (online) app.platform.activityPubDisplayGeneration() else -1L
+                val diskGeneration = app.activityPubAccess.generation(online)
                 val page = app.readProfilePage(actor, path(50, ""), diskGeneration, cachedAccount == null && !restoredProfileDisk)
                 page.collect(::active, refresh = online, onDenied = denied) { value, origin ->
                     fun accept() {
@@ -319,6 +319,7 @@ class HomeTimeline(
         val actor = actorId ?: return
         if (restoredProfileDisk || posts.isNotEmpty()) return
         val revision = generation
+        app.activityPubAccess.generation(online = false)
         val saved = app.platform.readActivityPubDisplay(ActivityPubDisplay.profilePosts(actor))
         if (generation != revision || posts.isNotEmpty() || saved.text("actor") != actor) return
         restoredProfileDisk = true
@@ -436,7 +437,7 @@ class HomeTimeline(
         val selected = timeline
         fun current() = version == generation && timeline == selected && (!online || connection == app.networkRevision)
         if (!current()) return
-        val diskGeneration = if (online) app.platform.activityPubDisplayGeneration() else -1L
+        val diskGeneration = app.activityPubAccess.generation(online)
         val fetchHead = includeHead || postId != null || actorId == null && (posts.isEmpty() || atTop && pendingHead)
         val restore = restoreRequested && posts.isEmpty() && actorId == null && postId == null
         val page = DisplayRead(
@@ -626,7 +627,6 @@ class HomeTimeline(
 
     fun remove(postId: String) {
         accessRevision++
-        app.clearHomeTimelineDiskCache()
         generation++
         selectionJob?.cancel()
         refreshJob?.cancel()
@@ -642,7 +642,6 @@ class HomeTimeline(
         deferred = false
         deferredHead = false
         checkedAt = 0
-        app.homeTimelines.remove(postId)
         posts = posts.mapNotNull { it.withoutUnavailableHomePost(postId) }
         nextWindow = nextWindow?.let { window ->
             window.copy(posts = window.posts.mapNotNull { it.withoutUnavailableHomePost(postId) })
@@ -679,7 +678,7 @@ class HomeTimeline(
         loadingOlder = true
         olderJob = scope.launch {
             try {
-                val diskGeneration = app.platform.activityPubDisplayGeneration()
+                val diskGeneration = app.activityPubAccess.generation()
                 val page = app.readActivityPub(path(50, cursor), diskGeneration).rows()
                 if (version == generation) accept(page, diskGeneration)
             } catch (e: CancellationException) {

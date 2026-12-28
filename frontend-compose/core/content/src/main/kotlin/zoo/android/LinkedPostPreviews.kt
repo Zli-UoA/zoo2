@@ -74,6 +74,19 @@ internal class LinkedPostPreviews(private val fetch: suspend (List<String>) -> L
         revision++
     }
 
+    fun discard(change: ActivityPubAccess.Removal) {
+        when (change) {
+            is ActivityPubAccess.Removal.Post -> {
+                idle.remove(change.id)
+                expires.remove(change.id)
+                if (change.id in references) {
+                    visits[change.id] = Any()
+                    previews[change.id] = PostPreview.Unavailable
+                }
+            }
+        }
+    }
+
     fun suspendDisplay() {
         invalidate()
         previews.clear()
@@ -186,8 +199,12 @@ fun rememberPostPreviews(session: Session, shown: Boolean, active: Boolean, limi
     val previews = remember(session, limit, session.navigationCacheRevision, session.env.locale) {
         LinkedPostPreviews({ ids -> session.readEntries("/api/home/entries", obj(
             "timeline" to "social", "linked_posts" to true, "entries" to JsonArray(ids.sorted().map(::JsonPrimitive)),
-        ), session.platform.activityPubDisplayGeneration()) }, session.config.apiBaseUrl,
+        ), session.activityPubAccess.generation()) }, session.config.apiBaseUrl,
             { kind -> translatedTimelineMediaName(kind) { session.t(it) } }, limit, dispatcher = session.platform.dataDispatcher)
+    }
+    DisposableEffect(previews) {
+        val stop = session.activityPubAccess.observe(previews::discard)
+        onDispose(stop)
     }
     LaunchedEffect(previews, shown, active, session.networkRevision) {
         if (!shown) previews.suspendDisplay()

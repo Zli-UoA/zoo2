@@ -232,7 +232,7 @@ class ActivityPubNotificationsState(
         fun active() = ticket == generation && !closed && enabled &&
             (!online || app.env.online && app.env.visible && app.networkRevision == connection)
         try {
-            val diskGeneration = app.platform.activityPubDisplayGeneration()
+            val diskGeneration = app.activityPubAccess.generation()
             if (!active()) return
             val suffix = if (append) loadedNextCursor?.let { "?before=${it.encodeURLParameter()}" }.orEmpty() else ""
             val request = DisplayRead(
@@ -321,6 +321,12 @@ class ActivityPubNotificationsState(
         }
     }
 
+    private val stopAccess = app.activityPubAccess.observe { change ->
+        when (change) {
+            is ActivityPubAccess.Removal.Post -> discardPost(change.id)
+        }
+    }
+
     fun discardPost(id: String) {
         revokedWhileFetching?.add(id)
         val removed = loadedItems.filter { it.text("post_id") == id || it.text("target_post_id") == id }
@@ -359,7 +365,7 @@ class ActivityPubNotificationsState(
         val selected = ids?.toSet() ?: loadedItems.mapTo(mutableSetOf()) { it.text("id") }
         val epoch = visibilityEpoch
         val startedHead = headRevision
-        val allThroughVersion = if (ids == null) app.platform.activityPubDisplayGeneration() else null
+        val allThroughVersion = if (ids == null) app.activityPubAccess.generation() else null
         app.api.request("/api/activitypub/notifications/read", "POST",
             if (ids == null) obj() else obj("ids" to JsonArray(selected.map(::JsonPrimitive))))
         if (epoch == visibilityEpoch) {
@@ -421,6 +427,7 @@ class ActivityPubNotificationsState(
 
     fun close() {
         closed = true
+        stopAccess()
         foreground.cancel()
         updates.close()
         queuedMore?.cancel()

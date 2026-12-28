@@ -43,6 +43,84 @@ class FeedControllerTest {
         override fun request(block: suspend () -> Unit) = error("No user action expected")
     }
 
+    @Test fun deletionReachesOtherWindowsAndNewVisitsBeforeSlowStorageOrAnOlderResponse() = runTest {
+        val post = obj("id" to "gone", "content" to "消した投稿")
+        val quote = obj("id" to "keep", "quote" to obj("post" to post))
+        val requested = CompletableDeferred<Unit>()
+        val response = CompletableDeferred<Unit>()
+        val removing = CompletableDeferred<Unit>()
+        val storage = CompletableDeferred<Unit>()
+        val http = HttpClient(MockEngine(MockEngineConfig().apply {
+            dispatcher = StandardTestDispatcher(testScheduler)
+            addHandler { request ->
+                when (request.url.encodedPath) {
+                    "/api/home/gone/thread" -> {
+                        requested.complete(Unit)
+                        response.await()
+                        respond("[$post]")
+                    }
+                    "/api/home" -> respond("[]")
+                    else -> awaitCancellation()
+                }
+            }
+        }))
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        val config = zoo.Config("https://feed.test", "/api/shapes", "delete", false)
+        val platform = testAndroidPlatform(activity, http, config)
+        val transport = object : Platform by platform {
+            override suspend fun headers() = emptyMap<String, String>()
+            override suspend fun activityPubDisplayGeneration() = 0L
+            override suspend fun revokeActivityPubDisplay(targets: Set<String>, generation: Long?) {
+                assertEquals(setOf(zoo.ActivityPubDisplay.post("gone")), targets)
+                removing.complete(Unit)
+                storage.await()
+            }
+            override suspend fun readCache(key: String) =
+                if (key == zoo.ActivityPubDisplay.thread("gone") && !storage.isCompleted) """{"posts":[$post]}""" else null
+        }
+        val session = Session(Repository(config, transport, http, backgroundScope, synchronize = false),
+            backgroundScope, platform.env)
+        val mapper = testPendingEntries(session, platform)
+        fun window() = FeedController(session, platform, Window(), mapper, startupHome = zoo.SavedHome("home", listOf(post, quote)))
+        val first = window()
+        val second = window()
+        val history = window()
+        val third = FeedController(session, platform, Window(), mapper)
+        try {
+            second.openPost("gone")
+            assertEquals(listOf(post), second.postDetail)
+            history.openPost("gone")
+            history.openPost("keep")
+            val refresh = launch { second.reloadActivePost() }
+            requested.await()
+            val deletion = launch { first.postDeleted("gone") }
+            removing.await()
+            assertNull(second.openedPostId)
+            assertTrue(second.postDetail.isEmpty())
+            val filtered = obj("id" to "keep", "quote" to obj())
+            assertEquals(listOf(filtered), second.home.posts)
+            assertEquals(listOf(filtered), history.postDetail)
+            history.closePost()
+            assertNull(history.openedPostId)
+            third.openPost("gone")
+            val restore = launch { third.restoreFeedDisplay() }
+            response.complete(Unit)
+            refresh.join()
+            storage.complete(Unit)
+            deletion.join()
+            restore.join()
+            assertTrue(third.postDetail.isEmpty())
+            assertTrue(second.postDetail.isEmpty())
+            assertTrue(session.cachedHomeDetail("post:gone").isEmpty())
+        } finally {
+            response.complete(Unit)
+            storage.complete(Unit)
+            listOf(first, second, history, third).forEach(FeedController::close)
+            session.close()
+            http.close()
+        }
+    }
+
     @Test fun profileRestoresColorsWithoutAStartupHomeAndDropsAResponseThatForbidsStorage() = runTest {
         val http = HttpClient(MockEngine(MockEngineConfig().apply {
             dispatcher = StandardTestDispatcher(testScheduler)

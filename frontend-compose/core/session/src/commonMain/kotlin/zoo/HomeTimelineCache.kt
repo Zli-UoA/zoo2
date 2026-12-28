@@ -71,8 +71,9 @@ class HomeTimelineCache {
     }
     fun takePost(postId: String): Row? = entries.remove("post:$postId")?.posts?.singleOrNull()
     fun remove(postId: String) {
-        entries.entries.removeAll { (_, snapshot) ->
-            (snapshot.posts + snapshot.newNotes?.posts.orEmpty()).any { it.withoutUnavailableHomePost(postId) !== it }
+        entries.entries.removeAll { (key, snapshot) ->
+            key.startsWith("detail:quote:${postId.length}:$postId") ||
+                (snapshot.posts + snapshot.newNotes?.posts.orEmpty()).any { it.withoutUnavailableHomePost(postId) !== it }
         }
         publishDetails()
     }

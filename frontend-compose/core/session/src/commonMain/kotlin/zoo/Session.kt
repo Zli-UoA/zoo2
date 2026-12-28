@@ -96,6 +96,7 @@ class Session(
     private val forwards = lazy { createForwardedMessages(this) }
     val forwardedMessages by forwards
     val bubbleEntries by lazy { bubbleEntries(this) }
+    val activityPubAccess = ActivityPubAccess(this)
     val homeTimelines = HomeTimelineCache()
     val homeTimelineDiskCache = HomeTimelineDiskCache(repo.platform)
     private data class DisplayKey(

@@ -1,0 +1,41 @@
+package zoo
+
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.withContext
+
+/** 同じログインの各窓で、失効が判明した時点で対象の表示を取り消す。 */
+class ActivityPubAccess internal constructor(private val app: Session) {
+    sealed class Removal(val target: String) {
+        class Post(val id: String) : Removal(ActivityPubDisplay.post(id))
+    }
+
+    private val windows = mutableSetOf<(Removal) -> Unit>()
+    private val pending = MutableStateFlow(0)
+
+    fun observe(remove: (Removal) -> Unit): () -> Unit {
+        windows.add(remove)
+        return { windows.remove(remove) }
+    }
+
+    /** 失効処理中に開いた窓には削除前の控えや書き込み世代を渡さない。 */
+    suspend fun generation(online: Boolean = true): Long {
+        pending.first { it == 0 }
+        return if (online) app.platform.activityPubDisplayGeneration() else -1L
+    }
+
+    suspend fun revoke(change: Removal) {
+        pending.update { it + 1 }
+        try {
+            when (change) {
+                is Removal.Post -> app.homeTimelines.remove(change.id)
+            }
+            windows.toList().forEach { it(change) }
+            withContext(NonCancellable) { app.platform.revokeActivityPubDisplay(setOf(change.target)) }
+        } finally {
+            pending.update { it - 1 }
+        }
+    }
+}
