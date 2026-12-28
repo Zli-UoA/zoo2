@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { usesSelectiveTests } from './test-selection-diff.mjs';
@@ -13,12 +14,17 @@ const journeys = [
   ['feature:conversation:state', 'feature:conversation'],
   ['feature:channels', 'feature:conversation', 'feature:encryption'],
   ['feature:conversation', 'feature:search', 'feature:media'],
+  ['feature:search', 'feature:home', 'feature:channels'],
   ['feature:conversation', 'feature:share', 'feature:home'],
   ['feature:home', 'feature:media', 'feature:zap'],
   ['feature:startup', 'feature:auth', 'data:auth', 'platform:update'],
+  ['feature:startup', 'feature:home', 'feature:channels', 'feature:share'],
   ['feature:startup', 'platform:notifications', 'feature:notifications', 'feature:conversation'],
   ['feature:notifications', 'feature:home', 'feature:channels'],
   ['feature:calls', 'platform:phone', 'platform:notifications', 'feature:settings'],
+  ['feature:calls', 'feature:admin'],
+  ['feature:settings', 'platform:update'],
+  ['feature:encryption', 'data:crypto'],
   ['feature:admin', 'feature:settings', 'feature:encryption'],
 ];
 const required = [
@@ -27,12 +33,9 @@ const required = [
 ];
 
 // 他画面の変更でもコールド起動から通知を受け取り、既読と返信を扱えるか確認する。
-// 撮影だけで選ばれた機能では撮影ケースを実行する。依存元が変わった場合は全件を実行する。
+// 撮影するモジュールは新しい撮影ケースも含めて全件を実行する。
 const smokeTests = {
   'platform:notifications': ['AndroidPushTest.cold*', 'NotificationActionsTest', 'NotificationReplyTest'],
-  'feature:admin': ['AdminSettingsTest.settingsScreensAndRevisionBoundApproval'],
-  'feature:zap': ['ZapDialogCaptureTest'],
-  'feature:encryption': ['VerificationCaptureTest'],
 };
 const journeyTests = {
   // 検索や投稿から開いた後の権限変更、画面を離れた後の遅延応答。
@@ -58,11 +61,11 @@ function plan(full, reason, changed = [], affected = [], related = [], testUsers
   } else {
     for (const name of tests) {
       tasks.push(':' + name + (modules[name].kind === 'jvm' ? ':jvmTest' : ':testDebugUnitTest'));
-      if (complete.has(name)) continue;
+      if (complete.has(name) || modules[name].captures) continue;
       const filters = related.has(name) ? journeyTests[name] : smokeTests[name];
       for (const filter of filters ?? []) tasks.push('--tests', 'zoo.android.' + filter);
     }
-    for (const name of new Set(['core:ui', 'androidApp', ...changed, ...affected])) {
+    for (const name of new Set(['core:ui', ...tests])) {
       if (modules[name].kind !== 'jvm') tasks.push(':' + name + ':lintDebug');
     }
   }
@@ -117,8 +120,17 @@ export function selectAndroid(eventName, changes) {
   return plan(false, 'Android module dependencies, UI journeys and smoke tests', changed, affected, related, testUsers);
 }
 
-// ローカルでもリポジトリのルートから変更パスを指定して CI と同じタスクを確認できる。
+// 引数はリポジトリからの相対パス。削除や移動を含む場合はパスを渡さず全件を実行する。
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const changes = process.argv.slice(2).map(path => ({ path, status: 'M' }));
-  console.log(JSON.stringify(selectAndroid('pull_request', changes), null, 2));
+  const run = process.argv[2] === '--run';
+  const changes = process.argv.slice(run ? 3 : 2).map(path => ({ path, status: existsSync(path) ? 'M' : 'D' }));
+  const selection = selectAndroid('pull_request', changes);
+  console.log(JSON.stringify(selection, null, 2));
+  if (run) {
+    const result = spawnSync('./gradlew', [
+      '--no-daemon', '--parallel', '-Pzoo.android=true', '-Pzoo.uiPreview=true', ...selection.tasks,
+    ], { cwd: root, stdio: 'inherit' });
+    if (result.error) throw result.error;
+    process.exitCode = result.status ?? 1;
+  }
 }

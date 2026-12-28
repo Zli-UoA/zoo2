@@ -19,6 +19,7 @@ test('a state change runs its JVM tests, transitive Android consumers and connec
       ':feature:channels:testDebugUnitTest', ':feature:search:testDebugUnitTest',
       ':feature:share:testDebugUnitTest', ':feature:media:testDebugUnitTest',
       ':feature:conversation:lintDebug', ':shell:lintDebug', ':androidApp:lintDebug',
+      ':data:platform:testDebugUnitTest', ':data:platform:lintDebug',
     ]) assert.ok(tasks.includes(task), task);
     assert.ok(!tasks.includes(':feature:calls:testDebugUnitTest'));
   }
@@ -30,6 +31,10 @@ test('test-only inputs retain APKs, captures and smoke tests without propagating
     'feature:search', 'feature:startup', 'feature:notifications', 'platform:notifications', 'data:auth', 'feature:auth',
     'ui-preview', 'androidApp', ...captureModules.map(path => path.replaceAll('/', ':')),
   ]) assert.ok(tasks.includes(':' + module + ':testDebugUnitTest'), module);
+  for (const directory of captureModules) {
+    const index = tasks.indexOf(':' + directory.replaceAll('/', ':') + ':testDebugUnitTest');
+    assert.notEqual(tasks[index + 1], '--tests', directory);
+  }
   assert.ok(tasks.includes(':androidApp:assembleDebug') && tasks.includes(':androidApp:assembleDebugAndroidTest'));
   assert.ok(!tasks.includes(':feature:conversation:testDebugUnitTest'));
 });
@@ -42,12 +47,20 @@ test('combine independent changes and follow test dependencies without chaining 
   const gradle = tasks.filter(task => task.startsWith(':'));
   assert.equal(gradle.length, new Set(gradle).size);
   assert.ok(!tasks.includes('zoo.android.MediaPreviewAccessTest'));
-  assert.ok(select([change('feature/search/src/main/kotlin/zoo/android/SearchWindow.kt')])
-    .tasks.includes('zoo.android.MediaPreviewAccessTest'));
+  const search = select([change('feature/search/src/main/kotlin/zoo/android/SearchWindow.kt')]);
+  assert.ok(search.tasks.includes('zoo.android.MediaPreviewAccessTest'));
+  for (const name of ['feature:conversation', 'feature:home', 'feature:channels']) {
+    assert.ok(search.tasks.includes(':' + name + ':testDebugUnitTest'), name);
+  }
+  assert.ok(!search.tests.includes('feature:share'));
   const crypto = select([change('data/crypto/src/main/kotlin/zoo/crypto/Message.kt')]);
   assert.ok(crypto.affected.includes('platform:notifications') && crypto.related.includes('feature:media'));
   assert.ok(!crypto.affected.includes('feature:media'));
   assert.ok(!crypto.tasks.includes('zoo.android.MediaPreviewAccessTest'));
+  const startup = select([change('feature/startup/src/main/kotlin/zoo/android/StartupWindow.kt')]);
+  for (const name of ['feature:channels', 'feature:home', 'feature:share', 'platform:notifications']) {
+    assert.ok(startup.related.includes(name), name);
+  }
 });
 
 test('shared and ambiguous inputs, main and manual jobs use the complete build', () => {
