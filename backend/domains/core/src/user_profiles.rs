@@ -22,11 +22,13 @@ mod repository {
         Ok(())
     }
 
+    /// Extend activity by `seconds` from now. Another device's later deadline is kept.
     pub async fn record_activity(
         tx: &mut toasty::Transaction<'_>,
         user_id: &str,
+        seconds: u32,
     ) -> Result<Option<serde_json::Value>, crate::resource_rows::Error> {
-        crate::resource_rows::fetch(tx, "INSERT INTO user_event_settings(user_id,presence,active_until) VALUES($1,'active',now()+interval '90 seconds') ON CONFLICT(user_id) DO UPDATE SET active_until=EXCLUDED.active_until,presence=CASE WHEN user_event_settings.presence_override='away' THEN 'away' ELSE 'active' END RETURNING json_build_object('presence',presence)::text", &[user_id]).await
+        crate::resource_rows::fetch(tx, "INSERT INTO user_event_settings(user_id,presence,active_until) VALUES($1,'active',now()+make_interval(secs=>$2::int)) ON CONFLICT(user_id) DO UPDATE SET active_until=GREATEST(user_event_settings.active_until,EXCLUDED.active_until),presence=CASE WHEN user_event_settings.presence_override='away' THEN 'away' ELSE 'active' END RETURNING json_build_object('presence',presence)::text", &[user_id, &seconds.to_string()]).await
     }
 
     pub async fn set_guest_kind(
