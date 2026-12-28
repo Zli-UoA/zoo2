@@ -408,11 +408,11 @@ final class WorkspaceStore {
         onPeopleChanged?()
     }
 
-    /// 保存したステータスと、保存時点で名簿から届いていた本人の行のステータス。
-    /// 名簿の本人の行がこれと変わる（保存後の行や、別の端末の変更が届く）まで、保存した値を本人の行に重ねる。
+    /// 保存したステータスと、保存時点でサーバーから届いていた本人の行のステータス（Web の保存結果と保存前の行の組と同じ）。
+    /// サーバーから届く本人の行が保存前と変わる（保存後の行や、別の端末の変更が届く）まで、保存した値を本人の行に重ねる。
     /// 共有ユーザーに本人がいない（所属 0 件など）ときも、保存した値を表示し続ける。
     @ObservationIgnored private var ownStatusOverlay: (saved: UserStatus, before: UserStatusRow?)?
-    /// 名簿から最後に届いた本人の行のステータス（重ねた値ではないもの）。
+    /// サーバーから最後に届いた本人の行のステータス（重ねた値ではないもの）。次の保存の「保存前」に使う。
     @ObservationIgnored private var ownServerStatus: UserStatusRow?
 
     /// 保存したステータスを、名簿の次の同期を待たずに本人の行へ反映する。
@@ -424,20 +424,27 @@ final class WorkspaceStore {
         peopleChanged()
     }
 
-    /// 名簿を入れ替えた後に呼ぶ。保存したステータスを重ね直すか、新しい行が届いていれば重ねるのをやめる。
-    private func overlayOwnStatus() {
-        let current = people[user.id].map(UserStatusRow.init)
-        guard let overlay = ownStatusOverlay else { ownServerStatus = current; return }
-        let overlaid = UserStatusRow(user.applying(overlay.saved))
-        if current != overlaid {
-            ownServerStatus = current
-            if current != overlay.before {
-                ownStatusOverlay = nil
-                return
-            }
+    /// サーバーから届いた本人の行を記録する。保存前と違う行（保存後の行や、別の端末の変更）か、保存した値と同じ行が
+    /// 届いたら、保存した値を重ねるのをやめ、保持している本人の行をサーバーの値にそろえる。
+    private func receiveOwnServerStatus(_ person: Person) {
+        let row = UserStatusRow(person)
+        ownServerStatus = row
+        guard let overlay = ownStatusOverlay, row != overlay.before || row.matches(overlay.saved) else { return }
+        ownStatusOverlay = nil
+        if let own = people[user.id] { people[user.id] = own.applying(row) }
+        if let own = directory?[user.id] { directory?[user.id] = own.applying(row) }
+    }
+
+    /// 共有ユーザーの名簿を入れ替えた後に呼ぶ。`fresh` はサーバーから新しく届いた行か。
+    /// 保存済みの名簿の復元では、保存した値を消さずに重ね直すだけにする。
+    private func overlayOwnStatus(fresh: Bool) {
+        if let own = people[user.id] {
+            if fresh { receiveOwnServerStatus(own) }
+            else if ownStatusOverlay == nil { ownServerStatus = UserStatusRow(own) }
         }
-        people[user.id] = (people[user.id] ?? user).applying(overlay.saved)
-        if let person = directory?[user.id] { directory?[user.id] = person.applying(overlay.saved) }
+        guard let saved = ownStatusOverlay?.saved else { return }
+        people[user.id] = (people[user.id] ?? user).applying(saved)
+        if let person = directory?[user.id] { directory?[user.id] = person.applying(saved) }
     }
 
     /// ステータスに使うカスタム・アカウントの絵文字の一覧。カスタムは期限つきで再利用し、アカウントは未取得のときだけ読む。
@@ -628,9 +635,12 @@ final class WorkspaceStore {
                 for person in lastSharedPeople { next[person.id] = person }
             }
             if fresh { directoryStamp = stamp }
-            guard next != directory else { return }
+            // 本人の行は、重ねた値と同じでも届いたことを記録する（保存した値を重ね続けて、後の変更を隠さないため）。
+            let previousPeople = people
+            if fresh, let own = next[user.id] { receiveOwnServerStatus(own) }
+            if let saved = ownStatusOverlay?.saved, let own = next[user.id] { next[user.id] = own.applying(saved) }
+            guard next != directory || people != previousPeople else { return }
             directory = next
-            overlayOwnStatus()
             peopleChanged()
         }
         directoryTask = task
@@ -713,7 +723,7 @@ final class WorkspaceStore {
         if fresh, stamp >= peopleAppliedStamp { lastSharedPeople = people }
         if fresh { peopleAppliedStamp = max(peopleAppliedStamp, stamp) }
         if fresh, directory != nil, stamp > directoryStamp { for person in people { directory?[person.id] = person } }
-        overlayOwnStatus()
+        overlayOwnStatus(fresh: fresh)
         // 全件名簿だけが変わった場合（無効化・再有効化など）も、Siri の候補の再登録のために通知する。
         if self.people != previousPeople || directory != previousDirectory { peopleChanged() }
     }
@@ -735,12 +745,12 @@ final class WorkspaceStore {
                     applyListedMemberships(cached.readStates)
                     hasLoaded = true
                     restoredWorkspace = true
-                    overlayOwnStatus()
+                    overlayOwnStatus(fresh: false)
                     peopleChanged()
                 } else if let cachedPeople = try await client.cachedPeople(), active, !hasLoaded, !Task.isCancelled,
                           channelGeneration == epoch {
                     people = Dictionary(cachedPeople.map { ($0.id, $0) }, uniquingKeysWith: { _, new in new })
-                    overlayOwnStatus()
+                    overlayOwnStatus(fresh: false)
                     peopleChanged()
                 }
             } catch { report(error) }

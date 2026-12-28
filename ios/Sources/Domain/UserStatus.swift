@@ -80,6 +80,15 @@ extension Person {
         person.status_expires_at = status.expiresAt?.ISO8601Format()
         return person
     }
+
+    /// サーバーから届いた本人の行のステータスにそろえる。
+    func applying(_ row: UserStatusRow) -> Person {
+        var person = self
+        person.status_text = row.text
+        person.status_emoji = row.emoji
+        person.status_expires_at = row.expiresAt
+        return person
+    }
 }
 
 /// 名簿の行にあるステータスの保存値（期限は受け取った表記のまま）。届いた行が変わったかの比較に使う。
@@ -92,6 +101,18 @@ struct UserStatusRow: Equatable, Sendable {
         text = person.status_text
         emoji = person.status_emoji
         expiresAt = person.status_expires_at
+    }
+
+    /// 保存した値と同じか。期限は表記（Electric の「+00」、REST の ISO 8601 など）によらず日時で比べる。
+    func matches(_ status: UserStatus) -> Bool {
+        guard text == status.text, emoji == status.emoji else { return false }
+        if text.isEmpty, emoji.isEmpty { return true }
+        let raw = expiresAt?.isEmpty == false ? expiresAt : nil
+        switch (raw, status.expiresAt) {
+        case (nil, nil): return true
+        case let (raw?, date?): return UserStatus.parseExpiry(raw).map { abs($0.timeIntervalSince(date)) < 0.001 } ?? false
+        default: return false
+        }
     }
 }
 

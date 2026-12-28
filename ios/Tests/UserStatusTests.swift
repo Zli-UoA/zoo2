@@ -148,6 +148,68 @@ struct UserStatusTests {
         #expect(workspace.selfPerson.status(at: .now) == UserStatus(emoji: "🏠", text: "帰宅", expiresAt: nil))
     }
 
+    @Test("未設定から保存した無期限のステータスは、保存後の行が届いた後に別の端末で解除されると、解除を表示する")
+    func ownStatusFollowsLaterClear() async throws {
+        let client = PreviewChatClient()
+        client.previewStatus = .empty
+        let workspace = WorkspaceStore(client: client, user: client.currentUser, recentEmojiDefaults: nil)
+        let id = client.currentUser.id
+        await workspace.refresh()
+        for _ in 0..<100 where workspace.people[id] == nil { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(workspace.selfPerson.status(at: .now) == nil)
+        let saved = UserStatus(emoji: "🍜", text: "外出", expiresAt: nil)
+        _ = try await client.updateStatus(saved)
+        workspace.applyOwnStatus(saved)
+        // 保存後の行（重ねた値と同じ）が届く。
+        await workspace.refresh()
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(workspace.selfPerson.status(at: .now) == saved)
+        // 別の端末で解除する。
+        client.previewStatus = .empty
+        await workspace.refresh()
+        for _ in 0..<100 where workspace.selfPerson.status(at: .now) != nil { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(workspace.selfPerson.status(at: .now) == nil)
+    }
+
+    @Test("保存後の行が届いた後に解除したら、解除前の行の同期で巻き戻さない")
+    func ownClearSurvivesStaleSync() async throws {
+        let client = PreviewChatClient()
+        client.previewStatus = .empty
+        let workspace = WorkspaceStore(client: client, user: client.currentUser, recentEmojiDefaults: nil)
+        let id = client.currentUser.id
+        await workspace.refresh()
+        for _ in 0..<100 where workspace.people[id] == nil { try await Task.sleep(for: .milliseconds(20)) }
+        let saved = UserStatus(emoji: "🍜", text: "外出", expiresAt: nil)
+        _ = try await client.updateStatus(saved)
+        workspace.applyOwnStatus(saved)
+        await workspace.refresh()
+        try await Task.sleep(for: .milliseconds(300))
+        // 解除を保存したが、サーバーの名簿はまだ解除前の行を返す。
+        workspace.applyOwnStatus(.empty)
+        await workspace.refresh()
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(workspace.selfPerson.status(at: .now) == nil)
+        // 解除後の行が届いた後に別の端末で設定したら、そちらを表示する。
+        client.previewStatus = .empty
+        await workspace.refresh()
+        try await Task.sleep(for: .milliseconds(300))
+        let other = UserStatus(emoji: "🏠", text: "帰宅", expiresAt: nil)
+        client.previewStatus = other
+        await workspace.refresh()
+        for _ in 0..<100 where workspace.selfPerson.status_text != "帰宅" { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(workspace.selfPerson.status(at: .now) == other)
+    }
+
+    @Test("届いた行が保存した値と同じかは、期限の表記によらず日時で比べる")
+    func rowMatchesSavedStatus() {
+        let row = UserStatusRow(Person(id: "u1", user_name: "sakura", display_name: "さくら",
+                                       status_text: "昼休み", status_emoji: "🍱", status_expires_at: "2026-12-27 03:15:00+00"))
+        #expect(row.matches(UserStatus(emoji: "🍱", text: "昼休み", expiresAt: Self.expiry)))
+        #expect(!row.matches(UserStatus(emoji: "🍱", text: "昼休み", expiresAt: nil)))
+        #expect(!row.matches(UserStatus(emoji: "🍱", text: "昼休み", expiresAt: Self.expiry.addingTimeInterval(60))))
+        #expect(UserStatusRow(Person(id: "u1", user_name: "sakura", display_name: "さくら")).matches(.empty))
+    }
+
     @Test("Web が保存する Emoji Kitchen のステータス（コードポイントの組）を読み、絵文字の組として示す")
     func kitchenStatus() throws {
         let row = try person(#"{"id":"u1","user_name":"sakura","display_name":"さくら","is_bot":"f","status_text":"","status_emoji":"kitchen:1f431_1f600","status_expires_at":null}"#)
