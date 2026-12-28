@@ -233,10 +233,11 @@ function StatusEditor({
   const [expiry, setExpiry] = useState(member.expiresAt ? "keep" : "never");
   const [custom, setCustom] = useState("");
   const tooLong = Array.from(text).length > 100;
-  const end = new Date(now);
-  end.setHours(24, 0, 0, 0);
-  const expiresAt =
-    expiry === "keep"
+  // Relative choices count from the given moment: rendering for the preview, submit for saving.
+  const expiryFrom = (at: number) => {
+    const end = new Date(at);
+    end.setHours(24, 0, 0, 0);
+    return expiry === "keep"
       ? member.expiresAt
       : expiry === "never"
         ? null
@@ -244,18 +245,26 @@ function StatusEditor({
           ? end.getTime()
           : expiry === "custom"
             ? Date.parse(custom)
-            : now + Number(expiry) * 60000;
+            : at + Number(expiry) * 60000;
+  };
+  const expiresAt = expiryFrom(now);
   const hasStatus = !!(emoji || text.trim());
   return (
     <form
       className="flex flex-col gap-4"
       onSubmit={(event) => {
         event.preventDefault();
+        const at = clock();
+        const next = expiryFrom(at);
+        if (hasStatus && next !== null && !(next > at)) {
+          setFailed(true);
+          return;
+        }
         void save({
           ...member,
           emoji,
           text: text.trim(),
-          expiresAt: hasStatus ? expiresAt : null,
+          expiresAt: hasStatus ? next : null,
         });
       }}
     >

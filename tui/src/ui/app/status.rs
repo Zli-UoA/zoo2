@@ -134,8 +134,12 @@ impl Editor {
         if emoji.chars().count() > STATUS_MAX_CHARS {
             return Some("絵文字は100文字までです。");
         }
-        // Web などで選んだ Emoji Kitchen（kitchen:a_b）は、そのまま残して保存できる。
-        if !emoji.is_empty() && !emoji.starts_with("kitchen:") && resolve_emoji(emoji).is_none() {
+        // Web などで選んだ Emoji Kitchen は、2つの実在する絵文字の組なら、そのまま残して保存できる。
+        let kitchen = emoji.starts_with("kitchen:");
+        if kitchen && zoo2_client_core::electric::rows::kitchen_label(emoji).is_none() {
+            return Some("Emoji Kitchen の絵文字を読み取れません。");
+        }
+        if !emoji.is_empty() && !kitchen && resolve_emoji(emoji).is_none() {
             return Some("絵文字を読み取れません（例: 🎉、tada、:name:）。");
         }
         if self.has_status() && self.expiry().at(now).is_some_and(|at| at <= now) {
@@ -529,8 +533,10 @@ mod tests {
         app.status_editor.emoji = ":@bob:".into();
         assert_eq!(app.status_editor.issue(Timestamp::now()), None);
         // Web で選んだ Emoji Kitchen を残したまま、本文や期限を変えられる。
-        app.status_editor.emoji = "kitchen:🐱_🌙".into();
+        app.status_editor.emoji = "kitchen:1f431_1f600".into();
         assert_eq!(app.status_editor.issue(Timestamp::now()), None);
+        app.status_editor.emoji = "kitchen:".into();
+        assert!(app.status_editor.issue(Timestamp::now()).is_some());
         press(&mut app, KeyCode::Esc);
         assert_eq!(app.mode, Mode::Normal);
     }

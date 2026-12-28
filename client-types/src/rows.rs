@@ -87,11 +87,11 @@ impl User {
 
 /// ステータスの絵文字を表示用の文字にする。`:name:` は Unicode の絵文字に引けたらそれを、
 /// 引けなければ `:name:` のまま返す（カスタム・アカウント絵文字の画像は端末では出さない）。
-/// Emoji Kitchen の `kitchen:a_b` は、リアクションと同じく `a+b` と書く。
+/// Emoji Kitchen（`kitchen:1f431_1f600`、または `kitchen:🐱_😀`）は、元の2つの絵文字で書く。
 pub fn status_emoji_label(emoji: &str) -> String {
     let emoji = emoji.trim();
-    if let Some(pair) = emoji.strip_prefix("kitchen:") {
-        return crate::text::sanitize_display(&pair.replacen('_', "+", 1)).into_owned();
+    if let Some(label) = kitchen_label(emoji) {
+        return label;
     }
     if let Some(name) = emoji
         .strip_prefix(':')
@@ -102,6 +102,16 @@ pub fn status_emoji_label(emoji: &str) -> String {
         return crate::text::sanitize_display(&unicode).into_owned();
     }
     crate::text::sanitize_display(emoji).into_owned()
+}
+
+/// Emoji Kitchen の値を `左 + 右` の表示にする。2つの実在する絵文字でなければ None。
+pub fn kitchen_label(emoji: &str) -> Option<String> {
+    let pair = emoji.trim().strip_prefix("kitchen:")?;
+    crate::mfm::unicode_shortcode(&format!("kitchen_{pair}")).or_else(|| {
+        let (left, right) = pair.split_once('_')?;
+        (emojis::get(left).is_some() && emojis::get(right).is_some())
+            .then(|| format!("{left} + {right}"))
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -724,8 +734,12 @@ mod tests {
             ":zoo_party_parrot_x:"
         );
         assert_eq!(status_emoji_label(""), "");
-        // Web で選んだ Emoji Kitchen はリアクションと同じ書き方で出す。
-        assert_eq!(status_emoji_label("kitchen:🐱_🌙"), "🐱+🌙");
+        // Web が保存するコードポイント形式と、絵文字そのままの形式の Emoji Kitchen。
+        assert_eq!(status_emoji_label("kitchen:1f431_1f600"), "🐱 + 😀");
+        assert_eq!(status_emoji_label("kitchen:🐱_🌙"), "🐱 + 🌙");
+        assert_eq!(kitchen_label("kitchen:"), None);
+        assert_eq!(kitchen_label("kitchen:1f431_1f600_1f600"), None);
+        assert_eq!(kitchen_label("kitchen:invalid"), None);
     }
 
     #[test]
