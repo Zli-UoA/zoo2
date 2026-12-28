@@ -13,6 +13,8 @@ data class EncryptedMentions(
     val userIds: List<String> = emptyList(),
     val channel: Boolean = false,
     val here: Boolean = false,
+    /** 通知用の平文にだけ追加する userIds の部分集合。 */
+    val warmUserIds: List<String> = emptyList(),
 )
 
 /** ユーザー名の末尾から外す句読点（`backend/domains/notify/src/notifications.rs` の `PUNCTUATION` と同じ）。 */
@@ -26,27 +28,47 @@ private fun isMentionNameChar(c: Char): Boolean =
     (c in 'a'..'z') || (c in 'A'..'Z') || (c in '0'..'9') || c == '.' || c == '-' || c == '_'
 
 /**
- * 本文の `@name`、`@channel`、`@here` から `mentions` を作る。`users` は `(ユーザー ID, ユーザー名)`。
+ * 本文の `@name`、`@@name`、`@channel`、`@here` から `mentions` を作る。`users` は `(ユーザー ID, ユーザー名)`。
  * ユーザー名は、語のまま、なければ末尾の句読点を外して引く。引けない名前は入れない。
  */
 fun encryptedMentions(content: String, users: Iterable<Pair<String, String>>): EncryptedMentions {
     val byName = users.associate { (id, name) -> name to id }
     val userIds = mutableSetOf<String>()
+    val ordinary = mutableSetOf<String>()
     var channel = false
     var here = false
+    val urls = mentionUrls(content).iterator()
+    var url = IntRange.EMPTY
     var i = 0
     while (i < content.length) {
-        if (content[i] == '@' && (i == 0 || isMentionBoundary(content[i - 1]))) {
-            val start = i + 1
+        val warm = content.getOrNull(i + 1) == '@'
+        if (content[i] == '@' &&
+            (i == 0 || isMentionBoundary(content[i - 1]) || (warm && followsMfmDecoration(content, i)))
+        ) {
+            if (warm) {
+                while (url.last < i && urls.hasNext()) url = urls.next()
+                if (i in url) {
+                    i += 2
+                    continue
+                }
+            }
+            val start = i + if (warm) 2 else 1
             var end = start
             while (end < content.length && isMentionNameChar(content[end])) end++
+            if (warm && invalidWarmSuffix(content.getOrNull(end))) {
+                i = end
+                continue
+            }
             if (end > start) {
                 val raw = content.substring(start, end)
                 val trimmed = raw.trimEnd { it in MENTION_PUNCTUATION }
                 when {
-                    trimmed.equals("channel", ignoreCase = true) -> channel = true
-                    trimmed.equals("here", ignoreCase = true) -> here = true
-                    else -> (byName[raw] ?: byName[trimmed])?.let { userIds += it }
+                    trimmed.equals("channel", ignoreCase = true) -> if (!warm) channel = true
+                    trimmed.equals("here", ignoreCase = true) -> if (!warm) here = true
+                    else -> (byName[raw] ?: byName[trimmed])?.let {
+                        userIds += it
+                        if (!warm) ordinary += it
+                    }
                 }
                 i = end
                 continue
@@ -54,5 +76,6 @@ fun encryptedMentions(content: String, users: Iterable<Pair<String, String>>): E
         }
         i++
     }
-    return EncryptedMentions(userIds.sorted(), channel, here)
+    val ids = userIds.sorted()
+    return EncryptedMentions(ids, channel, here, if (channel || here) emptyList() else ids.filterNot(ordinary::contains))
 }

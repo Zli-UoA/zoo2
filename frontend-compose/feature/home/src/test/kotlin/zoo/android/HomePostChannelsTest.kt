@@ -31,6 +31,22 @@ class HomePostChannelsTest {
     }
 
     @Test
+    fun onlyMembersOfTheSyncedChannelCanReceiveWarmMentionsFromHome() {
+        val memberships = listOf(
+            obj("user_id" to "me", "channel_id" to "linked"),
+            obj("user_id" to "alice", "channel_id" to "linked"),
+            obj("user_id" to "bob", "channel_id" to "other"),
+        )
+        val channel = homeReplyOptions(obj("visibility" to "public"),
+            obj("channel_id" to "linked", "visibility" to "public"), false)?.channelId
+        assertEquals(setOf("me", "alice"), homeWarmRecipients(channel, memberships, "me"))
+        assertEquals(emptySet<String>(), homeWarmRecipients(null, memberships, "me"))
+        assertEquals(emptySet<String>(), homeWarmRecipients(channel, null, "me"))
+        assertEquals(emptySet<String>(), homeWarmRecipients(channel, memberships, "bob"))
+        assertEquals(emptySet<String>(), homeWarmRecipients("other", memberships, "me"))
+    }
+
+    @Test
     fun onlyJoinedActivePublicChannelsAreOffered() {
         val channels = listOf(
             obj("id" to "public", "channel_name" to "general"),

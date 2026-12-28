@@ -338,28 +338,54 @@ pub const MAX_MENTION_USERS: usize = MAX_ENCRYPTED_CHANNEL_MEMBERS as usize;
 ///
 /// サーバーは本文を読めないので、メンション通知と Web Push の宛先はこれだけから作る。
 /// 平文チャンネルでは使わない（今までどおり本文から作る）。
-#[derive(Debug, Default, Clone, Deserialize, PartialEq, Eq)]
-pub struct Mentions {
-    /// メンションしたユーザーの ID。
+pub use zoo_rpc::proto::zoo::mentions::v1::MessageMentions as Mentions;
+
+/// 既存の JSON 投稿で使う snake_case 名と省略時の既定値を維持する。
+pub fn deserialize_mentions<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Mentions>, D::Error> {
+    #[derive(Default, Deserialize)]
     #[serde(default)]
-    pub user_ids: Vec<String>,
-    /// `@channel`。
-    #[serde(default)]
-    pub channel: bool,
-    /// `@here`。
-    #[serde(default)]
-    pub here: bool,
+    struct JsonMentions {
+        user_ids: Vec<String>,
+        channel: bool,
+        here: bool,
+        warm_user_ids: Vec<String>,
+    }
+    Ok(
+        Option::<JsonMentions>::deserialize(deserializer)?.map(|value| Mentions {
+            user_ids: value.user_ids,
+            channel: value.channel,
+            here: value.here,
+            warm_user_ids: value.warm_user_ids,
+            ..Default::default()
+        }),
+    )
 }
 
 /// `mentions` の形を確かめる。`user_ids` は UUID だけ（重複は通知を作るときに 1 つにまとまる）。
 pub fn check_mentions(mentions: &Mentions) -> Result<(), AppError> {
-    if mentions.user_ids.len() > MAX_MENTION_USERS {
+    if mentions.user_ids.len() > MAX_MENTION_USERS
+        || mentions.warm_user_ids.len() > MAX_MENTION_USERS
+    {
         return Err(limit_exceeded("mentions"));
     }
     for id in &mentions.user_ids {
         uuid::Uuid::parse_str(id).map_err(|_| {
             AppError::BadRequest(format!("mentions.user_ids has an invalid user id: {id}"))
         })?;
+    }
+    if !mentions.warm_user_ids.is_empty() {
+        let mentioned: std::collections::HashSet<_> = mentions.user_ids.iter().collect();
+        if mentions
+            .warm_user_ids
+            .iter()
+            .any(|id| !mentioned.contains(id))
+        {
+            return Err(AppError::BadRequest(
+                "mentions.warm_user_ids must be a subset of mentions.user_ids".into(),
+            ));
+        }
     }
     Ok(())
 }
@@ -853,12 +879,15 @@ mod tests {
 
     #[test]
     fn mentions_shape() {
-        let parsed: Mentions = serde_json::from_value(json!({})).unwrap();
-        assert_eq!(parsed, Mentions::default());
+        assert_eq!(
+            deserialize_mentions(json!({})).unwrap(),
+            Some(Mentions::default())
+        );
         let ok = Mentions {
             user_ids: vec![uuid::Uuid::new_v4().to_string()],
             channel: true,
             here: false,
+            ..Mentions::default()
         };
         assert!(check_mentions(&ok).is_ok());
         let bad = Mentions {

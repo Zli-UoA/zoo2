@@ -6,6 +6,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.onNodeWithText
@@ -140,6 +141,10 @@ class ZapDialogCaptureTest {
             }
             val api = ZooApi(config, transport, http)
             activity.setContent { ZapDialog(api, false, "ja") {} }
+            // 一覧の組み立ては Compose のテスト時計の外で進む。最初の行が表示されてから操作する。
+            ui.waitUntil(timeoutMillis = 10_000) {
+                ui.onAllNodesWithText("予定ボード").fetchSemanticsNodes().isNotEmpty()
+            }
             test()
         } finally {
             controller.pause().stop().destroy()
