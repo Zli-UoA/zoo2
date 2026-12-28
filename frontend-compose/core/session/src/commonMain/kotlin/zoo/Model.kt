@@ -47,7 +47,11 @@ fun canManage(channel: Row, userId: String, isAdmin: Boolean) =
 fun isMember(rows: List<Row>, channelId: String, userId: String) =
     rows.any { it.text("channel_id") == channelId && it.text("user_id") == userId }
 
-interface Platform {
+fun interface SessionHeaders {
+    suspend fun headers(): Map<String, String>
+}
+
+interface Platform : SessionHeaders {
     /** 会話の同期と保存データの変換を直列に実行する。指定がなければセッションの実行環境を使う。 */
     val messageDispatcher: kotlinx.coroutines.CoroutineDispatcher? get() = null
     /** チャンネル一覧などの共有購読と、HTTP の本文を変換する。UI の処理は呼び出し元に戻す。 */
@@ -95,8 +99,6 @@ interface Platform {
     suspend fun allowAttachmentImages(id: String) {}
 
     suspend fun rasterizeSvg(svg: String, width: Int, height: Int): ByteArray? = null
-
-    suspend fun headers(): Map<String, String>
 
     suspend fun readEncryptionHistory(key: String): String? = readCache(key)
 

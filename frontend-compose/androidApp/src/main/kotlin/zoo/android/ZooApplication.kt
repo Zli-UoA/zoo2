@@ -107,7 +107,7 @@ internal class AndroidSessions(private val app: Application) : StartupHost<Runni
             val previous = startupChannels
             startupChannels = null
             if (previous != null) withContext(NonCancellable + Dispatchers.IO) { previous.folders.expire() }
-            startupChannels = prepared ?: account?.let { withContext(Dispatchers.IO) { StartupChannels(app, it) } }
+            startupChannels = prepared ?: account?.let { withContext(Dispatchers.IO) { StartupChannels(app, it, zoo.crypto.AndroidCachedMessages) } }
         }
         return startupChannels
     }
@@ -121,7 +121,7 @@ internal class AndroidSessions(private val app: Application) : StartupHost<Runni
                 val login = loginStore.load()
                 val owner = login?.userId?.takeIf { it.isNotBlank() }?.let { ShareAccount(login.connection.base, it) }
                 // On a cold start, read both snapshots without queuing between them on the UI thread.
-                val prepared = owner?.takeIf { firstStartup }?.let { StartupChannels(app, it) }
+                val prepared = owner?.takeIf { firstStartup }?.let { StartupChannels(app, it, zoo.crypto.AndroidCachedMessages) }
                 Triple(login, owner, prepared)
             }
             val bitmaps = imagesFor(account)

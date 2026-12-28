@@ -36,7 +36,7 @@ class AndroidChannelCacheTest {
             {"id":"dm","channel_name":"dm:peer:viewer","is_dm":true,"encrypted":false},
             {"id":"unknown","channel_name":"unknown","is_dm":false,"encrypted":false}
         ]""")
-        val cache = AndroidChannelCache(context, account)
+        val cache = AndroidChannelCache(context, account, zoo.crypto.AndroidCachedMessages)
         cache.rememberEncryption("protected")
         val saved = cache.channels()
         val expected = mapOf("public" to UiIcon.ChannelHash, "private" to UiIcon.ChannelLock,
@@ -49,7 +49,7 @@ class AndroidChannelCacheTest {
             val id = channel.text("id")
             id to cache.conversation(channel, id, saved.users, "ja") { it }.channelDetails.visibility
         })
-        val other = AndroidChannelCache(context, account.copy(userId = "another")).channels()
+        val other = ChannelSnapshot(context, account.copy(userId = "another")).channels()
         assertTrue(other.channels.isEmpty())
         assertEquals(null, cachedChannelHeader(null, null) { it }.visibility)
     }
@@ -62,7 +62,7 @@ class AndroidChannelCacheTest {
         val directory = accountCacheDirectory(context, account.server, account.userId)
         val history = AccountCache(context.noBackupFilesDir.resolve("e2ee-channel-history").resolve(directory.name))
         val key = zoo.pendingEncryptionKey(config)
-        val cache = AndroidChannelCache(context, account)
+        val cache = AndroidChannelCache(context, account, zoo.crypto.AndroidCachedMessages)
         history.updatePendingEncryption(key, "first", "dm")
         history.updatePendingEncryption(key, "second", "dm")
         history.updatePendingEncryption(key, "first", null)
@@ -90,7 +90,7 @@ class AndroidChannelCacheTest {
             ]}""",
         )
         val channel = zoo.obj("id" to "dm", "is_dm" to true, "channel_name" to "dm:peer:viewer")
-        val conversation = AndroidChannelCache(context, account).conversation(channel, "はる", emptyMap(), "ja", translate = context.localeText("ja"))
+        val conversation = AndroidChannelCache(context, account, zoo.crypto.AndroidCachedMessages).conversation(channel, "はる", emptyMap(), "ja", translate = context.localeText("ja"))
         assertTrue(conversation.entries.isEmpty())
     }
 
@@ -113,7 +113,7 @@ class AndroidChannelCacheTest {
         assertTrue(store.writeConversation("room", ConversationSlot.Focus("root"), epoch,
             """{"rows":[$root],"history":{"anchor":["01","root"],"target":"root","keys":["root"],"unread":[]}}""", null))
 
-        val cache = AndroidChannelCache(context, account)
+        val cache = AndroidChannelCache(context, account, zoo.crypto.AndroidCachedMessages)
         val linked = assertIs<AndroidScreen.Thread>(cache.openConversation(channel, "Room", emptyMap(), "ja",
             "root", "root", "root", this) { it })
         assertEquals("root", linked.focusMessage)
@@ -125,7 +125,7 @@ class AndroidChannelCacheTest {
             "root", "root", null, this) { it })
         assertEquals(position, ordinary.initialViewport)
         assertNull(cache.openConversation(channel, "Room", emptyMap(), "ja", "root", "missing", "root", this) { it })
-        val startup = StartupChannels(context, account)
+        val startup = StartupChannels(context, account, zoo.crypto.AndroidCachedMessages)
         val navigation = NavigationHistory("/channels")
         navigation.openChannelThread("room", "root")
         val visit = navigation.visitId
@@ -180,7 +180,7 @@ class AndroidChannelCacheTest {
             ],"has_older":false}""",
         )
 
-        val cache = AndroidChannelCache(context, account)
+        val cache = AndroidChannelCache(context, account, zoo.crypto.AndroidCachedMessages)
         val list = cache.channels()
         val notifications = cache.notifications("ja") { key, _ -> key }
         val sections = list.sections(account, "ja", notifications.mentions) { it }
@@ -197,6 +197,6 @@ class AndroidChannelCacheTest {
         assertEquals(listOf(3, 0), conversation.entries.map { it.replyCount })
         assertEquals(listOf(null, "messages.new"), conversation.entries.map { it.unreadDivider })
         assertEquals("山田", conversation.entries.first().author)
-        assertTrue(AndroidChannelCache(context, account.copy(userId = "another")).channels().channels.isEmpty())
+        assertTrue(ChannelSnapshot(context, account.copy(userId = "another")).channels().channels.isEmpty())
     }
 }

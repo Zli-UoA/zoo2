@@ -12,3 +12,11 @@ interface DeviceEncryption {
     val revocation: DeviceRevocations?
     val sas: PeerVerification?
 }
+
+/** 画面の暗号設定を閉じても、ログアウトの確定まではアカウントの鍵を破棄しない。 */
+interface AccountEncryption : DeviceEncryption {
+    suspend fun prepareLogout(): Int
+    fun revocationPendingForLogout(): Boolean
+    suspend fun cancelLogout()
+    suspend fun destroyForLogout()
+}

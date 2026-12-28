@@ -575,7 +575,7 @@ fun showPushNotification(
         val actor = data["actor"].orEmpty().take(120).ifBlank { title.ifBlank { "Zoo" } }
         var revoked: Notification? = null
         val encrypted = "e2ee" in data || decryptedBody != null || conversation.startsWith("edm:", ignoreCase = true)
-        val history = AndroidChannelCache(context, ShareAccount(base, user))
+        val history = ChannelSnapshot(context, ShareAccount(base, user))
         if (encrypted) {
             runCatching { history.rememberEncryption(channelId) }
             AndroidNotifications.active?.observeEncryptedPush(base, user, channelId)
@@ -731,7 +731,7 @@ internal suspend fun enrichPushNotification(
             val kind = store.conversation(ConversationTarget(posted.binding, posted.channel))
             val base = store.base(posted.binding) ?: return@synchronized
             if (kind == ConversationKind.Hidden || (kind == null && current.notification.extras.containsKey(CONVERSATION_NOTICE)) ||
-                AndroidChannelCache(context, ShareAccount(base, posted.user)).recordedEncryption(posted.channel)) return@synchronized
+                ChannelSnapshot(context, ShareAccount(base, posted.user)).recordedEncryption(posted.channel)) return@synchronized
         }
         if (current.notification.extras.getString(PUSH_RENDER) != posted.render) {
             if (Build.VERSION.SDK_INT < 30 || icon == null) return@synchronized

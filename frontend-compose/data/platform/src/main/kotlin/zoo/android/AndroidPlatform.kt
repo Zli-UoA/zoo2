@@ -151,7 +151,7 @@ fun readImageCacheSize(context: android.content.Context, account: String): Int =
 class AndroidPlatform(
     private val context: Context,
     private val http: HttpClient,
-    private val auth: DeviceAuth,
+    private val auth: SessionHeaders,
     private val base: String,
     private val userId: String,
     val logout: () -> Unit,
@@ -170,7 +170,7 @@ class AndroidPlatform(
 
     /** ログインに使う OIDC の issuer（失効の画面の AuthZ へのリンクに使う）。 */
     override var issuer: String? = null
-    override var e2ee: zoo.crypto.E2eeDeviceManager? = null
+    override var e2ee: zoo.crypto.AccountEncryption? = null
 
     private val prefs = context.getSharedPreferences("preferences", 0)
     private fun accountPreferenceKey(key: String) = "$base:$userId:$key"

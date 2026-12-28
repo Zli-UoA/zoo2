@@ -7,7 +7,7 @@ import zoo.*
 import zoo.android.ui.ChannelSection
 
 fun Context.cachedShareDestinations(
-    account: ShareAccount, locale: String, saved: CachedChannelList = AndroidChannelCache(this, account).channels(),
+    account: ShareAccount, locale: String, saved: CachedChannelList = ChannelSnapshot(this, account).channels(),
 ): List<ChannelSection> {
     // Without a live session we cannot assume administrator privileges.
     return channelSections(saved.channels, saved.users, saved.memberships, account.userId, locale, account.server,

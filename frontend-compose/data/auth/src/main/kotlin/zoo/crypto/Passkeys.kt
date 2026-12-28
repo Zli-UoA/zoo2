@@ -72,7 +72,7 @@ object PasskeyJson {
     fun parseResponse(responseJson: String): PrfResult {
         val response =
             try {
-                CryptoStore.json.parseToJsonElement(responseJson) as JsonObject
+                zoo.json.parseToJsonElement(responseJson) as JsonObject
             } catch (failure: Exception) {
                 throw PasskeyException(PasskeyError.UNKNOWN, "パスキーの応答を読めません", failure)
             }

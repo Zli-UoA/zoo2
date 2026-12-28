@@ -112,7 +112,7 @@ class StartupNotificationBadgeTest {
             """{"posts":[{"id":"$post","content":"保存済みの投稿本文"}]}""", generation)
         cache.write(shapeCacheKey(config, "channels"), """[{"id":"room","channel_name":"offline_team"}]""")
         cache.write(shapeCacheKey(config, "channel_users"), """[{"channel_id":"room","user_id":"me"}]""")
-        val startup = StartupChannels(activity, account)
+        val startup = StartupChannels(activity, account, zoo.crypto.AndroidCachedMessages)
         val scroll = HomeScrollState()
         val savedHome = if (page == TopPage.Home) readSavedHomeDisplay(activity, account) else null
         activity.setContent {

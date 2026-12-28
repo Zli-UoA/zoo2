@@ -86,35 +86,14 @@ android {
 }
 
 dependencies {
-    implementation("org.jsoup:jsoup:1.22.1")
-    implementation("dev.rikka.shizuku:api:13.1.5")
-    implementation("dev.rikka.shizuku:provider:13.1.5")
-    implementation("androidx.work:work-runtime-ktx:2.10.1")
     implementation("com.google.firebase:firebase-messaging:24.1.1")
-    implementation("com.caverock:androidsvg-aar:1.4")
     implementation("androidx.core:core:1.16.0")
     implementation("androidx.activity:activity-compose:1.10.1")
-    implementation("androidx.exifinterface:exifinterface:1.4.1")
+    implementation("androidx.browser:browser:1.9.0")
+    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.9.0")
     implementation("org.jetbrains.compose.material3:material3:1.9.0")
     implementation("io.ktor:ktor-client-okhttp:3.1.3")
-    implementation("com.squareup.okhttp3:okhttp:5.3.2")
-    implementation("com.squareup.okhttp3:okhttp-sse:5.3.2")
-    implementation("com.connectrpc:connect-kotlin-okhttp:0.7.0")
-    implementation("com.connectrpc:connect-kotlin-google-javalite-ext:0.7.0")
-    implementation("com.google.protobuf:protobuf-javalite:4.37.1")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.8.1")
-    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.9.0")
-    // E2EE の初回設定と解錠（#360）。パスキーの PRF は Credential Manager、再認証は Custom Tabs。
-    implementation("androidx.credentials:credentials:1.5.0")
-    implementation("androidx.credentials:credentials-play-services-auth:1.5.0")
-    implementation("androidx.browser:browser:1.9.0")
-    implementation("androidx.webkit:webkit:1.12.1")
-
-    // 他のユーザーの検証の QR（#567）：描画と読み取り（ZXing）と、読み取りのカメラ（CameraX）。
-    implementation("com.google.zxing:core:3.5.3")
-    implementation("androidx.camera:camera-camera2:1.4.2")
-    implementation("androidx.camera:camera-lifecycle:1.4.2")
-    implementation("androidx.camera:camera-view:1.4.2")
 }
 
 android.sourceSets["main"].assets.srcDir(layout.buildDirectory.dir("generated/apk-assets"))
@@ -122,6 +101,7 @@ android.sourceSets["main"].assets.srcDir(layout.buildDirectory.dir("generated/ap
 dependencies {
     testImplementation(kotlin("test-junit"))
     androidTestImplementation("androidx.test:runner:1.7.0")
+    androidTestImplementation("androidx.webkit:webkit:1.12.1")
     testImplementation("androidx.compose.ui:ui-test-junit4:1.9.0")
     testImplementation("org.robolectric:robolectric:4.16.1")
     testImplementation("com.squareup.okhttp3:mockwebserver:5.3.2")

@@ -499,7 +499,7 @@ class E2eeDeviceManager(
      * （`m.key.verification.*`）をそこへ渡す。
      */
     sasApi: SasApi? = null,
-) : DeviceEncryption {
+) : AccountEncryption {
     private val background = CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext[Job]))
     private val control = Mutex()
     private var loop: Job? = null
@@ -779,7 +779,7 @@ class E2eeDeviceManager(
      * 開いて、鍵バックアップに送れていない鍵の数を返す。数えられなければ -1（「確かめられなかった」と
      * 示して確かめる）。暗号ストアがなければ 0。
      */
-    suspend fun prepareLogout(): Int =
+    override suspend fun prepareLogout(): Int =
         control.withLock {
             loop?.cancelAndJoin()
             loop = null
@@ -808,10 +808,10 @@ class E2eeDeviceManager(
      * [prepareLogout] で開いた暗号ストアに、終わっていない失効があるか（docs/e2ee.md の「失効の手順」。ログアウトすると
      * 暗号ストアの進み具合が消えるので、ログアウトの確認で警告する）。開けていなければ `false`。
      */
-    fun revocationPendingForLogout(): Boolean = logoutStore?.hasPendingRevocation == true
+    override fun revocationPendingForLogout(): Boolean = logoutStore?.hasPendingRevocation == true
 
     /** ログアウトを取りやめたら、to-device の処理に戻る。 */
-    suspend fun cancelLogout() {
+    override suspend fun cancelLogout() {
         control.withLock {
             logoutStore?.close()
             logoutStore = null
@@ -826,7 +826,7 @@ class E2eeDeviceManager(
      * 登録の要求は、結果を [settleTimeout] まで待ってから端末を消す（先に消すと、あとから届いた登録で
      * 端末ができてしまうため）。それでも分からなければ、いまは消さずに削除待ちに残す。
      */
-    suspend fun destroyForLogout() {
+    override suspend fun destroyForLogout() {
         control.withLock {
             loop?.cancelAndJoin()
             loop = null

@@ -1,7 +1,6 @@
 package zoo.android
 
 import android.content.Context
-import io.ktor.client.HttpClient
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -21,12 +20,14 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import zoo.*
 import zoo.android.ui.*
-import zoo.crypto.CryptoStoreFiles
-import zoo.crypto.decryptCachedMessages
 
-class StartupChannels(private val context: Context, private val account: ShareAccount) : StartupDisplaySource {
+class StartupChannels(
+    private val context: Context,
+    private val account: ShareAccount,
+    decoder: CachedMessageDecoder,
+) : StartupDisplaySource {
     override val folders = AccountFolders(context, account)
-    override val cache = AndroidChannelCache(context, account)
+    override val cache = AndroidChannelCache(context, account, decoder)
     override val saved = cache.channels()
     // The shared startup snapshot is built off the main thread before publication. Its first
     // frame must already have folders, thread counts and readable titles, even without an inbox.
@@ -59,27 +60,17 @@ class StartupChannels(private val context: Context, private val account: ShareAc
             initialIndex
         }
     }
-
-    /** サーバー確認済みの行とは区別したまま、最初の Shape の表示にも同じ一覧を渡す。 */
-    fun repository(config: Config, platform: Platform, http: HttpClient, scope: CoroutineScope): SessionRepository {
-        require(folders.account == ShareAccount(config.apiBaseUrl, config.userId))
-        return Repository(config, platform, http, scope, initialChannels = saved.channels,
-            initialUsers = saved.users.values.toList(), initialMembers = saved.memberships,
-            restoreChannelAccess = { granted, rooms, users ->
-                withContext(Dispatchers.IO) { cache.confirm(granted, rooms, users) }
-            })
-    }
 }
 
-/** Reads the account's normal Shape snapshots without opening subscriptions. */
-class AndroidChannelCache(private val context: Context, private val account: ShareAccount) : StartupCache {
-    private val config = Config(account.server, "/api/shapes", account.userId, false)
+/** 一覧、共有先、プッシュ通知の判定はメッセージの復号を必要としない。 */
+open class ChannelSnapshot(protected val context: Context, protected val account: ShareAccount) {
+    protected val config = Config(account.server, "/api/shapes", account.userId, false)
     private val directory = accountCacheDirectory(context, account.server, account.userId)
-    private val cache = DisplayCache(context, account)
+    protected val cache = DisplayCache(context, account)
 
     fun confirm(ids: Set<String>, rooms: List<Row>, users: List<Row>) = cache.allow(ids, rooms, users)
 
-    private fun rows(name: String): List<Row> = runCatching {
+    protected fun rows(name: String): List<Row> = runCatching {
         cache.read(shapeCacheKey(config, name))?.let { raw ->
             json.parseToJsonElement(raw).jsonArray.map { it.jsonObject }
         }.orEmpty()
@@ -95,7 +86,7 @@ class AndroidChannelCache(private val context: Context, private val account: Sha
         )
     }
 
-    private fun readPositions(): Map<String, ChannelReadPosition>? =
+    protected fun readPositions(): Map<String, ChannelReadPosition>? =
         runCatching { cache.read(channelReadPositionsCacheKey(config))?.let(::decodeChannelReadPositions) }.getOrNull()
 
     /** オフライン起動やセッションの復元中の一覧にも、接続後と同じピンの節を出す。 */
@@ -103,6 +94,44 @@ class AndroidChannelCache(private val context: Context, private val account: Sha
         cache.read(channelPinCacheKey(account.server, account.userId))?.let(::decodeChannelPinCache)
     }.getOrNull()
 
+    protected fun isEncrypted(channel: Row): Boolean =
+        channel.indicatesEncryption() || recordedEncryption(channel.text("id"))
+
+    /** 履歴の読み取りは IO で済ませ、ログインを再確認してから入力欄と保存値を一度に更新する。 */
+    fun prepareOfflineShare(channel: Row, append: (String) -> String): (String) -> String {
+        if (channel.isDmChannel() || isEncrypted(channel)) return append
+        val input = accountInputPreferences(context, directory)
+        val id = channel.text("id")
+        return { original ->
+            append(original).also { text -> input.edit().replaceDraft(id, text) }
+        }
+    }
+
+    fun rememberEncryption(id: String) {
+        val history = AccountCache(context.noBackupFilesDir.resolve("e2ee-channel-history").resolve(directory.name))
+        val key = encryptedChannelHistoryKey(config)
+        history.mergeEncryptionHistory(key, kotlinx.serialization.json.JsonArray(listOf(JsonPrimitive(id))))
+    }
+
+    private fun encryptionHistory(): Set<String> {
+        val history = AccountCache(context.noBackupFilesDir.resolve("e2ee-channel-history").resolve(directory.name))
+        val pending = pendingEncryptionEntries(history.read(pendingEncryptionKey(config))).values
+        return pending.toSet() + history.read(encryptedChannelHistoryKey(config))?.let { raw ->
+            json.parseToJsonElement(raw).jsonArray.mapTo(mutableSetOf()) { it.jsonPrimitive.content }
+        }.orEmpty()
+    }
+
+    /** Unreadable history must never permit a plaintext reply. */
+    fun recordedEncryption(id: String): Boolean = runCatching { id in encryptionHistory() }.getOrDefault(true)
+
+}
+
+/** ログインを復元する間に表示する会話と通知。 */
+class AndroidChannelCache(
+    context: Context,
+    account: ShareAccount,
+    private val decoder: CachedMessageDecoder,
+) : ChannelSnapshot(context, account), StartupCache {
     override suspend fun notifications(
         locale: String,
         users: Collection<Row>?,
@@ -138,36 +167,6 @@ class AndroidChannelCache(private val context: Context, private val account: Sha
         return activityPubSnapshot(ActivityPubDisplay.thread(id)).array("posts").rows()
     }
 
-    private fun isEncrypted(channel: Row): Boolean =
-        channel.indicatesEncryption() || recordedEncryption(channel.text("id"))
-
-    /** 履歴の読み取りは IO で済ませ、ログインを再確認してから入力欄と保存値を一度に更新する。 */
-    override fun prepareOfflineShare(channel: Row, append: (String) -> String): (String) -> String {
-        if (channel.isDmChannel() || isEncrypted(channel)) return append
-        val input = accountInputPreferences(context, directory)
-        val id = channel.text("id")
-        return { original ->
-            append(original).also { text -> input.edit().replaceDraft(id, text) }
-        }
-    }
-
-    fun rememberEncryption(id: String) {
-        val history = AccountCache(context.noBackupFilesDir.resolve("e2ee-channel-history").resolve(directory.name))
-        val key = encryptedChannelHistoryKey(config)
-        history.mergeEncryptionHistory(key, kotlinx.serialization.json.JsonArray(listOf(JsonPrimitive(id))))
-    }
-
-    private fun encryptionHistory(): Set<String> {
-        val history = AccountCache(context.noBackupFilesDir.resolve("e2ee-channel-history").resolve(directory.name))
-        val pending = pendingEncryptionEntries(history.read(pendingEncryptionKey(config))).values
-        return pending.toSet() + history.read(encryptedChannelHistoryKey(config))?.let { raw ->
-            json.parseToJsonElement(raw).jsonArray.mapTo(mutableSetOf()) { it.jsonPrimitive.content }
-        }.orEmpty()
-    }
-
-    /** Unreadable history must never permit a plaintext reply. */
-    fun recordedEncryption(id: String): Boolean = runCatching { id in encryptionHistory() }.getOrDefault(true)
-
     private suspend fun conversationEntries(
         rows: List<Row>, users: Map<String, Row>, locale: String, translate: (String) -> String,
         encrypted: Boolean,
@@ -175,9 +174,7 @@ class AndroidChannelCache(private val context: Context, private val account: Sha
     ): List<TimelineItem> {
         val ciphertext = rows.filter { it.present("ciphertext") }
         val decrypted = withContext(Dispatchers.IO) {
-            decryptCachedMessages(
-                CryptoStoreFiles.android(context, account.server, account.userId), account.userId, ciphertext,
-            )
+            decoder.read(context, account.server, account.userId, ciphertext)
         }
         val mapper = TimelineEntryMapper(
             account.server, account.userId, androidTimestampFormatter("HH:mm", locale), date,

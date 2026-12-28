@@ -23,7 +23,7 @@ class DeviceAuth(
     private val persistRefresh: (String?) -> Unit = {},
     private val consumeRefresh: () -> Unit = { persistRefresh(null) },
     private val onExpired: (DeviceAuth) -> Unit = {},
-) {
+) : SessionHeaders {
     private var token = ""
     private var refresh = ""
     private var expires = 0L
@@ -178,7 +178,7 @@ class DeviceAuth(
         mapOf("Authorization" to "Bearer $token")
     }
 
-    suspend fun headers(): Map<String, String> =
+    override suspend fun headers(): Map<String, String> =
         lock.withLock {
             synchronized(persistenceLock) {
                 // A request waiting for another refresh must see the same need to sign in.

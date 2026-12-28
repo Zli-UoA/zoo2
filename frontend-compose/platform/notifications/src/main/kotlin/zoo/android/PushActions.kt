@@ -146,7 +146,7 @@ suspend fun receivePushAction(
                 errorKey = "e2ee.sendUnavailable"
                 if (session != null) session.requirePlaintextChannel(channel)
                 withContext(Dispatchers.IO) {
-                    check(!AndroidChannelCache(context, ShareAccount(base, user)).recordedEncryption(channel))
+                    check(!ChannelSnapshot(context, ShareAccount(base, user)).recordedEncryption(channel))
                 }
                 if (session != null) {
                     check(session.scope.isActive && !session.isEncryptedChannel(channel))
@@ -177,7 +177,7 @@ suspend fun receivePushAction(
                 withContext(NonCancellable) {
                     if (session != null) session.rememberEncryptedChannel(channel)
                     else withContext(Dispatchers.IO) {
-                        AndroidChannelCache(context, ShareAccount(base, user)).rememberEncryption(channel)
+                        ChannelSnapshot(context, ShareAccount(base, user)).rememberEncryption(channel)
                     }
                 }
                 error("Encrypted channel")

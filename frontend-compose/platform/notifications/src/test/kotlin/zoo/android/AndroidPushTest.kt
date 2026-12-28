@@ -530,7 +530,7 @@ class AndroidPushTest {
         showPushNotification(context, data(binding) + mapOf("channelId" to channel, "canReply" to "true"))
         assertEquals(2, manager.activeNotifications.single().notification.actions.size)
         showPushNotification(context, data(binding) + mapOf("tag" to "zoo-${UUID.randomUUID()}", "e2ee" to "encrypted"))
-        assertTrue(AndroidChannelCache(context, ShareAccount(base, user)).recordedEncryption(channel))
+        assertTrue(ChannelSnapshot(context, ShareAccount(base, user)).recordedEncryption(channel))
         val older = manager.activeNotifications.single { it.tag == notificationTag(user, id) }
         assertNull(older.notification.actions.single().remoteInputs)
         val read = shadowOf(older.notification.actions.single().actionIntent).savedIntent

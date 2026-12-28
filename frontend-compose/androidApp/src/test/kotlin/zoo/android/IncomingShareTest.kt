@@ -108,7 +108,7 @@ class IncomingShareTest {
         input.edit().putString("draft:room", "書きかけ").putString("recovered-send:room", "old").apply()
         val channel = obj("id" to "room", "channel_name" to "開発")
         val share = IncomingShare("共有本文", emptyList())
-        val append = AndroidChannelCache(app, account).prepareOfflineShare(channel, share::appendTo)
+        val append = ChannelSnapshot(app, account).prepareOfflineShare(channel, share::appendTo)
         val draft = append(readSavedDraft(app, account, "room"))
         assertEquals("書きかけ\n共有本文", draft)
         assertEquals(draft, readSavedDraft(app, account, "room"))
@@ -124,7 +124,7 @@ class IncomingShareTest {
         history.write(key, """["former"]""")
         fun checkPrivate(channel: zoo.Row) {
             val share = IncomingShare("共有本文", emptyList())
-            val append = AndroidChannelCache(app, account).prepareOfflineShare(channel, share::appendTo)
+            val append = ChannelSnapshot(app, account).prepareOfflineShare(channel, share::appendTo)
             assertEquals("共有本文", append(""))
             assertEquals("", readSavedDraft(app, account, channel.text("id")))
         }

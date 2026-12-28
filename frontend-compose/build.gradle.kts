@@ -32,14 +32,23 @@ fun checkModule(name: String) {
     if (!visited.add(name)) return
     active.add(name)
     val spec = modules.getValue(name)
+    for (target in spec.edges("test")) {
+        check(target in modules) { "Unknown Android test dependency: $name -> $target" }
+        if (name.startsWith("feature:")) {
+            check(target.substringBefore(':') !in setOf("feature", "shell", "androidApp", "ui-preview")) {
+                "Cross-feature tests belong to shell or androidApp: $name -> $target"
+            }
+        }
+    }
     for (target in spec.edges("api") + spec.edges("implementation")) {
         val layer = target.substringBefore(':')
         val allowed = when (name.substringBefore(':')) {
             "core" -> layer == "core"
-            "data" -> layer in setOf("core", "data", "electric4k")
+            "data" -> layer in setOf("core", "electric4k")
             "feature" -> layer == "core" || target.startsWith("$name:")
-            "shell" -> layer in setOf("core", "feature", "shell", "platform")
-            "platform" -> layer in setOf("core", "data", "feature", "platform")
+            "shell" -> layer in setOf("core", "feature", "shell") || target == "platform:update"
+            "platform" -> layer in setOf("core", "data", "platform") ||
+                (name == "platform:phone" && target == "feature:calls")
             "androidApp" -> layer !in setOf("testing", "ui-preview")
             "testing", "ui-preview" -> true
             else -> false
@@ -142,8 +151,16 @@ subprojects {
         }
         configurations.configureEach {
             val scope = name
+            // AGP はテスト用クラスパスに本体の参照も複製する。テストからの参照を本体へは通さない。
+            val allowed = edges[scope] ?: when {
+                !isCanBeResolved -> emptyList()
+                scope.contains("test", ignoreCase = true) -> edges.values.flatten()
+                else -> edges.getValue(scopes[0]) + edges.getValue(scopes[1])
+            }
             dependencies.withType<ProjectDependency>().all {
-                check(path == ":$module" || path in (edges[scope] ?: edges.values.flatten())) { "Declare $module $scope -> $path in gradle/modules.json" }
+                check(path == ":$module" || path in allowed) {
+                    "Declare $module $scope -> $path in gradle/modules.json"
+                }
             }
         }
     }

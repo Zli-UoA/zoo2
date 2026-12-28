@@ -351,3 +351,8 @@ internal fun attachmentJson(info: AttachmentInfo): JsonObject = encryptedAttachm
     info.attachmentId, info.name, info.mimetype, info.size.toInt(),
     json.parseToJsonElement(info.file).jsonObject, info.width?.toInt(), info.height?.toInt(), info.sensitive,
 )
+
+object AndroidCachedMessages : zoo.CachedMessageDecoder {
+    override fun read(context: android.content.Context, server: String, userId: String, messages: List<Row>) =
+        decryptCachedMessages(CryptoStoreFiles.android(context, server, userId), userId, messages)
+}

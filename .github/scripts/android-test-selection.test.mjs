@@ -41,7 +41,7 @@ test('combine independent changes and follow test dependencies without chaining 
   assert.ok(!tests.includes('feature:channels'));
   assert.equal(tasks.length, new Set(tasks).size);
   const crypto = select([change('data/crypto/src/main/kotlin/zoo/crypto/Message.kt')]);
-  assert.ok(crypto.affected.includes('data:platform') && crypto.related.includes('feature:media'));
+  assert.ok(crypto.affected.includes('platform:notifications') && crypto.related.includes('feature:media'));
   assert.ok(!crypto.affected.includes('feature:media'));
 });
 

@@ -283,7 +283,7 @@ class DisplayDatabaseTest {
             history.encodeDisplayHistory(threadRoot = root), null))
         cache.db.close(erase = false)
 
-        val offline = AndroidChannelCache(context, user)
+        val offline = AndroidChannelCache(context, user, zoo.crypto.AndroidCachedMessages)
         assertNull(offline.thread(channel, "root", "general", emptyMap(), "en") { it })
         val screen = assertIs<zoo.android.ui.AndroidScreen.Thread>(
             offline.focusedConversation(channel, "r2", "general", emptyMap(), "en", this) { it })
@@ -339,7 +339,7 @@ class DisplayDatabaseTest {
         trace += "-- end"
         java.io.File("build/display-reply-lookup.sql").writeText(trace.joinToString("\n"))
         val screen = assertIs<zoo.android.ui.AndroidScreen.Thread>(
-            AndroidChannelCache(context, user).openConversation(channel, "general", emptyMap(), "en",
+            AndroidChannelCache(context, user, zoo.crypto.AndroidCachedMessages).openConversation(channel, "general", emptyMap(), "en",
                 null, "r69", null, this) { it })
         assertEquals("Parent", screen.root.body)
         assertTrue(screen.replies.any { it.body == "Reply 69" })
@@ -360,7 +360,7 @@ class DisplayDatabaseTest {
         saveFocusPosition(parentPosition)
         coroutineContext.job.children.toList().joinAll()
         val reopenedLink = assertIs<zoo.android.ui.AndroidScreen.Thread>(
-            AndroidChannelCache(context, user).openConversation(channel, "general", emptyMap(), "en",
+            AndroidChannelCache(context, user, zoo.crypto.AndroidCachedMessages).openConversation(channel, "general", emptyMap(), "en",
                 null, "r69", null, this) { it })
         assertEquals(parentPosition, reopenedLink.initialViewport)
         assertTrue(reopenedLink.replies.any { it.body == "Edited reply" })
@@ -826,7 +826,7 @@ class DisplayDatabaseTest {
             listOf(zoo.obj("channel_id" to "c", "user_id" to "me")))
         cache.write(messages, raw, expected = 0)
         for (key in listOf(messages, notices, home)) assertNull(cache.read(key))
-        val restored = AndroidChannelCache(context, user).channels()
+        val restored = AndroidChannelCache(context, user, zoo.crypto.AndroidCachedMessages).channels()
         assertEquals(2, restored.channels.size)
         assertEquals(1, restored.memberships.size)
     }
@@ -858,7 +858,7 @@ class DisplayDatabaseTest {
     @Test fun sidebarProjectionSurvivesRestartAndDropsOnlyTheDepartedChannel() {
         val cache = DisplayCache(context, user)
         try {
-            assertNull(AndroidChannelCache(context, user).channels().joinedThreads)
+            assertNull(AndroidChannelCache(context, user, zoo.crypto.AndroidCachedMessages).channels().joinedThreads)
             val members = shapeCacheKey(config, "channel_users")
             val positions = channelReadPositionsCacheKey(config)
             cache.write(rooms, """[
@@ -881,13 +881,13 @@ class DisplayDatabaseTest {
             cache.db.close(erase = false)
             val reopened = DisplayCache(context, user)
             try {
-                val restore = AndroidChannelCache(context, user).channels()
+                val restore = AndroidChannelCache(context, user, zoo.crypto.AndroidCachedMessages).channels()
                 assertEquals(setOf("e"), restore.readPositions?.keys)
                 assertEquals(listOf(JoinedThread("second", "e", "", 2)), restore.joinedThreads)
                 assertEquals(raw, reopened.read(messages))
                 reopened.revoke(setOf("e"))
-                assertEquals(emptyMap(), AndroidChannelCache(context, user).channels().readPositions)
-                assertEquals(emptyList(), AndroidChannelCache(context, user).channels().joinedThreads)
+                assertEquals(emptyMap(), AndroidChannelCache(context, user, zoo.crypto.AndroidCachedMessages).channels().readPositions)
+                assertEquals(emptyList(), AndroidChannelCache(context, user, zoo.crypto.AndroidCachedMessages).channels().joinedThreads)
             } finally {
                 reopened.db.close(erase = false)
             }
@@ -922,7 +922,7 @@ class DisplayDatabaseTest {
             cache.db.close(erase = false)
             val reopened = DisplayCache(context, user)
             try {
-                assertEquals(listOf(initial.last()), AndroidChannelCache(context, user).channels().joinedThreads)
+                assertEquals(listOf(initial.last()), AndroidChannelCache(context, user, zoo.crypto.AndroidCachedMessages).channels().joinedThreads)
             } finally {
                 reopened.db.close(erase = false)
             }
@@ -1117,7 +1117,7 @@ class DisplayDatabaseTest {
             java.io.File("build/display-$removed.sql").writeText(trace.joinToString("\n"))
             assertNull(db.transaction { read("oldest") })
             assertNotNull(db.transaction { read("latest") })
-            assertEquals(32 - removed, AndroidChannelCache(context, account).channels().memberships.size)
+            assertEquals(32 - removed, AndroidChannelCache(context, account, zoo.crypto.AndroidCachedMessages).channels().memberships.size)
         }
     }
 

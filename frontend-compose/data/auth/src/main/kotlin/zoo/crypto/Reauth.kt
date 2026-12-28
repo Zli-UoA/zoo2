@@ -130,7 +130,7 @@ fun validateIdToken(idToken: String, issuer: String, clientId: String, nonce: St
     val payload = idToken.split('.').getOrNull(1) ?: invalid("JWT の形式ではありません", ReauthException.IdTokenProblem.MALFORMED)
     val claims =
         try {
-            CryptoStore.json.parseToJsonElement(
+            zoo.json.parseToJsonElement(
                 Base64.getUrlDecoder().decode(payload.trimEnd('=')).decodeToString()
             ) as JsonObject
         } catch (_: Exception) {
