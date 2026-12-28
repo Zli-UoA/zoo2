@@ -11,7 +11,11 @@ BEGIN
   FOR i IN 1..n LOOP
     IF i <= url_end THEN
       IF chars[i] = '@' THEN chars[i] := '/'; END IF;
-    ELSIF chars[i] IN ('h','H') AND array_to_string(chars[i:i+7], '') COLLATE "C" ~* '^https?://' THEN
+    -- 可変長配列のスライスは先頭から位置を探し直す。展開済みの各要素を直接読む。
+    ELSIF chars[i] IN ('h','H') AND chars[i+1] IN ('t','T')
+        AND chars[i+2] IN ('t','T') AND chars[i+3] IN ('p','P')
+        AND ((chars[i+4] = ':' AND chars[i+5] = '/' AND chars[i+6] = '/')
+          OR (chars[i+4] IN ('s','S') AND chars[i+5] = ':' AND chars[i+6] = '/' AND chars[i+7] = '/')) THEN
       depth := 0;
       url_end := i - 1;
       FOR j IN i..n LOOP
