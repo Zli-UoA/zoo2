@@ -70,7 +70,13 @@ export function insertMention(
   range: { start: number; end: number; warm: boolean },
   name: string,
 ) {
-  return insertSuggestion(value, range, (range.warm ? "@@" : "@") + name, /^[a-zA-Z0-9._-]*/u);
+  // 名前の途中のドットも置換する。末尾の句点は補完後の空白の後ろに残す。
+  return insertSuggestion(
+    value,
+    range,
+    (range.warm ? "@@" : "@") + name,
+    /^[a-zA-Z0-9._-]*[a-zA-Z0-9_-]/u,
+  );
 }
 
 const MENTION_PUNCTUATION = /[.,!?:;。、！？]+$/u;

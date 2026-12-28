@@ -53,6 +53,15 @@ struct ChatPresentationTests {
         #expect(MentionInput.candidates(people: people, query: "").filter { $0.username == "sakura" }.count == 1)
     }
 
+    @Test("名前の途中のピリオドだけを置換し、文末の句点は残す", arguments: ["@", "@@"])
+    func mentionBeforePunctuation(prefix: String) throws {
+        var text = "Thanks \(prefix)alice.smith..."
+        let caret = try #require(text.range(of: "al")?.upperBound)
+        let query = try #require(MentionInput.query(in: text, caret: caret))
+        text.replaceSubrange(query.range, with: query.prefix + "bob ")
+        #expect(text == "Thanks \(prefix)bob ...")
+    }
+
     @Test("通常表示と MFM のどちらも、温かい個人宛てだけをメンションにする")
     func warmMentionRendering() {
         let text = "@@sakura @@here @@aoi１ @@sakura@other"

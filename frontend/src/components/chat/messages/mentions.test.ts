@@ -8,6 +8,20 @@ it.each(["@", "@@"])("名前の途中の補完でも入力した %s を保ち、
   expect(next).toEqual({ value: `担当は ${prefix}bob です`, caret: `担当は ${prefix}bob `.length });
 });
 
+it.each(["@", "@@"])("名前の途中のピリオドだけを置換し、%s の文末の句点は残す", (prefix) => {
+  const before = `Thanks ${prefix}al`;
+  for (const [suffix, punctuation] of [
+    [".", "."],
+    ["ice.smith...", "..."],
+  ] as const) {
+    const value = before + suffix;
+    expect(insertMention(value, mentionQuery(value, before.length)!, "bob")).toEqual({
+      value: `Thanks ${prefix}bob ${punctuation}`,
+      caret: `Thanks ${prefix}bob `.length,
+    });
+  }
+});
+
 it("補完は正規化した名前を検索するが、未確定の全角接尾辞では他の利用者に通知しない", () => {
   const value = "@@alice１";
   const query = mentionQuery(value, value.length)!;

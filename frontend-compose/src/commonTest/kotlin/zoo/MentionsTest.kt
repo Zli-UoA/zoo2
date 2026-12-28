@@ -8,6 +8,16 @@ import kotlin.test.assertTrue
 
 class MentionsTest {
     @Test
+    fun completingTheRestOfANamePreservesSentencePunctuation() {
+        for (prefix in listOf("@", "@@")) {
+            val text = "Thanks ${prefix}alice.smith..."
+            val caret = "Thanks ${prefix}al".length
+            val next = "Thanks ${prefix}bob "
+            assertEquals("${next}..." to next.length, insertCompletion(text, completionAt(text, caret)!!, "bob"))
+        }
+    }
+
+    @Test
     fun searchesNormalizedNamesAndExcludesBotsThatCannotBeMentioned() {
         val users = listOf(
             obj("id" to "a", "user_name" to "alice", "avatar_url" to "/alice.png", "display_name" to "ガリ"),

@@ -188,6 +188,7 @@ enum MentionInput {
             end = text.index(after: end)
         }
         if end < text.endIndex, text[end] == "@" { return nil }
+        while end > caret, text[text.index(before: end)] == "." { text.formIndex(before: &end) }
         if end < text.endIndex, text[end] == " " { end = text.index(after: end) }
         return Query(range: start..<end, text: String(prefix[nameRange]).precomposedStringWithCompatibilityMapping,
                      prefix: (prefix as NSString).substring(with: marker))

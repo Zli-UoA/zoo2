@@ -169,7 +169,8 @@ fun insertCompletion(value: String, range: CompletionRange, name: String): Pair<
         } else if (range.kind == "command") {
             after.dropWhile { !it.isWhitespace() && it !in ".,!?<>()[]{}「」『』、。！？" }
         } else {
-            after.drop(mentionNamePattern.matchAt(after, 0)?.value?.length ?: 0)
+            val suffix = mentionNamePattern.matchAt(after, 0)?.value.orEmpty()
+            after.drop(suffix.trimEnd('.').length)
         }
         return value.take(range.start) + token + (if (tail.startsWith(' ')) "" else " ") + tail to
             range.start + token.length + 1
