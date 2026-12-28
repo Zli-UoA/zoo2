@@ -737,6 +737,11 @@ async fn search_filters_by_many_people_and_channels_bots_and_my_conversations() 
     for (text, expected) in [
         ("@@aliceです", true),
         ("**@@alice**", true),
+        ("~~@@alice~~", true),
+        ("https://example.org/~~@@alice", false),
+        ("HTTP://example.org/~~@@alice~~", false),
+        ("https://example.org/(@@alice)", false),
+        ("https://example.org/~~@@alice ~~@@alice~~", true),
         ("@@alice.", true),
         ("@@alice@example.org", false),
         ("@@alice１", false),
@@ -798,6 +803,19 @@ async fn search_filters_by_many_people_and_channels_bots_and_my_conversations() 
             }
         }
     }
+    // 句点だけの名前も完全一致した時は宛先になる。
+    sql.execute("UPDATE users SET user_name = '.' WHERE id=$1", &[&alice])
+        .await?;
+    sql.execute(
+        "UPDATE messages SET content = '絞り込みの記録 @@.' WHERE id=$1",
+        &[&m(9)],
+    )
+    .await?;
+    assert!(
+        find(format!("&involving_me=true&channel_id={other}"))
+            .await
+            .contains(&m(9))
+    );
     // 指定できる数には上限がある。
     let many: Vec<String> = (0..21).map(|i| format!("u{i}")).collect();
     let (status, _) = call(

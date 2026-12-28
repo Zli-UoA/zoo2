@@ -275,6 +275,7 @@ fn cut_snippet(text: &str, cut_start: bool, cut_end: bool) -> String {
 /// スレッドは `IN (SELECT …)` にして、ハッシュの SubPlan で 1 行あたり O(1) で照合する。
 /// Bot 用の is_mention は変えない。温かい宛先は完全一致を先に調べ、末尾の
 /// ピリオドを全て除いた名前への読み替えは、元の名前に一致する利用者がいない時だけ行う。
+/// URL 内の @@ は除く。温かいメンションの候補で URL がある時だけ本文を 1 回置換する。
 /// 同名にピリオドを足した名前の集合は本文と相関しない。月ごとに 1 回、最大 79 個の
 /// 候補を users_user_name_key で引く。追加の探索量は候補本文の総長 B、利用者数 U、
 /// 名前の候補数 D に対して O(B + D log U)。
@@ -283,9 +284,12 @@ fn involving_message(alias: &str) -> String {
         r#" OR COALESCE({alias}.parent_id, {alias}.id) IN (SELECT json_array_elements_text($11::json))
          OR ($12 <> '' AND (is_mention({alias}.content, $12)
              OR (strpos({alias}.content, '@@' || $12) > 0
-                AND $12 ~ '^[a-zA-Z0-9._-]+$' AND lower(rtrim($12, '.')) NOT IN ('', 'here', 'channel')
+                AND $12 ~ '^[a-zA-Z0-9._-]+$' AND lower(rtrim($12, '.')) NOT IN ('here', 'channel')
                 AND EXISTS (
-                    SELECT FROM regexp_matches({alias}.content,
+                    SELECT FROM regexp_matches(
+                        CASE WHEN strpos({alias}.content, '://') > 0
+                            THEN regexp_replace({alias}.content, 'https?://[][a-zA-Z0-9._,/:%#@$&?!~=+()-]*', '/', 'gi')
+                            ELSE {alias}.content END,
                         '(?:^|[[:space:]([{{<（「『"''。、]|[*][*]|~~|<(?:b|i|s|small|center)>)@@('
                         || replace($12, '.', '[.]') || '[.]*)(?![a-zA-Z0-9._@＠０-９Ａ-Ｚａ-ｚ＿－．-])', 'g') AS token
                     WHERE token[1] = $12 OR (rtrim(token[1], '.') = $12 AND token[1] NOT IN (
