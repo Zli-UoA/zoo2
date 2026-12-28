@@ -445,6 +445,46 @@ it("restores unconfirmed Zeee revocation only for the same account until confirm
   expect((await load("alice")).getState().me?.zeeeRevocationUnknown).toBeFalsy();
 });
 
+it("clears a Zeee warning on another tab's confirmation without waiting for /me", async () => {
+  const { browser } = offlineBrowser();
+  const writes = vi.spyOn(browser.localStorage, "setItem");
+  setTokenProvider(() => "token");
+  const store = createCurrentUserStore(OIDC_CONFIG, {
+    fetch: async () => jsonResponse({ ...userResponse("alice"), zeee_connected: false }),
+  });
+  const unsubscribe = store.subscribe(() => {});
+  await store.ensureLoaded();
+  store.markZeeeDisconnected(false);
+  const key = writes.mock.calls.at(-1)![0];
+  browser.localStorage.setItem(key, "0");
+  browser.dispatchEvent(Object.assign(new Event("storage"), { key }));
+  expect(store.getState().me?.zeeeRevocationUnknown).toBeFalsy();
+  unsubscribe();
+  store.markZeeeDisconnected(false);
+  browser.localStorage.setItem(key, "0");
+  browser.dispatchEvent(Object.assign(new Event("storage"), { key }));
+  expect(store.getState().me?.zeeeRevocationUnknown).toBe(true);
+  const stop = store.subscribe(() => {});
+  expect(store.getState().me?.zeeeRevocationUnknown).toBeFalsy();
+  stop();
+});
+
+it("keeps the latest local Zeee warning when storage still contains a stale value", async () => {
+  const { browser } = offlineBrowser();
+  setTokenProvider(() => "token");
+  const store = createCurrentUserStore(OIDC_CONFIG, {
+    fetch: async () => jsonResponse({ ...userResponse("alice"), zeee_connected: false }),
+  });
+  await store.ensureLoaded();
+  store.markZeeeDisconnected(true);
+  vi.spyOn(browser.localStorage, "setItem").mockImplementation(() => {
+    throw new Error("storage blocked");
+  });
+  store.markZeeeDisconnected(false);
+  await store.refresh();
+  expect(store.getState().me?.zeeeRevocationUnknown).toBe(true);
+});
+
 it("keeps a Zeee disconnect when an earlier profile refresh completes", async () => {
   setTokenProvider(() => "token-123");
   const linked = { ...userResponse("user-1"), zeee_connected: true };

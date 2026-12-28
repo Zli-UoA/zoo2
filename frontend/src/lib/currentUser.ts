@@ -208,6 +208,33 @@ export function createCurrentUserStore(
   const warningKey = (id: string) =>
     "zoo.zeee.revocation:" + JSON.stringify([config.apiBaseUrl, config.oidc?.issuer, id]);
 
+  // A failed write can leave a readable but stale value in localStorage.
+  let unsavedWarning: { key: string; value: string } | null = null;
+  function saveWarning(key: string, value: "0" | "1") {
+    writeStorageValue(key, value);
+    unsavedWarning = readStorageValue(key) === value ? null : { key, value };
+  }
+
+  let unsubscribeWarning: (() => void) | undefined;
+  function watchWarning() {
+    unsubscribeWarning?.();
+    unsubscribeWarning = undefined;
+    if (!state.me || !listeners.size || typeof window === "undefined") return;
+    const key = warningKey(state.me.id);
+    const update = () => {
+      const me = state.me;
+      if (!me || warningKey(me.id) !== key) return;
+      const saved = readStorageValue(key);
+      if (saved !== "0" && saved !== "1") return;
+      unsavedWarning = null;
+      if (!me.zeee_connected && Boolean(me.zeeeRevocationUnknown) !== (saved === "1")) {
+        setState({ ...state, me: { ...me, zeeeRevocationUnknown: saved === "1" } });
+      }
+    };
+    unsubscribeWarning = subscribeStorage(key, update);
+    if (!unsavedWarning) update();
+  }
+
   // A /me read that started before DELETE may still return the old link.
   function profileAfterRead(me: CurrentUserProfile | null, revision: number) {
     if (!me) return null;
@@ -219,9 +246,9 @@ export function createCurrentUserStore(
       };
     }
     const key = warningKey(me.id);
-    const saved = readStorageValue(key);
+    const saved = unsavedWarning?.key === key ? unsavedWarning.value : readStorageValue(key);
     if (me.zeee_connected) {
-      if (saved === "1") writeStorageValue(key, "0");
+      if (saved === "1") saveWarning(key, "0");
     } else if (
       saved === "1" ||
       (saved === null && me.id === state.currentUserId && state.me?.zeeeRevocationUnknown)
@@ -275,7 +302,12 @@ export function createCurrentUserStore(
   }
 
   function setState(next: CurrentUserState): void {
+    const changedUser = state.me?.id !== next.me?.id;
     state = next;
+    if (changedUser) {
+      if (!state.me || unsavedWarning?.key !== warningKey(state.me.id)) unsavedWarning = null;
+      watchWarning();
+    }
     for (const listener of listeners) {
       listener();
     }
@@ -334,8 +366,10 @@ export function createCurrentUserStore(
     },
     subscribe: (listener) => {
       listeners.add(listener);
+      if (listeners.size === 1) watchWarning();
       return () => {
         listeners.delete(listener);
+        if (!listeners.size) watchWarning();
       };
     },
     markZeeeDisconnected: (confirmed) => {
@@ -345,7 +379,7 @@ export function createCurrentUserStore(
       const key = warningKey(state.me.id);
       // Another tab may have already removed the grant. A repeat DELETE
       // tells us nothing about the original revocation.
-      if (confirmed !== undefined) writeStorageValue(key, confirmed ? "0" : "1");
+      if (confirmed !== undefined) saveWarning(key, confirmed ? "0" : "1");
       const me = { ...state.me, zeee_connected: false, zeeeRevocationUnknown: false };
       setState({
         ...state,
@@ -357,7 +391,7 @@ export function createCurrentUserStore(
     },
     dismissZeeeWarning: () => {
       if (!state.me?.zeeeRevocationUnknown) return;
-      writeStorageValue(warningKey(state.me.id), "0");
+      saveWarning(warningKey(state.me.id), "0");
       setState({ ...state, me: { ...state.me, zeeeRevocationUnknown: false } });
     },
     refresh: () => {
