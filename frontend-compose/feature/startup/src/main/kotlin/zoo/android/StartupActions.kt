@@ -1,26 +1,8 @@
 package zoo.android
 
-import java.util.UUID
-import kotlinx.coroutines.CompletableDeferred
 import zoo.android.ui.AndroidUiAction
-import zoo.android.ui.EntryDelivery
 import zoo.android.ui.EntryOperation
 import zoo.android.ui.InputTool
-import zoo.android.ui.TimelineItem
-
-sealed interface StartupAction {
-    data class Screen(val revision: Long, val action: AndroidUiAction) : StartupAction
-    /** [reusesId] は、[id] が入力欄に戻した送信の元の ID（内容が同じまま送り直す）であること。 */
-    data class Send(
-        val channelId: String, val text: String, val id: String = UUID.randomUUID().toString(), val reusesId: Boolean = false,
-    ) : StartupAction {
-        fun timelineItem(author: String) = TimelineItem(id, author, text, "", delivery = EntryDelivery.Sending)
-    }
-    data class Reaction(
-        val action: AndroidUiAction.ActOnEntry,
-        val post: Boolean,
-    ) : StartupAction
-}
 
 /**
  * 起動画面（接続の復元中）の入力欄に戻した送信。接続後の画面と同じく、本文を変えたら（全部消したときも）元の ID は使わず、
@@ -66,20 +48,4 @@ private fun AndroidUiAction.canResumeAfterRestore(): Boolean = when (this) {
         else -> false
     }
     else -> false
-}
-
-/** Normal sends use their destination lock while waiting for older startup sends to finish. */
-class StartupSendOrder(sends: List<StartupAction.Send>) {
-    private class Pending(var count: Int, val finished: CompletableDeferred<Unit> = CompletableDeferred())
-    private val pending = sends.groupingBy { it.channelId }.eachCount().mapValues { Pending(it.value) }
-
-    suspend fun await(channelId: String) {
-        pending[channelId]?.finished?.await()
-    }
-
-    fun complete(channelId: String) {
-        val channel = checkNotNull(pending[channelId])
-        channel.count--
-        if (channel.count == 0) channel.finished.complete(Unit)
-    }
 }

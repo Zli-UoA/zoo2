@@ -34,23 +34,13 @@ interface FeedWindow : WindowNavigation {
     val postDetail: List<Row>
     val postPending: Boolean
     val postLoadFailed: Boolean
-    val postChannelId: String?
-    val postSettingsReady: Boolean
-    val postVisibility: String
-    var postDraft: String
-    var postSelection: TextRange?
-    val postFiles: AttachmentDrafts
     val photosOpen: Boolean
     val recent: List<RecentPhoto>
     val inputMenu: InputTool?
-    val quoteDraft: TimelineItem?
     val replyDraft: String
     val replyFocusRequest: Int
     val replySelection: TextRange?
     val replyLastSend: String?
-    val federatePost: Boolean
-    val federationAvailable: Boolean
-    val federationPending: Boolean
     val saving: Boolean
     val forwardingId: String?
     val previewsOpen: Boolean
@@ -59,7 +49,7 @@ interface FeedWindow : WindowNavigation {
     fun confirmDelete(post: Boolean)
     fun replyOptions(id: String): HomeReplyOptions?
     fun rememberEntry(entry: PreparedEntry)
-    fun withOutgoing(key: String, entries: List<TimelineItem>, newestFirst: Boolean = false): List<TimelineItem>
+    val composer: PostComposer
     fun resumeHome()
     fun homeInvalidated(reason: HomeLive.Refresh)
 }

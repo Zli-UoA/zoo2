@@ -14,15 +14,11 @@ interface ShareWindow : WindowNavigation {
     val app: Session
     val platform: ScreenPlatform
     val pendingDmRows: Collection<Row>
-    val postFiles: AttachmentDrafts
-    var postDraft: String
-    var postSelection: TextRange?
+    val composer: PostDraft
+    val outbox: ConversationDrafts
     var forwardingId: String?
     fun closePreviews()
-    fun purgeEncryptedDrafts(channels: List<Row>, synced: List<Row>? = app.repo.channels.synchronizedRows.value)
     fun attachmentDrafts(key: String, channelId: String): AttachmentDrafts
-    fun draft(key: String): InputState
-    fun putDraft(key: String, value: InputState, persist: Boolean = true)
 
     suspend fun receiveShare(
         share: IncomingShare, channelId: String?,
@@ -63,7 +59,7 @@ interface ShareWindow : WindowNavigation {
     ): String? {
         if (channelId != null && confirmed != null) {
             // 確かめた共有先が DM・暗号化チャンネルなら、一覧の反映を待たずに、共有した本文を最初からメモリにだけ持つ。
-            purgeEncryptedDrafts(listOf(confirmed))
+            outbox.purgeEncryptedDrafts(listOf(confirmed), app.repo.channels.synchronizedRows.value)
             if (share.files.isNotEmpty()) {
                 val records = app.encryptionRecords().first { it != EncryptionRecords.Loading }
                 if (records != EncryptionRecords.Loaded) return app.t("common.writeError")
@@ -78,18 +74,18 @@ interface ShareWindow : WindowNavigation {
             return app.t("android.share.destinationUnavailable")
         }
         if (files != null) {
-            val attachments = if (channelId == null) postFiles else attachmentDrafts(channelId, channelId)
+            val attachments = if (channelId == null) composer.postFiles else attachmentDrafts(channelId, channelId)
             attachments.addShare(files)?.let { return it }
         }
         closePreviews()
         if (channelId == null) {
-            postDraft = share.appendTo(postDraft)
-            postSelection = TextRange(postDraft.length)
+            composer.postDraft = share.appendTo(composer.postDraft)
+            composer.postSelection = TextRange(composer.postDraft.length)
             overlay = "new-post"
         } else {
-            val old = draft(channelId)
+            val old = outbox.draft(channelId)
             val text = share.appendTo(old.text)
-            putDraft(channelId, old.copy(text = text, selection = TextRange(text.length)))
+            outbox.putDraft(channelId, old.copy(text = text, selection = TextRange(text.length)))
             navigation.thread = null
             overlay = null
             navigation.navigate("/channels/${channelId.encodeURLParameter()}")

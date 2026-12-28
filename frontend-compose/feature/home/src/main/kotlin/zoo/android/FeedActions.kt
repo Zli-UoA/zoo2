@@ -19,7 +19,7 @@ internal data class FeedVisit(
         return when (page) {
             FeedPage.Profile -> state.overlay == "profile" && state.profile.text("id") == id
             FeedPage.Post -> state.overlay == "post" && state.openedPostId == id
-            FeedPage.NewPost -> state.overlay == "new-post" && state.quoteDraft?.id.orEmpty() == id
+            FeedPage.NewPost -> state.overlay == "new-post" && state.composer.quoteDraft?.id.orEmpty() == id
             FeedPage.Edit -> state.overlay == "edit-entry" && state.editing?.item?.id == id
             FeedPage.Home -> state.overlay == null && state.home.timeline == id
             FeedPage.Notifications, FeedPage.Bubble -> state.overlay == null
@@ -71,10 +71,10 @@ internal data class FeedState(
     private fun canSend(state: FeedWindow, app: Session): Boolean {
         if (!online || !app.env.online || state.saving) return false
         return when (visit.page) {
-            FeedPage.NewPost -> editor is FeedEditor.Compose && editor.channelId == state.postChannelId &&
-                editor.visibility == state.postVisibility && state.postSettingsReady && !state.federationPending &&
-                state.postFiles.canSend(state.postDraft) && (state.postChannelId == null ||
-                    state.postVisibility == "followers" || composer?.allows(state, app) == true)
+            FeedPage.NewPost -> editor is FeedEditor.Compose && editor.channelId == state.composer.postChannelId &&
+                editor.visibility == state.composer.postVisibility && state.composer.postSettingsReady && !state.composer.federationPending &&
+                state.composer.postFiles.canSend(state.composer.postDraft) && (state.composer.postChannelId == null ||
+                    state.composer.postVisibility == "followers" || composer?.allows(state, app) == true)
             FeedPage.Post -> editor is FeedEditor.Reply && editor.post == state.openedPostId && !readOnly &&
                 currentRows(state)?.root?.id == visit.id && state.replyDraft.isNotBlank() && state.replyOptions(visit.id) != null
             FeedPage.Edit -> editor is FeedEditor.Edit && state.editing?.item?.let { item ->

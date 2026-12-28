@@ -85,16 +85,16 @@ internal fun feedEditor(
     channels: PostChannels?, mentions: MentionCandidates?,
 ): FeedEditor? = when (visit.page) {
     FeedPage.NewPost -> {
-        val ready = state.postSettingsReady
-        val linked = state.postChannelId != null && state.postVisibility != "followers"
+        val ready = state.composer.postSettingsReady
+        val linked = state.composer.postChannelId != null && state.composer.postVisibility != "followers"
         val pending = linked && channels?.synchronized != true
-        val canSend = online && !state.saving && ready && !state.federationPending &&
-            (!linked || channels?.allows(state, app) == true) && state.postFiles.canSend(state.postDraft)
+        val canSend = online && !state.saving && ready && !state.composer.federationPending &&
+            (!linked || channels?.allows(state, app) == true) && state.composer.postFiles.canSend(state.composer.postDraft)
         FeedEditor.Compose(
-            InputState(state.postDraft, mentionCandidates = mentions, canSend = canSend, selection = state.postSelection),
-            channels, state.postChannelId, pending, state.postVisibility.takeIf { ready },
-            state.federatePost.takeIf { ready && (state.federationAvailable || state.federationPending) },
-            state.federationPending)
+            InputState(state.composer.postDraft, mentionCandidates = mentions, canSend = canSend, selection = state.composer.postSelection),
+            channels, state.composer.postChannelId, pending, state.composer.postVisibility.takeIf { ready },
+            state.composer.federatePost.takeIf { ready && (state.composer.federationAvailable || state.composer.federationPending) },
+            state.composer.federationPending)
     }
     FeedPage.Edit -> FeedEditor.Edit(
         InputState(state.editDraft, expanded = true, canSend = online && !state.saving && state.editDraft.isNotBlank(),

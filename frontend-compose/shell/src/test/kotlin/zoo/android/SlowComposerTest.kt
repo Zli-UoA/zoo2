@@ -50,31 +50,31 @@ class SlowComposerTest {
             val settingsKey = homePreferenceKey(session, "zoo-home-post-settings:v1:")
             val saved = obj("channel_id" to "general", "apub" to true).toString()
             writeHomePreference(session, settingsKey, saved)
-            state.restorePostSettings()
+            state.composer.restorePostSettings()
             val screen = AndroidScreen.NewPost(InputState(), emptyList(), false)
             runCurrent()
             assertFalse(session.repo.channels.loading.value)
             assertFalse(session.repo.members.loading.value)
-            assertTrue(state.postChannelPending(emptyList(), initialSyncSucceeded = false))
-            assertFalse(state.postChannelPending(emptyList(), initialSyncSucceeded = true))
-            assertTrue(state.federationPending)
+            assertTrue(state.composer.postChannelPending(emptyList(), initialSyncSucceeded = false))
+            assertFalse(state.composer.postChannelPending(emptyList(), initialSyncSucceeded = true))
+            assertTrue(state.composer.federationPending)
             state.dispatch(AndroidUiAction.OpenSetting("toggle-federation"), screen, null, emptyList(), null, null) {}
-            assertFalse(state.federationPending)
-            state.postDraft = "同期前の投稿"
+            assertFalse(state.composer.federationPending)
+            state.composer.postDraft = "同期前の投稿"
             state.dispatch(AndroidUiAction.UseInputTool(InputTool.Send), screen, null, emptyList(), null, null) {}
             runCurrent()
-            assertEquals("同期前の投稿", state.postDraft)
-            assertEquals("general", state.postChannelId)
+            assertEquals("同期前の投稿", state.composer.postDraft)
+            assertEquals("general", state.composer.postChannelId)
             assertEquals(saved, readHomePreference(session, settingsKey))
             assertTrue(writes.isEmpty())
             val federationOnly = ConnectedScreenState(session, platform, phone.controller)
             try {
-                federationOnly.restorePostSettings()
+                federationOnly.composer.restorePostSettings()
                 federationOnly.dispatch(AndroidUiAction.SelectPostChannel(null), screen, null, emptyList(), null, null) {}
-                federationOnly.postDraft = "配信設定確認前の投稿"
+                federationOnly.composer.postDraft = "配信設定確認前の投稿"
                 federationOnly.dispatch(AndroidUiAction.UseInputTool(InputTool.Send), screen, null, emptyList(), null, null) {}
                 runCurrent()
-                assertEquals("配信設定確認前の投稿", federationOnly.postDraft)
+                assertEquals("配信設定確認前の投稿", federationOnly.composer.postDraft)
                 assertTrue(writes.isEmpty())
                 assertEquals(saved, readHomePreference(session, settingsKey))
             } finally {
@@ -90,22 +90,22 @@ class SlowComposerTest {
             state.dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.QuoteRenote),
                 AndroidScreen.Home(listOf(entry)), null, emptyList(), null, null) {}
             assertEquals("new-post", state.overlay)
-            assertEquals("unlisted", state.postVisibility)
+            assertEquals("unlisted", state.composer.postVisibility)
             for ((text, audience) in listOf("一件目" to "public", "二件目" to "followers")) {
-                state.postDraft = text
+                state.composer.postDraft = text
                 state.dispatch(AndroidUiAction.SelectPostVisibility(audience), screen, null, emptyList(), null, null) {}
                 state.dispatch(AndroidUiAction.UseInputTool(InputTool.Send), screen, null, emptyList(), null, null) {}
-                assertEquals("", state.postDraft)
+                assertEquals("", state.composer.postDraft)
             }
-            state.postDraft = "三件目を編集中"
+            state.composer.postDraft = "三件目を編集中"
             runCurrent()
             assertEquals(listOf("一件目"), writes.map { it.text("content") })
             assertEquals(saved, readHomePreference(session, settingsKey))
-            val pending = state.withOutgoing("/home", emptyList())
-            assertEquals(listOf("一件目", "二件目"), pending.map { it.body })
-            assertEquals("11/21 12:05", pending.first().quote?.dateTime)
-            assertEquals("@nagi@actor.example", pending.first().quote?.handle)
-            assertEquals("actor.example", pending.first().quote?.remoteHost)
+            val pending = state.composer.withOutgoing(emptyList())
+            assertEquals(listOf("二件目", "一件目"), pending.map { it.body })
+            assertEquals("11/21 12:05", pending.last().quote?.dateTime)
+            assertEquals("@nagi@actor.example", pending.last().quote?.handle)
+            assertEquals("actor.example", pending.last().quote?.remoteHost)
             assertTrue(pending.all {
                 it.delivery == EntryDelivery.Sending && it.authorId == "me" && it.time.isNotBlank() && it.postHeader != null
             })
@@ -117,12 +117,12 @@ class SlowComposerTest {
             assertEquals(listOf("unlisted", "followers"), writes.map { it.text("visibility") })
             val reopened = ConnectedScreenState(session, platform, phone.controller)
             try {
-                reopened.restorePostSettings()
-                assertEquals("followers", reopened.postVisibility)
+                reopened.composer.restorePostSettings()
+                assertEquals("followers", reopened.composer.postVisibility)
             } finally {
                 reopened.close()
             }
-            assertEquals("三件目を編集中", state.postDraft)
+            assertEquals("三件目を編集中", state.composer.postDraft)
         } finally {
             state.close()
             phone.close()

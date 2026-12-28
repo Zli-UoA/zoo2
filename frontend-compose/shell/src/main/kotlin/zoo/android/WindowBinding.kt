@@ -18,7 +18,7 @@ private suspend fun readWindow(session: Session, state: ConnectedScreenState, re
     try {
         when (read) {
             WindowRead.SavedPins -> state.loadCachedPins()
-            WindowRead.PostSettings -> state.restorePostSettings()
+            WindowRead.PostSettings -> state.composer.restorePostSettings()
             is WindowRead.Pins -> state.refreshPins()
             is WindowRead.Thread -> state.loadThread(read.thread)
             is WindowRead.People -> {

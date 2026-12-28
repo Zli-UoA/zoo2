@@ -57,7 +57,7 @@ private class VisitActions(
     private val session: Session,
     private val table: SyncedTable,
 ) : ConversationActions {
-    override fun send(target: ConversationTarget) = state.sendConversation(target, table)
+    override fun send(target: ConversationTarget) = state.outbox.sendConversation(target, table)
 
     override suspend fun loadOlder(target: ConversationTarget) {
         val navigation = state.navigation
@@ -133,7 +133,7 @@ fun bindConversation(
     val observed = store.state.collectChannelState()
     val view by remember(store) { derivedStateOf(structuralEqualityPolicy()) { observed.value.content() } }
     val key = target.threadId?.let { "${target.channelId}:$it" } ?: target.channelId
-    val outgoing by remember(state, key) { derivedStateOf(structuralEqualityPolicy()) { state.outgoingFor(key) } }
+    val outgoing by remember(state, key) { derivedStateOf(structuralEqualityPolicy()) { state.outbox.outgoingFor(key) } }
     val useSaved by rememberUpdatedState(useSavedBase)
     val source = if (baseSource != null) {
         remember(store, baseSource, window.parent, window.online) {
@@ -158,7 +158,7 @@ fun bindConversation(
         if (body == null || target.channelId in session.repo.channelsWithoutAccess.value) return@LaunchedEffect
         state.forgetSearchPreviews(body.forgotten)
         body.changed.forEach(state::rememberEntry)
-        state.reconcileOutgoing(body.batch.confirmed)
+        state.outbox.reconcileOutgoing(body.batch.confirmed)
     }
     // 最初の配置と並行して端末内のカードだけを読む。通信は表示範囲を確認してから開始する。
     LaunchedEffect(store, visible, appearance.encrypted) {

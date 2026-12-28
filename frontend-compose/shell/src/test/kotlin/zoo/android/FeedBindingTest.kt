@@ -100,11 +100,11 @@ class FeedBindingTest {
                 send(AndroidUiAction.TextChanged("new draft"))
                 old(AndroidUiAction.TextChanged("old editor"))
                 old(AndroidUiAction.UseInputTool(InputTool.Send))
-                assertEquals("new draft", state.postDraft)
+                assertEquals("new draft", state.composer.postDraft)
                 platform.visible(false)
                 session.update(platform.env)
                 send(AndroidUiAction.TextChanged("hidden"))
-                assertEquals("new draft", state.postDraft)
+                assertEquals("new draft", state.composer.postDraft)
             }
             ui.waitForIdle()
             ui.runOnIdle {

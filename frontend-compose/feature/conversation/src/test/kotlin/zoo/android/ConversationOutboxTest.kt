@@ -1,9 +1,6 @@
 package zoo.android
 
 import android.app.Activity
-import androidx.compose.runtime.snapshots.Snapshot
-import androidx.compose.runtime.snapshots.SnapshotStateObserver
-import androidx.compose.ui.text.TextRange
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.*
 import io.ktor.http.*
@@ -15,14 +12,13 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import zoo.*
-import zoo.android.phone.AndroidPhoneHost
 import zoo.android.ui.*
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
-class RestoredSendReconnectTest {
-    private val AndroidPlatform.writer get() = inputWriter as TestInputWriter
+class ConversationOutboxTest {
+    private val room = obj("id" to "room", "name" to "room")
 
     /**
      * 再接続のあと、参加情報が今の接続で追いつく前に照合の応答（`unavailable`）が届いても、未配信と決めない。
@@ -41,22 +37,13 @@ class RestoredSendReconnectTest {
                 respond("""{"data":{"items":{"sent-1":{"status":"$current"}}}}""", headers = json)
             }
         })
-        val http = HttpClient(engine)
-        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
-        val config = zoo.Config("https://zoo.test", "/api/shapes", "me", false)
-        val platform = testAndroidPlatform(activity, http, config)
-        platform.writer.context = kotlin.coroutines.EmptyCoroutineContext
-        val transport = memoryHistory(platform) { emptyMap() }
-        val session = Session(Repository(config, transport, http, backgroundScope, synchronize = false), backgroundScope, platform.env)
-        val phone = AndroidPhoneHost(activity, session, http) {}
-        val state = ConnectedScreenState(session, platform, phone.controller)
-        fun pending() = state.withOutgoing("private", emptyList())
-        fun assertStillSending() {
-            val entry = pending().single()
-            assertEquals(EntryDelivery.Sending, entry.delivery)
-            assertNull(entry.recoverDraft)
-        }
-        try {
+        withState(engine, confirmed = null) { platform, state ->
+            fun pending() = state.outgoingFor("private")
+            fun assertStillSending() {
+                val entry = pending().single()
+                assertEquals(EntryDelivery.Sending, entry.delivery)
+                assertNull(entry.recoverDraft)
+            }
             assertTrue(platform.env.online)
             platform.writePendingSend("sent-1", obj("key" to "private", "text" to "前回の本文", "created_at" to "2026-11-30T00:00:00Z"))
 
@@ -86,10 +73,6 @@ class RestoredSendReconnectTest {
             assertEquals(4, resolves)
             assertTrue(pending().isEmpty())
             assertTrue(platform.readPendingSends().isEmpty())
-        } finally {
-            state.close()
-            phone.close()
-            http.close()
         }
     }
 
@@ -113,7 +96,7 @@ class RestoredSendReconnectTest {
             state.restorePendingSends(setOf("room"), membershipSynced = true)
             runCurrent()
 
-            val entries = state.withOutgoing("room", emptyList()).associateBy { it.id }
+            val entries = state.outgoingFor("room").associateBy { it.id }
             val command = entries.getValue("command-1")
             assertEquals(EntryDelivery.Failed, command.delivery)
             assertNull(command.recoverDraft)
@@ -147,7 +130,7 @@ class RestoredSendReconnectTest {
             state.restorePendingSends(setOf("room"), membershipSynced = true)
             runCurrent()
             assertEquals(1, resolves)
-            val waiting = state.withOutgoing("room", emptyList()).single()
+            val waiting = state.outgoingFor("room").single()
             assertEquals(EntryDelivery.Sending, waiting.delivery)
             assertNull(waiting.recoverDraft)
 
@@ -156,7 +139,7 @@ class RestoredSendReconnectTest {
             state.restorePendingSends(setOf("room"), membershipSynced = true)
             runCurrent()
             assertEquals(2, resolves)
-            val failed = state.withOutgoing("room", emptyList()).single()
+            val failed = state.outgoingFor("room").single()
             assertEquals(EntryDelivery.Failed, failed.delivery)
             assertNotNull(failed.recoverDraft)
         }
@@ -217,11 +200,11 @@ class RestoredSendReconnectTest {
             gate.complete(Unit)
             runCurrent()
             assertTrue(platform.readPendingSends().isEmpty())
-            val failed = state.withOutgoing("room", emptyList()).single()
+            val failed = state.outgoingFor("room").single()
             assertEquals(EntryDelivery.Failed, failed.delivery)
             // 本文はメモリ上の下書きへ戻せる（端末には残さない）。
             requireNotNull(failed.recoverDraft).invoke()
-            assertEquals("/unknown ordinary text", state.draftText("room"))
+            assertEquals("/unknown ordinary text", state.draft("room").text)
             assertEquals("", platform.readDraft("room"))
             assertTrue(platform.readPendingSends().isEmpty())
         }
@@ -250,7 +233,7 @@ class RestoredSendReconnectTest {
             runCurrent()
             send(state, "/deploy production")
             runCurrent()
-            val commandId = state.withOutgoing("room", emptyList()).single { it.body == "/deploy production" }.id
+            val commandId = state.outgoingFor("room").single { it.body == "/deploy production" }.id
             // 前の送信を待っている間は印を付けない（再起動後は通常の送信待ちとして確かめ、届いていなければ戻せる）。
             assertNull(platform.readPendingSends().getValue(commandId)["command"])
 
@@ -261,107 +244,10 @@ class RestoredSendReconnectTest {
 
             command.complete(Unit)
             runCurrent()
-            val failed = state.withOutgoing("room", emptyList()).single { it.id == commandId }
+            val failed = state.outgoingFor("room").single { it.id == commandId }
             assertEquals(EntryDelivery.Failed, failed.delivery)
             assertNull(failed.recoverDraft)
             assertFalse(commandId in platform.readPendingSends())
-        }
-    }
-
-    @Test fun botDmHasNoEncryptionControlInCreationOrConversationSettings() = runTest {
-        withState(recordingEngine(mutableListOf())) { _, state ->
-            state.dispatch(AndroidUiAction.CreateDm, conversation, room, emptyList(), null, null) {}
-            state.dispatch(AndroidUiAction.SelectResult("bob"), conversation, room, emptyList(), null, null) {}
-            val dm = obj("id" to "dm", "channel_name" to "dm:bob:me", "is_dm" to true)
-            fun offersConversion(users: Map<String, Row>) =
-                state.channelSettings(dm, true, false, null, emptyList(), users)
-                    .flatMap { it.entries }.any { it.id == "encrypt-dm" }
-            val bot = mapOf("bob" to obj("is_bot" to true, "bot_dm_enabled" to true))
-            val person = mapOf("bob" to obj("is_bot" to false))
-            assertNull(state.dmEncryptionOption(bot))
-            assertFalse(offersConversion(bot))
-            assertFalse(offersConversion(emptyMap()))
-            assertEquals(false, state.dmEncryptionOption(person))
-            assertTrue(offersConversion(person))
-        }
-    }
-
-    @Test fun creationLocksOnlyWhenTheDmRowItselfIndicatesEncryption() = runTest {
-        withState(recordingEngine(mutableListOf())) { _, state ->
-            state.dispatch(AndroidUiAction.CreateDm, conversation, room, emptyList(), null, null) {}
-            state.dispatch(AndroidUiAction.SelectResult("bob"), conversation, room, emptyList(), null, null) {}
-            val plain = obj("id" to "dm", "channel_name" to "dm:bob:me", "is_dm" to true)
-            val encrypted = obj("id" to "dm", "channel_name" to "edm:bob:me")
-            state.purgeEncryptedDrafts(listOf(encrypted))
-            assertTrue(state.channelSections(listOf(plain), emptyMap(),
-                listOf(obj("channel_id" to "dm", "user_id" to "me"))).flatMap { it.channels }.single().encrypted)
-            assertNull(state.selectedEncryptedDmId(listOf(plain)))
-            assertEquals("dm", state.selectedEncryptedDmId(listOf(encrypted)))
-            assertEquals("dm", state.selectedEncryptedDmId(listOf(obj("id" to "dm", "channel_name" to "dm:bob:me", "encrypted" to true))))
-        }
-    }
-
-    @Test fun retryAfterDirectShareTimeoutRequiresCurrentMembership() = runTest {
-        val rooms = kotlinx.coroutines.flow.MutableStateFlow<List<Row>?>(listOf(room))
-        val members = kotlinx.coroutines.flow.MutableStateFlow<List<Row>?>(null)
-        val share = IncomingShare("共有", emptyList(), directRequested = true)
-        withState(recordingEngine(mutableListOf())) { _, state ->
-            assertNotNull(state.receiveShare(share, "room", { true }, rooms, members))
-            members.value = emptyList()
-            assertNotNull(state.receiveShare(share, "room", rooms = rooms, membership = members))
-            assertEquals("", state.draftText("room"))
-            members.value = listOf(obj("channel_id" to "room", "user_id" to "me"))
-            rooms.value = listOf(obj("id" to "room", "posting_policy" to "managers", "created_user_id" to "other"))
-            assertNotNull(state.receiveShare(share, "room", { true }, rooms, members))
-            assertEquals("", state.draftText("room"))
-            rooms.value = listOf(room)
-            assertNull(state.receiveShare(share, "room", rooms = rooms, membership = members))
-            assertEquals("共有", state.draftText("room"))
-        }
-    }
-
-    @Test fun staleDirectShareNeverStartsAnUploadOrMovesTheDraftToTheEncryptedDm() = runTest {
-        val old = obj("id" to "old", "channel_name" to "dm:bob:me")
-        val both = listOf(old, obj("id" to "new", "channel_name" to "edm:bob:me"))
-        val rooms = kotlinx.coroutines.flow.MutableStateFlow<List<Row>?>(both)
-        val members = kotlinx.coroutines.flow.MutableStateFlow<List<Row>?>(listOf(obj("channel_id" to "old", "user_id" to "me")))
-        val share = IncomingShare("共有", listOf(android.net.Uri.parse("content://photos.example/file")), directRequested = true)
-        withState(recordingEngine(mutableListOf())) { _, state ->
-            assertNotNull(state.receiveShare(share, "old", rooms = rooms, membership = members))
-            rooms.value = listOf(old)
-            assertNotNull(state.receiveShare(IncomingShare("共有", emptyList(), directRequested = true), "old",
-                { rooms.value = both; true }, rooms, members))
-            assertEquals("", state.draftText("old"))
-            assertEquals("", state.draftText("new"))
-            assertNull(state.navigation.channelId)
-        }
-    }
-
-    @Test fun revokedDirectShareDoesNotChangeTheDraftOrNavigate() = runTest {
-        withState(recordingEngine(mutableListOf())) { _, state ->
-            val share = IncomingShare("共有した本文", emptyList())
-            assertNotNull(state.receiveShare(share, "room", room) { false })
-            assertEquals("", state.draftText("room"))
-            assertNull(state.navigation.channelId)
-            assertNull(state.receiveShare(share, "room", room) { true })
-            assertEquals("共有した本文", state.draftText("room"))
-            assertEquals("room", state.navigation.channelId)
-        }
-    }
-
-    /** アプリが起動していないときに共有し、同期し終えた一覧で確かめた先が DM なら、共有した本文を端末に書かない。 */
-    @Test fun sharedTextIntoAConfirmedDmIsNotPersisted() = runTest {
-        val engine = MockEngine(MockEngineConfig().apply {
-            dispatcher = StandardTestDispatcher(testScheduler)
-            addHandler { respond("[]", headers = headersOf(HttpHeaders.ContentType, "application/json")) }
-        })
-        withState(engine) { platform, state ->
-            assertNull(state.receiveShare(IncomingShare("共有した本文", emptyList()), "dm", obj("id" to "dm", "is_dm" to true)))
-            assertEquals("共有した本文", state.draftText("dm"))
-            assertEquals("", platform.readDraft("dm"))
-            // 平文のチャンネルは、これまでどおり端末にも残す。
-            assertNull(state.receiveShare(IncomingShare("共有した本文", emptyList()), "room", room))
-            assertEquals("共有した本文", platform.readDraft("room"))
         }
     }
 
@@ -386,7 +272,7 @@ class RestoredSendReconnectTest {
         })
         withState(engine, headers = { if (authFails) error("Token refresh failed") else emptyMap() }) { platform, state ->
             fun assertRestorable(text: String) {
-                val failed = state.withOutgoing("room", emptyList()).single { it.body == text }
+                val failed = state.outgoingFor("room").single { it.body == text }
                 assertEquals(EntryDelivery.Failed, failed.delivery)
                 assertNotNull(failed.recoverDraft)
                 assertNull(platform.readPendingSends().getValue(failed.id)["command"])
@@ -416,128 +302,18 @@ class RestoredSendReconnectTest {
         }
     }
 
-    private val room = obj("id" to "room", "name" to "room")
-    private val conversation = AndroidScreen.Conversation("room", "room", "", emptyList(), InputState())
-
-    @Test fun editingTheDraftInvalidatesOnlyTheComposerUntilTheLayoutChanges() = runTest {
-        withState(recordingEngine(mutableListOf())) { platform, state ->
-            val changes = mutableSetOf<String>()
-            val observer = SnapshotStateObserver { it() }
-            val changed: (String) -> Unit = { changes.add(it) }
-            fun dispatch(action: AndroidUiAction) {
-                state.dispatch(action, conversation, room, emptyList(), null, null) {}
-                Snapshot.sendApplyNotifications()
-            }
-            observer.start()
-            try {
-                lateinit var input: TimelineInput
-                observer.observeReads("timeline", changed) {
-                    input = state.input("room", canPost = true)
-                    assertNull(input.lastSend)
-                }
-                observer.observeReads("composer", changed) { assertEquals("", input.current().text) }
-                dispatch(AndroidUiAction.TextChanged("入力中"))
-                assertEquals(setOf("composer"), changes)
-                assertEquals("入力中", platform.readDraft("room"))
-
-                changes.clear()
-                dispatch(AndroidUiAction.SelectInput(TextRange(2)))
-                assertEquals(setOf("composer"), changes)
-                assertEquals(TextRange(2), input.current().selection)
-
-            } finally {
-                observer.stop()
-                observer.clear()
-            }
-        }
-    }
-
-    @Test fun sendingFromAnOlderWindowPreservesTheNewerWindowsDraft() = runTest {
-        val engine = MockEngine { kotlinx.coroutines.awaitCancellation() }
-        withState(engine) { platform, state ->
-            platform.writeDraft("room", "first")
-            assertEquals("first", state.draftText("room"))
-            platform.writeDraft("room", "second")
-            state.sendInput()
-            assertEquals("second", platform.readDraft("room"))
-            assertEquals("second", state.input("room", true).current().text)
-            assertTrue(platform.readPendingSends().isEmpty())
-        }
-    }
-
-    @Test fun anotherWindowObservesEditsAndDoesNotRecoverAnInFlightSend() = runTest {
-        val engine = MockEngine { kotlinx.coroutines.awaitCancellation() }
-        lateinit var other: ConnectedScreenState
-        withState(engine, secondWindow = { other = it }) { platform, state ->
-            val input = other.input("room", true)
-            other.dispatch(AndroidUiAction.TextChanged("old"), conversation, room, emptyList(), null, null) {}
-            assertEquals("old", input.current().text)
-            state.dispatch(AndroidUiAction.TextChanged("edited"), conversation, room, emptyList(), null, null) {}
-            assertEquals("edited", input.current().text)
-            state.sendInput()
-            assertEquals("", input.current().text)
-            assertEquals(1, platform.readPendingSends().size)
-            other.restorePendingSends(setOf("room"), membershipSynced = true)
-            assertTrue(other.withOutgoing("room", emptyList()).isEmpty())
-            other.sendInput()
-            assertEquals(1, platform.readPendingSends().size)
-        }
-    }
-
-    @Test fun recreatedWindowCanRecoverASendThatFailsAfterRestore() = runTest {
-        val finish = kotlinx.coroutines.CompletableDeferred<Unit>()
-        var resolves = 0
-        lateinit var id: String
-        val engine = MockEngine(MockEngineConfig().apply {
-            dispatcher = StandardTestDispatcher(testScheduler)
-            addHandler { request ->
-                val json = headersOf(HttpHeaders.ContentType, "application/json")
-                when (request.url.encodedPath) {
-                    "/api/messages" -> {
-                        finish.await()
-                        respond("{}", HttpStatusCode.ServiceUnavailable, json)
-                    }
-                    "/api/messages/forwards/resolve" -> {
-                        resolves++
-                        respond("""{"data":{"items":{"$id":{"status":"unavailable"}}}}""", headers = json)
-                    }
-                    else -> respond("[]", headers = json)
-                }
-            }
-        })
-        lateinit var recreated: ConnectedScreenState
-        withState(engine, joinedNow = { setOf("room") }, secondWindow = { recreated = it }) { platform, original ->
-            send(original, "送信待ち")
-            runCurrent()
-            id = platform.readPendingSends().keys.single()
-            original.close()
-            recreated.restorePendingSends(setOf("room"), membershipSynced = true)
-            runCurrent()
-            assertEquals(0, resolves)
-            assertTrue(recreated.withOutgoing("room", emptyList()).isEmpty())
-            finish.complete(Unit)
-            runCurrent()
-            assertEquals(1, resolves)
-            val failed = recreated.withOutgoing("room", emptyList()).single()
-            assertEquals(EntryDelivery.Failed, failed.delivery)
-            assertNotNull(failed.recoverDraft).invoke()
-            assertEquals("送信待ち", recreated.draftText("room"))
-            assertTrue(platform.readPendingSends().isEmpty())
-        }
-    }
-
-    private fun send(state: ConnectedScreenState, text: String) {
-        state.dispatch(AndroidUiAction.TextChanged(text), conversation, room, emptyList(), null, null) {}
-        state.dispatch(AndroidUiAction.UseInputTool(InputTool.Send), conversation, room, emptyList(), null, null) {}
+    private fun send(state: ConversationOutbox, text: String) {
+        state.type(text)
+        state.sendInput()
     }
 
     /** 1 件ずつ送って失敗させ、本文ごとの失敗した送信を返す。 */
-    private fun TestScope.sendAll(state: ConnectedScreenState, vararg texts: String): Map<String, TimelineItem> {
+    private fun TestScope.sendAll(state: ConversationOutbox, vararg texts: String): Map<String, TimelineItem> {
         texts.forEach { text ->
             send(state, text)
             runCurrent()
         }
-        return state.withOutgoing("room", emptyList()).associateBy { it.body }
+        return state.outgoingFor("room").associateBy { it.body }
     }
 
     /** 端末から戻した未編集の下書きは、チャンネルが暗号化（または DM）と分かって端末の保存値を消したあとも、入力欄に残す。 */
@@ -549,14 +325,14 @@ class RestoredSendReconnectTest {
         withState(engine) { platform, state ->
             platform.writeDraft("dm", "保存した本文")
             platform.writeDraft("dm:thread", "開いていないスレッドの本文")
-            assertEquals("保存した本文", state.draftText("dm"))
+            assertEquals("保存した本文", state.draft("dm").text)
 
             state.purgeEncryptedDrafts(listOf(obj("id" to "dm", "is_dm" to true)))
 
             assertEquals("", platform.readDraft("dm"))
             assertEquals("", platform.readDraft("dm:thread"))
-            assertEquals("保存した本文", state.draftText("dm"))
-            assertEquals("開いていないスレッドの本文", state.draftText("dm:thread"))
+            assertEquals("保存した本文", state.draft("dm").text)
+            assertEquals("開いていないスレッドの本文", state.draft("dm:thread").text)
         }
     }
 
@@ -572,7 +348,7 @@ class RestoredSendReconnectTest {
         val sends = listOf(StartupAction.Send("cached-dm", "復元中の本文", id = "s1"), StartupAction.Send("cached-room", "部屋の本文", id = "s2"))
         withState(engine, startupSends = sends, confirmed = null) { platform, state ->
             sends.forEach { state.replaySend(it) }
-            assertEquals("復元中の本文", state.draftText("cached-dm"))
+            assertEquals("復元中の本文", state.draft("cached-dm").text)
             assertEquals("", platform.readDraft("cached-dm"))
             assertEquals("", platform.readDraft("cached-room"))
 
@@ -580,7 +356,7 @@ class RestoredSendReconnectTest {
             state.purgeEncryptedDrafts(rows, synced = rows)
             // DM と分かったら端末に残さない。通常の平文チャンネルと確認できたら保存する。
             assertEquals("", platform.readDraft("cached-dm"))
-            assertEquals("復元中の本文", state.draftText("cached-dm"))
+            assertEquals("復元中の本文", state.draft("cached-dm").text)
             assertEquals("部屋の本文", platform.readDraft("cached-room"))
         }
     }
@@ -597,7 +373,7 @@ class RestoredSendReconnectTest {
         val drafts = mapOf("room" to InputState("復元中に書いた本文"), "cleared" to InputState())
         withState(engine, startupDrafts = drafts, confirmed = null) { platform, state ->
             platform.writeDraft("cleared", "前回の下書き")
-            assertEquals("復元中に書いた本文", state.draftText("room"))
+            assertEquals("復元中に書いた本文", state.draft("room").text)
             assertEquals("", platform.readDraft("room"))
             // 同期していない一覧では確定しない。
             state.purgeEncryptedDrafts(listOf(obj("id" to "room")), synced = null)
@@ -612,7 +388,7 @@ class RestoredSendReconnectTest {
 
     /**
      * 表示用の一覧（キャッシュ）と同期した一覧が同じで、表示の一覧が変わらなくても、同期が済んだら保存を待っている下書きを確定する
-     * （画面は `synchronizedRows` を直接購読して [ConnectedScreenState.confirmDraftChannels] を呼ぶ）。確定後の編集も保存する。
+     * （画面は `synchronizedRows` を直接購読して [ConversationOutbox.confirmDraftChannels] を呼ぶ）。確定後の編集も保存する。
      */
     @Test fun pendingDraftsAreConfirmedWhenTheSyncedListMatchesTheCache() = runTest {
         val engine = MockEngine(MockEngineConfig().apply {
@@ -627,7 +403,7 @@ class RestoredSendReconnectTest {
             // 同じ内容の一覧で同期が済んだ。
             state.confirmDraftChannels(rows)
             assertEquals("復元中の本文", platform.readDraft("room"))
-            state.dispatch(AndroidUiAction.TextChanged("続きの本文"), conversation, room, emptyList(), null, null) {}
+            state.type("続きの本文")
             assertEquals("続きの本文", platform.readDraft("room"))
         }
     }
@@ -653,7 +429,7 @@ class RestoredSendReconnectTest {
             state.confirmDraftChannels(listOf(obj("id" to "room")))
             assertEquals("確認前に送った本文", platform.readPendingSends().getValue(failed.id).text("text"))
             // 戻すと、端末の記録も下書きへ移る。
-            checkNotNull(state.withOutgoing("room", emptyList()).single().recoverDraft).invoke()
+            checkNotNull(state.outgoingFor("room").single().recoverDraft).invoke()
             assertTrue(platform.readPendingSends().isEmpty())
             assertEquals("確認前に送った本文", platform.readDraft("room"))
         }
@@ -679,7 +455,7 @@ class RestoredSendReconnectTest {
             }
         })
         withState(engine, confirmed = null) { platform, state ->
-            state.dispatch(AndroidUiAction.TextChanged("接続後に書いた本文"), conversation, room, emptyList(), null, null) {}
+            state.type("接続後に書いた本文")
             assertEquals("", platform.readDraft("room"))
             sendAll(state, "接続後に送った本文")
             assertEquals("", platform.readDraft("room"))
@@ -691,7 +467,7 @@ class RestoredSendReconnectTest {
         }
         withState(engine, confirmed = null) { platform, state ->
             val failed = sendAll(state, "接続後に送った本文").getValue("接続後に送った本文")
-            state.dispatch(AndroidUiAction.TextChanged("続きの本文"), conversation, room, emptyList(), null, null) {}
+            state.type("続きの本文")
             assertTrue(platform.readPendingSends().isEmpty())
             assertEquals("", platform.readDraft("room"))
             // 通常の平文チャンネルと確認できたら、下書きと送信待ちを書く。
@@ -723,11 +499,11 @@ class RestoredSendReconnectTest {
 
             state.restorePendingSends(setOf("room"), membershipSynced = true)
             runCurrent()
-            assertEquals(listOf("s1"), state.withOutgoing("room", emptyList()).map { it.id })
+            assertEquals(listOf("s1"), state.outgoingFor("room").map { it.id })
 
             gate.complete(Unit)
             job.join()
-            val failed = state.withOutgoing("room", emptyList()).single()
+            val failed = state.outgoingFor("room").single()
             assertEquals(EntryDelivery.Failed, failed.delivery)
             assertEquals(setOf("s1"), platform.readPendingSends().keys)
             checkNotNull(failed.recoverDraft).invoke()
@@ -756,11 +532,11 @@ class RestoredSendReconnectTest {
         withState(engine) { _, state ->
             val failed = sendAll(state, "戻す本文").getValue("戻す本文")
             checkNotNull(failed.recoverDraft).invoke()
-            state.dispatch(AndroidUiAction.UseInputTool(InputTool.Send), conversation, room, emptyList(), null, null) {}
+            state.sendInput()
             runCurrent()
             assertEquals(listOf(failed.id, failed.id), sent)
 
-            checkNotNull(state.withOutgoing("room", emptyList()).single().recoverDraft).invoke()
+            checkNotNull(state.outgoingFor("room").single().recoverDraft).invoke()
             send(state, "書き換えた本文")
             runCurrent()
             assertEquals(3, sent.size)
@@ -792,8 +568,8 @@ class RestoredSendReconnectTest {
         }
         // アプリを開き直した。
         withState(engine) { _, state ->
-            assertEquals("戻す本文", state.draftText("room"))
-            state.dispatch(AndroidUiAction.UseInputTool(InputTool.Send), conversation, room, emptyList(), null, null) {}
+            assertEquals("戻す本文", state.draft("room").text)
+            state.sendInput()
             runCurrent()
             assertEquals(2, sent.size)
             assertEquals(sent.first(), sent.last())
@@ -813,12 +589,12 @@ class RestoredSendReconnectTest {
                 respond("""{"data":{"items":{"p1":{"status":"unavailable"}}}}""", headers = json)
             }
         })
-        suspend fun TestScope.recover(platform: AndroidPlatform, state: ConnectedScreenState) {
+        suspend fun TestScope.recover(platform: AndroidPlatform, state: ConversationOutbox) {
             platform.writePendingSend("p1", obj("key" to "room", "text" to "前回の本文", "created_at" to "2026-11-30T00:00:00Z"))
             state.restorePendingSends(setOf("room"), membershipSynced = true)
             runCurrent()
-            checkNotNull(state.withOutgoing("room", emptyList()).single().recoverDraft).invoke()
-            assertEquals("前回の本文", state.draftText("room"))
+            checkNotNull(state.outgoingFor("room").single().recoverDraft).invoke()
+            assertEquals("前回の本文", state.draft("room").text)
             // まだ確認していないので、端末では送信待ちのまま。
             assertEquals(setOf("p1"), platform.readPendingSends().keys)
             assertEquals("", platform.readDraft("room"))
@@ -843,7 +619,7 @@ class RestoredSendReconnectTest {
             state.confirmDraftChannels(listOf(obj("id" to "room", "is_dm" to true)))
             assertTrue(platform.readPendingSends().isEmpty())
             assertEquals("", platform.readDraft("room"))
-            assertEquals("前回の本文", state.draftText("room"))
+            assertEquals("前回の本文", state.draft("room").text)
         }
     }
 
@@ -922,7 +698,7 @@ class RestoredSendReconnectTest {
         })
         withState(engine, confirmed = null) { platform, state ->
             platform.saveRecovered("戻す本文", "original")
-            state.dispatch(AndroidUiAction.UseInputTool(InputTool.Send), conversation, room, emptyList(), null, null) {}
+            state.sendInput()
             // 要求がサーバーに届き、応答を待っている間に、平文と確認した。
             awaitUntil { arrived.isCompleted }
             assertTrue(arrived.isCompleted)
@@ -936,10 +712,10 @@ class RestoredSendReconnectTest {
             gate.complete(false)
             repeat(100) {
                 runCurrent()
-                if (state.withOutgoing("room", emptyList()).singleOrNull()?.delivery == EntryDelivery.Failed) return@repeat
+                if (state.outgoingFor("room").singleOrNull()?.delivery == EntryDelivery.Failed) return@repeat
                 Thread.sleep(20)
             }
-            checkNotNull(state.withOutgoing("room", emptyList()).single().recoverDraft).invoke()
+            checkNotNull(state.outgoingFor("room").single().recoverDraft).invoke()
             assertTrue(platform.readPendingSends().isEmpty())
             assertEquals("戻す本文", platform.readDraft("room"))
             assertEquals("original", platform.readRecoveredSend("room")?.text("id"))
@@ -971,8 +747,8 @@ class RestoredSendReconnectTest {
         withState(engine, confirmed = null) { platform, state ->
             saved = { platform.readDraft("room") to platform.readPendingSends().keys }
             platform.writeDraft("room", "/deploy production")
-            assertEquals("/deploy production", state.draftText("room"))
-            state.dispatch(AndroidUiAction.UseInputTool(InputTool.Send), conversation, room, emptyList(), null, null) {}
+            assertEquals("/deploy production", state.draft("room").text)
+            state.sendInput()
             repeat(100) {
                 runCurrent()
                 if (commands.isNotEmpty()) return@repeat
@@ -987,10 +763,10 @@ class RestoredSendReconnectTest {
         }
         // 確認する前に終了して、開き直した。
         withState(engine, confirmed = null) { platform, state ->
-            assertEquals("", state.draftText("room"))
+            assertEquals("", state.draft("room").text)
             state.restorePendingSends(setOf("room"), membershipSynced = true)
             runCurrent()
-            assertTrue(state.withOutgoing("room", emptyList()).isEmpty())
+            assertTrue(state.outgoingFor("room").isEmpty())
             assertTrue(platform.readPendingSends().isEmpty())
             assertEquals(1, commands.size)
         }
@@ -1012,17 +788,17 @@ class RestoredSendReconnectTest {
             // 送信 ID の記録は書け、下書きの削除だけ書けない。
             var flushes = 0
             platform.writer.flush = { ++flushes == 1 }
-            state.dispatch(AndroidUiAction.UseInputTool(InputTool.Send), conversation, room, emptyList(), null, null) {}
+            state.sendInput()
             repeat(100) {
                 runCurrent()
-                if (state.withOutgoing("room", emptyList()).singleOrNull()?.delivery == EntryDelivery.Failed) return@repeat
+                if (state.outgoingFor("room").singleOrNull()?.delivery == EntryDelivery.Failed) return@repeat
                 Thread.sleep(20)
             }
             assertTrue(commands.isEmpty())
             // 下書きの削除まで進んで失敗した（その前の確認で終えたのではない）。端末の下書きは残る。
             assertEquals(2, flushes)
             assertEquals("/deploy production", platform.readDraft("room"))
-            val failed = state.withOutgoing("room", emptyList()).single()
+            val failed = state.outgoingFor("room").single()
             assertEquals(EntryDelivery.Failed, failed.delivery)
             assertNotNull(failed.recoverDraft)
         }
@@ -1055,12 +831,12 @@ class RestoredSendReconnectTest {
                 }
             }
         })
-        suspend fun TestScope.hold(platform: AndroidPlatform, state: ConnectedScreenState) {
+        suspend fun TestScope.hold(platform: AndroidPlatform, state: ConversationOutbox) {
             platform.writePendingSend("p1", obj("key" to "room", "text" to "/deploy production", "created_at" to "2026-11-30T00:00:00Z"))
             state.restorePendingSends(setOf("room"), membershipSynced = true)
             runCurrent()
-            checkNotNull(state.withOutgoing("room", emptyList()).single().recoverDraft).invoke()
-            assertEquals("/deploy production", state.draftText("room"))
+            checkNotNull(state.outgoingFor("room").single().recoverDraft).invoke()
+            assertEquals("/deploy production", state.draft("room").text)
             assertEquals(setOf("p1"), platform.readPendingSends().keys)
         }
         // 消せなければ、要求を始めない。送信待ちは端末に残る。
@@ -1069,22 +845,22 @@ class RestoredSendReconnectTest {
             // 送信待ちの削除が書けない（確認前で、ほかに端末に書いた記録が無いので、確かめるのはこの削除だけ）。
             var flushes = 0
             platform.writer.flush = { flushes++; false }
-            state.dispatch(AndroidUiAction.UseInputTool(InputTool.Send), conversation, room, emptyList(), null, null) {}
+            state.sendInput()
             repeat(100) {
                 runCurrent()
-                if (state.withOutgoing("room", emptyList()).singleOrNull()?.delivery == EntryDelivery.Failed) return@repeat
+                if (state.outgoingFor("room").singleOrNull()?.delivery == EntryDelivery.Failed) return@repeat
                 Thread.sleep(20)
             }
             assertTrue(commands.isEmpty())
             assertEquals(1, flushes)
-            assertEquals(EntryDelivery.Failed, state.withOutgoing("room", emptyList()).single().delivery)
+            assertEquals(EntryDelivery.Failed, state.outgoingFor("room").single().delivery)
             assertEquals(setOf("p1"), platform.readPendingSends().keys)
         }
         withState(engine, joinedNow = { setOf("room") }, confirmed = null) { platform, state ->
             saved = { platform.readDraft("room") to platform.readPendingSends().keys }
             hold(platform, state)
             val edits = platform.writer.edits
-            state.dispatch(AndroidUiAction.UseInputTool(InputTool.Send), conversation, room, emptyList(), null, null) {}
+            state.sendInput()
             repeat(100) {
                 runCurrent()
                 if (commands.isNotEmpty()) return@repeat
@@ -1100,10 +876,10 @@ class RestoredSendReconnectTest {
         }
         // 確認する前に終了して、開き直した。
         withState(engine, joinedNow = { setOf("room") }, confirmed = null) { platform, state ->
-            assertEquals("", state.draftText("room"))
+            assertEquals("", state.draft("room").text)
             state.restorePendingSends(setOf("room"), membershipSynced = true)
             runCurrent()
-            assertTrue(state.withOutgoing("room", emptyList()).isEmpty())
+            assertTrue(state.outgoingFor("room").isEmpty())
             assertTrue(platform.readPendingSends().isEmpty())
             assertEquals(1, commands.size)
         }
@@ -1140,20 +916,20 @@ class RestoredSendReconnectTest {
             platform.writePendingSend("p1", obj("key" to "room", "text" to "前回の本文", "created_at" to "2026-11-30T00:00:00Z"))
             state.restorePendingSends(setOf("room"), membershipSynced = true)
             runCurrent()
-            checkNotNull(state.withOutgoing("room", emptyList()).single().recoverDraft).invoke()
+            checkNotNull(state.outgoingFor("room").single().recoverDraft).invoke()
             // 変えずに送り直したが、失敗した。送信待ちは端末に残る。
-            state.dispatch(sendTool, conversation, room, emptyList(), null, null) {}
+            state.sendInput()
             repeat(100) {
                 runCurrent()
-                if (state.withOutgoing("room", emptyList()).singleOrNull()?.delivery == EntryDelivery.Failed) return@repeat
+                if (state.outgoingFor("room").singleOrNull()?.delivery == EntryDelivery.Failed) return@repeat
                 Thread.sleep(20)
             }
             assertEquals(1, sent.size)
-            assertEquals(EntryDelivery.Failed, state.withOutgoing("room", emptyList()).single().delivery)
+            assertEquals(EntryDelivery.Failed, state.outgoingFor("room").single().delivery)
             assertEquals(setOf("p1"), platform.readPendingSends().keys)
             // 同じ入力欄で、新しく入力したコマンドを送る。
-            state.dispatch(AndroidUiAction.TextChanged("/deploy production"), conversation, room, emptyList(), null, null) {}
-            state.dispatch(sendTool, conversation, room, emptyList(), null, null) {}
+            state.type("/deploy production")
+            state.sendInput()
             repeat(100) {
                 runCurrent()
                 if (commands.isNotEmpty()) return@repeat
@@ -1166,7 +942,7 @@ class RestoredSendReconnectTest {
         withState(engine, joinedNow = { setOf("room") }, confirmed = null) { platform, state ->
             state.restorePendingSends(setOf("room"), membershipSynced = true)
             runCurrent()
-            val restored = state.withOutgoing("room", emptyList()).single()
+            val restored = state.outgoingFor("room").single()
             assertEquals(EntryDelivery.Failed, restored.delivery)
             assertNotNull(restored.recoverDraft)
             assertEquals(setOf("p1"), platform.readPendingSends().keys)
@@ -1205,19 +981,17 @@ class RestoredSendReconnectTest {
     })
 
     /** 確認前に、端末の送信待ち `p1` を「下書きに戻す」で入力欄へ戻す（端末には送信待ちのまま残る）。 */
-    private suspend fun TestScope.holdP1(platform: AndroidPlatform, state: ConnectedScreenState, text: String) {
+    private suspend fun TestScope.holdP1(platform: AndroidPlatform, state: ConversationOutbox, text: String) {
         platform.writePendingSend("p1", obj("key" to "room", "text" to text, "created_at" to "2026-11-30T00:00:00Z"))
         state.restorePendingSends(setOf("room"), membershipSynced = true)
         runCurrent()
-        checkNotNull(state.withOutgoing("room", emptyList()).single().recoverDraft).invoke()
-        assertEquals(text, state.draftText("room"))
+        checkNotNull(state.outgoingFor("room").single().recoverDraft).invoke()
+        assertEquals(text, state.draft("room").text)
         assertEquals(setOf("p1"), platform.readPendingSends().keys)
     }
 
-    private fun ConnectedScreenState.type(text: String) =
-        dispatch(AndroidUiAction.TextChanged(text), conversation, room, emptyList(), null, null) {}
-
-    private fun ConnectedScreenState.sendInput() = dispatch(sendTool, conversation, room, emptyList(), null, null) {}
+    private fun ConversationOutbox.type(text: String) = changeText("room", text)
+    private fun ConversationOutbox.sendInput() = send("room", "room", sensitiveChannel = false)
 
     private fun TestScope.awaitUntil(done: () -> Boolean) {
         repeat(100) {
@@ -1227,14 +1001,14 @@ class RestoredSendReconnectTest {
         }
     }
 
-    private fun ConnectedScreenState.lastDelivery() = withOutgoing("room", emptyList()).lastOrNull()?.delivery
+    private fun ConversationOutbox.lastDelivery() = outgoingFor("room").lastOrNull()?.delivery
 
     /** 再起動後に、端末の送信待ちから戻せるものと、入力欄の本文。 */
     private suspend fun TestScope.afterRestart(engine: MockEngine, check: (List<TimelineItem>, String, AndroidPlatform) -> Unit) =
         withState(engine, joinedNow = { setOf("room") }, confirmed = null) { platform, state ->
             state.restorePendingSends(setOf("room"), membershipSynced = true)
             runCurrent()
-            check(state.withOutgoing("room", emptyList()), state.draftText("room"), platform)
+            check(state.outgoingFor("room"), state.draft("room").text, platform)
         }
 
     /** 確認前に戻した `/deploy production` を [edits] のとおり編集して送っても、要求の前に復元元の送信待ちを消す。 */
@@ -1303,11 +1077,11 @@ class RestoredSendReconnectTest {
             assertEquals(1, sent.size)
             // 送れなかったあいだは、前回の送信待ちを残す（確認前に終了しても本文を失わない）。
             assertEquals(setOf("p1"), platform.readPendingSends().keys)
-            checkNotNull(state.withOutgoing("room", emptyList()).single().recoverDraft).invoke()
+            checkNotNull(state.outgoingFor("room").single().recoverDraft).invoke()
             state.type("前回の本文です！")
             status = HttpStatusCode.OK
             state.sendInput()
-            awaitUntil { sent.size == 2 && state.withOutgoing("room", emptyList()).none { it.delivery == EntryDelivery.Sending } }
+            awaitUntil { sent.size == 2 && state.outgoingFor("room").none { it.delivery == EntryDelivery.Sending } }
             assertTrue(platform.readPendingSends().isEmpty())
         }
         afterRestart(engine) { offered, draft, _ ->
@@ -1362,12 +1136,12 @@ class RestoredSendReconnectTest {
         }
         // 応答の前に終了した。開き直して変えずに送ると、同じ ID で送る。届いたら下書きを消す。
         withState(engine, joinedNow = { setOf("room") }, confirmed = null) { platform, state ->
-            assertEquals("保存した下書き", state.draftText("room"))
+            assertEquals("保存した下書き", state.draft("room").text)
             state.sendInput()
             awaitUntil { sent.size == 2 }
             assertEquals(sent[0], sent[1])
             gate.complete(HttpStatusCode.OK)
-            awaitUntil { state.withOutgoing("room", emptyList()).none { it.delivery == EntryDelivery.Sending } }
+            awaitUntil { state.outgoingFor("room").none { it.delivery == EntryDelivery.Sending } }
             assertEquals("", platform.readDraft("room"))
             assertNull(platform.readRecoveredSend("room"))
         }
@@ -1420,8 +1194,8 @@ class RestoredSendReconnectTest {
             runCurrent()
             // 起動中の本文は、送信先を確かめられずに入力欄へ戻る。そのあとで別の投稿を送る。
             state.replaySend(send)
-            assertEquals("起動中の本文", state.draftText("room"))
-            awaitUntil { sent.isNotEmpty() && state.withOutgoing("room", emptyList()).none { it.delivery == EntryDelivery.Sending } }
+            assertEquals("起動中の本文", state.draft("room").text)
+            awaitUntil { sent.isNotEmpty() && state.outgoingFor("room").none { it.delivery == EntryDelivery.Sending } }
             assertEquals(1, sent.size)
             assertEquals("起動中の本文", platform.readDraft("room"))
         }
@@ -1441,7 +1215,7 @@ class RestoredSendReconnectTest {
             platform.writer.flush = { events += "flush"; true }
             state.sendInput()
             // 送信を押した時点で入力欄は空になり、端末への書き込みの確認は、送信の処理（UI のスレッドの外）で待つ。
-            assertEquals("", state.draftText("room"))
+            assertEquals("", state.draft("room").text)
             assertTrue(events.isEmpty())
             awaitUntil { sent.isNotEmpty() }
             assertEquals(listOf("flush", "request"), events.take(2))
@@ -1453,7 +1227,7 @@ class RestoredSendReconnectTest {
             state.sendInput()
             awaitUntil { state.lastDelivery() == EntryDelivery.Failed }
             assertEquals(1, sent.size)
-            assertNotNull(state.withOutgoing("room", emptyList()).single().recoverDraft)
+            assertNotNull(state.outgoingFor("room").single().recoverDraft)
             assertEquals("保存した下書き", platform.readDraft("room"))
         }
         // 確認済みのチャンネル: 下書きから送信待ちへ移せなければ、要求を始めない。
@@ -1462,7 +1236,7 @@ class RestoredSendReconnectTest {
             send(state, "確認済みの本文")
             awaitUntil { state.lastDelivery() == EntryDelivery.Failed }
             assertEquals(1, sent.size)
-            assertNotNull(state.withOutgoing("room", emptyList()).single().recoverDraft)
+            assertNotNull(state.outgoingFor("room").single().recoverDraft)
         }
     }
 
@@ -1488,8 +1262,8 @@ class RestoredSendReconnectTest {
             // 送信待ちは下書きへ戻し、両方には残さない。
             assertTrue(platform.readPendingSends().isEmpty())
             assertEquals("起動中の本文", platform.readDraft("room"))
-            assertEquals("起動中の本文", state.draftText("room"))
-            assertTrue(state.withOutgoing("room", emptyList()).isEmpty())
+            assertEquals("起動中の本文", state.draft("room").text)
+            assertTrue(state.outgoingFor("room").isEmpty())
         }
     }
 
@@ -1721,7 +1495,7 @@ class RestoredSendReconnectTest {
             assertEquals(1, commands.size)
             assertEquals(3, flushes)
             assertTrue(sent.isEmpty())
-            assertNotNull(state.withOutgoing("room", emptyList()).single().recoverDraft)
+            assertNotNull(state.outgoingFor("room").single().recoverDraft)
         }
     }
 
@@ -1783,14 +1557,14 @@ class RestoredSendReconnectTest {
             platform.writeDraft("room", "起動中の本文 A")
             // 1 つ目は送信先を確かめられずに入力欄へ戻る。2 つ目はまだ送っていない。
             state.replaySend(first)
-            assertEquals("起動中の本文 A", state.draftText("room"))
+            assertEquals("起動中の本文 A", state.draft("room").text)
             state.type("")
             state.type("別の投稿")
             state.sendInput()
             runCurrent()
             // 別の投稿は、2 つ目の起動中の本文の順番を待つ。2 つ目も入力欄へ戻ってから届く。
             state.replaySend(second)
-            awaitUntil { sent.isNotEmpty() && state.withOutgoing("room", emptyList()).none { it.delivery == EntryDelivery.Sending } }
+            awaitUntil { sent.isNotEmpty() && state.outgoingFor("room").none { it.delivery == EntryDelivery.Sending } }
             assertEquals(1, sent.size)
             assertEquals("起動中の本文 A", platform.readDraft("room"))
         }
@@ -1814,7 +1588,7 @@ class RestoredSendReconnectTest {
             gate.complete(HttpStatusCode.OK)
             awaitUntil { sent.size == 2 && state.lastDelivery() != EntryDelivery.Sending }
             assertEquals(2, sent.size)
-            assertTrue(state.withOutgoing("room", emptyList()).none { it.delivery == EntryDelivery.Failed })
+            assertTrue(state.outgoingFor("room").none { it.delivery == EntryDelivery.Failed })
         }
     }
 
@@ -1882,7 +1656,7 @@ class RestoredSendReconnectTest {
             state.sendInput()
             awaitUntil { state.lastDelivery() == EntryDelivery.Failed }
             assertTrue(commands.isEmpty())
-            assertNotNull(state.withOutgoing("room", emptyList()).single().recoverDraft)
+            assertNotNull(state.outgoingFor("room").single().recoverDraft)
             assertTrue(platform.readPendingSends().isEmpty())
         }
     }
@@ -1904,59 +1678,8 @@ class RestoredSendReconnectTest {
             awaitUntil { state.lastDelivery() == EntryDelivery.Failed }
             assertEquals(1, commands.size)
             assertTrue(sent.isEmpty())
-            assertNotNull(state.withOutgoing("room", emptyList()).single().recoverDraft)
+            assertNotNull(state.outgoingFor("room").single().recoverDraft)
         }
-    }
-
-    /** 起動画面の入力を、ログイン前に端末から読む（[readSavedRecoveredSend]）。 */
-    private fun startupRecovered(): StartupRecoveredSends {
-        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
-        return StartupRecoveredSends { readSavedRecoveredSend(activity, ShareAccount("https://zoo.test", "me"), it) }
-    }
-
-    private val sendTool = AndroidUiAction.UseInputTool(InputTool.Send)
-
-    /**
-     * 起動中（接続の復元中）に、戻した送信を変えずに送ると、起動画面が受け付けた時点で元の ID を送信に持たせる。
-     * 接続後は、送る前に同期した一覧で平文と確かめて下書き（と元の ID の記録）を端末から消すが、送信は元の ID で送る。
-     */
-    @Test fun aSendDuringStartupInheritsTheRecoveredId() = runTest {
-        val sent = mutableListOf<String>()
-        val engine = recordingEngine(sent)
-        withState(engine) { platform, _ -> platform.saveRecovered("戻す本文", "original") }
-        // 起動画面: 保存した下書きのまま送る。
-        val recovered = startupRecovered()
-        val send = checkNotNull(captureStartupAction(sendTool, 0, "room", "戻す本文", recovered)) as StartupAction.Send
-        assertEquals("original", send.id)
-        val synced = kotlinx.coroutines.flow.MutableStateFlow<List<kotlinx.serialization.json.JsonObject>?>(listOf(room))
-        withState(engine, joinedNow = { setOf("room") }, startupSends = listOf(send), startupDrafts = mapOf("room" to InputState()),
-            startupRecovered = recovered.values.toMap(), confirmed = null, syncedChannels = synced) { platform, state ->
-            state.replaySend(send)
-            assertEquals(listOf("original"), sent)
-            // 送る前の確認で、下書きと元の ID の記録は端末から消え、送れなかった本文は元の ID の送信待ちとして残る。
-            assertEquals("", platform.readDraft("room"))
-            assertNull(platform.readRecoveredSend("room"))
-            assertEquals(setOf("original"), platform.readPendingSends().keys)
-            assertEquals(listOf("original"), state.withOutgoing("room", emptyList()).map { it.id })
-        }
-    }
-
-    /** 起動画面で戻した下書きを消して同じ文面を書き直したら、元の ID は使わない（別件の返答が届かなくならない）。 */
-    @Test fun clearingTheDraftOnTheStartupScreenForgetsTheRecoveredId() = runTest {
-        val engine = recordingEngine(mutableListOf())
-        withState(engine) { platform, _ -> platform.saveRecovered("了解です", "original") }
-        val recovered = startupRecovered()
-        recovered.edited("room", "了解です", "")
-        recovered.edited("room", "", "了解です")
-        val send = checkNotNull(captureStartupAction(sendTool, 0, "room", "了解です", recovered)) as StartupAction.Send
-        assertNotEquals("original", send.id)
-        assertFalse(send.reusesId)
-        // 接続後の画面にも、使わない印を引き継ぐ（端末に記録が残っていても読まない）。
-        assertEquals(mapOf("room" to null), recovered.values.toMap())
-        // 本文を変えなかった入力欄は、元の ID を持たせる。一度使ったら使わない。
-        val other = startupRecovered().apply { edited("room", "了解です", "了解です") }
-        assertEquals("original", (captureStartupAction(sendTool, 0, "room", "了解です", other) as StartupAction.Send).id)
-        assertNotEquals("original", (captureStartupAction(sendTool, 0, "room", "了解です", other) as StartupAction.Send).id)
     }
 
     /**
@@ -1968,23 +1691,23 @@ class RestoredSendReconnectTest {
         val engine = recordingEngine(sent)
         withState(engine) { platform, state ->
             platform.saveRecovered("了解です", "original")
-            assertEquals("了解です", state.draftText("room"))
-            state.dispatch(AndroidUiAction.TextChanged("了解です！"), conversation, room, emptyList(), null, null) {}
-            state.dispatch(AndroidUiAction.TextChanged("了解です"), conversation, room, emptyList(), null, null) {}
+            assertEquals("了解です", state.draft("room").text)
+            state.type("了解です！")
+            state.type("了解です")
             assertEquals("了解です", platform.readDraft("room"))
             assertNull(platform.readRecoveredSend("room"))
         }
         // アプリを開き直して、そのまま送る。
         withState(engine) { _, state ->
-            assertEquals("了解です", state.draftText("room"))
-            state.dispatch(AndroidUiAction.UseInputTool(InputTool.Send), conversation, room, emptyList(), null, null) {}
+            assertEquals("了解です", state.draft("room").text)
+            state.sendInput()
             awaitSent(sent)
             assertNotEquals("original", sent.single())
         }
         withState(engine, confirmed = null) { platform, state ->
             platform.saveRecovered("了解です", "original")
-            state.dispatch(AndroidUiAction.TextChanged("了解です！"), conversation, room, emptyList(), null, null) {}
-            state.dispatch(AndroidUiAction.TextChanged("了解です"), conversation, room, emptyList(), null, null) {}
+            state.type("了解です！")
+            state.type("了解です")
             state.confirmDraftChannels(listOf(obj("id" to "room")))
             assertNull(platform.readRecoveredSend("room"))
         }
@@ -2001,9 +1724,9 @@ class RestoredSendReconnectTest {
         val notSynced = kotlinx.coroutines.flow.MutableStateFlow<List<kotlinx.serialization.json.JsonObject>?>(null)
         withState(engine, startupSends = listOf(send), confirmed = null, syncedChannels = notSynced) { _, state ->
             state.replaySend(send)
-            assertEquals("戻す本文", state.draftText("room"))
+            assertEquals("戻す本文", state.draft("room").text)
             assertTrue(sent.isEmpty())
-            state.dispatch(AndroidUiAction.UseInputTool(InputTool.Send), conversation, room, emptyList(), null, null) {}
+            state.sendInput()
             awaitSent(sent)
             assertEquals(listOf("original"), sent)
         }
@@ -2011,8 +1734,8 @@ class RestoredSendReconnectTest {
         withState(engine, startupSends = listOf(send), startupDrafts = mapOf("room" to InputState("待つ間に書いた本文")),
             confirmed = null, syncedChannels = notSynced) { _, state ->
             state.replaySend(send)
-            assertEquals("待つ間に書いた本文\n戻す本文", state.draftText("room"))
-            state.dispatch(AndroidUiAction.UseInputTool(InputTool.Send), conversation, room, emptyList(), null, null) {}
+            assertEquals("待つ間に書いた本文\n戻す本文", state.draft("room").text)
+            state.sendInput()
             awaitSent(sent)
             assertNotEquals("original", sent.single())
         }
@@ -2037,8 +1760,8 @@ class RestoredSendReconnectTest {
         val sent = mutableListOf<String>()
         withState(recordingEngine(sent), confirmed = null) { platform, state ->
             platform.saveRecovered("戻す本文", "original")
-            assertEquals("戻す本文", state.draftText("room"))
-            state.dispatch(AndroidUiAction.UseInputTool(InputTool.Send), conversation, room, emptyList(), null, null) {}
+            assertEquals("戻す本文", state.draft("room").text)
+            state.sendInput()
             runCurrent()
             assertEquals(listOf("original"), sent)
             assertEquals("戻す本文", platform.readDraft("room"))
@@ -2068,8 +1791,8 @@ class RestoredSendReconnectTest {
         })
         withState(engine) { platform, state ->
             platform.saveRecovered("戻す本文", "original")
-            assertEquals("戻す本文", state.draftText("room"))
-            state.dispatch(AndroidUiAction.UseInputTool(InputTool.Send), conversation, room, emptyList(), null, null) {}
+            assertEquals("戻す本文", state.draft("room").text)
+            state.sendInput()
             runCurrent()
             // 応答を待っている間: 本文は元の ID の送信待ちにあり、下書きと元の ID の記録は消えている。
             assertEquals("戻す本文", platform.readPendingSends().getValue("original").text("text"))
@@ -2078,7 +1801,7 @@ class RestoredSendReconnectTest {
             gate.complete(Unit)
             runCurrent()
             // 送れなかったら、元の ID ごと下書きに戻せる。
-            checkNotNull(state.withOutgoing("room", emptyList()).single().recoverDraft).invoke()
+            checkNotNull(state.outgoingFor("room").single().recoverDraft).invoke()
             assertEquals("戻す本文", platform.readDraft("room"))
             assertEquals("original", platform.readRecoveredSend("room")?.text("id"))
         }
@@ -2089,37 +1812,13 @@ class RestoredSendReconnectTest {
         val sent = mutableListOf<String>()
         withState(recordingEngine(sent)) { platform, state ->
             platform.saveRecovered("了解です", "original")
-            assertEquals("了解です", state.draftText("room"))
-            state.dispatch(AndroidUiAction.TextChanged(""), conversation, room, emptyList(), null, null) {}
+            assertEquals("了解です", state.draft("room").text)
+            state.type("")
             assertNull(platform.readRecoveredSend("room"))
             send(state, "了解です")
             awaitSent(sent)
             assertEquals(1, sent.size)
             assertNotEquals("original", sent.single())
-        }
-    }
-
-    /** 復元中の入力欄は、ログイン前でも同じアカウントで保存した下書きを読める（接続後の会話と同じ保存先）。 */
-    @Test fun theStartupInputReadsTheSameAccountsSavedDraft() = runTest {
-        val engine = MockEngine(MockEngineConfig().apply {
-            dispatcher = StandardTestDispatcher(testScheduler)
-            addHandler { respond("[]", headers = headersOf(HttpHeaders.ContentType, "application/json")) }
-        })
-        withState(engine) { platform, _ ->
-            platform.writeDraft("room", "保存した下書き")
-            val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
-            assertEquals("保存した下書き", readSavedDraft(activity, ShareAccount("https://zoo.test", "me"), "room"))
-            assertEquals("", readSavedDraft(activity, ShareAccount("https://zoo.test", "other"), "room"))
-        }
-    }
-
-    /** 暗号化の記録をメモリに置く transport（実時間の IO を待たずに、runCurrent の中で送信まで進む）。 */
-    private fun memoryHistory(platform: AndroidPlatform, headers: suspend () -> Map<String, String>): Platform {
-        val history = mutableMapOf<String, String>()
-        return object : Platform by platform {
-            override suspend fun headers() = headers()
-            override suspend fun readEncryptionHistory(key: String): String? = history[key]
-            override suspend fun writeEncryptionHistory(key: String, value: String) { history[key] = value }
         }
     }
 
@@ -2130,7 +1829,7 @@ class RestoredSendReconnectTest {
         withState(recordingEngine(sent), joinedNow = { emptySet() }, startupSends = listOf(send),
             confirmed = null, syncedChannels = synced) { _, state ->
             state.replaySend(send)
-            assertEquals("未送信", state.draftText("room"))
+            assertEquals("未送信", state.draft("room").text)
             assertTrue(sent.isEmpty())
         }
     }
@@ -2145,35 +1844,23 @@ class RestoredSendReconnectTest {
         confirmed: List<kotlinx.serialization.json.JsonObject>? = listOf(obj("id" to "room"), obj("id" to "private")),
         startupRecovered: Map<String, RecoveredSend?> = emptyMap(),
         syncedChannels: kotlinx.coroutines.flow.StateFlow<List<kotlinx.serialization.json.JsonObject>?>? = null,
-        secondWindow: ((ConnectedScreenState) -> Unit)? = null,
-        block: suspend (AndroidPlatform, ConnectedScreenState) -> Unit,
+        block: suspend (AndroidPlatform, ConversationOutbox) -> Unit,
     ) {
         val scope = backgroundScope
         val http = HttpClient(engine)
         val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
         val config = zoo.Config("https://zoo.test", "/api/shapes", "me", false)
         val platform = testAndroidPlatform(activity, http, config)
-        // 端末への書き込みの確認は、呼び出し元で続けて実行する（実時間の IO を待たずに、runCurrent の中で送信まで進む）。
-        platform.writer.context = kotlin.coroutines.EmptyCoroutineContext
-        val transport = memoryHistory(platform, headers)
-        val session = Session(Repository(config, transport, http, scope, synchronize = false), scope, platform.env)
-        val phone = AndroidPhoneHost(activity, session, http) {}
-        val state = ConnectedScreenState(session, platform, phone.controller,
+        val session = draftSession(platform, config, http, scope, headers)
+        val state = ConversationOutbox(session, platform, NavigationHistory(), testPendingEntries(session, platform),
+            emptyMap(), pendingDm = { null }, loadThread = { error("No thread expected") },
             startupChannelDrafts = startupDrafts, startupSends = startupSends, currentJoinedChannels = joinedNow,
             startupRecoveredSends = startupRecovered,
             syncedChannelRows = syncedChannels ?: session.repo.channels.synchronizedRows)
         confirmed?.let(state::confirmDraftChannels)
-        val other = secondWindow?.let { init ->
-            ConnectedScreenState(session, platform, phone.controller, currentJoinedChannels = joinedNow).also {
-                confirmed?.let(it::confirmDraftChannels)
-                init(it)
-            }
-        }
         try { block(platform, state) }
         finally {
-            other?.close()
             state.close()
-            phone.close()
             http.close()
         }
     }

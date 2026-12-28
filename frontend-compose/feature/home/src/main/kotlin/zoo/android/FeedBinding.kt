@@ -20,8 +20,8 @@ internal class PostChannels(
             members === app.repo.members.synchronizedRows.value && admin == app.canAdminister && id in ids
 
     fun allows(state: FeedWindow, app: Session): Boolean {
-        val id = state.postChannelId ?: return true
-        if (state.postVisibility == "followers") return true
+        val id = state.composer.postChannelId ?: return true
+        if (state.composer.postVisibility == "followers") return true
         return synchronized && selectable(id, app)
     }
 }
@@ -115,7 +115,7 @@ private fun rememberParticipants(
 private fun newPost(state: FeedWindow, editor: FeedEditor.Compose): AndroidScreen.NewPost {
     val attachments by remember(state) {
         derivedStateOf {
-            state.postFiles.items.map { draft ->
+            state.composer.postFiles.items.map { draft ->
                 val ratio = draft.uploaded?.let { row -> timelineAttachmentMedia(row) { draft.name } }?.imageAspectRatio
                     ?: draft.bitmap?.let { bitmap -> bitmap.width.toFloat() / bitmap.height }
                 RecentPhoto(draft.file.text("id"), draft.name, draft.failed, draft.description, draft.sensitive, aspectRatio = ratio)
@@ -123,7 +123,7 @@ private fun newPost(state: FeedWindow, editor: FeedEditor.Compose): AndroidScree
         }
     }
     return AndroidScreen.NewPost(editor.input, state.recent, state.photosOpen, editor.visibility,
-        attachments, editor.federate, quoting = state.quoteDraft, channels = editor.channels?.choices.orEmpty(),
+        attachments, editor.federate, quoting = state.composer.quoteDraft, channels = editor.channels?.choices.orEmpty(),
         channelId = editor.channelId, channelPending = editor.pending, federationPending = editor.federationPending)
 }
 
@@ -158,7 +158,7 @@ private fun FeedWindow.feedVisit(route: String): FeedVisit? {
     return when (overlay) {
         "profile" -> visit(FeedPage.Profile, profile.text("id"))
         "post" -> visit(FeedPage.Post, openedPostId.orEmpty())
-        "new-post" -> visit(FeedPage.NewPost, quoteDraft?.id.orEmpty())
+        "new-post" -> visit(FeedPage.NewPost, composer.quoteDraft?.id.orEmpty())
         "edit-entry" -> visit(FeedPage.Edit, editing?.item?.id.orEmpty())
         null -> when (route) {
             "/home" -> visit(FeedPage.Home, home.timeline)
@@ -195,7 +195,7 @@ fun rememberFeedBinding(
     val home = if (showHome) {
         // スクロール位置の復元に使う新着数と本文は、同じ範囲のものを一度に反映する。
         val count = homeRows?.newNoteCount ?: if (state.home.posts.isEmpty()) state.home.pendingPosts.size else 0
-        AndroidScreen.Home(state.withOutgoing("/home", homeRows?.entries.orEmpty(), newestFirst = true),
+        AndroidScreen.Home(state.composer.withOutgoing(homeRows?.entries.orEmpty()),
             state.home.timeline, state.home.canLoadOlder, newNoteCount = count, loadingNewNotes = state.home.loadingNewNotes,
             newNotesError = state.home.newNotesError, loadFailed = state.home.error || state.home.olderError, online = env.online)
     } else null

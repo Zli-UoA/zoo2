@@ -1052,7 +1052,7 @@ fun ConnectedScreens(
             for (next in queued) {
                 when (next) {
                     is StartupAction.Screen -> continue
-                    is StartupAction.Send -> state.replaySend(next)
+                    is StartupAction.Send -> state.outbox.replaySend(next)
                     is StartupAction.Reaction -> state.replayReaction(next)
                 }
                 startupActions.remove(next)
@@ -1137,7 +1137,7 @@ fun ConnectedScreens(
                                 value = bytes?.let { platform.imageFrames(it).firstOrNull() }
                             }
                         }
-                        val image = state.postFiles.items.find { it.file.text("id") == item.id }?.bitmap ?: recentImage
+                        val image = state.composer.postFiles.items.find { it.file.text("id") == item.id }?.bitmap ?: recentImage
                         image?.let { Image(it, item.label, modifier, contentScale = ContentScale.Crop) }
                             ?: Box(modifier.background(androidx.compose.material3.MaterialTheme.colorScheme.surfaceVariant),
                                 contentAlignment = Alignment.Center) { Text(item.label, maxLines = 1) }
@@ -1309,9 +1309,9 @@ private fun SyncChannelDrafts(
     online: Boolean,
     channelId: String?,
 ) {
-    LaunchedEffect(state, channels) { state.purgeEncryptedDrafts(channels) }
+    LaunchedEffect(state, channels) { state.outbox.purgeEncryptedDrafts(channels) }
     // 表示用の一覧（キャッシュ）と同期した一覧が同じでも、同期が済んだ時点で保存を待っている下書きを確定する。
-    LaunchedEffect(state) { session.repo.channels.synchronizedRows.collect(state::confirmDraftChannels) }
+    LaunchedEffect(state) { session.repo.channels.synchronizedRows.collect(state.outbox::confirmDraftChannels) }
     // 前回の送信待ちは、一覧が届いてから戻し、サーバーに届いたかを確かめる
     // （通信が戻ったとき・参加しているチャンネルが変わったとき・会話を開いたときも確かめ直す）。
     // 参加情報は、端末に保存した前回の分や切断前の分ではなく、今の接続で同期し終えたものだけで「届いていない」を決める
@@ -1319,7 +1319,7 @@ private fun SyncChannelDrafts(
     LaunchedEffect(state, channels.isNotEmpty(), online, syncedJoinedIds, channelId) {
         // 通信が戻ったときは、画面に届く前の古い値を使わないよう、今の値を読み直す（再接続を始めた時点で null になっている）。
         val joined = syncedJoinedChannels(session.repo.members.connectionRows.value, session.config.userId)
-        if (channels.isNotEmpty()) state.restorePendingSends(joined.orEmpty(), joined != null)
+        if (channels.isNotEmpty()) state.outbox.restorePendingSends(joined.orEmpty(), joined != null)
     }
 }
 

@@ -222,7 +222,7 @@ class QuoteNavigationTest {
         val phone = AndroidPhoneHost(activity, session, http) {}
         val state = ConnectedScreenState(session, platform, phone.controller)
         try {
-            state.restorePostSettings()
+            state.composer.restorePostSettings()
             session.cacheHomeDetail("post:A", listOf(obj("id" to "A", "visibility" to "local", "content" to "#dev")))
             state.dispatch(AndroidUiAction.OpenPost("A"), AndroidScreen.Home(emptyList()), null, emptyList(), null, null) {}
             state.replyDraft = "reply A"
@@ -503,7 +503,7 @@ class QuoteNavigationTest {
         val reply = obj("id" to "reply", "visibility" to "public", "parent_id" to "source", "parent" to source)
         val state = ConnectedScreenState(session, platform, phone.controller, startupHome = zoo.SavedHome("home", listOf(reply)))
         try {
-            state.restorePostSettings()
+            state.composer.restorePostSettings()
             val child = state.entry(reply, emptyMap())
             val entry = assertNotNull(child.replyTo?.post)
             state.dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.Quote),
