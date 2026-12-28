@@ -5,6 +5,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 
@@ -13,8 +14,9 @@ fun ForwardConfirmation(
     destination: ChannelItem, preview: ChannelLinkView, comment: String, colors: AndroidColors,
     busy: Boolean, failed: Boolean, length: Int, canSend: Boolean,
     change: (String) -> Unit, back: () -> Unit, submit: () -> Unit,
+    state: ShareDestinationListState = remember { ShareDestinationListState() },
 ) {
-    ActionSheet(colors, { if (!busy) back() }, skipPartial = true) {
+    state.present(colors, { if (!busy) back() }) {
         Column(Modifier.fillMaxWidth().imePadding().verticalScroll(rememberScrollState()).padding(AndroidControlSize.textInset),
             verticalArrangement = Arrangement.spacedBy(AndroidControlSize.textVerticalInset)) {
             TextAction(destination.title, colors, enabled = !busy, style = TextActionStyle.Neutral,

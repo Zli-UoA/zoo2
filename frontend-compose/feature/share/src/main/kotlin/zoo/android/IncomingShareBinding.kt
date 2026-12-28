@@ -23,6 +23,7 @@ fun IncomingShareRoute(
     cached: List<ChannelSection>, list: ShareDestinationListState, pending: PendingShareDestination?,
     consume: () -> Unit, receivedWithoutSession: Boolean, finish: () -> Unit, zap: ZapPresentation,
     unreadVisit: UnreadVisit, pins: List<String> = emptyList(),
+    denied: Set<String> = emptySet(),
 ) {
     val showCached = loading && cached.any { it.channels.isNotEmpty() }
     val encrypted = remember(session, channels) { session.encryptedChannelIds(channels) }
@@ -30,7 +31,15 @@ fun IncomingShareRoute(
         rememberShareTargets(session, SharePurpose.Incoming, env.visible && !showCached, channels, members,
             encrypted, users, pins)
     }
-    HandleIncomingShare(session, state, incoming, prepared?.sections ?: cached,
+    // 同期結果を組み立てる途中でも、権限を失った候補は直ちに除く。
+    val sections = prepared?.sections ?: cached
+    val allowed = remember(sections, denied) {
+        if (denied.isEmpty()) sections else sections.mapNotNull { section ->
+            val kept = section.channels.filterNot { it.id in denied }
+            if (kept.isEmpty()) null else section.copy(channels = kept)
+        }
+    }
+    HandleIncomingShare(session, state, incoming, allowed,
         env.locale, env.dark, list, pending, consume, receivedWithoutSession, finish, zap, unreadVisit,
         visible = env.visible)
 }

@@ -28,6 +28,12 @@ enum class ShareScope(val key: String, val label: String) {
 class ShareDestinationListState(val list: LazyListState = LazyListState()) {
     var query by mutableStateOf("")
     var scope by mutableStateOf(ShareScope.All)
+
+    // 接続で呼び出し元が替わっても、同じ共有要求とアカウントなら Dialog と IME を維持する。
+    internal val present = movableContentOf {
+        colors: AndroidColors, dismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit ->
+        ActionSheet(colors, dismiss, skipPartial = true, content = content)
+    }
 }
 
 /**
@@ -61,7 +67,7 @@ fun ShareDestinationSheet(
     }
     val list = state.list
     val canCancel = !busy || allowCancelWhileBusy
-    ActionSheet(colors, { if (canCancel) cancel() }, skipPartial = true) { ProvideAppTextStyle(language) {
+    state.present(colors, { if (canCancel) cancel() }) { ProvideAppTextStyle(language) {
         LazyColumn(Modifier.fillMaxWidth().then(if (searchable) Modifier.fillMaxHeight() else Modifier)
             .imePadding().testTag("share-targets"), state = list, contentPadding = PaddingValues(bottom = 16.dp)) {
             item {

@@ -1977,6 +1977,7 @@ class AndroidSamplesTest {
     @Test
     fun shareSearchSurvivesConnectingWithTheSameAccount() {
         var connected by mutableStateOf(false)
+        var selected: String? = null
         val sections = listOf(
             ChannelSection("参加中", listOf(ChannelItem("gallery", "展示準備"))),
             ChannelSection("ダイレクトメッセージ", (1..12).map {
@@ -1986,16 +1987,30 @@ class AndroidSamplesTest {
         ui.setContent {
             val state = remember { ShareDestinationListState() }
             key(connected) {
+                val source = if (connected) "connected" else "restoring"
                 ShareDestinationSheet("ja", "展示会場はこちらです。", 0, sections, AndroidColors(false),
-                    false, null, {}, state = state, select = {})
+                    false, null, {}, state = state, select = { selected = "$source:$it" })
             }
         }
         ui.onNodeWithText("DM").assertHeightIsAtLeast(48.dp).assertWidthIsAtLeast(48.dp)
             .performTouchInput { click(topCenter + Offset(0f, 1f)) }
-        ui.onNodeWithTag("share-search").performTextInput("@haru1")
+        val field = ui.onNodeWithTag("share-search")
+        field.performTextInput("@haru1")
         ui.onNodeWithText("@haru12").assertIsDisplayed()
-        ui.runOnIdle { connected = true }
-        ui.onNodeWithText("@haru12").assertIsDisplayed()
+        val top = field.assertIsFocused().fetchSemanticsNode().positionInWindow.y
+        ui.mainClock.autoAdvance = false
+        try {
+            ui.runOnIdle { androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot { connected = true } }
+            repeat(4) {
+                ui.mainClock.advanceTimeByFrame()
+                field.assertIsFocused()
+                assertEquals(top, field.fetchSemanticsNode().positionInWindow.y, 1f)
+            }
+        } finally {
+            ui.mainClock.autoAdvance = true
+        }
+        ui.onNodeWithText("@haru12").assertIsDisplayed().performClick()
+        ui.runOnIdle { assertEquals("connected:dm12", selected) }
         ui.onNodeWithText("展示準備").assertDoesNotExist()
     }
 

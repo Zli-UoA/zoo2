@@ -19,6 +19,7 @@ import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -118,6 +119,42 @@ class ConversationTapTest {
             scope.cancel()
             http.close()
         }
+    }
+
+    @Test fun aShortReplySwipeReturnsWithoutOpeningAndCanBeInterrupted() {
+        val root = TimelineItem("root", "Alice", "資料です", "12:00")
+        val opened = mutableListOf<String>()
+        var reduced by mutableStateOf(false)
+        controller.get().setContent {
+            AndroidScreens(AndroidScreen.Conversation("team", "Team", "", listOf(root), InputState()),
+                dark = false, foreground = true, interaction = AndroidInteractionSettings(reducedMotion = reduced),
+                dispatch = { if (it is AndroidUiAction.OpenThread) opened += it.id }) { _, _ -> }
+        }
+        val row = ui.onNodeWithTag("timeline-entry-root")
+        fun left() = ui.onNodeWithText(root.body, useUnmergedTree = true).fetchSemanticsNode().positionInRoot.x
+        val origin = left()
+        ui.mainClock.autoAdvance = false
+        try {
+            row.performTouchInput { down(center); moveTo(center.copy(x = center.x - 54.dp.toPx())) }
+            ui.mainClock.advanceTimeByFrame()
+            val held = left()
+            assertTrue(held < origin)
+            row.performTouchInput { up() }
+            ui.mainClock.advanceTimeBy(48)
+            assertTrue(left() > held && left() < origin)
+            assertTrue(opened.isEmpty())
+            // 戻りきっていない分を次のスワイプの距離に足さない。
+            row.performTouchInput { swipe(center, center.copy(x = center.x - 54.dp.toPx()), 90) }
+            ui.mainClock.advanceTimeBy(300)
+            assertEquals(origin, left(), 1f)
+            assertTrue(opened.isEmpty())
+        } finally {
+            ui.mainClock.autoAdvance = true
+        }
+        ui.runOnIdle { reduced = true }
+        row.performTouchInput { swipe(center, center.copy(x = center.x - 98.dp.toPx()), 160) }
+        ui.runOnIdle { assertEquals(listOf(root.id), opened) }
+        assertEquals(origin, left(), 1f)
     }
 
     @Test fun draggingInsideTheRowIsNotATapWhenSwipeReplyIsOff() {
