@@ -17,7 +17,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 
 @Composable
-internal fun ZooDropdownMenu(
+fun ZooDropdownMenu(
     colors: AndroidColors, expanded: Boolean, onDismissRequest: () -> Unit,
     content: @Composable ColumnScope.() -> Unit,
 ) {
@@ -29,7 +29,7 @@ internal fun ZooDropdownMenu(
 }
 
 @Composable
-internal fun MenuOption(label: String, colors: AndroidColors, icon: UiIcon? = null,
+fun MenuOption(label: String, colors: AndroidColors, icon: UiIcon? = null,
     chosen: Boolean? = null, selectedSurface: Color = colors.mentionBackground, click: () -> Unit) {
     DropdownMenuItem(
         text = { Text(label, color = colors.foreground,

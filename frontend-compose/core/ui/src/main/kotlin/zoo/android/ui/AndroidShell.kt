@@ -107,9 +107,9 @@ class AndroidColors(internal val dark: Boolean) {
     val searchHighlightText = if (dark) Color.White else Color.Black
 }
 
-internal val entryTextSize = 16.sp
+val entryTextSize = 16.sp
 internal val entryLineHeight = 24.sp
-internal val metadataTextSize = 12.sp
+val metadataTextSize = 12.sp
 
 object AndroidWeights {
     val body = FontWeight.Normal
@@ -155,7 +155,7 @@ fun StartupNavigation(
  * [AndroidShell] と、MainActivity の外で描く画面（ロック画面の着信）で共通に使う。null なら端末の言語。
  */
 @Composable
-internal fun ProvideAppTextStyle(language: String?, content: @Composable () -> Unit) {
+fun ProvideAppTextStyle(language: String?, content: @Composable () -> Unit) {
     val locale = when (language) {
         null -> Locale.current
         "yue" -> Locale("yue-Hant-HK")
@@ -280,7 +280,7 @@ class PageHeaderPalette(val background: Color) {
 }
 
 @Composable
-internal fun TopPageHeader(
+fun TopPageHeader(
     title: String,
     colors: AndroidColors,
     paintBackground: Boolean = true,
@@ -368,7 +368,7 @@ internal fun PageHeaderTitle(
 }
 
 @Composable
-internal fun ZooBadge(colors: AndroidColors, modifier: Modifier = Modifier) {
+fun ZooBadge(colors: AndroidColors, modifier: Modifier = Modifier) {
     androidx.compose.foundation.Image(
         androidx.compose.ui.res.painterResource(works.zli.zoo.shared.R.drawable.zoo_mark), null,
         modifier.background(androidx.compose.ui.res.colorResource(works.zli.zoo.shared.R.color.zoo_brand_yellow), CircleShape),

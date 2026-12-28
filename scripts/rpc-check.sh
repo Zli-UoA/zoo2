@@ -12,7 +12,7 @@ buf generate --output "$output"
 for dir in \
     crates/zoo-rpc/src/generated \
     frontend/src/lib/api/generated \
-    frontend-compose/androidApp/src/main/proto-generated \
+    frontend-compose/data/auth/src/main/proto-generated \
     ios/Sources/RPC/Generated
 do
   diff -ru "$dir" "$output/$dir"

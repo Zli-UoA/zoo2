@@ -1,3 +1,4 @@
+import { selectAndroid } from './android-test-selection.mjs';
 import { isAndroidReleaseInput } from './android-release-paths.mjs';
 import { appendFileSync, readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
@@ -262,6 +263,7 @@ export function selectWorkflowPlan(eventName, workflow, changes, base, { keyOwne
       relevant.every(c => ['A', 'M'].includes(c.status) && c.path.startsWith('frontend/'));
     selection.androidRelease = eventName === 'workflow_dispatch' ||
       (eventName === 'push' && Boolean(changes?.some(({ path }) => isAndroidReleaseInput(path))));
+    selection.android = selectAndroid(eventName, changes);
     selection.androidBuild = selection.androidRelease || !standaloneViewerChange;
     selection.androidFfi = selection.androidBuild && !webOnly;
     // The APK still builds and smoke-checks its bundled phone engine in Gradle.
@@ -352,6 +354,7 @@ export function shouldVerifySelector(eventName, changes) {
   return eventName !== 'pull_request' || !changes?.length || changes.some(({ path }) =>
     path.startsWith('.github/') || [
       'desktop/scripts/collect-lucide-icons.mjs',
+      'frontend-compose/gradle/modules.json',
       'frontend/src/lib/i18n/translation-policy.ts',
     ].includes(path));
 }

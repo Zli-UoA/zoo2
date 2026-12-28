@@ -1,0 +1,32 @@
+package zoo.android.ui
+
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.getValue
+
+// 本画面の保存状態を消費せず、直前の会話の表示位置だけを戻るプレビューに渡す。
+data class ConversationPosition(val route: String, val anchor: String, val offset: Int)
+class ConversationPreview {
+    var position: ConversationPosition? = null
+    var header: ConversationHeaderPosition? = null
+}
+data class ConversationHeaderPosition(val route: String, val height: Int, val visible: Boolean)
+val LocalConversationPreview = staticCompositionLocalOf<ConversationPreview?> { null }
+val LocalPreviewPosition = staticCompositionLocalOf<ConversationPosition?> { null }
+val LocalPreviewHeader = staticCompositionLocalOf<ConversationHeaderPosition?> { null }
+
+// 遷移の開始と終了で変わる。入力や既読判定など、状態を読む箇所だけを再構成する。
+val LocalPageInteractive = compositionLocalOf { true }
+val LocalPageActive = compositionLocalOf { true }
+
+val LocalConversationWindow = staticCompositionLocalOf { false }
+val LocalChannelListState = staticCompositionLocalOf<LazyListState?> { null }
+val LocalCollapsedChannelSections = staticCompositionLocalOf<MutableState<ArrayList<String>>?> { null }
+val LocalCollapsedThreadChannelSections = staticCompositionLocalOf<MutableState<ArrayList<String>>?> { null }
+val LocalThemeTopicFolderState = staticCompositionLocalOf<ThemeTopicFolderState?> { null }
+/** 一覧を単独で表示するときと、会話の横に並べるときで共有する。 */
+val LocalChannelListFilter = staticCompositionLocalOf<MutableState<ChannelListFilter>?> { null }
