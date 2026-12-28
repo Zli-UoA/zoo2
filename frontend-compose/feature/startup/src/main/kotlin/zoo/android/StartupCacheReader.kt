@@ -53,15 +53,23 @@ class StartupCacheReader(
         StartupTimeline(home, entries(home.display.home?.posts.orEmpty(), home))
     }
 
+    private fun savedHomePost(id: String, home: StartupHomeSource?): TimelineItem? {
+        val rows = home?.display?.home?.posts ?: return null
+        val matching = rows.filter { row ->
+            val post = row.nested("post").ifEmpty { row }
+            post.text("id") == id || post.text("parent_id") == id
+        }
+        // 親の公開状態と削除をホームと同じ変換で確認する。
+        return entries(matching, home).displayedPost(id)?.startupPost()
+    }
+
     override suspend fun post(target: StartupDestination, home: StartupHomeSource?): AndroidScreen? =
         withContext(startupDisplayDispatcher) {
             val id = requireNotNull(target.post)
-            val rows = cache.post(id).ifEmpty {
-                home?.display?.home?.posts.orEmpty().filter { it.nested("post").ifEmpty { it }.text("id") == id }
-            }
-            val prepared = entries(rows, home).map { it.startupPost() }
-            val root = home?.display?.displayed?.firstOrNull { it.id == id }?.startupPost()
-                ?: prepared.firstOrNull { it.id == id } ?: return@withContext null
+            val prepared = entries(cache.post(id), home).map { it.startupPost() }
+            val root = home?.display?.displayed?.displayedPost(id)?.startupPost()
+                ?: prepared.firstOrNull { it.id == id }
+                ?: savedHomePost(id, home) ?: return@withContext null
             AndroidScreen.Post(root, prepared.filterNot { it.id == id }, InputState(), online = false, parent = target.page)
         }
 

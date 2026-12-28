@@ -32,11 +32,15 @@ class StartupDetail(val screen: AndroidScreen?)
 fun TimelineItem.startupPost() =
     copy(readOnlyPost = true, editable = false, canReact = false, canRepost = false, canQuoteRenote = false)
 
+/** ホームには返信の上に親の本文も1段表示される。非公開や削除済みの親は変換時に除外済み。 */
+internal fun List<TimelineItem>.displayedPost(id: String): TimelineItem? =
+    firstOrNull { it.id == id } ?: firstNotNullOfOrNull { it.replyTo?.post?.takeIf { parent -> parent.id == id } }
+
 /** 詳細の読み出し前からタップした行を使う。古い詳細からはその行以外の返信を補う。 */
 fun StartupPageState.displayedDetail(): AndroidScreen? {
     val screen = detail?.screen
     val id = destination.post ?: return screen
-    val row = (timeline?.entries ?: home?.display?.displayed)?.firstOrNull { it.id == id } ?: return screen
+    val row = (timeline?.entries ?: home?.display?.displayed)?.displayedPost(id) ?: return screen
     val root = row.startupPost()
     return (screen as? AndroidScreen.Post)?.copy(root = root)
         ?: AndroidScreen.Post(root, emptyList(), InputState(), online = false, parent = destination.page)

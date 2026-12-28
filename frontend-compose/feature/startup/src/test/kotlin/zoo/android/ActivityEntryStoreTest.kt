@@ -88,6 +88,29 @@ class ActivityEntryStoreTest {
         assertNull(target(Intent("zoo.notification.OPEN").putExtra("path", push.getStringExtra("path"))))
     }
 
+    @Test fun aParentShownAboveAReplyCanOpenFromTheSavedHomeWithoutItsOwnThread() = runTest {
+        val cache = assertNotNull(restoringWithCache().cache)
+        val reader = StartupCacheReader(cache.channels, "ja") { key, _ -> key }
+        val destination = StartupDestination("visit", TopPage.Home, null, null, null, null, "parent")
+        val parent = zoo.obj("id" to "parent", "user_id" to "me", "content" to "散歩に行こう", "visibility" to "public")
+        fun source(row: zoo.Row): StartupHomeSource {
+            val reply = zoo.obj("id" to "reply", "user_id" to "me", "content" to "行こう",
+                "visibility" to "public", "parent_id" to "parent", "parent" to row)
+            return StartupHomeSource(SavedHomeDisplay("home", zoo.SavedHome("home", listOf(reply)), emptyMap()))
+        }
+        val home = source(parent)
+        val timeline = reader.timeline(home)
+        val displayed = StartupPageState(destination, true, home, timeline = timeline)
+        val post = assertIs<AndroidScreen.Post>(displayed.displayedDetail())
+        assertEquals("散歩に行こう", post.root.body)
+        assertTrue(post.root.readOnlyPost)
+        assertEquals(post.root, assertIs<AndroidScreen.Post>(reader.post(destination, home)).root)
+        home.display.displayed = timeline.entries
+        assertEquals(post.root, assertIs<AndroidScreen.Post>(reader.post(destination, home)).root)
+        val unavailable = source(kotlinx.serialization.json.JsonObject(parent + zoo.obj("original_visible" to false)))
+        assertNull(reader.post(destination, unavailable))
+    }
+
     @Test fun cachedDestinationSurvivesOfflineButCannotCoverANewerRequest() = runTest {
         val entries = ActivityEntryStore(backgroundScope, ViewIntentHistory())
         val waiting = restoringWithCache().copy(phase = StartupPhase.Waiting)
