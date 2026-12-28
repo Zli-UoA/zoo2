@@ -442,6 +442,25 @@ async fn delivery_rechecks_access_and_only_queues_device_notifications() -> anyh
         c.inbox(&quiet, &c.reader).await?,
         [("keyword".into(), true)]
     );
+    // DND suppresses only device work. The same endpoint is eligible again after expiry.
+    c.sql
+        .execute(
+            "INSERT INTO user_event_settings(user_id,dnd_until) VALUES ($1,now()+interval '1 hour')
+         ON CONFLICT (user_id) DO UPDATE SET dnd_until=EXCLUDED.dnd_until",
+            &[&c.reader],
+        )
+        .await?;
+    let paused = c.send("Zoo2", None).await?;
+    assert_eq!(
+        c.inbox(&paused, &c.reader).await?,
+        [("keyword".into(), false)]
+    );
+    c.sql
+        .execute(
+            "UPDATE user_event_settings SET dnd_until=now()-interval '1 minute' WHERE user_id=$1",
+            &[&c.reader],
+        )
+        .await?;
     let mixed = c.send("Zoo Zoo2 Zoo2", None).await?;
     let mention = c.send("@reader Zoo", None).await?;
     let jobs = c.sql.query("SELECT n.message_id,j.job::text FROM notify_jobs j JOIN notification_events n ON n.id=j.job->>'id' WHERE j.job->>'recipient'=$1 ORDER BY n.created_at", &[&c.reader]).await?;
