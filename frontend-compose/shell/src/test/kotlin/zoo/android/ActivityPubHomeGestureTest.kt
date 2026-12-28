@@ -6,10 +6,12 @@ import androidx.activity.compose.setContent
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.SaverScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import io.ktor.client.HttpClient
@@ -17,6 +19,7 @@ import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
 import io.ktor.http.encodedPath
 import kotlin.test.assertEquals
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -31,15 +34,22 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowToast
+import zoo.DecodedImageCache
 import zoo.GlobalSearchType
 import zoo.Platform
+import zoo.PreviewData
 import zoo.Repository
 import zoo.SavedHome
 import zoo.Session
 import zoo.android.phone.AndroidPhoneHost
+import zoo.android.ui.AndroidScreen
 import zoo.android.ui.AndroidUiAction
 import zoo.android.ui.InputState
 import zoo.android.ui.ShareDestinationListState
+import zoo.android.ui.TimelineItem
+import zoo.android.ui.TimelineMedia
+import zoo.android.ui.TimelineMediaKind
 import zoo.android.ui.TopPage
 import zoo.obj
 
@@ -89,6 +99,282 @@ class ActivityPubHomeGestureTest {
             }
         } finally {
             ui.mainClock.autoAdvance = true
+            controller.pause().stop().destroy()
+            phone.close()
+            session.close()
+            http.close()
+        }
+    }
+
+    @Test fun retryingLoginKeepsTheSavedNotificationReplyReadOnlyAndVisible() {
+        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        try {
+            val navigation = NavigationHistory("/notifications")
+            val saved = AndroidScreen.Thread("開発", TimelineItem("parent", "me", "親の投稿", ""),
+                listOf(TimelineItem("reply", "me", "通知の返信", "")), InputState(),
+                focusMessage = "reply", historicalWindow = true)
+            val frame = StartupFrame(ShareAccount("https://saved-push.test", "me"),
+                StartupDestination(navigation.visitId, TopPage.Channels, "c", null, "reply", null, null), saved)
+            var failure by mutableStateOf(StartupFailure(retry = true, onReconnect = true, error = "接続エラー"))
+            var attempts = 0
+            controller.get().setContent {
+                OpeningContent(OpeningPage.Conversation, false, "ja", navigation, { error("宛先を閉じた") }, frame,
+                    sessionActions = failure.detailActions { attempts++; failure = StartupFailure() })
+            }
+            ui.onNodeWithText("通知の返信").assertIsDisplayed()
+            ui.onAllNodes(hasSetTextAction()).assertCountEquals(0)
+            val retry = ui.onNodeWithText("自動ログインを再試行")
+            retry.assertDoesNotExist()
+            ui.runOnIdle { failure = failure.copy(onReconnect = false) }
+            ui.onNodeWithText("接続エラー").assertIsDisplayed()
+            ui.onNodeWithText("通知の返信").assertIsDisplayed()
+            retry.performClick()
+            ui.runOnIdle { assertEquals(1, attempts) }
+            retry.assertDoesNotExist()
+            ui.onNodeWithText("通知の返信").assertIsDisplayed()
+            ui.onAllNodes(hasSetTextAction()).assertCountEquals(0)
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test fun openingAnUnavailablePostActionExplainsWhenToTryAgain() {
+        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        val activity = controller.get()
+        val navigation = NavigationHistory("/home")
+        val article = "https://article.example/story"
+        val item = TimelineItem("p", "me", "旅の記録", "", link = article)
+        val saved = mapOf(article to PreviewData("旅のしおり", "", "", "", ""))
+        var restoring by mutableStateOf(true)
+        val frame = StartupFrame(ShareAccount("https://offline.test", "me"),
+            StartupDestination(navigation.visitId, TopPage.Home, null, null, null, null, "p"),
+            AndroidScreen.Post(item.startupPost(), emptyList(), InputState()))
+        try {
+            activity.setContent {
+                OpeningContent(OpeningPage.Post, false, "ja", navigation, {}, frame, restoring = restoring,
+                    cachedLinkPreviews = saved)
+            }
+            ui.onNodeWithText("旅のしおり").assertIsDisplayed()
+            ui.onNodeWithContentDescription("ブラウザーで投稿を開く").performClick()
+            ui.runOnIdle {
+                assertEquals(activity.appText("android.message.retryAfterConnect"), ShadowToast.getTextOfLatestToast())
+                restoring = false
+            }
+            ui.onNodeWithContentDescription("ブラウザーで投稿を開く").performClick()
+            ui.runOnIdle {
+                assertEquals(activity.appText("android.message.retryAfterReconnect"), ShadowToast.getTextOfLatestToast())
+            }
+            ui.onNodeWithText("旅の記録").assertIsDisplayed()
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test fun linksAndPushesUseTheRestoredAttachmentUntilTheAccountChanges() = runTest {
+        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        val images = DecodedImageCache(backgroundScope)
+        val account = ShareAccount("https://saved-media.test", "me")
+        val navigation = NavigationHistory("/home")
+        val media = TimelineMedia("original", "旅の写真", TimelineMediaKind.Image, attachmentId = "photo")
+        val item = TimelineItem("p", "me", "旅の記録", "", media = listOf(media))
+        val post = StartupFrame(account, StartupDestination(navigation.visitId, TopPage.Home, null, null, null, null, "p"),
+            AndroidScreen.Post(item.startupPost(), emptyList(), InputState()))
+        val room = StartupFrame(account, StartupDestination(navigation.visitId, TopPage.Channels, "c", null, "p", null, null),
+            AndroidScreen.Conversation("c", "開発", "", listOf(item), InputState(), historicalWindow = true))
+        var frame by mutableStateOf(post)
+        var restored by mutableStateOf<DecodedImageCache?>(images)
+        try {
+            images.restoredPreview(DecodedImageCache.attachmentKey(0, "photo:thumbnail")) { ImageBitmap(32, 32) }
+            controller.get().setContent {
+                val opening = if (frame.destination.post == null) OpeningPage.Conversation else OpeningPage.Post
+                OpeningContent(opening, false, "ja", navigation, {}, frame, restored)
+            }
+            ui.onNodeWithContentDescription("旅の写真").assertIsDisplayed()
+            ui.runOnIdle { frame = room }
+            ui.onNodeWithContentDescription("旅の写真").assertIsDisplayed()
+            ui.runOnIdle {
+                restored = null
+                frame = StartupFrame(account.copy(userId = "other"), room.destination, room.screen)
+            }
+            ui.onNodeWithContentDescription("旅の写真").assertDoesNotExist()
+        } finally {
+            controller.pause().stop().destroy()
+            images.close()
+        }
+    }
+
+    @Test fun openingAParentFromAReplyRestoresItsSavedLinkCardBeforeConnecting() {
+        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        val activity = controller.get()
+        val account = ShareAccount("https://saved-parent.test", "me")
+        val startup = StartupChannels(activity, account, zoo.crypto.AndroidCachedMessages)
+        val article = "https://article.example/story"
+        val parent = obj("id" to "parent", "content" to "旅先を決めよう", "user_id" to "me", "visibility" to "public")
+        val reply = obj("id" to "reply", "content" to "読んだよ", "user_id" to "me", "visibility" to "public",
+            "parent_id" to "parent", "parent" to parent)
+        val home = SavedHomeDisplay("home", SavedHome("home", listOf(reply)), emptyMap())
+        val cache = DisplayCache(activity, account)
+        val detail = obj("id" to "parent", "content" to "行き先を決めたよ $article", "visibility" to "public",
+            "user_id" to "me", "updated_at" to "2026-12-25T12:00:00Z")
+        cache.writeActivityPub(zoo.ActivityPubDisplay.thread("parent"), """{"posts":[$detail]}""", cache.activityPubGeneration())
+        val previews = mutableStateMapOf<String, PreviewData?>()
+        val read = StartupLinkPreviews(previews) { url ->
+            assertEquals(article, url)
+            PreviewData("旅のしおり", "", "", "", "")
+        }
+        val scroll = HomeScrollState()
+        var selected by mutableStateOf<String?>(null)
+        try {
+            activity.setContent {
+                SignInRoute(false, "ja", true, home, TopPage.Home, {}, null, {}, InputState(), emptyList(),
+                    "", GlobalSearchType.All, previews, { read.restore(it) { true } }, "", scroll, startup, null, {}, "", { _, _ -> },
+                    startupPostId = selected, openStartupPost = { selected = it })
+            }
+            ui.waitUntil(5_000) { ui.onAllNodesWithText("読んだよ").fetchSemanticsNodes().isNotEmpty() }
+            ui.onNodeWithText("旅先を決めよう").performClick()
+            ui.waitUntil(5_000) { ui.onAllNodesWithText("行き先を決めたよ", substring = true).fetchSemanticsNodes().isNotEmpty() }
+            ui.onNodeWithContentDescription("戻る").assertIsDisplayed()
+            ui.onNodeWithText("旅のしおり").assertIsDisplayed()
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
+    fun selectingAPostOnSavedHomeKeepsItsBodyAcrossTheFirstConnectedFrames() = runTest {
+        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        val activity = controller.get()
+        val http = HttpClient(MockEngine { awaitCancellation() })
+        val config = zoo.Config("https://saved-selection.test", "/api/shapes", "me", false)
+        val platform = testAndroidPlatform(activity, http, config)
+        val session = Session(Repository(config, platform, http, backgroundScope, synchronize = false), backgroundScope, platform.env)
+        val phone = AndroidPhoneHost(activity, session, http) {}
+        val registry = ThemeTopicRegistry(backgroundScope, session.api, platform.folders, MutableStateFlow(0L))
+        val navigation = NavigationHistory("/home")
+        val startup = StartupChannels(activity, ShareAccount(config.apiBaseUrl, config.userId), zoo.crypto.AndroidCachedMessages)
+        val row = obj("id" to "p", "content" to "朝の散歩", "user_id" to "me", "visibility" to "public")
+        val saved = SavedHomeDisplay("home", SavedHome("home", listOf(row)), emptyMap())
+        val cache = DisplayCache(activity, startup.folders.account)
+        cache.writeActivityPub(zoo.ActivityPubDisplay.thread("p"),
+            """{"posts":[{"id":"p","content":"古い本文","user_id":"me"},{"id":"r","content":"保存した返信","user_id":"me"}]}""",
+            cache.activityPubGeneration())
+        val scroll = HomeScrollState()
+        val share = ShareDestinationListState()
+        var frame: StartupFrame? = null
+        var post by mutableStateOf<String?>(null)
+        var link by mutableStateOf<ContentAppLink.Post?>(null)
+        var connected by mutableStateOf(false)
+        try {
+            activity.setContent {
+                if (connected) {
+                    ConnectedScreens(session, platform, phone.controller, registry, {}, {},
+                        contentLink = link, consumeContentLink = { link = null }, startupFrame = frame,
+                        savedHomeDisplay = saved, homeScroll = scroll, shareList = share, navigation = navigation)
+                } else {
+                    SignInRoute(false, "ja", true, saved, TopPage.Home, {}, null, {}, InputState(), emptyList(),
+                        "", GlobalSearchType.entries.first(), emptyMap(), {}, "", scroll, startup, null, {}, "", { _, _ -> },
+                        startupPostId = post, openStartupPost = { post = it }, visit = navigation.visitId, onFrame = { frame = it })
+                }
+            }
+            val body = ui.onNodeWithText("朝の散歩")
+            ui.waitUntil(5_000) { ui.onAllNodesWithText("朝の散歩").fetchSemanticsNodes().isNotEmpty() }
+            ui.mainClock.autoAdvance = false
+            body.performClick()
+            ui.mainClock.advanceTimeByFrame()
+            ui.onNodeWithTag("home-timeline").assertDoesNotExist()
+            body.assertIsDisplayed()
+            ui.mainClock.autoAdvance = true
+            ui.waitUntil(5_000) { ui.onAllNodesWithText("保存した返信").fetchSemanticsNodes().isNotEmpty() }
+            body.assertIsDisplayed()
+            ui.onNodeWithText("古い本文").assertDoesNotExist()
+            ui.mainClock.autoAdvance = false
+            ui.runOnIdle {
+                link = ContentAppLink.Post(checkNotNull(post), "${config.apiBaseUrl}/home/posts/p")
+                connected = true
+                androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+            }
+            repeat(3) {
+                ui.mainClock.advanceTimeByFrame()
+                body.assertIsDisplayed()
+                ui.onNodeWithTag("home-timeline").assertDoesNotExist()
+            }
+            ui.mainClock.autoAdvance = true
+            ui.onNodeWithContentDescription("戻る").performClick()
+            ui.onNodeWithTag("home-timeline").assertIsDisplayed()
+        } finally {
+            ui.mainClock.autoAdvance = true
+            controller.pause().stop().destroy()
+            phone.close()
+            session.close()
+            http.close()
+        }
+    }
+
+    @Test fun returningFromAStartupChannelKeepsThePostWhileItsDetailIsLoading() =
+        savedPostWhileLoading(returning = true)
+
+    @Test fun postLinkRetainsItsAttachmentWhileTheConnectedHomeRowHasNoFile() =
+        savedPostWhileLoading(returning = false)
+
+    private fun savedPostWhileLoading(returning: Boolean) = runTest {
+        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        val activity = controller.get()
+        val http = HttpClient(MockEngine { awaitCancellation() })
+        val config = zoo.Config("https://saved-detail.test", "/api/shapes", "me", false)
+        val platform = testAndroidPlatform(activity, http, config)
+        val reading = CompletableDeferred<Unit>()
+        val detail = CompletableDeferred<String>()
+        val transport = object : Platform by platform {
+            override suspend fun readCache(key: String): String? {
+                if (key != zoo.ActivityPubDisplay.thread("p")) return null
+                reading.complete(Unit)
+                return detail.await()
+            }
+        }
+        val session = Session(Repository(config, transport, http, backgroundScope, synchronize = false),
+            backgroundScope, platform.env)
+        val phone = AndroidPhoneHost(activity, session, http) {}
+        val registry = ThemeTopicRegistry(backgroundScope, session.api, platform.folders, MutableStateFlow(0L))
+        val navigation = NavigationHistory("/home")
+        val home = obj("id" to "p", "content" to "散歩", "user_id" to "me", "visibility" to "public")
+        val saved = SavedHomeDisplay("home", SavedHome("home", listOf(home)), emptyMap())
+        val article = "https://article.example/story"
+        val previews = mapOf(article to PreviewData("散歩コース", "", "", "", ""))
+        val entry = TimelineItem("p", "me", "散歩", "", attachments = listOf("file" to "地図.pdf"), link = article)
+        val account = ShareAccount(config.apiBaseUrl, config.userId)
+        navigation.bindAccount(account)
+        val post = AndroidScreen.Post(entry.startupPost(), emptyList(), InputState())
+        val frame = StartupFrame(account, StartupDestination(navigation.visitId, TopPage.Home, null, null, null, null, "p"), post)
+        var link by mutableStateOf<ContentAppLink.Post?>(null)
+        if (returning) {
+            val origin = FeedOrigin.Post("p", "", null, 0, null, null, startup = StartupPost(account, post))
+            navigation.navigate("/channels/room", origin = NavigationHistory.Origin(null, "post", listOf(origin)))
+        } else link = ContentAppLink.Post("p", "${config.apiBaseUrl}/home/posts/p")
+        val scroll = HomeScrollState()
+        val share = ShareDestinationListState()
+        try {
+            activity.setContent {
+                ConnectedScreens(session, platform, phone.controller, registry, {}, {}, contentLink = link,
+                    consumeContentLink = { link = null }, startupFrame = frame, savedHomeDisplay = saved,
+                    homeScroll = scroll, shareList = share, navigation = navigation, cachedLinkPreviews = previews)
+            }
+            if (returning) ui.runOnIdle { activity.onBackPressedDispatcher.onBackPressed() }
+            ui.waitUntil(5_000) { reading.isCompleted }
+            ui.onNodeWithText("散歩").assertIsDisplayed()
+            val card = ui.onNodeWithText("散歩コース")
+            card.assertIsDisplayed()
+            val file = ui.onNodeWithText("地図.pdf")
+            file.assertIsDisplayed()
+            file.performClick()
+            ui.runOnIdle { assertEquals(session.t("common.loading"), session.toast) }
+            detail.complete("""{"posts":[
+                {"id":"p","content":"散歩","user_id":"me","attachments":[{"id":"file","file_name":"地図.pdf"}]},
+                {"id":"r","content":"近道","user_id":"me"}
+            ]}""")
+            ui.waitUntil(5_000) { ui.onAllNodesWithText("近道").fetchSemanticsNodes().isNotEmpty() }
+            file.assertIsDisplayed()
+            card.assertDoesNotExist()
+        } finally {
             controller.pause().stop().destroy()
             phone.close()
             session.close()

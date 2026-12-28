@@ -14,6 +14,12 @@ import zoo.conversation.ConversationBody
 import zoo.conversation.ConversationInput
 import zoo.domain.UnreadBoundary
 
+internal fun List<TimelineItem>.withPending(pending: List<TimelineItem>): List<TimelineItem> {
+    if (pending.isEmpty()) return this
+    val ids = pending.mapTo(mutableSetOf()) { it.id }
+    return filterNot { it.id in ids } + pending
+}
+
 /** 表示する履歴とその初期位置。同じ購読でも、別の訪問の履歴や未読位置は混ぜない。 */
 class ConversationWindow(
     val thread: String?,
@@ -196,10 +202,7 @@ internal class PrepareConversation(
         val bounded = withEncryptionBoundary(ordered, byId, appearance.encrypted, appearance.text)
         val dividers = if (thread == null) reusable?.dividers ?: appearance.dividers() else null
         val entries = if (thread == null) bounded else bounded.drop(1)
-        val withPending = if (pending.isEmpty()) entries else {
-            val ids = pending.mapTo(mutableSetOf()) { it.id }
-            entries.filterNot { it.id in ids } + pending
-        }
+        val withPending = entries.withPending(pending)
         val display = dividers?.applyTo(withPending, unreadId, times) ?: withPending
         // リアクションだけなら並びと変更のない行を共有する。比較は Default で終える。
         val stable = display.map { item -> reusable?.item(item.id)?.takeIf { it == item } ?: item }

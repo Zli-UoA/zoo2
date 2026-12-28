@@ -8,6 +8,20 @@ import kotlin.test.assertTrue
 
 class MentionsTest {
     @Test
+    fun completingTheRestOfANamePreservesSentencePunctuation() {
+        for (prefix in listOf("@", "@@")) {
+            val mixed = "${prefix}alice１です"
+            val range = completionAt(mixed, prefix.length + 2)!!
+            assertEquals("${prefix}alice1 です" to prefix.length + 7, insertCompletion(mixed, range, "alice1"))
+            assertNull(completionAt("${prefix}alice１＠other", prefix.length + 2))
+            val text = "Thanks ${prefix}alice.smith..."
+            val caret = "Thanks ${prefix}al".length
+            val next = "Thanks ${prefix}bob "
+            assertEquals("${next}..." to next.length, insertCompletion(text, completionAt(text, caret)!!, "bob"))
+        }
+    }
+
+    @Test
     fun searchesNormalizedNamesAndExcludesBotsThatCannotBeMentioned() {
         val users = listOf(
             obj("id" to "a", "user_name" to "alice", "avatar_url" to "/alice.png", "display_name" to "ガリ"),
@@ -23,6 +37,16 @@ class MentionsTest {
         assertEquals("alice", completionAt("@ＡＬＩＣＥ", 6)?.query)
         assertNull(completionAt("mail@alice", 10))
         assertNull(completionAt("＠alice", 6))
+        assertNull(completionAt("@@alice", 1))
+        assertNull(completionAt("@@alice@other", 4))
+        val link = "[資料](https://example.org/a(b))~~@@al"
+        assertEquals("al", completionAt(link, link.length)?.query)
+        val path = "https://example.org/a(b[c])~~@@al"
+        assertNull(completionAt(path, path.length))
+        assertEquals("**@@alice **" to 10, insertCompletion("**@@al**", completionAt("**@@al**", 6)!!, "alice"))
+        val warm = completionAt("@@", 2)!!
+        assertEquals(listOf("alice"), completionOptions(warm, users, setOf("a", "b", "c")).map { it.name })
+        assertEquals("@@alice に相談" to 8, insertCompletion("@@al.old-2に相談", completionAt("@@al", 4)!!, "alice"))
     }
 
     @Test

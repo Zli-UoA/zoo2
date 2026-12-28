@@ -123,13 +123,6 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 @Composable
-fun BoxScope.SavedScreenAction(colors: AndroidColors, showSaved: () -> Unit) {
-    TextAction(androidLabel("android.signIn.showSaved", "保存済みの画面を見る"), colors,
-        style = TextActionStyle.Outlined, modifier = Modifier.align(Alignment.BottomCenter).padding(PageHeaderDesign.inset),
-        click = showSaved)
-}
-
-@Composable
 fun LoadingStatus(online: Boolean, failed: Boolean, colors: AndroidColors, retry: (() -> Unit)?, detail: String? = null) {
     when {
         !online -> Text(androidLabel("offline.bannerTitle", "オフラインです"), color = colors.secondary)

@@ -41,6 +41,8 @@ fun ConnectedScreens(
     cachedLinkPreviews: Map<String, PreviewData?> = emptyMap(),
     startupActions: SnapshotStateList<StartupAction>? = null,
     startupEntry: ActivityEntryState? = null,
+    startupFrame: StartupFrame? = null,
+    startupChannels: StartupDisplaySource? = null,
     startupChannelDrafts: Map<String, InputState> = emptyMap(),
     startupRecoveredSends: Map<String, RecoveredSend?> = emptyMap(),
     startupBubbleDraft: String = "",
@@ -94,6 +96,12 @@ fun ConnectedScreens(
         } else null
         state to initial
     }
+    val account = remember(session) { ShareAccount(session.config.apiBaseUrl, session.config.userId) }
+    var firstFrame by remember(state) {
+        mutableStateOf(startupFrame?.takeIf {
+            it.account == account && it.destination.visit == navigation.visitId
+        })
+    }
     val homeTimeline = state.feed.home.timeline
     val homeAccountKey = platform.accountKey
     val homeListScroll = remember(homeScroll, homeAccountKey, homeTimeline) {
@@ -107,7 +115,7 @@ fun ConnectedScreens(
     }
     LaunchedEffect(state, contentLink) {
         if (contentLink != null) {
-            state.openContentLink(contentLink, zap)
+            state.openContentLink(contentLink, zap, startupEntry?.content?.takeIf { it.link === contentLink }?.origin)
             consumeContentLink()
         }
     }
@@ -115,7 +123,11 @@ fun ConnectedScreens(
     val initialLink = remember(state) { contentLink }
     if (contentLink != null && contentLink === initialLink) {
         contentLink.opening()?.let {
-            OpeningContent(it, platform.env.dark, platform.env.locale, navigation, consumeContentLink)
+            OpeningContent(it, platform.env.dark, platform.env.locale, navigation, consumeContentLink,
+                cached = firstFrame?.takeIf { frame ->
+                    frame.post(navigation.visitId, (contentLink as? ContentAppLink.Post)?.id) != null
+                }, restoredImages = restoredHomeImages, startupChannels = startupChannels,
+                cachedLinkPreviews = cachedLinkPreviews)
             return
         }
     }
@@ -218,12 +230,20 @@ fun ConnectedScreens(
     // 投稿の詳細は下の画面に重ねて開くので、レールではその画面のタブを選択中にする。
     val postParent = postParentTab(route, searching, channelId != null)
     val sipRoute = route == "/settings" && env.path.substringAfter('?', "").split('&').contains("tab=sip")
+    fun backInHistory(): NavigationHistory.Entry? {
+        val post = navigation.current.origin?.feed?.lastOrNull() as? FeedOrigin.Post
+        val entry = state.feed.backInHistory() ?: return null
+        if (post != null && state.overlay == "post" && state.feed.openedPostId == post.id) {
+            firstFrame = post.returnFrame(account, navigation)
+        }
+        return entry
+    }
     fun back() {
         when {
             // 全画面の通話中は、背後のプレビューより先に通話を下げる（PDF の閲覧位置を保つ）。
             showFullCall -> calls.back()
             channelDenied -> {
-                if (navigation.canGoBack) state.feed.backInHistory()
+                if (navigation.canGoBack) backInHistory()
                 else if (navigation.conversation != null) background()
                 else navigation.replace("/")
             }
@@ -242,7 +262,7 @@ fun ConnectedScreens(
             state.overlay in setOf("archive", "unarchive") -> state.overlay = "channel-settings"
             state.overlay == "add-member" -> state.overlay = "members".takeIf { state.channelWindow.memberReturnOverlay != null }
             state.overlay != null -> state.overlay = settingsParent(state.overlay)
-            else -> navigation.backFromContent(conversation.backParent, state.feed::backInHistory, background)
+            else -> navigation.backFromContent(conversation.backParent, ::backInHistory, background)
         }
     }
     val verification = rememberVerification(platform, env.visible)
@@ -363,7 +383,22 @@ fun ConnectedScreens(
         route == "/settings" -> checkNotNull(settings).screen
         else -> conversationPages.screen() ?: lists.channels
     }
-    val visibleScreen = conversationPages.visible(screen)
+    val retained = firstFrame?.let { frame ->
+        val target = frame.destination
+        val channel = target.channel
+        when {
+            target.visit != navigation.visitId -> null
+            screen is AndroidScreen.PostLoading && state.feed.home.accessRevision == 0 ->
+                frame.post(navigation.visitId, screen.id)?.copy(loadFailed = screen.failed, online = screen.online)
+            screen is AndroidScreen.Post && state.feed.home.accessRevision == 0 && feed.preparingPost ->
+                frame.post(navigation.visitId, screen.root.id)?.let { screen.copy(root = it.root, replies = it.replies) }
+            screen is AndroidScreen.OpeningConversation && channel != null ->
+                conversationPages.restore(channel, target.focus, target.thread, frame.screen)
+            else -> null
+        }
+    }
+    if (firstFrame != null && retained == null) SideEffect { firstFrame = null }
+    val visibleScreen = conversationPages.visible(retained ?: screen)
     if (visibleScreen is AndroidScreen.Home && visibleScreen.timeline == homeTimeline) {
         homeScroll.CancelRestoreOnScroll(homeAccountKey, homeTimeline, homeListScroll)
         SideEffect {
@@ -422,7 +457,21 @@ fun ConnectedScreens(
             else -> state.dispatch(action, visibleScreen, channel, conversation.displayedRows, null, null, enableNotifications)
         }
     }
-    val dispatch = feed.dispatcher(windowDispatch)
+    val feedDispatch = feed.dispatcher(windowDispatch)
+    // 保存した添付は最新の投稿で確認するまで開かない。操作を保留すると別の画面で開く恐れがある。
+    val dispatch: (AndroidUiAction) -> Unit = if (retained !is AndroidScreen.Post) feedDispatch else { action ->
+        when ((action as? AndroidUiAction.ActOnEntry)?.operation) {
+            EntryOperation.Attachment, EntryOperation.AttachmentPreview, EntryOperation.Media -> {
+                val label = when {
+                    !env.online -> "android.message.retryAfterReconnect"
+                    retained.loadFailed -> "common.errors.network"
+                    else -> "common.loading"
+                }
+                session.showToast(session.t(label))
+            }
+            else -> feedDispatch(action)
+        }
+    }
     val currentDispatch by rememberUpdatedState(dispatch)
     // 通知の照合から会話の読み込みに続けて移るときも、元の画面の操作は待たせずに取り除く。
     val waitingRevision by rememberUpdatedState(navigation.revision.takeIf {

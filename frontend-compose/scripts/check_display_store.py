@@ -313,16 +313,41 @@ def reply_lookup_cases(db, path):
     db.execute("INSERT INTO window_members SELECT id, 1, 'r69' FROM windows WHERE id GLOB '[0-9]*' OR id='deep'")
     replay(db, setup)
     db.commit()
-    counts = []
-    for name, statements, max_visits in (
+    return measure_lookups(db, path, (
         ("reply refresh", refresh, 160),
         ("reply lookup", hit, 16),
         ("reply missing", miss, 6),
-    ):
+    ))
+
+
+def main_lookup_cases(db, path):
+    source = SOURCE.parents[5] / "build" / "display-main-lookup.sql"
+    setup, resume, main, missing, _ = [
+        section.strip().splitlines()
+        for section in re.split(r"^-- (?:resume|main|missing|end)$", source.read_text(), flags=re.M)
+    ]
+    reset_reply_fixture(db, setup)
+    replay(db, setup)
+    db.commit()
+    return measure_lookups(db, path, (
+        ("resume lookup", resume, 16),
+        ("main lookup", main, 16),
+        ("main missing", missing, 6),
+    ))
+
+
+def measure_lookups(db, path, cases):
+    counts = []
+    for name, statements, max_visits in cases:
+        if name.endswith("missing"):
+            assert len(statements) <= 8, (name, len(statements))
         for sql in statements:
             if sql.startswith("SELECT"):
                 plan = db.execute("EXPLAIN QUERY PLAN " + sql).fetchall()
                 assert all("SEARCH" in row[3] for row in plan), plan
+                if sql.startswith("SELECT 1 FROM window_members WHERE entity_id="):
+                    assert "reverse_members" in plan[0][3], plan
+                    assert scan_counts(path, [sql])[1] <= 1
                 if "AND window_id>=" in sql:
                     assert "reverse_members" in plan[0][3], plan
                     print(plan[0][3])
@@ -449,6 +474,7 @@ if __name__ == "__main__":
             counts += activitypub_cases(db, path)
             counts += migration_cases(db, path)
             counts += reply_lookup_cases(db, path)
+            counts += main_lookup_cases(db, path)
             counts += empty_reply_cases(db, path)
             counts += reply_resume_cases(db, path)
             if previous:

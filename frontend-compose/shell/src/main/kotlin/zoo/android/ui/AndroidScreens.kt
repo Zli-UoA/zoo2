@@ -135,6 +135,7 @@ fun AndroidScreens(
     historyEntryIds: Set<String>? = null,
     feedDepth: Int = 0,
     settingsPositions: MutableMap<String, SettingsPosition> = remember(pageState) { mutableMapOf() },
+    sessionActions: (@Composable (AndroidColors) -> Unit)? = null,
     photo: @Composable (RecentPhoto, Modifier) -> Unit,
 ) {
     val layoutDirection = androidx.compose.ui.platform.LocalLayoutDirection.current
@@ -260,7 +261,7 @@ fun AndroidScreens(
                                 is AndroidScreen.Settings, is AndroidScreen.SettingsDetail, is AndroidScreen.ChannelSettings ->
                                     settingsPositions.getOrPut(id) { SettingsPosition() }
                                 else -> null
-                            }, notificationScroll)
+                            }, notificationScroll, sessionActions = sessionActions.takeIf { active })
                     }
                 }
             }
@@ -529,6 +530,7 @@ private fun RenderAndroidScreen(
     detailColors: ChatPane?,
     settingsPosition: SettingsPosition?,
     notificationScroll: LazyListState,
+    sessionActions: (@Composable (AndroidColors) -> Unit)? = null,
 ) {
     val top = when (screen) {
         is AndroidScreen.Home -> TopPage.Home
@@ -557,6 +559,7 @@ private fun RenderAndroidScreen(
         else -> null
     }
     val body: @Composable ColumnScope.(AndroidColors) -> Unit = { colors ->
+        sessionActions?.invoke(colors)
         when (screen) {
             is AndroidScreen.Home -> HomePage(if (foreground) screen else screen.copy(noticeReads = null, onCachedMediaDrawn = null), colors, dispatch,
                 scroll = homeScroll?.takeIf { it.first == screen.timeline }?.second ?: rememberLazyListState(),
@@ -583,7 +586,6 @@ private fun RenderAndroidScreen(
                 PageHeader(androidLabel("android.post.title", "投稿"), colors, onBack = back)
                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                     LoadingStatus(screen.online, screen.failed, colors, { dispatch(AndroidUiAction.RetryPost) })
-                    screen.showSaved?.let { SavedScreenAction(colors, it) }
                 }
             }
             is AndroidScreen.Post -> {

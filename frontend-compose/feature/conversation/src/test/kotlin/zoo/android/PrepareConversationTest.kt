@@ -17,10 +17,33 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import zoo.*
 import zoo.android.ui.*
+import zoo.domain.ChannelPolicy
+import zoo.domain.ConversationTarget
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class PrepareConversationTest {
+    @Test fun archivedThreadKeepsItsRepliesAndOnlyItsOwnPendingSendUntilAccessEnds() {
+        val root = TimelineItem("parent", "me", "親", "")
+        val reply = TimelineItem("reply", "me", "返信", "")
+        val pending = TimelineItem("pending", "me", "送信待ち", "")
+        val saved = AndroidScreen.Thread("チャンネル", root, listOf(reply), InputState())
+        val target = ConversationTarget("visit", "room", root.id)
+        val archived = ChannelPolicy(deleted = false, archived = true, encrypted = false,
+            managersOnly = false, manager = false)
+        val outbox = mapOf("room" to listOf(root), "room:parent" to listOf(pending))
+        fun restore(policy: ChannelPolicy?, member: Boolean = true) =
+            saved.restoreConversation(target, member, policy, resolvingReply = false,
+                input = { InputState(canSend = policy?.canPost(member) == true) },
+                outgoingFor = { outbox[it].orEmpty() })
+        val screen = assertIs<AndroidScreen.Thread>(restore(archived))
+        assertEquals(listOf(reply, pending), screen.replies)
+        assertFalse((screen.input as InputState).canSend)
+        assertNull(restore(archived, member = false))
+        assertNull(restore(archived.copy(deleted = true)))
+        assertNull(restore(null))
+    }
+
     private val first = item("first", 1)
     private val second = item("second", 2)
     private val reply = item("reply", 3, "second")

@@ -68,6 +68,19 @@ internal class FeedRows(
 
     fun find(item: TimelineItem): TimelineItem? =
         byKey[item.entryKey]?.shown?.takeIf { it.id == item.id } ?: parents[item.id]
+
+    /** 閲覧できる行が変わったら、最新の一覧にも残る本文だけを次の変換まで渡す。 */
+    fun remainingHomeEntries(posts: List<Row>): List<TimelineItem> = posts.mapNotNull { row ->
+        val key = HomeTimeline.key(row)
+        val previous = byKey[key]
+        if (previous?.source === row) return@mapNotNull previous.shown
+        val post = row.nested("post").ifEmpty { row }
+        if (key != post.text("id") || post.text("original_visible") == "false" || post.present("deleted_at") ||
+            post.present("ciphertext") || post.present("epoch")) return@mapNotNull null
+        // 返信が消えて、上に表示していた親だけが通常の投稿として残る場合もある。
+        // 親や引用の閲覧可否はその ID だけでは分からないため、再変換した行で表示する。
+        byId[key]?.takeIf { it.entryKey == key && it.replyTo == null && it.quote == null }
+    }
 }
 
 /** 一覧・詳細・親の情報を同じ入力から組み立てる。セッションや可変のキャッシュには触れない。 */

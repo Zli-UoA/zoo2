@@ -78,7 +78,11 @@ class AndroidNotificationsTest {
             }
         }
         var apiCalls = 0
-        val http = HttpClient(engine ?: MockEngine { apiCalls++; error("Network unavailable") })
+        val http = HttpClient(engine ?: MockEngine(MockEngineConfig().apply {
+            // 既読操作のタイムアウトより先に模擬通信を処理できるよう、同じテスト時計を使う。
+            dispatcher = StandardTestDispatcher(checkNotNull(scope.coroutineContext[TestCoroutineScheduler]))
+            addHandler { apiCalls++; error("Network unavailable") }
+        }))
         val app = Session(Repository(zoo.Config("https://zoo.test", "/api/shapes", "me", false),
             platform, http, scope, synchronize = false, initialChannels = channels), scope, Environment(visible = false))
         val notifications: AndroidNotifications

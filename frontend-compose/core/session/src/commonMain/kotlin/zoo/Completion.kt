@@ -6,6 +6,7 @@ data class CompletionRange(
     val query: String,
     val mfm: Boolean,
     val kind: String = if (mfm) "mfm" else "mention",
+    val warm: Boolean = false,
 )
 
 data class CompletionOption(val name: String, val label: String, val appId: String? = null, val avatarUrl: String? = null)
@@ -52,6 +53,7 @@ private val mfmTemplates =
 private val channelQuery = Regex("""#([\p{L}\p{M}\p{N}_-]*)\z""")
 // URL の後に日本語の本文が続いたら、そこで URL を抜ける。入力途中の括弧も URL に含める。
 private val urlPrefix = Regex("""https?://[a-zA-Z0-9._,/:%#@$&?!~=+()\[\]-]*\z""", RegexOption.IGNORE_CASE)
+private val mentionSuffix = Regex("[a-zA-Z0-9._０-９Ａ-Ｚａ-ｚ＿－．-]+")
 
 private fun insideLinkDestination(prefix: String): Boolean {
     val separator = prefix.lastIndexOf("](")
@@ -82,10 +84,15 @@ fun completionAt(value: String, caret: Int): CompletionRange? {
             return CompletionRange(mfm.range.first, caret, mfm.groupValues[1].lowercase(), true)
     }
     val mention = mentionQueryPattern.find(prefix) ?: return null
-    val query = mention.groupValues[1]
-    val start = caret - query.length - 1
-    if (urlPrefix.containsMatchIn(prefix.take(start))) return null
-    return CompletionRange(start, caret, normalizeMentionSearch(query), false)
+    val suffix = mentionSuffix.matchAt(value, caret)?.value.orEmpty()
+    if (value.getOrNull(caret + suffix.length) in listOf('@', '＠')) return null
+    val marker = mention.groupValues[1]
+    val query = mention.groupValues[2]
+    val start = caret - query.length - marker.length
+    if (marker == "@@") {
+        if (mentionUrls(value).any { start in it }) return null
+    } else if (urlPrefix.containsMatchIn(prefix.take(start))) return null
+    return CompletionRange(start, caret, normalizeMentionSearch(query), false, warm = marker == "@@")
 }
 
 fun completionOptions(
@@ -124,14 +131,14 @@ fun completionOptions(
         return mfmFunctions
             .filter { it.startsWith(range.query) }
             .map { CompletionOption(it, "mfm.functions.$it") }
-    val special = if (broadcast) listOf(CompletionOption("channel", "@channel"), CompletionOption("here", "@here")) else emptyList()
+    val special = if (broadcast && !range.warm) listOf(CompletionOption("channel", "@channel"), CompletionOption("here", "@here")) else emptyList()
     val search = normalizeMentionSearch(range.query)
     return buildList {
         addAll(special.filter { it.matchesMention(search) })
         for (user in users) {
             val name = user.text("user_name")
             if (user.text("id") !in memberIds || user.flag("is_deactivated") ||
-                user.flag("is_bot") && !user.flag("bot_mentionable") ||
+                user.flag("is_bot") && (range.warm || !user.flag("bot_mentionable")) ||
                 !mentionNamePattern.matches(name) || name.isBroadcastMention()
             ) continue
             val option = CompletionOption(name, author(user))
@@ -154,7 +161,7 @@ fun insertCompletion(value: String, range: CompletionRange, name: String): Pair<
         val token = when (range.kind) {
             "channel" -> "#$name"
             "command" -> "/$name"
-            else -> "@$name"
+            else -> if (range.warm) "@@$name" else "@$name"
         }
         val after = value.drop(range.end)
         val tail = if (range.kind == "channel") {
@@ -165,7 +172,8 @@ fun insertCompletion(value: String, range: CompletionRange, name: String): Pair<
         } else if (range.kind == "command") {
             after.dropWhile { !it.isWhitespace() && it !in ".,!?<>()[]{}「」『』、。！？" }
         } else {
-            after.drop(mentionNamePattern.matchAt(after, 0)?.value?.length ?: 0)
+            val suffix = mentionSuffix.matchAt(after, 0)?.value.orEmpty()
+            after.drop(suffix.trimEnd('.', '．').length)
         }
         return value.take(range.start) + token + (if (tail.startsWith(' ')) "" else " ") + tail to
             range.start + token.length + 1

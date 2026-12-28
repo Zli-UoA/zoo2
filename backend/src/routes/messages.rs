@@ -55,7 +55,7 @@ pub struct CreateMessageRequest {
     pub revision: Option<i64>,
     /// 暗号化チャンネルのメンション（平文。通知・Web Push の宛先と、スレッド返信での自動参加に使う）。
     /// 平文チャンネルでは使わず、今までどおり本文から作る（docs/e2ee.md の「機能ごとの扱い」）。
-    #[serde(default)]
+    #[serde(default, deserialize_with = "e2ee_channels::deserialize_mentions")]
     pub mentions: Option<e2ee_channels::Mentions>,
     /// 転送（引用）元のメッセージ ID 一覧（ユーザー投稿では最大 1 件、省略可）。
     #[serde(default)]

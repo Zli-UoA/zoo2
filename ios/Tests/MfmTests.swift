@@ -45,10 +45,21 @@ struct MfmTests {
     }
 
     private func key(width: CGFloat = 320, dark: Bool = false, size: CGFloat = 17, revealed: Set<Int> = []) -> MfmRenderKey {
-        MfmRenderKey(fontSize: size, width: width, dark: dark, emojis: [], mentions: ["you": true], channels: [:],
+        MfmRenderKey(fontSize: size, width: width, dark: dark, emojis: [], mentions: ["you": .init(name: "you", isSelf: true)], channels: [:],
                      restrictedMentions: false, revealed: revealed, locale: "ja_JP", timeZone: "Asia/Tokyo")
     }
     private func kinds(_ nodes: [MfmNode]) -> [MfmNode.Kind] { nodes.flatMap { [$0.kind] + kinds($0.children) } }
+
+    @Test("連合先の本文ではユーザー名の後の句点をリンクから外す")
+    func federatedMentionPunctuation() throws {
+        var options = key()
+        options.remoteHost = "social.example"
+        let state = MfmNativeState(content: "@bob.")
+        let block = try #require(state.prepare(key: options, images: [:]).first)
+        #expect(block.accessibilityLabel == "@bob.")
+        #expect(block.imageLinks.map(\.label) == ["@bob"])
+        #expect(block.imageLinks.first?.url.absoluteString == "https://social.example/@bob")
+    }
 
     @Test("見出し・装飾・数式・コード・引用・関数をSwiftで解析する")
     func syntax() {

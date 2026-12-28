@@ -84,6 +84,7 @@ data class TimelineItem(
     val readOnlyPost: Boolean = false,
     val mcpAppName: String? = null,
     val replyParticipants: List<ReplyParticipant> = emptyList(),
+    val postUpdatedAt: String = "",
 )
 enum class EntryDelivery { Sending, AwaitingSync, Failed }
 enum class EntryOperationStatus { Sending, Offline, Denied, Failed }
@@ -207,6 +208,7 @@ sealed interface AndroidScreen {
         val headerAction: ThreadHeaderAction? = null,
         val archivedBadge: Boolean = false,
         val lockedTitle: Boolean = false,
+        val readOnly: Boolean = false,
         val returnToLatest: (() -> Unit)? = null,
         val initialViewport: ConversationViewport? = null,
         val onViewport: ((ConversationViewport) -> Unit)? = null,
@@ -218,13 +220,9 @@ sealed interface AndroidScreen {
         val threadChannelName: String? = null, val lockedTitle: Boolean = false,
         val loadingDetail: String? = null,
         val retry: (() -> Unit)? = null,
-        val showSaved: (() -> Unit)? = null,
     ) : AndroidScreen
     /** [parent] はレールで選択中にするタブ（投稿を開いた元の画面のタブ）。 */
-    data class PostLoading(
-        val online: Boolean, val failed: Boolean, val parent: TopPage = TopPage.Home, val id: String? = null,
-        val showSaved: (() -> Unit)? = null,
-    ) : AndroidScreen
+    data class PostLoading(val online: Boolean, val failed: Boolean, val parent: TopPage = TopPage.Home, val id: String? = null) : AndroidScreen
     /** [parent] はレールで選択中にするタブ（会話の投稿リンクから開いたらチャンネル）。 */
     data class Post(
         val root: TimelineItem, val replies: List<TimelineItem>, val input: InputState,

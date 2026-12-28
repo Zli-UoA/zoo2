@@ -32,7 +32,7 @@ Android の各画面は状態を受け取り、利用者の操作を Store に�
 | 画面・起動経路 | 状態と接続先 | 取得・操作の範囲 |
 | --- | --- | --- |
 | 通常起動、App Link、通知、再認証、会話バブル | `ActivityEntryStore`、`StartupWindow`、`StartupSessionStore`、`BubbleStore` | 起動先とアカウントを照合する。復元中のリンクは同じ対象の読み出しを共有し、ウィンドウを閉じた後の結果は使わない。 |
-| 起動時の読み込みと保存済みの画面（`OpeningConversation`、`PostLoading`） | `ActivityEntryStore`、`OpeningContent`、`FeedController`、`ChannelListBinding.kt` | 保存済みの画面で別の宛先を選んだ後に、以前のリンクを開き直さない。接続直後は直前に表示した行を引き継ぎ、参加資格を失ったチャンネルを除く。 |
+| 起動時の読み込みと保存済みの画面（`OpeningConversation`、`PostLoading`） | `ActivityEntryStore`、`OpeningContent`、`FeedController`、`ChannelListBinding.kt` | 宛先を確認できたら、保存した本文と添付を先に表示する。接続前に別の画面を選んだり入力したりした場合は以前のリンクを開き直さない。接続直後は表示中の行を引き継ぎ、参加資格を失ったチャンネルを除く。 |
 | ログインとキャッシュからの起動（`SignIn`） | `SignInStore`、`AndroidLoginStore`、`StartupPageStore`、`StartupInputStore` | 前面でだけ認証を始める。復元中に受け付けた操作は接続先を確認して引き継ぎ、送信直前にも参加と投稿制限を確認する。 |
 | ホーム（`Home`）、プロフィール（`Profile`） | `HomeBinding.kt`、`FeedController`、`FeedBinding.kt` | 端末に保存したタイムラインを先に読み、表示中に差分を取得する。プロフィールの再訪や再試行では、前の対象の結果を混ぜない。 |
 | 投稿の読み込み、詳細、返信、新規投稿、編集（`PostLoading`、`Post`、`NewPost`、`EditEntry`） | `FeedBinding.kt`、`FeedEditor.kt`、`PostComposer` | 投稿、引用元、入力候補と返信先を区別する。写真の選択や送信の完了が遅れても、次の編集を上書きしない。 |

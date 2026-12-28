@@ -40,7 +40,6 @@ fun ColumnScope.OpeningConversationPage(
     screen.threadChannelName?.let { ThreadChannelName(it, screen.lockedTitle, colors) }
     Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
         LoadingStatus(screen.online, screen.failed, colors, screen.retry, screen.loadingDetail.takeIf { showLoadingDetail })
-        screen.showSaved?.let { SavedScreenAction(colors, it) }
     }
 }
 
@@ -60,7 +59,7 @@ private fun ThreadChannelName(name: String, locked: Boolean, colors: AndroidColo
 @Composable
 fun ColumnScope.ThreadPage(
     screen: AndroidScreen.Thread, colors: AndroidColors, dispatch: (AndroidUiAction) -> Unit,
-    foreground: Boolean = true, reducedMotion: Boolean = LocalReducedMotion.current, settingsAvailable: Boolean = true,
+    foreground: Boolean = true, reducedMotion: Boolean = LocalReducedMotion.current, settingsAvailable: Boolean = !screen.readOnly,
 ) {
     val back = { dispatch(AndroidUiAction.Back) }
     PageHeader(
