@@ -215,12 +215,12 @@ class ActivityEntryStoreTest {
             val home = StartupHomeSource(SavedHomeDisplay("home", zoo.SavedHome("home", listOf(reply)), emptyMap()))
             val timeline = reader.timeline(home)
             assertEquals(expected, assertIs<AndroidScreen.Post>(reader.post(target, home)).root.body)
-            home.display.displayed = timeline.entries
+            home.display.present("ja", timeline.entries)
             val page = StartupPageState(target, true, home, timeline = timeline)
-            assertEquals(body, assertIs<AndroidScreen.Post>(page.displayedDetail()).root.body)
+            assertEquals(body, assertIs<AndroidScreen.Post>(page.displayedDetail("ja")).root.body)
             val detail = assertIs<AndroidScreen.Post>(reader.post(target, home))
             assertEquals(expected, detail.root.body)
-            assertEquals(expected, assertIs<AndroidScreen.Post>(page.copy(detail = StartupDetail(detail)).displayedDetail()).root.body)
+            assertEquals(expected, assertIs<AndroidScreen.Post>(page.copy(detail = StartupDetail(detail)).displayedDetail("ja")).root.body)
         }
         open("月曜日に再変更", "2026-12-25T22:00:00+09:00", "月曜日に再変更")
         open("土曜日に集合", "2026-12-25T20:00:00+09:00", "日曜日に変更")
