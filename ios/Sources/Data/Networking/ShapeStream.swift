@@ -139,7 +139,10 @@ struct ShapeState: Codable, Sendable, Equatable {
                 next.rows[key] = value
                 next.recordTags(event.headers, key: key)
             case "update":
-                guard let value = event.value, var row = next.rows[key] else { throw ZooError.invalidResponse }
+                guard let value = event.value else { throw ZooError.invalidResponse }
+                // 全件購読では move-out や delete の後にも部分更新が届くことがある。
+                // 新しい insert が来るまで無視し、退出と同じ応答の他の更新も確定する。
+                guard var row = next.rows[key] else { continue }
                 row.merge(value) { _, new in new }
                 next.rows[key] = row
                 next.recordTags(event.headers, key: key)
