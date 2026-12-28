@@ -117,6 +117,8 @@ interface Platform : SessionHeaders {
 
     suspend fun writeLinkPreview(url: String, value: String) = writeCache("link-preview:$url", value)
 
+    suspend fun removeLinkPreview(url: String) = removeCache("link-preview:$url")
+
     suspend fun readCache(key: String): String?
 
     suspend fun writeDisplayProjection(key: String, value: String, isCurrent: () -> Boolean) {

@@ -37,7 +37,7 @@ class HomeStartup(
 
 private sealed interface HomeRead {
     data class Selection(val online: Boolean) : HomeRead
-    data class Previews(val timeline: String, val service: String) : HomeRead
+    data class Previews(val timeline: String, val service: String, val connection: Int) : HomeRead
     data class RestoreMedia(val timeline: String, val rows: FeedRef) : HomeRead
     data object Live : HomeRead
 }
@@ -45,14 +45,14 @@ private sealed interface HomeRead {
 private data class HomeVisibility(
     val visit: String, val revision: Int, val timeline: String, val open: Boolean, val feedOpen: Boolean,
     val online: Boolean, val selectionReady: Boolean,
-    val restore: FeedRef?, val previewService: String,
+    val restore: FeedRef?, val previewService: String, val connection: Int,
 ) {
     fun requests() = buildSet {
         if (feedOpen && online && (!open || selectionReady)) add(HomeRead.Live)
         if (!open) return@buildSet
         add(HomeRead.Selection(online))
         if (restore != null) add(HomeRead.RestoreMedia(timeline, restore))
-        if (previewService.isNotBlank()) add(HomeRead.Previews(timeline, previewService))
+        if (previewService.isNotBlank()) add(HomeRead.Previews(timeline, previewService, connection))
     }
 }
 
@@ -93,7 +93,7 @@ fun rememberHomeStartup(
     val view = HomeVisibility(state.navigation.visitId, state.feedScreenRevision, timeline, open,
         foreground && (homeOpen || state.overlay == "profile" || state.overlay == "post"), online,
         selectionReady,
-        if (!cachedImagesReady && firstCachedRows.isNotEmpty()) FeedRef(firstCachedRows) else null, previewService)
+        if (!cachedImagesReady && firstCachedRows.isNotEmpty()) FeedRef(firstCachedRows) else null, previewService, session.networkRevision)
     val store = rememberScreenStore<HomeVisibility, Pair<HomeVisibility, HomeIntent>, HomeRead>(
         state to owner, view, HomeVisibility::requests, { request ->
             when (request) {

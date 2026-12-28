@@ -526,6 +526,9 @@ class AndroidPlatform(
     override suspend fun writeLinkPreview(url: String, value: String) =
         withContext(Dispatchers.IO) { linkPreviews.write(url, value) }
 
+    override suspend fun removeLinkPreview(url: String) =
+        withContext(Dispatchers.IO) { linkPreviews.delete(url) }
+
     override suspend fun updatePendingEncryption(key: String, token: String, id: String?) =
         withContext(Dispatchers.IO) { encryptionHistory.updatePendingEncryption(key, token, id) }
 
@@ -952,16 +955,16 @@ class AndroidPlatform(
                     .apply()
                 "{}"
             }
-            "publicGet" -> {
+            "publicGet" -> withContext(Dispatchers.IO) {
                 val url = json.parseToJsonElement(payload).jsonObject.text("url")
                 require(Url(url).protocol == URLProtocol.HTTPS)
                 val response = http.get(url)
-                check(response.status.value in 200..299)
+                if (!response.status.isSuccess()) throw ApiException(response.status.value)
                 zoo.obj(
-                        "body" to response.bodyAsText(),
-                        "contentType" to response.headers["Content-Type"].orEmpty(),
-                    )
-                    .toString()
+                    "body" to response.bodyAsText(),
+                    "contentType" to response.headers[HttpHeaders.ContentType].orEmpty(),
+                    "noStore" to response.headers.prohibitsStorage,
+                ).toString()
             }
             "redirect" -> {
                 open(payload)

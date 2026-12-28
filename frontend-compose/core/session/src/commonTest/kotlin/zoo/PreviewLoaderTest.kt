@@ -13,6 +13,7 @@ class PreviewLoaderTest {
         private val saved = mutableMapOf<String, String>()
         override suspend fun readCache(key: String): String? = saved[key]
         override suspend fun writeCache(key: String, value: String) { saved[key] = value }
+        override suspend fun removeCache(key: String) { saved.remove(key) }
         override fun uuid() = "preview"
         override fun now() = "2026-11-15T00:00:00Z"
         override fun navigate(path: String) {}
@@ -199,6 +200,60 @@ class PreviewLoaderTest {
             app.update(app.env.copy(online = true))
             assertEquals("Recovered", app.previews.load(service, url)?.title)
             assertEquals(3, requests)
+        } finally { app.close(); http.close() }
+    }
+
+    @Test fun aReconnectDoesNotJoinThePreviousPreviewOrLetItOverwriteTheCurrentCard() = runTest {
+        val slow = CompletableDeferred<Unit>()
+        var calls = 0
+        val platform = PublicPlatform {
+            val attempt = ++calls
+            if (attempt == 1) withContext(NonCancellable) { slow.await() }
+            obj("body" to obj("title" to "Card $attempt").toString()).toString()
+        }
+        val http = HttpClient(MockEngine { error("Unexpected API request") })
+        val app = Session(Repository(Config("https://zoo.test", "/shapes", "alice", false),
+            platform, http, backgroundScope, synchronize = false), backgroundScope, Environment())
+        val service = "https://summaly.test/url"
+        val url = "https://target.test/"
+        try {
+            val previous = async { app.previews.load(service, url) }
+            runCurrent()
+            app.update(app.env, reconnect = true)
+            val afterReconnect = async { app.previews.load(service, url) }
+            runCurrent()
+            assertEquals(2, calls)
+            assertEquals("Card 2", afterReconnect.await()?.title)
+            slow.complete(Unit)
+            previous.await()
+            assertEquals("Card 2", app.previews.cached(url)?.title)
+            assertEquals("Card 2", PreviewLoader(app).saved(service, url)?.title)
+        } finally { slow.complete(Unit); app.close(); http.close() }
+    }
+
+    @Test fun deniedAndNonReusablePlayersDoNotLeaveTheLegacyPreviewOnDisk() = runTest {
+        var calls = 0
+        val platform = PublicPlatform {
+            if (++calls == 1) throw ApiException(410)
+            obj("body" to obj("title" to "Visible").toString(), "noStore" to true).toString()
+        }
+        val http = HttpClient(MockEngine { error("Unexpected API request") })
+        val app = Session(Repository(Config("https://zoo.test", "/shapes", "alice", false),
+            platform, http, backgroundScope, synchronize = false), backgroundScope, Environment())
+        val service = "https://summaly.test/url"
+        val deleted = "https://target.test/deleted"
+        val active = "https://target.test/transient"
+        val legacy = obj("title" to "Before", "player" to null).toString()
+        platform.writeLinkPreview(deleted, legacy)
+        platform.writeLinkPreview(active, legacy)
+        try {
+            assertNull(app.previews.load(service, deleted))
+            val startup = parseSavedPreview(legacy, deleted, app.previews.embedPolicy)
+            assertNull(app.previews.cached(deleted, service, startup))
+            assertEquals(1, calls)
+            assertEquals("Visible", app.previews.load(service, active)?.title)
+            assertNull(PreviewLoader(app).saved(service, active))
+            assertNull(PreviewLoader(app).saved(service, deleted))
         } finally { app.close(); http.close() }
     }
 

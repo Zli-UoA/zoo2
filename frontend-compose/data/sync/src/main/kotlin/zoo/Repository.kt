@@ -67,9 +67,7 @@ class ZooApi(override val config: Config, override val platform: Platform, priva
                 if (failure is Exception) throw failure
                 throw IllegalStateException("HTTP transport failed", failure)
             }
-        if (onNoStore != null && response.headers.getAll(HttpHeaders.CacheControl).orEmpty().any { line ->
-                line.split(',').any { it.substringBefore('=').trim().equals("no-store", ignoreCase = true) }
-            }) onNoStore()
+        if (onNoStore != null && response.headers.prohibitsStorage) onNoStore()
         onResponse?.invoke(response.status.value, response.headers["ETag"])
         if (response.status.value == 304 && ifNoneMatch != null) return JsonNull
         if (response.status.value !in 200..299)

@@ -756,7 +756,7 @@ private fun rememberScreenImageLoader(
 private fun rememberCachedLinkPreview(
     session: Session, service: String, startup: Map<String, PreviewData?>,
 ): (String) -> PreviewData? = remember(session, service, startup) {
-    { url -> session.previews.cached(url, service) ?: startup[url]?.takeIf { it.matches(service) } }
+    { url -> session.previews.cached(url, service, startup[url]) }
 }
 
 @Composable
@@ -769,7 +769,7 @@ private fun rememberPagePreviewRequest(
         else -> emptyList()
     }.mapNotNull { it.link }.distinct().take(20)
     val previewOwner = LocalLifecycleOwner.current
-    LaunchedEffect(previewOwner, session, service, previewLinks) {
+    LaunchedEffect(previewOwner, session, session.networkRevision, service, previewLinks) {
         if (service.isBlank() || previewLinks.isEmpty()) return@LaunchedEffect
         previewOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
             for (url in previewLinks) session.previews.load(service, url)
@@ -782,7 +782,7 @@ private fun rememberPagePreviewRequest(
 private fun rememberScreenPreviewRequest(
     session: Session, owner: LifecycleOwner, home: Boolean, service: String,
 ): LinkPreviewRequest? =
-    remember(session, owner, service, home) {
+    remember(session, owner, session.networkRevision, service, home) {
         if (home || service.isBlank()) null else LinkPreviewRequest { url, onlyIfSaved ->
             owner.repeatOnLifecycle(Lifecycle.State.STARTED) {
                 if (onlyIfSaved) session.previews.restore(service, url)
