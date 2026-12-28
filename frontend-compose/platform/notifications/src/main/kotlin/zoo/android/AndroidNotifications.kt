@@ -445,7 +445,7 @@ class AndroidNotifications(
                 val hidden = sensitive || reactionHidden(row)
                 val label = if (hidden) "" else manager.activeNotifications.firstOrNull { it.tag == tag && it.id == 0 }
                     ?.notification?.extras?.getString(REACTION_LABEL)?.takeIf { it.isNotEmpty() } ?: reactionKey(row)
-                builder.reactionIcon(row, label, error ?: latest ?: body)
+                builder.reactionIcon(context, row, label, error ?: latest ?: body)
                 // An empty label also prevents a delayed push from restoring a hidden reaction.
                 if (label.isNotBlank() || hidden) builder.addExtras(Bundle().apply { putString(REACTION_LABEL, label) })
                 if (label.isCustomReaction()) app.scope.launch {

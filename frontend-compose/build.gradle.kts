@@ -17,7 +17,6 @@ val androidEnabled = providers.gradleProperty("zoo.android").orNull == "true"
 val reauthHost = providers.gradleProperty("zoo.android.reauthHost").orNull ?: "zli.chat"
 require(Regex("[a-z0-9.-]+").matches(reauthHost)) { "zoo.android.reauthHost はホスト名にしてください" }
 extra["reauthHost"] = reauthHost
-extra["appId"] = "works.zli.zoo"
 extra["appVersionCode"] = providers.gradleProperty("zoo.android.versionCode").orNull?.toInt() ?: 1
 extra["appVersionName"] = providers.gradleProperty("zoo.android.versionName").orNull ?: "0.1.0"
 

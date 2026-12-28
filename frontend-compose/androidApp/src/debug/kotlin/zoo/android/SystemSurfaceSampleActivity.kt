@@ -121,7 +121,7 @@ class SystemSurfaceSampleActivity : ComponentActivity() {
                 val body = notificationBody(row) { _, actor -> "${actor}さんがリアクションしました" }
                 manager.notify(7100 + index, messageNotification(this, "sample", row)
                     .setGroup("sample.$kind").setContentText(body).setStyle(notificationStyle(row, body, "自分", null))
-                    .apply { if (kind == "reaction") reactionIcon(row, reactionKey(row), body) }.build())
+                    .apply { if (kind == "reaction") reactionIcon(this@SystemSurfaceSampleActivity, row, reactionKey(row), body) }.build())
             }
         }
         finish()
@@ -158,7 +158,7 @@ class SystemSurfaceSampleActivity : ComponentActivity() {
             val builder = messageNotification(this, channel, row).setContentIntent(open)
                 .setContentText(body).setStyle(notificationStyle(row, body, "自分", image)).setGroup(group)
                 .addAction(Notification.Action.Builder(null, "既読にする", clear).build())
-            if (kind == "reaction") builder.reactionIcon(row, "👏", body) else builder.setLargeIcon(image)
+            if (kind == "reaction") builder.reactionIcon(this@SystemSurfaceSampleActivity, row, "👏", body) else builder.setLargeIcon(image)
             if (shortcut && Build.VERSION.SDK_INT >= 30) {
                 builder.addExtras(Bundle().apply {
                     putString(CONVERSATION_NOTICE, "sample-$index")

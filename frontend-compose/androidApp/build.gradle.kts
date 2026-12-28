@@ -14,7 +14,7 @@ android {
     testOptions.unitTests.isIncludeAndroidResources = true
     defaultConfig {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        applicationId = rootProject.extra["appId"] as String
+        applicationId = "works.zli.zoo"
         minSdk = 26
         targetSdk = 35
         versionCode = rootProject.extra["appVersionCode"] as Int

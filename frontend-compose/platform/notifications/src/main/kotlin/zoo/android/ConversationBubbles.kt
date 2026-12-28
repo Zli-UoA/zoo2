@@ -66,7 +66,7 @@ fun ConversationTarget.Companion.from(context: Context, intent: Intent): Convers
 @RequiresApi(30)
 private fun Context.adaptiveIcon(avatar: Bitmap?): IconCompat {
     // ランチャーのアイコンは既に adaptive-icon。描画済みの外形をもう一度マスクしない。
-    if (avatar == null) return IconCompat.createWithResource(this, applicationInfo.icon)
+    if (avatar == null) return IconCompat.createWithResource(this, works.zli.zoo.shared.R.mipmap.zoo_launcher)
     val size = ConversationBubbleDesign.adaptiveIconSizePx
     val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
     Canvas(bitmap).drawBitmap(avatar, null, android.graphics.Rect(0, 0, size, size), null)

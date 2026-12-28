@@ -12,7 +12,6 @@ import android.os.Build
 import android.util.TypedValue
 import android.widget.RemoteViews
 import androidx.compose.ui.graphics.asAndroidBitmap
-import zoo.android.platform.notifications.BuildConfig
 import zoo.android.platform.notifications.R
 import kotlinx.coroutines.*
 import zoo.*
@@ -35,19 +34,19 @@ internal fun reactionBitmap(label: String): Bitmap? {
     return bitmap
 }
 
-fun Notification.Builder.reactionIcon(row: Row, key: String, body: CharSequence): Notification.Builder {
+fun Notification.Builder.reactionIcon(context: Context, row: Row, key: String, body: CharSequence): Notification.Builder {
     val bitmap = reactionBitmap(reactionLabel(key))
-    return reactionContent(notificationTitle(row, if (bitmap == null) key else ""), body, key, bitmap)
+    return reactionContent(context, notificationTitle(row, if (bitmap == null) key else ""), body, key, bitmap)
 }
 
 private fun Notification.Builder.reactionContent(
-    title: String, body: CharSequence, key: String, bitmap: Bitmap?,
+    context: Context, title: String, body: CharSequence, key: String, bitmap: Bitmap?,
 ) = apply {
     setContentTitle(title)
     // Android 16 の標準 Large Icon は展開すると見出しの横に残る。
     // アプリ名とアクションは OS に任せ、絵文字は縮小時も展開時も本文の横に置く。
     if (Build.VERSION.SDK_INT >= 31 && bitmap != null) {
-        fun content(expanded: Boolean) = RemoteViews(BuildConfig.APPLICATION_ID, R.layout.notification_reaction).apply {
+        fun content(expanded: Boolean) = RemoteViews(context.packageName, R.layout.notification_reaction).apply {
             setTextViewText(R.id.reaction_title, title)
             setTextViewText(R.id.reaction_body, body)
             setInt(R.id.reaction_body, "setMaxLines", if (expanded) 5 else 1)
@@ -113,7 +112,7 @@ internal suspend fun applyCachedReaction(
         if (current.hasPushError() || current.extras.getString(REACTION_LABEL) != key) return
         val title = current.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString() ?: return
         val updated = Notification.Builder.recoverBuilder(context, current)
-            .reactionContent(title.removePrefix("${reactionLabel(key)}  "),
+            .reactionContent(context, title.removePrefix("${reactionLabel(key)}  "),
                 current.extras.getCharSequence(Notification.EXTRA_TEXT) ?: "", key, bitmap)
             .setOnlyAlertOnce(true).build()
         try { manager.notify(tag, 0, updated) } catch (_: SecurityException) { }

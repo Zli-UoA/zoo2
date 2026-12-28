@@ -189,10 +189,12 @@ class AdminSettingsTest {
     }
 
     @Test fun reopenedUploadShowsHistoryAndSupportsRefreshCancellationAndRetry() {
-        val file = File(activity.cacheDir, "preview-files/workspace.zip")
-        file.parentFile!!.mkdirs()
-        file.writeText("zip")
-        val uri = androidx.core.content.FileProvider.getUriForFile(activity, activity.packageName + ".preview-files", file)
+        val uri = android.net.Uri.parse("content://documents/workspace.zip")
+        val resolver = org.robolectric.Shadows.shadowOf(activity.contentResolver)
+        resolver.setCursor(uri, org.robolectric.fakes.RoboCursor().apply {
+            setResults(arrayOf(arrayOf<Any>("workspace.zip", 3L)))
+        })
+        resolver.registerInputStreamSupplier(uri) { "zip".byteInputStream() }
         var open by mutableStateOf(true)
         activity.setContent {
             if (open) SessionTranslation(app) {

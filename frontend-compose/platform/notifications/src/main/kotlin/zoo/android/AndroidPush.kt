@@ -633,7 +633,7 @@ fun showPushNotification(
             val changedReaction = reaction?.takeIf { existing.extras.getString(REACTION_LABEL) != it }
             if (changedReaction == null && decryptedBody == null) return@synchronized null
             val builder = Notification.Builder.recoverBuilder(context, existing)
-            if (changedReaction != null) builder.reactionIcon(row, changedReaction,
+            if (changedReaction != null) builder.reactionIcon(context, row, changedReaction,
                 decryptedBody ?: existing.extras.getCharSequence(Notification.EXTRA_TEXT) ?: "")
             if (decryptedBody != null) {
                 val avatar = existing.getLargeIcon()?.loadDrawable(context)?.let {
@@ -669,7 +669,7 @@ fun showPushNotification(
                 .setContentText(body)
                 .setStyle(if (picture != null) Notification.BigPictureStyle().bigPicture(picture).setSummaryText(body)
                     else notificationStyle(row, body, "Zoo", avatar, metadata == ConversationKind.Group))
-                .apply { if (kind == "reaction") reactionIcon(row, reaction.orEmpty(), body) else setLargeIcon(avatar) }
+                .apply { if (kind == "reaction") reactionIcon(context, row, reaction.orEmpty(), body) else setLargeIcon(avatar) }
                 .setGroup(if (tag == notificationTag(user, id)) "zoo:$user:$group" else null)
                 .setExtras(Bundle().apply {
                     rootAt?.let { readRoot(channelId, path.substringAfter("?message=", ""), it) }
