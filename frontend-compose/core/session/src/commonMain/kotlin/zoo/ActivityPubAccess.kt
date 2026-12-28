@@ -9,6 +9,8 @@ import kotlinx.coroutines.withContext
 /** 同じログインの各窓で、失効が判明した時点で対象の表示を取り消す。 */
 class ActivityPubAccess internal constructor(private val app: Session) {
     sealed class Removal(val target: String) {
+        class Actor(val id: String) : Removal(ActivityPubDisplay.actor(id))
+        data object Audience : Removal(ActivityPubDisplay.audience)
         class Post(val id: String) : Removal(ActivityPubDisplay.post(id))
     }
 
@@ -31,6 +33,11 @@ class ActivityPubAccess internal constructor(private val app: Session) {
         try {
             when (change) {
                 is Removal.Post -> app.homeTimelines.remove(change.id)
+                is Removal.Actor -> {
+                    app.profileFollows.discard(change.id)
+                    app.homeTimelines.removeActor(change.id)
+                }
+                Removal.Audience -> app.homeTimelines.clear()
             }
             windows.toList().forEach { it(change) }
             withContext(NonCancellable) { app.platform.revokeActivityPubDisplay(setOf(change.target)) }

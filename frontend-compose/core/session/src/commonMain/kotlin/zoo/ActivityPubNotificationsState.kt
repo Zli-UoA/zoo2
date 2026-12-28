@@ -324,6 +324,12 @@ class ActivityPubNotificationsState(
     private val stopAccess = app.activityPubAccess.observe { change ->
         when (change) {
             is ActivityPubAccess.Removal.Post -> discardPost(change.id)
+            is ActivityPubAccess.Removal.Actor -> Unit
+            ActivityPubAccess.Removal.Audience -> {
+                val reload = started && !closed && enabled
+                discardWindow()
+                if (reload) ensureLoaded()
+            }
         }
     }
 
@@ -391,6 +397,10 @@ class ActivityPubNotificationsState(
             refresh()
             return
         }
+        discardWindow()
+    }
+
+    private fun discardWindow() {
         generation++
         visibilityEpoch++
         accessRevision++

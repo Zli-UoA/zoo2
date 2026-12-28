@@ -1,8 +1,6 @@
 package zoo
 
-import io.ktor.http.encodeURLParameter
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.jsonObject
 
 /** 著者と先頭ページは一組。成功した片方だけを次の要求に持ち越さない。 */
 internal class ProfilePage(val account: Row, val posts: List<Row>)
@@ -22,9 +20,7 @@ internal fun Session.readProfilePage(
     }),
     latest = {
         val (account, posts) = DisplayRead.parallel({
-            val row = readActivityPub("/api/activitypub/accounts?actor=${actor.encodeURLParameter()}", generation).jsonObject
-            require(row.text("id") == actor)
-            row
+            readProfileAccount(actor, generation)
         }, {
             val response = readActivityPub(path, generation)
             prepareDisplay { response.confirmedRows() }

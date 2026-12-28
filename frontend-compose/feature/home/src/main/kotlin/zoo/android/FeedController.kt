@@ -4,8 +4,6 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.runtime.*
 import io.ktor.http.encodeURLParameter
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.delay
 import kotlinx.serialization.json.JsonArray
@@ -109,12 +107,15 @@ class FeedController(
         private set
     var profileReloadRequest by mutableIntStateOf(0)
         private set
-    private val followStates = mutableStateMapOf<String, FollowState>()
-    private val followRevisions = mutableMapOf<String, Int>()
-    private val pendingFollows = mutableStateMapOf<String, Boolean>()
-    val followBusy get() = profile.text("id") in pendingFollows
+    private var follows by mutableStateOf<ProfileFollows.Account?>(null)
+    val followBusy get() = follows?.pending == true
     val followResponses = mutableStateMapOf<String, FollowResponse>()
-    val followState: FollowState? get() = followStates[profile.text("id")]
+    val followState: FollowState? get() = when (follows?.relation) {
+        ProfileFollows.Relation.None -> FollowState.Follow
+        ProfileFollows.Relation.Accepted -> FollowState.Unfollow
+        ProfileFollows.Relation.Requested -> FollowState.CancelRequest
+        null -> null
+    }
     private var peopleTerm by mutableStateOf("")
     private val reply = ReplyDraft()
     var replyDraft: String
@@ -190,6 +191,8 @@ class FeedController(
     private val stopAccess = app.activityPubAccess.observe { change ->
         when (change) {
             is ActivityPubAccess.Removal.Post -> discardPost(change.id)
+            is ActivityPubAccess.Removal.Actor -> discardActor(change.id)
+            ActivityPubAccess.Removal.Audience -> revalidateAfterUnfollow()
         }
     }
 
@@ -215,6 +218,8 @@ class FeedController(
     }
 
     private fun setProfileTimeline(id: String?) {
+        follows?.close()
+        follows = id?.let(app.profileFollows::open)
         profileTimeline?.close()
         profileTimeline = id?.let { actor ->
             HomeTimeline(app, app.scope, actorId = actor).apply {
@@ -396,8 +401,16 @@ class FeedController(
         home.refresh(retain = true)
     }
 
-    private suspend fun revalidateAfterUnfollow() {
-        app.platform.revokeActivityPubDisplay(setOf(ActivityPubDisplay.audience))
+    private fun discardActor(id: String) {
+        people = people.filterNot { it.text("id") == id }
+        updateFeedHistory { item -> item.takeUnless { it is FeedOrigin.Profile && it.account.text("id") == id } }
+        if (profile.text("id") != id) return
+        profileTimeline?.discardWindow()
+        profile = obj()
+        if (overlay == "profile") closeProfile() else setProfileTimeline(null)
+    }
+
+    private fun revalidateAfterUnfollow() {
         postRevision++
         profileTimeline?.let { timeline ->
             timeline.discardWindow()
@@ -457,32 +470,18 @@ class FeedController(
         val timeline = profileTimeline ?: return
         val id = profile.text("id")
         val screen = feedScreenRevision
-        val followRevision = followRevisions[id]
+        val follow = checkNotNull(follows)
+        val followRevision = follow.revision
         val network = connection
         fun current() = (!online || network == connection) && overlay == "profile" && feedScreenRevision == screen &&
             profileTimeline === timeline && profile.text("id") == id
         profileAccountLoadFailed = false
         timeline.readProfile(online, ::current, denied = {
-            // 失効を表示に先に反映し、保存されている全コピーも取り除く。
-            followStates.remove(id)
-            updateFeedHistory { item -> item.takeUnless { it is FeedOrigin.Profile && it.account.text("id") == id } }
-            timeline.discardWindow()
-            profile = obj()
-            closeProfile()
             app.toast = app.t("common.errors.notFound")
-            withContext(NonCancellable) {
-                app.platform.revokeActivityPubDisplay(setOf(ActivityPubDisplay.actor(id)))
-            }
+            app.activityPubAccess.revoke(ActivityPubAccess.Removal.Actor(id))
         }) { account, origin ->
             profile = account
-            if (origin == DisplayOrigin.Current && id !in pendingFollows && followRevisions[id] == followRevision) {
-                if (!account.flag("remote") || id == app.config.userId) followStates.remove(id)
-                else followStates[id] = when {
-                    !account.present("following") -> FollowState.Follow
-                    account.flag("following") -> FollowState.Unfollow
-                    else -> FollowState.CancelRequest
-                }
-            }
+            if (origin == DisplayOrigin.Current) follow.confirm(account, followRevision)
         }
         if (current()) profileAccountLoadFailed = timeline.error
     }
@@ -492,39 +491,7 @@ class FeedController(
     }
 
     fun toggleProfileFollow() {
-        val id = profile.text("id")
-        val state = followStates[id] ?: return
-        if (!platform.env.online || id in pendingFollows) return
-        pendingFollows[id] = true
-        val actor = profile.text("actor_id").ifBlank { id }
-        val revision = (followRevisions[id] ?: 0) + 1
-        followRevisions[id] = revision
-        window.request {
-            try {
-                if (state == FollowState.Follow) {
-                    app.api.request("/api/activitypub/follows", "POST", obj("actor" to actor))
-                    followStates[id] = updateFollowState(actor)
-                } else {
-                    app.api.request("/api/activitypub/follows", "DELETE", obj("actor" to actor))
-                    followStates[id] = FollowState.Follow
-                    revalidateAfterUnfollow()
-                }
-            } finally {
-                pendingFollows.remove(id)
-                followRevisions[id] = revision + 1
-            }
-        }
-    }
-
-    private suspend fun updateFollowState(actor: String): FollowState {
-        // フォロー完了後の確認は、送信前に始まった表示用の GET と共有しない。
-        val follows = app.api.request("/api/activitypub/follows").confirmedRows()
-        val followed = follows.firstOrNull { it.text("actor_id") == actor && it.text("direction") == "outgoing" }
-        return when {
-            followed == null -> FollowState.Follow
-            followed.flag("accepted") -> FollowState.Unfollow
-            else -> FollowState.CancelRequest
-        }
+        if (platform.env.online && overlay == "profile") follows?.toggle(window::request)
     }
 
     fun replyOptions(id: String): HomeReplyOptions? {
@@ -750,6 +717,7 @@ class FeedController(
 
     fun close() {
         stopAccess()
+        follows?.close()
         home.close()
         profileTimeline?.close()
         composer.postFiles.close()

@@ -77,6 +77,10 @@ class HomeTimelineCache {
         }
         publishDetails()
     }
+    fun removeActor(id: String) {
+        entries.entries.removeAll { (_, snapshot) -> snapshot.profile?.text("id") == id }
+    }
+
     fun removeEntry(key: String) {
         if (entries.remove(key) != null) publishDetails()
     }

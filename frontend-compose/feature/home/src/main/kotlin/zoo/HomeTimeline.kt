@@ -611,13 +611,14 @@ class HomeTimeline(
 
     fun reloadAfterAudienceChange() {
         accessRevision++
-        app.clearHomeTimelineDiskCache()
+        attemptedDiskRestore = true
+        restoreRequested = false
         showingSavedHead = false
         nextWindow = null
         app.homeTimelines.clear()
         posts = emptyList()
         hasMore = false
-        refresh()
+        if (app.env.online && app.env.visible) refresh() else setActive(false)
     }
 
     fun updatePostDisplay(update: (Row) -> Row) {

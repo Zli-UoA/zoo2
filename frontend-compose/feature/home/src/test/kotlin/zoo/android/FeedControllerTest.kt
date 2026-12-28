@@ -32,7 +32,7 @@ import androidx.compose.runtime.setValue
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class FeedControllerTest {
-    private class Window : FeedNavigation {
+    private class Window(private val actions: kotlinx.coroutines.CoroutineScope? = null) : FeedNavigation {
         override val navigation = NavigationHistory()
         override var feedScreenRevision by androidx.compose.runtime.mutableIntStateOf(0)
         override var overlay: String? by androidx.compose.runtime.mutableStateOf(null)
@@ -40,7 +40,10 @@ class FeedControllerTest {
         override fun advanceFeedScreen() { feedScreenRevision++ }
         override fun closeFeedMedia() = Unit
         override fun clearFeedConfirmation() = Unit
-        override fun request(block: suspend () -> Unit) = error("No user action expected")
+        var last: kotlinx.coroutines.Job? = null
+        override fun request(block: suspend () -> Unit) {
+            last = checkNotNull(actions).launch { block() }
+        }
     }
 
     @Test fun deletionReachesOtherWindowsAndNewVisitsBeforeSlowStorageOrAnOlderResponse() = runTest {
@@ -116,6 +119,97 @@ class FeedControllerTest {
             response.complete(Unit)
             storage.complete(Unit)
             listOf(first, second, history, third).forEach(FeedController::close)
+            session.close()
+            http.close()
+        }
+    }
+
+    @Test fun followUsesTheSelectedActorAndUnfollowRevokesEveryWindowBeforeTheDiskWrite() = runTest {
+        val actor = "https://social.test/users/actor"
+        val before = obj("id" to actor, "remote" to true)
+        val post = obj("id" to "private", "content" to "フォロワーだけ")
+        val updates = mutableListOf<String>()
+        var accounts = 0
+        var saved = 0
+        val ready = CompletableDeferred<Unit>()
+        val removing = CompletableDeferred<Unit>()
+        val finish = CompletableDeferred<Unit>()
+        val http = HttpClient(MockEngine(MockEngineConfig().apply {
+            dispatcher = StandardTestDispatcher(testScheduler)
+            addHandler { request ->
+                when (request.url.encodedPath) {
+                    "/api/activitypub/accounts" -> {
+                        assertEquals(actor, request.url.parameters["actor"])
+                        accounts++
+                        respond(if (updates.isEmpty()) "$before" else """{"id":"$actor","remote":true,"following":true}""")
+                    }
+                    "/api/activitypub/follows" -> {
+                        updates += request.method.value
+                        if (request.method.value == "GET") respond("[]") else respond("""{"actor_id":"$actor"}""")
+                    }
+                    "/api/home" -> respond(if (updates.isEmpty()) "[$post]" else "[]")
+                    else -> awaitCancellation()
+                }
+            }
+        }))
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        val config = zoo.Config("https://feed.test", "/api/shapes", "profile", false)
+        val platform = testAndroidPlatform(activity, http, config)
+        platform.online(true)
+        val transport = object : Platform by platform {
+            override suspend fun headers() = emptyMap<String, String>()
+            override suspend fun activityPubDisplayGeneration() = 0L
+            override suspend fun revokeActivityPubDisplay(targets: Set<String>, generation: Long?) {
+                assertEquals(setOf(zoo.ActivityPubDisplay.audience), targets)
+                removing.complete(Unit)
+                finish.await()
+            }
+            override suspend fun readCache(key: String): String? = null
+            override suspend fun writeActivityPubDisplay(
+                key: String, value: String, generation: Long, unavailable: Set<String>,
+            ): Boolean {
+                if (key == zoo.ActivityPubDisplay.profilePosts(actor) && ++saved == 2) ready.complete(Unit)
+                return true
+            }
+        }
+        val session = Session(Repository(config, transport, http, backgroundScope, synchronize = false),
+            backgroundScope, platform.env)
+        val mapper = testPendingEntries(session, platform)
+        val main = Window(backgroundScope)
+        val extra = Window(backgroundScope)
+        fun view(window: Window) = FeedController(session, platform, window, mapper, zoo.SavedHome("home", listOf(post)))
+        val first = view(main)
+        val second = view(extra)
+        val thread = view(Window())
+        try {
+            thread.openPost("private")
+            for (feed in listOf(first, second)) {
+                feed.openProfile(before)
+                backgroundScope.launch { feed.observeProfile(online = true) }
+            }
+            ready.await()
+            assertEquals(1, accounts)
+            assertEquals(zoo.android.ui.FollowState.Follow, first.followState)
+            first.toggleProfileFollow()
+            second.toggleProfileFollow()
+            main.last!!.join()
+            assertNull(extra.last)
+            assertEquals(listOf("POST"), updates)
+            assertEquals(2, accounts)
+            assertEquals(zoo.android.ui.FollowState.Unfollow, second.followState)
+            second.toggleProfileFollow()
+            removing.await()
+            assertTrue(first.profileTimeline!!.posts.isEmpty())
+            assertTrue(second.profileTimeline!!.posts.isEmpty())
+            assertTrue(thread.home.posts.isEmpty())
+            assertTrue(thread.postDetail.isEmpty())
+            finish.complete(Unit)
+            extra.last!!.join()
+            assertEquals(listOf("POST", "DELETE"), updates)
+            assertEquals(zoo.android.ui.FollowState.Follow, first.followState)
+        } finally {
+            finish.complete(Unit)
+            listOf(first, second, thread).forEach(FeedController::close)
             session.close()
             http.close()
         }
