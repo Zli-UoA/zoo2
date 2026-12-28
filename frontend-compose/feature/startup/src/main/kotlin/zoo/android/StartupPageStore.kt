@@ -22,6 +22,7 @@ data class StartupDestination(
     val focus: String?,
     val linkedThread: String?,
     val post: String?,
+    val composing: Boolean = false,
 )
 
 class StartupHomeSource(val display: SavedHomeDisplay)

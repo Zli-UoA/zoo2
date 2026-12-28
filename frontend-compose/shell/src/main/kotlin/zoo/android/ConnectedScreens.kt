@@ -43,6 +43,7 @@ fun ConnectedScreens(
     startupEntry: ActivityEntryState? = null,
     startupFrame: StartupFrame? = null,
     startupChannels: StartupDisplaySource? = null,
+    startupPostDraft: InputState? = null,
     startupChannelDrafts: Map<String, InputState> = emptyMap(),
     startupRecoveredSends: Map<String, RecoveredSend?> = emptyMap(),
     startupBubbleDraft: String = "",
@@ -85,6 +86,10 @@ fun ConnectedScreens(
             startupChannelDrafts, startupActions.orEmpty().filterIsInstance<StartupAction.Send>(),
             startupRecoveredSends = startupRecoveredSends, navigation = navigation, searchScope = searchScope,
             attachments = platform.attachments(source), startupHomeTimeline = savedHomeDisplay?.timeline)
+        startupPostDraft?.let {
+            state.composer.postDraft = it.text
+            state.composer.postSelection = it.selection
+        }
         // 保存済みホームで選んだ投稿や作成画面は、接続後のホームを一度描いてから開くと点滅する。
         // 別の宛先を照合中のときや、先に別の画面操作があるときは、通常の順序で処理する。
         val initial = if (navigation.current.path.substringBefore('?') == "/home" && navigation.visible &&

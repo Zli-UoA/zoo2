@@ -289,9 +289,10 @@ fun ActivityEntryStore.dispatchFromCache(
     if (!inputs.accept(intent) || current.fallback == null) return
     val after = inputs.state.value
     // 復元中は投稿や作成画面を選んでも、接続するまで履歴項目が変わらない。
-    val choseScreen = after.pending.getOrNull(before.pending.size) is StartupAction.Screen
+    val choseScreen = after.pending.lastOrNull() is StartupAction.Screen && after.pending !== before.pending
     val channel = intent.target.channel
-    val edited = before.bubble.text != after.bubble.text || before.search != after.search ||
+    val edited = before.postDraft?.text != after.postDraft?.text || before.bubble.text != after.bubble.text ||
+        before.search != after.search ||
         before.searchType != after.searchType ||
         channel != null && before.draft(channel).text != after.draft(channel).text
     if (choseScreen || edited || intent.action is AndroidUiAction.Navigate || location != navigation.startupLocation) {

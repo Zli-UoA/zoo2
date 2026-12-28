@@ -91,6 +91,7 @@ fun SignInRoute(
     focusedMessage: String? = null,
     linkedThreadId: String? = null,
     startupPostId: String? = null,
+    startupComposer: InputState? = null,
     openStartupPost: (String?) -> Unit = {},
     visit: String = "",
     onFrame: (StartupFrame?) -> Unit = {},
@@ -111,7 +112,11 @@ fun SignInRoute(
     val visible = lifecycleState.isAtLeast(Lifecycle.State.STARTED) && showCache
     val (loadCachedImage, cachedImage) = rememberStartupImages(startupChannels, startupAccount, restoredImages, visible)
     val translator = remember(context, language) { AppTranslator(context) }
-    val destination = StartupDestination(visit, selectedPage, channelId, threadId, focusedMessage, linkedThreadId, startupPostId)
+    val composer = startupComposer?.takeIf {
+        showCache && selectedPage == TopPage.Home && startupPostId == null && startupChannels != null
+    }
+    val destination = StartupDestination(visit, selectedPage, channelId, threadId, focusedMessage, linkedThreadId,
+        startupPostId, composing = composer != null)
     val home = remember(savedHomeDisplay) { savedHomeDisplay?.let(::StartupHomeSource) }
     val owner = rememberCoroutineScope()
     val perform by rememberUpdatedState<(AndroidUiAction) -> Unit> { action ->
@@ -163,8 +168,9 @@ fun SignInRoute(
     }
     val startupTimeline = savedHomeDisplay?.timeline
     val accountKey = startupChannels?.accountKey
-    if (startupPostId != null && startupChannels != null && !editing) {
-        val screen = frame?.screen ?: AndroidScreen.PostLoading(online = restoring, failed = false, parent = selectedPage)
+    if (composer != null || startupPostId != null && startupChannels != null && !editing) {
+        val screen = if (composer != null) AndroidScreen.NewPost(composer, emptyList(), showPhotos = false)
+            else frame?.screen ?: AndroidScreen.PostLoading(online = restoring, failed = false, parent = selectedPage)
         BackHandler { send(AndroidUiAction.Back) }
         CompositionLocalProvider(
             LocalTimelineImage provides loadCachedImage,

@@ -1,5 +1,6 @@
 package zoo.android
 
+import androidx.compose.ui.text.TextRange
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
@@ -76,6 +77,56 @@ class StartupInputStoreTest {
         store.dispatch(StartupInputIntent.Action(next, send))
         assertEquals("入力中", store.state.value.draft("room").text)
         assertTrue(store.state.value.pending.isEmpty())
+        store.close()
+    }
+
+    @Test fun leavingTheStartupComposerCancelsItsReplayWithoutLeavingHome() = runTest {
+        val source = Source()
+        val home = StartupInputTarget("home", 1, TopPage.Home, null, null)
+        val store = StartupInputStore(backgroundScope, account, source, StartupInputs(target = home))
+        fun edit(action: AndroidUiAction) = store.dispatch(StartupInputIntent.Action(home, action))
+        edit(AndroidUiAction.ComposePost)
+        edit(AndroidUiAction.TextChanged("途中"))
+        edit(AndroidUiAction.Back)
+        assertTrue(store.forAccount(account)!!.pending.isEmpty())
+        assertTrue(source.navigation.isEmpty())
+        assertNull(store.state.value.composer(home))
+        edit(AndroidUiAction.TextChanged("前の画面からの遅い入力"))
+        edit(AndroidUiAction.ComposePost)
+        assertEquals("途中", store.state.value.composer(home)?.text)
+        store.close()
+    }
+
+    @Test fun onlyTheSameLoginAndWindowCanContinueAnUnsentPost() = runTest {
+        val source = Source()
+        val home = StartupInputTarget("home", 3, TopPage.Home, null, null)
+        val store = StartupInputStore(backgroundScope, account, source, StartupInputs(target = home))
+        fun edit(action: AndroidUiAction) = store.dispatch(StartupInputIntent.Action(home, action))
+        edit(AndroidUiAction.ComposePost)
+        edit(AndroidUiAction.TextChanged("投稿の下書き"))
+        edit(AndroidUiAction.SelectInput(TextRange(1, 3)))
+        edit(send)
+        val input = InputState("投稿の下書き", canSend = false, selection = TextRange(1, 3))
+        val saved = checkNotNull(store.forAccount(account))
+        assertEquals(input, saved.composer(home))
+        assertEquals(StartupAction.Screen(home.revision, AndroidUiAction.ComposePost), saved.pending.single())
+        assertNull(saved.composer(home.copy(visit = "new", revision = 4)))
+        assertNull(store.forAccount(account.copy(userId = "other")))
+        assertNull(store.forAccount(account.copy(server = "https://another.test")))
+
+        val identity = PushIdentity(account.server, account.userId, "login")
+        val window = StartupWindowInputs()
+        window.retain(account, identity, saved)
+        val rotated = home.copy(visit = "new", revision = 0)
+        assertEquals(input, window.forLogin(account, identity, rotated).composer(rotated))
+        assertNull(window.forLogin(account, identity.copy(binding = "new"), rotated).postDraft)
+        assertNull(StartupWindowInputs().forLogin(account, identity, rotated).postDraft)
+        store.dispatch(StartupInputIntent.NewDestination(checkingNotification = false))
+        edit(AndroidUiAction.TextChanged("遅れて届いた変更"))
+        assertNull(store.state.value.composer(home))
+        assertEquals(input, store.state.value.postDraft)
+        store.dispatch(StartupInputIntent.Consumed)
+        assertNull(store.forAccount(account))
         store.close()
     }
 
