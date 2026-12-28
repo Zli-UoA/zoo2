@@ -350,11 +350,15 @@ where
 }
 
 fn mentions_json(mentions: &Mentions) -> Value {
-    json!({
+    let mut routing = json!({
         "user_ids": mentions.user_ids,
         "channel": mentions.channel,
         "here": mentions.here,
-    })
+    });
+    if !mentions.warm_user_ids.is_empty() {
+        routing["warm_user_ids"] = json!(mentions.warm_user_ids);
+    }
+    routing
 }
 
 fn core_mentions(mentions: &Mentions) -> zoo_crypto::Mentions {

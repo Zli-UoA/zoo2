@@ -1677,12 +1677,23 @@ class AndroidSamplesTest {
     }
 
     @Test
-    fun capturesComposerCompletions() {
+    fun capturesComposerCompletions() = checkComposerCompletions()
+
+    @Test
+    @Config(qualifiers = "ja-rJP-w320dp-h640dp-xhdpi")
+    fun warmMentionWithLargeText() = checkComposerCompletions(width = 320, fontScale = 1.8f)
+
+    @Test
+    @Config(qualifiers = "ja-rJP-w600dp-h760dp-xhdpi")
+    fun warmMentionInWideWindow() = checkComposerCompletions(width = 600)
+
+    private fun checkComposerCompletions(width: Int? = null, fontScale: Float = 1f) {
+        RuntimeEnvironment.setFontScale(fontScale)
         val avatar = sampleAvatar()
         val people = MentionCandidates(listOf(
             zoo.obj("id" to "a", "user_name" to "mika", "display_name" to "美香", "avatar_url" to "fixture-avatar"),
             zoo.obj("id" to "b", "user_name" to "minato", "display_name" to "湊"),
-        ), setOf("a", "b"))
+        ), setOf("a", "b"), warmMemberIds = setOf("a"))
         val tags = ChannelHashtags(mapOf("開発" to "1", "開発相談" to "2")) { _, _ -> }
         var dark by mutableStateOf(false)
         var input by mutableStateOf(InputState(mentionCandidates = people))
@@ -1703,10 +1714,34 @@ class AndroidSamplesTest {
         field.performTextInput("担当は @mi")
         ui.waitUntil(5_000) { ui.onAllNodesWithText("@mika").fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithText("@minato").assertIsDisplayed()
-        for (theme in listOf("light", "dark")) {
-            ui.runOnIdle { dark = theme == "dark" }
-            capture("composer-mention-$theme")
+        if (width == null) {
+            for (theme in listOf("light", "dark")) {
+                ui.runOnIdle { dark = theme == "dark" }
+                capture("composer-mention-$theme")
+            }
         }
+        field.performTextReplacement("担当は @minato @@mi")
+        ui.waitUntil(5_000) { ui.onAllNodesWithText("@@mika").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText("@@minato").assertDoesNotExist()
+        ui.onNodeWithText("@mika").assertDoesNotExist()
+        val warm = ui.onNodeWithText("@@mika")
+        warm.assertIsDisplayed().assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp)
+        if (width != null) {
+            ui.onRoot().assertWidthIsEqualTo(width.dp)
+            ui.runOnIdle { dark = width == 320 }
+            capture("composer-mention-${width}dp")
+        } else {
+            for (theme in listOf("light", "dark")) {
+                ui.runOnIdle { dark = theme == "dark" }
+                capture("composer-warm-mention-$theme")
+            }
+        }
+        warm.performClick()
+        ui.runOnIdle {
+            assertEquals("担当は @minato @@mika ", input.text)
+            assertEquals(androidx.compose.ui.text.TextRange(input.text.length), input.selection)
+        }
+        if (width != null) return
         field.performTextReplacement("続きは#開")
         ui.waitUntil(5_000) { ui.onAllNodesWithText("#開発").fetchSemanticsNodes().isNotEmpty() }
         for (theme in listOf("light", "dark")) {
@@ -1939,11 +1974,12 @@ class AndroidSamplesTest {
         ui.onNodeWithText("再試行").assertDoesNotExist()
         ui.onNodeWithText("開発").assertExists()
         ui.onNodeWithText("#お知らせ").assertExists()
+        ui.onAllNodes(hasSetTextAction()).onLast().performTextInput(" @@mika @minato")
         capture("forward-confirmation-dark", bottomDialog = true)
         ui.runOnIdle { dark = false }
         capture("forward-confirmation-light", bottomDialog = true)
         ui.onNodeWithText("転送する").assertIsEnabled().performClick()
-        ui.runOnIdle { assertEquals("確認をお願いします", submitted) }
+        ui.runOnIdle { assertEquals("確認をお願いします @@mika @minato", submitted) }
     }
 
     @Test

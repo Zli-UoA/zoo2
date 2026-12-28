@@ -302,6 +302,41 @@ async fn encrypted_mentions_come_only_from_the_plaintext_mentions() {
     assert_eq!(notified.len(), 1, "{notified:?}");
     assert_eq!(notified[&bob], "mention");
 
+    // 温かい宛先は通常のメンションと同じ所属・本人の判定を通し、同じ未読に残す。
+    let (status, body) = env
+        .send_encrypted(
+            &alice,
+            &device,
+            &encrypted,
+            json!({"user_ids":[bob,carol,outsider,alice], "warm_user_ids":[carol,outsider,alice]}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let inbox = env
+        .query(
+            "SELECT json_build_array(user_id,notification_type,is_read,in_app_only)::text
+         FROM notification_events WHERE message_id=$1 ORDER BY in_app_only",
+            &[body["data"]["id"].as_str().unwrap()],
+        )
+        .await;
+    assert_eq!(
+        inbox,
+        [
+            json!([bob, "mention", false, false]),
+            json!([carol, "mention", false, true]),
+        ]
+    );
+    // 暗号文のメンション一覧にないユーザーを、配信方法だけで追加できない。
+    let (status, body) = env
+        .send_encrypted(
+            &alice,
+            &device,
+            &encrypted,
+            json!({"user_ids":[bob], "warm_user_ids":[carol]}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+
     // @channel はメンバー全員
     let (status, body) = env
         .send_encrypted(&alice, &device, &encrypted, json!({"channel": true}))

@@ -144,7 +144,8 @@ struct MessageContentView: View {
 
     @ViewBuilder private var plainBody: some View {
         let body = message.content.isEmpty ? MessageLinks.emptyBodyLabel(message) ?? "添付ファイルまたはアプリのメッセージ" : message.content
-        let parts = MessageContent.parse(body, mention: { workspace.mentionIdentity($0, in: message) }) {
+        let parts = MessageContent.parse(body, mention: { workspace.mentionIdentity($0, in: message) },
+                                         hasName: { workspace.mentionIdentity($0) != nil }) {
             workspace.emojiImageURL(for: $0, message: message)
         }
         let urls = Array(Set(parts.compactMap { part -> URL? in

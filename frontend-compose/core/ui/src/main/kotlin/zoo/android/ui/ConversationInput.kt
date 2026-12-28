@@ -118,13 +118,14 @@ class MentionCandidates(
     val users: List<zoo.Row>,
     val memberIds: Set<String>,
     val broadcast: Boolean = true,
+    val warmMemberIds: Set<String> = memberIds,
     val avatar: (zoo.Row) -> String? = { it.text("avatar_url").ifBlank { null } },
 )
 
 private val completionDispatcher = Dispatchers.Default.limitedParallelism(1)
 
 @Composable
-internal fun composerCompletion(
+fun composerCompletion(
     field: TextFieldValue, focused: Boolean, candidates: MentionCandidates?, visible: Boolean,
     change: (TextFieldValue) -> Unit,
 ): ComposerCompletion {
@@ -142,10 +143,11 @@ internal fun composerCompletion(
         else Locale.forLanguageTag(locales[0].toLanguageTag())
     } else null
     // 候補の種類・閲覧範囲が変わったら、前の検索結果は表示しない。
-    val options = key(candidates, hashtags, locale) {
+    val options = key(candidates, hashtags, locale, range.warm) {
         val results by produceState(emptyList<zoo.CompletionOption>(), range.query) {
             value = withContext(completionDispatcher) {
-                zoo.completionOptions(range, candidates?.users.orEmpty(), candidates?.memberIds.orEmpty(),
+                val members = if (range.warm) candidates?.warmMemberIds else candidates?.memberIds
+                zoo.completionOptions(range, candidates?.users.orEmpty(), members.orEmpty(),
                     hashtagNames = hashtags?.ids?.keys.orEmpty(),
                     channelOrder = if (locale == null) naturalOrder<String>() else Comparator<String>(Collator.getInstance(locale)::compare),
                     broadcast = candidates?.broadcast == true, avatar = candidates?.avatar ?: { null })
@@ -189,14 +191,15 @@ internal fun composerCompletion(
             else -> false
         }
     }
-    return ComposerCompletion(keys, options, activeOption, channel, pick)
+    return ComposerCompletion(keys, options, activeOption, channel, range.warm, pick)
 }
 
-internal class ComposerCompletion(
+class ComposerCompletion(
     val keys: Modifier = Modifier,
     private val options: List<zoo.CompletionOption> = emptyList(),
     private val activeOption: Int? = null,
     private val channel: Boolean = false,
+    private val warm: Boolean = false,
     private val pick: (String) -> Unit = {},
 ) {
     @Composable
@@ -234,7 +237,7 @@ internal class ComposerCompletion(
                                 else -> TimelineAvatar(option.label, option.avatarUrl, colors, CompletionDesign.avatar)
                             }
                         }
-                        Text((if (channel) "#" else "@") + option.name,
+                        Text((if (channel) "#" else if (warm) "@@" else "@") + option.name,
                             color = colors.foreground, fontSize = 14.sp, fontFamily = FontFamily.Monospace,
                             maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                         if (option.label.isNotBlank() && option.label.removePrefix("@") != option.name) {
@@ -583,7 +586,7 @@ fun ConversationInput(
 
 /** 投稿作成・返信・会話の同じ操作を同じ順で並べる。選択と IME 変換は本文の所有者に戻す。 */
 @Composable
-internal fun ComposerToolGroup(
+fun ComposerToolGroup(
     colors: AndroidColors,
     value: TextFieldValue,
     change: (TextFieldValue) -> Unit,
@@ -688,7 +691,6 @@ private fun SendAction(state: InputState, colors: AndroidColors, onTool: (InputT
     }
 }
 
-
 /** Slack モバイル風の書式行。操作行の代わりに出し、選択範囲へ MFM の記法を入れる。IME 変換中は呼び出し側が無効にする。 */
 @Composable
 internal fun ComposerFormatRow(
@@ -715,7 +717,7 @@ internal fun ComposerFormatRow(
 }
 
 @Composable
-internal fun CharacterCount(text: String, limit: Int, colors: AndroidColors) {
+fun CharacterCount(text: String, limit: Int, colors: AndroidColors) {
     if (text.length < limit - 100) return
     val remaining = limit - text.codePointCount()
     if (remaining <= 100) Text(if (remaining < 0) androidLabel("android.composer.overLimit", "${-remaining}文字超過", "count" to (-remaining).toString()) else androidLabel("android.composer.remaining", "残り${remaining}文字", "count" to remaining.toString()),
@@ -726,7 +728,7 @@ internal fun CharacterCount(text: String, limit: Int, colors: AndroidColors) {
  * 入力欄の即時装飾。記号は残して薄くし、中身に太字・斜体・取り消し線・コード背景・リンク色を当てる。
  * 文字列は変えず（送信内容・キャレット・選択範囲・IME 変換・読み上げは元のまま）、スタイルだけを付ける。
  */
-internal class ComposerHighlightTransformation(private val colors: AndroidColors) : VisualTransformation {
+class ComposerHighlightTransformation(private val colors: AndroidColors) : VisualTransformation {
     // 下書きが同じ間（キャレットや選択だけが動くとき）は、再解析しない。
     private var cachedText = ""
     private var cachedHighlights = emptyList<ComposerHighlight>()

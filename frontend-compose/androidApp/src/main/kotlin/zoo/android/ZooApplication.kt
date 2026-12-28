@@ -18,7 +18,7 @@ class ZooApplication : Application() {
     internal val sessions by lazy { AndroidSessions(this) }
 }
 
-internal class AndroidSessions(private val app: Application) {
+internal class AndroidSessions(private val app: Application) : StartupHost<RunningSession> {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val loginStore = AndroidLoginStore(app)
     private val binding = PushBinding(app)
@@ -39,13 +39,13 @@ internal class AndroidSessions(private val app: Application) {
         }
     }
 
-    val active get() = sessions.active
+    override val active get() = sessions.active
     val generation get() = sessions.generation
     // During a cold action the single-use refresh token is temporarily absent from disk.
     private val actionLock = Mutex()
-    val canRestore get() = actionLock.isLocked || sessions.current != null || loginStore.hasSession
+    override val canRestore get() = actionLock.isLocked || sessions.current != null || loginStore.hasSession
 
-    fun acceptsStartupCache(attempt: RestoreProgress): Boolean =
+    override fun acceptsStartupCache(attempt: RestoreProgress): Boolean =
         logoutJob == null && binding.identity() == attempt.identity
 
     suspend fun pushAction(intent: android.content.Intent) {
@@ -55,7 +55,7 @@ internal class AndroidSessions(private val app: Application) {
         })
     }
 
-    fun watchRetry(listener: (android.net.Network?) -> Unit): () -> Unit {
+    override fun watchRetry(listener: (android.net.Network?) -> Unit): () -> Unit {
         retryListeners.add(listener)
         return { retryListeners.remove(listener) }
     }
@@ -91,7 +91,9 @@ internal class AndroidSessions(private val app: Application) {
         imagesFor(null)
     }
 
-    fun imagesFor(account: ShareAccount?): DecodedImageCache? {
+    override fun savedHome(account: ShareAccount) = readSavedHomeDisplay(app, account)
+
+    override fun imagesFor(account: ShareAccount?): DecodedImageCache? {
         if (account != cacheAccount) {
             images?.close()
             images = account?.let { DecodedImageCache(scope) }
@@ -105,12 +107,12 @@ internal class AndroidSessions(private val app: Application) {
             val previous = startupChannels
             startupChannels = null
             if (previous != null) withContext(NonCancellable + Dispatchers.IO) { previous.folders.expire() }
-            startupChannels = prepared ?: account?.let { withContext(Dispatchers.IO) { StartupChannels(app, it) } }
+            startupChannels = prepared ?: account?.let { withContext(Dispatchers.IO) { StartupChannels(app, it, zoo.crypto.AndroidCachedMessages) } }
         }
         return startupChannels
     }
 
-    suspend fun restore(): Pair<RestoreProgress, Deferred<RunningSession?>> {
+    override suspend fun restore(): Pair<RestoreProgress, Deferred<RunningSession?>> {
         logoutJob?.join()
         actionLock.withLock { /* Wait for an action to persist its rotated token. */ }
         return sessions.acquire { attempt ->
@@ -119,7 +121,7 @@ internal class AndroidSessions(private val app: Application) {
                 val login = loginStore.load()
                 val owner = login?.userId?.takeIf { it.isNotBlank() }?.let { ShareAccount(login.connection.base, it) }
                 // On a cold start, read both snapshots without queuing between them on the UI thread.
-                val prepared = owner?.takeIf { firstStartup }?.let { StartupChannels(app, it) }
+                val prepared = owner?.takeIf { firstStartup }?.let { StartupChannels(app, it, zoo.crypto.AndroidCachedMessages) }
                 Triple(login, owner, prepared)
             }
             val bitmaps = imagesFor(account)
@@ -260,7 +262,7 @@ internal class AndroidSessions(private val app: Application) {
             val lifetime = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
             val platform = AndroidPlatform(
                 app, http, auth, connection.base, userId, { logout(auth) }, screens,
-                folders = initial.folders, startupPins = initial.saved.pins,
+                keywordRpc = transport, folders = initial.folders, startupPins = initial.saved.pins,
                 dataDispatcher = Dispatchers.Default.limitedParallelism(2),
             )
             platform.visible(screens.visible)
@@ -329,10 +331,8 @@ internal class AndroidSessions(private val app: Application) {
 
 }
 
-internal data class SessionEnd(val expired: Boolean = false, val failure: LoginFailure? = null)
-
 internal class RunningSession(
-    val session: Session,
+    override val session: Session,
     val platform: AndroidPlatform,
     private val scope: CoroutineScope,
     val http: HttpClient,
@@ -345,9 +345,18 @@ internal class RunningSession(
     val notifications: AndroidNotifications,
     val push: AndroidPushRegistration,
     val phone: AndroidPhoneHost,
-) {
+) : StartupConnection {
     val registry = ThemeTopicRegistry(scope, session.api, platform.folders, shapeReconnects)
-    val ended = CompletableDeferred<SessionEnd>()
+    override val ended = CompletableDeferred<SessionEnd>()
+
+    override fun openInBrowser(uri: android.net.Uri) = platform.openInBrowser(uri)
+
+    override fun openSystemIntent(intent: android.content.Intent, navigate: (String) -> Unit, showCall: () -> Unit) {
+        if (!phone.open(intent, navigate, showCall) && !push.open(intent, notifications::dismissTag, navigate)) {
+            notifications.open(intent, navigate)
+        }
+    }
+
     private var network = connectivity.activeInternetNetwork()
 
     init {
@@ -400,11 +409,3 @@ internal class RunningSession(
 /** 端末名（`display_name`）。本人の端末一覧（#362）にだけ出る。例：`Zoo Android（Pixel 8）`。 */
 private fun e2eeDisplayName(): String =
     "Zoo Android（${android.os.Build.MODEL.orEmpty().ifBlank { "Android" }.take(100)}）"
-
-
-internal fun HttpClientConfig<*>.sessionTimeouts() {
-    install(HttpTimeout) {
-        requestTimeoutMillis = 120_000
-        socketTimeoutMillis = 90_000
-    }
-}

@@ -21,12 +21,12 @@ class ThemeTopicFolderState(private val preferences: SharedPreferences, private 
     }
 }
 
-internal sealed interface ChannelListEntry {
+sealed interface ChannelListEntry {
     data class Channel(val channel: ChannelItem) : ChannelListEntry
     data class Folder(val topic: ThemeTopic, val channels: List<ChannelItem>) : ChannelListEntry
 }
 
-internal fun themeTopicFolders(
+fun themeTopicFolders(
     channels: List<ChannelItem>, topics: List<ThemeTopic>, visible: List<ChannelItem> = channels,
 ): List<ChannelListEntry> {
     val visibleIds = if (visible === channels) null else visible.mapTo(hashSetOf()) { it.id }

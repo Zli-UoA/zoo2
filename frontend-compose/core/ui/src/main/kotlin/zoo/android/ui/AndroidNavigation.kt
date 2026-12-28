@@ -57,7 +57,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 
 @Composable
-internal fun AppNavigationBar(selected: TopPage, colors: AndroidColors, onSelect: (TopPage) -> Unit) {
+fun AppNavigationBar(selected: TopPage, colors: AndroidColors, onSelect: (TopPage) -> Unit) {
     ShortNavigationBar(
         // 親の最大幅を利用する。最小幅も固定すると 1.4.0 の各項目がバーと同じ幅になる。
         modifier = Modifier.testTag("navigation-bar"),
@@ -101,7 +101,7 @@ internal fun AppNavigationBar(selected: TopPage, colors: AndroidColors, onSelect
 // null は画面幅に応じる初期状態。ユーザーの選択はルートやウィンドウ幅をまたいで共有する。
 val LocalNavigationRailPreference = staticCompositionLocalOf<MutableState<Boolean?>?> { null }
 
-internal val LocalNavigationRailTargetWidth = staticCompositionLocalOf { 0.dp }
+val LocalNavigationRailTargetWidth = staticCompositionLocalOf { 0.dp }
 
 @Composable
 private fun expandedRailLabelStyle() =

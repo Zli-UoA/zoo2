@@ -47,11 +47,13 @@
 | チャンネル情報・閲覧のみ | [ライト](images/android-design/channel-settings/channel-info-member-light.png) | [ダーク](images/android-design/channel-settings/channel-info-member-dark.png) |
 | チャンネル情報・アーカイブ済み | [ライト](images/android-design/channel-settings/channel-info-archived-light.png) | [ダーク](images/android-design/channel-settings/channel-info-archived-dark.png) |
 
-`frontend-compose` で次を実行すると、`androidApp/build/reports/ui/` に上記の PNG と、320dp・文字倍率180%および600dpの確認用 PNG が生成される。
+`frontend-compose` で次を実行すると、`shell/build/reports/ui/` に上記の PNG と、320dp・文字倍率180%および600dpの確認用 PNG が生成される。
 
 ```sh
-./gradlew -Pzoo.android=true :androidApp:testDebugUnitTest --tests '*.ChannelSettingsCaptureTest'
+./gradlew -Pzoo.android=true :shell:testDebugUnitTest --tests '*.ChannelSettingsCaptureTest'
 ```
+
+以前の `./gradlew -Pzoo.android=true :androidApp:testDebugUnitTest --tests '*.ChannelSettingsCaptureTest'` でも同じテストを実行できる。この場合の出力先は従来どおり `androidApp/build/reports/ui/` になる。
 
 ## 音声処理の設定と通話中のシート
 
@@ -87,6 +89,8 @@
 | 会話・待機中（日付と未読の区切り） | [ライト](images/android-design/rebuild/conversation-idle-light.png) | [ダーク](images/android-design/rebuild/conversation-idle-dark.png) |
 | 会話・入力中 | [ライト](images/android-design/rebuild/conversation-light.png) | [ダーク](images/android-design/rebuild/conversation-dark.png) |
 | 会話の下書き | [ライト](images/android-design/rebuild/composer-light.png) | [ダーク](images/android-design/rebuild/composer-dark.png) |
+| メンションの候補 | [ライト](images/android-design/rebuild/composer-mention-light.png)・[600dp](images/android-design/rebuild/composer-mention-600dp.png) | [ダーク](images/android-design/rebuild/composer-mention-dark.png)・[320dp、文字倍率180%](images/android-design/rebuild/composer-mention-320dp.png) |
+| 温かいメンションと通常のメンションを含む下書き | [ライト](images/android-design/rebuild/composer-warm-mention-light.png) | [ダーク](images/android-design/rebuild/composer-warm-mention-dark.png) |
 | スレッド | [ライト](images/android-design/rebuild/thread-light.png) | [ダーク](images/android-design/rebuild/thread-dark.png) |
 | メッセージの長押しメニュー | [ライト](images/android-design/rebuild/message-menu-light.png) | [ダーク](images/android-design/rebuild/message-menu-dark.png) |
 | ホーム投稿の長押しメニュー | [ライト](images/android-design/rebuild/post-menu-light.png) | [ダーク](images/android-design/rebuild/post-menu-dark.png) |
