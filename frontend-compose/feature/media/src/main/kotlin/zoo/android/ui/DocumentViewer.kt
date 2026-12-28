@@ -43,6 +43,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Job
 
 sealed interface DocumentViewerState {
     data object Loading : DocumentViewerState
@@ -244,9 +245,10 @@ private fun PageBar(count: Int, list: LazyListState, selectedPage: MutableIntSta
     // ボタンや番号で選んだページ。最終ページのように上端まで寄せられないページでも、次の移動の基準にする。
     // 手でスクロールしたら、見えている位置に合わせ直す。
     var selected by selectedPage
-    var jumping by remember { mutableStateOf(false) }
+    val reduced = LocalReducedMotion.current
+    var jumpJob by remember(list) { mutableStateOf<Job?>(null) }
     LaunchedEffect(list) {
-        snapshotFlow { list.isScrollInProgress }.collect { if (it && !jumping) selected = -1 }
+        snapshotFlow { list.isScrollInProgress }.collect { if (it && jumpJob?.isActive != true) selected = -1 }
     }
     // 自動の移動の途中でも、指で触れてドラッグを始めた時点で、見えている位置の追従に戻す。
     LaunchedEffect(list) {
@@ -256,10 +258,12 @@ private fun PageBar(count: Int, list: LazyListState, selectedPage: MutableIntSta
     var input by remember(current) { mutableStateOf((current + 1).toString()) }
     fun jump(index: Int) {
         val target = index.coerceIn(0, count - 1)
-        scope.launch {
-            jumping = true
-            selected = target
-            try { list.animateScrollToItem(target) } finally { jumping = false }
+        jumpJob?.cancel()
+        selected = target
+        jumpJob = scope.launch {
+            // 離れたページを直接指定したときは、途中のページを描画する必要がない。
+            if (reduced || kotlin.math.abs(target - list.firstVisibleItemIndex) > 1) list.scrollToItem(target)
+            else list.animateScrollToItem(target)
         }
     }
     // 入力全体を確かめる。数字でなければ今の番号に戻し、範囲外なら 1〜総数に直した番号を欄に戻す。

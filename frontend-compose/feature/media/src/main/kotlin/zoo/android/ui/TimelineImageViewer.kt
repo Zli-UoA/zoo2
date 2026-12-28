@@ -1,6 +1,8 @@
 package zoo.android.ui
 
 import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -10,15 +12,14 @@ import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.IntSize
-import androidx.compose.foundation.gestures.draggable
-import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
@@ -38,7 +39,6 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -46,8 +46,10 @@ import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlin.math.abs
-import kotlin.math.roundToInt
 import kotlin.math.sign
 
 @Composable
@@ -80,24 +82,46 @@ fun TimelineImagePages(
     val revealed = remember(selection) { mutableStateMapOf(selection.initialPage to true) }
     var offset by remember(selection) { mutableFloatStateOf(0f) }
     val zoom = remember(selection, pager.currentPage) { ImageZoom() }
+    val originalSize by remember(zoom) { derivedStateOf { zoom.scale == 1f } }
+    val reduced = LocalReducedMotion.current
+    val close by rememberUpdatedState(dismiss)
     val closeLabel = androidLabel("common.close", "閉じる")
     BoxWithConstraints(Modifier.fillMaxSize().testTag("timeline-image-viewer")) {
         val height = with(LocalDensity.current) { maxHeight.toPx().coerceAtLeast(1f) }
-        val drag = rememberDraggableState { delta -> offset = (offset + delta).coerceIn(-height, height) }
-        Box(Modifier.matchParentSize().background(Color.Black.copy(alpha = 1f - (abs(offset) / height).coerceIn(0f, 1f))))
+        Box(Modifier.matchParentSize().drawBehind {
+            drawRect(Color.Black, alpha = 1f - (abs(offset) / height).coerceIn(0f, 1f))
+        })
         HorizontalPager(
-            state = pager, userScrollEnabled = zoom.scale == 1f, beyondViewportPageCount = 1, pageSpacing = 12.dp,
+            state = pager, userScrollEnabled = originalSize, beyondViewportPageCount = 1, pageSpacing = 12.dp,
             modifier = Modifier.matchParentSize()
-                .offset { IntOffset(0, offset.roundToInt()) }
-                .draggable(drag, Orientation.Vertical, enabled = zoom.scale == 1f, onDragStopped = {
-                    val exits = zoom.scale == 1f && abs(offset) >= height * 0.22f
-                    if (exits) {
-                        animate(offset, sign(offset) * height) { value, _ -> offset = value }
-                        dismiss()
-                    } else {
-                        animate(offset, 0f) { value, _ -> offset = value }
+                .graphicsLayer { translationY = offset }
+                .pointerInput(zoom, originalSize, reduced, height) {
+                    if (!originalSize) return@pointerInput
+                    try {
+                        coroutineScope {
+                            var settling: Job? = null
+                            fun settle(exits: Boolean) {
+                                settling = launch {
+                                    val target = if (exits) sign(offset) * height else 0f
+                                    val duration = if (exits) BackMotion.closeMillis else BackMotion.cancelMillis
+                                    if (reduced) offset = target
+                                    else animate(offset, target, animationSpec = tween(duration, easing = LinearOutSlowInEasing)) { value, _ ->
+                                        offset = value
+                                    }
+                                    if (exits) close()
+                                }
+                            }
+                            // OS に操作を取り消されたときは、しきい値を越えていても画像を閉じない。
+                            detectVerticalDragGestures(
+                                onDragStart = { settling?.cancel() },
+                                onDragCancel = { settle(false) },
+                                onDragEnd = { settle(zoom.scale == 1f && abs(offset) >= height * ImageViewerDesign.dismissFraction) },
+                            ) { _, delta -> offset = (offset + delta).coerceIn(-height, height) }
+                        }
+                    } finally {
+                        offset = 0f
                     }
-                })
+                }
                 .semantics { customActions = listOf(CustomAccessibilityAction(closeLabel) { dismiss(); true }) },
         ) { index ->
             val item = selection.items[index]
@@ -145,7 +169,7 @@ fun TimelineImagePages(
                     val current = index == pager.currentPage
                     DisposableEffect(current, zoom) { onDispose { if (current) zoom.reset() } }
                     Image(bitmap, image.description ?: image.name, Modifier.fillMaxSize().testTag("viewer-image-$index")
-                        .then(if (current) Modifier.zoomableImage(zoom, bitmap) else Modifier),
+                        .then(if (current) Modifier.zoomableImage(zoom, bitmap, reduced) else Modifier),
                         contentScale = ContentScale.Fit)
                 } else {
                     blur?.let {
@@ -208,12 +232,14 @@ private data class ViewerImage(
 )
 
 private class ImageZoom {
+    var animation: Job? = null
     var scale by mutableFloatStateOf(1f)
         private set
     var translation by mutableStateOf(Offset.Zero)
         private set
 
     fun reset() {
+        animation?.cancel()
         scale = 1f
         translation = Offset.Zero
     }
@@ -230,11 +256,19 @@ private class ImageZoom {
     }
 }
 
-private fun Modifier.zoomableImage(zoom: ImageZoom, bitmap: ImageBitmap) = clipToBounds()
-    .pointerInput(zoom, bitmap) {
-        detectTapGestures(onDoubleTap = { point ->
-            if (zoom.scale > 1f) zoom.reset() else zoom.transform(size, bitmap, point, 2f, Offset.Zero)
-        })
+private fun Modifier.zoomableImage(zoom: ImageZoom, bitmap: ImageBitmap, reduced: Boolean) = clipToBounds()
+    .pointerInput(zoom, bitmap, reduced) {
+        coroutineScope {
+            detectTapGestures(onDoubleTap = { point ->
+                zoom.animation?.cancel()
+                val target = if (zoom.scale > 1f) 1f else ImageViewerDesign.doubleTapScale
+                fun scaleTo(next: Float) = zoom.transform(size, bitmap, point, next / zoom.scale, Offset.Zero)
+                if (reduced) scaleTo(target)
+                else zoom.animation = launch {
+                    animate(zoom.scale, target, animationSpec = tween(ImageViewerDesign.zoomMillis)) { next, _ -> scaleTo(next) }
+                }
+            })
+        }
     }
     .pointerInput(zoom, bitmap) {
         awaitEachGesture {
@@ -249,6 +283,7 @@ private fun Modifier.zoomableImage(zoom: ImageZoom, bitmap: ImageBitmap) = clipT
                         it.id == down.id && (it.position - down.position).getDistance() > viewConfiguration.touchSlop
                     }
                     transforming = pinch || pan
+                    if (transforming) zoom.animation?.cancel()
                 }
                 if (transforming) {
                     val focus = event.calculateCentroid(useCurrent = false)

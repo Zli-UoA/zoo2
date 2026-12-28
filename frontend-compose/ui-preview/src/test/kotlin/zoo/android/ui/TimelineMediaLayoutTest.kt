@@ -122,6 +122,15 @@ class TimelineMediaLayoutTest {
             }
         }
         val first = ui.onNodeWithTag("viewer-image-0")
+        val top = first.fetchSemanticsNode().positionInRoot.y
+        first.performTouchInput {
+            down(center.copy(y = height * .15f))
+            moveTo(center.copy(y = height * .6f))
+            moveTo(center.copy(y = height * .85f))
+            cancel()
+        }
+        ui.runOnIdle { assertEquals(false, closed) }
+        assertEquals(top, first.fetchSemanticsNode().positionInRoot.y)
         first.performTouchInput { doubleClick() }
         first.performTouchInput { swipeLeft() }
         first.performTouchInput { swipeDown() }
