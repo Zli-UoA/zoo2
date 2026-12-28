@@ -151,6 +151,7 @@ class BubbleActivity : ConversationHostActivity() {
                 LocalEmbedPolicy provides rememberEmbedPolicy(session.previews.embedPolicy, session.config.apiBaseUrl),
             ) {
                 ConnectedScreens(session, current.platform, current.phone.controller, current.registry,
+                    shortcut = ShareShortcut(::recordConversation),
                     enableNotifications = {}, background = back, navigation = navigation,
                     // 通知のバブルは元の会話に固定し、リンク先の閲覧可否は新しい画面で確認する。
                     openBubbleChannel = { id -> store.dispatch(BubbleIntent.Open(visit, id)) },

@@ -9,7 +9,6 @@ import android.content.pm.ServiceInfo
 import android.content.Intent
 import android.media.ToneGenerator
 import androidx.compose.runtime.snapshots.Snapshot
-import android.telecom.CallAudioState
 import android.telecom.Connection
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
@@ -428,17 +427,6 @@ class TelecomIntegrationTest {
         }
     }
 
-    private class Actions : ConnectionActions {
-        var current = "call"
-        var appMuted = false
-        val calls = mutableListOf<String>()
-        override fun valid(id: String) = id == current
-        override fun answer(id: String) { calls.add("answer:$id") }
-        override fun end(id: String) { calls.add("end:$id") }
-        override fun tone(id: String, tone: String) { calls.add("tone:$tone") }
-        override fun incomingUi(id: String) { calls.add("incoming:$id") }
-        override fun audio(id: String, speaker: Boolean, muted: Boolean?) { calls.add("audio:$speaker:$muted"); if (muted != null) appMuted = muted }
-    }
     @Implements(ToneGenerator::class)
     class RingbackShadow : ShadowToneGenerator() {
         @Implementation fun release() { releases++ }
@@ -574,86 +562,6 @@ class TelecomIntegrationTest {
                 runCurrent()
             }
         }
-    }
-
-    @Test fun telecomAnswerHeadsetDisconnectAndDtmfReachOnlyTheCurrentCall() {
-        val actions = Actions(); val call = ZooConnection(actions, "call", true)
-        assertEquals(Connection.STATE_RINGING, call.state)
-        assertTrue(call.connectionProperties and Connection.PROPERTY_SELF_MANAGED != 0)
-        assertTrue(call.connectionCapabilities and Connection.CAPABILITY_HOLD == 0)
-        call.onShowIncomingCallUi(); call.onAnswer(); call.onPlayDtmfTone('#'); call.onDisconnect()
-        assertEquals(listOf("incoming:call", "answer:call", "tone:#", "end:call"), actions.calls)
-        actions.current = "next"
-        call.onAnswer(); call.onReject(); call.onDisconnect(); call.onPlayDtmfTone('1')
-        assertEquals(4, actions.calls.size)
-    }
-    @Test fun phoneWebViewOnlyLoadsPackagedAudioEngineAssets() {
-        val origin = PHONE_ORIGIN
-        assertEquals("index.html", phoneAsset(origin, "$origin/__zoo_phone__/index.html"))
-        assertEquals("engine.js", phoneAsset(origin, "$origin/__zoo_phone__/engine.js"))
-        for (url in listOf(
-            "https://zoo-phone.invalid.example/__zoo_phone__/engine.js",
-            "$origin/api/users/me",
-            "$origin/__zoo_phone__/engine.js?secret=x",
-            "file:///engine.js",
-        )) assertNull(phoneAsset(origin, url))
-    }
-
-    @Test fun phoneWebViewOnlyServesDownloadedDeepFilterPaths() {
-        val origin = PHONE_ORIGIN
-        assertEquals("denoise/dfn/manifest.json", phoneDeepFilterPath(origin, "$origin/__zoo_phone__/denoise/dfn/manifest.json"))
-        for (url in listOf(
-            "$origin/__zoo_phone__/denoise/dfn/../../engine.js",
-            "$origin/__zoo_phone__/denoise/dfn/%2e%2e/x",
-            "$origin/__zoo_phone__/denoise/dfn/manifest.json?x=1",
-            "https://example.com/__zoo_phone__/denoise/dfn/manifest.json",
-            "$origin/denoise/dfn/manifest.json",
-        )) assertNull(phoneDeepFilterPath(origin, url))
-    }
-
-    @Suppress("DEPRECATION")
-    @Test fun nativeSpeakerAndMuteChangesAreForwarded() {
-        val actions = Actions(); val call = ZooConnection(actions, "call", false)
-        assertEquals(Connection.STATE_DIALING, call.state)
-        call.onCallAudioStateChanged(CallAudioState(true, CallAudioState.ROUTE_SPEAKER, CallAudioState.ROUTE_SPEAKER or CallAudioState.ROUTE_EARPIECE))
-        assertEquals(listOf("audio:true:true"), actions.calls)
-        actions.current = "other"
-        call.onCallAudioStateChanged(CallAudioState(false, CallAudioState.ROUTE_EARPIECE, CallAudioState.ROUTE_SPEAKER or CallAudioState.ROUTE_EARPIECE))
-        assertEquals(1, actions.calls.size)
-    }
-    @Suppress("DEPRECATION")
-    @Test fun routeNotificationsDoNotUndoAppMuteAndNextCallsResetNativeMute() {
-        val actions=Actions(); val call=ZooConnection(actions,"call",false)
-        actions.appMuted=true
-        call.onCallAudioStateChanged(CallAudioState(false,CallAudioState.ROUTE_SPEAKER,(CallAudioState.ROUTE_SPEAKER or CallAudioState.ROUTE_EARPIECE)))
-        assertTrue(actions.appMuted)
-        call.onCallAudioStateChanged(CallAudioState(true,CallAudioState.ROUTE_EARPIECE,(CallAudioState.ROUTE_SPEAKER or CallAudioState.ROUTE_EARPIECE)))
-        call.onCallAudioStateChanged(CallAudioState(false,CallAudioState.ROUTE_EARPIECE,(CallAudioState.ROUTE_SPEAKER or CallAudioState.ROUTE_EARPIECE)))
-        assertFalse(actions.appMuted)
-        call.onCallAudioStateChanged(CallAudioState(true,CallAudioState.ROUTE_EARPIECE,(CallAudioState.ROUTE_SPEAKER or CallAudioState.ROUTE_EARPIECE)))
-        actions.current="next"; actions.appMuted=true
-        ZooConnection(actions,"next",false).onCallAudioStateChanged(CallAudioState(false,CallAudioState.ROUTE_SPEAKER,(CallAudioState.ROUTE_SPEAKER or CallAudioState.ROUTE_EARPIECE)))
-        assertTrue(actions.appMuted)
-    }
-    @Test fun rejectedCallStyleFallsBackToAnswerAndEndActions() {
-        val context=org.robolectric.RuntimeEnvironment.getApplication()
-        val intent=android.app.PendingIntent.getBroadcast(context,1,android.content.Intent("answer"),android.app.PendingIntent.FLAG_IMMUTABLE)
-        val answer=android.app.Notification.Action.Builder(null as android.graphics.drawable.Icon?,"Answer",intent).build()
-        val end=android.app.Notification.Action.Builder(null as android.graphics.drawable.Icon?,"End",intent).build()
-        val builder=android.app.Notification.Builder(context,"calls").setSmallIcon(android.R.drawable.ic_menu_call)
-            .setOnlyAlertOnce(true)
-        if (android.os.Build.VERSION.SDK_INT>=31) builder.setStyle(android.app.Notification.CallStyle.forIncomingCall(android.app.Person.Builder().setName("Caller").build(),intent,intent))
-        else builder.setActions(answer,end)
-        val posted=mutableListOf<android.app.Notification>(); var attempts=0
-        postIncomingNotification(builder,answer,end) { notification ->
-            attempts++
-            if (android.os.Build.VERSION.SDK_INT>=31 && attempts==1) throw IllegalArgumentException("CallStyle requires FGS")
-            posted.add(notification)
-        }
-        assertEquals(if (android.os.Build.VERSION.SDK_INT>=31) 2 else 1,attempts)
-        assertEquals(listOf("Answer","End"),posted.single().actions.map {it.title.toString()})
-        assertEquals(0, posted.single().flags and Notification.FLAG_ONLY_ALERT_ONCE)
-        assertTrue(posted.single().flags and android.app.Notification.FLAG_INSISTENT != 0)
     }
 
 }

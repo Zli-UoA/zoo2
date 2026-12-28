@@ -104,7 +104,7 @@ private const val maxResolvedLinks = 20
 private val monospace = SpanStyle(fontFamily = FontFamily.Monospace)
 
 /** Search terms to mark in the text parts of an entry; code, math, emoji and mentions are left as they are. */
-internal class EntryHighlight(val terms: List<String>, val style: SpanStyle)
+class EntryHighlight(val terms: List<String>, val style: SpanStyle)
 
 /** このアプリのチャンネル・メッセージへのリンク。`label` は行き先が分かったときの短い表示。 */
 internal class EntryChannelLink(val label: String?, val messageIcon: Boolean, val open: () -> Unit)
@@ -197,7 +197,7 @@ fun bodyMentionsUser(
 }
 
 /** [text] with the parts that hit [highlight]'s terms in its style. */
-internal fun AnnotatedString.Builder.appendHighlighted(text: String, highlight: EntryHighlight?) {
+fun AnnotatedString.Builder.appendHighlighted(text: String, highlight: EntryHighlight?) {
     if (highlight == null) {
         append(text)
         return
@@ -582,7 +582,7 @@ internal fun DisplayName(
 }
 
 @Composable
-internal fun EntryBody(
+fun EntryBody(
     body: String, color: Color, fontSize: TextUnit, emoji: Map<String, TimelineMedia>, maxLines: Int = Int.MAX_VALUE,
     highlight: EntryHighlight? = null, lineHeight: TextUnit = entryLineHeight, links: Boolean = true,
     /** アプリ内リンクを短くして、行き先を取るか。 */

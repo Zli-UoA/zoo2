@@ -1,0 +1,122 @@
+package zoo.android
+
+import androidx.compose.runtime.*
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
+import zoo.*
+import zoo.android.ui.*
+
+interface SettingsContent : SettingsWindow {
+    // 戻る操作のプレビューには、直前に読み取った端末設定を使う。
+    var deviceNotificationOptions: List<SettingsEntry.Destination>
+    val app: Session
+    val platform: ScreenPlatform
+    val interaction: InteractionSettingsBinding
+    fun callSettings(fullScreenAllowed: Boolean?): AndroidScreen.SettingsDetail
+
+    fun settingsIndex() = settingsIndex(app.canAdminister, platform.encryptionAvailable,
+        platform.tabs.hiddenGroup { app.t(it) }) { app.t(it) }
+
+    fun category(id: String?, env: Environment, fullScreenAllowed: Boolean?): AndroidScreen.SettingsDetail? {
+        val device = app.t("settings.scopeDevice")
+        val account = app.t("settings.scopeAccount")
+        fun page(title: String, vararg groups: SettingsGroup, scopeNote: String? = null) =
+            AndroidScreen.SettingsDetail(app.t(title), groups.filter { it.entries.isNotEmpty() }, settingsId = id, scopeNote = scopeNote)
+        return when (id) {
+            "notifications" -> notificationSettings(deviceNotificationOptions) { app.t(it) }
+            "account" -> page("settings.account",
+                SettingsGroup(account, buildList {
+                    if (platform.issuer != null) add(SettingsEntry.Destination("account-profile", app.t("android.settings.editNameIcon")))
+                    add(SettingsEntry.Destination("public-profile", app.t("activitypubSettings.editProfile"), app.t("settings.audience")))
+                    add(SettingsEntry.Destination("public-page", app.t("android.settings.viewPublicPage")))
+                }),
+                SettingsGroup(device, listOf(SettingsEntry.Action("logout", app.t("auth.logout"), UiIcon.Logout))))
+            "display" -> page("settings.display",
+                SettingsGroup(device, listOf(
+                    SettingsEntry.Destination("theme", app.t("theme.title"), themeChoices().firstOrNull { it.first == env.theme }?.second ?: env.theme),
+                    SettingsEntry.Destination("language", app.t("language.title"),
+                        if (platform.savedLocale == null) app.t("language.system") else appLanguageNames[env.locale] ?: env.locale),
+                    SettingsEntry.Destination("navigation-tabs", app.t("androidTabs.title")),
+                    SettingsEntry.Toggle("swipe", app.t("settings.swipeReply"), env.swipeReply),
+                    SettingsEntry.Toggle("haptics", app.t("settings.operationHaptics"), env.operationHaptics))),
+                SettingsGroup(account, listOf(SettingsEntry.Destination("search-engine", app.t("search.engine"), searchEngines[app.searchEngine]))))
+            "call" -> callSettings(fullScreenAllowed)
+            "device" -> page("settings.device", SettingsGroup("", listOf(
+                SettingsEntry.Destination("navigation-cache", app.t("androidNavigationCache.title"), cacheLimitLabel(platform.navigationCacheLimit)),
+                SettingsEntry.Destination("attachment-cache", app.t("androidAttachmentCache.title"), attachmentCacheSizeLabel(platform.attachmentCacheSizeMiB)),
+                SettingsEntry.Destination("app-update", app.t("androidUpdate.title")))), scopeNote = device)
+            "labs" -> page("labs.tab", SettingsGroup("", listOf(
+                SettingsEntry.Toggle("messageTranslation", app.t("labs.features.messageTranslation.name"),
+                    platform.messageTranslationEnabled, app.t("android.settings.messageTranslationDescription"))),
+                description = app.t("labs.experimentalNote")), scopeNote = device)
+            "admin" -> if (app.canAdminister) adminIndex { app.t(it) } else null
+            else -> null
+        }
+    }
+
+    /** テーマの値と表示名。設定トップの現在値とテーマの選択画面で同じ表記にする。 */
+    private fun themeChoices() = listOf("system" to app.t("android.settings.themeSystem"), "light" to app.t("theme.light"), "dark" to app.t("theme.dark"))
+
+    private fun cacheLimitLabel(limit: Int) = if (limit == 0) app.t("androidNavigationCache.off")
+        else app.t("androidNavigationCache.entries", "count" to limit.toString())
+
+    private fun attachmentCacheSizeLabel(sizeMiB: Int) =
+        when {
+            sizeMiB == 0 -> app.t("androidNavigationCache.off")
+            sizeMiB >= 1024 -> "${sizeMiB / 1024} GiB"
+            else -> "$sizeMiB MiB"
+        }
+
+    fun settingsDetail(env: Environment, notificationOptions: List<SettingsEntry>): AndroidScreen {
+        if (overlay == "navigation-tabs") return AndroidScreen.SettingsDetail(
+            app.t("androidTabs.title"), emptyList(), editTabs = true, settingsId = overlay, scopeNote = app.t("settings.scopeDevice"),
+        )
+        val (title, entries) = when (overlay) {
+            "theme" -> app.t("theme.title") to themeChoices()
+                .map { SettingsEntry.Choice("theme:${it.first}", it.second, env.theme == it.first) }
+            // 先頭の「端末の言語に従う」は、言語を選んでいないときに選択中にし、端末の言語から決めた言語を添える。
+            // 言語を選んだら、その言語だけを選択中にする（自動で決めた言語と、選んだ言語を区別する）。
+            "language" -> app.t("language.title") to buildList<SettingsEntry> {
+                val saved = platform.savedLocale
+                add(SettingsEntry.Choice("locale:system", app.t("language.system"), saved == null,
+                    appLanguageNames[platform.deviceLocale()]))
+                appLanguageNames.forEach { (locale, name) -> add(SettingsEntry.Choice("locale:$locale", name, saved == locale)) }
+            }
+            "navigation-cache" -> app.t("androidNavigationCache.title") to buildList<SettingsEntry> {
+                navigationCacheLimits.forEach { limit ->
+                    add(SettingsEntry.Choice("navigation-cache:$limit", cacheLimitLabel(limit),
+                        platform.navigationCacheLimit == limit))
+                }
+            }
+            "attachment-cache" -> app.t("androidAttachmentCache.title") to buildList<SettingsEntry> {
+                attachmentCacheSizesMiB.forEach { sizeMiB ->
+                    add(SettingsEntry.Choice("attachment-cache:$sizeMiB", attachmentCacheSizeLabel(sizeMiB),
+                        platform.attachmentCacheSizeMiB == sizeMiB))
+                }
+            }
+            "search-engine" -> app.t("search.engine") to searchEngines.map {
+                SettingsEntry.Choice("engine:${it.key}", it.value, app.searchEngine == it.key)
+            }
+            else -> return notificationSettings(notificationOptions) { app.t(it) }
+        }
+        val groupTitle = app.t(if (overlay == "search-engine") "settings.scopeAccount" else "settings.scopeDevice")
+        val description = when (overlay) {
+            "navigation-cache" -> app.t("androidNavigationCache.description") + " " + app.t("android.navigationCache.reloadHint")
+            "attachment-cache" -> app.t("androidAttachmentCache.description")
+            else -> null
+        }
+        return AndroidScreen.SettingsDetail(title, buildList {
+            add(SettingsGroup("", entries, description))
+            if (overlay == "navigation-cache") add(SettingsGroup(app.t("android.navigationCache.clearDetail"),
+                listOf(SettingsEntry.Action("clear-navigation-cache", app.t("android.navigationCache.clear"), UiIcon.Delete))))
+        }, settingsId = overlay, scopeNote = groupTitle)
+    }
+}
+
+/** 認証サーバーのアカウント設定（Web の `accountProfileUrl`）。issuer のパスは使わず、同じオリジンの `/settings/profile` を開く。 */
+internal fun accountProfileUrl(issuer: String): String? = runCatching {
+    val uri = java.net.URI(issuer.trim())
+    val scheme = uri.scheme?.lowercase()?.takeIf { it == "https" || it == "http" } ?: return null
+    val authority = uri.rawAuthority?.takeIf { it.isNotBlank() } ?: return null
+    "$scheme://$authority/settings/profile"
+}.getOrNull()?.let(::publicUrl)?.toString()

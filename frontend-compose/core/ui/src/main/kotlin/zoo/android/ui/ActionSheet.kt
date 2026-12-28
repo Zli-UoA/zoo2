@@ -31,7 +31,7 @@ internal fun Modifier.sheetControlBorder(shape: Shape): Modifier =
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun ActionSheet(colors: AndroidColors, dismiss: () -> Unit, modifier: Modifier = Modifier,
+fun ActionSheet(colors: AndroidColors, dismiss: () -> Unit, modifier: Modifier = Modifier,
     skipPartial: Boolean = false, maxWidth: Dp = BottomSheetDefaults.SheetMaxWidth,
     handleModifier: Modifier = Modifier, containerColor: Color = colors.sheetSurface,
     content: @Composable ColumnScope.() -> Unit) {
@@ -61,7 +61,7 @@ private fun SheetContent(
 /** 選択した行をすぐ反映し、シートが下がりきってから取り除く。閉じる途中の連打では選び直さない。 */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun SelectionSheet(
+fun SelectionSheet(
     colors: AndroidColors, dismiss: () -> Unit, modifier: Modifier, maxWidth: Dp = BottomSheetDefaults.SheetMaxWidth,
     content: @Composable ColumnScope.(finish: (action: () -> Unit) -> Unit) -> Unit,
 ) {

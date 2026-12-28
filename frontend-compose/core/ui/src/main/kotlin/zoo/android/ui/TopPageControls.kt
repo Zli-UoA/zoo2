@@ -68,10 +68,10 @@ private fun TopPageTab(
 }
 
 private val timelines = listOf("home" to "ホーム", "local" to "ローカル", "social" to "ソーシャル")
-internal val homeTimelineIds = timelines.map { it.first }
+val homeTimelineIds = timelines.map { it.first }
 
 @Composable
-internal fun HomeControls(
+fun HomeControls(
     timeline: String?, openZap: (() -> Unit)?, colors: AndroidColors,
     onSelect: (String) -> Unit, dispatch: (AndroidUiAction) -> Unit,
 ) {
@@ -90,7 +90,7 @@ internal fun HomeControls(
 }
 
 @Composable
-internal fun ChannelControls(
+fun ChannelControls(
     filter: ChannelListFilter, availableFilters: List<ChannelListFilter>, colors: AndroidColors,
     onSelect: (ChannelListFilter) -> Unit, dispatch: (AndroidUiAction) -> Unit,
 ) {

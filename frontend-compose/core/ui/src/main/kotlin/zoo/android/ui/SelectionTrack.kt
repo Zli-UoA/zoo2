@@ -17,7 +17,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import kotlin.math.abs
 
 @Composable
-internal fun <T> Modifier.swipeSelection(
+fun <T> Modifier.swipeSelection(
     options: List<T>,
     selected: T,
     onSelect: (T) -> Unit,

@@ -95,7 +95,7 @@ Electric の subset snapshot（`subset__where` / `subset__order_by` / `subset__l
 Android も、メッセージを on-demand の subset snapshot で取る。以前は `channel_id = $1` だけの Shape で全件を購読し、全行をメモリと
 同期キャッシュ（全行を 1 本の JSON 文字列）に載せていたため、メッセージの多いチャンネルを開くとクラッシュしていた。
 
-- `SyncedTable`（`frontend-compose/.../Repository.kt`）の `onDemand` 表は `log=changes_only` で購読する。最初の up-to-date は空なので、行は反映しない。
+- [`ElectricTable`](../frontend-compose/data/sync/src/main/kotlin/zoo/Repository.kt) は `onDemand` の表を `log=changes_only` で購読する。最初の up-to-date は空なので、行は反映しない。
   最初の up-to-date は待たずに、最新ページの subset snapshot を最初の要求として送る（handle がなくても、Electric は応答に handle と offset を付け、live はその位置から続く）。最新ページの表示までの往復は 1 回になる。
   Electric4k の `ShapeStream.requestSnapshot`（GET の `subset__where` / `subset__order_by` / `subset__limit`）で 1 ページ（`MESSAGE_PAGE_SIZE = 50`）ずつ取る。
   バックエンドのプロキシは `subset__*` と `log` をそのまま転送するので、変更はない。

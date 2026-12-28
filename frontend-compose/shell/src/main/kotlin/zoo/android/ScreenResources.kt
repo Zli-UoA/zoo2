@@ -1,0 +1,118 @@
+package zoo.android
+
+import androidx.compose.runtime.*
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import zoo.Session
+import zoo.android.ui.AndroidScreen
+import zoo.android.ui.TimelineItem
+
+private sealed interface ResourceRead {
+    data object Profiles : ResourceRead
+    data class Emoji(val picker: Boolean, val entries: Boolean, val link: Long?) : ResourceRead
+    data class Colors(val hosts: List<String>) : ResourceRead
+}
+
+private class Resources(val emoji: Boolean = false, val hosts: List<String> = emptyList())
+
+private fun prepareResources(screen: AndroidScreen): Resources {
+    val needsWorkspaceEmoji = when (screen) {
+        is AndroidScreen.Home -> screen.posts.any { it.needsWorkspaceEmoji }
+        is AndroidScreen.Profile -> screen.posts.any { it.needsWorkspaceEmoji }
+        is AndroidScreen.Post -> screen.root.needsWorkspaceEmoji || screen.replies.any { it.needsWorkspaceEmoji }
+        is AndroidScreen.Thread -> screen.root.needsWorkspaceEmoji || screen.replies.any { it.needsWorkspaceEmoji }
+        is AndroidScreen.Conversation -> screen.entries.any { it.needsWorkspaceEmoji }
+        is AndroidScreen.Bubble -> screen.entries.any { it.needsWorkspaceEmoji }
+        is AndroidScreen.Search -> screen.state.results.any { it.needsWorkspaceEmoji }
+        else -> false
+    }
+    return Resources(needsWorkspaceEmoji, instanceHosts(screen))
+}
+
+internal fun instanceHosts(screen: AndroidScreen): List<String> {
+    val posts = when (screen) {
+        is AndroidScreen.Home -> screen.posts
+        is AndroidScreen.Profile -> screen.posts
+        is AndroidScreen.Post -> listOf(screen.root) + screen.replies
+        else -> return emptyList()
+    }
+    return buildSet {
+        fun collect(entry: TimelineItem) {
+            entry.postHeader?.takeIf { it.remoteServer && it.channel == null }?.server?.let { add(it) }
+        }
+        for (entry in posts) {
+            collect(entry)
+            if (screen !is AndroidScreen.Post) entry.replyTo?.post?.let(::collect)
+        }
+    }.sorted()
+}
+
+private suspend fun loadEmoji(session: Session, force: Boolean = false) {
+    try {
+        session.loadWorkspaceEmojis(force = force)
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        // 取得に失敗した場合はショートコードを残し、選択画面からの再試行を受け付ける。
+    }
+}
+
+/** 表示中の一覧で必要な読み取りだけを維持する。入力欄の変更では投稿を調べ直さない。 */
+@Composable
+internal fun rememberScreenResources(
+    session: Session, state: ConnectedScreenState, screen: AndroidScreen, active: Boolean,
+    pickerOpen: Boolean, allowAccountEmoji: Boolean, feed: FeedResources?,
+): () -> Unit {
+    val usesAccountProfiles = when (screen) {
+        is AndroidScreen.Conversation, is AndroidScreen.Thread, is AndroidScreen.Notifications,
+        is AndroidScreen.Home, is AndroidScreen.Post, is AndroidScreen.Profile, is AndroidScreen.Bubble -> true
+        else -> pickerOpen && allowAccountEmoji
+    }
+    val entries = when (screen) {
+        is AndroidScreen.Home -> screen.posts
+        is AndroidScreen.Profile -> screen.posts
+        is AndroidScreen.Post -> screen.replies
+        is AndroidScreen.Thread -> screen.replies
+        is AndroidScreen.Conversation -> screen.entries
+        is AndroidScreen.Bubble -> screen.entries
+        is AndroidScreen.Search -> screen.state.results
+        else -> null
+    }
+    val root = when (screen) {
+        is AndroidScreen.Thread -> screen.root
+        is AndroidScreen.Post -> screen.root
+        else -> null
+    }
+    val resources = remember(screen::class, entries, root, active, feed) {
+        mutableStateOf(if (feed == null) Resources() else Resources(feed.needsWorkspaceEmoji, feed.instanceHosts))
+    }
+    if (active && feed == null && (root != null || !entries.isNullOrEmpty())) {
+        LaunchedEffect(resources) {
+            resources.value = withContext(Dispatchers.Default) { prepareResources(screen) }
+        }
+    }
+    val demand by resources
+    val reads = buildSet<ResourceRead> {
+        if (!active) return@buildSet
+        if (usesAccountProfiles) add(ResourceRead.Profiles)
+        val link = state.linkEmojiDemandVersion.takeIf { state.linkEmojiDemandCount > 0 }
+        if (pickerOpen || demand.emoji || link != null) add(ResourceRead.Emoji(pickerOpen, demand.emoji, link))
+        if (demand.hosts.isNotEmpty()) add(ResourceRead.Colors(demand.hosts))
+    }
+    val owner = rememberCoroutineScope()
+    val requests = rememberScreenStore<Set<ResourceRead>, Unit, ResourceRead>(
+        state, reads, { it }, { read ->
+            when (read) {
+                ResourceRead.Profiles -> session.accountProfileUpdates.collect()
+                is ResourceRead.Emoji -> loadEmoji(session)
+                is ResourceRead.Colors -> state.feed.loadInstanceColors(read.hosts)
+            }
+        },
+    ) { current, _ ->
+        if (current.any { it is ResourceRead.Emoji && it.picker }) owner.launch { loadEmoji(session, force = true) }
+    }
+    return remember(requests) { { requests.dispatch(Unit) } }
+}
