@@ -577,8 +577,14 @@ test('Only Android call implementation changes trigger an APK update', () => {
   }
 });
 
-test('an edit to the translation detection corpus selects the same jobs as an edit to its tests', () => {
-  const corpus = selectWorkflowPlan('pull_request', 'ci-frontend', [{ status: 'M', path: 'client-types/fixtures/translation-detect-corpus.json' }]);
+test('the shared translation corpus runs the Android detector and the web corpus suites', () => {
+  const changes = [{ status: 'M', path: 'client-types/fixtures/translation-detect-corpus.json' }];
+  for (const event of ['pull_request', 'merge_group']) {
+    const plan = selectWorkflowPlan(event, 'ci-android', changes);
+    assert.ok(plan.androidBuild && !plan.androidTranslationAssetsOnly);
+    assert.ok(plan.android.tests.includes('feature:conversation'));
+  }
+  const corpus = selectWorkflowPlan('pull_request', 'ci-frontend', changes);
   const testFile = selectWorkflowPlan('pull_request', 'ci-frontend', [
     { status: 'M', path: 'frontend/src/lib/translationDetect.corpus.test.ts' },
     { status: 'M', path: 'frontend/src/lib/translationDetect.corpus.browser.test.ts' },
