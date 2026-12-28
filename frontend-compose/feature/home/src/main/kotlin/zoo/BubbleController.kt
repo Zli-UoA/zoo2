@@ -146,23 +146,8 @@ class BubbleController(private val app: Session) {
                     delay(200)
                 }
             }
-            var succeeded = TimeSource.Monotonic.markNow()
-            while (isActive && visit == ticket) {
-                try {
-                    val page = withTimeout(5000) { app.api.request("/api/bubble").rows() }
-                    if (!isActive || ticket != visit) break
-                    rows.value = page
-                    succeeded = TimeSource.Monotonic.markNow()
-                } catch (e: TimeoutCancellationException) {
-                    if (ticket == visit && succeeded.elapsedNow().inWholeMilliseconds >= 15000)
-                        rows.value = emptyList()
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                    if (ticket == visit && succeeded.elapsedNow().inWholeMilliseconds >= 15000)
-                        rows.value = emptyList()
-                }
-                delay(1000)
+            app.bubbleEntries.collect { page ->
+                if (isActive && ticket == visit) rows.value = page
             }
         } finally {
             // 離脱時のクリアが次の訪問の入力や keepalive を消さないよう、送信前後で世代を確認する。

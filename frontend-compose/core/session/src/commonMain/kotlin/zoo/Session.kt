@@ -93,6 +93,7 @@ class Session(
     initialJoinedThreads: List<JoinedThread>? = null,
     private val activityPubDisplayDispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) {
+    val bubbleEntries by lazy { bubbleEntries(this) }
     val homeTimelines = HomeTimelineCache()
     val homeTimelineDiskCache = HomeTimelineDiskCache(repo.platform)
     private data class DisplayKey(val path: String, val connection: Int, val revision: Long, val etag: String?)
@@ -936,7 +937,12 @@ class Session(
         }
         scope.launch {
             pollWhileVisible(snapshotFlow { env.online && env.visible }, surfaceChanges, 2000, 30000) {
-                surfaces = api.request("/api/app-surfaces").rows()
+                val connection = networkRevision
+                DisplayRead {
+                    val result = readDisplay("/api/app-surfaces")
+                    prepareDisplay { result.confirmedRows() }
+                }.collect({ networkRevision == connection && env.online && env.visible },
+                    onDenied = { surfaces = emptyList() }) { rows, _ -> surfaces = rows }
                 surfaces.isNotEmpty() || watchingSurfaces()
             }
         }
