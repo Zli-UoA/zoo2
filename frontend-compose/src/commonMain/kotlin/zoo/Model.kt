@@ -97,6 +97,8 @@ interface Platform {
     suspend fun rasterizeSvg(svg: String, width: Int, height: Int): ByteArray? = null
 
     suspend fun headers(): Map<String, String>
+    suspend fun notificationKeywords(change: KeywordChange?): List<NotificationKeyword> =
+        error("Keyword RPC is unavailable")
 
     suspend fun readEncryptionHistory(key: String): String? = readCache(key)
 

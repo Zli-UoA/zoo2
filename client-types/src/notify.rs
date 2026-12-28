@@ -473,7 +473,11 @@ mod tests {
 
     #[test]
     fn respects_channel_notification_levels() {
-        let store = store_with_levels(vec![("all", Some("all")), ("mute", Some("mute"))]);
+        let store = store_with_levels(vec![
+            ("all", Some("all")),
+            ("mute", Some("mute")),
+            ("default", Some("mentions")),
+        ]);
         let incoming = batch(
             false,
             vec![
@@ -482,6 +486,8 @@ mod tests {
                 row_kind("reaction-in-all", "alice", "all", false, "reaction"),
                 row_kind("mention-in-mute", "alice", "mute", false, "mention"),
                 row_kind("reply-in-mute", "alice", "mute", false, "reply"),
+                row_kind("word-in-mute", "alice", "mute", false, "keyword"),
+                row_kind("word", "alice", "default", false, "keyword"),
             ],
         );
         // 設定行が届く前の channel_message は落とさない。設定行があるチャンネルでは
@@ -492,7 +498,8 @@ mod tests {
                 "normal",
                 "mention-in-all",
                 "reaction-in-all",
-                "mention-in-mute"
+                "mention-in-mute",
+                "word"
             ]
         );
     }

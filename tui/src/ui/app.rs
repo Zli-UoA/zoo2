@@ -37,6 +37,7 @@ use crate::{
 
 pub(super) mod commands;
 mod inbox;
+mod keywords;
 
 const NOTICE_TTL: Duration = Duration::from_secs(6);
 /// 暗号化したメッセージを、本文の代わりに出すところ（スレッドの一覧など）。
@@ -79,6 +80,7 @@ enum SyncWait {
 /// 非同期の API 呼び出しから画面に返す結果。
 #[derive(Debug)]
 pub enum AppEvent {
+    KeywordResult(Option<Vec<crate::api::NotificationKeyword>>),
     NoticesWritten(Vec<String>, bool),
     Forwards(u64, Vec<(String, forwards::Source)>),
     ForwardSent(String, bool),
@@ -371,6 +373,7 @@ pub enum Mode {
     /// 全文検索（状態は `App::global_search`）。
     GlobalSearch,
     Help,
+    Keywords,
     /// 通知の未読 Shape に含まれる、メッセージを開ける通知。
     Inbox {
         index: usize,
@@ -527,6 +530,7 @@ pub struct App {
     /// 既読はここまでしか進めない。
     pub visible_bodies: HashSet<String>,
     pub(super) unread_messages: Vec<String>,
+    pub(super) keywords: keywords::Editor,
     notice_since: HashMap<String, Instant>,
     notice_sent: HashSet<String>,
     notice_failed: HashSet<String>,
@@ -711,6 +715,7 @@ impl App {
             notice_since: HashMap::new(),
             notice_sent: HashSet::new(),
             unread_messages: Vec::new(),
+            keywords: keywords::Editor::default(),
             notice_failed: HashSet::new(),
             notice_busy: false,
             newest_shown: None,
@@ -1207,6 +1212,7 @@ impl App {
 
     fn apply_app_event(&mut self, event: AppEvent) {
         match event {
+            AppEvent::KeywordResult(result) => self.finish_keywords(result),
             AppEvent::NoticesWritten(ids, ok) => {
                 self.notice_busy = false;
                 if !ok {
@@ -2464,6 +2470,9 @@ impl App {
             self.notice_since.clear();
             self.terminal_active = matches!(event, Event::FocusGained);
             if self.terminal_active {
+                if self.mode == Mode::Keywords {
+                    self.request_keywords(None);
+                }
                 self.refresh_threads();
                 self.read_poll.wake();
                 self.emoji_poll.wake();
@@ -2496,6 +2505,7 @@ impl App {
         match self.mode.clone() {
             Mode::Normal => self.on_normal_key(key),
             Mode::Inbox { index } => self.on_inbox_key(key, index),
+            Mode::Keywords => self.on_keyword_key(key),
             Mode::Forward(form) => self.on_forward_key(key, form),
             Mode::Links { targets, index } => self.on_links_key(key, targets, index),
             Mode::Shortcuts(picker) => self.on_shortcuts_key(key, picker),
@@ -2613,6 +2623,10 @@ impl App {
             KeyCode::Char('q') => self.should_quit = true,
             KeyCode::Char('?') => self.mode = Mode::Help,
             KeyCode::Char('n') => self.mode = Mode::Inbox { index: 0 },
+            KeyCode::Char('K') => {
+                self.mode = Mode::Keywords;
+                self.request_keywords(None);
+            }
             KeyCode::Char('E') => {
                 self.mode = Mode::Encryption;
                 self.encryption.open();
@@ -3447,6 +3461,10 @@ impl App {
     /// 貼り付けは改行を含めて入力欄に入れ、送信はしない。入力中でなければ、キー操作と
     /// 取り違えないよう無視する。
     fn on_paste(&mut self, text: &str) {
+        if self.mode == Mode::Keywords {
+            self.keywords.append(text);
+            return;
+        }
         if let Mode::Forward(form) = &mut self.mode {
             if !form.sending {
                 form.edit(Some(text));

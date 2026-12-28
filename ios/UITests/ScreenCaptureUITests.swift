@@ -27,6 +27,7 @@ final class ScreenCaptureUITests: XCTestCase {
             ("06-notifications", { $0.buttons["inbox-open-22222222-2222-4222-8222-222222222222"] }),
             ("07-profile", { $0.buttons["profile-edit"] }),
             ("08-settings", { $0.buttons["マイクをテスト"] }),
+            ("22-keyword-notifications", { $0.buttons["keyword-add"] }),
             ("14-call-video-zoom", { $0.buttons.matching(NSPredicate(format: "label == %@", "拡大")).firstMatch }),
             ("09-zap-catalog", { $0.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "予定ボード")).firstMatch }),
             ("11-unsupported-media", { $0.staticTexts["映像.webm"] }),

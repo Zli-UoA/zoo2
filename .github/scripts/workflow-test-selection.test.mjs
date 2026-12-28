@@ -465,6 +465,7 @@ test('inbox plans run for fixture and SQL changes on PRs and in the merge queue'
     'backend/tests/fixtures/read_history.sql',
     'backend/tests/fixtures/read_plans.py',
     'backend/domains/notify/src/insert_channel_notifications.sql',
+    'backend/domains/notify/src/push/insert_jobs.sql',
     'backend/domains/notify/src/read_locked.sql',
   ]) {
     const pr = selectPrPlans([{ status: 'M', path }]);

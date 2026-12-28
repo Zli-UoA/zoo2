@@ -290,13 +290,13 @@ impl MessageTarget {
 /// 通知を全件保存し、専用ワーカーへの登録とプロセス内配送に使う分だけを返す。
 ///
 /// 1つのメッセージ投稿に対し、同一ユーザー宛ての通知は1件に集約する
-/// (メンション > 返信 > DM > チャンネル投稿)。
+/// (メンション > 返信 > DM > チャンネル投稿 > キーワード)。
 /// [P2] 公開チャンネルでは非メンバー投稿者への返信通知も配信する。
 /// プライベートチャンネルではチャンネル非所属ユーザー (キック・退出者含む) への通知を除外する。
 ///
 /// 通知レベル (#620) は `user_channel_notification_settings.notification_level` による。
 /// `mute` には明示メンションだけを届け、返信・DM・チャンネル投稿は作らない。`all` のメンバーには
-/// 上位の種別が付かなければ `channel_message` を1件作る (最下位の優先度)。`mentions` は従来どおり。
+/// 上位の種別が付かなければ `channel_message` を1件作る。残りのメンバーに限りキーワードを照合する。
 ///
 /// 暗号化チャンネル (#358) では本文を解析せず、送信側が平文で付けた `explicit_mentions` だけから
 /// メンションを作る (省略時はメンションなし)。平文チャンネルでは `explicit_mentions` を使わない。
@@ -499,7 +499,7 @@ pub async fn create_message_notifications(
         }
     }
 
-    // 4. `all` のメンバーには通常投稿を通知する。優先度は最下位なので、上で入った
+    // 4. `all` のメンバーには通常投稿を通知する。上で入った
     // メンション・返信・DM は上書きしない。暗号化チャンネルでも本文は解析しない。
     if channel.deleted_at.is_none() {
         for (member_id, level) in &member_levels {
@@ -509,6 +509,27 @@ pub async fn create_message_notifications(
                     .or_insert(MessageTarget::new("channel_message"));
             }
         }
+    }
+
+    // 5. 既存の通知の種類・届け先は変えない。キーワードだけの一致では
+    // スレッドへ自動参加させず、登録語を通知やプッシュに含めない。
+    if !channel.is_dm && !channel.encrypted && channel.deleted_at.is_none() {
+        let began = Instant::now();
+        let eligible: Vec<_> = member_levels
+            .iter()
+            .filter(|(id, level)| {
+                *id != actor_id && *level != "mute" && !targets_to_notify.contains_key(*id)
+            })
+            .map(|(id, _)| id.as_str())
+            .collect();
+        let matched = crate::keywords::matching_recipients(tx, &eligible, message.content).await?;
+        for (user, in_app_only) in matched {
+            targets_to_notify.entry(user).or_insert(MessageTarget {
+                kind: "keyword",
+                in_app_only,
+            });
+        }
+        emit_timing("notif_keywords", message.id, began);
     }
 
     // 上限は除外前の候補数 T で判定する。除外後に数えると、無効化ユーザー等が

@@ -64,6 +64,7 @@ final class WorkspaceStore {
     let home: HomeStore
     let homeLive: HomeLiveHub
     let channelNotifications: ChannelNotifications
+    let notificationKeywords: NotificationKeywords
     let threads: ChannelThreads
     let search: GlobalSearchStore
     let appSurfaces: AppSurfaces
@@ -79,6 +80,7 @@ final class WorkspaceStore {
     #if DEBUG
     var pendingCapture: String?
     var captureZapCatalog = false
+    var captureNotificationKeywords = false
 
     private func openCaptureScreen() {
         guard let screen = pendingCapture else { return }
@@ -102,6 +104,10 @@ final class WorkspaceStore {
         case "09-zap-catalog":
             selectedTab = .profile
             captureZapCatalog = true
+        case "22-keyword-notifications":
+            selectedTab = .profile
+            profileSettingsShown = true
+            captureNotificationKeywords = true
         case "08-settings":
             selectedTab = .profile
             profileSettingsShown = true
@@ -338,6 +344,7 @@ final class WorkspaceStore {
         home = HomeStore(client: client, userID: user.id, server: client.serverURL, live: homeLive,
                          defaults: recentEmojiDefaults)
         channelNotifications = ChannelNotifications(client: client, userID: user.id)
+        notificationKeywords = NotificationKeywords(client: client)
         threads = ChannelThreads(client: client)
         search = GlobalSearchStore(client: client)
         appSurfaces = AppSurfaces(client: client)
@@ -346,6 +353,7 @@ final class WorkspaceStore {
         inbox.onExpiredSession = { [weak self] in self?.onExpiredSession?() }
         home.onExpiredSession = { [weak self] in self?.onExpiredSession?() }
         channelNotifications.onExpiredSession = { [weak self] in self?.onExpiredSession?() }
+        notificationKeywords.onExpiredSession = { [weak self] in self?.onExpiredSession?() }
         threads.onExpiredSession = { [weak self] in self?.onExpiredSession?() }
         search.onExpiredSession = { [weak self] in self?.onExpiredSession?() }
         appSurfaces.onExpiredSession = { [weak self] in self?.onExpiredSession?() }
@@ -1567,6 +1575,7 @@ final class WorkspaceStore {
         home.shutdown()
         homeLive.close()
         channelNotifications.shutdown()
+        notificationKeywords.shutdown()
         threads.shutdown()
         search.shutdown()
         pinnedChannelIDs = []; pinsError = nil; channelMembers = [:]; memberErrors = [:]

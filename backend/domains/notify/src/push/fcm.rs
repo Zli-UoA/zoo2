@@ -340,7 +340,7 @@ fn message(
             data["channelId"] = json!(channel);
             if matches!(
                 payload.notification_type.as_str(),
-                "dm" | "mention" | "reply" | "channel_message"
+                "dm" | "mention" | "reply" | "channel_message" | "keyword"
             ) {
                 data["canReply"] = json!("true");
             }
@@ -440,6 +440,7 @@ mod tests {
         }
         assert!(accepts_notification(&endpoint, "mention"));
         assert!(accepts_notification(&endpoint, "channel_message"));
+        assert!(accepts_notification(&endpoint, "keyword"));
         assert!(!accepts_notification(&opted_in, "missed_call"));
     }
 
@@ -559,6 +560,11 @@ mod tests {
         let data = &body["message"]["data"];
         assert_eq!(data["channelId"], "channel");
         assert_eq!(data["canReply"], "true");
+        let mut keyword = payload.clone();
+        keyword.notification_type = "keyword".into();
+        let keyword = message("token", "binding", "user", &keyword, 300);
+        assert_eq!(keyword["message"]["data"]["notificationType"], "keyword");
+        assert_eq!(keyword["message"]["data"]["canReply"], "true");
         assert!(data["senderId"].is_string());
         assert_ne!(data["senderId"], "actor-id");
         let mut renamed = payload.clone();

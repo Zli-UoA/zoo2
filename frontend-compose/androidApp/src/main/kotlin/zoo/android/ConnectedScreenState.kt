@@ -1993,12 +1993,16 @@ internal class ConnectedScreenState(
     fun settingsIndex() = settingsIndex(app.canAdminister, platform.e2ee != null,
         platform.tabs.hiddenGroup { app.t(it) }) { app.t(it) }
 
+    // Reuse the last OS options in predictive back without asking the OS during the gesture.
+    var deviceNotificationOptions by mutableStateOf<List<SettingsEntry.Destination>>(emptyList())
+
     fun category(id: String?, env: Environment, fullScreenAllowed: Boolean?): AndroidScreen.SettingsDetail? {
         val device = app.t("settings.scopeDevice")
         val account = app.t("settings.scopeAccount")
         fun page(title: String, vararg groups: SettingsGroup, scopeNote: String? = null) =
             AndroidScreen.SettingsDetail(app.t(title), groups.filter { it.entries.isNotEmpty() }, settingsId = id, scopeNote = scopeNote)
         return when (id) {
+            "notifications" -> notificationSettings(deviceNotificationOptions) { app.t(it) }
             "account" -> page("settings.account",
                 SettingsGroup(account, buildList {
                     if (platform.issuer != null) add(SettingsEntry.Destination("account-profile", app.t("android.settings.editNameIcon")))
@@ -2072,13 +2076,12 @@ internal class ConnectedScreenState(
             "search-engine" -> app.t("search.engine") to searchEngines.map {
                 SettingsEntry.Choice("engine:${it.key}", it.value, app.searchEngine == it.key)
             }
-            else -> app.t("notifications.title") to notificationOptions
+            else -> return notificationSettings(notificationOptions) { app.t(it) }
         }
         val groupTitle = app.t(if (overlay == "search-engine") "settings.scopeAccount" else "settings.scopeDevice")
         val description = when (overlay) {
             "navigation-cache" -> app.t("androidNavigationCache.description") + " " + app.t("android.navigationCache.reloadHint")
             "attachment-cache" -> app.t("androidAttachmentCache.description")
-            "notifications" -> app.t("notifications.settingsHint")
             else -> null
         }
         return AndroidScreen.SettingsDetail(title, buildList {
@@ -2103,7 +2106,7 @@ internal class ConnectedScreenState(
             is AndroidUiAction.ActOnEntry -> runEntryAction(action,
                 screen is AndroidScreen.Home || screen is AndroidScreen.Post || screen is AndroidScreen.Profile,
                 channelId.isNotBlank() && app.isEncryptedChannel(channelId))
-            is AndroidUiAction.SaveTabs, AndroidUiAction.RetryPublicProfile -> Unit // SettingsBinding
+            is AndroidUiAction.SaveTabs, is AndroidUiAction.EditKeywords, AndroidUiAction.RetryPublicProfile -> Unit // SettingsBinding
             is AndroidUiAction.Navigate -> navigateTab(action.page)
             is AndroidUiAction.OpenChannel -> if (action.id == SelfDmPendingId) openSelfDm() else {
                 overlay = null

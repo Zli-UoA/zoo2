@@ -161,6 +161,7 @@ class AndroidPushTest {
         context.getSharedPreferences("preferences", Context.MODE_PRIVATE).edit().putString("locale", "ja").commit()
         for ((kind, icon) in mapOf(
             "channel_message" to R.drawable.ic_notification,
+            "keyword" to R.drawable.ic_notification,
             "mention" to R.drawable.ic_notification_mention,
             "reply" to R.drawable.ic_notification_reply,
         )) {

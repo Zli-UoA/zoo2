@@ -487,6 +487,7 @@
       "file": "src/components/chat/notifications/NotificationCard.stories.tsx",
       "states": [
         "Mention",
+        "Keyword",
         "Reply",
         "Reaction",
         "DirectMessage",
@@ -564,6 +565,7 @@
         "HomeHidden",
         "ToggleHomeVisibility",
         "Notifications",
+        "ManageKeywords",
         "Device",
         "MemberLink",
         "SharedSip",
@@ -923,6 +925,12 @@
     {
       "file": "src/components/layout/DefaultChannelsSettings.tsx",
       "story": "src/components/layout/DefaultChannelsSettings.stories.tsx"
+    },
+    {
+      "file": "src/components/layout/NotificationKeywordsSettings.tsx",
+      "story": "src/components/layout/ZooSettings.stories.tsx",
+      "composed": true,
+      "reason": "通知タブの Notifications と ManageKeywords で登録語ごとの届け先、追加、重複、変更、削除を確認する。"
     },
     {
       "file": "src/components/layout/ThemeTopicsSettings.tsx",

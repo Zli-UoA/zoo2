@@ -563,6 +563,9 @@ internal class AndroidPlatform(
 
     override suspend fun headers() = auth.headers()
 
+    override suspend fun notificationKeywords(change: KeywordChange?): List<NotificationKeyword> =
+        (http.engine as SessionHttpEngine).notificationKeywords(base, headers(), change)
+
     val slackUpload = SlackUpload()
 
     fun uploadSlackExport(app: Session, uri: Uri) = slackUpload.start(app) { created ->

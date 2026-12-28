@@ -64,6 +64,7 @@ const integrations = new Map([
   ['notify/src/push.rs', notifyDelivery],
   ['notify/src/push/fcm.rs', notifyDelivery],
   ['notify/src/push/subscriptions.rs', ['push_test']],
+  ['notify/src/push/insert_jobs.sql', notifyDelivery],
   ['notify/src/push/worker.rs', notifyDelivery],
   ['notify/src/settings.rs', ['notification_settings_test', ...inbox]],
   ['notify/tests/fixtures/authorization.rs', notifyDelivery],
