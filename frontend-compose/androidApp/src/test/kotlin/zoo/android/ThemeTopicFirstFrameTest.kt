@@ -87,7 +87,8 @@ class ThemeTopicFirstFrameTest {
             ui.onNodeWithText("offline_team").assertIsDisplayed()
             ui.onNodeWithText("17").performClick()
             ui.onNodeWithText("オフラインです").assertIsDisplayed()
-            ui.onNodeWithText("offline_team").assertIsDisplayed()
+            ui.onNodeWithText("スレッド").assertIsDisplayed()
+            ui.onNodeWithText("# offline_team").assertIsDisplayed()
             ui.onNodeWithTag("channel-unread-only").assertDoesNotExist()
             assertEquals("thread", linkedThread(navigation.current.path))
         } finally {

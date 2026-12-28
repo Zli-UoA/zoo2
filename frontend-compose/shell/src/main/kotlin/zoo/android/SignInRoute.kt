@@ -299,7 +299,10 @@ private fun ColumnScope.CachedChannels(
                     } else OpeningConversationPage(
                         AndroidScreen.OpeningConversation(
                             threadId?.let { "thread:$it" } ?: "channel:$channelId",
-                            selectedChannel?.title ?: androidLabel("channels.title", "チャンネル"), restoring,
+                            if (threadId != null) androidLabel("threads.title", "スレッド")
+                            else selectedChannel?.title ?: androidLabel("channels.title", "チャンネル"),
+                            restoring, threadChannelName = selectedChannel?.title?.takeIf { threadId != null },
+                            lockedTitle = initial.lockedTitle,
                         ),
                         colors, back = { dispatch(AndroidUiAction.Back) },
                     )

@@ -542,7 +542,7 @@ class ScreenTransitionTest {
     @Test
     fun threadFromChannelListKeepsSlidingWhenItsParentArrives() {
         val channels = AndroidScreen.Channels(emptyList())
-        val opening = AndroidScreen.OpeningConversation("thread:root", "スレッド", online = true)
+        val opening = AndroidScreen.OpeningConversation("thread:root", "スレッド", online = true, threadChannelName = "Team")
         val root = TimelineItem("root", "Alice", "Parent message", "12:00")
         val thread = AndroidScreen.Thread("Team", root, emptyList(), InputState())
         var screen by mutableStateOf<AndroidScreen>(channels)
@@ -560,10 +560,13 @@ class ScreenTransitionTest {
             change(opening)
             ui.mainClock.advanceTimeBy(64)
             val beforeLoad = titleX()
+            val channel = ui.onNodeWithText("# Team", useUnmergedTree = true)
+            val channelTop = channel.fetchSemanticsNode().positionInRoot.y
             ui.onNodeWithText(root.body).assertDoesNotExist()
             change(thread)
             ui.mainClock.advanceTimeBy(64)
             val afterLoad = titleX()
+            assertEquals(channelTop, channel.fetchSemanticsNode().positionInRoot.y, 1f)
             ui.mainClock.advanceTimeBy(400)
             assertTrue("読み込み前: $beforeLoad, 読み込み後: $afterLoad, 停止位置: ${titleX()}",
                 beforeLoad > afterLoad && afterLoad > titleX())

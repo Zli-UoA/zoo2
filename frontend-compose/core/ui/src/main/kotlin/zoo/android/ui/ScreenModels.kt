@@ -215,6 +215,7 @@ sealed interface AndroidScreen {
     ) : AndroidScreen
     data class OpeningConversation(
         val key: String, val title: String, val online: Boolean, val failed: Boolean = false,
+        val threadChannelName: String? = null, val lockedTitle: Boolean = false,
         val loadingDetail: String? = null,
         val retry: (() -> Unit)? = null,
         val showSaved: (() -> Unit)? = null,

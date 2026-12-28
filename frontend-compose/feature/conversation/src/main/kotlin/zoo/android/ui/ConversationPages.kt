@@ -36,9 +36,23 @@ fun ColumnScope.OpeningConversationPage(
     showLoadingDetail: Boolean = false,
 ) {
     PageHeader(screen.title, colors, onBack = back)
+    screen.threadChannelName?.let { ThreadChannelName(it, screen.lockedTitle, colors) }
     Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
         LoadingStatus(screen.online, screen.failed, colors, screen.retry, screen.loadingDetail.takeIf { showLoadingDetail })
         screen.showSaved?.let { SavedScreenAction(colors, it) }
+    }
+}
+
+@Composable
+private fun ThreadChannelName(name: String, locked: Boolean, colors: AndroidColors) {
+    val encryptedLabel = androidLabel("e2ee.badge", "暗号化")
+    Row(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+        .semantics { if (locked) stateDescription = encryptedLabel },
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        if (locked) UiGlyph(UiIcon.ChannelLockKeyhole, colors.secondary, iconSize = AndroidControlSize.inlineIcon)
+        Text("# $name", Modifier.weight(1f, fill = false),
+            color = colors.secondary, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -66,15 +80,7 @@ fun ColumnScope.ThreadPage(
             )
         }
     }
-    val encryptedLabel = androidLabel("e2ee.badge", "暗号化")
-    Row(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
-        .semantics { if (screen.lockedTitle) stateDescription = encryptedLabel },
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        if (screen.lockedTitle) UiGlyph(UiIcon.ChannelLockKeyhole, colors.secondary, iconSize = AndroidControlSize.inlineIcon)
-        Text("# ${screen.channelName}", Modifier.weight(1f, fill = false),
-            color = colors.secondary, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-    }
+    ThreadChannelName(screen.channelName, screen.lockedTitle, colors)
     val entries = remember(screen.root, screen.replies) { listOf(screen.root) + screen.replies }
     TimelineWithInput(entries, screen.input, colors, dispatch,
         awaitingViewport = screen.awaitingViewport,
