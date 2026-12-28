@@ -65,72 +65,6 @@ interface E2eeSetupApi {
     suspend fun uploadBackupKeys(version: String, secretsRevision: Long, body: JsonObject, proof: String?)
 }
 
-/** 今の状態（React の `E2eeStatus`、TUI の `E2eeStatus` と同じ）。 */
-sealed interface E2eeStatus {
-    /** SSSS がまだない。初回設定を始める。 */
-    data object NotSetUp : E2eeStatus
-
-    /** SSSS はあるが、この端末は解錠していない。 */
-    data class Locked(val reason: LockReason, val storage: JsonObject) : E2eeStatus
-
-    /** 解錠済み。 */
-    data class Unlocked(val storage: JsonObject) : E2eeStatus
-}
-
-enum class LockReason {
-    /** まだ解錠していない（新しい端末）。 */
-    NEW,
-
-    /** 解錠済みの端末が、初回設定の途中で止まったのを見つけた。SSSS を開け直して続ける。 */
-    RESUME,
-
-    /** 暗号ストアの鍵とサーバーの鍵が違う（失効のあとか、改ざん）。 */
-    MISMATCH,
-}
-
-/** 初回設定と解錠の誤り。 */
-sealed class E2eeSetupException(message: String) : Exception(message) {
-    /** 直前の再認証が要る（403 `E2EE_REAUTH_REQUIRED`）。同じ鍵のまま、再認証してやり直す。 */
-    class ReauthRequired : E2eeSetupException("再認証が必要です")
-
-    /** 別の端末が先に初回設定を始めた（409 `E2EE_SSSS_CONFLICT`）。手元の鍵を捨てる。表示したリカバリーキーは使えない。 */
-    class Conflict : E2eeSetupException("別の端末が先に初回設定を始めました")
-
-    /** サーバーの鍵が SSSS の鍵と違う（失効が途中か、SSSS が書き換えられた）。 */
-    class ServerKeyMismatch(message: String) : E2eeSetupException(message)
-
-    /** SSSS がまだない（解錠するものがない）。 */
-    class NoSecretStorage : E2eeSetupException("暗号化はまだ設定されていません")
-}
-
-/** [E2eeSetup.uploadKeyBackup] の結果。 */
-sealed interface BackupUploadResult {
-    data class Done(val uploaded: Int) : BackupUploadResult
-
-    /** 今の版を使えない（署名がない、SSSS の鍵と違う、巻き戻りなど）。送っていない。 */
-    data class Rejected(val reason: String) : BackupUploadResult
-
-    /** サーバーが拒んだ（409 `E2EE_WRONG_BACKUP_VERSION` か `E2EE_SSSS_CONFLICT`）。 */
-    data class Conflict(val code: String) : BackupUploadResult
-}
-
-/** [E2eeSetup.unlock] の結果。 */
-class Unlocked(
-    /** 開けた SSSS（続きの保存に使う）。使い終わったら `close()` する。 */
-    val session: SetupSession,
-    val secretsRevision: Long?,
-    /** 続きの保存（初回設定の再開でクロス署名鍵がない）に再認証が要る。`false` なら最後まで保存してある。 */
-    val needsReauth: Boolean,
-)
-
-/** 解錠の手段。 */
-sealed interface UnlockMethod {
-    data class Recovery(val recoveryKey: String) : UnlockMethod
-
-    /** パスキー。`rpId` は issuer のホスト名。 */
-    data class Passkey(val client: PasskeyClient, val rpId: String) : UnlockMethod
-}
-
 fun ApiException.code(): String? = (body?.get("code") as? JsonPrimitive)?.contentOrNull
 
 fun isReauthRequired(failure: Throwable): Boolean =
@@ -166,7 +100,7 @@ class E2eeSetup(
     val userId: String,
     private val store: suspend () -> CryptoStore,
     private val io: CoroutineDispatcher = Dispatchers.IO,
-) {
+) : KeySetup {
     /** 鍵バックアップへの送信を 1 つずつにする（呼び出し元が端末の管理でも画面でも、送信を重ねない）。 */
     private val backupUpload = Mutex()
 
@@ -177,7 +111,7 @@ class E2eeSetup(
     }
 
     /** 今の状態を読む。解錠済みの端末は、起動時の確認（署名し直し、止まった初回設定の発見）も行う。 */
-    suspend fun loadStatus(): E2eeStatus {
+    override suspend fun loadStatus(): E2eeStatus {
         val store = store()
         // 取得を始める前の記録を使う（取得を待つ間に解錠し直して保存した新しい値を、古い応答で消さないため）。
         val recorded = store.secretsRevision
@@ -250,7 +184,7 @@ class E2eeSetup(
      * 取り込み終えていれば自動取り込みは省く。設定からの手動復元では、同じ版に後から追加された鍵も取り込む。
      * 返すのは取り込めた行の数。
      */
-    suspend fun importKeyBackup(reloadCompletedVersion: Boolean = false): Int =
+    override suspend fun importKeyBackup(reloadCompletedVersion: Boolean): Int =
         backupUpload.withLock {
             val store = store()
             if (!store.hasOwnKeys) return@withLock 0
@@ -276,7 +210,7 @@ class E2eeSetup(
      * 鍵バックアップの送信待ちのセッションを、今の版に送る（docs/e2ee.md の「鍵バックアップ」）。
      * 解錠していない端末と、今の版がない場合は何もしない。送信は 1 つずつ行う。
      */
-    suspend fun uploadKeyBackup(): BackupUploadResult =
+    override suspend fun uploadKeyBackup(): BackupUploadResult =
         backupUpload.withLock {
             val store = store()
             if (!store.hasOwnKeys) return@withLock BackupUploadResult.Done(0)
@@ -313,10 +247,10 @@ class E2eeSetup(
         }
 
     /** 初回設定を始める。返したリカバリーキーを利用者に控えてもらう。 */
-    fun begin(): zoo.crypto.ffi.SetupStart = zoo.crypto.ffi.beginSetup(userId)
+    override fun begin(): zoo.crypto.ffi.SetupStart = zoo.crypto.ffi.beginSetup(userId)
 
     /** 初回設定に、パスキー（PRF）のスロットを足す。 */
-    suspend fun addSetupPasskey(session: SetupSession, client: PasskeyClient, rpId: String, label: String?) {
+    override suspend fun addSetupPasskey(session: SetupSession, client: PasskeyClient, rpId: String, label: String?) {
         val salt = zoo.crypto.ffi.newPrfSalt()
         val result = client.prfForNewSlot(rpId, salt)
         try {
@@ -333,7 +267,7 @@ class E2eeSetup(
      * - SSSS の保存が 409 `E2EE_SSSS_CONFLICT` なら、読み直して、自分の鍵が保存済みなら続ける。別の鍵なら
      *   [E2eeSetupException.Conflict]（手元の鍵を捨てる。表示したリカバリーキーは使えない）。
      */
-    suspend fun completeSetup(session: SetupSession, reauth: String?) {
+    override suspend fun completeSetup(session: SetupSession, reauth: String?) {
         val body = parseObject(session.secretStorageRequest())
         val revision =
             try {
@@ -364,7 +298,7 @@ class E2eeSetup(
      * 送り直しても、同じ鍵なら成功する（サーバーの冪等の規則）。続きの保存は、作った（開けた）SSSS 鍵が
      * サーバーの既定の鍵のままであることを前提にする（`expected_default_key_id`）。
      */
-    suspend fun saveRemaining(session: SetupSession, secretsRevision: Long?, reauth: String?) {
+    override suspend fun saveRemaining(session: SetupSession, secretsRevision: Long?, reauth: String?) {
         val plan = planRemaining(session)
         val keyId = session.keyId()
         fun withPrecondition(body: String) = JsonObject(parseObject(body) + ("expected_default_key_id" to JsonPrimitive(keyId)))
@@ -412,7 +346,7 @@ class E2eeSetup(
      * 要るとき（初回設定の再開でクロス署名鍵がない）は `needsReauth` を真にして返すので、利用者の操作で
      * 再認証してから [saveRemaining] を呼ぶ。
      */
-    suspend fun unlock(method: UnlockMethod): Unlocked {
+    override suspend fun unlock(method: UnlockMethod): Unlocked {
         val storage = api.secretStorage()
         if (!hasSecretStorage(storage)) throw E2eeSetupException.NoSecretStorage()
         val (session, slotId) =

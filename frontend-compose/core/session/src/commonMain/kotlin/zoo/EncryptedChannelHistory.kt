@@ -21,7 +21,7 @@ fun updatedPendingEncryption(raw: String?, token: String, id: String?): String {
 }
 
 /** サーバーが暗号化設定を格下げしても、作成時の指定と観測済みの設定をアカウントごとに保持する。 */
-internal class EncryptedChannelHistory(private val platform: Platform, config: Config) {
+class EncryptedChannelHistory(private val platform: Platform, config: Config) {
     private val key = encryptedChannelHistoryKey(config)
     private val pendingKey = pendingEncryptionKey(config)
     private val pending = mutableStateMapOf<String, String>()

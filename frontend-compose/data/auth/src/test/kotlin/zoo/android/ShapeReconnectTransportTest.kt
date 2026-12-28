@@ -33,8 +33,8 @@ import okhttp3.tls.HandshakeCertificates
 import okhttp3.tls.HeldCertificate
 import zoo.Config
 import zoo.Platform
-import zoo.SyncedTable
 import zoo.text
+import zoo.ElectricTable
 
 class ShapeReconnectTransportTest {
     @Test
@@ -131,7 +131,7 @@ class ShapeReconnectTransportTest {
                 override fun time(timestamp: String) = timestamp
                 override fun day(timestamp: String) = timestamp
             }
-            val table = SyncedTable(
+            val table = ElectricTable(
                 "messages", Config(server.url("/").toString().trimEnd('/'), "/api/shapes", "alice", false),
                 platform, http, this, mapOf("channel_id" to "test-channel"), persist = false, onDemand = true,
             )

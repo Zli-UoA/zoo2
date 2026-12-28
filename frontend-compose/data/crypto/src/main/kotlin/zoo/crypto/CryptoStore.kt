@@ -207,7 +207,7 @@ class CryptoStore private constructor(
     private var trust: TrustStore,
     private val state: StoreState,
     private val deleteWrappingKey: () -> Unit,
-) : AutoCloseable {
+) : AutoCloseable, ActiveKeyStore {
     val changes = kotlinx.coroutines.flow.MutableStateFlow(0L)
     private val outboundOlm = mutableMapOf<String, String>()
 

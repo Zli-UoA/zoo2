@@ -13,7 +13,7 @@ internal expect fun connectHomeSocket(
 ): () -> Unit
 
 /** Authenticated Home invalidations shared by timelines, unread badges and notification screens. */
-class HomeLive internal constructor(
+class HomeLive(
     private val app: Session,
     private val connect: (String, String, () -> Unit, () -> Unit) -> () -> Unit = ::connectHomeSocket,
 ) {

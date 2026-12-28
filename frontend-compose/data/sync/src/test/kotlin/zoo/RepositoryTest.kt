@@ -1169,7 +1169,7 @@ class RepositoryTest {
         val platform = object : Platform by FakePlatform() {
             override val dataDispatcher = StandardTestDispatcher(testScheduler)
         }
-        val table = SyncedTable("channel_users", config, platform, http, backgroundScope, streamOptions = options)
+        val table = ElectricTable("channel_users", config, platform, http, backgroundScope, streamOptions = options)
         try {
             val synced = table.connectionRows.first { it != null }
             assertEquals(listOf("private"), synced?.map { it.text("channel_id") })
@@ -1266,7 +1266,7 @@ class RepositoryTest {
             }
         }
         val staleConfig = Config("https://zoo.test", "/api/stale-shapes", "alice", false)
-        val table = SyncedTable("channel_users", staleConfig, FakePlatform(), http, backgroundScope, streamOptions = options)
+        val table = ElectricTable("channel_users", staleConfig, FakePlatform(), http, backgroundScope, streamOptions = options)
         try {
             refetched.await()
             runCurrent()
@@ -1333,7 +1333,7 @@ class RepositoryTest {
                 }
             }
         }
-        val table = SyncedTable(name, config, FakePlatform(), http, backgroundScope, streamOptions = options)
+        val table = ElectricTable(name, config, FakePlatform(), http, backgroundScope, streamOptions = options)
         try {
             val synced = table.connectionRows.first { it != null }
             assertEquals(listOf(json.parseToJsonElement(value).jsonObject), synced)
@@ -1369,7 +1369,7 @@ class RepositoryTest {
                 }
             }
         }
-        val table = SyncedTable("channels", config, FakePlatform(), http, backgroundScope, streamOptions = options)
+        val table = ElectricTable("channels", config, FakePlatform(), http, backgroundScope, streamOptions = options)
         try {
             runCurrent()
             val initial = requests.tryReceive().getOrThrow()
@@ -1464,7 +1464,7 @@ class RepositoryTest {
                 }
             )
         val table =
-            SyncedTable(
+            ElectricTable(
                 "messages",
                 config,
                 platform,
@@ -1522,7 +1522,7 @@ class RepositoryTest {
                 }
             )
         val table =
-            SyncedTable(
+            ElectricTable(
                 "messages",
                 config,
                 platform,
@@ -1563,7 +1563,7 @@ class RepositoryTest {
                 ),
             )
         })
-        val table = SyncedTable("messages", config, platform, http, backgroundScope,
+        val table = ElectricTable("messages", config, platform, http, backgroundScope,
             mapOf("channel_id" to "channel-a"), options)
         try {
             table.loading.first { !it }
@@ -1599,7 +1599,7 @@ class RepositoryTest {
                 )
             }
         })
-        val table = SyncedTable("channels", config, FakePlatform(), http, backgroundScope,
+        val table = ElectricTable("channels", config, FakePlatform(), http, backgroundScope,
             streamOptions = options)
         try {
             table.error.first { it != null }
@@ -1655,7 +1655,7 @@ class RepositoryTest {
                 }
             }
         })
-        val table = SyncedTable("channels", config, FakePlatform(), http, backgroundScope,
+        val table = ElectricTable("channels", config, FakePlatform(), http, backgroundScope,
             streamOptions = options)
         try {
             val original = assertNotNull(table.synchronizedRows.first { it != null })
@@ -1706,7 +1706,7 @@ class RepositoryTest {
                 }
             )
         val table =
-            SyncedTable(
+            ElectricTable(
                 "channels",
                 config,
                 platform,
@@ -1766,7 +1766,7 @@ class RepositoryTest {
                 }
             )
         val table =
-            SyncedTable("messages", config, platform, http, backgroundScope,
+            ElectricTable("messages", config, platform, http, backgroundScope,
                 mapOf("channel_id" to "channel-a"), options, onDemand = true)
         try {
             table.rows.first { it.isNotEmpty() }
@@ -1835,7 +1835,7 @@ class RepositoryTest {
                 }
             }
         })
-        val table = SyncedTable("messages", config, FakePlatform(), http, backgroundScope,
+        val table = ElectricTable("messages", config, FakePlatform(), http, backgroundScope,
             mapOf("channel_id" to "channel-a"), options.copy(liveSse = false), onDemand = true)
         try {
             val latestRows = table.rows.first { it.isNotEmpty() }
@@ -1934,7 +1934,7 @@ class RepositoryTest {
                 else -> awaitCancellation()
             }
         })
-        val table = SyncedTable("messages", config, FakePlatform(), http, backgroundScope,
+        val table = ElectricTable("messages", config, FakePlatform(), http, backgroundScope,
             mapOf("channel_id" to "channel-a"), options.copy(liveSse = false), onDemand = true)
         try {
             val latest = table.rows.first { it.isNotEmpty() }
@@ -2024,7 +2024,7 @@ class RepositoryTest {
                 }
             }
         }
-        val table = SyncedTable("messages", config, FakePlatform(), http, backgroundScope,
+        val table = ElectricTable("messages", config, FakePlatform(), http, backgroundScope,
             mapOf("channel_id" to "resume-first-page"), options, onDemand = true)
         try {
             val pending = subsets.receive()
@@ -2069,7 +2069,7 @@ class RepositoryTest {
                 }
             )
         val table =
-            SyncedTable("messages", config, platform, http, backgroundScope,
+            ElectricTable("messages", config, platform, http, backgroundScope,
                 mapOf("channel_id" to "channel-a"), options, onDemand = true)
         try {
             val first = table.pageStates.first { it[PageScope.Main]?.loaded == true }.getValue(PageScope.Main)
@@ -2130,7 +2130,7 @@ class RepositoryTest {
                 }
             )
         val table =
-            SyncedTable("messages", config, platform, http, backgroundScope,
+            ElectricTable("messages", config, platform, http, backgroundScope,
                 mapOf("channel_id" to "channel-a"), options, onDemand = true)
         try {
             table.loading.first { !it }
@@ -2182,8 +2182,9 @@ class RepositoryTest {
 
         val trimmed = cacheFeed(rows, PageState(loaded = true, oldest = cursor(rows.first())))
         assertEquals(50, trimmed.rows.size)
-        assertEquals(cursor(rows[10]), trimmed.page!!.oldest)
-        assertTrue(trimmed.page.hasOlder)
+        val trimmedPage = assertNotNull(trimmed.page)
+        assertEquals(cursor(rows[10]), trimmedPage.oldest)
+        assertTrue(trimmedPage.hasOlder)
 
         val sparse = cacheFeed(listOf(rows.first()) + rows.takeLast(10),
             PageState(loaded = true, hasOlder = true, oldest = cursor(rows[50])))
@@ -2218,7 +2219,7 @@ class RepositoryTest {
                 }
             )
         val table =
-            SyncedTable("messages", config, platform, http, backgroundScope,
+            ElectricTable("messages", config, platform, http, backgroundScope,
                 mapOf("channel_id" to "channel-a"), options, onDemand = true)
         try {
             table.rows.first { it.isNotEmpty() }
@@ -2258,7 +2259,7 @@ class RepositoryTest {
                 }
             }
         }
-        val table = SyncedTable("messages", config, FakePlatform(), http, backgroundScope,
+        val table = ElectricTable("messages", config, FakePlatform(), http, backgroundScope,
             mapOf("channel_id" to "stalled-first-page"), options, onDemand = true)
         try {
             runCurrent()
@@ -2299,7 +2300,7 @@ class RepositoryTest {
                 }
             }
         }
-        val table = SyncedTable("messages", config, FakePlatform(), http, backgroundScope,
+        val table = ElectricTable("messages", config, FakePlatform(), http, backgroundScope,
             mapOf("channel_id" to "invalidated-before-first-page"), options, onDemand = true)
         try {
             runCurrent()
@@ -2451,7 +2452,7 @@ class RepositoryTest {
                 }
             }
         }
-        val table = SyncedTable("messages", config, FakePlatform(), http, backgroundScope,
+        val table = ElectricTable("messages", config, FakePlatform(), http, backgroundScope,
             mapOf("channel_id" to "channel-a"), options.copy(liveSse = false), onDemand = true)
         try {
             table.pageStates.first { it[PageScope.Main]?.loaded == true }
@@ -2569,7 +2570,7 @@ class RepositoryTest {
                 }
             }
         }
-        val table = SyncedTable("notifications", config, FakePlatform(), http, backgroundScope, streamOptions = options)
+        val table = ElectricTable("notifications", config, FakePlatform(), http, backgroundScope, streamOptions = options)
         try {
             runCurrent()
             assertEquals(emptyList(), table.synchronizedRows.value)
@@ -2804,7 +2805,7 @@ class RepositoryTest {
                 }
             }
         })
-        val table = SyncedTable("messages", config, platform, http, backgroundScope,
+        val table = ElectricTable("messages", config, platform, http, backgroundScope,
             mapOf("channel_id" to "channel-a"), options.copy(liveSse = false), onDemand = true)
         try {
             table.pageStates.first { it[PageScope.Main]?.loaded == true }
@@ -2894,7 +2895,7 @@ class RepositoryTest {
                 }
             }
         })
-        val table = SyncedTable("messages", config, platform, http, backgroundScope,
+        val table = ElectricTable("messages", config, platform, http, backgroundScope,
             mapOf("channel_id" to "channel-a"), options.copy(liveSse = false), onDemand = true)
         try {
             table.rows.first { rows -> rows.any { it.text("id") == "root" } }
@@ -2969,7 +2970,7 @@ class RepositoryTest {
                 if (isCurrent()) savedReplies.complete(raw)
             }
         }
-        val table = SyncedTable("messages", config, platform, http, backgroundScope,
+        val table = ElectricTable("messages", config, platform, http, backgroundScope,
             mapOf("channel_id" to "channel-a"), options, onDemand = true)
         try {
             runCurrent()
@@ -3053,7 +3054,7 @@ class RepositoryTest {
             }
         }
         val table =
-            SyncedTable("messages", config, platform, http, backgroundScope,
+            ElectricTable("messages", config, platform, http, backgroundScope,
                 mapOf("channel_id" to "channel-a"), options, onDemand = true)
         try {
             runCurrent()

@@ -10,7 +10,7 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 
 /** Only authenticated ciphertext enters private preferences; backups are disabled by the manifest. */
-internal class AndroidLoginStore(
+class AndroidLoginStore(
     private val preferences: SharedPreferences,
     private val readKey: () -> SecretKey?,
     private val createKey: () -> SecretKey,

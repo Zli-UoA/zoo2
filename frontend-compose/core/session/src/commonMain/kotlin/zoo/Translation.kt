@@ -53,8 +53,8 @@ internal fun translationError(error: Exception, draft: Boolean): String {
 }
 
 /** Session ごとにメインスレッドで共有する。下書きはキャッシュにも進行中の一覧にも残さない。 */
-class TranslationClient internal constructor(
-    private val api: ZooApi,
+class TranslationClient(
+    private val api: RequestApi,
     private val scope: CoroutineScope,
     private val allowed: (String) -> Boolean,
     private val onEncrypted: (String) -> Unit,

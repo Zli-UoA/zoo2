@@ -12,18 +12,18 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
 /** Account-owned navigation cache. Bounded like the Web timeline cache; never shared across sessions. */
-internal data class HomeTimelineWindow(
+data class HomeTimelineWindow(
     val posts: List<Row>, val hasMore: Boolean,
     val liveHeadSize: Int = 0,
     val pendingLimit: Int = 50,
     val retryBefore: String? = null,
 )
 
-internal data class HomeTimelineSnapshot(
+data class HomeTimelineSnapshot(
     val posts: List<Row>, val hasMore: Boolean, val index: Int, val offset: Int, val checkedAt: Long,
     val newNotes: HomeTimelineWindow? = null,
 )
-internal class HomeTimelineCache {
+class HomeTimelineCache {
     private val entries = linkedMapOf<String, HomeTimelineSnapshot>()
     // 表示変換には LRU 自体を渡さない。件数はナビゲーションキャッシュの上限（最大16窓）まで。
     var details by mutableStateOf<Map<String, List<Row>>>(emptyMap(), referentialEqualityPolicy())
@@ -113,16 +113,16 @@ fun Row.withoutUnavailableHomePost(id: String): Row? {
 private fun Row.withoutUnavailableEmbeddedPost(id: String): Row? =
     if (isEmpty()) this else withoutUnavailableHomePost(id)
 
-internal fun mergeHomeWindow(current: List<Row>, head: List<Row>, checkedIds: List<String>, checked: List<Row>, atTop: Boolean): List<Row> {
-    val incoming = (head + checked).associateBy(HomeTimeline::key)
-    val headIds = head.map(HomeTimeline::key).toSet()
-    val lastOverlap = current.indexOfLast { HomeTimeline.key(it) in headIds }
+fun mergeHomeWindow(current: List<Row>, head: List<Row>, checkedIds: List<String>, checked: List<Row>, atTop: Boolean): List<Row> {
+    val incoming = (head + checked).associateBy(::homeTimelineKey)
+    val headIds = head.map(::homeTimelineKey).toSet()
+    val lastOverlap = current.indexOfLast { homeTimelineKey(it) in headIds }
     val replace = atTop || lastOverlap >= 0
     val history = if (replace) { if (lastOverlap >= 0) current.drop(lastOverlap + 1) else emptyList() } else current
     val known = checkedIds.toSet()
-    val old = current.associateBy(HomeTimeline::key)
-    return ((if (replace) head else emptyList()) + history).distinctBy(HomeTimeline::key).mapNotNull { row ->
-        val key = HomeTimeline.key(row)
+    val old = current.associateBy(::homeTimelineKey)
+    return ((if (replace) head else emptyList()) + history).distinctBy(::homeTimelineKey).mapNotNull { row ->
+        val key = homeTimelineKey(row)
         if (key in known && key !in incoming) null
         else (incoming[key] ?: row).let { next -> old[key]?.takeIf { it == next } ?: next }
     }
@@ -149,7 +149,7 @@ fun readSavedHome(timeline: String, raw: String?): SavedHome? {
 }
 
 /** The platform supplies account isolation and persistence for each timeline window. */
-internal class HomeTimelineDiskCache(private val platform: Platform) {
+class HomeTimelineDiskCache(private val platform: Platform) {
     private val lock = Mutex()
 
     suspend fun read(timeline: String): List<Row> = lock.withLock {
@@ -180,9 +180,13 @@ internal class HomeTimelineDiskCache(private val platform: Platform) {
     ) = lock.withLock {
         if (timeline !in persistedHomeTimelines) return@withLock
         val record = withContext(Dispatchers.Default) {
-            obj("timeline" to timeline, "posts" to JsonArray(window.distinctBy(HomeTimeline::key)))
+            obj("timeline" to timeline, "posts" to JsonArray(window.distinctBy(::homeTimelineKey)))
         }
         // An explicit empty snapshot supersedes the legacy window too.
         platform.saveActivityPubDisplay(homeTimelineCacheKey(timeline), record, generation, unavailable)
     }
+}
+
+fun homeTimelineKey(row: Row): String = row.nested("display").text("entry_id").ifBlank {
+    row.text("entry_id").ifBlank { row.nested("post").text("id").ifBlank { row.text("id") } }
 }

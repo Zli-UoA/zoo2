@@ -70,7 +70,7 @@ fun encryptedAttachmentInfo(
  * 返した値の `attachment_id` を入れる。平文はサーバーにも S3 にも渡さない。
  */
 suspend fun uploadEncryptedAttachment(
-    api: ZooApi,
+    api: RequestApi,
     cipher: AttachmentCipher,
     channel: String,
     plaintext: ByteArray,
@@ -222,7 +222,7 @@ fun decryptedAttachmentKey(info: JsonObject): String {
  * （暗号文の取得と復号をやり直さない）。拒否されたら、その添付の平文を `cache` から消して失敗する。
  */
 suspend fun fetchEncryptedAttachment(
-    api: ZooApi,
+    api: RequestApi,
     cipher: AttachmentCipher,
     info: JsonObject,
     cache: DecryptedAttachmentCache? = null,
@@ -239,7 +239,7 @@ suspend fun fetchEncryptedAttachment(
 }
 
 private suspend fun fetchEncryptedAttachment(
-    api: ZooApi,
+    api: RequestApi,
     cipher: AttachmentCipher,
     info: JsonObject,
     cache: DecryptedAttachmentCache?,

@@ -76,54 +76,6 @@ class SasException(val code: String, message: String) : Exception(message) {
 /** 検証の今の状態と、送るメッセージ。 */
 class SasUpdate(val view: SasView, val outgoing: List<VerificationOutgoing>)
 
-/** 検証が終わったあと、相手のマスター鍵への署名とピンの保存の状態（Web の `SasSaveState`）。 */
-enum class SasSaveState {
-    /** まだ（検証が終わっていない）。 */
-    IDLE,
-
-    /** 保存している（再認証を待っているあいだも含む）。 */
-    SAVING,
-    SAVED,
-
-    /** 再認証できなかった、または古くなった。[SasController.retrySave] で再認証し直して保存する。 */
-    REAUTH,
-
-    /** まだ再認証していない（QR を読み取った側）。[SasController.retrySave] で再認証して保存する。 */
-    LOGIN,
-    FAILED,
-}
-
-/** 画面に出す誤り（Web の `SasErrorCode`）。 */
-enum class SasErrorCode {
-    /** 解錠していないので、受け入れられない。 */
-    NEEDS_UNLOCK,
-
-    /** 相手に送れなかった。 */
-    SEND_FAILED,
-
-    /** 相手からのメッセージを処理するための鍵を取れなかった（あとで試し直す）。 */
-    RECEIVE_FAILED,
-    FAILED,
-}
-
-/** 読み取った QR の結果。[RETRY] は、取りやめずに読み直す（別の QR、形が正しくない）。 */
-enum class QrScanResult { ACCEPTED, RETRY }
-
-/** 1 つの検証の表示（Web の `SasEntry`）。 */
-data class SasEntry(
-    val view: SasView,
-    /** 処理か送信の途中。ボタンを押せなくする。 */
-    val busy: Boolean = false,
-    val save: SasSaveState = SasSaveState.IDLE,
-    val error: SasErrorCode? = null,
-) {
-    /** 検証済みか、取りやめた。 */
-    val finished: Boolean get() = view.finished
-}
-
-/** 検証済みか、取りやめた。 */
-val SasView.finished: Boolean get() = phase == SasPhase.DONE || phase == SasPhase.CANCELLED
-
 /** 期限切れを確かめ、処理できなかったメッセージを試し直す間隔（Web の `SAS_EXPIRE_INTERVAL_MS`）。 */
 val SAS_EXPIRE_INTERVAL: Duration = 5.seconds
 
@@ -290,7 +242,7 @@ class SasController(
     private val now: () -> Long = System::currentTimeMillis,
     /** 期限切れを確かめる間隔。テストでは 0 にして止める。 */
     private val expireInterval: Duration = SAS_EXPIRE_INTERVAL,
-) {
+) : PeerVerification {
     private class Inbound(val message: VerificationMessage, val receivedAt: Long)
 
     /**
@@ -345,13 +297,13 @@ class SasController(
     private val savedFlow = MutableSharedFlow<String>(extraBufferCapacity = 16)
 
     /** 今の検証（始めた順）。画面はこれを見る。 */
-    val entries: StateFlow<List<SasEntry>> get() = entriesFlow
+    override val entries: StateFlow<List<SasEntry>> get() = entriesFlow
 
     /** 相手のマスター鍵への署名を保存できた相手の `user_id`（検証済みの表示を読み直す）。 */
     val saved: SharedFlow<String> get() = savedFlow
 
     /** `userId` に検証を求める。`transaction_id` を返す。解錠していなければ [SasException]（[SasException.NEEDS_UNLOCK]）。 */
-    suspend fun request(userId: String): String =
+    override suspend fun request(userId: String): String =
         serial {
             val keysQuery = rawKeys(listOf(userId))
             val store = store()
@@ -378,25 +330,25 @@ class SasController(
         return scope.launch { drain() }
     }
 
-    suspend fun accept(txnId: String) = act(txnId) { verifications.accept(store(), txnId) }
+    override suspend fun accept(txnId: String) = act(txnId) { verifications.accept(store(), txnId) }
 
     /**
      * 絵文字が一致すると答えた。`reauth` は、このときに始めた再認証（ID トークン）。検証が終わったら、その ID トークンで
      * 署名とピンを保存する。
      */
-    suspend fun confirm(txnId: String, reauth: Deferred<String?>) {
+    override suspend fun confirm(txnId: String, reauth: Deferred<String?>) {
         synchronized(lock) { reauths[txnId] = reauth }
         act(txnId) { verifications.confirm(txnId) }
     }
 
     /** 絵文字で検証することを選んだ（QR を読み取らずに、絵文字 SAS を始める）。 */
-    suspend fun startSas(txnId: String) = act(txnId) { verifications.startSas(txnId) }
+    override suspend fun startSas(txnId: String) = act(txnId) { verifications.startSas(txnId) }
 
     /**
      * 相手の QR を読み取った。別の QR や形の正しくないものは [QrScanResult.RETRY]（取りやめずに読み直す）。鍵が違えば
      * 取りやめになり、[QrScanResult.ACCEPTED] を返す（結果は `view.phase` に出る）。
      */
-    suspend fun scanQr(txnId: String, bytes: ByteArray): QrScanResult =
+    override suspend fun scanQr(txnId: String, bytes: ByteArray): QrScanResult =
         serial {
             patch(txnId) { it.copy(busy = true, error = null) }
             try {
@@ -417,17 +369,17 @@ class SasController(
      * 相手がこの端末の QR を読み取ったと、利用者が答えた。`reauth` は、このときに始めた再認証（ID トークン）。その
      * ID トークンで署名とピンを保存する。
      */
-    suspend fun confirmQr(txnId: String, reauth: Deferred<String?>) {
+    override suspend fun confirmQr(txnId: String, reauth: Deferred<String?>) {
         synchronized(lock) { reauths[txnId] = reauth }
         act(txnId) { verifications.confirmQr(txnId) }
     }
 
-    suspend fun mismatch(txnId: String) = act(txnId) { verifications.mismatch(txnId) }
+    override suspend fun mismatch(txnId: String) = act(txnId) { verifications.mismatch(txnId) }
 
-    suspend fun cancel(txnId: String) = act(txnId) { verifications.cancel(txnId) }
+    override suspend fun cancel(txnId: String) = act(txnId) { verifications.cancel(txnId) }
 
     /** 画面を閉じる。終わっていなければ取りやめてから忘れる。 */
-    suspend fun dismiss(txnId: String) {
+    override suspend fun dismiss(txnId: String) {
         val entry = synchronized(lock) { entryMap[txnId] }
         if (entry != null && !entry.finished) cancel(txnId)
         serial {
@@ -443,7 +395,7 @@ class SasController(
     }
 
     /** 再認証し直して、署名とピンを保存し直す。 */
-    suspend fun retrySave(txnId: String, reauth: Deferred<String?>) {
+    override suspend fun retrySave(txnId: String, reauth: Deferred<String?>) {
         synchronized(lock) { reauths[txnId] = reauth }
         save(txnId)
     }

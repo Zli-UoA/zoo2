@@ -91,7 +91,7 @@ fun isPlaintextBeforeEncryption(message: Row): Boolean =
     !message.present("ciphertext") && !message.present("epoch")
 
 /** 確認済みの本文は画面内だけで保持する。旧版・同版の競合で置き換えない。 */
-internal class EncryptedMessageDisplayState {
+class EncryptedMessageDisplayState {
     var decoded by androidx.compose.runtime.mutableStateOf<DecryptedBody?>(null)
         private set
 

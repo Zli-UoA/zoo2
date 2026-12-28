@@ -11,56 +11,6 @@ import kotlinx.serialization.json.*
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ParityTransportTest {
-    private class Browser : Platform {
-        override var messageTranslationEnabled = false
-        override var messageEncryption: MessageEncryption? = null
-        var channelCache: String? = null
-        val cache = mutableMapOf<String, String>()
-        val exits = mutableListOf<Row>()
-        private var sequence = 0
-
-        /** 認証ヘッダーを得る間に起きること（テストで、待つ間の状態の変化を再現する）。 */
-        var onHeaders: suspend () -> Unit = {}
-
-        override suspend fun headers(): Map<String, String> {
-            onHeaders()
-            return mapOf("X-Dev-User" to "alice")
-        }
-
-        override suspend fun readCache(key: String): String? = if (":channels:" in key) channelCache else cache[key]
-
-        /** 端末の暗号化の記録を読めない場合を再現する。 */
-        var historyUnreadable = false
-
-        override suspend fun readEncryptionHistory(key: String): String? {
-            if (historyUnreadable) error("history unreadable")
-            return readCache(key)
-        }
-
-        override suspend fun writeCache(key: String, value: String) { cache[key] = value }
-
-        override fun uuid() = "id-${++sequence}"
-
-        var timestamp = "2026-01-02T09:00:00Z"
-
-        override fun now() = timestamp
-
-        override fun navigate(path: String) {}
-
-        override fun translate(key: String, args: Map<String, String>) = key
-
-        override fun action(name: String) {}
-
-        override fun time(timestamp: String) = timestamp
-
-        override fun day(timestamp: String) = timestamp.take(10)
-
-        override suspend fun invoke(name: String, payload: String): String {
-            if (name == "bubbleExit") exits += json.parseToJsonElement(payload).jsonObject
-            return "{}"
-        }
-    }
-
     @Test
     fun translationTargetsFollowTheInterfaceLocale() {
         assertEquals(listOf("ja", "en", "zh-hans", "zh-hant", "zh-hant", "ko", "ko"),
@@ -84,7 +34,7 @@ class ParityTransportTest {
                 }
             }
         }
-        val api = ZooApi(Config("https://zoo.test", "/shapes", "alice", false), Browser(), http)
+        val api = ZooApi(Config("https://zoo.test", "/shapes", "alice", false), SessionTestPlatform(), http)
         fun client() = TranslationClient(api, backgroundScope, { true }, {}, errors::add)
         val translations = client()
         val row = obj("id" to "m", "channel_id" to "c", "content" to "こんにちは")
@@ -118,9 +68,9 @@ class ParityTransportTest {
     }
 
     private suspend fun TestScope.withTranslationSession(
-        test: suspend (Browser, Session, Row, List<String>) -> Unit,
+        test: suspend (SessionTestPlatform, Session, Row, List<String>) -> Unit,
     ) {
-        val platform = Browser()
+        val platform = SessionTestPlatform()
         val requests = mutableListOf<String>()
         val http = HttpClient(MockEngine) {
             engine {
@@ -237,7 +187,7 @@ class ParityTransportTest {
             respond("""{"code":"${if (failures.size <= 2) "TRANSLATION_INCOMPLETE" else ""}"}""",
                 HttpStatusCode.fromValue(failures.removeFirst()))
         })
-        val client = TranslationClient(ZooApi(Config("https://zoo.test", "/shapes", "alice", false), Browser(), http),
+        val client = TranslationClient(ZooApi(Config("https://zoo.test", "/shapes", "alice", false), SessionTestPlatform(), http),
             backgroundScope, { true }, {}, errors::add)
         repeat(3) { client.message(obj("channel_id" to "c", "id" to "m", "content" to "hi"), "ja") }
         client.draft("c", "hi", DraftTarget.Plain)
@@ -249,7 +199,7 @@ class ParityTransportTest {
     @Test
     fun requirePlaintextChannelReadsSavedHistoryAndRejectsWhenItCannot() = runTest {
         // 通知からの返信の送る直前の確認に使う。行の `encrypted` が無くても、保存した記録で止める。
-        val platform = Browser().apply { channelCache = """[{"id":"secret"},{"id":"plain"}]""" }
+        val platform = SessionTestPlatform().apply { channelCache = """[{"id":"secret"},{"id":"plain"}]""" }
         val client = HttpClient(MockEngine { error("No request is expected") })
         val connection = Config("https://zoo.test", "/shapes", "alice", false, txidMode = "none")
         fun session() = Session(Repository(connection, platform, client, backgroundScope, synchronize = false), backgroundScope, Environment())
@@ -269,7 +219,7 @@ class ParityTransportTest {
 
     @Test
     fun creationIntentPreventsPlaintextAfterDowngradeAndRestart() = runTest {
-        val platform = Browser()
+        val platform = SessionTestPlatform()
         var messageWrites = 0
         var downgrade = true
         val attempted = mutableListOf<String>()
@@ -305,7 +255,7 @@ class ParityTransportTest {
 
     @Test
     fun plainDmRequestReturningEncryptedChannelRecordsEncryptionImmediately() = runTest {
-        val platform = Browser()
+        val platform = SessionTestPlatform()
         val client = HttpClient(MockEngine { request ->
             assertEquals("/api/dms", request.url.encodedPath)
             respond(obj("data" to obj("id" to "unified-dm", "channel_name" to "edm:alice:bob", "encrypted" to true)).toString())
@@ -320,7 +270,7 @@ class ParityTransportTest {
 
     @Test
     fun anEncryptedSelectionRejectsAnotherIdOrMissingEncryptionWithoutProtectingAnUnrelatedPlainDm() = runTest {
-        val platform = Browser()
+        val platform = SessionTestPlatform()
         var row = obj("id" to "other", "encrypted" to false)
         val client = HttpClient(MockEngine { request ->
             assertEquals("/api/dms", request.url.encodedPath)
@@ -341,7 +291,7 @@ class ParityTransportTest {
 
     @Test
     fun explicitRejectionOnlyReleasesThisConversionAndServerFailureStaysProtected() = runTest {
-        val platform = Browser()
+        val platform = SessionTestPlatform()
         val config = Config("https://zoo.test", "/shapes", "alice", false, txidMode = "none")
         var status = HttpStatusCode.Conflict
         fun session(): Session {
@@ -370,7 +320,7 @@ class ParityTransportTest {
 
     @Test
     fun losingConversionResponseNeverReopensPlaintextEvenAfterRestart() = runTest {
-        val platform = Browser().apply { channelCache = """[{"id":"dm1","encrypted":false}]""" }
+        val platform = SessionTestPlatform().apply { channelCache = """[{"id":"dm1","encrypted":false}]""" }
         val paths = mutableListOf<String>()
         val config = Config("https://zoo.test", "/shapes", "alice", false, txidMode = "none")
         fun session(): Session {
@@ -393,7 +343,7 @@ class ParityTransportTest {
 
     @Test
     fun conversionProtectsOnlyTheConfirmedDmBeforeSyncAndAfterRestart() = runTest {
-        val platform = Browser()
+        val platform = SessionTestPlatform()
         val paths = mutableListOf<String>()
         val client = HttpClient(MockEngine { request ->
             paths += request.url.encodedPath
@@ -414,7 +364,7 @@ class ParityTransportTest {
 
     @Test
     fun encryptedChannelUsesOnlyEncryptionAndNeverFallsBackToCommandsOrPlaintext() = runTest {
-        val platform = Browser().apply { channelCache = """[{"id":"secret","encrypted":"t"}]""" }
+        val platform = SessionTestPlatform().apply { channelCache = """[{"id":"secret","encrypted":"t"}]""" }
         var sent = ""
         var fail = false
         var writes = 0
@@ -451,7 +401,7 @@ class ParityTransportTest {
     /** `Session.send` の平文・暗号化の両方の `catch` が、参加が必要な 403 だけ、参加の案内を出す。 */
     @Test
     fun aReplyRefusedForAMissingJoinShowsTheJoinHintOnBothSendPaths() = runTest {
-        val platform = Browser().apply { channelCache = """[{"id":"secret","encrypted":"t"}]""" }
+        val platform = SessionTestPlatform().apply { channelCache = """[{"id":"secret","encrypted":"t"}]""" }
         var refusal = """{"error":"Join the thread before replying","code":"THREAD_JOIN_REQUIRED"}"""
         val encryptedWrites = mutableListOf<String?>()
         platform.messageEncryption = object : MessageEncryption {
@@ -496,63 +446,13 @@ class ParityTransportTest {
         http.close()
     }
 
-    @Test
-    fun bubbleRetriesLatestContentSerializesWritesAndClearsOnExit() = runTest {
-        val platform = Browser()
-        val writes = mutableListOf<Row>()
-        val http =
-            HttpClient(MockEngine) {
-                engine {
-                    dispatcher = StandardTestDispatcher(testScheduler)
-                    addHandler { request ->
-                        if (request.url.encodedPath != "/api/bubble") awaitCancellation()
-                        if (request.method == HttpMethod.Get) respond("[]")
-                        else {
-                            writes +=
-                                json
-                                    .parseToJsonElement((request.body as TextContent).text)
-                                    .jsonObject
-                            if (writes.size == 1) respond("{}", HttpStatusCode.ServiceUnavailable)
-                            else respond("{\"ok\":true,\"server_time\":1767344400000}")
-                        }
-                    }
-                }
-            }
-        val repo =
-            Repository(
-                Config("https://zoo.test", "/shapes", "alice", false, txidMode = "none"),
-                platform,
-                http,
-                backgroundScope,
-            )
-        val app = Session(repo, backgroundScope, Environment())
-        val controller = BubbleController(app)
-        controller.restoreDraft("first draft")
-        val job = backgroundScope.launch { controller.run() }
-        runCurrent()
-        assertEquals("first draft", controller.input.value)
-        assertEquals(listOf(""), writes.map { it.text("content") })
-        assertFalse(controller.sharing.value)
-        controller.edit("latest draft")
-        advanceTimeBy(1400)
-        runCurrent()
-        assertEquals("latest draft", writes.last().text("content"))
-        assertTrue(controller.sharing.value)
-        job.cancelAndJoin()
-        assertEquals("", writes.last().text("content"))
-        assertEquals(writes.indices.map { it + 1 }, writes.map { it.text("seq").toInt() })
-        assertTrue(platform.exits.last().flag("clear"))
-        assertFalse(controller.sharing.value)
-        app.close()
-    }
-
     /**
      * 平文の投稿は、初回の同期・認証ヘッダーを待ったあと、要求を始める直前にも暗号化を確かめる。待つ間に暗号化と分かった
      * チャンネルへは、通常の投稿も、コマンドが無く切り替えた投稿も、本文を送らない（送れなかったとして終える）。
      */
     @Test
     fun aPlaintextPostIsNotSentOnceTheChannelTurnsOutEncryptedWhileWaiting() = runTest {
-        val platform = Browser()
+        val platform = SessionTestPlatform()
         val requests = mutableListOf<String>()
         val http =
             HttpClient(
@@ -597,7 +497,7 @@ class ParityTransportTest {
 
     @Test
     fun selectedCommandsKeepAppIdentityAndUnknownCommandsFallBackToMessages() = runTest {
-        val platform = Browser()
+        val platform = SessionTestPlatform()
         val requests = mutableListOf<Pair<String, Row>>()
         val http =
             HttpClient(
@@ -679,7 +579,7 @@ class ParityTransportTest {
             requests++
             respond("{}")
         })
-        val browser = Browser()
+        val browser = SessionTestPlatform()
         val platform = object : Platform by browser {
             override suspend fun headers(): Map<String, String> = error("Token refresh failed")
         }
@@ -704,7 +604,7 @@ class ParityTransportTest {
         val repo =
             Repository(
                 Config("https://zoo.test", "/shapes", "alice", false, txidMode = "none"),
-                Browser(),
+                SessionTestPlatform(),
                 http,
                 backgroundScope,
             )
@@ -720,7 +620,7 @@ class ParityTransportTest {
 
     @Test
     fun attachmentUrlsAreCachedUntilExpiryAndRecoverFromRefreshFailures() = runTest {
-        val platform = Browser()
+        val platform = SessionTestPlatform()
         var calls = 0
         val http =
             HttpClient(
@@ -754,43 +654,4 @@ class ParityTransportTest {
         app.close()
     }
 
-    @Test
-    fun failedFinalBubbleClearKeepsTheKeepaliveSnapshot() = runTest {
-        val platform = Browser()
-        var writes = 0
-        val http =
-            HttpClient(MockEngine) {
-                engine {
-                    dispatcher = StandardTestDispatcher(testScheduler)
-                    addHandler { request ->
-                        if (
-                            request.url.encodedPath != "/api/bubble" ||
-                                request.method == HttpMethod.Get
-                        )
-                            awaitCancellation()
-                        writes++
-                        if (writes == 1) respond("{\"ok\":true}")
-                        else respond("{}", HttpStatusCode.ServiceUnavailable)
-                    }
-                }
-            }
-        val repo =
-            Repository(
-                Config("https://zoo.test", "/shapes", "alice", false, txidMode = "none"),
-                platform,
-                http,
-                backgroundScope,
-            )
-        val app = Session(repo, backgroundScope, Environment())
-        val controller = BubbleController(app)
-        controller.edit("shared")
-        val job = backgroundScope.launch { controller.run() }
-        runCurrent()
-        assertTrue(controller.sharing.value)
-        job.cancelAndJoin()
-        assertEquals(2, writes)
-        assertFalse(platform.exits.last().flag("clear"))
-        assertEquals("", platform.exits.last().nested("body").text("content"))
-        app.close()
-    }
 }

@@ -24,11 +24,11 @@ import zoo.crypto.ffi.*
 /** Web/TUI と同じ recipients・TOFU・Olm/Megolm を使う。暗号文だけを REST/Shape に渡す。 */
 class AndroidMessageEncryption(
     private val ready: StateFlow<CryptoStore?>,
-    private val api: ZooApi,
+    private val api: RequestApi,
     scope: CoroutineScope,
     private val uploadBackup: suspend () -> Unit = {},
 ) : MessageEncryption {
-    constructor(manager: E2eeDeviceManager, api: ZooApi, scope: CoroutineScope) :
+    constructor(manager: E2eeDeviceManager, api: RequestApi, scope: CoroutineScope) :
         this(manager.readyStore, api, scope, { manager.setup?.uploadKeyBackup(); Unit })
     override val changes = MutableStateFlow(0L)
     override val recipients = MutableStateFlow<Map<String, RecipientNotice>>(emptyMap())

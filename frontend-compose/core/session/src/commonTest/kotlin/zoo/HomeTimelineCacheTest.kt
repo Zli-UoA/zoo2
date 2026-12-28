@@ -18,7 +18,6 @@ class HomeTimelineCacheTest {
         assertNull(cache.get("new"))
     }
 
-
     @Test fun restoresReadingPositionAndEvictsOldDestinationsWithinItsLimits() {
         val cache = HomeTimelineCache()
         val post = obj("id" to "post")
@@ -43,7 +42,7 @@ class HomeTimelineCacheTest {
         cache.preparePost(post)
         assertNull(HomeTimelineCache().takePost("remote/post"))
         val detail = assertNotNull(cache.takePost("remote/post"))
-        assertEquals("remote/post", HomeTimeline.key(detail))
+        assertEquals("remote/post", homeTimelineKey(detail))
         assertEquals("known", detail.text("content"))
         assertEquals("0", detail.text("tree_depth"))
         assertFalse(detail.present("reposted_by"))

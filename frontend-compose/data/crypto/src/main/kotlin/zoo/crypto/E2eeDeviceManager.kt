@@ -55,10 +55,10 @@ import io.ktor.http.encodeURLPathPart
 import zoo.ApiException
 import zoo.Config
 import zoo.Platform
-import zoo.ZooApi
 import zoo.endpoint
 import zoo.json
 import zoo.crypto.ffi.backupProofHeader
+import zoo.RequestApi
 
 /** 端末の登録と to-device に使う E2EE の API（docs/e2ee.md の「API」）。 */
 interface E2eeApi {
@@ -105,10 +105,10 @@ suspend fun <T> withRequestTimeout(timeout: Duration, block: suspend () -> T): T
     }
 
 /**
- * [ZooApi] で呼ぶ [E2eeApi]、[E2eeSetupApi]、[E2eeRevocationApi]、[SasApi]。E2EE の API には 30 秒の期限を付ける
+ * [RequestApi] で呼ぶ [E2eeApi]、[E2eeSetupApi]、[E2eeRevocationApi]、[SasApi]。E2EE の API には 30 秒の期限を付ける
  * （TUI と同じ）。
  */
-class ZooE2eeApi(private val api: ZooApi) : E2eeApi, E2eeRevocationApi, SasApi {
+class ZooE2eeApi(private val api: RequestApi) : E2eeApi, E2eeRevocationApi, SasApi {
     private suspend fun call(
         path: String,
         method: String,
@@ -499,7 +499,7 @@ class E2eeDeviceManager(
      * （`m.key.verification.*`）をそこへ渡す。
      */
     sasApi: SasApi? = null,
-) {
+) : DeviceEncryption {
     private val background = CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext[Job]))
     private val control = Mutex()
     private var loop: Job? = null
@@ -512,17 +512,17 @@ class E2eeDeviceManager(
     private val ready = MutableStateFlow<CryptoStore?>(null)
 
     /** 登録を終えた暗号ストアがあるか（画面の表示に使う）。 */
-    val readyStore: StateFlow<CryptoStore?> get() = ready
+    override val readyStore: StateFlow<CryptoStore?> get() = ready
 
     /** 初回設定と解錠（#360）。[readyStore] を待って使う。 */
-    val setup: E2eeSetup? =
+    override val setup: E2eeSetup? =
         setupApi?.let { api -> E2eeSetup(api, userId, store = { ready.filterNotNull().first() }, io = io) }
 
     /**
      * 失効の手順（#362）。初回設定と解錠の API が失効の API（[E2eeRevocationApi]）も持つときに作る。
      * [readyStore] の暗号ストアを使う。
      */
-    val revocation: E2eeRevocation? =
+    override val revocation: E2eeRevocation? =
         (setupApi as? E2eeRevocationApi)?.let { api ->
             E2eeRevocation(api, userId, store = { ready.filterNotNull().first() }, io = io)
         }
@@ -531,7 +531,7 @@ class E2eeDeviceManager(
      * 他のユーザーの絵文字 SAS 検証と QR コードによる検証（#368）。画面は [SasController.entries] を見る。
      * [readyStore] の暗号ストアを使い、検証はメモリーにだけ置く（アプリを開き直したら続けられない）。
      */
-    val sas: SasController? = sasApi?.let { api -> SasController(api, ready, background, io) }
+    override val sas: SasController? = sasApi?.let { api -> SasController(api, ready, background, io) }
 
     /** ログアウトのために開いた暗号ストア。 */
     @Volatile
@@ -539,7 +539,7 @@ class E2eeDeviceManager(
 
     /** 最後に開いた端末。暗号ストアを開けなくても、ログアウトで消すのに使う。 */
     @Volatile
-    var currentDeviceId: String? = null
+    override var currentDeviceId: String? = null
         private set
 
     /**

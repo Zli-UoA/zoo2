@@ -27,7 +27,7 @@ import zoo.crypto.ffi.PasskeySlot
  * PRF の結果を得られるかは、実機で確かめる（docs/e2ee.md の「使えない環境」）。結果がなければ
  * [PasskeyError.PRF_UNSUPPORTED] にして、リカバリーキーを案内する。
  */
-internal class AndroidPasskeys(
+class AndroidPasskeys(
     private val activity: Activity,
     private val current: () -> Boolean,
 ) : PasskeyClient {

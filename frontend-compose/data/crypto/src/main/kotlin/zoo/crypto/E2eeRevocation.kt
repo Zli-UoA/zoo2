@@ -18,7 +18,6 @@ import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import zoo.ApiException
 import zoo.crypto.ffi.RecoveryKey
-import zoo.crypto.ffi.ResignNote
 import zoo.crypto.ffi.Revocation
 import zoo.crypto.ffi.RevocationInput
 import zoo.crypto.ffi.RevocationScope
@@ -68,135 +67,6 @@ interface E2eeRevocationApi : E2eeSetupApi {
 
     /** 他のユーザーのマスター鍵への署名を含む `POST /api/e2ee/cross_signing/signatures`（直前の再認証が要る）。 */
     suspend fun uploadSignaturesWithReauth(signatures: JsonArray, reauth: String?)
-}
-
-/** 失効の誤り（Web の `RevocationConflictError` など）。 */
-sealed class RevocationException(message: String) : Exception(message) {
-    /**
-     * 直前の再認証が要る（403 `E2EE_REAUTH_REQUIRED`）。保存した段は残るので、再認証してから
-     * [E2eeRevocation.continueRevocation] を呼び直す（同じ鍵で続ける）。
-     */
-    class ReauthRequired : RevocationException("再認証が必要です")
-
-    /**
-     * 別の端末の失効やリセットと入り混じった（409。`code` は `E2EE_SSSS_CONFLICT`、`E2EE_CROSS_SIGNING_CONFLICT`、
-     * `E2EE_WRONG_BACKUP_VERSION` など）。[E2eeRevocation.abandon] で記録を捨て、SSSS を開け直してやり直す。
-     */
-    class Conflict(val code: String) : RevocationException("別の端末の失効と入り混じりました（$code）")
-
-    /**
-     * サーバーの鍵が SSSS の鍵と違う（始めるときの不一致、または保存のあとの読み直しの不一致）。記録を捨て、
-     * SSSS を開け直してやり直す（端末だけの失効で始められないときは 1〜5 を選ぶ）。
-     */
-    class ServerKeyMismatch(message: String) : RevocationException(message)
-
-    /** 終わっていない失効があるので、新しい失効を始めない。続けるか、[E2eeRevocation.abandon] で捨ててから始める。 */
-    class Pending : RevocationException("終わっていない失効があります")
-
-    /** 実行を始めた（続けようとした・捨てようとした）失効と、暗号ストアの失効が違う。何も変えていない。 */
-    class Changed : RevocationException("実行を始めた失効が、別の失効に置き換わりました")
-
-    /** 続ける失効がない（終えたか、捨てた）。あるいは、アプリを開き直したので [E2eeRevocation.resume] から続ける。 */
-    class NothingToContinue : RevocationException("続ける失効がありません")
-
-    /** SSSS を開けていない（[E2eeRevocation.openSecretStorage] を先に呼ぶ）。 */
-    class SecretStorageNotOpened : RevocationException("SSSS を開けていません")
-}
-
-/** 端末一覧の 1 行（Web の `DeviceView`）。 */
-data class RevocationDevice(
-    val deviceId: String,
-    /** 端末名。攻撃者も付けられるので、端末を見分ける根拠にしない（登録日時と最後に使った日時を並べる）。 */
-    val displayName: String?,
-    val createdAt: String,
-    val lastSeenAt: String?,
-    val current: Boolean,
-    /** 今の自己署名鍵の署名があるか（なければ、解錠し直すまで鍵が届かない）。 */
-    val signed: Boolean,
-)
-
-/** [E2eeRevocation.resume] の結果（Web の `ResumeResult`）。 */
-sealed interface RevocationResume {
-    /** 記録した段から続ける（[E2eeRevocation.continueRevocation] を呼ぶ）。 */
-    data class Resumed(val summary: RevocationSummary) : RevocationResume
-
-    /**
-     * 1〜5 を SSSS の保存の前に止めたので、最初からやり直す。記録は捨てたが、範囲と削除した端末は引き継ぐ
-     * （範囲を黙って端末だけに縮めないため）。SSSS を開け直して [E2eeRevocation.begin] を呼ぶ。
-     */
-    data class Restart(val scope: RevocationScope, val deletedDevices: List<String>) : RevocationResume
-
-    /**
-     * 別の端末が SSSS を作り直したので続けられない。記録は残る。「やり直す」では、この失効（[revocationId]）の
-     * 記録だけを [E2eeRevocation.abandon] で捨ててから、同じ範囲と端末で始め直す。
-     */
-    data class Conflict(
-        val revocationId: String,
-        val scope: RevocationScope,
-        val deletedDevices: List<String>,
-    ) : RevocationResume
-}
-
-/** 署名し直さなかった（または記録のピンで置き換えた）相手と理由（失効の画面の一覧）。 */
-data class NotResignedUser(val userId: String, val reasons: List<ResignNote>)
-
-/** 失効の画面に出す、署名し直さなかった相手の一覧（`user_id` の順）。 */
-fun RevocationSummary.notResignedUsers(): List<NotResignedUser> =
-    notes.entries.filter { it.value.isNotEmpty() }.sortedBy { it.key }.map { NotResignedUser(it.key, it.value) }
-
-/** [E2eeRevocation.continueRevocation] の結果（Web の `RevocationResult`）。 */
-data class RevocationResult(
-    val summary: RevocationSummary,
-    /** 新しい自己署名鍵で署名されていない自分の端末（解錠し直すまで鍵が届かない。見覚えがなければ削除を勧める）。 */
-    val unsignedDevices: List<RevocationDevice>,
-    /** 新しい版に移せなかった行の数。 */
-    val droppedSessions: Long,
-)
-
-/**
- * AuthZ で利用者に行ってもらう手順（docs/e2ee.md の「失効の手順」の【決定】(1)〜(5)）。今の AuthZ では
- * クライアントからセッションとトークンを失効できないので、失効とリセットの画面で、始める前に [BEFORE]、
- * 終えたあとに [AFTER] を、[AuthzRevocationUrls] へのリンクと一緒に出す。値は翻訳キー（Web の `AuthzSteps`）。
- */
-enum class AuthzRevocationStep(val translationKey: String) {
-    /** (1) 再認証から 5 分以内に、ほかのセッションをすべて失効する（`/settings/security`）。 */
-    REVOKE_SESSIONS("e2ee.authz.revokeSessions"),
-
-    /** (2) 現在のセッションを残したまま、すべての client のサービス接続を停止する（`/settings/services`）。 */
-    DISCONNECT("e2ee.authz.disconnect"),
-
-    /** (4) E2EE の手順の途中の再認証でトークンが発行されうるので、もう一度サービス接続を停止する。 */
-    DISCONNECT_AGAIN("e2ee.authz.disconnectAgain"),
-
-    /** (5) 最後に、現在のセッションからサインアウトする。 */
-    SIGN_OUT("e2ee.authz.signOut");
-
-    companion object {
-        /** 失効を始める前に済ませてもらう手順（済ませたことを確かめてから進める）。 */
-        val BEFORE = listOf(REVOKE_SESSIONS, DISCONNECT)
-
-        /** 失効を終えたあとに行ってもらう手順。 */
-        val AFTER = listOf(DISCONNECT_AGAIN, SIGN_OUT)
-    }
-}
-
-/** AuthZ のセッション（`/settings/security`）とサービス接続（`/settings/services`）の画面の URL。 */
-data class AuthzRevocationUrls(val security: String, val services: String) {
-    companion object {
-        /** issuer（例：`https://account.zli.works/api/auth`）と同じ origin の画面（Web の `accountRevocationUrls`）。 */
-        fun fromIssuer(issuer: String): AuthzRevocationUrls? =
-            try {
-                val url = java.net.URI(issuer)
-                if (url.scheme == null || url.host == null) {
-                    null
-                } else {
-                    val origin = "${url.scheme}://${url.rawAuthority}"
-                    AuthzRevocationUrls("$origin/settings/security", "$origin/settings/services")
-                }
-            } catch (_: java.net.URISyntaxException) {
-                null
-            }
-    }
 }
 
 private val STAGE_ORDER =
@@ -257,10 +127,10 @@ private fun pinBody(pin: String): JsonObject {
  */
 class E2eeRevocation(
     private val api: E2eeRevocationApi,
-    val userId: String,
+    override val userId: String,
     private val store: suspend () -> CryptoStore,
     private val io: CoroutineDispatcher = Dispatchers.IO,
-) {
+) : DeviceRevocations {
     /** 手順を 1 つずつにする（画面の操作が重なっても、同じ失効に保存を重ねない）。 */
     private val lock = Mutex()
 
@@ -290,10 +160,10 @@ class E2eeRevocation(
      * 終わっていない失効の進み具合（なければ `null`）。[status] で暗号ストアから読み、保存が 1 つ済むたびに更新する。
      * `null` でないあいだは、端末のセクションに「失効を続ける」を出し、ログアウトの前に警告する。
      */
-    val summary: StateFlow<RevocationSummary?> get() = summaryFlow
+    override val summary: StateFlow<RevocationSummary?> get() = summaryFlow
 
     /** 暗号ストアに保存した失効の進み具合を読む（解錠していなくても読める）。なければ `null`。 */
-    suspend fun status(): RevocationSummary? {
+    override suspend fun status(): RevocationSummary? {
         val store = store()
         return withContext(io) { store.revocationSummary() }.also { summaryFlow.value = it }
     }
@@ -308,7 +178,7 @@ class E2eeRevocation(
      * 自分の端末の一覧。今の自己署名鍵の署名があるかは、表示のために署名があるかだけを見る（配布先の判定では、
      * 署名を検証する）。`currentDeviceId` は今の端末（なければ `null`）。
      */
-    suspend fun loadDevices(currentDeviceId: String?): List<RevocationDevice> = coroutineScope {
+    override suspend fun loadDevices(currentDeviceId: String?): List<RevocationDevice> = coroutineScope {
         val devices = async { api.listDevices() }
         val keys = async { api.queryOwnKeys(userId) }
         val rows = devices.await().mapNotNull { it as? JsonObject }
@@ -331,7 +201,7 @@ class E2eeRevocation(
      * 始める（続ける）前に、パスキーかリカバリーキーで SSSS を開け直す。続きの保存はしない（初回設定の解錠
      * [E2eeSetup.unlock] とは違い、暗号ストアの自分の鍵も変えない）。開けた SSSS は次の [begin] か [resume] で使う。
      */
-    suspend fun openSecretStorage(method: UnlockMethod) {
+    override suspend fun openSecretStorage(method: UnlockMethod) {
         val storage = api.secretStorage()
         val secretStorage = parseSecretStorage(userId, storage.toString()) ?: throw E2eeSetupException.NoSecretStorage()
         val (unlocked, slotId) =
@@ -367,7 +237,7 @@ class E2eeRevocation(
         (storage["slots"] as? JsonArray)?.mapNotNull { it as? JsonObject }?.firstOrNull { it.text("kind") == "recovery" }?.text("id")
 
     /** 失効の手順の 1：選んだ端末を削除する（端末の削除は失効ではない。続けて [begin] 以降を行う）。 */
-    suspend fun deleteSelectedDevices(deviceIds: List<String>) {
+    override suspend fun deleteSelectedDevices(deviceIds: List<String>) {
         for (deviceId in deviceIds) api.deleteDevice(deviceId)
     }
 
@@ -378,7 +248,7 @@ class E2eeRevocation(
      * - 終わっていない失効があれば [RevocationException.Pending]（黙って捨てない）。
      * - SSSS の鍵とサーバーの鍵が違えば [RevocationException.ServerKeyMismatch]（端末だけの失効は行えない。1〜5 を選ぶ）。
      */
-    suspend fun begin(scope: RevocationScope, deletedDevices: List<String>): RevocationSummary =
+    override suspend fun begin(scope: RevocationScope, deletedDevices: List<String>): RevocationSummary =
         locked {
             val store = store()
             if (withContext(io) { store.hasPendingRevocation }) throw RevocationException.Pending()
@@ -434,7 +304,7 @@ class E2eeRevocation(
      *
      * [RevocationResume.Restart] のときは、開けた SSSS を閉じずに残す（続けて [begin] を呼べる）。
      */
-    suspend fun resume(expectedId: String? = null): RevocationResume =
+    override suspend fun resume(expectedId: String?): RevocationResume =
         locked {
             val store = store()
             // やり直しになったら記録を捨てるので、その前に範囲と削除した端末を読んでおく。
@@ -476,7 +346,7 @@ class E2eeRevocation(
      * 2〜5：新しい SSSS 鍵のリカバリーキーを作る。返したリカバリーキーを利用者に控えてもらう。1〜5 では必ず作る
      * （古いリカバリーキーで新しい SSSS 鍵のスロットを作る経路は持たない）。呼び直すと置き換える。
      */
-    suspend fun newRecoveryKey(): String =
+    override suspend fun newRecoveryKey(): String =
         locked {
             val revocation = requireRevocation()
             RecoveryKey.generate().use { recovery ->
@@ -490,7 +360,7 @@ class E2eeRevocation(
         }
 
     /** 2〜5：新しい SSSS 鍵に、この端末のパスキーのスロットを作る（新しい `prf_salt`）。 */
-    suspend fun addPasskey(client: PasskeyClient, rpId: String, label: String?) {
+    override suspend fun addPasskey(client: PasskeyClient, rpId: String, label: String?) {
         val salt = newPrfSalt()
         val result = client.prfForNewSlot(rpId, salt)
         try {
@@ -523,11 +393,11 @@ class E2eeRevocation(
      *
      * 通信の失敗などはそのまま投げる。保存した段は暗号ストアに残るので、同じ関数を呼び直すと続きから送る。
      */
-    suspend fun continueRevocation(
+    override suspend fun continueRevocation(
         reauth: String?,
-        reauthenticate: (suspend () -> String?)? = null,
-        expectedId: String? = null,
-        onProgress: (RevocationSummary) -> Unit = {},
+        reauthenticate: (suspend () -> String?)?,
+        expectedId: String?,
+        onProgress: (RevocationSummary) -> Unit,
     ): RevocationResult =
         locked {
             var token = reauth
@@ -729,7 +599,7 @@ class E2eeRevocation(
      * やり直すために、保存した失効を捨てる。`expectedId` を渡したら、暗号ストアの記録がその失効のときだけ捨てる
      * （違えば何も変えずに [RevocationException.Changed]）。
      */
-    suspend fun abandon(expectedId: String? = null) {
+    override suspend fun abandon(expectedId: String?) {
         locked {
             val store = store()
             if (expectedId != null) {
@@ -747,7 +617,7 @@ class E2eeRevocation(
      * 手順の途中（保存の応答を待っている）なら待たずに、その手順が終わったときに捨てる（続きは暗号ストアの記録から
      * 行う）。
      */
-    fun dispose() {
+    override fun dispose() {
         // 手順の終わり（要求の確認とロックの解放）と同じ [disposeGuard] の中で行う。ロックを取れなければ、持っている
         // 手順はまだ確認の前なので、要求を残せば必ずその手順が捨てる。
         synchronized(disposeGuard) {

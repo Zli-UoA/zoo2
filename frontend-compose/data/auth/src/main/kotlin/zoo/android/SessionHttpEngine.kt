@@ -25,7 +25,7 @@ import kotlinx.coroutines.withTimeout
 import zoo.endpoint
 
 /** Selects a fresh connection pool for new calls after returning to the foreground. */
-internal class SessionHttpEngine(
+class SessionHttpEngine(
     private val configure: OkHttpClient.Builder.() -> Unit = {},
 ) : HttpClientEngineBase("zoo-session") {
     private class Engines(

@@ -7,7 +7,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
 /** One active request and one trailing invalidation, without restarting slow requests. */
-internal class CoalescedRefresh(
+class CoalescedRefresh(
     scope: CoroutineScope,
     private val interval: Long = 5000,
     private val allowed: () -> Boolean = { true },

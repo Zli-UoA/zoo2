@@ -20,51 +20,26 @@ import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TimeMark
 import kotlin.time.TimeSource
 
-class ApiException(val status: Int, val body: JsonObject? = null) : Exception("HTTP $status")
-
 internal fun Throwable.deniesChannelShapeAccess(): Boolean =
     this is ShapeHttpException && status in setOf(403, 404, 410)
 
-private const val THREAD_JOIN_REQUIRED_CODE = "THREAD_JOIN_REQUIRED"
-private const val THREAD_JOIN_REQUIRED_MESSAGE = "Join the thread before replying"
-
-/**
- * 参加行があるスレッドへ、未参加・退出済みのまま返信したときの 403（backend の `create_message_impl`）。
- * 参加すれば同じ返信を送れる。投稿権限がないなど、ほかの 403 は含まない。`code` を優先し、`code` が
- * ない応答（コードを返す前のサーバー）だけ、本文で判定する。
- */
-val ApiException.requiresThreadJoin: Boolean
-    get() {
-        if (status != 403) return false
-        val code = (body?.get("code") as? JsonPrimitive)?.contentOrNull
-        if (code != null) return code == THREAD_JOIN_REQUIRED_CODE
-        val message = (body?.get("error") as? JsonPrimitive)?.contentOrNull
-        return message?.contains(THREAD_JOIN_REQUIRED_MESSAGE) == true
-    }
-
-private const val CHANNEL_JOIN_REQUIRED_CODE = "CHANNEL_JOIN_REQUIRED"
-
-/** 公開チャンネルのメンバーでない人がスレッドへ返信したときの 403。先にチャンネルへ参加すれば送れる。 */
-val ApiException.requiresChannelJoin: Boolean
-    get() = status == 403 && (body?.get("code") as? JsonPrimitive)?.contentOrNull == CHANNEL_JOIN_REQUIRED_CODE
-
 /** REST is the only write path. Authentication is resolved again for every request. */
-class ZooApi(val config: Config, val platform: Platform, private val http: HttpClient) {
-    suspend fun request(
+class ZooApi(override val config: Config, override val platform: Platform, private val http: HttpClient) : RequestApi {
+    override suspend fun request(
         path: String,
-        method: String = "GET",
-        body: JsonElement? = null,
+        method: String,
+        body: JsonElement?,
         /** 追加のヘッダー（E2EE の直前の再認証の `X-Zoo-Reauth` など）。 */
-        extraHeaders: Map<String, String> = emptyMap(),
+        extraHeaders: Map<String, String>,
         /**
          * 認証ヘッダーを得たあと、HTTP の要求を始める直前に呼ぶ。ここで投げると要求は送らない（送ったかどうかを呼び出し側が区別するため）。
          */
-        beforeSend: (suspend () -> Unit)? = null,
+        beforeSend: (suspend () -> Unit)?,
         /** 条件付きGET。`If-None-Match` を送り、304 は失敗にせず `JsonNull` で返す。 */
-        ifNoneMatch: String? = null,
-        onNoStore: (() -> Unit)? = null,
+        ifNoneMatch: String?,
+        onNoStore: (() -> Unit)?,
         /** 応答のステータスと ETag を受け取る。 */
-        onResponse: ((status: Int, etag: String?) -> Unit)? = null,
+        onResponse: ((status: Int, etag: String?) -> Unit)?,
     ): JsonElement {
         val decoding = platform.dataDispatcher ?: EmptyCoroutineContext
         // 権限を再確認する beforeSend と送信の間に、本文の変換や別スレッドの待ちを挟まない。
@@ -115,10 +90,10 @@ class ZooApi(val config: Config, val platform: Platform, private val http: HttpC
      * Audio-call signaling is a call-owned stream, independent of screen visibility. `sfu=1`: the engine can move to the SFU (docs/calls-sfu.md).
      * `video=1`: the engine can carry mesh video (docs/calls.md「ビデオと画面共有」).
      */
-    suspend fun streamCall(channelId: String, sessionId: String, event: suspend (String, Row) -> Unit, video: Boolean = false) =
+    override suspend fun streamCall(channelId: String, sessionId: String, event: suspend (String, Row) -> Unit, video: Boolean) =
         streamEvents("/api/channels/${channelId.encodeURLPathPart()}/call/stream", HttpMethod.Get,
             mapOf("session_id" to sessionId, "sfu" to "1") + (if (video) mapOf("video" to "1") else emptyMap()), event)
-    suspend fun streamPhone(sessionId: String, event: suspend (String, Row) -> Unit) =
+    override suspend fun streamPhone(sessionId: String, event: suspend (String, Row) -> Unit) =
         streamEvents("/api/phone/sessions/${sessionId.encodeURLPathPart()}/stream", HttpMethod.Post, emptyMap(), event)
     private suspend fun streamEvents(path: String, method: HttpMethod, parameters: Map<String, String>, event: suspend (String, Row) -> Unit) {
         val auth = platform.headers()
@@ -159,7 +134,7 @@ class ZooApi(val config: Config, val platform: Platform, private val http: HttpC
      * 署名付きの URL（S3 の presign）に `bytes` を PUT する。認証ヘッダーは付けない（S3 に渡さないため）。
      * 暗号化した添付（#364）の暗号文を上げるのに使う。
      */
-    suspend fun putBytes(url: String, bytes: ByteArray, contentType: String) {
+    override suspend fun putBytes(url: String, bytes: ByteArray, contentType: String) {
         val response =
             http.request(url) {
                 method = HttpMethod.Put
@@ -169,7 +144,7 @@ class ZooApi(val config: Config, val platform: Platform, private val http: HttpC
     }
 
     /** Content-Length がない場合も、プレビューの上限を超えた時点で読み込みを止める。 */
-    suspend fun getBytes(url: String, maxBytes: Long): ByteArray =
+    override suspend fun getBytes(url: String, maxBytes: Long): ByteArray =
         http.prepareGet(url).execute { response ->
             if (response.status.value !in 200..299) throw ApiException(response.status.value)
             require((response.contentLength() ?: 0) <= maxBytes)
@@ -179,170 +154,18 @@ class ZooApi(val config: Config, val platform: Platform, private val http: HttpC
         }
 
     /** 署名付きの URL（S3 の presign）から取得する。認証ヘッダーは付けない。 */
-    suspend fun getBytes(url: String): ByteArray {
+    override suspend fun getBytes(url: String): ByteArray {
         val response = http.request(url) { method = HttpMethod.Get }
         if (response.status.value !in 200..299) throw ApiException(response.status.value)
         return response.readRawBytes()
     }
 }
 
-/** 1 回の subset snapshot で取る行数と、オフライン用の控えの行数。Web の `MESSAGE_PAGE_SIZE` と揃える。 */
-const val MESSAGE_PAGE_SIZE = 50
 private const val INITIAL_MESSAGE_PAGE_IDLE_TIMEOUT_MILLIS = 30_000L
 /** 先読みで 1 チャンネルの最新ページ（と控えの書き込み）を待つ上限。 */
 private const val PREFETCH_PAGE_TIMEOUT_MILLIS = 12_000L
 /** 保存した控えがこれより古く、未読があるチャンネルは、先読みで取り直す。 */
 internal val PREFETCH_STALE_AFTER = 60.seconds
-
-sealed interface UnreadWindowResult {
-    data object Unavailable : UnreadWindowResult
-}
-
-/** Stable message ID and actual lazy-list offset; neither contains display text. */
-data class ConversationViewport(val messageId: String?, val offset: Int, val followTail: Boolean)
-
-/** A contiguous history range opened at a message or at the first unread boundary. */
-data class MessageHistoryWindow internal constructor(
-    val cursor: String?,
-    val scope: PageScope,
-    internal val anchor: Pair<String, String>,
-    internal val readerId: String?,
-    internal val olderCursor: Pair<String, String>?,
-    internal val newerCursor: Pair<String, String>?,
-    internal val records: Map<String, Row>,
-    internal val unreadKeys: Set<String> = emptySet(),
-    internal val snapshots: Map<String, SnapshotMetadata> = emptyMap(),
-    private val restoredTarget: String? = null,
-    val threadRoot: Row? = null,
-    val replyHistoryGeneration: Long = 0,
-) : UnreadWindowResult {
-    val rows: List<Row> = records.values.toList()
-    val isUnread: Boolean get() = readerId != null
-    val hasOlder: Boolean get() = olderCursor != null
-    val hasNewer: Boolean get() = newerCursor != null
-    val targetId: String? = restoredTarget ?: if (readerId == null) anchor.second else records.entries.firstOrNull { (key, row) ->
-        key in unreadKeys && row.text("user_id") != readerId
-    }?.value?.text("id")
-
-    val displayPage: PageState get() = PageState(loaded = true, hasOlder = hasOlder,
-        oldest = rows.firstOrNull()?.let { it.text("created_at") to it.text("id") })
-
-    fun belongsToReader(userId: String) = readerId == userId
-
-    fun belongsToScope(): Boolean {
-        val parent = (scope as? PageScope.Replies)?.rootId.orEmpty()
-        return rows.all { it.text("parent_id") == parent && !it.present("deleted_at") }
-    }
-
-    internal fun append(records: Map<String, Row>, next: Pair<String, String>?, metadata: SnapshotMetadata): MessageHistoryWindow =
-        copy(records = this.records + records, newerCursor = next, snapshots = snapshots + records.keys.associateWith { metadata },
-            unreadKeys = if (isUnread) unreadKeys + records.keys else unreadKeys)
-
-    internal fun applyChanges(batch: JsonArray): MessageHistoryWindow {
-        val edits = batch.filter { change ->
-            val metadata = snapshots[change.jsonObject.text("key")] ?: return@filter true
-            !historyChangeInSnapshot(change, metadata)
-        }
-        val amended = applyHistoryChanges(records, JsonArray(edits))
-        return if (amended === records) this else copy(records = amended)
-    }
-}
-
-/** A bounded slice of a displayed history, with the tuple cursors needed on either side. */
-fun MessageHistoryWindow.encodeDisplayHistory(viewportId: String? = null, threadRoot: Row? = null): String {
-    val ordered = records.entries.toList()
-    val center = ordered.indexOfFirst { it.value.text("id") == viewportId }.takeIf { it >= 0 }
-        ?: ordered.indexOfFirst { it.value.text("id") == targetId }.coerceAtLeast(0)
-    val start = (center - MESSAGE_PAGE_SIZE / 2).coerceIn(0, (ordered.size - MESSAGE_PAGE_SIZE).coerceAtLeast(0))
-    val retained = ordered.drop(start).take(MESSAGE_PAGE_SIZE)
-    fun Row.cursor() = text("created_at") to text("id")
-    val root = threadRoot?.takeIf {
-        it.text("id") == (scope as? PageScope.Replies)?.rootId &&
-            it.text("parent_id").isEmpty() && !it.present("deleted_at")
-    }
-    return buildJsonObject {
-        // Keep the parent in rows so it passes through the same projection and
-        // reverse member index as the replies.
-        put("rows", JsonArray(listOfNotNull(root) + retained.map { it.value }))
-        put("history", buildJsonObject {
-            fun tuple(name: String, cursor: Pair<String, String>?) {
-                cursor?.let { put(name, JsonArray(listOf(JsonPrimitive(it.first), JsonPrimitive(it.second)))) }
-            }
-            tuple("anchor", anchor)
-            tuple("before", if (start > 0) retained.first().value.cursor() else olderCursor)
-            tuple("after", if (start + retained.size < ordered.size) retained.last().value.cursor() else newerCursor)
-            put("keys", JsonArray(retained.map { JsonPrimitive(it.key) }))
-            targetId?.let { put("target", it) }
-            cursor?.let { put("cursor", it) }
-            readerId?.let { put("reader", it) }
-            (scope as? PageScope.Replies)?.rootId?.let { put("parent", it) }
-            put("unread", JsonArray(retained.filter { it.key in unreadKeys }.map { JsonPrimitive(it.key) }))
-        })
-    }.toString()
-}
-
-fun decodeDisplayHistory(raw: String): MessageHistoryWindow? = runCatching {
-    val body = json.parseToJsonElement(raw).jsonObject
-    val history = body.getValue("history").jsonObject
-    fun tuple(name: String): Pair<String, String>? = history[name]?.jsonArray?.let {
-        require(it.size == 2)
-        it[0].jsonPrimitive.content to it[1].jsonPrimitive.content
-    }
-    val parent = history.text("parent")
-    val allRows = body.getValue("rows").jsonArray
-    val root = allRows.firstOrNull()?.jsonObject?.takeIf {
-        parent.isNotEmpty() && it.text("id") == parent &&
-            it.text("parent_id").isEmpty() && !it.present("deleted_at")
-    }
-    val rows = if (root == null) allRows else allRows.drop(1)
-    val keys = history.getValue("keys").jsonArray
-    require(rows.size == keys.size && rows.size <= MESSAGE_PAGE_SIZE)
-    val records = keys.zip(rows).associate { (key, row) -> key.jsonPrimitive.content to row.jsonObject }
-    require(records.size == rows.size)
-    val target = history.text("target").takeIf(String::isNotEmpty)
-    MessageHistoryWindow(
-        history.text("cursor").takeIf(String::isNotEmpty),
-        parent.takeIf(String::isNotEmpty)?.let(PageScope::Replies) ?: PageScope.Main,
-        requireNotNull(tuple("anchor")),
-        history.text("reader").takeIf(String::isNotEmpty), tuple("before"), tuple("after"), records,
-        history.getValue("unread").jsonArray.map { it.jsonPrimitive.content }.toSet(),
-        restoredTarget = target,
-        threadRoot = root,
-    )
-}.getOrNull()
-
-/** Use an already confirmed replies page until the focused range can be checked online. */
-fun focusFromCachedReplies(raw: String, parentId: String, targetId: String): String? {
-    val (saved, page) = decodeCachedMessagePage(raw)
-    val root = saved.firstOrNull()?.takeIf { it.text("id") == parentId } ?: return null
-    val rows = saved.drop(1).sortedWith(compareBy({ it.text("created_at") }, { it.text("id") }))
-    val target = rows.firstOrNull { it.text("id") == targetId } ?: return null
-    val anchor = target.text("created_at") to targetId
-    val older = page?.oldest?.takeIf { page.hasOlder }
-    return MessageHistoryWindow(null, PageScope.Replies(parentId), anchor, null, older, null,
-        rows.associateBy { it.text("id") }).encodeDisplayHistory(threadRoot = root)
-}
-
-private fun applyHistoryChanges(records: Map<String, Row>, batch: JsonArray): Map<String, Row> {
-    var amended: MutableMap<String, Row>? = null
-    for (message in batch) {
-        val change = message.jsonObject
-        val key = change.text("key")
-        val row = (amended ?: records)[key] ?: continue
-        val operation = change["headers"]?.jsonObject?.text("operation")
-        val changed = when (operation) {
-            "delete" -> null
-            "insert", "update" -> {
-                val value = change["value"] as? JsonObject ?: continue
-                JsonObject(row + value).takeUnless { it.present("deleted_at") }
-            }
-            else -> continue
-        }
-        val target = amended ?: records.toMutableMap().also { amended = it }
-        if (changed == null) target.remove(key) else target[key] = changed
-    }
-    return amended ?: records
-}
 
 private fun historyChangeInSnapshot(change: JsonElement, metadata: SnapshotMetadata): Boolean {
     val txids = change.jsonObject["headers"]?.jsonObject?.get("txids") as? JsonArray
@@ -354,41 +177,6 @@ private fun historyChangeInSnapshot(change: JsonElement, metadata: SnapshotMetad
     if (delta >= 0L) return false
     return (-delta).toULong() > xmax || isVisibleInSnapshot(xmax - (-delta).toULong(), metadata)
 }
-
-/** on-demand の messages で、1 ページずつ読む範囲。 */
-sealed interface PageScope {
-    /** チャンネル直下（`parent_id IS NULL`）。 */
-    data object Main : PageScope
-
-    /** `rootId` への返信。 */
-    data class Replies(val rootId: String) : PageScope
-}
-
-/**
- * 範囲ごとの読み込み状態。`loaded` は最初のページが画面の行に反映済みであること、`hasOlder` は直前のページが
- * 満杯（= まだ古い行があるかもしれない）であること。
- */
-data class PageState(
-    val loaded: Boolean = false,
-    val loading: Boolean = false,
-    val hasOlder: Boolean = false,
-    /** 取得済みの範囲の古い端（`created_at` と `id`）。 */
-    val oldest: Pair<String, String>? = null,
-)
-
-/**
- * 1 回の反映を終えた時点の会話。確定行に楽観更新を混ぜず、表示する行とページの端を同時に渡す。
- * revision は行と表示範囲の版。ページの通信中フラグだけが変わるときは、本文を変換し直さない。
- */
-class MessageBatch internal constructor(
-    val generation: Int,
-    val revision: Long,
-    val confirmed: List<Row>,
-    val rows: List<Row>,
-    val pages: Map<PageScope, PageState>,
-    val cachedMainPage: PageState?,
-    internal val pending: Map<String, Row?>,
-)
 
 private fun mergePending(rows: List<Row>, pending: Map<String, Row?>): List<Row> {
     if (pending.isEmpty()) return rows
@@ -415,120 +203,6 @@ internal fun strictlyIncreasing(clock: () -> Long): () -> Long {
     return { val now = clock(); last.updateAndGet { maxOf(it + 1, now) } }
 }
 
-internal fun compareNewestFirst(a: Row, b: Row): Int {
-    val byTime = b.text("created_at").compareTo(a.text("created_at"))
-    return if (byTime != 0) byTime else b.text("id").compareTo(a.text("id"))
-}
-
-/** オフライン用の控えに残す行: チャンネル直下で、削除されていない最新のページ。 */
-internal fun feedCacheRows(rows: List<Row>, limit: Int = MESSAGE_PAGE_SIZE): List<Row> =
-    rows
-        .filter { it.text("parent_id").isEmpty() && !it.present("deleted_at") }
-        .sortedWith(::compareNewestFirst)
-        .take(limit)
-
-internal data class CachedFeed(val rows: List<Row>, val page: PageState? = null) {
-    fun encode(): String = buildJsonObject {
-        put("rows", JsonArray(rows))
-        page?.let { coverage ->
-            put("has_older", coverage.hasOlder)
-            coverage.oldest?.let { (time, id) ->
-                put("oldest_time", time)
-                put("oldest_id", id)
-            }
-        }
-    }.toString()
-
-    companion object {
-        fun decode(value: JsonElement): CachedFeed {
-            if (value is JsonArray) return CachedFeed(value.map { it.jsonObject })
-            val item = value.jsonObject
-            val page = (item["has_older"] as? JsonPrimitive)?.booleanOrNull?.let { hasOlder ->
-                val time = item.text("oldest_time")
-                val id = item.text("oldest_id")
-                PageState(loaded = true, hasOlder = hasOlder,
-                    oldest = if (time.isNotEmpty() && id.isNotEmpty()) time to id else null)
-            }
-            return CachedFeed(item.getValue("rows").jsonArray.map { it.jsonObject }, page)
-        }
-    }
-}
-
-fun decodeCachedMessagePage(raw: String): Pair<List<Row>, PageState?> =
-    CachedFeed.decode(json.parseToJsonElement(raw)).let { it.rows to it.page }
-
-internal fun cacheFeed(rows: List<Row>, page: PageState): CachedFeed {
-    val window = feedCacheRows(rows, MESSAGE_PAGE_SIZE + 1)
-    val retained = window.take(MESSAGE_PAGE_SIZE)
-    val trimmed = retained.size < window.size
-    val retainedOldest = retained.lastOrNull()?.let { it.text("created_at") to it.text("id") }
-    // A focused-message snapshot outside the page history cannot extend its contiguous range.
-    val oldest = if (trimmed && retainedOldest != null) {
-        listOfNotNull(page.oldest, retainedOldest).maxWith(compareBy({ it.first }, { it.second }))
-    } else page.oldest
-    return CachedFeed(retained, page.copy(loading = false, hasOlder = page.hasOlder || trimmed, oldest = oldest))
-}
-
-/** 取得済みの行の中で、対象が `created_at`・`id` の並びで [oldest] 以降（古い側の端を含む）か。 */
-fun pageCovers(oldest: Pair<String, String>?, createdAt: String, id: String): Boolean {
-    if (oldest == null) return false
-    val byTime = oldest.first.compareTo(createdAt)
-    return byTime < 0 || (byTime == 0 && oldest.second <= id)
-}
-
-fun mainViewportOutsideLatest(rows: List<Row>, position: ConversationViewport?): Boolean {
-    val id = position?.messageId ?: return false
-    val anchor = rows.firstOrNull { it.text("id") == id && !it.present("deleted_at") } ?: return false
-    return rows.asSequence().filter {
-        it.text("parent_id").isEmpty() && !it.present("deleted_at") && compareNewestFirst(it, anchor) < 0
-    }.take(MESSAGE_PAGE_SIZE).count() == MESSAGE_PAGE_SIZE
-}
-
-fun encodeDisplayMain(rows: List<Row>, page: PageState, viewport: ConversationViewport): String {
-    val ordered = rows.filter { it.text("parent_id").isEmpty() && !it.present("deleted_at") &&
-        pageCovers(page.oldest, it.text("created_at"), it.text("id")) }.sortedWith(::compareNewestFirst)
-    val anchor = ordered.indexOfFirst { it.text("id") == viewport.messageId }
-    val start = if (anchor < 0) 0 else
-        (anchor - MESSAGE_PAGE_SIZE / 2).coerceIn(0, (ordered.size - MESSAGE_PAGE_SIZE).coerceAtLeast(0))
-    val retained = ordered.drop(start).take(MESSAGE_PAGE_SIZE)
-    val oldest = retained.lastOrNull()?.let { it.text("created_at") to it.text("id") } ?: page.oldest
-    return CachedFeed(retained, page.copy(
-        hasOlder = page.hasOlder || start + retained.size < ordered.size, oldest = oldest,
-    )).encode()
-}
-
-fun encodeDisplayReplies(
-    rows: List<Row>, rootId: String, page: PageState, viewportId: String?, followTail: Boolean = false,
-): String? {
-    return encodeReplyWindow(rows, rootId, page, viewportId, followTail, MESSAGE_PAGE_SIZE)
-}
-
-/** Keep at most two adjacent pages from the verified replies range. */
-fun encodeAcceptedReplies(rows: List<Row>, rootId: String, page: PageState): String? =
-    encodeReplyWindow(rows, rootId, page, null, true, MESSAGE_PAGE_SIZE * 2)
-
-private fun encodeReplyWindow(
-    rows: List<Row>, rootId: String, page: PageState, viewportId: String?, followTail: Boolean, limit: Int,
-): String? {
-    val root = rows.firstOrNull { it.text("id") == rootId && it.text("parent_id").isEmpty() } ?: return null
-    if (root.present("deleted_at")) return null
-    val complete = page.loaded && page.oldest == null && !page.hasOlder
-    val ordered = rows.filter { it.text("parent_id") == rootId && !it.present("deleted_at") &&
-        (complete || pageCovers(page.oldest, it.text("created_at"), it.text("id"))) }.sortedWith(::compareNewestFirst)
-    // Replies open at their root. Keep the older edge when there is no viewport yet.
-    val anchor = ordered.indexOfFirst { it.text("id") == viewportId }
-    val start = if (followTail) 0 else if (anchor < 0) (ordered.size - limit).coerceAtLeast(0)
-        else (anchor - limit / 2).coerceIn(0, (ordered.size - limit).coerceAtLeast(0))
-    val retained = ordered.drop(start).take(limit)
-    val oldest = retained.lastOrNull()?.let { it.text("created_at") to it.text("id") } ?: page.oldest
-    return CachedFeed(listOf(root) + retained, page.copy(
-        hasOlder = page.hasOlder || start + retained.size < ordered.size, oldest = oldest,
-    )).encode()
-}
-
-fun shapeCacheKey(config: Config, name: String, params: Map<String, String> = emptyMap(), onDemand: Boolean = false): String =
-    "zoo-compose:${if (onDemand) "v3" else "v2"}:${config.apiBaseUrl}:${config.shapeProxyPath}:${config.shapeMode}:${config.electricShapeUrl}:${config.userId}:$name:${params.entries.sortedBy { it.key }}"
-
 internal data class SavedMessagePage(val savedAt: TimeMark, val newestOtherMessageAt: Long?)
 
 /**
@@ -537,7 +211,7 @@ internal data class SavedMessagePage(val savedAt: TimeMark, val newestOtherMessa
  * `onDemand` の表は `log=changes_only` で購読し、行は subset snapshot（[loadOlder] / [loadAround]）で
  * 1 ページずつ取る。新着・編集・削除は、取得済みの行についてだけ live で届く。
  */
-class SyncedTable(
+class ElectricTable(
     private val name: String,
     private val config: Config,
     private val platform: Platform,
@@ -553,13 +227,13 @@ class SyncedTable(
     private val cacheClock: TimeSource = TimeSource.Monotonic,
     private val onCiphertext: (() -> Unit)? = null,
     private val onAccessDenied: (suspend () -> Unit)? = null,
-) {
+) : SyncedTable() {
     private val tableScope =
         CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext[Job]))
     private val messageContext = (if (onDemand) platform.messageDispatcher else platform.dataDispatcher)
         ?: EmptyCoroutineContext
     private val serverRows = MutableStateFlow(initialRows)
-    val replicatedRows: StateFlow<List<Row>> = serverRows.asStateFlow()
+    override val replicatedRows: StateFlow<List<Row>> = serverRows.asStateFlow()
     private val navigationCache = MutableStateFlow<CachedFeed?>(null)
     internal val navigationFeed get() = navigationCache.value
     private val savedMessagePage = MutableStateFlow<SavedMessagePage?>(null)
@@ -569,12 +243,12 @@ class SyncedTable(
         savedMessagePage.first { it != null }
     }
     private val cachedPage = MutableStateFlow(initialCachedPage)
-    val cachedMainPage: StateFlow<PageState?> = cachedPage.asStateFlow()
+    override val cachedMainPage: StateFlow<PageState?> = cachedPage.asStateFlow()
     private val successfulSnapshot = MutableStateFlow<List<Row>?>(null)
     /** Only committed network snapshots; cache loads, resets and failures never publish here. */
-    val synchronizedRows: StateFlow<List<Row>?> = successfulSnapshot.asStateFlow()
+    override val synchronizedRows: StateFlow<List<Row>?> = successfulSnapshot.asStateFlow()
     private val optimistic = MutableStateFlow<Map<String, Row?>>(emptyMap())
-    val optimisticChanges = optimistic.asStateFlow()
+    override val optimisticChanges = optimistic.asStateFlow()
     private fun withOptimisticChanges(source: StateFlow<List<Row>>) =
         MutableStateFlow(source.value).also { output ->
             tableScope.launch {
@@ -585,16 +259,16 @@ class SyncedTable(
             }
         }
     private val visibleRows = if (onDemand) MutableStateFlow(initialRows) else withOptimisticChanges(serverRows)
-    val rows = visibleRows.asStateFlow()
+    override val rows = visibleRows.asStateFlow()
     // 409 で同期用の行を消しても、一覧と本文の参照表示には直前の名簿を使う。
     private val listSnapshot = if (!onDemand && (name == "channels" || name == "channel_users" || name == "users"))
         MutableStateFlow(initialRows) else null
     /** 表示専用。今の接続での参加確認には connectionRows を使う。 */
-    val displayRows = listSnapshot?.let { withOptimisticChanges(it).asStateFlow() } ?: rows
-    val loading = MutableStateFlow(onDemand || initialRows.isEmpty())
-    val error = MutableStateFlow<Throwable?>(null)
+    override val displayRows = listSnapshot?.let { withOptimisticChanges(it).asStateFlow() } ?: rows
+    override val loading = MutableStateFlow(onDemand || initialRows.isEmpty())
+    override val error = MutableStateFlow<Throwable?>(null)
     private val initialSyncCompleted = MutableStateFlow(false)
-    val initialSyncReady: StateFlow<Boolean> = initialSyncCompleted.asStateFlow()
+    override val initialSyncReady: StateFlow<Boolean> = initialSyncCompleted.asStateFlow()
     private val connectionSnapshot = MutableStateFlow<List<Row>?>(null)
     /**
      * 今の接続でサーバーに追いついた行（on-demand でない表だけ）。追いつくまでは null。
@@ -602,7 +276,7 @@ class SyncedTable(
      * null へ戻し、その接続（取り直しならその世代）で追いついたら入れる。
      * 切断前の行を「今の状態」として使ってはいけない判定（送信待ちの照合など）に使う。
      */
-    val connectionRows: StateFlow<List<Row>?> = connectionSnapshot.asStateFlow()
+    override val connectionRows: StateFlow<List<Row>?> = connectionSnapshot.asStateFlow()
     /**
      * 再接続（`refresh(reconnect = true)`）で、まだ今の接続の応答を受け取っていない間の印。再接続を始めたときの
      * `lastSyncedAt` を持つ。`forceDisconnectAndRefresh()` は、受け取らなかった応答（期限切れの handle の stale-retry など）
@@ -613,13 +287,13 @@ class SyncedTable(
     /** 最後に受け入れた行の位置（Shape の offset）。追いついた位置と同じなら、その位置までの行は受け入れ済み。 */
     private val acceptedOffset = MutableStateFlow<String?>(null)
     private val initialPageFailure = MutableStateFlow(false)
-    val initialPageFailed: StateFlow<Boolean> = initialPageFailure.asStateFlow()
-    val persistenceError = MutableStateFlow(false)
+    override val initialPageFailed: StateFlow<Boolean> = initialPageFailure.asStateFlow()
+    override val persistenceError = MutableStateFlow(false)
     private val seenTxids = MutableStateFlow<Set<String>>(emptySet())
     /** 取得した subset snapshot の可視範囲。snapshot に含まれて捨てられた変更の txid を、確認済みとして扱う。 */
     private val snapshotMetas = MutableStateFlow<List<SnapshotMetadata>>(emptyList())
 
-    suspend fun awaitTxId(txid: String, timeout: Long = 15_000) {
+    override suspend fun awaitTxId(txid: String, timeout: Long) {
         val id = txid.toULongOrNull()
         withTimeout(timeout) {
             combine(seenTxids, snapshotMetas) { seen, metas ->
@@ -634,7 +308,7 @@ class SyncedTable(
 
     /** 範囲ごとの読み込み状態（on-demand のみ）。 */
     private val pages = MutableStateFlow<Map<PageScope, PageState>>(emptyMap())
-    val pageStates: StateFlow<Map<PageScope, PageState>> = pages.asStateFlow()
+    override val pageStates: StateFlow<Map<PageScope, PageState>> = pages.asStateFlow()
     /** 最初のページが画面の行に反映済みか。それまでは、控えの行を live の行で上書きしない。 */
     private val accepting = MutableStateFlow(false)
     private val requested = MutableStateFlow<List<Requested>>(emptyList())
@@ -644,12 +318,12 @@ class SyncedTable(
     /** must-refetch のたびに増える。取り直し前に始めた `loadOlder` の結果を捨てるのに使う。 */
     private var refetchEpoch = 0
     private val generation = MutableStateFlow(0)
-    val pageGeneration: StateFlow<Int> = generation.asStateFlow()
+    override val pageGeneration: StateFlow<Int> = generation.asStateFlow()
     private val batches = MutableStateFlow(
         if (onDemand) MessageBatch(0, 0, initialRows, initialRows, emptyMap(), initialCachedPage, emptyMap())
         else MessageBatch(0, 0, emptyList(), emptyList(), emptyMap(), null, emptyMap())
     )
-    val messageBatch = batches.asStateFlow()
+    override val messageBatch = batches.asStateFlow()
 
     /** セッション上で同期、取り直し、楽観更新を確定した箇所からだけ呼ぶ。 */
     private fun publishMessages(loadingOnly: Boolean = false) {
@@ -699,23 +373,9 @@ class SyncedTable(
     /** on-demand に移す前の、全件入りの控え（添付・リアクションの別 Shape の分も）。読まずに消す。 */
     private val legacyCacheKeys =
         listOf(name, "attachments", "message_reactions").map { shapeCacheKey(config, it, params) }
-    // Pages belong to a reader. All readers still receive changes from this table's single subscription.
-    class HistoryReader(val restoresViewport: Boolean = false) {
-        internal val history = MutableStateFlow<MessageHistoryWindow?>(null)
-        val window = history.asStateFlow()
-        internal val viewport = MutableStateFlow<ConversationViewport?>(null)
-        internal val visit = MutableStateFlow(0L)
-        fun clear() {
-            visit.update { it + 1 }
-            history.value = null
-            viewport.value = null
-        }
-    }
-    private val defaultReader = HistoryReader()
     private val readers = MutableStateFlow(setOf(defaultReader))
-    val messageHistory = defaultReader.window
 
-    fun attachHistory(reader: HistoryReader): () -> Unit {
+    override fun attachHistory(reader: HistoryReader): () -> Unit {
         readers.update { it + reader }
         return { readers.update { it - reader } }
     }
@@ -741,10 +401,10 @@ class SyncedTable(
 
     private var cacheAccessGeneration: Long? = null
 
-    fun displayCacheGeneration(syncGeneration: Int): Long? =
+    override fun displayCacheGeneration(syncGeneration: Int): Long? =
         cacheAccessGeneration?.takeIf { persist && synchronize && syncGeneration == refetchEpoch && tableScope.isActive }
 
-    suspend fun retainOlderViewport(scope: PageScope, position: ConversationViewport, page: PageState) {
+    override suspend fun retainOlderViewport(scope: PageScope, position: ConversationViewport, page: PageState) {
         val epoch = refetchEpoch
         val access = displayCacheGeneration(epoch) ?: return
         val caller = currentCoroutineContext()
@@ -821,7 +481,7 @@ class SyncedTable(
      * 次の 1 ページを取る。最初の呼び出し（`loaded` が偽）は、最新のページ。取得済みの範囲や、同じ範囲を取っている
      * 最中は何もせず偽を返す。取り直し（must-refetch 後）の間は、終わるまで待ってから取る。
      */
-    suspend fun loadOlder(scope: PageScope): Boolean {
+    override suspend fun loadOlder(scope: PageScope): Boolean {
         if (!onDemand || !synchronize) return false
         while (true) {
             refetching.first { !it }
@@ -923,15 +583,15 @@ class SyncedTable(
     }
 
     /** 通知・リンク・検索の対象や、スレッドの親を、1 行だけ取る。窓の外でもよく、削除済みの行も取る。 */
-    suspend fun loadAround(id: String): Boolean = lookupMessage(id).getOrDefault(false)
+    override suspend fun loadAround(id: String): Boolean = lookupMessage(id).getOrDefault(false)
 
-    suspend fun lookupMessage(id: String): Result<Boolean> =
+    override suspend fun lookupMessage(id: String): Result<Boolean> =
         if (onDemand && synchronize) fetchAround(id) else Result.success(false)
 
     /** Unread uses the server's verified cursor, then the same history window as a message link. */
-    suspend fun unreadWindow(
-        cursor: String?, readerId: String, reader: HistoryReader = defaultReader,
-        viewport: Row? = null, savedBoundary: String? = null,
+    override suspend fun unreadWindow(
+        cursor: String?, readerId: String, reader: HistoryReader,
+        viewport: Row?, savedBoundary: String?,
     ): UnreadWindowResult? {
         if (!onDemand || !synchronize) return null
         val epoch = refetchEpoch
@@ -958,9 +618,9 @@ class SyncedTable(
         } else history
     }
 
-    suspend fun openMessageHistory(
-        target: Row, reader: HistoryReader = defaultReader, focusedId: String? = null,
-        onMissingAnchor: suspend () -> Unit = {},
+    override suspend fun openMessageHistory(
+        target: Row, reader: HistoryReader, focusedId: String?,
+        onMissingAnchor: suspend () -> Unit,
     ): MessageHistoryWindow? {
         if (!onDemand || !synchronize || target.present("deleted_at")) return null
         val scope = target.text("parent_id").takeIf { it.isNotEmpty() }?.let(PageScope::Replies) ?: PageScope.Main
@@ -968,7 +628,8 @@ class SyncedTable(
     }
 
     private data class HistoryPage(val records: Map<String, Row>, val next: Pair<String, String>?, val metadata: SnapshotMetadata) {
-        val snapshots get() = records.keys.associateWith { metadata }
+        val snapshot = HistorySnapshot { historyChangeInSnapshot(it, metadata) }
+        val snapshots get() = records.keys.associateWith { snapshot }
     }
 
     /**
@@ -1015,7 +676,7 @@ class SyncedTable(
         }
     }
 
-    fun saveHistoryViewport(reader: HistoryReader, window: MessageHistoryWindow, position: ConversationViewport) {
+    override fun saveHistoryViewport(reader: HistoryReader, window: MessageHistoryWindow, position: ConversationViewport) {
         if (reader.history.value !== window || reader.viewport.value == position) return
         reader.viewport.value = position
         persistHistory(reader, window)
@@ -1087,7 +748,7 @@ class SyncedTable(
         }
     }
 
-    suspend fun loadMessageHistoryPage(window: MessageHistoryWindow, newer: Boolean, reader: HistoryReader = defaultReader) {
+    override suspend fun loadMessageHistoryPage(window: MessageHistoryWindow, newer: Boolean, reader: HistoryReader) {
         val history = reader.history
         val cursor = (if (newer) window.newerCursor else window.olderCursor) ?: return
         if (!synchronize) return
@@ -1101,7 +762,7 @@ class SyncedTable(
                 ?.single() ?: return
             history.update { current ->
                 if (current == null || current.anchor !== window.anchor) current
-                else if (newer) current.append(page.records, page.next, page.metadata)
+                else if (newer) current.append(page.records, page.next, page.snapshot)
                 else current.copy(
                     records = page.records.toList().asReversed().toMap() + current.records,
                     olderCursor = page.next,
@@ -1582,16 +1243,16 @@ class SyncedTable(
         }
     }
 
-    suspend fun write(
-        api: ZooApi,
+    override suspend fun write(
+        api: RequestApi,
         path: String,
         method: String,
-        body: JsonElement? = null,
-        row: Row? = null,
-        key: String? = row?.let(::rowKey),
-        onAccepted: (() -> Unit)? = null,
-        /** 初回の同期と認証ヘッダーを待ったあと、HTTP の要求を始める直前に呼ぶ（[ZooApi.request] の `beforeSend`）。 */
-        beforeSend: (suspend () -> Unit)? = null,
+        body: JsonElement?,
+        row: Row?,
+        key: String?,
+        onAccepted: (() -> Unit)?,
+        /** 初回の同期と認証ヘッダーを待ったあと、HTTP の要求を始める直前に呼ぶ（[RequestApi.request] の `beforeSend`）。 */
+        beforeSend: (suspend () -> Unit)?,
     ): JsonElement {
         // changes_only は購読を始めた時点より前の変更を送らない。最初のページが反映されるまで待つ。
         // 待った後で、キーの保留を検査してから登録する（間に中断点を置かない）。
@@ -1655,7 +1316,7 @@ class SyncedTable(
         }
     }
 
-    fun close() {
+    override fun close() {
         tableScope.cancel()
     }
 
@@ -1690,7 +1351,7 @@ class SyncedTable(
         if (successfulSnapshot.value !== rows) connectionSnapshot.update { synced -> if (synced != null) successfulSnapshot.value else null }
     }
 
-    fun refresh(reconnect: Boolean = false) {
+    override fun refresh(reconnect: Boolean) {
         val previous = refreshJob
         if (!reconnect && previous?.isActive == true) return
         // 再接続を呼んだ時点で、切断前の行は「今の接続で追いついたもの」ではなくなる。
@@ -1735,8 +1396,8 @@ class SyncedTable(
 }
 
 class Repository(
-    val config: Config,
-    val platform: Platform,
+    override val config: Config,
+    override val platform: Platform,
     private val http: HttpClient,
     private val scope: CoroutineScope,
     private val synchronize: Boolean = true,
@@ -1744,11 +1405,11 @@ class Repository(
     initialUsers: List<Row> = emptyList(),
     initialMembers: List<Row> = emptyList(),
     private val restoreChannelAccess: suspend (Set<String>, List<Row>, List<Row>) -> Unit = { _, _, _ -> },
-) {
-    internal val encryptedChannels by lazy { EncryptedChannelHistory(platform, config) }
+) : SessionRepository {
+    override val encryptedChannels by lazy { EncryptedChannelHistory(platform, config) }
 
     /** 保存を待つ前に全画面の平文経路を閉じる。要求や履歴画面が消えても保存は続ける。 */
-    internal fun observeEncryption(id: String) {
+    override fun observeEncryption(id: String) {
         if (encryptedChannels.contains(id)) return
         encryptedChannels.observe(id)
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
@@ -1762,22 +1423,22 @@ class Repository(
         }
     }
 
-    val api = ZooApi(config, platform, http)
-    val channels = SyncedTable("channels", config, platform, http, scope, synchronize = synchronize, initialRows = initialChannels)
-    val users = SyncedTable("users", config, platform, http, scope, synchronize = synchronize, initialRows = initialUsers)
-    val members = SyncedTable("channel_users", config, platform, http, scope, synchronize = synchronize, initialRows = initialMembers)
-    val notificationSettings = SyncedTable("channel_notification_settings", config, platform, http, scope, synchronize = synchronize)
-    val notifications = SyncedTable("notifications", config, platform, http, scope, synchronize = synchronize)
-    private val dynamic = mutableMapOf<Pair<String, String>, SyncedTable>()
+    override val api = ZooApi(config, platform, http)
+    override val channels = ElectricTable("channels", config, platform, http, scope, synchronize = synchronize, initialRows = initialChannels)
+    override val users = ElectricTable("users", config, platform, http, scope, synchronize = synchronize, initialRows = initialUsers)
+    override val members = ElectricTable("channel_users", config, platform, http, scope, synchronize = synchronize, initialRows = initialMembers)
+    override val notificationSettings = ElectricTable("channel_notification_settings", config, platform, http, scope, synchronize = synchronize)
+    override val notifications = ElectricTable("notifications", config, platform, http, scope, synchronize = synchronize)
+    private val dynamic = mutableMapOf<Pair<String, String>, ElectricTable>()
     private val recentMessages = linkedMapOf<String, CachedFeed>()
     /** ディスクに保存した最新ページ。メモリから本文を追い出しても先読みの判定に使う。 */
     private val savedMessagePages = mutableMapOf<String, SavedMessagePage>()
-    val channelsWithoutAccess: StateFlow<Set<String>> get() = linkedMessages.deniedChannels
+    override val channelsWithoutAccess: StateFlow<Set<String>> get() = linkedMessages.deniedChannels
     private val accessStore = Mutex()
     private val confirmedChannels = mutableSetOf<String>()
     private var recheckDeniedAccess = emptySet<String>()
     internal var clock: TimeSource = TimeSource.Monotonic
-    var navigationCacheLimit: Int = 8
+    override var navigationCacheLimit: Int = 8
         set(value) {
             field = value.coerceIn(0, 16)
             if (field == 0) savedMessagePages.clear()
@@ -1788,9 +1449,8 @@ class Repository(
         while (recentMessages.size > navigationCacheLimit) recentMessages.remove(recentMessages.keys.first())
     }
 
-
     /** Read an existing subscription without starting a channel stream for an OS notification. */
-    fun cachedMessages(channelId: String): List<Row> =
+    override fun cachedMessages(channelId: String): List<Row> =
         dynamic["messages" to channelId]?.replicatedRows?.value.orEmpty()
 
     private val linked = lazy {
@@ -1802,7 +1462,7 @@ class Repository(
         )
     }
     /** 本文のリンクが指すメッセージ（開いていないチャンネルの 1 件を取る）。 */
-    val linkedMessages: LinkedMessages get() = linked.value
+    override val linkedMessages: LinkedMessages get() = linked.value
 
     init {
         scope.launch {
@@ -1858,10 +1518,10 @@ class Repository(
     }
 
     /** リンク、開いている会話、画面遷移用のキャッシュを、購読を始めずに調べる。 */
-    fun hasLoadedCiphertext(channelId: String): Boolean =
+    override fun hasLoadedCiphertext(channelId: String): Boolean =
         linkedMessages.hasCiphertext(channelId) || recentMessages[channelId]?.rows?.any { it.present("ciphertext") } == true
 
-    fun table(name: String, channelId: String = ""): SyncedTable =
+    override fun table(name: String, channelId: String): ElectricTable =
         when (name) {
             "channels" -> channels
             "users" -> users
@@ -1872,7 +1532,7 @@ class Repository(
                 dynamic.getOrPut(name to channelId) {
                     require(channelId.isNotBlank())
                     val cached = recentMessages.remove(channelId)
-                    SyncedTable(
+                    ElectricTable(
                         name,
                         config,
                         platform,
@@ -1892,18 +1552,18 @@ class Repository(
             else -> error("Unknown Shape resource")
         }
 
-    var onSidebarChannelsChanged: (Set<String>) -> Unit = {}
+    override var onSidebarChannelsChanged: (Set<String>) -> Unit = {}
     private val departedMemberships = mutableMapOf<String, String?>()
 
-    fun sidebarChannelExcluded(id: String): Boolean =
+    override fun sidebarChannelExcluded(id: String): Boolean =
         id in channelsWithoutAccess.value || id in departedMemberships
 
-    fun membershipJoinedAt(id: String): String? =
+    override fun membershipJoinedAt(id: String): String? =
         (members.connectionRows.value ?: members.replicatedRows.value).firstOrNull {
             it.text("user_id") == config.userId && it.text("channel_id") == id
         }?.text("joined_at")?.ifBlank { null }
 
-    suspend fun forgetChannelMembership(id: String, priorJoinedAt: String?) {
+    override suspend fun forgetChannelMembership(id: String, priorJoinedAt: String?) {
         withContext(NonCancellable) {
             accessStore.withLock {
                 departedMemberships[id] = priorJoinedAt
@@ -1932,7 +1592,7 @@ class Repository(
     }
 
     /** A server denial also removes the previous confirmation, even if membership did not change. */
-    suspend fun confirmChannels(current: Set<String>, restore: suspend (Set<String>) -> Unit = {}): Set<String> {
+    override suspend fun confirmChannels(current: Set<String>, restore: suspend (Set<String>) -> Unit): Set<String> {
         confirmedChannels.retainAll(current)
         val granted = current - confirmedChannels
         confirmedChannels.addAll(granted)
@@ -1946,9 +1606,9 @@ class Repository(
         return granted
     }
 
-    suspend fun invalidateChannel(channelId: String) = invalidateChannels(setOf(channelId))
+    override suspend fun invalidateChannel(channelId: String) = invalidateChannels(setOf(channelId))
 
-    suspend fun invalidateChannels(ids: Set<String>) {
+    override suspend fun invalidateChannels(ids: Set<String>) {
         if (ids.isEmpty()) return
         val newlyDenied = ids - channelsWithoutAccess.value
         if (newlyDenied.isEmpty()) return
@@ -1966,7 +1626,7 @@ class Repository(
     private val channelReaders = mutableMapOf<String, Int>()
 
     /** 表示中の画面ごとに購読を保持し、最後の画面が離れたときだけ関連テーブルを閉じる。 */
-    fun retainChannel(channelId: String): () -> Unit {
+    override fun retainChannel(channelId: String): () -> Unit {
         if (channelId !in channelReaders) scope.launch { platform.showChannel(channelId, true) }
         channelReaders[channelId] = (channelReaders[channelId] ?: 0) + 1
         var released = false
@@ -2008,14 +1668,14 @@ class Repository(
             }
     }
 
-    fun messages(channelId: String) = table("messages", channelId)
+    override fun messages(channelId: String) = table("messages", channelId)
 
     /**
      * 先読みしてよいか。`unreadSince` は未読があるときの既読位置（ミリ秒。未読がなければ null）。
      * 保存済みのチャンネルは、未読があり、控えに他の利用者の未読投稿が 1 件も入っていないか、
      * 控えが [PREFETCH_STALE_AFTER] より古いときだけ取り直す（既読状態 API は最新メッセージの時刻を返さないので、時間で補う）。
      */
-    internal fun canPrefetchChannel(channelId: String, unreadSince: Long? = null): Boolean {
+    override fun canPrefetchChannel(channelId: String, unreadSince: Long?): Boolean {
         if (channelId in channelsWithoutAccess.value) return false
         if (!synchronize || navigationCacheLimit <= 0 || ("messages" to channelId) in dynamic) return false
         val cached = savedMessagePages[channelId] ?: return true
@@ -2028,10 +1688,10 @@ class Repository(
     /**
      * 最新ページを書き込んだら購読を閉じる。その間に画面がこのチャンネルを開いたら、閉じずに引き継ぐ。
      */
-    suspend fun prefetchChannel(
+    override suspend fun prefetchChannel(
         channelId: String,
-        unreadSince: Long? = null,
-        keepInMemory: Boolean = true,
+        unreadSince: Long?,
+        keepInMemory: Boolean,
         activeChannel: () -> String?,
     ) {
         val key = "messages" to channelId
@@ -2050,7 +1710,7 @@ class Repository(
         }
     }
 
-    fun refresh(reconnect: Boolean = false, activeChannelId: String? = null) {
+    override fun refresh(reconnect: Boolean, activeChannelId: String?) {
         if (reconnect) recheckDeniedAccess = channelsWithoutAccess.value
         val active = activeChannelId?.let { dynamic["messages" to it] }
         active?.refresh(reconnect)
@@ -2059,7 +1719,7 @@ class Repository(
         if (reconnect && linked.isInitialized()) linked.value.refresh()
     }
 
-    fun close() {
+    override fun close() {
         if (linked.isInitialized()) linked.value.close()
         (listOf(channels, users, members, notificationSettings, notifications) + dynamic.values).forEach { it.close() }
         dynamic.clear()

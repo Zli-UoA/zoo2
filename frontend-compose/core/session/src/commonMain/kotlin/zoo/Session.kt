@@ -116,7 +116,7 @@ fun channelIdFromPath(path: String): String? =
         ?.decodeURLPart()
 
 class Session(
-    val repo: Repository,
+    val repo: SessionRepository,
     val scope: CoroutineScope,
     initial: Environment,
     private val restoredBitmaps: DecodedImageCache? = null,
@@ -124,8 +124,8 @@ class Session(
     initialJoinedThreads: List<JoinedThread>? = null,
     private val activityPubDisplayDispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) {
-    internal val homeTimelines = HomeTimelineCache()
-    internal val homeTimelineDiskCache = HomeTimelineDiskCache(repo.platform)
+    val homeTimelines = HomeTimelineCache()
+    val homeTimelineDiskCache = HomeTimelineDiskCache(repo.platform)
     private val displayReads = SharedReadRequests<Pair<String, Long>, JsonElement>(scope)
 
     private suspend fun readDisplay(path: String, revision: Long): JsonElement =
@@ -169,11 +169,11 @@ class Session(
         return response
     }
 
-    internal fun clearHomeTimelineDiskCache() {
+    fun clearHomeTimelineDiskCache() {
         scope.launch(start = CoroutineStart.UNDISPATCHED) { homeTimelineDiskCache.clear() }
     }
 
-    internal fun saveHomeTimelineWindow(timeline: String, window: List<Row>, generation: Long, unavailable: Set<String> = emptySet()) {
+    fun saveHomeTimelineWindow(timeline: String, window: List<Row>, generation: Long, unavailable: Set<String> = emptySet()) {
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
             homeTimelineDiskCache.replace(timeline, window, generation, unavailable)
         }
@@ -228,7 +228,7 @@ class Session(
     var activityPubAvailable by mutableStateOf<Boolean?>(null)
         private set
 
-    internal var activityPubActor by mutableStateOf<String?>(null)
+    var activityPubActor by mutableStateOf<String?>(null)
         private set
 
     private suspend fun loadActivityPubAvailability() {
