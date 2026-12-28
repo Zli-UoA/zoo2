@@ -15,7 +15,8 @@
 - Web、Tauri、Android、iOS の会話で `@@` に続けて名前を入力すると、宛先の候補が出る。TUI や転送コメントなど、候補のない入力欄でも `@@alice` と書ける。TUI の未読一覧は通常画面の `n` で開く。
 - `@@` は個人宛てにだけ使える。`@@channel` や `@@here` は全員に通知しない。`@@alice１` のように全角の英数字が続く名前や `@@alice@example.org` は Alice に通知しない。
 - `@@alice` と `@alice` を同じ投稿に書くと、順序にかかわらず通常のメンションが優先される。`@channel` と `@here` も通常のメンションとして扱う。
-- 返信先、DM の参加者、「すべて通知」の利用者に温かいメンションを送ると、Zoo 内のメンション 1 件にまとめる。チャンネルのミュート中も、明示メンションとして一覧には届く。閲覧権限、スレッドへの自動参加、プレビューの範囲は通常と同じ。
+- チャンネルのメンバーである返信先、DM の参加者、「すべて通知」の利用者に温かいメンションを送ると、Zoo 内のメンション 1 件にまとめる。チャンネルのミュート中も、明示メンションとして一覧には届く。閲覧権限、スレッドへの自動参加、プレビューの範囲は通常と同じ。
+- 公開チャンネルでは、未参加の親投稿者やチャンネルの退出後もスレッドに参加している人が返信通知を受け取ることがある。こうした相手に `@@名前` と書いた場合は返信通知のまま Zoo 内だけに届ける。同じ人に `@名前` も書けば通常どおり端末にも配信する。返信を受け取る条件を満たさない未参加者にはどちらも届かない。
 - 同じ ID での再送や編集で通知を作り直さない。`@@` は下書きと本文にも残る。送信前に `@` を 1 つ消すと通常のメンションになる。
 - 平文の投稿はチャンネルに送ったホームの投稿や返信も含め、サーバーが本文を解析する。同期先のないホームの投稿にはチャンネルのメンション通知はない。[暗号化した投稿](e2ee.md)では送信側が通知用の `mentions.warm_user_ids` を付ける。
 - [配備はサーバーを先に更新する](in-app-only-notifications.md#配備の順序と旧クライアント)。旧サーバーや暗号化した投稿の旧送信アプリは `@@` を温かい宛先として扱えず、返信や「すべて通知」などで端末に通知することがある。未対応の受信アプリには Zoo 内限定の通知が届かない。
@@ -29,7 +30,7 @@
 - 継続的な表示とトースト判定の設定は `/api/shapes/channel_notification_settings` をアカウントごとに1本購読する。実テーブルは `user_channel_notification_settings`、列は `user_id,channel_id,notification_level`、`where` は `user_id = $1` で、本人の行だけが届く。メンバー一覧の `/api/shapes/channel_users` は列を `user_id,channel_id,joined_at` に制限し、`notification_level` を一切配らない。設定が別テーブルになったため、ローリング更新中に旧バックエンドがメンバー一覧を配っても他人の設定は読めない。REST の GET/PATCH の契約は変えない。
 - `mentions` は従来どおりで、`mention` / `reply` / `dm` / `reaction` を届ける。
 - `all` はそのチャンネルの全通知を受け取る。通常投稿は `notification_type = 'channel_message'` として1件作る（新種別。`notification_events` に type の CHECK はない）。暗号化チャンネルでも本文を解析せず、Push は既存の暗号化プレースホルダを使う。
-- `mute` には明示メンション（`@user` / `@channel` / `@here` と E2EE の `explicit_mentions.user_ids`）だけを届ける。`reply` / `reaction` / `dm` / `channel_message` は作らない。`@channel` / `@here` は `mute` でも届く例外なので、設定画面の文言もそのことが分かるようにする（文言の変更は React 側で行う）。未読カウントの扱いは変えない。
+- `mute` には明示メンション（`@user` / `@@user` / `@channel` / `@here` と E2EE の `explicit_mentions.user_ids`）だけを届ける。`reply` / `reaction` / `dm` / `channel_message` は作らない。`@channel` / `@here` は `mute` でも届く例外なので、設定画面の文言もそのことが分かるようにする（文言の変更は React 側で行う）。未読カウントの扱いは変えない。
 - `missed_call` はレベルの対象外で、従来どおり届ける。
 - 退出（`channel_user` 行の削除）で `channel_user_notification_settings_sync` トリガーが設定行も削除する。再参加すると設定行は `mentions` で作り直され、退出前の `all` / `mute` は引き継がれない。
 - APNs でも `channel_message` を通常通知（`notificationType: channel_message`）として届ける。暗号化チャンネルでは本文を解析せず既存のプレースホルダを使う。iOS はチャンネル・DM の詳細から通知レベルを変更でき、暗号化された会話でも `all` を選べる。設定は本人の専用 Shape をアカウントごとに1本購読し、非表示時に停止する。詳細を開いたときだけ GET、変更時だけ PATCH を使い、ポーリングは追加しない。通知一覧と Watch では `reply` と `channel_message` の種類を表示する。

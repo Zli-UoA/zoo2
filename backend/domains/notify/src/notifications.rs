@@ -398,8 +398,12 @@ pub async fn create_message_notifications(
 
     // 通常のメンション（全員宛ても含む）が 1 回でもあれば、出現順にかかわらず通常配信する。
     // 個人宛ての温かいメンションもスレッドへの自動参加とミュートの例外に含める。
+    let mut reply_mentions = HashMap::<String, bool>::new();
     let mut mention = |user: &str, warm: bool| {
-        if user != actor_id && member_ids.contains(user) {
+        if user == actor_id {
+            return;
+        }
+        if member_ids.contains(user) {
             direct_mention_ids.insert(user.to_owned());
             targets_to_notify
                 .entry(user.to_owned())
@@ -408,6 +412,13 @@ pub async fn create_message_notifications(
                     kind: "mention",
                     in_app_only: warm,
                 });
+        } else if parent_author_id == Some(user) || participant_levels.contains_key(user) {
+            // 未参加でも公開チャンネルの返信を受け取れる場合がある。
+            // 宛先やスレッド参加者には加えず、返信の配信方法だけを控える。
+            reply_mentions
+                .entry(user.to_owned())
+                .and_modify(|in_app_only| *in_app_only &= warm)
+                .or_insert(warm);
         }
     };
 
@@ -433,6 +444,11 @@ pub async fn create_message_notifications(
         mention(user_id, warm.contains(user_id));
     }
 
+    let reply = |user: &str| MessageTarget {
+        kind: "reply",
+        in_app_only: reply_mentions.get(user) == Some(&true),
+    };
+
     // 3. スレッド返信: 親メッセージの投稿者 (本人除く)
     // [P2] 公開チャンネルなら非メンバー投稿者であっても返信通知を作成する
     // プライベートチャンネルの場合は channel_user 所属を確認し、キック/退出者には通知しない。
@@ -452,7 +468,7 @@ pub async fn create_message_notifications(
             // 既にメンション対象になっていれば "mention" を優先
             targets_to_notify
                 .entry(parent_id.to_string())
-                .or_insert(MessageTarget::new("reply"));
+                .or_insert_with(|| reply(parent_id));
         }
     }
 
@@ -468,7 +484,7 @@ pub async fn create_message_notifications(
         }
         targets_to_notify
             .entry(user_id.clone())
-            .or_insert(MessageTarget::new("reply"));
+            .or_insert_with(|| reply(user_id));
     }
 
     // 通常の DM も現在の参加者全員へ通知する。メンション・返信は優先して重複させない。

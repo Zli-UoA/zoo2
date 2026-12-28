@@ -887,18 +887,7 @@ async fn warm_mentions_only_enqueue_devices_for_ordinary_recipients() -> anyhow:
     .await?;
     assert_eq!(status, StatusCode::OK, "{body}");
 
-    let mut tx = db.transaction().await?;
-    let inbox = test_db::query(
-        &mut tx,
-        "
-        SELECT json_build_array(n.user_id,n.notification_type,n.is_read,n.in_app_only,
-            ARRAY(SELECT job->>'provider' FROM notify_jobs
-                  WHERE job->>'id'=n.id AND job->>'recipient'=n.user_id ORDER BY 1))::text
-        FROM notification_events n WHERE n.message_id=$1 ORDER BY n.in_app_only",
-        &[&id],
-    )
-    .await?;
-    tx.commit().await?;
+    let inbox = inbox_with_providers(&mut db, &id).await?;
     assert_eq!(
         inbox,
         [
@@ -912,7 +901,66 @@ async fn warm_mentions_only_enqueue_devices_for_ordinary_recipients() -> anyhow:
             json!([warm, "mention", false, true, []]),
         ]
     );
+
+    // 公開チャンネルでは未参加の親投稿者とスレッド参加者にも reply が届く。
+    // 個人宛ての書き方で通知種別や対象を増やさず、端末への配信だけを選ぶ。
+    let public = new_channel(&app, &sender).await?;
+    let root = uuid::Uuid::new_v4().to_string();
+    send_message(&app, &warm, &public, &root, "root", None).await?;
+    join_channel(&app, &ordinary, &public).await?;
+    for route in [
+        format!("/api/threads/{root}/join"),
+        format!("/api/channels/{public}/leave"),
+    ] {
+        let (status, body) = post_json(&app, &ordinary, "POST", &route, json!({})).await?;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+    for (text, quiet, regular) in [
+        (
+            format!("@@warm-{suffix} @@normal-{suffix} @normal-{suffix} @@outside-{suffix}"),
+            &warm,
+            &ordinary,
+        ),
+        (
+            format!("@warm-{suffix} @@warm-{suffix} @@normal-{suffix} @@outside-{suffix}"),
+            &ordinary,
+            &warm,
+        ),
+    ] {
+        let reply = uuid::Uuid::new_v4().to_string();
+        send_message(&app, &sender, &public, &reply, &text, Some(&root)).await?;
+        assert_eq!(
+            inbox_with_providers(&mut db, &reply).await?,
+            [
+                json!([
+                    regular,
+                    "reply",
+                    false,
+                    false,
+                    ["fcm", "production", "sandbox", "web"]
+                ]),
+                json!([quiet, "reply", false, true, []]),
+            ],
+            "{text}"
+        );
+    }
     Ok(())
+}
+
+async fn inbox_with_providers(db: &mut toasty::Db, id: &str) -> anyhow::Result<Vec<Value>> {
+    let mut tx = db.transaction().await?;
+    let inbox = test_db::query(
+        &mut tx,
+        "
+        SELECT json_build_array(n.user_id,n.notification_type,n.is_read,n.in_app_only,
+            ARRAY(SELECT job->>'provider' FROM notify_jobs
+                  WHERE job->>'id'=n.id AND job->>'recipient'=n.user_id ORDER BY 1))::text
+        FROM notification_events n WHERE n.message_id=$1 ORDER BY n.in_app_only",
+        &[id],
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(inbox)
 }
 
 #[tokio::test]
