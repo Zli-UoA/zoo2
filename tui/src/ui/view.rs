@@ -137,7 +137,11 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     }
 
     match &app.mode {
-        Mode::Help => draw_help(frame),
+        Mode::Help { scroll } => {
+            app.mode = Mode::Help {
+                scroll: draw_help(frame, *scroll),
+            }
+        }
         Mode::Inbox { index } => draw_inbox(frame, app, *index),
         Mode::Keywords => draw_keywords(frame, app),
         Mode::ConfirmDelete { .. } => draw_popup(
@@ -2269,17 +2273,32 @@ const HELP: &[(&str, &str)] = &[
     ("q / Ctrl+C", "終了"),
 ];
 
-fn draw_help(frame: &mut Frame) {
-    let lines = HELP
+fn draw_help(frame: &mut Frame, scroll: usize) -> usize {
+    // 折り返した後の行で移動し、端末の高さが変わった時も末尾を越えないようにする。
+    let width = usize::from(frame.area().width.min(POPUP_WIDTH).saturating_sub(2)).max(1);
+    let room = usize::from(frame.area().height.saturating_sub(2)).max(1);
+    let lines: Vec<_> = HELP
         .iter()
-        .map(|(key, action)| {
-            Line::from(vec![
+        .flat_map(|(key, action)| {
+            let line = Line::from(vec![
                 Span::styled(format!("{key:<16}"), Style::new().fg(ACCENT)),
                 Span::raw(*action),
-            ])
+            ]);
+            timeline::wrap(line, width)
         })
         .collect();
-    draw_popup(frame, "キー操作", lines);
+    let scroll = scroll.min(lines.len().saturating_sub(room));
+    let title = if lines.len() > room {
+        "キー操作  j/k で移動  g/G で先頭/末尾"
+    } else {
+        "キー操作"
+    };
+    draw_popup(
+        frame,
+        title,
+        lines.into_iter().skip(scroll).take(room).collect(),
+    );
+    scroll
 }
 
 /// 暗号化の画面（#360）。
@@ -6960,6 +6979,25 @@ mod tests {
         assert!(render(&mut app).contains("検索: sec"));
         press(&mut app, KeyCode::Enter);
         assert_eq!(app.current.as_deref(), Some("c2"));
+    }
+
+    #[tokio::test]
+    async fn help_reaches_the_last_shortcut_on_small_screens() {
+        let mut app = app();
+        for (width, height) in [(90, 33), (38, 10)] {
+            press(&mut app, KeyCode::Char('?'));
+            assert!(render_sized(&mut app, width, height).contains("Tab / Shift+Tab"));
+            press(&mut app, KeyCode::End);
+            assert!(render_sized(&mut app, width, height).contains("q / Ctrl+C"));
+            press(&mut app, KeyCode::Home);
+            assert!(render_sized(&mut app, width, height).contains("Tab / Shift+Tab"));
+            press(&mut app, KeyCode::Char('j'));
+            assert!(!render_sized(&mut app, width, height).contains("Tab / Shift+Tab"));
+            press(&mut app, KeyCode::Up);
+            assert!(render_sized(&mut app, width, height).contains("Tab / Shift+Tab"));
+            press(&mut app, KeyCode::Esc);
+            assert_eq!(app.mode, Mode::Normal);
+        }
     }
 
     fn render_sized(app: &mut App, width: u16, height: u16) -> String {
