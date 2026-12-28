@@ -134,8 +134,8 @@ class NotificationInbox internal constructor(private val session: Session) {
     val loadFailed: Boolean get() = session.activityPubNotifications.error
     val nextCursor: String? get() = session.activityPubNotifications.nextCursor
 
-    fun source(page: NotificationWindow, people: List<Row>) = InboxSource(page,
-        people, session.networkRevision, previewRevision, deniedRevision, previews.toMap())
+    fun source(page: NotificationWindow) = InboxSource(page,
+        page.people, session.networkRevision, previewRevision, deniedRevision, previews.toMap())
 
     /** 削除・失効だけを即時に除く。新着・既読・画像の更新時は次の表示ができるまで読み続けられる。 */
     fun revoked(inbox: PreparedInbox): Set<String> {

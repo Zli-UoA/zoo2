@@ -37,7 +37,11 @@ class NotificationInboxBindingTest {
     @Test fun temporaryActivityFailureKeepsTheWholeSavedListWhileTheShapeMovesAhead() =
         refreshBoth(activityFirst = true, retry = true)
 
-    private fun refreshBoth(activityFirst: Boolean, retry: Boolean = false) = runTest {
+    @Test fun namesAreNotReplacedBeforeTheNotificationBodies() =
+        refreshBoth(activityFirst = false, namesFirst = true)
+
+    private fun refreshBoth(activityFirst: Boolean, retry: Boolean = false, namesFirst: Boolean = false) = runTest {
+        val names = CompletableDeferred<Unit>()
         val channels = CompletableDeferred<Unit>()
         val activity = CompletableDeferred<Unit>()
         val requests = mutableListOf<String>()
@@ -51,6 +55,15 @@ class NotificationInboxBindingTest {
                     val path = request.url.encodedPath
                     if (request.url.parameters["live"] == "true") awaitCancellation()
                     when (path) {
+                        "/api/shapes/users" -> {
+                            requests += path
+                            names.await()
+                            respond("""[{"key":"other","value":{"id":"other","display_name":"更新後"},"headers":{"operation":"insert"}},
+                                {"headers":{"control":"up-to-date"}}]""", headers = headersOf(
+                                "electric-handle" to listOf("u"), "electric-offset" to listOf("1_0"),
+                                "electric-cursor" to listOf("1"), "electric-schema" to listOf("{}"),
+                                "content-type" to listOf("application/json")))
+                        }
                         "/api/shapes/notifications" -> {
                             requests += path
                             channels.await()
@@ -82,6 +95,7 @@ class NotificationInboxBindingTest {
             override suspend fun activityPubDisplayGeneration() = 0L
             override suspend fun readCache(key: String) = when (key) {
                 shapeCacheKey(config, "notifications") -> "[$notice]"
+                shapeCacheKey(config, "users") -> """[{"id":"other","display_name":"保存済み"}]"""
                 ActivityPubDisplay.notifications -> """{"unread_count":1,"items":[{"id":"saved","kind":"like",
                     "actor_id":"other","post_id":"post","content":"saved","is_read":false}]}"""
                 else -> null
@@ -94,19 +108,22 @@ class NotificationInboxBindingTest {
             backgroundScope, platform.env, activityPubDisplayDispatcher = StandardTestDispatcher(testScheduler))
         val inbox = NotificationInboxBinding(app)
         val frames = mutableListOf<Set<String>>()
+        val authors = mutableListOf<Pair<Set<String>, String>>()
         val cached = setOf("channel:notification:local", "activitypub:saved")
         val fresh = setOf("channel:notification:local", "channel:notification:new")
         var items = emptyList<InboxItem>()
         try {
             app.activityPubNotifications.ensureLoaded()
             runCurrent()
-            assertEquals(listOf("/api/activitypub/notifications", "/api/shapes/notifications"), requests.sorted())
+            assertEquals(listOf("/api/activitypub/notifications", "/api/shapes/notifications", "/api/shapes/users"), requests.sorted())
             controller.get().setContent {
                 val page = inbox.screen(emptyMap(), visible = true)
                 SideEffect {
                     items = page.items
                     val ids = items.mapTo(mutableSetOf()) { it.id }
                     if ((frames.isNotEmpty() || ids == cached) && frames.lastOrNull() != ids) frames += ids
+                    val name = items.firstOrNull { it.id.startsWith("channel:") }?.actors?.firstOrNull()?.name
+                    if (frames.isNotEmpty() && name != null && authors.lastOrNull() != (ids to name)) authors += ids to name
                 }
             }
             ui.waitUntil(5000) { runCurrent(); frames.lastOrNull() == cached }
@@ -115,6 +132,7 @@ class NotificationInboxBindingTest {
             ui.runOnIdle {
                 assertTrue(inbox.accepts(local))
                 assertTrue(inbox.accepts(post))
+                if (namesFirst) names.complete(Unit)
                 (if (activityFirst) activity else channels).complete(Unit)
                 runCurrent()
                 assertTrue(inbox.accepts(local))
@@ -130,11 +148,18 @@ class NotificationInboxBindingTest {
                 assertTrue(inbox.accepts(post))
                 app.activityPubNotifications.refresh()
             }
-            ui.waitUntil(5000) { runCurrent(); frames.lastOrNull() == fresh }
+            runCurrent()
+            ui.waitForIdle()
+            if (!namesFirst) {
+                assertEquals(listOf(cached), frames)
+                names.complete(Unit)
+            }
+            ui.waitUntil(5000) { runCurrent(); frames.lastOrNull() == fresh && authors.lastOrNull()?.second == "更新後" }
+            assertEquals(listOf(cached to "保存済み", fresh to "更新後"), authors)
             assertEquals(listOf(cached, fresh), frames)
             assertTrue(inbox.accepts(local))
             assertFalse(inbox.accepts(post))
-            assertEquals(if (retry) 3 else 2, requests.size)
+            assertEquals(if (retry) 4 else 3, requests.size)
         } finally {
             controller.pause().stop().destroy()
             app.close()

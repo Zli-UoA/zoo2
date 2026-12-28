@@ -37,14 +37,14 @@ class NotificationInboxBinding(private val app: Session) : InboxContent {
         responses: Map<String, FollowResponse>, visible: Boolean,
     ): AndroidScreen.Notifications {
         val window by inbox.display.collectChannelState()
-        val users by app.repo.users.displayRows.collectChannelState()
+        val users by app.repo.users.displaySources.collectChannelState()
         val blocked by app.repo.channelsWithoutAccess.collectChannelState()
         val channels by app.repo.notifications.displaySources.collectChannelState()
         val locale = app.env.locale
         val context = LocalContext.current.applicationContext
         val dictionary = remember(context, locale) { lazy { readAndroidDictionary(context, locale) } }
-        val source by remember(window, FeedRef(users), inbox) {
-            derivedStateOf { window?.let { inbox.source(it, users) } }
+        val source by remember(window, inbox) {
+            derivedStateOf { window?.let(inbox::source) }
         }
         val actions = if (responses is androidx.compose.runtime.snapshots.SnapshotStateMap) responses.toMap() else responses
         val input = remember(source, dictionary, FeedRef(actions)) {
@@ -60,7 +60,7 @@ class NotificationInboxBinding(private val app: Session) : InboxContent {
                 InboxPage(ready, ready.items.map { it.inboxItem(actions[it.followActivity]) })
             }
         }
-        val prepared = rememberPreparedFeed(app to app.env.homeVisible, input.takeIf { visible })
+        val prepared = rememberPreparedFeed(Triple(app, app.env.homeVisible, users.denied), input.takeIf { visible })
         val page = prepared?.content
         val revoked = remember(page, blocked, channels.denied, inbox) {
             derivedStateOf { page?.let { inbox.revoked(it.inbox) }.orEmpty() }
