@@ -110,6 +110,7 @@ pub async fn mark_read(
 pub struct MentionUserCandidate {
     pub raw: String,
     pub trimmed: Option<String>,
+    pub warm: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -129,7 +130,7 @@ pub fn is_mention_boundary(prev: char) -> bool {
         )
 }
 
-/// メッセージ本文からメンション (@username, @channel, @here) を抽出する
+/// メッセージ本文からメンション (@username, @username🔕, @channel, @here) を抽出する。
 ///
 /// [P3] @ の直前が行頭・空白・開き括弧などの区切り文字であることを要求する (メールアドレスやURLの除外)。
 /// また、Thanks @bob. のように文末に句読点がある場合でもユーザー名候補として照合できるよう、
@@ -175,6 +176,7 @@ pub fn extract_mentions(content: &str) -> MentionTargets {
                         user_candidates.push(MentionUserCandidate {
                             raw: token,
                             trimmed,
+                            warm: chars.get(end) == Some(&'🔕'),
                         });
                     }
                     i = end;
@@ -300,18 +302,17 @@ pub async fn create_message_notifications(
     let channel = Channel::get_by_id(tx, message.channel_id).await?;
     emit_timing("notif_channel", message.id, began);
 
-    let (mentions, mentioned_ids) = if channel.encrypted {
-        let explicit = explicit_mentions.unwrap_or_default();
-        (
-            MentionTargets {
-                user_candidates: Vec::new(),
-                has_channel: explicit.channel,
-                has_here: explicit.here,
-            },
-            explicit.user_ids.to_vec(),
-        )
+    let explicit = explicit_mentions
+        .filter(|_| channel.encrypted)
+        .unwrap_or_default();
+    let mentions = if channel.encrypted {
+        MentionTargets {
+            user_candidates: Vec::new(),
+            has_channel: explicit.channel,
+            has_here: explicit.here,
+        }
     } else {
-        (extract_mentions(message.content), Vec::new())
+        extract_mentions(message.content)
     };
 
     // チャンネル所属メンバーを1回で取得 (走査は M 行、メンバーごとの再問い合わせはしない)。
@@ -375,6 +376,21 @@ pub async fn create_message_notifications(
         }
     }
 
+    // 通常のメンション（全員宛ても含む）が 1 回でもあれば、出現順にかかわらず通常配信する。
+    // 個人宛ての温かいメンションもスレッドへの自動参加とミュートの例外に含める。
+    let mut mention = |user: &str, warm: bool| {
+        if user != actor_id && member_ids.contains(user) {
+            direct_mention_ids.insert(user.to_owned());
+            targets_to_notify
+                .entry(user.to_owned())
+                .and_modify(|target| target.in_app_only &= warm)
+                .or_insert(MessageTarget {
+                    kind: "mention",
+                    in_app_only: warm,
+                });
+        }
+    };
+
     // 2. @username: 該当ユーザーが存在する場合 (本人除く)
     // [P3] raw (完全一致) で引いた後、見つからなければ trimmed (末尾句読点除去) で引く
     for candidate in mentions.user_candidates {
@@ -386,21 +402,15 @@ pub async fn create_message_notifications(
             None
         };
 
-        if let Some(user) = user_opt
-            && user != actor_id
-            && member_ids.contains(&user)
-        {
-            direct_mention_ids.insert(user.clone());
-            targets_to_notify.insert(user, MessageTarget::new("mention"));
+        if let Some(user) = user_opt {
+            mention(&user, candidate.warm);
         }
     }
 
     // 2'. 暗号化チャンネルの `mentions.user_ids`: メンバーだけ (本人除く)
-    for user_id in mentioned_ids {
-        if user_id != actor_id && member_ids.contains(&user_id) {
-            direct_mention_ids.insert(user_id.clone());
-            targets_to_notify.insert(user_id, MessageTarget::new("mention"));
-        }
+    let warm: HashSet<_> = explicit.warm_user_ids.iter().collect();
+    for user_id in explicit.user_ids {
+        mention(user_id, warm.contains(user_id));
     }
 
     // 3. スレッド返信: 親メッセージの投稿者 (本人除く)
@@ -760,6 +770,7 @@ pub struct MessageInput<'a> {
 #[derive(Default)]
 pub struct MentionsInput<'a> {
     pub user_ids: &'a [String],
+    pub warm_user_ids: &'a [String],
     pub channel: bool,
     pub here: bool,
 }
