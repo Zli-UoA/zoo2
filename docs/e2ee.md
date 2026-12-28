@@ -2168,7 +2168,7 @@ A の QR を B が読み取る場合です（B の QR を A が読み取る場�
   - ロックの順序：複数のオブジェクトを一緒に使う操作は、端末アカウント、`OutboundSession`、`OlmSessionStore`、`InboundSessionStore` の順にロックを取る。`BackupUploadState` は `InboundSessionStore` より先に取る。
   - コアの Olm セッション、受信用セッション、`TrustStore` の保存形式は #359 で足した（[暗号ストア](#暗号ストア)）。UniFFI では、#359 の Android の暗号ストアと同じ PR で `OlmSessionStore.pickle_sessions` と `restore_session`、`InboundSessionStore.pickle_session` と `restore_session`、`TrustStore.pickle` と `from_pickle` として公開した（どれも端末アカウントを先にロックする）。送信用セッションの保存形式は、送信を行う #361 で足す。
   - ABI は `arm64-v8a`、`armeabi-v7a`、`x86_64`（エミュレーター）。`x86` は入れない。`minSdk` は 26（アプリと同じ）。
-  - `.so` とバインディングはリポジトリに入れず、Gradle（`frontend-compose/build.gradle.kts`）がビルドのたびに作る。Android の各 ABI の `.so` は cargo-ndk（4.1.2）で作って jniLibs に入れ、Kotlin のバインディングはホスト向けの `.so` から、同じクレートの `uniffi-bindgen`（`--features cli`）で作る（ライブラリーと版が必ず一致する）。単体テスト（JVM）は同じホストの `.so` を JNA で読む。
+  - `.so` とバインディングはリポジトリに入れず、Gradle（[`frontend-compose/core/crypto/build.gradle.kts`](../frontend-compose/core/crypto/build.gradle.kts)）がビルドのたびに作る。Android の各 ABI の `.so` は cargo-ndk（4.1.2）で作って jniLibs に入れ、Kotlin のバインディングはホスト向けの `.so` から、同じクレートの `uniffi-bindgen`（`--features cli`）で作る（ライブラリーと版が必ず一致する）。単体テスト（JVM）は同じホストの `.so` を JNA で読む。
   - ツール：`nix develop .#android` で、Android 向けの std を足した Rust、cargo-ndk、Android SDK（35）と NDK（29.0.14206865）が入る。既定の devShell と `rust-toolchain.toml` には足さない（Android を触らない人に NDK や std を入れないため）。CI Android も同じ版の NDK を使う。
 
 #### wasm バインディング（#352）
@@ -2347,7 +2347,7 @@ iOS は暗号化チャンネルの観測履歴を `e2ee/<ID>/encryption-history/
 - 送り方：FCM の data（`backend/domains/notify/src/push/fcm.rs`）に、Web Push と同じ `e2ee`（`recipient_id` と、zoo-crypto の `EncryptedMessage` と同じ形の `message`）を、JSON の文字列で入れる（FCM の data の値は文字列だけ）。`body` は Web と同じく「新しいメッセージ」。どれもサーバーが元から持つ値で、Push のために新しくサーバーに渡る値はない。
   - FCM の data は、Web Push と違って RFC 8291 で暗号化しないので、Google には `e2ee` の中身（チャンネル、メッセージ、送信者の ID、epoch、Megolm の暗号文）が見える。本文は Megolm の暗号文のままで読めない。タイトル（送信者の名前）、チャンネル名、通知の種類は、平文チャンネルと同じく今までも data に入っている。
   - 上限：data を JSON にした長さが 4096 バイトを超えるなら、`e2ee` を外して送る（Web Push の `encrypt_fitting` と同じ考え方。`fitting_message`）。外しても超えるなら送らない（今までどおり）。
-- 受け取り方（`frontend-compose` の `androidApp` の `EncryptedPush.kt`、`ZooMessagingService`）。
+- 受け取り方。`androidApp` の [`ZooMessagingService`](../frontend-compose/androidApp/src/main/kotlin/zoo/android/ZooMessagingService.kt) が FCM の通知を受け取る。復号処理は `platform:notifications` の [`EncryptedPush.kt`](../frontend-compose/platform/notifications/src/main/kotlin/zoo/android/EncryptedPush.kt) にある。
   1. `binding` が今の端末の登録と一致し（今ログインしているユーザーで）、`e2ee.recipient_id` がそのユーザーと一致するときだけ復号する。`e2ee` の形が違えば復号しない（Web の `parsePushE2ee` と同じ規則）。
   2. 暗号ストアの選び方は、ログインしたときと同じ接続先とユーザー（`CryptoStoreFiles.android`）。
   3. 同じプロセスでアプリが暗号ストアを開いていれば、そのストアで復号する（画面の表示と同じく版の記録で照合し、古い版や同じ版で中身が違うと分かった本文は出さない）。開いていなければ、ディレクトリーの印を取るあいだに `state.json` と保存鍵を読むだけにして印を返し、読んだ写しからメモリーだけで復号する（`CryptoStore.decryptForNotification`）。写しは書き戻さず、保存鍵を開けなくても暗号ストアを作り直さない。そのため、この経路ではリプレイと古い版の検出が効かない（Web の Service Worker の写しと同じ）。

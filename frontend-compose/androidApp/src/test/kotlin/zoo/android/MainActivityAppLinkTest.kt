@@ -32,50 +32,6 @@ class MainActivityAppLinkTest {
     private val server = "https://zoo.example"
     private fun view(url: String) = Intent(Intent.ACTION_VIEW, Uri.parse(url))
 
-    @Test fun migratingDisabledHomeKeepsTheTabOrderAndAllowsShowingHomeAgain() {
-        val controller = Robolectric.buildActivity(android.app.Activity::class.java).setup()
-        val activity = controller.get()
-        val prefs = activity.getSharedPreferences("preferences", 0)
-        val http = HttpClient(MockEngine { awaitCancellation() })
-        try {
-            prefs.edit()
-                .putBoolean("zoo.home.visible", false)
-                .putString("navigation-order", "Search,Home,Channels")
-                .putStringSet("navigation-hidden", setOf("Search"))
-                .putString("navigation-start", "Home")
-                .commit()
-            val platform = testAndroidPlatform(activity, http, zoo.Config(server, "/api/shapes", "me", false))
-            val migrated = prefs.navigationTabs()
-            assertEquals(listOf(TopPage.Search, TopPage.Home, TopPage.Channels), migrated.order.take(3))
-            assertEquals(setOf(TopPage.Search, TopPage.Home), migrated.hidden)
-            assertEquals(TopPage.Channels, migrated.start)
-            assertEquals(TopPage.Home, migrated.shortcut("open-tab:Home"))
-            assertTrue(platform.env.homeVisible)
-            assertFalse(prefs.contains("zoo.home.visible"))
-
-            platform.saveTabs(migrated.toggle(TopPage.Home))
-            val restored = prefs.navigationTabs()
-            assertEquals(migrated.order, restored.order)
-            assertEquals(setOf(TopPage.Search), restored.hidden)
-            assertEquals(TopPage.Channels, restored.initial())
-        } finally {
-            http.close()
-            controller.pause().stop().destroy()
-        }
-    }
-
-    @Test fun invalidPreferenceTypesDoNotDiscardValidTabOrder() {
-        val prefs = org.robolectric.RuntimeEnvironment.getApplication().getSharedPreferences("preferences", 0)
-        prefs.edit().putString("navigation-order", "Search,Channels,Home")
-            .putString("navigation-hidden", "Bubble").putString("navigation-start", "Removed").commit()
-        assertEquals(TopPage.Search, prefs.navigationTabs().initial())
-        prefs.edit().remove("navigation-start").commit()
-        assertEquals(TopPage.Home, prefs.navigationTabs().initial())
-        prefs.edit().putInt("navigation-order", 1).putBoolean("navigation-start", true)
-            .putStringSet("navigation-hidden", setOf("Home")).commit()
-        assertEquals(TopPage.Channels, prefs.navigationTabs().initial())
-    }
-
     @Test fun newerNavigationCancelsTheWaitingDirectShare() = runTest {
         val controller = Robolectric.buildActivity(MainActivity::class.java).create()
         val activity = controller.get()
@@ -118,22 +74,17 @@ class MainActivityAppLinkTest {
         restored.destroy()
     }
 
-    @Test fun aResolvedNotificationIsNotReplayedOnRotationButAnIdenticalNewTapIsAccepted() = runTest {
-        val history = ViewIntentHistory()
-        val entries = ActivityEntryStore(backgroundScope, history)
-        val first = LaunchRequest(view("$server/channels/general"))
-        entries.dispatch(ActivityEntryIntent.Receive(first))
-        val push = Intent(AndroidPushRegistration.OPEN_ACTION).putExtra("path", "/channels/general")
-        val latest = LaunchRequest(push)
-        entries.dispatch(ActivityEntryIntent.Receive(latest))
-        entries.dispatch(ActivityEntryIntent.Resolve(first))
-        assertEquals(latest, entries.state.value.request)
-        entries.dispatch(ActivityEntryIntent.Resolve(latest))
-        val restored = ViewIntentHistory()
-        assertFalse(restored.receive(Intent(push), android.os.Bundle().also(history::save)))
-        assertTrue(restored.receive(Intent(push)))
-        assertNull(entries.state.value.request)
-        entries.close()
+    @Test fun newShareReplacesThePendingStartupLink() {
+        for (url in listOf("$server/home/posts/42", "$server/channels/general?notes=active")) {
+            val controller = Robolectric.buildActivity(MainActivity::class.java, view(url)).create()
+            try {
+                controller.newIntent(Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_TEXT, "共有"))
+                assertEquals("共有", controller.get().shared?.text)
+                assertNull(controller.get().takeContentLink(server), url)
+            } finally {
+                controller.destroy()
+            }
+        }
     }
 
     @Test fun authenticationCallbacksNeverReplaceAnUnconsumedContentLink() {
@@ -180,7 +131,7 @@ class MainActivityAppLinkTest {
             state.openContentLink(assertNotNull(activity.takeContentLink(server)), zap)
             assertFalse(zap.visible)
             assertEquals("post", state.overlay)
-            assertEquals("42", state.openedPostId)
+            assertEquals("42", state.feed.openedPostId)
             val parent = "019503a2-2290-701b-bf20-1a3338885566"
             val reply = "019503a2-2290-701b-bf20-1a3338885577"
             controller.newIntent(view("$server/channels/general?thread=$parent&message=%7B$reply%7D"))

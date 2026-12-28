@@ -1,9 +1,10 @@
-plugins { kotlin("multiplatform") }
+plugins { id("com.android.library") }
 
-kotlin {
-    jvm { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) } }
-    sourceSets.commonMain.dependencies {
-        api(project(":core:domain"))
-        api(project(":core:mvi"))
-    }
+dependencies {
+    implementation("androidx.core:core:1.16.0")
+}
+
+tasks.withType<Test>().configureEach {
+    inputs.file("../../../client-types/fixtures/translation-detect-corpus.json")
+        .withPathSensitivity(PathSensitivity.RELATIVE)
 }

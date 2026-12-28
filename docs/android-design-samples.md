@@ -13,6 +13,7 @@
 | 画面 | Compose 実キャプチャ | 見る箇所 |
 | --- | --- | --- |
 | ホーム | [タイムライン](images/android-design/home.png) | 枠を減らした投稿、無彩色の本文面、投稿アイコン |
+| 投稿リンクからの起動 | [ライト](images/android-design/rebuild/startup-post-link-light.png)・[ダーク](images/android-design/rebuild/startup-post-link-dark.png) | 接続前に「保存済みの画面を見る」を押すと、リンク先への移動を保留したまま保存済みの画面を開ける |
 | 読み込み中のバー | [ホームの新着](images/android-design/rebuild/home-loading-new-notes.png)・投稿詳細の返信（[ライト](images/android-design/rebuild/post-loading-replies-light.png)・[ダーク](images/android-design/rebuild/post-loading-replies-dark.png)） | ホームは一覧の上端、投稿詳細はヘッダーの下端に重ね、新着ボタンや本文の位置を保つ |
 | ホームの返信先 | [ライト](images/android-design/rebuild/home-reply-context-light.png)・[ダーク](images/android-design/rebuild/home-reply-context-dark.png) | 本文と引用を含む親投稿、表示できない親の案内、それぞれの返信までの縦線 |
 | 連合先のプロフィール | [ライト](images/android-design/rebuild/profile-light.png)・[ダーク](images/android-design/rebuild/profile-dark.png) | 表示名と自己紹介に同じ絵文字を表示し、ホストを省いたメンションを連合先へリンクする |

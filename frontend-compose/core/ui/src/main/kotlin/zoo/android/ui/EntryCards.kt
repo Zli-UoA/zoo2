@@ -120,7 +120,7 @@ internal fun EntryBlocks(
 }
 
 @Composable
-internal fun EntryCards(cards: List<EntryCard>, colors: AndroidColors, open: ((String) -> Unit)? = null) {
+fun EntryCards(cards: List<EntryCard>, colors: AndroidColors, open: ((String) -> Unit)? = null) {
     if (cards.isEmpty()) return
     Column(Modifier.entryCardSpacing(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         cards.forEach { card ->

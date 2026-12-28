@@ -1,0 +1,52 @@
+package zoo.android
+
+import androidx.compose.runtime.State
+import kotlinx.coroutines.*
+import kotlinx.serialization.json.JsonElement
+import zoo.RequestApi
+
+/** 永続化する項目を明示した表示モデルだけが実装する。HTTP 応答や Row を書く API は設けない。 */
+sealed interface ReadProjection
+
+interface ReadCodec<D : ReadProjection> {
+    val version: Int
+    fun decode(value: JsonElement): D
+    fun encode(display: D): String
+}
+
+sealed interface CachePolicy {
+    data object Default : CachePolicy
+    data class Excluded(val reason: String) : CachePolicy {
+        init { require(reason.isNotBlank()) }
+    }
+}
+
+abstract class ReadResource<P, D : ReadProjection>(
+    val id: String,
+    val codec: ReadCodec<D>,
+    val policy: CachePolicy = CachePolicy.Default,
+) {
+    /** 正規化した GET パス（ワークスペース、クエリを含む）を通信とキーで共用する。 */
+    abstract fun path(params: P): String
+    open fun legacyKey(account: ShareAccount): String? = null
+}
+
+/** 保存不可の応答は今の呼び出し元だけに渡し、次の画面の初期値にしない。 */
+data class ReadResult<D : ReadProjection>(val display: D, val reusable: Boolean)
+
+interface DisplayReads {
+    fun <P, D : ReadProjection> entry(resource: ReadResource<P, D>, params: P): DisplayEntry<D>
+}
+
+interface DisplayEntry<D : ReadProjection> : State<D?> {
+    suspend fun <T : Any> readLatest(
+        api: RequestApi, checkAccess: () -> Unit, project: suspend (D) -> T,
+    ): Pair<Long, T>
+
+    suspend fun <T> change(expected: Long, block: suspend () -> T): Pair<Long, T>?
+    suspend fun refresh(
+        api: RequestApi, displayDispatcher: CoroutineDispatcher = Dispatchers.Default, publish: (D?) -> Unit,
+    ): ReadResult<D>?
+
+    suspend fun publish(display: D, reusable: Boolean, transient: (D?) -> Unit = {}): ReadResult<D>
+}
