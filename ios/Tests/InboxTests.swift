@@ -23,6 +23,7 @@ struct InboxTests {
         harness.stub { request in
             switch request.url?.path {
             case "/api/shapes/notifications":
+                #expect(request.url?.query?.contains("include_in_app_only=true") == true)
                 if shapeRequests.withLock({ $0 += 1; return $0 }) == 1 { return (503, [:], Data()) }
                 let rows = [("n1", "c", "m1"), ("n2", "c", "m2"), ("n3", "c", "offscreen"), ("n4", "other", "m1")]
                 let events: [[String: Any]] = rows.map { id, channel, message in

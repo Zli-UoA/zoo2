@@ -457,6 +457,22 @@ test('Calls edits union with route and Notify coverage, and unknown files or mov
   }
 });
 
+test('inbox plans run for fixture and SQL changes on PRs and in the merge queue', t => {
+  if (!hasTomllib) return t.skip('Requires tomllib');
+  const read = name => readFileSync(new URL('../workflows/' + name + '.yaml', import.meta.url), 'utf8');
+  for (const path of [
+    'backend/tests/fixtures/inbox_delivery_plans.py',
+    'backend/tests/fixtures/read_history.sql',
+    'backend/tests/fixtures/read_plans.py',
+    'backend/domains/notify/src/insert_channel_notifications.sql',
+    'backend/domains/notify/src/read_locked.sql',
+  ]) {
+    const pr = selectPrPlans([{ status: 'M', path }]);
+    const queue = selectMergeQueue('a'.repeat(40), read, () => 'M\0' + path + '\0');
+    for (const selection of [pr, queue]) assert.ok(selection['ci-read-state-worker-budget'], path);
+  }
+});
+
 test('transitive consumers contribute packages and their DB budgets', async t => {
   if (!hasTomllib) return t.skip('Requires python3 with tomllib to parse fixture manifests');
   const changes = [{ status: 'M', path: 'backend/domains/calls/src/lib.rs' }];

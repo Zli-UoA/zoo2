@@ -1185,8 +1185,10 @@ class SyncedTable(
                     "channel_notification_settings" -> "user_channel_notification_settings"
                     else -> name
                 }
+            // キャッシュキーと購読数は保ったまま、端末での通知抑制に対応していることを伝える。
             val shapeParams =
-                if (!direct) params
+                if (!direct && name == "notifications") params + ("include_in_app_only" to "true")
+                else if (!direct) params
                 else
                     buildMap {
                         put("table", table)
