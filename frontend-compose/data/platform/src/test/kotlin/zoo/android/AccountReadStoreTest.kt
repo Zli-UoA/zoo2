@@ -356,6 +356,36 @@ class AccountReadStoreTest {
         }
     }
 
+    @Test fun restoringAnotherSettingCannotHoldBackTheOpenWindows() = runTest {
+        val restoring = CompletableDeferred<Unit>()
+        val published = CountDownLatch(1)
+        val receivedInTime = CompletableDeferred<Boolean>()
+        val codec = object : ReadCodec<TopicRegistry> by ThemeTopics.codec {
+            override fun decode(value: kotlinx.serialization.json.JsonElement): TopicRegistry {
+                restoring.complete(Unit)
+                // A deadlock guard only. The display callback must run before this read is released.
+                receivedInTime.complete(published.await(5, TimeUnit.SECONDS))
+                return ThemeTopics.codec.decode(value)
+            }
+        }
+        val anotherSetting = object : ReadResource<Unit, TopicRegistry>("another-setting", codec) {
+            override fun path(params: Unit) = "/api/other-setting"
+        }
+        restart().entry(anotherSetting, Unit).publish(expected, reusable = true)
+        val store = restart()
+        val open = store.entry(ThemeTopics, Unit)
+        val delayed = async { store.restored(anotherSetting, Unit) }
+        restoring.await()
+        try {
+            open.publish(TopicRegistry(emptyList()), reusable = true) { published.countDown() }
+            assertTrue(receivedInTime.await())
+            assertEquals(expected, delayed.await().value)
+            assertEquals(TopicRegistry(emptyList()), open.value)
+        } finally {
+            published.countDown()
+        }
+    }
+
     @Test fun logoutDuringEncodingDoesNotOverwriteTheNextLogin() = runTest {
         val encoding = CompletableDeferred<Unit>()
         val release = CountDownLatch(1)

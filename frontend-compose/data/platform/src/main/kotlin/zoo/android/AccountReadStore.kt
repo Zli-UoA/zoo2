@@ -49,7 +49,7 @@ class AccountReadStore private constructor(
         val slot get() = "${resourceId.length}:$resourceId:$path"
         val header get() = "v$schemaVersion\n"
     }
-    private val entries = mutableMapOf<Key, Entry<*, *>>()
+    private val entries = mutableMapOf<Key, Lazy<Entry<*, *>>>()
     @Volatile private var eraseRequested = false
 
     fun beginLogout() {
@@ -64,7 +64,7 @@ class AccountReadStore private constructor(
 
     @Synchronized private fun invalidate() {
         lifetime.cancel()
-        entries.values.forEach { it.reset() }
+        entries.values.forEach { if (it.isInitialized()) it.value.reset() }
         entries.clear()
     }
 
@@ -75,11 +75,15 @@ class AccountReadStore private constructor(
         withContext(io) { entry(resource, params) }
 
     /** 初回だけ IO 上で復元してから画面へ渡す。以降は同じ State を同期的に読む。 */
-    @Synchronized override fun <P, D : ReadProjection> entry(resource: ReadResource<P, D>, params: P): Entry<P, D> {
-        check(lifetime.isActive)
+    override fun <P, D : ReadProjection> entry(resource: ReadResource<P, D>, params: P): Entry<P, D> {
         val path = resource.path(params)
         val key = Key(resource.id, path, resource.codec.version)
-        val entry = entries.getOrPut(key) { Entry(resource, path, key.slot, key.header) }
+        // 同じ項目の復元だけを共有する。DB 読み出し中も別の項目の表示と失効を止めない。
+        val entry = synchronized(this) {
+            lifetime.ensureActive()
+            entries.getOrPut(key) { lazy { Entry(resource, path, key.slot, key.header) } }
+        }.value
+        lifetime.ensureActive()
         check(entry.resource === resource) { "Duplicate read resource id" }
         @Suppress("UNCHECKED_CAST")
         return entry as Entry<P, D>
