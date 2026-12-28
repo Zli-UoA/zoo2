@@ -19,7 +19,7 @@ import kotlinx.serialization.json.put
 import zoo.obj
 
 /** Recent photos stay local. Only an explicit attachment becomes an upload candidate. */
-internal class RecentPhotos(private val context: Context) {
+class RecentPhotos(private val context: Context) {
     private val resolver get() = context.contentResolver
     private val collection get() = MediaStore.Images.Media.EXTERNAL_CONTENT_URI
 

@@ -9,7 +9,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.withContext
 
 /** Web の translationDetect.ts と同じ規則。表示中の行だけを端末内で調べる。 */
-internal class TranslationDetector(private val scope: CoroutineScope) {
+class TranslationDetector(private val scope: CoroutineScope) {
     // アカウント、表示言語、設定、閲覧権限の境界で作り直す。本文や判定結果は端末に書かない。
     data class Source(val id: String, val version: String, val text: String, val target: String)
     private val memo = linkedMapOf<Source, Boolean>()

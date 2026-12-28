@@ -23,7 +23,7 @@ private val remoteReactionPattern = Regex("apub:([a-f0-9]{64}):(:[A-Za-z0-9_+-]+
 
 internal fun imageId(value: String): String? = value.takeIf(imageIdPattern::matches)
 
-internal fun timelineImageUrl(base: String, raw: String): String? {
+fun timelineImageUrl(base: String, raw: String): String? {
     val url = if (raw.startsWith('/') && !raw.startsWith("//")) endpoint(base, raw) else raw
     return publicUrl(url)?.takeIf { it.protocol.name == "https" }?.toString()
 }
@@ -32,7 +32,7 @@ internal fun timelineEmojiUrl(base: String, emoji: Row): String? =
     if (emoji.flag("local")) timelineImageUrl(base, emoji.text("url"))
     else imageId(emoji.text("image_id"))?.let { timelineImageUrl(base, "/api/activitypub/emoji-images/$it") }
 
-internal fun timelineActorEmojis(base: String, emojis: List<Row>): Map<String, TimelineMedia> =
+fun timelineActorEmojis(base: String, emojis: List<Row>): Map<String, TimelineMedia> =
     buildMap {
         val aliases = mutableMapOf<String, MutableSet<String>>()
         for (emoji in emojis.take(128)) {
@@ -49,7 +49,7 @@ internal fun timelineActorEmojis(base: String, emojis: List<Row>): Map<String, T
         }
     }
 
-internal fun timelineAvatarUrl(base: String, row: Row, user: Row? = null): String? =
+fun timelineAvatarUrl(base: String, row: Row, user: Row? = null): String? =
     timelineImageUrl(base, row.text("avatar_url"))
         ?: imageId(row.nested("avatar").text("image_id"))?.let {
             timelineImageUrl(base, "/api/activitypub/emoji-images/$it")
@@ -59,7 +59,7 @@ internal fun timelineAvatarUrl(base: String, row: Row, user: Row? = null): Strin
 internal fun timelineReactionCanToggle(value: String, selected: Boolean, canReact: Boolean, post: Boolean): Boolean =
     if (post) selected || canReact else selected || !value.startsWith("apub:")
 
-internal fun timelineReactionEmoji(base: String, value: String, known: Map<String, String?>): Pair<String, String?> {
+fun timelineReactionEmoji(base: String, value: String, known: Map<String, String?>): Pair<String, String?> {
     val remote = remoteReactionPattern.matchEntire(value)
     if (remote != null) {
         val (id, label) = remote.destructured
@@ -68,7 +68,7 @@ internal fun timelineReactionEmoji(base: String, value: String, known: Map<Strin
     return value to known[value]
 }
 
-internal fun workspaceEmojiImages(base: String, emojis: List<Row>): Map<String, String> = buildMap {
+fun workspaceEmojiImages(base: String, emojis: List<Row>): Map<String, String> = buildMap {
     for (emoji in emojis) {
         val url = timelineImageUrl(base, emoji.text("url")) ?: continue
         val names = listOf(emoji.text("name")) + emoji.array("aliases").mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
@@ -76,7 +76,7 @@ internal fun workspaceEmojiImages(base: String, emojis: List<Row>): Map<String, 
     }
 }
 
-internal fun timelineBodyEmojis(
+fun timelineBodyEmojis(
     base: String,
     data: Row,
     metadata: Row,
@@ -113,7 +113,7 @@ internal fun timelineBodyEmojis(
     }
 }
 
-internal fun hasMissingWorkspaceEmoji(body: String, emoji: Map<String, TimelineMedia>): Boolean {
+fun hasMissingWorkspaceEmoji(body: String, emoji: Map<String, TimelineMedia>): Boolean {
     val candidates = findCustomEmojiShortcodes(body).filter { it !in emoji && isWorkspaceEmojiCandidate(it) }.toSet()
     return candidates.isNotEmpty() && containsRenderedEmoji(body, emoji.keys, candidates)
 }
@@ -130,7 +130,7 @@ private fun Row.imageAspectRatio(kind: TimelineMediaKind): Float? {
     return width.toFloat() / height
 }
 
-internal fun timelineAttachmentMedia(
+fun timelineAttachmentMedia(
     row: Row,
     fallbackName: (TimelineMediaKind) -> String,
 ): TimelineMedia? {

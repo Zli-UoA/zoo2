@@ -7,7 +7,7 @@ import kotlin.math.abs
 import zoo.timestampMillis
 
 /** ICU supplies all supported UI languages, including future dates and plural forms. */
-internal fun androidRelativeTimestamp(timestamp: String, now: Long, locale: String): String? {
+fun androidRelativeTimestamp(timestamp: String, now: Long, locale: String): String? {
     val millis = timestampMillis(timestamp) ?: return null
     val seconds = (millis.toDouble() - now.toDouble()) / 1000
     val (divisor, unit) = when {

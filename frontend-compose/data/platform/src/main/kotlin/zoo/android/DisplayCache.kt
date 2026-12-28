@@ -4,18 +4,6 @@ import android.content.Context
 import kotlinx.serialization.json.*
 import zoo.*
 
-internal sealed interface ConversationSlot {
-    data object Main : ConversationSlot
-    data class Replies(val root: String) : ConversationSlot
-    data class Focus(val target: String) : ConversationSlot
-    data class Unread(val cursor: String?) : ConversationSlot
-    data class Resume(val root: String?) : ConversationSlot
-}
-
-internal data class SavedConversation(
-    val raw: String, val viewport: ConversationViewport?, val slot: ConversationSlot, val generation: Long,
-)
-
 /** Only projected snapshots cross the SQLite boundary. No UI/decrypted message overload. */
 internal class DisplayWindow private constructor(
     val id: String, val scope: String, val json: String,
@@ -204,7 +192,7 @@ internal class DisplayWindow private constructor(
     }
 }
 
-internal class DisplayCache(context: Context, private val account: ShareAccount) {
+class DisplayCache(context: Context, private val account: ShareAccount) {
     val db = DisplayDatabase.open(context, account)
     private val config = Config(account.server, "/api/shapes", account.userId, false)
     private val root = accountCacheDirectory(context, account.server, account.userId)

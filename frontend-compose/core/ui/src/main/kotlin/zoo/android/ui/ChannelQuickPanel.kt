@@ -70,7 +70,7 @@ data class ChannelHeaderDetails(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun ConversationChannelHeader(
+fun ConversationChannelHeader(
     screen: AndroidScreen.Conversation,
     colors: AndroidColors,
     dispatch: (AndroidUiAction) -> Unit,

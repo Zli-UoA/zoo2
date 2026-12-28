@@ -5,7 +5,7 @@ import android.net.Uri
 import androidx.compose.runtime.staticCompositionLocalOf
 
 /** Only attached windows can handle device UI. A conversation-only window cannot own the camera. */
-internal class ActivityActions(
+class ActivityActions(
     val activity: Activity,
     val chooseFiles: suspend (Boolean) -> List<Uri>,
     val requestRecentPhotos: suspend () -> Unit,
@@ -15,7 +15,7 @@ internal class ActivityActions(
     val prepareCamera: suspend () -> Unit,
 ) {
     var navigation = NavigationHistory()
-    var reauth: AndroidReauth? = null
+    var reauth: Reauthentication? = null
     var passkey: zoo.crypto.UnlockMethod.Passkey? = null
 
     fun protectScreen(): () -> Unit {
@@ -26,10 +26,10 @@ internal class ActivityActions(
     }
 }
 
-internal val LocalActivityActions = staticCompositionLocalOf<ActivityActions?> { null }
+val LocalActivityActions = staticCompositionLocalOf<ActivityActions?> { null }
 
 /** Main thread only. Keep the most recently resumed window last. */
-internal class SessionScreens<S : Any>(private val onLastDetach: () -> Unit = {}) {
+class SessionScreens<S : Any>(private val onLastDetach: () -> Unit = {}) {
     private class Window(val calls: Boolean, var visible: Boolean = false)
     private val windows = linkedMapOf<S, Window>()
 

@@ -10,45 +10,15 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonElement
-import zoo.ZooApi
-
-/** 永続化する項目を明示した表示モデルだけが実装する。HTTP 応答や Row を書く API は設けない。 */
-internal sealed interface ReadProjection
-
-internal interface ReadCodec<D : ReadProjection> {
-    val version: Int
-    fun decode(value: JsonElement): D
-    fun encode(display: D): String
-}
-
-internal sealed interface CachePolicy {
-    data object Default : CachePolicy
-    data class Excluded(val reason: String) : CachePolicy {
-        init { require(reason.isNotBlank()) }
-    }
-}
-
-internal abstract class ReadResource<P, D : ReadProjection>(
-    val id: String,
-    val codec: ReadCodec<D>,
-    val policy: CachePolicy = CachePolicy.Default,
-) {
-    /** 正規化した GET パス（ワークスペース、クエリを含む）を通信とキーで共用する。 */
-    abstract fun path(params: P): String
-    open fun legacyKey(account: ShareAccount): String? = null
-}
-
-/** 保存不可の応答は今の呼び出し元だけに渡し、次の画面の初期値にしない。 */
-internal data class ReadResult<D : ReadProjection>(val display: D, val reusable: Boolean)
+import zoo.RequestApi
 
 /** 一つのインスタンスが一つのログイン世代。失効後は同じアカウントでも再利用しない。 */
-internal class AccountReadStore private constructor(
+class AccountReadStore private constructor(
     val account: ShareAccount,
     private val root: File,
     private val db: DisplayDatabase,
     private val io: CoroutineDispatcher,
-) {
+) : DisplayReads {
     companion object {
         val process = Registry()
     }
@@ -101,7 +71,7 @@ internal class AccountReadStore private constructor(
     }
 
     /** 初回だけ IO 上で復元してから画面へ渡す。以降は同じ State を同期的に読む。 */
-    @Synchronized fun <P, D : ReadProjection> entry(resource: ReadResource<P, D>, params: P): Entry<P, D> {
+    @Synchronized override fun <P, D : ReadProjection> entry(resource: ReadResource<P, D>, params: P): Entry<P, D> {
         check(lifetime.isActive)
         val path = resource.path(params)
         val key = Key(resource.id, path, resource.codec.version)
@@ -116,7 +86,7 @@ internal class AccountReadStore private constructor(
         private val path: String,
         private val key: String,
         private val version: String,
-    ) : State<D?> {
+    ) : DisplayEntry<D> {
         private val codec = resource.codec
         private val state = mutableStateOf(restore())
         override val value get() = state.value
@@ -181,8 +151,8 @@ internal class AccountReadStore private constructor(
         }
 
         /** 保存中の再訪は応答を待つ。保存前の GET は別のウィンドウからでも引き継がない。 */
-        suspend fun <T : Any> readLatest(
-            api: ZooApi, checkAccess: () -> Unit, project: suspend (D) -> T,
+        override suspend fun <T : Any> readLatest(
+            api: RequestApi, checkAccess: () -> Unit, project: suspend (D) -> T,
         ): Pair<Long, T> {
             while (true) {
                 val started = changes.withLock { generation }
@@ -198,7 +168,7 @@ internal class AccountReadStore private constructor(
         }
 
         /** 永続化しない管理設定の変更。処理中の GET が遅れても新しい読み取りに影響させない。 */
-        suspend fun <T> change(expected: Long, block: suspend () -> T): Pair<Long, T>? = changes.withLock {
+        override suspend fun <T> change(expected: Long, block: suspend () -> T): Pair<Long, T>? = changes.withLock {
             check(resource.policy is CachePolicy.Excluded)
             lifetime.ensureActive()
             if (expected != generation) return@withLock null
@@ -212,11 +182,11 @@ internal class AccountReadStore private constructor(
         }
 
         /** 最後の利用者が離れたときだけ通信を中断する。 */
-        suspend fun refresh(api: ZooApi, transient: MutableState<D?>? = null): ReadResult<D>? =
+        suspend fun refresh(api: RequestApi, transient: MutableState<D?>? = null): ReadResult<D>? =
             refresh(api) { transient?.value = it }
 
-        suspend fun refresh(
-            api: ZooApi, displayDispatcher: CoroutineDispatcher = Dispatchers.Default, publish: (D?) -> Unit,
+        override suspend fun refresh(
+            api: RequestApi, displayDispatcher: CoroutineDispatcher, publish: (D?) -> Unit,
         ): ReadResult<D>? {
             require(api.config.apiBaseUrl == account.server && api.config.userId == account.userId)
             val context = currentCoroutineContext()
@@ -245,7 +215,7 @@ internal class AccountReadStore private constructor(
         }
 
         private suspend fun fetch(
-            api: ZooApi, requestedRevision: Long, displayDispatcher: CoroutineDispatcher,
+            api: RequestApi, requestedRevision: Long, displayDispatcher: CoroutineDispatcher,
         ): ReadResult<D>? {
             var reusable = resource.policy == CachePolicy.Default
             val display = try {
@@ -260,7 +230,7 @@ internal class AccountReadStore private constructor(
         }
 
         /** 書き込みの応答も GET と同じ表示・保存と失効の経路を通す。 */
-        suspend fun publish(display: D, reusable: Boolean, transient: (D?) -> Unit = {}): ReadResult<D> =
+        override suspend fun publish(display: D, reusable: Boolean, transient: (D?) -> Unit): ReadResult<D> =
             checkNotNull(publishIfCurrent(display, reusable, null, transient))
 
         private suspend fun publishIfCurrent(

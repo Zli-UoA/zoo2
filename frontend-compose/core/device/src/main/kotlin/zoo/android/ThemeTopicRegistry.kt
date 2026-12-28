@@ -4,7 +4,7 @@ import androidx.compose.runtime.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
-import zoo.ZooApi
+import zoo.RequestApi
 import zoo.ApiException
 import zoo.android.ui.ThemeTopic
 import kotlinx.coroutines.sync.Mutex
@@ -13,10 +13,10 @@ import kotlinx.serialization.json.JsonElement
 import zoo.Environment
 
 /** 再接続はセッションごとに一度だけ処理する。no-store の一覧は応答時の画面だけに渡す。 */
-internal class ThemeTopicRegistry(
+class ThemeTopicRegistry(
     private val scope: CoroutineScope,
-    private val api: ZooApi,
-    private val folders: AccountFolders,
+    private val api: RequestApi,
+    private val folders: FolderState,
     private val reconnects: StateFlow<Long>,
     private val displayDispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) {
@@ -83,8 +83,8 @@ private data class WindowTopics(val connected: Boolean, val data: TopicRegistry?
 
 /** 一覧と管理画面で同じ窓の結果を使う。永続化しない応答は別の窓へ引き継がない。 */
 @Composable
-internal fun rememberThemeTopics(
-    registry: ThemeTopicRegistry, platform: AndroidPlatform, env: Environment,
+fun rememberThemeTopics(
+    registry: ThemeTopicRegistry, platform: ScreenPlatform, env: Environment,
 ): TopicRegistry? = key(registry) {
     val transient = remember { mutableStateOf<TopicRegistry?>(null) }
     val current = WindowTopics(env.visible && env.online, platform.folders.registry.value ?: transient.value)

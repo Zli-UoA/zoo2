@@ -13,11 +13,11 @@ import zoo.linkedThread
 import zoo.obj
 
 /** Each entry owns its state; Back must not retain metadata from the page being left. */
-internal class NavigationHistory(initialPath: String = "/home", val conversation: String? = null) {
+class NavigationHistory(initialPath: String = "/home", val conversation: String? = null) {
     data class Origin(
         val thread: String?,
         val overlay: String?,
-        val feed: List<ConnectedScreenState.FeedOrigin>,
+        val feed: List<FeedOrigin>,
     )
     data class Entry(
         val path: String,
@@ -166,7 +166,7 @@ internal class NavigationHistory(initialPath: String = "/home", val conversation
     }
 
     /** スレッドと投稿詳細はパスに含まれないので、リンクを開いた時点の表示を残す。 */
-    fun openHashtag(id: String, overlay: String?, feed: List<ConnectedScreenState.FeedOrigin> = emptyList()) {
+    fun openHashtag(id: String, overlay: String?, feed: List<FeedOrigin> = emptyList()) {
         if (id == channelId && thread == null && overlay == null) return
         val from = Origin(thread, overlay, feed)
         val path = channelLinkDestination(ChannelLinkTarget(id), null, kotlin.time.Clock.System.now().toEpochMilliseconds())
@@ -178,7 +178,7 @@ internal class NavigationHistory(initialPath: String = "/home", val conversation
     }
 
     /** 退避した投稿やプロフィールにも、表示中の履歴と同じ送信結果・削除を反映する。 */
-    fun updateSavedFeeds(transform: (ConnectedScreenState.FeedOrigin) -> ConnectedScreenState.FeedOrigin?) {
+    fun updateSavedFeeds(transform: (FeedOrigin) -> FeedOrigin?) {
         for (index in entries.indices) {
             val entry = entries[index]
             val origin = entry.origin ?: continue

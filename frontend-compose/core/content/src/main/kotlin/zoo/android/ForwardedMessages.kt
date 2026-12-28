@@ -18,7 +18,7 @@ import kotlin.time.TimeSource
 private fun forwardIdentity(id: String): String =
     id.trim().lowercase().removePrefix("urn:uuid:").removeSurrounding("{", "}").replace("-", "")
 
-internal fun forwardedMessageIds(row: Row): List<String> =
+fun forwardedMessageIds(row: Row): List<String> =
     row.array("forwarded_message_ids")
         .mapNotNull { (it as? JsonPrimitive)?.takeIf { value -> value.isString }?.content }
         .map(String::trim)
@@ -27,7 +27,7 @@ internal fun forwardedMessageIds(row: Row): List<String> =
         .take(5)
 
 /** One resolver per connected account. All composed rows share the same bounded request queue. */
-internal class ForwardedMessages(
+class ForwardedMessages(
     private val request: suspend (List<String>) -> Row,
     private val now: () -> Long = TimeSource.Monotonic.markNow().let { start ->
         { start.elapsedNow().inWholeMilliseconds }
@@ -140,7 +140,7 @@ internal class ForwardedMessages(
     }
 }
 
-internal fun createForwardedMessages(session: Session) = ForwardedMessages(request = { ids ->
+fun createForwardedMessages(session: Session) = ForwardedMessages(request = { ids ->
     val response = session.api.request(
         "/api/messages/forwards/resolve", "POST", obj("ids" to JsonArray(ids.map(::JsonPrimitive))),
     ).objectOrEmpty()
@@ -154,7 +154,7 @@ private sealed interface ForwardCardIntent {
 }
 
 @Composable
-internal fun rememberForwardedMessages(
+fun rememberForwardedMessages(
     session: Session,
     resolver: ForwardedMessages,
     lists: ChannelLinkLists,
@@ -209,7 +209,7 @@ internal fun rememberForwardedMessages(
 }
 
 /** 一括解決の応答を、本文のリンクと同じ表示判定に渡す。転送元の Shape は開かない。 */
-internal fun forwardRow(row: Row): Row {
+fun forwardRow(row: Row): Row {
     val author = row.nested("author")
     return JsonObject(row + obj(
         "display_data" to obj("author" to author, "attachments" to row.array("attachments")),
@@ -218,14 +218,14 @@ internal fun forwardRow(row: Row): Row {
 }
 
 /** リンクの観測前に先読みした会話も、購読を増やさずに確認する。 */
-internal fun forwardMessageState(
+fun forwardMessageState(
     row: Row, channelId: String, observed: Set<String>, hasLoadedCiphertext: (String) -> Boolean,
 ) = LinkedMessageState(
     LinkedRow.Found(row), hasCiphertext = channelId in observed || hasLoadedCiphertext(channelId),
 )
 
 @Composable
-internal fun forwardMessageView(session: Session, row: Row, channel: LinkedChannel, lists: ChannelLinkLists): ChannelLinkView {
+fun forwardMessageView(session: Session, row: Row, channel: LinkedChannel, lists: ChannelLinkLists): ChannelLinkView {
     val ciphertext by session.repo.linkedMessages.channelsWithCiphertext.collectAsState()
     return resolvedChannelLinkView(
         session, lists, ChannelLinkTarget(channel.id, row.text("id")), channel,

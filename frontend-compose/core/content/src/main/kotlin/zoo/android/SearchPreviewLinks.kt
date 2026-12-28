@@ -13,19 +13,19 @@ import zoo.present
 import zoo.timestampMillis
 
 /** 表示行の準備中に必要な絵文字と検索用の更新日時を取り出し、受理した結果だけを索引に反映する。 */
-internal class PreparedEntry(row: Row, item: TimelineItem) {
+class PreparedEntry(row: Row, item: TimelineItem) {
     val emojiNames = row.nested("display_data").nested("emojis").keys
     val preview = if (item.postHeader == null) SearchPreviewUpdate(row, item.link) else null
 }
 
-internal class SearchPreviewUpdate(message: Row, link: String?) {
+class SearchPreviewUpdate(message: Row, link: String?) {
     val key = message.text("channel_id") to message.text("id")
     val url = link?.takeUnless { message.present("deleted_at") || message.present("ciphertext") }
     val version = url?.let { revision(message) }
 }
 
 /** Keep URLs already classified from full messages, even after their channel subscription closes. */
-internal class SearchPreviewLinks(private val limit: Int = 512) {
+class SearchPreviewLinks(private val limit: Int = 512) {
     private data class Link(val revision: Long, val url: String)
 
     private val links = linkedMapOf<Pair<String, String>, Link>()
@@ -76,7 +76,7 @@ internal class SearchPreviewLinks(private val limit: Int = 512) {
 
 }
 
-internal class SearchLinkSnapshot(
+class SearchLinkSnapshot(
     val generation: Long,
     private val cards: Map<Pair<String, String>, Card>,
     private val channels: Map<String, List<Row>>,
@@ -102,5 +102,5 @@ private fun valid(hit: Row, current: Row?, version: Long): Boolean =
 private fun revision(row: Row): Long? =
     timestampMillis(row.text("updated_at").ifBlank { row.text("created_at") })
 
-internal fun searchChannelVisible(channel: Row, member: Boolean, guest: Boolean, encrypted: Boolean): Boolean =
+fun searchChannelVisible(channel: Row, member: Boolean, guest: Boolean, encrypted: Boolean): Boolean =
     !channel.present("deleted_at") && !encrypted && (member || (!guest && !channel.flag("is_private")))

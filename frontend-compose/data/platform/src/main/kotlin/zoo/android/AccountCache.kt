@@ -6,7 +6,7 @@ import java.io.File
 import java.security.MessageDigest
 
 /** Serialize readers, writers and logout, including work already dispatched to the IO pool. */
-internal class AccountCache(private val directory: File, private val maxEntries: Int? = null) {
+class AccountCache(private val directory: File, private val maxEntries: Int? = null) {
     private companion object {
         // Bound the number of locks while sharing one across instances for a directory.
         val directoryLocks = Array(64) { Any() }

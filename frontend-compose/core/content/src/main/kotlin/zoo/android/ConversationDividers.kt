@@ -13,11 +13,11 @@ import zoo.timestampMillis
 // Same adjacent-message gap as the Web channel feed.
 private const val MESSAGE_GROUP_GAP_MS = 5 * 60 * 1000L
 
-internal fun Map<String, Long>.millis(timestamp: String): Long? =
+fun Map<String, Long>.millis(timestamp: String): Long? =
     get(timestamp) ?: timestampMillis(timestamp)
 
 /** Preserve message keys and scroll indexes when a divider appears or older history is prepended. */
-internal fun withConversationDividers(
+fun withConversationDividers(
     entries: List<TimelineItem>,
     unreadId: String?,
     zone: ZoneId,
@@ -32,7 +32,7 @@ internal fun withConversationDividers(
  * 本文やリアクションは関係しない。並びや未読位置が変わっても、同じ日時は解析し直さない。
  * 端末の日付・時間帯・言語が変わると呼び出し側で作り直す。
  */
-internal class ConversationDividers(
+class ConversationDividers(
     private val zone: ZoneId,
     private val dateLabel: (String) -> String,
     private val unreadLabel: String,
@@ -92,7 +92,7 @@ internal class ConversationDividers(
     }
 }
 
-internal fun firstUnreadRow(
+fun firstUnreadRow(
     rows: Sequence<Row>, position: ChannelReadPosition?, userId: String, restoredTimes: Map<String, Long> = emptyMap(),
 ): String? {
     if (position == null) return null
@@ -102,7 +102,7 @@ internal fun firstUnreadRow(
     }?.text("id")
 }
 
-internal fun unreadHistoryOutsideWindow(page: PageState?, position: ChannelReadPosition?): Boolean {
+fun unreadHistoryOutsideWindow(page: PageState?, position: ChannelReadPosition?): Boolean {
     if (position?.hasUnread != true) return false
     val oldest = page?.oldest?.first?.takeIf { page.hasOlder }?.let(::timestampMillis)
     return zoo.domain.ReadCoverage(page?.loaded == true, page?.hasOlder == true, oldest)

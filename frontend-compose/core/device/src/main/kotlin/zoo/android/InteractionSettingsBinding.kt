@@ -3,7 +3,7 @@ package zoo.android
 import zoo.android.ui.AndroidInteractionSettings
 import zoo.android.ui.AndroidUiAction
 
-internal class InteractionSettingsBinding(private val platform: AndroidPlatform) {
+class InteractionSettingsBinding(private val platform: ScreenPlatform) {
     fun snapshot(): AndroidInteractionSettings = with(platform.env) {
         AndroidInteractionSettings(swipeReply, operationHaptics, reducedMotion)
     }

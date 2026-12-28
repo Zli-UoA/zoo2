@@ -10,7 +10,7 @@ import zoo.ConversationViewport
 internal const val DISPLAY_BUDGET = 64L * 1024 * 1024
 
 /** One handle per login. Never let an old writer acquire the replacement handle. */
-internal class DisplayDatabase private constructor(
+class DisplayDatabase private constructor(
     context: Context,
     internal val file: File,
     private val legacy: File,
@@ -34,9 +34,9 @@ internal class DisplayDatabase private constructor(
         }
     }
 
-    val viewing = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    internal val viewing = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     // Accessed within transaction(), which serializes viewers that share an account.
-    val scopedViewers = mutableMapOf<String, Int>()
+    internal val scopedViewers = mutableMapOf<String, Int>()
     private val login = UUID.randomUUID().toString()
     private val pending = File("$file.purge")
     @Volatile private var closed = false
@@ -88,7 +88,7 @@ internal class DisplayDatabase private constructor(
         return legacyRemoved && dbRemoved && (!pending.exists() || pending.delete())
     }
 
-    fun stopWrites() { closed = true }
+    internal fun stopWrites() { closed = true }
 
     fun close(erase: Boolean) = synchronized(Companion) {
         if (active[file] !== this) return@synchronized
@@ -104,7 +104,7 @@ internal class DisplayDatabase private constructor(
         }
     }
 
-    @Synchronized fun <T> transaction(commitIf: () -> Boolean = { true }, block: Tx.() -> T): T? {
+    @Synchronized internal fun <T> transaction(commitIf: () -> Boolean = { true }, block: Tx.() -> T): T? {
         if (closed) return null
         file.parentFile!!.mkdirs()
         if (pending.exists() && !purge()) return null
@@ -124,7 +124,7 @@ internal class DisplayDatabase private constructor(
         return result
     }
 
-    inner class Tx(private val db: SQLiteDatabase) {
+    internal inner class Tx(private val db: SQLiteDatabase) {
         private val cleanup = mutableListOf<() -> Unit>()
         private val imports = mutableSetOf<String>()
 

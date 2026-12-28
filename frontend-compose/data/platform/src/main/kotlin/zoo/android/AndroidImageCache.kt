@@ -11,10 +11,8 @@ import kotlinx.coroutines.sync.withPermit
 import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
 
-internal const val FOREGROUND_IMAGE_PARALLELISM = 6
-
 /** Account-local image storage shared by public and signed downloads. */
-internal class AndroidImageCache(
+class AndroidImageCache(
     directory: File,
     maxBytes: Long = 512L * 1024 * 1024,
     timeoutMillis: Long = 120_000,
@@ -99,7 +97,7 @@ internal class AndroidImageCache(
         disk.read("public:$source", limit)?.bytes
     }
 
-    suspend fun download(
+    internal suspend fun download(
         request: ImageRequest, limit: Int, bypassCache: Boolean = false, source: String = request.url,
         redirectRoute: (suspend (String) -> ImageRequest)? = null, push: Boolean = false,
     ): ByteArray = load(request, "public:$source", limit, bypassCache, redirectRoute = redirectRoute, push = push)
@@ -136,7 +134,7 @@ internal class AndroidImageCache(
 
     companion object {
         private class SharedStore(val disk: AttachmentImageDiskCache, var users: Int = 1)
-        internal fun imageBodyDirectory(directory: File) = directory.resolveSibling("${directory.name}-attachment-bodies-v3")
+        fun imageBodyDirectory(directory: File) = directory.resolveSibling("${directory.name}-attachment-bodies-v3")
         private val stores = mutableMapOf<File, SharedStore>()
 
         @Synchronized

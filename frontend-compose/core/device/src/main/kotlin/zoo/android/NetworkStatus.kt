@@ -15,7 +15,7 @@ internal fun hasInternet(capabilities: NetworkCapabilities?): Boolean =
     capabilities?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
 
 /** Android can keep the default network while changing whether this app may use it. */
-internal class DefaultNetworkCallback(private val refresh: (unblockedNetwork: Network?) -> Unit) : ConnectivityManager.NetworkCallback() {
+class DefaultNetworkCallback(private val refresh: (unblockedNetwork: Network?) -> Unit) : ConnectivityManager.NetworkCallback() {
     private var blockedNetwork: Network? = null
 
     override fun onAvailable(network: Network) {
@@ -39,10 +39,10 @@ internal class DefaultNetworkCallback(private val refresh: (unblockedNetwork: Ne
     }
 }
 
-internal fun ConnectivityManager.activeInternetNetwork(): Network? =
+fun ConnectivityManager.activeInternetNetwork(): Network? =
     activeNetwork?.takeIf { hasInternet(getNetworkCapabilities(it)) }
 
-internal class NetworkLifecycleObserver : LifecycleEventObserver {
+class NetworkLifecycleObserver : LifecycleEventObserver {
     private var paused = false
     private var stopped = false
     private var visible = false
@@ -80,7 +80,7 @@ internal class NetworkLifecycleObserver : LifecycleEventObserver {
 }
 
 /** Recover if a network callback is unavailable or arrives before the active network is readable. */
-internal suspend fun recheckDefaultNetworkWhileOffline(visibleAndOffline: Flow<Boolean>, refresh: () -> Unit) {
+suspend fun recheckDefaultNetworkWhileOffline(visibleAndOffline: Flow<Boolean>, refresh: () -> Unit) {
     visibleAndOffline.collectLatest { shouldRecheck ->
         if (shouldRecheck) {
             var interval = 2_000L

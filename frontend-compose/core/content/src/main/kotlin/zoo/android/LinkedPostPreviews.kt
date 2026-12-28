@@ -17,7 +17,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import zoo.*
 import zoo.android.ui.*
 
-internal fun quoteHandle(userName: String, authorityUrl: String): String? {
+fun quoteHandle(userName: String, authorityUrl: String): String? {
     val name = userName.trim().removePrefix("@").takeIf { it.isNotBlank() } ?: return null
     if ('@' in name) return "@$name"
     val host = zoo.publicUrl(authorityUrl)?.host ?: return null
@@ -159,7 +159,7 @@ internal class LinkedPostPreviews(private val fetch: suspend (List<String>) -> L
 }
 
 @Composable
-internal fun rememberPostPreviews(session: Session, shown: Boolean, active: Boolean, limit: Int): PostPreviewSource {
+fun rememberPostPreviews(session: Session, shown: Boolean, active: Boolean, limit: Int): PostPreviewSource {
     // 名前のないメディアの種類名は、取得時に表示言語で訳して持つ。表示言語を変えたら作り直して取り直す（保持中・待機中のプレビューに
     // 前の言語の名前を残さない）。
     val previews = remember(session, limit, session.navigationCacheRevision, session.env.locale) {

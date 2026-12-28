@@ -39,8 +39,8 @@ class AndroidEmojiCatalogTest {
     }
 
     private fun readBundledAsset(name: String): String {
-        val directory = if ('/' in name) "../../frontend/public/emojibase-data"
-            else "../../frontend/src/lib/emoji"
+        val directory = if ('/' in name) "../../../frontend/public/emojibase-data"
+            else "../../../frontend/src/lib/emoji"
         return File(directory, name).readText()
     }
 }

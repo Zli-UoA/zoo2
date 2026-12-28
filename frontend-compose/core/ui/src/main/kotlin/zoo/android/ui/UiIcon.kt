@@ -200,7 +200,7 @@ fun UiIconButton(
 
 /** Standard Material action with a Zoo glyph and an explicit accessible label. */
 @Composable
-internal fun MaterialIconAction(
+fun MaterialIconAction(
     icon: UiIcon,
     label: String,
     color: Color,

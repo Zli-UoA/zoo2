@@ -16,23 +16,23 @@ import zoo.mvi.StateMachine
 import zoo.mvi.Store
 import zoo.mvi.Transition
 
-internal val feedDispatcher = Dispatchers.Default.limitedParallelism(2)
+val feedDispatcher = Dispatchers.Default.limitedParallelism(2)
 
 /** 再構成のたびに JSON や行配列の中身を Main で比較しない。 */
-internal class FeedRef(private val value: Any?) {
+class FeedRef(private val value: Any?) {
     override fun equals(other: Any?) = other is FeedRef && value === other.value
     override fun hashCode() = System.identityHashCode(value)
 }
 
 /** 1 回の入力は不変のスナップショット。入力が同じ間は準備済みの行を再利用する。 */
-internal fun interface FeedInput<T> {
+fun interface FeedInput<T> {
     suspend fun prepare(previous: T?): T
 }
 
-internal class PreparedFeed<T>(val input: FeedInput<T>, val content: T)
+class PreparedFeed<T>(val input: FeedInput<T>, val content: T)
 
 /** 表示の準備だけを取り消し可能にする。送信と既読はこの経路に流さない。 */
-internal class FeedPreparation<T>(
+class FeedPreparation<T>(
     scope: CoroutineScope, dispatcher: CoroutineDispatcher = feedDispatcher,
 ) : Store<PreparedFeed<T>?, FeedInput<T>?> {
     private class Model<T>(val input: FeedInput<T>?, val ready: PreparedFeed<T>?)
@@ -69,7 +69,7 @@ internal class FeedPreparation<T>(
 }
 
 @Composable
-internal fun <T> rememberPreparedFeed(visit: Any, input: FeedInput<T>?): PreparedFeed<T>? {
+fun <T> rememberPreparedFeed(visit: Any, input: FeedInput<T>?): PreparedFeed<T>? {
     val scope = rememberCoroutineScope()
     val store = remember(visit) { FeedPreparation<T>(scope) }
     DisposableEffect(store) { onDispose { store.close() } }

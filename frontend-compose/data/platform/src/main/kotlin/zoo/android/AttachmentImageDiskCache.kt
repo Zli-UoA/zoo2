@@ -7,7 +7,7 @@ import java.io.IOException
 import java.security.MessageDigest
 
 /** Account-local image bodies ordered by last use. */
-internal class AttachmentImageDiskCache(
+class AttachmentImageDiskCache(
     private val directory: File,
     private var maxBytes: Long,
     private val legacyBodyDirectory: File? = null,

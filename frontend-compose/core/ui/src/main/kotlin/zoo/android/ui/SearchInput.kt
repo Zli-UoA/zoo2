@@ -20,7 +20,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 @Composable
-internal fun SearchInput(
+fun SearchInput(
     value: String, change: (String) -> Unit, hint: String, colors: AndroidColors,
     modifier: Modifier = Modifier, submit: (() -> Unit)? = null,
     global: Boolean = false,

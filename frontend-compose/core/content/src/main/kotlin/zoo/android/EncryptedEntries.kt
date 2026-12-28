@@ -19,7 +19,7 @@ import zoo.text
  *   区切りを出す。それより後ろにある平文の行だけに「暗号化されていません」の印を付ける。
  * - 暗号化した添付は、復号した本文の `attachments` から名前だけを出す（鍵は [TimelineItem.encryptedFiles]）。
  */
-internal fun encryptedEntry(
+fun encryptedEntry(
     entry: TimelineItem,
     row: Row,
     decrypted: DecryptedBody?,
@@ -59,7 +59,7 @@ internal fun encryptedEntry(
  * Web の `MessageList` が表示する `items` の中で決めるのと同じ）。最初の暗号化したメッセージの前に区切りを出し、
  * それより後ろにある、暗号化に切り替える前の形の平文の行だけに「暗号化されていません」の印を付ける。
  */
-internal fun withEncryptionBoundary(
+fun withEncryptionBoundary(
     entries: List<TimelineItem>,
     rows: Map<String, Row>,
     encryptedChannel: Boolean,
@@ -79,7 +79,7 @@ internal fun withEncryptionBoundary(
 }
 
 /** 送信画面の表示の文（Web の `EncryptionRecipientsNotice`）。何もなければ空。 */
-internal fun recipientNoticeLines(
+fun recipientNoticeLines(
     notice: RecipientNotice?,
     name: (String) -> String,
     t: (String, Array<out Pair<String, String>>) -> String,
@@ -98,13 +98,13 @@ internal fun recipientNoticeLines(
 private val BIDI_CONTROLS = Regex("[\u200e\u200f\u202a-\u202e\u2066-\u2069]")
 
 /** 受け取った暗号化した添付の、表示と保存に使う名前と MIME（Web の `receivedAttachmentView`）。 */
-internal data class ReceivedAttachment(val name: String, val mimetype: String, val blocked: Boolean)
+data class ReceivedAttachment(val name: String, val mimetype: String, val blocked: Boolean)
 
 /**
  * 送信者が本文に書いた名前と MIME を、平文の添付と同じ規則（[attachmentType]）で確かめる。平文の添付ならサーバーが
  * 拒否する種類（実行形式など）は `blocked` にし、取得も保存もしない。
  */
-internal fun receivedAttachment(info: JsonObject): ReceivedAttachment {
+fun receivedAttachment(info: JsonObject): ReceivedAttachment {
     val name = info.text("name").replace(BIDI_CONTROLS, "_")
     val mimetype = attachmentType(name, info.text("mimetype"))
     return if (mimetype == null) ReceivedAttachment(name, ENCRYPTED_ATTACHMENT_CONTENT_TYPE, blocked = true)

@@ -21,9 +21,6 @@ private fun imageResponseHash(url: String, signed: Boolean): String {
     return AttachmentImageDiskCache.digest(resource.build().toString())
 }
 
-/** The API client disables redirects; public images may legitimately use a CDN redirect. */
-internal class ImageHttpFailure(val status: Int) : IllegalStateException("Image request failed: $status")
-
 internal suspend fun loadPublicImage(
     http: HttpClient, url: String, limit: Int = 20 * 1024 * 1024,
     restrictOrigin: Boolean = false, noStore: Boolean = false,

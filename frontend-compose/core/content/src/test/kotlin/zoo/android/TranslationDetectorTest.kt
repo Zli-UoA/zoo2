@@ -27,7 +27,7 @@ class TranslationDetectorTest {
 
     @Test
     fun suggestionsStayWithinTheSharedWebCorpusLimits() {
-        val corpus = Json.parseToJsonElement(File("../../client-types/fixtures/translation-detect-corpus.json").readText()).jsonArray
+        val corpus = Json.parseToJsonElement(File("../../../client-types/fixtures/translation-detect-corpus.json").readText()).jsonArray
         // frontend/src/lib/translationDetect.corpusSuite.ts と同じ上限。各組は全件と8文字以上の件数。
         val limits = mapOf(
             "ja" to listOf(0, 42, 0, 20),

@@ -32,7 +32,7 @@ import zoo.resolveChannelLink
 import zoo.text
 
 @Composable
-internal fun rememberChannelHashtags(session: Session, open: (String) -> Unit): ChannelHashtags {
+fun rememberChannelHashtags(session: Session, open: (String) -> Unit): ChannelHashtags {
     // 再接続中も最後に同期できた名前を表示する。タップ時は現在の接続で確かめる。
     val channels by session.repo.channels.synchronizedRows.collectChannelState()
     val members by session.repo.members.synchronizedRows.collectChannelState()
@@ -47,7 +47,7 @@ internal fun rememberChannelHashtags(session: Session, open: (String) -> Unit): 
     }
 }
 
-internal fun channelHashtags(
+fun channelHashtags(
     ids: Map<String, String>,
     channels: StateFlow<List<Row>?>,
     members: StateFlow<List<Row>?>,
@@ -63,10 +63,10 @@ internal fun channelHashtags(
 private val publicFlags = setOf("false", "0", "f")
 
 // 公開状態が未取得の行は、参加が確認できる場合に限る。
-internal fun Row.canOpenHashtag(joined: Boolean): Boolean =
+fun Row.canOpenHashtag(joined: Boolean): Boolean =
     !present("deleted_at") && !isDmChannel() && (joined || text("is_private") in publicFlags)
 
-internal fun hashtagChannelNames(channels: List<Row>, joined: Set<String>): Map<String, String> = buildMap {
+fun hashtagChannelNames(channels: List<Row>, joined: Set<String>): Map<String, String> = buildMap {
     for (channel in channels) {
         val id = channel.text("id")
         if (channel.canOpenHashtag(id in joined)) {
@@ -76,7 +76,7 @@ internal fun hashtagChannelNames(channels: List<Row>, joined: Set<String>): Map<
 }
 
 @Composable
-internal fun rememberChannelLinkLists(
+fun rememberChannelLinkLists(
     session: Session, workspaceEmojis: () -> Map<String, String>, onEmojiDemand: (Boolean) -> Unit,
 ): ChannelLinkLists {
     // 一覧の購読と索引は、リンクごとに作らず、画面で 1 つだけ持つ。値を読むのは各リンクの表示だけ。
@@ -99,7 +99,7 @@ internal fun rememberChannelLinkLists(
 
 /** 本文のアプリ内リンクを、行き先の状態を購読して表示する [ChannelLinkProvider]。 */
 @Composable
-internal fun rememberChannelLinks(
+fun rememberChannelLinks(
     session: Session, lists: ChannelLinkLists, open: (ChannelLinkTarget, String?) -> Unit,
 ): ChannelLinkProvider {
     return remember(session, lists, open) {
@@ -111,7 +111,7 @@ internal fun rememberChannelLinks(
     }
 }
 
-internal class ChannelLinkLists(
+class ChannelLinkLists(
     val channels: State<Map<String, Row>>,
     /** 一覧の初回同期（保存した控えではなく、サーバーから）が終わったか。終わるまで「見られない」と決めない。 */
     val synchronized: State<Boolean>,
@@ -176,7 +176,7 @@ internal fun resolvedChannelLinkView(
     return channelLinkView(session, info)
 }
 
-internal fun channelLinkView(session: Session, info: ChannelLinkInfo): ChannelLinkView {
+fun channelLinkView(session: Session, info: ChannelLinkInfo): ChannelLinkView {
     val platform = session.platform
     val view = channelLinkView(
         info, { key, args -> session.t(key, *args) },
@@ -198,7 +198,7 @@ internal fun channelLinkTime(
 }
 
 /** 行き先の状態を、画面の言葉にする（Web の `ChannelLinkEmbed`・`channelLinkLabel`）。 */
-internal fun channelLinkView(
+fun channelLinkView(
     info: ChannelLinkInfo,
     t: (String, Array<out Pair<String, String>>) -> String,
     time: (String) -> String,

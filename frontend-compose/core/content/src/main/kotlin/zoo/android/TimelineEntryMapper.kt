@@ -7,7 +7,7 @@ import zoo.android.ui.*
 
 private val interactionFields = setOf("reactions", "likes", "reposts", "reposted")
 
-internal fun postInteractionIndex(vararg feeds: List<Row>): Map<String, Row> = buildMap {
+fun postInteractionIndex(vararg feeds: List<Row>): Map<String, Row> = buildMap {
     for (rows in feeds) for (row in rows) {
         val post = row.nested("post").ifEmpty { row }
         val display = row.nested("display").ifEmpty { post }
@@ -19,7 +19,7 @@ internal fun postInteractionIndex(vararg feeds: List<Row>): Map<String, Row> = b
 }
 
 /** 削除済みを除いた時系列の行から、親ごとに最初に返信した順で重複なく拾う。件数は親の display_data を使う。 */
-internal fun conversationEntries(
+fun conversationEntries(
     displayed: List<Row>, synced: List<Row>, users: Map<String, Row>, base: String, entry: (Row) -> TimelineItem,
 ): List<TimelineItem> {
     val byParent = mutableMapOf<String, MutableMap<String, ReplyParticipant>>()
@@ -43,7 +43,7 @@ internal fun conversationEntries(
     }
 }
 
-internal class TimelineEntryMapper(
+class TimelineEntryMapper(
     private val base: String,
     private val userId: String,
     private val timeLabel: (String) -> String,
@@ -226,7 +226,7 @@ internal class TimelineEntryMapper(
                 )) || (quote != null && !original.flag("remote") && hasMissingWorkspaceEmoji(quote.body, quote.emoji))
             ),
             emoji = emoji, attachedImageUrls = mediaUrls, avatar = timelineAvatarUrl(base, data, users[data.text("user_id")]),
-            entryKey = HomeTimeline.key(row).ifBlank { id }, media = media, postHeader = postHeader, quote = quote,
+            entryKey = homeTimelineKey(row).ifBlank { id }, media = media, postHeader = postHeader, quote = quote,
             postAuthor = if (isPost) postAuthor(data, name) else null,
             reposterAvatar = timelineAvatarUrl(base, obj("avatar_url" to data["reposter_avatar_url"],
                 "avatar" to data["reposter_avatar"]), users[data.text("reposter_actor").removePrefix("local:")]),

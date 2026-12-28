@@ -15,7 +15,7 @@ import zoo.android.ui.EmojiChoice
 import zoo.android.ui.KitchenChoices
 import zoo.android.ui.kitchenComponentCode
 
-internal class AndroidEmojiCatalog(
+class AndroidEmojiCatalog(
     locale: String = "ja",
     private val uncategorized: String = "未分類",
     private val readAsset: (String) -> String,
@@ -82,14 +82,14 @@ internal class AndroidEmojiCatalog(
 
 private fun String.withoutVariationSelector() = replace("\uFE0F", "")
 
-internal fun workspaceEmojiChoices(rows: List<Row>, uncategorized: String): List<EmojiChoice> = rows.mapNotNull { row ->
+fun workspaceEmojiChoices(rows: List<Row>, uncategorized: String): List<EmojiChoice> = rows.mapNotNull { row ->
     val name = row.text("name").trim(':').takeIf { it.isNotBlank() } ?: return@mapNotNull null
     EmojiChoice(":$name:", "", name, row.text("url").ifBlank { null },
         row.text("category") + " " + row.array("aliases").joinToString(" ") { it.jsonPrimitive.contentOrNull.orEmpty() },
         category = row.text("category").ifBlank { uncategorized })
 }
 
-internal fun accountEmojiChoices(rows: List<Row>, category: String): List<EmojiChoice> = rows.mapNotNull { row ->
+fun accountEmojiChoices(rows: List<Row>, category: String): List<EmojiChoice> = rows.mapNotNull { row ->
     val username = row.text("username").takeIf { it.isNotBlank() } ?: return@mapNotNull null
     val label = "@$username"
     EmojiChoice(":$label:", "", label, row.text("avatar_url").ifBlank { null }, row.text("display_name"), category = category)
@@ -120,7 +120,7 @@ private fun parseKitchen(data: JsonObject): KitchenChoices {
     }
 }
 
-internal suspend fun prefetchEmojiImages(urls: List<String>, load: suspend (String) -> Unit) = coroutineScope {
+suspend fun prefetchEmojiImages(urls: List<String>, load: suspend (String) -> Unit) = coroutineScope {
     val next = AtomicInteger()
     repeat(minOf(urls.size, FOREGROUND_IMAGE_PARALLELISM)) {
         launch {

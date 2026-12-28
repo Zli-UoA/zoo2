@@ -24,81 +24,36 @@ import zoo.android.ui.*
 import zoo.crypto.CryptoStoreFiles
 import zoo.crypto.decryptCachedMessages
 
-internal val startupDisplayDispatcher = Dispatchers.Default.limitedParallelism(2)
-
-internal data class CachedNotifications(
-    val items: List<InboxItem> = emptyList(),
-    val mentions: Map<String, Int> = emptyMap(),
-    val unreadCount: Int = 0,
-)
-
-internal data class CachedChannelList(
-    val channels: List<Row>,
-    val users: Map<String, Row>,
-    val memberships: List<Row>,
-    /** 前回サーバーで確定したピン留め（`ConnectedScreenState` が保存した控え）。 */
-    val pins: ChannelPinState? = null,
-    val encryptedIds: Set<String> = emptySet(),
-    val encryptionHistoryKnown: Boolean = true,
-    val readPositions: Map<String, ChannelReadPosition>? = null,
-    val joinedThreads: List<JoinedThread>? = null,
-) {
-    fun sections(
-        account: ShareAccount, locale: String, mentions: Map<String, Int> = emptyMap(),
-        onlyChannel: String? = null, includeSelfDmRow: Boolean = false, translate: (String) -> String,
-    ): List<ChannelSection> {
-        val threads = joinedThreads.orEmpty().groupBy { it.channelId }
-        return channelSections(
-            channels, users, memberships, account.userId, locale, account.server,
-            pins = pins?.ids.orEmpty(), mentions = mentions, encryptedIds = encryptedIds,
-            hasUnread = { readPositions?.get(it)?.hasUnread == true },
-            threads = { id -> threads[id].orEmpty().map { it.channelItem(translate) } },
-            eligible = { onlyChannel == null || it.text("id") == onlyChannel },
-            includeSelfDmRow = includeSelfDmRow, translate = translate,
-        )
-    }
-
-    fun selectedChannel(account: ShareAccount, id: String, locale: String, translate: (String) -> String): ChannelItem? =
-        sections(account, locale, onlyChannel = id, translate = translate)
-            .firstNotNullOfOrNull { it.channels.firstOrNull() }
-}
-
-internal fun JoinedThread.channelItem(translate: (String) -> String) =
-    ChannelThreadItem(id, content.lineSequence().firstOrNull { it.isNotBlank() }?.trim()
-        ?: translate("threads.untitled"), replies)
-
-internal fun Row.readableAfterLeave(): Boolean =
-    !present("deleted_at") && !isDmChannel() && text("is_private") in setOf("false", "0", "f")
-
-internal fun channelHeaderVisibility(channel: Row, encrypted: Boolean?): Pair<UiIcon, String>? = when {
-    channel.present("deleted_at") -> null
-    encrypted == true || channel.indicatesEncryption() -> UiIcon.ChannelLockKeyhole to "channelLink.encryptedChannel"
-    channel.isDmChannel() -> UiIcon.Groups to "dms.title"
-    channel.flag("is_private") -> UiIcon.ChannelLock to "channelLink.privateChannel"
-    encrypted == false && listOf("is_dm", "is_private", "encrypted").all { channel.text(it) in setOf("false", "0", "f") } ->
-        UiIcon.ChannelHash to "android.channel.publicChannel"
-    else -> null
-}
-
-internal fun cachedChannelHeader(channel: Row?, encrypted: Boolean?, translate: (String) -> String): ChannelHeaderDetails {
-    val visibility = channel?.let { channelHeaderVisibility(it, encrypted) }
-    return ChannelHeaderDetails(visibility = visibility?.first, visibilityLabel = visibility?.second?.let(translate).orEmpty())
-}
-
-internal class StartupChannels(context: Context, account: ShareAccount) {
-    val folders = AccountFolders(context, account)
-    val cache = AndroidChannelCache(context, account)
-    val saved = cache.channels()
+class StartupChannels(private val context: Context, private val account: ShareAccount) : StartupDisplaySource {
+    override val folders = AccountFolders(context, account)
+    override val cache = AndroidChannelCache(context, account)
+    override val saved = cache.channels()
     // The shared startup snapshot is built off the main thread before publication. Its first
     // frame must already have folders, thread counts and readable titles, even without an inbox.
-    val initialLanguage = appLocale(context)
+    override val initialLanguage = appLocale(context)
     private val initialLabels = context.localeText(initialLanguage)
-    val rowsById by lazy { saved.channels.associateBy { it.text("id") } }
-    val initialIndex by lazy {
+    override val rowsById by lazy { saved.channels.associateBy { it.text("id") } }
+    override val initialIndex by lazy {
         StartupIndex(saved.sections(account, initialLanguage, includeSelfDmRow = true, translate = initialLabels))
     }
 
-    suspend fun prepareDisplay() {
+    private val directory = accountCacheDirectory(context, account.server, account.userId)
+    override val accountKey get() = directory.name
+
+    override fun openImages(): StartupImages? {
+        val maxBytes = readImageCacheSize(context, accountKey) * BytesPerMiB
+        if (maxBytes <= 0L) return null
+        val images = AndroidImageCache(
+            accountImageDirectory(context, account.server, account.userId), maxBytes, legacyDirectory = directory.resolve("images"),
+        )
+        return object : StartupImages {
+            override suspend fun load(media: TimelineMedia, decoded: DecodedImageCache?) =
+                cachedHomeImage(account.server, images, media, decoded)
+            override fun close() = images.close()
+        }
+    }
+
+    override suspend fun prepareDisplay() {
         withContext(startupDisplayDispatcher) {
             rowsById
             initialIndex
@@ -106,7 +61,7 @@ internal class StartupChannels(context: Context, account: ShareAccount) {
     }
 
     /** サーバー確認済みの行とは区別したまま、最初の Shape の表示にも同じ一覧を渡す。 */
-    fun repository(config: Config, platform: Platform, http: HttpClient, scope: CoroutineScope): Repository {
+    fun repository(config: Config, platform: Platform, http: HttpClient, scope: CoroutineScope): SessionRepository {
         require(folders.account == ShareAccount(config.apiBaseUrl, config.userId))
         return Repository(config, platform, http, scope, initialChannels = saved.channels,
             initialUsers = saved.users.values.toList(), initialMembers = saved.memberships,
@@ -117,7 +72,7 @@ internal class StartupChannels(context: Context, account: ShareAccount) {
 }
 
 /** Reads the account's normal Shape snapshots without opening subscriptions. */
-internal class AndroidChannelCache(private val context: Context, private val account: ShareAccount) {
+class AndroidChannelCache(private val context: Context, private val account: ShareAccount) : StartupCache {
     private val config = Config(account.server, "/api/shapes", account.userId, false)
     private val directory = accountCacheDirectory(context, account.server, account.userId)
     private val cache = DisplayCache(context, account)
@@ -148,9 +103,9 @@ internal class AndroidChannelCache(private val context: Context, private val acc
         cache.read(channelPinCacheKey(account.server, account.userId))?.let(::decodeChannelPinCache)
     }.getOrNull()
 
-    suspend fun notifications(
+    override suspend fun notifications(
         locale: String,
-        users: Collection<Row>? = null,
+        users: Collection<Row>?,
         translate: (String, Map<String, String>) -> String,
     ): CachedNotifications = withContext(startupDisplayDispatcher) {
         val (raw, people) = withContext(Dispatchers.IO) {
@@ -179,7 +134,7 @@ internal class AndroidChannelCache(private val context: Context, private val acc
         return runCatching { json.parseToJsonElement(raw).objectOrEmpty() }.getOrDefault(obj())
     }
 
-    suspend fun post(id: String): List<Row> {
+    override suspend fun post(id: String): List<Row> {
         return activityPubSnapshot(ActivityPubDisplay.thread(id)).array("posts").rows()
     }
 
@@ -187,12 +142,12 @@ internal class AndroidChannelCache(private val context: Context, private val acc
         channel.indicatesEncryption() || recordedEncryption(channel.text("id"))
 
     /** 履歴の読み取りは IO で済ませ、ログインを再確認してから入力欄と保存値を一度に更新する。 */
-    fun prepareOfflineShare(channel: Row, share: IncomingShare): (String) -> String {
-        if (channel.isDmChannel() || isEncrypted(channel)) return share::appendTo
+    override fun prepareOfflineShare(channel: Row, append: (String) -> String): (String) -> String {
+        if (channel.isDmChannel() || isEncrypted(channel)) return append
         val input = accountInputPreferences(context, directory)
         val id = channel.text("id")
         return { original ->
-            share.appendTo(original).also { text -> input.edit().replaceDraft(id, text) }
+            append(original).also { text -> input.edit().replaceDraft(id, text) }
         }
     }
 
@@ -299,10 +254,10 @@ internal class AndroidChannelCache(private val context: Context, private val acc
         )
     }
 
-    suspend fun openConversation(
+    override suspend fun openConversation(
         channel: Row, title: String, users: Map<String, Row>, locale: String,
         threadId: String?, focusedMessage: String?, linkedThreadId: String?, viewportScope: CoroutineScope,
-        snapshot: CachedChannelList? = null, translate: (String) -> String,
+        snapshot: CachedChannelList?, translate: (String) -> String,
     ): AndroidScreen? {
         if (threadId != null && focusedMessage == threadId) {
             val cachedThread = thread(channel, threadId, title, users, locale, viewportScope, translate)
@@ -329,10 +284,11 @@ internal class AndroidChannelCache(private val context: Context, private val acc
         val encrypted = withContext(Dispatchers.IO) { isEncrypted(channel) }
         val window = decodeDisplayHistory(saved.raw) ?: return null
         val focus = target.takeIf { window.rows.any { row -> row.text("id") == target } } ?: return null
-        val rememberViewport = if (saved.slot is ConversationSlot.Replies) {
+        val slot = saved.slot
+        val rememberViewport = if (slot is ConversationSlot.Replies) {
             saveViewport(saved.viewport, viewportScope) { position ->
                 cache.saveInferredFocusViewport(channel.text("id"), ConversationSlot.Focus(target),
-                    saved.slot, saved.generation, position)
+                    slot, saved.generation, position)
             }
         } else saveViewport(channel.text("id"), saved, viewportScope)
         return when (val scope = window.scope) {
