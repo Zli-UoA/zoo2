@@ -291,6 +291,8 @@ internal fun rememberFeedBinding(
             FeedPage.Bubble -> AndroidScreen.Bubble(rows?.entries.orEmpty(),
                 (editor as FeedEditor.Live).input, participants?.names.orEmpty())
         }
-        FeedBinding(screen, home, participants?.choices.orEmpty(), store, rows?.resources)
+        // 詳細の復元後も、表示用の行を変換している間はホームの行だけが返ることがある。
+        val preparingPost = page == FeedPage.Post && (!state.feedDisplayReady || rows?.source !== state.postDetail)
+        FeedBinding(screen, home, participants?.choices.orEmpty(), store, rows?.resources, preparingPost)
     }
 }

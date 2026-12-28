@@ -919,9 +919,8 @@ internal fun ConnectedScreens(
             target.visit != navigation.visitId -> null
             screen is AndroidScreen.PostLoading && state.home.accessRevision == 0 ->
                 frame.post(navigation.visitId, screen.id)?.copy(loadFailed = screen.failed, online = screen.online)
-            screen is AndroidScreen.Post && screen.replies.isEmpty() && state.home.accessRevision == 0 &&
-                state.postPending && !state.feedDisplayReady -> frame.post(navigation.visitId, screen.root.id)
-                ?.takeIf { it.replies.isNotEmpty() }?.let { screen.copy(replies = it.replies) }
+            screen is AndroidScreen.Post && state.home.accessRevision == 0 && feed.preparingPost ->
+                frame.post(navigation.visitId, screen.root.id)?.let { screen.copy(root = it.root, replies = it.replies) }
             screen !is AndroidScreen.OpeningConversation || !awaitingViewport || channelDenied || viewingUnreadWindow ||
                 target.channel != channelId || target.focus != focusMessage ||
                 policy?.canParticipate(displayedMember) != true || deletedRoot -> null

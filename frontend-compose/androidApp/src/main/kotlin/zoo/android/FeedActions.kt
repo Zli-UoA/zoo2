@@ -164,6 +164,7 @@ internal sealed interface FeedIntent {
 internal class FeedBinding(
     val screen: AndroidScreen?, val homePreview: AndroidScreen.Home?, val bubbleParticipants: List<SelectionItem>,
     private val store: Store<FeedState, FeedIntent>?, val resources: FeedResources? = null,
+    val preparingPost: Boolean = false,
 ) {
     @Composable
     fun dispatcher(perform: (AndroidUiAction) -> Unit): (AndroidUiAction) -> Unit {

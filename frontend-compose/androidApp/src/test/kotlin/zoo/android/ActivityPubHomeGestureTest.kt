@@ -17,6 +17,7 @@ import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
 import io.ktor.http.encodedPath
 import kotlin.test.assertEquals
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -216,6 +217,58 @@ class ActivityPubHomeGestureTest {
             ui.onNodeWithTag("home-timeline").assertIsDisplayed()
         } finally {
             ui.mainClock.autoAdvance = true
+            controller.pause().stop().destroy()
+            phone.close()
+            session.close()
+            http.close()
+        }
+    }
+
+    @Test fun postLinkRetainsItsAttachmentWhileTheConnectedHomeRowHasNoFile() = runTest {
+        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        val activity = controller.get()
+        val http = HttpClient(MockEngine { awaitCancellation() })
+        val config = zoo.Config("https://saved-detail.test", "/api/shapes", "me", false)
+        val platform = testAndroidPlatform(activity, http, config)
+        val reading = CompletableDeferred<Unit>()
+        val detail = CompletableDeferred<String>()
+        val transport = object : Platform by platform {
+            override suspend fun readCache(key: String): String? {
+                if (key != zoo.ActivityPubDisplay.thread("p")) return null
+                reading.complete(Unit)
+                return detail.await()
+            }
+        }
+        val session = Session(Repository(config, transport, http, backgroundScope, synchronize = false),
+            backgroundScope, platform.env)
+        val phone = AndroidPhoneHost(activity, session, http) {}
+        val registry = ThemeTopicRegistry(backgroundScope, session.api, platform.folders, MutableStateFlow(0L))
+        val navigation = NavigationHistory("/home")
+        val home = obj("id" to "p", "content" to "散歩", "user_id" to "me", "visibility" to "public")
+        val saved = SavedHomeDisplay("home", SavedHome("home", listOf(home)), emptyMap())
+        val entry = TimelineItem("p", "me", "散歩", "", attachments = listOf("file" to "地図.pdf"))
+        val frame = StartupFrame(ShareAccount(config.apiBaseUrl, config.userId),
+            StartupDestination(navigation.visitId, TopPage.Home, null, null, null, null, "p"),
+            AndroidScreen.Post(entry.startupPost(), emptyList(), InputState()))
+        var link by mutableStateOf<ContentAppLink.Post?>(ContentAppLink.Post("p", "${config.apiBaseUrl}/home/posts/p"))
+        val scroll = HomeScrollState()
+        val share = ShareDestinationListState()
+        try {
+            activity.setContent {
+                ConnectedScreens(session, platform, phone.controller, registry, {}, {}, contentLink = link,
+                    consumeContentLink = { link = null }, startupFrame = frame, savedHomeDisplay = saved,
+                    homeScroll = scroll, shareList = share, navigation = navigation)
+            }
+            ui.waitUntil(5_000) { reading.isCompleted }
+            val file = ui.onNodeWithText("地図.pdf")
+            file.assertIsDisplayed()
+            detail.complete("""{"posts":[
+                {"id":"p","content":"散歩","user_id":"me","attachments":[{"id":"file","file_name":"地図.pdf"}]},
+                {"id":"r","content":"近道","user_id":"me"}
+            ]}""")
+            ui.waitUntil(5_000) { ui.onAllNodesWithText("近道").fetchSemanticsNodes().isNotEmpty() }
+            file.assertIsDisplayed()
+        } finally {
             controller.pause().stop().destroy()
             phone.close()
             session.close()
