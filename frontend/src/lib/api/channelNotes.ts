@@ -207,22 +207,14 @@ function expectObject<T>(value: unknown): T {
 
 export function createChannelNotesApi(
   client: ApiClient,
-  store?: Pick<
-    CurrentUserStore,
-    "beginZeeeDisconnect" | "resetZeeeDisconnect" | "markZeeeDisconnected"
-  >,
+  store?: Pick<CurrentUserStore, "beginZeeeDisconnect" | "markZeeeDisconnected">,
 ): ChannelNotesApi {
   return {
-    startZeeeOAuth: (channelId, signal) => {
-      store?.resetZeeeDisconnect();
-      return client.request<{ authorize_url: string }>(
-        apiPath`/api/channels/${channelId}/zeee-oauth`,
-        {
-          method: "POST",
-          signal,
-        },
-      );
-    },
+    startZeeeOAuth: (channelId, signal) =>
+      client.request<{ authorize_url: string }>(apiPath`/api/channels/${channelId}/zeee-oauth`, {
+        method: "POST",
+        signal,
+      }),
     disconnectZeee: async () => {
       const generation = getAuthSessionGeneration();
       const failed = store?.beginZeeeDisconnect();

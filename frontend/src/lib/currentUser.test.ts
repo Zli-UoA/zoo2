@@ -445,32 +445,38 @@ it("restores unconfirmed Zeee revocation only for the same account until confirm
   expect((await load("alice")).getState().me?.zeeeRevocationUnknown).toBeFalsy();
 });
 
-it("warns after reload if the Zeee disconnect response was lost", async () => {
-  offlineBrowser();
-  setTokenProvider(() => "token");
-  const load = async (connected: boolean) => {
-    const store = createCurrentUserStore(OIDC_CONFIG, {
-      fetch: async () => jsonResponse({ ...userResponse("alice"), zeee_connected: connected }),
+it.each([false, true])(
+  "warns after reload if the Zeee disconnect response was lost (OAuth abandoned: %s)",
+  async (abandoned) => {
+    offlineBrowser();
+    setTokenProvider(() => "token");
+    const load = async (connected: boolean) => {
+      const store = createCurrentUserStore(OIDC_CONFIG, {
+        fetch: async () => jsonResponse({ ...userResponse("alice"), zeee_connected: connected }),
+      });
+      await store.ensureLoaded();
+      return store;
+    };
+    const store = await load(true);
+    const client = createApiClient({
+      baseUrl: "https://zoo.example",
+      telemetry: false,
+      fetch: async (_, init) => {
+        if (init?.method === "POST") return jsonResponse({ authorize_url: "https://auth.example" });
+        // Two profile reads can finish in another tab before DELETE commits.
+        const other = await load(true);
+        await other.refresh();
+        throw new TypeError("connection lost");
+      },
     });
-    await store.ensureLoaded();
-    return store;
-  };
-  const store = await load(true);
-  const client = createApiClient({
-    baseUrl: "https://zoo.example",
-    telemetry: false,
-    fetch: async () => {
-      // Two profile reads can finish in another tab before DELETE commits.
-      const other = await load(true);
-      await other.refresh();
-      throw new TypeError("connection lost");
-    },
-  });
-  await expect(createChannelNotesApi(client, store).disconnectZeee()).rejects.toThrow();
-  expect(store.getState().me?.zeee_connected).toBe(true);
-  expect((await load(false)).getState().me?.zeeeRevocationUnknown).toBe(true);
-  expect((await load(true)).getState().me?.zeeeRevocationUnknown).toBeFalsy();
-});
+    const api = createChannelNotesApi(client, store);
+    await expect(api.disconnectZeee()).rejects.toThrow();
+    if (abandoned) await api.startZeeeOAuth("ch", new AbortController().signal);
+    expect(store.getState().me?.zeee_connected).toBe(true);
+    expect((await load(false)).getState().me?.zeeeRevocationUnknown).toBe(true);
+    expect((await load(true)).getState().me?.zeeeRevocationUnknown).toBeFalsy();
+  },
+);
 
 it.each(["rejected", "connected", "oauth"] as const)(
   "does not attribute a later loss of Zeee access to a failed disconnect (%s)",
@@ -493,8 +499,8 @@ it.each(["rejected", "connected", "oauth"] as const)(
     });
     const api = createChannelNotesApi(client, store);
     await expect(api.disconnectZeee()).rejects.toThrow();
-    if (outcome === "connected") await store.refresh();
     if (outcome === "oauth") await api.startZeeeOAuth("ch", new AbortController().signal);
+    if (outcome !== "rejected") await store.refresh();
     connected = false;
     await store.refresh();
     expect(store.getState().me?.zeeeRevocationUnknown).toBeFalsy();

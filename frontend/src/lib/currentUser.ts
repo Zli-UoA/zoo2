@@ -139,7 +139,6 @@ export interface CurrentUserStore {
   ensureLoaded(): Promise<void>;
   refresh(): Promise<void>;
   beginZeeeDisconnect: () => ((rejected: boolean) => void) | undefined;
-  resetZeeeDisconnect: () => void;
   markZeeeDisconnected: (confirmed: boolean | undefined) => boolean;
   dismissZeeeWarning: () => void;
   retryVerification(): void;
@@ -426,12 +425,6 @@ export function createCurrentUserStore(
         if (readWarning(key) !== attempt) return;
         saveWarning(key, rejected && previous === null ? null : "unknown");
       };
-    },
-    resetZeeeDisconnect: () => {
-      syncAuthGeneration();
-      if (!state.me) return;
-      const key = warningKey(state.me.id);
-      if (awaitingProfile(readWarning(key))) saveWarning(key, null);
     },
     markZeeeDisconnected: (confirmed) => {
       syncAuthGeneration();
