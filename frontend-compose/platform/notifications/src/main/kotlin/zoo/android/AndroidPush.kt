@@ -427,7 +427,7 @@ class AndroidPushRegistration(
     }
 
     companion object {
-        const val OPEN_ACTION = "zoo.push.OPEN"
+        const val OPEN_ACTION = pushOpenAction
         private var active: AndroidPushRegistration? = null
         fun tokenChanged() { active?.refresh() }
     }
@@ -436,12 +436,6 @@ class AndroidPushRegistration(
 internal fun notificationsAllowed(context: Context): Boolean =
     context.getSystemService(NotificationManager::class.java).areNotificationsEnabled() &&
         (Build.VERSION.SDK_INT < 33 || context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED)
-
-internal fun pushDestination(path: String?): String? {
-    if (path == null) return null
-    val uuid = "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
-    return path.takeIf { Regex("/channels/$uuid\\?message=$uuid").matches(it) }
-}
 
 internal fun clearNotifications(context: Context, user: String, expired: Boolean = false) {
     val manager = context.getSystemService(NotificationManager::class.java)

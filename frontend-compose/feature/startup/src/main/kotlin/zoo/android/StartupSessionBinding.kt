@@ -31,6 +31,7 @@ data class SessionEnd(val expired: Boolean = false, val failure: LoginFailure? =
 interface StartupConnection {
     val session: zoo.Session
     val ended: Deferred<SessionEnd>
+    fun openInBrowser(uri: android.net.Uri)
     fun openSystemIntent(intent: android.content.Intent, navigate: (String) -> Unit, showCall: () -> Unit)
 }
 

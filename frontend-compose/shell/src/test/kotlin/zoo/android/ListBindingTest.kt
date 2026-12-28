@@ -27,7 +27,7 @@ import zoo.android.ui.*
 class ListBindingTest {
     @get:Rule val ui = createEmptyComposeRule()
 
-    private inner class Window : AutoCloseable {
+    private inner class Window(private val onDisplay: Window.(AndroidScreen.Channels) -> Unit = {}) : AutoCloseable {
         private val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup()
         private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         val sent = CompletableDeferred<Unit>()
@@ -51,11 +51,13 @@ class ListBindingTest {
         private val transport = object : Platform by platform {
             override suspend fun headers() = emptyMap<String, String>()
         }
-        private val channels = listOf(obj("id" to "c", "channel_name" to "開発"))
+        private val channels = listOf(obj("id" to "c", "channel_name" to "開発"),
+            obj("id" to "other", "channel_name" to "広報"))
         private val users = listOf(obj("id" to "me", "user_name" to "me"),
             obj("id" to "peer", "user_name" to "alice"), obj("id" to "bot", "user_name" to "robot",
                 "is_bot" to true, "bot_dm_enabled" to true))
-        private val members = listOf(obj("id" to "m", "channel_id" to "c", "user_id" to "me"))
+        private val members = listOf(obj("id" to "m", "channel_id" to "c", "user_id" to "me"),
+            obj("id" to "m2", "channel_id" to "other", "user_id" to "me"))
         val repo = Repository(config, transport, http, scope, synchronize = false, initialChannels = channels,
             initialUsers = users, initialMembers = members)
         private val session = Session(repo, scope, platform.env,
@@ -78,13 +80,30 @@ class ListBindingTest {
                     val release = lists.retain()
                     onDispose { release() }
                 }
-                SideEffect { binding = lists }
+                SideEffect {
+                    binding = lists
+                    onDisplay(lists.channels)
+                }
             }
             ui.waitForIdle()
         }
 
         fun act(action: AndroidUiAction) = ui.runOnIdle {
             assertTrue(binding.dispatch(action, binding.overlay ?: binding.channels))
+        }
+
+        fun renameChannel(id: String = "c") = scope.launch {
+            repo.channels.write(session.api, "/api/channels/$id", "PATCH", row = obj("id" to id, "channel_name" to "開発部"))
+        }
+
+        fun archiveChannel() = scope.launch {
+            repo.channels.write(session.api, "/api/channels/c", "PATCH",
+                row = obj("id" to "c", "channel_name" to "開発", "archive_at" to "2026-01-01T00:00:00Z"))
+        }
+
+        fun awaitThread() = ui.waitUntil(5_000) {
+            ui.waitForIdle()
+            binding.channels.sections.any { it.channels.any { row -> row.threads.singleOrNull()?.id == "root" } }
         }
 
         fun openThread() = ui.runOnIdle {
@@ -109,12 +128,46 @@ class ListBindingTest {
         }
     }
 
+    @Test fun sidebarKeepsTheChannelVisibleWhilePreparingItsNewName() {
+        val titles = mutableListOf<String?>()
+        Window { screen ->
+            titles += screen.sections.firstNotNullOfOrNull { section -> section.channels.find { it.id == "c" }?.title }
+        }.use { window ->
+            ui.waitUntil(5_000) { ui.waitForIdle(); titles.lastOrNull() == "開発" }
+            ui.runOnIdle { window.renameChannel() }
+            ui.waitUntil(5_000) { ui.waitForIdle(); titles.lastOrNull() == "開発部" }
+            assertEquals(listOf("開発", "開発部"), titles.dropWhile { it == null }.distinct())
+        }
+    }
+
+    @Test fun sidebarOpensAVisibleThreadWhileAnotherChannelIsBeingRenamed() {
+        Window().use { window ->
+            window.awaitThread()
+            ui.mainClock.autoAdvance = false
+            ui.runOnIdle { window.renameChannel("other") }
+            ui.waitUntil(5_000) { window.repo.channels.displayRows.value.any { it.text("channel_name") == "開発部" } }
+            window.act(AndroidUiAction.OpenChannelThread("c", "root"))
+            assertEquals("root", window.navigation.thread)
+        }
+    }
+
+    @Test fun sidebarDropsOnlyTheArchivedChannelBeforeReplacementRowsAreReady() {
+        val frames = mutableListOf<List<String>>()
+        Window { screen ->
+            if (repo.channels.displayRows.value.any { it.text("id") == "c" && it.present("archive_at") }) {
+                frames += screen.sections.flatMap { it.channels }.filterNot { it.direct }.map { it.id }
+            }
+        }.use { window ->
+            window.awaitThread()
+            ui.runOnIdle { window.archiveChannel() }
+            ui.waitUntil(5_000) { ui.waitForIdle(); frames.lastOrNull() == listOf("other") }
+            assertEquals(listOf(listOf("other")), frames.distinct())
+        }
+    }
+
     @Test fun sidebarRoutesTheSelectedThreadButRejectsHiddenAndRevokedRows() {
         Window().use { window ->
-            ui.waitUntil(5_000) {
-                ui.waitForIdle()
-                window.binding.channels.sections.any { it.channels.any { row -> row.threads.singleOrNull()?.id == "root" } }
-            }
+            window.awaitThread()
             val action = AndroidUiAction.OpenChannelThread("c", "root")
             ui.runOnIdle {
                 val binding = window.binding
@@ -135,6 +188,7 @@ class ListBindingTest {
             val previous = ui.runOnIdle { window.binding }
             runBlocking { window.repo.invalidateChannel("c") }
             ui.runOnIdle {
+                assertFalse(window.binding.channels.sections.any { section -> section.channels.any { it.id == "c" } })
                 previous.dispatch(action, previous.channels)
                 assertNull(window.navigation.channelId)
             }

@@ -32,6 +32,67 @@ import zoo.android.ui.*
 class FeedBindingTest {
     @get:Rule val ui = createEmptyComposeRule()
 
+    @Test fun fastHomeResponseKeepsOnlyRemainingEntriesUntilTheirReplacementIsReady() = checkHomeHandoff("/home") { frames ->
+        assertEquals(listOf(listOf("p")), frames.map { posts -> posts.map { it.entryKey } }.distinct())
+    }
+
+    @Test fun returningFromAnotherTabDoesNotReplayStartupPosts() = checkHomeHandoff("/settings") { frames ->
+        assertEquals(listOf("朝の散歩（編集済み）"), frames.flatten().map { it.body }.distinct())
+    }
+
+    private fun checkHomeHandoff(firstRoute: String, checkFrames: (List<List<TimelineItem>>) -> Unit) = runTest {
+        val row = obj("id" to "p", "content" to "朝の散歩", "user_id" to "me", "visibility" to "public")
+        val repost = obj("post" to row, "display" to obj("entry_id" to "repost:p"))
+        val saved = SavedHomeDisplay("home", SavedHome("home", listOf(row, repost)), emptyMap()).apply {
+            val post = TimelineItem("p", "me", "朝の散歩", "")
+            displayed = listOf(post, post.copy(entryKey = "repost:p"))
+        }
+        var response = """[{"id":"p","user_id":"me","content":"朝の散歩（編集済み）","visibility":"public"}]"""
+        val http = HttpClient(MockEngine { request ->
+            if (request.url.encodedPath != "/api/home") awaitCancellation()
+            respond(response)
+        })
+        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        val config = zoo.Config("https://fast.test", "/api/shapes", "me", false)
+        val platform = testAndroidPlatform(controller.get(), http, config)
+        val transport = object : Platform by platform {
+            override suspend fun headers() = emptyMap<String, String>()
+            override suspend fun activityPubDisplayGeneration() = 0L
+        }
+        val session = Session(Repository(config, transport, http, backgroundScope, synchronize = false),
+            backgroundScope, platform.env)
+        val phone = AndroidPhoneHost(controller.get(), session, http) {}
+        val navigation = NavigationHistory(firstRoute)
+        val state = ConnectedScreenState(session, platform, phone.controller, startupHome = saved.home, navigation = navigation)
+        try {
+            state.feed.home.refresh(retain = true)
+            state.feed.home.awaitUpdate()
+            assertEquals("朝の散歩（編集済み）", state.feed.home.posts.single().text("content"))
+            val frames = mutableListOf<List<TimelineItem>>()
+            controller.get().setContent {
+                val route = navigation.current.path
+                val feed = rememberFeedBinding(session, state, platform, platform.env, route, emptyMap(), topPage(route),
+                    null, { FeedOptions() }, HomeStartup({}, null), active = true, covered = false, openZap = {},
+                    savedHomeDisplay = saved)
+                val posts = (feed.screen as? AndroidScreen.Home)?.posts
+                if (posts != null) SideEffect { frames += posts }
+            }
+            if (firstRoute != "/home") ui.runOnIdle { navigation.navigate("/home") }
+            ui.waitUntil(5_000) { ui.waitForIdle(); frames.lastOrNull()?.singleOrNull()?.body == "朝の散歩（編集済み）" }
+            checkFrames(frames)
+            response = "[]"
+            state.feed.home.refresh(retain = true)
+            state.feed.home.awaitUpdate()
+            ui.runOnIdle { assertTrue(frames.last().isEmpty()) }
+        } finally {
+            controller.pause().stop().destroy()
+            state.close()
+            phone.close()
+            session.close()
+            http.close()
+        }
+    }
+
     @Test fun oldVisitAndRemovedRowsCannotEditOrSendIntoTheNextComposer() = runTest {
         val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
         val http = HttpClient(MockEngine { awaitCancellation() })

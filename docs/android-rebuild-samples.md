@@ -110,6 +110,7 @@
 | 通知設定 | [ライト](images/android-design/rebuild/settings-detail-light.png) | [ダーク](images/android-design/rebuild/settings-detail-dark.png) |
 | ログイン | [ライト](images/android-design/rebuild/login-light.png) | [ダーク](images/android-design/rebuild/login-dark.png) |
 | ログイン復元中 | [ライト](images/android-design/rebuild/login-restoring-light.png) | [ダーク](images/android-design/rebuild/login-restoring-dark.png) |
+| 投稿リンクからの起動 | [ライト](images/android-design/rebuild/startup-post-link-light.png) | [ダーク](images/android-design/rebuild/startup-post-link-dark.png) |
 | 着信（相手のアバターと一定間隔の波紋） | [ライト](images/android-design/rebuild/call-light.png) | [ダーク](images/android-design/rebuild/call-dark.png) |
 | 発信中（スピーカーとミュートを操作可能） | [ライト](images/android-design/rebuild/call-outgoing-light.png) | [ダーク](images/android-design/rebuild/call-outgoing-dark.png) |
 | 通話中（スピーカーとミュートがオン、通話時間を表示） | [ライト](images/android-design/rebuild/call-active-light.png) | [ダーク](images/android-design/rebuild/call-active-dark.png) |

@@ -217,9 +217,13 @@ sealed interface AndroidScreen {
         val key: String, val title: String, val online: Boolean, val failed: Boolean = false,
         val loadingDetail: String? = null,
         val retry: (() -> Unit)? = null,
+        val showSaved: (() -> Unit)? = null,
     ) : AndroidScreen
     /** [parent] はレールで選択中にするタブ（投稿を開いた元の画面のタブ）。 */
-    data class PostLoading(val online: Boolean, val failed: Boolean, val parent: TopPage = TopPage.Home, val id: String? = null) : AndroidScreen
+    data class PostLoading(
+        val online: Boolean, val failed: Boolean, val parent: TopPage = TopPage.Home, val id: String? = null,
+        val showSaved: (() -> Unit)? = null,
+    ) : AndroidScreen
     /** [parent] はレールで選択中にするタブ（会話の投稿リンクから開いたらチャンネル）。 */
     data class Post(
         val root: TimelineItem, val replies: List<TimelineItem>, val input: InputState,

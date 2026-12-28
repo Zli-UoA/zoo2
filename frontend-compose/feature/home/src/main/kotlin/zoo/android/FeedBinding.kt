@@ -175,6 +175,7 @@ fun rememberFeedBinding(
     session: Session, state: FeedWindow, platform: ScreenPlatform, env: Environment,
     route: String, users: Map<String, Row>, parent: TopPage, candidates: MentionCandidates?,
     options: () -> FeedOptions, startup: HomeStartup, active: Boolean, covered: Boolean, openZap: () -> Unit,
+    savedHomeDisplay: SavedHomeDisplay? = null,
 ): FeedBinding {
     val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectChannelState()
     val visible = env.visible && lifecycle.isAtLeast(Lifecycle.State.STARTED) && active && !covered
@@ -192,10 +193,27 @@ fun rememberFeedBinding(
         visible && page == FeedPage.Home, pending = state.feed.home.pendingPosts,
         // 設定を最初に開いても、戻り先の端末に保存した投稿を準備しておく。
         preview = visible && page != FeedPage.Home && state.overlay == null) else null
+    // 引き継ぐのは接続をまたいでホームを表示し続けたときだけ。別タブや戻るプレビューには残さない。
+    val saved = savedHomeDisplay?.takeIf {
+        it.displayed != null && page == FeedPage.Home && !covered && homeRows == null &&
+            state.feed.home.accessRevision == 0 && it.timeline == state.feed.home.timeline && state.feed.home.posts.isNotEmpty()
+    }
+    if (saved == null && savedHomeDisplay?.displayed != null) SideEffect { savedHomeDisplay.displayed = null }
     val home = if (showHome) {
         // スクロール位置の復元に使う新着数と本文は、同じ範囲のものを一度に反映する。
         val count = homeRows?.newNoteCount ?: if (state.feed.home.posts.isEmpty()) state.feed.home.pendingPosts.size else 0
-        AndroidScreen.Home(state.feed.composer.withOutgoing(homeRows?.entries.orEmpty()),
+        val posts = state.feed.home.posts
+        val entries = homeRows?.entries ?: saved?.let {
+            remember(it, FeedRef(posts)) {
+                val displayed = it.displayed.orEmpty()
+                // 初回応答が表示変換を追い越したら、元の投稿と再投稿を区別して残った行だけをつなぐ。
+                if (posts === it.home?.posts) displayed else {
+                    val keys = posts.mapTo(hashSetOf(), HomeTimeline::key)
+                    displayed.filter { row -> row.entryKey in keys }
+                }
+            }
+        }.orEmpty()
+        AndroidScreen.Home(state.feed.composer.withOutgoing(entries),
             state.feed.home.timeline, state.feed.home.canLoadOlder, newNoteCount = count, loadingNewNotes = state.feed.home.loadingNewNotes,
             newNotesError = state.feed.home.newNotesError, loadFailed = state.feed.home.error || state.feed.home.olderError, online = env.online)
     } else null

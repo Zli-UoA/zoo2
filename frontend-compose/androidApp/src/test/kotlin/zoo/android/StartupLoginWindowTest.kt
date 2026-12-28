@@ -24,11 +24,17 @@ import org.robolectric.annotation.Config
 class StartupLoginWindowTest {
     @get:Rule val ui = createEmptyComposeRule()
 
-    @Test fun pendingLinkAndEditedServerSurviveStoppingAndResumingTheLoginWindow() {
+    @Test fun latestStartupLinkAndEditedServerSurviveStoppingAndResumingTheLoginWindow() {
         val url = "https://chat.example.test/home/posts/42"
-        val controller = Robolectric.buildActivity(MainActivity::class.java, Intent(Intent.ACTION_VIEW, Uri.parse(url))).setup()
+        ui.mainClock.autoAdvance = false
+        val controller = Robolectric.buildActivity(MainActivity::class.java, Intent(Intent.ACTION_VIEW,
+            Uri.parse("https://chat.example.test/channels/first"))).create()
+        controller.newIntent(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+        controller.start().resume().visible()
         val activity = controller.get()
         try {
+            ui.onNodeWithText(activity.appText("android.post.title")).assertIsDisplayed()
+            ui.mainClock.autoAdvance = true
             val settings = activity.appText("android.signIn.connectionSettings")
             ui.waitUntil(5_000) { ui.onAllNodesWithText(settings).fetchSemanticsNodes().isNotEmpty() }
             ui.onNodeWithText(settings).performClick()

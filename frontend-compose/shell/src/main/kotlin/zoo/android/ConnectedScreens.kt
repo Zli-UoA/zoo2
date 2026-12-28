@@ -40,6 +40,7 @@ fun ConnectedScreens(
     restoredHomeImages: DecodedImageCache? = null,
     cachedLinkPreviews: Map<String, PreviewData?> = emptyMap(),
     startupActions: SnapshotStateList<StartupAction>? = null,
+    startupEntry: ActivityEntryState? = null,
     startupChannelDrafts: Map<String, InputState> = emptyMap(),
     startupRecoveredSends: Map<String, RecoveredSend?> = emptyMap(),
     startupBubbleDraft: String = "",
@@ -76,11 +77,21 @@ fun ConnectedScreens(
     }
     val searchScope = rememberCoroutineScope()
     val source = LocalActivityActions.current
-    val state = remember(session, navigation, source) {
-        ConnectedScreenState(session, platform, phone, savedHomeDisplay?.home, savedHomeDisplay?.instanceColors.orEmpty(),
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val (state, initialScreen) = remember(session, navigation, source) {
+        val state = ConnectedScreenState(session, platform, phone, savedHomeDisplay?.home, savedHomeDisplay?.instanceColors.orEmpty(),
             startupChannelDrafts, startupActions.orEmpty().filterIsInstance<StartupAction.Send>(),
             startupRecoveredSends = startupRecoveredSends, navigation = navigation, searchScope = searchScope,
             attachments = platform.attachments(source), startupHomeTimeline = savedHomeDisplay?.timeline)
+        // 保存済みホームで選んだ投稿や作成画面は、接続後のホームを一度描いてから開くと点滅する。
+        // 別の宛先を照合中のときや、先に別の画面操作があるときは、通常の順序で処理する。
+        val initial = if (navigation.current.path.substringBefore('?') == "/home" && navigation.visible &&
+            session.env.visible && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) && !zap.visible &&
+            startupEntry?.request?.opening == null && contentLink?.opening() == null) {
+            val first = startupActions?.firstOrNull { it is StartupAction.Screen && it.revision == navigation.revision }
+            (first as? StartupAction.Screen)?.takeIf { state.feed.openHomeSelection(it.action) }
+        } else null
+        state to initial
     }
     val homeTimeline = state.feed.home.timeline
     val homeAccountKey = platform.accountKey
@@ -97,6 +108,14 @@ fun ConnectedScreens(
         if (contentLink != null) {
             state.openContentLink(contentLink, zap)
             consumeContentLink()
+        }
+    }
+    // 初回のリンクを反映する前に戻り先を描くと、そこからの画面遷移まで再生される。
+    val initialLink = remember(state) { contentLink }
+    if (contentLink != null && contentLink === initialLink) {
+        contentLink.opening()?.let {
+            OpeningContent(it, platform.env.dark, platform.env.locale, navigation, consumeContentLink)
+            return
         }
     }
     val openChannelLink = remember(state) { { target: ChannelLinkTarget, parent: String? -> state.openChannelLink(target, parent) } }
@@ -266,7 +285,8 @@ fun ConnectedScreens(
     val (syncedJoinedIds, candidates) = rememberComposerMembers(session, channelId)
     val feed = rememberFeedBinding(session, state, platform, env, route, usersById, postParent, candidates,
         state::feedOptions, homeStartup, active = !showFullCall && !channelDenied,
-        covered = zapCovering || state.previews.documentPreview != null, openZap = { zap.open() })
+        covered = zapCovering || state.previews.documentPreview != null, openZap = { zap.open() },
+        savedHomeDisplay = savedHomeDisplay)
     val lists = rememberListBinding(
         session, platform, state, state.listData, env, listsVisible, startupSearchInput, themeTopics,
         channelListFilter, feed.bubbleParticipants, usersById, channel, conversationTitle, channelMembers, member,
@@ -369,7 +389,10 @@ fun ConnectedScreens(
     }
     val dispatch = feed.dispatcher(windowDispatch)
     val currentDispatch by rememberUpdatedState(dispatch)
-    val openingConversation by rememberUpdatedState(screen is AndroidScreen.OpeningConversation)
+    // 通知の照合から会話の読み込みに続けて移るときも、元の画面の操作は待たせずに取り除く。
+    val waitingRevision by rememberUpdatedState(navigation.revision.takeIf {
+        startupEntry?.request?.isStartupNotification == true || screen is AndroidScreen.OpeningConversation
+    })
     LaunchedEffect(state) {
         consumeStartupInputs()
         if (startupBubbleDraft.isNotEmpty()) {
@@ -383,10 +406,10 @@ fun ConnectedScreens(
             // Screen navigation can wait for a conversation without holding up writes.
             launch {
                 for (next in queued.filterIsInstance<StartupAction.Screen>()) {
-                    snapshotFlow { !openingConversation || navigation.revision != next.revision }.first { it }
+                    snapshotFlow { waitingRevision }.first { it != next.revision }
                     startupActions.remove(next)
                     if (navigation.revision == next.revision) {
-                        currentDispatch(next.action)
+                        if (next !== initialScreen) currentDispatch(next.action)
                         withFrameNanos { }
                     }
                 }

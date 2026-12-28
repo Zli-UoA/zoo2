@@ -349,6 +349,8 @@ internal class RunningSession(
     val registry = ThemeTopicRegistry(scope, session.api, platform.folders, shapeReconnects)
     override val ended = CompletableDeferred<SessionEnd>()
 
+    override fun openInBrowser(uri: android.net.Uri) = platform.openInBrowser(uri)
+
     override fun openSystemIntent(intent: android.content.Intent, navigate: (String) -> Unit, showCall: () -> Unit) {
         if (!phone.open(intent, navigate, showCall) && !push.open(intent, notifications::dismissTag, navigate)) {
             notifications.open(intent, navigate)

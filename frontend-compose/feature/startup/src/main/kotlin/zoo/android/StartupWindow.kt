@@ -178,11 +178,13 @@ class StartupWindow<R : StartupConnection>(
             TopPage.Bubble -> inputs.bubble
             else -> InputState()
         }
+        val entry by entries.state.collectAsState()
+        val request = entry.request
         return StartupInputBinding(inputStore, inputTarget, inputs, draft, cachedLinkPreviews, restoreLinkPreview) { id ->
             val latest = sessionStore.state.value
             if (startupAccount != null && latest.running == null && latest.visible &&
                 latest.cache?.channels === startupChannels && navigation.visitId == inputTarget.visit) {
-                entries.dispatch(ActivityEntryIntent.Post(startupAccount, id))
+                entries.dispatch(ActivityEntryIntent.Post(request, startupAccount, id))
             }
         }
     }

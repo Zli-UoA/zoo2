@@ -372,7 +372,7 @@ class ConnectedScreenState(
                 else -> outbox.changeText(draftKey, action.text)
             }
             is AndroidUiAction.UseInputTool -> inputTool(action.tool, screen, channel, draftKey, rows)
-            is AndroidUiAction.OpenPost -> feed.openPost(action.id)
+            is AndroidUiAction.OpenPost, AndroidUiAction.ComposePost -> feed.openHomeSelection(action)
             AndroidUiAction.RetryPost -> feed.retryPost()
             AndroidUiAction.OpenPostOriginal -> if (screen is AndroidScreen.Post) {
                 feed.postOriginalUrl()?.let { platform.action("open:$it") }
@@ -415,7 +415,6 @@ class ConnectedScreenState(
                 else -> { query = ""; overlay = action.id }
             }
             AndroidUiAction.RemoveQuote -> composer.quote(null)
-            AndroidUiAction.ComposePost -> overlay = "new-post"
             AndroidUiAction.SystemPhotos -> composer.postFiles.pick(photos = true)
             is AndroidUiAction.SelectPhoto -> request { composer.postFiles.add(platform.invoke("pickRecentPhoto", action.id)) }
             is AndroidUiAction.SelectTimeline -> if (action.id != feed.home.timeline) {

@@ -566,6 +566,7 @@ private fun RenderAndroidScreen(
                 PageHeader(androidLabel("android.post.title", "投稿"), colors, onBack = back)
                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                     LoadingStatus(screen.online, screen.failed, colors, { dispatch(AndroidUiAction.RetryPost) })
+                    screen.showSaved?.let { SavedScreenAction(colors, it) }
                 }
             }
             is AndroidScreen.Post -> {

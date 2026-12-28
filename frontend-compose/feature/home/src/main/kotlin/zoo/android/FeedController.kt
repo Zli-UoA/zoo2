@@ -620,6 +620,16 @@ class FeedController(
         }
     }
 
+    /** 初回描画にも使える、投稿の表示と作成だけを扱う。送信や返信は通常の操作時に照合する。 */
+    fun openHomeSelection(action: AndroidUiAction): Boolean {
+        when (action) {
+            is AndroidUiAction.OpenPost -> openPost(action.id)
+            AndroidUiAction.ComposePost -> overlay = "new-post"
+            else -> return false
+        }
+        return true
+    }
+
     fun openPost(id: String, focusReply: Boolean = false, quoteSourceId: String? = null) {
         val source = overlay
         if (source == "post" && openedPostId == id) {

@@ -171,7 +171,7 @@ fun SignInRoute(
                 key(startupAccount) {
                     if (channelId == null && startupChannels != null && index != null) {
                         val restored = remember(startupChannels, index, language) {
-                            StartupChannelRows(startupChannels.saved, language, index.connectedSections)
+                            StartupChannelRows(startupChannels.folders.account, startupChannels.saved, language, index.connectedSections)
                         }
                         SideEffect { startupChannels.folders.startupList = restored }
                     }
@@ -209,6 +209,7 @@ fun SignInRoute(
                     sessionActions = sessionActions?.let { actions -> { _, _ -> actions() } })
             } else {
                 val posts = page.timeline?.entries.orEmpty()
+                if (savedHomeDisplay != null) SideEffect { savedHomeDisplay.displayed = posts }
                 val scroll = remember(homeScroll, accountKey, startupTimeline) {
                     if (accountKey == null || startupTimeline == null) null else homeScroll.open(accountKey, startupTimeline)
                 }

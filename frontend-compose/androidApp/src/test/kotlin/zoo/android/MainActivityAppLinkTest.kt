@@ -74,22 +74,17 @@ class MainActivityAppLinkTest {
         restored.destroy()
     }
 
-    @Test fun aResolvedNotificationIsNotReplayedOnRotationButAnIdenticalNewTapIsAccepted() = runTest {
-        val history = ViewIntentHistory()
-        val entries = ActivityEntryStore(backgroundScope, history)
-        val first = LaunchRequest(view("$server/channels/general"))
-        entries.dispatch(ActivityEntryIntent.Receive(first))
-        val push = Intent(AndroidPushRegistration.OPEN_ACTION).putExtra("path", "/channels/general")
-        val latest = LaunchRequest(push)
-        entries.dispatch(ActivityEntryIntent.Receive(latest))
-        entries.dispatch(ActivityEntryIntent.Resolve(first))
-        assertEquals(latest, entries.state.value.request)
-        entries.dispatch(ActivityEntryIntent.Resolve(latest))
-        val restored = ViewIntentHistory()
-        assertFalse(restored.receive(Intent(push), android.os.Bundle().also(history::save)))
-        assertTrue(restored.receive(Intent(push)))
-        assertNull(entries.state.value.request)
-        entries.close()
+    @Test fun newShareReplacesThePendingStartupLink() {
+        for (url in listOf("$server/home/posts/42", "$server/channels/general?notes=active")) {
+            val controller = Robolectric.buildActivity(MainActivity::class.java, view(url)).create()
+            try {
+                controller.newIntent(Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_TEXT, "共有"))
+                assertEquals("共有", controller.get().shared?.text)
+                assertNull(controller.get().takeContentLink(server), url)
+            } finally {
+                controller.destroy()
+            }
+        }
     }
 
     @Test fun authenticationCallbacksNeverReplaceAnUnconsumedContentLink() {

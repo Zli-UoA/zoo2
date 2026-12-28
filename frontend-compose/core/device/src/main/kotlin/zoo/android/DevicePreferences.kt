@@ -40,7 +40,10 @@ data class SavedHomeDisplay(
     val timeline: String,
     val home: SavedHome?,
     val instanceColors: Map<String, Int>,
-)
+) {
+    // このウィンドウで実際に描いた投稿だけを、接続後の最初の変換まで引き継ぐ。
+    var displayed: List<zoo.android.ui.TimelineItem>? = null
+}
 
 const val instanceColorsCacheKey = "activitypub-instance-colors"
 /** ログアウトの確認で、終わっていない失効があることを知らせる（鍵の件数の代わりに渡す値）。 */

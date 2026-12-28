@@ -16,6 +16,13 @@ class ChannelListPane {
     }
 }
 
+/** 一覧を再変換する間は、最新の参加情報で表示とタップを同じように絞る。 */
+private fun ChannelListHost.openableIds(channels: List<Row>, members: List<Row>) =
+    activeMemberChannels(channels, members, me, session.encryptedChannelIds(channels)).mapTo(hashSetOf()) { it.text("id") }
+
+private fun ChannelListHost.canOpen(id: String, available: Set<String>?) =
+    !repo.sidebarChannelExcluded(id) && (available == null || id == SelfDmPendingId || id in available)
+
 internal class ChannelListInput(
     val channels: List<Row>,
     val members: List<Row>,
@@ -39,7 +46,7 @@ internal class ChannelListInput(
             threads = { id -> byChannel[id].orEmpty().map { it.channelItem(text) } }, translate = text)
     }
 
-    override fun stillAccessible(repo: SessionRepository) = channels === repo.channels.displayRows.value &&
+    override fun matchesDirectory(repo: SessionRepository) = channels === repo.channels.displayRows.value &&
         members === repo.members.displayRows.value && denied === repo.channelsWithoutAccess.value
 }
 
@@ -118,7 +125,7 @@ fun rememberChannelList(
     // 戻るジェスチャーの間は既存の行だけを更新し、スレッドの取得と操作は確定後に開始する。
     val projecting = visible || host.visible && preview
     val input = if (projecting) channelListInput(host) else null
-    val (prepared, dispatch) = rememberListRows(host, projecting, input, initial = startupList?.initial(host.env.locale, host.repo)) { current, intent ->
+    val (prepared, dispatch) = rememberListRows(host, projecting, input, initial = startupList?.initial(host.env.locale, host.platform.folders.account)) { current, intent ->
         if (!visible) return@rememberListRows
         val action = (intent as? ListIntent.Action)?.value ?: return@rememberListRows
         when (action) {
@@ -131,12 +138,13 @@ fun rememberChannelList(
                 host.perform(action, AndroidScreen.Channels(emptyList()))
             is AndroidUiAction.OpenChannel, is AndroidUiAction.OpenChannelThread -> {
                 val ready = current.prepared ?: return@rememberListRows
-                if (!(ready.input as ChannelRows).stillAccessible(host.repo)) return@rememberListRows
                 val thread = action as? AndroidUiAction.OpenChannelThread
                 val id = thread?.channelId ?: (action as AndroidUiAction.OpenChannel).id
                 val row = ready.rows.firstNotNullOfOrNull { group -> group.channels.find { it.id == id } }
                     ?: return@rememberListRows
-                if (id in host.repo.channelsWithoutAccess.value) return@rememberListRows
+                val available = if ((ready.input as ChannelRows).matchesDirectory(host.repo)) null
+                    else host.openableIds(host.repo.channels.displayRows.value, host.repo.members.displayRows.value)
+                if (!host.canOpen(id, available)) return@rememberListRows
                 if (thread != null && (row.threads.none { it.id == thread.threadId } ||
                         threads.threads.none { it.id == thread.threadId && it.channelId == id })) return@rememberListRows
                 host.perform(action, AndroidScreen.Channels(ready.rows), host.repo.channels.rows.value
@@ -145,7 +153,18 @@ fun rememberChannelList(
             else -> Unit
         }
     }
-    val sections = prepared?.takeIf { (it.input as ChannelRows).stillAccessible(host.repo) }?.rows.orEmpty()
+    val sections = when {
+        prepared == null -> emptyList()
+        (prepared.input as ChannelRows).matchesDirectory(host.repo) -> prepared.rows
+        else -> {
+            val available = input?.let {
+                remember(session, ListRef(it.channels), ListRef(it.members)) { host.openableIds(it.channels, it.members) }
+            }
+            prepared.rows.map { section ->
+                section.copy(channels = section.channels.filter { host.canOpen(it.id, available) })
+            }
+        }
+    }
     val screen = AndroidScreen.Channels(sections, moreThreads = tabState.more, threadsFailed = tabState.threadsFailed,
         threadsLoading = tabState.loading, themeTopics = topics, unreadReady = tabState.unreadReady,
         threadsLoaded = tabState.threadsLoaded)

@@ -38,6 +38,7 @@ fun ColumnScope.OpeningConversationPage(
     PageHeader(screen.title, colors, onBack = back)
     Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
         LoadingStatus(screen.online, screen.failed, colors, screen.retry, screen.loadingDetail.takeIf { showLoadingDetail })
+        screen.showSaved?.let { SavedScreenAction(colors, it) }
     }
 }
 
