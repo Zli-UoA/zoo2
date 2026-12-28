@@ -27,6 +27,10 @@ interface ChannelWindow : ListWindow, EncryptionWindow {
     fun selectedEncryptedDmId(channels: List<Row>): String?
     fun confirmEncryptDm()
 
+    fun threadSettingsPage(threadId: String, canManage: Boolean, member: Boolean) =
+        AndroidScreen.SettingsDetail(app.t("android.thread.settingsTitle"),
+            threadSettings(threadId, canManage, member), parent = TopPage.Channels)
+
     fun threadSettings(threadId: String, canManage: Boolean, member: Boolean): List<SettingsGroup> {
         val detail = threadDetails.takeIf { it.text("id") == threadId } ?: return emptyList()
         val joined = detail.text("membership") == "joined"

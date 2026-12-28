@@ -314,11 +314,23 @@ fun ConnectedScreens(
     // 戻り先を現在の表示データから組み立てられるときだけ、操作を伴わないプレビューを出す。
     fun backPreview(): AndroidScreen? {
         val overlay = state.overlay
-        if (overlay in setOf("post", "profile") && !state.feed.returnsToBaseScreen) return null
-        if (overlay in setOf("thread-members", "members", "add-member", "edit-entry")) return null
-        if (currentThread != null && (overlay != null || channel == null)) return null
+        if (overlay in setOf("post", "profile") && !state.feed.returnsToBaseScreen) return state.feed.detailPreview(postParent)
+        if (overlay == "edit-entry" && state.editingPost) return null
+        if (currentThread != null) {
+            if (channel == null) return null
+            if (overlay == "thread-members") {
+                return state.channelWindow.threadSettingsPage(currentThread, conversation.canReopen, member)
+            }
+            if (overlay != null) {
+                // 閲覧中の履歴やリンクの位置はプレビュー専用に作り直さない。
+                return (conversationPages.screen() as? AndroidScreen.Thread)?.takeUnless {
+                    it.historicalWindow || it.awaitingViewport || it.focusRequest != null
+                }
+            }
+        }
         if (channel != null && (currentThread != null || overlay != null)) {
-            return channelBackPreview(overlay, settings = { lists.settingsPreview(channel) }, conversation = conversationPages.backPreview)
+            return channelBackPreview(overlay, state.channelWindow.memberReturnOverlay,
+                settings = { lists.settingsPreview(channel) }, conversation = conversationPages.backPreview)
         }
         if (overlay == null && navigation.current.origin?.overlay != null) return null
         val path = if (overlay != null) env.path else navigation.previous?.path ?: return null
