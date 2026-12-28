@@ -62,6 +62,23 @@ jobs:
             SCALE_PLAN_DIR="$PWD/performance-results/${count}-plans" SCALE_POSTS="$count" cargo test --manifest-path backend/Cargo.toml --test read_state_worker_scale_test read_states_and_worker_claims_do_not_scan_history -- --ignored --nocapture 2>&1 | tee "performance-results/${count}.log"
           done
           python3 infra/db/compare-read-state-worker-work.py performance-results/300000-plans performance-results/1000000-plans | tee performance-results/plan-comparison.txt
+      - name: Check inbox insert and read plans at 300k and 1m notifications
+        shell: bash
+        env:
+          PGHOST: localhost
+          PGUSER: root
+          PGPASSWORD: password
+          PGOPTIONS: "-c jit=off"
+        run: |
+          set -euo pipefail
+          for count in 300000 1000000; do
+            db="inbox_${count}"
+            psql zoo -v ON_ERROR_STOP=1 -c "CREATE DATABASE $db"
+            atlas migrate apply --dir file://infra/db/migrations --url "${DATABASE_URL%/*}/$db?sslmode=disable"
+            psql "$db" -v ON_ERROR_STOP=1 -v history="$count" -f backend/tests/fixtures/read_history.sql
+          done
+          python3 backend/tests/fixtures/inbox_delivery_plans.py inbox_300000 inbox_1000000 | tee performance-results/inbox-insert.log
+          python3 backend/tests/fixtures/read_plans.py inbox_300000 inbox_1000000 | tee performance-results/inbox-read.log
       - name: Build participant benchmark before measuring
         run: cargo test --manifest-path backend/Cargo.toml --test thread_participants_scale_test --no-run
       - name: Measure thread participants at 300k and 1m users
