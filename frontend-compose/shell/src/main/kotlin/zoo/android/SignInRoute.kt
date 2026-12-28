@@ -205,7 +205,8 @@ fun SignInRoute(
                 key(startupAccount) {
                     if (channelId == null && startupChannels != null && index != null) {
                         val restored = remember(startupChannels, index, language) {
-                            StartupChannelRows(startupChannels.folders.account, startupChannels.saved, language, index.connectedSections)
+                            StartupChannelRows(startupChannels.folders.account, startupChannels.saved, language,
+                                index.connectedSections, index.topics)
                         }
                         SideEffect { startupChannels.folders.startupList = restored }
                     }
@@ -296,7 +297,7 @@ private fun ColumnScope.CachedChannels(
         CompositionLocalProvider(LocalTimelineImage provides loadImage, LocalCachedTimelineImage provides cachedImage,
             LocalThemeTopicFolderState provides startup?.folders?.expansion) {
             pageState.SaveableStateProvider("cached-channel-list") {
-                ChannelPage(AndroidScreen.Channels(sections, themeTopics = startup?.folders?.topics.orEmpty(),
+                ChannelPage(AndroidScreen.Channels(sections, themeTopics = index?.topics.orEmpty(),
                     unreadReady = saved?.readPositions != null, threadsLoaded = saved?.joinedThreads != null),
                     colors, dispatch, sessionActions = sessionActions,
                     channelListFilterState = channelListFilterState, collapsedThreadSections = collapsedThreadSections)

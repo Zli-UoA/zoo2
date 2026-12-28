@@ -117,6 +117,7 @@ enum class ChannelListFilter { All, Unread, JoinedThreads }
 
 data class ChannelSection(
     val label: String, val channels: List<ChannelItem>, val kind: ChannelSectionKind = ChannelSectionKind.Joined,
+    val folders: ChannelFolders? = null,
 )
 
 /** プロフィールのフォローボタンの状態。表示する文字は ProfileHeader で翻訳する。 */

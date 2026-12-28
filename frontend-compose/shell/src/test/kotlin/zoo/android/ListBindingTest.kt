@@ -27,15 +27,23 @@ import zoo.android.ui.*
 class ListBindingTest {
     @get:Rule val ui = createEmptyComposeRule()
 
-    private inner class Window(private val synchronize: Boolean = false, private val onDisplay: Window.(AndroidScreen.Channels) -> Unit = {}) : AutoCloseable {
+    private inner class Window(
+        private val synchronize: Boolean = false, realFolders: Boolean = false,
+        private val onDisplay: Window.(AndroidScreen.Channels) -> Unit = {},
+    ) : AutoCloseable {
         private val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup()
         private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         val sent = CompletableDeferred<Unit>()
         val reply = CompletableDeferred<Unit>()
         val directory = CompletableDeferred<Unit>()
         val order = CompletableDeferred<Unit>()
+        private val topics = CompletableDeferred<Unit>()
         private val http = HttpClient(MockEngine { request ->
             val path = request.url.encodedPath
+            if (path == "/api/workspace/theme-topics") {
+                topics.await()
+                return@MockEngine respond("""{"topics":[]}""")
+            }
             if (synchronize && path == "/api/channel-pins") {
                 order.await()
                 return@MockEngine respond("""{"version":2,"pins":[]}""")
@@ -94,13 +102,22 @@ class ListBindingTest {
         private val data = ListData(SearchControls(state.search.results), SearchPreviewLinks(),
             { emptyList() }, { emptyMap() }, { emptyList() })
         lateinit var binding: ListBinding
+        private val savedTopics = TopicRegistry(listOf(ThemeTopic("開", "前のフォルダ")))
+        private val foldersReady = DisplaySources(savedTopics, savedTopics)
+        val topicsCleared get() = platform.folders.registry.value?.topics?.isEmpty() == true
+        fun clearTopics() { topics.complete(Unit) }
 
         init {
+            val registry = if (realFolders) {
+                runBlocking { platform.folders.registry.publish(savedTopics, reusable = true) }
+                ThemeTopicRegistry(scope, session.api, platform.folders, kotlinx.coroutines.flow.MutableStateFlow(0L))
+            } else null
             if (synchronize) scope.launch { state.channelWindow.refreshPins() }
             activity.get().setContent {
                 val env = navigation.environment(platform.env)
+                val folders = if (registry == null) foldersReady else rememberThemeTopics(registry, env)
                 val lists = rememberListBinding(session, platform, state, data, env, env.visible, null,
-                    emptyList(), filter, emptyList(), emptyMap(), null, "", emptyList(), false, null, false, null, false)
+                    folders, filter, emptyList(), emptyMap(), null, "", emptyList(), false, null, false, null, false)
                 DisposableEffect(lists.retain) {
                     val release = lists.retain()
                     onDispose { release() }
@@ -150,6 +167,35 @@ class ListBindingTest {
             phone.close()
             scope.cancel()
             http.close()
+        }
+    }
+
+    @Test fun foldersAndTheFinalChannelOrderAppearTogetherInEitherOrder() {
+        for (topicsFirst in listOf(true, false)) {
+            val frames = mutableListOf<Pair<String?, String?>>()
+            Window(synchronize = true, realFolders = true) { screen ->
+                val title = screen.sections.firstNotNullOfOrNull { group -> group.channels.find { it.id == "c" }?.title }
+                frames += title to screen.themeTopics.singleOrNull()?.name
+            }.use { window ->
+                val before = "開発" to "前のフォルダ"
+                val after = "開発部" to null
+                ui.waitUntil(5_000) { ui.waitForIdle(); frames.lastOrNull() == before }
+                if (topicsFirst) {
+                    window.clearTopics()
+                    ui.waitUntil(5_000) { ui.waitForIdle(); window.topicsCleared }
+                }
+                ui.waitForIdle()
+                window.directory.complete(Unit)
+                window.order.complete(Unit)
+                ui.waitUntil(5_000) {
+                    ui.waitForIdle()
+                    window.repo.directory.value.byId["c"]?.text("channel_name") == "開発部" &&
+                        window.state.channelWindow.pins.isEmpty()
+                }
+                if (!topicsFirst) ui.runOnIdle { window.clearTopics() }
+                ui.waitUntil(5_000) { ui.waitForIdle(); frames.lastOrNull() == after }
+                assertEquals(listOf(before, after), frames.dropWhile { it.first == null }.distinct())
+            }
         }
     }
 

@@ -26,6 +26,30 @@ sealed interface ChannelListEntry {
     data class Folder(val topic: ThemeTopic, val channels: List<ChannelItem>) : ChannelListEntry
 }
 
+/** 接頭辞と全チャンネルの照合は一覧を準備するときに済ませ、画面では選択したタブで絞る。 */
+class ChannelFolders(private val channels: List<ChannelItem>, topics: List<ThemeTopic>) {
+    private val all = themeTopicFolders(channels, topics)
+
+    fun visible(rows: List<ChannelItem>): List<ChannelListEntry> {
+        if (rows === channels) return all
+        val visible = rows.mapTo(hashSetOf()) { it.id }
+        return all.mapNotNull { entry ->
+            when (entry) {
+                is ChannelListEntry.Channel -> entry.takeIf { it.channel.id in visible }
+                is ChannelListEntry.Folder -> {
+                    val children = entry.channels.filter { it.id in visible }
+                    if (children.isEmpty()) null else ChannelListEntry.Folder(entry.topic, children)
+                }
+            }
+        }
+    }
+}
+
+fun List<ChannelSection>.withFolders(topics: List<ThemeTopic>) = if (topics.isEmpty()) this else map { section ->
+    if (section.kind != ChannelSectionKind.Joined) section
+    else section.copy(folders = ChannelFolders(section.channels, topics))
+}
+
 fun themeTopicFolders(
     channels: List<ChannelItem>, topics: List<ThemeTopic>, visible: List<ChannelItem> = channels,
 ): List<ChannelListEntry> {

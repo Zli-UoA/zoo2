@@ -399,7 +399,7 @@ class Session(
         }
     }
     private val sidebarDisplay = lazy { SidebarDisplay(scope, repo.directorySources, channelPins, positions, joinedThreads) }
-    val sidebar get() = sidebarDisplay.value.state
+    fun sidebar(topics: Flow<DisplaySources<TopicRegistry>>) = sidebarDisplay.value.pages(topics)
     private var joinedThreadReaders by mutableIntStateOf(0)
     private val joinedThreadChanges = MutableStateFlow(0L)
 

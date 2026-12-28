@@ -35,7 +35,8 @@ class StartupChannels(
     private val initialLabels = context.localeText(initialLanguage)
     override val rowsById by lazy { saved.channels.associateBy { it.text("id") } }
     override val initialIndex by lazy {
-        StartupIndex(saved.sections(account, initialLanguage, includeSelfDmRow = true, translate = initialLabels))
+        StartupIndex(saved.sections(account, initialLanguage, includeSelfDmRow = true, translate = initialLabels),
+            folders.topics)
     }
 
     private val directory = accountCacheDirectory(context, account.server, account.userId)

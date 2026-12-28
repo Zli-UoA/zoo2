@@ -280,10 +280,10 @@ class AccountReadStore private constructor(
                 if (ticket != null && ticket.revision != revision) return null
                 // no-store でも画面の値が途切れないよう、呼び出し元への引き渡しと共有値の失効を同時に公開する。
                 Snapshot.withMutableSnapshot {
+                    state.value = display.takeIf { reusable }
                     transient(display.takeUnless { reusable })
                     observers.filterKeys { if (ticket != null) it == ticket else it.revision == revision }
                         .values.flatten().forEach { it(display.takeUnless { reusable }) }
-                    state.value = display.takeIf { reusable }
                 }
                 val next = ++revision
                 if (denied) advance(denied = true)

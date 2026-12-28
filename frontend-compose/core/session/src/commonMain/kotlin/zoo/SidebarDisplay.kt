@@ -4,7 +4,9 @@ import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 
@@ -14,22 +16,23 @@ class SidebarRows(
     val pins: List<String>,
     val unread: Map<String, ChannelReadPosition>? = null,
     val joined: List<JoinedThread>? = null,
+    val topics: List<ThemeTopicDefinition> = emptyList(),
 )
 
-class SidebarPages(val all: SidebarRows?, val unread: SidebarRows?, val joined: SidebarRows?)
+class SidebarPages(val all: SidebarRows? = null, val unread: SidebarRows? = null, val joined: SidebarRows? = null)
 
 /** 複数の窓で同じ確定結果を使う。端末の控えや通知バッジには一覧を待たせない。 */
 internal class SidebarDisplay(
     scope: CoroutineScope, directories: StateFlow<DisplaySources<WorkspaceDirectory>>, pins: ChannelPins,
     positions: ChannelReadPositions, threads: JoinedThreads,
 ) {
-    private val pages = MutableStateFlow(SidebarPages(null, null, null))
-    val state = pages.asStateFlow()
+    private class Inputs(
+        val rooms: DisplaySources<SidebarRows>, val read: DisplaySources<Map<String, ChannelReadPosition>>,
+        val subscriptions: DisplaySources<List<JoinedThread>>, val reset: Boolean,
+    )
+    private val inputs = MutableStateFlow<Inputs?>(null)
 
     private val job = scope.launch {
-        var all: DisplayFrame<SidebarRows>? = null
-        var unread: DisplayFrame<SidebarRows>? = null
-        var joined: DisplayFrame<SidebarRows>? = null
         val filters = snapshotFlow { Triple(pins.sources(), positions.sources(), threads.sources()) }
         combine(directories, filters, ::Pair).collect { (directory, sources) ->
             if (!directory.valid()) return@collect
@@ -46,19 +49,39 @@ internal class SidebarDisplay(
                     SidebarRows(catalog, ids)
                 }
             }
-            if (order.denied) {
+            inputs.value = Inputs(byRoom, read, subscriptions, order.denied)
+        }
+    }
+
+    /** フォルダの定義は保存を許さない応答だけ窓ごとに異なる。全タブで同じ購読を使う。 */
+    fun pages(topics: Flow<DisplaySources<TopicRegistry>>): Flow<SidebarPages> = flow {
+        var all: DisplayFrame<SidebarRows>? = null
+        var unread: DisplayFrame<SidebarRows>? = null
+        var joined: DisplayFrame<SidebarRows>? = null
+        combine(inputs.filterNotNull(), topics, ::Pair).collect { (source, folders) ->
+            if (!source.rooms.valid() || !folders.valid()) return@collect
+            val byRoom = when {
+                folders.denied -> source.rooms
+                folders.saved == null && folders.current == null -> DisplaySources(
+                    saved = source.rooms.saved ?: source.rooms.current, denied = source.rooms.denied,
+                )
+                else -> source.rooms.and(DisplaySources(folders.saved ?: TopicRegistry(emptyList()), folders.current)) { list, group ->
+                    SidebarRows(list.directory, list.pins, topics = group.topics)
+                }
+            }
+            if (source.reset || folders.denied) {
                 all = null
                 unread = null
                 joined = null
             }
             all = byRoom.select(all)
-            unread = byRoom.and(read) { list, values ->
-                SidebarRows(list.directory, list.pins, unread = values)
+            unread = byRoom.and(source.read) { list, values ->
+                SidebarRows(list.directory, list.pins, unread = values, topics = list.topics)
             }.select(unread)
-            joined = byRoom.and(subscriptions) { list, values ->
-                SidebarRows(list.directory, list.pins, joined = values)
+            joined = byRoom.and(source.subscriptions) { list, values ->
+                SidebarRows(list.directory, list.pins, joined = values, topics = list.topics)
             }.select(joined)
-            pages.value = SidebarPages(all?.value, unread?.value, joined?.value)
+            emit(SidebarPages(all?.value, unread?.value, joined?.value))
         }
     }
 
