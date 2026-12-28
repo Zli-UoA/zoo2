@@ -105,6 +105,7 @@ class MainActivity : ConversationHostActivity() {
     private val viewIntents = ViewIntentHistory()
     private val entries by lazy { ActivityEntryStore(lifecycleScope, viewIntents) }
     private var windowSession: StateFlow<WindowSession>? = null
+    private var latestInputs: StartupInputStore? = null
 
     private val notificationPermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) {
@@ -250,6 +251,7 @@ class MainActivity : ConversationHostActivity() {
             val request = LaunchRequest(intent, session?.phase ?: StartupPhase.Restoring)
             val saved = if (request.opening != null && session?.phase == StartupPhase.Waiting &&
                 session.cache != null && entries.state.value.opening(session) == null) screen.navigation.current.id else null
+            if (request.opening != null) latestInputs?.dispatch(StartupInputIntent.NewDestination)
             entries.dispatch(ActivityEntryIntent.Receive(request, saved))
         }
     }
@@ -301,7 +303,6 @@ class MainActivity : ConversationHostActivity() {
         val scope = rememberCoroutineScope()
         val homeScroll = rememberSaveable(saver = HomeScrollState.Saver) { HomeScrollState() }
         var pendingDestination by remember { mutableStateOf<PendingShareDestination?>(null) }
-        var latestInputs by remember { mutableStateOf<StartupInputStore?>(null) }
         val sessionStore = remember(sessions) {
             val source = StartupSessionBinding(this, sessions, networkLifecycle, initialRestore) { before, next ->
                 val cached = next.cache
@@ -429,9 +430,11 @@ class MainActivity : ConversationHostActivity() {
             }, initial)
         }
         DisposableEffect(inputStore) {
+            latestInputs = inputStore
             val cache = sessionState.cache
             if (cache != null) retainedInputs.clearPending()
             onDispose {
+                latestInputs = null
                 if (isChangingConfigurations && cache != null && sessions.acceptsStartupCache(cache.attempt)) {
                     retainedInputs.retain(cache.account, cache.attempt.identity, inputStore.state.value)
                 }
@@ -440,7 +443,6 @@ class MainActivity : ConversationHostActivity() {
         }
         val accepting = current == null && navigation.visible && sessionState.visible
         SideEffect {
-            latestInputs = inputStore
             inputStore.dispatch(StartupInputIntent.Display(inputTarget.takeIf { accepting }))
         }
         val inputs by key(inputStore) { inputStore.state.collectAsState() }
@@ -524,15 +526,16 @@ class MainActivity : ConversationHostActivity() {
         ) {
         if (opening != null) {
             fun showSaved() {
+                val request = entry.request ?: return
                 val latest = sessionStore.state.value
                 val cache = latest.cache ?: return
                 if (latest.visible && navigation.visible && latest.phase == StartupPhase.Restoring &&
                     cache.channels === startupChannels && sessions.acceptsStartupCache(cache.attempt)) {
-                    entries.dispatch(ActivityEntryIntent.ShowingCache(opening.request, navigation))
+                    entries.dispatch(ActivityEntryIntent.ShowingCache(request, navigation))
                 }
             }
             OpeningContent(opening.page, windowDark, language, navigation,
-                cancel = { entries.dispatch(ActivityEntryIntent.Resolve(opening.request)) },
+                cancel = { entries.dispatch(ActivityEntryIntent.Resolve(entry.request)) },
                 showSaved = if (opening.canShowSaved) ::showSaved else null)
         } else if (current == null) {
             if (showOfflinePicker && cachedAccount != null && cachedDestinations.isNotEmpty()) {
@@ -591,15 +594,7 @@ class MainActivity : ConversationHostActivity() {
                 selectPage = { inputStore.dispatch(StartupInputIntent.Action(inputTarget, AndroidUiAction.Navigate(it))) },
                 channelId = startupChannelId,
                 dispatch = { action ->
-                    val before = inputStore.state.value
-                    val thread = navigation.thread
-                    inputStore.dispatch(StartupInputIntent.Action(inputTarget, action))
-                    val after = inputStore.state.value
-                    // 復元した会話での入力やスレッド移動では履歴項目が変わらない。
-                    if (entry.fallbackEntryId != null && (before.drafts !== after.drafts ||
-                            before.bubble != after.bubble || thread != navigation.thread)) {
-                        entries.dispatch(ActivityEntryIntent.Resolve(entry.request))
-                    }
+                    entries.dispatchFromCache(entry, inputStore, navigation, StartupInputIntent.Action(inputTarget, action))
                 },
                 draft = when (startupPage) {
                     TopPage.Channels -> (startupChannelId?.let(inputs::draft) ?: InputState())
@@ -621,7 +616,7 @@ class MainActivity : ConversationHostActivity() {
                     val latest = sessionStore.state.value
                     if (startupAccount != null && latest.running == null && latest.visible &&
                         latest.cache?.channels === startupChannels && navigation.visitId == inputTarget.visit) {
-                        entries.dispatch(ActivityEntryIntent.Post(startupAccount, id))
+                        entries.dispatch(ActivityEntryIntent.Post(entry.request, startupAccount, id))
                     }
                 },
                 channelListFilterState = channelListFilterState, collapsedThreadSections = collapsedThreadSections, threadId = navigation.thread,

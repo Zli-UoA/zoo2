@@ -4,6 +4,7 @@ import android.content.ComponentName
 import android.content.IntentFilter
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.ui.text.TextRange
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import kotlin.test.Test
@@ -24,6 +25,7 @@ import org.robolectric.annotation.Config
 import zoo.Repository
 import zoo.Session
 import zoo.android.phone.AndroidPhoneHost
+import zoo.android.ui.AndroidUiAction
 import zoo.android.ui.NavigationTabs
 import zoo.android.ui.TopPage
 
@@ -176,6 +178,86 @@ class MainActivityAppLinkTest {
         assertFalse(restored.receive(Intent(push), android.os.Bundle().also(history::save)))
         assertTrue(restored.receive(Intent(push)))
         assertNull(entries.state.value.request)
+        entries.close()
+    }
+
+    @Test fun choosingASavedInboxPostReplacesOnlyTheLinkThatWasWaiting() = runTest {
+        val history = ViewIntentHistory()
+        val entries = ActivityEntryStore(backgroundScope, history)
+        val account = ShareAccount(server, "me")
+        val link = LaunchRequest(view("$server/home/posts/42"), StartupPhase.Restoring)
+        entries.dispatch(ActivityEntryIntent.Receive(link, "inbox"))
+        entries.dispatch(ActivityEntryIntent.Post(link, account, "43"))
+        assertEquals(account to "43", entries.state.value.post)
+        assertNull(entries.takeContentLink(server))
+        val restoring = restoringWithCache()
+        assertNull(entries.state.value.opening(restoring))
+        assertEquals(OpeningPage.Post, entries.state.value.opening(restoring.copy(phase = StartupPhase.Connected))?.page)
+        assertFalse(ViewIntentHistory().receive(link.intent, android.os.Bundle().also(history::save)))
+        val next = LaunchRequest(view("$server/home/posts/44"), StartupPhase.Restoring)
+        entries.dispatch(ActivityEntryIntent.Receive(next, "inbox"))
+        entries.dispatch(ActivityEntryIntent.Post(link, account, "45"))
+        assertEquals(account to "43", entries.state.value.post)
+        assertEquals(ContentAppLink.Post("44", "$server/home/posts/44"), entries.takeContentLink(server))
+        entries.close()
+    }
+
+    private val cachedInput = object : StartupInputActions {
+        override suspend fun readDraft(channel: String): SavedStartupDraft = error("Already loaded")
+        override fun current(target: StartupInputTarget) = true
+        override fun canQueue(channel: String) = true
+        override fun navigate(action: AndroidUiAction) = error("Unexpected navigation")
+        override fun unavailable() = error("Unexpected operation")
+    }
+
+    @Test fun homePostAndComposerReplaceTheWaitingLaunchOnlyWhenAccepted() = runTest {
+        val account = ShareAccount(server, "me")
+        val navigation = NavigationHistory("/home")
+        val home = StartupInputTarget(navigation.visitId, navigation.revision, TopPage.Home, null, null)
+        for (choice in listOf(AndroidUiAction.OpenPost("43"), AndroidUiAction.ComposePost)) {
+            val entries = ActivityEntryStore(backgroundScope, ViewIntentHistory())
+            val link = LaunchRequest(view("$server/home/posts/42"), StartupPhase.Restoring)
+            entries.dispatch(ActivityEntryIntent.Receive(link, navigation.current.id))
+            val send = StartupAction.Send("room", "送信")
+            val inputs = StartupInputStore(backgroundScope, account, cachedInput, StartupInputs(pending = listOf(send)))
+            val shown = entries.state.value
+            val action = StartupInputIntent.Action(home, choice)
+            entries.dispatchFromCache(shown, inputs, navigation, action)
+            assertEquals(link, entries.state.value.request)
+            inputs.dispatch(StartupInputIntent.Display(home))
+            entries.dispatchFromCache(shown, inputs, navigation, action)
+            assertEquals(listOf(send, StartupAction.Screen(home.revision, choice)), assertNotNull(inputs.forAccount(account)).pending)
+            assertNull(entries.takeContentLink(server), choice.toString())
+            val next = LaunchRequest(view("$server/home/posts/44"), StartupPhase.Restoring)
+            inputs.dispatch(StartupInputIntent.NewDestination)
+            entries.dispatch(ActivityEntryIntent.Receive(next, navigation.current.id))
+            entries.dispatchFromCache(shown, inputs, navigation, action)
+            assertEquals(listOf<StartupAction>(send), assertNotNull(inputs.forAccount(account)).pending)
+            assertEquals(next, entries.state.value.request)
+            inputs.close()
+            entries.close()
+        }
+    }
+
+    @Test fun selectingDraftTextKeepsTheLinkUntilTheUserEditsTheConversation() = runTest {
+        val navigation = NavigationHistory("/channels/room")
+        val target = StartupInputTarget(navigation.visitId, navigation.revision, TopPage.Channels, "room", null)
+        val entries = ActivityEntryStore(backgroundScope, ViewIntentHistory())
+        val link = LaunchRequest(view("$server/home/posts/42"), StartupPhase.Restoring)
+        entries.dispatch(ActivityEntryIntent.Receive(link, navigation.current.id))
+        val inputs = StartupInputStore(backgroundScope, ShareAccount(server, "me"), cachedInput,
+            StartupInputs(target = target, saved = SavedStartupDraft("下書き", null)))
+        val shown = entries.state.value
+        fun act(action: AndroidUiAction) =
+            entries.dispatchFromCache(shown, inputs, navigation, StartupInputIntent.Action(target, action))
+        act(AndroidUiAction.SelectInput(TextRange(0, 2)))
+        assertEquals(TextRange(0, 2), inputs.state.value.draft("room").selection)
+        assertEquals(link, entries.state.value.request)
+        act(AndroidUiAction.TextChanged("下書きの"))
+        assertNull(entries.takeContentLink(server))
+        act(AndroidUiAction.TextChanged("下書きの続き"))
+        assertEquals("下書きの続き", inputs.state.value.draft("room").text)
+        inputs.close()
         entries.close()
     }
 

@@ -33,7 +33,7 @@ internal class LaunchRequest(val intent: Intent, phase: StartupPhase) {
 }
 
 internal enum class OpeningPage { Conversation, Post }
-internal class LaunchOpening(val request: LaunchRequest, val page: OpeningPage, val canShowSaved: Boolean = false)
+internal class LaunchOpening(val page: OpeningPage, val canShowSaved: Boolean = false)
 
 internal fun ContentAppLink.opening() = when (this) {
     is ContentAppLink.Channel -> OpeningPage.Conversation
@@ -52,14 +52,17 @@ internal data class ActivityEntryState(
     val fallbackEntryId: String? = null,
 ) {
     fun opening(session: WindowSession): LaunchOpening? {
+        // 保存済みの投稿を接続先に引き継ぐ間も、戻り先の通知一覧を先に描かない。
+        if (request == null && post != null && session.phase == StartupPhase.Connected &&
+            post.first == session.cache?.account) return LaunchOpening(OpeningPage.Post)
         val page = request?.opening ?: return null
         if (fallbackEntryId != null) return null
         val checkingCache = request.intent.action == Intent.ACTION_VIEW && !cacheMiss
         // 復元中は利用者が選んだときだけ保存済みの画面へ移る。接続に失敗したら自動で開く。
         return when (session.phase) {
-            StartupPhase.Restoring -> LaunchOpening(request, page, canShowSaved = session.cache != null && !checkingCache)
-            StartupPhase.Connected -> LaunchOpening(request, page)
-            StartupPhase.Waiting -> if (session.cache != null && checkingCache) LaunchOpening(request, page) else null
+            StartupPhase.Restoring -> LaunchOpening(page, canShowSaved = session.cache != null && !checkingCache)
+            StartupPhase.Connected -> LaunchOpening(page)
+            StartupPhase.Waiting -> if (session.cache != null && checkingCache) LaunchOpening(page) else null
             StartupPhase.SigningIn -> null
         }
     }
@@ -78,7 +81,7 @@ internal sealed interface ActivityEntryIntent {
         val call: Boolean = false,
         val consumed: Boolean = true,
     ) : ActivityEntryIntent
-    class Post(val account: ShareAccount, val id: String?) : ActivityEntryIntent
+    class Post(val request: LaunchRequest?, val account: ShareAccount, val id: String?) : ActivityEntryIntent
     class Consumed(val content: DeliveredContent) : ActivityEntryIntent
     class Reset(val keepRequest: Boolean) : ActivityEntryIntent
 }
@@ -102,6 +105,9 @@ internal class ActivityEntryStore(owner: CoroutineScope, private val history: Vi
         return link ?: savedPost
     }
 
+    private fun ActivityEntryState.preferSavedScreen() =
+        Transition(copy(request = null, fallbackEntryId = null), request)
+
     private fun reduce(
         state: ActivityEntryState, intent: ActivityEntryIntent,
     ): Transition<ActivityEntryState, LaunchRequest> = when (intent) {
@@ -113,18 +119,42 @@ internal class ActivityEntryStore(owner: CoroutineScope, private val history: Vi
             state.request !== intent.request || state.fallbackEntryId == intent.entryId -> Transition(state)
             state.fallbackEntryId == null -> Transition(state.copy(fallbackEntryId = intent.entryId))
             // 接続を待つ間に別の画面を選んだ。後から古いリンクでその画面を覆わない。
-            else -> Transition(state.copy(request = null, fallbackEntryId = null), intent.request)
+            else -> state.preferSavedScreen()
         }
         is ActivityEntryIntent.Resolve -> if (state.request !== intent.request) Transition(state)
             else Transition(state.copy(request = null, fallbackEntryId = null, post = null, content = intent.content,
                 callPresentation = if (intent.call) state.callPresentation + 1 else state.callPresentation),
                 intent.request.takeIf { intent.consumed })
-        is ActivityEntryIntent.Post -> Transition(state.copy(post = intent.id?.let { intent.account to it }))
+        is ActivityEntryIntent.Post -> if (state.request !== intent.request) Transition(state) else {
+            val selected = state.copy(post = intent.id?.let { intent.account to it })
+            if (intent.id != null && state.fallbackEntryId != null) selected.preferSavedScreen() else Transition(selected)
+        }
         is ActivityEntryIntent.Consumed ->
             Transition(if (state.content === intent.content) state.copy(content = null) else state)
         is ActivityEntryIntent.Reset -> Transition(
             ActivityEntryState(request = state.request.takeIf { intent.keepRequest }, revision = state.revision + 1),
             state.request.takeUnless { intent.keepRequest })
+    }
+}
+
+internal fun ActivityEntryStore.dispatchFromCache(
+    entry: ActivityEntryState, inputs: StartupInputStore, navigation: NavigationHistory, intent: StartupInputIntent.Action,
+) {
+    // 新しい起動要求の前の操作は捨てる。最初の文字で要求を取り消した直後も、続く入力は受け取る。
+    val current = state.value
+    if (current.revision != entry.revision) return
+    val before = inputs.state.value
+    val thread = navigation.thread
+    inputs.dispatch(intent)
+    if (current.fallbackEntryId == null) return
+    val after = inputs.state.value
+    // 復元中は投稿や作成画面を選んでも、接続するまで履歴項目が変わらない。
+    val choseScreen = after.pending.getOrNull(before.pending.size) is StartupAction.Screen
+    val channel = intent.target.channel
+    val edited = before.bubble.text != after.bubble.text ||
+        channel != null && before.draft(channel).text != after.draft(channel).text
+    if (choseScreen || edited || thread != navigation.thread) {
+        dispatch(ActivityEntryIntent.Resolve(current.request))
     }
 }
 

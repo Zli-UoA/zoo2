@@ -48,6 +48,7 @@ internal sealed interface StartupInputIntent {
     data class Display(val target: StartupInputTarget?) : StartupInputIntent
     data class Action(val target: StartupInputTarget, val action: AndroidUiAction) : StartupInputIntent
     data class Shared(val channel: String, val input: InputState) : StartupInputIntent
+    data object NewDestination : StartupInputIntent
     data object Consumed : StartupInputIntent
 }
 
@@ -141,6 +142,8 @@ internal class StartupInputStore(
                 Transition(state.copy(target = next, saved = null), Effect.Read(load))
             }
             is StartupInputIntent.Shared -> Transition(state.edit(intent.channel, intent.input))
+            // 後から開いたリンクや通知を古い画面操作で覆わない。送信とリアクションは引き継ぐ。
+            StartupInputIntent.NewDestination -> Transition(state.copy(pending = state.pending.filterNot { it is StartupAction.Screen }))
             StartupInputIntent.Consumed -> Transition(StartupInputs(consumed = true), Effect.Read(null))
             is StartupInputIntent.Action -> {
                 val target = intent.target
