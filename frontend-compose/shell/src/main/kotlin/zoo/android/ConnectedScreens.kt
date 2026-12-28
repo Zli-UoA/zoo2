@@ -174,8 +174,32 @@ fun ConnectedScreens(
         session.tCount("android.channel.memberCount", channelMembers.size)
     } else null
     val channelDetails = channel?.let { state.channelWindow.channelHeaderDetails(it, member, encrypted, notificationLevel, memberCount) }
+    val conversationTitle = remember(state, channel, pendingDm, usersById, channelMembers, env.locale) {
+        when {
+            channel == null -> ""
+            pendingDm != null || channel.isDmChannel() -> state.channelWindow.dmTitle(channel, usersById, channelMembers)
+            else -> channel.text("channel_name")
+        }
+    }
+    val heading = channel?.let {
+        ConversationHeading(conversationTitle, it.text("description"), it.text("topic"), memberCount, directory.access)
+    }
+    val savedDirectory = if (channel != null) session.repo.directorySources.collectChannelState().value.saved else null
+    val cachedHeading = remember(state, savedDirectory, channelId, channel, directory.access, env.locale) {
+        val saved = savedDirectory?.byId?.get(channelId)
+        if (saved == null || channel == null || saved.present("deleted_at") ||
+            saved.indicatesEncryption() != channel.indicatesEncryption() || saved.flag("is_private") != channel.flag("is_private") ||
+            saved.isDmChannel() && savedDirectory.memberIds[channelId] != directory.memberIds[channelId]) null
+        else {
+            val joined = savedDirectory.membersByChannel[channelId].orEmpty()
+            val title = if (saved.isDmChannel()) state.channelWindow.dmTitle(saved, savedDirectory.usersById, joined)
+                else saved.text("channel_name")
+            ConversationHeading(title, saved.text("description"), saved.text("topic"),
+                session.tCount("android.channel.memberCount", joined.size), directory.access)
+        }
+    }
     val conversation = ConversationSelection(
-        channelId, channel, channelDetails, encrypted, member,
+        channelId, channel, channelDetails, heading, cachedHeading, encrypted, member,
         dmSyncPending = pendingDm != null && (syncedChannel == null || !member),
         channelsLoading = channelsLoading,
         membershipsLoading = membershipsLoading,
@@ -293,13 +317,6 @@ fun ConnectedScreens(
     }
     // スレッドは既定で通常入力欄を出し、返信送信で自動参加・アーカイブ自動再Openを行う（親が削除済み・投稿権限なし/管理者のみ投稿の非管理者は不可）。
     // チャンネル一覧は、チャンネル・メンバー・未読・ピン・スレッドが変わったときだけ作り直す（下書きの入力では作り直さない）。
-    val conversationTitle = remember(state, channel, pendingDm, usersById, listedMembers, env.locale) {
-        when {
-            channel == null -> ""
-            pendingDm != null || channel.isDmChannel() -> state.channelWindow.dmTitle(channel, usersById, listedMembers)
-            else -> channel.text("channel_name")
-        }
-    }
     ShareShortcutBinding(shortcut, session, channelId, channel, member, conversationTitle, encrypted, env.visible)
     val (syncedJoinedIds, candidates) = rememberComposerMembers(session, channelId)
     val feed = rememberFeedBinding(session, state, platform, env, route, usersById, postParent, candidates,

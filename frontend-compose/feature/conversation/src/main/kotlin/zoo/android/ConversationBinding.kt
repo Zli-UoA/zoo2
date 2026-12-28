@@ -119,7 +119,7 @@ fun bindConversation(
     batch: MessageBatch, window: ConversationWindow, appearance: ConversationAppearance,
     read: ChannelReadPosition?, writable: Boolean, failed: Boolean, visible: Boolean,
     focusRequest: String?, unreadVisit: String?, cryptoRevision: Long,
-    baseSource: StateFlow<ConversationRestore?>?, useSavedBase: Boolean,
+    baseSource: StateFlow<ConversationRestore?>?, useSavedBase: Boolean, headings: DisplaySources<ConversationHeading>?,
 ): BoundConversation {
     val parent = remember(state, session, table, target.visitId, appearance.encrypted, cryptoRevision) { ParentWindow() }
     val snapshot = parent.last?.takeIf { it.appearance === appearance }
@@ -144,13 +144,13 @@ fun bindConversation(
                 target.threadId, window.parent, window.online)
         }
     } else remember(store, batch.revision, window) { flowOf(batch to window) }
-    LaunchedEffect(store, visible, source, appearance, read, outgoing, writable, failed) {
+    LaunchedEffect(store, visible, source, appearance, read, outgoing, writable, failed, headings) {
         if (!visible) return@LaunchedEffect
         source.collect { (latest, selected) ->
             val known = store.state.value.body?.hasThreadRoot ?: (target.threadId?.let { snapshot?.item(it) } != null)
             store.update(PrepareConversation(latest, selected, appearance, read,
                 outgoing.takeUnless { selected.unreadOpen && selected.thread == null }.orEmpty(),
-                snapshot?.prepared, writable, known, failed))
+                snapshot?.prepared, writable, known, failed, headings))
         }
     }
     SideEffect {
