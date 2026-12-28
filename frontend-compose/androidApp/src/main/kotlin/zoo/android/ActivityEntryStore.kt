@@ -60,6 +60,19 @@ internal data class ActivityEntryState(
     val cacheMiss: Boolean = false,
     val fallback: StartupLocation? = null,
 ) {
+    fun contentLink(account: ShareAccount, openBrowser: (Uri) -> Unit): ContentAppLink? {
+        val saved = post?.takeIf { it.first == account }?.second?.let {
+            ContentAppLink.Post(it, endpoint(account.server, "/home/posts/${it.encodeURLParameter()}"))
+        }
+        val link = request?.takeIf { it.intent.action == Intent.ACTION_VIEW }?.contentLink(account.server)
+        // ブラウザーから戻ったときも、通知一覧で選んだ投稿を表示する。
+        if (link is ContentAppLink.Browser && saved != null) {
+            openBrowser(Uri.parse(link.url))
+            return saved
+        }
+        return link ?: saved
+    }
+
     fun opening(session: WindowSession): LaunchOpening? {
         // 通常起動の ACTION_MAIN が残っていても、別の宛先がなければ保存済みの投稿を引き継ぐ。
         if (request?.opening == null && post != null && session.phase == StartupPhase.Connected &&
@@ -243,10 +256,7 @@ internal fun ActivityEntryStore.bind(
         }
 
         val account = ShareAccount(current.session.config.apiBaseUrl, current.session.config.userId)
-        val saved = request.entry.post?.takeIf { it.first == account }?.second?.let {
-            ContentAppLink.Post(it, endpoint(account.server, "/home/posts/${it.encodeURLParameter()}"))
-        }
-        var link: ContentAppLink? = saved
+        var link = request.entry.contentLink(account) { current.platform.openInBrowser(it) }
         var call = false
         var consumed = true
         if (intent?.action == Intent.ACTION_VIEW) {
@@ -263,7 +273,6 @@ internal fun ActivityEntryStore.bind(
                     if (consumed) link = null
                     else current.session.toast = current.session.t("android.login.reauth.browserUnavailable")
                 }
-                else -> link = pending.contentLink(account.server) ?: saved
             }
         } else if (intent != null) {
             // DM call invites may resolve after open() returns. Check the original window again then.

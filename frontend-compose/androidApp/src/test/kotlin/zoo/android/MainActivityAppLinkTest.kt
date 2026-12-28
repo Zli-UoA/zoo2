@@ -122,13 +122,15 @@ class MainActivityAppLinkTest {
     }
 
     @Test fun newShareReplacesThePendingStartupLink() {
-        val controller = Robolectric.buildActivity(MainActivity::class.java, view("$server/home/posts/42")).create()
-        try {
-            controller.newIntent(Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_TEXT, "共有"))
-            assertEquals("共有", controller.get().shared?.text)
-            assertNull(controller.get().takeContentLink(server))
-        } finally {
-            controller.destroy()
+        for (url in listOf("$server/home/posts/42", "$server/channels/general?notes=active")) {
+            val controller = Robolectric.buildActivity(MainActivity::class.java, view(url)).create()
+            try {
+                controller.newIntent(Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_TEXT, "共有"))
+                assertEquals("共有", controller.get().shared?.text)
+                assertNull(controller.get().takeContentLink(server), url)
+            } finally {
+                controller.destroy()
+            }
         }
     }
 
@@ -199,6 +201,21 @@ class MainActivityAppLinkTest {
         entries.dispatch(ActivityEntryIntent.Post(link, account, "45"))
         assertEquals(account to "43", entries.state.value.post)
         assertEquals(ContentAppLink.Post("44", "$server/home/posts/44"), entries.takeContentLink(server))
+        entries.close()
+    }
+
+    @Test fun browserLinkLeavesTheSelectedInboxPostForTheSameAccount() = runTest {
+        val entries = ActivityEntryStore(backgroundScope, ViewIntentHistory())
+        val restoring = restoringWithCache()
+        val account = assertNotNull(restoring.cache).account
+        entries.dispatch(ActivityEntryIntent.Post(null, account, "43"))
+        val url = "https://other.example/home/posts/44"
+        entries.receive(LaunchRequest(view(url), restoring), null, null)
+        val entry = entries.state.value
+        val opened = mutableListOf<String>()
+        assertEquals(ContentAppLink.Post("43", "$server/home/posts/43"), entry.contentLink(account) { opened += it.toString() })
+        assertEquals(ContentAppLink.Browser(url), entry.contentLink(ShareAccount(server, "other")) { opened += it.toString() })
+        assertEquals(listOf(url), opened)
         entries.close()
     }
 

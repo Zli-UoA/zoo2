@@ -236,7 +236,7 @@ class MainActivity : ConversationHostActivity() {
             if (shared == null) {
                 android.widget.Toast.makeText(this, appText("android.share.openFailed"), android.widget.Toast.LENGTH_SHORT).show()
             } else {
-                entries.state.value.request?.takeIf { it.opening != null }?.let {
+                entries.state.value.request?.takeIf { it.opening != null || it.intent.action == Intent.ACTION_VIEW }?.let {
                     entries.dispatch(ActivityEntryIntent.Resolve(it))
                 }
             }
