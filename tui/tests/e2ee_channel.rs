@@ -509,7 +509,9 @@ fn body_of(decryption: &Decryption) -> &str {
 #[tokio::test]
 async fn alice_and_bob_exchange_encrypted_messages_without_plaintext_on_the_server() {
     let (_server, backend, alice, bob) = setup().await;
-    let first = message("こんにちは @bob");
+    let mut first = message("こんにちは @bob🔕 @alice");
+    first.mentions =
+        zoo2_tui::mentions::encrypted_mentions(&first.body, [(ALICE, "alice"), (BOB, "bob")]);
     let mut recipients = None;
     send::send_encrypted_message(&alice.ctx(), &first, &mut recipients)
         .await
@@ -529,14 +531,19 @@ async fn alice_and_bob_exchange_encrypted_messages_without_plaintext_on_the_serv
         assert_eq!(state.requests[0]["content"], "");
         assert_eq!(state.requests[0]["epoch"], 1);
         assert_eq!(state.requests[0]["revision"], 0);
+        assert_eq!(
+            state.requests[0]["mentions"]["user_ids"],
+            json!([ALICE, BOB])
+        );
+        assert_eq!(state.requests[0]["mentions"]["warm_user_ids"], json!([BOB]));
     }
 
     assert_eq!(bob.receive(&backend).await, 1);
     let received = bob.decrypt(&backend, &first.message_id).await;
-    assert_eq!(body_of(&received), "こんにちは @bob");
+    assert_eq!(body_of(&received), first.body);
     // 自分の送ったメッセージは、送信用セッションの受信用の写しで読める。
     let own = alice.decrypt(&backend, &first.message_id).await;
-    assert_eq!(body_of(&own), "こんにちは @bob");
+    assert_eq!(body_of(&own), first.body);
     let Decryption::Decrypted(own) = own else {
         unreachable!()
     };

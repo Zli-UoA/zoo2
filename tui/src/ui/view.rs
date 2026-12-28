@@ -1052,6 +1052,8 @@ fn draw_forward(frame: &mut Frame, app: &App, form: &super::forwards::Form) {
         lines.push(Line::styled(
             if form.sending {
                 "転送中…"
+            } else if form.warm_mention_mark().is_some() {
+                "Ctrl+G: 温かいメンション（Zoo 内だけに通知） / Enter: 転送"
             } else {
                 "Enter: 転送する / Esc: 転送先に戻る"
             },
@@ -1696,7 +1698,9 @@ fn draw_composer(frame: &mut Frame, app: &mut App, area: Rect) {
         Target::Reply(_) => " スレッドに返信 ".to_string(),
         Target::Edit(_) => " メッセージを編集 ".to_string(),
     };
-    let hint = if insert {
+    let hint = if insert && !app.format_bar && app.warm_mention_mark().is_some() {
+        " Ctrl+G: 温かいメンション（Zoo 内だけに通知） / Enter: 送信 "
+    } else if insert {
         " Enter: 送信 / Alt+Enter: 改行 / Ctrl+T: 書式 / 先頭の /: コマンド / Esc: 戻る "
     } else {
         " i: 書く "
@@ -2175,6 +2179,10 @@ const HELP: &[(&str, &str)] = &[
     ("a", "選択中のメッセージに App のショートカットを使う"),
     ("i", "書く (スレッドでは返信)"),
     ("Ctrl+T (入力中)", "書式のツールバーを開く (b i s l q c k)"),
+    (
+        "Ctrl+G (入力中)",
+        "@名前 の直後で温かいメンションにする（Zoo 内だけに通知）",
+    ),
     (
         "/ (入力欄の先頭)",
         "App のコマンドを補完 (Tab / Enter で入れる)",
@@ -3646,6 +3654,20 @@ mod tests {
         app.on_terminal_event(Event::Key(KeyEvent::new(code, KeyModifiers::NONE)));
     }
 
+    #[tokio::test]
+    async fn warm_mention_shortcut_only_marks_the_person_at_the_caret() {
+        let mut app = app();
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Char('i'));
+        app.on_terminal_event(Event::Paste("確認 @alice @bob".into()));
+        assert!(render(&mut app).contains("Ctrl+G: 温かいメンション"));
+        let mark = Event::Key(KeyEvent::new(KeyCode::Char('g'), KeyModifiers::CONTROL));
+        app.on_terminal_event(mark.clone());
+        app.on_terminal_event(Event::Paste(" @here".into()));
+        app.on_terminal_event(mark);
+        assert_eq!(app.composer.lines(), ["確認 @alice @bob🔕 @here"]);
+    }
+
     /// c1 を開き、`content` のメッセージ `l1` を足して選ぶ。接続先は [`app`] の `http://127.0.0.1:9`。
     fn app_with_link(content: &str) -> App {
         let mut app = app();
@@ -3702,7 +3724,11 @@ mod tests {
         app.on_terminal_event(Event::Paste("gene".into()));
         press(&mut app, KeyCode::Enter);
         assert!(render(&mut app).contains("コメント（任意）"));
-        app.on_terminal_event(Event::Paste("  確認".into()));
+        app.on_terminal_event(Event::Paste("  確認 @bob".into()));
+        app.on_terminal_event(Event::Key(KeyEvent::new(
+            KeyCode::Char('g'),
+            KeyModifiers::CONTROL,
+        )));
         for modifier in [KeyModifiers::ALT, KeyModifiers::SHIFT] {
             app.on_terminal_event(Event::Key(KeyEvent::new(KeyCode::Enter, modifier)));
             assert!(matches!(&app.mode, Mode::Forward(form) if !form.sending));
@@ -3725,7 +3751,7 @@ mod tests {
         assert_eq!(
             requests[0].body_json::<Value>().unwrap(),
             json!({
-                "id":id,"channel_id":"c1","content":"http://127.0.0.1:9/channels/c1?message=l1\n確認\n\nお願いします"
+                "id":id,"channel_id":"c1","content":"http://127.0.0.1:9/channels/c1?message=l1\n確認 @bob🔕\n\nお願いします"
             })
         );
         app.on_app_event(AppEvent::ForwardSent(id, true));

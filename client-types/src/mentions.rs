@@ -6,11 +6,13 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-/// メンション（`{user_ids, channel, here}`）。
+/// 暗号化チャンネルに投稿するときの通知先。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Mentions {
     /// メンションしたユーザー ID（昇順、重複なし）。
     pub user_ids: Vec<String>,
+    /// Zoo 内だけに通知する user_ids の部分集合。暗号文内のメンション一覧には加えない。
+    pub warm_user_ids: Vec<String>,
     /// `@channel`。
     pub channel: bool,
     /// `@here`。
@@ -33,6 +35,27 @@ fn is_name_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_')
 }
 
+const WARM_MARK: char = '🔕';
+
+/// キャレットは行頭からの文字数。メールや連合先のアカウント、全員宛てには印を付けない。
+pub fn warm_mention_mark(line: &str, column: usize) -> Option<char> {
+    let end = line
+        .char_indices()
+        .nth(column)
+        .map_or(line.len(), |(i, _)| i);
+    if line[end..].starts_with(|c| is_name_char(c) || matches!(c, '@' | WARM_MARK)) {
+        return None;
+    }
+    let (before, name) = line[..end].rsplit_once('@')?;
+    let trimmed = name.trim_end_matches(PUNCTUATION);
+    (before.chars().next_back().is_none_or(is_boundary)
+        && !trimmed.is_empty()
+        && name.chars().all(is_name_char)
+        && !trimmed.eq_ignore_ascii_case("channel")
+        && !trimmed.eq_ignore_ascii_case("here"))
+    .then_some(WARM_MARK)
+}
+
 /// 本文の `@name`、`@channel`、`@here` から `mentions` を作る。
 ///
 /// `users` は `(ユーザー ID, ユーザー名)`。ユーザー名は、語のまま、なければ末尾の句読点を外して引く。
@@ -44,6 +67,7 @@ pub fn encrypted_mentions<'a>(
     let by_name: HashMap<&str, &str> = users.into_iter().map(|(id, name)| (name, id)).collect();
     let chars: Vec<char> = content.chars().collect();
     let mut user_ids = BTreeSet::new();
+    let mut ordinary = BTreeSet::new();
     let mut mentions = Mentions::default();
     let mut i = 0;
     while i < chars.len() {
@@ -63,6 +87,9 @@ pub fn encrypted_mentions<'a>(
                 } else if let Some(id) = by_name.get(raw.as_str()).or_else(|| by_name.get(trimmed))
                 {
                     user_ids.insert((*id).to_owned());
+                    if chars.get(end) != Some(&WARM_MARK) {
+                        ordinary.insert(*id);
+                    }
                 }
                 i = end;
                 continue;
@@ -71,6 +98,14 @@ pub fn encrypted_mentions<'a>(
         i += 1;
     }
     mentions.user_ids = user_ids.into_iter().collect();
+    if !mentions.channel && !mentions.here {
+        mentions.warm_user_ids = mentions
+            .user_ids
+            .iter()
+            .filter(|id| !ordinary.contains(id.as_str()))
+            .cloned()
+            .collect();
+    }
     mentions
 }
 
@@ -86,6 +121,18 @@ mod tests {
         assert_eq!(mentions.user_ids, vec!["u1", "u2"]);
         assert!(mentions.channel);
         assert!(mentions.here);
+    }
+
+    #[test]
+    fn warm_mentions_exclude_broadcasts_and_any_ordinary_occurrence() {
+        let mentions = encrypted_mentions("@alice🔕 @bob.k🔕 @carol @bob.k @carol🔕", USERS);
+        assert_eq!(mentions.user_ids, ["u1", "u2", "u3"]);
+        assert_eq!(mentions.warm_user_ids, ["u1"]);
+        assert!(
+            encrypted_mentions("@channel @alice🔕", USERS)
+                .warm_user_ids
+                .is_empty()
+        );
     }
 
     #[test]
