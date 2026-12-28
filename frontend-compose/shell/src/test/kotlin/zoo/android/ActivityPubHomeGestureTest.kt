@@ -6,6 +6,7 @@ import androidx.activity.compose.setContent
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
@@ -36,6 +37,7 @@ import org.robolectric.shadows.ShadowToast
 import zoo.DecodedImageCache
 import zoo.GlobalSearchType
 import zoo.Platform
+import zoo.PreviewData
 import zoo.Repository
 import zoo.SavedHome
 import zoo.Session
@@ -139,15 +141,19 @@ class ActivityPubHomeGestureTest {
         val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
         val activity = controller.get()
         val navigation = NavigationHistory("/home")
-        val item = TimelineItem("p", "me", "旅の記録", "")
+        val article = "https://article.example/story"
+        val item = TimelineItem("p", "me", "旅の記録", "", link = article)
+        val saved = mapOf(article to PreviewData("旅のしおり", "", "", "", ""))
         var restoring by mutableStateOf(true)
         val frame = StartupFrame(ShareAccount("https://offline.test", "me"),
             StartupDestination(navigation.visitId, TopPage.Home, null, null, null, null, "p"),
             AndroidScreen.Post(item.startupPost(), emptyList(), InputState()))
         try {
             activity.setContent {
-                OpeningContent(OpeningPage.Post, false, "ja", navigation, {}, frame, restoring = restoring)
+                OpeningContent(OpeningPage.Post, false, "ja", navigation, {}, frame, restoring = restoring,
+                    cachedLinkPreviews = saved)
             }
+            ui.onNodeWithText("旅のしおり").assertIsDisplayed()
             ui.onNodeWithContentDescription("ブラウザーで投稿を開く").performClick()
             ui.runOnIdle {
                 assertEquals(activity.appText("android.message.retryAfterConnect"), ShadowToast.getTextOfLatestToast())
@@ -193,6 +199,42 @@ class ActivityPubHomeGestureTest {
         } finally {
             controller.pause().stop().destroy()
             images.close()
+        }
+    }
+
+    @Test fun openingAParentFromAReplyRestoresItsSavedLinkCardBeforeConnecting() {
+        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        val activity = controller.get()
+        val account = ShareAccount("https://saved-parent.test", "me")
+        val startup = StartupChannels(activity, account, zoo.crypto.AndroidCachedMessages)
+        val article = "https://article.example/story"
+        fun parent(content: String) = obj("id" to "parent", "content" to content, "user_id" to "me", "visibility" to "public")
+        val reply = obj("id" to "reply", "content" to "読んだよ", "user_id" to "me", "visibility" to "public",
+            "parent_id" to "parent", "parent" to parent("旅先を決めよう"))
+        val home = SavedHomeDisplay("home", SavedHome("home", listOf(reply)), emptyMap())
+        val cache = DisplayCache(activity, account)
+        val detail = parent("行き先を決めたよ $article")
+        cache.writeActivityPub(zoo.ActivityPubDisplay.thread("parent"), """{"posts":[$detail]}""", cache.activityPubGeneration())
+        val previews = mutableStateMapOf<String, PreviewData?>()
+        val read = StartupLinkPreviews(previews) { url ->
+            assertEquals(article, url)
+            PreviewData("旅のしおり", "", "", "", "")
+        }
+        val scroll = HomeScrollState()
+        var selected by mutableStateOf<String?>(null)
+        try {
+            activity.setContent {
+                SignInRoute(false, "ja", true, home, TopPage.Home, {}, null, {}, InputState(), emptyList(),
+                    "", GlobalSearchType.All, previews, { read.restore(it) { true } }, "", scroll, startup, null, {}, "", { _, _ -> },
+                    startupPostId = selected, openStartupPost = { selected = it })
+            }
+            ui.waitUntil(5_000) { ui.onAllNodesWithText("読んだよ").fetchSemanticsNodes().isNotEmpty() }
+            ui.onNodeWithText("旅先を決めよう").performClick()
+            ui.waitUntil(5_000) { ui.onAllNodesWithText("行き先を決めたよ", substring = true).fetchSemanticsNodes().isNotEmpty() }
+            ui.onNodeWithContentDescription("戻る").assertIsDisplayed()
+            ui.onNodeWithText("旅のしおり").assertIsDisplayed()
+        } finally {
+            controller.pause().stop().destroy()
         }
     }
 
@@ -294,7 +336,9 @@ class ActivityPubHomeGestureTest {
         val navigation = NavigationHistory("/home")
         val home = obj("id" to "p", "content" to "散歩", "user_id" to "me", "visibility" to "public")
         val saved = SavedHomeDisplay("home", SavedHome("home", listOf(home)), emptyMap())
-        val entry = TimelineItem("p", "me", "散歩", "", attachments = listOf("file" to "地図.pdf"))
+        val article = "https://article.example/story"
+        val previews = mapOf(article to PreviewData("散歩コース", "", "", "", ""))
+        val entry = TimelineItem("p", "me", "散歩", "", attachments = listOf("file" to "地図.pdf"), link = article)
         val account = ShareAccount(config.apiBaseUrl, config.userId)
         navigation.bindAccount(account)
         val post = AndroidScreen.Post(entry.startupPost(), emptyList(), InputState())
@@ -310,11 +354,13 @@ class ActivityPubHomeGestureTest {
             activity.setContent {
                 ConnectedScreens(session, platform, phone.controller, registry, {}, {}, contentLink = link,
                     consumeContentLink = { link = null }, startupFrame = frame, savedHomeDisplay = saved,
-                    homeScroll = scroll, shareList = share, navigation = navigation)
+                    homeScroll = scroll, shareList = share, navigation = navigation, cachedLinkPreviews = previews)
             }
             if (returning) ui.runOnIdle { activity.onBackPressedDispatcher.onBackPressed() }
             ui.waitUntil(5_000) { reading.isCompleted }
             ui.onNodeWithText("散歩").assertIsDisplayed()
+            val card = ui.onNodeWithText("散歩コース")
+            card.assertIsDisplayed()
             val file = ui.onNodeWithText("地図.pdf")
             file.assertIsDisplayed()
             file.performClick()
@@ -325,6 +371,7 @@ class ActivityPubHomeGestureTest {
             ]}""")
             ui.waitUntil(5_000) { ui.onAllNodesWithText("近道").fetchSemanticsNodes().isNotEmpty() }
             file.assertIsDisplayed()
+            card.assertDoesNotExist()
         } finally {
             controller.pause().stop().destroy()
             phone.close()

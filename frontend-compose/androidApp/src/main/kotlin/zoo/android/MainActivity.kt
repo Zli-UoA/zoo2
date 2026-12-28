@@ -388,6 +388,8 @@ class MainActivity : ConversationHostActivity() {
                 startupChannels = startupChannels,
                 restoring = restoring,
                 sessionActions = detailActions,
+                cachedLinkPreviews = startup.cachedLinkPreviews,
+                restoreLinkPreview = startup.restoreLinkPreview,
                 selectPage = { page ->
                     if (entries.state.value.request === entry.request && entries.state.value.revision == entry.revision) {
                         entries.dispatch(ActivityEntryIntent.Resolve(entry.request))

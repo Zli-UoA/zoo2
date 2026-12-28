@@ -125,7 +125,8 @@ fun ConnectedScreens(
             OpeningContent(it, platform.env.dark, platform.env.locale, navigation, consumeContentLink,
                 cached = firstFrame?.takeIf { frame ->
                     frame.post(navigation.visitId, (contentLink as? ContentAppLink.Post)?.id) != null
-                }, restoredImages = restoredHomeImages, startupChannels = startupChannels)
+                }, restoredImages = restoredHomeImages, startupChannels = startupChannels,
+                cachedLinkPreviews = cachedLinkPreviews)
             return
         }
     }

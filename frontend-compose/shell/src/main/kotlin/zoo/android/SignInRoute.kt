@@ -170,6 +170,8 @@ fun SignInRoute(
             LocalTimelineImage provides loadCachedImage,
             LocalCachedTimelineImage provides cachedImage,
             LocalUnreadNotificationCount provides { cachedNotifications.unreadCount },
+            LocalSavedLinkPreviews provides cachedLinkPreviews,
+            LocalRestoreLinkPreview provides restoreLinkPreview,
         ) {
             AndroidScreens(screen, dark, foreground = false, dispatch = send, language = language,
                 sessionActions = detailActions) { _, _ -> }
