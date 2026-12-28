@@ -504,6 +504,33 @@ it("keeps the latest local Zeee warning when storage still contains a stale valu
   expect(store.getState().me?.zeeeRevocationUnknown).toBe(true);
 });
 
+it.each([true, false])(
+  "preserves a newer warning until a fresh profile read (storage event delivered: %s)",
+  async (delivered) => {
+    const { browser } = offlineBrowser();
+    const writes = vi.spyOn(browser.localStorage, "setItem");
+    setTokenProvider(() => "token");
+    const options = {
+      fetch: async () => jsonResponse({ ...userResponse("alice"), zeee_connected: true }),
+    };
+    const store = createCurrentUserStore(OIDC_CONFIG, options);
+    const other = createCurrentUserStore(OIDC_CONFIG, options);
+    const unsubscribe = store.subscribe(() => {});
+    await Promise.all([store.ensureLoaded(), other.ensureLoaded()]);
+    const stale = store.refresh();
+    other.markZeeeDisconnected(false);
+    const key = writes.mock.calls.at(-1)![0];
+    if (delivered) browser.dispatchEvent(Object.assign(new Event("storage"), { key }));
+    await stale;
+    expect(browser.localStorage.getItem(key)).toBe("1");
+    expect(store.getState().me?.zeeeRevocationUnknown).toBe(true);
+    await store.refresh();
+    expect(browser.localStorage.getItem(key)).toBeNull();
+    expect(store.getState().me?.zeee_connected).toBe(true);
+    unsubscribe();
+  },
+);
+
 it("keeps a Zeee disconnect when an earlier profile refresh completes", async () => {
   setTokenProvider(() => "token-123");
   const linked = { ...userResponse("user-1"), zeee_connected: true };

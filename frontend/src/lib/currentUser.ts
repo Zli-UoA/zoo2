@@ -239,7 +239,10 @@ export function createCurrentUserStore(
         return;
       }
       unsavedWarning = null;
-      if (!me.zeee_connected && Boolean(me.zeeeRevocationUnknown) !== (saved === "1")) {
+      if (me.zeee_connected && saved === "1") {
+        zeeeRevision += 1;
+        setState({ ...state, me: { ...me, zeee_connected: false, zeeeRevocationUnknown: true } });
+      } else if (!me.zeee_connected && Boolean(me.zeeeRevocationUnknown) !== (saved === "1")) {
         setState({ ...state, me: { ...me, zeeeRevocationUnknown: saved === "1" } });
       }
     };
@@ -247,10 +250,18 @@ export function createCurrentUserStore(
     if (!unsavedWarning) update();
   }
 
-  // A /me read that started before DELETE may still return the old link.
-  function profileAfterRead(me: CurrentUserProfile | null, revision: number) {
+  // The storage event may arrive after /me, so also compare the value at request start.
+  function beginProfileRead() {
+    const id = state.currentUserId;
+    return { revision: zeeeRevision, id, warning: id ? readWarning(warningKey(id)) : null };
+  }
+
+  function profileAfterRead(
+    me: CurrentUserProfile | null,
+    start: ReturnType<typeof beginProfileRead>,
+  ) {
     if (!me) return null;
-    if (me.id === state.currentUserId && revision !== zeeeRevision) {
+    if (me.id === state.currentUserId && start.revision !== zeeeRevision) {
       return {
         ...me,
         zeee_connected: state.me?.zeee_connected,
@@ -260,6 +271,9 @@ export function createCurrentUserStore(
     const key = warningKey(me.id);
     const saved = readWarning(key);
     if (me.zeee_connected) {
+      if (start.id === me.id && saved !== null && saved !== start.warning) {
+        return { ...me, zeee_connected: false, zeeeRevocationUnknown: saved === "1" };
+      }
       if (saved !== null) saveWarning(key, null);
     } else if (
       saved === "1" ||
@@ -411,7 +425,7 @@ export function createCurrentUserStore(
       if (session && (isOffline() || !session.hasSession)) return Promise.resolve();
       if (!refreshing) {
         const currentAuthGeneration = authGeneration;
-        const revision = zeeeRevision;
+        const start = beginProfileRead();
         const currentRefresh = resolveCurrentUser(config, options)
           .then(({ forbidden: _forbidden, ...resolved }) => {
             if (config.oidc && currentAuthGeneration !== getAuthSessionGeneration()) return;
@@ -420,7 +434,7 @@ export function createCurrentUserStore(
               // A transient role refresh failure does not invalidate the signed-in identity.
               // 401・403 では error が null になるため、保持していた本人情報を消す。
               currentUserId: resolved.error !== null ? state.currentUserId : resolved.currentUserId,
-              me: resolved.error !== null ? state.me : profileAfterRead(resolved.me, revision),
+              me: resolved.error !== null ? state.me : profileAfterRead(resolved.me, start),
               isLoading: false,
             });
           })
@@ -445,7 +459,7 @@ export function createCurrentUserStore(
         }
         const currentRequestGeneration = ++requestGeneration;
         const currentAuthGeneration = authGeneration;
-        const revision = zeeeRevision;
+        const start = beginProfileRead();
         inflight = resolveCurrentUser(config, options).then(async (resolved) => {
           if (
             currentRequestGeneration !== requestGeneration ||
@@ -481,7 +495,7 @@ export function createCurrentUserStore(
             currentUserId: resolved.currentUserId,
             isLoading: false,
             isAdmin: resolved.isAdmin,
-            me: profileAfterRead(resolved.me, revision),
+            me: profileAfterRead(resolved.me, start),
             error: resolved.error,
           });
           if (resolved.error !== null || resolved.forbidden) {
