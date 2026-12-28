@@ -23,6 +23,7 @@ internal class SavedStartupDraft(val text: String, val recovered: RecoveredSend?
 /** Edited drafts include intentional clears. Unchanged disk values need no write at handoff. */
 internal data class StartupInputs(
     val target: StartupInputTarget? = null,
+    val awaitingDisplay: Boolean = false,
     val saved: SavedStartupDraft? = null,
     val drafts: Map<String, InputState> = emptyMap(),
     val recovered: Map<String, RecoveredSend?> = emptyMap(),
@@ -111,7 +112,7 @@ internal class StartupInputStore(
         }
         val target = intent.target
         val latest = state.value
-        if (latest.consumed || target != latest.target || !actions.current(target)) return
+        if (latest.consumed || latest.awaitingDisplay || target != latest.target || !actions.current(target)) return
         val channel = target.channel
         val send = intent.action == AndroidUiAction.UseInputTool(InputTool.Send)
         val queued = when {
@@ -137,13 +138,15 @@ internal class StartupInputStore(
         return when (val intent = event.value) {
             is StartupInputIntent.Display -> {
                 val next = intent.target
-                if (state.target == next) return Transition(state)
+                val displayed = if (state.awaitingDisplay) state.copy(awaitingDisplay = false) else state
+                if (state.target == next) return Transition(displayed)
                 val load = next?.takeUnless { it.channel in state.drafts }
-                Transition(state.copy(target = next, saved = null), Effect.Read(load))
+                Transition(displayed.copy(target = next, saved = null), Effect.Read(load))
             }
             is StartupInputIntent.Shared -> Transition(state.edit(intent.channel, intent.input))
-            // 後から開いたリンクや通知を古い画面操作で覆わない。送信とリアクションは引き継ぐ。
-            StartupInputIntent.NewDestination -> Transition(state.copy(pending = state.pending.filterNot { it is StartupAction.Screen }))
+            // 次の描画まで古い画面の操作は受け付けない。同じ会話を表示する場合に備えて下書きは残す。
+            StartupInputIntent.NewDestination -> Transition(state.copy(
+                awaitingDisplay = true, pending = state.pending.filterNot { it is StartupAction.Screen }))
             StartupInputIntent.Consumed -> Transition(StartupInputs(consumed = true), Effect.Read(null))
             is StartupInputIntent.Action -> {
                 val target = intent.target

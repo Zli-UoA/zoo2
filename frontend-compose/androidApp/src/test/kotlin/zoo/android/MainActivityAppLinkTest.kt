@@ -257,6 +257,36 @@ class MainActivityAppLinkTest {
         }
     }
 
+    @Test fun tabTapBeforeTheNextDisplayCannotDiscardANewOfflineLink() = runTest {
+        val navigation = NavigationHistory("/home")
+        val home = StartupInputTarget(navigation.visitId, navigation.revision, TopPage.Home, null, null)
+        val actions = object : StartupInputActions by cachedInput {
+            override fun current(target: StartupInputTarget) = navigation.visitId == target.visit
+            override fun navigate(action: AndroidUiAction) {
+                navigation.navigate((action as AndroidUiAction.Navigate).page.path())
+            }
+        }
+        val inputs = StartupInputStore(backgroundScope, ShareAccount(server, "me"), actions)
+        val entries = ActivityEntryStore(backgroundScope, ViewIntentHistory())
+        val link = LaunchRequest(view("$server/home/posts/42"), StartupPhase.Waiting)
+        val tap = StartupInputIntent.Action(home, AndroidUiAction.Navigate(TopPage.Search))
+        inputs.dispatch(StartupInputIntent.Display(home))
+        inputs.dispatch(StartupInputIntent.NewDestination)
+        entries.dispatch(ActivityEntryIntent.Receive(link, navigation.current.id))
+        inputs.dispatch(tap)
+        entries.dispatch(ActivityEntryIntent.ShowingCache(link, navigation))
+        assertEquals(link, entries.state.value.request)
+        assertEquals("/home", navigation.current.path)
+
+        inputs.dispatch(StartupInputIntent.Display(home))
+        inputs.dispatch(tap)
+        entries.dispatch(ActivityEntryIntent.ShowingCache(link, navigation))
+        assertEquals(TopPage.Search, topPage(navigation.current.path))
+        assertNull(entries.takeContentLink(server))
+        inputs.close()
+        entries.close()
+    }
+
     @Test fun selectingDraftTextKeepsTheLinkUntilTheUserEditsTheConversation() = runTest {
         val navigation = NavigationHistory("/channels/room")
         val target = StartupInputTarget(navigation.visitId, navigation.revision, TopPage.Channels, "room", null)
