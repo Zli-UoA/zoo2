@@ -273,8 +273,14 @@ fn cut_snippet(text: &str, cut_start: bool, cut_end: bool) -> String {
 /// 自分が参加中の会話の、所属チャンネル以外の条件（[`month_sql`] の $11・$12）。参加しているスレッド・
 /// メンションされたスレッドの親か返信か、本文で自分へのメンション（`is_mention`）があるか。
 /// スレッドは `IN (SELECT …)` にして、ハッシュの SubPlan で 1 行あたり O(1) で照合する。
-const INVOLVING_MESSAGE: &str = " OR COALESCE(m.parent_id, m.id) IN (SELECT json_array_elements_text($11::json)) \
-     OR ($12 <> '' AND is_mention(m.content, $12))";
+/// Bot のイベントが使う `is_mention` は変更しない。温かい個人宛ては通常と同じ候補行の
+/// 本文でのみ調べる。追加の問い合わせはなく、増える処理は候補の本文の合計長に比例する。
+const INVOLVING_MESSAGE: &str = r#" OR COALESCE(m.parent_id, m.id) IN (SELECT json_array_elements_text($11::json))
+     OR ($12 <> '' AND (is_mention(m.content, $12)
+         OR (strpos(m.content, '@@' || $12) > 0
+            AND $12 ~ '^[a-zA-Z0-9._-]+$' AND lower(rtrim($12, '.')) NOT IN ('', 'here', 'channel')
+            AND m.content ~ ('(^|[[:space:]([{<（「『"''。、]|[*][*]|~~|<(b|i|s|small|center)>)@@'
+                 || replace($12, '.', '[.]') || '[.]*($|[^a-zA-Z0-9._@＠０-９Ａ-Ｚａ-ｚ＿－．-])'))))"#;
 
 /// 1 か月分を引く SQL。
 ///
@@ -370,7 +376,7 @@ pub fn month_sql(kind: SearchKind, terms: &[&str]) -> String {
 /// スレッドかメンションされたスレッド（メンションは正本の通知 `notification_events` の `mention` で引く）の
 /// うち、所属しないチャンネルの親を `threads` に、自分の `user_name` を `user_name` に入れ、[`month_sql`] の
 /// 行の条件に渡す。メンションの通知はチャンネルのメンバーにしか作られないので、所属しないチャンネルの
-/// 本文のメンションは `is_mention` で見る。そのため探すチャンネル（`ids`）は見えるチャンネル全部のまま。
+/// 本文のメンションは `INVOLVING_MESSAGE` で見る。そのため探すチャンネル（`ids`）は見えるチャンネル全部のまま。
 /// `floor` は見えるチャンネルのうち、最も古い生きているメッセージ（トップレベルと返信）かチャンネル作成の月の
 /// 1 つ前。親が削除されても返信は残り、取り込みではチャンネルの作成日時より古いこともあるので、返信も入れる。
 /// 添付はメッセージより少し前にアップロードされうるので 1 か月の余裕を持たせる。

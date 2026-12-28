@@ -109,7 +109,9 @@ async fn search_queries_have_bounded_work() -> anyhow::Result<()> {
     let history = n - R;
     // 本文の分布（今月も履歴も同じ）: 30% に「です」、2% に「会議」、今月の 1 件だけ「レア語」。
     // 7 行に 1 行は削除済み。チャンネルは公開・非公開（actor は 1/5 だけ所属）・暗号化を巡回する。
-    let content = "CASE WHEN i%10<3 THEN 'よろしくお願いします、です '||i WHEN i%50 IN (3,4) THEN '明日の会議の資料 '||i ELSE 'hello world message '||i END";
+    // 所属外のメッセージも含め、本文から温かいメンションを探す条件を通す。
+    let content = "CASE WHEN i%10<3 THEN 'よろしくお願いします、です '||i WHEN i%50 IN (3,4) THEN '明日の会議の資料 '||i ELSE 'hello world message '||i END \
+                   || CASE WHEN i%11=0 THEN ' **@@search-actor**' ELSE '' END";
     let channels = PUBLIC + PRIVATE + ENCRYPTED;
     let noise = n / 10;
     db.batch_execute(&format!(r#"

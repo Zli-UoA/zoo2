@@ -733,6 +733,30 @@ async fn search_filters_by_many_people_and_channels_bots_and_my_conversations() 
         .await,
         sorted(&[4, 5, 6, 8, 9])
     );
+    // 通知行のない公開チャンネルでは、本人宛ての温かいメンションも本文で判定する。
+    for (text, expected) in [
+        ("@@aliceです", true),
+        ("**@@alice**", true),
+        ("@@alice.", true),
+        ("@@alice@example.org", false),
+        ("@@alice１", false),
+        ("@@alice＠host", false),
+        ("other@@alice", false),
+    ] {
+        sql.execute(
+            "UPDATE messages SET content = '絞り込みの記録 ' || replace($1, 'alice',
+             (SELECT user_name FROM users WHERE id=$2)) WHERE id=$3",
+            &[&text, &alice, &m(9)],
+        )
+        .await?;
+        assert_eq!(
+            find(format!("&involving_me=true&channel_id={other}"))
+                .await
+                .contains(&m(9)),
+            expected,
+            "{text}"
+        );
+    }
     // 指定できる数には上限がある。
     let many: Vec<String> = (0..21).map(|i| format!("u{i}")).collect();
     let (status, _) = call(
