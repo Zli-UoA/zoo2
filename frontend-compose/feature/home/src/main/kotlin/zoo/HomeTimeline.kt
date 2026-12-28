@@ -735,22 +735,39 @@ class HomeTimeline(
         if (!readingEnabled || loading || loadingOlder || updating || (!hasMore && !olderError) || posts.isEmpty()) return
         val cursor = key(posts.last())
         error = false
-        loadOlderPage(cursor, onFailure = { olderError = true }) { page, diskGeneration, _ ->
-            if (posts.lastOrNull()?.let(::key) != cursor) return@loadOlderPage
-            val known = posts.map(::key).toSet()
-            val added = page.filterNot { key(it) in known }
-            posts = posts + added
-            nextWindow = nextWindow?.let { window ->
-                if (window.posts.lastOrNull()?.let(::key) != cursor) window
-                else window.copy(posts = (window.posts + added).distinctBy(::key), hasMore = page.size == 50)
+        loadOlderPage(cursor, onFailure = { olderError = true }) { page, diskGeneration, connection ->
+            while (connection == app.networkRevision && posts.lastOrNull()?.let(::key) == cursor) {
+                val previous = posts
+                val pending = nextWindow
+                val account = cachedAccount
+                val knownIds = validatedIds
+                val (prepared, checked) = app.prepareDisplay {
+                    val known = previous.mapTo(mutableSetOf(), ::key)
+                    val added = page.filterNot { key(it) in known }
+                    val next = pending?.let { window ->
+                        if (window.posts.lastOrNull()?.let(::key) != cursor) window
+                        else window.copy(posts = (window.posts + added).distinctBy(::key), hasMore = page.size == 50)
+                    }
+                    val window = HomeTimelineSnapshot(previous + added, page.size == 50 && added.isNotEmpty(),
+                        0, 0, 0, next, account)
+                    app.homeTimelines.prepare(window) to (knownIds + page.map(::key))
+                }
+                currentCoroutineContext().ensureActive()
+                if (connection != app.networkRevision) return@loadOlderPage
+                if (previous !== posts || nextWindow !== pending) continue
+                val window = prepared.snapshot
+                preparedWindow = prepared
+                posts = window.posts
+                nextWindow = window.newNotes
+                validatedIds = checked
+                hasMore = window.hasMore
+                olderError = false
+                if (posts.size > previous.size && postId == null) {
+                    if (actorId == null) app.saveHomeTimelineWindow(timeline, nextWindow?.posts ?: posts, diskGeneration)
+                    else saveProfileDisplay(diskGeneration)
+                }
+                return@loadOlderPage
             }
-            if (added.isNotEmpty() && postId == null) {
-                if (actorId == null) app.saveHomeTimelineWindow(timeline, nextWindow?.posts ?: posts, diskGeneration)
-                else saveProfileDisplay(diskGeneration)
-            }
-            validatedIds = validatedIds + page.map(::key)
-            hasMore = page.size == 50 && added.isNotEmpty()
-            olderError = false
         }
     }
 

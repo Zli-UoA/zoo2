@@ -35,7 +35,7 @@ class HomeTimelineCache(
 ) {
     /** 表示用の行と同じ入力から、容量と削除対象を表示スレッドの外で調べる。 */
     class Prepared internal constructor(
-        internal val snapshot: HomeTimelineSnapshot, internal val postIds: Set<String>?,
+        val snapshot: HomeTimelineSnapshot, internal val postIds: Set<String>?,
     ) {
         internal fun matches(other: HomeTimelineSnapshot) = snapshot.posts === other.posts &&
             snapshot.newNotes?.posts === other.newNotes?.posts && snapshot.profile === other.profile
