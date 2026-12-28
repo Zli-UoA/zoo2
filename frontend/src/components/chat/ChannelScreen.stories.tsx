@@ -33,6 +33,18 @@ type Story = StoryObj<typeof meta>;
 
 export const Default: Story = {};
 
+export const WarmMentionChoices: Story = {
+  tags: ["capture"],
+  play: playForImplementation(async ({ canvasElement }) => {
+    const channel = within(canvasElement);
+    const field = await channel.findByRole("textbox");
+    await userEvent.type(field, "@bob @ca");
+    await expect(
+      await channel.findByRole("option", { name: /@carol.*温かいメンション/ }),
+    ).toBeVisible();
+  }),
+};
+
 export const PrivateChannel: Story = {
   args: {
     channelId: "channel-secret",
