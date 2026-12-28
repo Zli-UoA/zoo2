@@ -31,6 +31,22 @@ fn is_boundary(prev: char) -> bool {
         )
 }
 
+// URL のパスに含まれる ~~ や括弧の直後にある @@ は宛先にしない。
+// 文頭からの再走査を避け、URL を構成する ASCII 文字が続く間だけ状態を保つ。
+fn in_mention_url(chars: &[char], i: usize, inside: bool) -> bool {
+    if inside {
+        return chars[i].is_ascii_alphanumeric() || "._,/:%#@$&?!~=+()[]-".contains(chars[i]);
+    }
+    matches!(chars[i], 'h' | 'H')
+        && ["https://", "http://"].iter().any(|prefix| {
+            chars[i..]
+                .iter()
+                .take(prefix.len())
+                .map(char::to_ascii_lowercase)
+                .eq(prefix.chars())
+        })
+}
+
 /// 本文の描画で独立したテキストになる MFM の装飾の内側でも、@@ の宛先を保つ。
 fn follows_mfm_decoration(before: &[char]) -> bool {
     matches!(
@@ -65,9 +81,12 @@ pub fn encrypted_mentions<'a>(
     let mut ordinary = BTreeSet::new();
     let mut mentions = Mentions::default();
     let mut i = 0;
+    let mut in_url = false;
     while i < chars.len() {
+        in_url = in_mention_url(&chars, i, in_url);
         let warm = chars.get(i + 1) == Some(&'@');
         if chars[i] == '@'
+            && !(warm && in_url)
             && (i == 0
                 || is_boundary(chars[i - 1])
                 || (warm && follows_mfm_decoration(&chars[..i])))
@@ -132,6 +151,17 @@ mod tests {
         assert_eq!(
             encrypted_mentions("**@@alice** ~~@@bob.k~~ <b>@@carol</b> **@@here**", USERS),
             encrypted_mentions("@@alice @@bob.k @@carol", USERS)
+        );
+        assert_eq!(
+            encrypted_mentions(
+                "https://example.org/~~@@alice HTTP://a.co/(@@bob.k) ~~@@carol~~",
+                USERS
+            ),
+            encrypted_mentions("@@carol", USERS)
+        );
+        assert_eq!(
+            encrypted_mentions("@@.", [("dot", ".")]).warm_user_ids,
+            ["dot"]
         );
     }
 

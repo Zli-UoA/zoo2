@@ -175,20 +175,18 @@ enum MentionInput {
               caret == text.endIndex || text.indices.contains(caret) else { return nil }
         let prefix = String(text[..<caret])
         let full = NSRange(prefix.startIndex..., in: prefix)
-        guard let match = pattern.firstMatch(in: prefix, range: full) else { return nil }
+        guard let match = MentionSyntax.matches(pattern, in: prefix).first else { return nil }
         let marker = match.range(at: 1)
         let name = match.range(at: 2)
         let token = NSUnionRange(marker, name)
         guard !code.matches(in: prefix, range: full).contains(where: { NSIntersectionRange($0.range, token).length > 0 }),
               let start = Range(token, in: text)?.lowerBound,
               let nameRange = Range(name, in: prefix) else { return nil }
-        var end = caret
-        // カーソルが名前の途中にある場合も、置換後に元の接尾辞を残さない。
-        while end < text.endIndex, text[end].isASCII, text[end].isLetter || text[end].isNumber || "._-".contains(text[end]) {
-            end = text.index(after: end)
-        }
-        if end < text.endIndex, text[end] == "@" { return nil }
-        while end > caret, text[text.index(before: end)] == "." { text.formIndex(before: &end) }
+        // 全角英数字も候補検索と同じ範囲で置換し、後ろの日本語や文末の句点は残す。
+        let suffix = text.range(of: #"[A-Za-z0-9._０-９Ａ-Ｚａ-ｚ＿－．-]+"#, options: [.regularExpression, .anchored], range: caret..<text.endIndex)
+        var end = suffix?.upperBound ?? caret
+        if end < text.endIndex, "@＠".contains(text[end]) { return nil }
+        while end > caret, ".．".contains(text[text.index(before: end)]) { text.formIndex(before: &end) }
         if end < text.endIndex, text[end] == " " { end = text.index(after: end) }
         return Query(range: start..<end, text: String(prefix[nameRange]).precomposedStringWithCompatibilityMapping,
                      prefix: (prefix as NSString).substring(with: marker))

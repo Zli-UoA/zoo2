@@ -9,6 +9,15 @@ const users = [
 
 describe("encryptedMentions", () => {
   it("装飾された温かいメンションの宛先を保つ", () => {
+    expect(
+      encryptedMentions(
+        "https://example.org/~~@@alice HTTP://a.co/(@@alice) ~~@@bob.smith~~",
+        users,
+      ),
+    ).toEqual(encryptedMentions("@@bob.smith", users));
+    expect(encryptedMentions("@@.", [{ id: "dot", user_name: "." }]).warm_user_ids).toEqual([
+      "dot",
+    ]);
     expect(encryptedMentions("**@@alice** ~~@@bob.smith~~ <b>@@here</b>", users)).toEqual(
       encryptedMentions("@@alice @@bob.smith", users),
     );

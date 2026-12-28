@@ -10,6 +10,10 @@ class MentionsTest {
     @Test
     fun completingTheRestOfANamePreservesSentencePunctuation() {
         for (prefix in listOf("@", "@@")) {
+            val mixed = "${prefix}alice１です"
+            val range = completionAt(mixed, prefix.length + 2)!!
+            assertEquals("${prefix}alice1 です" to prefix.length + 7, insertCompletion(mixed, range, "alice1"))
+            assertNull(completionAt("${prefix}alice１＠other", prefix.length + 2))
             val text = "Thanks ${prefix}alice.smith..."
             val caret = "Thanks ${prefix}al".length
             val next = "Thanks ${prefix}bob "

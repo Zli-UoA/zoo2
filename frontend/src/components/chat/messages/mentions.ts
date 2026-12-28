@@ -7,12 +7,24 @@ const MENTION_BOUNDARY = String.raw`(?:^|[\s([{<（「『"'。、]|(?:\*\*|~~|<(
 const MENTION_PATTERN = new RegExp(`(${MENTION_BOUNDARY})(@@?[a-zA-Z0-9._-]+)`, "g");
 const MENTION_QUERY = new RegExp(String.raw`${MENTION_BOUNDARY}(@@?)([\p{L}\p{M}\p{N}._-]*)$`, "u");
 
+// URL 内にある ~~ や括弧の後の @@ は宛先にしない。本文の先頭から順に照合する。
+function mentionUrlCheck(content: string) {
+  const urls = content.matchAll(/https?:\/\/[a-zA-Z0-9._,/:%#@$&?!~=+()[\]-]*/gi);
+  let url = urls.next().value;
+  return (start: number) => {
+    while (url && url.index + url[0].length <= start) url = urls.next().value;
+    return url && url.index <= start;
+  };
+}
+
 export function mentionQuery(value: string, caret: number) {
   const match = MENTION_QUERY.exec(value.slice(0, caret));
   // @@ の途中や連合先の名前を、別の通常メンションに分割しない。
-  if (!match || /^[a-zA-Z0-9._-]*@/.test(value.slice(caret))) return null;
+  if (!match || /^[a-zA-Z0-9._０-９Ａ-Ｚａ-ｚ＿－．-]*[@＠]/u.test(value.slice(caret))) return null;
+  const start = caret - match[1]!.length - match[2]!.length;
+  if (match[1] === "@@" && mentionUrlCheck(value)(start)) return null;
   return {
-    start: caret - match[1]!.length - match[2]!.length,
+    start,
     end: caret,
     warm: match[1] === "@@",
     query: match[2]!.normalize("NFKC"),
@@ -75,7 +87,7 @@ export function insertMention(
     value,
     range,
     (range.warm ? "@@" : "@") + name,
-    /^[a-zA-Z0-9._-]*[a-zA-Z0-9_-]/u,
+    /^[a-zA-Z0-9._０-９Ａ-Ｚａ-ｚ＿－．-]*[a-zA-Z0-9_０-９Ａ-Ｚａ-ｚ＿－-]/u,
   );
 }
 
@@ -83,19 +95,21 @@ const MENTION_PUNCTUATION = /[.,!?:;。、！？]+$/u;
 
 /** 表示と暗号化送信で同じ宛先を使う。全角英数字や連合先が続くときは途中で切らない。 */
 export function* mentionTokens(content: string) {
+  const inUrl = mentionUrlCheck(content);
   for (const match of content.matchAll(MENTION_PATTERN)) {
+    const start = match.index + match[1]!.length;
     const token = match[2]!;
     const warm = token.startsWith("@@");
     const raw = token.slice(warm ? 2 : 1);
     const trimmed = raw.replace(MENTION_PUNCTUATION, "");
     if (
       warm &&
-      (!trimmed ||
+      (inUrl(start) ||
         /^(channel|here)$/i.test(trimmed) ||
         /[@＠０-９Ａ-Ｚａ-ｚ＿－．]/u.test(content[match.index + match[0].length] ?? ""))
     )
       continue;
-    yield { start: match.index + match[1]!.length, token, raw, trimmed, warm };
+    yield { start, token, raw, trimmed, warm };
   }
 }
 

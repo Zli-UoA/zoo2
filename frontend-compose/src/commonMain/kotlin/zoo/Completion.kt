@@ -52,7 +52,8 @@ private val mfmTemplates =
 
 private val channelQuery = Regex("""#([\p{L}\p{M}\p{N}_-]*)\z""")
 // URL の後に日本語の本文が続いたら、そこで URL を抜ける。入力途中の括弧も URL に含める。
-private val urlPrefix = Regex("""https?://[a-zA-Z0-9._,/:%#@$&?!~=+()\[\]-]*\z""", RegexOption.IGNORE_CASE)
+private val urlPrefix = Regex(mentionUrl.pattern + "\\z", RegexOption.IGNORE_CASE)
+private val mentionSuffix = Regex("[a-zA-Z0-9._０-９Ａ-Ｚａ-ｚ＿－．-]+")
 
 private fun insideLinkDestination(prefix: String): Boolean {
     val separator = prefix.lastIndexOf("](")
@@ -83,8 +84,8 @@ fun completionAt(value: String, caret: Int): CompletionRange? {
             return CompletionRange(mfm.range.first, caret, mfm.groupValues[1].lowercase(), true)
     }
     val mention = mentionQueryPattern.find(prefix) ?: return null
-    val suffix = mentionNamePattern.matchAt(value, caret)?.value.orEmpty()
-    if (value.getOrNull(caret + suffix.length) == '@') return null
+    val suffix = mentionSuffix.matchAt(value, caret)?.value.orEmpty()
+    if (value.getOrNull(caret + suffix.length) in listOf('@', '＠')) return null
     val marker = mention.groupValues[1]
     val query = mention.groupValues[2]
     val start = caret - query.length - marker.length
@@ -169,8 +170,8 @@ fun insertCompletion(value: String, range: CompletionRange, name: String): Pair<
         } else if (range.kind == "command") {
             after.dropWhile { !it.isWhitespace() && it !in ".,!?<>()[]{}「」『』、。！？" }
         } else {
-            val suffix = mentionNamePattern.matchAt(after, 0)?.value.orEmpty()
-            after.drop(suffix.trimEnd('.').length)
+            val suffix = mentionSuffix.matchAt(after, 0)?.value.orEmpty()
+            after.drop(suffix.trimEnd('.', '．').length)
         }
         return value.take(range.start) + token + (if (tail.startsWith(' ')) "" else " ") + tail to
             range.start + token.length + 1

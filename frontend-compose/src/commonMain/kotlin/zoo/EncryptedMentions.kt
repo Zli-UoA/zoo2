@@ -37,12 +37,20 @@ fun encryptedMentions(content: String, users: Iterable<Pair<String, String>>): E
     val ordinary = mutableSetOf<String>()
     var channel = false
     var here = false
+    var url = if ("@@" in content) mentionUrl.find(content) else null
     var i = 0
     while (i < content.length) {
         val warm = content.getOrNull(i + 1) == '@'
         if (content[i] == '@' &&
             (i == 0 || isMentionBoundary(content[i - 1]) || (warm && followsMfmDecoration(content, i)))
         ) {
+            if (warm) {
+                while (url != null && url.range.last < i) url = url.next()
+                if (url != null && i in url.range) {
+                    i += 2
+                    continue
+                }
+            }
             val start = i + if (warm) 2 else 1
             var end = start
             while (end < content.length && isMentionNameChar(content[end])) end++

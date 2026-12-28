@@ -584,14 +584,13 @@ impl Inline<'_> {
         let trimmed = raw.trim_end_matches(['.', '@']);
         let broadcast =
             trimmed.eq_ignore_ascii_case("channel") || trimmed.eq_ignore_ascii_case("here");
-        if trimmed.is_empty()
-            || (warm
-                && (raw.contains('@')
-                    || broadcast
-                    || after[name_len..]
-                        .chars()
-                        .next()
-                        .is_some_and(crate::mentions::invalid_warm_suffix)))
+        if warm
+            && (raw.contains('@')
+                || broadcast
+                || after[name_len..]
+                    .chars()
+                    .next()
+                    .is_some_and(crate::mentions::invalid_warm_suffix))
         {
             return None;
         }
@@ -607,6 +606,9 @@ impl Inline<'_> {
         } else {
             trimmed
         };
+        if name.is_empty() {
+            return None;
+        }
         let mine = matches!(name, "channel" | "here")
             || self.me.is_some_and(|me| name.split('@').next() == Some(me));
         let style = if mine {
@@ -1200,6 +1202,8 @@ mod tests {
         .into_iter()
         .collect();
         for prefix in ["@", "@@"] {
+            let dot = parse(&format!("{prefix}."), Some("."));
+            assert_eq!(dot[0].spans[0].style, MENTION.reversed());
             let text = format!("{prefix}alice.");
             let other = parse_with_accounts(&text, Some("alice"), &profiles);
             assert_eq!(other[0].spans[0].style, MENTION);

@@ -142,7 +142,7 @@ export function messageTextSegments(
     for (const { start, token: original, raw, trimmed } of mentionTokens(part.value)) {
       const exact = raw !== trimmed && !/^(channel|here)$/i.test(trimmed) && hasExactName?.(raw);
       const token = exact ? original : original.replace(/\.+$/, "");
-      if (token.length < 2) continue;
+      if (!exact && !trimmed) continue;
       if (start > position) result.push({ kind: "text", value: part.value.slice(position, start) });
       result.push({ kind: "mention", value: token });
       position = start + token.length;

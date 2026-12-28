@@ -24,7 +24,7 @@ extension EncryptedMentions {
         var ordinary = Set<String>()
         var result = EncryptedMentions()
         let text = content as NSString
-        for match in pattern.matches(in: content, range: NSRange(location: 0, length: text.length)) {
+        for match in MentionSyntax.matches(pattern, in: content) {
             let token = text.substring(with: match.range(at: 1))
             let warm = token.hasPrefix("@@")
             let raw = String(token.dropFirst(warm ? 2 : 1))

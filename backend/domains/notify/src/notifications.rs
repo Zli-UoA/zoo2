@@ -130,6 +130,22 @@ pub fn is_mention_boundary(prev: char) -> bool {
         )
 }
 
+// URL のパスに含まれる ~~ や括弧の直後にある @@ は宛先にしない。
+// 文頭からの再走査を避け、URL を構成する ASCII 文字が続く間だけ状態を保つ。
+fn in_mention_url(chars: &[char], i: usize, inside: bool) -> bool {
+    if inside {
+        return chars[i].is_ascii_alphanumeric() || "._,/:%#@$&?!~=+()[]-".contains(chars[i]);
+    }
+    matches!(chars[i], 'h' | 'H')
+        && ["https://", "http://"].iter().any(|prefix| {
+            chars[i..]
+                .iter()
+                .take(prefix.len())
+                .map(char::to_ascii_lowercase)
+                .eq(prefix.chars())
+        })
+}
+
 /// 本文の描画で独立したテキストになる MFM の装飾の内側でも、@@ の宛先を保つ。
 fn follows_mfm_decoration(before: &[char]) -> bool {
     matches!(
@@ -155,13 +171,16 @@ pub fn extract_mentions(content: &str) -> MentionTargets {
     let chars: Vec<char> = content.chars().collect();
     let len = chars.len();
     let mut i = 0;
+    let mut in_url = false;
 
     while i < len {
+        in_url = in_mention_url(&chars, i, in_url);
         if chars[i] == '@' {
             let warm = chars.get(i + 1) == Some(&'@');
-            if i == 0
-                || is_mention_boundary(chars[i - 1])
-                || (warm && follows_mfm_decoration(&chars[..i]))
+            if !(warm && in_url)
+                && (i == 0
+                    || is_mention_boundary(chars[i - 1])
+                    || (warm && follows_mfm_decoration(&chars[..i])))
             {
                 let start = i + 1 + usize::from(warm);
                 let mut end = start;
@@ -765,6 +784,10 @@ mod tests {
             extract_mentions("@@alice @@bob @@carol").user_candidates
         );
         assert!(!decorated.has_here);
+        let linked = extract_mentions(
+            "https://example.org/~~@@alice HTTP://example.org/~~@@bob~~ http://a.co/(@@carol) ~~@@dave~~",
+        );
+        assert_eq!(linked, extract_mentions("@@dave"));
     }
 
     #[test]

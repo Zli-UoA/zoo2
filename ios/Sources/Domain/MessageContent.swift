@@ -5,6 +5,23 @@ enum MentionSyntax {
     static let boundary = #"(?:^|[\s(\[{<（「『"'。、]|(?:\*\*|~~|<(?:b|i|s|small|center)>)(?=@@))"#
     static let warm = #"@@(?!(?i:channel|here)\.*(?![A-Za-z0-9._-]))[A-Za-z0-9._-]+(?![A-Za-z0-9._@＠０-９Ａ-Ｚａ-ｚ＿－．-])"#
     static let mfm = warm + #"|@[A-Za-z0-9._-]+(?:@[A-Za-z0-9.:-]+)?"#
+    private static let url = try! NSRegularExpression(pattern: #"(?i)https?://[a-zA-Z0-9._,/:%#@$&?!~=+()\[\]-]*"#)
+
+    /// 最初のグループは @ から始まる。URL 内の ~~ や括弧に続く @@ は候補から外す。
+    static func matches(_ pattern: NSRegularExpression, in text: String) -> [NSTextCheckingResult] {
+        let full = NSRange(text.startIndex..., in: text)
+        let matches = pattern.matches(in: text, range: full)
+        guard !matches.isEmpty, text.contains("@@"), text.contains("://") else { return matches }
+        let urls = url.matches(in: text, range: full)
+        let source = text as NSString
+        var index = 0
+        return matches.filter { match in
+            let token = match.range(at: 1)
+            guard source.substring(with: token).hasPrefix("@@") else { return true }
+            while index < urls.count && NSMaxRange(urls[index].range) <= token.location { index += 1 }
+            return index == urls.count || token.location < urls[index].range.location
+        }
+    }
 }
 
 enum MessageContent {
@@ -113,7 +130,7 @@ enum MessageContent {
             emojiEnd = NSMaxRange(candidate)
             protected.append(candidate)
         }
-        for match in mentions.matches(in: text, range: full) {
+        for match in MentionSyntax.matches(mentions, in: text) {
             var range = match.range(at: 1)
             guard !overlaps(range), let swiftRange = Range(range, in: text) else { continue }
             let raw = String(text[swiftRange])

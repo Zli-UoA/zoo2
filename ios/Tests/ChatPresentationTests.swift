@@ -58,6 +58,16 @@ struct ChatPresentationTests {
 
     @Test("名前の途中のピリオドだけを置換し、文末の句点は残す", arguments: ["@", "@@"])
     func mentionBeforePunctuation(prefix: String) throws {
+        let url = "https://example.org/~~@@al"
+        #expect(MentionInput.query(in: url, caret: url.endIndex) == nil)
+        var mixed = "\(prefix)alice１です"
+        let inside = try #require(mixed.range(of: "al")?.upperBound)
+        let choice = try #require(MentionInput.query(in: mixed, caret: inside))
+        mixed.replaceSubrange(choice.range, with: choice.prefix + "alice1 ")
+        #expect(mixed == "\(prefix)alice1 です")
+        let remote = "\(prefix)alice１＠other"
+        let remoteCaret = try #require(remote.range(of: "al")?.upperBound)
+        #expect(MentionInput.query(in: remote, caret: remoteCaret) == nil)
         var text = "Thanks \(prefix)alice.smith..."
         let caret = try #require(text.range(of: "al")?.upperBound)
         let query = try #require(MentionInput.query(in: text, caret: caret))
