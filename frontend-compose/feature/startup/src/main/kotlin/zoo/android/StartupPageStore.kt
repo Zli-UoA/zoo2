@@ -6,10 +6,12 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
 import zoo.android.ui.AndroidScreen
 import zoo.android.ui.AndroidUiAction
+import zoo.android.ui.InputState
 import zoo.android.ui.TimelineItem
 import zoo.android.ui.TopPage
 import zoo.mvi.ScreenStore
 import zoo.mvi.Store
+import zoo.timestampMillis
 
 /** A new visit to the same URL is distinct from the previous read, including a trip through Back. */
 data class StartupDestination(
@@ -28,6 +30,52 @@ class StartupInbox(val notifications: CachedNotifications, val index: StartupInd
 class StartupTimeline(val source: StartupHomeSource, val entries: List<TimelineItem>)
 class StartupDetail(val screen: AndroidScreen?)
 
+fun TimelineItem.startupPost() =
+    copy(readOnlyPost = true, editable = false, canReact = false, canRepost = false, canQuoteRenote = false)
+
+/** 実際に単独で表示した行を保つ。返信に含まれる親はカードを省くため、保存した詳細と照合する。 */
+internal fun List<TimelineItem>.displayedPost(id: String, detail: TimelineItem? = null): TimelineItem? {
+    firstOrNull { it.id == id }?.let { return it }
+    val parent = firstNotNullOfOrNull { it.replyTo?.post?.takeIf { row -> row.id == id } }
+    return parent.withSavedDetail(detail?.takeIf { it.id == id })
+}
+
+internal fun TimelineItem?.withSavedDetail(saved: TimelineItem?): TimelineItem? {
+    if (this == null || body == saved?.body) return saved
+    if (saved == null) return this
+    // 編集時刻がなければ投稿時刻を使う。前後が分からなければホームの本文を保つ。
+    fun revision(row: TimelineItem) = row.postUpdatedAt.ifBlank { row.createdAt }
+        .takeIf { it.isNotBlank() }?.let(::timestampMillis) ?: Long.MIN_VALUE
+    return if (revision(saved) > revision(this)) saved else this
+}
+
+/** 詳細を読み出す前からタップした本文を表示し、保存した返信も届き次第表示する。 */
+fun StartupPageState.displayedDetail(): AndroidScreen? {
+    val screen = detail?.screen
+    val id = destination.post ?: return screen
+    val post = screen as? AndroidScreen.Post
+    val row = (timeline?.entries ?: home?.display?.displayed)?.displayedPost(id, post?.root) ?: return screen
+    if (row === post?.root) return post
+    val root = row.startupPost()
+    return post?.copy(root = root)
+        ?: AndroidScreen.Post(root, emptyList(), InputState(), online = false, parent = destination.page)
+}
+
+/** 引き継ぐのは、このウィンドウで実際に開いた同じアカウント・同じ訪問の本文だけ。 */
+class StartupFrame(val account: ShareAccount, val destination: StartupDestination, val screen: AndroidScreen) {
+    fun post(visit: String, id: String?): AndroidScreen.Post? =
+        (screen as? AndroidScreen.Post)?.takeIf { destination.visit == visit && it.root.id == id }
+}
+
+/** 戻ったときの訪問に本文だけを渡す。前の訪問で始めた読み込みは再利用しない。 */
+fun FeedOrigin.Post.returnFrame(account: ShareAccount, navigation: NavigationHistory): StartupFrame? {
+    val saved = startup?.takeIf { it.account == account && it.screen.root.id == id } ?: return null
+    val path = navigation.current.path
+    val target = StartupDestination(navigation.visitId, topPage(path), navigation.channelId, navigation.thread,
+        focusMessageId(path), zoo.linkedThread(path), id)
+    return StartupFrame(account, target, saved.screen)
+}
+
 data class StartupPageState(
     val destination: StartupDestination,
     val visible: Boolean,
@@ -38,7 +86,7 @@ data class StartupPageState(
 ) {
     /** Never carry a different visit's body through the first composition of a destination. */
     fun forDisplay(next: StartupDestination, shown: Boolean, source: StartupHomeSource?): StartupPageState {
-        val keepDetail = next == destination && (next.post == null || home === source) &&
+        val keepDetail = next == destination && (next.post == null || home === source || home == null && detail?.screen != null) &&
             (next.channel == null || visible && shown)
         return copy(destination = next, visible = shown, home = source,
             timeline = timeline?.takeIf { it.source === source }, detail = detail.takeIf { keepDetail })

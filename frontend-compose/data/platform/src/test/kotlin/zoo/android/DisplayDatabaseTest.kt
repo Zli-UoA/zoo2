@@ -534,7 +534,25 @@ class DisplayDatabaseTest {
         assertFalse(cache.write(messages, replacement, epoch))
     }
 
+    @Test fun messageLinkImportsTheLegacyPageOnceAndHonorsItsDeletion() {
+        legacy.write(rooms, """[{"id":"c","channel_name":"general","is_dm":false,"encrypted":false}]""")
+        val page = """[{"id":"m","channel_id":"c","created_at":"01","content":"saved"}]"""
+        legacy.write(messages, page)
+        val cache = DisplayCache(context, user)
+        val focus = ConversationSlot.Focus("m")
+        val saved = assertNotNull(cache.readFocusedConversation("c", focus))
+        assertEquals("saved", decodeDisplayHistory(saved.raw)?.rows?.single()?.text("content"))
+        assertNull(legacy.read(messages))
+        assertNotNull(cache.readConversation("c", ConversationSlot.Main))
+        cache.discardConversation("c", ConversationSlot.Main, saved.generation)
+        legacy.write(messages, page)
+        assertNull(cache.readFocusedConversation("c", focus))
+        assertNull(legacy.read(messages))
+    }
+
     @Test fun latestMainKeepsAnOutOfRangePositionUntilDeletionIsConfirmed() {
+        val trace = mutableListOf<String>()
+        DisplayDatabase.open(context, user) { sql, args -> trace += traceSql(sql, args) }
         val cache = DisplayCache(context, user)
         cache.write(rooms, """[{"id":"c","channel_name":"general","is_dm":false,"encrypted":false}]""")
         val epoch = cache.db.transaction { generation("c") }!!
@@ -546,9 +564,21 @@ class DisplayDatabaseTest {
         cache.write(messages, latest, epoch)
         assertEquals(listOf("next"), decodeCachedMessagePage(assertNotNull(cache.readConversation("c", slot)).raw).first.map { it.text("id") })
         cache.db.close(erase = false)
+        DisplayDatabase.open(context, user) { sql, args -> trace += traceSql(sql, args) }
         val reopened = DisplayCache(context, user)
+        for ((window, id) in listOf("resume" to "m", "main" to "next")) {
+            trace += "-- $window"
+            val linked = assertNotNull(reopened.readFocusedConversation("c", ConversationSlot.Focus(id)))
+            assertEquals(id, decodeDisplayHistory(linked.raw)?.targetId)
+            assertNull(linked.viewport)
+        }
+        trace += "-- missing"
+        assertNull(reopened.readFocusedConversation("c", ConversationSlot.Focus("missing")))
+        trace += "-- end"
+        java.io.File("build/display-main-lookup.sql").writeText(trace.joinToString("\n"))
         assertEquals(position, reopened.readBaseConversation("c", slot)?.viewport)
         reopened.write(messages, latest, epoch, deleted = setOf("m"))
+        assertNull(reopened.readFocusedConversation("c", ConversationSlot.Focus("m")))
         assertNull(reopened.readConversation("c", ConversationSlot.Resume(null)))
         assertEquals(listOf("next"), decodeCachedMessagePage(assertNotNull(reopened.readBaseConversation("c", slot)).raw).first.map { it.text("id") })
     }

@@ -50,6 +50,7 @@ sealed interface StartupInputIntent {
     data class Action(val target: StartupInputTarget, val action: AndroidUiAction) : StartupInputIntent
     data class Shared(val channel: String, val input: InputState) : StartupInputIntent
     data class NewDestination(val checkingNotification: Boolean) : StartupInputIntent
+    data object ClosePost : StartupInputIntent
     data object Consumed : StartupInputIntent
 }
 
@@ -106,13 +107,14 @@ class StartupInputStore(
         state.value.takeIf { connected == account && !it.consumed }
 
     override fun dispatch(intent: StartupInputIntent) {
-        if (intent !is StartupInputIntent.Action) {
-            machine.dispatch(Event.Intent(intent))
-            return
-        }
+        if (intent is StartupInputIntent.Action) accept(intent)
+        else machine.dispatch(Event.Intent(intent))
+    }
+
+    fun accept(intent: StartupInputIntent.Action): Boolean {
         val target = intent.target
         val latest = state.value
-        if (latest.consumed || latest.awaitingDisplay || target != latest.target || !actions.current(target)) return
+        if (latest.consumed || latest.awaitingDisplay || target != latest.target || !actions.current(target)) return false
         val channel = target.channel
         val send = intent.action == AndroidUiAction.UseInputTool(InputTool.Send)
         val queued = when {
@@ -126,6 +128,7 @@ class StartupInputStore(
             else -> captureStartupAction(intent.action, target.revision, channel, "")
         }
         machine.dispatch(Event.Intent(intent, queued))
+        return true
     }
 
     private fun reduce(state: StartupInputs, event: Event): Transition<StartupInputs, Effect> {
@@ -144,6 +147,8 @@ class StartupInputStore(
                 Transition(displayed.copy(target = next, saved = null), Effect.Read(load))
             }
             is StartupInputIntent.Shared -> Transition(state.edit(intent.channel, intent.input))
+            // 詳細を閉じた後に本文や返信のタップを再生しない。同時に選んだタブや会話の操作は受け付ける。
+            StartupInputIntent.ClosePost -> Transition(state.copy(pending = state.pending.filterNot { it is StartupAction.Screen }))
             // 次の描画まで古い画面の操作は受け付けない。同じ会話を表示する場合に備えて下書きは残す。
             is StartupInputIntent.NewDestination -> {
                 // 通知は接続後に宛先を照合する。開けた場合だけ履歴が進み、古い画面操作は引き継がれない。
@@ -164,6 +169,7 @@ class StartupInputStore(
                 }
                 when (val action = intent.action) {
                     is AndroidUiAction.Navigate, is AndroidUiAction.OpenChannel, is AndroidUiAction.OpenChannelThread,
+                    is AndroidUiAction.OpenNotification,
                     AndroidUiAction.Back -> Transition(state, Effect.Navigate(action))
                     // 保存済みの返信は接続を待たずに開く。再接続時の操作としては残さない。
                     is AndroidUiAction.OpenThread -> if (account != null && channel != null && target.thread == null &&

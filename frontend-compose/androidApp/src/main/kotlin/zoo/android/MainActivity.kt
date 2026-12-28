@@ -291,6 +291,10 @@ class MainActivity : ConversationHostActivity() {
         val current = sessionState.running
         val restoring = sessionState.phase == StartupPhase.Restoring
         val canRestore = sessionState.failure.retry
+        val retryLogin: (() -> Unit)? = if (canRestore && !restoring) {
+            { sessionStore.dispatch(StartupSessionIntent.Retry) }
+        } else null
+        val detailActions = sessionState.failure.detailActions(retryLogin)
         val restoreError = sessionState.failure.error
         val restoreDiagnostics = sessionState.failure.diagnostics
         val startupChannels = sessionState.cache?.channels
@@ -299,9 +303,19 @@ class MainActivity : ConversationHostActivity() {
         val savedHomeDisplay = sessionState.cache?.home
         val loginGeneration = sessions.generation
         BackHandler(current == null && (navigation.canGoBack || navigation.thread != null)) {
-            navigation.backFromStartup()
+            entries.backFromStartup(navigation, startupAccount)
         }
-        val startup = startupWindow.rememberInputs(scope, sessionStore, sessionState)
+        val zap = remember(current) { ZapPresentation() }
+        val startupReader = remember(startupChannels, language) {
+            startupChannels?.reader(language, AppTranslator(this@MainActivity))
+        }
+        var startupFrame by remember(startupChannels, language) { mutableStateOf<StartupFrame?>(null) }
+        val entry = entries.bind(sessions, sessionStore, navigation, zap,
+            works.zli.zoo.BuildConfig.REAUTH_HOST, ::openExternalBrowser, startupReader, displayedFrame = { startupFrame }) {
+            startupFrame = it
+        }
+        val opening = entry.opening(sessionState)
+        val startup = startupWindow.rememberInputs(scope, sessionStore, sessionState, entry)
         val inputStore = startup.store
         DisposableEffect(inputStore) {
             latestInputs = inputStore
@@ -329,9 +343,6 @@ class MainActivity : ConversationHostActivity() {
             controller.isAppearanceLightStatusBars = !windowDark
             controller.isAppearanceLightNavigationBars = !windowDark
         }
-        val zap = remember(current) { ZapPresentation() }
-        val entry = entries.bind(sessions, sessionStore, navigation, zap, works.zli.zoo.BuildConfig.REAUTH_HOST, ::openExternalBrowser)
-        val opening = entry.opening(sessionState)
         val content = entry.content?.takeIf { it.session === current }
         LaunchedEffect(current, sessionState.visible) {
             if (current != null && sessionState.visible && current === sessions.active.value &&
@@ -368,18 +379,23 @@ class MainActivity : ConversationHostActivity() {
             LocalEmbedPolicy provides rememberEmbedPolicy(current?.session?.previews?.embedPolicy, startupAccount?.server),
         ) {
         if (opening != null) {
-            fun showSaved() {
-                val request = entry.request ?: return
-                val latest = sessionStore.state.value
-                val cache = latest.cache ?: return
-                if (latest.visible && navigation.visible && latest.phase == StartupPhase.Restoring &&
-                    cache.channels === startupChannels && sessions.acceptsStartupCache(cache.attempt)) {
-                    entries.dispatch(ActivityEntryIntent.ShowingCache(request, navigation))
-                }
-            }
-            OpeningContent(opening.page, windowDark, language, navigation,
-                cancel = { entries.dispatch(ActivityEntryIntent.Resolve(entry.request)) },
-                showSaved = if (opening.canShowSaved) ::showSaved else null)
+            val preview = entry.preview?.takeIf { it.account == startupAccount && it.destination.visit == navigation.visitId }
+            val selectedPost = entry.post?.takeIf { it.first == startupAccount && entry.request?.opening == null }
+            OpeningContent(opening, windowDark, language, navigation,
+                cancel = { entries.dispatch(ActivityEntryIntent.Cancel(entry.request, sessionStore.state.value.cache, navigation.visitId)) },
+                cached = preview ?: startupFrame?.takeIf { it.post(navigation.visitId, selectedPost?.second) != null },
+                restoredImages = restoredImages,
+                startupChannels = startupChannels,
+                restoring = restoring,
+                sessionActions = detailActions,
+                cachedLinkPreviews = startup.cachedLinkPreviews,
+                restoreLinkPreview = startup.restoreLinkPreview,
+                selectPage = { page ->
+                    if (entries.state.value.request === entry.request && entries.state.value.revision == entry.revision) {
+                        entries.dispatch(ActivityEntryIntent.Resolve(entry.request))
+                        navigation.navigate(page.path())
+                    }
+                })
         } else if (current == null) {
             shares.OfflinePicker(
                 picker, startupChannels, navigation, language, dark, restoring, sessionState.visible,
@@ -396,9 +412,7 @@ class MainActivity : ConversationHostActivity() {
                 selectedPage = startupPage,
                 selectPage = { startup.dispatch(AndroidUiAction.Navigate(it)) },
                 channelId = startup.target.channel,
-                dispatch = { action ->
-                    entries.dispatchFromCache(entry, inputStore, navigation, StartupInputIntent.Action(startup.target, action))
-                },
+                dispatch = startup.dispatch,
                 draft = startup.draft,
                 startupSends = startup.inputs.pending.filterIsInstance<StartupAction.Send>(),
                 searchText = startup.inputs.search,
@@ -409,13 +423,16 @@ class MainActivity : ConversationHostActivity() {
                 homeScroll = homeScroll,
                 startupChannels = startupChannels,
                 visit = navigation.visitId,
+                onFrame = { startupFrame = it },
+                initialFrame = entry.preview ?: startupFrame,
                 startupPostId = entry.post?.takeIf { it.first == startupAccount }?.second,
                 openStartupPost = startup.openPost,
                 channelListFilterState = channelListFilterState, collapsedThreadSections = collapsedThreadSections, threadId = navigation.thread,
                 focusedMessage = focusMessageId(navigation.current.path),
                 linkedThreadId = zoo.linkedThread(navigation.current.path),
                 restoredImages = restoredImages,
-                retry = if (canRestore && !restoring) ({ sessionStore.dispatch(StartupSessionIntent.Retry) }) else null,
+                retry = retryLogin,
+                detailActions = detailActions,
                 restoreDiagnostics = restoreDiagnostics,
                 connect = { connection, stage ->
                     if (sessions.active.value != null || sessions.generation != loginGeneration) throw CancellationException()
@@ -461,12 +478,17 @@ class MainActivity : ConversationHostActivity() {
                 cachedLinkPreviews = startup.cachedLinkPreviews,
                 startupActions = startupActions,
                 startupEntry = entry,
+                startupFrame = startupFrame,
+                startupChannels = startupChannels,
                 startupChannelDrafts = handoff?.drafts.orEmpty(),
                 startupRecoveredSends = handoff?.recovered.orEmpty(),
                 startupBubbleDraft = handoff?.bubble?.text.orEmpty(),
                 shareStartupBubbleDraft = startupPage == TopPage.Bubble && handoff?.bubbleEdit == navigation.revision,
                 startupSearchInput = handoff?.search?.takeIf { startupPage == TopPage.Search && it.isNotEmpty() },
-                consumeStartupInputs = { inputStore.dispatch(StartupInputIntent.Consumed) },
+                consumeStartupInputs = {
+                    startupFrame = null
+                    inputStore.dispatch(StartupInputIntent.Consumed)
+                },
                 homeScroll = homeScroll,
                 incoming = picker.incoming,
                 shareList = picker.list,

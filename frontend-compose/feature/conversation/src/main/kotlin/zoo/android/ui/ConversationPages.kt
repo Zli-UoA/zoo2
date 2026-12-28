@@ -38,14 +38,13 @@ fun ColumnScope.OpeningConversationPage(
     PageHeader(screen.title, colors, onBack = back)
     Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
         LoadingStatus(screen.online, screen.failed, colors, screen.retry, screen.loadingDetail.takeIf { showLoadingDetail })
-        screen.showSaved?.let { SavedScreenAction(colors, it) }
     }
 }
 
 @Composable
 fun ColumnScope.ThreadPage(
     screen: AndroidScreen.Thread, colors: AndroidColors, dispatch: (AndroidUiAction) -> Unit,
-    foreground: Boolean = true, reducedMotion: Boolean = false, settingsAvailable: Boolean = true,
+    foreground: Boolean = true, reducedMotion: Boolean = false, settingsAvailable: Boolean = !screen.readOnly,
 ) {
     val back = { dispatch(AndroidUiAction.Back) }
     PageHeader(

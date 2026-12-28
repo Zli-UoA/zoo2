@@ -21,6 +21,7 @@ import zoo.*
 import zoo.android.ui.*
 import zoo.conversation.BodyStatus
 import zoo.conversation.ConversationIntent
+import zoo.domain.ChannelPolicy
 import zoo.domain.ConversationTarget
 
 @Composable
@@ -149,8 +150,26 @@ class ConversationRoute internal constructor(
 class ConversationPages internal constructor(
     val backPreview: () -> AndroidScreen.Conversation?,
     val screen: () -> AndroidScreen?,
+    val restore: (channel: String, focus: String?, thread: String?, saved: AndroidScreen) -> AndroidScreen?,
     val visible: @Composable (AndroidScreen) -> AndroidScreen,
 )
+
+/** アーカイブ後も参加者は読める。入力と送信は接続後の制限を使う。 */
+internal fun AndroidScreen.restoreConversation(
+    target: ConversationTarget, member: Boolean, policy: ChannelPolicy?, resolvingReply: Boolean,
+    input: () -> TimelineInput, outgoingFor: (String) -> List<TimelineItem>,
+): AndroidScreen? {
+    if (!member || policy?.deleted != false) return null
+    return when {
+        this is AndroidScreen.Conversation && id == target.channelId && target.threadId == null ->
+            copy(input = input(), entries = entries.withPending(outgoingFor(id)),
+                visitId = target.visitId, onViewport = null, allowUnreadReposition = false)
+        this is AndroidScreen.Thread && (target.threadId == root.id || target.threadId == null && resolvingReply) ->
+            copy(input = input(), replies = replies.withPending(outgoingFor("${target.channelId}:${root.id}")),
+                visitId = target.visitId, onViewport = null, readOnly = target.threadId == null)
+        else -> null
+    }
+}
 
 /** バブルと通常の Activity で履歴・未読位置・スレッドの復元条件をそろえる。 */
 @Composable
@@ -275,7 +294,7 @@ fun ConversationSelection.bindConversationRoute(
     // A search/link and the unread button both select the same kind of paged history.
     val verifiedFocus = liveHistory?.takeIf { !it.isUnread && it.targetId == focusMessage }
     val focusWindow = verifiedFocus ?: savedFocus.takeUnless { verifiedLiveFocus || focusFailed }
-    LaunchedEffect(focusWindow?.scope) {
+    LaunchedEffect(navigation.visitId, focusWindow?.scope) {
         (focusWindow?.scope as? PageScope.Replies)?.rootId?.let { navigation.thread = it }
     }
     val focusIsInMain = focusWindow?.scope == PageScope.Main || (focusMessage != null && rows.any {
@@ -474,7 +493,7 @@ fun ConversationSelection.bindConversationRoute(
     val focusParent = focusRow?.text("parent_id")
     // Keep a deleted parent's thread readable and prevent replies to it.
     val deletedRoot = body?.deletedRoot == true
-    LaunchedEffect(focusMessage, focusParent) {
+    LaunchedEffect(navigation.visitId, focusMessage, focusParent) {
         if (!focusParent.isNullOrBlank()) navigation.thread = focusParent
     }
     LaunchedEffect(messageTable, focusSlot, mainPageReady, generation) {
@@ -680,7 +699,17 @@ fun ConversationSelection.bindConversationRoute(
                 else -> null
             }
 
-            ConversationPages(::backPreview, ::screen) { screen ->
+            fun restore(savedChannel: String, focus: String?, thread: String?, saved: AndroidScreen): AndroidScreen? {
+                if (!awaitingViewport || channelDenied || viewingUnreadWindow || savedChannel != channelId ||
+                    focus != focusMessage || deletedRoot) return null
+                val isThread = saved is AndroidScreen.Thread
+                val visit = if (isThread) historyEntry.id else navigation.visitId
+                return saved.restoreConversation(ConversationTarget(visit, savedChannel, currentThread), displayedMember, policy,
+                    resolvingReply = thread == null && focusMessage != null,
+                    input = { if (isThread) threadInput() else conversationInput() }, outgoingFor = state.outbox::outgoingFor)
+            }
+
+            ConversationPages(::backPreview, ::screen, ::restore) { screen ->
                 // 復元を待つのは履歴とその位置だけ。既読・入力中の通知や共有受け取りの開始条件は
                 // 元の screen に残し、通常の入口で確定済みのヘッダーと下書きを先に配置する。
                 val visibleScreen = if (screen is AndroidScreen.OpeningConversation && channel != null &&

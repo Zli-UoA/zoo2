@@ -213,6 +213,14 @@ fun rememberFeedBinding(
         // スクロール位置の復元に使う新着数と本文は、同じ範囲のものを一度に反映する。
         val count = homeRows?.newNoteCount ?: if (state.feed.home.posts.isEmpty()) state.feed.home.pendingPosts.size else 0
         val posts = state.feed.home.posts
+        // 閲覧権限を更新したときは変換器を作り直す。別の画面やタイムラインの行は引き継がない。
+        val remaining = if (page == FeedPage.Home && visible && posts.isNotEmpty()) {
+            var displayed by remember(state, state.feed.home.timeline) { mutableStateOf<FeedRows?>(null) }
+            if (homeRows != null) SideEffect { displayed = homeRows }
+            if (homeRows == null && saved == null) displayed?.let {
+                remember(it, FeedRef(posts)) { it.remainingHomeEntries(posts) }
+            } else null
+        } else null
         val entries = homeRows?.entries ?: saved?.let {
             remember(it, FeedRef(posts)) {
                 val displayed = it.displayed.orEmpty()
@@ -222,7 +230,7 @@ fun rememberFeedBinding(
                     displayed.filter { row -> row.entryKey in keys }
                 }
             }
-        }.orEmpty()
+        } ?: remaining.orEmpty()
         AndroidScreen.Home(state.feed.composer.withOutgoing(entries),
             state.feed.home.timeline, state.feed.home.canLoadOlder, newNoteCount = count, loadingNewNotes = state.feed.home.loadingNewNotes,
             newNotesError = state.feed.home.newNotesError, loadFailed = state.feed.home.error || state.feed.home.olderError, online = env.online)
@@ -307,6 +315,8 @@ fun rememberFeedBinding(
             FeedPage.Bubble -> AndroidScreen.Bubble(rows?.entries.orEmpty(),
                 (editor as FeedEditor.Live).input, participants?.names.orEmpty())
         }
-        FeedBinding(screen, home, participants?.choices.orEmpty(), store, rows?.resources)
+        // 詳細の復元後も、表示用の行を変換している間はホームの行だけが返ることがある。
+        val preparingPost = page == FeedPage.Post && (!state.feed.feedDisplayReady || rows?.source !== state.feed.postDetail)
+        FeedBinding(screen, home, participants?.choices.orEmpty(), store, rows?.resources, preparingPost)
     }
 }
