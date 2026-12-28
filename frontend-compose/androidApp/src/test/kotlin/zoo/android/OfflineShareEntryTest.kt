@@ -36,7 +36,7 @@ class OfflineShareEntryTest {
             val phone = AndroidPhoneHost(window.get(), session, http) {}
             val state = ConnectedScreenState(session, platform, phone.controller)
             try {
-                state.confirmDraftChannels(listOf(obj("id" to "room")))
+                state.outbox.confirmDraftChannels(listOf(obj("id" to "room")))
                 suspend fun select(incoming: IncomingShare) = state.receiveShare(incoming, "room",
                     receivedWithoutSession = !incoming.sameLogin(account))
                 assertNotNull(select(beforeLogin))
