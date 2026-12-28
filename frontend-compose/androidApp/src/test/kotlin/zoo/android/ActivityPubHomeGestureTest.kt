@@ -2,6 +2,9 @@ package zoo.android
 
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
@@ -24,12 +27,15 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import zoo.GlobalSearchType
 import zoo.Platform
 import zoo.Repository
 import zoo.SavedHome
 import zoo.Session
 import zoo.android.phone.AndroidPhoneHost
+import zoo.android.ui.InputState
 import zoo.android.ui.ShareDestinationListState
+import zoo.android.ui.TopPage
 import zoo.obj
 
 @RunWith(RobolectricTestRunner::class)
@@ -70,12 +76,30 @@ class ActivityPubHomeGestureTest {
         val scroll = HomeScrollState()
         val share = ShareDestinationListState()
         val saved = SavedHomeDisplay("home", SavedHome("home", posts("home")), emptyMap())
+        val startup = StartupChannels(activity, ShareAccount(config.apiBaseUrl, config.userId))
+        var connected by mutableStateOf(false)
         try {
             ui.runOnIdle { platform.online(true); session.update(platform.env) }
             activity.setContent {
-                ConnectedScreens(session, platform, phone.controller, registry, {}, {}, savedHomeDisplay = saved,
-                    homeScroll = scroll, shareList = share, navigation = navigation)
+                if (connected) {
+                    ConnectedScreens(session, platform, phone.controller, registry, {}, {}, savedHomeDisplay = saved,
+                        homeScroll = scroll, shareList = share, navigation = navigation)
+                } else {
+                    SignInRoute(false, "ja", true, saved, TopPage.Home, {}, null, {}, InputState(), emptyList(),
+                        "", GlobalSearchType.entries.first(), emptyMap(), {}, "", scroll, startup, null, {}, "", { _, _ -> })
+                }
             }
+            val first = ui.onNodeWithText("ホームの投稿 1")
+            ui.waitUntil(5_000) { ui.onAllNodesWithText("ホームの投稿 1").fetchSemanticsNodes().isNotEmpty() }
+            first.assertIsDisplayed()
+            ui.mainClock.autoAdvance = false
+            ui.runOnIdle {
+                connected = true
+                androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+            }
+            ui.mainClock.advanceTimeByFrame()
+            first.assertIsDisplayed()
+            ui.mainClock.autoAdvance = true
             val timeline = ui.onNodeWithTag("home-timeline")
             fun feed(label: String) = ui.onNode(hasText(label) and
                 SemanticsMatcher.keyIsDefined(androidx.compose.ui.semantics.SemanticsProperties.Selected))

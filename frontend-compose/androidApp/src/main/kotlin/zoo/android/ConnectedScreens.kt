@@ -721,7 +721,8 @@ internal fun ConnectedScreens(
     val (syncedJoinedIds, candidates) = rememberComposerMembers(session, channelId)
     val feed = rememberFeedBinding(session, state, platform, env, route, usersById, postParent, candidates,
         state::feedOptions, homeStartup, active = !showFullCall && !channelDenied,
-        covered = zapCovering || state.documentPreview != null, openZap = { zap.open() })
+        covered = zapCovering || state.documentPreview != null, openZap = { zap.open() },
+        savedHomeDisplay = savedHomeDisplay)
     fun conversationInput() = if (viewingUnreadWindow) InputState() else state.input(channelId.orEmpty(), sendEnabled,
         candidates, sensitiveChannel = channel?.flag("is_nsfw") == true, notices = conversationNotices,
         typing = typingLine.takeIf { currentThread == null })

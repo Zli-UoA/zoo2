@@ -175,6 +175,7 @@ internal fun rememberFeedBinding(
     session: Session, state: ConnectedScreenState, platform: AndroidPlatform, env: Environment,
     route: String, users: Map<String, Row>, parent: TopPage, candidates: MentionCandidates?,
     options: () -> FeedOptions, startup: HomeStartup, active: Boolean, covered: Boolean, openZap: () -> Unit,
+    savedHomeDisplay: SavedHomeDisplay? = null,
 ): FeedBinding {
     val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectChannelState()
     val visible = env.visible && lifecycle.isAtLeast(Lifecycle.State.STARTED) && active && !covered
@@ -195,7 +196,14 @@ internal fun rememberFeedBinding(
     val home = if (showHome) {
         // スクロール位置の復元に使う新着数と本文は、同じ範囲のものを一度に反映する。
         val count = homeRows?.newNoteCount ?: if (state.home.posts.isEmpty()) state.home.pendingPosts.size else 0
-        AndroidScreen.Home(state.withOutgoing("/home", homeRows?.entries.orEmpty(), newestFirst = true),
+        val saved = savedHomeDisplay?.takeIf {
+            state.home.accessRevision == 0 && it.timeline == state.home.timeline && it.home?.posts === state.home.posts
+        }
+        val entries = homeRows?.entries ?: saved?.displayed.orEmpty()
+        if (savedHomeDisplay?.displayed != null && (homeRows != null || saved == null)) {
+            SideEffect { savedHomeDisplay.displayed = null }
+        }
+        AndroidScreen.Home(state.withOutgoing("/home", entries, newestFirst = true),
             state.home.timeline, state.home.canLoadOlder, newNoteCount = count, loadingNewNotes = state.home.loadingNewNotes,
             newNotesError = state.home.newNotesError, loadFailed = state.home.error || state.home.olderError, online = env.online)
     } else null

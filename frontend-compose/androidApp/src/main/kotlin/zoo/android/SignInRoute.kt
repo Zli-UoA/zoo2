@@ -286,6 +286,7 @@ internal fun SignInRoute(
                     sessionActions = sessionActions?.let { actions -> { _, _ -> actions() } })
             } else {
                 val posts = page.timeline?.entries.orEmpty()
+                if (savedHomeDisplay != null) SideEffect { savedHomeDisplay.displayed = posts }
                 val scroll = remember(homeScroll, accountKey, startupTimeline) {
                     if (accountKey == null || startupTimeline == null) null else homeScroll.open(accountKey, startupTimeline)
                 }
