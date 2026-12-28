@@ -8,6 +8,35 @@ class RestoreProgress(var identity: PushIdentity) {
     val channels = CompletableDeferred<StartupDisplaySource?>()
     val stages = mutableListOf(LoginStage.SavedSession)
     var offline = false
+    internal val revoked = CompletableDeferred<LoginFailure>()
+
+    // 初回登録前は配信先がまだない。登録済みなら端末に控えた所有者とも照合する。
+    fun owns(account: ShareAccount) = !revoked.isCompleted &&
+        (identity == PushIdentity(null, null, null) || identity.server == account.server && identity.user == account.userId)
+
+    /** 保存済みの認証情報を確認した時点で、一覧の読み出しと接続を同時に始める。 */
+    suspend fun <C : StartupDisplaySource, R : Any> withChannels(
+        read: suspend () -> C?, connect: suspend (Deferred<C?>) -> R?,
+    ): R? = coroutineScope {
+        val startup = async {
+            val snapshot = read()
+            ensureActive()
+            channels.complete(snapshot)
+            snapshot
+        }
+        try {
+            connect(startup)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            // ログインの失効は DB の終了を待たずに全ウィンドウへ届ける。一時障害なら控えを読み切る。
+            if (failure is LoginFailure && failure.requiresLogin) {
+                revoked.complete(failure)
+                startup.cancel()
+            } else startup.await()
+            throw failure
+        }
+    }
 }
 
 /**

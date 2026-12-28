@@ -5,6 +5,7 @@ import android.net.ConnectivityManager
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
@@ -14,8 +15,10 @@ import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withContext
 import zoo.DecodedImageCache
+import zoo.DisplayRead
 
 class StartupSnapshot(
     val attempt: RestoreProgress,
@@ -40,7 +43,7 @@ interface StartupHost<R : StartupConnection> {
     val canRestore: Boolean
     fun acceptsStartupCache(attempt: RestoreProgress): Boolean
     fun imagesFor(account: ShareAccount?): DecodedImageCache?
-    fun savedHome(account: ShareAccount): SavedHomeDisplay
+    suspend fun savedHome(attempt: RestoreProgress, account: ShareAccount): SavedHomeDisplay
     fun watchRetry(listener: (android.net.Network?) -> Unit): () -> Unit
     suspend fun restore(): Pair<RestoreProgress, Deferred<R?>>
 }
@@ -63,7 +66,7 @@ class StartupSessionBinding<R : StartupConnection>(
         !running.ended.isCompleted && sessions.active.value === running
 
     override fun validCache(cache: StartupSnapshot, running: R?): Boolean {
-        if (!sessions.acceptsStartupCache(cache.attempt)) return false
+        if (!cache.attempt.owns(cache.account) || !sessions.acceptsStartupCache(cache.attempt)) return false
         val actual = running ?: sessions.active.value ?: return true
         val config = actual.session.config
         return !actual.ended.isCompleted && cache.account == ShareAccount(config.apiBaseUrl, config.userId)
@@ -80,22 +83,21 @@ class StartupSessionBinding<R : StartupConnection>(
                 waiting = it
             }
             attempt = progress
-            val channels = progress.channels.await()
-            if (channels != null && sessions.acceptsStartupCache(progress)) {
-                channels.prepareDisplay()
-                val account = channels.folders.account
-                if (!sessions.acceptsStartupCache(progress)) return result.await()
-                val images = sessions.imagesFor(account)
-                // A network retry can reuse the same channel snapshot. Keep its rendered home and scroll.
-                val existing = previous?.takeIf { it.channels === channels && validCache(it, null) }?.home
-                publish(StartupSnapshot(progress, channels, images, existing))
-                if (existing == null) {
-                    val home = withContext(Dispatchers.IO) { sessions.savedHome(account) }
-                    if (!result.isCancelled || sessions.canRestore)
-                        publish(StartupSnapshot(progress, channels, images, home))
-                }
+            // 別窓ですでに接続済みなら、最初のログイン当時の一覧から表示を始めない。
+            if (sessions.active.value != null && result.isCompleted) return result.await()
+            return DisplayRead.awaitCurrent(
+                saved = { readSnapshot(progress, previous, publish) },
+                latest = {
+                    select {
+                        progress.revoked.onAwait { throw it }
+                        result.onAwait { it }
+                    }
+                },
+                current = { attempt === progress },
+                denied = { it is LoginFailure && it.requiresLogin || !sessions.acceptsStartupCache(progress) },
+            ) { snapshot ->
+                if (validCache(snapshot, null)) publish(snapshot)
             }
-            return result.await()
         } finally {
             if (currentCoroutineContext().isActive) {
                 initial = null
@@ -104,9 +106,33 @@ class StartupSessionBinding<R : StartupConnection>(
         }
     }
 
+    private suspend fun readSnapshot(
+        progress: RestoreProgress, previous: StartupSnapshot?, publish: (StartupSnapshot) -> Unit,
+    ): StartupSnapshot? {
+        val channels = progress.channels.await() ?: return null
+        val account = channels.folders.account
+        fun allowed() = attempt === progress && progress.owns(account) && sessions.acceptsStartupCache(progress)
+        if (!allowed()) return null
+        val existing = previous?.takeIf { it.channels === channels && validCache(it, null) }?.home
+        if (existing != null) return StartupSnapshot(progress, channels, sessions.imagesFor(account), existing)
+        return coroutineScope {
+            val home = async(Dispatchers.IO) { sessions.savedHome(progress, account) }
+            channels.prepareDisplay()
+            ensureActive()
+            if (!allowed()) {
+                home.cancel()
+                return@coroutineScope null
+            }
+            val images = sessions.imagesFor(account)
+            // 一覧とホームは異なる宛先。片方の変換中も一覧、通知とリンクへの操作を受け付ける。
+            publish(StartupSnapshot(progress, channels, images))
+            StartupSnapshot(progress, channels, images, home.await())
+        }
+    }
+
     override fun failure(cause: Exception?): StartupFailure {
         failedAt = network.reconnectRevision
-        val retry = sessions.canRestore
+        val retry = !(cause is LoginFailure && cause.requiresLogin) && sessions.canRestore
         if (cause == null) return StartupFailure(retry, retry && attempt?.offline == true)
         val text = activity.loginText()
         val error = if (cause is LoginFailure) cause.display(text)

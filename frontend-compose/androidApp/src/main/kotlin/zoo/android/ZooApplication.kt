@@ -91,7 +91,11 @@ internal class AndroidSessions(private val app: Application) : StartupHost<Runni
         imagesFor(null)
     }
 
-    override fun savedHome(account: ShareAccount) = readSavedHomeDisplay(app, account)
+    private val homes = SharedReadRequests<Pair<RestoreProgress, ShareAccount>, SavedHomeDisplay>(scope)
+    override suspend fun savedHome(attempt: RestoreProgress, account: ShareAccount) =
+        homes.read(attempt to account) {
+            withContext(Dispatchers.IO) { readSavedHomeDisplay(app, account) }
+        }.copy() // 描画した行の引き継ぎは窓ごと。
 
     override fun imagesFor(account: ShareAccount?): DecodedImageCache? {
         if (account != cacheAccount) {
@@ -102,12 +106,12 @@ internal class AndroidSessions(private val app: Application) : StartupHost<Runni
         return images
     }
 
-    private suspend fun channelsFor(account: ShareAccount?, prepared: StartupChannels? = null): StartupChannels? {
+    private suspend fun channelsFor(account: ShareAccount?): StartupChannels? {
         if (startupChannels?.folders?.account != account) {
             val previous = startupChannels
             startupChannels = null
             if (previous != null) withContext(NonCancellable + Dispatchers.IO) { previous.folders.expire() }
-            startupChannels = prepared ?: account?.let { withContext(Dispatchers.IO) { StartupChannels(app, it, zoo.crypto.AndroidCachedMessages) } }
+            startupChannels = account?.let { withContext(Dispatchers.IO) { StartupChannels(app, it, zoo.crypto.AndroidCachedMessages) } }
         }
         return startupChannels
     }
@@ -116,26 +120,22 @@ internal class AndroidSessions(private val app: Application) : StartupHost<Runni
         logoutJob?.join()
         actionLock.withLock { /* Wait for an action to persist its rotated token. */ }
         return sessions.acquire { attempt ->
-            val firstStartup = startupChannels == null
-            val (saved, account, preparedChannels) = withContext(Dispatchers.IO) {
-                val login = loginStore.load()
-                val owner = login?.userId?.takeIf { it.isNotBlank() }?.let { ShareAccount(login.connection.base, it) }
-                // On a cold start, read both snapshots without queuing between them on the UI thread.
-                val prepared = owner?.takeIf { firstStartup }?.let { StartupChannels(app, it, zoo.crypto.AndroidCachedMessages) }
-                Triple(login, owner, prepared)
-            }
+            val saved = withContext(Dispatchers.IO) { loginStore.load() }
+            val account = saved?.userId?.takeIf(String::isNotBlank)?.let { ShareAccount(saved.connection.base, it) }
             val bitmaps = imagesFor(account)
-            attempt.channels.complete(channelsFor(account, preparedChannels))
-            when {
-                saved == null -> { binding.forgetAll(); null }
-                connectivity.activeInternetNetwork() == null -> { attempt.offline = true; null }
-                else -> try {
-                    openSession(attempt, saved.connection, saved, { attempt.stages.add(it) }, bitmaps)
-                } catch (failure: Exception) {
-                    // A rejected refresh or account mismatch can remove the saved login before publication.
-                    if (failure !is CancellationException && !loginStore.hasSession) channelsFor(null)
-                    throw failure
+            attempt.offline = saved != null && connectivity.activeInternetNetwork() == null
+            try {
+                attempt.withChannels({ channelsFor(account) }) { initial ->
+                    when {
+                        saved == null -> { withContext(Dispatchers.IO) { binding.forgetAll() }; null }
+                        attempt.offline -> null
+                        else -> openSession(attempt, saved.connection, saved, { attempt.stages.add(it) }, bitmaps,
+                            restoredChannels = initial)
+                    }
                 }
+            } catch (failure: Exception) {
+                if (failure !is CancellationException && !loginStore.hasSession) channelsFor(null)
+                throw failure
             }
         }
     }
@@ -214,6 +214,7 @@ internal class AndroidSessions(private val app: Application) : StartupHost<Runni
         stage: (LoginStage) -> Unit,
         restoredImages: DecodedImageCache?,
         authorize: (suspend (HttpClient) -> BrowserAuthorization)? = null,
+        restoredChannels: Deferred<StartupChannels?>? = null,
     ): RunningSession {
         connection.validate()
         val owner = withContext(Dispatchers.IO) { loginStore.beginSession(saved) }
@@ -242,7 +243,7 @@ internal class AndroidSessions(private val app: Application) : StartupHost<Runni
             }
             stage(LoginStage.ZooApi)
             val authHeaders = auth.headers()
-            val me = fetchZooLoginUser(http, connection.base, authHeaders, auth::forget)
+            val me = withContext(Dispatchers.IO) { fetchZooLoginUser(http, connection.base, authHeaders, auth::forget) }
             val actualUserId = me.text("id")
             if (userId.isNotBlank() && userId != actualUserId) {
                 withContext(Dispatchers.IO) { auth.forget() }
@@ -257,7 +258,11 @@ internal class AndroidSessions(private val app: Application) : StartupHost<Runni
             currentCoroutineContext().ensureActive()
             if (binding.identity() != attempt.identity) throw CancellationException("Login binding changed")
             stage(LoginStage.Session)
-            val initial = checkNotNull(channelsFor(ShareAccount(connection.base, actualUserId)))
+            val account = ShareAccount(connection.base, actualUserId)
+            val initial = restoredChannels?.await()?.takeIf { it.folders.account == account }
+                ?: checkNotNull(channelsFor(account))
+            currentCoroutineContext().ensureActive()
+            if (binding.identity() != attempt.identity) throw CancellationException("Login binding changed")
             attempt.channels.complete(initial)
             val lifetime = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
             val platform = AndroidPlatform(
