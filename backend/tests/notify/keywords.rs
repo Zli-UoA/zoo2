@@ -464,3 +464,6 @@ async fn delivery_rechecks_access_and_only_queues_device_notifications() -> anyh
     assert!(available().await?.is_empty());
     c.fixture.cleanup().await
 }
+
+#[path = "keyword_budget.rs"]
+mod budget;

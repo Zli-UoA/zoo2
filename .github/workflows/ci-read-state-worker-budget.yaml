@@ -80,6 +80,15 @@ jobs:
             python3 backend/tests/notify/federated_write_budget.py "$count" --output "performance-results/federated-notify-${count}.json"
           done
           python3 infra/db/compare-thread-participants-work.py performance-results/participants-300000-plans performance-results/participants-1000000-plans | tee performance-results/participants-plan-comparison.txt
+      - name: Check keyword notifications with 300k and 1m registered accounts
+        shell: bash
+        env:
+          ZOO_NOTIFY_MODE: dedicated
+          SCALE_PLAN_DIR: performance-results/keywords
+        run: |
+          set -euo pipefail
+          export SCALE_PLAN_DIR="$PWD/$SCALE_PLAN_DIR"
+          cargo test --locked --manifest-path backend/Cargo.toml -p backend --test notifications_test keywords:: -- --include-ignored --nocapture 2>&1 | tee performance-results/keywords.log
       - uses: actions/upload-artifact@v4
         if: always()
         with:
