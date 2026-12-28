@@ -1,3 +1,4 @@
+import { createCollection, localOnlyCollectionOptions } from "@tanstack/react-db";
 import { act, render, screen } from "@testing-library/react";
 import { expect, it, vi } from "vite-plus/test";
 
@@ -58,54 +59,6 @@ function hrefOf(to: { params: { channelId: string }; search: { message?: string 
   return `/channels/${to.params.channelId}${query}`;
 }
 
-it("Zoo 内だけの未読はバッジに数え、初回同期と更新のどちらでも OS 通知の内容を渡さない", async () => {
-  const quiet = { id: "q", notification_type: "mention", in_app_only: true };
-  const ordinary = { id: "o" }; // 追加列のない旧行
-  const subscribeChanges = vi.fn<
-    (update: (changes: unknown[]) => void) => { unsubscribe: () => void }
-  >(() => ({ unsubscribe: vi.fn() }));
-  mocks.notifications.mockReturnValue({
-    stateWhenReady: async () =>
-      new Map([
-        ["q", quiet],
-        ["o", ordinary],
-      ]),
-    subscribeChanges,
-  });
-  mocks.user = "reader";
-  const view = render(
-    <CallScreenProvider>
-      <DesktopBridge channelId="ch-1" />
-    </CallScreenProvider>,
-  );
-  try {
-    await vi.waitFor(() =>
-      expect(desktopReportNotifications).toHaveBeenCalledWith({
-        reset: true,
-        up_to_date: true,
-        changes: [{ op: "upsert", key: "o", row: ordinary }],
-      }),
-    );
-    expect(desktopSetBadge).toHaveBeenLastCalledWith(2);
-    const [update] = subscribeChanges.mock.calls[0]!;
-    update([
-      { type: "insert", key: "q", value: quiet },
-      { type: "insert", key: "o", value: ordinary },
-    ]);
-    expect(desktopReportNotifications).toHaveBeenLastCalledWith({
-      reset: false,
-      up_to_date: true,
-      changes: [
-        { op: "delete", key: "q" },
-        { op: "upsert", key: "o", row: ordinary },
-      ],
-    });
-  } finally {
-    view.unmount();
-    mocks.user = null;
-  }
-});
-
 function ChatState() {
   const { chatOpen, setChatOpen } = useCallScreen();
   return (
@@ -156,4 +109,56 @@ it("通知を押したら、通話の画面が格納したチャットを開く�
   expect(jumpOf(1)?.nonce).not.toBe(first?.nonce);
   // 表示中と同じ URL では置き換える（「戻る」1回で元の画面へ戻れる）
   expect(mocks.navigate.mock.calls[1]?.[0]).toMatchObject({ replace: true });
+});
+
+it("Zoo 内だけの通知はバッジに数え、閲覧権限を失った初回同期の行も端末から除く", async () => {
+  const old = { id: "old", notification_type: "mention" }; // 新しい列のない旧行
+  const quiet = { id: "quiet", notification_type: "mention", in_app_only: true };
+  const notifications = createCollection(
+    localOnlyCollectionOptions<{ id: string; notification_type: string; in_app_only?: boolean }>({
+      getKey: (row) => row.id,
+      initialData: [old, quiet],
+    }),
+  );
+  mocks.user = "reader";
+  mocks.notifications.mockReturnValue(notifications);
+  const view = render(
+    <CallScreenProvider>
+      <DesktopBridge channelId="other" />
+    </CallScreenProvider>,
+  );
+  try {
+    await vi.waitFor(() =>
+      expect(desktopReportNotifications).toHaveBeenCalledWith({
+        reset: true,
+        up_to_date: true,
+        changes: [{ op: "upsert", key: old.id, row: expect.objectContaining(old) }],
+      }),
+    );
+    expect(desktopSetBadge).toHaveBeenLastCalledWith(2);
+
+    // 退出時に Electric の move-out がコレクションの delete となって届く。
+    notifications.delete(old.id);
+    expect(desktopReportNotifications).toHaveBeenLastCalledWith({
+      reset: false,
+      up_to_date: true,
+      changes: [{ op: "delete", key: old.id }],
+    });
+
+    const only = { id: "only", notification_type: "keyword", in_app_only: true };
+    const both = { ...only, id: "both", in_app_only: false };
+    notifications.insert([only, both]);
+    expect(desktopReportNotifications).toHaveBeenLastCalledWith({
+      reset: false,
+      up_to_date: true,
+      changes: [
+        { op: "delete", key: only.id },
+        { op: "upsert", key: both.id, row: expect.objectContaining(both) },
+      ],
+    });
+  } finally {
+    view.unmount();
+    mocks.user = null;
+    await notifications.cleanup();
+  }
 });
