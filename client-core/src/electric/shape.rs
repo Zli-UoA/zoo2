@@ -279,7 +279,7 @@ impl ShapeStream {
     }
 
     /// 保持している行のうち、`keep` が偽の行を捨てる。一部の行だけを使う購読で、行がたまらないように
-    /// する。捨てた行の update は、変わった列だけになる。
+    /// する。changes_only では捨てた行の update は変わった列だけになる。
     pub fn retain(&mut self, keep: impl Fn(&Row) -> bool) {
         self.rows.retain(|_, row| keep(row));
         self.visibility.retain(|key, _| self.rows.contains_key(key));
@@ -462,6 +462,11 @@ impl ShapeStream {
         headers: &MessageHeaders,
     ) -> Option<Change> {
         let key = key?;
+        // 全件購読では、退出後の遅れた部分更新で行を復活させない。
+        // changes_only は未取得の行の変更も呼び出し元で利用する。
+        if operation == "update" && self.initial_offset == "-1" && !self.rows.contains_key(&key) {
+            return None;
+        }
         if matches!(operation, "insert" | "delete") {
             self.visibility.remove(&key);
         }
@@ -619,6 +624,7 @@ mod tests {
         // Electric は限定チャンネルの退出を通知ごとの delete ではなく 1 件のイベントで伝える。
         let leave = json!([
             { "headers":{"event":"move-out","patterns":[{"pos":3,"value":"private"}]} },
+            { "key":"a", "value":{"id":"a","display_data":"late preview"}, "headers":{"operation":"update"} },
             { "headers":{"control":"up-to-date"} }
         ]);
         for (offset, next, messages) in [("-1", "1_0", initial), ("1_0", "2_0", leave)] {
