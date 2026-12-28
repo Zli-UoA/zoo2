@@ -1,6 +1,9 @@
 package zoo.android.ui
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.LinearOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -15,12 +18,33 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
 import kotlin.math.abs
+
+// 一つの表示面で内容を交換する。前のフィードや WebView を裏で動かさない。
+@Composable
+fun Modifier.selectionSlide(index: Int, reducedMotion: Boolean = LocalReducedMotion.current): Modifier {
+    if (reducedMotion || index < 0) return this
+    val direction = if (LocalLayoutDirection.current == LayoutDirection.Ltr) 1 else -1
+    val position = animateFloatAsState(index.toFloat(),
+        tween(SelectionTrackDesign.motionMillis, easing = LinearOutSlowInEasing), label = "Selection slide")
+    return graphicsLayer {
+        val distance = (index - position.value).coerceIn(-1f, 1f) * SelectionTrackDesign.travelFraction
+        translationX = size.width * direction * distance
+    }
+}
+
+// 選択で変わる高さだけを補間する。キーボードの動きに二重に追従しない。
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun Modifier.selectionSize(): Modifier =
+    if (LocalReducedMotion.current || WindowInsets.isImeVisible) this
+    else animateContentSize(tween(SelectionTrackDesign.motionMillis))
 
 // 選択・既読の意味はすぐに切り替え、行の背景色だけを描画時に補間する。
 @Composable

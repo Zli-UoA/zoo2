@@ -30,6 +30,7 @@ import zoo.android.ui.rememberEmbedPolicy
 import zoo.android.ui.LocalNavigationTabs
 import zoo.android.ui.LocalNavigationRailPreference
 import zoo.android.ui.LocalReducedMotion
+import zoo.android.ui.windowReducedMotion
 import zoo.android.ui.LocalUnreadNotificationCount
 import zoo.android.ui.ComposerFormatToolbarState
 import zoo.android.ui.LocalComposerFormatToolbar
@@ -363,9 +364,7 @@ class MainActivity : ConversationHostActivity() {
 
         val startupTabs = remember(current) { preferences.navigationTabs() }
         val railPreference = rememberSaveable { mutableStateOf<Boolean?>(null) }
-        val reducedMotion = current?.platform?.env?.reducedMotion ?: remember(sessionState.visible) {
-            !android.animation.ValueAnimator.areAnimatorsEnabled()
-        }
+        val reducedMotion = windowReducedMotion()
         CompositionLocalProvider(
             LocalReducedMotion provides reducedMotion,
             LocalNavigationTabs provides (current?.platform?.tabs ?: startupTabs),
@@ -454,6 +453,7 @@ class MainActivity : ConversationHostActivity() {
             // and the separate input acknowledgement must not recreate it.
             val startupActions = remember(current, inputStore) { handoff?.pending?.toMutableStateList() }
             ConnectedScreens(current.session, platform, current.phone.controller,
+                reducedMotion = reducedMotion,
                 shortcut = ShareShortcut(::recordConversation),
                 contentLink = content?.link,
                 consumeContentLink = { content?.let { entries.dispatch(ActivityEntryIntent.Consumed(it)) } },

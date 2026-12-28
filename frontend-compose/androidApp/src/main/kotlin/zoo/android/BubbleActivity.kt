@@ -127,10 +127,11 @@ class BubbleActivity : ConversationHostActivity() {
             val back = { store.dispatch(BubbleIntent.Back(visit)) }
             // 再接続で参加者の応答を待つ間も、同じログインの入力欄と添付は破棄しない。
             val current = store.sessionForDisplay(state)?.running
+            val reducedMotion = windowReducedMotion()
             if (current == null) {
                 CompositionLocalProvider(
                     LocalConversationWindow provides true,
-                    LocalReducedMotion provides remember(navigation.visible) { !android.animation.ValueAnimator.areAnimatorsEnabled() },
+                    LocalReducedMotion provides reducedMotion,
                     LocalAndroidTranslation provides { key, args -> translator.t(key, *args) },
                 ) {
                     AndroidScreens(AndroidScreen.OpeningConversation(target.id, "Zoo", true),
@@ -147,12 +148,13 @@ class BubbleActivity : ConversationHostActivity() {
             }
             CompositionLocalProvider(
                 LocalConversationWindow provides true,
-                LocalReducedMotion provides current.platform.env.reducedMotion,
+                LocalReducedMotion provides reducedMotion,
                 LocalActivityActions provides screen,
                 LocalAndroidTranslation provides { key, args -> session.t(key, *args) },
                 LocalEmbedPolicy provides rememberEmbedPolicy(session.previews.embedPolicy, session.config.apiBaseUrl),
             ) {
                 ConnectedScreens(session, current.platform, current.phone.controller, current.registry,
+                    reducedMotion = reducedMotion,
                     shortcut = ShareShortcut(::recordConversation),
                     enableNotifications = {}, background = back, navigation = navigation,
                     // 通知のバブルは元の会話に固定し、リンク先の閲覧可否は新しい画面で確認する。

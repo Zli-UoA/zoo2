@@ -1,7 +1,5 @@
 package zoo.android.ui
 
-import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.selection.selectableGroup
@@ -44,14 +42,11 @@ class ShareDestinationListState internal constructor(private val sheet: ShareShe
 }
 
 // 一つの共有要求が表示する Dialog は一つ。接続時や転送の確認時にも開き直さない。
-@OptIn(ExperimentalLayoutApi::class)
 internal class ShareSheet {
     val present = movableContentOf {
         colors: AndroidColors, dismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit ->
         ActionSheet(colors, dismiss, skipPartial = true) {
-            val motion = if (LocalReducedMotion.current || WindowInsets.isImeVisible) Modifier
-                else Modifier.animateContentSize(tween(SelectionTrackDesign.motionMillis))
-            Column(motion.fillMaxWidth(), content = content)
+            Column(Modifier.fillMaxWidth().selectionSize(), content = content)
         }
     }
 }

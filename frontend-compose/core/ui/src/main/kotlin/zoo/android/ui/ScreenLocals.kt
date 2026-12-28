@@ -2,11 +2,15 @@ package zoo.android.ui
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.MotionDurationScale
 
 // 本画面の保存状態を消費せず、直前の会話の表示位置だけを戻るプレビューに渡す。
 data class ConversationPosition(val route: String, val anchor: String, val offset: Int)
@@ -25,6 +29,16 @@ val LocalPageActive = compositionLocalOf { true }
 
 // 復元中や Dialog 内でも端末の設定に従う。予測型の戻る操作・ドラッグ自体は無効にしない。
 val LocalReducedMotion = staticCompositionLocalOf { false }
+
+// 最初の描画には端末の値を使い、表示中の変更は Compose が監視する同じ倍率から受け取る。
+@Composable
+fun windowReducedMotion(): Boolean {
+    val reduced by produceState(!android.animation.ValueAnimator.areAnimatorsEnabled()) {
+        val scale = coroutineContext[MotionDurationScale] ?: return@produceState
+        snapshotFlow { scale.scaleFactor == 0f }.collect { value = it }
+    }
+    return reduced
+}
 
 val LocalConversationWindow = staticCompositionLocalOf { false }
 val LocalChannelListState = staticCompositionLocalOf<LazyListState?> { null }

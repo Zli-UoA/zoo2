@@ -18,7 +18,6 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.IntentCompat
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
@@ -33,6 +32,7 @@ import zoo.android.ui.AndroidScreen
 import zoo.android.ui.AndroidUiAction
 import zoo.android.ui.CallPage
 import zoo.android.ui.IncomingCallFrame
+import zoo.android.ui.windowReducedMotion
 
 internal fun incomingCallerInitials(name: String): String =
     takeGraphemes(name.trim().takeWhile { !it.isWhitespace() }, 2).uppercase()
@@ -104,7 +104,7 @@ class IncomingCallActivity : ComponentActivity() {
             val visit = state.visit
             val avatar = rememberCallImage(host?.app, state.avatar, state.visible)
             val colors = AndroidColors(dark = true)
-            val motion = remember(state.visible) { state.visible && android.animation.ValueAnimator.areAnimatorsEnabled() }
+            val motion = state.visible && !windowReducedMotion()
             IncomingCallFrame(language, translate, colors) {
                 CallPage(
                     AndroidScreen.Call(state.label, incoming = true, avatar = avatar,

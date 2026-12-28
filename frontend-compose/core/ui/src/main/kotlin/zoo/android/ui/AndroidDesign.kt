@@ -53,6 +53,7 @@ object SelectionTrackDesign {
     val swipeDistance = 56.dp
     val backEdge = 24.dp
     const val motionMillis = 180
+    const val travelFraction = 0.14f
 }
 
 object ChannelListDesign {
@@ -120,7 +121,6 @@ object BackMotion {
     const val closeMillis = 210
     const val cancelMillis = 120
     const val travelFraction = 0.32f
-    const val feedTravelFraction = 0.14f
     const val previewScrim = 0.24f
 }
 

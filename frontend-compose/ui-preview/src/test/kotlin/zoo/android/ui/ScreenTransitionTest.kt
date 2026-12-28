@@ -11,6 +11,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.CompositionLocalProvider
@@ -36,7 +37,7 @@ import org.robolectric.annotation.GraphicsMode
 @Config(sdk = [35], qualifiers = "ja-rJP-w360dp-h760dp-xhdpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class ScreenTransitionTest {
-    private var durationScale = 1f
+    private var durationScale by mutableFloatStateOf(1f)
     @get:Rule val ui = createAndroidComposeRule<ComponentActivity>(
         effectContext = object : MotionDurationScale {
             override val scaleFactor get() = durationScale
@@ -545,9 +546,8 @@ class ScreenTransitionTest {
         val root = TimelineItem("root", "Alice", "Parent message", "12:00")
         val thread = AndroidScreen.Thread("Team", root, emptyList(), InputState())
         var screen by mutableStateOf<AndroidScreen>(channels)
-        var reducedMotion by mutableStateOf(false)
         ui.setContent {
-            AndroidScreens(screen, false, true, {}, interaction = AndroidInteractionSettings(reducedMotion = reducedMotion)) { _, _ -> }
+            AndroidScreens(screen, false, true, {}, interaction = AndroidInteractionSettings(reducedMotion = windowReducedMotion())) { _, _ -> }
         }
         fun change(target: AndroidScreen) = ui.runOnIdle {
             androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot { screen = target }
@@ -570,7 +570,7 @@ class ScreenTransitionTest {
             ui.onNodeWithText(root.body).assertIsDisplayed()
             ui.runOnIdle {
                 androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot {
-                    reducedMotion = true
+                    durationScale = 0f
                     screen = channels
                 }
             }

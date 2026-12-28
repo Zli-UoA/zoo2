@@ -79,7 +79,9 @@ private fun ChannelEditorContent(
     colors: AndroidColors,
     dispatch: (AndroidUiAction) -> Unit,
 ) {
-    Column(Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+    val spacing = Arrangement.spacedBy(SettingsDesign.inset)
+    Column(Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState()).padding(SettingsDesign.inset),
+        verticalArrangement = spacing) {
         screen.description2?.let { Text(it, color = colors.secondary, fontSize = 14.sp) }
         if (screen.offline) {
             Text(androidLabel("offline.bannerTitle", "オフラインです"), Modifier.testTag("editor-offline"), color = colors.secondary, fontSize = 14.sp)
@@ -112,18 +114,25 @@ private fun ChannelEditorContent(
             Triple("channel-sensitive", androidLabel("android.channelEditor.sensitive", "センシティブな内容を含む"), screen.sensitive),
         )
         options.forEach { (id, label, selection) ->
-            if (selection != null) Row(
-                Modifier.fillMaxWidth().heightIn(min = 48.dp)
+            @Composable
+            fun option() {
+                if (selection == null) return
+                Row(Modifier.fillMaxWidth().heightIn(min = AndroidControlSize.target)
                     .toggleable(selection, role = Role.Switch) { dispatch(AndroidUiAction.OpenSetting(id)) },
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(label, Modifier.weight(1f), color = colors.foreground)
-                SettingsSwitch(selection, onCheckedChange = null)
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(label, Modifier.weight(1f), color = colors.foreground)
+                    SettingsSwitch(selection, onCheckedChange = null)
+                }
             }
             if (id == "channel-encrypted" && screen.privateChannel != null && screen.creating) {
-                Text(if (selection == true) androidLabel("android.channelEditor.publicRemovesEncryption", "公開に切り替えると暗号化は解除されます。") else androidLabel("android.channelEditor.encryptionNeedsPrivate", "暗号化を利用するにはチャンネルを非公開にします。"),
-                    color = colors.secondary, fontSize = 13.sp)
-            }
+                Column(Modifier.fillMaxWidth().selectionSize(), verticalArrangement = spacing) {
+                    option()
+                    Text(if (selection == true) androidLabel("android.channelEditor.publicRemovesEncryption", "公開に切り替えると暗号化は解除されます。")
+                        else androidLabel("android.channelEditor.encryptionNeedsPrivate", "暗号化を利用するにはチャンネルを非公開にします。"),
+                        color = colors.secondary, fontSize = 13.sp)
+                }
+            } else option()
         }
         Spacer(Modifier.weight(1f))
         Box(Modifier.fillMaxWidth(), contentAlignment = if (screen.channelDetails != null) Alignment.Center else Alignment.CenterEnd) {

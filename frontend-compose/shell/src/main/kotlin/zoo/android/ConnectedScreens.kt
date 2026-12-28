@@ -68,6 +68,7 @@ fun ConnectedScreens(
     zap: ZapPresentation = remember(session) { ZapPresentation() },
     channelListFilterState: MutableState<ChannelListFilter>? = null,
     collapsedThreadSections: MutableState<ArrayList<String>>? = null,
+    reducedMotion: Boolean = platform.env.reducedMotion,
 ) {
     val deniedChannels by session.repo.channelsWithoutAccess.collectChannelState()
     val activityContext = androidx.compose.ui.platform.LocalContext.current
@@ -246,7 +247,7 @@ fun ConnectedScreens(
         navigation, state.overlay, conversation.showingUnread,
         interceptBack = showFullCall || channelDenied || state.previews.mediaPreview != null || state.previews.documentPreview != null ||
             sipRoute,
-        reducedMotion = env.reducedMotion,
+        reducedMotion = reducedMotion,
         verifying = verification != null,
         back = ::back,
     )
@@ -265,7 +266,7 @@ fun ConnectedScreens(
         key(state) {
             SessionTranslation(session) {
                 val visit = page?.let { SettingsVisit(state).copy(page = it) }
-                SettingsLayer(visit, state.overlay, backGesture, env.reducedMotion, env.dark, env.locale, settingsPositions,
+                SettingsLayer(visit, state.overlay, backGesture, reducedMotion, env.dark, env.locale, settingsPositions,
                     { id -> state.category(id, env, fullScreenAllowed) ?: AndroidScreen.Settings(state.settingsIndex()) },
                     content)
             }
@@ -506,7 +507,7 @@ fun ConnectedScreens(
                         settingsPositions = settingsPositions,
                         channelListFilter = lists.filter, collapsedThreadChannelSections = collapsedThreadChannelSections,
                         dispatch = dispatch,
-                        language = env.locale, interaction = state.interaction.snapshot(), pageState = pageState, sidebar = sidebar,
+                        language = env.locale, interaction = state.interaction.snapshot(reducedMotion), pageState = pageState, sidebar = sidebar,
                         retainChannelList = retainChannelList.takeIf { navigation.visible && !documentCovering },
                         themeTopicFolderState = platform.folders.expansion,
                         homeScroll = homeTimeline to homeListScroll,

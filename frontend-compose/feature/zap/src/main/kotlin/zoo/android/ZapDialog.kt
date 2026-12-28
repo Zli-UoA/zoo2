@@ -3,6 +3,8 @@ package zoo.android
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
@@ -42,6 +44,7 @@ import zoo.android.ui.UiGlyph
 import zoo.android.ui.UiIcon
 import zoo.android.ui.UiIconButton
 import zoo.android.ui.androidLabel
+import zoo.android.ui.selectionSlide
 
 @Composable
 fun ZapDialog(
@@ -86,7 +89,7 @@ fun ZapDialog(
                 }
             }
         }
-        AndroidShell(selected = null, dark = dark, onSelect = {}, language = language, allowRail = false) { colors ->
+        ZapShell(dark, language, opened != null) { colors ->
             val app = opened
             if (app == null) {
                 PageHeader("ZAP", colors, onBack = ::back)
@@ -158,6 +161,15 @@ fun ZapDialog(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun ZapShell(
+    dark: Boolean, language: String, viewingApp: Boolean, content: @Composable ColumnScope.(AndroidColors) -> Unit,
+) {
+    AndroidShell(selected = null, dark = dark, onSelect = {}, language = language, allowRail = false) { colors ->
+        Column(Modifier.fillMaxSize().selectionSlide(if (viewingApp) 1 else 0)) { content(colors) }
     }
 }
 
