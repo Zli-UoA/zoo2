@@ -138,7 +138,11 @@ struct UserStatusEditor: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("保存") {
                         let now = Date.now
-                        guard canSave(now: now) else { return }
+                        guard canSave(now: now) else {
+                            // 表示中に期限を過ぎた（「現在の期限を維持」や日時指定）ときは、選び直してもらう。
+                            if saving == nil { error = "期限が過ぎています。期限を選び直してください。" }
+                            return
+                        }
                         error = nil
                         saving = draft(now: now)
                     }
@@ -153,10 +157,7 @@ struct UserStatusEditor: View {
                     pickingEmoji = false
                 }
             }
-            .task {
-                await workspace.loadEmojis()
-                if workspace.emojiAccounts.isEmpty { await workspace.loadEmojiAccounts() }
-            }
+            .task { await workspace.loadStatusEmojis() }
             .task(id: saving) {
                 guard let request = saving else { return }
                 do {
@@ -221,10 +222,7 @@ struct MemberStatusView: View {
             .navigationTitle("メンバー")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { AppCloseButton { dismiss() } } }
-            .task {
-                await workspace.loadEmojis()
-                if workspace.emojiAccounts.isEmpty { await workspace.loadEmojiAccounts() }
-            }
+            .task { await workspace.loadStatusEmojis() }
         }
         .presentationDetents([.medium, .large])
     }

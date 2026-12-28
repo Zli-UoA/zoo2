@@ -82,6 +82,19 @@ extension Person {
     }
 }
 
+/// 名簿の行にあるステータスの保存値（期限は受け取った表記のまま）。届いた行が変わったかの比較に使う。
+struct UserStatusRow: Equatable, Sendable {
+    let text: String
+    let emoji: String
+    let expiresAt: String?
+
+    init(_ person: Person) {
+        text = person.status_text
+        emoji = person.status_emoji
+        expiresAt = person.status_expires_at
+    }
+}
+
 /// ステータスの解除期限の選択肢。Web の `userStatus.expiry` と同じ並び。
 enum UserStatusExpiry: Hashable, Sendable {
     case keep, minutes30, hour1, endOfDay, custom, never

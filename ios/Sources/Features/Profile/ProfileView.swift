@@ -118,6 +118,7 @@ struct ProfileView: View {
                                                     set: { if workspace.profileTab == owner { workspace.profileSettingsShown = $0 } })) {
             settingsDestination.safeAreaInset(edge: .top, spacing: 0) { CallBanner(workspace: workspace) }
         }
+        .task { await workspace.loadStatusEmojis() }
         .sheet(isPresented: $editingStatus) {
             UserStatusEditor(workspace: workspace, current: ownStatus)
         }

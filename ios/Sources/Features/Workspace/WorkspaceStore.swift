@@ -395,22 +395,55 @@ final class WorkspaceStore {
         statusClockTarget = next
         guard let target = next else { statusClockTask = nil; return }
         statusClockTask = Task { [weak self] in
-            do { try await Task.sleep(for: .seconds(max(0, target.timeIntervalSinceNow))) } catch { return }
+            // 期限ちょうどの判定（`date > now`）で取りこぼさないよう、少し遅らせて起こす。
+            do { try await Task.sleep(for: .seconds(max(0, target.timeIntervalSinceNow) + 0.05)) } catch { return }
             self?.refreshStatusClock()
         }
     }
 
     private func peopleChanged() {
+        // 古い基準時刻のまま、届いた行の切れた期限を表示しないようにする。
+        statusNow = Date()
         scheduleStatusClock()
         onPeopleChanged?()
     }
 
+    /// 保存したステータスと、保存時点で名簿から届いていた本人の行のステータス。
+    /// 名簿の本人の行がこれと変わる（保存後の行や、別の端末の変更が届く）まで、保存した値を本人の行に重ねる。
+    /// 共有ユーザーに本人がいない（所属 0 件など）ときも、保存した値を表示し続ける。
+    @ObservationIgnored private var ownStatusOverlay: (saved: UserStatus, before: UserStatusRow?)?
+    /// 名簿から最後に届いた本人の行のステータス（重ねた値ではないもの）。
+    @ObservationIgnored private var ownServerStatus: UserStatusRow?
+
     /// 保存したステータスを、名簿の次の同期を待たずに本人の行へ反映する。
     func applyOwnStatus(_ status: UserStatus) {
         guard active else { return }
+        ownStatusOverlay = (status, ownServerStatus)
         people[user.id] = selfPerson.applying(status)
         if let person = directory?[user.id] { directory?[user.id] = person.applying(status) }
         peopleChanged()
+    }
+
+    /// 名簿を入れ替えた後に呼ぶ。保存したステータスを重ね直すか、新しい行が届いていれば重ねるのをやめる。
+    private func overlayOwnStatus() {
+        let current = people[user.id].map(UserStatusRow.init)
+        guard let overlay = ownStatusOverlay else { ownServerStatus = current; return }
+        let overlaid = UserStatusRow(user.applying(overlay.saved))
+        if current != overlaid {
+            ownServerStatus = current
+            if current != overlay.before {
+                ownStatusOverlay = nil
+                return
+            }
+        }
+        people[user.id] = (people[user.id] ?? user).applying(overlay.saved)
+        if let person = directory?[user.id] { directory?[user.id] = person.applying(overlay.saved) }
+    }
+
+    /// ステータスに使うカスタム・アカウントの絵文字の一覧。カスタムは期限つきで再利用し、アカウントは未取得のときだけ読む。
+    func loadStatusEmojis() async {
+        await loadEmojis()
+        if emojiAccounts.isEmpty, emojiAccountError == nil { await loadEmojiAccounts() }
     }
 
     /// 本人の情報。`/api/users/me` は `avatar_url` を返さないので、同期済みの共有ユーザーを優先する（プロフィール画面と同じ）。
@@ -597,6 +630,7 @@ final class WorkspaceStore {
             if fresh { directoryStamp = stamp }
             guard next != directory else { return }
             directory = next
+            overlayOwnStatus()
             peopleChanged()
         }
         directoryTask = task
@@ -679,6 +713,7 @@ final class WorkspaceStore {
         if fresh, stamp >= peopleAppliedStamp { lastSharedPeople = people }
         if fresh { peopleAppliedStamp = max(peopleAppliedStamp, stamp) }
         if fresh, directory != nil, stamp > directoryStamp { for person in people { directory?[person.id] = person } }
+        overlayOwnStatus()
         // 全件名簿だけが変わった場合（無効化・再有効化など）も、Siri の候補の再登録のために通知する。
         if self.people != previousPeople || directory != previousDirectory { peopleChanged() }
     }
@@ -700,10 +735,12 @@ final class WorkspaceStore {
                     applyListedMemberships(cached.readStates)
                     hasLoaded = true
                     restoredWorkspace = true
+                    overlayOwnStatus()
                     peopleChanged()
                 } else if let cachedPeople = try await client.cachedPeople(), active, !hasLoaded, !Task.isCancelled,
                           channelGeneration == epoch {
                     people = Dictionary(cachedPeople.map { ($0.id, $0) }, uniquingKeysWith: { _, new in new })
+                    overlayOwnStatus()
                     peopleChanged()
                 }
             } catch { report(error) }
@@ -1643,6 +1680,7 @@ final class WorkspaceStore {
         people = [:]
         directory = nil
         statusClockTask?.cancel(); statusClockTask = nil; statusClockTarget = nil
+        ownStatusOverlay = nil; ownServerStatus = nil
         directoryFailed = false
         peopleDirectoryLoading = false
         directoryStamp = 0; peopleAppliedStamp = 0

@@ -126,4 +126,37 @@ struct UserStatusTests {
         workspace.applyOwnStatus(.empty)
         #expect(workspace.selfPerson.status(at: .now) == nil)
     }
+
+    @Test("保存した値は、保存前の行の同期では消えず、新しい行が届くと置き換わる")
+    func ownStatusSurvivesStaleSync() async throws {
+        let client = PreviewChatClient()
+        let workspace = WorkspaceStore(client: client, user: client.currentUser, recentEmojiDefaults: nil)
+        let initial = client.previewStatus.text
+        await workspace.refresh()
+        for _ in 0..<100 where workspace.selfPerson.status_text != initial { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(workspace.selfPerson.status_text == initial)
+        let saved = UserStatus(emoji: "🍜", text: "外出", expiresAt: nil)
+        workspace.applyOwnStatus(saved)
+        // サーバーの名簿は、まだ保存前の行を返す。
+        await workspace.refresh()
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(workspace.selfPerson.status(at: .now) == saved)
+        // 別の端末での変更など、保存前と違う行が届いたら、そちらを使う。
+        client.previewStatus = UserStatus(emoji: "🏠", text: "帰宅", expiresAt: nil)
+        await workspace.refresh()
+        for _ in 0..<100 where workspace.selfPerson.status_text != "帰宅" { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(workspace.selfPerson.status(at: .now) == UserStatus(emoji: "🏠", text: "帰宅", expiresAt: nil))
+    }
+
+    @Test("Web が保存する Emoji Kitchen のステータス（コードポイントの組）を読み、絵文字の組として示す")
+    func kitchenStatus() throws {
+        let row = try person(#"{"id":"u1","user_name":"sakura","display_name":"さくら","is_bot":"f","status_text":"","status_emoji":"kitchen:1f431_1f600","status_expires_at":null}"#)
+        #expect(row.status(at: .now)?.emoji == "kitchen:1f431_1f600")
+        #expect(ReactionEmoji.kitchenLabel("kitchen:1f431_1f600") == "🐱 + 😀")
+        // 選択 UI が返す値も同じ形式になる。
+        #expect(ReactionEmoji.key("kitchen:😀_🐱") == "kitchen:1f431_1f600")
+        let client = PreviewChatClient()
+        let workspace = WorkspaceStore(client: client, user: client.currentUser, recentEmojiDefaults: nil)
+        #expect(ReactionGlyph(emoji: "kitchen:1f431_1f600", message: nil, workspace: workspace).label == "🐱 + 😀")
+    }
 }

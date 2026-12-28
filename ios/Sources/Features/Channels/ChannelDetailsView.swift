@@ -147,6 +147,8 @@ struct ChannelDetailsView: View {
                                         memberToRemove = person
                                     }
                                     .labelStyle(.iconOnly)
+                                    // 同じ行のメンバー詳細のボタンと、押した位置で区別する。
+                                    .buttonStyle(.borderless)
                                     .accessibilityIdentifier("remove-channel-member-\(person.id)")
                                     .confirmationDialog("\(person.name)をチャンネルから削除しますか？", isPresented: Binding(
                                         get: { memberToRemove?.id == person.id },
@@ -186,7 +188,8 @@ struct ChannelDetailsView: View {
                 if workspace.captureMemberStatus {
                     workspace.captureMemberStatus = false
                     let members = workspace.channelMembers[channel.id] ?? []
-                    memberDetail = members.first(where: { $0.id != workspace.user.id && $0.status(at: .now) != nil })
+                    // 撮影の画像と確認を固定するため、期限つきのステータスの人（固定データのさくら）を選ぶ。
+                    memberDetail = members.first(where: { $0.id != workspace.user.id && $0.status(at: .now)?.expiresAt != nil })
                 }
                 #endif
             }

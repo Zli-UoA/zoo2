@@ -109,6 +109,7 @@ struct PeopleView: View {
                     : "同じ相手との平文DMがすでにある場合は、そのDMが暗号化に切り替わり、もとの平文には戻せません。\n暗号化する前のメッセージは「ここから暗号化されています」の区切りの前にそのまま残ります（あとから編集できません）。\nこれから送るメッセージは、確認済みの端末だけが読めます。")
             }
             .task { await workspace.loadDirectory() }
+            .task { await workspace.loadStatusEmojis() }
             .navigationTitle("新しいDM").navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { AppCloseButton { dismiss() } }
