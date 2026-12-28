@@ -193,18 +193,26 @@ internal fun rememberFeedBinding(
         visible && page == FeedPage.Home, pending = state.home.pendingPosts,
         // 設定を最初に開いても、戻り先の端末に保存した投稿を準備しておく。
         preview = visible && page != FeedPage.Home && state.overlay == null) else null
+    // 引き継ぐのは接続をまたいでホームを表示し続けたときだけ。別タブや戻るプレビューには残さない。
+    val saved = savedHomeDisplay?.takeIf {
+        it.displayed != null && page == FeedPage.Home && !covered && homeRows == null &&
+            state.home.accessRevision == 0 && it.timeline == state.home.timeline && state.home.posts.isNotEmpty()
+    }
+    if (saved == null && savedHomeDisplay?.displayed != null) SideEffect { savedHomeDisplay.displayed = null }
     val home = if (showHome) {
         // スクロール位置の復元に使う新着数と本文は、同じ範囲のものを一度に反映する。
         val count = homeRows?.newNoteCount ?: if (state.home.posts.isEmpty()) state.home.pendingPosts.size else 0
-        // 同じ投稿を返す初回応答でも posts の参照は替わる。通常の行と同じく、
-        // タイムラインや閲覧世代が替わったときと、空が確定したときに以前の表示を外す。
-        val saved = savedHomeDisplay?.takeIf {
-            state.home.accessRevision == 0 && it.timeline == state.home.timeline && state.home.posts.isNotEmpty()
-        }
-        val entries = homeRows?.entries ?: saved?.displayed.orEmpty()
-        if (savedHomeDisplay?.displayed != null && (homeRows != null || saved == null)) {
-            SideEffect { savedHomeDisplay.displayed = null }
-        }
+        val posts = state.home.posts
+        val entries = homeRows?.entries ?: saved?.let {
+            remember(it, FeedRef(posts)) {
+                val displayed = it.displayed.orEmpty()
+                // 初回応答が表示変換を追い越したら、元の投稿と再投稿を区別して残った行だけをつなぐ。
+                if (posts === it.home?.posts) displayed else {
+                    val keys = posts.mapTo(hashSetOf(), HomeTimeline::key)
+                    displayed.filter { row -> row.entryKey in keys }
+                }
+            }
+        }.orEmpty()
         AndroidScreen.Home(state.withOutgoing("/home", entries, newestFirst = true),
             state.home.timeline, state.home.canLoadOlder, newNoteCount = count, loadingNewNotes = state.home.loadingNewNotes,
             newNotesError = state.home.newNotesError, loadFailed = state.home.error || state.home.olderError, online = env.online)

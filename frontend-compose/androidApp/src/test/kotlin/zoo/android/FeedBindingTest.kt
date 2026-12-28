@@ -32,10 +32,20 @@ import zoo.android.ui.*
 class FeedBindingTest {
     @get:Rule val ui = createEmptyComposeRule()
 
-    @Test fun fastHomeResponseKeepsTheSavedPostUntilItsReplacementIsReady() = runTest {
+    @Test fun fastHomeResponseKeepsOnlyRemainingEntriesUntilTheirReplacementIsReady() = checkHomeHandoff("/home") { frames ->
+        assertEquals(listOf(listOf("p")), frames.map { posts -> posts.map { it.entryKey } }.distinct())
+    }
+
+    @Test fun returningFromAnotherTabDoesNotReplayStartupPosts() = checkHomeHandoff("/settings") { frames ->
+        assertEquals(listOf("朝の散歩（編集済み）"), frames.flatten().map { it.body }.distinct())
+    }
+
+    private fun checkHomeHandoff(firstRoute: String, checkFrames: (List<List<TimelineItem>>) -> Unit) = runTest {
         val row = obj("id" to "p", "content" to "朝の散歩", "user_id" to "me", "visibility" to "public")
-        val saved = SavedHomeDisplay("home", SavedHome("home", listOf(row)), emptyMap()).apply {
-            displayed = listOf(TimelineItem("p", "me", "朝の散歩", ""))
+        val repost = obj("post" to row, "display" to obj("entry_id" to "repost:p"))
+        val saved = SavedHomeDisplay("home", SavedHome("home", listOf(row, repost)), emptyMap()).apply {
+            val post = TimelineItem("p", "me", "朝の散歩", "")
+            displayed = listOf(post, post.copy(entryKey = "repost:p"))
         }
         var response = """[{"id":"p","user_id":"me","content":"朝の散歩（編集済み）","visibility":"public"}]"""
         val http = HttpClient(MockEngine { request ->
@@ -52,25 +62,28 @@ class FeedBindingTest {
         val session = Session(Repository(config, transport, http, backgroundScope, synchronize = false),
             backgroundScope, platform.env)
         val phone = AndroidPhoneHost(controller.get(), session, http) {}
-        val state = ConnectedScreenState(session, platform, phone.controller, startupHome = saved.home)
+        val navigation = NavigationHistory(firstRoute)
+        val state = ConnectedScreenState(session, platform, phone.controller, startupHome = saved.home, navigation = navigation)
         try {
             state.home.refresh(retain = true)
             state.home.awaitUpdate()
             assertEquals("朝の散歩（編集済み）", state.home.posts.single().text("content"))
-            val frames = mutableListOf<TimelineItem?>()
+            val frames = mutableListOf<List<TimelineItem>>()
             controller.get().setContent {
-                val feed = rememberFeedBinding(session, state, platform, platform.env, "/home", emptyMap(), TopPage.Home,
+                val route = navigation.current.path
+                val feed = rememberFeedBinding(session, state, platform, platform.env, route, emptyMap(), topPage(route),
                     null, { FeedOptions() }, HomeStartup({}, null), active = true, covered = false, openZap = {},
                     savedHomeDisplay = saved)
-                val posts = (feed.screen as AndroidScreen.Home).posts
-                SideEffect { frames += posts.singleOrNull() }
+                val posts = (feed.screen as? AndroidScreen.Home)?.posts
+                if (posts != null) SideEffect { frames += posts }
             }
-            ui.waitUntil(5_000) { ui.waitForIdle(); frames.lastOrNull()?.body == "朝の散歩（編集済み）" }
-            assertEquals(listOf("p"), frames.map { it?.id }.distinct())
+            if (firstRoute != "/home") ui.runOnIdle { navigation.navigate("/home") }
+            ui.waitUntil(5_000) { ui.waitForIdle(); frames.lastOrNull()?.singleOrNull()?.body == "朝の散歩（編集済み）" }
+            checkFrames(frames)
             response = "[]"
             state.home.refresh(retain = true)
             state.home.awaitUpdate()
-            ui.runOnIdle { assertNull(frames.last()) }
+            ui.runOnIdle { assertTrue(frames.last().isEmpty()) }
         } finally {
             controller.pause().stop().destroy()
             state.close()
