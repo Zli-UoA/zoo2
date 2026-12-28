@@ -22,7 +22,7 @@ internal fun String.isBroadcastMention(): Boolean {
 fun warmMentionAtEnd(text: String): String? {
     val end = text.trimEnd()
     val name = mentionQueryPattern.find(end)?.groupValues?.get(1) ?: return null
-    if (!mentionNamePattern.matches(name) || name.isBroadcastMention()) return null
+    if (!mentionNamePattern.matches(name) || name.trimEnd('.').isEmpty() || name.isBroadcastMention()) return null
     return end + WARM_MENTION_MARK + text.drop(end.length)
 }
 

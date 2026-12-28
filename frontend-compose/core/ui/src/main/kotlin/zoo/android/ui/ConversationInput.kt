@@ -123,6 +123,13 @@ class MentionCandidates(
     val avatar: (zoo.Row) -> String? = { it.text("avatar_url").ifBlank { null } },
 )
 
+@Composable
+internal fun warmMentionLabel(): String {
+    val warm = androidLabel("mentions.warm", "温かいメンション")
+    val hint = androidLabel("mentions.warmHint", "Zoo 内だけに通知")
+    return "$warm · $hint"
+}
+
 private val completionDispatcher = Dispatchers.Default.limitedParallelism(1)
 
 @Composable
@@ -221,13 +228,12 @@ internal class ComposerCompletion(
                     .semantics { if (!suggestionsVisible) hideFromAccessibility() }
                     .verticalScroll(rememberScrollState()),
             ) {
-                val warm = androidLabel("mentions.warm", "温かいメンション")
-                val hint = androidLabel("mentions.warmHint", "Zoo 内だけに通知")
+                val warm = warmMentionLabel()
                 if (allowWarmMentions && options.any { it.canWarm }) {
                     Row(Modifier.fillMaxWidth().padding(horizontal = CompletionDesign.rowInset),
                         horizontalArrangement = Arrangement.spacedBy(CompletionDesign.rowGap, Alignment.End),
                         verticalAlignment = Alignment.CenterVertically) {
-                        Text("$warm · $hint", Modifier.weight(1f, fill = false), color = colors.secondary,
+                        Text(warm, Modifier.weight(1f, fill = false), color = colors.secondary,
                             fontSize = CompletionDesign.hintSize)
                         UiGlyph(UiIcon.BellOff, colors.secondary, AndroidControlSize.inlineIcon)
                     }
@@ -265,7 +271,7 @@ internal class ComposerCompletion(
                             }
                         }
                         if (allowWarmMentions && option.canWarm) {
-                            UiIconButton(UiIcon.BellOff, "@${option.name} $warm · $hint", colors.foreground,
+                            UiIconButton(UiIcon.BellOff, "@${option.name} $warm", colors.foreground,
                                 { pick(option, true) }, enabled = suggestionsVisible)
                         }
                     }

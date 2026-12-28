@@ -23,7 +23,7 @@ fun ForwardConfirmation(
             LabeledField(androidLabel("messages.forwardCommentPlaceholder", "コメントを追加（任意）"),
                 comment, colors, singleLine = false, enabled = !busy, change = change)
             zoo.warmMentionAtEnd(comment)?.let { warm ->
-                TextAction(androidLabel("mentions.warm", "温かいメンション"), colors, enabled = !busy,
+                TextAction(warmMentionLabel(), colors, enabled = !busy,
                     style = TextActionStyle.Plain, icon = UiIcon.BellOff) { change(warm) }
             }
             if (length > 40_000) Text("$length / 40000", color = colors.unread)
