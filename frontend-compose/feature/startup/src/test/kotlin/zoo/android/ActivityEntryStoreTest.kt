@@ -308,6 +308,29 @@ class ActivityEntryStoreTest {
         override fun unavailable() = error("Unexpected operation")
     }
 
+    @Test fun closingAPostCancelsItsPendingNavigationButKeepsTheDraftAndSend() = runTest {
+        val account = ShareAccount(server, "me")
+        val home = StartupInputTarget("visit", 1, TopPage.Home, null, null)
+        val send = StartupAction.Send("room", "送信")
+        val inputs = StartupInputStore(backgroundScope, account, cachedInput, StartupInputs(target = home,
+            drafts = mapOf("room" to InputState("下書き")), pending = listOf(send)))
+        val entries = ActivityEntryStore(backgroundScope, ViewIntentHistory())
+        entries.selectPost(null, account, "42", inputs)
+        inputs.dispatch(StartupInputIntent.Display(home))
+        for (id in listOf("42", "reply")) {
+            inputs.dispatch(StartupInputIntent.Action(home, AndroidUiAction.OpenPost(id)))
+        }
+        assertEquals(3, inputs.state.value.pending.size)
+        entries.selectPost(null, account, null, inputs)
+        assertNull(entries.state.value.post)
+        val connected = assertNotNull(inputs.forAccount(account))
+        assertEquals(listOf<StartupAction>(send), connected.pending)
+        assertEquals("下書き", connected.draft("room").text)
+        assertFalse(connected.awaitingDisplay)
+        inputs.close()
+        entries.close()
+    }
+
     @Test fun homePostAndComposerReplaceTheWaitingLaunchOnlyWhenAccepted() = runTest {
         val account = ShareAccount(server, "me")
         val navigation = NavigationHistory("/home")

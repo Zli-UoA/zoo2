@@ -198,8 +198,7 @@ class StartupWindow<R : StartupConnection>(
             if (startupAccount != null && latest.running == null && latest.visible &&
                 cache != null && cache.channels === startupChannels && sessions.acceptsStartupCache(cache.attempt) &&
                 navigation.visitId == inputTarget.visit && entries.state.value.revision == entry.revision) {
-                if (id != null) inputStore.dispatch(StartupInputIntent.NewDestination(checkingNotification = false))
-                entries.dispatch(ActivityEntryIntent.Post(request, startupAccount, id))
+                entries.selectPost(request, startupAccount, id, inputStore)
             }
         }
     }

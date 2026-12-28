@@ -50,6 +50,7 @@ sealed interface StartupInputIntent {
     data class Action(val target: StartupInputTarget, val action: AndroidUiAction) : StartupInputIntent
     data class Shared(val channel: String, val input: InputState) : StartupInputIntent
     data class NewDestination(val checkingNotification: Boolean) : StartupInputIntent
+    data object ClosePost : StartupInputIntent
     data object Consumed : StartupInputIntent
 }
 
@@ -146,6 +147,8 @@ class StartupInputStore(
                 Transition(displayed.copy(target = next, saved = null), Effect.Read(load))
             }
             is StartupInputIntent.Shared -> Transition(state.edit(intent.channel, intent.input))
+            // 詳細を閉じた後に本文や返信のタップを再生しない。同時に選んだタブや会話の操作は受け付ける。
+            StartupInputIntent.ClosePost -> Transition(state.copy(pending = state.pending.filterNot { it is StartupAction.Screen }))
             // 次の描画まで古い画面の操作は受け付けない。同じ会話を表示する場合に備えて下書きは残す。
             is StartupInputIntent.NewDestination -> {
                 // 通知は接続後に宛先を照合する。開けた場合だけ履歴が進み、古い画面操作は引き継がれない。

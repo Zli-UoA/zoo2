@@ -201,6 +201,12 @@ class ActivityEntryStore(owner: CoroutineScope, private val history: ViewIntentH
         dispatch(ActivityEntryIntent.Receive(request, savedLocation))
     }
 
+    internal fun selectPost(request: LaunchRequest?, account: ShareAccount, id: String?, inputs: StartupInputStore) {
+        if (state.value.request !== request) return
+        inputs.dispatch(if (id == null) StartupInputIntent.ClosePost else StartupInputIntent.NewDestination(checkingNotification = false))
+        dispatch(ActivityEntryIntent.Post(request, account, id))
+    }
+
     fun takeContentLink(server: String?, savedPost: ContentAppLink.Post? = null): ContentAppLink? {
         if (server == null) return null
         val pending = state.value.request ?: return savedPost
