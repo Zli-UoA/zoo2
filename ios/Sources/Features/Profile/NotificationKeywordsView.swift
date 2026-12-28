@@ -74,7 +74,9 @@ struct NotificationKeywordsView: View {
         }
         .task(id: scene) {
             if scene == .active { await settings.refresh() }
+            else { settings.pause() }
         }
+        .onDisappear { settings.pause() }
     }
 
     private func delivery(_ value: Binding<Bool>) -> some View {

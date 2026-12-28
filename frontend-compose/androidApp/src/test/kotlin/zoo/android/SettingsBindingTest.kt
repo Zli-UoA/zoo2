@@ -204,6 +204,35 @@ class SettingsBindingTest {
         assertEquals(listOf<KeywordChange?>(null, KeywordChange.Remove("リリース")), calls)
     }
 
+    @Test fun foregroundDuringSaveReadsTheLatestAccountListOnceAfterSaving() {
+        val saved = NotificationKeyword("Zoo", false)
+        val remote = NotificationKeyword("別端末", true)
+        val calls = mutableListOf<KeywordChange?>()
+        open("notification-keywords") { change ->
+            calls += change
+            when {
+                change != null -> { release.await(); listOf(saved) }
+                calls.size == 1 -> emptyList()
+                else -> listOf(remote)
+            }
+        }
+        fun editor() = (binding.screen as AndroidScreen.SettingsDetail).keywords!!
+        ui.waitUntil(5000) { ui.waitForIdle(); editor().enabled }
+        dispatch(AndroidUiAction.EditKeywords(KeywordAction.Draft(saved)))
+        dispatch(AndroidUiAction.EditKeywords(KeywordAction.Save(KeywordChange.Add(saved))))
+        repeat(2) {
+            ui.runOnIdle { navigation.visible = false }
+            ui.waitForIdle()
+            ui.runOnIdle { navigation.visible = true }
+            ui.waitForIdle()
+        }
+        assertEquals(2, calls.size)
+        ui.runOnIdle { release.complete(Unit) }
+        ui.waitUntil(5000) { ui.waitForIdle(); editor().enabled }
+        assertEquals(listOf(remote), editor().entries)
+        assertEquals(listOf<KeywordChange?>(null, KeywordChange.Add(saved), null), calls)
+    }
+
     @Test fun devicePreferencesAndShortcutsFollowTheCurrentPage() {
         open("display")
         dispatch(AndroidUiAction.OpenSetting("language"))

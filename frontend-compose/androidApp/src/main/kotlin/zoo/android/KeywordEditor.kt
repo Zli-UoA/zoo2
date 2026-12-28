@@ -2,6 +2,7 @@ package zoo.android
 
 import androidx.compose.runtime.*
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
@@ -18,10 +19,13 @@ internal class KeywordEditor(private val app: Session) {
         private set
     var attempt by mutableIntStateOf(0)
         private set
-    private var saving = false
+    private var saving: Job? = null
 
     suspend fun read() {
-        if (saving) return
+        // A resumed visit must see changes made on other devices after the write's
+        // snapshot. ScreenStore cancels this wait on hide and keeps one reader.
+        saving?.join()
+        currentCoroutineContext().ensureActive()
         state = state.copy(busy = true, failed = false)
         val result = request { app.notificationKeywords.read() }
         currentCoroutineContext().ensureActive()
@@ -45,12 +49,10 @@ internal class KeywordEditor(private val app: Session) {
             is KeywordChange.Remove -> entries.any { it.word == change.word }
         }
         if (!valid) return
-        saving = true
         state = state.copy(busy = true)
-        app.scope.launch {
+        saving = app.scope.launch {
             val result = request { app.notificationKeywords.update(change) }
             ensureActive()
-            saving = false
             val clear = result != null && change is KeywordChange.Add
             state = state.copy(
                 draft = if (clear) state.draft.copy(word = "") else state.draft,

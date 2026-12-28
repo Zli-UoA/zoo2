@@ -43,34 +43,39 @@ export function NotificationKeywordsSettings() {
   const [inAppOnly, setInAppOnly] = useState(false);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
-  const pending = useRef<AbortController | null>(null);
+  const pending = useRef<{ controller: AbortController; refresh: boolean } | null>(null);
 
-  // One request per visit or foreground transition. A mutation returns the complete
-  // account list, so overlapping reloads cannot replace it with an earlier snapshot.
+  // A foreground transition may come after another device saved a change. Finish the
+  // active RPC, then fetch once for all such transitions without repeating a mutation.
   const run = useCallback(
     async (change?: KeywordChange) => {
-      if (pending.current) return;
-      const controller = new AbortController();
-      const { signal } = controller;
-      pending.current = controller;
+      if (pending.current) {
+        if (!change) pending.current.refresh = true;
+        return;
+      }
+      const request = { controller: new AbortController(), refresh: false };
+      const { signal } = request.controller;
+      pending.current = request;
       setBusy(true);
       setFailed(false);
-      try {
-        const snapshot = change
-          ? await api.updateNotificationKeyword(change, signal)
-          : await api.getNotificationKeywords(signal);
-        if (!signal.aborted) {
-          setRows(snapshot);
-          if (change?.case === "add") setDraft("");
+      let mutation = change;
+      do {
+        request.refresh = false;
+        try {
+          const snapshot = mutation
+            ? await api.updateNotificationKeyword(mutation, signal)
+            : await api.getNotificationKeywords(signal);
+          if (signal.aborted) return;
+          if (mutation?.case === "add") setDraft("");
+          if (!request.refresh || document.hidden) setRows(snapshot);
+        } catch {
+          if (signal.aborted) return;
+          if (!request.refresh || document.hidden) setFailed(true);
         }
-      } catch {
-        if (!signal.aborted) setFailed(true);
-      } finally {
-        if (!signal.aborted) {
-          pending.current = null;
-          setBusy(false);
-        }
-      }
+        mutation = undefined;
+      } while (request.refresh && !document.hidden);
+      pending.current = null;
+      setBusy(false);
     },
     [api],
   );
@@ -85,7 +90,7 @@ export function NotificationKeywordsSettings() {
     return () => {
       document.removeEventListener("visibilitychange", refresh);
       window.removeEventListener("online", refresh);
-      pending.current?.abort();
+      pending.current?.controller.abort();
       pending.current = null;
     };
   }, [run]);

@@ -11,6 +11,7 @@ pub(in crate::ui) struct Editor {
     pub(in crate::ui) busy: bool,
     pub(in crate::ui) failed: bool,
     adding: bool,
+    refresh_pending: bool,
     invalid_input: bool,
 }
 
@@ -45,6 +46,7 @@ impl Editor {
     fn close(&mut self) {
         self.draft = None;
         self.entries.clear();
+        self.refresh_pending = false;
         self.index = 0;
         self.invalid_input = false;
     }
@@ -52,7 +54,11 @@ impl Editor {
 
 impl App {
     pub(super) fn request_keywords(&mut self, change: Option<KeywordChange>) {
-        if self.keywords.busy || !self.terminal_active {
+        if !self.terminal_active {
+            return;
+        }
+        if self.keywords.busy {
+            self.keywords.refresh_pending |= change.is_none();
             return;
         }
         self.keywords.busy = true;
@@ -71,6 +77,14 @@ impl App {
         editor.busy = false;
         if self.mode != Mode::Keywords {
             editor.close();
+            return;
+        }
+        // 再表示や前面への復帰が重なったら、保存を繰り返さずに一度だけ読み直す。
+        if std::mem::take(&mut editor.refresh_pending) && self.terminal_active {
+            if editor.adding && result.is_some() {
+                editor.draft = None;
+            }
+            self.request_keywords(None);
             return;
         }
         let Some(entries) = result else {
@@ -266,6 +280,31 @@ mod tests {
         assert_eq!(app.mode, Mode::Normal);
         assert!(app.keywords.entries.is_empty());
         assert!(app.composer.lines().join("").is_empty());
+    }
+
+    #[tokio::test]
+    async fn keywords_coalesce_foreground_requests_during_a_save() {
+        let server = MockServer::start().await;
+        let (mut app, mut events) = super::super::tests::api_test_app(&server.uri());
+        let quiet = b"\x0a\x07\x0a\x03Zoo\x10\x01";
+        expect_rpc(&server, b"", b"").await;
+        press(&mut app, KeyCode::Char('K'));
+        complete(&mut app, &mut events).await;
+        server.verify().await;
+        server.reset().await;
+        expect_rpc(&server, quiet, quiet).await;
+        expect_rpc(&server, b"", b"\x0a\x05\x0a\x03Web").await;
+        press(&mut app, KeyCode::Char('a'));
+        app.on_terminal_event(Event::Paste("Zoo".into()));
+        press(&mut app, KeyCode::Tab);
+        press(&mut app, KeyCode::Enter);
+        for _ in 0..2 {
+            app.on_terminal_event(Event::FocusLost);
+            app.on_terminal_event(Event::FocusGained);
+        }
+        complete(&mut app, &mut events).await;
+        assert_eq!(app.keywords.entries[0].word, "Web");
+        assert!(app.keywords.draft.is_none());
     }
 
     #[tokio::test]

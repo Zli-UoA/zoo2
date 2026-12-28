@@ -107,6 +107,32 @@ struct ChannelNotificationTests {
         #expect(!store.enabled)
     }
 
+    @Test("キーワードの保存中に前面へ戻ったら保存完了後に1回だけ読み直す")
+    func keywordForegroundDuringSave() async throws {
+        @MainActor final class Delayed: NotificationKeywordClient {
+            var requests = 0
+            var response: CheckedContinuation<[NotificationKeyword], Never>?
+            func notificationKeywords(_ change: NotificationKeywordChange?) async throws -> [NotificationKeyword] {
+                requests += 1
+                if change != nil { return await withCheckedContinuation { response = $0 } }
+                return requests == 1 ? [] : [NotificationKeyword(word: "別端末", inAppOnly: true)]
+            }
+        }
+        let api = Delayed()
+        let store = NotificationKeywords(client: api)
+        let word = NotificationKeyword(word: "Zoo", inAppOnly: false)
+        await store.refresh()
+        let save = Task { await store.save(.add(word)) }
+        while api.response == nil { try Task.checkCancellation(); await Task.yield() }
+        await store.refresh()
+        await store.refresh()
+        #expect(api.requests == 2)
+        api.response?.resume(returning: [word])
+        #expect(await save.value)
+        #expect(api.requests == 3)
+        #expect(store.entries == [NotificationKeyword(word: "別端末", inAppOnly: true)])
+    }
+
     @Test("本人の専用Shapeだけを購読し、キャンセルで通信を終える")
     func subscription() async throws {
         let harness = try ChatHarness()

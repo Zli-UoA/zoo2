@@ -7,6 +7,7 @@ final class NotificationKeywords {
     private let client: any NotificationKeywordClient
     private var active = true
     private var request: Task<[NotificationKeyword], Error>?
+    private var refreshPending = false
     private(set) var entries: [NotificationKeyword]?
     private(set) var failed = false
     var onExpiredSession: (() -> Void)?
@@ -16,9 +17,15 @@ final class NotificationKeywords {
     init(client: any NotificationKeywordClient) { self.client = client }
 
     func refresh() async {
-        guard active, !busy, !Task.isCancelled else { return }
+        guard active, !Task.isCancelled else { return }
+        if busy {
+            refreshPending = true
+            return
+        }
         _ = await perform(nil)
     }
+
+    func pause() { refreshPending = false }
 
     @discardableResult
     func save(_ change: NotificationKeywordChange) async -> Bool {
@@ -35,21 +42,31 @@ final class NotificationKeywords {
     }
 
     private func perform(_ change: NotificationKeywordChange?) async -> Bool {
+        var mutation = change
+        var saved = false
         failed = false
-        let task = Task { [client] in try await client.notificationKeywords(change) }
-        request = task
         defer { request = nil }
-        do {
-            let result = try await task.value
-            guard active else { return false }
-            entries = result
-            return true
-        } catch {
-            guard active else { return false }
-            failed = true
-            if case ZooError.expiredSession = error { onExpiredSession?() }
-            return false
-        }
+        repeat {
+            refreshPending = false
+            let task = Task { [client, mutation] in try await client.notificationKeywords(mutation) }
+            request = task
+            do {
+                let result = try await task.value
+                guard active else { return false }
+                if mutation != nil { saved = true }
+                if !refreshPending { entries = result }
+            } catch {
+                guard active else { return false }
+                if case ZooError.expiredSession = error {
+                    onExpiredSession?()
+                    refreshPending = false
+                }
+                failed = !refreshPending
+            }
+            // 前面へ戻った回数にかかわらず、次は一覧だけを取得する。
+            mutation = nil
+        } while active && refreshPending
+        return saved
     }
 
     func shutdown() {
