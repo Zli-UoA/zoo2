@@ -39,10 +39,15 @@ test('combine independent changes and follow test dependencies without chaining 
   assert.ok(affected.includes('platform:phone') && related.includes('ui-preview'));
   assert.ok(tests.includes('feature:search') && tests.includes('feature:settings'));
   assert.ok(!tests.includes('feature:channels'));
-  assert.equal(tasks.length, new Set(tasks).size);
+  const gradle = tasks.filter(task => task.startsWith(':'));
+  assert.equal(gradle.length, new Set(gradle).size);
+  assert.ok(!tasks.includes('zoo.android.MediaPreviewAccessTest'));
+  assert.ok(select([change('feature/search/src/main/kotlin/zoo/android/SearchWindow.kt')])
+    .tasks.includes('zoo.android.MediaPreviewAccessTest'));
   const crypto = select([change('data/crypto/src/main/kotlin/zoo/crypto/Message.kt')]);
   assert.ok(crypto.affected.includes('platform:notifications') && crypto.related.includes('feature:media'));
   assert.ok(!crypto.affected.includes('feature:media'));
+  assert.ok(!crypto.tasks.includes('zoo.android.MediaPreviewAccessTest'));
 });
 
 test('shared and ambiguous inputs, main and manual jobs use the complete build', () => {

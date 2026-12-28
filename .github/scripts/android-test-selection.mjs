@@ -10,6 +10,7 @@ const directory = name => name.replaceAll(':', '/');
 // 画面間の操作は shell のコールバックを通る。片方を変更したら、もう片方のテストも実行する。
 // ここには Gradle の依存を追加しない。別の操作にまで連鎖させず、操作ごとにまとめる。
 const journeys = [
+  ['feature:conversation:state', 'feature:conversation'],
   ['feature:channels', 'feature:conversation', 'feature:encryption'],
   ['feature:conversation', 'feature:search', 'feature:media'],
   ['feature:conversation', 'feature:share', 'feature:home'],
@@ -25,9 +26,25 @@ const required = [
   ...names.filter(name => modules[name].captures),
 ];
 
-function plan(full, reason, changed = [], affected = [], related = []) {
-  const selected = new Set([...changed, ...affected, ...related, ...required]);
-  const tests = full ? names : names.filter(name => selected.has(name));
+// 他画面の変更でもコールド起動から通知を受け取り、既読と返信を扱えるか確認する。
+// 撮影だけで選ばれた機能では撮影ケースを実行する。依存元が変わった場合は全件を実行する。
+const smokeTests = {
+  'platform:notifications': ['AndroidPushTest.cold*', 'NotificationActionsTest', 'NotificationReplyTest'],
+  'feature:admin': ['AdminSettingsTest.settingsScreensAndRevisionBoundApproval'],
+  'feature:zap': ['ZapDialogCaptureTest'],
+  'feature:encryption': ['VerificationCaptureTest'],
+};
+const journeyTests = {
+  // 検索や投稿から開いた後の権限変更、画面を離れた後の遅延応答。
+  'feature:media': ['MediaPreviewAccessTest', 'DocumentPreviewStoreTest'],
+};
+
+function plan(full, reason, changed = [], affected = [], related = [], testUsers = []) {
+  const complete = new Set([...changed, ...affected, ...testUsers]);
+  const selected = new Set([...complete, ...related, ...required]);
+  // 撮影待ちで一方のワーカーが空かないよう、時間のかかるテストから開始する。
+  const ordered = new Set(['ui-preview', 'shell', 'androidApp', ...names]);
+  const tests = full ? names : [...ordered].filter(name => selected.has(name));
   const tasks = [':androidApp:assembleDebug'];
   for (const name of names) {
     if (['androidTest', 'androidInstrumentedTest'].some(source =>
@@ -41,6 +58,9 @@ function plan(full, reason, changed = [], affected = [], related = []) {
   } else {
     for (const name of tests) {
       tasks.push(':' + name + (modules[name].kind === 'jvm' ? ':jvmTest' : ':testDebugUnitTest'));
+      if (complete.has(name)) continue;
+      const filters = related.has(name) ? journeyTests[name] : smokeTests[name];
+      for (const filter of filters ?? []) tasks.push('--tests', 'zoo.android.' + filter);
     }
     for (const name of new Set(['core:ui', 'androidApp', ...changed, ...affected])) {
       if (modules[name].kind !== 'jvm') tasks.push(':' + name + ':lintDebug');
@@ -79,18 +99,22 @@ export function selectAndroid(eventName, changes) {
 
   // Set の反復中に追加した利用側もたどる。テスト専用の参照はそのテストで止める。
   const related = new Set();
+  const testUsers = new Set();
   for (const input of affected) {
     for (const name of names) {
       const { api, implementation, test } = modules[name];
       if (api?.includes(input) || implementation?.includes(input)) affected.add(name);
-      if (test?.includes(input)) related.add(name);
+      if (test?.includes(input)) {
+        related.add(name);
+        testUsers.add(name);
+      }
     }
     for (const journey of journeys) {
       if (journey.includes(input)) journey.forEach(name => related.add(name));
     }
   }
   affected.forEach(name => related.delete(name));
-  return plan(false, 'Android module dependencies, UI journeys and smoke tests', changed, affected, related);
+  return plan(false, 'Android module dependencies, UI journeys and smoke tests', changed, affected, related, testUsers);
 }
 
 // ローカルでもリポジトリのルートから変更パスを指定して CI と同じタスクを確認できる。
