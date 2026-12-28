@@ -103,6 +103,12 @@ CREATE TABLE user_channel_notification_settings (
 CREATE INDEX idx_user_channel_notification_settings_channel_id
   ON user_channel_notification_settings (channel_id, user_id);
 
+-- アカウント本人だけが読み書きする。メンバーや通知設定の Shape には配らない。
+CREATE TABLE user_notification_keywords (
+  user_id text PRIMARY KEY REFERENCES users (id) ON UPDATE CASCADE ON DELETE CASCADE,
+  keywords jsonb NOT NULL CHECK (jsonb_array_length(keywords) BETWEEN 1 AND 10)
+);
+
 -- メンバーシップの追加・削除に設定行を追随させる。旧アプリが channel_user に書いた通知レベルは
 -- 新しいテーブルへ写し、古い列は既定値へ戻す（ローリング更新中もメンバー一覧から実際の設定を読めない）。
 CREATE FUNCTION user_channel_notification_settings_sync() RETURNS trigger AS $$

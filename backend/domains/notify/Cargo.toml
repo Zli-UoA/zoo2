@@ -41,4 +41,5 @@ tables = [
     "notifications",
     "push_subscriptions",
     "user_channel_notification_settings",
+    "user_notification_keywords",
 ]

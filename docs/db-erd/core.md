@@ -594,6 +594,11 @@ erDiagram
       timestamp(3) updated_at
     }
     user_identities }o--o| users : user_identities_user_id_fkey
+    user_notification_keywords {
+      text user_id PK,FK
+      jsonb keywords
+    }
+    user_notification_keywords |o--o| users : user_notification_keywords_user_id_fkey
     user_oidc_names {
       text user_id PK,FK
       character_varying(255) display_name
