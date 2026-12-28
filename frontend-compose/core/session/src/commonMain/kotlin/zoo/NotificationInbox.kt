@@ -1,7 +1,6 @@
 package zoo
 
 import androidx.compose.runtime.mutableStateMapOf
-import androidx.compose.runtime.mutableStateSetOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.setValue
@@ -11,6 +10,9 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.combine
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 
@@ -22,20 +24,24 @@ data class NotificationReactionContext(
     val actorId: String,
     val display: Row,
     val networkRevision: Int = 0,
-)
+    val channelId: String = "",
+    val messageId: String = "",
+) {
+    internal fun displayKey() = if (networkRevision == 0) this else copy(networkRevision = 0)
+}
 
-internal data class ReactionPreview(val available: Boolean, val badge: NotificationReaction?)
+internal data class ReactionPreview(val available: Boolean, val badge: NotificationReaction?, val checkedAt: Int)
 
 /** 絵文字の補完や再接続をまたいで、古いグループを既読にしないための表示入力。 */
 class InboxSource internal constructor(
     val window: NotificationWindow, private val people: List<Row>, internal val revision: Int,
     internal val previewRevision: Int, internal val deniedRevision: Int,
-    private val unavailable: Set<String>, private val previews: Map<NotificationReactionContext, ReactionPreview>,
+    private val previews: Map<NotificationReactionContext, ReactionPreview>,
 ) {
     fun prepare(translate: (String, Map<String, String>) -> String, time: (String) -> String): PreparedInbox {
         val groups = unifiedNotificationFeed(window.notices, window.federated, window.cursor != null).entries.associateBy { it.key }
         return PreparedInbox(this, groups,
-            notificationDisplays(groups, people, translate, time, revision, unavailable, previews::get))
+            notificationDisplays(groups, people, translate, time, revision) { previews[it.displayKey()] })
     }
 }
 
@@ -47,7 +53,7 @@ class PreparedInbox internal constructor(
 private fun Row.missingReactionContext(revision: Int, display: Row = nested("display_data")): NotificationReactionContext? {
     if (text("notification_type") != "reaction" || text("id").isBlank()) return null
     if (display["reactions"] is JsonArray) return null
-    return NotificationReactionContext(text("id"), text("actor_id"), display, revision)
+    return NotificationReactionContext(text("id"), text("actor_id"), display, revision, text("channel_id"), text("message_id"))
 }
 
 data class NotificationActor(val id: String, val name: String, val avatar: String?)
@@ -78,8 +84,6 @@ class NotificationInbox internal constructor(private val session: Session) {
     private val targetFields = listOf("user_id", "actor_id", "channel_id", "message_id", "post_id", "target_post_id",
         "activity_id", "notification_type", "kind", "pending")
     private val previews = mutableStateMapOf<NotificationReactionContext, ReactionPreview>()
-    // A reconnect invalidates the response, but a denied link stays hidden during revalidation.
-    private val unavailableIds = mutableStateSetOf<String>()
     private val pending = mutableMapOf<NotificationReactionContext, Job>()
     private var previewRevision by mutableIntStateOf(0)
     private var deniedRevision by mutableIntStateOf(0)
@@ -96,12 +100,15 @@ class NotificationInbox internal constructor(private val session: Session) {
 
     // Keep read receipts out of the key. A removed notification must also lose its cached permission.
     private val changes = session.scope.launch {
-        session.repo.notifications.displayRows.collect { rows ->
-            if (previews.isEmpty() && pending.isEmpty() && unavailableIds.isEmpty()) return@collect
-            val current = rows.mapNotNullTo(mutableSetOf()) { it.missingReactionContext(session.networkRevision) }
+        combine(session.repo.notifications.displayRows, session.repo.channelsWithoutAccess, ::Pair).collect { (rows, blocked) ->
+            if (previews.isEmpty() && pending.isEmpty()) return@collect
+            val current = session.prepareDisplay {
+                rows.asSequence().filterNot { it.text("channel_id") in blocked }
+                    .mapNotNull { it.missingReactionContext(0) }.toSet()
+            }
+            if (rows !== session.repo.notifications.displayRows.value || blocked !== session.repo.channelsWithoutAccess.value) return@collect
             previews.keys.retainAll(current)
-            if (unavailableIds.isNotEmpty()) unavailableIds.retainAll(current.mapTo(mutableSetOf()) { it.id })
-            (pending.keys - current).forEach { pending.remove(it)?.cancel() }
+            pending.keys.filterNot { it.displayKey() in current }.forEach { pending.remove(it)?.cancel() }
             previewRevision++
         }
     }
@@ -113,14 +120,14 @@ class NotificationInbox internal constructor(private val session: Session) {
 
     internal fun reset() {
         cancelPending()
-        previews.clear()
+        // 次の接続で照合し直す。転送先や権限が変わっていない表示用バッジはその間も使える。
         previewRevision++
     }
 
     internal fun close() {
         windows.close()
         changes.cancel()
-        unavailableIds.clear()
+        previews.clear()
         reset()
     }
 
@@ -128,7 +135,7 @@ class NotificationInbox internal constructor(private val session: Session) {
     val nextCursor: String? get() = session.activityPubNotifications.nextCursor
 
     fun source(page: NotificationWindow, people: List<Row>) = InboxSource(page,
-        people, session.networkRevision, previewRevision, deniedRevision, unavailableIds.toSet(), previews.toMap())
+        people, session.networkRevision, previewRevision, deniedRevision, previews.toMap())
 
     /** 削除・失効だけを即時に除く。新着・既読・画像の更新時は次の表示ができるまで読み続けられる。 */
     fun revoked(inbox: PreparedInbox): Set<String> {
@@ -140,14 +147,16 @@ class NotificationInbox internal constructor(private val session: Session) {
         return inbox.groups.filterValues { group ->
             if (group.item != null) !current(group.item, session.activityPubNotifications.items)
             else denied || group.channel.orEmpty().any { row ->
-                row.text("channel_id") in blocked || row.text("id") in unavailableIds
+                row.text("channel_id") in blocked || deniedTarget(row)
             }
         }.keys
     }
 
+    private fun deniedTarget(row: Row) = row.missingReactionContext(0)?.let { previews[it]?.available == false } == true
+
     private fun current(row: Row, rows: List<Row>): Boolean {
         val id = row.text("id")
-        if (id in unavailableIds || row.text("channel_id") in session.repo.channelsWithoutAccess.value) return false
+        if (deniedTarget(row) || row.text("channel_id") in session.repo.channelsWithoutAccess.value) return false
         val now = rows.firstOrNull { it.text("id") == id } ?: return false
         if (row === now) return true
         val display = now.nested("display_data")
@@ -181,26 +190,41 @@ class NotificationInbox internal constructor(private val session: Session) {
             val count = args["count"]?.toIntOrNull()
             if (count == null) session.t(key) else session.tCount(key, count, *args.minus("count").toList().toTypedArray())
         },
-        session.platform::notificationTime, session.networkRevision, unavailableIds,
-    ) { previews[it] }
+        session.platform::notificationTime, session.networkRevision,
+    ) { previews[it.displayKey()] }
 
     fun loadReactions(context: NotificationReactionContext) {
-        if (context in previews || context in pending || !session.env.online) return
+        val key = context.displayKey()
+        if (previews[key]?.checkedAt == context.networkRevision || context in pending || !session.env.online) return
         if (!isCurrent(context)) return
-        // Scrolling a row out of composition must not restart its request on the way back.
+        // 画面内の複数のカードや複数窓で、表示中の通知だけを補う。
         val job = session.scope.launch(start = CoroutineStart.LAZY) {
+            val reader = coroutineContext[Job]
+            fun current() = pending[context] === reader && isCurrent(context)
+            fun publish(preview: ReactionPreview) {
+                if (!current()) return
+                if (!preview.available) deniedRevision++
+                previews[key] = preview
+                previewRevision++
+            }
             try {
-                val preview = fetchPreview(context)
-                if (preview == null) {
-                    delay(5_000) // Suppress rapid retries on transient errors.
-                } else if (pending[context] === coroutineContext[Job] && isCurrent(context)) {
-                    if (preview.available) unavailableIds.remove(context.id)
-                    else if (unavailableIds.add(context.id)) deniedRevision++
-                    previews[context] = preview
-                    previewRevision++
-                }
+                DisplayRead { fetchPreview(context) }.collect(::current,
+                    onDenied = { publish(ReactionPreview(false, null, context.networkRevision)) },
+                ) { preview, _ -> publish(preview) }
+                // 絵文字画像は個別に補う。取得前に文字と閲覧可否を確定する。
+                val preview = previews[key]?.takeIf { it.checkedAt == context.networkRevision } ?: return@launch
+                val badge = preview.badge ?: return@launch
+                if (badge.image != null || !badge.emoji.startsWith(":") || !badge.emoji.endsWith(":")) return@launch
+                session.loadWorkspaceEmojis()
+                val image = session.workspaceEmojiIndex[badge.emoji] ?: return@launch
+                if (previews[key] === preview) publish(preview.copy(badge = badge.copy(image = image)))
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                // 既存の連続再試行の抑制。直前の表示には影響しない。
+                if (!failure.deniesDisplayAccess && current()) delay(5_000)
             } finally {
-                if (pending[context] === coroutineContext[Job]) pending.remove(context)
+                if (pending[context] === reader) pending.remove(context)
             }
         }
         pending[context] = job
@@ -208,37 +232,21 @@ class NotificationInbox internal constructor(private val session: Session) {
     }
 
     private fun isCurrent(context: NotificationReactionContext): Boolean =
-        session.repo.notifications.displayRows.value.firstOrNull { it.text("id") == context.id }
-            ?.missingReactionContext(session.networkRevision) == context
+        context.networkRevision == session.networkRevision && context.channelId !in session.repo.channelsWithoutAccess.value &&
+            session.repo.notifications.displayRows.value.firstOrNull { it.text("id") == context.id }
+                ?.missingReactionContext(session.networkRevision) == context
 
-    private suspend fun fetchPreview(context: NotificationReactionContext): ReactionPreview? {
-        val data = try {
-            session.readDisplay("/api/notifications/${context.id.encodeURLPathPart()}/context") as? JsonObject
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (failure: ApiException) {
-            return if (failure.status == 403 || failure.status == 404) ReactionPreview(false, null) else null
-        } catch (_: Exception) {
-            return null
+    private suspend fun fetchPreview(context: NotificationReactionContext): ReactionPreview {
+        val data = session.readDisplay("/api/notifications/${context.id.encodeURLPathPart()}/context").jsonObject
+        val images = session.workspaceEmojiIndex
+        return session.prepareDisplay {
+            val message = data.getValue("message")
+            if (message is JsonNull) return@prepareDisplay ReactionPreview(false, null, context.networkRevision)
+            require(context.messageId.isNotBlank() && message.jsonObject.text("id") == context.messageId)
+            val emoji = data.getValue("reactions").confirmedRows().firstOrNull { it.text("user_id") == context.actorId }
+                ?.text("emoji")?.takeIf { it.isNotBlank() }
+            ReactionPreview(true, emoji?.let { reactionBadge(it, images[it]) }, context.networkRevision)
         }
-        if (data == null || "message" !in data) return null
-        if (data.nested("message").isEmpty()) return ReactionPreview(false, null)
-        val emoji = data.array("reactions").rows().firstOrNull { it.text("user_id") == context.actorId }
-            ?.text("emoji")?.takeIf { it.isNotBlank() } ?: return ReactionPreview(true, null)
-        if (emoji.startsWith(":") && emoji.endsWith(":")) {
-            try {
-                session.loadWorkspaceEmojis()
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                // Keep Unicode reactions and show the shortcode if its image is unavailable.
-            }
-        }
-        val name = emoji.removeSurrounding(":")
-        val image = if (name == emoji) null else session.workspaceEmojis.firstOrNull {
-            it.text("name") == name || it.array("aliases").any { alias -> alias.toString().trim('"') == name }
-        }?.text("url")?.takeIf { it.isNotBlank() }
-        return ReactionPreview(true, reactionBadge(emoji, image))
     }
 
     fun viewedIds(ids: Collection<String>) {
@@ -303,7 +311,6 @@ private fun notificationDisplays(
     translate: (String, Map<String, String>) -> String,
     time: (String) -> String,
     revision: Int = 0,
-    unavailableIds: Set<String> = emptySet(),
     preview: (NotificationReactionContext) -> ReactionPreview? = { null },
 ): List<NotificationDisplay> {
     val users = people.associateBy { it.text("id") }
@@ -324,7 +331,7 @@ private fun notificationDisplays(
         val context = item.missingReactionContext(revision, display)
         val fallback = context?.let(preview)
         val targetUnavailable = fallback?.available?.not()
-            ?: (context?.id in unavailableIds || ("message" in display && display.nested("message").isEmpty()))
+            ?: ("message" in display && display.nested("message").isEmpty())
         // An empty array is authoritative after the last reaction was removed.
         val embedded = display["reactions"] as? JsonArray
         val badge = if (item.text("notification_type") == "reaction" && !targetUnavailable) {
@@ -352,7 +359,7 @@ private fun notificationDisplays(
             item.notificationChannelName().takeIf { it.isNotBlank() }
                 ?.let { "#${it.trimStart('#')}" } ?: publicUrl(item.text("post_id"))?.host,
             reactions = listOfNotNull(badge ?: fallback?.badge ?: latest.item?.takeIf { noticeKind(it) == "like" }?.let(::federatedReaction)),
-            reactionContext = context?.takeIf { fallback == null },
+            reactionContext = context?.takeIf { fallback?.checkedAt != revision },
         )
     }
 }

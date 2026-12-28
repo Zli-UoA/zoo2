@@ -425,6 +425,62 @@ class RepositoryTest {
     }
 
     @Test
+    fun reactionBadgesRemainOnlyForTheSameMessageUntilAnEmptyOrDeniedResponse() = runTest {
+        val pending = CompletableDeferred<Unit>()
+        val refresh = CompletableDeferred<Unit>()
+        var calls = 0
+        val http = HttpClient(MockEngine) {
+            engine {
+                dispatcher = StandardTestDispatcher(testScheduler)
+                addHandler { request ->
+                    if (!request.url.encodedPath.endsWith("/context")) {
+                        pending.await()
+                        respond("{}")
+                    } else when (++calls) {
+                        1 -> respond("""{"message":{"id":"m"},"reactions":[{"user_id":"alice","emoji":"🎉"}]}""")
+                        2 -> { refresh.await(); respond("{}", HttpStatusCode.ServiceUnavailable) }
+                        3 -> respond("""{"message":{"id":"unrelated"},"reactions":[]}""")
+                        4 -> respond("""{"message":{"id":"m"},"reactions":[]}""")
+                        else -> respond("{}", HttpStatusCode.Gone)
+                    }
+                }
+            }
+        }
+        val repo = Repository(config, FakePlatform(), http, backgroundScope, synchronize = false)
+        val app = Session(repo, backgroundScope, Environment())
+        val inbox = app.notificationInbox
+        try {
+            val row = obj("id" to "notice", "actor_id" to "alice", "channel_id" to "room", "message_id" to "m",
+                "notification_type" to "reaction", "created_at" to "2026-11-01T00:00:00Z", "display_data" to obj())
+            backgroundScope.launch { repo.notifications.write(repo.api, "/pending-notification", "POST", row = row) }
+            runCurrent()
+            fun load(resume: Boolean = true) {
+                if (resume) app.update(app.env, reconnect = true)
+                inbox.loadReactions(assertNotNull(inbox.snapshot().single().reactionContext))
+                runCurrent()
+            }
+            fun emoji() = inbox.snapshot().single().reactions.singleOrNull()?.emoji
+            load(resume = false)
+            assertEquals("🎉", emoji())
+            assertTrue(inbox.snapshot(listOf(JsonObject(row + obj("message_id" to "other")))).single().reactions.isEmpty())
+            load()
+            assertEquals("🎉", emoji())
+            refresh.complete(Unit)
+            runCurrent()
+            assertEquals("🎉", emoji())
+            load()
+            assertEquals("🎉", emoji())
+            load()
+            assertNull(emoji())
+            load()
+            assertNull(inbox.snapshot().single().target)
+            val moved = inbox.snapshot(listOf(JsonObject(row + obj("message_id" to "other")))).single()
+            assertEquals("/channels/room?message=other", moved.target)
+            assertEquals(5, calls)
+        } finally { app.close() }
+    }
+
+    @Test
     fun deniedNotificationStaysHiddenUntilRevalidationSucceeds() = runTest {
         val retry = CompletableDeferred<Unit>()
         var requests = 0
