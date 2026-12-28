@@ -206,6 +206,7 @@ export const NOTIFICATION_SCHEMA: ShapeSchema<NotificationRow> = {
     channel_id: "text",
     message_id: "text",
     notification_type: "text",
+    in_app_only: "bool",
     is_read: "bool",
     created_at: "timestamp",
   },

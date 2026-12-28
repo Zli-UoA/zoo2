@@ -43,6 +43,7 @@ import { CallSoundsSwitch } from "../call/CallSoundsSwitch";
 import { AppPostingSettings } from "./AppPostingSettings";
 import { DefaultChannelsSettings } from "./DefaultChannelsSettings";
 import { ThemeTopicsSettings } from "./ThemeTopicsSettings";
+import { NotificationKeywordsSettings } from "./NotificationKeywordsSettings";
 import { WorkspaceMembers } from "./WorkspaceMembers";
 import { EncryptionTab } from "../e2ee/EncryptionTab";
 import { IntegrationSettings } from "./IntegrationSettings";
@@ -308,6 +309,9 @@ export function ZooSettings() {
                     )}
                   </div>
                 </div>
+                {currentUserId ? (
+                  <NotificationKeywordsSettings key={`${config.apiBaseUrl}:${currentUserId}`} />
+                ) : null}
                 <ChannelNotificationGuide />
               </>
             ) : null}

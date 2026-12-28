@@ -5,15 +5,20 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.indication
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ripple
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -24,6 +29,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -94,43 +100,63 @@ val LocalAttachmentImageDenied = staticCompositionLocalOf<(String) -> Boolean> {
 
 val LocalCachedTimelineImage = staticCompositionLocalOf<(TimelineMedia) -> ImageBitmap?> { { null } }
 
+val LocalTimelineImageOnline = compositionLocalOf { true }
+
+/** Home rows can be composed for prefetch or a navigation preview before entering the viewport. */
+val LocalHomeRowVisible = compositionLocalOf<Boolean?> { null }
+
 @Composable
 fun rememberTimelineImage(media: TimelineMedia?, revealed: Boolean = true): ImageBitmap? {
-    media?.localImage?.let { return it.takeIf { revealed } }
+    if (media == null) return null
+    media.localImage?.let { return it.takeIf { revealed } }
     val isDenied = LocalAttachmentImageDenied.current
-    val denied = media?.attachmentId?.let(isDenied) == true
+    val denied = media.attachmentId?.let(isDenied) == true
     val cached = LocalCachedTimelineImage.current
     val load = LocalTimelineImage.current
     val loadWithPreview = LocalTimelineImageWithPreview.current
     val retry = LocalTimelineImageRetry.current
-    val initial = remember(media, cached) { if (denied) null else media?.let(cached) }
+    val rowVisible = LocalHomeRowVisible.current != false
+    val online = LocalTimelineImageOnline.current
+    val initial = remember(media, cached, denied) { if (denied) null else cached(media) }
     val isRevealed = rememberUpdatedState(revealed)
-    return key(media, cached, load, loadWithPreview, retry, isDenied) {
+    return key(media, load, loadWithPreview, retry, isDenied) {
         var bitmap by remember { mutableStateOf(initial) }
-        LaunchedEffect(Unit) {
-            if (media == null) return@LaunchedEffect
+        var needsAccessReload by remember { mutableStateOf(denied) }
+        LaunchedEffect(rowVisible, online) {
+            val attachmentId = media.attachmentId
+            val recheckAccess = rowVisible && online && attachmentId?.let(isDenied) == true
+            if (recheckAccess) {
+                needsAccessReload = true
+                bitmap = null
+                // 権限の確認で拒否状態が解除されても、進行中の画像取得は続ける。
+                val loaded = load(media)
+                bitmap = loaded?.takeUnless { isDenied(attachmentId) }
+            }
             var first = true
-            snapshotFlow { media.attachmentId?.let(isDenied) == true }.collectLatest { blocked ->
+            snapshotFlow { attachmentId?.let(isDenied) == true }.collectLatest { blocked ->
                 val opening = first
                 first = false
-                if (blocked && !opening) {
+                if (blocked) {
+                    needsAccessReload = true
                     bitmap = null
                     return@collectLatest
                 }
-                if (opening && initial != null && media.attachmentId == null) return@collectLatest
+                if (!rowVisible) return@collectLatest
+                if (opening && recheckAccess) return@collectLatest
+                if (opening && bitmap != null && media.attachmentId == null) return@collectLatest
 
                 val prefetching = !isRevealed.value
-                val loaded = if (opening && loadWithPreview != null) {
+                val loaded = if (opening && !needsAccessReload && loadWithPreview != null) {
                     loadWithPreview(media) { bitmap = it }
                 } else load(media)
                 bitmap = if (media.attachmentId?.let(isDenied) == true) null else loaded ?: bitmap
-                if (prefetching && bitmap == null && !blocked) {
+                if (prefetching && bitmap == null) {
                     snapshotFlow { isRevealed.value }.first { it }
                     bitmap = retry(media)
                 }
             }
         }
-        bitmap.takeUnless { denied }
+        (bitmap ?: initial.takeUnless { needsAccessReload }).takeUnless { denied }
     }
 }
 
@@ -192,7 +218,7 @@ internal fun RepostAttribution(actor: String, avatar: String?, colors: AndroidCo
 }
 
 @Composable
-internal fun QuoteHeader(
+fun QuoteHeader(
     author: String, avatar: String?, authorEmojis: Map<String, TimelineMedia>, dateTime: String,
     colors: AndroidColors, handle: String? = null, fallback: String = "", trailing: (@Composable () -> Unit)? = null,
 ) {
@@ -248,7 +274,7 @@ private val TimelineMedia.aspect: Float
     get() = imageAspectRatio?.takeIf { it.isFinite() && it > 0f } ?: 4f / 3f
 
 @Composable
-internal fun TimelineMediaGroup(
+fun TimelineMediaGroup(
     media: List<TimelineMedia>, colors: AndroidColors, apub: Boolean,
     showSensitiveToggle: Boolean = true, open: ((TimelineMedia) -> Unit)?,
 ) {
@@ -277,40 +303,52 @@ internal fun TimelineMediaGroup(
 @Composable
 private fun ApubImageGrid(images: List<TimelineMedia>, colors: AndroidColors, open: ((TimelineMedia) -> Unit)?) {
     val single = images.singleOrNull()
+    // Keep the Home frame stable once it has been placed, including after a disk cache miss.
+    val fixedFrame = LocalHomeRowVisible.current != null
     val cachedImage = LocalCachedTimelineImage.current
-    val knownRatio = remember(single, cachedImage) {
+    val knownRatio = remember(single, cachedImage.takeUnless { fixedFrame }, fixedFrame) {
         single?.imageAspectRatio ?: single?.takeUnless { it.sensitive }?.let { media ->
             (media.localImage ?: cachedImage(media))?.let { it.width.toFloat() / it.height }
         }
     }
     var decodedRatio by remember(single) { mutableStateOf<Float?>(null) }
     val imageRatio = knownRatio ?: decodedRatio
-    val ratio = if (single == null) 16f / 9f else (imageRatio ?: single.aspect).coerceIn(3f / 4f, 16f / 9f)
+    ApubPhotoGrid(images.size, imageRatio, Modifier.padding(top = 6.dp).testTag("apub-image-grid")) { index, frame ->
+        val image = images[index]
+        key(image.key) {
+            MediaFrame(image, colors, frame,
+                contentScale = if (single != null && imageRatio == null) ContentScale.Fit else ContentScale.Crop,
+                onImageRatio = if (single != null && knownRatio == null && !fixedFrame && !image.sensitive) ({ decodedRatio = it }) else null,
+                more = if (index == 3) images.size - 4 else 0,
+                open = open?.let { { it(image) } })
+        }
+    }
+}
+
+/** 写真の縦横比と組み方を、投稿表示と投稿前のプレビューで共有する。 */
+@Composable
+fun ApubPhotoGrid(
+    count: Int,
+    singleRatio: Float?,
+    modifier: Modifier = Modifier,
+    tile: @Composable (Int, Modifier) -> Unit,
+) {
+    val ratio = if (count == 1) (singleRatio?.takeIf { it.isFinite() && it > 0f } ?: 4f / 3f)
+        .coerceIn(3f / 4f, 16f / 9f) else 16f / 9f
     val gap = 2.dp
-    Box(Modifier.padding(top = 6.dp).fillMaxWidth().aspectRatio(ratio)
-        .clip(RoundedCornerShape(8.dp)).testTag("apub-image-grid")) {
-        if (single != null) {
-            MediaFrame(single, colors, Modifier.matchParentSize(),
-                contentScale = if (imageRatio == null) ContentScale.Fit else ContentScale.Crop,
-                onImageRatio = if (knownRatio == null && !single.sensitive) ({ decodedRatio = it }) else null,
-                open = open?.let { { it(single) } })
+    Box(modifier.fillMaxWidth().aspectRatio(ratio).clip(RoundedCornerShape(8.dp))) {
+        if (count == 1) {
+            tile(0, Modifier.matchParentSize())
         } else {
             Row(Modifier.matchParentSize(), horizontalArrangement = Arrangement.spacedBy(gap)) {
-                val columns = when (images.size) {
+                val columns = when (count) {
                     2 -> listOf(listOf(0), listOf(1))
                     3 -> listOf(listOf(0), listOf(1, 2))
                     else -> listOf(listOf(0, 2), listOf(1, 3))
                 }
                 columns.forEach { column ->
                     Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(gap)) {
-                        column.forEach { index ->
-                            val image = images[index]
-                            key(image.key) {
-                                MediaFrame(image, colors, Modifier.weight(1f).fillMaxWidth(),
-                                    more = if (index == 3) images.size - 4 else 0,
-                                    open = open?.let { { it(image) } })
-                            }
-                        }
+                        column.forEach { index -> tile(index, Modifier.weight(1f).fillMaxWidth()) }
                     }
                 }
             }
@@ -334,14 +372,18 @@ private fun ChannelImageStrip(
         val single = images.size == 1
         val limitWidth = if (single) maxWidth else (maxWidth - 24.dp).coerceAtLeast(maxWidth / 2)
         val limitHeight = if (single) 220.dp else 160.dp
-        val sizes = images.associate { image ->
-            val ratio = image.imageAspectRatio ?: decodedRatios[image.key] ?: image.aspect
-            val height = (limitWidth / ratio).coerceAtMost(limitHeight)
-            val minimum = if (image.sensitive) AndroidControlSize.target + 8.dp else 0.dp
-            image.key to DpSize(
-                (height * ratio).coerceAtLeast(minimum).coerceAtMost(limitWidth),
-                height.coerceAtLeast(minimum),
-            )
+        val sizes by remember(images, decodedRatios, limitWidth, limitHeight) {
+            derivedStateOf(structuralEqualityPolicy()) {
+                images.associate { image ->
+                    val ratio = image.imageAspectRatio ?: decodedRatios[image.key] ?: image.aspect
+                    val height = (limitWidth / ratio).coerceAtMost(limitHeight)
+                    val minimum = if (image.sensitive) AndroidControlSize.target + 8.dp else 0.dp
+                    image.key to DpSize(
+                        (height * ratio).coerceAtLeast(minimum).coerceAtMost(limitWidth),
+                        height.coerceAtLeast(minimum),
+                    )
+                }
+            }
         }
         val tile: @Composable (TimelineMedia) -> Unit = { image ->
             val size = sizes.getValue(image.key)
@@ -349,7 +391,9 @@ private fun ChannelImageStrip(
                 image, colors, Modifier.size(size.width, size.height).clip(RoundedCornerShape(8.dp)),
                 contentScale = ContentScale.Fit, imageAlignment = Alignment.TopStart,
                 onImageRatio = if (image.imageAspectRatio == null && !image.sensitive) {
-                    { decodedRatios[image.key] = it }
+                    { ratio ->
+                        if ((decodedRatios[image.key] ?: image.aspect) != ratio) decodedRatios[image.key] = ratio
+                    }
                 } else null,
                 showSensitiveToggle = showSensitiveToggle,
                 open = open?.let { { it(image) } },
@@ -385,7 +429,7 @@ fun TimelineMediaTile(media: TimelineMedia, colors: AndroidColors, open: (() -> 
 }
 
 @Composable
-internal fun rememberMediaBlurHash(hash: String?): ImageBitmap? = if (hash != null) key(hash) {
+fun rememberMediaBlurHash(hash: String?): ImageBitmap? = if (hash != null) key(hash) {
     produceState<ImageBitmap?>(null) {
         value = withContext(Dispatchers.Default) { decodeBlurHash(hash) }
     }.value
@@ -403,7 +447,8 @@ private fun MediaFrame(
     val loaded = rememberTimelineImage(media.takeUnless { video }, revealed = !hidden)
     val bitmap = loaded.takeUnless { hidden }
     if (bitmap != null && onImageRatio != null) {
-        SideEffect { onImageRatio(bitmap.width.toFloat() / bitmap.height) }
+        val ratio = remember(bitmap) { bitmap.width.toFloat() / bitmap.height }
+        SideEffect { onImageRatio(ratio) }
     }
     val denied = media.attachmentId?.let(LocalAttachmentImageDenied.current) == true
     val placeholder = rememberMediaBlurHash(media.blurhash.takeIf { bitmap == null && !denied })
@@ -457,7 +502,7 @@ data class TimelineReaction(
 )
 
 @Composable
-internal fun cachedTimelineIcon(url: String?): ImageBitmap? =
+fun cachedTimelineIcon(url: String?): ImageBitmap? =
     url?.takeIf { it.startsWith("https://", ignoreCase = true) }
         ?.let { LocalCachedTimelineImage.current(TimelineMedia(it, "", TimelineMediaKind.Image, url = it)) }
 
@@ -466,7 +511,7 @@ private fun timelineIcon(url: String?): ImageBitmap? =
     rememberTimelineImage(url?.let { TimelineMedia(it, "", TimelineMediaKind.Image, url = it) })
 
 @Composable
-internal fun TimelineAvatar(
+fun TimelineAvatar(
     author: String, url: String?, colors: AndroidColors, size: Dp = AndroidControlSize.timelineAvatar, openProfile: (() -> Unit)? = null,
     avatarAlignment: Alignment = Alignment.TopStart,
 ) {
@@ -478,11 +523,14 @@ internal fun TimelineAvatar(
     if (openProfile == null) imageContent()
     else {
         val label = androidLabel("home.openAuthorProfile", "「${author}」のプロフィールを開く", "author" to author)
+        val interactions = remember { MutableInteractionSource() }
         Box(Modifier.size(AndroidControlSize.target)
-            .clickable(role = Role.Button, onClick = openProfile)
+            .clickable(interactions, indication = null, role = Role.Button, onClick = openProfile)
             .semantics { contentDescription = label },
             contentAlignment = avatarAlignment,
-        ) { imageContent() }
+        ) {
+            Box(Modifier.clip(CircleShape).indication(interactions, ripple(bounded = false))) { imageContent() }
+        }
     }
 }
 
@@ -492,14 +540,18 @@ internal fun TimelineReactions(
     entry: TimelineItem, colors: AndroidColors, showAdd: Boolean, dispatch: (AndroidUiAction) -> Unit,
 ) {
     val sending = entry.operationStatus[EntryOperation.React] == EntryOperationStatus.Sending
+    // 別の絵文字の追加で既存のボタンを作り直さず、タップ時には最新の投稿を渡す。
+    val currentEntry by rememberUpdatedState(entry)
+    val currentDispatch by rememberUpdatedState(dispatch)
     FlowRow(
         Modifier.fillMaxWidth().padding(top = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         entry.reactions.forEach { reaction ->
-            TimelineReactionChip(reaction.copy(canToggle = entry.canReact && !sending && reaction.canToggle), colors) {
-                dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.React, reaction.value, reaction.imageId, removeReaction = reaction.selected))
+            val chip = if (reaction.canToggle && (!entry.canReact || sending)) reaction.copy(canToggle = false) else reaction
+            TimelineReactionChip(chip, colors) {
+                currentDispatch(AndroidUiAction.ActOnEntry(currentEntry, EntryOperation.React, reaction.value, reaction.imageId, removeReaction = reaction.selected))
             }
         }
         if (showAdd && entry.canReact) {
@@ -522,9 +574,12 @@ private val ReactionShape = RoundedCornerShape(9.dp)
 @Composable
 internal fun TimelineReactionChip(reaction: TimelineReaction, colors: AndroidColors, toggle: () -> Unit) {
     val kitchen = LocalKitchenReactionImage.current
+    val rowVisible = LocalHomeRowVisible.current != false
     val url = if (reaction.image == null && reaction.value.startsWith("kitchen:")) {
         key(reaction.value, kitchen) {
-            produceState<String?>(null) { value = kitchen(reaction.value) }.value
+            produceState<String?>(null, rowVisible) {
+                if (rowVisible && value == null) value = kitchen(reaction.value)
+            }.value
         }
     } else reaction.image
     val image = timelineIcon(url)

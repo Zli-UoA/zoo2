@@ -1,3 +1,4 @@
+import { selectAndroid } from './android-test-selection.mjs';
 import { isAndroidReleaseInput } from './android-release-paths.mjs';
 import { selectIos } from './ios-test-selection.mjs';
 import { appendFileSync, readFileSync } from 'node:fs';
@@ -245,8 +246,9 @@ export function selectWorkflowPlan(eventName, workflow, changes, base, { keyOwne
   const plainTranslationDiff = canNarrowTranslations && isPlainTranslationDiff(changes);
   const inputs = eventName === 'pull_request' && workflow === 'ci-frontend' ? withoutAdditiveTranslations(relevant) : relevant;
   let selection = { ...selectSuites(eventName, inputs, workflow === 'ci-frontend' && plainTranslationDiff), ...otherJobs };
-  selection.ios = selectIos(eventName, relevant);
-  if (base && changes) {
+  selection.ios = selectIos(eventName, workflow === 'ci-ios' ? changes : relevant, { base });
+  // iOS simulator jobs share YAML steps. A job-local edit can affect both jobs.
+  if (base && changes && workflow !== 'ci-ios') {
     const jobs = workflowJobs(workflow, changes, { base });
     if (jobs) console.log(`Changed workflow job closure (${workflow}): ${[...jobs].join(', ') || 'no application jobs'}`);
     selection = restrictWorkflow(selection, workflow, jobs);
@@ -264,6 +266,7 @@ export function selectWorkflowPlan(eventName, workflow, changes, base, { keyOwne
       relevant.every(c => ['A', 'M'].includes(c.status) && c.path.startsWith('frontend/'));
     selection.androidRelease = eventName === 'workflow_dispatch' ||
       (eventName === 'push' && Boolean(changes?.some(({ path }) => isAndroidReleaseInput(path))));
+    selection.android = selectAndroid(eventName, changes);
     selection.androidBuild = selection.androidRelease || !standaloneViewerChange;
     selection.androidFfi = selection.androidBuild && !webOnly;
     // The APK still builds and smoke-checks its bundled phone engine in Gradle.
@@ -363,6 +366,7 @@ export function shouldVerifySelector(eventName, changes) {
   return eventName !== 'pull_request' || !changes?.length || changes.some(({ path }) =>
     path.startsWith('.github/') || [
       'desktop/scripts/collect-lucide-icons.mjs',
+      'frontend-compose/gradle/modules.json',
       'frontend/src/lib/i18n/translation-policy.ts',
     ].includes(path));
 }

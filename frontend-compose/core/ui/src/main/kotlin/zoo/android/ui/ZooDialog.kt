@@ -25,7 +25,7 @@ class DialogActions(private val colors: AndroidColors, private val style: TextAc
 }
 
 @Composable
-internal fun DialogScrim(colors: AndroidColors) {
+fun DialogScrim(colors: AndroidColors) {
     val window = (LocalView.current.parent as? DialogWindowProvider)?.window
     val dim = PopupDesign.scrim(colors).alpha
     SideEffect { if (window != null && window.attributes.dimAmount != dim) window.setDimAmount(dim) }

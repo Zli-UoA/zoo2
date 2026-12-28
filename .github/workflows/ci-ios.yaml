@@ -19,10 +19,14 @@ on:
       - "crates/zoo-crypto/**"
       - "crates/zoo-crypto-ffi/**"
       - ".github/workflows/ci-ios.yaml"
+      - ".github/workflows/merge-queue.yaml"
       - ".github/scripts/ios-test-selection.mjs"
+      - ".github/scripts/merge-queue-changes.mjs"
       - ".github/workflows/select-tests.yaml"
       - ".github/scripts/test-selection.mjs"
-      # 画面撮影（capture）の入力。.github/scripts/ios-test-selection.mjs の isIosCaptureInput と同じ。
+      - ".github/scripts/test-selection-diff.mjs"
+      - ".github/scripts/workflow-test-selection.mjs"
+      # check・capture・unit の候補。最終判定は選別ジョブで行う。
       - "ios/**"
       - "!ios/**/*.md"
       - "!ios/docs/**"
@@ -46,10 +50,14 @@ on:
       - "crates/zoo-crypto/**"
       - "crates/zoo-crypto-ffi/**"
       - ".github/workflows/ci-ios.yaml"
+      - ".github/workflows/merge-queue.yaml"
       - ".github/scripts/ios-test-selection.mjs"
+      - ".github/scripts/merge-queue-changes.mjs"
       - ".github/workflows/select-tests.yaml"
       - ".github/scripts/test-selection.mjs"
-      # 画面撮影（capture）の入力。.github/scripts/ios-test-selection.mjs の isIosCaptureInput と同じ。
+      - ".github/scripts/test-selection-diff.mjs"
+      - ".github/scripts/workflow-test-selection.mjs"
+      # check・capture・unit の候補。最終判定は選別ジョブで行う。
       - "ios/**"
       - "!ios/**/*.md"
       - "!ios/docs/**"
@@ -60,16 +68,29 @@ permissions:
   contents: read
 
 concurrency:
-  group: ios-tools-${{ github.event.pull_request.number || github.ref }}
-  # main の実行は、PR の画像の比較元になるので、新しい push で取り消さない。
+  # PR は差分全体を再判定する。push は差分を引き継がないため、待機中の実行も置き換えない。
+  group: ios-tools-${{ github.event_name }}-${{ github.event_name == 'push' && github.run_id || github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name != 'push' }}
 
 jobs:
-  # macOS の実行時間は高いので、変更した入力に応じて check と capture を選ぶ（.github/scripts/ios-test-selection.mjs）。
+  # 変更した入力に応じて check・capture・unit を選ぶ（.github/scripts/ios-test-selection.mjs）。
   test-selection:
     uses: ./.github/workflows/select-tests.yaml
     with:
       workflow: ci-ios
+
+  capture-skipped:
+    if: github.event_name == 'pull_request' && !fromJSON(needs.test-selection.outputs.ios).capture
+    needs: test-selection
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: echo captures-skipped > "$RUNNER_TEMP/ios-captures-skipped"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: zoo-ios-captures-skipped-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ios-captures-skipped
+          if-no-files-found: error
 
   check:
     if: fromJSON(needs.test-selection.outputs.ios).check
@@ -117,18 +138,23 @@ jobs:
       ZOO_IOS_CAPTURE_DIR: ${{ github.workspace }}/ios/.build/screenshots
       IOS_CAPTURE_WORK_DIR: ${{ github.workspace }}/ios/.build/capture
     steps:
-      - name: ソースコードを取得
+      - &simulator-checkout
+        name: ソースコードを取得
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - name: Xcodeの版を固定
+      - &simulator-xcode
+        name: Xcodeの版を固定
         # ios/README.md で確認済みの Xcode 27.2 を使う。イメージの既定の版は変わることがある。
         run: |
           sudo xcode-select -s /Applications/Xcode_27.2.app
           xcodebuild -version
-      - name: Nixを準備
+      - &simulator-nix
+        name: Nixを準備
         uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
-      - name: 暗号ライブラリとXcodeプロジェクトを生成
+      - &simulator-project
+        id: simulator-project
+        name: 暗号ライブラリとXcodeプロジェクトを生成
         run: |
           nix develop .#ios --command bash -euo pipefail <<'BASH'
             bash ios/Scripts/build-crypto-xcframework.sh
@@ -142,7 +168,7 @@ jobs:
       - name: 撮影した画面をアップロード
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: zoo-ios-screenshots
+          name: ${{ github.event_name == 'push' && format('zoo-ios-screenshots-{0}', github.run_attempt) || 'zoo-ios-screenshots' }}
           path: ios/.build/screenshots/*.png
           if-no-files-found: error
       - name: 失敗時に結果バンドルをアップロード
@@ -154,3 +180,28 @@ jobs:
             ios/.build/capture/ScreenCapture.xcresult
             ios/.build/capture/screenshots.*/
           if-no-files-found: ignore
+      - name: シミュレーターで単体テストを実行
+        if: ${{ !cancelled() && steps.simulator-project.outcome == 'success' && fromJSON(needs.test-selection.outputs.ios).unit && !fromJSON(needs.test-selection.outputs.ios).standaloneUnit }}
+        run: &simulator-unit |
+          set -euo pipefail
+          udid="$(xcrun simctl list devices available -j | nix develop .#ios --command node ios/Scripts/pick-simulator.mjs)"
+          derived="${IOS_CAPTURE_WORK_DIR:-$PWD/ios/.build/unit}/DerivedData"
+          cd ios
+          /usr/bin/env -i HOME="$HOME" USER="${USER:-$(id -un)}" LANG=en_US.UTF-8 PATH=/usr/bin:/bin:/usr/sbin:/sbin \
+            /usr/bin/xcrun xcodebuild -project Zoo.xcodeproj -scheme Zoo -configuration Debug \
+            -destination "platform=iOS Simulator,id=$udid" -derivedDataPath "$derived" \
+            -only-testing:ZooTests -parallel-testing-enabled NO -enableCodeCoverage NO \
+            -skipPackagePluginValidation -skipMacroValidation test CODE_SIGN_IDENTITY=-
+
+  unit:
+    if: fromJSON(needs.test-selection.outputs.ios).unit && (!fromJSON(needs.test-selection.outputs.ios).capture || fromJSON(needs.test-selection.outputs.ios).standaloneUnit)
+    needs: test-selection
+    runs-on: xcode-27
+    timeout-minutes: 60
+    steps:
+      - *simulator-checkout
+      - *simulator-xcode
+      - *simulator-nix
+      - *simulator-project
+      - name: シミュレーターで単体テストを実行
+        run: *simulator-unit

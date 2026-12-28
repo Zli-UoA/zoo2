@@ -3,21 +3,17 @@ package zoo.android.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.launch
-import zoo.DraftTarget
 
 class MessageTranslation(
     val version: String,
     val target: String,
     val suggest: suspend () -> Boolean,
     val load: suspend () -> String?,
+    val cachedSuggestion: () -> Boolean? = { null },
 )
 
 internal enum class TranslationVisibility { Idle, Expanded, Collapsed }
@@ -47,7 +43,10 @@ internal class TranslationDisplay {
 
 @Composable
 internal fun TranslationBelowBody(entry: TimelineItem, translation: MessageTranslation, display: TranslationDisplay?, show: () -> Unit, colors: AndroidColors) {
-    val suggestion by produceState(false, entry.body, translation.target) { value = translation.suggest() }
+    // 以前の判定があれば1回目の配置に含める。翻訳本文は利用者が要求するまで取得しない。
+    val suggestion = key(translation, entry.body) {
+        translation.cachedSuggestion() ?: produceState(false) { value = translation.suggest() }.value
+    }
     when (display?.visibility) {
         null, TranslationVisibility.Idle -> if (suggestion) TranslationLink(androidLabel("translation.suggest", "翻訳する"), colors, show)
         TranslationVisibility.Collapsed -> TranslationLink(androidLabel("translation.showTranslation", "翻訳を表示"), colors, show)
@@ -76,60 +75,5 @@ private fun TranslationLink(label: String, colors: AndroidColors, click: () -> U
         horizontalArrangement = Arrangement.spacedBy(PopupDesign.actionGap)) {
         UiGlyph(UiIcon.Translate, colors.foreground, AndroidControlSize.inlineIcon)
         Text(label, color = colors.foreground, fontWeight = AndroidWeights.emphasis)
-    }
-}
-
-class DraftTranslation(
-    val key: String,
-    val revision: Long,
-    val translate: suspend (DraftTarget) -> Long?,
-    val restore: (String) -> Unit,
-)
-
-internal class DraftControls {
-    var menu by mutableStateOf(false)
-    var pending by mutableStateOf<Job?>(null)
-    var undo by mutableStateOf<Pair<Long, String>?>(null)
-}
-
-@Composable
-internal fun DraftTranslationButtons(
-    controls: DraftControls, draft: DraftTranslation, text: String, enabled: Boolean, colors: AndroidColors,
-    scope: kotlinx.coroutines.CoroutineScope,
-) {
-    val busy = controls.pending != null
-    UiIconButton(UiIcon.Translate, if (busy) androidLabel("translation.translating", "翻訳しています…")
-        else androidLabel("translation.translateDraft", "下書きを翻訳"), colors.inputText,
-        { controls.menu = true }, enabled = enabled && !busy && text.isNotBlank())
-    controls.undo?.takeIf { it.first == draft.revision }?.let { (_, original) ->
-        UiIconButton(UiIcon.Undo, androidLabel("translation.undo", "翻訳を元に戻す"), colors.inputText, {
-            controls.pending?.cancel()
-            controls.pending = null
-            controls.undo = null
-            draft.restore(original)
-        })
-    }
-    if (controls.menu) ActionSheet(colors, { controls.menu = false }, skipPartial = true) {
-        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = PopupDesign.inset)) {
-            Text(androidLabel("translation.translateDraftTo", "翻訳する言語"), Modifier.padding(horizontal = PopupDesign.inset),
-                color = colors.secondary, fontWeight = AndroidWeights.emphasis)
-            DraftTarget.entries.forEach { target ->
-                val language = androidLabel("translation.targets.${target.lang}", target.fallback)
-                val label = target.form?.let {
-                    val form = androidLabel("translation.forms.$it", if (it == "plain") "だ・である" else "です・ます")
-                    androidLabel("translation.targetWithForm", "$language（$form）", "language" to language, "form" to form)
-                } ?: language
-                LabeledRow(label, null, colors, Modifier.clickable(role = Role.Button, enabled = enabled && !busy && text.isNotBlank()) {
-                    controls.menu = false
-                    controls.pending = scope.launch {
-                        try {
-                            draft.translate(target)?.let { controls.undo = it to text }
-                        } finally {
-                            if (controls.pending == coroutineContext[Job]) controls.pending = null
-                        }
-                    }.takeUnless { it.isCompleted }
-                })
-            }
-        }
     }
 }

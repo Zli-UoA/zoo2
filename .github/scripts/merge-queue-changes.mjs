@@ -18,9 +18,13 @@ const budgetInputs = {
   'ci-read-state-worker-budget': [
     'backend/src/routes/read_states*', 'backend/src/display_refresh*', 'backend/src/slack/**', 'backend/src/integrations/slack.rs',
     'backend/src/routes/threads*', 'backend/src/notifications.rs', 'backend/domains/notify/src/notifications.rs',
+    'backend/domains/notify/src/keywords.rs', 'backend/domains/notify/src/keywords/**',
     'backend/tests/notify/**', 'backend/tests/support/spread.rs',
     'backend/tests/thread_participants_scale_test.rs', 'infra/db/compare-thread-participants-work.py',
     'backend/tests/read_state_worker_scale_test.rs', 'backend/tests/fixtures/legacy_slack_claim.sql',
+    'backend/tests/fixtures/inbox_delivery_plans.py', 'backend/tests/fixtures/read_history.sql',
+    'backend/tests/fixtures/read_plans.py', 'backend/domains/notify/src/insert_channel_notifications.sql',
+    'backend/domains/notify/src/read_*.sql',
     'infra/db/compare-read-state-worker-work.py', 'infra/db/test-read-state-worker-work.py',
   ],
   'ci-phone-query-budget': [
@@ -110,7 +114,11 @@ export function parseChanges(diff) {
   const fields = diff.split('\0');
   if (fields.pop() !== '' || fields.length % 2) throw new Error('Invalid git diff');
   const changes = [];
-  for (let i = 0; i < fields.length; i += 2) changes.push({ status: fields[i], path: fields[i + 1] });
+  for (let i = 0; i < fields.length; i += 2) {
+    const [status, path] = [fields[i], fields[i + 1]];
+    if (!['A', 'M', 'D', 'T'].includes(status) || !path) throw new Error('Unrecognized git diff entry');
+    changes.push({ status, path });
+  }
   return changes;
 }
 

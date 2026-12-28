@@ -366,22 +366,45 @@ async function download(github, repo, artifact) {
   return Buffer.from(data);
 }
 
-// 比較元は、既定ブランチへの push で成功した、同じ workflow の実行の成果物にする。
+async function iosBaselineArtifacts(github, repo, candidate, artifactName) {
+  const attempt = candidate.run_attempt;
+  if (!Number.isSafeInteger(attempt) || attempt < 1) return [];
+  // 部分再実行で撮影が省かれた場合は、同じ run の撮影成果物を新しい試行から探す。
+  const artifacts = await github.paginate(github.rest.actions.listWorkflowRunArtifacts, {
+    ...repo, run_id: candidate.id, per_page: 100,
+  });
+  const byName = new Map(artifacts.filter(artifact => !artifact.expired).map(artifact => [artifact.name, artifact]));
+  const captures = [];
+  for (let number = attempt; number >= 1; number--) {
+    const capture = byName.get(`${artifactName}-${number}`);
+    if (capture) captures.push(capture);
+  }
+  // 試行番号なしの旧形式は、初回以外ではどの試行の撮影か分からない。
+  if (attempt === 1 && byName.has(artifactName)) captures.push(byName.get(artifactName));
+  return captures;
+}
+
+// iOS は撮影後の単体テストが失敗しても、同じ run の撮影成果物を比較元にできる。
 // PR の実行は main とのマージ結果を撮るので、PR の実行より前に始まった、最新の main の実行と比べる。
 // PR の実行のあとに main で変わった画像を、PR の変更として出さないためである。
 async function findBaseline(github, repo, run, source, defaultBranch, config) {
   const created = run.created_at ? {created: `<=${run.created_at}`} : {};
+  const ios = source.key === 'ios';
   const pages = github.paginate.iterator(github.rest.actions.listWorkflowRuns, {
     ...repo, workflow_id: source.baselineWorkflow ?? run.workflow_id,
-    branch: defaultBranch, event: 'push', status: 'success', per_page: 10, ...created,
+    branch: defaultBranch, event: 'push', status: ios ? 'completed' : 'success', per_page: 10, ...created,
   });
   let pagesChecked = 0;
   for await (const {data: candidates} of pages) {
     for (const candidate of candidates) {
-      const artifact = await findArtifact(github, repo, candidate.id, source.artifact);
-      if (!artifact || artifact.size_in_bytes > config.maxArtifactBytes) continue;
-      const captures = extractImages(await download(github, repo, artifact), source, config);
-      if (captures.images.size || captures.skipped.length) return {run: candidate, captures};
+      if (ios && !['success', 'failure'].includes(candidate.conclusion)) continue;
+      const artifacts = ios ? await iosBaselineArtifacts(github, repo, candidate, source.artifact)
+        : [await findArtifact(github, repo, candidate.id, source.artifact)];
+      for (const artifact of artifacts) {
+        if (!artifact || artifact.size_in_bytes > config.maxArtifactBytes) continue;
+        const captures = extractImages(await download(github, repo, artifact), source, config);
+        if (captures.images.size || captures.skipped.length) return {run: candidate, captures};
+      }
     }
     if (++pagesChecked === BASELINE_PAGE_LIMIT) break;
   }
@@ -445,11 +468,11 @@ export async function publish({github, context, core, config = loadConfig(), now
     if (!pr) return skip('no open pull request at this head');
     // Check only this attempt's marker. The marker is data from the PR
     // workflow, so its contents are never downloaded or interpreted.
-    if (source.key === 'android' &&
-        await findArtifact(github, repo, run.id, `zoo-android-captures-skipped-${run.run_attempt ?? 1}`)) {
+    if (['android', 'ios'].includes(source.key) &&
+        await findArtifact(github, repo, run.id, `zoo-${source.key}-captures-skipped-${run.run_attempt ?? 1}`)) {
       const comment = await findComment(github, repo, pr.number);
-      if (!hasSection(comment?.body, source.key)) return skip('no earlier Android images');
-      const section = noteSection(source, `[${run.name} #${run.run_number}](${run.html_url})（${run.head_sha.slice(0, 7)}）は、変更内容に応じて Android の画面撮影を省略しました。`);
+      if (!hasSection(comment?.body, source.key)) return skip(`no earlier ${source.label} images`);
+      const section = noteSection(source, `[${run.name} #${run.run_number}](${run.html_url})（${run.head_sha.slice(0, 7)}）は、変更内容に応じて ${source.label} の画面撮影を省略しました。`);
       if (!await updateImageSection({github, core, repo, pr, run, source, comment, section, config})) return skip('pull request moved on');
       return {posted: pr.number};
     }

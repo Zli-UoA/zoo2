@@ -1,0 +1,434 @@
+package zoo
+
+import io.ktor.http.*
+import androidx.compose.runtime.mutableStateMapOf
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.*
+import kotlinx.serialization.json.*
+import kotlin.time.TimeMark
+import kotlin.time.TimeSource
+import kotlin.time.Duration.Companion.minutes
+
+fun publicUrl(raw: String): Url? {
+    // 会話の行には、引用先やアイコンの URL がないことも多い。
+    if (raw.length > LINK_DESTINATION_LIMIT ||
+        (!raw.startsWith("http://", true) && !raw.startsWith("https://", true))) return null
+    return try {
+        Url(raw)
+            .takeIf {
+                it.protocol.name in listOf("http", "https") &&
+                    it.host.isNotEmpty() &&
+                    it.user == null &&
+                    it.password == null
+            }
+            ?.let { url ->
+                if (url.encodedPath.isEmpty()) URLBuilder(url).apply { encodedPath = "/" }.build()
+                else url
+            }
+    } catch (_: Exception) {
+        null
+    }
+}
+
+fun publicUrlString(raw: String): String? = publicUrl(raw)?.toString()
+
+/** [publicUrl] が受け付ける長さ。これより長い行き先は調べない。 */
+private const val LINK_DESTINATION_LIMIT = 4096
+
+/**
+ * 本文の URL を、書いた順に返す。`[文字](URL)` は行き先だけ（文字に書いた URL は行き先ではない）で、行き先は
+ * 本文のリンクと同じ規則（[linkDestinationEnd]）で切る。`?[文字](URL)` の URL は含めない。文字には、対になった
+ * 角括弧を含められる（装飾の `$[…]` など）。
+ */
+private fun writtenUrls(text: String): List<String> {
+    val urls = mutableListOf<String>()
+    fun addBare(part: String) {
+        var from = 0
+        while (true) {
+            val at = part.indexOf("http", from).takeIf { it >= 0 } ?: break
+            val url = leadingUrl(part, at)
+            if (url != null) urls.add(url)
+            // URL の中に書いた URL は数えない。
+            from = at + (url?.length ?: "http".length)
+        }
+    }
+    val open = mutableListOf<Int>()
+    var copied = 0
+    var at = 0
+    while (at < text.length) {
+        when (text[at]) {
+            '[' -> open.add(at)
+            '\n' -> open.clear()
+            ']' -> {
+                val start = if (open.isEmpty()) null else open.removeAt(open.lastIndex)
+                if (start != null && text.startsWith("](", at)) {
+                    var left = LINK_DESTINATION_LIMIT
+                    val end = linkDestinationEnd(text, at + 2) { left-- > 0 }
+                    if (end != null) {
+                        val silent = start > copied && text[start - 1] == '?'
+                        addBare(text.substring(copied, if (silent) start - 1 else start))
+                        if (!silent) urls.add(text.substring(at + 2, end))
+                        copied = end + 1
+                        at = end
+                        open.clear()
+                    }
+                }
+            }
+        }
+        at++
+    }
+    addBare(text.substring(copied))
+    return urls
+}
+
+/** Only visible links create cards: code, plain and MFM silent links stay private. */
+fun previewUrls(content: String, excludeUrl: String? = null): List<String> {
+    val visible =
+        content.replace(
+            Regex(
+                "```[\\s\\S]*?```|`[^`\\n]*`|<plain>[\\s\\S]*?</plain>|\\?\\[[^]\\n]*]\\([^\\s)]+\\)"
+            ),
+            " ",
+        )
+    return writtenUrls(visible)
+        .asSequence()
+        .mapNotNull { publicUrl(it)?.toString() }
+        .distinct()
+        .filter { it != publicUrl(excludeUrl.orEmpty())?.toString() }
+        .take(3)
+        .toList()
+}
+
+fun proxyImageUrl(endpoint: String, image: String): String? {
+    if (publicUrl(image) == null) return null
+    val relative = endpoint.startsWith('/') && !endpoint.startsWith("//")
+    val target =
+        publicUrl(if (relative) "https://same-origin.invalid$endpoint" else endpoint) ?: return null
+    if (target.protocol.name != "https" && target.host !in listOf("localhost", "127.0.0.1"))
+        return null
+    val builder =
+        URLBuilder(target).apply {
+            parameters["url"] = image
+            parameters.remove("preview")
+            parameters.remove("static")
+        }
+    return if (relative) builder.buildString().removePrefix("https://same-origin.invalid")
+    else builder.buildString()
+}
+
+data class PreviewPlayer(val url: String, val width: Int?, val height: Int?)
+
+enum class PreviewPlayerProvider { YouTube, Vimeo, Generic }
+
+data class PreviewPlayerUrl(val url: String, val provider: PreviewPlayerProvider)
+
+private val dnsLabel = Regex("[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
+private val privateSuffixes = setOf("localhost", "local", "internal", "invalid", "onion", "test", "example")
+private val numericLabel = Regex("(?:[0-9]+|0x[0-9a-f]*)")
+private val youtubeEmbed = Regex("/embed/[A-Za-z0-9_-]{11}/?")
+private val vimeoEmbed = Regex("/video/[0-9]{1,20}/?")
+
+/** Check the literal authority before either Ktor or WebView can normalize it differently. */
+class EmbedPolicy(vararg servers: String) {
+    private val zooHosts = servers.mapNotNull { publicUrl(it)?.host?.lowercase()?.trimEnd('.') }.toSet()
+
+    fun externalHost(raw: String): String? {
+        if (!raw.startsWith("https://", true) || raw.any { it <= ' ' || it == '\\' }) return null
+        val end = raw.indexOfAny(charArrayOf('/', '?', '#'), 8).let { if (it < 0) raw.length else it }
+        val host = raw.substring(8, end).removeSuffix(":443").lowercase()
+        if (host.length !in 1..253 || host in zooHosts || host == "home.arpa" || host.endsWith(".home.arpa")) return null
+        val labels = host.split('.')
+        if (labels.size < 2 || labels.any { !dnsLabel.matches(it) }) return null
+        // Chromium also interprets short, octal and hexadecimal forms as IPv4.
+        val suffix = labels.last()
+        if (numericLabel.matches(suffix) || suffix in privateSuffixes) return null
+        return host
+    }
+
+    fun player(raw: String): PreviewPlayerUrl? {
+        if (raw.length > LINK_DESTINATION_LIMIT) return null
+        val host = externalHost(raw) ?: return null
+        val url = publicUrl(raw)?.takeIf { it.host.equals(host, true) } ?: return null
+        val provider = when {
+            (host == "www.youtube.com" || host == "www.youtube-nocookie.com") &&
+                youtubeEmbed.matches(url.encodedPath) -> PreviewPlayerProvider.YouTube
+            host == "player.vimeo.com" && vimeoEmbed.matches(url.encodedPath) -> PreviewPlayerProvider.Vimeo
+            else -> PreviewPlayerProvider.Generic
+        }
+        return PreviewPlayerUrl(url.toString(), provider)
+    }
+}
+
+private fun Row.previewPlayer(policy: EmbedPolicy): PreviewPlayer? {
+    val url = policy.player(text("url"))?.url ?: return null
+    fun dimension(key: String) = text(key).toIntOrNull()?.takeIf { it in 1..4096 }
+    return PreviewPlayer(url, dimension("width"), dimension("height"))
+}
+
+data class PreviewData(
+    val title: String,
+    val description: String,
+    val image: String,
+    val icon: String,
+    val site: String,
+    val player: PreviewPlayer? = null,
+    val sourceService: String = "",
+) {
+    // 起動直後や機内では設定の取得前でも、このアカウントで保存したカードを表示できる。
+    fun matches(service: String) = service.isBlank() || sourceService.isBlank() || sourceService == service
+}
+
+fun parsePreview(data: Row, url: String, policy: EmbedPolicy) =
+    PreviewData(
+        data.text("title").trim().ifEmpty { Url(url).host }.take(300),
+        data.text("description").take(1000),
+        data.text("thumbnail").takeIf { it.length <= 4096 }.orEmpty(),
+        data.text("icon").takeIf { it.length <= 4096 }.orEmpty(),
+        data.text("sitename").trim().ifEmpty { Url(url).host }.take(300),
+        (data["player"] as? JsonObject)?.previewPlayer(policy),
+    )
+
+fun parseSavedPreview(raw: String, url: String, policy: EmbedPolicy): PreviewData? {
+    val target = publicUrl(url) ?: return null
+    return parseSavedPreview(json.parseToJsonElement(raw).jsonObject, target, policy)
+}
+
+private fun parseSavedPreview(data: Row, target: Url, policy: EmbedPolicy): PreviewData? =
+    parsePreview(data, target.toString(), policy).takeIf { it.hasContentFor(target) }
+        ?.copy(sourceService = data.text("sourceService"))
+
+class PreviewLoader(private val app: Session, private val clock: TimeSource = TimeSource.Monotonic) {
+    val embedPolicy = EmbedPolicy(app.config.apiBaseUrl, app.config.assetsBaseUrl)
+    private val cache = mutableStateMapOf<String, PreviewData>()
+    private val order = linkedSetOf<String>()
+    private val uncheckedPlayers = mutableSetOf<String>()
+    private val emptyResults = linkedMapOf<String, TimeMark>()
+
+    fun cached(url: String, service: String = summalyEndpoint.value): PreviewData? {
+        val card = cache[url] ?: publicUrlString(url)?.let { cache[it] }
+        return card?.takeIf { it.matches(service) }
+    }
+
+    private fun store(url: String, data: PreviewData, playerChecked: Boolean = true) {
+        order.remove(url)
+        order.add(url)
+        cache[url] = data
+        if (playerChecked) uncheckedPlayers.remove(url) else uncheckedPlayers.add(url)
+        while (order.size > 256) {
+            val oldest = order.first()
+            order.remove(oldest)
+            cache.remove(oldest)
+            uncheckedPlayers.remove(oldest)
+        }
+    }
+
+    private data class Work(val request: Deferred<PreviewData?>, var users: Int = 0)
+
+    private val pending = mutableMapOf<String, Work>()
+    private val previewRequests = Semaphore(2)
+    val summalyEndpoint = runtimeEndpoint("/summaly-endpoint", app.config.summalyUrl)
+    val mediaProxyEndpoint = runtimeEndpoint("/media-proxy-endpoint", app.config.mediaProxyUrl)
+    val endpoints =
+        summalyEndpoint.combine(mediaProxyEndpoint) { summaly, media -> summaly to media }
+            .stateIn(
+                app.scope,
+                SharingStarted.WhileSubscribed(0),
+                app.config.summalyUrl to app.config.mediaProxyUrl,
+            )
+
+    private fun runtimeEndpoint(path: String, fallback: String): StateFlow<String> {
+        var resolved: String? = null
+        return flow {
+            resolved?.let {
+                emit(it)
+                return@flow
+            }
+            var wait = 2000L
+            while (currentCoroutineContext().isActive) {
+                if (!app.env.online || !app.env.visible) {
+                    delay(wait)
+                    continue
+                }
+                val configured = try {
+                    val value = json.parseToJsonElement(
+                        app.platform.invoke(
+                            "publicGet",
+                            obj("url" to endpoint(app.config.assetsBaseUrl, path)).toString(),
+                        )
+                    ).jsonObject
+                    if (value.text("contentType").startsWith("text/plain"))
+                        value.text("body").trim()
+                    else ""
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    delay(wait)
+                    wait = (wait * 2).coerceAtMost(30000)
+                    continue
+                }
+                val value = configured.ifEmpty { fallback }
+                resolved = value
+                emit(value)
+                break
+            }
+        }.stateIn(app.scope, SharingStarted.WhileSubscribed(0), fallback)
+    }
+
+    private fun rememberEmpty(key: String) {
+        emptyResults.remove(key)
+        emptyResults[key] = clock.markNow()
+        if (emptyResults.size > 256) emptyResults.remove(emptyResults.keys.first())
+    }
+
+    suspend fun restore(service: String, url: String): PreviewData? {
+        val restored = saved(service, url) ?: return null
+        return if (service.isBlank()) restored else load(service, url)
+    }
+
+    /** Keep work for visible URLs across viewport changes and bound new network requests per viewport. */
+    suspend fun loadVisible(service: String, viewports: Flow<List<String>>, limit: Int) = coroutineScope {
+        val requests = mutableMapOf<String, Job>()
+        val slot = Semaphore(1)
+        val requestScope = this
+        viewports.collectLatest { viewport ->
+            val urls = viewport.mapNotNull(::publicUrlString).toSet()
+            val entries = requests.iterator()
+            while (entries.hasNext()) {
+                val (url, job) = entries.next()
+                if (url !in urls || job.isCompleted) {
+                    job.cancel()
+                    entries.remove()
+                }
+            }
+            var remaining = limit - requests.size
+            for (url in urls) {
+                if (url in requests) continue
+                val saved = saved(service, url)
+                if (remaining <= 0 || (saved != null && url !in uncheckedPlayers)) continue
+                if (emptyResults["$service\n$url"]?.elapsedNow()?.let { it < 5.minutes } == true) continue
+                remaining--
+                requests[url] = requestScope.launch { slot.withPermit { load(service, url) } }
+            }
+        }
+    }
+
+    /** Read a card without starting a network request, even if player metadata needs a refresh. */
+    suspend fun saved(service: String, url: String): PreviewData? = load(service, url, diskOnly = true)
+
+    suspend fun load(service: String, url: String): PreviewData? =
+        if (service.isBlank()) saved(summalyEndpoint.value, url) else load(service, url, diskOnly = false)
+
+    private suspend fun load(service: String, url: String, diskOnly: Boolean): PreviewData? {
+        val target = publicUrl(url) ?: return null
+        val normalizedUrl = target.toString()
+        val existing = cached(normalizedUrl, service)
+        if (existing != null && (diskOnly || normalizedUrl !in uncheckedPlayers)) return existing
+        val key = if (diskOnly) "disk\n$service\n$normalizedUrl" else "$service\n$normalizedUrl"
+        if (emptyResults[key]?.elapsedNow()?.let { it < 5.minutes } == true) return existing
+        val work = pending.getOrPut(key) {
+            Work(app.scope.async {
+                if (diskOnly) {
+                    return@async try {
+                        val raw = app.platform.readLinkPreview(normalizedUrl)
+                        val (preview, checked) = withContext(app.platform.messageDispatcher ?: kotlin.coroutines.EmptyCoroutineContext) {
+                            val saved = raw?.let { json.parseToJsonElement(it).jsonObject }
+                            val card = saved?.let { parseSavedPreview(it, target, embedPolicy) }
+                                ?.takeIf { it.matches(service) }
+                                ?.let { if (it.sourceService.isEmpty()) it.copy(sourceService = service) else it }
+                            card to (saved?.flag("playerChecked") == true)
+                        }
+                        currentCoroutineContext().ensureActive()
+                        if (preview == null) rememberEmpty(key)
+                        else store(normalizedUrl, preview, preview.player != null || checked)
+                        preview
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        null
+                    }
+                }
+                val previous = saved(service, normalizedUrl)
+                if (previous != null && normalizedUrl !in uncheckedPlayers) return@async previous
+                val revision = app.networkRevision
+                fun canFetch() = app.env.online && app.env.visible && revision == app.networkRevision
+                if (!canFetch()) return@async previous
+                val endpoint = publicUrl(
+                    if (service.startsWith('/') && !service.startsWith("//"))
+                        endpoint(app.config.assetsBaseUrl, service)
+                    else service
+                ) ?: return@async previous
+                if (endpoint.protocol.name != "https" && endpoint.host !in listOf("localhost", "127.0.0.1"))
+                    return@async previous
+                val path = URLBuilder(endpoint).apply { parameters["url"] = normalizedUrl }.buildString()
+                repeat(3) { attempt ->
+                    try {
+                        val raw = previewRequests.withPermit {
+                            if (!canFetch()) return@async previous
+                            app.platform.invoke("publicGet", obj("url" to path).toString())
+                        }
+                        val fresh = withContext(app.platform.messageDispatcher ?: kotlin.coroutines.EmptyCoroutineContext) {
+                            val body = json.parseToJsonElement(raw).jsonObject.text("body")
+                            parsePreview(json.parseToJsonElement(body).jsonObject, normalizedUrl, embedPolicy)
+                        }
+                        val preview = (if (previous != null && !fresh.copy(player = null).hasContentFor(target)) {
+                            previous.copy(player = fresh.player)
+                        } else fresh.takeIf { it.hasContentFor(target) })?.copy(sourceService = service)
+                        if (preview == null) {
+                            currentCoroutineContext().ensureActive()
+                            if (canFetch()) rememberEmpty(key)
+                            return@async null
+                        }
+                        currentCoroutineContext().ensureActive()
+                        if (!canFetch()) return@async previous
+                        emptyResults.remove(key)
+                        emptyResults.remove("disk\n$service\n$normalizedUrl")
+                        store(normalizedUrl, preview)
+                        try {
+                            app.platform.writeLinkPreview(
+                                normalizedUrl,
+                                obj(
+                                    "title" to preview.title, "description" to preview.description,
+                                    "thumbnail" to preview.image, "icon" to preview.icon, "sitename" to preview.site,
+                                    "playerChecked" to true, "sourceService" to service,
+                                    "player" to preview.player?.let {
+                                        obj("url" to it.url, "width" to it.width, "height" to it.height)
+                                    },
+                                ).toString(),
+                            )
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            // Keep the in-memory preview if the device cannot write it.
+                        }
+                        return@async preview
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        currentCoroutineContext().ensureActive()
+                        if (!canFetch()) return@async previous
+                        if (attempt < 2) delay(250L * (attempt + 1))
+                    }
+                }
+                rememberEmpty(key)
+                previous
+            })
+        }
+        work.users++
+        return try {
+            work.request.await()
+        } finally {
+            work.users--
+            if (work.users == 0) {
+                if (!work.request.isCompleted) work.request.cancel()
+                if (pending[key] === work) pending.remove(key)
+            }
+        }
+    }
+}
+
+internal fun PreviewData.hasContentFor(url: Url): Boolean =
+    player != null || description.isNotBlank() || publicUrl(image) != null ||
+        (title.isNotBlank() && !title.equals(url.host, ignoreCase = true) &&
+            publicUrl(title)?.toString() != url.toString())

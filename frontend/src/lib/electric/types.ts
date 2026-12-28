@@ -164,6 +164,8 @@ export type NotificationRow = {
   /** 不在着信（`missed_call`）にはメッセージがない。 */
   message_id: string | null;
   notification_type: string;
+  /** 旧サーバーと保存済みの旧行では省略。Zoo 内の通知一覧・未読には含める。 */
+  in_app_only?: boolean;
   is_read: boolean;
   created_at: TimestampString;
 };

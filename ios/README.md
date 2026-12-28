@@ -339,15 +339,17 @@ GitHub Actionsの[iOSビルド環境の検証](../.github/workflows/ci-ios.yaml)
 同じ開発シェルを起動し、ツールの実行・固定Rust版・両iOSターゲットの存在を確認します。
 さらにCloudと共通の `ios/Scripts/prepare-cloud-build.sh` を実行し、Homebrewのrustupによる準備から
 実機・シミュレーター向けXCFramework生成まで確認します。配布元の判定は、通常・浅いcloneと不正な配布元のテストで確認します。
-このCIは暗号コアとFFIクレートの変更でも実行します。
+PR、マージキュー、main への push では `.github/scripts/ios-test-selection.mjs` が検証を選びます。
 
-同じworkflowの画面撮影ジョブ（`capture`）は、`ios/` のアプリ・テスト・プロジェクト、暗号コアとFFIクレート、
-固定Rust版、開発シェルの変更で実行します。READMEなどの説明・`ios/artifacts/`・`ios/app-store/`・Xcode Cloud用スクリプトだけの変更では実行しません。
-選別は `.github/scripts/ios-test-selection.mjs` が行い、従来の検証（`check`）も同じ選別で従来の入力の変更時だけ実行します。
+- `check` は暗号コアと FFI、固定 Rust 版、Cargo と Nix の設定、RPC、配布準備やプライバシー申告の変更を検証します。
+- `unit` は `ZooTests` を実行します。テストファイル、`Sources`・`Shared`・`WatchShared`・`CallActivityShared`、プロジェクト設定、共通 RPC、暗号コアや FFI が対象です。撮影も選ばれた場合は同じランナーを使います。ワークフロー自体を変えた場合は、単独の `unit` ジョブで実行します。
+- `capture` はアプリの画面・リソース・権限、RPC や FFI の境界、撮影用の UI テスト・設定、Nix 設定の変更で実行します。単体テスト、暗号コア、固定 Rust 版だけの変更では撮影を省きます。
+
+README、`ios/artifacts/`、`ios/app-store/` などアプリに含まれない説明や画像は対象外です。Swift の先頭にある行コメントだけを同じ行で書き換えたと確認できた場合も、その差分を省きます。差分の取得や判定ができないときは検証を残します。
 撮影は `ios/UITests/ScreenCaptureUITests.swift` が、UIテストと同じテスト用の固定データ（`--uitesting-workspace`）で
 チャンネル一覧・会話（ライト・ダーク）・チャンネル詳細・DM一覧・通知・プロフィール・設定・ホーム（表示する設定とオフにした状態を含む）を表示し、PNGを書き出します。
 アプリはiOS 27 SDKのAPIを使うため、撮影はGitHubの `xcode-27` イメージでXcode 27.2を選んで実行します（`macos-26` の既定のXcode 26.6ではビルドできません）。
-画像はartifact `zoo-ios-screenshots` に入ります。PRで画面を確かめるためのもので、画像の差分判定はしません。
+PR の撮影画像は `zoo-ios-screenshots`、main への push の撮影画像は `zoo-ios-screenshots-<試行番号>` に入ります。
 PRでは、この画像のうちmainと違うものを、`pr-images.yaml` がコメントに貼ります（[説明](../docs/pr-images.md)）。比較元を作るため、mainへのpushでも同じ選別で撮影します。
 通知の時刻は相対表示（「1日前」）なので、撮影用の固定データは今を基準にした日時にし、撮影日が変わっても画像が変わらないようにしています。
 ローカルでは次の手順で撮影できます。出力先は引数か `ZOO_IOS_CAPTURE_DIR`（既定は `ios/.build/screenshots`）、

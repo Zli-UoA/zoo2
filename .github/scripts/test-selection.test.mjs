@@ -494,6 +494,7 @@ test('Android push runs viewer verification without publishing an unchanged APK'
   const plan = (event, changes) => selectWorkflowPlan(event, 'ci-android', changes);
 
   assert.equal(plan('push', [change('ios/Sources/Resources/zap-bridge.js')]).androidRelease, true);
+  assert.equal(plan('push', [change('frontend-compose/electric4k/src/commonMain/kotlin/electric4k/Delivery.kt')]).androidRelease, true);
   for (const event of ['pull_request', 'merge_group', 'push']) {
     const media = plan(event, [viewer, { path: 'frontend/media-preview.html', status: 'A' }]);
     assert.ok(media.androidMedia && !media.androidBuild && !media.androidPhone && !media.androidFfi && !media.androidRelease);
@@ -556,6 +557,7 @@ test('Only Android call implementation changes trigger an APK update', () => {
     'frontend/src/lib/sip/driver.browser.test.ts',
     'frontend/src/lib/call/sfu/sfu.test.ts',
     'frontend/src/lib/call/sfu/livekit-adapter.ts',
+    'frontend/src/lib/call/denoise/assets.ts',
     'frontend/src/lib/call/call-context.tsx',
     'frontend-compose/androidApp/src/test/kotlin/zoo/android/phone/TelecomIntegrationTest.kt',
     'frontend/scripts/android-phone-smoke.mjs',
@@ -564,16 +566,25 @@ test('Only Android call implementation changes trigger an APK update', () => {
   }
 
   for (const path of [
-    'frontend-compose/androidApp/src/main/kotlin/zoo/android/phone/PhoneWebView.kt',
+    'frontend-compose/feature/calls/src/main/kotlin/zoo/android/phone/PhoneWebView.kt',
     'frontend/src/android-phone/engine.ts',
+    'frontend/src/lib/call/denoise/assets.android.ts',
+    'frontend/src/lib/call/denoise/pipeline.ts',
+    'frontend/src/lib/call/video-settings.ts',
     'frontend/src/lib/call/rtc-audio.ts',
   ]) {
     assert.equal(plan(path).androidRelease, true, path);
   }
 });
 
-test('an edit to the translation detection corpus selects the same jobs as an edit to its tests', () => {
-  const corpus = selectWorkflowPlan('pull_request', 'ci-frontend', [{ status: 'M', path: 'client-types/fixtures/translation-detect-corpus.json' }]);
+test('the shared translation corpus runs the Android detector and the web corpus suites', () => {
+  const changes = [{ status: 'M', path: 'client-types/fixtures/translation-detect-corpus.json' }];
+  for (const event of ['pull_request', 'merge_group']) {
+    const plan = selectWorkflowPlan(event, 'ci-android', changes);
+    assert.ok(plan.androidBuild && !plan.androidTranslationAssetsOnly);
+    assert.ok(plan.android.tests.includes('feature:conversation'));
+  }
+  const corpus = selectWorkflowPlan('pull_request', 'ci-frontend', changes);
   const testFile = selectWorkflowPlan('pull_request', 'ci-frontend', [
     { status: 'M', path: 'frontend/src/lib/translationDetect.corpus.test.ts' },
     { status: 'M', path: 'frontend/src/lib/translationDetect.corpus.browser.test.ts' },
@@ -586,31 +597,74 @@ test('an edit to the translation detection corpus selects the same jobs as an ed
   assert.equal(corpus.clients.tui, false);
 });
 
-test('iOS screen capture runs only for app inputs; the toolchain check keeps its own inputs', () => {
-  const ios = (event, paths) => selectWorkflowPlan(event, 'ci-ios', paths?.map(change)).ios;
-  for (const path of ['ios/Sources/App/ZooApp.swift', 'ios/UITests/ScreenCaptureUITests.swift', 'ios/project.yml',
-    'ios/Zoo.xcodeproj/project.pbxproj', 'ios/Scripts/capture-screens.sh', 'ios/Sources/Preview/PreviewChatClient.swift']) {
-    assert.deepEqual(ios('pull_request', [path]), { check: false, capture: true }, path);
+test('iOS selects the toolchain, capture and unit tests by their inputs', () => {
+  for (const event of ['pull_request', 'merge_group', 'push']) {
+    for (const [path, expected] of [
+      ['frontend-compose/androidApp/src/main/AndroidManifest.xml', []],
+      ['frontend/src/lib/i18n/locales/ko-KP.json', []],
+      ['docs/architecture.md', []],
+      ['ios/README.md', []],
+      ['ios/app-store/1.0/description.txt', []],
+      ['ios/artifacts/previous.png', []],
+      ['crates/zoo-crypto/src/backup.rs', ['check', 'unit']],
+      ['rust-toolchain.toml', ['check']],
+      ['ios/ci_scripts/ci_post_clone.sh', ['check']],
+      ['ios/Scripts/app-store.test.mjs', ['check']],
+      ['ios/Tests/HomeTests.swift', ['unit']],
+      ['ios/Sources/Features/Home/HomeView.swift', ['capture', 'unit']],
+      ['ios/Shared/Shared.swift', ['capture', 'unit']],
+      ['ios/WatchShared/Watch.swift', ['capture', 'unit']],
+      ['ios/CallActivityShared/CallActivity.swift', ['capture', 'unit']],
+      ['ios/Sources/Preview/PreviewHome.swift', ['capture', 'unit']],
+      ['ios/Sources/Resources/zap-bridge.js', ['capture', 'unit']],
+      ['ios/Sources/README.md', []],
+      ['ios/NotificationService.entitlements', ['capture']],
+      ['ios/project.yml', ['capture', 'unit']],
+      ['ios/Sources/Domain/HomePost.swift', ['capture', 'unit']],
+      ['ios/UITests/ScreenCaptureUITests.swift', ['capture']],
+      ['ios/Scripts/capture-screens.sh', ['capture']],
+      ['ios/Sources/Resources/PrivacyInfo.xcprivacy', ['check', 'capture', 'unit']],
+      ['proto/zoo/session/v1/session.proto', ['check', 'capture', 'unit']],
+      ['crates/zoo-crypto-ffi/src/lib.rs', ['check', 'capture', 'unit']],
+      ['flake.lock', ['check', 'capture']],
+      ['.github/scripts/ios-test-selection.mjs', ['check', 'capture', 'unit']],
+      ['.github/scripts/test-selection-diff.mjs', ['check', 'capture', 'unit']],
+      ['.github/workflows/ci-ios.yaml', ['check', 'capture', 'unit', 'standaloneUnit']],
+    ]) {
+      const chosen = selectWorkflowPlan(event, 'ci-ios', [change(path)]).ios;
+      assert.deepEqual(Object.keys(chosen).filter(job => chosen[job]), expected, `${event} ${path}`);
+    }
+    const mixed = ['ios/Tests/HomeTests.swift', 'ios/Info.plist', 'crates/zoo-crypto/src/backup.rs'].map(change);
+    assert.deepEqual(selectWorkflowPlan(event, 'ci-ios', mixed).ios, { check: true, capture: true, unit: true, standaloneUnit: false });
   }
-  for (const path of ['crates/zoo-crypto-ffi/src/lib.rs', 'rust-toolchain.toml', 'flake.lock', '.github/workflows/ci-ios.yaml',
-    'ios/Sources/Resources/PrivacyInfo.xcprivacy']) {
-    assert.deepEqual(ios('pull_request', [path]), { check: true, capture: true }, path);
+});
+
+test('iOS omits only verified replacements of leading Swift comments', () => {
+  const input = [change('ios/Sources/Features/Home/HomeView.swift')];
+  const base = 'a'.repeat(40);
+  const commentEdit = (before, after) => selectIos('pull_request', input, {
+    base, read: ref => ref === base ? before : after,
+  });
+  const source = 'import SwiftUI\n\n/// Old\nenum HomeVisibilityPreference {}\n';
+  assert.deepEqual(commentEdit(source, source.replace('Old', 'New')), { check: false, capture: false, unit: false, standaloneUnit: false });
+  for (const [before, after] of [
+    [source, source.replace('Old', 'New').replace('enum', 'struct')],
+    [source, source.replace('/// Old\n', '')],
+    ['let text = #"""\n// Old\n"""#\n', 'let text = #"""\n// New\n"""#\n'],
+    ['/*\n// Old\n*/\n', '/*\n// */ let active = true\n/* */\n'],
+    ['#if DEBUG\n// Old\n#endif\n', '#if RELEASE\n// New\n#endif\n'],
+  ]) {
+    assert.ok(commentEdit(before, after).capture, before);
   }
-  for (const path of ['ios/ci_scripts/ci_post_clone.sh', 'ios/Scripts/prepare-cloud-build.sh', 'ios/Scripts/cloud-release.test.mjs',
-    'ios/Scripts/app-store.test.mjs']) {
-    assert.deepEqual(ios('pull_request', [path]), { check: true, capture: false }, path);
+  assert.ok(selectIos('push', input, { base, read: () => { throw new Error('Missing blob'); } }).capture);
+});
+
+test('iOS keeps every check when the diff is missing, empty or has an unknown status', () => {
+  const full = { check: true, capture: true, unit: true, standaloneUnit: false };
+  for (const event of ['pull_request', 'merge_group', 'push']) {
+    for (const changes of [undefined, [], [{ status: 'X', path: 'README.md' }]]) {
+      assert.deepEqual(selectWorkflowPlan(event, 'ci-ios', changes).ios, full);
+    }
   }
-  assert.deepEqual(ios('pull_request', ['ios/Scripts/app-store.test.mjs', 'ios/project.yml']), { check: true, capture: true });
-  // main への push は、差分を取れたときだけ選別し、取れないとき（新しいブランチなど）は両方動かす。
-  assert.deepEqual(ios('push', ['ios/Sources/App/ZooApp.swift']), { check: false, capture: true });
-  assert.deepEqual(ios('push', ['ios/Scripts/prepare-cloud-build.sh']), { check: true, capture: false });
-  assert.deepEqual(ios('push', undefined), { check: true, capture: true });
-  // 説明・画像・App Store の文言は、ci-ios.yaml の paths でも除外する（それだけの変更では ci-ios 自体が動かない）。
-  for (const path of ['ios/README.md', 'ios/docs/architecture.md', 'ios/artifacts/ios-screenshots-2026-11-19/02-channels.png', 'ios/app-store/1.0/description.txt']) {
-    assert.deepEqual(ios('pull_request', [path, 'ios/ci_scripts/ci_post_clone.sh']), { check: true, capture: false }, path);
-    assert.deepEqual(selectIos('pull_request', [change(path)]), { check: false, capture: false }, path);
-  }
-  assert.deepEqual(ios('merge_group', ['ios/Sources/App/ZooApp.swift']), { check: false, capture: true });
-  assert.deepEqual(ios('workflow_dispatch'), { check: true, capture: true });
-  assert.deepEqual(ios('pull_request'), { check: true, capture: true });
+  assert.deepEqual(selectWorkflowPlan('workflow_dispatch', 'ci-ios').ios, full);
 });

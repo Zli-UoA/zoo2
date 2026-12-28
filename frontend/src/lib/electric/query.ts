@@ -15,7 +15,7 @@ export type ShapeQueryParams = Record<string, string | number>;
  * - direct（Electric 直結）: Electric の subset プロトコルに合わせて
  *   `where` と位置パラメータ `params[1]` を渡す（table は `buildShapeUrl()` が付与する）。
  * - proxy（バックエンド経由）: プロキシが `table` / `where` を確定させるため、
- *   ルーティングに必要な `channel_id` だけを渡す。
+ *   ルーティングに必要な `channel_id` や通知の配信機能への対応状況を渡す。
  *
  * なお `channelUsers` を `channelId` 付きで呼ぶ経路は現状未使用（コレクションは
  * 全件購読）。チャンネル単位で購読する場合に使えるよう汎用化してある。
@@ -31,6 +31,9 @@ export function shapeQueryParams(
   options: ShapeQueryOptions = {},
 ): ShapeQueryParams {
   if (config.shapeMode === "proxy") {
+    if (shape === "notifications") {
+      return { include_in_app_only: "true" };
+    }
     if (shape === "users") {
       return { scope: "shared" };
     }

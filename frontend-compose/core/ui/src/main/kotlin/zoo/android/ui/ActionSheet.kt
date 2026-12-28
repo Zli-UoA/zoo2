@@ -6,14 +6,21 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.SheetState
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.unit.Dp
+import kotlinx.coroutines.launch
 
 // 同じ入力欄やボタンを通常の画面に置くときは、シート用の枠を付けない。
 private val LocalSheetControlBorder = staticCompositionLocalOf<BorderStroke?> { null }
@@ -24,18 +31,56 @@ internal fun Modifier.sheetControlBorder(shape: Shape): Modifier =
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun ActionSheet(colors: AndroidColors, dismiss: () -> Unit, modifier: Modifier = Modifier,
+fun ActionSheet(colors: AndroidColors, dismiss: () -> Unit, modifier: Modifier = Modifier,
     skipPartial: Boolean = false, maxWidth: Dp = BottomSheetDefaults.SheetMaxWidth,
     handleModifier: Modifier = Modifier, containerColor: Color = colors.sheetSurface,
     content: @Composable ColumnScope.() -> Unit) {
+    SheetContent(colors, dismiss, modifier, maxWidth, handleModifier, containerColor,
+        rememberModalBottomSheetState(skipPartiallyExpanded = skipPartial), content)
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SheetContent(
+    colors: AndroidColors, dismiss: () -> Unit, modifier: Modifier, maxWidth: Dp,
+    handleModifier: Modifier, containerColor: Color, sheetState: SheetState,
+    content: @Composable ColumnScope.() -> Unit,
+) {
     ModalBottomSheet(onDismissRequest = dismiss, modifier = modifier,
         shape = PopupDesign.sheetShape, scrimColor = PopupDesign.scrim(colors),
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = skipPartial), sheetMaxWidth = maxWidth,
+        sheetState = sheetState, sheetMaxWidth = maxWidth,
         containerColor = containerColor, contentColor = colors.foreground,
         dragHandle = { BottomSheetDefaults.DragHandle(handleModifier, color = colors.secondary) },
     ) {
         CompositionLocalProvider(LocalSheetControlBorder provides PopupDesign.sheetControlBorder(colors)) {
             content()
+        }
+    }
+}
+
+/** 選択した行をすぐ反映し、シートが下がりきってから取り除く。閉じる途中の連打では選び直さない。 */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SelectionSheet(
+    colors: AndroidColors, dismiss: () -> Unit, modifier: Modifier, maxWidth: Dp = BottomSheetDefaults.SheetMaxWidth,
+    content: @Composable ColumnScope.(finish: (action: () -> Unit) -> Unit) -> Unit,
+) {
+    val state = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val scope = rememberCoroutineScope()
+    var closing by remember { mutableStateOf(false) }
+    SheetContent(colors, dismiss, modifier, maxWidth, Modifier, colors.sheetSurface, state) {
+        content { action ->
+            if (!closing) {
+                closing = true
+                action()
+                scope.launch {
+                    try {
+                        state.hide()
+                    } finally {
+                        if (!state.isVisible) dismiss() else closing = false
+                    }
+                }
+            }
         }
     }
 }

@@ -2,7 +2,13 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use connectrpc::client::{BoxFuture, CallOptions, ClientBody, ClientConfig, ClientTransport};
-use zoo_rpc::proto::zoo::session::v1::{GetBootstrapRequest, SessionServiceClient};
+use zoo_rpc::proto::zoo::{
+    keywords::v1::{
+        GetNotificationKeywordsRequest, KeywordServiceClient, NotificationKeyword as WireKeyword,
+        UpdateNotificationKeywordRequest, update_notification_keyword_request::Change,
+    },
+    session::v1::{GetBootstrapRequest, SessionServiceClient},
+};
 
 use super::{ApiClient, Me};
 use crate::{
@@ -30,17 +36,43 @@ impl ClientTransport for RpcTransport {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NotificationKeyword {
+    pub word: String,
+    pub in_app_only: bool,
+}
+
+pub enum KeywordChange {
+    Add(NotificationKeyword),
+    SetDelivery(NotificationKeyword),
+    Remove(String),
+}
+
+impl From<NotificationKeyword> for WireKeyword {
+    fn from(entry: NotificationKeyword) -> Self {
+        Self {
+            keyword: entry.word,
+            in_app_only: entry.in_app_only,
+            ..Default::default()
+        }
+    }
+}
+
+fn rpc_error(error: connectrpc::ConnectError) -> anyhow::Error {
+    if error.code == connectrpc::ErrorCode::Unauthenticated {
+        HttpError::Unauthorized.into()
+    } else {
+        error.into()
+    }
+}
+
 impl ApiClient {
-    /// Fetch the signed-in user over binary Connect using the current account credentials.
-    pub async fn get_bootstrap(&self) -> Result<Me> {
+    async fn rpc(&self) -> Result<(RpcTransport, ClientConfig, CallOptions)> {
         let url = url::Url::parse(&format!("{}/api/rpc", self.base_url))?;
         if matches!(&self.credentials, Credentials::Bearer(_)) {
             anyhow::ensure!(is_secure_transport(&url), "Insecure API URL");
         }
-        let client = SessionServiceClient::new(
-            RpcTransport(self.http.clone()),
-            ClientConfig::new(url.as_str().parse()?).proto(),
-        );
+        let config = ClientConfig::new(url.as_str().parse()?).proto();
         let options = CallOptions::default().with_timeout(Duration::from_secs(8));
         let options = match &self.credentials {
             Credentials::Dev(id) => options.try_with_header("x-dev-user", id.as_str())?,
@@ -51,16 +83,59 @@ impl ApiClient {
                 options.try_with_header(http::header::AUTHORIZATION, value)?
             }
         };
-        let user = client
+        Ok((RpcTransport(self.http.clone()), config, options))
+    }
+
+    /// The response is the full current list. Each write touches only the specified word.
+    pub async fn notification_keywords(
+        &self,
+        change: Option<KeywordChange>,
+    ) -> Result<Vec<NotificationKeyword>> {
+        let (http, config, options) = self.rpc().await?;
+        let client = KeywordServiceClient::new(http, config);
+        let rows = if let Some(change) = change {
+            let change = match change {
+                KeywordChange::Add(entry) => Change::Add(Box::new(entry.into())),
+                KeywordChange::SetDelivery(entry) => Change::SetDelivery(Box::new(entry.into())),
+                KeywordChange::Remove(word) => Change::Remove(word),
+            };
+            let request = UpdateNotificationKeywordRequest {
+                change: Some(change),
+                ..Default::default()
+            };
+            client
+                .update_notification_keyword_with_options(request, options)
+                .await
+                .map_err(rpc_error)?
+                .into_owned()
+                .keywords
+        } else {
+            client
+                .get_notification_keywords_with_options(
+                    GetNotificationKeywordsRequest::default(),
+                    options,
+                )
+                .await
+                .map_err(rpc_error)?
+                .into_owned()
+                .keywords
+        };
+        Ok(rows
+            .into_iter()
+            .map(|entry| NotificationKeyword {
+                word: entry.keyword,
+                in_app_only: entry.in_app_only,
+            })
+            .collect())
+    }
+
+    /// Fetch the signed-in user over binary Connect using the current account credentials.
+    pub async fn get_bootstrap(&self) -> Result<Me> {
+        let (http, config, options) = self.rpc().await?;
+        let user = SessionServiceClient::new(http, config)
             .get_bootstrap_with_options(GetBootstrapRequest::default(), options)
             .await
-            .map_err(|error| {
-                if error.code == connectrpc::ErrorCode::Unauthenticated {
-                    HttpError::Unauthorized.into()
-                } else {
-                    anyhow::Error::from(error)
-                }
-            })?
+            .map_err(rpc_error)?
             .into_owned()
             .self_
             .into_option()

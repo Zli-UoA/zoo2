@@ -60,7 +60,7 @@ internal fun PostHeader(author: String, data: PostHeaderData, colors: AndroidCol
         onClickLabel = androidLabel("home.openAuthorProfile", "「${author}」のプロフィールを開く", "author" to author),
         role = Role.Button, onClick = openProfile,
     )
-    Column(Modifier.fillMaxWidth().padding(bottom = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    Column(Modifier.fillMaxWidth().padding(bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(Modifier.weight(1f).then(profileAction), verticalAlignment = Alignment.CenterVertically,
@@ -89,7 +89,7 @@ internal fun PostHeader(author: String, data: PostHeaderData, colors: AndroidCol
             val sourceHeight = with(LocalDensity.current) { sourceLineHeight.toDp() }
             val start = if (server) {
                 val tint = data.serverRgb?.let { Color(it or 0xff000000.toInt()) }
-                tint?.let { lerp(colors.background, it, 0.32f) } ?: colors.headerLight
+                tint?.let { lerp(colors.background, it, 0.32f) } ?: colors.inputSurface
             } else colors.inputSurface
             Row(
                 Modifier.fillMaxWidth().heightIn(min = AndroidControlSize.metadataIcon)

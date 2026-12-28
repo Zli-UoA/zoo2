@@ -215,6 +215,9 @@ struct NativeChatClient: ChatClient {
     func members(channelID: String) async throws -> [ChannelMembership] {
         try await shapes.snapshot("api/shapes/channel_users", query: ["channel_id": try segment(channelID)], as: ChannelMembership.self)
     }
+    func notificationKeywords(_ change: NotificationKeywordChange?) async throws -> [NotificationKeyword] {
+        try await api.notificationKeywords(change)
+    }
     func channelNotificationSettings(id: String) async throws -> ChannelNotificationSettings {
         try await api.get("api/channels/\(try segment(id))/notification-settings")
     }

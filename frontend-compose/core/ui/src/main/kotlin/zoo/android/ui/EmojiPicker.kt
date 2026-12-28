@@ -5,17 +5,17 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -314,7 +314,7 @@ private fun KitchenPane(
         } else {
             Column(
                 Modifier.fillMaxWidth().heightIn(min = AndroidControlSize.kitchenPreviewHeight).testTag("kitchen-preview")
-                    .border(1.dp, colors.inputBoundary, RoundedCornerShape(14.dp))
+                    .border(1.dp, colors.inputBoundary, EmojiPickerDesign.selectorShape)
                     .semantics { liveRegion = LiveRegionMode.Polite },
                 verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -354,9 +354,9 @@ private fun KitchenSelector(
         Text(label, color = colors.secondary, fontSize = 12.sp)
         Row(
             Modifier.fillMaxWidth().heightIn(min = AndroidControlSize.target)
-                .background(colors.inputSurface, RoundedCornerShape(14.dp))
-                .then(if (active) Modifier.border(2.dp, colors.accent, RoundedCornerShape(14.dp))
-                    else Modifier.sheetControlBorder(RoundedCornerShape(14.dp)))
+                .clip(EmojiPickerDesign.selectorShape).background(colors.inputSurface)
+                .then(if (active) Modifier.border(2.dp, colors.accent, EmojiPickerDesign.selectorShape)
+                    else Modifier.sheetControlBorder(EmojiPickerDesign.selectorShape))
                 .clickable(enabled = enabled, role = Role.Button, onClick = click)
                 .semantics { contentDescription = label + (choice?.let { "：" + it.name } ?: "") }
                 .padding(horizontal = 12.dp),

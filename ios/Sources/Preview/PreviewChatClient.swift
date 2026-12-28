@@ -39,6 +39,23 @@ final class PreviewTestControl {
 final class PreviewChatClient: ChatClient {
     private var typingStartedAt: [String: ContinuousClock.Instant] = [:]
     private var directoryRequests = 0
+    private var keywords = [
+        NotificationKeyword(word: "勉強会", inAppOnly: false),
+        NotificationKeyword(word: "リリース", inAppOnly: true),
+    ]
+
+    func notificationKeywords(_ change: NotificationKeywordChange?) async throws -> [NotificationKeyword] {
+        switch change {
+        case .add(let entry):
+            if entry.issue(in: keywords) == nil { keywords.append(entry) }
+        case .setDelivery(let entry):
+            guard let index = keywords.firstIndex(where: { $0.id == entry.id }) else { throw ZooError.invalidResponse }
+            keywords[index] = entry
+        case .remove(let word): keywords.removeAll { $0.id == Data(word.utf8) }
+        case nil: break
+        }
+        return keywords
+    }
 
     func typingUsers(channelID: String, parentID: String?) async throws -> [TypingUser] {
         guard channelID == Self.channelID else { return [] }
@@ -998,7 +1015,8 @@ final class PreviewChatClient: ChatClient {
     private static let followNoticeID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2"
 
     func channelNoticeSnapshot() async throws -> [ChannelNotice] {
-        let kind = ProcessInfo.processInfo.arguments.contains("--uitesting-channel-message-notice") ? "channel_message" :
+        let kind = ProcessInfo.processInfo.arguments.contains("--uitesting-keyword-notice") ? "keyword" :
+            ProcessInfo.processInfo.arguments.contains("--uitesting-channel-message-notice") ? "channel_message" :
             ProcessInfo.processInfo.arguments.contains("--uitesting-reply-notice") ? "reply" : "mention"
         let message = (kind == "reply" ? allMessages.last { $0.parent_id == Self.messageID } : nil)
             ?? allMessages.first { $0.id == Self.messageID }

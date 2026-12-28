@@ -15,6 +15,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.luminance
@@ -45,6 +46,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowDialog
 import zoo.GlobalSearchType
+import zoo.NotificationKeyword
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], qualifiers = "ja-rJP-w360dp-h760dp-xhdpi")
@@ -113,10 +115,10 @@ class AndroidSamplesTest {
         }
         val tab = SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Tab)
         ui.onNodeWithText("前回の投稿").assertIsDisplayed()
-        ui.onNode(tab and hasText("チャンネル")).performClick().assertIsSelected()
+        ui.onNode(tab and hasContentDescription("チャンネル")).performClick().assertIsSelected()
         ui.onNodeWithText("自動ログインを中止").assertDoesNotExist()
-        ui.onNode(tab and hasText("通知")).performClick().assertIsSelected()
-        ui.onNode(tab and hasText("ホーム")).performClick().assertIsSelected()
+        ui.onNode(tab and hasContentDescription("通知")).performClick().assertIsSelected()
+        ui.onNode(tab and hasContentDescription("ホーム")).performClick().assertIsSelected()
         ui.onNodeWithText("前回の投稿").assertIsDisplayed()
     }
 
@@ -147,6 +149,30 @@ class AndroidSamplesTest {
     @Config(qualifiers = "ja-rJP-w600dp-h760dp-xhdpi")
     fun railNavigationNotificationBadge() = captureNotificationBadge("rail")
 
+    @Test
+    @Config(qualifiers = "ja-rJP-w640dp-h300dp-xhdpi")
+    fun shortNavigationRailScrollsToTheLastDestination() {
+        var selected by mutableStateOf(TopPage.Home)
+        ui.setContent { AndroidShell(selected, false, { selected = it }) {} }
+        val settings = ui.onNode(hasContentDescription("設定") and hasAnyAncestor(hasTestTag("navigation-rail")))
+        settings.performScrollTo().assertIsDisplayed().performClick().assertIsSelected()
+    }
+
+    @Test
+    @Config(qualifiers = "ja-rJP-w320dp-h640dp-xhdpi")
+    fun bottomNavigationUsesTheShellInsetsOnce() {
+        ui.setContent { AndroidShell(TopPage.Home, false, {}) {} }
+        val content = ui.activity.findViewById<View>(android.R.id.content)
+        ui.runOnIdle {
+            content.dispatchApplyWindowInsets(android.view.WindowInsets.Builder()
+                .setInsets(android.view.WindowInsets.Type.navigationBars(), android.graphics.Insets.of(16, 0, 0, 48))
+                .build())
+        }
+        val bar = ui.onNodeWithTag("navigation-bar").fetchSemanticsNode().boundsInRoot
+        assertEquals(16f, bar.left)
+        assertEquals(content.height - 48f, bar.bottom)
+    }
+
     private fun captureNotificationBadge(layout: String) {
         var count by mutableStateOf(0)
         var dark by mutableStateOf(false)
@@ -167,12 +193,12 @@ class AndroidSamplesTest {
             ui.runOnIdle { dark = night }
             for ((unread, text) in listOf(3 to "3", 99 to "99", 100 to "99+", 0 to "")) {
                 ui.runOnIdle { count = unread }
-                val tab = ui.onNodeWithText("通知").assertHasClickAction()
+                val tab = ui.onNodeWithContentDescription("通知").assertHasClickAction()
                 if (unread == 0) {
-                    tab.assert(SemanticsMatcher.keyNotDefined(SemanticsProperties.ContentDescription))
+                    tab.assertContentDescriptionEquals("通知")
                     ui.onNodeWithText("99+", useUnmergedTree = true).assertDoesNotExist()
                 } else {
-                    tab.assertContentDescriptionEquals("未読通知 $unread 件")
+                    tab.assertContentDescriptionEquals("通知", "未読通知 $unread 件")
                     ui.onNodeWithText(text, useUnmergedTree = true).assertIsDisplayed()
                 }
                 if (unread != 99) capture("navigation-$layout-$unread-${if (night) "dark" else "light"}")
@@ -181,6 +207,98 @@ class AndroidSamplesTest {
         if (layout == "bottom") {
             ui.runOnIdle { largeText = true; count = 100 }
             capture("navigation-bottom-100-large-dark")
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "ja-rJP-w320dp-h640dp-xhdpi")
+    fun captureExpressiveNavigationAt320dp() = captureExpressiveNavigation(320)
+
+    @Test
+    @Config(qualifiers = "ja-rJP-w411dp-h891dp-xhdpi")
+    fun captureExpressiveNavigationAt411dp() = captureExpressiveNavigation(411)
+
+    @Test
+    @Config(qualifiers = "ja-rJP-w840dp-h760dp-xhdpi")
+    fun captureExpressiveNavigationAt840dp() = captureExpressiveNavigation(840)
+
+    private fun captureExpressiveNavigation(width: Int) {
+        val wide = width == 840
+        val post = TimelineItem("post", "みずき", "明日の展示に向けて準備中です。", "11:00")
+        val channels = AndroidScreen.Channels(listOf(ChannelSection("参加中", listOf(
+            ChannelItem("design", "展示の準備"), ChannelItem("general", "全体連絡"),
+        ))))
+        val screens = mapOf(
+            TopPage.Home to AndroidScreen.Home(listOf(post), timeline = "home"),
+            TopPage.Channels to channels,
+            TopPage.Search to AndroidScreen.Search(SearchScreenState("", "", GlobalSearchType.All)),
+            TopPage.Notifications to AndroidScreen.Notifications(listOf(
+                InboxItem("notice", listOf(InboxActor("mizu", "みずき")), "リアクション", post.body, "11:00", false),
+            )),
+            TopPage.Bubble to AndroidScreen.Bubble(listOf(post), InputState(live = true), listOf("みずき", "はる")),
+            TopPage.Settings to AndroidScreen.Settings(sampleSettings()),
+        )
+        var screen by mutableStateOf(screens.getValue(TopPage.Home))
+        var dark by mutableStateOf(false)
+        ui.setContent {
+            CompositionLocalProvider(LocalUnreadNotificationCount provides { 3 }) {
+                AndroidScreens(screen, dark, true, dispatch = { action ->
+                    when (action) {
+                        is AndroidUiAction.Navigate -> screen = screens.getValue(action.page)
+                        is AndroidUiAction.OpenChannel -> screen = AndroidScreen.Conversation(
+                            action.id, "展示の準備", "", listOf(post), InputState(),
+                        )
+                        else -> Unit
+                    }
+                }, sidebar = channels.takeIf { wide }) { _, _ -> }
+            }
+        }
+        assertEquals(1f, ui.density.fontScale)
+        val nav = hasTestTag(if (wide) "navigation-rail" else "navigation-bar")
+        val tab = hasAnyAncestor(nav) and SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Tab)
+        val tabs = ui.onAllNodes(tab).assertCountEquals(6).fetchSemanticsNodes()
+        if (!wide) {
+            val bounds = tabs.map { it.boundsInRoot }
+            assertEquals(1, bounds.map { it.width }.distinct().size)
+            for (rect in bounds) {
+                check(rect.width >= 96 && rect.height >= 96) { "48dp 未満のタブ: $rect" }
+            }
+        }
+        for ((night, theme) in listOf(false to "light", true to "dark")) {
+            ui.runOnIdle { dark = night }
+            for (page in TopPage.entries) {
+                val label = if (wide) hasText(page.title) else hasContentDescription(page.title)
+                ui.onNode(tab and label).assertIsDisplayed().performClick().assertIsSelected()
+                if (!wide) {
+                    ui.onNodeWithTag("navigation-label-${page.name}", useUnmergedTree = true)
+                        .assertTextEquals(page.title).assertIsDisplayed()
+                } else if (page == TopPage.Home) {
+                    ui.onNode(hasAnyAncestor(nav) and hasText("新しい投稿")).assertDoesNotExist()
+                    ui.onNodeWithContentDescription("新しい投稿").assertHasClickAction().assertIsDisplayed()
+                }
+                capture("expressive-nav-$width-${page.name.lowercase()}-$theme")
+                if (page == TopPage.Channels && wide) {
+                    ui.onNodeWithText("展示の準備").performClick()
+                    ui.onNodeWithTag("channel-list-pane").assertIsDisplayed()
+                    ui.onNodeWithText(post.body).assertIsDisplayed()
+                    ui.onNode(tab and label).assertIsSelected()
+                    capture("expressive-nav-$width-conversation-$theme")
+                    val toggle = ui.onNodeWithTag("navigation-rail-toggle")
+                    val status = SemanticsProperties.StateDescription
+                    toggle.assertContentDescriptionEquals("ナビゲーションを閉じる")
+                        .assert(SemanticsMatcher.expectValue(status, "展開済み")).performClick()
+                    toggle.assertContentDescriptionEquals("ナビゲーションを開く")
+                        .assert(SemanticsMatcher.expectValue(status, "折りたたみ済み"))
+                    TopPage.entries.forEach { ui.onNode(tab and hasContentDescription(it.title)).assertIsDisplayed() }
+                    ui.onNode(tab and hasContentDescription("通知")).assertContentDescriptionEquals("通知", "未読通知 3 件")
+                    ui.onNodeWithTag("channel-list-pane").assertIsDisplayed()
+                    ui.onNode(tab and hasContentDescription(page.title)).assertIsSelected()
+                    ui.onNode(tab and label).assertDoesNotExist()
+                    capture("expressive-nav-$width-conversation-collapsed-$theme")
+                    ui.onNode(tab and hasContentDescription("ホーム")).performClick().assertIsSelected()
+                    toggle.assertContentDescriptionEquals("ナビゲーションを開く").performClick()
+                }
+            }
         }
     }
 
@@ -407,19 +525,27 @@ class AndroidSamplesTest {
             filters = searchFilterChoices,
         ))
         val channelSettings = AndroidScreen.ChannelSettings("開発", listOf(
-            SettingsGroup("チャンネル", listOf(
-                SettingsEntry.Information("description", "Zoo の開発と通話のテストについて相談するチャンネルです。"),
-                SettingsEntry.Destination("members", "メンバー"),
-                SettingsEntry.Destination("add-member", "メンバーを追加"),
-                SettingsEntry.Destination("rename", "名前と説明を編集"),
-                SettingsEntry.Destination("archive", "アーカイブ"),
+            SettingsGroup("チャンネルの管理", listOf(
+                SettingsEntry.Destination("channel-info", "チャンネル情報", categoryIcon = UiIcon.ChannelHash),
+                SettingsEntry.Destination("members", "メンバー一覧", "8 人", UiIcon.Groups),
+                SettingsEntry.Destination("add-member", "メンバーを追加", categoryIcon = UiIcon.UserAdd),
             )),
-            SettingsGroup("通知", listOf(
+            SettingsGroup("自分の設定", listOf(
+                SettingsEntry.Destination("channel-notification-settings", "通知", "メンション", UiIcon.Bell),
+                SettingsEntry.Destination("pin", "ピン留め", categoryIcon = UiIcon.Pin),
+            )),
+            SettingsGroup("確認が必要な操作", listOf(
+                SettingsEntry.Confirmation("leave", "退出"),
+                SettingsEntry.Confirmation("archive", "アーカイブ", UiIcon.Archive),
+            )),
+        ))
+        val channelNotifications = AndroidScreen.ChannelSettings("開発", listOf(
+            SettingsGroup("", listOf(
                 SettingsEntry.Choice("notification:all", "すべての投稿", false, "通常のチャンネル投稿も届きます"),
                 SettingsEntry.Choice("notification:mentions", "メンション", true, "自分への返信やリアクションも届きます"),
                 SettingsEntry.Choice("notification:mute", "メンション以外を通知しない", false, "自分への明示的なメンションだけ届きます"),
             )),
-        ))
+        ), notificationsOnly = true)
         val gallery = galleryMap()
         val cases = listOf(
             "quote-renote" to AndroidScreen.NewPost(InputState("当日が楽しみです。"), emptyList(), false, "unlisted",
@@ -493,7 +619,7 @@ class AndroidSamplesTest {
             "settings-labs" to AndroidScreen.SettingsDetail(sampleSettingLabel("labs.tab"), listOf(
                 SettingsGroup("", listOf(
                     SettingsEntry.Toggle("messageTranslation", sampleSettingLabel("labs.features.messageTranslation.name"),
-                        true, sampleSettingLabel("labs.features.messageTranslation.description")),
+                        true, sampleSettingLabel("android.settings.messageTranslationDescription")),
                 ), description = sampleSettingLabel("labs.experimentalNote")),
             ), scopeNote = sampleSettingLabel("settings.scopeDevice")),
             "post-loading-replies" to AndroidScreen.Post(homePosts.first(), emptyList(), InputState(), loading = true),
@@ -564,11 +690,11 @@ class AndroidSamplesTest {
                 SelectionItem("mizuki", "みずき", "@mizuki", isUserName = true),
                 SelectionItem("yui", "ゆい", "@yui", isUserName = true, unavailable = "参加済み"),
             )),
-            "settings-detail" to AndroidScreen.SettingsDetail("通知", listOf(SettingsGroup("", listOf(
-                SettingsEntry.Destination("os-notifications", "アプリの通知", "許可済み")),
-                description = sampleSettingLabel("notifications.settingsHint"))), scopeNote = sampleSettingLabel("settings.scopeDevice")),
+            "settings-detail" to notificationSettings(listOf(
+                SettingsEntry.Destination("os-notifications", "アプリの通知", "許可済み")), ::sampleSettingLabel),
             "login" to AndroidScreen.SignIn(false),
             "login-restoring" to AndroidScreen.SignIn(true),
+            "startup-post-link" to AndroidScreen.PostLoading(online = true, failed = false, showSaved = {}),
             "call" to AndroidScreen.Call("はる", true, avatar = avatar, hasUser = true),
             "call-active" to AndroidScreen.Call("はる", false, active = true, muted = true, speaker = true,
                 avatar = avatar, hasUser = true, minimize = true, pictureInPicture = true,
@@ -591,7 +717,7 @@ class AndroidSamplesTest {
         ui.setContent {
             CompositionLocalProvider(LocalMentionProfiles provides mapOf("mizuki" to zoo.obj("display_name" to "みずき", "avatar_url" to "fixture-avatar")),
                 LocalPostPreviews provides sharedPost, LocalTimelineImage provides { when (it.key) { "fixture-emoji" -> reactionEmoji; "photo" -> gallery; else -> avatar } }) {
-                AndroidScreens(screen, dark, foreground || screen is AndroidScreen.Call, dispatch = { action ->
+                AndroidScreens(screen, dark, foreground || screen is AndroidScreen.Call || screen is AndroidScreen.Home, dispatch = { action ->
                     actions.add(action)
                     if (action is AndroidUiAction.SearchMessages) {
                         val search = (screen as? AndroidScreen.Search)?.state
@@ -600,6 +726,8 @@ class AndroidSamplesTest {
                     if (action == AndroidUiAction.UseInputTool(InputTool.Emoji)) emojiPicker = true
                     if (action == AndroidUiAction.OpenChannelSettings("dev")) {
                         screen = channelSettings
+                    } else if (action == AndroidUiAction.OpenSetting("channel-notification-settings")) {
+                        screen = channelNotifications
                     }
                 }, language = "ja", remoteAudioLevel = { .4f }, loadNotificationAvatar = { if (it == "fixture-emoji") reactionEmoji else avatar }) { item, modifier ->
                     if (item.id == "poster") androidx.compose.foundation.Image(gallery, item.label, modifier)
@@ -635,12 +763,19 @@ class AndroidSamplesTest {
                     ui.onNodeWithContentDescription("引用元を外す").performClick()
                     ui.runOnIdle { assertEquals(AndroidUiAction.RemoveQuote, actions.last()) }
                 }
+                if (name == "post") {
+                    val author = (example as AndroidScreen.Post).root.author
+                    ui.onNodeWithText("${author}さんに返信", useUnmergedTree = true).assertIsDisplayed()
+                    ui.onNodeWithTag("post-channel-search").assertDoesNotExist()
+                }
                 if (name == "quote-renote") {
+                    ui.onNodeWithText("引用元の投稿").assertIsDisplayed()
                     ui.onNodeWithText("@mizuki", useUnmergedTree = true).assertIsDisplayed()
                     ui.onNodeWithText("11/21 12:05").assertIsDisplayed()
                     val quote = ui.onNodeWithTag("composer-quote").getUnclippedBoundsInRoot()
                     val toolbar = ui.onNodeWithTag("post-actions").getUnclippedBoundsInRoot()
-                    assertEquals(12.dp, toolbar.top - quote.bottom)
+                    val editor = ui.onNodeWithTag("post-body").getUnclippedBoundsInRoot()
+                    check(editor.bottom < quote.top && quote.bottom < toolbar.top)
                     ui.onNodeWithContentDescription("公開範囲：ホーム").performClick()
                     ui.onNodeWithText("パブリック").assertDoesNotExist()
                     ui.onNodeWithText("フォロワー").performClick()
@@ -654,17 +789,20 @@ class AndroidSamplesTest {
                         check(!target("の説明を編集").overlaps(target("をセンシティブに指定")))
                     }
                 }
-                if (name in setOf("conversation-idle", "thread")) {
+                if (name in setOf("conversation-idle", "thread", "conversation", "composer")) {
                     ui.onNodeWithContentDescription("入力欄を広げる").assertDoesNotExist()
+                    ui.onNodeWithContentDescription("入力欄を縮める").assertDoesNotExist()
+                    ui.onNodeWithTag("conversation-timeline").assertIsDisplayed()
                 }
-                if (name == "conversation") ui.onNodeWithContentDescription("入力欄を広げる").assertIsDisplayed()
                 if (name == "conversation" || name == "composer") {
+                    ui.onNode(hasSetTextAction()).performSemanticsAction(SemanticsActions.RequestFocus).assertIsFocused()
                     val send = ui.onNodeWithContentDescription("送信")
-                    send.assertWidthIsEqualTo(48.dp).assertHeightIsEqualTo(48.dp)
-                    val bounds = send.getUnclippedBoundsInRoot()
+                    send.assertTouchWidthIsEqualTo(48.dp).assertTouchHeightIsEqualTo(48.dp)
+                    val bounds = send.fetchSemanticsNode().touchBoundsInRoot
                     val root = ui.onRoot().getUnclippedBoundsInRoot()
-                    check(root.right - bounds.right == 4.dp && root.bottom - bounds.bottom == 4.dp) {
-                        "Expected 4dp between send action and screen edges: $bounds / $root"
+                    val inset = with(ui.density) { 12.dp.toPx() }
+                    check(with(ui.density) { root.right.toPx() - bounds.right == inset && root.bottom.toPx() - bounds.bottom == inset }) {
+                        "Expected 8dp outside and 4dp inside the composer: $bounds / $root"
                     }
                 }
                 if (name == "channel-rich") {
@@ -781,11 +919,11 @@ class AndroidSamplesTest {
                 }
                 if (name == "channels") {
                     // Full-text search is a tab of its own; the channel list keeps only its channel finder.
-                    ui.onAllNodesWithContentDescription("検索").assertCountEquals(0)
-                    ui.onNode(isSelectable() and hasText("検索")).assertIsNotSelected().assertHasClickAction()
+                    ui.onAllNodesWithContentDescription("検索").assertCountEquals(1)
+                    ui.onNode(isSelectable() and hasContentDescription("検索")).assertIsNotSelected().assertHasClickAction()
                 }
                 if (name == "search") {
-                    ui.onNode(isSelectable() and hasText("検索")).assertIsSelected()
+                    ui.onNode(isSelectable() and hasContentDescription("検索")).assertIsSelected()
                     ui.onNodeWithText("暗号化されたチャンネルは検索の対象外です。").assertIsDisplayed()
                     // Terms are marked in the snippet's text and in file names, but not inside code.
                     fun marked(prefix: String) = ui.onNode(hasText(prefix, substring = true), useUnmergedTree = true)
@@ -796,7 +934,7 @@ class AndroidSamplesTest {
                     check(marked("…次の会議") == listOf("会議", "資料")) { marked("…次の会議").toString() }
                     check(marked("会議資料_2026") == listOf("会議", "資料")) { marked("会議資料_2026").toString() }
                     ui.onNodeWithTag("search-scope-all").assertTextEquals("すべて").assertIsSelected()
-                        .assertHeightIsEqualTo(48.dp)
+                        .assertTouchHeightIsEqualTo(48.dp)
                     ui.onNodeWithText("運営 · スレッドの返信", useUnmergedTree = true).assertIsDisplayed()
                     ui.onNodeWithText("1.2 MB", useUnmergedTree = true).assertIsDisplayed()
                     ui.onNodeWithTag("global-search-results").performScrollToNode(hasText("さらに古い結果を検索"))
@@ -838,13 +976,10 @@ class AndroidSamplesTest {
                     val audience = ui.onNodeWithContentDescription("公開範囲：パブリック").assertHasClickAction()
                     val federation = ui.onNodeWithContentDescription("ActivityPub で配信").assertIsOn()
                     check(audience.getUnclippedBoundsInRoot().top == federation.getUnclippedBoundsInRoot().top)
-                    val toolbar = ui.onNodeWithTag("post-actions").getUnclippedBoundsInRoot()
-                    val post = ui.onNodeWithText("投稿").assertHeightIsEqualTo(48.dp).getUnclippedBoundsInRoot()
-                    val photos = ui.onNodeWithContentDescription("写真").getUnclippedBoundsInRoot()
-                    check(
-                        post.top - toolbar.top == 8.dp && toolbar.bottom - post.bottom == 8.dp &&
-                            toolbar.right - post.right == 8.dp && photos.left - toolbar.left == 8.dp,
-                    ) { "Expected an 8dp inset around the post actions: $post / $photos / $toolbar" }
+                    val tools = ui.onNodeWithTag("post-tools").getUnclippedBoundsInRoot()
+                    val post = ui.onNodeWithText("投稿").getUnclippedBoundsInRoot()
+                    val actions = ui.onNodeWithTag("post-actions").getUnclippedBoundsInRoot()
+                    check(tools.left == actions.left && post.right == actions.right && post.left - tools.right >= 8.dp)
                 }
                 if (name == "post-compose-federation-off") {
                     ui.onNodeWithContentDescription("公開範囲：ホーム").assertIsDisplayed()
@@ -978,11 +1113,11 @@ class AndroidSamplesTest {
         ui.onNodeWithText("はる").assertDoesNotExist()
         dm.performSemanticsAction(SemanticsActions.Expand)
         ui.onNodeWithText("はる").assertIsDisplayed()
-        ui.onNode(isSelectable() and hasText("検索")).performClick()
+        ui.onNode(isSelectable() and hasContentDescription("検索")).performClick()
         ui.runOnIdle { screen = searchResults }
         ui.onNodeWithTag("global-search-field").performTextReplacement("会議")
         ui.onNodeWithTag("search-scope-all").assertIsSelected()
-        ui.onNodeWithTag("search-scope-messages").assertIsNotSelected().assertHeightIsAtLeast(48.dp).performClick()
+        ui.onNodeWithTag("search-scope-messages").assertIsNotSelected().assertTouchHeightIsEqualTo(48.dp).performClick()
         ui.onNodeWithText("みずき", useUnmergedTree = true).performClick()
         ui.onNodeWithTag("global-search-results").performScrollToNode(hasText("さらに古い結果を検索"))
         ui.onNodeWithText("さらに古い結果を検索").performClick()
@@ -1004,6 +1139,8 @@ class AndroidSamplesTest {
             screen = conversation
         }
         ui.onNodeWithText("開発").assertHasClickAction().performClick()
+        ui.onNodeWithText("設定と詳細").assertIsDisplayed().performClick()
+        ui.onNode(hasText("通知") and hasText("メンション")).performClick()
         for (label in listOf("すべての投稿", "メンション", "メンション以外を通知しない")) {
             ui.onNodeWithText(label).assertIsDisplayed()
         }
@@ -1050,7 +1187,9 @@ class AndroidSamplesTest {
     fun searchFiltersPickSendersInASheet() {
         val actions = mutableListOf<AndroidUiAction>()
         val setDark = showSearchFilters(actions)
-        ui.onNodeWithTag("search-filter-from").assertHeightIsAtLeast(48.dp).assertIsNotSelected().performClick()
+        val sender = ui.onNodeWithTag("search-filter-from").assertTouchHeightIsEqualTo(48.dp).assertIsNotSelected()
+        val target = sender.fetchSemanticsNode().touchBoundsInRoot
+        ui.onRoot().performTouchInput { click(target.topCenter + Offset(0f, 1f)) }
         // The user comes first, marked as themselves.
         ui.onNodeWithText("はる（自分）").assertIsDisplayed()
         ui.onNodeWithText("ゆい").performClick()
@@ -1066,6 +1205,28 @@ class AndroidSamplesTest {
             check(actions.filterIsInstance<AndroidUiAction.SelectSearchFilter>().map { it.ids } ==
                 listOf(listOf("yui"), listOf("yui", "nagi"), emptyList())) { actions.toString() }
         }
+    }
+
+    @Test
+    fun leavingCustomDatesShowsTheSelectedPeriodWhileTheSheetCloses() {
+        val actions = mutableListOf<AndroidUiAction>()
+        showSearchFilters(actions)
+        ui.onNodeWithTag("search-filter-period").performScrollTo().performClick()
+        ui.onNodeWithTag("search-period-custom").performClick()
+        ui.onNodeWithTag("search-period-after").assertIsDisplayed()
+        ui.mainClock.autoAdvance = false
+        try {
+            val anytime = ui.onNodeWithTag("search-period-anytime")
+            anytime.performClick()
+            ui.mainClock.advanceTimeByFrame()
+            anytime.assertIsSelected()
+            ui.onNodeWithTag("search-period-after").assertDoesNotExist()
+            assertEquals(listOf(AndroidUiAction.SelectSearchPeriod(null, null)),
+                actions.filterIsInstance<AndroidUiAction.SelectSearchPeriod>())
+        } finally {
+            ui.mainClock.autoAdvance = true
+        }
+        ui.onNodeWithTag("search-period-anytime").assertDoesNotExist()
     }
 
     @Test
@@ -1488,20 +1649,14 @@ class AndroidSamplesTest {
     }
 
     @Test
-    fun capturesMessageAndDraftTranslation() {
+    fun conversationTranslatesReceivedMessagesWithoutOfferingDraftTranslation() {
         var dark by mutableStateOf(false)
-        var draft by mutableStateOf("明日は何時に集まりますか？")
-        var connected by mutableStateOf(true)
+        val draft = "明日は何時に集まりますか？"
         val entry = TimelineItem("meeting", "Alex", "Let's meet at ten tomorrow.", "12:05",
             postHeader = PostHeaderData("@alex", "12:05", PostAudience.Public, null, "peer.example", remoteServer = true),
             translation = MessageTranslation("v1", "ja", { true }, { "@mizuki 明日は10時に集まりましょう。" }))
         ui.setContent {
-            val translation = DraftTranslation("dev", if (draft.startsWith("What")) 1 else 0, {
-                check(it == zoo.DraftTarget.English)
-                draft = "What time shall we meet tomorrow?"
-                1L
-            }, { draft = it })
-            AndroidScreens(AndroidScreen.Conversation("dev", "開発", "", listOf(entry), InputState(draft, draftKey = "dev", translation = translation.takeIf { connected })),
+            AndroidScreens(AndroidScreen.Conversation("dev", "開発", "", listOf(entry), InputState(draft, draftKey = "dev")),
                 dark, foreground = true, dispatch = {}, language = "ja") { _, _ -> }
         }
         ui.onNodeWithText("翻訳する").assertIsDisplayed()
@@ -1515,20 +1670,10 @@ class AndroidSamplesTest {
         ui.onNodeWithText("原文を表示").performClick()
         ui.onNodeWithText("@mizuki 明日は10時に集まりましょう。").assertDoesNotExist()
         ui.onNodeWithText("翻訳を表示").performClick()
-        ui.onNodeWithContentDescription("下書きを翻訳").performClick()
-        ui.onNodeWithText("日本語（です・ます）").assertIsDisplayed()
-        ui.onNodeWithText("日本語（だ・である）").assertIsDisplayed()
-        for (night in listOf(false, true)) {
-            ui.runOnIdle { dark = night }
-            capture("translation-draft-${if (night) "dark" else "light"}", withSheet = true)
-        }
-        ui.onNodeWithText("英語").performClick()
-        ui.onNodeWithText("What time shall we meet tomorrow?").assertIsDisplayed()
-        ui.runOnIdle { connected = false }
+        assertRemoteMention("@mizuki 明日は10時に集まりましょう。")
+        ui.onNodeWithText(draft).assertIsDisplayed().performClick()
         ui.onNodeWithContentDescription("下書きを翻訳").assertDoesNotExist()
-        ui.runOnIdle { connected = true }
-        ui.onNodeWithContentDescription("翻訳を元に戻す").performClick()
-        ui.onNodeWithText("明日は何時に集まりますか？").assertIsDisplayed()
+        ui.onNodeWithContentDescription("翻訳を元に戻す").assertDoesNotExist()
     }
 
     @Test
@@ -1845,7 +1990,8 @@ class AndroidSamplesTest {
                     false, null, {}, state = state, select = {})
             }
         }
-        ui.onNodeWithText("DM").performClick()
+        ui.onNodeWithText("DM").assertHeightIsAtLeast(48.dp).assertWidthIsAtLeast(48.dp)
+            .performTouchInput { click(topCenter + Offset(0f, 1f)) }
         ui.onNodeWithTag("share-search").performTextInput("@haru1")
         ui.onNodeWithText("@haru12").assertIsDisplayed()
         ui.runOnIdle { connected = true }
@@ -2274,6 +2420,60 @@ class AndroidSamplesTest {
                 val out = File("build/reports/android-ui").apply { mkdirs() }
                 out.resolve("$name.png").outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
             } finally { bitmap.recycle() }
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "ja-rJP-w400dp-h920dp-xhdpi")
+    fun keywordSettings() = keywordSamples(400, 1f)
+
+    @Test
+    @Config(qualifiers = "ja-rJP-w320dp-h900dp-xhdpi")
+    fun keywordSettingsNarrow() = keywordSamples(320, 1.5f)
+
+    @Test
+    @Config(qualifiers = "ja-rJP-w600dp-h920dp-xhdpi")
+    fun keywordSettingsTablet() = keywordSamples(600, 1f)
+
+    private fun keywordSamples(width: Int, scale: Float) {
+        val normal = KeywordSettings(entries = listOf(
+            NotificationKeyword("勉強会", false), NotificationKeyword("リリース", true)))
+        var state by mutableStateOf(normal)
+        var dark by mutableStateOf(false)
+        val sent = mutableListOf<KeywordAction>()
+        ui.setContent {
+            val density = LocalDensity.current
+            CompositionLocalProvider(LocalDensity provides androidx.compose.ui.unit.Density(density.density, scale)) {
+                AndroidScreens(notificationKeywordSettings(state, ::sampleSettingLabel), dark, true,
+                    dispatch = { if (it is AndroidUiAction.EditKeywords) sent += it.action }, language = "ja") { _, _ -> }
+            }
+        }
+        val cases = buildMap {
+            put("list", normal)
+            if (width == 400) {
+                put("loading", KeywordSettings(busy = true))
+                put("empty", KeywordSettings(entries = emptyList()))
+                put("error", KeywordSettings(failed = true))
+                put("offline", normal.copy(online = false))
+                put("draft", normal.copy(draft = NotificationKeyword("Zoo2", true)))
+                put("duplicate", normal.copy(draft = NotificationKeyword(" 勉強会 ", false)))
+            }
+        }
+        for ((name, value) in cases) for (night in listOf(false, true)) {
+            ui.runOnIdle { state = value; dark = night }
+            capture("settings-keywords-$width-$name-${if (night) "dark" else "light"}")
+        }
+        ui.runOnIdle { state = normal }
+        ui.onNodeWithContentDescription("端末通知").performScrollTo().assertIsOn()
+        ui.onNodeWithContentDescription("リリース · 端末通知").performScrollTo().assertIsOff()
+        ui.onNodeWithContentDescription("勉強会 · 端末通知").performScrollTo().assertIsOn()
+            .assertHeightIsAtLeast(48.dp).performClick()
+        ui.onNodeWithContentDescription("リリース · 削除").performScrollTo().assertHeightIsAtLeast(48.dp).performClick()
+        ui.runOnIdle {
+            assertEquals(listOf(
+                KeywordAction.Save(zoo.KeywordChange.SetDelivery(NotificationKeyword("勉強会", true))),
+                KeywordAction.Save(zoo.KeywordChange.Remove("リリース")),
+            ), sent)
         }
     }
 

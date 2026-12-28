@@ -33,6 +33,28 @@
 
 `HomeVisibilityTest` で再撮影できる。
 
+## チャンネルメニューと設定
+
+会話のヘッダーを一度押して表示したメニューと、そこから開いた設定。「チャンネル情報」で概要を確認し、管理できる場合は同じ画面で編集する。設定の先頭にはチャンネル情報とメンバー一覧を置き、次に自分の通知とピン留め、末尾に退出やアーカイブをまとめた。
+
+| 状態 | ライト | ダーク |
+| --- | --- | --- |
+| チャンネルメニュー | [ライト](images/android-design/channel-settings/channel-quick-panel-light.png) | [ダーク](images/android-design/channel-settings/channel-quick-panel-dark.png) |
+| 設定・管理可能 | [ライト](images/android-design/channel-settings/channel-settings-manager-light.png) | [ダーク](images/android-design/channel-settings/channel-settings-manager-dark.png) |
+| 設定・一般メンバー | [ライト](images/android-design/channel-settings/channel-settings-member-light.png) | [ダーク](images/android-design/channel-settings/channel-settings-member-dark.png) |
+| 設定・アーカイブ済み | [ライト](images/android-design/channel-settings/channel-settings-archived-light.png) | [ダーク](images/android-design/channel-settings/channel-settings-archived-dark.png) |
+| チャンネル情報・編集可能 | [ライト](images/android-design/channel-settings/channel-info-manager-light.png) | [ダーク](images/android-design/channel-settings/channel-info-manager-dark.png) |
+| チャンネル情報・閲覧のみ | [ライト](images/android-design/channel-settings/channel-info-member-light.png) | [ダーク](images/android-design/channel-settings/channel-info-member-dark.png) |
+| チャンネル情報・アーカイブ済み | [ライト](images/android-design/channel-settings/channel-info-archived-light.png) | [ダーク](images/android-design/channel-settings/channel-info-archived-dark.png) |
+
+`frontend-compose` で次を実行すると、`shell/build/reports/ui/` に上記の PNG と、320dp・文字倍率180%および600dpの確認用 PNG が生成される。
+
+```sh
+./gradlew -Pzoo.android=true :shell:testDebugUnitTest --tests '*.ChannelSettingsCaptureTest'
+```
+
+以前の `./gradlew -Pzoo.android=true :androidApp:testDebugUnitTest --tests '*.ChannelSettingsCaptureTest'` でも同じテストを実行できる。この場合の出力先は従来どおり `androidApp/build/reports/ui/` になる。
+
 ## 音声処理の設定と通話中のシート
 
 設定画面では「マイクをテスト」もカードにまとめる。通話中のシートでは、カードとシートの縁の間に余白を置く。
@@ -66,7 +88,7 @@
 | Bubble | [ライト](images/android-design/rebuild/bubble-light.png) | [ダーク](images/android-design/rebuild/bubble-dark.png) |
 | 会話・待機中（日付と未読の区切り） | [ライト](images/android-design/rebuild/conversation-idle-light.png) | [ダーク](images/android-design/rebuild/conversation-idle-dark.png) |
 | 会話・入力中 | [ライト](images/android-design/rebuild/conversation-light.png) | [ダーク](images/android-design/rebuild/conversation-dark.png) |
-| 全画面入力 | [ライト](images/android-design/rebuild/composer-light.png) | [ダーク](images/android-design/rebuild/composer-dark.png) |
+| 会話の下書き | [ライト](images/android-design/rebuild/composer-light.png) | [ダーク](images/android-design/rebuild/composer-dark.png) |
 | スレッド | [ライト](images/android-design/rebuild/thread-light.png) | [ダーク](images/android-design/rebuild/thread-dark.png) |
 | メッセージの長押しメニュー | [ライト](images/android-design/rebuild/message-menu-light.png) | [ダーク](images/android-design/rebuild/message-menu-dark.png) |
 | ホーム投稿の長押しメニュー | [ライト](images/android-design/rebuild/post-menu-light.png) | [ダーク](images/android-design/rebuild/post-menu-dark.png) |
@@ -82,13 +104,13 @@
 | プロフィールの過去投稿を再試行 | [ライト](images/android-design/rebuild/profile-history-retry-light.png) | [ダーク](images/android-design/rebuild/profile-history-retry-dark.png) |
 | チャンネル検索 | [ライト](images/android-design/rebuild/directory-light.png) | [ダーク](images/android-design/rebuild/directory-dark.png) |
 | チャンネル作成 | [ライト](images/android-design/rebuild/channel-edit-light.png) | [ダーク](images/android-design/rebuild/channel-edit-dark.png) |
-| チャンネル設定 | [ライト](images/android-design/rebuild/channel-settings-light.png) | [ダーク](images/android-design/rebuild/channel-settings-dark.png) |
 | チャンネルのメンバー | [ライト](images/android-design/rebuild/channel-members-light.png) | [ダーク](images/android-design/rebuild/channel-members-dark.png) |
 | チャンネルのメンバー追加 | [ライト](images/android-design/rebuild/channel-add-member-light.png) | [ダーク](images/android-design/rebuild/channel-add-member-dark.png) |
 | 管理者向け | [ライト](images/android-design/rebuild/settings-admin-light.png) | [ダーク](images/android-design/rebuild/settings-admin-dark.png) |
 | 通知設定 | [ライト](images/android-design/rebuild/settings-detail-light.png) | [ダーク](images/android-design/rebuild/settings-detail-dark.png) |
 | ログイン | [ライト](images/android-design/rebuild/login-light.png) | [ダーク](images/android-design/rebuild/login-dark.png) |
 | ログイン復元中 | [ライト](images/android-design/rebuild/login-restoring-light.png) | [ダーク](images/android-design/rebuild/login-restoring-dark.png) |
+| 投稿リンクからの起動 | [ライト](images/android-design/rebuild/startup-post-link-light.png) | [ダーク](images/android-design/rebuild/startup-post-link-dark.png) |
 | 着信（相手のアバターと一定間隔の波紋） | [ライト](images/android-design/rebuild/call-light.png) | [ダーク](images/android-design/rebuild/call-dark.png) |
 | 発信中（スピーカーとミュートを操作可能） | [ライト](images/android-design/rebuild/call-outgoing-light.png) | [ダーク](images/android-design/rebuild/call-outgoing-dark.png) |
 | 通話中（スピーカーとミュートがオン、通話時間を表示） | [ライト](images/android-design/rebuild/call-active-light.png) | [ダーク](images/android-design/rebuild/call-active-dark.png) |

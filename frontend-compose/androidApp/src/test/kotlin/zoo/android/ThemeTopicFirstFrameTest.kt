@@ -59,7 +59,7 @@ class ThemeTopicFirstFrameTest {
         try {
             display.write(joinedThreadsCacheKey,
                 encodeJoinedThreads(listOf(JoinedThread("thread", "c", "", 17))))
-            val startup = StartupChannels(activity, account)
+            val startup = StartupChannels(activity, account, zoo.crypto.AndroidCachedMessages)
             val tabs = NavigationTabs(hidden = (TopPage.entries - TopPage.Settings).toSet())
             var page by mutableStateOf(tabs.initial())
             val scroll = HomeScrollState()
@@ -109,7 +109,7 @@ class ThemeTopicFirstFrameTest {
         cache.write("zoo-compose:theme-topics:v1:https://folders.test:me", """{"topics":[{"prefix":"dev_","name":"開発部"}]}""")
         activity.getSharedPreferences("preferences", 0).edit()
             .putStringSet(themeTopicFolderPreferenceKey(account.server, account.userId), setOf("dev_")).commit()
-        val startup = StartupChannels(activity, account)
+        val startup = StartupChannels(activity, account, zoo.crypto.AndroidCachedMessages)
         val requests = AtomicInteger()
         val cancelled = AtomicInteger()
         val http = HttpClient(MockEngine {
@@ -119,7 +119,7 @@ class ThemeTopicFirstFrameTest {
         })
         val platform = AndroidPlatform(activity, http, DeviceAuth(http), account.server, account.userId,
             {}, SessionScreens<ActivityActions>().apply { attach(testActivityActions(activity), calls = true) },
-            folders = startup.folders, startupPins = startup.saved.pins)
+            unexpectedKeywordRpc, folders = startup.folders, startupPins = startup.saved.pins)
         val transport = object : Platform by platform {
             override suspend fun headers() = emptyMap<String, String>()
         }
@@ -175,11 +175,13 @@ class ThemeTopicFirstFrameTest {
             assertEquals(0, requests.get())
             ui.onNodeWithText("開発部").performClick()
             frame(true)
+            ui.onNodeWithText("自分（メモ）").assertDoesNotExist()
             ui.runOnIdle {
                 connected = true
                 androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
             }
             frame(true)
+            ui.onNodeWithText("自分（メモ）").assertIsDisplayed()
             threads.assertIsNotEnabled()
             ui.onNodeWithTag("channel-filter-All").assertIsSelected()
             ui.waitUntil(5000) { ui.mainClock.advanceTimeByFrame(); requests.get() == 1 }
