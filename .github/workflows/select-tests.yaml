@@ -61,6 +61,9 @@ jobs:
           TEST_WORKFLOW: ${{ inputs.workflow }}
           TEST_PR_BATCH: ${{ inputs.pr-batch }}
         run: node .github/scripts/test-selection.mjs
+      - name: Automerge gate regression tests
+        if: steps.select.outputs.verify == 'true'
+        run: node --test .github/scripts/automerge-gate.test.mjs
       - name: Test Selection regression tests
         if: steps.select.outputs.verify == 'true'
         run: node --test .github/scripts/frontend-test-selection.test.mjs .github/scripts/test-selection.test.mjs .github/scripts/select-runner.test.mjs .github/scripts/workflow-test-selection.test.mjs .github/scripts/storybook-preview.test.mjs .github/scripts/concurrency.test.mjs

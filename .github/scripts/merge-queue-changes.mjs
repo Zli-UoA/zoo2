@@ -58,6 +58,7 @@ const sharedBudgetInputs = [
   'backend/src/error.rs', 'backend/src/state.rs', 'backend/src/metrics.rs',
   'backend/src/models/**', 'backend/src/apps/mod.rs', 'backend/src/routes/mod.rs',
   'backend/src/routes/response.rs', '.github/scripts/merge-queue-changes.mjs',
+  '.github/scripts/ci-changes.mjs',
 ];
 
 export const WORKFLOWS = ['ci-rpc', 'ci-backend', ...BUDGET_WORKFLOWS, 'ci-frontend', 'ci-frontend-auth-e2e', 'ci-frontend-e2ee-e2e', 'ci-tui', 'ci-desktop-tauri', 'ci-crypto', 'ci-zoo-app-sdk', 'ci-zoobot', 'ci-sfu-bridge', 'ci-ios', 'ci-github-bot', 'ci-mcp', 'ci-flux-status', 'ci-db-erd', 'terraform-r2', 'ci-android'];

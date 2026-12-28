@@ -134,6 +134,7 @@ test('iOS PR, merge queue and main triggers include every selected macOS job inp
   const source = readWorkflow('ci-ios');
   const definition = [{ path: 'ci-ios.yaml', source }];
   const mainTrigger = pathMatcher(pullRequestPaths(source, 'push'));
+  assert.deepEqual(pullRequestPaths(source), [], 'PR image refresh runs on Android-only updates too');
   for (const path of ['crates/zoo-crypto/src/backup.rs', 'ios/Tests/HomeTests.swift', 'ios/Info.plist',
     'ios/UITests/ScreenCaptureUITests.swift', '.github/scripts/ci-changes.mjs',
     '.github/scripts/workflow-test-selection.mjs', '.github/workflows/select-apple-tests.yaml']) {
@@ -187,8 +188,8 @@ test('PR gate and merge queue respect platform ownership and the iOS PR refresh'
     const actual = Object.entries(selectWorkflows([path], readWorkflow)).filter(([, selected]) => selected).map(([name]) => name);
     assert.deepEqual(actual.sort(), expected, path);
     assert.deepEqual(expectedWorkflows([path], definitions).sort(),
-      [...expected.filter(name => ![...PR_WORKFLOWS, ...BUDGET_WORKFLOWS, 'ci-ios'].includes(name)).map(name => `${name}.yaml`),
-        'ci-ios.yaml', 'pr-ci.yaml'].sort(), path);
+      [...expected.filter(name => ![...PR_WORKFLOWS, ...BUDGET_WORKFLOWS].includes(name)).map(name => `${name}.yaml`),
+        'pr-ci.yaml'].sort(), path);
   }
   const cargo = selectWorkflows(['.cargo/config.toml'], readWorkflow);
   for (const key of ['ci-android', 'ci-ios', 'ci-tui', 'ci-desktop-tauri', 'ci-crypto', 'ci-frontend',
@@ -375,7 +376,7 @@ test('Android module changes from #1283 and launch changes from #1284 allocate n
   const definitions = ['ci-ios', 'ci-desktop-tauri', 'ci-rpc', 'ci-android'].map(name =>
     ({ path: `${name}.yaml`, source: read(name) }));
   assert.deepEqual(expectedWorkflows(paths1283, definitions), ['ci-ios.yaml', 'ci-rpc.yaml', 'ci-android.yaml']);
-  assert.deepEqual(expectedWorkflows(paths1284, definitions), ['ci-ios.yaml', 'ci-android.yaml']);
+  assert.deepEqual(expectedWorkflows(paths1284, definitions), ['ci-android.yaml']);
   for (const event of ['pull_request', 'merge_group', 'push']) {
     for (const paths of [paths1283, paths1284]) {
       const changes = paths.map(path => ({ status: 'M', path }));
@@ -387,13 +388,19 @@ test('Android module changes from #1283 and launch changes from #1284 allocate n
   }
 });
 
-test('removing the last iOS change still lets the PR update its previous capture', () => {
+test('a change to the shared git diff reader selects its CI consumers', () => {
   const read = name => readFileSync(new URL(`../workflows/${name}.yaml`, import.meta.url), 'utf8');
-  const changed = ['frontend-compose/androidApp/src/main/kotlin/zoo/android/MainActivity.kt', '.github/scripts/test-selection.mjs'];
-  assert.deepEqual(expectedWorkflows(changed, [{ path: 'ci-ios.yaml', source: read('ci-ios') }]), ['ci-ios.yaml']);
-  assert.equal(selectWorkflows(changed, read)['ci-ios'], false);
-  assert.deepEqual(selectAppleTests('ci-ios', 'pull_request', changed.map(path => ({ status: 'M', path }))),
-    { check: false, capture: false, unit: false, standaloneUnit: false });
+  const path = '.github/scripts/ci-changes.mjs';
+  const plan = selectPrPlans([{ status: 'M', path }]);
+  assert.equal(plan['ci-backend']?.backend.full, true);
+  assert.equal(plan['ci-frontend']?.frontendBuild.build, true);
+  assert.equal(plan['ci-tui']?.clients.tui, true);
+  assert.equal(plan['ci-github-bot']?.bots.bot, true);
+  for (const workflow of BUDGET_WORKFLOWS) assert.equal(plan[workflow], true, workflow);
+  for (const workflow of ['ci-android', 'ci-frontend-auth-e2e', 'ci-frontend-e2ee-e2e']) {
+    assert.ok(pathMatcher(pullRequestPaths(read(workflow)))(path), workflow);
+    assert.ok(pathMatcher(pullRequestPaths(read(workflow), 'push'))(path), workflow);
+  }
 });
 
 test('changing any tracked RPC binding directory alone runs schema verification', () => {

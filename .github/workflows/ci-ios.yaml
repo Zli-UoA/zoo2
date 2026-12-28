@@ -6,7 +6,7 @@ on:
   # Reevaluate every PR head so PR images can replace stale iOS captures
   # even after the last iOS change is removed from the PR.
   pull_request:
-  # main の画像は PR の比較元にする。マージキューもこの paths を読む。
+  # main の画像は PR の比較元にする。PR の必須判定とマージキューもこの paths を読む。
   push:
     branches: [main]
     paths:
