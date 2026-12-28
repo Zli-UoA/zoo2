@@ -5,12 +5,12 @@ FROM rust:1.99-bookworm AS build-env
 ARG TARGETARCH
 ARG DATABASE_URL="postgresql://postgres:postgres@localhost:5432/db?schema=public"
 
-# 8 本の release バイナリのリンクを高速化するため、静的リンク版 mold を SHA-256 検証付きで導入する。
+# 8 本の release バイナリのリンクを高速化するため、glibc 互換（>= 2.18）の mold を SHA-256 検証付きで導入する。
 RUN set -eu; \
     version="3.1.0"; \
     case "${TARGETARCH:-$(dpkg --print-architecture)}" in \
-      amd64) asset="mold-${version}-x86_64-linux-musl.tar.gz"; sha256="b94bd7ad9c89919b6831064a9f219ae3e8c2d8eb6f931382b70a28c941674661" ;; \
-      arm64) asset="mold-${version}-aarch64-linux-musl.tar.gz"; sha256="a39868648870d046d0c1c4805c8003b5b6494e7c36bbf1dc2aa89408100e9240" ;; \
+      amd64) asset="mold-${version}-x86_64-linux.tar.gz"; sha256="9254744b9abdc64614d3a1fdd9b651344f5e41d2519e1a17dc41ff65a37bd76d" ;; \
+      arm64) asset="mold-${version}-aarch64-linux.tar.gz"; sha256="0d909d590c4e4bdba49722cf7a6c5afabc1475823d27e5af677eb58bb8f4118e" ;; \
       *) echo "Unsupported TARGETARCH for mold: ${TARGETARCH:-unknown}" >&2; exit 1 ;; \
     esac; \
     curl -fsSL --retry 3 "https://github.com/rui314/mold/releases/download/v${version}/${asset}" -o "/tmp/${asset}"; \
@@ -20,7 +20,9 @@ RUN set -eu; \
     cp /tmp/mold/bin/mold /usr/local/bin/mold; \
     ln -sf mold /usr/local/bin/ld.mold; \
     chmod +x /usr/local/bin/mold; \
-    rm -rf "/tmp/${asset}" /tmp/mold
+    rm -rf "/tmp/${asset}" /tmp/mold; \
+    printf 'int main(void){return 0;}\n' | cc -x c - -fuse-ld=mold -o /tmp/mold-probe; \
+    rm -f /tmp/mold-probe
 
 ENV CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-C link-arg=-fuse-ld=mold" \
     CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-C link-arg=-fuse-ld=mold"
