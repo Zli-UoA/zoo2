@@ -57,6 +57,26 @@ class DisplayDatabaseTest {
         }
     }
 
+    @Test fun aDeniedTimelineCannotReopenThroughAnOldFileOrAnEarlierWrite() {
+        val home = zoo.homeTimelineCacheKey("home")
+        val local = zoo.homeTimelineCacheKey("local")
+        val cache = DisplayCache(context, user)
+        val blocked = """{"timeline":"home","posts":[{"id":"blocked"}]}"""
+        val kept = """{"timeline":"local","posts":[{"id":"kept"}]}"""
+        legacy.write(home, blocked)
+        legacy.write(zoo.legacyStartupHomeCacheKey, blocked)
+        cache.writeActivityPub(local, kept, cache.activityPubGeneration())
+        val earlier = cache.activityPubGeneration()
+        cache.revokeActivityPub(setOf(home), null)
+        cache.writeActivityPub(home, blocked, earlier)
+        cache.db.close(erase = false)
+        val reopened = DisplayCache(context, user)
+        assertNull(reopened.read(home))
+        assertNull(reopened.read(zoo.legacyStartupHomeCacheKey))
+        assertEquals(kept, reopened.read(local))
+        reopened.db.close(erase = true)
+    }
+
     @Test fun activityPubWindowsUseAccountAndPermissionGeneration() {
         val cache = DisplayCache(context, user)
         val initial = cache.activityPubGeneration()

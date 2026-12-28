@@ -77,7 +77,7 @@ internal class LinkedPostPreviews(private val fetch: suspend (List<String>) -> L
     fun discard(change: ActivityPubAccess.Removal) {
         when (change) {
             ActivityPubAccess.Removal.Audience -> suspendDisplay()
-            is ActivityPubAccess.Removal.Actor -> Unit
+            is ActivityPubAccess.Removal.Actor, is ActivityPubAccess.Removal.Timeline -> Unit
             is ActivityPubAccess.Removal.Post -> {
                 idle.remove(change.id)
                 expires.remove(change.id)

@@ -138,6 +138,9 @@ const val legacyStartupHomeCacheKey = "home-startup-v1"
 
 private val persistedHomeTimelines = setOf("home", "local", "social")
 
+fun homeWindowKey(timeline: String, postId: String? = null, actorId: String? = null): String =
+    listOf(timeline, postId.orEmpty(), actorId.orEmpty()).joinToString("\u0000")
+
 fun homeTimelineCacheKey(timeline: String): String = "home-timeline:$timeline"
 
 data class SavedHome(val timeline: String, val posts: List<Row>)

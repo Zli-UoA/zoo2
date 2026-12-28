@@ -145,7 +145,7 @@ class HomeTimeline(
         val cursor = window.retryBefore ?: window.posts.lastOrNull()?.let(::key) ?: return
         loadingNewNotes = true
         newNotesError = false
-        loadOlderPage(cursor, onFailure = { newNotesError = true }) { firstPage, diskGeneration ->
+        loadOlderPage(cursor, onFailure = { newNotesError = true }) { firstPage, diskGeneration, connection ->
             var page = firstPage
             var pending = window
             var requestedCursor = cursor
@@ -165,7 +165,7 @@ class HomeTimeline(
                             if (attempts < MAX_NEW_NOTE_PAGE_REQUESTS) {
                                 requestedCursor = previous
                                 attempts++
-                                page = app.readActivityPub(path(50, requestedCursor), diskGeneration).rows()
+                                page = readPage(50, requestedCursor, diskGeneration, connection)
                                 continue
                             }
                         }
@@ -198,7 +198,7 @@ class HomeTimeline(
                     if (attempts >= MAX_NEW_NOTE_PAGE_REQUESTS) return@loadOlderPage
                     requestedCursor = key(merged.last())
                     attempts++
-                    page = app.readActivityPub(path(50, requestedCursor), diskGeneration).rows()
+                    page = readPage(50, requestedCursor, diskGeneration, connection)
                 }
             } finally {
                 // One compare-and-write for the whole series, including a successfully fetched partial range.
@@ -212,7 +212,10 @@ class HomeTimeline(
     private var pendingHead = false
     var olderError by mutableStateOf(false)
         private set
-    private val cacheKey get() = listOf(timeline, postId.orEmpty(), actorId.orEmpty()).joinToString("\u0000")
+    private val cacheKey get() = homeWindowKey(timeline, postId, actorId)
+    private val stopAccess = if (actorId != null || postId != null) null else app.activityPubAccess.observe { change ->
+        if (change is ActivityPubAccess.Removal.Timeline && timeline == change.name) denyWindow()
+    }
     fun viewport(ids: List<String>, top: Boolean): Boolean {
         if (postId != null) return false // The thread is fetched as a whole through the existing refresh gate.
         val next = ids.take(100)
@@ -403,6 +406,7 @@ class HomeTimeline(
         if (!retain) olderError = false
         refreshing = !retain
         updating = true
+        val connection = app.networkRevision
         refreshJob =
             scope.launch {
                 error = false
@@ -411,14 +415,8 @@ class HomeTimeline(
                 } catch (e: CancellationException) {
                     throw e
                 } catch (cause: Exception) {
-                    if (version == generation) {
-                        if (cause.deniesDisplayAccess) {
-                            discardWindow()
-                            val target = actorId?.let(ActivityPubDisplay::actor) ?: postId?.let(ActivityPubDisplay::post)
-                            if (target == null) app.clearHomeTimelineDiskCache()
-                            else app.platform.revokeActivityPubDisplay(setOf(target))
-                        }
-                        if (version == generation) error = true
+                    if (version == generation && connection == app.networkRevision) {
+                        if (cause.deniesDisplayAccess) revoke() else error = true
                     }
                 } finally {
                     if (version == generation) {
@@ -450,7 +448,7 @@ class HomeTimeline(
                 }
             },
         )
-        page.collect(::current, refresh = online) { head, origin ->
+        page.collect(::current, refresh = online, onDenied = { revoke() }) { head, origin ->
             attemptedDiskRestore = true
             restoreRequested = false
             if (origin == DisplayOrigin.Saved) {
@@ -533,12 +531,15 @@ class HomeTimeline(
         }
         if (version == generation && actorId != null && fetchHead && retain && posts.size > 50 && !hasMore && !olderError) {
             try {
-                val next = app.readActivityPub(path(1, key(posts.last())), diskGeneration).rows()
-                if (version == generation) hasMore = next.isNotEmpty()
+                val next = readPage(1, key(posts.last()), diskGeneration, app.networkRevision)
+                if (version == generation && current()) hasMore = next.isNotEmpty()
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
-                if (version == generation) olderError = true
+            } catch (failure: Exception) {
+                if (version == generation && current()) {
+                    if (failure.deniesDisplayAccess) throw failure
+                    olderError = true
+                }
             }
         }
     }
@@ -655,7 +656,7 @@ class HomeTimeline(
         if (!readingEnabled || loading || loadingOlder || updating || (!hasMore && !olderError) || posts.isEmpty()) return
         val cursor = key(posts.last())
         error = false
-        loadOlderPage(cursor, onFailure = { olderError = true }) { page, diskGeneration ->
+        loadOlderPage(cursor, onFailure = { olderError = true }) { page, diskGeneration, _ ->
             if (posts.lastOrNull()?.let(::key) != cursor) return@loadOlderPage
             val known = posts.map(::key).toSet()
             val added = page.filterNot { key(it) in known }
@@ -674,18 +675,29 @@ class HomeTimeline(
         }
     }
 
-    private fun loadOlderPage(cursor: String, onFailure: () -> Unit = {}, accept: suspend (List<Row>, Long) -> Unit) {
+    private suspend fun readPage(size: Int, cursor: String, diskGeneration: Long, connection: Int): List<Row> {
+        check(connection == app.networkRevision)
+        val body = app.readActivityPub(path(size, cursor), diskGeneration)
+        val rows = app.prepareDisplay { body.confirmedRows() }
+        check(connection == app.networkRevision)
+        return rows
+    }
+
+    private fun loadOlderPage(cursor: String, onFailure: () -> Unit, accept: suspend (List<Row>, Long, Int) -> Unit) {
         val version = generation
+        val connection = app.networkRevision
         loadingOlder = true
         olderJob = scope.launch {
             try {
                 val diskGeneration = app.activityPubAccess.generation()
-                val page = app.readActivityPub(path(50, cursor), diskGeneration).rows()
-                if (version == generation) accept(page, diskGeneration)
+                val page = readPage(50, cursor, diskGeneration, connection)
+                if (version == generation) accept(page, diskGeneration, connection)
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
-                if (version == generation) onFailure()
+            } catch (failure: Exception) {
+                if (version == generation && connection == app.networkRevision) {
+                    if (failure.deniesDisplayAccess) revoke() else onFailure()
+                }
             } finally {
                 if (version == generation) {
                     loadingOlder = false
@@ -694,6 +706,25 @@ class HomeTimeline(
                 }
             }
         }
+    }
+
+    private suspend fun revoke() {
+        val target = when {
+            actorId != null -> ActivityPubAccess.Removal.Actor(actorId)
+            postId != null -> ActivityPubAccess.Removal.Post(postId)
+            else -> ActivityPubAccess.Removal.Timeline(timeline)
+        }
+        if (target !is ActivityPubAccess.Removal.Timeline) denyWindow()
+        app.activityPubAccess.revoke(target)
+    }
+
+    private fun denyWindow() {
+        stopReads()
+        discardWindow()
+        error = true
+        loading = false
+        olderError = false
+        newNotesError = false
     }
 
     fun discardWindow() {
@@ -714,6 +745,10 @@ class HomeTimeline(
         if (readingEnabled == value) return
         readingEnabled = value
         if (value) return
+        stopReads()
+    }
+
+    private fun stopReads() {
         profileUpdates?.close()
         profileUpdates = null
         profileHeadRequested = false
@@ -734,6 +769,7 @@ class HomeTimeline(
     }
 
     fun close(index: Int = 0, offset: Int = 0) {
+        stopAccess?.invoke()
         repostIdentityUpdates?.cancel()
         setActive(false)
         if (posts.isNotEmpty() || nextWindow != null || cachedAccount != null) save(index, offset)

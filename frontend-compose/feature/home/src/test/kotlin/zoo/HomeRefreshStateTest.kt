@@ -725,6 +725,58 @@ class HomeRefreshStateTest {
         } finally { feed.close(); app.close(); http.close() }
     }
 
+    @Test fun invalidHistoryIsNotAnEmptyPageAndDenialClearsEveryWindowOfOnlyThatTimeline() = runTest {
+        var status = HttpStatusCode.OK
+        val head = (50 downTo 1).map { obj("id" to "$it") }
+        val revoked = CompletableDeferred<Set<String>>()
+        val storage = CompletableDeferred<Unit>()
+        val http = HttpClient(MockEngine) {
+            engine {
+                dispatcher = StandardTestDispatcher(testScheduler)
+                addHandler { request ->
+                    if (request.url.parameters["before"] != null) respond("{}", status)
+                    else respond(JsonArray(head).toString())
+                }
+            }
+        }
+        val platform = object : Platform by TestPlatform() {
+            override suspend fun revokeActivityPubDisplay(targets: Set<String>, generation: Long?) {
+                revoked.complete(targets)
+                storage.await()
+            }
+        }
+        val app = Session(Repository(Config("https://zoo.test", "/shapes", "alice", false),
+            platform, http, backgroundScope, synchronize = false), backgroundScope, Environment())
+        val first = HomeTimeline(app, backgroundScope)
+        val other = HomeTimeline(app, backgroundScope, startupHome = SavedHome("home", head))
+        val local = HomeTimeline(app, backgroundScope, startupHome = SavedHome("local", head))
+        try {
+            first.refresh()
+            runCurrent()
+            first.older()
+            runCurrent()
+            assertTrue(first.olderError)
+            assertTrue(first.hasMore)
+            assertEquals(head, first.posts)
+            status = HttpStatusCode.Forbidden
+            first.older()
+            runCurrent()
+            assertTrue(first.posts.isEmpty())
+            assertTrue(other.posts.isEmpty())
+            assertEquals(head, local.posts)
+            assertEquals(setOf(homeTimelineCacheKey("home")), revoked.await())
+            assertFalse(first.loadingOlder)
+            assertTrue(first.error)
+        } finally {
+            storage.complete(Unit)
+            first.close()
+            other.close()
+            local.close()
+            app.close()
+            http.close()
+        }
+    }
+
     @Test
     fun anOlderPageFailureStopsAutomaticPagingUntilAnExplicitRetry() = runTest {
         var fail = true

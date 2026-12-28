@@ -192,6 +192,7 @@ class FeedController(
         when (change) {
             is ActivityPubAccess.Removal.Post -> discardPost(change.id)
             is ActivityPubAccess.Removal.Actor -> discardActor(change.id)
+            is ActivityPubAccess.Removal.Timeline -> if (home.timeline == change.name && overlay == null) window.closeFeedMedia()
             ActivityPubAccess.Removal.Audience -> revalidateAfterUnfollow()
         }
     }
