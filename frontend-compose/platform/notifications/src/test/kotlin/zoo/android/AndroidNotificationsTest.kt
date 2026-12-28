@@ -52,6 +52,9 @@ class AndroidNotificationsTest {
         channels: List<Row> = emptyList(),
         initialNotifications: List<Row>? = emptyList(),
         engine: MockEngine? = null,
+        messages: List<Row>? = null,
+        blocked: kotlinx.coroutines.flow.StateFlow<Set<String>>? = null,
+        preview: suspend (String) -> ByteArray? = { null },
     ) {
         val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
         val manager = activity.getSystemService(NotificationManager::class.java)
@@ -72,6 +75,7 @@ class AndroidNotificationsTest {
             }
             override fun time(timestamp: String) = timestamp
             override fun day(timestamp: String) = timestamp
+            override suspend fun cachedAttachmentPreview(cacheKey: String) = preview(cacheKey)
             override suspend fun image(url: String): ByteArray {
                 requested += url
                 return image.await()
@@ -83,8 +87,12 @@ class AndroidNotificationsTest {
             dispatcher = StandardTestDispatcher(checkNotNull(scope.coroutineContext[TestCoroutineScheduler]))
             addHandler { apiCalls++; error("Network unavailable") }
         }))
-        val app = Session(Repository(zoo.Config("https://zoo.test", "/api/shapes", "me", false),
-            platform, http, scope, synchronize = false, initialChannels = channels), scope, Environment(visible = false))
+        private val repo = Repository(zoo.Config("https://zoo.test", "/api/shapes", "me", false),
+            platform, http, scope, synchronize = false, initialChannels = channels)
+        val app = Session(if (messages == null && blocked == null) repo else object : SessionRepository by repo {
+            override val channelsWithoutAccess = blocked ?: repo.channelsWithoutAccess
+            override fun cachedMessages(channelId: String) = messages ?: repo.cachedMessages(channelId)
+        }, scope, Environment(visible = false))
         val notifications: AndroidNotifications
 
         suspend fun registerPush(): AndroidPushRegistration {
@@ -727,6 +735,105 @@ class AndroidNotificationsTest {
             clearNotifications(f.activity, "me")
             assertTrue(f.rows().isEmpty())
         } finally { store.clear(binding); f.close() }
+    }
+
+    @Test @Config(sdk = [26, 35])
+    fun accessLossDuringResyncRemovesOnlyTheAffectedNotificationEvenWithAnAvatarOnTheWay() = runTest {
+        val blocked = kotlinx.coroutines.flow.MutableStateFlow(emptySet<String>())
+        val f = Fixture(backgroundScope, StandardTestDispatcher(testScheduler), blocked = blocked)
+        fun children() = f.rows().filter { it.notification.flags and Notification.FLAG_GROUP_SUMMARY == 0 }
+            .map { it.notification.extras.getCharSequence(Notification.EXTRA_TEXT).toString() }.toSet()
+        try {
+            runCurrent()
+            f.notifications.update(listOf(row("first", "private", avatar = true), row("other", "general")))
+            runCurrent()
+            assertEquals(setOf("body-first", "body-other"), children())
+            blocked.value = setOf("private")
+            runCurrent()
+            assertEquals(setOf("body-other"), children())
+            f.image.complete(png())
+            blocked.value = emptySet()
+            runCurrent()
+            assertEquals(setOf("body-other"), children())
+        } finally { f.close() }
+    }
+
+    private fun pictureMessage() = obj("id" to "message-1", "display_data" to obj(
+        "attachments" to kotlinx.serialization.json.JsonArray(listOf(obj("id" to "photo", "content_type" to "image/png")))))
+
+    @Test @Config(sdk = [35])
+    fun pictureAuthorizationAndDiskReadStartTogetherAndRevocationWinsInEitherOrder() = runTest {
+        for (diskFirst in listOf(true, false)) {
+            val disk = CompletableDeferred<ByteArray>()
+            val deny = CompletableDeferred<Unit>()
+            val events = mutableSetOf<String>()
+            val engine = MockEngine(MockEngineConfig().apply {
+                dispatcher = StandardTestDispatcher(testScheduler)
+                addHandler { request ->
+                    events += request.url.encodedPath
+                    deny.await()
+                    respond("{}", io.ktor.http.HttpStatusCode.Forbidden)
+                }
+            })
+            val f = Fixture(backgroundScope, StandardTestDispatcher(testScheduler),
+                channels = listOf(obj("id" to "general")), messages = listOf(pictureMessage()), engine = engine,
+                preview = { key -> events += key; disk.await() })
+            fun shown() = f.rows().single { it.notification.flags and Notification.FLAG_GROUP_SUMMARY == 0 }.notification
+            try {
+                f.notifications.update(listOf(row("1")))
+                runCurrent()
+                assertEquals(setOf("photo:original", "/api/attachments/photo/url"), events)
+                assertFalse(shown().extras.containsKey(Notification.EXTRA_PICTURE))
+                if (diskFirst) {
+                    disk.complete(png())
+                    runCurrent()
+                    assertTrue(shown().extras.containsKey(Notification.EXTRA_PICTURE))
+                }
+                deny.complete(Unit)
+                runCurrent()
+                assertTrue(f.app.attachmentLinks.isDenied("photo"))
+                if (!diskFirst) disk.complete(png())
+                runCurrent()
+                assertFalse(shown().extras.containsKey(Notification.EXTRA_PICTURE))
+                assertEquals("body-1", shown().extras.getCharSequence(Notification.EXTRA_TEXT).toString())
+            } finally { f.close() }
+        }
+    }
+
+    @Test @Config(sdk = [35])
+    fun anOfflineNotificationKeepsItsPictureOnFailureAndLosesItOnVerifiedDenial() = runTest {
+        var attempts = 0
+        val engine = MockEngine(MockEngineConfig().apply {
+            dispatcher = StandardTestDispatcher(testScheduler)
+            addHandler { request ->
+                check(request.url.encodedPath == "/api/attachments/photo/url")
+                respond("{}", if (++attempts == 1) io.ktor.http.HttpStatusCode.ServiceUnavailable
+                    else io.ktor.http.HttpStatusCode.Forbidden)
+            }
+        })
+        val f = Fixture(backgroundScope, StandardTestDispatcher(testScheduler),
+            channels = listOf(obj("id" to "general")), messages = listOf(pictureMessage()),
+            engine = engine, preview = { png() })
+        fun visible() = f.rows().single { it.notification.flags and Notification.FLAG_GROUP_SUMMARY == 0 }
+            .notification.extras.containsKey(Notification.EXTRA_PICTURE)
+        fun connection(online: Boolean) {
+            f.app.update(f.app.env.copy(online = online), reconnect = online)
+            androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+            runCurrent()
+        }
+        try {
+            connection(false)
+            f.notifications.update(listOf(row("1")))
+            runCurrent()
+            assertTrue(visible())
+            assertEquals(0, attempts)
+            connection(true)
+            assertEquals(1, attempts)
+            assertTrue(visible())
+            connection(true)
+            assertEquals(2, attempts)
+            assertFalse(visible())
+        } finally { f.close() }
     }
 
     @Test fun activityDisposalRemovesAttachmentPictureAndPreservesNotificationBodyAndTap() = runTest {
