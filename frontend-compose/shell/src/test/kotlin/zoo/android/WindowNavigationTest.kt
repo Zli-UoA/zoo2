@@ -111,7 +111,7 @@ class WindowNavigationTest {
             assertEquals(thread, first.navigation.thread)
             assertEquals("/home", first.navigation.back()!!.path)
             assertEquals("two", second.navigation.channelId)
-            assertNotSame(first.globalSearch, second.globalSearch)
+            assertNotSame(first.search.results, second.search.results)
         } finally {
             first.close()
             second.close()

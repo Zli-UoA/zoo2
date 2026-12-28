@@ -61,8 +61,8 @@ class AttachmentWindowTest {
         val state = ConnectedScreenState(session, platform, phone.controller, attachments = platform.attachments(first))
         try {
             val item = TimelineItem("message", "Alice", "", "", attachments = listOf("file" to "report.txt"))
-            state.attachmentAction = AndroidUiAction.ActOnEntry(item, EntryOperation.Attachment, "file")
-            state.downloadAttachment()
+            state.previews.attachmentAction = AndroidUiAction.ActOnEntry(item, EntryOperation.Attachment, "file")
+            state.previews.downloadAttachment()
             started.await()
             screens.update(second, visible = true, resumed = true)
             release.complete(Unit)
@@ -71,7 +71,7 @@ class AttachmentWindowTest {
 
             // 別の画面が残っていても、開始元の終了・登録解除後はそこへ引き継がない。
             first.activity.finish()
-            assertFailsWith<CancellationException> { state.attachments.open("https://storage.test/report") }
+            assertFailsWith<CancellationException> { state.previews.attachments.open("https://storage.test/report") }
             val other = platform.attachments(second)
             screens.detach(second)
             screens.attach(second, calls = true)

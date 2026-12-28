@@ -30,8 +30,8 @@ private suspend fun readWindow(session: Session, state: ConnectedScreenState, re
             is WindowRead.Search -> {
                 // 検索対象は最大 12 か月。入力が止まってから検索する。
                 delay(350)
-                if (state.searchText == read.term && state.globalSearch.query != read.term.trim()) {
-                    state.globalSearch.search(read.term)
+                if (state.search.controls.text == read.term && state.search.results.query != read.term.trim()) {
+                    state.search.results.search(read.term)
                 }
             }
         }
@@ -60,7 +60,7 @@ internal fun rememberWindow(
         state.feedScreenRevision, call)
     val window = Window(target, env.visible, env.online, denied, contentVisible = contentVisible,
         peopleQuery = if (state.overlay == "people") state.query else "",
-        searchQuery = if (searchVisible && state.searchText.trim() != state.globalSearch.query) state.searchText else null)
+        searchQuery = if (searchVisible && state.search.controls.text.trim() != state.search.results.query) state.search.controls.text else null)
     val store = rememberScreenStore<Window, WindowAction, WindowRead>(state, window, Window::subscriptions,
         { readWindow(session, state, it) }) { current, command ->
         // 画面切り替えのアニメーション中は、直前の画面から遅れて届く操作を受け付けない。

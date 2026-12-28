@@ -6,6 +6,11 @@ import io.ktor.http.*
 import kotlin.test.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.test.*
+import zoo.android.NavigationHistory
+import zoo.android.SearchWindow
+import zoo.android.ui.TimelineMedia
+import zoo.android.ui.TimelineMediaKind
+import zoo.android.ui.TimelineMediaSelection
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class GlobalSearchControllerTest {
@@ -104,11 +109,19 @@ class GlobalSearchControllerTest {
             obj("id" to "other", "kind" to "message", "channel_id" to "c"),
         ))
         val session = app { respond(obj("items" to hits).toString()) }
-        val search = GlobalSearchController(session)
+        val window = SearchWindow(session, NavigationHistory(), backgroundScope)
+        val search = window.results
+        search.setVisible(true)
         search.search("photo")
         runCurrent()
+        val image = TimelineMedia("attachment", "photo.png", TimelineMediaKind.Image)
+        val preview = TimelineMediaSelection(listOf(image), 0, ChannelLinkTarget("c", "parent"))
+        assertFalse(window.unavailable(preview, LinkedMessageState(LinkedRow.Loading)))
+        assertTrue(window.unavailable(preview, LinkedMessageState(accessRejected = true)))
+        assertTrue(window.unavailable(preview, LinkedMessageState(hasCiphertext = true)))
+        // 権限変更・暗号化を検知したらプレビューだけ閉じる。削除が確定するまで結果はそのまま保つ。
         assertEquals(3, search.items.size)
-        search.removeDeletedMessage("c", "parent")
+        assertTrue(window.unavailable(preview, LinkedMessageState(LinkedRow.Missing)))
         assertEquals(listOf("other"), search.items.map { it.text("id") })
         search.refresh()
         runCurrent()

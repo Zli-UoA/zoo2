@@ -67,7 +67,7 @@ private fun rememberMessageNoticeReads(
     val windowFocused = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
     return if (windowFocused && channelId != null && ready &&
         env.online && env.visible && env.focused && !showFullCall && state.overlay == null &&
-        state.mediaPreview == null && state.forwardingId == null && state.confirmingEncryptDm == null) {
+        state.previews.mediaPreview == null && state.forwardingId == null && state.confirmingEncryptDm == null) {
         val rows = session.repo.notifications.connectionRows.collectChannelState().value ?: return null
         val federated = session.activityPubNotifications.items
         val visit = remember(session, state.navigation.visitId, channelId) { Any() }
@@ -609,13 +609,13 @@ fun ConnectedScreens(
     val call = calls.call
     val callScreen = calls.screen
     val showFullCall = calls.showFull
-    val homeOpen = route == "/home" && state.overlay == null && !showFullCall && !zap.visible && state.documentPreview == null
+    val homeOpen = route == "/home" && state.overlay == null && !showFullCall && !zap.visible && state.previews.documentPreview == null
     val homeStartup = rememberHomeStartup(state, session, platform, savedHomeDisplay?.home, restoredHomeImages,
-        homeOpen, !showFullCall && !channelDenied && !zap.visible && state.documentPreview == null,
-        env.visible, env.online, previewService.takeIf { env.online && state.mediaPreview == null }.orEmpty())
+        homeOpen, !showFullCall && !channelDenied && !zap.visible && state.previews.documentPreview == null,
+        env.visible, env.online, previewService.takeIf { env.online && state.previews.mediaPreview == null }.orEmpty())
     val searching = globalSearchRoute(env.path) != null
-    val listsVisible = env.visible && !showFullCall && !zap.visible && state.documentPreview == null && state.mediaPreview == null
-    val fullTextSearchVisible = listsVisible && searching && state.overlay == null && state.searchDirectory == null
+    val listsVisible = env.visible && !showFullCall && !zap.visible && state.previews.documentPreview == null && state.previews.mediaPreview == null
+    val fullTextSearchVisible = listsVisible && searching && state.overlay == null && state.search.controls.directory == null
     val windowStore = rememberWindow(session, state, env, route, channelDenied, call?.id,
         searchVisible = fullTextSearchVisible, contentVisible = listsVisible)
     // チャンネル一覧のスクロール位置はアカウント単位で持つ（SIP 設定などで AndroidScreens が外れても保つ）。
@@ -645,8 +645,8 @@ fun ConnectedScreens(
                 else if (navigation.conversation != null) background()
                 else navigation.replace("/")
             }
-            state.mediaPreview != null -> state.mediaPreview = null
-            state.documentPreview != null -> state.documentPreview = null
+            state.previews.mediaPreview != null -> state.previews.mediaPreview = null
+            state.previews.documentPreview != null -> state.previews.documentPreview = null
             sipRoute && state.overlay == null -> {
                 navigation.replace("/settings")
                 state.overlay = "call"
@@ -666,7 +666,7 @@ fun ConnectedScreens(
     val verification = rememberVerification(platform, env.visible)
     val backGesture = ScreenBackHandler(
         navigation, state.overlay, viewingUnreadWindow,
-        interceptBack = showFullCall || channelDenied || state.mediaPreview != null || state.documentPreview != null ||
+        interceptBack = showFullCall || channelDenied || state.previews.mediaPreview != null || state.previews.documentPreview != null ||
             sipRoute,
         reducedMotion = env.reducedMotion,
         verifying = verification != null,
@@ -678,7 +678,7 @@ fun ConnectedScreens(
     // 始めた検証も出せるよう、画面を切り替える早期の return より前に置く。
     if (verification != null) VerificationHost(session, platform, verification)
     val settingsVisible = env.visible && !showFullCall && !channelDenied && !zapCovering &&
-        state.documentPreview == null && state.mediaPreview == null
+        state.previews.documentPreview == null && state.previews.mediaPreview == null
     ObserveAdminRole(session, state, route, env.copy(visible = settingsVisible))
     if (!channelDenied && call == null && state.overlay == "app-update") {
         pageState.SaveableStateProvider("app-update") {
@@ -709,7 +709,7 @@ fun ConnectedScreens(
     val (syncedJoinedIds, candidates) = rememberComposerMembers(session, channelId)
     val feed = rememberFeedBinding(session, state, platform, env, route, usersById, postParent, candidates,
         state::feedOptions, homeStartup, active = !showFullCall && !channelDenied,
-        covered = zapCovering || state.documentPreview != null, openZap = { zap.open() })
+        covered = zapCovering || state.previews.documentPreview != null, openZap = { zap.open() })
     fun conversationInput() = if (viewingUnreadWindow) InputState() else state.input(channelId.orEmpty(), sendEnabled,
         candidates, sensitiveChannel = channel?.flag("is_nsfw") == true, notices = conversationNotices,
         typing = typingLine.takeIf { currentThread == null })
@@ -918,7 +918,7 @@ fun ConnectedScreens(
         )
     } else null
     // 全画面の PDF・HTML が会話や一覧を覆っている間は、裏の画面のための取得（参加中のスレッド・入力中）を止め、閉じたら再開する。
-    val documentCovering = state.documentPreview != null
+    val documentCovering = state.previews.documentPreview != null
     // AndroidScreens は一覧を実際に表示する間だけ、セッションの共有取得を保持する。
     val retainChannelList = lists.retain
     // 入力中（Web の useTyping）。会話かスレッドを表示していて、書き込めるときだけ送受信する。
@@ -1000,11 +1000,11 @@ fun ConnectedScreens(
     val allowAccountEmoji = reaction == null || screen !is AndroidScreen.Home &&
         screen !is AndroidScreen.Post && screen !is AndroidScreen.Profile
     val retryEmoji = rememberScreenResources(session, state, screen,
-        env.visible && env.online && !documentCovering && !zapCovering && state.mediaPreview == null && !showFullCall,
+        env.visible && env.online && !documentCovering && !zapCovering && state.previews.mediaPreview == null && !showFullCall,
         pickerOpen, allowAccountEmoji, feed.resources)
     val loadImage = rememberScreenImageLoader(session, platform, screen is AndroidScreen.Home, restoredHomeImages)
     val previewRequest = rememberPagePreviewRequest(session, screen, previewService.takeIf {
-        env.online && env.visible && !documentCovering && !zapCovering && state.mediaPreview == null && !showFullCall
+        env.online && env.visible && !documentCovering && !zapCovering && state.previews.mediaPreview == null && !showFullCall
     }.orEmpty())
     // ホームタブを非表示にしても、チャンネルの投稿リンクはプレビューできる。
     val linkedPosts = rememberPostPreviews(session, shown = true,
@@ -1146,7 +1146,7 @@ fun ConnectedScreens(
             }
         }
     }
-    MediaPreviewRoute(session, state, env, channelDenied, showFullCall, channels, memberships, users)
+    MediaPreviewRoute(session, state.previews, env, channelDenied, showFullCall, channels, memberships, users)
     calls.ErrorDialog()
     if (channelDenied) return
     // 最近使った絵文字（標準とカスタム）。アカウント単位で端末に残す（iOS と同じ）。
@@ -1204,12 +1204,12 @@ fun ConnectedScreens(
                 delete = { if (action.item.postHeader != null) feed.confirmDelete(action) else state.confirmDelete(false) })
         }
     }
-    state.attachmentAction?.let { action ->
+    state.previews.attachmentAction?.let { action ->
         val file = action.item.attachments.firstOrNull { it.first == action.value }
         val size = action.item.attachmentSizes[action.value]?.takeIf { it.toLongOrNull() != null }?.let(::attachmentSize)
         CompositionLocalProvider(LocalAndroidTranslation provides { key, args -> session.t(key, *args) }) {
             AttachmentDownloadDialog(file?.second ?: session.t("attachments.selected"), size, AndroidColors(env.dark),
-                { state.attachmentAction = null }, state::downloadAttachment)
+                { state.previews.attachmentAction = null }, state.previews::downloadAttachment)
         }
     }
     state.memberToRemove?.let { user ->

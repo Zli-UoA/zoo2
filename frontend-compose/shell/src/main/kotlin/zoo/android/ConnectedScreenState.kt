@@ -40,10 +40,10 @@ class ConnectedScreenState(
     },
     override val navigation: NavigationHistory = NavigationHistory(),
     searchScope: kotlinx.coroutines.CoroutineScope = app.scope,
-    override val attachments: AttachmentActions = platform.attachments(),
+    attachments: AttachmentActions = platform.attachments(),
     startupHomeTimeline: String? = null,
-) : SettingsWindow, EncryptionWindow, ChannelWindow, SettingsContent, ShareWindow, ConversationHost, MediaWindow, FeedWindow {
-    override val previewsOpen get() = documentPreview != null || mediaPreview != null
+) : SettingsWindow, EncryptionWindow, ChannelWindow, SettingsContent, ShareWindow, ConversationHost, FeedWindow {
+    override val previewsOpen get() = previews.documentPreview != null || previews.mediaPreview != null
 
     override fun performListAction(action: AndroidUiAction, screen: AndroidScreen, channel: Row?) =
         dispatch(action, screen, channel, emptyList(), null, null) {}
@@ -52,9 +52,11 @@ class ConnectedScreenState(
 
     override val pendingDmRows get() = pendingDms.values
 
-    override val mediaOpen get() = mediaPreview != null
+    override val mediaOpen get() = previews.mediaPreview != null
 
-    val globalSearch = GlobalSearchController(app, searchScope, initiallyVisible = false)
+    val search = SearchWindow(app, navigation, searchScope)
+    val previews = MediaWindow(app, platform, navigation, attachments, search)
+
     override val home = HomeTimeline(app, app.scope, startupHome = startupHome, deferNewNotes = true, startupTimeline = startupHomeTimeline)
     private var homeNeedsLiveRefresh = false
 
@@ -169,17 +171,6 @@ class ConnectedScreenState(
             obj("id" to info.text("attachment_id"), "encrypted" to info)
         }
         return AttachmentDrafts(app, channelId, app.scope, upload).apply { enabled = true }
-    }
-
-    /**
-     * 暗号化した添付を取得して復号し、開くか保存する。[preview] で PDF・HTML ならアプリ内のビューアー、それ以外は Android の対応ビューアーで開く（ハッシュが合わなければ開かない）。平文の添付ならサーバーが
-     * 拒否する種類は、取得も保存もしない（Web の `receivedAttachmentView`）。
-     */
-    /** 開いた暗号化添付の平文（メモリだけ。この画面の状態といっしょに、ログアウト・アカウント切替で捨てる。#945）。 */
-    private val decryptedAttachments = zoo.DecryptedAttachmentCache()
-
-    private fun openEncryptedAttachment(raw: String, preview: Boolean) {
-        openEncryptedFile(app, platform, this, decryptedAttachments, raw, preview)
     }
 
     override var feedScreenRevision by mutableIntStateOf(0)
@@ -320,16 +311,6 @@ class ConnectedScreenState(
     override var forwardingId by mutableStateOf<String?>(null)
     override var editing by mutableStateOf<AndroidUiAction.ActOnEntry?>(null)
         private set
-    override var mediaPreview by mutableStateOf<TimelineMediaSelection?>(null)
-    /** アプリ内で開いている PDF・HTML。 */
-    private var previewSource by mutableStateOf<DocumentSource?>(null)
-    /** 開いている PDF・HTML。復号中のものを閉じる・置き換えるときは、その取得を取り消す。 */
-    override var documentPreview: DocumentSource?
-        get() = previewSource
-        set(value) {
-            (previewSource as? DocumentSource.Decrypting)?.takeIf { it !== value }?.job?.cancel()
-            previewSource = value
-        }
     fun openContentLink(link: ContentAppLink, zap: ZapPresentation) {
         fun dismissOverlays() {
             zap.close()
@@ -354,16 +335,14 @@ class ConnectedScreenState(
     }
 
     /** 通知や共有先の画面を覆わないように、動画の再開と PDF の復号を止める。 */
-    override fun closePreviews() {
-        mediaPreview = null
-        documentPreview = null
-    }
+
+    override fun closePreviews() = previews.closePreviews()
 
     fun closeDeniedConversation() {
         closePreviews()
         forwardingId = null
         confirmingEntry = null
-        attachmentAction = null
+        previews.attachmentAction = null
         memberToRemove = null
         leaveTarget = null
         confirmingEncryptDm = null
@@ -425,9 +404,6 @@ class ConnectedScreenState(
     override val followResponses = mutableStateMapOf<String, FollowResponse>()
     override val followState: FollowState? get() = followStates[profile.text("id")]
     override var query by mutableStateOf("")
-    private val searchControls = SearchControls(globalSearch)
-    val searchText get() = searchControls.text
-    val searchDirectory get() = searchControls.directory
     private var peopleTerm by mutableStateOf("")
     private val reply = ReplyDraft()
     override var replyDraft: String
@@ -490,7 +466,7 @@ class ConnectedScreenState(
 
     override fun rememberEntry(entry: PreparedEntry) {
         app.noteUnknownEmojis(entry.emojiNames)
-        entry.preview?.let(searchPreviewLinks::remember)
+        entry.preview?.let(search.links::remember)
     }
 
     fun postDetailEntries(users: Map<String, Row>): List<TimelineItem> = postDetail.map { row ->
@@ -693,72 +669,19 @@ class ConnectedScreenState(
                     refreshPost()
                 }
             }
-            EntryOperation.Attachment -> attachmentAction = action
-            EntryOperation.AttachmentPreview -> openAttachment(action, preview = true)
+            EntryOperation.Attachment -> previews.attachmentAction = action
+            EntryOperation.AttachmentPreview -> previews.openAttachment(action, preview = true)
             EntryOperation.Link -> if (!encrypted && publicUrl(action.value) != null) platform.action("open:${action.value}")
             EntryOperation.Media -> if (!encrypted) {
                 val media = if (action.quotedMedia) action.item.quote?.media.orEmpty() else action.item.media
                 selectMediaPreview(media, action.value)?.let {
-                    mediaPreview = it
+                    previews.mediaPreview = it
                 }
             }
             EntryOperation.Quote -> action.item.quote?.let { quote ->
                 val postId = quote.postId
                 if (postId != null) openPost(postId, quoteSourceId = action.item.id)
                 else if (quote.canOpen) platform.action("open:${quote.uri}")
-            }
-        }
-    }
-
-    var attachmentAction by mutableStateOf<AndroidUiAction.ActOnEntry?>(null)
-
-    fun downloadAttachment() {
-        val action = attachmentAction ?: return
-        attachmentAction = null
-        openAttachment(action, preview = false)
-    }
-
-    private fun openAttachment(action: AndroidUiAction.ActOnEntry, preview: Boolean) {
-        action.item.encryptedFiles[action.value]?.let { openEncryptedAttachment(it, preview); return }
-        val name = action.item.attachments.firstOrNull { it.first == action.value }?.second ?: return
-        val type = action.item.attachmentTypes[action.value].orEmpty()
-        if (preview && isHtmlAttachment(name, type)) {
-            if ((action.item.attachmentSizes[action.value]?.toLongOrNull() ?: 0) > MaxHtmlBytes) {
-                app.toast = app.t("attachments.previewLimit")
-            } else {
-                documentPreview = DocumentSource.Signed(action.value, name, type)
-            }
-            return
-        }
-        if (preview && (isPdfAttachment(name) || action.value in action.item.pdfAttachments)) {
-            documentPreview = DocumentSource.Signed(action.value, name)
-            return
-        }
-        fetchAttachment(action.value, name, type, preview)
-    }
-
-    /**
-     * アプリ内のビューアーが接続先（VPN の中のストレージなど、公開の HTTPS でないもの）を断った PDF を、
-     * ほかの添付と同じ経路（署名付き URL から取得して、対応するアプリに渡す）で開く。
-     */
-    override fun openPdfExternally(source: DocumentSource.Signed) {
-        if (documentPreview === source) documentPreview = null
-        fetchAttachment(source.attachmentId, source.name, "application/pdf", preview = true)
-    }
-
-    private fun fetchAttachment(id: String, name: String, declared: String, preview: Boolean) {
-        app.scope.launch {
-            try {
-                val bytes = app.api.getBytes(app.attachmentLinks.get(id))
-                if (preview) {
-                    attachments.previewFile(bytes, name, attachmentViewerType(name, declared))
-                } else {
-                    attachments.saveFile(bytes, name, attachmentType(name, declared) ?: "application/octet-stream")
-                }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                app.toast = app.t(if (preview) "attachments.loadError" else "attachments.downloadError")
             }
         }
     }
@@ -772,8 +695,8 @@ class ConnectedScreenState(
             if (confirmingEntry == action) confirmingEntry = null
             if (!post) {
                 forwardedMessages.invalidate(action.item.id)
-                searchPreviewLinks.removeMessage(action.item.id)
-                deletedChannelId?.let { globalSearch.removeDeletedMessage(it, action.item.id) }
+                search.links.removeMessage(action.item.id)
+                deletedChannelId?.let { search.results.removeDeletedMessage(it, action.item.id) }
             }
             if (post) {
                 val deletedId = action.item.id
@@ -789,7 +712,7 @@ class ConnectedScreenState(
 
     private fun discardPost(id: String) {
         postRevision++
-        mediaPreview = null
+        previews.mediaPreview = null
         home.remove(id)
         app.activityPubNotifications.discardPost(id)
         updateFeedHistory { item -> item.takeUnless { it is FeedOrigin.Post && it.id == id } }
@@ -980,7 +903,7 @@ class ConnectedScreenState(
         }
         postDetail = emptyList()
         postDetailRevision = -1
-        mediaPreview = null
+        previews.mediaPreview = null
         if (overlay == "profile" || overlay == "post") confirmingEntry = null
         home.reloadAfterAudienceChange()
     }
@@ -1186,107 +1109,13 @@ class ConnectedScreenState(
             }, translate = { app.t(it) })
     }
 
-    private val searchPreviewLinks = SearchPreviewLinks()
+    override fun forgetSearchPreviews(rows: List<Row>) = search.forgetSearchPreviews(rows)
 
-    override fun forgetSearchPreviews(rows: List<Row>) {
-        rows.forEach { row ->
-            if (row.present("deleted_at") || row.present("ciphertext")) {
-                searchPreviewLinks.remove(row.text("channel_id"), row.text("id"))
-                if (row.present("deleted_at")) globalSearch.removeDeletedMessage(row.text("channel_id"), row.text("id"))
-            }
-        }
-    }
-
-    val listData = ListData(searchControls, searchPreviewLinks,
+    val listData = ListData(search.controls, search.links,
         pins = channelPins::snapshot,
         people = { if (peopleTerm == query) people else emptyList() },
         pendingDms = { pendingDms.entries.associate { it.value.text("id") to it.key.members } },
         pendingRows = { pendingDms.values.toList() })
-
-    private fun openSearchCandidate(action: AndroidUiAction.OpenSearchCandidate) {
-        when (action.directory) {
-            SearchDirectory.Channels -> {
-                val channel = currentSearchChannel(action.id)?.takeUnless { it.isDmChannel() } ?: return
-                searchControls.rememberSearch(returning = true)
-                navigation.navigate("/channels/${channel.text("id").encodeURLParameter()}")
-            }
-            SearchDirectory.Users -> {
-                val user = app.repo.users.displayRows.value.firstOrNull {
-                    it.text("id") == action.id && isSearchUser(it)
-                } ?: return
-                searchControls.rememberSearch()
-                openProfile(user)
-            }
-        }
-    }
-
-    private fun searchMemberChannels(members: List<Row>): Set<String> =
-        members.asSequence().filter { it.text("user_id") == app.config.userId && !it.present("deleted_at") }
-            .map { it.text("channel_id") }.toSet()
-
-    private fun isSearchGuest(user: Row?): Boolean = user == null || user.flag("is_guest")
-
-    private fun isSearchUser(user: Row): Boolean =
-        !user.flag("is_deactivated") && user.dmUserName() != null
-
-    private fun currentSearchChannel(id: String): Row? {
-        if (id in app.repo.channelsWithoutAccess.value) return null
-        val members = searchMemberChannels(app.repo.members.rows.value)
-        val guest = isSearchGuest(app.repo.users.displayRows.value.firstOrNull { it.text("id") == app.config.userId })
-        return app.repo.channels.rows.value.firstOrNull { it.text("id") == id }
-            ?.takeIf { searchChannelVisible(it, id in members, guest, app.isEncryptedChannel(id)) }
-    }
-
-    override fun dismissDeniedVideo(selection: TimelineMediaSelection) {
-        if (mediaPreview !== selection) return
-        mediaPreview = null
-        platform.toast(app.t("android.media.video") + " — " + app.t("android.media.previewFailed"))
-    }
-
-    override fun canKeepMediaPreview(selection: TimelineMediaSelection): Boolean {
-        val target = selection.searchTarget ?: return true
-        val channel = currentSearchChannel(target.channelId) ?: return false
-        if (channel.flag("is_nsfw") && !selection.selected.sensitive) return false
-        val message = target.messageId?.let { app.repo.linkedMessages.peek(target.channelId, it) }
-        return message == null || !searchParentUnavailable(message)
-    }
-
-    override fun dismissUnavailableSearchPreview(selection: TimelineMediaSelection, message: LinkedMessageState) {
-        if (mediaPreview != selection || !searchParentUnavailable(message)) return
-        val target = selection.searchTarget ?: return
-        val parent = message.row
-        if (parent is LinkedRow.Missing || (parent is LinkedRow.Found && parent.row.present("deleted_at"))) {
-            target.messageId?.let { globalSearch.removeDeletedMessage(target.channelId, it) }
-        }
-        mediaPreview = null
-    }
-
-    private fun searchParentUnavailable(message: LinkedMessageState): Boolean =
-        message.hasCiphertext || message.accessRejected || when (val parent = message.row) {
-            LinkedRow.Missing -> true
-            is LinkedRow.Found -> parent.row.present("deleted_at") || parent.row.present("ciphertext")
-            LinkedRow.Loading, LinkedRow.Failed -> false
-        }
-
-    private fun openSearchMedia(action: AndroidUiAction.OpenSearchMedia) {
-        val search = globalSearch
-        val row = search.items.firstOrNull {
-            isGlobalSearchFile(it, search.type) && globalSearchKey(it, search.type) == action.key
-        } ?: return
-        val id = row.text("channel_id")
-        val parent = row.text("message_id").takeIf { it.isNotBlank() } ?: return
-        val media = currentSearchChannel(id)?.let { searchImage(row, it) } ?: return
-        if (media.sensitive && !action.revealedSensitive) return
-        val selection = TimelineMediaSelection(listOf(media), 0, ChannelLinkTarget(id, parent))
-        if (canKeepMediaPreview(selection)) {
-            searchControls.rememberSearch()
-            mediaPreview = selection
-        }
-    }
-
-    private fun searchImage(row: Row, channel: Row): TimelineMedia? =
-        timelineAttachmentMedia(row, mediaName)?.takeIf { it.kind == TimelineMediaKind.Image }
-            ?.let { it.copy(sensitive = it.sensitive || channel.flag("is_nsfw")) }
 
     fun dmTitle(channel: Row, users: Map<String, Row>, members: List<Row>): String {
         val name = channel.text("channel_name")
@@ -1300,9 +1129,9 @@ class ConnectedScreenState(
     /** 下部のナビゲーションやレールのタブへ移る（設定の子画面のレールからも使う）。 */
     override fun navigateTab(page: TopPage) {
         overlay = null
-        if (page == TopPage.Search) searchControls.reopenTab()
+        if (page == TopPage.Search) search.controls.reopenTab()
         // The search tab reopens the last words and kind; returning keeps the loaded results.
-        navigation.navigate(page.path(GlobalSearchRoute(globalSearch.query, globalSearch.type, globalSearch.filters)))
+        navigation.navigate(page.path(GlobalSearchRoute(search.results.query, search.results.type, search.results.filters)))
     }
 
     fun dispatch(action: AndroidUiAction, screen: AndroidScreen, channel: Row?, rows: List<Row>, callPeerId: String?, callPeerName: String?, enableNotifications: () -> Unit) {
@@ -1417,20 +1246,10 @@ class ConnectedScreenState(
             AndroidUiAction.ClearRecentSearches, is AndroidUiAction.RepeatSearch,
             is AndroidUiAction.SelectSearchFilter, is AndroidUiAction.SelectSearchPeriod,
             AndroidUiAction.ResetSearchFilters, is AndroidUiAction.ToggleSearchFilter,
-            AndroidUiAction.LoadOlderResults, AndroidUiAction.RetrySearch -> searchControls.dispatch(action)
-            is AndroidUiAction.OpenSearchCandidate -> openSearchCandidate(action)
-            is AndroidUiAction.OpenSearchResult -> {
-                val search = globalSearch
-                search.items.firstOrNull { globalSearchKey(it, search.type) == action.key }
-                    ?.takeIf { currentSearchChannel(it.text("channel_id")) != null }
-                    // `open` makes each tap a new request: the conversation keeps the last opened target and
-                    // would otherwise stay where it was scrolled when the same result is opened again.
-                    ?.let {
-                        searchControls.rememberSearch()
-                        navigation.navigate(globalSearchDestination(it, search.type) + "&open=${kotlin.time.Clock.System.now().toEpochMilliseconds()}")
-                    }
-            }
-            is AndroidUiAction.OpenSearchMedia -> openSearchMedia(action)
+            AndroidUiAction.LoadOlderResults, AndroidUiAction.RetrySearch -> search.controls.dispatch(action)
+            is AndroidUiAction.OpenSearchCandidate -> search.openSearchCandidate(action, ::openProfile)
+            is AndroidUiAction.OpenSearchResult -> search.openSearchResult(action)
+            is AndroidUiAction.OpenSearchMedia -> search.openSearchMedia(action) { previews.mediaPreview = it }
             is AndroidUiAction.SelectResult -> when (overlay) {
                 "people" -> people.firstOrNull { it.text("id") == action.id }?.let(::openProfile)
                 "add-member" -> if (channel != null) addMember(channel, action.id)
@@ -1883,8 +1702,7 @@ class ConnectedScreenState(
     }
 
     fun close() {
-        documentPreview = null
-        mediaPreview = null
+        closePreviews()
         outbox.close()
         home.close()
         profileTimeline?.close()

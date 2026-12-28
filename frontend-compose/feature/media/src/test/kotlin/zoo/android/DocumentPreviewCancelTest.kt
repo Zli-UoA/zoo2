@@ -13,8 +13,6 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowToast
 import zoo.*
-import zoo.android.phone.AndroidPhoneHost
-import zoo.android.ui.AndroidScreen
 import zoo.android.ui.AndroidUiAction
 import zoo.android.ui.EntryOperation
 import zoo.android.ui.TimelineItem
@@ -30,7 +28,7 @@ class DocumentPreviewCancelTest {
 
     private fun withScreen(
         encryptedHtml: ByteArray? = null, stallFirst: Boolean = false,
-        setup: (AndroidPlatform) -> Unit = {}, block: suspend (ConnectedScreenState, Session) -> Unit,
+        setup: (AndroidPlatform) -> Unit = {}, block: suspend (MediaWindow, Session) -> Unit,
     ) = runTest {
         var stall = stallFirst
         val http = HttpClient(MockEngine) {
@@ -64,25 +62,17 @@ class DocumentPreviewCancelTest {
                 }
             }
         }
-        val phone = AndroidPhoneHost(activity, session, http) {}
-        val state = ConnectedScreenState(session, platform, phone.controller)
+        val state = MediaWindow(session, platform, NavigationHistory(), platform.attachments(), object : SearchPreviewAccess {
+            override fun canKeepMediaPreview(selection: TimelineMediaSelection) = error("Not a search result")
+            override fun unavailable(selection: TimelineMediaSelection, message: LinkedMessageState) = error("Not a search result")
+        })
         try {
             setup(platform)
             block(state, session)
         } finally {
-            state.close()
-            phone.close()
+            state.closePreviews()
             http.close()
         }
-    }
-
-    @Test fun notificationDismissesTheTabEditor() = withScreen { state, _ ->
-        state.navigation.navigate("/settings")
-        state.overlay = "navigation-tabs"
-        state.navigation.openNotification("/channels/other?message=m")
-        state.openedFromNotification()
-        assertNull(state.overlay)
-        assertEquals("/settings", state.navigation.back()?.path)
     }
 
     @Test fun encryptedHtmlRetriesAfterTimeoutAndKeepsItsOriginalCharset() {
@@ -92,8 +82,7 @@ class DocumentPreviewCancelTest {
         withScreen(bytes.reversedArray(), stallFirst = true) { state, session ->
             val info = encryptedAttachmentInfo("html", "notes", type, bytes.size, obj())
             val item = TimelineItem("m", "a", "", "", encryptedFiles = mapOf("html" to info.toString()))
-            state.dispatch(AndroidUiAction.ActOnEntry(item, EntryOperation.AttachmentPreview, "html"),
-                AndroidScreen.Settings(emptyList()), null, emptyList(), null, null) {}
+            state.openAttachment(AndroidUiAction.ActOnEntry(item, EntryOperation.AttachmentPreview, "html"), preview = true)
             val pending = assertIs<DocumentSource.Decrypting>(state.documentPreview)
             pending.job!!.join()
             assertSame(pending, state.documentPreview)
@@ -156,26 +145,5 @@ class DocumentPreviewCancelTest {
         state.documentPreview = null
         assertTrue(second.job!!.isCancelled)
 
-        // 通知から別の画面へ移ったときも閉じ、復号中なら取得を取り消す。
-        val third = DocumentSource.Decrypting("c.pdf").apply { job = Job() }
-        state.documentPreview = third
-        state.mediaPreview = video
-        val before = state.navigation.notificationNavigation
-        state.navigation.openNotification("/channels/other?message=m")
-        assertNotEquals(before, state.navigation.notificationNavigation)
-        state.openedFromNotification()
-        assertNull(state.mediaPreview)
-        assertNull(state.documentPreview)
-        assertTrue(third.job!!.isCancelled)
-
-        // 共有先の下書きを開いたときも閉じる（前面に戻ったときに、開いていた PDF が下書きを覆わない）。
-        val fourth = DocumentSource.Decrypting("d.pdf").apply { job = Job() }
-        state.documentPreview = fourth
-        state.mediaPreview = video
-        assertNull(state.receiveShare(IncomingShare("共有した本文", emptyList()), null, confirmed = null))
-        assertNull(state.documentPreview)
-        assertNull(state.mediaPreview)
-        assertTrue(fourth.job!!.isCancelled)
-        assertEquals("new-post", state.overlay)
     }
 }

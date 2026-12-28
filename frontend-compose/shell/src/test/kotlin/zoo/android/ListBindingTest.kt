@@ -65,7 +65,7 @@ class ListBindingTest {
         val navigation = NavigationHistory("/")
         val state = ConnectedScreenState(session, platform, phone.controller, navigation = navigation)
         val filter = mutableStateOf(ChannelListFilter.All)
-        private val data = ListData(SearchControls(state.globalSearch), SearchPreviewLinks(),
+        private val data = ListData(SearchControls(state.search.results), SearchPreviewLinks(),
             { emptyList<String>() to emptyList() }, { emptyList() }, { emptyMap() }, { emptyList() })
         lateinit var binding: ListBinding
 
