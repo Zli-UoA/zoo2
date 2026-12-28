@@ -138,6 +138,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
 
     match &app.mode {
         Mode::Help => draw_help(frame),
+        Mode::Inbox { index } => draw_inbox(frame, app, *index),
         Mode::ConfirmDelete { .. } => draw_popup(
             frame,
             "削除の確認",
@@ -2035,6 +2036,71 @@ fn status_notice(app: &App, width: usize, max_rows: usize) -> Option<Vec<Line<'s
     Some(lines)
 }
 
+fn draw_inbox(frame: &mut Frame, app: &App, index: usize) {
+    let room = usize::from(frame.area().height).saturating_sub(4).max(1);
+    let width = usize::from(frame.area().width.min(POPUP_WIDTH).saturating_sub(2)).max(1);
+    let first = index.saturating_sub(room - 1);
+    let mut lines = Vec::new();
+    for (i, id) in app
+        .unread_messages
+        .iter()
+        .enumerate()
+        .skip(first)
+        .take(room)
+    {
+        let Some(row) = app.store.notification(id) else {
+            continue;
+        };
+        let Some(channel) = app.store.channel(&row.channel_id) else {
+            continue;
+        };
+        let kind = match row.notification_type.as_str() {
+            "mention" => "メンション",
+            "keyword" => "キーワード",
+            "reply" => "返信",
+            "reaction" => "リアクション",
+            "dm" => "DM",
+            _ => "投稿",
+        };
+        let quiet = if row.in_app_only {
+            "（Zoo 内のみ）"
+        } else {
+            ""
+        };
+        let actor = app.store.display_name(&row.actor_id);
+        let channel = app.store.channel_label(channel, &app.me.id);
+        let time = timeline::local(row.created_at)
+            .map(|local| local.strftime("%m/%d %H:%M").to_string())
+            .unwrap_or_default();
+        let marker = if i == index { "▶ " } else { "  " };
+        let style = if i == index {
+            Style::new().fg(ACCENT).add_modifier(Modifier::BOLD)
+        } else {
+            Style::new()
+        };
+        // 通知のプレビューから本文を取り出さない。閲覧できる本文は開いた先で表示する。
+        let line = Line::styled(
+            format!("{marker}{kind}{quiet}  {actor}  {channel}  {time}"),
+            style,
+        );
+        lines.push(timeline::wrap(line, width).swap_remove(0));
+    }
+    if lines.is_empty() {
+        lines.push(Line::from(if app.inbox_ready() {
+            "未読のメッセージ通知はありません"
+        } else {
+            "通知を同期しています"
+        }));
+    }
+    lines.push(Line::from(""));
+    lines.push(Line::styled("j k: 選ぶ / Enter: 開く / Esc: 閉じる", DIM));
+    draw_popup(
+        frame,
+        &format!("未読の通知 ({})", app.unread_messages.len()),
+        lines,
+    );
+}
+
 fn draw_status(frame: &mut Frame, app: &App, area: Rect) {
     let line = if let Mode::React { input, .. } = &app.mode {
         Line::from(vec![
@@ -2062,6 +2128,12 @@ fn draw_status(frame: &mut Frame, app: &App, area: Rect) {
             ),
             DIM,
         )];
+        if !app.unread_messages.is_empty() {
+            spans.push(Span::styled(
+                format!("  n: 未読 {}", app.unread_messages.len()),
+                Style::new().fg(ACCENT),
+            ));
+        }
         if app.store.invalid_rows > 0 {
             spans.push(Span::styled(
                 format!("  読めない行: {}", app.store.invalid_rows),
@@ -2113,6 +2185,7 @@ const HELP: &[(&str, &str)] = &[
     ("p", "ピン留め / 解除"),
     ("[ / ] / Alt+↑↓", "ピン留めを上 / 下へ (ピン留め選択中)"),
     ("J / L", "チャンネル・スレッドに参加 / 退出"),
+    ("n", "未読のメッセージ通知を開く"),
     ("N", "通知レベルを変更 (すべて / メンション / ミュート)"),
     ("Y", "カスタム絵文字を同期"),
     ("/", "チャンネル・スレッドを検索"),
@@ -2502,6 +2575,47 @@ mod tests {
             ],
         );
         app
+    }
+
+    #[tokio::test]
+    async fn unread_inbox_keeps_the_selected_reply_when_another_notification_arrives() {
+        let mut app = app();
+        press(&mut app, KeyCode::Enter);
+        let notice = |id: &str, user: &str, channel: &str, kind: &str, quiet: bool| {
+            json!({"id":id,"user_id":user,"actor_id":"u2","channel_id":channel,
+                "message_id":if quiet { "r1" } else { "m1" }, "notification_type":kind,
+                "in_app_only":quiet,"is_read":"false","created_at":"2026-11-01 03:04:00",
+                "display_data":{"content":"private preview"}})
+        };
+        app.on_shape(ShapeEvent::Batch(
+            ShapeId::Notifications,
+            batch(vec![
+                ("k1", notice("1", "u1", "c1", "mention", true)),
+                ("k2", notice("2", "u1", "c2", "mention", true)),
+                ("k3", notice("3", "u2", "c1", "mention", false)),
+            ]),
+        ));
+        assert!(render(&mut app).contains("n: 未読 1"));
+        press(&mut app, KeyCode::Char('n'));
+        app.on_shape(ShapeEvent::Batch(
+            ShapeId::Notifications,
+            batch(vec![("k4", notice("4", "u1", "c1", "keyword", false))]),
+        ));
+        let screen = render(&mut app);
+        assert!(screen.contains("未読の通知 (2)"), "{screen}");
+        assert!(
+            screen.contains("▶ メンション（Zoo 内のみ）  Bob  #general"),
+            "{screen}"
+        );
+        assert!(screen.contains("キーワード  Bob  #general"), "{screen}");
+        assert!(!screen.contains("private preview"));
+        app.read_visible_notifications(Instant::now());
+        assert!(app.notice_deadline().is_none());
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.focus, Focus::Thread);
+        let thread = app.thread.as_ref().unwrap();
+        assert_eq!(thread.root_id, "m1");
+        assert_eq!(thread.selected.as_deref(), Some("r1"));
     }
 
     #[tokio::test]

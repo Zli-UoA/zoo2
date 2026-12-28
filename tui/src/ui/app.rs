@@ -36,6 +36,7 @@ use crate::{
 };
 
 pub(super) mod commands;
+mod inbox;
 
 const NOTICE_TTL: Duration = Duration::from_secs(6);
 /// 暗号化したメッセージを、本文の代わりに出すところ（スレッドの一覧など）。
@@ -370,6 +371,10 @@ pub enum Mode {
     /// 全文検索（状態は `App::global_search`）。
     GlobalSearch,
     Help,
+    /// 通知の未読 Shape に含まれる、メッセージを開ける通知。
+    Inbox {
+        index: usize,
+    },
     /// 暗号化の画面（初回設定と解錠。#360）。
     Encryption,
     /// 端末と検証の画面（端末一覧と失効、他のユーザーの検証、鍵スロット。#362）。
@@ -521,6 +526,7 @@ pub struct App {
     /// 直近の描画でタイムラインに出ていた最も新しいメッセージ (チャンネル, メッセージ)。
     /// 既読はここまでしか進めない。
     pub visible_bodies: HashSet<String>,
+    pub(super) unread_messages: Vec<String>,
     notice_since: HashMap<String, Instant>,
     notice_sent: HashSet<String>,
     notice_failed: HashSet<String>,
@@ -704,6 +710,7 @@ impl App {
             visible_bodies: HashSet::new(),
             notice_since: HashMap::new(),
             notice_sent: HashSet::new(),
+            unread_messages: Vec::new(),
             notice_failed: HashSet::new(),
             notice_busy: false,
             newest_shown: None,
@@ -880,6 +887,21 @@ impl App {
     }
 
     pub fn on_shape(&mut self, event: ShapeEvent) {
+        let refresh_inbox = match &event {
+            ShapeEvent::Batch(
+                id @ (ShapeId::Notifications
+                | ShapeId::Channels
+                | ShapeId::Users
+                | ShapeId::ChannelUsers),
+                batch,
+            ) => {
+                batch.reset
+                    || !batch.changes.is_empty()
+                    || (batch.up_to_date && !self.store.is_synced(id))
+            }
+            ShapeEvent::Failed(ShapeId::Notifications, _) => true,
+            _ => false,
+        };
         let selected = self.sidebar_items().get(self.sidebar_index).cloned();
         let mut destinations_changed = matches!(&event,
             ShapeEvent::Batch(ShapeId::Channels | ShapeId::Users | ShapeId::ChannelUsers, batch)
@@ -1089,6 +1111,9 @@ impl App {
                 }
                 self.notify(notice);
             }
+        }
+        if refresh_inbox {
+            self.refresh_inbox();
         }
         // 本同期の行がそろったら、リンク先として覚えた結果は古くなるので捨てる。
         if let Some(channel_id) = syncing
@@ -2470,6 +2495,7 @@ impl App {
         }
         match self.mode.clone() {
             Mode::Normal => self.on_normal_key(key),
+            Mode::Inbox { index } => self.on_inbox_key(key, index),
             Mode::Forward(form) => self.on_forward_key(key, form),
             Mode::Links { targets, index } => self.on_links_key(key, targets, index),
             Mode::Shortcuts(picker) => self.on_shortcuts_key(key, picker),
@@ -2586,6 +2612,7 @@ impl App {
         match key.code {
             KeyCode::Char('q') => self.should_quit = true,
             KeyCode::Char('?') => self.mode = Mode::Help,
+            KeyCode::Char('n') => self.mode = Mode::Inbox { index: 0 },
             KeyCode::Char('E') => {
                 self.mode = Mode::Encryption;
                 self.encryption.open();
