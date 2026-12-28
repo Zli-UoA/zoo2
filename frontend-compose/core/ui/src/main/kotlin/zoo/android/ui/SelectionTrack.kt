@@ -1,20 +1,44 @@
 package zoo.android.ui
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.awaitHorizontalTouchSlopOrCancellation
 import androidx.compose.foundation.gestures.horizontalDrag
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyItemScope
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
 import kotlin.math.abs
+
+// 選択・既読の意味はすぐに切り替え、行の背景色だけを描画時に補間する。
+@Composable
+fun Modifier.selectionBackground(selected: Boolean, tint: Color, base: Color = tint.copy(alpha = 0f)): Modifier {
+    val target = if (selected) tint else base
+    if (LocalReducedMotion.current || !LocalPageActive.current) return background(target)
+    val fill = animateColorAsState(target, tween(SelectionTrackDesign.motionMillis), label = "Selection")
+    return drawBehind {
+        val color = fill.value
+        if (color.alpha > 0f) drawRect(color)
+    }
+}
+
+// 選択・折りたたみでは残った行だけを動かす。除外された行は画面に残さない。
+fun LazyItemScope.selectionPlacement(reducedMotion: Boolean): Modifier =
+    if (reducedMotion) Modifier else Modifier.animateItem(
+        fadeInSpec = null, placementSpec = tween(SelectionTrackDesign.motionMillis), fadeOutSpec = null,
+    )
 
 @Composable
 fun <T> Modifier.swipeSelection(

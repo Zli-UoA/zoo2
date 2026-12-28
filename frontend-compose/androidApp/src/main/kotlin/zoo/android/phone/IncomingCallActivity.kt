@@ -18,6 +18,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.IntentCompat
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
@@ -103,9 +104,7 @@ class IncomingCallActivity : ComponentActivity() {
             val visit = state.visit
             val avatar = rememberCallImage(host?.app, state.avatar, state.visible)
             val colors = AndroidColors(dark = true)
-            val motion = android.provider.Settings.Global.getFloat(
-                contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f,
-            ) != 0f
+            val motion = remember(state.visible) { state.visible && android.animation.ValueAnimator.areAnimatorsEnabled() }
             IncomingCallFrame(language, translate, colors) {
                 CallPage(
                     AndroidScreen.Call(state.label, incoming = true, avatar = avatar,

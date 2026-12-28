@@ -1,6 +1,7 @@
 package zoo.android.ui
 
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.indication
@@ -40,7 +41,7 @@ fun SettingsSwitch(
     val scheme = MaterialTheme.colorScheme
     val outline = if (enabled && scheme.surface.luminance() < 0.5f) scheme.onSurface else null
     val progress = animateFloatAsState(
-        if (checked) 1f else 0f, tween(design.durationMillis), label = "SettingsSwitch",
+        if (checked) 1f else 0f, if (LocalReducedMotion.current) snap() else tween(design.durationMillis), label = "SettingsSwitch",
     )
     var track = Modifier.size(design.width, design.height)
     val target = if (onCheckedChange == null) modifier else {

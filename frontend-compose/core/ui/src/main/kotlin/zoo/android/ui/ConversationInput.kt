@@ -279,7 +279,7 @@ fun ConversationInput(
     channelComposer: Boolean = false,
     composerHint: String? = null,
     postReply: Boolean = false,
-    reducedMotion: Boolean = false,
+    reducedMotion: Boolean = LocalReducedMotion.current,
 ) {
     val state = input.current()
     val conversationStyle = channelComposer || postReply

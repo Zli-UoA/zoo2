@@ -125,7 +125,8 @@ private fun summary(label: String, selected: List<String>, options: List<SearchF
 @Composable
 private fun ChipFace(text: String, on: Boolean, icon: UiIcon?, colors: AndroidColors) {
     Row(
-        Modifier.heightIn(min = SearchDesign.filterHeight).padding(horizontal = SearchDesign.filterInset),
+        Modifier.selectionBackground(on, colors.headerLight)
+            .heightIn(min = SearchDesign.filterHeight).padding(horizontal = SearchDesign.filterInset),
         horizontalArrangement = Arrangement.spacedBy(SearchDesign.filterGap),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -140,7 +141,7 @@ private fun ChipFace(text: String, on: Boolean, icon: UiIcon?, colors: AndroidCo
 private fun FilterChip(text: String, on: Boolean, icon: UiIcon, colors: AndroidColors, modifier: Modifier, click: () -> Unit) {
     Surface(
         onClick = click, modifier = modifier.semantics { role = Role.Button; selected = on },
-        shape = CircleShape, color = if (on) colors.headerLight else Color.Transparent,
+        shape = CircleShape, color = Color.Transparent,
         contentColor = colors.foreground, border = if (on) null else PopupDesign.border(colors),
     ) { ChipFace(text, on, icon, colors) }
 }
@@ -149,7 +150,7 @@ private fun FilterChip(text: String, on: Boolean, icon: UiIcon, colors: AndroidC
 private fun FilterToggle(text: String, on: Boolean, colors: AndroidColors, toggle: () -> Unit) {
     Surface(
         checked = on, onCheckedChange = { toggle() }, modifier = Modifier.semantics { role = Role.Switch },
-        shape = CircleShape, color = if (on) colors.headerLight else Color.Transparent,
+        shape = CircleShape, color = Color.Transparent,
         contentColor = colors.foreground, border = if (on) null else PopupDesign.border(colors),
     ) { ChipFace(text, on, if (on) UiIcon.Check else null, colors) }
 }
@@ -174,6 +175,7 @@ private fun SearchFilterSheet(
         (matches.filter { it.id in chosen } + matches.filterNot { it.id in chosen }).take(SHOWN)
     }
     val full = selected.size >= MAX_SEARCH_FILTER_IDS
+    val skipPlacement = LocalReducedMotion.current || query.isNotBlank()
     ActionSheet(colors, dismiss, Modifier.semantics { paneTitle = title }, skipPartial = true, maxWidth = Dp.Unspecified) {
         Column(Modifier.fillMaxWidth().heightIn(max = 560.dp).imePadding().padding(horizontal = 16.dp)) {
             Text(title, color = colors.foreground, fontSize = 17.sp, fontWeight = AndroidWeights.emphasis)
@@ -190,7 +192,7 @@ private fun SearchFilterSheet(
                     val checked = option.id in chosen
                     val enabled = checked || !full
                     Row(
-                        Modifier.fillMaxWidth().heightIn(min = AndroidControlSize.target)
+                        selectionPlacement(skipPlacement).fillMaxWidth().heightIn(min = AndroidControlSize.target)
                             .toggleable(checked, enabled = enabled, role = Role.Checkbox) { on ->
                                 change(if (on) selected + option.id else selected - option.id)
                             },

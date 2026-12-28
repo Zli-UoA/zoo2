@@ -23,6 +23,9 @@ val LocalPreviewHeader = staticCompositionLocalOf<ConversationHeaderPosition?> {
 val LocalPageInteractive = compositionLocalOf { true }
 val LocalPageActive = compositionLocalOf { true }
 
+// 復元中や Dialog 内でも端末の設定に従う。予測型の戻る操作・ドラッグ自体は無効にしない。
+val LocalReducedMotion = staticCompositionLocalOf { false }
+
 val LocalConversationWindow = staticCompositionLocalOf { false }
 val LocalChannelListState = staticCompositionLocalOf<LazyListState?> { null }
 val LocalCollapsedChannelSections = staticCompositionLocalOf<MutableState<ArrayList<String>>?> { null }

@@ -1,8 +1,9 @@
 package zoo.android.ui
 
-import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
@@ -43,20 +44,15 @@ import kotlinx.coroutines.launch
 
 @Composable
 private fun rememberFeedOffset(timeline: String?, reducedMotion: Boolean): State<Float> {
-    var previous by remember { mutableStateOf(timeline) }
+    val index = homeTimelineIds.indexOf(timeline)
+    if (reducedMotion || index < 0) return rememberUpdatedState(0f)
     val direction = if (androidx.compose.ui.platform.LocalLayoutDirection.current == LayoutDirection.Ltr) 1 else -1
-    val offset = remember(timeline, reducedMotion) {
-        val from = homeTimelineIds.indexOf(previous)
-        val to = homeTimelineIds.indexOf(timeline)
-        // キャッシュ済みの一覧は直ちに描画し、取得や位置の復元をアニメーションに依存させない。
-        Animatable(if (!reducedMotion && from >= 0 && to >= 0 && from != to)
-            direction * (to - from).compareTo(0) * BackMotion.feedTravelFraction else 0f)
+    // タブを選び直したときも移動中の位置から折り返す。取得や一覧の復元は待たせない。
+    val position = animateFloatAsState(index.toFloat(),
+        tween(SelectionTrackDesign.motionMillis, easing = LinearOutSlowInEasing), label = "Home timeline")
+    return remember(position, index, direction) {
+        derivedStateOf { direction * (index - position.value).coerceIn(-1f, 1f) * BackMotion.feedTravelFraction }
     }
-    SideEffect { previous = timeline }
-    LaunchedEffect(offset) {
-        if (offset.value != 0f) offset.animateTo(0f, tween(SelectionTrackDesign.motionMillis, easing = LinearOutSlowInEasing))
-    }
-    return offset.asState()
 }
 
 @Composable
@@ -68,7 +64,7 @@ fun HomePage(
     scroll: LazyListState = rememberLazyListState(),
     headerState: CollapsingHeaderState? = null,
     foreground: Boolean = true,
-    reducedMotion: Boolean = false,
+    reducedMotion: Boolean = LocalReducedMotion.current,
 ) {
     val selectTimeline: (String) -> Unit = { id ->
         if (id != screen.timeline) dispatch(AndroidUiAction.SelectTimeline(id))
@@ -120,7 +116,7 @@ fun HomePage(
         }
     }
     val drawScope = rememberCoroutineScope()
-    CollapsingHeader(forceVisible = screen.posts.isEmpty(), sharedState = headerState, header = {
+    CollapsingHeader(forceVisible = screen.posts.isEmpty(), sharedState = headerState, reducedMotion = reducedMotion, header = {
         HomeControls(screen.timeline, screen.openZap, colors, selectTimeline, dispatch)
     }) { headerHeight, headerVisible ->
         val density = LocalDensity.current

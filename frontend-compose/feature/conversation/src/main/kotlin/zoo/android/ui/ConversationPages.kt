@@ -45,7 +45,7 @@ fun ColumnScope.OpeningConversationPage(
 @Composable
 fun ColumnScope.ThreadPage(
     screen: AndroidScreen.Thread, colors: AndroidColors, dispatch: (AndroidUiAction) -> Unit,
-    foreground: Boolean = true, reducedMotion: Boolean = false, settingsAvailable: Boolean = true,
+    foreground: Boolean = true, reducedMotion: Boolean = LocalReducedMotion.current, settingsAvailable: Boolean = true,
 ) {
     val back = { dispatch(AndroidUiAction.Back) }
     PageHeader(
@@ -101,7 +101,7 @@ fun ColumnScope.ConversationPage(
     colors: AndroidColors,
     dispatch: (AndroidUiAction) -> Unit,
     back: () -> Unit,
-    interaction: AndroidInteractionSettings = AndroidInteractionSettings(),
+    interaction: AndroidInteractionSettings = AndroidInteractionSettings(reducedMotion = LocalReducedMotion.current),
     foreground: Boolean = true,
     showLoadingDetail: Boolean = false,
 ) {
@@ -132,7 +132,7 @@ fun ColumnScope.ConversationPage(
                 reducedMotion = interaction.reducedMotion)
         },
         sharedState = headerState,
-        motionMillis = if (interaction.reducedMotion) 0 else ChannelConversationDesign.scrollMotionMillis,
+        reducedMotion = interaction.reducedMotion,
         bodyModifier = { height, headerProgress -> Modifier.conversationSurface(colors, height, headerProgress) },
     ) { headerHeight, headerVisible ->
         if (preview != null && active) SideEffect {

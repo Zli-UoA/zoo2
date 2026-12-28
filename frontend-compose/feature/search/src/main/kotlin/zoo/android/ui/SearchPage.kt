@@ -21,6 +21,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalFocusManager
@@ -232,9 +233,10 @@ private fun SearchScopeChip(
     Surface(
         selected = selected, onClick = click,
         modifier = Modifier.bringIntoViewRequester(bringIntoView).testTag("search-scope-$tag").semantics { role = Role.Tab },
-        shape = shape, color = if (selected) colors.headerLight else colors.inputSurface, contentColor = colors.foreground,
+        shape = shape, color = Color.Transparent, contentColor = colors.foreground,
     ) {
-        Box(Modifier.heightIn(min = SearchDesign.scopeHeight)
+        Box(Modifier.selectionBackground(selected, colors.headerLight, colors.inputSurface)
+            .heightIn(min = SearchDesign.scopeHeight)
             .padding(horizontal = SearchDesign.scopeInset, vertical = SearchDesign.gap),
             contentAlignment = Alignment.Center) {
             Text(label, color = colors.foreground, fontSize = SearchDesign.scopeText,
@@ -275,7 +277,9 @@ private fun SearchField(text: String, colors: AndroidColors, submit: () -> Unit,
     val focus = remember { FocusRequester() }
     // Returning from an opened result keeps the words and should not reopen the keyboard.
     val focusOnOpen = remember { text.isEmpty() }
-    LaunchedEffect(Unit) { if (focusOnOpen) runCatching { focus.requestFocus() } }
+    if (focusOnOpen && LocalPageInteractive.current) LaunchedEffect(Unit) {
+        runCatching { focus.requestFocus() }
+    }
     val placeholder = androidLabel("android.search.workspaceHint", "ワークスペースを検索")
     SearchInput(text, change, placeholder, colors, Modifier.focusRequester(focus).testTag("global-search-field"), submit, global = true)
 }

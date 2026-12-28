@@ -23,7 +23,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -334,7 +333,7 @@ fun PageHeader(
 @Composable
 internal fun PageHeaderTitle(
     title: String, description: String?, foreground: Color, secondary: Color, locked: Boolean,
-    onOpen: (() -> Unit)?, openLabel: String, modifier: Modifier, expanded: Boolean? = null,
+    onOpen: (() -> Unit)?, openLabel: String, modifier: Modifier, menuProgress: State<Float>? = null,
     topLevel: Boolean = false, titleWeight: FontWeight = AndroidWeights.emphasis,
 ) {
     val titleAction = if (onOpen == null) Modifier else Modifier
@@ -360,9 +359,9 @@ internal fun PageHeaderTitle(
                     overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
             }
         }
-        if (onOpen != null) Box(Modifier.rotate(if (expanded == true) 180f else 0f)) {
-            UiGlyph(if (expanded == null) UiIcon.Next else UiIcon.ExpandMore, secondary,
-                iconSize = AndroidControlSize.inlineIcon)
+        if (onOpen != null) {
+            if (menuProgress != null) ChannelMenuArrow(menuProgress, secondary)
+            else UiGlyph(UiIcon.Next, secondary, iconSize = AndroidControlSize.inlineIcon)
         }
     }
 }

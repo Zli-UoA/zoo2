@@ -38,6 +38,7 @@ internal object NavigationRailDesign {
 }
 
 object PageHeaderDesign {
+    const val motionMillis = 180
     val minHeight = 56.dp
     val inset = 16.dp
     val actionInset = 4.dp
@@ -63,7 +64,6 @@ object ChannelListDesign {
     val groupCorner = 16.dp
     val groupGap = 4.dp
     val hierarchyIndent = 16.dp
-    val filterSwipeDistance = 56.dp
     val emptyPadding = 24.dp
     const val folderMotionMillis = 180
     val threadTitleSize = 14.sp
@@ -94,6 +94,8 @@ internal object QuoteHeaderDesign {
 }
 
 object ReplyDesign {
+    val swipeThreshold = 64.dp
+    val maxSwipe = 96.dp
     val gap = 8.dp
     val countShape = RoundedCornerShape(AndroidControlSize.compactTextCorner)
     val countMinHeight = AndroidControlSize.target - gap * 2
@@ -130,6 +132,12 @@ object ChannelMentionBadgeDesign {
     val lineHeight = 16.sp
 }
 
+object ImageViewerDesign {
+    const val zoomMillis = 180
+    const val doubleTapScale = 2f
+    const val dismissFraction = 0.22f
+}
+
 object CompletionDesign {
     val postPadding = 16.dp
     val postLineHeight = 25.sp
@@ -149,7 +157,8 @@ object SettingsDesign {
     val categoryHeight = 64.dp
     val iconBadge = 40.dp
     val maxWidth = 680.dp
-    val reorderScrollStep = 12.dp
+    val reorderScrollPerSecond = 720.dp
+    const val reorderMaxFrameMillis = 32L
     internal const val disabledContentAlpha = 0.38f
 
     private val outerCorner = 24.dp
@@ -207,7 +216,6 @@ object ChannelConversationDesign {
     val toolDiameter = 40.dp
     val composerTextInset = 16.dp
     const val composerMotionMillis = 180
-    const val scrollMotionMillis = 180
 }
 
 object InboxDesign {

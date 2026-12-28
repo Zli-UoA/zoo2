@@ -130,6 +130,7 @@ class BubbleActivity : ConversationHostActivity() {
             if (current == null) {
                 CompositionLocalProvider(
                     LocalConversationWindow provides true,
+                    LocalReducedMotion provides remember(navigation.visible) { !android.animation.ValueAnimator.areAnimatorsEnabled() },
                     LocalAndroidTranslation provides { key, args -> translator.t(key, *args) },
                 ) {
                     AndroidScreens(AndroidScreen.OpeningConversation(target.id, "Zoo", true),
@@ -146,6 +147,7 @@ class BubbleActivity : ConversationHostActivity() {
             }
             CompositionLocalProvider(
                 LocalConversationWindow provides true,
+                LocalReducedMotion provides current.platform.env.reducedMotion,
                 LocalActivityActions provides screen,
                 LocalAndroidTranslation provides { key, args -> session.t(key, *args) },
                 LocalEmbedPolicy provides rememberEmbedPolicy(session.previews.embedPolicy, session.config.apiBaseUrl),
