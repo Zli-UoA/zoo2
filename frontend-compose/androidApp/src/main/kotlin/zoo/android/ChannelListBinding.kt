@@ -27,6 +27,17 @@ internal interface ChannelRows : ListProjection<List<ChannelSection>> {
     fun matchesDirectory(repo: Repository): Boolean
 }
 
+/** 別の行の更新中も、選んだチャンネルに今も参加できるなら操作を受け付ける。 */
+private fun ListHost.canOpen(id: String, displayed: ChannelRows): Boolean {
+    if (repo.sidebarChannelExcluded(id)) return false
+    if (id == SelfDmPendingId || displayed.matchesDirectory(repo)) return true
+    val channels = repo.channels.displayRows.value
+    val channel = channels.firstOrNull { it.text("id") == id } ?: return false
+    if (!shareChannelAvailable(channel, repo.members.displayRows.value, me)) return false
+    return !channel.isDmChannel() ||
+        !channel.supersededDm(me, encryptedDmsByPeer(channels, me, session.encryptedChannelIds(channels)))
+}
+
 /** 復元時にすでに描いた一覧を、その窓の最初の変換が終わるまで引き継ぐ。 */
 internal class StartupChannelRows(
     startup: StartupChannels, private val locale: String, private val sections: List<ChannelSection>,
@@ -156,12 +167,11 @@ internal fun rememberChannelList(
                 host.perform(action, AndroidScreen.Channels(emptyList()))
             is AndroidUiAction.OpenChannel, is AndroidUiAction.OpenChannelThread -> {
                 val ready = current.prepared ?: return@rememberListRows
-                if (!(ready.input as ChannelRows).matchesDirectory(host.repo)) return@rememberListRows
                 val thread = action as? AndroidUiAction.OpenChannelThread
                 val id = thread?.channelId ?: (action as AndroidUiAction.OpenChannel).id
                 val row = ready.rows.firstNotNullOfOrNull { group -> group.channels.find { it.id == id } }
                     ?: return@rememberListRows
-                if (id in host.repo.channelsWithoutAccess.value) return@rememberListRows
+                if (!host.canOpen(id, ready.input as ChannelRows)) return@rememberListRows
                 if (thread != null && (row.threads.none { it.id == thread.threadId } ||
                         threads.threads.none { it.id == thread.threadId && it.channelId == id })) return@rememberListRows
                 host.perform(action, AndroidScreen.Channels(ready.rows), host.repo.channels.rows.value
@@ -170,8 +180,7 @@ internal fun rememberChannelList(
             else -> Unit
         }
     }
-    // 名簿や参加情報が先に届いても一覧を空にしない。離脱・失効した行は直ちに隠し、
-    // 操作は上で新しい名簿との一致も確認する。
+    // 名簿や参加情報が先に届いても一覧を空にせず、離脱・失効した行だけを直ちに隠す。
     val sections = when {
         prepared == null -> emptyList()
         (prepared.input as ChannelRows).matchesDirectory(host.repo) -> prepared.rows
