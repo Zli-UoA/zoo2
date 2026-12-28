@@ -56,22 +56,41 @@ class DisplayReadTest {
     @Test fun lateCacheCannotReplaceFreshOrRevokedContent() = runTest {
         for (revoked in listOf(false, true)) {
             val disk = CompletableDeferred<Unit>()
-            val shown = mutableListOf<String>()
+            val shown = mutableListOf("visible")
             val job = launch {
                 val read = DisplayRead(saved = { withContext(NonCancellable) { disk.await() }; "old" }) {
                     if (revoked) throw ApiException(403)
                     "new"
                 }
-                if (revoked) assertFailsWith<ApiException> { read.collect({ true }) { page, _ -> shown += page } }
+                if (revoked) assertFailsWith<ApiException> {
+                    read.collect({ true }, onDenied = { shown.clear() }) { page, _ -> shown += page }
+                }
                 else read.collect({ true }) { page, _ -> shown += page }
             }
             runCurrent()
-            val expected = if (revoked) emptyList() else listOf("new")
+            val expected = if (revoked) emptyList() else listOf("visible", "new")
             assertEquals(expected, shown)
             disk.complete(Unit)
             job.join()
             assertEquals(expected, shown)
         }
+    }
+
+    @Test fun transientFailureDoesNotMaskRevocationByTheOtherSource() = runTest {
+        val denial = CompletableDeferred<Unit>()
+        val shown = mutableListOf("visible")
+        val job = launch {
+            assertFailsWith<ApiException> {
+                DisplayRead<String> { throw ApiException(503) }.and(DisplayRead<String> {
+                    denial.await()
+                    throw ApiException(403)
+                }).collect({ true }, onDenied = { shown.clear() }) { page, _ -> shown += page.first }
+            }
+        }
+        runCurrent()
+        denial.complete(Unit)
+        job.join()
+        assertTrue(shown.isEmpty())
     }
 
     @Test fun aNewVisitOrClosingTheScreenRejectsCompletionsEvenIfTransportIgnoresCancellation() = runTest {

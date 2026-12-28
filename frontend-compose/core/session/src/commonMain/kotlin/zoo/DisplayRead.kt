@@ -7,12 +7,27 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.supervisorScope
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlin.coroutines.EmptyCoroutineContext
 
 /** 失効は通信障害と区別する。取り消された要求からは失効も発行しない。 */
 val Throwable.deniesDisplayAccess: Boolean
     get() = this is ApiException && (status == 401 || status == 403 || status == 404 || status == 410)
 
 enum class DisplayOrigin { Saved, Current }
+
+/** 本文や配列を欠く壊れた応答は、確定した空一覧と区別する。 */
+fun JsonElement.confirmedRows(): List<Row> {
+    val rows = if (this is JsonObject && "txid" in this) getValue("data") else this
+    return rows.jsonArray.map { it.jsonObject }
+}
+
+suspend fun <T> Session.prepareDisplay(prepare: () -> T): T =
+    withContext(platform.dataDispatcher ?: EmptyCoroutineContext) { prepare() }
 
 /**
  * 一回の読み取り。保存先や通信は Session / Repository が所有し、画面は要求ごとに結果の採用条件を渡す。
@@ -37,6 +52,8 @@ class DisplayRead<T : Any>(
      */
     suspend fun collect(
         current: () -> Boolean,
+        refresh: Boolean = true,
+        onDenied: suspend (ApiException) -> Unit = {},
         publish: suspend (T, DisplayOrigin) -> Unit,
     ) = supervisorScope {
         if (!current()) return@supervisorScope
@@ -47,7 +64,6 @@ class DisplayRead<T : Any>(
                 catch (_: Exception) { null }
             }
         }
-        val remote = async { latest() }
         var restored = false
         suspend fun restore() {
             restored = true
@@ -55,6 +71,11 @@ class DisplayRead<T : Any>(
             currentCoroutineContext().ensureActive()
             if (current()) publish(value, DisplayOrigin.Saved)
         }
+        if (!refresh) {
+            restore()
+            return@supervisorScope
+        }
+        val remote = async { latest() }
         try {
             val savedFirst = cache != null && select {
                 remote.onJoin { false }
@@ -68,7 +89,10 @@ class DisplayRead<T : Any>(
             } catch (failure: Exception) {
                 currentCoroutineContext().ensureActive()
                 if (!current()) return@supervisorScope
-                if (!failure.deniesDisplayAccess && !restored) restore()
+                if (failure is ApiException && failure.deniesDisplayAccess) {
+                    cache?.cancel()
+                    onDenied(failure)
+                } else if (!restored) restore()
                 if (current()) throw failure
                 return@supervisorScope
             }
@@ -82,9 +106,19 @@ class DisplayRead<T : Any>(
     companion object {
         /** ページ境界や表示項目など、同じ要求の必須の結果がどちらも揃うまで外に渡さない。 */
         suspend fun <A, B> parallel(first: suspend () -> A, second: suspend () -> B): Pair<A, B> = coroutineScope {
-            val left = async { first() }
-            val right = async { second() }
-            left.await() to right.await()
+            val left = async { readSource(first) }
+            val right = async { readSource(second) }
+            val a = left.await()
+            val b = right.await()
+            a.getOrThrow() to b.getOrThrow()
+        }
+
+        // 一方の一時的な障害で他方の失効通知を取り消さない。失効と画面破棄は直ちに伝える。
+        private suspend fun <A> readSource(read: suspend () -> A): Result<A> = try {
+            Result.success(read())
+        } catch (failure: Exception) {
+            if (failure is CancellationException || failure.deniesDisplayAccess) throw failure
+            Result.failure(failure)
         }
     }
 }

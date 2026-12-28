@@ -202,7 +202,7 @@ class GlobalSearchController(
                     val version = accessRevision
                     val removed = deletedMessages.toSet()
                     val previous = items
-                    val prepared = withContext(app.platform.dataDispatcher ?: kotlin.coroutines.EmptyCoroutineContext) {
+                    val prepared = app.prepareDisplay {
                         val incoming = result.getValue("items").jsonArray.map { it.jsonObject }
                             .filterNot { messageKey(it, request.type) in removed }
                         val rows = if (request.cursor == null) incoming else {
