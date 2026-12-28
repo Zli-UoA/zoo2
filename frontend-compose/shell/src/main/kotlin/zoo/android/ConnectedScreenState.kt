@@ -30,6 +30,7 @@ class ConnectedScreenState(
     searchScope: kotlinx.coroutines.CoroutineScope = app.scope,
     attachments: AttachmentActions = platform.attachments(),
     startupHomeTimeline: String? = null,
+    startupNotifications: CachedNotifications? = null,
 ) : SettingsWindow, ChannelHost, SettingsContent, ShareWindow, ConversationHost, FeedWindow {
     override var deviceNotificationOptions by mutableStateOf<List<SettingsEntry.Destination>>(emptyList())
     override val previewsOpen get() = previews.documentPreview != null || previews.mediaPreview != null
@@ -50,7 +51,7 @@ class ConnectedScreenState(
 
     val forwardedMessages = app.forwardedMessages
     private val messages = ConversationMessages(app, forwardedMessages::invalidate)
-    override val inbox = NotificationInboxBinding(app)
+    override val inbox = NotificationInboxBinding(app, startupNotifications)
 
     override val interaction = InteractionSettingsBinding(platform)
     val photoBytes = mutableStateMapOf<String, ByteArray>()

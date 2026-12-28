@@ -107,6 +107,59 @@ class ActivityPubHomeGestureTest {
         }
     }
 
+    @Test fun bothSavedNotificationsAreInEachFrameWhileTheConnectedPageIsBeingPrepared() = runTest {
+        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        val activity = controller.get()
+        val http = HttpClient(MockEngine { awaitCancellation() })
+        val config = zoo.Config("https://inbox-startup.test", "/api/shapes", "me", false)
+        val account = ShareAccount(config.apiBaseUrl, config.userId)
+        val cache = DisplayCache(activity, account)
+        cache.write(zoo.shapeCacheKey(config, "users"), """[{"id":"actor","user_name":"保存した名前"}]""")
+        cache.write(zoo.shapeCacheKey(config, "notifications"), """[{"id":"mention","channel_id":"room",
+            "message_id":"m","actor_id":"actor","notification_type":"mention","is_read":false,
+            "created_at":"2026-12-12T12:00:00Z"}]""")
+        cache.writeActivityPub(zoo.ActivityPubDisplay.notifications, """{"items":[{"id":"like",
+            "actor_id":"remote","display_name":"投稿への反応","post_id":"p","kind":"like"}],"unread_count":1}""",
+            cache.activityPubGeneration())
+        val startup = StartupChannels(activity, account, zoo.crypto.AndroidCachedMessages)
+        val platform = testAndroidPlatform(activity, http, config)
+        val session = Session(Repository(config, platform, http, backgroundScope, synchronize = false), backgroundScope, platform.env)
+        val phone = AndroidPhoneHost(activity, session, http) {}
+        val registry = ThemeTopicRegistry(backgroundScope, session.api, platform.folders, MutableStateFlow(0L))
+        val navigation = NavigationHistory("/notifications")
+        val scroll = HomeScrollState()
+        val share = ShareDestinationListState()
+        var connected by mutableStateOf(false)
+        var frame: StartupFrame? = null
+        try {
+            activity.setContent {
+                if (connected) ConnectedScreens(session, platform, phone.controller, registry, {}, {},
+                    startupFrame = frame, homeScroll = scroll, shareList = share, navigation = navigation)
+                else SignInRoute(false, "ja", true, null, TopPage.Notifications, {}, null, {}, InputState(), emptyList(),
+                    "", GlobalSearchType.entries.first(), emptyMap(), {}, "", scroll, startup, null, {}, "", { _, _ -> },
+                    visit = navigation.visitId, onFrame = { frame = it })
+            }
+            ui.waitUntil(5_000) { ui.onAllNodesWithText("保存した名前").fetchSemanticsNodes().isNotEmpty() }
+            ui.onNodeWithText("投稿への反応").assertIsDisplayed()
+            ui.mainClock.autoAdvance = false
+            ui.runOnIdle {
+                connected = true
+                androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+            }
+            repeat(3) {
+                ui.mainClock.advanceTimeByFrame()
+                ui.onNodeWithText("保存した名前").assertIsDisplayed()
+                ui.onNodeWithText("投稿への反応").assertIsDisplayed()
+            }
+        } finally {
+            ui.mainClock.autoAdvance = true
+            controller.pause().stop().destroy()
+            phone.close()
+            session.close()
+            http.close()
+        }
+    }
+
     @Test fun retryingLoginKeepsTheSavedNotificationReplyReadOnlyAndVisible() {
         val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
         try {

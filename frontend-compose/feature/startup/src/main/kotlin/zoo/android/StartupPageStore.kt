@@ -63,7 +63,16 @@ fun StartupPageState.displayedDetail(): AndroidScreen? {
 }
 
 /** 引き継ぐのは、このウィンドウで実際に開いた同じアカウント・同じ訪問の本文だけ。 */
-class StartupFrame(val account: ShareAccount, val destination: StartupDestination, val screen: AndroidScreen) {
+class StartupFrame(
+    val account: ShareAccount, val destination: StartupDestination, val screen: AndroidScreen,
+    private val notifications: CachedNotifications? = null,
+) {
+    fun inbox(session: zoo.Session, visit: String): CachedNotifications? =
+        notifications?.takeIf {
+            destination.visit == visit && destination.page == TopPage.Notifications &&
+                screen is AndroidScreen.Notifications && account == ShareAccount(session.config.apiBaseUrl, session.config.userId)
+        }
+
     fun post(visit: String, id: String?): AndroidScreen.Post? =
         (screen as? AndroidScreen.Post)?.takeIf { destination.visit == visit && it.root.id == id }
 }

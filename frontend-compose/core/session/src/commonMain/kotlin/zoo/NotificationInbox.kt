@@ -176,6 +176,21 @@ class NotificationInbox internal constructor(private val session: Session) {
             group.mirrors.all { current(it.item, remote) }
     }
 
+    /** 復元画面からの遷移だけを許す。接続後の確認で消えた行への遷移は受け付けない。 */
+    fun canOpenRestored(inbox: PreparedInbox, id: String): Boolean {
+        val group = inbox.groups[id] ?: return false
+        if (id in revoked(inbox)) return false
+        group.item?.let {
+            if (!session.env.homeVisible) return false
+            val head = session.activityPubNotifications.displaySources.value.current ?: return true
+            return current(it, head.items)
+        }
+        val notices = session.repo.notifications.displaySources.value
+        if (notices.denied) return false
+        val rows = notices.current ?: return true
+        return group.channel.orEmpty().all { current(it, rows) }
+    }
+
     fun viewed(inbox: PreparedInbox, id: String) {
         if (session.env.visible && session.env.focused && session.env.online && current(inbox, id)) {
             inbox.groups[id]?.let(session.notificationReads::viewed)
@@ -293,10 +308,15 @@ fun cachedNotificationDisplays(
     translate: (String, Map<String, String>) -> String,
     time: (String) -> String,
     federated: List<Row> = emptyList(),
-): List<NotificationDisplay> = notificationDisplays(
-    unifiedNotificationFeed(notifications, federated, false).entries.associateBy { it.key },
-    people, translate, time,
-)
+): List<NotificationDisplay> = cachedNotificationPage(notifications, people, translate, time, federated, 0).items
+
+fun cachedNotificationPage(
+    notifications: List<Row>, people: List<Row>, translate: (String, Map<String, String>) -> String,
+    time: (String) -> String, federated: List<Row>, unread: Int,
+): PreparedInbox {
+    val window = NotificationWindow(notifications, federated, unread, null, 0, emptySet(), people, DisplayOrigin.Saved)
+    return InboxSource(window, people, 0, 0, 0, emptyMap()).prepare(translate, time)
+}
 
 // DM は送信者名をすでに表示する。返信・リアクションでも内部名を #チャンネル名として付けない。
 fun Row.isDmNotification(): Boolean =

@@ -149,15 +149,16 @@ class AndroidChannelCache(
             .withZone(ZoneId.systemDefault())
         val saved = activityPubSnapshot(ActivityPubDisplay.notifications)
         val federated = saved.array("items").rows()
-        val items = cachedNotificationDisplays(notifications, people.toList(), translate, { timestamp ->
+        val unread = (saved["unread_count"] as? JsonPrimitive)?.intOrNull ?: 0
+        val prepared = cachedNotificationPage(notifications, people.toList(), translate, { timestamp ->
             timestampMillis(timestamp)?.let { dateTime.format(Instant.ofEpochMilli(it)) } ?: timestamp
-        }, federated).map {
+        }, federated, unread)
+        val items = prepared.items.map {
             it.copy(target = it.target?.takeIf { path -> path.startsWith("post:") || canOpenChannel(path) },
                 followActor = null, followActivity = null, reactionContext = null).inboxItem()
         }
-        val unread = (saved["unread_count"] as? JsonPrimitive)?.intOrNull ?: 0
         CachedNotifications(items, unreadMentionsByChannel(notifications),
-            unifiedUnreadCount(notifications, federated, unread))
+            unifiedUnreadCount(notifications, federated, unread), InboxPage(prepared, items))
     }
 
     private suspend fun activityPubSnapshot(key: String): Row {

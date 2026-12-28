@@ -454,7 +454,7 @@ class MainActivity : ConversationHostActivity() {
             )
         } else CompositionLocalProvider(
             LocalActivityActions provides screen,
-            LocalUnreadNotificationCount provides { notificationBadgeCount(current.session) },
+            LocalUnreadNotificationCount provides { notificationBadgeCount(current.session, startupFrame?.inbox(current.session, navigation.visitId)) },
             LocalAndroidTranslation provides { key, args -> current.session.t(key, *args) },
         ) {
             val platform = current.platform

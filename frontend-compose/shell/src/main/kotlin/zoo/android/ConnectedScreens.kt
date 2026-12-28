@@ -85,7 +85,8 @@ fun ConnectedScreens(
         val state = ConnectedScreenState(session, platform, phone, savedHomeDisplay?.home, savedHomeDisplay?.instanceColors.orEmpty(),
             startupChannelDrafts, startupActions.orEmpty().filterIsInstance<StartupAction.Send>(),
             startupRecoveredSends = startupRecoveredSends, navigation = navigation, searchScope = searchScope,
-            attachments = platform.attachments(source), startupHomeTimeline = savedHomeDisplay?.timeline)
+            attachments = platform.attachments(source), startupHomeTimeline = savedHomeDisplay?.timeline,
+            startupNotifications = startupFrame?.inbox(session, navigation.visitId))
         startupPostDraft?.let {
             state.composer.postDraft = it.text
             state.composer.postSelection = it.selection

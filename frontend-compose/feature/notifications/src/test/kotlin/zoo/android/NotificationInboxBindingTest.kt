@@ -40,7 +40,12 @@ class NotificationInboxBindingTest {
     @Test fun namesAreNotReplacedBeforeTheNotificationBodies() =
         refreshBoth(activityFirst = false, namesFirst = true)
 
-    private fun refreshBoth(activityFirst: Boolean, retry: Boolean = false, namesFirst: Boolean = false) = runTest {
+    @Test fun restoredItemsOnlyOpenExistingTargetsUntilTheNewInboxCanReplaceThem() =
+        refreshBoth(activityFirst = true, handoff = true)
+
+    private fun refreshBoth(
+        activityFirst: Boolean, retry: Boolean = false, namesFirst: Boolean = false, handoff: Boolean = false,
+    ) = runTest {
         val names = CompletableDeferred<Unit>()
         val channels = CompletableDeferred<Unit>()
         val activity = CompletableDeferred<Unit>()
@@ -106,9 +111,17 @@ class NotificationInboxBindingTest {
         }
         val app = Session(Repository(config, transport, http, backgroundScope),
             backgroundScope, platform.env, activityPubDisplayDispatcher = StandardTestDispatcher(testScheduler))
-        val inbox = NotificationInboxBinding(app)
+        val startup = if (handoff) {
+            val page = cachedNotificationPage(listOf(json.parseToJsonElement(notice).objectOrEmpty()),
+                listOf(obj("id" to "other", "display_name" to "保存済み")), { key, _ -> key }, { it },
+                listOf(obj("id" to "saved", "kind" to "like", "actor_id" to "other", "post_id" to "post")), 1)
+            val rows = page.items.map { it.inboxItem() }
+            CachedNotifications(rows, unreadCount = 2, page = InboxPage(page, rows))
+        } else null
+        val inbox = NotificationInboxBinding(app, startup)
         val frames = mutableListOf<Set<String>>()
         val authors = mutableListOf<Pair<Set<String>, String>>()
+        val badges = mutableSetOf<Int>()
         val cached = setOf("channel:notification:local", "activitypub:saved")
         val fresh = setOf("channel:notification:local", "channel:notification:new")
         var items = emptyList<InboxItem>()
@@ -118,7 +131,9 @@ class NotificationInboxBindingTest {
             assertEquals(listOf("/api/activitypub/notifications", "/api/shapes/notifications", "/api/shapes/users"), requests.sorted())
             controller.get().setContent {
                 val page = inbox.screen(emptyMap(), visible = true)
+                val badge = if (handoff) notificationBadgeCount(app, startup) else null
                 SideEffect {
+                    if (badge != null) badges += badge
                     items = page.items
                     val ids = items.mapTo(mutableSetOf()) { it.id }
                     if ((frames.isNotEmpty() || ids == cached) && frames.lastOrNull() != ids) frames += ids
@@ -132,6 +147,10 @@ class NotificationInboxBindingTest {
             ui.runOnIdle {
                 assertTrue(inbox.accepts(local))
                 assertTrue(inbox.accepts(post))
+                if (handoff) {
+                    assertFalse(inbox.accepts(AndroidUiAction.ViewedNotification("channel:notification:local")))
+                    assertEquals(setOf(2), badges)
+                }
                 if (namesFirst) names.complete(Unit)
                 (if (activityFirst) activity else channels).complete(Unit)
                 runCurrent()
@@ -156,6 +175,10 @@ class NotificationInboxBindingTest {
             }
             ui.waitUntil(5000) { runCurrent(); frames.lastOrNull() == fresh && authors.lastOrNull()?.second == "更新後" }
             assertEquals(listOf(cached to "保存済み", fresh to "更新後"), authors)
+            if (handoff) {
+                assertTrue(inbox.accepts(AndroidUiAction.ViewedNotification("channel:notification:local")))
+                assertEquals(setOf(2), badges)
+            }
             assertEquals(listOf(cached, fresh), frames)
             assertTrue(inbox.accepts(local))
             assertFalse(inbox.accepts(post))

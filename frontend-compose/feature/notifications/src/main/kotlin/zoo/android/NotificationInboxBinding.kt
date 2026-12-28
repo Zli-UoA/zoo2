@@ -10,25 +10,34 @@ import zoo.*
 import zoo.android.ui.*
 
 @Composable
-fun notificationBadgeCount(app: Session): Int = key(app) {
+fun notificationBadgeCount(app: Session, initial: CachedNotifications? = null): Int = key(app) {
     val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectChannelState()
     val visible = app.env.visible && lifecycle.isAtLeast(Lifecycle.State.STARTED)
     val window by app.notificationInbox.display.collectChannelState()
+    val blocked by app.repo.channelsWithoutAccess.collectChannelState()
+    val channels by app.repo.notifications.displaySources.collectChannelState()
+    var startup by remember { mutableStateOf(initial) }
     val input = remember(window) {
-        window?.let { page -> FeedInput<Int> { unifiedUnreadCount(page.notices, page.federated, page.unread) } }
+        window?.let { page -> FeedInput<Pair<DisplayOrigin, Int>> {
+            page.origin to unifiedUnreadCount(page.notices, page.federated, page.unread)
+        } }
     }
     // 一覧と同じ Session の通知だけを使い、バッジのための取得・ページ送りはしない。
-    rememberPreparedFeed(Triple(app, app.env.homeVisible, app.activityPubNotifications.accessRevision), input.takeIf { visible })?.content ?: 0
+    val prepared = rememberPreparedFeed(Triple(app, app.env.homeVisible, app.activityPubNotifications.accessRevision),
+        input.takeIf { visible })?.content
+    val saved = startup?.takeIf {
+        app.env.homeVisible && !channels.denied && blocked.isEmpty() && app.activityPubNotifications.accessRevision == 0
+    }
+    if (saved != null && prepared?.first != DisplayOrigin.Current) {
+        saved.unreadCount
+    } else {
+        if (startup != null) SideEffect { startup = null }
+        prepared?.second ?: 0
+    }
 }
 
-private class InboxPage(val inbox: PreparedInbox, val items: List<InboxItem>) {
-    val ids = items.associateBy { it.id }
-    val follows = items.mapNotNull { item -> item.followActivity?.let { it to item } }.toMap()
-    val targets = items.filter { it.target != null }.groupBy { it.target }
-    val contexts = items.mapNotNull { it.reactionContext }.toSet()
-}
-
-class NotificationInboxBinding(private val app: Session) : InboxContent {
+class NotificationInboxBinding(private val app: Session, startup: CachedNotifications? = null) : InboxContent {
+    private var initial = startup?.page
     private val inbox = app.notificationInbox
     private var displayed: InboxPage? = null
 
@@ -61,7 +70,13 @@ class NotificationInboxBinding(private val app: Session) : InboxContent {
             }
         }
         val prepared = rememberPreparedFeed(Triple(app, app.env.homeVisible, users.denied), input.takeIf { visible })
-        val page = prepared?.content
+        val saved = initial?.takeIf { app.env.homeVisible && !users.denied }
+        val ready = prepared?.content
+        val page = DisplaySources(saved, ready?.takeIf {
+            saved == null || it.inbox.source.window.origin == DisplayOrigin.Current
+        }).select(null)?.value
+        if (initial != null && page !== initial) SideEffect { initial = null }
+        DisposableEffect(this) { onDispose { initial = null } }
         val revoked = remember(page, blocked, channels.denied, inbox) {
             derivedStateOf { page?.let { inbox.revoked(it.inbox) }.orEmpty() }
         }.value
@@ -82,6 +97,8 @@ class NotificationInboxBinding(private val app: Session) : InboxContent {
 
     override fun accepts(action: AndroidUiAction): Boolean {
         val page = displayed ?: return false
+        if (page === initial) return action is AndroidUiAction.OpenNotification &&
+            page.targets[action.path].orEmpty().any { inbox.canOpenRestored(page.inbox, it.id) }
         fun current(id: String) = inbox.current(page.inbox, id)
         return when (action) {
             is AndroidUiAction.ViewedNotification -> action.id in page.ids && current(action.id)
@@ -99,6 +116,6 @@ class NotificationInboxBinding(private val app: Session) : InboxContent {
     }
 
     fun dispatch(action: AndroidUiAction.ViewedNotification) {
-        displayed?.let { inbox.viewed(it.inbox, action.id) }
+        displayed?.takeUnless { it === initial }?.let { inbox.viewed(it.inbox, action.id) }
     }
 }

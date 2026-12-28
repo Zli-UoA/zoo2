@@ -154,9 +154,12 @@ fun SignInRoute(
     }
     val displayed by key(pages) { pages.state.collectAsState() }
     val page = displayed.forDisplay(destination, visible, home)
-    val frame = remember(startupAccount, destination, page.detail, page.timeline, home, showCache) {
-        if (showCache && startupAccount != null) page.displayedDetail()?.let { StartupFrame(startupAccount, destination, it) }
-        else null
+    val frame = remember(startupAccount, destination, page.detail, page.timeline, page.inbox, home, showCache) {
+        if (!showCache || startupAccount == null) return@remember null
+        val notices = page.inbox?.notifications
+        if (selectedPage == TopPage.Notifications && startupPostId == null && notices?.items?.isNotEmpty() == true) {
+            StartupFrame(startupAccount, destination, AndroidScreen.Notifications(notices.items), notices)
+        } else page.displayedDetail()?.let { StartupFrame(startupAccount, destination, it) }
     } ?: initialFrame?.takeIf {
         visible && page.detail == null && it.account == startupAccount && it.destination == destination
     }
