@@ -19,6 +19,12 @@ INSERT INTO user_event_settings(user_id, dnd_until)
 SELECT 'k'||n, CASE WHEN n % 100 = 2 THEN 'infinity'::timestamptz END
 FROM generate_series({first}, {total}) n;
 
+-- All posts share one channel. Looking up a notification's message through
+-- channel_id instead of its primary key would visit the entire channel per row.
+INSERT INTO messages(id, channel_id, user_id, content)
+SELECT 'other'||n, m.channel_id, m.user_id, 'past'
+FROM messages m CROSS JOIN generate_series({first}, {total}) n WHERE m.id = 'history';
+
 -- Most of the old rows belong to just one of today's recipients. Populate both
 -- projections explicitly since bulk loading skips the normal synchronization trigger.
 INSERT INTO notification_events(id, user_id, actor_id, channel_id, message_id, notification_type)
@@ -33,5 +39,5 @@ INSERT INTO notify_jobs(id, job, outcome)
 SELECT 'old'||n, jsonb_build_object('kind', 'event', 'id', 'h'||n), 'sent'
 FROM generate_series({first}, {total}) n;
 COMMIT;
-ANALYZE users, user_notification_keywords, push_subscriptions, apns_subscriptions,
+ANALYZE users, messages, user_notification_keywords, push_subscriptions, apns_subscriptions,
         user_event_settings, notification_events, notifications, notify_jobs;

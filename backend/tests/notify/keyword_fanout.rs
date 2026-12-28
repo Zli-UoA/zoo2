@@ -164,12 +164,82 @@ pub(super) async fn posts(
         record(&mut out, "post.blocks", blocks as f64 / w as f64);
         record(&mut out, "post.calls", calls as f64 / w as f64);
         record(&mut out, "post.db", elapsed / w as f64);
+        if workers == 1 {
+            reply_plans(c, &results[0].0, &mut out).await?;
+        }
         for (id, elapsed) in results {
             record(&mut out, "post", elapsed);
             assert_eq!(c.inbox(&id, &c.reader).await?, [("keyword".into(), false)]);
         }
     }
     Ok(out)
+}
+
+// A reply changes the parent display. Replanning its ID lookup must not cause
+// the nested display UPDATE to be planned once for each existing notification.
+async fn reply_plans(c: &Channel, parent: &str, out: &mut Samples) -> anyhow::Result<()> {
+    c.sql
+        .batch_execute(
+            "BEGIN;
+             SET LOCAL plan_cache_mode = force_generic_plan;
+             SET LOCAL pg_stat_statements.track = 'all';
+             SET LOCAL pg_stat_statements.track_planning = on;
+             SELECT pg_stat_statements_reset(0,
+                 (SELECT oid FROM pg_database WHERE datname=current_database()), 0)",
+        )
+        .await?;
+    let start = Instant::now();
+    c.sql
+        .execute(
+            "INSERT INTO messages(id,channel_id,user_id,parent_id,content)
+             VALUES ($1,$2,$3,$4,'reply')",
+            &[&uuid::Uuid::new_v4().to_string(), &c.id, &c.sender, &parent],
+        )
+        .await?;
+    record(out, "reply.sql", ms(start));
+    c.sql.batch_execute("ROLLBACK").await?;
+    for (name, pattern, calls, limit) in [
+        (
+            "prior",
+            "SELECT n.id FROM notification_events n%",
+            2,
+            1024 + 8 * RECIPIENTS,
+        ),
+        (
+            "display",
+            "UPDATE notification_events n SET display_data=%",
+            RECIPIENTS,
+            INBOX_LIMIT,
+        ),
+    ] {
+        let row = c
+            .sql
+            .query_one(
+                "SELECT calls,plans,rows,shared_blks_hit+shared_blks_read,
+                        temp_blks_written,total_plan_time,total_exec_time
+                 FROM pg_stat_statements
+                 WHERE dbid=(SELECT oid FROM pg_database WHERE datname=current_database())
+                   AND NOT toplevel AND query LIKE $1",
+                &[&pattern],
+            )
+            .await?;
+        let plans: i64 = row.get(1);
+        let blocks: i64 = row.get(3);
+        assert_eq!(row.get::<_, i64>(0), calls, "{name}");
+        assert_eq!(row.get::<_, i64>(4), 0, "{name} spilled to disk");
+        assert!(blocks <= limit, "{name}: {blocks} > {limit}");
+        if name == "prior" {
+            assert_eq!(plans, 2, "plan only the parent and reply lookups");
+            assert_eq!(row.get::<_, i64>(2), RECIPIENTS);
+        } else {
+            assert!(plans <= 1, "{plans} plans for {calls} display updates");
+        }
+        record(out, &format!("reply.{name}.blocks"), blocks as f64);
+        record(out, &format!("reply.{name}.plans"), plans as f64);
+        record(out, &format!("reply.{name}.plan"), row.get(5));
+        record(out, &format!("reply.{name}.exec"), row.get(6));
+    }
+    Ok(())
 }
 
 // Execute the same two bulk INSERTs in order. FCM eligibility looks up the new event,
