@@ -76,7 +76,7 @@ fun rememberHomeStartup(
     val profileOpen = foreground && state.overlay == "profile"
     DisposableEffect(state, profile, open, profileOpen, online) {
         state.feed.home.setActive(open)
-        profile?.setActive(profileOpen && online)
+        profile?.setActive(profileOpen)
         onDispose {
             state.feed.home.setActive(false)
             profile?.setActive(false)

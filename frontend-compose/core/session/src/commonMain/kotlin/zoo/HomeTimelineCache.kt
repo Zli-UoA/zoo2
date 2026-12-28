@@ -22,6 +22,7 @@ data class HomeTimelineWindow(
 data class HomeTimelineSnapshot(
     val posts: List<Row>, val hasMore: Boolean, val index: Int, val offset: Int, val checkedAt: Long,
     val newNotes: HomeTimelineWindow? = null,
+    val profile: Row? = null,
 )
 class HomeTimelineCache {
     private val entries = linkedMapOf<String, HomeTimelineSnapshot>()
@@ -56,7 +57,7 @@ class HomeTimelineCache {
             return
         }
         val visible = value.posts.toSet()
-        val rows = value.posts + value.newNotes?.posts.orEmpty().filterNot { it in visible }
+        val rows = value.posts + value.newNotes?.posts.orEmpty().filterNot { it in visible } + listOfNotNull(value.profile)
         if (rows.size <= 1000 && rows.sumOf { it.toString().length.toLong() * 2 } <= 4 * 1024 * 1024) {
             entries[key] = value
         }

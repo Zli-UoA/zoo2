@@ -19,10 +19,8 @@ internal fun ProfileEffects(state: FeedWindow, env: Environment) {
     rememberScreenStore<Feed, Nothing, FeedRead>(owner to state, feed, Feed::subscriptions, { read ->
         when (read) {
             is FeedRead.Restore -> state.feed.restoreFeedDisplay()
-            is FeedRead.Account -> owner.repeatOnLifecycle(Lifecycle.State.STARTED) { state.feed.observeProfileAccount() }
-            is FeedRead.Timeline -> owner.repeatOnLifecycle(Lifecycle.State.STARTED) {
-                if (read.profile) state.feed.refreshActiveProfile() else state.feed.observeActivePost()
-            }
+            is FeedRead.Profile -> owner.repeatOnLifecycle(Lifecycle.State.STARTED) { state.feed.observeProfile(read.online) }
+            is FeedRead.Timeline -> owner.repeatOnLifecycle(Lifecycle.State.STARTED) { state.feed.observeActivePost() }
         }
     }) { _, _ -> }
 }
@@ -39,17 +37,19 @@ internal data class Feed(
     val retryAccount: Int = 0,
 ) {
     fun subscriptions(): Set<FeedRead> = buildSet {
-        add(FeedRead.Restore(visit))
-        if (!restored || !online || !visible) return@buildSet
-        if (profile) add(FeedRead.Account(visit, id, retryAccount))
-        add(FeedRead.Timeline(visit, id, profile, contentRevision, retryContent))
+        if (!visible) return@buildSet
+        if (profile) add(FeedRead.Profile(visit, id, online, retryContent, retryAccount))
+        else {
+            add(FeedRead.Restore(visit))
+            if (restored && online) add(FeedRead.Timeline(visit, id, contentRevision, retryContent))
+        }
     }
 }
 
 internal sealed interface FeedRead {
     data class Restore(val visit: Int) : FeedRead
-    data class Account(val visit: Int, val id: String, val retry: Int) : FeedRead
+    data class Profile(val visit: Int, val id: String, val online: Boolean, val retry: Int, val retryAccount: Int) : FeedRead
     data class Timeline(
-        val visit: Int, val id: String, val profile: Boolean, val revision: Int, val retry: Int,
+        val visit: Int, val id: String, val revision: Int, val retry: Int,
     ) : FeedRead
 }

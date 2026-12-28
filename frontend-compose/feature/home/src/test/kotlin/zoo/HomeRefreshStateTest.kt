@@ -207,6 +207,52 @@ class HomeRefreshStateTest {
         }
     }
 
+    @Test fun aFailedOrMismatchedProfileResponseLeavesTheWholeOfflinePageIntact() = runTest {
+        val original = obj("id" to "author", "display_name" to "保存した名前")
+        var disk = obj("actor" to "author", "account" to original, "posts" to JsonArray(listOf(obj("id" to "saved"))))
+        val platform = object : Platform by TestPlatform() {
+            override suspend fun readCache(key: String) =
+                if (key == ActivityPubDisplay.profilePosts("author")) disk.toString() else null
+            override suspend fun writeActivityPubDisplay(
+                key: String, value: String, generation: Long, unavailable: Set<String>,
+            ): Boolean {
+                disk = json.parseToJsonElement(value).objectOrEmpty()
+                return true
+            }
+        }
+        var actor = "author"
+        var fail = true
+        val http = HttpClient(MockEngine { request ->
+            if (request.url.encodedPath == "/api/activitypub/accounts") {
+                respond(obj("id" to actor, "display_name" to "今回の名前").toString())
+            } else if (fail) respond("", HttpStatusCode.ServiceUnavailable)
+            else respond("[]")
+        })
+        val session = Session(Repository(Config("https://zoo.test", "/shapes", "alice", false),
+            platform, http, backgroundScope, synchronize = false), backgroundScope, Environment())
+        session.setNavigationCacheLimit(0)
+        val feed = HomeTimeline(session, backgroundScope, actorId = "author")
+        val frames = mutableListOf<Pair<Row, List<String>>>()
+        suspend fun visit() = feed.readProfile(true, { true }, { fail("Unexpected denial") }) { account, _ ->
+            frames += account to feed.posts.map { it.text("id") }
+        }
+        try {
+            visit()
+            assertTrue(feed.error)
+            fail = false
+            actor = "other"
+            visit()
+            assertTrue(feed.error)
+            assertEquals(listOf(original to listOf("saved")), frames)
+            assertEquals(original, disk.nested("account"))
+            actor = "author"
+            visit()
+            assertFalse(feed.error)
+            assertEquals("今回の名前", disk.nested("account").text("display_name"))
+            assertTrue(disk.getValue("posts").confirmedRows().isEmpty())
+        } finally { feed.close(); session.close(); http.close() }
+    }
+
     @Test
     fun aNewSessionCanReadItsPublicHeadBeforeTheFirstNetworkResponse() = runTest {
         val disk = mutableMapOf<String, String>()

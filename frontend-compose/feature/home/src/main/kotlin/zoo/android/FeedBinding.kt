@@ -139,23 +139,25 @@ private fun newPost(state: FeedWindow, editor: FeedEditor.Compose): AndroidScree
 
 @Composable
 private fun profile(
-    app: Session, state: FeedWindow, env: Environment, parent: TopPage, posts: List<TimelineItem>,
+    state: FeedWindow, env: Environment, parent: TopPage, rows: FeedRows?,
     reads: MessageNoticeReads?, avatar: androidx.compose.ui.graphics.ImageBitmap?,
 ): AndroidScreen.Profile {
-    val profile = state.feed.profile
+    val header = rows?.header
+    val initial = remember { state.feed.profile }
+    val profile = header?.account ?: initial
+    val posts = rows?.entries.orEmpty()
     val remote = profile.flag("remote")
-    val url = publicUrl(profile.text("url"))
+    val url = header?.url
     val host = url?.host.orEmpty()
     val timeline = state.feed.profileTimeline
-    val emoji = remember(app, FeedRef(profile)) { timelineActorEmojis(app.config.apiBaseUrl, profile.array("emojis").rows()) }
     return AndroidScreen.Profile(
-        author(profile), profile.text("summary"), posts, state.feed.followState,
-        remoteHost = host.takeIf { remote && it.isNotBlank() }, nameEmojis = emoji,
+        author(profile), profile.text("summary"), posts, header?.follow,
+        remoteHost = host.takeIf { remote && it.isNotBlank() }, nameEmojis = header?.emoji.orEmpty(),
         handle = profile.text("user_name").takeIf { it.isNotBlank() }?.let { name ->
             if (remote && host.isNotBlank()) "@$name@$host" else "@$name"
         },
         avatar = avatar, originalAvailable = url != null, id = profile.text("id"),
-        postsPending = timeline?.let { it.loading || it.error || it.posts.isNotEmpty() && posts.isEmpty() } == true,
+        postsPending = header == null || timeline?.let { it.loading || it.error } == true,
         online = env.online, postsLoadFailed = timeline?.error == true, viewportError = timeline?.viewportError == true,
         loadOlder = env.online && env.visible && timeline?.canLoadOlder == true,
         loadingOlder = timeline?.loadingOlder == true, olderError = timeline?.olderError == true,
@@ -242,7 +244,7 @@ fun rememberFeedBinding(
             FeedPage.Profile -> {
                 val timeline = state.feed.profileTimeline
                 rememberFeedRows(session, state, platform, users, env.locale, timeline to timeline?.accessRevision,
-                    timeline?.posts.orEmpty(), appearance, visible)
+                    timeline?.posts.orEmpty(), appearance, visible, account = state.feed.profile)
             }
             FeedPage.Post -> rememberFeedRows(session, state, platform, users, env.locale,
                 Triple(visit, appearance.readOnly, state.feed.home.accessRevision),
@@ -260,7 +262,7 @@ fun rememberFeedBinding(
             else -> false
         }) rememberPostNotices(session, visit) else null
         val channels = if (page == FeedPage.NewPost) rememberPostChannels(session, visit, visible) else null
-        val avatarUrl = if (page == FeedPage.Profile) timelineAvatarUrl(session.config.apiBaseUrl, state.feed.profile) else null
+        val avatarUrl = rows?.header?.avatar
         var avatar by remember(avatarUrl) { mutableStateOf(avatarUrl?.let { session.cachedImageBitmap(it) }) }
         val mentions = when {
             page == FeedPage.Bubble -> participants?.mentions
@@ -276,7 +278,7 @@ fun rememberFeedBinding(
             else -> null
         }
         val input = feedEditor(visit, session, state, env.online, parent, channels, mentions)
-        val frame = FeedState(visit, visible, env.online, focused, rows, avatarUrl, state.feed.followState, notices,
+        val frame = FeedState(visit, visible, env.online, focused, rows, avatarUrl, rows?.header?.follow, notices,
             input, appearance.readOnly)
         val store = rememberScreenStore<FeedState, FeedIntent, ProfileImage>(
             visit, frame, FeedState::requests, { (url) ->
@@ -300,7 +302,7 @@ fun rememberFeedBinding(
         val screen = when (visit.page) {
             FeedPage.Home -> checkNotNull(home).copy(noticeReads = reads, openZap = { store.dispatch(FeedIntent.Zap) },
                 onVisiblePosts = startup.onVisiblePosts, onCachedMediaDrawn = startup.onCachedMediaDrawn)
-            FeedPage.Profile -> profile(session, state, env, parent, rows?.entries.orEmpty(), reads, avatar)
+            FeedPage.Profile -> profile(state, env, parent, rows, reads, avatar)
             FeedPage.Post -> {
                 val root = rows?.root
                 if (root == null) AndroidScreen.PostLoading(env.online, state.feed.postLoadFailed, parent, id = state.feed.openedPostId)
