@@ -207,7 +207,7 @@ function expectObject<T>(value: unknown): T {
 
 export function createChannelNotesApi(
   client: ApiClient,
-  store?: Pick<CurrentUserStore, "beginZeeeDisconnect" | "markZeeeDisconnected">,
+  store?: Pick<CurrentUserStore, "getState" | "beginZeeeDisconnect" | "markZeeeDisconnected">,
 ): ChannelNotesApi {
   return {
     startZeeeOAuth: (channelId, signal) =>
@@ -217,13 +217,29 @@ export function createChannelNotesApi(
       }),
     disconnectZeee: async () => {
       const generation = getAuthSessionGeneration();
-      const failed = store?.beginZeeeDisconnect();
+      // Another tab may have reauthorized since this screen loaded.
+      const viewer = store
+        ? await client.get<{ id: string; zeee_revision?: string }>("/api/users/me", {
+            signal: AbortSignal.timeout(8_000),
+          })
+        : undefined;
+      if (
+        generation !== getAuthSessionGeneration() ||
+        (store && (!viewer?.id || viewer.id !== store.getState().me?.id))
+      ) {
+        throw new Error("Zeee disconnect session changed");
+      }
+      const revision = viewer?.zeee_revision;
+      const failed = store?.beginZeeeDisconnect(revision ?? "");
+      const path = revision
+        ? "/api/zeee/oauth?expected_revision=" + encodeURIComponent(revision)
+        : "/api/zeee/oauth";
       // Navigation may destroy this document before the fetch promise settles.
       const interrupted = () => failed?.(false);
       if (failed) window.addEventListener("pagehide", interrupted, { once: true });
       let result: ZeeeDisconnectResult;
       try {
-        result = await client.request<ZeeeDisconnectResult>("/api/zeee/oauth", {
+        result = await client.request<ZeeeDisconnectResult>(path, {
           method: "DELETE",
         });
       } catch (error) {

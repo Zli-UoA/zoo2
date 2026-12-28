@@ -220,7 +220,13 @@ pub async fn callback(
     })
 }
 
+#[derive(Deserialize)]
+pub struct DisconnectQuery {
+    expected_revision: Option<Uuid>,
+}
+
 pub async fn disconnect(
+    Query(input): Query<DisconnectQuery>,
     State(state): State<AppState>,
     actor: AuthUser,
     client: Option<Extension<Client>>,
@@ -231,6 +237,12 @@ pub async fn disconnect(
     tokio::spawn(async move {
         let mut tx = db.transaction().await?;
         let owner = identity(&mut tx, &actor.id, &client.issuer).await?;
+        // identity() locks the grant through commit. Never remove a replacement grant.
+        if let Some(expected) = input.expected_revision
+            && owner.revision.as_deref() != Some(expected.to_string().as_str())
+        {
+            return Err(AppError::Conflict("Zeee authorization changed".into()));
+        }
         let old = query(
             &mut tx,
             "DELETE FROM zeee_oauth_accounts WHERE identity_id=$1

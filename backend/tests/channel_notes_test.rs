@@ -196,6 +196,11 @@ async fn zeee_sync_uses_the_linked_identity_and_never_overwrites_a_detached_note
         .1;
     assert_eq!(viewer["zeee_connected"], true);
     let initial_revision = viewer["zeee_revision"].as_str().unwrap();
+    let stale = format!("/api/zeee/oauth?expected_revision={}", Uuid::new_v4());
+    assert_eq!(
+        request(&app, "DELETE", &stale, &owner, Value::Null).await.0,
+        StatusCode::CONFLICT
+    );
     Mock::given(path("/pages"))
         .and(body_json(json!({"query":"missing","cursor":null})))
         .respond_with(ResponseTemplate::new(403))
@@ -705,13 +710,15 @@ async fn zeee_sync_uses_the_linked_identity_and_never_overwrites_a_detached_note
         let ready = toasty::sql::query("SELECT note_id FROM channel_note_zeee_links WHERE note_id=$1 AND next_sync_at<=now() AND attempt IS NULL AND failed")
             .bind(new_id).exec(&mut db.clone()).await?;
         assert_eq!(ready.len(), usize::from(expected.is_empty()));
+        let viewer = request(&app, "GET", "/api/users/me", &owner, Value::Null)
+            .await
+            .1;
         if expected.is_empty() {
-            let viewer = request(&app, "GET", "/api/users/me", &owner, Value::Null)
-                .await
-                .1;
             assert_ne!(viewer["zeee_revision"].as_str().unwrap(), initial_revision);
         }
         if let Some((code, cancel)) = revoke_status {
+            let revision = viewer["zeee_revision"].as_str().unwrap();
+            let disconnect_path = format!("/api/zeee/oauth?expected_revision={revision}");
             let revoked = Mock::given(path("/oauth2/revoke"))
                 .and(body_string_contains("token=current"))
                 .respond_with(ResponseTemplate::new(code))
@@ -737,7 +744,7 @@ async fn zeee_sync_uses_the_linked_identity_and_never_overwrites_a_detached_note
                     .get(0);
                 tokio::select! {
                     blocked = wait_until_blocked_by(&lock, pid) => { blocked?; },
-                    _ = request(&app, "DELETE", "/api/zeee/oauth", &owner, Value::Null) => panic!("disconnect did not wait for the lock"),
+                    _ = request(&app, "DELETE", &disconnect_path, &owner, Value::Null) => panic!("disconnect did not wait for the lock"),
                 }
                 lock.batch_execute("COMMIT").await?;
                 tokio::time::timeout(
@@ -747,7 +754,7 @@ async fn zeee_sync_uses_the_linked_identity_and_never_overwrites_a_detached_note
                 .await?;
             } else {
                 let (status, result) =
-                    request(&app, "DELETE", "/api/zeee/oauth", &owner, Value::Null).await;
+                    request(&app, "DELETE", &disconnect_path, &owner, Value::Null).await;
                 assert_eq!(status, StatusCode::OK);
                 assert_eq!(result["revocation_confirmed"], code == 200);
                 assert_eq!(result["already_disconnected"], false);

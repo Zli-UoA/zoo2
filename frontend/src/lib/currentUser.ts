@@ -145,7 +145,7 @@ export interface CurrentUserStore {
   /** 起動時の解決を開始する。2 回目以降は進行中の Promise を使い回す。 */
   ensureLoaded(): Promise<void>;
   refresh(): Promise<void>;
-  beginZeeeDisconnect: () => ((rejected: boolean) => void) | undefined;
+  beginZeeeDisconnect: (revision?: string) => ((rejected: boolean) => void) | undefined;
   markZeeeDisconnected: (confirmed: boolean | undefined) => boolean;
   dismissZeeeWarning: () => void;
   retryVerification(): void;
@@ -430,19 +430,21 @@ export function createCurrentUserStore(
         if (!listeners.size) watchWarning();
       };
     },
-    beginZeeeDisconnect: () => {
+    beginZeeeDisconnect: (revision) => {
       syncAuthGeneration();
       if (!state.me) return;
       const key = warningKey(state.me.id);
       // A reload can interrupt DELETE after the server has already removed the grant.
       const previous = readWarning(key);
       if (previous === "1") return;
-      const grant = state.me.zeee_revision ?? "";
+      const grant = revision ?? state.me.zeee_revision ?? "";
       const attempt = `pending:${crypto.randomUUID()}:${grant}${previous === "0" ? ":confirmed" : ""}`;
       saveWarning(key, attempt);
       return (rejected) => {
         // A delayed failure must not erase a newer attempt or a confirmed result.
         if (readWarning(key) !== attempt) return;
+        // Even after pagehide or network loss, DELETE may still be waiting to commit.
+        if (!rejected && grant) return;
         saveWarning(key, rejected && !inFlight(previous) ? previous : "unknown");
       };
     },

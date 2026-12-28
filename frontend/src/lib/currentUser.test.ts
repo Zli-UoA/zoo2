@@ -463,6 +463,7 @@ it.each([false, true])(
       baseUrl: "https://zoo.example",
       telemetry: false,
       fetch: async (_, init) => {
+        if (init?.method === "GET") return jsonResponse(userResponse("alice"));
         if (init?.method === "POST") return jsonResponse({ authorize_url: "https://auth.example" });
         // Two profile reads can finish in another tab before DELETE commits.
         const other = await load(true);
@@ -479,28 +480,39 @@ it.each([false, true])(
   },
 );
 
-it.each([true, false])(
-  "settles an interrupted disconnect after reload (connected: %s)",
-  async (connected) => {
+it.each(["current", "new", undefined])(
+  "checks the grant after pagehide during DELETE (next grant: %s)",
+  async (next) => {
     const { browser } = offlineBrowser();
     setTokenProvider(() => "token");
-    const load = async (linked: boolean) => {
-      const store = createCurrentUserStore(OIDC_CONFIG, {
-        fetch: async () => jsonResponse({ ...userResponse("alice"), zeee_connected: linked }),
+    const profile = (revision?: string) =>
+      jsonResponse({
+        ...userResponse("alice"),
+        zeee_connected: !!revision,
+        zeee_revision: revision,
       });
+    const load = async (revision?: string) => {
+      const store = createCurrentUserStore(OIDC_CONFIG, { fetch: async () => profile(revision) });
       await store.ensureLoaded();
       return store;
     };
-    const store = await load(true);
+    const store = await load("stale");
+    let deleted = "";
     const client = createApiClient({
       baseUrl: "https://zoo.example",
       telemetry: false,
-      fetch: () => new Promise<Response>(() => {}),
+      fetch: async (url, init) => {
+        if (init?.method === "GET") return profile("current");
+        deleted = String(url);
+        await load("current"); // Another tab reads before the DELETE commits.
+        browser.dispatchEvent(new Event("pagehide"));
+        await load(next);
+        throw new TypeError("lost response");
+      },
     });
-    void createChannelNotesApi(client, store).disconnectZeee();
-    browser.dispatchEvent(new Event("pagehide"));
-    await load(connected);
-    expect(Boolean((await load(false)).getState().me?.zeeeRevocationUnknown)).toBe(!connected);
+    await expect(createChannelNotesApi(client, store).disconnectZeee()).rejects.toThrow();
+    expect(Boolean((await load()).getState().me?.zeeeRevocationUnknown)).toBe(next !== "new");
+    expect(deleted).toContain("expected_revision=current");
   },
 );
 
@@ -557,6 +569,7 @@ it.each(["rejected", "connected", "oauth"] as const)(
       baseUrl: "https://zoo.example",
       telemetry: false,
       fetch: async (_, init) => {
+        if (init?.method === "GET") return jsonResponse(userResponse("alice"));
         if (init?.method === "POST") return jsonResponse({ authorize_url: "https://auth.example" });
         if (outcome === "rejected") return jsonResponse({}, 429);
         throw new TypeError("connection lost");
