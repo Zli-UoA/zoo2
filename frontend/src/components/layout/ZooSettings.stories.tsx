@@ -219,6 +219,9 @@ function disconnectZeeeStory(confirmed: boolean, alreadyDisconnected = false): S
         ? "Zeee のアカウント連携を解除しました。"
         : /AuthZ 側の失効を確認できなかった/;
       await expect(await screen.findByText(notice)).toBeVisible();
+      await expect(
+        await screen.findByRole("link", { name: "AuthZ のサービス接続を開く" }),
+      ).toHaveAttribute("href", "https://id.example/settings/services");
       await userEvent.click(screen.getByRole("tab", { name: "表示と操作" }));
       await userEvent.click(screen.getByRole("tab", { name: "アカウントとプロフィール" }));
       await screen.findByRole("button", { name: "ログアウト" });

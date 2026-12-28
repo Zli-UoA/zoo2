@@ -48,6 +48,7 @@
     "zeeeRevocationUnknown": "Zoo 已解除关联，但无法确认授权是否已撤销。请在 AuthZ 查看已关联的服务。",
     "zeeeDisconnected": "已解除 Zeee 账号关联。",
     "zeeeExpired": "授权已过期，请重新关联 Zeee。",
+    "zeeeAuthZHelp": "即使 Zoo 已停止同步 Zeee，AuthZ 中仍可能保留授权。请检查 AuthZ 中的关联服务并撤销不再需要的授权。",
     "zeeeDisconnectHelp": "停止此账号在所有频道的同步。保留已有笔记，重新关联后恢复同步。",
     "zeeeAccount": "请使用与 Zoo 相同的账号登录 Zeee，并在 AuthZ 中允许持续同步。",
     "zeeeLoading": "加载中…",

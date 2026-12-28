@@ -67,7 +67,7 @@ import { joinUrl } from "../../lib/config";
 import { ConfirmActionDialog } from "../ui/confirm-action-dialog";
 import { PaneHeader } from "./PaneHeader";
 import { LogoutButton } from "../auth/LogoutSetting";
-import { accountProfileUrl } from "../../lib/oidc/accountUrl";
+import { accountProfileUrl, accountRevocationUrls } from "../../lib/oidc/accountUrl";
 import { useAppUpdateAvailable } from "../../lib/pwa/update-available";
 import { useSip } from "../sip/SipProvider";
 import { LAB_FEATURES } from "../../lib/labs";
@@ -94,6 +94,10 @@ export function ZooSettings() {
   const profileUrl = config.oidc
     ? accountProfileUrl(config.oidc.issuer, isDesktopSession() ? null : window.location.origin)
     : null;
+  const servicesUrl =
+    config.oidc && me?.zeee_enabled && !me.zeee_connected && !isDesktopSession()
+      ? accountRevocationUrls(config.oidc.issuer)?.services
+      : null;
   const available = (id: SettingsTab) => {
     if (id === "account") return homeVisible || !!config.oidc;
     if (id === "admin") return isAdmin;
@@ -221,6 +225,14 @@ export function ZooSettings() {
                 {profileUrl ? (
                   <SettingsSection title="AuthZ" description={account}>
                     <ExternalLink href={profileUrl}>{t("auth.profile")}</ExternalLink>
+                    {servicesUrl ? (
+                      <div className="mt-2 space-y-1">
+                        <p className="text-sm text-muted-foreground">{t("notes.zeeeAuthZHelp")}</p>
+                        <ExternalLink href={servicesUrl}>
+                          {t("e2ee.authz.open.services")}
+                        </ExternalLink>
+                      </div>
+                    ) : null}
                   </SettingsSection>
                 ) : null}
                 {me?.zeee_enabled && !isDesktopSession() ? (

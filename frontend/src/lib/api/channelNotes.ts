@@ -218,6 +218,9 @@ export function createChannelNotesApi(
     disconnectZeee: async () => {
       const generation = getAuthSessionGeneration();
       const failed = store?.beginZeeeDisconnect();
+      // Navigation may destroy this document before the fetch promise settles.
+      const interrupted = () => failed?.(false);
+      if (failed) window.addEventListener("pagehide", interrupted, { once: true });
       let result: ZeeeDisconnectResult;
       try {
         result = await client.request<ZeeeDisconnectResult>("/api/zeee/oauth", {
@@ -233,6 +236,8 @@ export function createChannelNotesApi(
           );
         }
         throw error;
+      } finally {
+        if (failed) window.removeEventListener("pagehide", interrupted);
       }
       const confirmed = result.already_disconnected
         ? undefined

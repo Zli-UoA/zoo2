@@ -413,17 +413,17 @@ export function createCurrentUserStore(
     },
     beginZeeeDisconnect: () => {
       syncAuthGeneration();
-      if (!state.me?.zeee_connected) return;
+      if (!state.me) return;
       const key = warningKey(state.me.id);
       // A reload can interrupt DELETE after the server has already removed the grant.
       const previous = readWarning(key);
-      if (previous === "0" || previous === "1") return;
-      const attempt = "pending:" + crypto.randomUUID();
+      if (previous === "1") return;
+      const attempt = "pending:" + crypto.randomUUID() + (previous === "0" ? ":confirmed" : "");
       saveWarning(key, attempt);
       return (rejected) => {
         // A delayed failure must not erase a newer attempt or a confirmed result.
         if (readWarning(key) !== attempt) return;
-        saveWarning(key, rejected && previous === null ? null : "unknown");
+        saveWarning(key, rejected && !inFlight(previous) ? previous : "unknown");
       };
     },
     markZeeeDisconnected: (confirmed) => {
@@ -434,7 +434,8 @@ export function createCurrentUserStore(
       // A repeat DELETE cannot confirm revocation. Preserve a prior confirmation
       // or dismissal, but warn if the original response never reached this browser.
       const saved = readWarning(key);
-      const unknown = confirmed === undefined ? saved !== "0" : !confirmed;
+      const unknown =
+        confirmed === undefined ? saved !== "0" && !saved?.endsWith(":confirmed") : !confirmed;
       if (confirmed !== undefined || saved === null || awaitingProfile(saved))
         saveWarning(key, unknown ? "1" : "0");
       setState({

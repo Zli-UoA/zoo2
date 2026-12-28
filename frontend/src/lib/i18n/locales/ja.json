@@ -48,6 +48,7 @@
     "zeeeRevocationUnknown": "Zoo での連携を解除しました。AuthZ 側の失効を確認できなかったため、AuthZ の連携サービスをご確認ください。",
     "zeeeDisconnected": "Zeee のアカウント連携を解除しました。",
     "zeeeExpired": "認可の有効期限が切れました。もう一度 Zeee と連携してください。",
+    "zeeeAuthZHelp": "Zoo で Zeee の同期が止まっていても、AuthZ に許可が残ることがあります。AuthZ の連携サービスで確認し、不要な許可を取り消してください。",
     "zeeeDisconnectHelp": "全チャンネルでこのアカウントからの同期を停止します。保存済みのノートは残り、再連携すると同期を再開します。",
     "zeeeAccount": "Zoo と同じアカウントで Zeee にログインし、AuthZ でページの取得と継続的な同期を許可してください。",
     "zeeeLoading": "読み込み中…",

@@ -441,6 +441,7 @@ it("restores unconfirmed Zeee revocation only for the same account until confirm
   restored.markZeeeDisconnected(undefined);
   expect((await load("alice")).getState().me?.zeeeRevocationUnknown).toBeFalsy();
   restored.markZeeeDisconnected(true);
+  restored.beginZeeeDisconnect();
   restored.markZeeeDisconnected(undefined);
   expect((await load("alice")).getState().me?.zeeeRevocationUnknown).toBeFalsy();
 });
@@ -477,6 +478,47 @@ it.each([false, true])(
     expect((await load(true)).getState().me?.zeeeRevocationUnknown).toBeFalsy();
   },
 );
+
+it.each([true, false])(
+  "settles an interrupted disconnect after reload (connected: %s)",
+  async (connected) => {
+    const { browser } = offlineBrowser();
+    setTokenProvider(() => "token");
+    const load = async (linked: boolean) => {
+      const store = createCurrentUserStore(OIDC_CONFIG, {
+        fetch: async () => jsonResponse({ ...userResponse("alice"), zeee_connected: linked }),
+      });
+      await store.ensureLoaded();
+      return store;
+    };
+    const store = await load(true);
+    const client = createApiClient({
+      baseUrl: "https://zoo.example",
+      telemetry: false,
+      fetch: () => new Promise<Response>(() => {}),
+    });
+    void createChannelNotesApi(client, store).disconnectZeee();
+    browser.dispatchEvent(new Event("pagehide"));
+    await load(connected);
+    expect(Boolean((await load(false)).getState().me?.zeeeRevocationUnknown)).toBe(!connected);
+  },
+);
+
+it("records a disconnect even when the local profile still says disconnected", async () => {
+  offlineBrowser();
+  setTokenProvider(() => "token");
+  const load = async () => {
+    const store = createCurrentUserStore(OIDC_CONFIG, {
+      fetch: async () => jsonResponse({ ...userResponse("alice"), zeee_connected: false }),
+    });
+    await store.ensureLoaded();
+    return store;
+  };
+  const store = await load();
+  const failed = store.beginZeeeDisconnect();
+  failed?.(false);
+  expect((await load()).getState().me?.zeeeRevocationUnknown).toBe(true);
+});
 
 it.each(["rejected", "connected", "oauth"] as const)(
   "does not attribute a later loss of Zeee access to a failed disconnect (%s)",
