@@ -147,6 +147,44 @@ class ActivityEntryStoreTest {
         assertNull(reader.post(destination, unavailable))
     }
 
+    @Test fun savedDetailKeepsItsLinkCardAndEmbeddedPostWhenOnlyAReplyIsOnHome() = runTest {
+        val snapshot = assertNotNull(restoringWithCache().cache)
+        val reader = StartupCacheReader(snapshot.channels, "ja") { key, _ -> key }
+        val target = StartupDestination("visit", TopPage.Home, null, null, null, null, "parent")
+        val article = "https://article.example/story"
+        val link = "$server/home/posts/42"
+        fun parent(body: String) = zoo.obj("id" to "parent", "user_id" to "me", "content" to body, "visibility" to "public")
+        val root = parent("$article $link")
+        val reply = zoo.obj("id" to "reply", "visibility" to "public", "content" to "読んだよ",
+            "parent_id" to "parent", "parent" to root)
+        val cache = DisplayCache(RuntimeEnvironment.getApplication(), snapshot.account)
+        cache.writeActivityPub(zoo.ActivityPubDisplay.thread("parent"), """{"posts":[$root,$reply]}""", cache.activityPubGeneration())
+        suspend fun displayed(rows: List<zoo.Row>): StartupPageState {
+            val home = StartupHomeSource(SavedHomeDisplay("home", zoo.SavedHome("home", rows), emptyMap()))
+            val timeline = reader.timeline(home)
+            home.display.displayed = timeline.entries
+            return StartupPageState(target, true, home, timeline = timeline)
+        }
+        val page = displayed(listOf(reply))
+        val first = assertIs<AndroidScreen.Post>(page.displayedDetail())
+        assertEquals("$article $link", first.root.body)
+        assertNull(first.root.link)
+        val saved = assertIs<AndroidScreen.Post>(reader.post(target, page.home))
+        assertEquals(article, saved.root.link)
+        assertEquals(listOf(link to "42"), saved.root.postLinks)
+        val detail = StartupDetail(saved)
+        val openedParent = assertIs<AndroidScreen.Post>(page.copy(detail = detail).displayedDetail())
+        assertEquals(article, openedParent.root.link)
+        assertEquals(saved.root.postLinks, openedParent.root.postLinks)
+        assertTrue(openedParent.root.readOnlyPost)
+
+        val direct = displayed(listOf(reply, parent("更新した本文")))
+        assertEquals("更新した本文", assertIs<AndroidScreen.Post>(reader.post(target, direct.home)).root.body)
+        val opened = assertIs<AndroidScreen.Post>(direct.copy(detail = detail).displayedDetail())
+        assertEquals("更新した本文", opened.root.body)
+        assertEquals("reply", opened.replies.single().id)
+    }
+
     @Test fun cachedDestinationSurvivesOfflineButCannotCoverANewerRequest() = runTest {
         val entries = ActivityEntryStore(backgroundScope, ViewIntentHistory())
         val waiting = restoringWithCache().copy(phase = StartupPhase.Waiting)

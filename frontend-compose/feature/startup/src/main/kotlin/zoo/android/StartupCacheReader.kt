@@ -66,11 +66,12 @@ class StartupCacheReader(
     override suspend fun post(target: StartupDestination, home: StartupHomeSource?): AndroidScreen? =
         withContext(startupDisplayDispatcher) {
             val id = requireNotNull(target.post)
-            val prepared = entries(cache.post(id), home).map { it.startupPost() }
-            val root = home?.display?.displayed?.displayedPost(id)?.startupPost()
-                ?: prepared.firstOrNull { it.id == id }
+            val prepared = entries(cache.post(id), home)
+            val detail = prepared.firstOrNull { it.id == id }
+            val root = home?.display?.displayed.orEmpty().displayedPost(id, detail)?.startupPost()
                 ?: savedHomePost(id, home) ?: return@withContext null
-            AndroidScreen.Post(root, prepared.filterNot { it.id == id }, InputState(), online = false, parent = target.page)
+            val replies = prepared.filterNot { it.id == id }.map { it.startupPost() }
+            AndroidScreen.Post(root, replies, InputState(), online = false, parent = target.page)
         }
 
     override suspend fun conversation(target: StartupDestination, viewport: CoroutineScope): AndroidScreen? =
