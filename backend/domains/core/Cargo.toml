@@ -64,6 +64,7 @@ tables = [
     "user_pinned_channels",
     "user_reminders",
     "user_role",
+    "user_time_zones",
     "usergroup_members",
     "usergroups",
     "users",

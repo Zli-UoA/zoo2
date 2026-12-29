@@ -643,6 +643,13 @@ erDiagram
     }
     user_role }o--o| role : user_role_role_id_fkey
     user_role }o--o| users : user_role_user_id_fkey
+    user_time_zones {
+      text user_id PK,FK
+      text time_zone
+      boolean automatic
+      timestamptz updated_at
+    }
+    user_time_zones |o--o| users : user_time_zones_user_id_fkey
     usergroup_members {
       text group_id PK,FK
       text user_id PK,FK
