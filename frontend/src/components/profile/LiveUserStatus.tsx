@@ -19,8 +19,6 @@ import { PresenceHub, type OwnPresence } from "../../lib/presence/presenceHub";
 import { liveStatus, parseInstant, type StatusRow } from "./status-context";
 import { PresenceBadge, UserStatusProvider, type StatusMember } from "./UserStatus";
 
-type OwnProfile = StatusRow & { id?: string };
-
 const HubContext = createContext<PresenceHub | null>(null);
 const unknownOwn: OwnPresence = { dndUntil: null };
 const noop = () => () => {};
@@ -55,7 +53,10 @@ function useStatusClock(deadlines: (number | null)[]) {
   return now;
 }
 
-/** One hub per signed-in account; switching accounts drops all presence state. */
+/**
+ * One hub per signed-in account; switching accounts drops all presence state. Returns the hub
+ * only while it belongs to `userId`, also in the render before the effect replaces it.
+ */
 function usePresenceHub(enabled: boolean, userId: string | null) {
   const { config } = useCollections();
   const client = useMemo(() => createConfiguredApiClient(config), [config]);
@@ -81,7 +82,7 @@ function usePresenceHub(enabled: boolean, userId: string | null) {
       setHub(null);
     };
   }, [client, enabled, userId]);
-  return hub;
+  return { client, hub: enabled && userId && hub?.userId === userId ? hub : null };
 }
 
 function LivePresenceBadge({ userId, channelId }: { userId: string; channelId?: string }) {
@@ -98,11 +99,16 @@ function LivePresenceBadge({ userId, channelId }: { userId: string; channelId?: 
 export function LiveUserStatus({ children }: { children: ReactNode }) {
   const { t } = useTranslation();
   const { currentUserId, me, isRestored } = useCurrentUser();
-  const hub = usePresenceHub(!isRestored, currentUserId);
+  // Restored offline data shows statuses and the own menu without presence.
+  const { client, hub } = usePresenceHub(!isRestored, currentUserId);
   const own = useSyncExternalStore(hub?.subscribe ?? noop, () => hub?.getOwn() ?? unknownOwn);
   const rows = useUsers().data;
   // The saved status bridges the gap until the Shape delivers a newer row.
-  const [saved, setSaved] = useState<{ profile: OwnProfile; before?: StatusRow } | null>(null);
+  const [saved, setSaved] = useState<{
+    owner: string;
+    profile: StatusRow;
+    before?: StatusRow;
+  } | null>(null);
   const selfRow = rows?.find((row) => row.id === currentUserId);
 
   // Switching accounts must not show the previous account's saved status.
@@ -114,7 +120,8 @@ export function LiveUserStatus({ children }: { children: ReactNode }) {
 
   // Guests and users without channels are absent from the shared Shape; the hub's own
   // profile covers them without another request.
-  const ownSource = saved?.profile ?? selfRow ?? own.status;
+  const ownSource =
+    (saved?.owner === currentUserId ? saved.profile : undefined) ?? selfRow ?? own.status;
   const sources = useMemo(() => {
     const list: (StatusRow & {
       id: string;
@@ -146,36 +153,38 @@ export function LiveUserStatus({ children }: { children: ReactNode }) {
     ...liveStatus(row, now),
   }));
 
-  if (!currentUserId || !hub) return children;
+  if (!currentUserId) return children;
   const failed = () => toast.error(t("userStatus.saveFailed"));
+  // Presence needs the hub of this account; statuses do not.
+  const presence = hub && {
+    renderBadge: (userId: string, channelId?: string) => (
+      <LivePresenceBadge userId={userId} channelId={channelId} />
+    ),
+    onManualAway: (away: boolean) =>
+      void hub.setManualAway(away).then((reported) => {
+        // Auto is saved; only the immediate report of activity failed.
+        if (!reported) toast.warning(t("userStatus.presenceFailed"));
+      }, failed),
+    pausedUntil: own.dndUntil,
+    onPause: (until: number | null) => void hub.pauseNotifications(until).catch(failed),
+  };
   return (
     <HubContext.Provider value={hub}>
       <UserStatusProvider
         members={members}
         selfId={currentUserId}
         now={now}
-        renderBadge={(userId, channelId) => (
-          <LivePresenceBadge userId={userId} channelId={channelId} />
-        )}
-        onManualAway={(away) => void hub.setManualAway(away).catch(failed)}
-        pausedUntil={own.dndUntil}
-        onPause={(until) => void hub.pauseNotifications(until).catch(failed)}
+        {...presence}
         onSave={async (next) => {
-          await hub.patchOwn({
+          const profile = {
             status_text: next.text,
             status_emoji: next.emoji,
             status_expires_at:
               next.expiresAt === null ? null : new Date(next.expiresAt).toISOString(),
-          });
-          setSaved({
-            profile: {
-              status_text: next.text,
-              status_emoji: next.emoji,
-              status_expires_at:
-                next.expiresAt === null ? null : new Date(next.expiresAt).toISOString(),
-            },
-            before: selfRow && pickStatus(selfRow),
-          });
+          };
+          if (hub) await hub.patchOwn(profile);
+          else await client.request("/api/users/me/profile", { method: "PATCH", body: profile });
+          setSaved({ owner: currentUserId, profile, before: selfRow && pickStatus(selfRow) });
         }}
       >
         {children}

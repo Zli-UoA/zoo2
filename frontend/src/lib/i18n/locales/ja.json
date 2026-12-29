@@ -32,7 +32,8 @@
     "hours2": "2時間",
     "auto": "自動で設定する",
     "visibility": "ステータスは zoo のメンバーと、読み取りを許可した App に表示されます。",
-    "saveFailed": "保存できませんでした。もう一度お試しください。"
+    "saveFailed": "保存できませんでした。もう一度お試しください。",
+    "presenceFailed": "自動判定に戻しましたが、在席を更新できませんでした。"
   },
   "integrationStatus": {
     "slackQueueDescription": "予定時刻に達した項目です。リースや前倒しの通知は反映しません。",

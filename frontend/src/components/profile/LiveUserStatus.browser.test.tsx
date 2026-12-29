@@ -11,6 +11,7 @@ const state = vi.hoisted(() => ({
   rows: [] as Record<string, unknown>[],
   profile: {} as Record<string, unknown>,
   failPatch: false,
+  restored: false,
   others: { peer: "active" } as Record<string, string>,
   request: vi.fn(),
   get: vi.fn(),
@@ -21,6 +22,7 @@ vi.mock("../../hooks/useCurrentUser", () => ({
   useCurrentUser: () => ({
     currentUserId: "me",
     me: { id: "me", user_name: "alice", display_name: "Alice" },
+    isRestored: state.restored,
   }),
 }));
 vi.mock("../../hooks/useRealtime", () => ({
@@ -73,6 +75,7 @@ describe("LiveUserStatus", () => {
     localStorage.setItem("zoo:locale", "ja");
     localStorage.removeItem("zoo:presence:activity:me");
     state.failPatch = false;
+    state.restored = false;
     state.others = { peer: "active" };
     state.profile = {
       id: "me",
@@ -139,6 +142,19 @@ describe("LiveUserStatus", () => {
     // Opening zoo reports activity with the time left until the idle limit.
     await waitFor(() => expect(calls("/api/presence/heartbeat").length).toBeGreaterThan(0));
     expect(calls("/api/presence/heartbeat")[0]![1]?.body).toEqual({ remaining_seconds: 3600 });
+  });
+
+  it("keeps statuses and the own menu without presence while showing restored offline data", async () => {
+    state.restored = true;
+    renderSlots();
+    await waitFor(() => expect(screen.getByTestId("peer").textContent).toContain("🍱"));
+    await openMenu();
+    expect(
+      await screen.findByRole("menuitem", { name: /ステータスを更新する/ }),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: /ログイン状態を/ })).not.toBeInTheDocument();
+    expect(screen.getByTestId("peer").textContent).not.toContain("アクティブ");
+    expect(state.request).not.toHaveBeenCalled();
   });
 
   it("saves all status fields together and keeps the input when saving fails", async () => {

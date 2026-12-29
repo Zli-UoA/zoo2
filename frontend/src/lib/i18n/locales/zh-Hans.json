@@ -32,7 +32,8 @@
     "hours2": "2 小时",
     "auto": "自动设置",
     "visibility": "状态会显示给 zoo 成员和你允许读取的应用。",
-    "saveFailed": "无法保存，请重试。"
+    "saveFailed": "无法保存，请重试。",
+    "presenceFailed": "已恢复自动判断，但未能更新在线状态。"
   },
   "integrationStatus": {
     "slackQueueDescription": "已到计划执行时间的任务。统计不考虑租约和提前唤醒信号。",

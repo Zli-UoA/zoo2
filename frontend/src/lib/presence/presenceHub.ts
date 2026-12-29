@@ -58,6 +58,15 @@ type OwnProfile = {
   status_emoji?: string;
   status_expires_at?: string | null;
 };
+/** Shared between the tabs of one account so every tab shows the same own state. */
+type OwnMessage =
+  | { kind: "profile"; profile: OwnProfile }
+  /** `presence` null is unknown, absent keeps it. `sentAt` is a heartbeat the server accepted. */
+  | { kind: "presence"; presence?: Presence | null; sentAt?: number };
+
+function isPresence(value: unknown): value is Presence {
+  return value === "active" || value === "away";
+}
 
 /**
  * One per signed-in account and page. Sends heartbeats for the account (one tab at a time),
@@ -70,23 +79,36 @@ export class PresenceHub {
   private listeners = new Set<Listener>();
   private abort = new AbortController();
   private stopped = false;
+  /** Between pagehide/freeze and pageshow/resume, and before start. */
+  private suspended = true;
   private leader = false;
   private releaseLeader: (() => void) | null = null;
-  private sending = false;
+  /** The pending Web Lock request of the current resume, aborted on suspend. */
+  private lockRequest: AbortController | null = null;
+  private channel: BroadcastChannel | null = null;
+  /** The heartbeat in flight; at most one at a time per tab. */
+  private inflight: Promise<void> | null = null;
+  /** Only the latest heartbeat's answer is shown. */
+  private beatSeq = 0;
+  /** Advances with each saved own profile; older answers do not overwrite it. */
+  private ownGen = 0;
   private lastSent: number | null = null;
   private lastActivityWrite = 0;
+  private memoryActivity: number | null = null;
   private hiddenToTray = false;
   private heartbeatTimer: number | undefined;
   private queryTimer: number | undefined;
+  private queryAt = 0;
   private querying = false;
   private dirty = false;
+  private dirtyWake = false;
   private lastQuery = 0;
   private backoff = 0;
   private cleanups: (() => void)[] = [];
 
   constructor(
     private client: ApiClient,
-    private userId: string,
+    readonly userId: string,
   ) {}
 
   private get activityKey() {
@@ -113,8 +135,7 @@ export class PresenceHub {
   }
   private applyProfile(profile: OwnProfile) {
     this.setOwn({
-      presence:
-        profile.presence === "active" || profile.presence === "away" ? profile.presence : undefined,
+      presence: isPresence(profile.presence) ? profile.presence : undefined,
       override: profile.presence_override === "away" ? "away" : "auto",
       dndUntil: parseTime(profile.dnd_until),
       status: {
@@ -123,6 +144,34 @@ export class PresenceHub {
         status_expires_at: profile.status_expires_at,
       },
     });
+  }
+  private post(message: OwnMessage) {
+    try {
+      this.channel?.postMessage(message);
+    } catch {
+      // Other tabs catch up from their own heartbeat or profile.
+    }
+  }
+  private receive(message: OwnMessage) {
+    if (this.stopped) return;
+    if (message.kind === "profile") {
+      this.ownGen += 1;
+      this.applyProfile(message.profile);
+    } else {
+      // The lease is per account, so every tab judges a lapse from the latest accepted send.
+      if (message.sentAt !== undefined)
+        this.lastSent = Math.max(this.lastSent ?? 0, message.sentAt);
+      if (message.presence !== undefined) this.setOwn({ presence: message.presence ?? undefined });
+    }
+  }
+  /**
+   * This device stopped reporting (idle, lease over or closed to the tray). Another device
+   * may still be active, so the own lamp shows unknown rather than a stale value.
+   */
+  private forgetOwnPresence() {
+    if (this.own.override === "away" || this.own.presence === undefined) return;
+    this.setOwn({ presence: undefined });
+    this.post({ kind: "presence", presence: null });
   }
 
   start() {
@@ -138,42 +187,56 @@ export class PresenceHub {
       document.addEventListener(type, handler);
       this.cleanups.push(() => document.removeEventListener(type, handler));
     };
-    // Opening zoo counts as an operation.
-    this.recordActivity(true);
+    if (typeof BroadcastChannel !== "undefined") {
+      const channel = new BroadcastChannel(`zoo:presence:own:${this.userId}`);
+      channel.onmessage = (event: MessageEvent<OwnMessage>) => this.receive(event.data);
+      this.channel = channel;
+      this.cleanups.push(() => {
+        channel.close();
+        this.channel = null;
+      });
+    }
     for (const type of ["keydown", "pointerdown", "wheel", "touchstart"] as const)
       listen(type, () => this.recordActivity(), { passive: true, capture: true });
     listen("scroll", () => this.recordActivity(), { passive: true, capture: true });
-    // Another tab's operation can resume this tab's heartbeats right away.
+    // The first operation in another tab after going idle resumes the sender at once.
     listen("storage", (event) => {
-      if (event.key === this.activityKey) void this.heartbeat();
+      if (event.key !== this.activityKey) return;
+      const old = Number(event.oldValue);
+      const previous = Math.max(Number.isFinite(old) ? old : 0, this.memoryActivity ?? 0);
+      if (!shouldSend(Date.now(), previous || null, this.lastSent)) void this.heartbeat();
     });
     listen("online", () => {
       void this.heartbeat();
-      this.scheduleQuery(0);
+      this.scheduleQuery(0, true);
     });
     listen("pagehide", () => this.suspend());
     listen("pageshow", () => this.resume());
     onDocument("freeze", () => this.suspend());
     onDocument("resume", () => this.resume());
     onDocument("visibilitychange", () => {
-      if (!document.hidden) this.scheduleQuery(0);
+      if (!document.hidden) this.scheduleQuery(0, true);
     });
     this.resume();
+    // Opening zoo counts as an operation.
+    this.recordActivity(true);
     void this.loadOwn();
   }
 
   stop() {
+    this.suspend();
     this.stopped = true;
     this.abort.abort();
-    this.suspend();
     for (const cleanup of this.cleanups.splice(0)) cleanup();
     this.listeners.clear();
   }
 
-  /** Desktop: a window closed to the tray counts as closed. */
+  /** Desktop: a window closed to the tray counts as closed; showing it again is an operation. */
   setHiddenToTray(hidden: boolean) {
+    const wasHidden = this.hiddenToTray;
     this.hiddenToTray = hidden;
-    if (!hidden) void this.heartbeat();
+    if (hidden) this.forgetOwnPresence();
+    else if (wasHidden) this.recordActivity(true);
   }
 
   private readActivity(): number | null {
@@ -184,117 +247,171 @@ export class PresenceHub {
       return null;
     }
   }
-
-  private recordActivity(force = false) {
-    const now = Date.now();
-    if (!force && now - this.lastActivityWrite < ACTIVITY_WRITE_MS) return;
-    const previous = this.readActivity();
+  private lastActivity() {
+    const stored = this.readActivity();
+    return stored === null ? this.memoryActivity : Math.max(stored, this.memoryActivity ?? 0);
+  }
+  private writeActivity(now: number) {
     this.lastActivityWrite = now;
+    this.memoryActivity = now;
     try {
       localStorage.setItem(this.activityKey, String(now));
     } catch {
       // Private mode without storage: this tab still tracks its own operations.
     }
-    this.memoryActivity = now;
-    // The first operation after going idle reports activity at once.
-    if (force || !shouldSend(now - 1, previous, this.lastSent)) void this.heartbeat();
   }
-  private memoryActivity: number | null = null;
-  private lastActivity() {
-    const stored = this.readActivity();
-    return stored === null ? this.memoryActivity : Math.max(stored, this.memoryActivity ?? 0);
+
+  /**
+   * Records an operation. Sends at once when `immediate` (opening zoo) or when it is the first
+   * operation after going idle or after the lease ran out; otherwise the 30-second tick sends.
+   */
+  private recordActivity(immediate = false) {
+    const now = Date.now();
+    if (!immediate && now - this.lastActivityWrite < ACTIVITY_WRITE_MS) return;
+    const resumed = !shouldSend(now, this.lastActivity(), this.lastSent);
+    this.writeActivity(now);
+    if (immediate || resumed) void this.heartbeat();
+  }
+
+  private armHeartbeat() {
+    window.clearInterval(this.heartbeatTimer);
+    this.heartbeatTimer = window.setInterval(() => void this.heartbeat(), HEARTBEAT_MS);
   }
 
   private resume() {
-    if (this.stopped || this.heartbeatTimer !== undefined) return;
-    this.heartbeatTimer = window.setInterval(() => void this.heartbeat(), HEARTBEAT_MS);
+    if (this.stopped || !this.suspended) return;
+    this.suspended = false;
+    this.armHeartbeat();
     const locks = typeof navigator !== "undefined" ? navigator.locks : undefined;
     if (!locks) {
       // Without Web Locks every tab sends; the server keeps the latest deadline.
       this.leader = true;
-    } else if (!this.releaseLeader) {
+    } else {
+      const request = new AbortController();
+      this.lockRequest = request;
       void locks
-        .request(
-          `zoo:presence:${this.userId}`,
-          { signal: this.abort.signal },
-          () =>
-            new Promise<void>((resolve) => {
-              this.leader = true;
-              this.releaseLeader = () => {
-                this.leader = false;
-                this.releaseLeader = null;
-                resolve();
-              };
-              void this.heartbeat();
-            }),
-        )
+        .request(`zoo:presence:${this.userId}`, { signal: request.signal }, () => {
+          // Granted after this page was suspended or stopped: hand it on at once.
+          if (this.stopped || request.signal.aborted) return Promise.resolve();
+          return new Promise<void>((resolve) => {
+            this.leader = true;
+            this.releaseLeader = () => {
+              this.leader = false;
+              this.releaseLeader = null;
+              resolve();
+            };
+            void this.heartbeat();
+          });
+        })
         .catch(() => {});
     }
-    this.scheduleQuery(0);
+    this.scheduleQuery(0, true);
   }
 
   private suspend() {
+    if (this.suspended) return;
+    this.suspended = true;
     window.clearInterval(this.heartbeatTimer);
     this.heartbeatTimer = undefined;
     window.clearTimeout(this.queryTimer);
     this.queryTimer = undefined;
-    // Hand the sender role to another open tab.
+    // Drop a waiting lock request and hand the sender role to another open tab.
+    this.lockRequest?.abort();
+    this.lockRequest = null;
     this.releaseLeader?.();
+    this.leader = false;
   }
 
-  private async heartbeat() {
-    if (this.stopped || this.sending || !this.leader || this.hiddenToTray) return;
-    if (typeof navigator !== "undefined" && navigator.onLine === false) return;
+  /**
+   * Sends one heartbeat when due. `force` sends from this tab now, whoever holds the sender
+   * role, after any heartbeat in flight ("set active"). Resolves whether it was accepted.
+   */
+  private async heartbeat(force = false): Promise<boolean> {
+    if (force) {
+      // Its answer predates this operation; send a new one after it.
+      while (this.inflight) await this.inflight;
+    }
+    if (this.stopped) return false;
     const now = Date.now();
     const activity = this.lastActivity();
-    if (!shouldSend(now, activity, this.lastSent)) return;
-    this.sending = true;
+    if (!force) {
+      if (this.hiddenToTray || !shouldSend(now, activity, this.lastSent)) {
+        this.forgetOwnPresence();
+        return false;
+      }
+      if (this.suspended || !this.leader || this.inflight) return false;
+      // At most one heartbeat per interval, whatever triggered it.
+      if (this.lastSent !== null && now - this.lastSent < HEARTBEAT_MS) return false;
+    }
+    if (typeof navigator !== "undefined" && navigator.onLine === false) return false;
+    const seq = ++this.beatSeq;
+    const gen = this.ownGen;
+    // The next periodic send counts from this one.
+    if (this.heartbeatTimer !== undefined) this.armHeartbeat();
+    const request = this.client.request<{ presence?: string }>("/api/presence/heartbeat", {
+      method: "POST",
+      body: { remaining_seconds: remainingSeconds(now, activity) },
+      signal: this.abort.signal,
+    });
+    const settled = request.then(
+      () => {},
+      () => {},
+    );
+    this.inflight = settled;
     try {
-      const result = await this.client.request<{ presence?: string }>("/api/presence/heartbeat", {
-        method: "POST",
-        body: { remaining_seconds: remainingSeconds(now, activity) },
-        signal: this.abort.signal,
-      });
-      if (this.stopped) return;
-      this.lastSent = now;
-      if (result.presence === "active" || result.presence === "away")
-        this.setOwn({ presence: result.presence });
+      const result = await request;
+      if (this.stopped) return false;
+      this.lastSent = Math.max(this.lastSent ?? 0, now);
+      const presence =
+        seq === this.beatSeq && gen === this.ownGen && isPresence(result.presence)
+          ? result.presence
+          : undefined;
+      if (presence) this.setOwn({ presence });
+      this.post({ kind: "presence", presence, sentAt: now });
+      return true;
     } catch {
       // The server lease expires on its own; the next tick retries.
+      return false;
     } finally {
-      this.sending = false;
+      if (this.inflight === settled) this.inflight = null;
     }
   }
 
   async loadOwn() {
+    const gen = this.ownGen;
     try {
       const profile = await this.client.get<OwnProfile>("/api/users/me/profile", {
         signal: this.abort.signal,
       });
-      if (!this.stopped) this.applyProfile(profile);
+      if (!this.stopped && gen === this.ownGen) this.applyProfile(profile);
     } catch {
       // Keep the last known values.
     }
   }
 
-  /** Save fields of the own profile and adopt the saved result. */
+  /** Save fields of the own profile and adopt the saved result in every tab. */
   async patchOwn(body: Record<string, unknown>) {
     const profile = await this.client.request<OwnProfile>("/api/users/me/profile", {
       method: "PATCH",
       body,
       signal: this.abort.signal,
     });
-    if (!this.stopped) this.applyProfile(profile);
+    if (this.stopped) return;
+    this.ownGen += 1;
+    this.applyProfile(profile);
+    this.post({ kind: "profile", profile });
   }
 
-  /** Manual away, or back to automatic detection counted from this operation. */
-  async setManualAway(away: boolean) {
+  /**
+   * Manual away, or back to automatic detection counted from this operation. Going back to
+   * auto reports activity from this tab at once; resolves false when that report failed
+   * (auto is saved either way).
+   */
+  async setManualAway(away: boolean): Promise<boolean> {
     await this.patchOwn({ presence: away ? "away" : "auto" });
-    if (!away) {
-      this.recordActivity(true);
-      this.lastSent = null;
-      await this.heartbeat();
-    }
+    if (away) return true;
+    this.writeActivity(Date.now());
+    return this.heartbeat(true);
   }
 
   /** Pause notifications until `until`, or resume them with null. */
@@ -325,31 +442,45 @@ export class PresenceHub {
     };
   }
 
-  private scheduleQuery(delay: number) {
-    if (this.stopped || this.queryTimer !== undefined) return;
-    const wait = Math.max(delay, this.lastQuery + MIN_QUERY_GAP_MS - Date.now(), 0);
+  /**
+   * Plans a query `delay` ms from now (and at least MIN_QUERY_GAP_MS after the previous one),
+   * moving an already planned later query earlier. `wake` (shown again, back online) may cut a
+   * failure backoff short; new targets wait for it.
+   */
+  private scheduleQuery(delay: number, wake = false) {
+    if (this.stopped || this.suspended) return;
+    if (this.querying) {
+      // One more query after the slow one, for all changes meanwhile.
+      this.dirty = true;
+      this.dirtyWake ||= wake;
+      return;
+    }
+    if (!wake && this.backoff > 0 && this.queryTimer !== undefined) return;
+    const now = Date.now();
+    const at = Math.max(now + delay, this.lastQuery + MIN_QUERY_GAP_MS);
+    if (this.queryTimer !== undefined) {
+      if (this.queryAt <= at) return;
+      window.clearTimeout(this.queryTimer);
+    }
+    this.queryAt = at;
     this.queryTimer = window.setTimeout(() => {
       this.queryTimer = undefined;
       void this.query();
-    }, wait);
+    }, at - now);
   }
 
   private async query() {
     if (this.stopped) return;
-    if (this.querying) {
-      this.dirty = true;
-      return;
-    }
     // Only the visible page reads others. Hidden pages keep sending heartbeats.
     if (document.hidden || this.targets.size === 0) return;
     if (typeof navigator !== "undefined" && navigator.onLine === false) return;
-    const chosen = [...this.targets.entries()]
-      .sort((a, b) => b[1].at - a[1].at)
-      .slice(0, MAX_TARGETS);
+    const sorted = [...this.targets.entries()].sort((a, b) => b[1].at - a[1].at);
+    const chosen = sorted.slice(0, MAX_TARGETS);
     // Targets beyond the limit stay unknown instead of growing the request.
-    for (const [id] of [...this.targets.entries()].slice(MAX_TARGETS)) this.others.delete(id);
+    for (const [id] of sorted.slice(MAX_TARGETS)) this.others.delete(id);
     this.querying = true;
     this.dirty = false;
+    this.dirtyWake = false;
     this.lastQuery = Date.now();
     let next = QUERY_MS;
     try {
@@ -369,7 +500,8 @@ export class PresenceHub {
       const seen = new Map(result.users.map((u) => [u.user_id, u.presence]));
       for (const [id] of chosen) {
         const presence = seen.get(id);
-        if (presence === "active" || presence === "away") this.others.set(id, presence);
+        // Released while the query was in flight: keep it unknown.
+        if (isPresence(presence) && this.targets.has(id)) this.others.set(id, presence);
         else this.others.delete(id);
       }
       this.backoff = 0;
@@ -383,6 +515,7 @@ export class PresenceHub {
       this.querying = false;
     }
     this.emit();
-    this.scheduleQuery(this.dirty ? 0 : next);
+    const again = this.dirty && (this.backoff === 0 || this.dirtyWake);
+    this.scheduleQuery(again ? 0 : next, this.dirtyWake);
   }
 }
