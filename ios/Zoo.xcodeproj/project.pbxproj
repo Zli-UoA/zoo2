@@ -256,6 +256,7 @@
 		C60AE94239D392D3FFAACB49 /* PreviewVideo.mp4 in Resources */ = {isa = PBXBuildFile; fileRef = 48A7AE9F1620A0188FA8757C /* PreviewVideo.mp4 */; };
 		C710EE5C98E602ECC108D963 /* TypingClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2D5E04EDE6036CD270B1CB4C /* TypingClient.swift */; };
 		6D1F838B2BB458D21617EE34 /* PresenceClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 68775CF53972AFFF860BD1FA /* PresenceClient.swift */; };
+		3388BC8B2EE5E753B6301C02 /* ConnectionMonitor.swift in Sources */ = {isa = PBXBuildFile; fileRef = FDE925CA264F1BB2222E1AF0 /* ConnectionMonitor.swift */; };
 		C8DDA6D83460E900E77BD63F /* Inbox.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7D2847CAD736A4314F78236 /* Inbox.swift */; };
 		C9B97BBBDE456DB67AA52447 /* PushTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 90753D29DA20E7D9A00BEDF1 /* PushTests.swift */; };
 		CC872F1EB856FF294BB96E95 /* ZooApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 48CC24CCF9A14802AAA837EF /* ZooApp.swift */; };
@@ -486,6 +487,7 @@
 		2CF0B1CD5EA36441BAD71B3F /* QrCodeKit.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QrCodeKit.swift; sourceTree = "<group>"; };
 		2D5E04EDE6036CD270B1CB4C /* TypingClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TypingClient.swift; sourceTree = "<group>"; };
 		68775CF53972AFFF860BD1FA /* PresenceClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PresenceClient.swift; sourceTree = "<group>"; };
+		FDE925CA264F1BB2222E1AF0 /* ConnectionMonitor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectionMonitor.swift; sourceTree = "<group>"; };
 		31BFD3A057A4F5AC111BB4EC /* LinkedMessages.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LinkedMessages.swift; sourceTree = "<group>"; };
 		337CC9AC583295489E718778 /* ZooNotificationService.appex */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = "wrapper.app-extension"; path = ZooNotificationService.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		347E28ACB1C49647000B1C66 /* InboxStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InboxStore.swift; sourceTree = "<group>"; };
@@ -913,6 +915,7 @@
 				05000AC84EE5E734A2AFE311 /* Transport.swift */,
 				2D5E04EDE6036CD270B1CB4C /* TypingClient.swift */,
 				68775CF53972AFFF860BD1FA /* PresenceClient.swift */,
+				FDE925CA264F1BB2222E1AF0 /* ConnectionMonitor.swift */,
 			);
 			path = Networking;
 			sourceTree = "<group>";
@@ -1957,6 +1960,7 @@
 				10BB2C6455AAF407C2416BDB /* Transport.swift in Sources */,
 				C710EE5C98E602ECC108D963 /* TypingClient.swift in Sources */,
 				6D1F838B2BB458D21617EE34 /* PresenceClient.swift in Sources */,
+				3388BC8B2EE5E753B6301C02 /* ConnectionMonitor.swift in Sources */,
 				4D8412CF0BC04BCD70259F6F /* TypingStore.swift in Sources */,
 				443EBE7BA39E544E05C0B6AA /* VerificationViews.swift in Sources */,
 				71C62DAE658AC16E4CCE58CE /* WatchCompanion.swift in Sources */,

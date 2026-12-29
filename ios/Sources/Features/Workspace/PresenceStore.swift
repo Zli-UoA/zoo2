@@ -29,6 +29,10 @@ final class PresenceStore {
     @ObservationIgnored private var started = false
     @ObservationIgnored private var stopped = false
     @ObservationIgnored private var foreground = false
+    /// 回線があるか（`connectionChanged(online:)`）。回線がない間は送信も照会もしない。
+    @ObservationIgnored private var online = true
+    /// 起動後か、最後に前面にいた後でバックグラウンドへ移ったか。次に前面へ来たときだけ、開いた操作として数える。
+    @ObservationIgnored private var reopening = true
     @ObservationIgnored private var heartbeatTimer: Task<Void, Never>?
     @ObservationIgnored private var queryTimer: Task<Void, Never>?
     @ObservationIgnored private var dndTimer: Task<Void, Never>?
@@ -83,21 +87,44 @@ final class PresenceStore {
 
     // MARK: - シーンと操作
 
-    /// シーンの状態が変わった（`scenePhase`）。前面に来たら開いた操作として数え、相手の照会を再開する。
+    /// シーンの状態が変わった（`scenePhase`）。前面に来たら相手の照会を再開し、起動後とバックグラウンドからの復帰のときだけ
+    /// 開いた操作として数える（通知センターや着信などのシステムの割り込みで `.inactive` から戻っただけでは数えない）。
     /// 前面を離れたら相手の照会だけを止める。自分の送信は、OS が実行を許す間だけ続く。
-    func sceneChanged(active: Bool) {
+    func sceneChanged(active: Bool, background: Bool = false) {
         guard !stopped else { return }
         started = true
         foreground = active
+        if background { reopening = true }
         guard active else {
             // 非表示の間は照会しない。進行中の照会も取り消し、その応答は復帰後の表示に使わない。
             stopQuery()
             return
         }
         refreshNotificationPause()
-        recordActivity()
+        if reopening {
+            reopening = false
+            recordActivity()
+        }
         query.wake()
         pumpQuery()
+    }
+
+    /// 回線の有無が変わった。回線がなくなったら照会を取り消して応答を捨て（失敗には数えない）、送信を止める。
+    /// 回線が戻ったら、前面なら直ちに照会し、送信は期限と操作の条件に従って再開する。
+    func connectionChanged(online: Bool) {
+        guard !stopped, online != self.online else { return }
+        self.online = online
+        if online {
+            pumpHeartbeat()
+            query.wake()
+            pumpQuery()
+        } else {
+            stopQuery()
+            heartbeatTimer?.cancel(); heartbeatTimer = nil
+            resumeForcedWaiters(false)
+            // 送れない間は、ほかの端末が動いているかもしれないので、自分の点は不明にする。
+            forgetOwnPresence()
+        }
     }
 
     /// 最後のシーンが切断された。次に開かれるまで送らない。
@@ -106,6 +133,7 @@ final class PresenceStore {
         // 次にシーンが前面に来るまで、保存の応答や操作でも送信を再開しない。
         started = false
         foreground = false
+        reopening = true
         stopHeartbeat()
         stopQuery()
         forgetOwnPresence()
@@ -150,6 +178,11 @@ final class PresenceStore {
     private func pumpHeartbeat() {
         heartbeatTimer?.cancel(); heartbeatTimer = nil
         guard started, !stopped else { return }
+        guard online else {
+            // 回線が戻るまで送らない。「アクティブに変更」の待ちには失敗を返す。
+            resumeForcedWaiters(false)
+            return
+        }
         let now = self.now()
         let forced = heartbeat.forced
         if let remaining = heartbeat.start(at: now) {
@@ -185,8 +218,10 @@ final class PresenceStore {
             heartbeatTask = nil
             if let failure, case ZooError.expiredSession = failure { onExpiredSession?() }
             // 送信から 90 秒を過ぎて届いた成功は、サーバーの期限がもう切れているので、アクティブに戻さない。
-            let accepted = failure == nil && self.now().timeIntervalSince(sentAt) <= HeartbeatSchedule.lease
-            heartbeat.finish(sentAt: sentAt, ok: accepted)
+            // 成功した送信の時刻は、期限と再送の判定に残す（期限が切れていれば、次の操作まで送らない）。
+            let succeeded = failure == nil
+            let accepted = succeeded && self.now().timeIntervalSince(sentAt) <= HeartbeatSchedule.lease
+            heartbeat.finish(sentAt: sentAt, ok: succeeded)
             if accepted {
                 beatsAccepted += 1
                 if sequence == beatSequence, generation == ownGeneration, let answer { applyHeartbeat(answer) }
@@ -349,7 +384,7 @@ final class PresenceStore {
 
     private func pumpQuery(startNow: Bool = true) {
         queryTimer?.cancel(); queryTimer = nil
-        guard started, !stopped, foreground else { return }
+        guard started, !stopped, foreground, online else { return }
         let now = self.now()
         if startNow {
             let chosen = chosenTargets

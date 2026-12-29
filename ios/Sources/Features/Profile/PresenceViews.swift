@@ -71,7 +71,8 @@ struct OwnPresenceSection: View {
 
     var body: some View {
         let own = store.own
-        let pausedUntil = own.dndUntil
+        let notifications = own.notifications
+        let pausedUntil = notifications.pausedUntil
         Section {
             Button {
                 guard let away = own.manualAway else { return }
@@ -118,7 +119,8 @@ struct OwnPresenceSection: View {
                         }
                     }
                     Spacer()
-                    Text(pausedUntil == nil ? "オン" : "オフ").foregroundStyle(.secondary)
+                    // 本人のプロフィールを受け取るまでは、ほかの端末で止めているかもしれないので「不明」と示す。
+                    Text(notificationValue(notifications)).foregroundStyle(.secondary)
                     Image(systemName: "chevron.up.chevron.down").font(.footnote).foregroundStyle(.tertiary)
                         .accessibilityHidden(true)
                 }
@@ -126,7 +128,7 @@ struct OwnPresenceSection: View {
             }
             .disabled(!own.profileKnown || store.saving)
             .accessibilityLabel("通知")
-            .accessibilityValue(pausedUntil.map { "オフ、\(UserStatusFormat.until($0, now: .now))" } ?? "オン")
+            .accessibilityValue(notifications.label(now: .now))
             .accessibilityIdentifier("presence-notifications")
             if let message {
                 Text(message).font(.footnote).foregroundStyle(.red).accessibilityIdentifier("presence-error")
@@ -139,6 +141,14 @@ struct OwnPresenceSection: View {
             Text("ログイン状態と通知")
         } footer: {
             Text("離席中にすると、アクティブに戻すまですべての端末で離席中と表示されます。通知を一時停止しても、ログイン状態とステータスは変わりません。")
+        }
+    }
+
+    private func notificationValue(_ state: NotificationState) -> String {
+        switch state {
+        case .unknown: "不明"
+        case .on: "オン"
+        case .paused: "オフ"
         }
     }
 

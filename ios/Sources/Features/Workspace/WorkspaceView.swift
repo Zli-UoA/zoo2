@@ -189,8 +189,12 @@ struct WorkspaceView: View {
             if phase == .active { workspace.appSurfaces.resume() } else { workspace.appSurfaces.suspend() }
             // 停止中に切れたステータスを、復帰した時点で隠す。
             if phase == .active { workspace.refreshStatusClock() }
-            // 前面へ戻すのを操作として在席を送り、相手の在席の照会は前面にいる間だけ続ける。
-            workspace.presence.sceneChanged(active: phase == .active)
+            // 相手の在席の照会は前面にいる間だけ続ける。起動後とバックグラウンドからの復帰だけを操作として在席を送る。
+            workspace.presence.sceneChanged(active: phase == .active, background: phase == .background)
+        }
+        // 回線のない間は在席の送信と照会を止め、戻ったら読み直す。
+        .task {
+            for await online in ConnectionMonitor.updates() { workspace.presence.connectionChanged(online: online) }
         }
         // 本人のプロフィール（在席・手動の離席・通知の一時停止）は、セッションの開始時に 1 回だけ読む。
         .task { await workspace.loadOwnProfile() }

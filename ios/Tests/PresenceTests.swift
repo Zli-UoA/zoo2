@@ -321,10 +321,13 @@ struct PresenceStoreTests {
         store.sceneChanged(active: true)
         try await until { store.own.manualAway == true }
         #expect(!store.own.profileKnown)
+        // 手動の離席が分かっても、通知はほかの端末で止めているかもしれないので「オン」と示さない。
+        #expect(store.own.notifications == .unknown)
+        #expect(store.own.notifications.label(now: .now) == "不明")
         let pausedUntil = Date.now.addingTimeInterval(3600)
         store.receive(OwnProfile(status: .empty, presence: .active, manualAway: false, dndUntil: pausedUntil), from: read)
         #expect(store.own.profileKnown)
-        #expect(store.own.dndUntil == pausedUntil)
+        #expect(store.own.notifications == .paused(pausedUntil))
         #expect(store.presence(of: "me") == .away)
     }
 
@@ -370,7 +373,7 @@ struct PresenceStoreTests {
         try await until { client.heartbeats.count == 2 && store.presence(of: "me") == .active }
     }
 
-    @Test("送信から 90 秒を過ぎて届いた成功では、アクティブに戻さない")
+    @Test("送信から 90 秒を過ぎて届いた成功では、アクティブに戻さず、次の操作まで送らない")
     func lateSuccessIsIgnored() async throws {
         let client = PresenceStub()
         client.holdHeartbeat = true
@@ -381,9 +384,57 @@ struct PresenceStoreTests {
         try await until { client.heartbeats.count == 1 }
         clock = at(100)
         client.releasedHeartbeats = 1
-        // 古い成功は使わず、次の送信（応答待ち）に進む。
-        try await until { client.heartbeats.count == 2 }
+        try await Task.sleep(for: .milliseconds(300))
         #expect(store.presence(of: "me") == nil)
+        #expect(client.heartbeats.count == 1)
+        // 次の操作で、その操作から数え直して送る。
+        store.recordActivity()
+        try await until { client.heartbeats.count == 2 }
+        #expect(client.heartbeats.last == 3600)
+    }
+
+    @Test("システムの割り込みで .inactive から戻っただけでは操作に数えず、バックグラウンドからの復帰は数える")
+    func onlyReopeningCountsAsOperation() async throws {
+        let client = PresenceStub()
+        var clock = at(0)
+        let store = PresenceStore(client: client, userID: "me", now: { clock })
+        defer { store.shutdown() }
+        store.sceneChanged(active: true)
+        try await until { store.own.presence == .active }
+        // 無操作 60 分を過ぎた後に、通知センターなどの割り込みから戻る。
+        clock = at(4000)
+        store.sceneChanged(active: false)
+        store.sceneChanged(active: true)
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(client.heartbeats.count == 1)
+        // バックグラウンドから開き直すのは操作に数え、直ちに送る。
+        store.sceneChanged(active: false, background: true)
+        store.sceneChanged(active: true)
+        try await until { client.heartbeats.count == 2 }
+        #expect(client.heartbeats.last == 3600)
+    }
+
+    @Test("回線が切れたら照会を取り消して応答を使わず（失敗に数えない）、送信も止める。戻ったら直ちに読み直す")
+    func offlineStopsAndOnlineRequeries() async throws {
+        let client = PresenceStub()
+        client.presences = ["a": .active]
+        client.holdQuery = true
+        let store = PresenceStore(client: client, userID: "me")
+        defer { store.shutdown() }
+        store.sceneChanged(active: true)
+        store.retain("a", channelID: nil)
+        try await until { client.queries.count == 1 && client.heartbeats.count == 1 }
+        store.connectionChanged(online: false)
+        client.holdQuery = false
+        store.recordActivity()
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(store.presence(of: "a") == nil)
+        #expect(client.queries.count == 1)
+        #expect(client.heartbeats.count == 1)
+        // 失敗として間隔を延ばしていないので、回線が戻ったら待たずに読み直す。
+        store.connectionChanged(online: true)
+        try await until { store.presence(of: "a") == .active }
+        #expect(client.queries.count == 2)
     }
 
     @Test("101 人以上を表示しても、最近表示した 100 人だけを照会する")

@@ -31,8 +31,38 @@ struct OwnPresence: Equatable, Sendable {
     /// （heartbeat の応答は手動の離席を伝えるが、通知の一時停止は伝えない）。
     var profileKnown = false
 
+    /// 通知の状態。本人のプロフィールを受け取るまでは不明。
+    var notifications: NotificationState {
+        guard profileKnown else { return .unknown }
+        return dndUntil.map(NotificationState.paused) ?? .on
+    }
+
     /// ランプに出す在席。手動の離席中は、送信が止まっても離席のまま示す。
     var shown: Presence? { manualAway == true ? .away : presence }
+}
+
+/// 本人メニューに出す通知の状態。
+enum NotificationState: Equatable, Sendable {
+    /// 本人のプロフィールを取得中・取得失敗（ほかの端末で止めているかもしれない）。
+    case unknown
+    case on
+    /// この日時まで止めている。
+    case paused(Date)
+
+    /// 止めている期限。止めていない・不明なら `nil`。
+    var pausedUntil: Date? {
+        if case .paused(let until) = self { return until }
+        return nil
+    }
+
+    /// 画面と読み上げに出す値。
+    func label(now: Date) -> String {
+        switch self {
+        case .unknown: "不明"
+        case .on: "オン"
+        case .paused(let until): "オフ、\(UserStatusFormat.until(until, now: now))"
+        }
+    }
 }
 
 /// 本人のプロフィール（`GET`・`PATCH /api/users/me/profile`）のうち、ステータスと在席・通知の一時停止。
