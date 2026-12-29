@@ -225,6 +225,19 @@ struct OwnStatusTracker: Equatable, Sendable {
     }
 }
 
+/// 編集画面の入力の初期値。`status` は表示する時点で期限を判定した値（未設定・期限切れは `nil`）。
+struct UserStatusInput: Equatable, Sendable {
+    let emoji: String
+    let text: String
+    let expiry: UserStatusExpiry
+
+    init(_ status: UserStatus?) {
+        emoji = status?.emoji ?? ""
+        text = status?.text ?? ""
+        expiry = status?.expiresAt == nil ? .never : .keep
+    }
+}
+
 /// ステータスの解除期限の選択肢。Web の `userStatus.expiry` と同じ並び。
 enum UserStatusExpiry: Hashable, Sendable {
     case keep, minutes30, hour1, endOfDay, custom, never

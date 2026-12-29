@@ -45,9 +45,10 @@ struct UserStatusEditor: View {
         self.workspace = workspace
         _current = State(initialValue: current)
         _baseRev = State(initialValue: baseRev)
-        _emoji = State(initialValue: current?.emoji ?? "")
-        _text = State(initialValue: current?.text ?? "")
-        _expiry = State(initialValue: current?.expiresAt == nil ? .never : .keep)
+        let input = UserStatusInput(current)
+        _emoji = State(initialValue: input.emoji)
+        _text = State(initialValue: input.text)
+        _expiry = State(initialValue: input.expiry)
         _custom = State(initialValue: Date.now.addingTimeInterval(60 * 60))
     }
 
@@ -73,13 +74,17 @@ struct UserStatusEditor: View {
     }
 
     /// 409 の後に示したサーバーの今の値を、入力に写す（期限は「現在の期限を維持」）。
-    private func useConflict() {
-        let status = current
-        emoji = status?.emoji ?? ""
-        text = status?.text ?? ""
-        expiry = status?.expiresAt == nil ? .never : .keep
+    /// 押した時点で期限を判定し、競合欄と同じく期限切れなら未設定として写す。
+    private func useConflict(now: Date) {
+        guard let conflict else { return }
+        let status = conflict.status(at: now)
+        current = status
+        let input = UserStatusInput(status)
+        emoji = input.emoji
+        text = input.text
+        expiry = input.expiry
         error = nil
-        conflict = nil
+        self.conflict = nil
     }
 
     private func expiresAt(now: Date) -> Date? {
@@ -163,7 +168,7 @@ struct UserStatusEditor: View {
                         } else {
                             Text("未設定").foregroundStyle(.secondary).accessibilityIdentifier("status-conflict-text")
                         }
-                        Button("この内容を編集する") { useConflict() }
+                        Button("この内容を編集する") { useConflict(now: Date.now) }
                             .accessibilityIdentifier("status-conflict-use")
                     } header: {
                         Text("保存されている今のステータス")

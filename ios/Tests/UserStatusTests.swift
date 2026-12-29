@@ -429,6 +429,21 @@ struct UserStatusTests {
         #expect(OwnProfile(status: .empty, rev: 5).status(at: now) == nil)
     }
 
+    @Test("409 の今の値を入力に写すときは、押した時点で期限を判定し、期限切れなら未設定として写す")
+    func conflictInputUsesPressTime() {
+        let received = Self.expiry
+        let profile = OwnProfile(status: UserStatus(emoji: "📅", text: "会議中", expiresAt: received.addingTimeInterval(60)), rev: 5)
+        // 409 を受けた時点では期限内なので、本文・絵文字と「現在の期限を維持」を写す。
+        #expect(UserStatusInput(profile.status(at: received)) == UserStatusInput(profile.status))
+        #expect(UserStatusInput(profile.status(at: received)).expiry == .keep)
+        // シートを開いたまま期限を過ぎてから押すと、競合欄と同じく未設定として写す。
+        let pressed = received.addingTimeInterval(120)
+        #expect(profile.status(at: pressed) == nil)
+        let input = UserStatusInput(profile.status(at: pressed))
+        #expect(input == UserStatusInput(nil))
+        #expect(input.emoji.isEmpty && input.text.isEmpty && input.expiry == .never)
+    }
+
     @Test("共有ユーザーに本人がいないときだけ本人のプロフィールを読み、同時に開いても 1 回だけ送る")
     func loadsOwnStatusWhenAbsentFromRoster() async throws {
         let listed = PreviewChatClient()
