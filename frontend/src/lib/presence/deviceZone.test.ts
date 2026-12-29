@@ -182,4 +182,53 @@ describe("syncDeviceZone", () => {
     expect(saves).toEqual(["Mars/Olympus"]);
     stop();
   });
+  it("does not repeat a refused zone when storage keeps an older value it cannot replace", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("localStorage", {
+      getItem: () => "Asia/Tokyo",
+      setItem: () => {
+        throw new Error("quota");
+      },
+    });
+    deviceZone("Mars/Olympus");
+    const { hub, saves } = fakeHub({ name: null, automatic: true });
+    hub.saveZone.mockImplementation(async (name: string) => {
+      saves.push(name);
+      throw new ApiError(400, "unknown time zone");
+    });
+    const stop = syncDeviceZone(hub as unknown as PresenceHub);
+    await vi.advanceTimersByTimeAsync(ZONE_CHECK_MS * 3);
+    expect(saves).toEqual(["Mars/Olympus"]);
+    stop();
+  });
+
+  it("sends the next detection after a save without an answer, even if the device went back", async () => {
+    vi.useFakeTimers();
+    deviceZone("Europe/Paris");
+    const { hub, saves } = fakeHub({ name: "Asia/Tokyo", automatic: true });
+    hub.saveZone.mockImplementationOnce(async (name: string) => {
+      saves.push(name);
+      throw new Error("no answer");
+    });
+    const stop = syncDeviceZone(hub as unknown as PresenceHub);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(saves).toEqual(["Europe/Paris"]);
+    // The Paris save may have landed; the device is back on Tokyo, the last zone it settled.
+    vi.restoreAllMocks();
+    deviceZone("Asia/Tokyo");
+    await vi.advanceTimersByTimeAsync(ZONE_CHECK_MS + 100);
+    expect(saves).toEqual(["Europe/Paris", "Asia/Tokyo"]);
+    stop();
+  });
+  it("reads the detection another tab stored when this page can write too", async () => {
+    vi.useFakeTimers();
+    deviceZone("Europe/Paris");
+    const { hub, saves } = fakeHub({ name: "Asia/Tokyo", automatic: true });
+    // This tab settled Tokyo; another tab then stored Paris (the device moved) and saved it.
+    localStorage.setItem(`zoo:time-zone:detected:${hub.userId}`, "Europe/Paris");
+    const stop = syncDeviceZone(hub as unknown as PresenceHub);
+    await vi.advanceTimersByTimeAsync(ZONE_CHECK_MS);
+    expect(saves).toEqual([]);
+    stop();
+  });
 });

@@ -18,7 +18,8 @@ use super::{
         commands::{CommandMenu, CommandPostConfirm, Listing, MENU_ROWS, ShortcutPicker},
         presence::{Presence, clock_label},
         status::{
-            Field, OutsideState, STATUS_MAX_CHARS, Scroll, expiry_label, now_utc, short_emoji,
+            Field, OutsideState, STATUS_MAX_CHARS, Scroll, ZoneRead, expiry_label, now_utc,
+            short_emoji,
         },
         zone,
     },
@@ -2409,14 +2410,24 @@ fn draw_user_detail(frame: &mut Frame, app: &App, user_id: &str) {
     }
     // 現地時刻。自分は本人の設定、相手は開いたときに読んだプロフィール。未設定・未取得なら省く。
     let own_zone = app.own.zone.zone.as_ref().filter(|_| user_id == app.me.id);
-    let zone = match own_zone {
-        Some(own) => own.name.clone(),
-        None => app
-            .outside
-            .zone
-            .as_ref()
-            .filter(|(id, _)| id == user_id)
-            .and_then(|(_, zone)| zone.clone()),
+    let read = app
+        .outside
+        .zone
+        .as_ref()
+        .filter(|(id, _)| id == user_id && own_zone.is_none())
+        .map(|(_, read)| read);
+    let zone = match (own_zone, read) {
+        (Some(own), _) => own.name.clone(),
+        (None, Some(ZoneRead::Loaded(zone))) => zone.clone(),
+        (None, Some(ZoneRead::Loading)) => {
+            lines.push(Line::styled("現地時刻: 読み込み中…", DIM));
+            None
+        }
+        (None, Some(ZoneRead::Failed)) => {
+            lines.push(Line::from("現地時刻を読み込めませんでした（r: 再試行）"));
+            None
+        }
+        (None, None) => None,
     };
     if let Some(zone) = zone {
         lines.push(Line::from(format!(
