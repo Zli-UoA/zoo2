@@ -1023,6 +1023,12 @@ CREATE TABLE user_event_settings(
  presence_override text NOT NULL DEFAULT 'auto' CHECK(presence_override IN('auto','away')),
  active_until timestamptz,dnd_until timestamptz
 );
+-- 利用者のタイムゾーン（IANA 名）。行がなければ端末からの自動設定とみなす。個人情報なので、users の行を消すときは一緒に消す。
+CREATE TABLE user_time_zones(
+ user_id text PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+ time_zone text NOT NULL CHECK(time_zone<>'' AND length(time_zone)<=64),
+ automatic boolean NOT NULL DEFAULT true,updated_at timestamptz NOT NULL DEFAULT now()
+);
 CREATE TABLE conversation_views(user_id text NOT NULL REFERENCES users(id),channel_id text NOT NULL REFERENCES channels(id),is_open boolean NOT NULL DEFAULT true,PRIMARY KEY(user_id,channel_id));
 CREATE TABLE channel_pins(channel_id text NOT NULL REFERENCES channels(id),item_type text NOT NULL CHECK(item_type IN('message','file')),item_id text NOT NULL,created_by text NOT NULL REFERENCES users(id),created_at timestamptz NOT NULL DEFAULT now(),PRIMARY KEY(channel_id,item_type,item_id));
 CREATE TABLE saved_items(user_id text NOT NULL REFERENCES users(id),item_type text NOT NULL CHECK(item_type IN('message','channel','file')),item_id text NOT NULL,channel_id text REFERENCES channels(id),created_at timestamptz NOT NULL DEFAULT now(),PRIMARY KEY(user_id,item_type,item_id));
