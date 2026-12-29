@@ -505,6 +505,22 @@ async fn a_resume_that_waited_past_the_deadline_is_not_an_early_resume() -> anyh
         .await?
         .as_i64()
         .expect("holder PID");
+    // Whether the sessions blocked by the holder began before the deadline; JSON null while
+    // nobody waits yet.
+    const BLOCKED_BEFORE: &str =
+        "SELECT COALESCE(to_json(bool_and(xact_start<$2::timestamptz))::text,'null')
+         FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock'
+           AND $1::text::int=ANY(pg_blocking_pids(pid))";
+    let mut watch = state.db.clone();
+    let mut observer = watch.transaction().await?;
+    let seen = test_db::one(
+        &mut observer,
+        BLOCKED_BEFORE,
+        &[&holder.to_string(), &until],
+    )
+    .await?;
+    observer.rollback().await?;
+    assert!(seen.is_null(), "{seen}");
     let resume = tokio::spawn({
         let (app, me) = (app.clone(), me.clone());
         async move {
@@ -520,15 +536,12 @@ async fn a_resume_that_waited_past_the_deadline_is_not_an_early_resume() -> anyh
     });
     // Wait until the resume is blocked by the holder, and check that its transaction began
     // before the deadline (so `now()` would still fall inside the pause).
-    let mut watch = state.db.clone();
     let began_before = tokio::time::timeout(std::time::Duration::from_secs(5), async {
         loop {
             let mut observer = watch.transaction().await?;
             let seen = test_db::one(
                 &mut observer,
-                "SELECT to_json(bool_and(xact_start<$2::timestamptz))::text FROM pg_stat_activity
-                 WHERE datname=current_database() AND wait_event_type='Lock'
-                   AND $1::text::int=ANY(pg_blocking_pids(pid))",
+                BLOCKED_BEFORE,
                 &[&holder.to_string(), &until],
             )
             .await?;
