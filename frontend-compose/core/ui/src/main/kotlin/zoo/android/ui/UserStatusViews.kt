@@ -151,7 +151,10 @@ class UserStatusEditorState(current: UserStatus, baseRev: Long? = null) {
     var expiry by mutableStateOf(initial.expiry)
     var saving by mutableStateOf(false)
     var failed by mutableStateOf(false)
-    /** 編集中に保存済みのプロフィールが更新されていたため、保存しなかった（409）。原因（別の端末か、応答を待てなかった自分の保存か）は断定しない。 */
+    /**
+     * 保存されているプロフィールが、編集で読み込んだ版より新しかったため、保存しなかった（409）。
+     * いつ・何で更新されたか（別の端末か、応答を待てなかった自分の保存か）は断定しない。
+     */
     var conflict by mutableStateOf(false)
     /** 409 で返った、保存されている今のステータス（期限は表示する時点で判定する）。入力に写すまで示す。 */
     var savedNow by mutableStateOf<UserStatus?>(null)
@@ -291,7 +294,7 @@ fun UserStatusEditorSheet(
             Text(androidLabel("userStatus.visibility", "ステータスは zoo のメンバーと、読み取りを許可した App に表示されます。"),
                 color = colors.secondary, fontSize = UserStatusDesign.noteSize)
             if (state.conflict) Text(
-                androidLabel("userStatus.conflict", "編集中に保存済みのプロフィールが更新されました。現在の値を確かめて、もう一度保存してください。"),
+                androidLabel("userStatus.conflict", "保存されているプロフィールが、この編集で読み込んだものより新しくなっていました。現在の値を確かめて、もう一度保存してください。"),
                 Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = colors.destructive, fontSize = 14.sp)
             else if (state.failed) Text(androidLabel("userStatus.saveFailed", "保存できませんでした。もう一度お試しください。"),
                 Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = colors.destructive, fontSize = 14.sp)

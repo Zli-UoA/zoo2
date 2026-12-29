@@ -118,8 +118,8 @@ internal fun UserStatusSheets(
                         session.saveUserStatus(status, editor.baseRev)
                         if (state.statusEditor === editor) state.statusEditor = null
                     } catch (conflict: UserStatusConflict) {
-                        // 編集中に保存済みのプロフィールが更新されていた（原因は断定しない）。入力を残したまま現在値と版を受け取り、
-                        // 確かめてから保存し直してもらう。
+                        // 保存されているプロフィールが、編集で読み込んだ版より新しかった（いつ・何で更新されたかは断定しない）。
+                        // 入力を残したまま現在値と版を受け取り、確かめてから保存し直してもらう。
                         editor.adopt(conflict.current.status, conflict.current.rev)
                     } catch (cancelled: CancellationException) {
                         throw cancelled
