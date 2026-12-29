@@ -292,19 +292,18 @@ struct MemberStatusView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { AppCloseButton { dismiss() } } }
             .task { await workspace.loadStatusEmojis() }
-            // 名簿にいない人（未参加の公開チャンネルのメンバーなど）は、個別に取得した行にステータスがないので、全件名簿で補う。
-            // 開いた後に共有ユーザーから外れた場合も読むよう、取得が要るかをキーにする（失敗後は「再読み込み」で読み直す）。
-            .task(id: workspace.memberNeedsDirectory(person)) {
-                if workspace.memberNeedsDirectory(person) { await workspace.loadDirectory() }
-            }
+            // 名簿の初回の同期の後も名簿にいない人（共通のチャンネルを離れた人など）は、個別に取得した行にステータスがないので、
+            // 相手のプロフィールを 1 回読む。開いた後に名簿から外れた場合も読むよう、取得が要るかをキーにする（失敗後は「再読み込み」）。
+            .task(id: workspace.memberNeedsProfile(person)) { await workspace.loadMemberProfile(person) }
+            .onDisappear { workspace.forgetMemberProfile(id: person.id) }
         }
         .presentationDetents([.medium, .large])
-        // 対象が名簿から外れても、渡された行の期限で表示を消せるようにする。
-        .statusExpiries([person], workspace: workspace)
+        // 対象が名簿から外れても、表示している行（読んだ相手のプロフィールを含む）の期限で表示を消せるようにする。
+        .statusExpiries([current], workspace: workspace)
     }
 }
 
-/// メンバーの詳細のステータス欄。名簿から分かるまでは「未設定」と区別して、読み込み中か再読み込みを示す。
+/// メンバーの詳細のステータス欄。名簿か相手のプロフィールで分かるまでは「未設定」と区別して、読み込み中か再読み込みを示す。
 private struct MemberStatusSection: View {
     let member: Person
     let load: WorkspaceStore.MemberStatusLoad
@@ -317,7 +316,7 @@ private struct MemberStatusSection: View {
             ProgressView("読み込み中…")
         case .failed:
             Text("ステータスを読み込めませんでした。").foregroundStyle(.secondary)
-            Button("再読み込み") { Task { await workspace.loadDirectory() } }
+            Button("再読み込み") { Task { await workspace.loadMemberProfile(member, retry: true) } }
                 .accessibilityIdentifier("member-status-retry")
         case .known:
             known

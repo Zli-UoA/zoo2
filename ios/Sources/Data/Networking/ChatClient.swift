@@ -12,6 +12,9 @@ protocol ChatClient: InboxClient, HomeClient, CallClient, TypingClient, Presence
     /// 本人のプロフィール（ステータス・版・在席・手動の離席・通知の一時停止）を読む（`GET /api/users/me/profile`）。
     /// セッションの開始時に 1 回だけ読み、在席の共有処理と本人のステータスで共有する。
     func ownStatus() async throws -> OwnProfile
+    /// 名簿（共有ユーザー・全件名簿）にいない人のステータスを読む（`GET /api/users/{id}/profile`）。
+    /// メンバー詳細が、名簿の初回の同期の後も相手がいないときにだけ使う。名簿にいる人には使わない。
+    func memberProfile(id: String) async throws -> Person
     func channels() async throws -> [Channel]
     func joinedThreads(before: String?, through: String?) async throws -> ChannelThreadPage
     func channel(id: String) async throws -> Channel

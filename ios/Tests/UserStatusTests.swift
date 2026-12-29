@@ -88,6 +88,21 @@ struct UserStatusTests {
         #expect(saved == OwnProfile(status: UserStatus(emoji: ":sakura:", text: "昼休み", expiresAt: Self.expiry), rev: 7, presence: .active))
     }
 
+    @Test("名簿にいない人のステータスは GET /api/users/{id}/profile の応答から読む")
+    func readsMemberProfile() async throws {
+        let harness = try ChatHarness()
+        defer { harness.close() }
+        harness.stub { request in
+            #expect(request.url?.path == "/api/users/u2/profile")
+            #expect(request.httpMethod == "GET")
+            let body = #"{"id":"u2","user_name":"aoi","display_name":"あおい","avatar_url":null,"status_text":"昼休み","status_emoji":":sakura:","status_expires_at":"2026-12-27T03:15:00+00:00","fields":{},"guest_kind":null,"presence":"away"}"#
+            return (200, [:], Data(body.utf8))
+        }
+        let person = try await harness.client.memberProfile(id: "u2")
+        #expect(person.user_name == "aoi")
+        #expect(person.status(at: Self.expiry.addingTimeInterval(-60)) == UserStatus(emoji: ":sakura:", text: "昼休み", expiresAt: Self.expiry))
+    }
+
     @Test("解除は空文字と null を送り、版が分からなければ base_rev を送らない")
     func clearsStatus() async throws {
         let harness = try ChatHarness()
@@ -785,45 +800,68 @@ struct UserStatusTests {
         #expect(workspace.ownStatusRev == client.previewRev)
     }
 
-    @Test("名簿にいない人のステータスは、全件名簿で補うまで「未設定」と区別し、読めなければ再読み込みを示す")
-    func memberOutsideRosterLoadsDirectory() async throws {
+    @Test("名簿にいない人は、名簿の初回の同期までは読まずに待ち、同期の後も名簿にいなければプロフィールを 1 回読む。失敗したら再読み込みで読み直す")
+    func memberOutsideRosterReadsProfile() async throws {
         let client = PreviewChatClient()
         let aoi = "99999999-9999-4999-8999-999999999999"
         client.hiddenFromShared = [aoi]
         let workspace = WorkspaceStore(client: client, user: client.currentUser, recentEmojiDefaults: nil)
-        await workspace.refresh()
-        try await waitUntil { workspace.ownStatusLoad == .known }
-        // 未参加の公開チャンネルの詳細で個別に取得した行（ステータスの項目はない）。
+        // 共通のチャンネルを離れた人の、個別に取得した行（ステータスの項目はない）。
         let fetched = Person(id: aoi, user_name: "aoi", display_name: "あおい")
+        // 名簿の初回の同期の前は、読み込み中として何も読まない。
         #expect(workspace.memberStatusLoad(fetched) == .loading)
-        client.failingKinds = ["directory"]
-        await workspace.loadDirectory()
+        #expect(!workspace.memberNeedsProfile(fetched))
+        await workspace.loadMemberProfile(fetched)
+        #expect(client.requests("memberProfile").isEmpty)
+        // 同期の後も名簿にいないので、読む。失敗したら失敗として示し、自動では読み直さない。
+        await workspace.refresh()
+        try await waitUntil { workspace.peopleSynced }
+        #expect(workspace.memberNeedsProfile(fetched))
+        client.failingKinds = ["memberProfile"]
+        await workspace.loadMemberProfile(fetched)
         #expect(workspace.memberStatusLoad(fetched) == .failed)
+        #expect(!workspace.memberNeedsProfile(fetched))
+        await workspace.loadMemberProfile(fetched)
+        #expect(client.requests("memberProfile").count == 1)
+        // 再読み込みで読み直し、読めた値で補う。読めた後は読まない。
         client.failingKinds = []
-        await workspace.loadDirectory()
+        await workspace.loadMemberProfile(fetched, retry: true)
         #expect(workspace.memberStatusLoad(fetched) == .known)
         #expect(workspace.statusRow(fetched).status_text == "在宅勤務")
-        #expect(workspace.memberStatusLoad(Person(id: "44444444-4444-4444-8444-444444444444", user_name: "sakura", display_name: "さくら")) == .known)
+        #expect(workspace.statusRow(fetched).display_name == "あおい")
+        await workspace.loadMemberProfile(fetched)
+        #expect(client.requests("memberProfile").count == 2)
+        // 全件名簿は読まない。閉じたら読んだ値を捨てる。
+        #expect(client.requests("directory").isEmpty)
+        workspace.forgetMemberProfile(id: aoi)
+        #expect(workspace.memberStatusLoad(fetched) == .loading)
+        // 名簿にいる人には読まない。
+        let sakura = Person(id: "44444444-4444-4444-8444-444444444444", user_name: "sakura", display_name: "さくら")
+        #expect(workspace.memberStatusLoad(sakura) == .known)
+        #expect(!workspace.memberNeedsProfile(sakura))
+        await workspace.loadMemberProfile(sakura)
+        #expect(client.requests("memberProfile").count == 2)
     }
 
-    @Test("詳細を開いた時点で共有ユーザーにいた人が、表示中に共有ユーザーから外れたら、全件名簿の取得が要ると判定し、読んで補う")
-    func memberLeavingSharedRosterNeedsDirectory() async throws {
+    @Test("詳細を開いた時点で共有ユーザーにいた人が、表示中に共有ユーザーから外れたら、プロフィールの取得が要ると判定し、読んで補う")
+    func memberLeavingSharedRosterReadsProfile() async throws {
         let client = PreviewChatClient()
         let sakura = "44444444-4444-4444-8444-444444444444"
         let workspace = WorkspaceStore(client: client, user: client.currentUser, recentEmojiDefaults: nil)
         await workspace.refresh()
         try await waitUntil { workspace.people[sakura] != nil }
         let shown = Person(id: sakura, user_name: "sakura", display_name: "さくら")
-        // 開いた時点では共有ユーザーにいるので、全件名簿は読まない。
-        #expect(!workspace.memberNeedsDirectory(shown))
-        // 表示中に共有ユーザーから外れた。全件名簿は未取得なので、詳細のタスクのキーが変わり、読み直す。
+        // 開いた時点では共有ユーザーにいるので、読まない。
+        #expect(!workspace.memberNeedsProfile(shown))
+        // 表示中に共有ユーザーから外れた。全件名簿もないので、詳細のタスクのキーが変わり、読む。
         client.hiddenFromShared = [sakura]
         try await sync(workspace)
         #expect(workspace.people[sakura] == nil)
-        #expect(workspace.memberNeedsDirectory(shown))
+        #expect(workspace.memberNeedsProfile(shown))
         #expect(workspace.memberStatusLoad(shown) == .loading)
-        await workspace.loadDirectory()
-        #expect(!workspace.memberNeedsDirectory(shown))
+        await workspace.loadMemberProfile(shown)
+        #expect(!workspace.memberNeedsProfile(shown))
+        #expect(client.requests("memberProfile").count == 1)
         #expect(workspace.statusRow(shown).status_text == "昼休み")
     }
 

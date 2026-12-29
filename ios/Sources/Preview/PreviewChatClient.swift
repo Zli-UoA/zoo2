@@ -124,7 +124,7 @@ final class PreviewChatClient: ChatClient {
     /// テスト用：この種類の取得は、受けた順番が `heldRequests` から外されるまで応答しない。
     var heldKinds: Set<String> = []
     var heldRequests: Set<Int> = []
-    /// テスト用：この種類の取得は、受けた後に失敗する（`people`・`directory`・`channels`・`ownStatus`）。
+    /// テスト用：この種類の取得は、受けた後に失敗する（`people`・`directory`・`channels`・`ownStatus`・`memberProfile`）。
     var failingKinds: Set<String> = []
     /// テスト用：共有ユーザーに含めない人（全件名簿にだけいる人を試す）。
     var hiddenFromShared: Set<String> = []
@@ -745,6 +745,12 @@ final class PreviewChatClient: ChatClient {
     func people() async throws -> [Person] { previewPeople }
     func person(id: String) async throws -> Person {
         guard let person = previewPeople.first(where: { $0.id == id }) else { throw ZooError.rejected(404, "ユーザーがいません。") }
+        return person
+    }
+    func memberProfile(id: String) async throws -> Person {
+        let person = await respond("memberProfile", previewPeople.first { $0.id == id })
+        if failingKinds.contains("memberProfile") { throw ZooError.rejected(503, "") }
+        guard let person else { throw ZooError.rejected(404, "ユーザーがいません。") }
         return person
     }
     func readStates(allowCached: Bool) async throws -> [ChannelReadState] {
