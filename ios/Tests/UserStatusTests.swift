@@ -551,13 +551,14 @@ struct UserStatusTests {
         #expect(workspace.presence.own.notifications == .on)
     }
 
-    @Test("最初の本人のプロフィールの取得に失敗した後、回線が戻ったら読み直す")
+    @Test("最初の本人のプロフィールの取得に失敗した後、回線が戻ったら読み直し、タイムゾーンの設定も受け取る")
     func reconnectRereadsOwnProfile() async throws {
         let client = PreviewChatClient()
         let workspace = try await loadedWorkspace(client, text("A"))
         client.failingKinds.insert("ownStatus")
         await workspace.loadOwnProfile()
         #expect(workspace.ownProfileFailed)
+        #expect(workspace.timeZone.setting == nil)
         client.failingKinds.remove("ownStatus")
         let reads = client.requests("ownStatus").count
         workspace.connectionChanged(online: false)
@@ -566,6 +567,7 @@ struct UserStatusTests {
         try await waitUntil { workspace.presence.own.profileKnown }
         #expect(client.requests("ownStatus").count == reads + 1)
         #expect(!workspace.ownProfileFailed)
+        #expect(workspace.timeZone.setting == OwnTimeZone(name: "Asia/Tokyo", automatic: true))
     }
 
     @Test("本人のプロフィールを読めなければ、在席・通知の一時停止を保存しない")

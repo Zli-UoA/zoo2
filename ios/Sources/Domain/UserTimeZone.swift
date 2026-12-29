@@ -19,13 +19,13 @@ enum TimeZoneDetection: Equatable, Sendable {
     case skip
 
     /// `detected` は端末の今のタイムゾーン、`last` はこの端末がこのアカウントで前回検出した値、`zone` は今の設定。
-    /// 手動の間は端末に従わない。送るのは、アカウントに値がないときか、この端末の検出値が前回から変わったときだけにし、
-    /// 動いていない端末が、ほかの端末が後から送った値を取り戻さないようにする。
+    /// 手動の間は端末に従わない。送るのは、この端末の検出値が前回から変わったときだけにし、
+    /// 動いていない端末が、ほかの端末が後から送った値を取り戻さないようにする。アカウントに値がないのに前回と同じなのは、
+    /// その値が 400 で拒否されたときだけなので、端末の値が変わるまで送らない（アプリを起動し直しても）。
     static func action(detected: String, last: String?, zone: OwnTimeZone) -> TimeZoneDetection {
         guard zone.automatic else { return .skip }
         if detected == zone.name { return detected == last ? .skip : .keep }
-        if zone.name == nil || detected != last { return .send }
-        return .skip
+        return detected != last ? .send : .skip
     }
 }
 

@@ -299,9 +299,34 @@ struct UserTimeZoneTests {
         store.deviceZoneChanged()
         try await settle()
         #expect(harness.client.sent.count == 1)
+        // アプリを起動し直しても（同じ保存先で作り直しても）、拒否された値は送らず、手動は UTC から始める。
+        store.shutdown()
+        let restarted = harness.store()
+        restarted.sceneChanged(active: true)
+        restarted.receiveRead(harness.profile, from: restarted.beginRead())
+        restarted.deviceZoneChanged()
+        try await settle()
+        #expect(harness.client.sent.count == 1)
+        restarted.setAutomatic(false)
+        try await waitUntil { restarted.setting?.automatic == false }
+        #expect(harness.client.sent.last == ["time_zone": .string("UTC"), "time_zone_automatic": .bool(false)])
+    }
+
+    @Test("タイムゾーンの応答から15秒を過ぎて届いたほかの保存の応答は、タイムゾーンも受け取る")
+    func acceptsOtherSaveAfterWindow() async throws {
+        let harness = ZoneHarness(zone: OwnTimeZone(name: "Asia/Tokyo", automatic: true))
+        let clock = ZoneClock()
+        let store = harness.store(now: { clock.now })
+        store.receiveRead(harness.profile, from: store.beginRead())
         store.setAutomatic(false)
         try await waitUntil { store.setting?.automatic == false }
-        #expect(harness.client.sent.last == ["time_zone": .string("UTC"), "time_zone_automatic": .bool(false)])
+        clock.now += 14
+        store.receiveOtherSave(OwnProfile(status: .empty, rev: 2, timeZone: OwnTimeZone(name: "Asia/Tokyo", automatic: true)))
+        #expect(store.setting == OwnTimeZone(name: "Asia/Tokyo", automatic: false))
+        // ほかの端末が後から自動に戻した値は、15秒を過ぎたら受け取る。
+        clock.now += 2
+        store.receiveOtherSave(OwnProfile(status: .empty, rev: 3, timeZone: OwnTimeZone(name: "Europe/London", automatic: true)))
+        #expect(store.setting == OwnTimeZone(name: "Europe/London", automatic: true))
     }
 
     @Test("タイムゾーンの保存の直後に届いたほかの保存の応答では、保存したタイムゾーンを戻さない")
@@ -412,10 +437,16 @@ private final class ZoneHarness {
     /// サーバーの今の本人のプロフィール。
     var profile: OwnProfile { OwnProfile(status: .empty, rev: 1, timeZone: client.zone) }
 
-    func store() -> TimeZoneStore {
+    func store(now: @escaping () -> Date = { Date() }) -> TimeZoneStore {
         TimeZoneStore(client: client, server: "https://ui.test.invalid", userID: userID, defaults: defaults,
-                      device: { [unowned self] in self.device })
+                      device: { [unowned self] in self.device }, now: now)
     }
+}
+
+/// テストで進める時計。
+@MainActor
+private final class ZoneClock {
+    var now = Date(timeIntervalSince1970: 1_800_000_000)
 }
 
 @MainActor

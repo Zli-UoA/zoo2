@@ -222,7 +222,9 @@ final class TimeZoneStore {
         guard let setting, setting.automatic != on else { return }
         let device = self.device().identifier
         // 未設定で端末の値をサーバーが拒否していたら、手動は UTC から始める（選択の画面を開けるように）。
-        let fallback = device == rejectedZone ? "UTC" : device
+        // 未設定のまま前回の検出値と同じなのは拒否されたときだけなので、起動し直した後もそれで判断する。
+        let rejected = device == rejectedZone || (setting.name == nil && device == memory.value)
+        let fallback = rejected ? "UTC" : device
         save(on ? device : (setting.name ?? fallback), automatic: on, detected: on ? device : nil)
     }
 

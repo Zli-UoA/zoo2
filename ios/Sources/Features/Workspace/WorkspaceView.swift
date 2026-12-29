@@ -266,10 +266,14 @@ private struct PresenceLifecycle: ViewModifier {
             .onChange(of: scenePhase, initial: true) { (_: ScenePhase, phase: ScenePhase) in
                 sceneChanged(phase)
             }
-            // 回線のない間は在席の送信と照会を止め、戻ったら読み直す。
-            .task { await watchConnection() }
-            // 本人のプロフィール（在席・手動の離席・通知の一時停止）は、セッションの開始時に 1 回だけ読む。
-            .task { await workspace.loadOwnProfile() }
+            // アカウント切替で画面を保ったまま別のアカウントの処理に替わったら、そちらにも前面かを渡す。
+            .onChange(of: ObjectIdentifier(workspace)) { (_: ObjectIdentifier, _: ObjectIdentifier) in
+                sceneChanged(scenePhase)
+            }
+            // 回線のない間は在席の送信と照会を止め、戻ったら読み直す。アカウントが替わったら、新しい方へ渡し直す。
+            .task(id: ObjectIdentifier(workspace)) { await watchConnection() }
+            // 本人のプロフィール（在席・手動の離席・通知の一時停止・タイムゾーン）は、セッションの開始時（アカウントの切替を含む）に 1 回だけ読む。
+            .task(id: ObjectIdentifier(workspace)) { await workspace.loadOwnProfile() }
             // 画面に触れた操作と文字の入力を、在席の最終操作として記録する（入力の内容は送らない）。
             .background { PresenceActivityProbe(presence: presence).allowsHitTesting(false) }
             .onReceive(NotificationCenter.default.publisher(for: UITextField.textDidChangeNotification)) { (_: Notification) in
