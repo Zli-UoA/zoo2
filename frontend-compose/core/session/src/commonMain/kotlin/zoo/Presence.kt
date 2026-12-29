@@ -475,7 +475,13 @@ class PresenceHub(
     /** この端末が送れなくなった。別の端末が動いている場合があるので、自分のランプは古い値でなく不明にする。 */
     private fun forgetOwnPresence() {
         val current = ownState.value
-        if (current.manualAway || current.presence == null) return
+        // 手動の離席中は離席を示し続けるが、不明にしたことは数える。その前に始めた読み込みが手動の離席を終えていても、
+        // 読み込みの在席（失効前のアクティブ）でも終わった手動の離席でもなく不明にする。
+        if (current.manualAway) {
+            lampsCleared++
+            return
+        }
+        if (current.presence == null) return
         // 不明にしたことを数え、それより前に始めた読み込みの在席（失効前のアクティブ）で戻さない。
         lampsCleared++
         ownState.update { if (it.manualAway || it.presence == null) it else it.copy(presence = null) }
@@ -580,22 +586,30 @@ class PresenceHub(
 
     /**
      * [keepPresence] は読む間に heartbeat の応答を反映した（在席と手動の設定はそちらが新しい）。[lampCleared] は読む間に
-     * 本人のランプを不明にした（失効前に読んだ在席で戻さない。手動の離席は読み込みのとおりに示す）。
+     * 本人のランプを不明にした（失効前に読んだ在席で戻さない。手動の離席は読み込みのとおりに示し、手動の離席中に不明にして
+     * 読み込みが手動の離席を終えたら不明にする）。
      */
     private fun applyProfile(profile: JsonObject, keepPresence: Boolean, lampCleared: Boolean = false) {
         lastProfile = profile
-        profile.profileRev()?.let { rev -> ownRev = maxOf(ownRev ?: rev, rev) }
+        val shownRev = ownRev
+        val rev = profile.profileRev()
+        rev?.let { ownRev = maxOf(ownRev ?: it, it) }
         val manualAway = profile.text("presence_override") == "away"
         val presence = Presence.parse(profile.text("presence"))
+        // 表示している設定より新しい版で手動の設定が違えば（ほかの端末での手動の離席・解除）、読む間の heartbeat の応答より
+        // 読み込みの手動の設定を使う。手動の設定が同じなら、heartbeat の自動の在席を守る。
+        val newer = rev != null && (shownRev == null || rev > shownRev)
         ownState.update {
+            val keep = keepPresence && !(newer && it.manualAway != manualAway)
             OwnPresence(
                 presence = when {
-                    keepPresence -> it.presence
+                    keep -> it.presence
                     manualAway -> Presence.Away
-                    lampCleared -> it.presence
+                    // 読む間に不明にした。手動の離席が示していた離席は、終わったので不明にする。
+                    lampCleared -> if (it.manualAway) null else it.presence
                     else -> presence
                 },
-                manualAway = if (keepPresence) it.manualAway else manualAway,
+                manualAway = if (keep) it.manualAway else manualAway,
                 dndUntil = statusInstantMillis(profile.text("dnd_until")),
                 dndResumedAt = statusInstantMillis(profile.text("dnd_resumed_at")),
                 loaded = true,
