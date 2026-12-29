@@ -92,6 +92,11 @@ pub enum AppEvent {
         seq: u64,
         result: Result<crate::api::MyProfile, String>,
     },
+    /// 名簿にいない相手のプロフィールの取得の結果（取得の番号, プロフィール / 失敗の文）。
+    OutsideProfileLoaded {
+        seq: u64,
+        result: Result<crate::api::MyProfile, String>,
+    },
     NoticesWritten(Vec<String>, bool),
     Forwards(u64, Vec<(String, forwards::Source)>),
     ForwardSent(String, bool),
@@ -551,6 +556,10 @@ pub struct App {
     pub(super) unread_messages: Vec<String>,
     pub(super) keywords: keywords::Editor,
     pub(super) status_editor: status::Editor,
+    /// ユーザーの詳細の表示位置（狭い端末で `PgUp`・`PgDn`）。
+    pub(super) user_detail: status::Scroll,
+    /// 名簿にいない相手の詳細で読むステータス。
+    pub(super) outside: status::Outside,
     notice_since: HashMap<String, Instant>,
     notice_sent: HashSet<String>,
     notice_failed: HashSet<String>,
@@ -737,6 +746,8 @@ impl App {
             unread_messages: Vec::new(),
             keywords: keywords::Editor::default(),
             status_editor: status::Editor::default(),
+            user_detail: status::Scroll::default(),
+            outside: status::Outside::default(),
             notice_failed: HashSet::new(),
             notice_busy: false,
             newest_shown: None,
@@ -1236,6 +1247,7 @@ impl App {
             AppEvent::KeywordResult(result) => self.finish_keywords(result),
             AppEvent::StatusSaved { seq, result } => self.finish_status(seq, result),
             AppEvent::OwnStatusLoaded { seq, result } => self.finish_own_status(seq, result),
+            AppEvent::OutsideProfileLoaded { seq, result } => self.finish_outside(seq, result),
             AppEvent::NoticesWritten(ids, ok) => {
                 self.notice_busy = false;
                 if !ok {

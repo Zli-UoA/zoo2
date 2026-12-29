@@ -16,7 +16,9 @@ use super::{
     app::{
         App, Focus, Mode, SELF_DM_LABEL, SidebarItem, Target,
         commands::{CommandMenu, CommandPostConfirm, Listing, MENU_ROWS, ShortcutPicker},
-        status::{Field, STATUS_MAX_CHARS, expiry_label, now_utc, short_emoji},
+        status::{
+            Field, OutsideState, STATUS_MAX_CHARS, Scroll, expiry_label, now_utc, short_emoji,
+        },
     },
     e2ee_chat::{self, ChannelEncryption, CreateForm, CreateKind},
     encryption::Screen,
@@ -2241,25 +2243,40 @@ fn draw_status_editor(frame: &mut Frame, app: &App) {
             message_end = rows.len();
         }
     }
-    // 枠に入らないときは、最後の行に PgUp・PgDn の案内を固定する（スクロールしても消えない）。
+    let anchor = |body: usize| {
+        if conflict_lines.is_some() {
+            // 409 の後は、今の値を全文と期限、写す操作の案内まで見せる（入らなければ先頭から。
+            // 残りと下書きは PgUp・PgDn で見る）。
+            conflict_end.saturating_sub(body).min(conflict_start)
+        } else {
+            message_end
+                .saturating_sub(body)
+                .min(focused_end.saturating_sub(1))
+        }
+    };
+    let rows = scrolled(rows, room, anchor, &editor.view);
+    draw_popup(frame, "ステータス", rows);
+}
+
+/// 枠（`room` 行）に入らない行を、既定の位置（`anchor` に本文の行数を渡して決める）から
+/// `scroll` だけずらして見せる。入らないときは、最後の行に PgUp・PgDn の案内と続きの有無（▲▼）を
+/// 固定する（スクロールしても消えない）。
+fn scrolled(
+    mut rows: Vec<Line<'static>>,
+    room: usize,
+    anchor: impl FnOnce(usize) -> usize,
+    scroll: &Scroll,
+) -> Vec<Line<'static>> {
     let overflow = rows.len() > room;
     let body = if overflow {
         room.saturating_sub(1).max(1)
     } else {
         room
     };
-    let anchor = if conflict_lines.is_some() {
-        // 409 の後は、今の値を全文と期限、写す操作の案内まで見せる（入らなければ先頭から。
-        // 残りと下書きは PgUp・PgDn で見る）。
-        conflict_end.saturating_sub(body).min(conflict_start)
-    } else {
-        message_end
-            .saturating_sub(body)
-            .min(focused_end.saturating_sub(1))
-    };
+    let anchor = anchor(body);
     let last = rows.len().saturating_sub(body).max(anchor);
-    let first = anchor.saturating_add_signed(editor.scroll).min(last);
-    editor.drawn.set((anchor, first, last));
+    let first = anchor.saturating_add_signed(scroll.offset).min(last);
+    scroll.drawn.set((anchor, first, last));
     rows.drain(..first);
     if overflow {
         let below = rows.len() > body;
@@ -2275,14 +2292,25 @@ fn draw_status_editor(frame: &mut Frame, app: &App) {
             Style::new().fg(ACCENT),
         ));
     }
-    draw_popup(frame, "ステータス", rows);
+    rows
 }
 
 fn draw_user_detail(frame: &mut Frame, app: &App, user_id: &str) {
     let mut lines = Vec::new();
     let user = app.store.user(user_id);
+    // 名簿にいない相手（共通のチャンネルがない）は、開いたときに読んだプロフィールを使う。
+    let outside = match (&app.outside.current, user) {
+        (Some((id, state)), None) if id == user_id => Some(state),
+        _ => None,
+    };
+    let display = match outside {
+        Some(OutsideState::Loaded {
+            name: Some(name), ..
+        }) => sanitize_display(name).into_owned(),
+        _ => app.store.display_name(user_id),
+    };
     let mut name = vec![Span::styled(
-        app.store.display_name(user_id),
+        display,
         Style::new().add_modifier(Modifier::BOLD),
     )];
     if let Some(user) = user {
@@ -2299,9 +2327,36 @@ fn draw_user_detail(frame: &mut Frame, app: &App, user_id: &str) {
     }
     lines.push(Line::from(name));
     lines.push(Line::from(""));
-    match app.store.user_status(user_id, now_utc()) {
-        Some(status) => {
-            let label = [status.emoji, status.text]
+    let status = match outside {
+        Some(OutsideState::Loading) => {
+            lines.push(Line::styled("ステータス: 読み込み中…", DIM));
+            None
+        }
+        Some(OutsideState::Failed) => {
+            lines.push(Line::styled(
+                "ステータスを読み込めませんでした（r: 再試行）",
+                Style::new().fg(Color::Red),
+            ));
+            None
+        }
+        Some(OutsideState::Loaded { status, .. }) => {
+            let live = status.clone().live(now_utc());
+            let (emoji, text, expires_at) = live.parts();
+            Some((
+                short_emoji(emoji),
+                sanitize_display(text).into_owned(),
+                expires_at,
+            ))
+        }
+        None => app
+            .store
+            .user_status(user_id, now_utc())
+            .map(|status| (status.emoji, status.text, status.expires_at)),
+    };
+    let unset_known = !matches!(outside, Some(OutsideState::Loading | OutsideState::Failed));
+    match status.filter(|(emoji, text, _)| !emoji.is_empty() || !text.is_empty()) {
+        Some((emoji, text, expires_at)) => {
+            let label = [emoji, text]
                 .into_iter()
                 .filter(|part| !part.is_empty())
                 .collect::<Vec<_>>()
@@ -2309,13 +2364,13 @@ fn draw_user_detail(frame: &mut Frame, app: &App, user_id: &str) {
             lines.push(Line::from(format!("ステータス: {label}")));
             lines.push(Line::from(format!(
                 "期限: {}",
-                status
-                    .expires_at
+                expires_at
                     .map(expiry_label)
                     .unwrap_or_else(|| "自動で解除しない".into())
             )));
         }
-        None => lines.push(Line::from("ステータス: 未設定")),
+        None if unset_known => lines.push(Line::from("ステータス: 未設定")),
+        None => {}
     }
     lines.push(Line::from(""));
     if user_id == app.me.id {
@@ -2323,7 +2378,18 @@ fn draw_user_detail(frame: &mut Frame, app: &App, user_id: &str) {
     } else {
         lines.push(Line::styled("Esc: 閉じる", DIM));
     }
-    draw_popup(frame, "ユーザーの詳細", lines);
+    // 狭い端末で長い本文を折り返すと期限が枠の外に出るため、先頭から見せて PgUp・PgDn で続きを読む。
+    let inner = usize::from(frame.area().width.min(POPUP_WIDTH).saturating_sub(2)).max(1);
+    let room = usize::from(frame.area().height.saturating_sub(2)).max(1);
+    let rows = lines
+        .into_iter()
+        .flat_map(|line| timeline::wrap(line, inner))
+        .collect();
+    draw_popup(
+        frame,
+        "ユーザーの詳細",
+        scrolled(rows, room, |_| 0, &app.user_detail),
+    );
 }
 
 fn draw_inbox(frame: &mut Frame, app: &App, index: usize) {
@@ -7069,6 +7135,93 @@ mod tests {
             }],
         });
         assert!(app.active_threads[0].thread_archive_at.is_none());
+    }
+
+    #[tokio::test]
+    async fn the_user_detail_of_someone_outside_the_roster_shows_loading_not_unset() {
+        use crate::ui::app::status::OwnStatus;
+        let mut app = app();
+        app.mode = Mode::UserDetail {
+            user_id: "u9".into(),
+        };
+        app.outside.current = Some(("u9".into(), OutsideState::Loading));
+        let screen = render(&mut app);
+        assert!(screen.contains("ステータス: 読み込み中…"), "{screen}");
+        assert!(!screen.contains("未設定"), "{screen}");
+        app.outside.current = Some(("u9".into(), OutsideState::Failed));
+        let screen = render(&mut app);
+        assert!(screen.contains("r: 再試行"), "{screen}");
+        assert!(!screen.contains("未設定"), "{screen}");
+        app.outside.current = Some((
+            "u9".into(),
+            OutsideState::Loaded {
+                name: Some("Dave".into()),
+                status: OwnStatus::for_test(
+                    "🚄",
+                    "出張中",
+                    Some(jiff::civil::date(2099, 1, 1).at(0, 0, 0, 0)),
+                ),
+            },
+        ));
+        let screen = render(&mut app);
+        assert!(screen.contains("Dave"), "{screen}");
+        assert!(screen.contains("ステータス: 🚄 出張中"), "{screen}");
+        assert!(screen.contains("期限: 2099"), "{screen}");
+        app.outside.current = Some((
+            "u9".into(),
+            OutsideState::Loaded {
+                name: None,
+                status: OwnStatus::for_test("", "", None),
+            },
+        ));
+        assert!(render(&mut app).contains("ステータス: 未設定"));
+    }
+
+    #[tokio::test]
+    async fn the_user_detail_scrolls_to_a_long_status_and_its_expiry_on_a_small_terminal() {
+        let mut app = app();
+        let text = format!("{}◆", "あ".repeat(99));
+        app.on_shape(ShapeEvent::Batch(
+            ShapeId::Users,
+            batch(vec![(
+                "u2",
+                json!({ "id": "u2", "user_name": "bob", "display_name": "Bob",
+                    "status_emoji": "🚃", "status_text": text,
+                    "status_expires_at": "2099-01-01 00:00:00+00" }),
+            )]),
+        ));
+        app.mode = Mode::UserDetail {
+            user_id: "u2".into(),
+        };
+        let screen = render_sized(&mut app, 30, 10);
+        // 名前から見せ、続きがあることとスクロールの操作を最後の行で示す。
+        assert!(screen.contains("Bob (@bob)"), "{screen}");
+        assert!(screen.contains("PgUp・PgDn: スクロール ▼"), "{screen}");
+        assert!(!screen.contains("期限: 2099"), "{screen}");
+        // PgDn で本文の末尾と期限まで読める（行き過ぎない）。
+        let mut seen = String::new();
+        for _ in 0..10 {
+            press(&mut app, KeyCode::PageDown);
+            let screen = render_sized(&mut app, 30, 10);
+            assert!(screen.contains("PgUp・PgDn: スクロール"), "{screen}");
+            seen.push_str(&screen);
+        }
+        assert!(seen.contains("◆"), "{seen}");
+        assert!(seen.contains("期限: 2099"), "{seen}");
+        let screen = render_sized(&mut app, 30, 10);
+        assert!(screen.contains("Esc: 閉じる"), "{screen}");
+        assert!(screen.contains("PgUp・PgDn: スクロール ▲"), "{screen}");
+        // PgUp で先頭に戻れる。開き直すと先頭から。
+        for _ in 0..10 {
+            press(&mut app, KeyCode::PageUp);
+            render_sized(&mut app, 30, 10);
+        }
+        assert!(render_sized(&mut app, 30, 10).contains("Bob (@bob)"));
+        press(&mut app, KeyCode::PageDown);
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(app.mode, Mode::Normal);
+        press(&mut app, KeyCode::Char('U'));
+        assert_eq!(app.user_detail.offset, 0);
     }
 
     #[tokio::test]
