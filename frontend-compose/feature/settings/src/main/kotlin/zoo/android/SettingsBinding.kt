@@ -201,10 +201,11 @@ private fun applySettingsAction(
             val id = action.id
             // 在席の行は押した行が示していた操作をする。押した後にほかの端末の変更で行が描き変わっても（同じ場所に
             // 反対の操作の行がある）、その操作に置き換えず、行の消えた操作も捨てない。
-            if (id == PRESENCE_SET_AWAY || id == PRESENCE_SET_ACTIVE) {
-                if (online && (view.entry(PRESENCE_SET_AWAY) ?: view.entry(PRESENCE_SET_ACTIVE)) != null) {
-                    state.setManualAway(id == PRESENCE_SET_AWAY)
-                }
+            val presenceRow = parsePresenceRowId(id)
+            if (presenceRow != null) {
+                val shown = view.screen.let { it as? AndroidScreen.SettingsDetail }?.groups.orEmpty()
+                    .any { group -> group.entries.any { parsePresenceRowId(it.id) != null } }
+                if (online && shown) state.setManualAway(presenceRow.first, presenceRow.second)
                 return
             }
             val entry = view.entry(id) ?: return

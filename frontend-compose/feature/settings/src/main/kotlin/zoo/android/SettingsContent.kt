@@ -22,7 +22,8 @@ interface SettingsContent : SettingsWindow {
      * 「ログイン状態を離席中に変更」（[away]）「アクティブに変更」。押した行が示していた操作をする（ほかの端末の変更で
      * 行が描き変わっても、押した行と違う操作に置き換えない）。
      */
-    fun setManualAway(away: Boolean)
+    /** [baseRev] は行を描いたときの本人の設定の版（保存の `base_rev`）。 */
+    fun setManualAway(away: Boolean, baseRev: Long?)
     /** 通知の一時停止のシートを開く。 */
     fun openNotificationPause()
 
@@ -53,7 +54,7 @@ interface SettingsContent : SettingsWindow {
         val notifications = if (until == null) app.t("userStatus.on") else app.t("userStatus.off") + " · " +
             app.t("userStatus.until", "time" to statusUntilTime(until, now, java.util.Locale.forLanguageTag(app.env.locale)))
         return listOf(
-            SettingsEntry.Command(if (own.manualAway) PRESENCE_SET_ACTIVE else PRESENCE_SET_AWAY, toggle.replace("<strong>", "").replace("</strong>", ""), strongMarkup(toggle)),
+            SettingsEntry.Command(presenceRowId(own.manualAway, app.presence.settingsRev), toggle.replace("<strong>", "").replace("</strong>", ""), strongMarkup(toggle)),
             SettingsEntry.Destination("notification-pause", app.t("notifications.title"), notifications),
         )
     }
@@ -190,3 +191,17 @@ internal fun accountProfileUrl(issuer: String): String? = runCatching {
 /** 本人のメニューの在席の行。押した行の操作を id に持たせる。 */
 const val PRESENCE_SET_AWAY = "presence:away"
 const val PRESENCE_SET_ACTIVE = "presence:active"
+
+/**
+ * 在席の行の ID。押した行が示していた操作（離席／アクティブ）と、行を描いたときの本人の設定の版を持つ。版は保存の
+ * `base_rev` に送り、描いた後のほかの端末の変更を 409 で知る。
+ */
+fun presenceRowId(manualAway: Boolean, rev: Long?): String =
+    (if (manualAway) PRESENCE_SET_ACTIVE else PRESENCE_SET_AWAY) + (rev?.let { "@$it" } ?: "")
+
+/** 在席の行の ID から、操作（離席にするか）と描いたときの版を読む。在席の行でなければ null。 */
+fun parsePresenceRowId(id: String): Pair<Boolean, Long?>? {
+    val action = id.substringBefore('@')
+    if (action != PRESENCE_SET_AWAY && action != PRESENCE_SET_ACTIVE) return null
+    return (action == PRESENCE_SET_AWAY) to id.substringAfter('@', "").toLongOrNull()
+}

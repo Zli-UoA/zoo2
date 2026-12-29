@@ -125,9 +125,9 @@ class ConnectedScreenState(
         pauseMenuRev = app.presence.settingsRev
         pausingNotifications = true
     }
-    override fun setManualAway(away: Boolean) {
+    override fun setManualAway(away: Boolean, baseRev: Long?) {
         if (!app.presence.own.value.loaded) return
-        savePresence { if (!app.presence.setManualAway(away)) app.toast = app.t("userStatus.presenceFailed") }
+        savePresence { if (!app.presence.setManualAway(away, baseRev)) app.toast = app.t("userStatus.presenceFailed") }
     }
     /** [minutes] 分、押した時刻から通知を一時停止する。null で再開する。 */
     fun pauseNotifications(minutes: Int?) {

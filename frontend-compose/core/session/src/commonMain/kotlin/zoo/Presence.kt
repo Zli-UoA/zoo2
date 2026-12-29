@@ -659,8 +659,9 @@ class PresenceHub(
      * 手動の離席、または自動判定に戻す。自動に戻したときはこの操作から60分を数え直し、この端末から直ちに送る。
      * その送信が失敗したら false（自動の設定は保存済み）。保存に失敗したら例外。
      */
-    suspend fun setManualAway(away: Boolean): Boolean {
-        val adopted = patchOwn(buildJsonObject { put("presence", if (away) "away" else "auto") })
+    suspend fun setManualAway(away: Boolean, baseRev: Long? = null): Boolean {
+        // [baseRev] は行・メニューを描いたときの版。描いた後のほかの端末の変更は 409 で知る。
+        val adopted = patchOwn(buildJsonObject { put("presence", if (away) "away" else "auto") }, baseRev)
         // 古い版の応答（その後に別の変更を受け取った）では、自動に戻した後の送信もしない。
         if (away || !adopted) return true
         lastActivity = now()
