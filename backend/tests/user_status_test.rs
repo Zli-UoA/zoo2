@@ -480,6 +480,50 @@ async fn resuming_a_running_pause_early_records_the_server_time() -> anyhow::Res
 }
 
 #[tokio::test]
+async fn a_resume_that_waited_past_the_deadline_is_not_an_early_resume() -> anyhow::Result<()> {
+    let (state, app, me, _) = setup().await?;
+    let until = (jiff::Timestamp::now() + jiff::SignedDuration::from_millis(1500)).to_string();
+    let (s, v) = request(
+        &app,
+        "PATCH",
+        "/api/users/me/profile",
+        &me,
+        json!({"dnd_until":until}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    // Another save holds the user's row; the resume starts before the deadline and waits.
+    let mut db = state.db.clone();
+    let mut held = db.transaction().await?;
+    test_db::one(
+        &mut held,
+        "SELECT json_build_object('id',id)::text FROM users WHERE id=$1 FOR UPDATE",
+        &[&me],
+    )
+    .await?;
+    let resume = tokio::spawn({
+        let (app, me) = (app.clone(), me.clone());
+        async move {
+            request(
+                &app,
+                "PATCH",
+                "/api/users/me/profile",
+                &me,
+                json!({"dnd_until":null}),
+            )
+            .await
+        }
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
+    held.commit().await?;
+    let (s, v) = resume.await?;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    // The pause had run out by the time the save got the row: it ended on its own.
+    assert!(v["dnd_resumed_at"].is_null(), "{v}");
+    Ok(())
+}
+
+#[tokio::test]
 async fn apps_without_preferences_read_do_not_get_the_resume_time() -> anyhow::Result<()> {
     let (_, app, owner, _) = setup().await?;
     let path = "/api/apps/v1/users/me/profile";
