@@ -46,7 +46,17 @@ export type StatusMember = {
   expiresAt: number | null;
   /** Unset time zones omit the local time row. */
   timeZone?: string;
+  /** The own profile revision this value comes from; saves send it as `base_rev`. */
+  rev?: number;
 };
+
+/** Another save landed first; `rev` is the current revision to save from after checking. */
+export class StatusConflictError extends Error {
+  constructor(readonly rev: number) {
+    super("profile_conflict");
+    this.name = "StatusConflictError";
+  }
+}
 
 function Glyph({ emoji }: { emoji: string }) {
   const { catalog } = useKitchenCatalog(!!kitchenParts(emoji));
@@ -237,14 +247,23 @@ function StatusEditor({
   const { t } = useTranslation();
   const now = clock();
   const [picker, setPicker] = useState(false);
-  const [failed, setFailed] = useState(false);
+  const [failed, setFailed] = useState<"failed" | "conflict" | null>(null);
+  // The revision the editor opened with, not the one that arrives while editing: a change saved
+  // elsewhere meanwhile must make this save fail instead of being overwritten.
+  const [baseRev, setBaseRev] = useState(member.rev);
   // Keep the input when saving fails so the user can retry.
   const save = async (next: StatusMember) => {
-    setFailed(false);
+    setFailed(null);
     try {
-      await onSave(next);
-    } catch {
-      setFailed(true);
+      await onSave({ ...next, rev: baseRev });
+    } catch (error) {
+      if (error instanceof StatusConflictError) {
+        // The next save starts from the value now shown, after the user has checked it.
+        setBaseRev(error.rev);
+        setFailed("conflict");
+      } else {
+        setFailed("failed");
+      }
     }
   };
   const [emoji, setEmoji] = useState(member.emoji);
@@ -280,7 +299,7 @@ function StatusEditor({
         const at = clock();
         const next = expiryFrom(at);
         if (hasStatus && next !== null && !(next > at)) {
-          setFailed(true);
+          setFailed("failed");
           return;
         }
         void save({
@@ -358,7 +377,7 @@ function StatusEditor({
       <p className="text-xs text-muted-foreground">{t("userStatus.visibility")}</p>
       {failed && (
         <p role="alert" className="text-sm text-destructive">
-          {t("userStatus.saveFailed")}
+          {failed === "conflict" ? t("userStatus.conflict") : t("userStatus.saveFailed")}
         </p>
       )}
       <div className="flex flex-wrap justify-end gap-2">

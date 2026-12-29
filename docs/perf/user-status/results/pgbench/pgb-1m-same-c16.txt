@@ -1,0 +1,18 @@
+tx=797 p50=315.71ms p95=2157.80ms p99=4276.74ms max=9367.42ms deadlocks=0
+lock waits >10ms: 6006 (max acquired after 81.1ms)
+wait events (100ms samples): Lock:tuple=54%, Lock:transactionid=39%, CPU:-=6%, IO:WALSync=0%, IPC:BufferIO=0%, LWLock:LockManager=0%
+latency average = 615.387 ms
+tps = 25.999898 (without initial connection time)
+         0.393           0  SELECT json_build_object('disabled',EXISTS(SELECT 1 FROM users WHERE id=
+         0.060           0  BEGIN;
+       570.120           0  SELECT row_to_json(u)::text FROM users u WHERE id=('00000000-0000-4000-8
+        35.231           0  UPDATE users SET display_name=COALESCE((jsonb_build_object('display_name
+         0.301           0  SELECT json_build_object('id',u.id,'profile_rev',u.profile_rev,'display_
+         2.747           0  COMMIT;
+plan/exec per statement (ms):
+797 | 0.227 | 569.912 | 9315.06 | SELECT row_to_json(u)::text FROM users u WHERE id=($2||lpad(
+797 | 0.113 | 34.939 | 75.47 | UPDATE users SET display_name=COALESCE((jsonb_build_object($
+797 | 0.122 | 0.174 | 0.60 | SELECT json_build_object($2,u.id,$3,u.profile_rev,$4,u.displ
+797 | 0.424 | 0.127 | 0.69 | SELECT json_build_object($2,EXISTS(SELECT $3 FROM users WHER
+330 | 0.149 | 0.133 | 0.26 | SELECT coalesce(wait_event_type,$1)||$2||coalesce(wait_event
+16 | 0.000 | 0.001 | 0.00 | COMMIT

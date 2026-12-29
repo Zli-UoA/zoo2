@@ -362,7 +362,7 @@ APIの失敗はHTTPステータスと `error` を返します。Appルートは 
 
 | 操作 | API | 主な入力 |
 | --- | --- | --- |
-| 自分のプロフィール・状態・設定 | `GET/PATCH /api/users/me/profile` | `display_name`, `status_text`, `status_emoji`, `status_expires_at`, `fields`, `preferences`, `presence: auto/away`, `dnd_until`。設定だけの変更では `users` を書き換えない。人の操作の PATCH は保存後の自分のプロフィール（GET と同じ形）を返し、過去の `status_expires_at` を400で拒否する。App の PATCH の応答と期限の扱いは従来どおり |
+| 自分のプロフィール・状態・設定 | `GET/PATCH /api/users/me/profile` | `display_name`, `status_text`, `status_emoji`, `status_expires_at`, `fields`, `preferences`, `presence: auto/away`, `dnd_until`, `base_rev`（任意）。設定だけの変更では `users` を書き換えない。GET は `profile_rev`（`users` の本人の列を書き換える保存ごとに1増える版）を含む。`base_rev` が今の `profile_rev` と違えば何も保存せず、409 `{"error":"profile_conflict","code":"profile_conflict","profile":{…今の自分のプロフィール…}}` を返す（省略時は従来どおり）。人の操作の PATCH は保存後の自分のプロフィール（GET と同じ形）を返し、過去の `status_expires_at` を400で拒否する。App の PATCH の応答と期限の扱いは従来どおり |
 | 公開プロフィール | `GET /api/users/{id}/profile` | 私的な設定や DND 終了時刻は返さない |
 | ゲスト・利用停止 | `PATCH /api/users/{id}/guest` | 管理者のみ。`kind: none/single/multi/deactivated` |
 | 在席の更新 | `POST /api/presence/heartbeat` | 可視のクライアントが30秒ごとに更新、90秒で away |

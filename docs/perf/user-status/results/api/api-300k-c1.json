@@ -1,0 +1,1 @@
+{"mode": "distinct", "clients": 1, "seconds": 30.0, "requests": 615, "rps": 20.5, "conflicts": 0, "errors": 0, "error_codes": [], "first_request_ms": [92.7], "p50": 47.67, "p95": 59.57, "p99": 69.21, "max": 91.81}
