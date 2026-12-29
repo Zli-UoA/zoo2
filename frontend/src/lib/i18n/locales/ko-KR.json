@@ -23,6 +23,7 @@
     "removeEmoji": "이모지 제거",
     "menu": "{{name}} 메뉴",
     "update": "상태 업데이트",
+    "unknown": "확인 중…",
     "on": "켜짐",
     "off": "꺼짐",
     "pause": "다음 시간 동안 알림 일시 중지…",
