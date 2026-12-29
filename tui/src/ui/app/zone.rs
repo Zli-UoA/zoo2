@@ -103,6 +103,9 @@ pub(in crate::ui) struct ZoneSync {
     retry_at: Option<Instant>,
     /// 応答を待っている、ほかの本人のプロフィールの保存（ステータス・本人メニュー）の数。
     others: u32,
+    /// テストで OS の代わりに使う検出値。
+    #[cfg(test)]
+    pub(in crate::ui) fixed: Option<String>,
     /// 応答を失った（確定したか分からない）検出値。再試行までに端末の設定が前回の値へ戻っても、
     /// サーバーには送った値が残っているかもしれないので、次の検出を必ず送る。
     unsure: Option<String>,
@@ -182,6 +185,15 @@ impl App {
         }
     }
 
+    /// この端末のタイムゾーン。テストでは固定の値を使う。
+    fn detect_zone(&self) -> Option<String> {
+        #[cfg(test)]
+        if let Some(fixed) = &self.own.zone.fixed {
+            return Some(fixed.clone());
+        }
+        device_zone()
+    }
+
     /// 本人のプロフィールの取得を始めるとき。
     pub(super) fn zone_read_started(&mut self) {
         self.own.zone.read_saves = self.own.zone.saves;
@@ -229,7 +241,7 @@ impl App {
             return;
         }
         self.own.zone.checked_at = Some(now);
-        let Some(detected) = device_zone() else {
+        let Some(detected) = self.detect_zone() else {
             return;
         };
         let next = if self.own.zone.unsure.is_some() {
@@ -428,12 +440,10 @@ mod tests {
 
     #[tokio::test]
     async fn the_first_zone_is_sent_once_and_says_that_everyone_sees_it() {
-        // Without an OS time zone there is nothing to send (checked by the manual test below).
-        let Some(device) = device_zone() else {
-            return;
-        };
+        let device = "Asia/Kathmandu".to_owned();
         let server = MockServer::start().await;
         let (mut app, mut events) = crate::ui::app::tests::api_test_app(&server.uri());
+        app.own.zone.fixed = Some("Asia/Kathmandu".into());
         app.own.network = true;
         Mock::given(method("PATCH"))
             .and(path("/api/users/me/profile"))
@@ -478,6 +488,7 @@ mod tests {
     async fn a_manual_zone_is_left_alone_and_a_late_read_does_not_undo_a_save() {
         let server = MockServer::start().await;
         let (mut app, _events) = crate::ui::app::tests::api_test_app(&server.uri());
+        app.own.zone.fixed = Some("Asia/Kathmandu".into());
         app.own.network = true;
         let manual: MyProfile = serde_json::from_value(
             json!({"id":"u1","time_zone":"Mars/Unknown","time_zone_automatic":false}),
@@ -510,11 +521,10 @@ mod tests {
 
     #[tokio::test]
     async fn a_failed_save_is_sent_again_after_the_pause_without_an_operation() {
-        let Some(device) = device_zone() else {
-            return;
-        };
+        let device = "Asia/Kathmandu".to_owned();
         let server = MockServer::start().await;
         let (mut app, mut events) = crate::ui::app::tests::api_test_app(&server.uri());
+        app.own.zone.fixed = Some("Asia/Kathmandu".into());
         app.own.network = true;
         Mock::given(method("PATCH"))
             .and(path("/api/users/me/profile"))
@@ -553,11 +563,10 @@ mod tests {
 
     #[tokio::test]
     async fn saves_that_overlapped_read_the_own_profile_again_once_all_answered() {
-        let Some(device) = device_zone() else {
-            return;
-        };
+        let device = "Asia/Kathmandu".to_owned();
         let server = MockServer::start().await;
         let (mut app, mut events) = crate::ui::app::tests::api_test_app(&server.uri());
+        app.own.zone.fixed = Some("Asia/Kathmandu".into());
         app.own.network = true;
         app.own.profile_due = None;
         Mock::given(method("PATCH"))
@@ -596,11 +605,10 @@ mod tests {
 
     #[tokio::test]
     async fn overlapping_saves_read_again_after_a_read_already_under_way() {
-        let Some(device) = device_zone() else {
-            return;
-        };
+        let device = "Asia/Kathmandu".to_owned();
         let server = MockServer::start().await;
         let (mut app, mut events) = crate::ui::app::tests::api_test_app(&server.uri());
+        app.own.zone.fixed = Some("Asia/Kathmandu".into());
         app.own.network = true;
         app.own.profile_due = None;
         Mock::given(method("PATCH"))
@@ -666,6 +674,7 @@ mod tests {
     async fn a_read_during_a_status_save_is_checked_again_after_its_answer() {
         let server = MockServer::start().await;
         let (mut app, _events) = crate::ui::app::tests::api_test_app(&server.uri());
+        app.own.zone.fixed = Some("Asia/Kathmandu".into());
         app.own.network = true;
         app.own.profile_due = None;
         // A status save is waiting while a read brings another device's newer zone.
@@ -688,11 +697,10 @@ mod tests {
 
     #[tokio::test]
     async fn a_save_without_an_answer_sends_the_next_detection_even_if_it_went_back() {
-        let Some(device) = device_zone() else {
-            return;
-        };
+        let device = "Asia/Kathmandu".to_owned();
         let server = MockServer::start().await;
         let (mut app, _events) = crate::ui::app::tests::api_test_app(&server.uri());
+        app.own.zone.fixed = Some("Asia/Kathmandu".into());
         app.own.network = true;
         let profile: MyProfile = serde_json::from_value(
             json!({"id":"u1","time_zone":device,"time_zone_automatic":true}),

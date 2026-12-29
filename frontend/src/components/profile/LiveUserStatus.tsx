@@ -339,8 +339,8 @@ export function LiveUserStatus({ children }: { children: ReactNode }) {
     renderBadge: (userId: string, channelId?: string) => (
       <LivePresenceBadge userId={userId} channelId={channelId} />
     ),
-    onManualAway: (away: boolean) =>
-      void hub.setManualAway(away).then((reported) => {
+    onManualAway: (away: boolean, baseRev?: number) =>
+      void hub.setManualAway(away, baseRev).then((reported) => {
         // Auto is saved; only the immediate report of activity failed.
         if (!reported) toast.warning(t("userStatus.presenceFailed"));
       }, failed),
@@ -349,8 +349,10 @@ export function LiveUserStatus({ children }: { children: ReactNode }) {
     // Until the own settings are read, the pause is neither on nor off; opening the menu
     // reads them again.
     pauseKnown: Boolean(own.dndKnown),
+    settingsRev: own.rev,
     onMenuOpen: () => hub.retryOwn(),
-    onPause: (until: number | null) => void hub.pauseNotifications(until).catch(failed),
+    onPause: (until: number | null, baseRev?: number) =>
+      void hub.pauseNotifications(until, baseRev).catch(failed),
   };
   return (
     <HubContext.Provider value={hub}>

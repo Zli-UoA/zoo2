@@ -145,6 +145,7 @@ export function StatusMenu({
   manualAway,
   pausedUntil,
   pauseKnown = true,
+  settingsRev,
   onPause,
   onMenuOpen,
   profileUrl,
@@ -156,13 +157,20 @@ export function StatusMenu({
   onEdit: () => void;
   /** The AuthZ page for the name and icon. The rail's avatar opened it before this menu. */
   profileUrl?: string | null;
-  onManualAway?: (away: boolean) => void;
+  /** `baseRev`: the revision of the settings the menu showed when it opened. */
+  onManualAway?: (away: boolean, baseRev?: number) => void;
   /** Whether away is set by hand. Defaults to the shown presence (Storybook). */
   manualAway?: boolean;
   pausedUntil?: number | null;
   /** Whether the pause is known (read); unknown shows neither on nor off. Defaults to true. */
   pauseKnown?: boolean;
-  onPause?: (until: number | null) => void;
+  /**
+   * The revision of the shown settings (manual away, pause). Kept from the moment the menu opens
+   * and passed to the actions, so a change saved elsewhere meanwhile ends in a conflict instead of
+   * being overwritten by an action chosen from the older menu.
+   */
+  settingsRev?: number;
+  onPause?: (until: number | null, baseRev?: number) => void;
   /** The menu opened (reads the own settings again if they are still unknown). */
   onMenuOpen?: () => void;
 }) {
@@ -172,12 +180,13 @@ export function StatusMenu({
     active: !(manualAway ?? member.presence === "away"),
     paused: pausedUntil != null && pausedUntil > now,
     known: pauseKnown,
+    rev: settingsRev,
   };
   // While open, the items stay as they were when the menu opened, so a change from another
   // device (or a pause running out) does not swap the item under the pointer or the keyboard
   // highlight for another action. What they send is then at most a repeat of the current value.
   const [opened, setOpened] = useState<typeof live | null>(null);
-  const { active, paused, known } = opened ?? live;
+  const { active, paused, known, rev } = opened ?? live;
   return (
     <DropdownMenu
       onOpenChange={(open) => {
@@ -218,7 +227,7 @@ export function StatusMenu({
         )}
         {(onManualAway || onPause) && <DropdownMenuSeparator />}
         {onManualAway && (
-          <DropdownMenuItem onClick={() => onManualAway(active)}>
+          <DropdownMenuItem onClick={() => onManualAway(active, rev)}>
             <span className="px-2 py-1.5 whitespace-normal">
               {active ? (
                 <Trans i18nKey="userStatus.setAway" components={{ strong: <strong /> }} />
@@ -247,7 +256,7 @@ export function StatusMenu({
               {/* Unknown (the own settings could not be read yet): resuming is offered too. */}
               {(paused || !known) && (
                 <>
-                  <DropdownMenuItem onClick={() => onPause(null)}>
+                  <DropdownMenuItem onClick={() => onPause(null, rev)}>
                     {t("userStatus.resume")}
                   </DropdownMenuItem>
                   <DropdownMenuSeparator />
@@ -264,7 +273,7 @@ export function StatusMenu({
                 ).map(([minutes, label]) => (
                   <DropdownMenuItem
                     key={minutes}
-                    onClick={() => onPause(clock() + minutes * 60000)}
+                    onClick={() => onPause(clock() + minutes * 60000, rev)}
                   >
                     <span className="py-1">{label}</span>
                   </DropdownMenuItem>
@@ -875,6 +884,7 @@ export function UserStatusProvider({
   onPause,
   pausedUntil,
   pauseKnown,
+  settingsRev,
   onMenuOpen,
   zone,
   renderBadge,
@@ -902,13 +912,15 @@ export function UserStatusProvider({
   clock?: () => number;
   /** Rejects when saving fails; the editor stays open with the input. */
   onSave: (member: StatusMember) => Promise<void>;
-  onManualAway?: (away: boolean) => void;
+  onManualAway?: (away: boolean, baseRev?: number) => void;
   /** Whether away is set by hand; without it the own presence decides the toggle. */
   manualAway?: boolean;
-  onPause?: (until: number | null) => void;
+  onPause?: (until: number | null, baseRev?: number) => void;
   pausedUntil?: number | null;
   /** Whether the pause is known; see `StatusMenu`. */
   pauseKnown?: boolean;
+  /** The revision of the shown settings; see `StatusMenu`. */
+  settingsRev?: number;
   /** The own menu opened. */
   onMenuOpen?: () => void;
   /** Time zone setting shown only in Settings. */
@@ -956,6 +968,7 @@ export function UserStatusProvider({
             manualAway={manualAway}
             pausedUntil={pausedUntil}
             pauseKnown={pauseKnown}
+            settingsRev={settingsRev}
             onPause={onPause}
             onMenuOpen={onMenuOpen}
             profileUrl={profileUrl}

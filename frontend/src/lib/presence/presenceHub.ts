@@ -360,7 +360,8 @@ export class PresenceHub {
       // A zone-only save changed no presence, so heartbeats in flight stay valid.
       const applied = this.applyProfile(message.profile, zoneOnly);
       if (applied && !zoneOnly) this.ownGen += 1;
-      if (message.savedAt !== undefined ? !older : applied) this.applyZone(message.profile);
+      // Never from a profile older than the revision this tab knows, whatever its answer time.
+      if (applied && (message.savedAt === undefined || !older)) this.applyZone(message.profile);
     } else if (message.kind === "reload") {
       void this.loadOwn();
     } else {
@@ -926,9 +927,14 @@ export class PresenceHub {
     if (!this.own.dndKnown) throw new Error("The own profile could not be read");
   }
 
-  /** The `base_rev` of a change made from what this tab shows (omitted while unknown). */
-  private baseRev() {
-    return this.own.rev === undefined ? {} : { base_rev: this.own.rev };
+  /**
+   * The `base_rev` of a change made from what this tab shows (omitted while unknown). `shown`:
+   * the revision the menu showed when it opened. A change saved elsewhere and read here after
+   * that must end in a conflict, not be overwritten by the action chosen from the older menu.
+   */
+  private baseRev(shown?: number) {
+    const rev = shown ?? this.own.rev;
+    return rev === undefined ? {} : { base_rev: rev };
   }
 
   /**
@@ -936,9 +942,9 @@ export class PresenceHub {
    * auto reports activity from this tab at once; resolves false when that report failed
    * (auto is saved either way).
    */
-  async setManualAway(away: boolean): Promise<boolean> {
+  async setManualAway(away: boolean, shownRev?: number): Promise<boolean> {
     await this.knowOwn();
-    await this.patchOwn({ presence: away ? "away" : "auto", ...this.baseRev() });
+    await this.patchOwn({ presence: away ? "away" : "auto", ...this.baseRev(shownRev) });
     if (away) return true;
     this.writeActivity(Date.now());
     return this.heartbeat("force");
@@ -958,12 +964,12 @@ export class PresenceHub {
     );
   }
 
-  /** Pause notifications until `until`, or resume them with null. */
-  async pauseNotifications(until: number | null) {
+  /** Pause notifications until `until`, or resume them with null. `shownRev`: see `baseRev`. */
+  async pauseNotifications(until: number | null, shownRev?: number) {
     await this.knowOwn();
     await this.patchOwn({
       dnd_until: until === null ? null : new Date(until).toISOString(),
-      ...this.baseRev(),
+      ...this.baseRev(shownRev),
     });
   }
 

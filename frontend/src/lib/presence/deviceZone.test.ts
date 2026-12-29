@@ -220,4 +220,15 @@ describe("syncDeviceZone", () => {
     expect(saves).toEqual(["Europe/Paris", "Asia/Tokyo"]);
     stop();
   });
+  it("reads the detection another tab stored when this page can write too", async () => {
+    vi.useFakeTimers();
+    deviceZone("Europe/Paris");
+    const { hub, saves } = fakeHub({ name: "Asia/Tokyo", automatic: true });
+    // This tab settled Tokyo; another tab then stored Paris (the device moved) and saved it.
+    localStorage.setItem(`zoo:time-zone:detected:${hub.userId}`, "Europe/Paris");
+    const stop = syncDeviceZone(hub as unknown as PresenceHub);
+    await vi.advanceTimersByTimeAsync(ZONE_CHECK_MS);
+    expect(saves).toEqual([]);
+    stop();
+  });
 });
