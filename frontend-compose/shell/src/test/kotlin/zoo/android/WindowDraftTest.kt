@@ -76,6 +76,23 @@ class WindowDraftTest {
         }
     }
 
+    @Test fun incomingFilesAndPostLoginSharesRequireTheSameLiveMembershipUntilRegistrationEnds() = runTest {
+        val rooms = kotlinx.coroutines.flow.MutableStateFlow<List<Row>?>(listOf(room))
+        val members = kotlinx.coroutines.flow.MutableStateFlow<List<Row>?>(emptyList())
+        val files = IncomingShare("ファイル", listOf(android.net.Uri.parse("content://photos.example/file")))
+        withState(recordingEngine(mutableListOf())) { _, state ->
+            assertNotNull(state.receiveShare(files, "room", rooms = rooms, membership = members))
+            members.value = listOf(obj("channel_id" to "room", "user_id" to "me"))
+            val text = IncomingShare("登録後", emptyList())
+            assertNotNull(state.receiveShare(text, "room", {
+                state.app.update(state.app.env.copy(online = false))
+                true
+            }, rooms, members, receivedWithoutSession = true))
+            assertEquals("", state.draftText("room"))
+            assertNull(state.navigation.channelId)
+        }
+    }
+
     @Test fun staleDirectShareNeverStartsAnUploadOrMovesTheDraftToTheEncryptedDm() = runTest {
         val old = obj("id" to "old", "channel_name" to "dm:bob:me")
         val both = listOf(old, obj("id" to "new", "channel_name" to "edm:bob:me"))

@@ -99,6 +99,34 @@ class AndroidMediaProxyTest {
         } finally { http.close() }
     }
 
+    @Test fun expiredProxyIsNotAnAuthorizedRouteAfterRejectionOrANonReusableReplacement() = runBlocking {
+        val context = RuntimeEnvironment.getApplication()
+        var now = 1_000L
+        var calls = 0
+        val http = HttpClient(MockEngine {
+            when (++calls) {
+                1, 3 -> respond("/old", headers = headersOf(HttpHeaders.ContentType, "text/plain"))
+                2 -> respond("", HttpStatusCode.Forbidden)
+                else -> respond("/temporary", headers = headersOf(
+                    HttpHeaders.ContentType to listOf("text/plain"),
+                    HttpHeaders.CacheControl to listOf("private, no-store")))
+            }
+        })
+        try {
+            val proxy = AndroidMediaProxy(context, base) { now }
+            assertEquals("/old", Url(proxy.request(source, http, true).url).encodedPath)
+            now += 86_400_001
+            assertFailsWith<IllegalArgumentException> { proxy.request(source, http, true) }
+            assertFailsWith<IllegalArgumentException> { AndroidMediaProxy(context, base).request(source, http, false) }
+            now += 30_001
+            assertEquals("/old", Url(proxy.request(source, http, true).url).encodedPath)
+            now += 86_400_001
+            assertEquals("/temporary", Url(proxy.request(source, http, true).url).encodedPath)
+            assertFailsWith<IllegalArgumentException> { AndroidMediaProxy(context, base).request(source, http, false) }
+            assertEquals(4, calls)
+        } finally { http.close() }
+    }
+
     @Test fun pushUsesSavedImageBeforeRefreshingExpiredProxySettings() = runBlocking {
         AndroidImageCacheTest.Fixture().use { fixture ->
             val context = RuntimeEnvironment.getApplication()

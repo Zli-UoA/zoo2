@@ -1,0 +1,18 @@
+tx=700 p50=43.28ms p95=49.49ms p99=54.84ms max=70.81ms deadlocks=0
+lock waits >10ms: 0 (max acquired after 0.0ms)
+wait events (100ms samples): CPU:-=91%, IO:DataFileRead=4%, IO:WALSync=4%, Client:ClientRead=1%
+latency average = 42.870 ms
+tps = 23.326598 (without initial connection time)
+         0.511           0  SELECT json_build_object('disabled',EXISTS(SELECT 1 FROM users WHERE id=
+         0.047           0  BEGIN;
+         0.104           0  SELECT row_to_json(u)::text FROM users u WHERE id=('00000000-0000-4000-8
+        39.285           0  UPDATE users SET display_name=COALESCE((jsonb_build_object('display_name
+         0.518           0  SELECT json_build_object('id',u.id,'profile_rev',u.profile_rev,'display_
+         2.388           0  COMMIT;
+plan/exec per statement (ms):
+700 | 0.074 | 39.080 | 66.59 | UPDATE users SET display_name=COALESCE((jsonb_build_object($
+700 | 0.135 | 0.408 | 2.26 | SELECT json_build_object($2,u.id,$3,u.profile_rev,$4,u.displ
+700 | 0.117 | 0.407 | 3.70 | SELECT json_build_object($2,EXISTS(SELECT $3 FROM users WHER
+700 | 0.067 | 0.045 | 0.30 | SELECT row_to_json(u)::text FROM users u WHERE id=($2||lpad(
+330 | 0.195 | 0.087 | 0.20 | SELECT coalesce(wait_event_type,$1)||$2||coalesce(wait_event
+2 | 0.622 | 0.042 | 0.05 | SELECT deadlocks FROM pg_stat_database WHERE datname=$1

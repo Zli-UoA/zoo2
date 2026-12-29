@@ -156,8 +156,12 @@ struct Inner {
     /// ウィンドウが前面にあるか (Tauri のウィンドウのイベントで知る)。
     window_focused: bool,
     dnd_until: Option<DateTime>,
-    /// WebView から保存済みの値を受け取るたびに進める。それより前に始めた取得の応答で戻さない。
+    /// WebView から保存済みの値を受け取るたびに進める。それより前に始めた取得の応答で戻さない
+    /// （版が分からないときだけ使う）。
     dnd_seq: u64,
+    /// `dnd_until` の本人のプロフィールの版（`profile_rev`）。古い版の値（取得の応答や WebView
+    /// から遅れて届いた値）で戻さない。
+    dnd_rev: Option<i64>,
     /// ログインしてから、DND を 1 回は取りに行ったか。それまでは通知を出さない
     /// (DND の間に起動したとき、取れる前に届いた通知を出さないため)。
     dnd_checked: bool,
@@ -215,6 +219,7 @@ impl Core {
                 window_focused: true,
                 dnd_until: None,
                 dnd_seq: 0,
+                dnd_rev: None,
                 dnd_checked: false,
                 call_toasts: HashMap::new(),
                 call_toast_seen: HashSet::new(),
@@ -456,6 +461,7 @@ impl Core {
         session.tasks.push(self.spawn_dnd_refresh(generation, api));
         inner.session = Some(session);
         inner.dnd_until = None;
+        inner.dnd_rev = None;
         inner.dnd_checked = false;
         self.set_state(&mut inner, SessionState::Ready { me });
     }
@@ -503,13 +509,15 @@ impl Core {
                 // 取れなかったときは前の値のままにする。初回に取れなかったときは、
                 // 通知を止め続けないよう、DND なしとして通知を出し始める。取得中に WebView から
                 // 保存済みの値を受け取っていたら、この応答はそれより古いかもしれないので使わない。
+                // 版が分かれば版で、分からなければ取得中に受け取ったかで決める。
                 if let Ok(profile) = profile
-                    && inner.dnd_seq == seq
+                    && newer_rev(inner.dnd_rev, profile.profile_rev).unwrap_or(inner.dnd_seq == seq)
                 {
                     inner.dnd_until = profile
                         .dnd_until
                         .as_deref()
                         .and_then(notify::parse_dnd_until);
+                    inner.dnd_rev = profile.profile_rev.or(inner.dnd_rev);
                 }
                 let first_check = !inner.dnd_checked;
                 inner.dnd_checked = true;
@@ -1170,6 +1178,7 @@ impl Core {
         // 画面はチャンネル未選択に戻るので、前のチャンネルの通知を抑え続けないよう消す。
         inner.focus = FocusState::default();
         inner.dnd_until = None;
+        inner.dnd_rev = None;
         inner.dnd_checked = false;
         Self::close_all_call_toasts(inner);
         inner.call_toast_seen.clear();
@@ -1200,7 +1209,12 @@ impl Core {
         let Some(until) = saved_dnd(current, &dnd) else {
             return;
         };
+        // 取得の応答や別のタブの値のほうが新しい版なら、遅れて届いたこの値は使わない。
+        if newer_rev(inner.dnd_rev, dnd.profile_rev) == Some(false) {
+            return;
+        }
         inner.dnd_until = until;
+        inner.dnd_rev = dnd.profile_rev.or(inner.dnd_rev);
         inner.dnd_seq += 1;
         let first_check = !inner.dnd_checked;
         inner.dnd_checked = true;
@@ -1788,6 +1802,11 @@ async fn prepare_verified_device_login(
     Ok((login, auto_open_url, deadline))
 }
 
+/// 版 `incoming` の値が、知っている版 `known` より古くないか。どちらかが分からなければ `None`。
+fn newer_rev(known: Option<i64>, incoming: Option<i64>) -> Option<bool> {
+    Some(incoming? >= known?)
+}
+
 /// `zoo_set_dnd` で受け取った値。今のセッションの利用者のものでなければ `None`（使わない）。
 fn saved_dnd(current: Option<&str>, dnd: &DndState) -> Option<Option<DateTime>> {
     if current != Some(dnd.user_id.as_str()) {
@@ -1818,6 +1837,7 @@ mod tests {
         let dnd = |user: &str, until: Option<&str>| DndState {
             user_id: user.into(),
             dnd_until: until.map(str::to_owned),
+            profile_rev: None,
         };
         let until = super::saved_dnd(Some("me"), &dnd("me", Some("2026-11-14T10:00:00Z")))
             .expect("今の利用者の値は使う");
@@ -1830,6 +1850,17 @@ mod tests {
         // 別の利用者の値と、ログインしていないときの値は捨てる。
         assert_eq!(super::saved_dnd(Some("me"), &dnd("other", None)), None);
         assert_eq!(super::saved_dnd(None, &dnd("me", None)), None);
+    }
+
+    #[test]
+    fn dnd_values_are_ordered_by_profile_revision_when_known() {
+        // 新しい版と同じ版は使い、古い版は使わない。
+        assert_eq!(super::newer_rev(Some(3), Some(4)), Some(true));
+        assert_eq!(super::newer_rev(Some(3), Some(3)), Some(true));
+        assert_eq!(super::newer_rev(Some(3), Some(2)), Some(false));
+        // 版が分からない値（旧サーバー・旧画面）は、受け取った順で決める。
+        assert_eq!(super::newer_rev(None, Some(2)), None);
+        assert_eq!(super::newer_rev(Some(3), None), None);
     }
 
     #[test]

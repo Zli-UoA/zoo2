@@ -222,16 +222,43 @@ def activitypub_cases(db, path):
         section.strip().splitlines()
         for section in re.split(r"^-- (?:save|read|acknowledge|revoke|stale|end)$", source.read_text(), flags=re.M)
     ]
+    return bounded_display_cases(db, path, setup, [
+        ("activitypub save", save, 25, True),
+        ("activitypub read", read, 12, False),
+        ("activitypub acknowledge", acknowledge, 26, True),
+        ("activitypub revoke", revoke, 25, True),
+        ("activitypub stale and missing", stale, 27, False),
+    ])
+
+
+def settings_cases(db, path):
+    source = SOURCE.parents[5] / "build" / "display-settings.sql"
+    if not source.exists():
+        raise SystemExit("Run :data:platform:testDebugUnitTest --tests '*DisplayDatabaseTest' --rerun first")
+    setup, missing, save, read, empty, confirmed, revoke, revoked, _ = [
+        section.strip().splitlines()
+        for section in re.split(r"^-- (?:missing|save|read|empty|confirmed|revoke|revoked|end)$", source.read_text(), flags=re.M)
+    ]
+    # One named projection, one body fragment, no members, dependencies or evictions.
+    return bounded_display_cases(db, path, setup, [
+        ("settings missing", missing, 4, False),
+        ("settings save", save, 25, True),
+        ("settings read", read, 12, False),
+        ("settings empty", empty, 32, True),
+        ("settings confirmed", confirmed, 12, False),
+        ("settings revoke", revoke, 16, True),
+        ("settings revoked", revoked, 4, False),
+    ])
+
+
+def bounded_display_cases(db, path, setup, cases):
+    # These rows exist when the app opens a database, before the traced transactions.
+    db.execute("INSERT OR IGNORE INTO kv_meta VALUES ('clock',0),('committed_version',0),('login_generation','fixture')")
     replay(db, setup)
     db.commit()
     counts = []
-    for name, statements, max_visits in (
-        ("activitypub save", save, 25),
-        ("activitypub read", read, 12),
-        ("activitypub acknowledge", acknowledge, 26),
-        ("activitypub revoke", revoke, 25),
-        ("activitypub stale and missing", stale, 27),
-    ):
+    for name, statements, max_visits, commit in cases:
+        assert statements, name
         for sql in statements:
             if not sql.startswith("SELECT"):
                 continue
@@ -251,7 +278,7 @@ def activitypub_cases(db, path):
         counts.extend([len(statements), len(ticks), *scans])
         for concurrency in (1, 8):
             timing(path, concurrency, statements)
-        if name in ("activitypub save", "activitypub acknowledge", "activitypub revoke"):
+        if commit:
             replay(db, statements)
             db.commit()
     return counts
@@ -313,16 +340,41 @@ def reply_lookup_cases(db, path):
     db.execute("INSERT INTO window_members SELECT id, 1, 'r69' FROM windows WHERE id GLOB '[0-9]*' OR id='deep'")
     replay(db, setup)
     db.commit()
-    counts = []
-    for name, statements, max_visits in (
+    return measure_lookups(db, path, (
         ("reply refresh", refresh, 160),
         ("reply lookup", hit, 16),
         ("reply missing", miss, 6),
-    ):
+    ))
+
+
+def main_lookup_cases(db, path):
+    source = SOURCE.parents[5] / "build" / "display-main-lookup.sql"
+    setup, resume, main, missing, _ = [
+        section.strip().splitlines()
+        for section in re.split(r"^-- (?:resume|main|missing|end)$", source.read_text(), flags=re.M)
+    ]
+    reset_reply_fixture(db, setup)
+    replay(db, setup)
+    db.commit()
+    return measure_lookups(db, path, (
+        ("resume lookup", resume, 16),
+        ("main lookup", main, 16),
+        ("main missing", missing, 6),
+    ))
+
+
+def measure_lookups(db, path, cases):
+    counts = []
+    for name, statements, max_visits in cases:
+        if name.endswith("missing"):
+            assert len(statements) <= 8, (name, len(statements))
         for sql in statements:
             if sql.startswith("SELECT"):
                 plan = db.execute("EXPLAIN QUERY PLAN " + sql).fetchall()
                 assert all("SEARCH" in row[3] for row in plan), plan
+                if sql.startswith("SELECT 1 FROM window_members WHERE entity_id="):
+                    assert "reverse_members" in plan[0][3], plan
+                    assert scan_counts(path, [sql])[1] <= 1
                 if "AND window_id>=" in sql:
                     assert "reverse_members" in plan[0][3], plan
                     print(plan[0][3])
@@ -447,8 +499,10 @@ if __name__ == "__main__":
             fixture(db, size)
             counts = measure(db) + trace_cases(db, path) + conversation_cases(db, path)
             counts += activitypub_cases(db, path)
+            counts += settings_cases(db, path)
             counts += migration_cases(db, path)
             counts += reply_lookup_cases(db, path)
+            counts += main_lookup_cases(db, path)
             counts += empty_reply_cases(db, path)
             counts += reply_resume_cases(db, path)
             if previous:

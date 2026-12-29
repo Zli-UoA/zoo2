@@ -1,17 +1,16 @@
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { pathMatcher } from './merge-queue-changes.mjs';
-import { usesSelectiveTests } from './test-selection-diff.mjs';
+import { hasKnownChanges, pathMatcher } from './ci-changes.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const isIosSelectionInput = pathMatcher([
   '.github/workflows/ci-ios.yaml',
+  '.github/workflows/select-apple-tests.yaml',
   '.github/workflows/merge-queue.yaml',
-  '.github/workflows/select-tests.yaml',
+  '.github/scripts/apple-test-selection.mjs',
+  '.github/scripts/ci-changes.mjs',
   '.github/scripts/ios-test-selection.mjs',
   '.github/scripts/merge-queue-changes.mjs',
-  '.github/scripts/test-selection.mjs',
-  '.github/scripts/test-selection-diff.mjs',
   '.github/scripts/workflow-test-selection.mjs',
 ]);
 const isIosUnitTestInput = pathMatcher([
@@ -93,16 +92,17 @@ function isLeadingSwiftCommentEdit({ path, status }, base, read) {
   }
 }
 
-export function selectIos(eventName, changes, { base, read = readSwiftSource } = {}) {
+export function selectIos(eventName, changes, { base, read = readSwiftSource, unchangedFlake = false } = {}) {
   const standaloneUnit = changes?.some(({ path }) => path === '.github/workflows/ci-ios.yaml') ?? false;
-  if (!(usesSelectiveTests(eventName) || eventName === 'push') || !changes?.length ||
-      changes.some(({ path, status }) => !path || !['A', 'M', 'D', 'T'].includes(status) || isIosSelectionInput(path))) {
+  if (!hasKnownChanges(eventName, changes) || changes.some(({ path }) => isIosSelectionInput(path))) {
     return { check: true, capture: true, unit: true, standaloneUnit };
   }
+  const inputs = changes.filter(change => !(unchangedFlake && change.status === 'M' && change.path === 'flake.nix') &&
+    !isLeadingSwiftCommentEdit(change, base, read));
   return {
-    check: changes.some(change => isIosToolInput(change.path) && !isLeadingSwiftCommentEdit(change, base, read)),
-    capture: changes.some(change => isIosCaptureInput(change.path) && !isLeadingSwiftCommentEdit(change, base, read)),
-    unit: changes.some(change => isIosUnitTestInput(change.path) && !isLeadingSwiftCommentEdit(change, base, read)),
+    check: inputs.some(({ path }) => isIosToolInput(path)),
+    capture: inputs.some(({ path }) => isIosCaptureInput(path)),
+    unit: inputs.some(({ path }) => isIosUnitTestInput(path)),
     standaloneUnit,
   };
 }

@@ -1,4 +1,4 @@
-import type { ApiClient } from "../api/client";
+import { ApiError, type ApiClient } from "../api/client";
 
 export type Presence = "active" | "away";
 export type OwnPresence = {
@@ -11,7 +11,17 @@ export type OwnPresence = {
   /** `dndUntil` comes from the own profile (a read, a save or another tab), not the default. */
   dndKnown?: boolean;
   /** Status columns from the own profile, for accounts absent from the users Shape. */
-  status?: { status_text?: string; status_emoji?: string; status_expires_at?: string | null };
+  status?: {
+    status_text?: string;
+    status_emoji?: string;
+    status_expires_at?: string | null;
+    profile_rev?: number;
+  };
+  /**
+   * The newest `profile_rev` of the own profile known here (read, saved, or from another tab).
+   * Unknown with an older server.
+   */
+  rev?: number;
   /** The last read of the own profile failed and nothing has supplied it since. */
   profileFailed?: boolean;
 };
@@ -63,7 +73,9 @@ function parseTime(value: unknown): number | null {
  */
 type Target = { channels: string[]; refs: number; at: number };
 type Listener = () => void;
-type OwnProfile = {
+export type OwnProfile = {
+  id?: string;
+  profile_rev?: number;
   presence?: string;
   presence_override?: string;
   dnd_until?: string | null;
@@ -79,7 +91,27 @@ type OwnMessage =
    * `presence` null is unknown, absent keeps it. `sentAt` is when a heartbeat the server
    * accepted was sent; its answer predates any save that answered before that.
    */
-  | { kind: "presence"; presence?: Presence | null; sentAt?: number };
+  | { kind: "presence"; presence?: Presence | null; sentAt?: number }
+  /** A save's outcome is unknown (no answer in time): read the own profile again. */
+  | { kind: "reload" };
+
+/**
+ * A save met a newer own profile (409 `profile_conflict`): nothing was written. `profile` is the
+ * current one, already adopted by the hub.
+ */
+export class ProfileConflictError extends Error {
+  constructor(readonly profile: OwnProfile) {
+    super("profile_conflict");
+  }
+}
+
+/** The current own profile sent with a 409 `profile_conflict`, or null. */
+export function conflictProfile(error: unknown): OwnProfile | null {
+  if (error instanceof ProfileConflictError) return error.profile;
+  if (!(error instanceof ApiError) || error.status !== 409) return null;
+  const body = error.body as { error?: unknown; profile?: OwnProfile } | null;
+  return body?.error === "profile_conflict" && body.profile ? body.profile : null;
+}
 
 /** Aborts when any of the signals aborts. */
 function anySignal(...signals: AbortSignal[]): AbortSignal {
@@ -190,8 +222,14 @@ export class PresenceHub {
     if (this.own.override === "away") this.own.presence = "away";
     this.emit();
   }
-  /** `keepPresence`: a heartbeat answered after this profile was read. */
-  private applyProfile(profile: OwnProfile, keepPresence = false) {
+  /**
+   * Adopt `profile` unless its revision is older than one already known (a read or another
+   * tab's message that crossed a later save). Values are never compared. `keepPresence`: a
+   * heartbeat answered after this profile was read. Returns whether it was adopted.
+   */
+  private applyProfile(profile: OwnProfile, keepPresence = false): boolean {
+    const rev = typeof profile.profile_rev === "number" ? profile.profile_rev : undefined;
+    if (rev !== undefined && this.own.rev !== undefined && rev < this.own.rev) return false;
     const presence = isPresence(profile.presence) ? profile.presence : undefined;
     this.setOwn({
       ...(keepPresence ? {} : { presence }),
@@ -202,8 +240,11 @@ export class PresenceHub {
         status_text: profile.status_text,
         status_emoji: profile.status_emoji,
         status_expires_at: profile.status_expires_at,
+        profile_rev: rev,
       },
+      rev: rev ?? this.own.rev,
     });
+    return true;
   }
   /** The heartbeat answers away only while away is set by hand (on any device). */
   private applyHeartbeat(presence: Presence) {
@@ -219,14 +260,16 @@ export class PresenceHub {
   private receive(message: OwnMessage) {
     if (this.stopped) return;
     if (message.kind === "profile") {
-      // Saves from two tabs crossed: the one that answered later wins in both. A tab still on
-      // an older version sends no time and is applied as before.
-      if (message.savedAt !== undefined) {
+      // Saves from two tabs crossed: the higher revision wins in both. Without revisions (an
+      // older server) the save that answered later wins.
+      if (message.profile.profile_rev === undefined && message.savedAt !== undefined) {
         if (message.savedAt < this.lastSavedAt) return;
-        this.lastSavedAt = message.savedAt;
       }
-      this.ownGen += 1;
-      this.applyProfile(message.profile);
+      if (message.savedAt !== undefined)
+        this.lastSavedAt = Math.max(this.lastSavedAt, message.savedAt);
+      if (this.applyProfile(message.profile)) this.ownGen += 1;
+    } else if (message.kind === "reload") {
+      void this.loadOwn();
     } else {
       // The lease is per account, so every tab judges a lapse from the latest accepted send.
       if (message.sentAt !== undefined)
@@ -574,9 +617,10 @@ export class PresenceHub {
       const profile = await this.client.get<OwnProfile>("/api/users/me/profile", {
         signal: this.abort.signal,
       });
-      // A heartbeat accepted meanwhile is newer than the presence read here.
-      if (!this.stopped && gen === this.ownGen)
-        this.applyProfile(profile, beats !== this.beatsAccepted);
+      // A save that answered meanwhile has a higher revision (or, without revisions, moved the
+      // generation). A heartbeat accepted meanwhile is newer than the presence read here.
+      const current = profile.profile_rev !== undefined || gen === this.ownGen;
+      if (!this.stopped && current) this.applyProfile(profile, beats !== this.beatsAccepted);
     } catch {
       // Keep the last known values; a missing own status can be retried.
       if (!this.stopped && !this.own.status) this.setOwn({ profileFailed: true });
@@ -609,24 +653,36 @@ export class PresenceHub {
     return savedAt;
   }
 
-  async patchOwn(body: Record<string, unknown>, signal?: AbortSignal) {
+  async patchOwn(body: Record<string, unknown>, signal?: AbortSignal): Promise<OwnProfile> {
     const abort = signal ? anySignal(this.abort.signal, signal) : this.abort.signal;
-    const save = async () => {
-      // A save that does not answer within the limit releases the lock for the other tabs.
-      const profile = await limited(abort, (limit) =>
-        this.client.request<OwnProfile>("/api/users/me/profile", {
-          method: "PATCH",
-          body,
-          signal: limit,
-        }),
-      );
+    let saved: OwnProfile | undefined;
+    const adopt = (profile: OwnProfile) => {
       if (this.stopped) return;
       const savedAt = this.nextSavedAt();
       this.lastSavedAt = savedAt;
-      this.ownGen += 1;
-      this.applyProfile(profile);
+      if (this.applyProfile(profile)) this.ownGen += 1;
       // Posted before the lock is released, so the next save (in any tab) answers later.
       this.post({ kind: "profile", profile, savedAt });
+    };
+    const save = async () => {
+      // A save that does not answer within the limit releases the lock for the other tabs.
+      try {
+        saved = await limited(abort, (limit) =>
+          this.client.request<OwnProfile>("/api/users/me/profile", {
+            method: "PATCH",
+            body,
+            signal: limit,
+          }),
+        );
+      } catch (error) {
+        // Another save landed after `base_rev`: nothing was written. Every tab shows the
+        // current profile the server sent.
+        const current = conflictProfile(error);
+        if (!current) throw error;
+        adopt(current);
+        throw new ProfileConflictError(current);
+      }
+      adopt(saved);
     };
     // One save at a time across the tabs of the account: the server applies them in the order
     // they answer, so the latest answer is the saved value everywhere (and in the desktop app).
@@ -635,11 +691,22 @@ export class PresenceHub {
       if (!locks) await save();
       else await locks.request(`zoo:profile:save:${this.userId}`, { signal: abort }, save);
     } catch (error) {
+      if (error instanceof ProfileConflictError) throw error;
       // The save may have landed or not (no answer in time, a lost connection): show what the
-      // server has, so the menu and the next change start from the saved value.
-      if (!this.stopped) void this.loadOwn();
+      // server has, here and in the other tabs, so every menu and the next change start from
+      // the saved value.
+      if (!this.stopped) {
+        void this.loadOwn();
+        this.post({ kind: "reload" });
+      }
       throw error;
     }
+    return saved!;
+  }
+
+  /** The `base_rev` of a change made from what this tab shows (omitted while unknown). */
+  private baseRev() {
+    return this.own.rev === undefined ? {} : { base_rev: this.own.rev };
   }
 
   /**
@@ -648,7 +715,7 @@ export class PresenceHub {
    * (auto is saved either way).
    */
   async setManualAway(away: boolean): Promise<boolean> {
-    await this.patchOwn({ presence: away ? "away" : "auto" });
+    await this.patchOwn({ presence: away ? "away" : "auto", ...this.baseRev() });
     if (away) return true;
     this.writeActivity(Date.now());
     return this.heartbeat("force");
@@ -656,7 +723,10 @@ export class PresenceHub {
 
   /** Pause notifications until `until`, or resume them with null. */
   async pauseNotifications(until: number | null) {
-    await this.patchOwn({ dnd_until: until === null ? null : new Date(until).toISOString() });
+    await this.patchOwn({
+      dnd_until: until === null ? null : new Date(until).toISOString(),
+      ...this.baseRev(),
+    });
   }
 
   /** Keep `userId`'s presence fresh while the caller is mounted. */

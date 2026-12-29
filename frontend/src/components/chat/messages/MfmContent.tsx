@@ -22,7 +22,7 @@ import { highlightText } from "../../ui/highlighted-text";
 import { ContentLink } from "./ContentLink";
 import { MfmSearch } from "./MfmSearch";
 import { ChannelHashtag } from "./MfmChannels";
-import { AccountGlyph } from "./MfmAccounts";
+import { AccountGlyph, useMentionNameLookup } from "./MfmAccounts";
 import { messageTextSegments } from "./messageFormat";
 import { isAllowedMention, type MentionAllowlist } from "./mentions";
 import { functionPresentation, MFM_FUNCTIONS } from "./mfmFunctions";
@@ -69,12 +69,12 @@ function bodyLink(url: string, children: ReactNode, bare = false): ReactNode {
     </ContentLink>
   );
 }
-function text(
-  content: string,
-  mentions?: MentionAllowlist,
-  highlight?: readonly string[],
-): ReactNode {
-  return messageTextSegments(content).map((segment, index) => (
+type RenderOptions = Omit<MfmContentProps, "content"> & {
+  hasExactName: (name: string) => boolean;
+};
+
+function text(content: string, { mentions, highlight, hasExactName }: RenderOptions): ReactNode {
+  return messageTextSegments(content, hasExactName).map((segment, index) => (
     <Fragment key={index}>
       {segment.kind === "link" ? (
         bodyLink(
@@ -83,9 +83,14 @@ function text(
           // 検索語を強調している間は、強調する URL の文字を短い表示に置き換えない。
           !highlight?.length,
         )
-      ) : segment.kind === "mention" && (!mentions || isAllowedMention(segment.value, mentions)) ? (
+      ) : segment.kind === "mention" &&
+        (!mentions || isAllowedMention(segment.value, mentions, hasExactName)) ? (
         <span className="rounded bg-brand-muted px-0.5 font-medium text-brand-muted-foreground">
-          <AccountGlyph name={segment.value.slice(1)} mention />
+          <AccountGlyph
+            name={segment.value.replace(/^@@?/, "")}
+            mention
+            warm={segment.value.startsWith("@@")}
+          />
         </span>
       ) : (
         highlightText(segment.value, highlight)
@@ -221,12 +226,7 @@ function CodeBlock({ code, lang }: { code: string; lang: string | null }) {
   );
 }
 
-function renderNode(
-  node: MfmNode,
-  options: Omit<MfmContentProps, "content">,
-  inLink = false,
-  scale = 1,
-): ReactNode {
+function renderNode(node: MfmNode, options: RenderOptions, inLink = false, scale = 1): ReactNode {
   const render = (nodes: MfmNode[], nextScale = scale) =>
     nodes.map((child, index) => (
       <Fragment key={index}>{renderNode(child, options, inLink, nextScale)}</Fragment>
@@ -236,7 +236,7 @@ function renderNode(
     case "text":
       return inLink
         ? highlightText(node.props.text, options.highlight)
-        : text(node.props.text, options.mentions, options.highlight);
+        : text(node.props.text, options);
     case "unicodeEmoji":
       return node.props.emoji;
     case "emojiCode":
@@ -274,7 +274,7 @@ function renderNode(
     case "mathBlock":
       return <MathFormula formula={node.props.formula} block={node.type === "mathBlock"} />;
     case "url":
-      return inLink ? node.props.url : text(node.props.url, options.mentions, options.highlight);
+      return inLink ? node.props.url : text(node.props.url, options);
     case "link": {
       if (inLink) return children();
       const label = node.children.map((child, index) => (
@@ -294,7 +294,7 @@ function renderNode(
         ? bodyLink(`https://${host}/@${encodeURIComponent(node.props.username)}`, node.props.acct)
         : inLink
           ? node.props.acct
-          : text(node.props.acct, options.mentions);
+          : text(node.props.acct, options);
     }
     case "hashtag":
       return inLink ? (
@@ -448,8 +448,10 @@ export function MfmContent({ content, interactive = true, ...options }: MfmConte
       [e.name, ...(e.aliases ?? [])].map((name) => [name, workspace.imageUrl(e.url)]),
     ),
   );
+  const hasExactName = useMentionNameLookup(options.mentions?.userNames);
   const resolvedOptions = {
     ...options,
+    hasExactName,
     interactive,
     emojiUrls:
       options.emojis !== undefined || workspace.emojis.length || options.emojiUrls
@@ -466,8 +468,8 @@ export function MfmContent({ content, interactive = true, ...options }: MfmConte
         : undefined,
   };
   const blocks = useMemo(
-    () => messageBlocks(customEmojiNodes(parse(content, { nestLimit: 20 }))),
-    [content],
+    () => messageBlocks(localTextNodes(parse(content, { nestLimit: 20 }), !options.remoteHost)),
+    [content, options.remoteHost],
   );
   return (
     <ShortcodeContext.Provider value={shortcodes}>
@@ -488,11 +490,11 @@ export function MfmContent({ content, interactive = true, ...options }: MfmConte
   );
 }
 
-/** Recover shortcode forms that mfm-js leaves as text or as a mention. */
-function customEmojiNodes(input: MfmNode[]): MfmNode[] {
+/** Recover local mention and shortcode boundaries split by mfm-js. */
+function localTextNodes(input: MfmNode[], local: boolean): MfmNode[] {
   const nodes = input.map((node) => {
     if ("children" in node && !["plain", "link"].includes(node.type))
-      return { ...node, children: customEmojiNodes(node.children ?? []) } as MfmNode;
+      return { ...node, children: localTextNodes(node.children ?? [], local) } as MfmNode;
     return node;
   });
   const out: MfmNode[] = [];
@@ -501,6 +503,24 @@ function customEmojiNodes(input: MfmNode[]): MfmNode[] {
     const previous = out.at(-1);
     const next = nodes[i + 1];
     if (
+      local &&
+      node.type === "mention" &&
+      !node.props.host &&
+      previous?.type === "text" &&
+      previous.props.text.endsWith("@")
+    ) {
+      // mfm-js は @@alice を「@」と「@alice」に分ける。後続の名前や全角文字も一緒に判定する。
+      const suffix =
+        next?.type === "text"
+          ? /^[a-zA-Z0-9._@＠０-９Ａ-Ｚａ-ｚ＿－．-]*/u.exec(next.props.text)![0]
+          : "";
+      out[out.length - 1] = {
+        type: "text",
+        props: { text: previous.props.text + node.props.acct + suffix },
+      };
+      if (suffix && next?.type === "text")
+        nodes[i + 1] = { type: "text", props: { text: next.props.text.slice(suffix.length) } };
+    } else if (
       node.type === "mention" &&
       !node.props.host &&
       previous?.type === "text" &&
@@ -511,6 +531,17 @@ function customEmojiNodes(input: MfmNode[]): MfmNode[] {
       out[out.length - 1] = { type: "text", props: { text: previous.props.text.slice(0, -1) } };
       out.push({ type: "emojiCode", props: { name: `@${node.props.username}` } });
       nodes[i + 1] = { type: "text", props: { text: next.props.text.slice(1) } };
+    } else if (
+      local &&
+      node.type === "mention" &&
+      !node.props.host &&
+      next?.type === "text" &&
+      next.props.text.startsWith(".")
+    ) {
+      // mfm-js が通常のローカル名から分けた末尾のピリオドを、完全一致の照合前に戻す。
+      const suffix = /^[a-zA-Z0-9._-]+/.exec(next.props.text)![0];
+      out.push({ type: "text", props: { text: node.props.acct + suffix } });
+      nodes[i + 1] = { type: "text", props: { text: next.props.text.slice(suffix.length) } };
     } else if (node.type === "text") {
       const parts = splitEmojiShortcodes(node.props.text);
       // Keep the last text node available for the account-emoji boundary check.

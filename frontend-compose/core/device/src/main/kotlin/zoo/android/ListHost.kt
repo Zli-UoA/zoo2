@@ -22,7 +22,6 @@ fun WindowNavigation.listVisit() =
 class ListData<out Search>(
     val search: Search,
     val links: SearchPreviewLinks,
-    val pins: () -> Pair<List<String>, List<PendingPin>>,
     val people: () -> List<Row>,
     val pendingDms: () -> Map<String, Set<String>>,
     val pendingRows: () -> List<Row>,

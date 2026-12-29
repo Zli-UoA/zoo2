@@ -202,13 +202,12 @@ async fn with_token(
 
 /// App tokens keep the old PATCH contract (past expiries accepted, the short response), while
 /// every GET, App v1 included, already reads an expired status as empty.
-#[tokio::test]
-async fn app_tokens_keep_the_patch_contract_and_read_expired_statuses_as_empty()
--> anyhow::Result<()> {
-    let (_, app, owner, _) = setup().await?;
+/// Creates, submits and installs an App with `scopes` and returns its access token and the id of
+/// the bot user it acts as.
+async fn app_token(app: &Router, owner: &str, scopes: &[&str]) -> (String, String) {
     let admin = backend::auth::DEFAULT_DEV_USER_ID.to_string();
     let status = request(
-        &app,
+        app,
         "POST",
         "/api/users",
         &admin,
@@ -217,28 +216,35 @@ async fn app_tokens_keep_the_patch_contract_and_read_expired_statuses_as_empty()
     .await
     .0;
     assert!(status == StatusCode::OK || status == StatusCode::CONFLICT);
-    let manifest =
-        json!({"scopes":["users:read","users:write"],"events":[],"transport":"websocket"});
+    let manifest = json!({"scopes":scopes,"events":[],"transport":"websocket"});
     let (s, created) = request(
-        &app,
+        app,
         "POST",
         "/api/apps",
-        &owner,
+        owner,
         json!({"name":"Status app","description":"Status","manifest":manifest}),
     )
     .await;
     assert_eq!(s, StatusCode::OK, "{created}");
     let action = |a: &str| format!("/api/apps/{}/actions/{a}", created["id"].as_str().unwrap());
     for (path, actor, body) in [
-        (action("submit"), &owner, Value::Null),
-        (action("install"), &admin, json!({"revision":1})),
+        (action("submit"), owner, Value::Null),
+        (action("install"), admin.as_str(), json!({"revision":1})),
     ] {
-        let (s, v) = request(&app, "POST", &path, actor, body).await;
+        let (s, v) = request(app, "POST", &path, actor, body).await;
         assert_eq!(s, StatusCode::OK, "{path}: {v}");
     }
-    let (s, token) = request(&app, "POST", &action("token"), &owner, Value::Null).await;
+    let (s, token) = request(app, "POST", &action("token"), owner, Value::Null).await;
     assert_eq!(s, StatusCode::OK, "{token}");
-    let token = token["access_token"].as_str().unwrap();
+    let bot = created["bot_user_id"].as_str().unwrap().to_owned();
+    (token["access_token"].as_str().unwrap().to_owned(), bot)
+}
+
+#[tokio::test]
+async fn app_tokens_keep_the_patch_contract_and_read_expired_statuses_as_empty()
+-> anyhow::Result<()> {
+    let (_, app, owner, _) = setup().await?;
+    let (token, _) = &app_token(&app, &owner, &["users:read", "users:write"]).await;
 
     let path = "/api/apps/v1/users/me/profile";
     let (s, v) = with_token(
@@ -260,5 +266,176 @@ async fn app_tokens_keep_the_patch_contract_and_read_expired_statuses_as_empty()
     assert_eq!(v["status_text"], "", "{v}");
     assert_eq!(v["status_emoji"], "", "{v}");
     assert!(v["status_expires_at"].is_null(), "{v}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_conflict_answers_apps_only_what_their_read_scopes_allow() -> anyhow::Result<()> {
+    let (state, app, owner, _) = setup().await?;
+    let path = "/api/apps/v1/users/me/profile";
+    // An App acts as its bot user. It may write private settings but not read them back.
+    let (reader, _) = &app_token(
+        &app,
+        &owner,
+        &["users:read", "users:write", "preferences:write"],
+    )
+    .await;
+    let (s, v) = with_token(
+        &app,
+        "PATCH",
+        path,
+        reader,
+        json!({"status_text":"Now","presence":"away","dnd_until":"2099-01-01T00:00:00Z"}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (_, read) = with_token(&app, "GET", path, reader, Value::Null).await;
+    let rev = read["profile_rev"].as_i64().unwrap();
+    assert!(rev >= 1, "{read}");
+    let (s, v) = with_token(
+        &app,
+        "PATCH",
+        path,
+        reader,
+        json!({"status_text":"Stale","base_rev":rev - 1}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CONFLICT, "{v}");
+    assert_eq!(v["error"], "profile_conflict", "{v}");
+    let profile = &v["profile"];
+    assert_eq!(profile["profile_rev"], rev, "{v}");
+    assert_eq!(profile["status_text"], "Now", "{v}");
+    for key in ["preferences", "presence_override", "dnd_until"] {
+        assert!(profile.get(key).is_none(), "{key} leaked: {v}");
+    }
+    // The same keys GET returns to this App.
+    let keys = |v: &Value| {
+        let mut k: Vec<_> = v.as_object().unwrap().keys().cloned().collect();
+        k.sort();
+        k
+    };
+    assert_eq!(keys(profile), keys(&read), "{read}");
+    // A pause or presence change from an older revision answers through the same filter.
+    let (s, v) = with_token(
+        &app,
+        "PATCH",
+        path,
+        reader,
+        json!({"dnd_until":null,"presence":"auto","base_rev":rev - 1}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CONFLICT, "{v}");
+    assert_eq!(keys(&v["profile"]), keys(&read), "{v}");
+
+    // Without `users:read` an App cannot read the profile, so it cannot ask for a conflict answer.
+    let (writer, bot) = &app_token(&app, &owner, &["users:write"]).await;
+    // `writer` acts as its own bot user, which it cannot read through the API: check its row.
+    let own_row = async |state: &AppState, bot: &str| -> anyhow::Result<Value> {
+        let mut db = state.db.clone();
+        let mut tx = db.transaction().await?;
+        Ok(test_db::one(
+            &mut tx,
+            "SELECT json_build_object('text',status_text,'rev',profile_rev)::text FROM users WHERE id=$1",
+            &[bot],
+        )
+        .await?)
+    };
+    // A save without `base_rev` keeps working and gives the row a value and a revision to keep.
+    let (s, v) = with_token(&app, "PATCH", path, writer, json!({"status_text":"Writer"})).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let before = own_row(&state, bot).await?;
+    assert_eq!(before, json!({"text":"Writer","rev":1}));
+    let (s, v) = with_token(
+        &app,
+        "PATCH",
+        path,
+        writer,
+        json!({"status_text":"Stale","base_rev":rev - 1}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{v}");
+    assert_eq!(own_row(&state, bot).await?, before);
+    // The rejected conflict of `reader` did not write either.
+    let (_, v) = with_token(&app, "GET", path, reader, Value::Null).await;
+    assert_eq!(v["status_text"], "Now", "{v}");
+    assert_eq!(v["profile_rev"], rev, "{v}");
+    Ok(())
+}
+
+async fn save(app: &Router, me: &str, text: &str, base: Option<i64>) -> (StatusCode, Value) {
+    let mut body = json!({"status_text":text,"status_emoji":"","status_expires_at":null});
+    if let Some(base) = base {
+        body["base_rev"] = json!(base);
+    }
+    request(app, "PATCH", "/api/users/me/profile", me, body).await
+}
+
+#[tokio::test]
+async fn each_profile_save_bumps_the_revision_but_heartbeats_and_preferences_do_not()
+-> anyhow::Result<()> {
+    let (_, app, me, _) = setup().await?;
+    let (_, v) = request(&app, "GET", "/api/users/me/profile", &me, Value::Null).await;
+    assert_eq!(v["profile_rev"], 0, "{v}");
+    let (s, v) = save(&app, &me, "A", Some(0)).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["profile_rev"], 1, "{v}");
+    let (_, v) = save(&app, &me, "B", None).await;
+    assert_eq!(v["profile_rev"], 2, "{v}");
+    let (s, v) = request(&app, "POST", "/api/presence/heartbeat", &me, json!({})).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let patch =
+        async |body: Value| request(&app, "PATCH", "/api/users/me/profile", &me, body).await;
+    // Presence and the pause are part of the own profile that clients order by revision.
+    let (s, v) = patch(json!({"presence":"away"})).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["profile_rev"], 3, "{v}");
+    let until = (jiff::Timestamp::now() + jiff::SignedDuration::from_hours(1)).to_string();
+    let (s, v) = patch(json!({"dnd_until":until,"base_rev":3})).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["profile_rev"], 4, "{v}");
+    assert!(v["dnd_until"].is_string(), "{v}");
+    // Other settings are not.
+    let (s, v) = patch(json!({"preferences":{"theme":"dark"}})).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["profile_rev"], 4, "{v}");
+    // A pause or presence change from an older revision writes nothing.
+    let (s, v) = patch(json!({"dnd_until":null,"presence":"auto","base_rev":3})).await;
+    assert_eq!(s, StatusCode::CONFLICT, "{v}");
+    assert_eq!(v["error"], "profile_conflict", "{v}");
+    assert!(v["profile"]["dnd_until"].is_string(), "{v}");
+    assert_eq!(v["profile"]["presence_override"], "away", "{v}");
+    let (_, v) = request(&app, "GET", "/api/users/me/profile", &me, Value::Null).await;
+    assert_eq!(v["profile_rev"], 4, "{v}");
+    assert_eq!(v["status_text"], "B");
+    assert_eq!(v["presence_override"], "away");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_save_from_an_older_revision_is_rejected_with_the_current_profile() -> anyhow::Result<()>
+{
+    let (_, app, me, _) = setup().await?;
+    // B lands first from revision 0; the delayed A from the same revision must not overwrite it.
+    let (s, v) = save(&app, &me, "B", Some(0)).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (s, v) = save(&app, &me, "A", Some(0)).await;
+    assert_eq!(s, StatusCode::CONFLICT, "{v}");
+    assert_eq!(v["error"], "profile_conflict", "{v}");
+    assert_eq!(v["profile"]["status_text"], "B", "{v}");
+    assert_eq!(v["profile"]["profile_rev"], 1, "{v}");
+    let (_, v) = request(&app, "GET", "/api/users/me/profile", &me, Value::Null).await;
+    assert_eq!(v["status_text"], "B");
+    assert_eq!(v["profile_rev"], 1);
+
+    // Concurrent saves from the same revision: the row lock lets exactly one through.
+    let (first, second) =
+        tokio::join!(save(&app, &me, "C", Some(1)), save(&app, &me, "D", Some(1)));
+    let mut codes = [first.0, second.0];
+    codes.sort();
+    assert_eq!(codes, [StatusCode::OK, StatusCode::CONFLICT]);
+    let (_, v) = request(&app, "GET", "/api/users/me/profile", &me, Value::Null).await;
+    assert_eq!(v["profile_rev"], 2, "{v}");
+    let winner = if first.0 == StatusCode::OK { "C" } else { "D" };
+    assert_eq!(v["status_text"], winner, "{v}");
     Ok(())
 }

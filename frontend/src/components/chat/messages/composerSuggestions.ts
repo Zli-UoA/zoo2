@@ -25,9 +25,14 @@ export function composerQuery(
     : { start, end: caret, query: match[1]!.normalize("NFKC").toLowerCase() };
 }
 
-export function insertSuggestion(value: string, range: SuggestionRange, token: string) {
+export function insertSuggestion(
+  value: string,
+  range: Pick<SuggestionRange, "start" | "end">,
+  token: string,
+  suffixPattern = /^[^\s.,!?<>()[\]{}「」『』、。！？]*/u,
+) {
   // Replace the rest of a partially edited token as well as the prefix before the caret.
-  const suffix = /^[^\s.,!?<>()[\]{}「」『』、。！？]*/u.exec(value.slice(range.end))![0];
+  const suffix = suffixPattern.exec(value.slice(range.end))?.[0] ?? "";
   const after = value.slice(range.end + suffix.length);
   const spacing = after.startsWith(" ") ? "" : " ";
   return {

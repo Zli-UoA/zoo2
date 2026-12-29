@@ -13,8 +13,9 @@ use std::{
 
 use jiff::{Timestamp, ToSpan, tz::TimeZone};
 
+use super::status::SaveError;
 use super::{App, AppEvent, KeyCode, KeyEvent, Mode, SidebarItem};
-use crate::api::{MyProfile, PresenceRow, PresenceTarget};
+use crate::api::{MyProfile, PresenceRow, PresenceTarget, ProfileConflict};
 
 /// 最終操作からこの時間が過ぎたら送信を止める（次の操作まで）。
 pub(in crate::ui) const IDLE_LIMIT: Duration = Duration::from_secs(60 * 60);
@@ -32,6 +33,9 @@ pub(in crate::ui) const QUERY_CHANGE_GAP: Duration = Duration::from_secs(5);
 pub(in crate::ui) const QUERY_LIMIT: usize = 100;
 /// 本人の設定の読み直しに失敗したときの待ち時間。
 const PROFILE_RETRY: Duration = Duration::from_secs(60);
+/// 本人メニューの保存が 409 `profile_conflict` になったとき。
+const OWN_CONFLICT_MESSAGE: &str =
+    "別の変更が先に保存されていました。今の設定を表示しています。もう一度選んでください";
 
 /// 実効の在席。不明は `None` で表す（点を出さない）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -327,8 +331,6 @@ pub(in crate::ui) struct OwnMenu {
     pub(in crate::ui) busy: bool,
     pub(in crate::ui) error: Option<String>,
     seq: u64,
-    /// 送った保存の番号と、その時点のステータスの保存の数。
-    started: Option<(u64, u64)>,
 }
 
 /// 自分の在席と通知の一時停止。
@@ -350,14 +352,13 @@ pub(in crate::ui) struct Own {
     /// 最後に読んだ（または保存の応答で受け取った）本人のプロフィール。Shape に自分の行が
     /// ないとき、ステータスの編集はこれを使い、同じものを取り直さない。
     pub(in crate::ui) profile: Option<MyProfile>,
+    /// 知っている最も新しい本人のプロフィールの版（`profile_rev`）。本人メニューの保存で
+    /// `base_rev` として送り、これより古い取得の応答は使わない。旧サーバーでは None。
+    pub(in crate::ui) rev: Option<i64>,
     /// 受理された heartbeat の数と、取得中の本人の設定を読み始めた時点の数。
     /// 読み始めた後に受理された heartbeat の在席を、古い設定の在席で上書きしない。
     beats: u64,
     profile_beats: u64,
-    /// 成功したステータスの保存の数と、取得中の本人の設定を読み始めた時点の数。
-    /// 読み始めた後に保存していたら、その取得の値は保存より古いかもしれない。
-    status_saves: u64,
-    profile_status_saves: u64,
     /// 「アクティブに変更」の直後の heartbeat の結果を通知する（その世代の応答だけ）。
     confirm_auto: Option<u64>,
     /// 在席の送信・照会と本人の設定の取得をするか。単体テストでは、要求を数えるほかの
@@ -380,8 +381,7 @@ impl Default for Own {
             profile: None,
             beats: 0,
             profile_beats: 0,
-            status_saves: 0,
-            profile_status_saves: 0,
+            rev: None,
             confirm_auto: None,
             network: !cfg!(test),
         }
@@ -413,6 +413,23 @@ impl Own {
     }
 
     /// `keep_presence`: 読み始めた後に heartbeat が受理されたので、その在席を残す。
+    /// `profile` の版が、知っている版より古くないか。版が分からなければ `fallback`（旧サーバー）。
+    fn fresh(&self, profile: &MyProfile, fallback: bool) -> bool {
+        match (profile.profile_rev, self.rev) {
+            (Some(rev), Some(known)) => rev >= known,
+            (Some(_), None) => true,
+            (None, _) => fallback,
+        }
+    }
+
+    /// 応答の本人のプロフィールを、知っている値として覚える。
+    fn remember(&mut self, profile: &MyProfile) {
+        self.profile = Some(profile.clone());
+        if let Some(rev) = profile.profile_rev {
+            self.rev = Some(self.rev.map_or(rev, |known| known.max(rev)));
+        }
+    }
+
     fn apply_profile(&mut self, profile: &MyProfile, keep_presence: bool) {
         if let Some(value) = profile.presence_override.as_deref() {
             self.manual_away = Some(value == "away");
@@ -456,9 +473,14 @@ impl App {
         }
     }
 
-    /// ステータスの保存が成功したとき。それより前に読み始めた本人の設定は使わない。
-    pub(super) fn note_status_saved(&mut self) {
-        self.own.status_saves += 1;
+    /// ステータスの保存の応答（409 の今の値を含む）。応答は本人のプロフィール全体なので、在席の
+    /// 設定と通知の一時停止もこの版に合わせる（次の本人メニューの保存が、自分の保存で 409 に
+    /// ならないように）。
+    pub(super) fn learn_own_profile(&mut self, profile: &MyProfile) {
+        if self.own.fresh(profile, true) {
+            self.own.apply_profile(profile, true);
+            self.own.remember(profile);
+        }
     }
 
     /// 毎 tick の在席の処理。
@@ -539,7 +561,6 @@ impl App {
         self.own.profile_due = None;
         self.own.profile_in_flight = true;
         self.own.profile_beats = self.own.beats;
-        self.own.profile_status_saves = self.own.status_saves;
         let generation = self.own.generation;
         let api = self.api.clone();
         let tx = self.app_tx.clone();
@@ -557,15 +578,12 @@ impl App {
         self.own.profile_in_flight = false;
         match &result {
             Ok(profile) => {
-                if generation == self.own.generation {
+                // 読み始めた後に保存が確定していたら、版が古いので使わない（旧サーバーでは、
+                // 読み始めた後に本人メニューで保存していたら使わない）。
+                if self.own.fresh(profile, generation == self.own.generation) {
                     let keep_presence = self.own.beats != self.own.profile_beats;
                     self.own.apply_profile(profile, keep_presence);
-                }
-                // ステータスは世代によらず、読んだ時点の値として使える。ただし読み始めた後に
-                // ステータスを保存していたら、保存より古いかもしれないので使わない。
-                if self.own.profile_status_saves == self.own.status_saves {
-                    self.own.profile = Some(profile.clone());
-                    self.drop_saved_status_without_row();
+                    self.own.remember(profile);
                 }
             }
             Err(_) => self.own.profile_due = Some(Instant::now() + PROFILE_RETRY),
@@ -690,21 +708,24 @@ impl App {
         menu.error = None;
         menu.seq += 1;
         let seq = menu.seq;
-        menu.started = Some((seq, self.own.status_saves));
+        let base_rev = self.own.rev;
         let api = self.api.clone();
         let tx = self.app_tx.clone();
         let now = Timestamp::now();
         tokio::spawn(async move {
             let result = match action {
-                OwnAction::Away => api.set_presence_override("away").await,
-                OwnAction::Auto => api.set_presence_override("auto").await,
+                OwnAction::Away => api.set_presence_override("away", base_rev).await,
+                OwnAction::Auto => api.set_presence_override("auto", base_rev).await,
                 OwnAction::Pause(minutes) => {
-                    api.set_dnd_until(Some((now + minutes.minutes()).to_string()))
-                        .await
+                    let until = (now + minutes.minutes()).to_string();
+                    api.set_dnd_until(Some(until), base_rev).await
                 }
-                OwnAction::Resume => api.set_dnd_until(None).await,
+                OwnAction::Resume => api.set_dnd_until(None, base_rev).await,
             }
-            .map_err(|err| err.to_string());
+            .map_err(|err| match err.downcast_ref::<ProfileConflict>() {
+                Some(conflict) => SaveError::Conflict(conflict.profile.clone()),
+                None => SaveError::Failed(err.to_string()),
+            });
             let _ = tx.send(AppEvent::OwnSaved {
                 seq,
                 action,
@@ -717,27 +738,37 @@ impl App {
         &mut self,
         seq: u64,
         action: OwnAction,
-        result: Result<MyProfile, String>,
+        result: Result<MyProfile, SaveError>,
     ) {
         let current = seq == self.own.menu.seq && self.mode == Mode::OwnMenu;
         let profile = match result {
             Ok(profile) => profile,
-            Err(err) if current => {
+            Err(SaveError::Conflict(profile)) => {
+                // 別の端末の保存が先に確定していた。何も変えていないので、今の設定を表示して
+                // 選び直してもらう。
+                self.own.generation += 1;
+                self.own.apply_profile(&profile, false);
+                self.own.remember(&profile);
+                if current {
+                    self.own.menu.busy = false;
+                    self.own.menu.error = Some(OWN_CONFLICT_MESSAGE.to_owned());
+                } else {
+                    self.notify(OWN_CONFLICT_MESSAGE);
+                }
+                return;
+            }
+            Err(SaveError::Failed(err)) if current => {
                 self.own.menu.busy = false;
                 self.own.menu.error = Some(format!("変更できませんでした: {err}"));
                 return;
             }
-            Err(err) => {
+            Err(SaveError::Failed(err)) => {
                 self.notify(format!("変更できませんでした: {err}"));
                 return;
             }
         };
-        // 保存は閉じたあとでも反映されているので、結果は取り込む。ステータスは、送った後に
-        // ステータスを保存していなければ、この応答が最新。
-        if self.own.menu.started == Some((seq, self.own.status_saves)) {
-            self.own.profile = Some(profile.clone());
-            self.drop_saved_status_without_row();
-        }
+        // 保存は閉じたあとでも反映されているので、結果は取り込む。
+        self.own.remember(&profile);
         self.own.generation += 1;
         self.own.apply_profile(&profile, false);
         match action {
@@ -1222,6 +1253,62 @@ mod tests {
         assert!((59.0..=60.0).contains(&minutes), "{minutes}");
         assert_eq!(bodies[3].as_object().unwrap().len(), 1);
         assert_eq!(bodies[4], json!({"dnd_until":null}));
+    }
+
+    #[tokio::test]
+    async fn own_menu_sends_the_known_revision_and_adopts_the_current_settings_on_conflict() {
+        let server = MockServer::start().await;
+        let (mut app, mut events) = super::super::tests::api_test_app(&server.uri());
+        let until = (Timestamp::now() + 2.hours()).to_string();
+        Mock::given(method("GET"))
+            .and(path("/api/users/me/profile"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "id":"u1","presence":"active","presence_override":"auto","dnd_until":null,
+                "profile_rev":3
+            })))
+            .mount(&server)
+            .await;
+        // 別の端末が先に通知を止めていた（版 4）。
+        Mock::given(method("PATCH"))
+            .and(path("/api/users/me/profile"))
+            .respond_with(ResponseTemplate::new(409).set_body_json(json!({
+                "error":"profile_conflict",
+                "profile":{"id":"u1","presence":"active","presence_override":"auto",
+                    "dnd_until":until,"profile_rev":4}
+            })))
+            .mount(&server)
+            .await;
+        app.load_own_profile();
+        timeout(Duration::from_secs(5), async {
+            while app.own.rev != Some(3) {
+                app.on_app_event(events.recv().await.unwrap());
+            }
+        })
+        .await
+        .unwrap();
+        // 離席を選ぶと、表示していた版から送る。
+        press(&mut app, KeyCode::Char('A'));
+        press(&mut app, KeyCode::Enter);
+        settle(&mut app, &mut events).await;
+        assert_eq!(
+            patches(&server).await,
+            vec![json!({"presence":"away","base_rev":3})]
+        );
+        // 何も変えず、今の設定（通知の一時停止）を表示して、選び直してもらう。
+        assert_eq!(app.mode, Mode::OwnMenu);
+        assert!(app.own.menu.error.as_deref().unwrap().contains("先に保存"));
+        assert_eq!(app.own.rev, Some(4));
+        assert!(app.own.dnd_at(Timestamp::now()).is_some());
+        assert_ne!(app.own.manual_away, Some(true));
+        // 古い版の読み込みが後から届いても、戻さない。
+        app.finish_own_profile(
+            app.own.generation,
+            Ok(serde_json::from_value(json!({
+                "id":"u1","presence_override":"auto","dnd_until":null,"profile_rev":3
+            }))
+            .unwrap()),
+        );
+        assert!(app.own.dnd_at(Timestamp::now()).is_some());
     }
 
     #[tokio::test]

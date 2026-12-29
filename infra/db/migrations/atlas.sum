@@ -1,4 +1,4 @@
-h1:MakfEw/u6kkGmlnRazIRYgF+WcTrx8KIiQkk5rnfL1Y=
+h1:hAY/luhvf+ERqIVdb0RM/awVqdlxjKPt84mbRIqYsXw=
 20261008000000_initial.sql h1:v3rZATh+MriHOzHYMS+oLMrabKMd7J8aLKuEYdsKNfc=
 20261015110156_snake_case_and_replica_identity.sql h1:gWKFhGTel2djLDzitJiG+ufrbKEjusudna0EhabxkZU=
 20261016171538_create_user_identities.sql h1:h8btCK61sRc0EaVuiKnON59nR594VVKdLtl8nes3KKc=
@@ -221,3 +221,5 @@ h1:MakfEw/u6kkGmlnRazIRYgF+WcTrx8KIiQkk5rnfL1Y=
 20261228114900_notification_in_app_only.sql h1:GFY3bl/TTxDvt4xdYQAyVht7cfrZ5idVbzKV50BgQtg=
 20261228115310_user_notification_keywords.sql h1:JPUXrdnKHRaQhrOe53SzbLhas2GDojrMywgPOBPnpbY=
 20261228130351_plan_notification_display_for_changed_message.sql h1:lCTM6ck7KHj0kB+4pA3HRQz2so8voGsCsg4RYf3d12M=
+20261228184055_mask_mention_urls.sql h1:Lv0g3kcQpN9336erIQa6JgYzV5m9QGJfK1fX/K3y5Uo=
+20261229050000_user_profile_rev.sql h1:Y+fLnFVi7gjAV9acoZu0saAIV/bQ9NY+7SzymuO9pjM=

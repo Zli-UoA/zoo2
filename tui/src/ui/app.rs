@@ -83,11 +83,10 @@ enum SyncWait {
 #[derive(Debug)]
 pub enum AppEvent {
     KeywordResult(Option<Vec<crate::api::NotificationKeyword>>),
-    /// ステータスの保存の結果（保存の番号, 保存前の自分の行, 消したかと保存した値 / 失敗の文）。
+    /// ステータスの保存の結果（保存の番号, 消したかと保存した値 / 失敗）。
     StatusSaved {
         seq: u64,
-        before: status::OwnStatus,
-        result: Result<(bool, status::OwnStatus), String>,
+        result: Result<(bool, crate::api::MyProfile), status::SaveError>,
     },
     /// heartbeat の結果（本人の設定の世代, 自分の実効の在席）。
     HeartbeatDone {
@@ -108,7 +107,7 @@ pub enum AppEvent {
     OwnSaved {
         seq: u64,
         action: presence::OwnAction,
-        result: Result<crate::api::MyProfile, String>,
+        result: Result<crate::api::MyProfile, status::SaveError>,
     },
     NoticesWritten(Vec<String>, bool),
     Forwards(u64, Vec<(String, forwards::Source)>),
@@ -401,7 +400,9 @@ pub enum Mode {
     Search(String),
     /// 全文検索（状態は `App::global_search`）。
     GlobalSearch,
-    Help,
+    Help {
+        scroll: usize,
+    },
     Keywords,
     /// 自分のステータスを編集する（状態は `App::status_editor`）。
     StatusEditor,
@@ -1105,9 +1106,6 @@ impl App {
                     }
                     self.store.apply(&id, batch);
                 }
-                if id == ShapeId::Users {
-                    self.settle_saved_status();
-                }
                 if id == ShapeId::UserPinnedChannels && !self.pin_pending.is_empty() {
                     // 書き込みが成功した操作は、Shape に反映されたら Store の並びに任せる。
                     let store = &self.store;
@@ -1258,11 +1256,7 @@ impl App {
     fn apply_app_event(&mut self, event: AppEvent) {
         match event {
             AppEvent::KeywordResult(result) => self.finish_keywords(result),
-            AppEvent::StatusSaved {
-                seq,
-                before,
-                result,
-            } => self.finish_status(seq, before, result),
+            AppEvent::StatusSaved { seq, result } => self.finish_status(seq, result),
             AppEvent::HeartbeatDone { generation, result } => {
                 self.finish_heartbeat(generation, result)
             }
@@ -2611,7 +2605,19 @@ impl App {
             Mode::Search(query) => self.on_search_key(key, query),
             Mode::GlobalSearch => self.on_global_search_key(key),
             Mode::React { message_id, input } => self.on_react_key(key, message_id, input),
-            Mode::Help => self.mode = Mode::Normal,
+            Mode::Help { scroll } => {
+                self.mode = match key.code {
+                    KeyCode::Char('j') | KeyCode::Down => Mode::Help {
+                        scroll: scroll.saturating_add(1),
+                    },
+                    KeyCode::Char('k') | KeyCode::Up => Mode::Help {
+                        scroll: scroll.saturating_sub(1),
+                    },
+                    KeyCode::Char('g') | KeyCode::Home => Mode::Help { scroll: 0 },
+                    KeyCode::Char('G') | KeyCode::End => Mode::Help { scroll: usize::MAX },
+                    _ => Mode::Normal,
+                };
+            }
             Mode::Encryption => {
                 let user_id = self.me.id.clone();
                 if !self.encryption.on_key(key, &user_id) {
@@ -2696,7 +2702,7 @@ impl App {
     fn on_normal_key(&mut self, key: KeyEvent) {
         match key.code {
             KeyCode::Char('q') => self.should_quit = true,
-            KeyCode::Char('?') => self.mode = Mode::Help,
+            KeyCode::Char('?') => self.mode = Mode::Help { scroll: 0 },
             KeyCode::Char('n') => self.mode = Mode::Inbox { index: 0 },
             KeyCode::Char('K') => {
                 self.mode = Mode::Keywords;

@@ -302,7 +302,7 @@ describe("desktopSetDnd", () => {
     internals.invoke.mockClear();
     desktopSetDnd("me", "2026-12-29T01:00:00.000Z");
     desktopSetDnd("me", "2026-12-29T02:00:00.000Z");
-    desktopSetDnd("me", null);
+    desktopSetDnd("me", null, 7);
     expect(internals.invoke).toHaveBeenCalledTimes(1);
     expect(internals.invoke).toHaveBeenLastCalledWith("zoo_set_dnd", {
       dnd: { user_id: "me", dnd_until: "2026-12-29T01:00:00.000Z" },
@@ -311,7 +311,7 @@ describe("desktopSetDnd", () => {
     releases[0]?.(true);
     await vi.waitFor(() => expect(internals.invoke).toHaveBeenCalledTimes(2));
     expect(internals.invoke).toHaveBeenLastCalledWith("zoo_set_dnd", {
-      dnd: { user_id: "me", dnd_until: null },
+      dnd: { user_id: "me", dnd_until: null, profile_rev: 7 },
     });
     releases[1]?.(false);
   });

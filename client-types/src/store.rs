@@ -23,6 +23,8 @@ pub struct Store {
     /// 行はシェイプのキーで持つので、id から引くための索引を別に持つ。
     channel_keys: HashMap<String, String>,
     user_keys: HashMap<String, String>,
+    /// 文末の句点と区別するため、末尾がピリオドの名前だけを索引にする。
+    dotted_user_names: HashSet<String>,
     channel_users: HashMap<String, ChannelUser>,
     /// チャンネルごとに参加者の user_id から Shape のキーを引く。DM 名もその参加者だけで組み立てる。
     channel_user_keys: HashMap<String, HashMap<String, String>>,
@@ -175,7 +177,15 @@ impl Store {
         self.invalid_rows += invalid;
         match id {
             ShapeId::Channels => self.channel_keys = index(&self.channels, |c| &c.id),
-            ShapeId::Users => self.user_keys = index(&self.users, |u| &u.id),
+            ShapeId::Users => {
+                self.user_keys = index(&self.users, |u| &u.id);
+                self.dotted_user_names = self
+                    .users
+                    .values()
+                    .filter(|u| u.user_name.ends_with('.'))
+                    .map(|u| u.user_name.clone())
+                    .collect();
+            }
             ShapeId::ChannelUsers => {
                 self.channel_user_keys.clear();
                 for (key, row) in &self.channel_users {
@@ -311,6 +321,11 @@ impl Store {
     /// 同期したユーザー（順は決まっていない）。
     pub fn users(&self) -> impl Iterator<Item = &User> {
         self.users.values()
+    }
+
+    /// 本文の宛先は AuthZ の表示名と分け、送信時と同じ users Shape で照合する。
+    pub fn dotted_user_names(&self) -> Option<&HashSet<String>> {
+        (!self.users.is_empty()).then_some(&self.dotted_user_names)
     }
 
     pub fn user(&self, user_id: &str) -> Option<&User> {
@@ -837,6 +852,34 @@ mod tests {
             batch(vec![Change::Delete { key: key.into() }]),
         );
         assert_eq!(store.display_name("u1"), "u1");
+    }
+
+    #[test]
+    fn dotted_names_follow_users_even_without_an_authz_profile() {
+        let mut store = Store::default();
+        store.apply(
+            &ShapeId::Users,
+            batch(vec![
+                upsert("a", json!({"id":"a", "user_name":"alice"})),
+                upsert("b", json!({"id":"b", "user_name":"alice."})),
+            ]),
+        );
+        let render = |store: &Store| {
+            crate::mfm::parse_with_user_names(
+                "@@alice.",
+                Some("alice"),
+                &store.account_profiles,
+                store.dotted_user_names(),
+            )[0]
+            .spans[0]
+                .style
+        };
+        assert_eq!(render(&store), crate::mfm::MENTION);
+        store.apply(
+            &ShapeId::Users,
+            batch(vec![Change::Delete { key: "b".into() }]),
+        );
+        assert_eq!(render(&store), crate::mfm::MENTION.reversed());
     }
 
     #[test]

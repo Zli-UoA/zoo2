@@ -92,7 +92,8 @@ final class WorkspaceStore {
         case "20-home-setting":
             selectedTab = .profile
             profileSettingsShown = true
-        case "11-unsupported-media", "02-conversation", "03-conversation-dark", "04-channel-details", "10-attachment-size", "12-blocked-attachment", "13-encrypted-video":
+        case "11-unsupported-media", "02-conversation", "03-conversation-dark", "04-channel-details",
+             "10-attachment-size", "12-blocked-attachment", "13-encrypted-video", "23-warm-mention":
             guard let channel = channels.first(where: { $0.id == PreviewChatClient.channelID }) else { return }
             selectedTab = .channels
             channelPath = [.channel(channel.id)]
@@ -1036,7 +1037,12 @@ final class WorkspaceStore {
         store.e2ee = e2ee
         store.isDowngraded = { [weak self] in self?.downgradedChannelIDs.contains(channel.id) == true }
         store.displayName = { [weak self] id in self?.people[id]?.name ?? "不明なユーザー" }
-        store.userIDForName = { [weak self] name in self?.people.values.first { $0.user_name == name }?.id }
+        store.userIDForName = { [weak self] name in
+            // メンバー追加直後は、候補に出ていても共有のユーザー一覧にはまだ届いていない。
+            guard let self else { return nil }
+            return self.channelMembers[channel.id]?.first(where: { $0.user_name == name })?.id
+                ?? self.people.values.first(where: { $0.user_name == name })?.id
+        }
         store.canonicalEmoji = { [weak self] value in
             self?.emojisByKey[value].map { ":\($0.name):" } ?? ReactionEmoji.key(value)
         }

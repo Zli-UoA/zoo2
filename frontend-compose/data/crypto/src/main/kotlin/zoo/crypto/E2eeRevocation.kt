@@ -17,6 +17,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import zoo.ApiException
+import zoo.DisplayRead
 import zoo.crypto.ffi.RecoveryKey
 import zoo.crypto.ffi.Revocation
 import zoo.crypto.ffi.RevocationInput
@@ -86,6 +87,25 @@ private fun RevocationSummary.atLeast(stage: RevocationStage): Boolean =
 private fun parseObject(value: String): JsonObject = CryptoStore.json.parseToJsonElement(value) as JsonObject
 
 private fun JsonObject.text(key: String): String? = (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
+
+internal fun deviceList(
+    devices: JsonArray, keys: JsonObject, userId: String, currentDeviceId: String?,
+): List<RevocationDevice> {
+    val rows = devices.map { it as JsonObject }
+    val ids = rows.map { requireNotNull(it.text("device_id")).also { id -> require(id.isNotBlank()) } }
+    val unsigned = unsignedDevices(keys, userId, ids)
+    return rows.mapIndexed { index, row ->
+        val id = ids[index]
+        RevocationDevice(
+            deviceId = id,
+            displayName = row.text("display_name"),
+            createdAt = row.text("created_at").orEmpty(),
+            lastSeenAt = row.text("last_seen_at"),
+            current = id == currentDeviceId,
+            signed = id !in unsigned,
+        )
+    }
+}
 
 private fun JsonObject.secretsRevision(): Long? = (this["secrets_revision"] as? JsonPrimitive)?.longOrNull
 
@@ -178,23 +198,9 @@ class E2eeRevocation(
      * 自分の端末の一覧。今の自己署名鍵の署名があるかは、表示のために署名があるかだけを見る（配布先の判定では、
      * 署名を検証する）。`currentDeviceId` は今の端末（なければ `null`）。
      */
-    override suspend fun loadDevices(currentDeviceId: String?): List<RevocationDevice> = coroutineScope {
-        val devices = async { api.listDevices() }
-        val keys = async { api.queryOwnKeys(userId) }
-        val rows = devices.await().mapNotNull { it as? JsonObject }
-        val ids = rows.mapNotNull { it.text("device_id") }
-        val unsigned = unsignedDevices(keys.await(), userId, ids)
-        rows.mapNotNull { row ->
-            val id = row.text("device_id") ?: return@mapNotNull null
-            RevocationDevice(
-                deviceId = id,
-                displayName = row.text("display_name"),
-                createdAt = row.text("created_at").orEmpty(),
-                lastSeenAt = row.text("last_seen_at"),
-                current = id == currentDeviceId,
-                signed = id !in unsigned,
-            )
-        }
+    override suspend fun loadDevices(currentDeviceId: String?): List<RevocationDevice> {
+        val (devices, keys) = DisplayRead.parallel({ api.listDevices() }, { api.queryOwnKeys(userId) })
+        return deviceList(devices, keys, userId, currentDeviceId)
     }
 
     /**

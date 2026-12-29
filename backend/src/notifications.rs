@@ -31,6 +31,7 @@ pub async fn create_message_notifications(
         thread_root_id,
         explicit_mentions.map(|mentions| MentionsInput {
             user_ids: &mentions.user_ids,
+            warm_user_ids: &mentions.warm_user_ids,
             channel: mentions.channel,
             here: mentions.here,
         }),

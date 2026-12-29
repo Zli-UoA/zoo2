@@ -2,7 +2,6 @@ package zoo.android.ui
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.updateTransition
 import androidx.compose.animation.slideInVertically
@@ -38,7 +37,7 @@ fun CollapsingHeader(
     header: @Composable () -> Unit,
     forceVisible: Boolean = false,
     sharedState: CollapsingHeaderState? = null,
-    motionMillis: Int? = null,
+    reducedMotion: Boolean = LocalReducedMotion.current,
     bodyModifier: @Composable (Dp, State<Float>) -> Modifier = { _, _ -> Modifier },
     content: @Composable ColumnScope.(Dp, Boolean) -> Unit,
 ) {
@@ -71,16 +70,17 @@ fun CollapsingHeader(
     }
     val shown = (sharedState?.visible ?: visibleState.value) || forceVisible
     val transition = updateTransition(shown, label = "Collapsing header")
-    val animatedCoverage = transition.animateFloat(transitionSpec = { tween(motionMillis ?: 0) },
+    // 見出しの移動とステータスバーの色を同じ進捗で変える。
+    val motionMillis = if (reducedMotion) 0 else PageHeaderDesign.motionMillis
+    val coverage = transition.animateFloat(transitionSpec = { tween(motionMillis) },
         label = "Header coverage") { if (it) 1f else 0f }
-    val coverage = if (motionMillis == null) rememberUpdatedState(if (shown) 1f else 0f) else animatedCoverage
     val reportHeader = LocalHeaderCoverage.current
     if (LocalPageActive.current) SideEffect { reportHeader(coverage) }
     // 先にヘッダーを測り、同じフレームで一覧の余白とスクロール位置を決める。
     SubcomposeLayout(Modifier.fillMaxSize().clipToBounds().nestedScroll(scroll)) { constraints ->
         val bar = subcompose("header") {
             Box {
-                val slide = if (motionMillis == null) spring(visibilityThreshold = IntOffset(1, 1)) else tween(motionMillis)
+                val slide = tween<IntOffset>(motionMillis)
                 transition.AnimatedVisibility(
                     visible = { it },
                     enter = slideInVertically(slide) { -it },

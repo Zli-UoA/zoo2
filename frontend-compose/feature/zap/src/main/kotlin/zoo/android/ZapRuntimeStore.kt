@@ -99,8 +99,8 @@ internal class ZapCalls {
 internal fun Session.canShareZap(channel: Pair<String, String>): Boolean {
     val (id, name) = channel
     if (id in repo.channelsWithoutAccess.value || currentEncryptionRecords != EncryptionRecords.Loaded) return false
-    val room = repo.channels.synchronizedRows.value?.find { it.text("id") == id && it.text("channel_name") == name } ?: return false
-    val members = repo.members.synchronizedRows.value ?: return false
+    val room = repo.channels.connectionRows.value?.find { it.text("id") == id && it.text("channel_name") == name } ?: return false
+    val members = repo.members.connectionRows.value ?: return false
     return zapDestination(room, isMember(members, id, config.userId), config.userId, canAdminister,
         isEncryptedChannel(id) || repo.hasLoadedCiphertext(id))
 }

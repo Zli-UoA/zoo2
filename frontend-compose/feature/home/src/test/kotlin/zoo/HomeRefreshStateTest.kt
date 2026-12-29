@@ -49,6 +49,118 @@ class HomeRefreshStateTest {
         } finally { feed.close(); app.close(); http.close() }
     }
 
+    @Test fun confirmedEmptyClearsOtherWindowsAndTheirNavigationSnapshots() = runTest {
+        val head = listOf(obj("id" to "obsolete"))
+        val http = HttpClient(MockEngine) {
+            engine {
+                dispatcher = StandardTestDispatcher(testScheduler)
+                addHandler { respond("[]") }
+            }
+        }
+        val app = Session(Repository(Config("https://zoo.test", "/shapes", "alice", false),
+            TestPlatform(), http, backgroundScope, synchronize = false), backgroundScope, Environment())
+        fun restored() = HomeTimeline(app, backgroundScope, startupHome = SavedHome("home", head))
+        val first = restored()
+        val second = restored()
+        val local = HomeTimeline(app, backgroundScope, startupHome = SavedHome("local", head))
+        try {
+            second.setActive(false)
+            first.refresh(retain = true)
+            first.awaitUpdate()
+            assertTrue(first.posts.isEmpty())
+            assertTrue(second.posts.isEmpty())
+            assertEquals(head, local.posts)
+            second.close()
+            val late = restored()
+            try {
+                assertNull(late.restore())
+                assertTrue(late.posts.isEmpty())
+            } finally { late.close() }
+        } finally { first.close(); second.close(); local.close(); app.close(); http.close() }
+    }
+
+    @Test fun anEditedHeadReachesOpenAndReopenedWindowsBeforeTheDiskWrite() = runTest {
+        val old = obj("id" to "post", "content" to "old")
+        val edited = obj("id" to "post", "content" to "edited")
+        var row = old
+        var calls = 0
+        val http = HttpClient(MockEngine) {
+            engine {
+                dispatcher = StandardTestDispatcher(testScheduler)
+                addHandler {
+                    calls++
+                    respond(JsonArray(listOf(row)).toString())
+                }
+            }
+        }
+        val writing = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val platform = object : Platform by TestPlatform() {
+            override val dataDispatcher = StandardTestDispatcher(testScheduler)
+            override suspend fun writeActivityPubDisplay(
+                key: String, value: String, generation: Long, unavailable: Set<String>,
+            ): Boolean {
+                writing.complete(Unit)
+                release.await()
+                return true
+            }
+        }
+        val app = Session(Repository(Config("https://zoo.test", "/shapes", "alice", false),
+            platform, http, backgroundScope, synchronize = false), backgroundScope, Environment())
+        val first = HomeTimeline(app, backgroundScope, deferNewNotes = true)
+        val second = HomeTimeline(app, backgroundScope, deferNewNotes = true)
+        try {
+            first.refresh()
+            first.awaitUpdate()
+            writing.await()
+            assertEquals(listOf(old), second.posts)
+            row = edited
+            first.refresh(retain = true)
+            first.awaitUpdate()
+            runCurrent()
+            assertEquals(listOf(edited), second.posts)
+            val third = HomeTimeline(app, backgroundScope, startupHome = SavedHome("home", listOf(old)))
+            try {
+                assertEquals(listOf(edited), third.posts)
+                second.close(1, 8)
+                val last = HomeTimeline(app, backgroundScope)
+                try {
+                    assertEquals(listOf(edited), last.posts)
+                    assertEquals(2, calls)
+                } finally { last.close() }
+            } finally { third.close() }
+        } finally { release.complete(Unit); first.close(); second.close(); app.close(); http.close() }
+    }
+
+    @Test fun returningToAMemorySnapshotAppliesTheNewHeadWithoutAnExtraAction() = runTest {
+        val old = obj("id" to "old")
+        val latest = obj("id" to "latest")
+        var response = listOf(old)
+        val http = HttpClient(MockEngine) {
+            engine {
+                dispatcher = StandardTestDispatcher(testScheduler)
+                addHandler { request ->
+                    respond(if (request.url.parameters["timeline"] == "home") JsonArray(response).toString() else "[]")
+                }
+            }
+        }
+        val app = Session(Repository(Config("https://zoo.test", "/shapes", "alice", false),
+            TestPlatform(), http, backgroundScope, synchronize = false), backgroundScope, Environment())
+        val feed = HomeTimeline(app, backgroundScope, deferNewNotes = true)
+        try {
+            feed.refresh()
+            feed.awaitUpdate()
+            feed.select("local")
+            feed.awaitUpdate()
+            response = listOf(latest, old)
+            feed.select("home")
+            assertEquals(listOf(old), feed.posts)
+            feed.awaitUpdate()
+            assertEquals(response, feed.posts)
+            assertEquals(0, feed.newNoteCount)
+        } finally { feed.close(); app.close(); http.close() }
+    }
+
     @Test
     fun nearEndPagingResumesAfterAnIdenticalRetainedRefresh() = runTest {
         val gate = CompletableDeferred<Unit>()
@@ -207,6 +319,59 @@ class HomeRefreshStateTest {
         }
     }
 
+    @Test fun aFailedOrMismatchedProfileResponseLeavesTheWholeOfflinePageIntact() = runTest {
+        val original = obj("id" to "author", "display_name" to "保存した名前")
+        var disk = obj("actor" to "author", "account" to original, "posts" to JsonArray(listOf(obj("id" to "saved"))))
+        val platform = object : Platform by TestPlatform() {
+            override suspend fun readCache(key: String) =
+                if (key == ActivityPubDisplay.profilePosts("author")) disk.toString() else null
+            override suspend fun writeActivityPubDisplay(
+                key: String, value: String, generation: Long, unavailable: Set<String>,
+            ): Boolean {
+                disk = json.parseToJsonElement(value).objectOrEmpty()
+                return true
+            }
+        }
+        var actor = "author"
+        var fail = true
+        val http = HttpClient(MockEngine { request ->
+            if (request.url.encodedPath == "/api/activitypub/accounts") {
+                respond(obj("id" to actor, "display_name" to "今回の名前").toString())
+            } else if (fail) respond("", HttpStatusCode.ServiceUnavailable)
+            else respond("[]")
+        })
+        val session = Session(Repository(Config("https://zoo.test", "/shapes", "alice", false),
+            platform, http, backgroundScope, synchronize = false), backgroundScope, Environment())
+        session.setNavigationCacheLimit(0)
+        val feed = HomeTimeline(session, backgroundScope, actorId = "author")
+        val other = HomeTimeline(session, backgroundScope, actorId = "author")
+        val frames = mutableListOf<Pair<Row, List<String>>>()
+        suspend fun visit() = feed.readProfile(true, { true }, { fail("Unexpected denial") }) { account, _ ->
+            frames += account to feed.posts.map { it.text("id") }
+        }
+        try {
+            other.readProfile(false, { true }, { fail("Unexpected denial") }) { _, _ -> }
+            visit()
+            assertTrue(feed.error)
+            fail = false
+            actor = "other"
+            visit()
+            assertTrue(feed.error)
+            assertEquals(listOf(original to listOf("saved")), frames)
+            assertEquals(original, disk.nested("account"))
+            assertEquals(original, other.cachedAccount)
+            assertEquals("saved", other.posts.single().text("id"))
+            actor = "author"
+            visit()
+            assertFalse(feed.error)
+            assertEquals("今回の名前", disk.nested("account").text("display_name"))
+            assertTrue(disk.getValue("posts").confirmedRows().isEmpty())
+            assertEquals(disk.nested("account") to emptyList<String>(), frames.last())
+            assertEquals(disk.nested("account"), other.cachedAccount)
+            assertTrue(other.posts.isEmpty())
+        } finally { other.close(); feed.close(); session.close(); http.close() }
+    }
+
     @Test
     fun aNewSessionCanReadItsPublicHeadBeforeTheFirstNetworkResponse() = runTest {
         val disk = mutableMapOf<String, String>()
@@ -249,7 +414,7 @@ class HomeRefreshStateTest {
     }
 
     @Test
-    fun newNotesAreSavedWithoutReplacingTheVisibleWindowUntilRequested() = runTest {
+    fun anInitialRefreshAppliesTheNewHeadWithoutWaitingForTheNewNotesAction() = runTest {
         val disk = mutableMapOf<String, String>()
         val platform = object : Platform by TestPlatform() {
             override suspend fun readCache(key: String) = disk[key]
@@ -268,17 +433,46 @@ class HomeRefreshStateTest {
         try {
             feed.refresh(retain = true)
             feed.awaitUpdate()
-            assertEquals(listOf(edited), feed.posts)
-            assertEquals(1, feed.newNoteCount)
+            assertEquals(listOf(fresh, edited), feed.posts)
+            assertEquals(0, feed.newNoteCount)
             assertEquals(listOf(fresh, edited), app.homeTimelineDiskCache.read("home"))
             app.update(app.env.copy(online = false))
             feed.select("local")
             feed.select("home")
-            assertEquals(1, feed.newNoteCount)
-            feed.showNewNotes()
             assertEquals(listOf(fresh, edited), feed.posts)
             assertEquals(0, feed.newNoteCount)
         } finally { feed.close(); app.close(); http.close() }
+    }
+
+    @Test fun switchingTimelinesStartsTheReadEvenWhenTheDiskHasNotReturned() = runTest {
+        val disk = CompletableDeferred<Unit>()
+        val started = CompletableDeferred<Unit>()
+        val platform = object : Platform by TestPlatform() {
+            override suspend fun readCache(key: String): String? {
+                if (key != homeTimelineCacheKey("local")) return null
+                disk.await()
+                return """{"timeline":"local","posts":[{"id":"saved"}]}"""
+            }
+        }
+        val http = HttpClient(MockEngine(MockEngineConfig().apply {
+            dispatcher = StandardTestDispatcher(testScheduler)
+            addHandler {
+                started.complete(Unit)
+                respond("""[{"id":"current"}]""")
+            }
+        }))
+        val session = Session(Repository(Config("https://zoo.test", "/shapes", "alice", false),
+            platform, http, backgroundScope, synchronize = false), backgroundScope, Environment())
+        val feed = HomeTimeline(session, backgroundScope, startupHome = SavedHome("home", listOf(obj("id" to "other"))))
+        try {
+            feed.select("local")
+            runCurrent()
+            assertTrue(started.isCompleted)
+            assertEquals(listOf("current"), feed.posts.map { it.text("id") })
+            disk.complete(Unit)
+            runCurrent()
+            assertEquals(listOf("current"), feed.posts.map { it.text("id") })
+        } finally { disk.complete(Unit); feed.close(); session.close(); http.close() }
     }
 
     @Test
@@ -289,7 +483,7 @@ class HomeRefreshStateTest {
         val mine = obj("post" to obj("id" to "other", "user_id" to "bob",
             "reposter_actor" to "https://public.example/api/activitypub/users/alice"),
             "display" to obj("entry_id" to "repost:mine"))
-        var head = listOf(repost, saved)
+        var head = listOf(saved)
         val statusResponse = CompletableDeferred<Unit>()
         val http = HttpClient(MockEngine) {
             engine {
@@ -308,8 +502,11 @@ class HomeRefreshStateTest {
         }
         val app = Session(Repository(Config("https://zoo.test", "/shapes", "alice", false),
             TestPlatform(), http, backgroundScope, synchronize = false), backgroundScope, Environment())
-        val feed = HomeTimeline(app, backgroundScope, startupHome = SavedHome("home", listOf(saved)), deferNewNotes = true)
+        val feed = HomeTimeline(app, backgroundScope, deferNewNotes = true)
         try {
+            feed.refresh()
+            feed.awaitUpdate()
+            head = listOf(repost, saved)
             feed.refresh(retain = true)
             feed.awaitUpdate()
             assertEquals(listOf(saved), feed.posts)
@@ -337,7 +534,7 @@ class HomeRefreshStateTest {
         val cached = (50 downTo 1).map { obj("id" to it.toString()) }
         val removed = cached[1]
         val newer = obj("id" to "51")
-        val head = listOf(newer) + cached.filterNot { it == removed }
+        var head = cached
         var failRefresh = false
         val http = HttpClient(MockEngine {
             if (failRefresh) respond("", HttpStatusCode.InternalServerError)
@@ -345,8 +542,11 @@ class HomeRefreshStateTest {
         })
         val app = Session(Repository(Config("https://zoo.test", "/shapes", "alice", false),
             TestPlatform(), http, backgroundScope, synchronize = false), backgroundScope, Environment())
-        val feed = HomeTimeline(app, backgroundScope, startupHome = SavedHome("home", cached), deferNewNotes = true)
+        val feed = HomeTimeline(app, backgroundScope, deferNewNotes = true)
         try {
+            feed.refresh()
+            feed.awaitUpdate()
+            head = listOf(newer) + cached.filterNot { it == removed }
             feed.refresh(retain = true)
             feed.awaitUpdate()
             assertEquals(cached.filterNot { it == removed }, feed.posts)
@@ -370,10 +570,12 @@ class HomeRefreshStateTest {
         val missing = rows(153, 101)
         val cursors = mutableListOf<String>()
         var failFirstPage = true
+        var initial = true
         val http = HttpClient(MockEngine) {
             engine {
                 dispatcher = StandardTestDispatcher(testScheduler)
                 addHandler { request ->
+                    if (initial) return@addHandler respond(JsonArray(visible).toString())
                     val cursor = request.url.parameters["before"].orEmpty()
                     cursors += cursor
                     if (cursor == "gone1" && failFirstPage) {
@@ -411,11 +613,15 @@ class HomeRefreshStateTest {
         }
         val app = Session(Repository(Config("https://zoo.test", "/shapes", "alice", false),
             platform, http, backgroundScope, synchronize = false), backgroundScope, Environment())
-        val feed = HomeTimeline(app, backgroundScope, startupHome = SavedHome("home", visible), deferNewNotes = true)
+        val feed = HomeTimeline(app, backgroundScope, deferNewNotes = true)
         try {
-            feed.refresh(retain = true)
+            feed.refresh()
             feed.awaitUpdate()
             firstWrite.await()
+            initial = false
+            feed.refresh(retain = true)
+            feed.awaitUpdate()
+            app.homeTimelineDiskCache.read("home")
             feed.scrollToNewNotes()
             runCurrent()
             assertTrue(feed.newNotesError)
@@ -443,18 +649,22 @@ class HomeRefreshStateTest {
         val newer = rows(200, 151)
         val older = rows(50, 1)
         val middle = rows(150, 101)
+        var initial = true
         val http = HttpClient(MockEngine { request ->
             val page = when (request.url.parameters["before"]) {
                 "51" -> older
                 "151" -> middle
-                else -> newer
+                else -> if (initial) cached else newer
             }
             respond(JsonArray(page).toString())
         })
         val app = Session(Repository(Config("https://zoo.test", "/shapes", "alice", false),
             TestPlatform(), http, backgroundScope, synchronize = false), backgroundScope, Environment())
-        val feed = HomeTimeline(app, backgroundScope, startupHome = SavedHome("home", cached), deferNewNotes = true)
+        val feed = HomeTimeline(app, backgroundScope, deferNewNotes = true)
         try {
+            feed.refresh()
+            feed.awaitUpdate()
+            initial = false
             feed.refresh(retain = true)
             feed.awaitUpdate()
             feed.older()
@@ -593,6 +803,7 @@ class HomeRefreshStateTest {
     fun retainedRefreshChecksOnlyTheHeadAndVisibleHistoryAndNavigationRestoresTheWindow() = runTest {
         val calls = mutableListOf<String>()
         var checked = false
+        var head = 500
         fun page(from: Int) = JsonArray((from downTo from - 49).map { obj("id" to "$it", "sort_key" to "$it") }).toString()
         val http = HttpClient(MockEngine) {
             engine {
@@ -602,7 +813,7 @@ class HomeRefreshStateTest {
                     if (request.url.encodedPath == "/api/home/entries") {
                         checked = true
                         respond("[{\"id\":\"400\",\"sort_key\":\"400\",\"content\":\"edited\"}]")
-                    } else respond(page(request.url.parameters["before"]?.toInt()?.minus(1) ?: 500))
+                    } else respond(page(request.url.parameters["before"]?.toInt()?.minus(1) ?: head))
                 }
             }
         }
@@ -624,14 +835,94 @@ class HomeRefreshStateTest {
             feed.refresh(true, includeHead = false); runCurrent()
             assertEquals(1, calls.size - checkedBefore, "Moving within history must not refetch the head")
             assertTrue(calls.last().endsWith("/api/home/entries"))
+            feed.setActive(false)
+            val otherWindow = HomeTimeline(app, backgroundScope)
+            try {
+                otherWindow.refresh()
+                otherWindow.awaitUpdate()
+                runCurrent()
+                assertEquals(199, feed.posts.size)
+                assertEquals("edited", feed.posts.first { it.text("id") == "400" }.text("content"))
+            } finally { otherWindow.close() }
+            feed.setActive(true)
             feed.close(101, 17)
             val restored = HomeTimeline(app, backgroundScope)
             assertEquals(101, restored.restore()?.index)
             assertEquals(199, restored.posts.size)
             assertFalse(restored.needsRefresh())
             assertTrue(restored.hasMore)
-            restored.close()
+
+            // 先頭と過去ページの境界がつながらない場合も、非表示の窓から履歴を消さない。
+            restored.setActive(false)
+            head = 501
+            val other = HomeTimeline(app, backgroundScope)
+            try {
+                other.refresh()
+                other.awaitUpdate()
+                runCurrent()
+                assertEquals("501", restored.posts.first().text("id"))
+                assertEquals("edited", restored.posts.first { it.text("id") == "400" }.text("content"))
+                assertTrue(restored.hasMore)
+                head = 700
+                other.refresh(retain = true)
+                other.awaitUpdate()
+                runCurrent()
+                assertEquals("501", restored.posts.first().text("id"))
+                assertTrue(restored.needsRefresh())
+            } finally { other.close(); restored.close() }
         } finally { feed.close(); app.close(); http.close() }
+    }
+
+    @Test fun invalidHistoryIsNotAnEmptyPageAndDenialClearsEveryWindowOfOnlyThatTimeline() = runTest {
+        var status = HttpStatusCode.OK
+        val head = (50 downTo 1).map { obj("id" to "$it") }
+        val revoked = CompletableDeferred<Set<String>>()
+        val storage = CompletableDeferred<Unit>()
+        val http = HttpClient(MockEngine) {
+            engine {
+                dispatcher = StandardTestDispatcher(testScheduler)
+                addHandler { request ->
+                    if (request.url.parameters["before"] != null) respond("{}", status)
+                    else respond(JsonArray(head).toString())
+                }
+            }
+        }
+        val platform = object : Platform by TestPlatform() {
+            override suspend fun revokeActivityPubDisplay(targets: Set<String>, generation: Long?) {
+                revoked.complete(targets)
+                storage.await()
+            }
+        }
+        val app = Session(Repository(Config("https://zoo.test", "/shapes", "alice", false),
+            platform, http, backgroundScope, synchronize = false), backgroundScope, Environment())
+        val first = HomeTimeline(app, backgroundScope)
+        val other = HomeTimeline(app, backgroundScope, startupHome = SavedHome("home", head))
+        val local = HomeTimeline(app, backgroundScope, startupHome = SavedHome("local", head))
+        try {
+            first.refresh()
+            runCurrent()
+            first.older()
+            runCurrent()
+            assertTrue(first.olderError)
+            assertTrue(first.hasMore)
+            assertEquals(head, first.posts)
+            status = HttpStatusCode.Forbidden
+            first.older()
+            runCurrent()
+            assertTrue(first.posts.isEmpty())
+            assertTrue(other.posts.isEmpty())
+            assertEquals(head, local.posts)
+            assertEquals(setOf(homeTimelineCacheKey("home")), revoked.await())
+            assertFalse(first.loadingOlder)
+            assertTrue(first.error)
+        } finally {
+            storage.complete(Unit)
+            first.close()
+            other.close()
+            local.close()
+            app.close()
+            http.close()
+        }
     }
 
     @Test

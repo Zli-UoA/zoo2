@@ -103,6 +103,36 @@ class ActivityPubNotificationsStateTest {
     }
 
     @Test
+    fun currentEmptyHeadWinsOverSlowStorageAndAMalformedSuccessIsNotAnEmptyHead() = runTest {
+        for (malformed in listOf(false, true)) {
+            val slow = CompletableDeferred<Unit>()
+            val platform = object : Platform by Browser() {
+                override suspend fun readCache(key: String): String? {
+                    if (key != ActivityPubDisplay.notifications) return null
+                    slow.await()
+                    return """{"items":[{"id":"cached"}],"unread_count":1}"""
+                }
+            }
+            var heads = 0
+            val app = app(platform) { request ->
+                if (request.url.encodedPath != "/api/activitypub/notifications") awaitCancellation()
+                heads++
+                respond(if (malformed) "{}" else """{"items":[],"unread_count":0}""")
+            }
+            val state = ActivityPubNotificationsState(app, StandardTestDispatcher(testScheduler)) { {} }
+            try {
+                state.refresh()
+                runCurrent()
+                assertEquals(1, heads)
+                slow.complete(Unit)
+                runCurrent()
+                assertEquals(malformed, state.error)
+                assertEquals(if (malformed) listOf("cached") else emptyList(), state.items.map { it.text("id") })
+            } finally { slow.complete(Unit); state.close(); app.close() }
+        }
+    }
+
+    @Test
     fun restoredHeadIsReplacedByOneAuthoritativeResponse() = runTest {
         val ready = CompletableDeferred<Unit>()
         val key = ActivityPubDisplay.notifications

@@ -205,14 +205,22 @@ describe("sendEncryptedMessage", () => {
         shapeEpoch: "3",
         messageId: "m1",
         parentId: "root",
-        body: "secret reply",
-        mentions: NO_MENTIONS,
+        body: "secret reply @@bob",
+        mentions: { ...NO_MENTIONS, user_ids: ["bob"], warm_user_ids: ["bob"] },
       },
     );
     const posts = calls.filter((call) => call.path === "/api/messages");
     expect(posts).toHaveLength(2);
     expect(posts[0]!.body).toEqual(posts[1]!.body);
-    expect(posts[0]!.body).toMatchObject({ id: "m1", parent_id: "root" });
+    expect(posts[0]!.body).toMatchObject({
+      id: "m1",
+      parent_id: "root",
+      mentions: { user_ids: ["bob"], warm_user_ids: ["bob"] },
+    });
+    expect(ops.find((op) => op.op === "megolmEncrypt")?.message.mentions).toEqual({
+      ...NO_MENTIONS,
+      user_ids: ["bob"],
+    });
     // 503 では再暗号化しない（再送でも id も暗号文も同じ）。
     expect(ops.filter((op) => op.op === "megolmEncrypt")).toHaveLength(1);
     expect(delays).toHaveLength(1);

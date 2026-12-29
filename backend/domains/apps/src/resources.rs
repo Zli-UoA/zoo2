@@ -265,13 +265,18 @@ pub(crate) const LIVE_PRESENCE: &str = "CASE WHEN NOT u.is_deactivated AND e.pre
 /// Status columns as readers should see them: an expired status is empty even before maintenance clears it.
 const LIVE_STATUS: &str = "'status_text',CASE WHEN u.status_expires_at<=now() THEN '' ELSE u.status_text END,'status_emoji',CASE WHEN u.status_expires_at<=now() THEN '' ELSE u.status_emoji END,'status_expires_at',CASE WHEN u.status_expires_at<=now() THEN NULL ELSE u.status_expires_at END";
 async fn own_profile(tx: &mut toasty::Transaction<'_>, user: &str) -> Result<Value, AppError> {
-    one(tx,&format!("SELECT json_build_object('id',u.id,'display_name',u.display_name,{LIVE_STATUS},'fields',u.profile_fields::jsonb,'guest_kind',u.guest_kind,'preferences',COALESCE(e.preferences,'{{}}')::jsonb,'presence',{LIVE_PRESENCE},'presence_override',COALESCE(e.presence_override,'auto'),'dnd_until',CASE WHEN e.dnd_until>now() THEN e.dnd_until END)::text FROM users u LEFT JOIN user_event_settings e ON e.user_id=u.id WHERE u.id=$1"),&[user]).await
+    one(tx,&format!("SELECT json_build_object('id',u.id,'profile_rev',u.profile_rev,'display_name',u.display_name,{LIVE_STATUS},'fields',u.profile_fields::jsonb,'guest_kind',u.guest_kind,'preferences',COALESCE(e.preferences,'{{}}')::jsonb,'presence',{LIVE_PRESENCE},'presence_override',COALESCE(e.presence_override,'auto'),'dnd_until',CASE WHEN e.dnd_until>now() THEN e.dnd_until END)::text FROM users u LEFT JOIN user_event_settings e ON e.user_id=u.id WHERE u.id=$1"),&[user]).await
 }
 async fn my_profile(State(s): State<AppState>, a: Actor) -> Result<Json<Value>, AppError> {
     a.require("users:read")?;
     let mut db = s.db.clone();
     let mut tx = db.transaction().await?;
-    let mut v = own_profile(&mut tx, &a.user.id).await?;
+    let v = own_profile(&mut tx, &a.user.id).await?;
+    Ok(Json(readable_own_profile(&a, v)))
+}
+/// The own profile as `a` may read it: Apps without `preferences:read` do not get the private settings.
+/// GET and the 409 of a save from an older `base_rev` both answer through this.
+fn readable_own_profile(a: &Actor, mut v: Value) -> Value {
     if a.principal
         .as_ref()
         .is_some_and(|p| !p.scopes.iter().any(|s| s == "preferences:read"))
@@ -280,7 +285,7 @@ async fn my_profile(State(s): State<AppState>, a: Actor) -> Result<Json<Value>, 
             v.as_object_mut().unwrap().remove(key);
         }
     }
-    Ok(Json(v))
+    v
 }
 async fn user_profile(
     State(s): State<AppState>,
@@ -307,6 +312,9 @@ struct Profile {
     presence: Option<String>,
     #[serde(default, deserialize_with = "present_value")]
     dnd_until: Option<Value>,
+    /// The `profile_rev` the client edited from. A different current revision means another save
+    /// landed first: nothing is written and the answer is 409 `profile_conflict`.
+    base_rev: Option<i64>,
 }
 fn present_value<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Value>, D::Error> {
     Value::deserialize(d).map(Some)
@@ -339,6 +347,10 @@ async fn profile(
     if b.preferences.is_some() || b.presence.is_some() || b.dnd_until.is_some() {
         a.require("preferences:write")?;
     }
+    // A conflict answers with the current profile, so `base_rev` needs the scope that GET needs.
+    if b.base_rev.is_some() {
+        a.require("users:read")?;
+    }
     if let Some(name) = &b.display_name {
         s.host.validate_display_name(name)?;
     }
@@ -365,6 +377,20 @@ async fn profile(
         &[&a.user.id],
     )
     .await?;
+    // Checked under the row lock, so a delayed save cannot overwrite a later one.
+    if let Some(base) = b.base_rev
+        && old["profile_rev"].as_i64() != Some(base)
+    {
+        let mut extra = serde_json::Map::new();
+        let current = own_profile(&mut tx, &a.user.id).await?;
+        extra.insert("profile".into(), readable_own_profile(&a, current));
+        return Err(AppError::Coded {
+            status: axum::http::StatusCode::CONFLICT,
+            code: "profile_conflict",
+            message: "profile_conflict".into(),
+            extra,
+        });
+    }
     if old["is_bot"] == true && b.display_name.is_some() {
         return Err(AppError::Forbidden(
             "Manage a bot's display name through its App profile".into(),

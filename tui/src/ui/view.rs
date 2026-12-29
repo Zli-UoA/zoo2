@@ -139,7 +139,11 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     }
 
     match &app.mode {
-        Mode::Help => draw_help(frame),
+        Mode::Help { scroll } => {
+            app.mode = Mode::Help {
+                scroll: draw_help(frame, *scroll),
+            }
+        }
         Mode::Inbox { index } => draw_inbox(frame, app, *index),
         Mode::Keywords => draw_keywords(frame, app),
         Mode::StatusEditor => draw_status_editor(frame, app),
@@ -2187,6 +2191,31 @@ fn draw_status_editor(frame: &mut Frame, app: &App) {
         lines.push(Line::styled(issue, Style::new().fg(Color::Yellow)));
     }
     let message = lines.len() - 1;
+    // 409 の後は、サーバーに今保存されている値を入力の下に示す（期限は今の時点で判定する）。
+    let mut conflict_lines = None;
+    if let Some(current) = &editor.conflict {
+        let start = lines.len();
+        let utc = now.to_zoned(jiff::tz::TimeZone::UTC).datetime();
+        let live = current.clone().live(utc);
+        let (emoji, text, expires_at) = live.parts();
+        let warn = Style::new().fg(Color::Yellow);
+        lines.push(Line::styled("保存されている今のステータス:", warn));
+        if emoji.is_empty() && text.is_empty() {
+            lines.push(Line::styled("  未設定", warn));
+        } else {
+            let value = sanitize_display(&format!("{} {text}", short_emoji(emoji)))
+                .trim()
+                .to_owned();
+            lines.push(Line::styled(format!("  {value}"), warn));
+            let until = expires_at.map_or_else(|| "自動で解除しない".into(), expiry_label);
+            lines.push(Line::styled(format!("  期限: {until}"), warn));
+        }
+        lines.push(Line::styled(
+            "  Ctrl+R: この内容を編集する / PgUp・PgDn: スクロール",
+            DIM,
+        ));
+        conflict_lines = Some((start, lines.len() - 1));
+    }
     lines.push(Line::from(""));
     lines.push(Line::styled(
         "Tab: 項目を移動 / ←→: 期限を選ぶ / Enter: 保存",
@@ -2203,8 +2232,15 @@ fn draw_status_editor(frame: &mut Frame, app: &App) {
     let room = usize::from(frame.area().height.saturating_sub(2)).max(1);
     let mut rows = Vec::new();
     let (mut focused_end, mut message_end) = (0, 0);
+    let (mut conflict_start, mut conflict_end) = (0, 0);
     for (i, line) in lines.into_iter().enumerate() {
+        if conflict_lines.is_some_and(|(start, _)| start == i) {
+            conflict_start = rows.len();
+        }
         rows.extend(timeline::wrap(line, inner));
+        if conflict_lines.is_some_and(|(_, end)| end == i) {
+            conflict_end = rows.len();
+        }
         if i == focused {
             focused_end = rows.len();
         }
@@ -2212,9 +2248,18 @@ fn draw_status_editor(frame: &mut Frame, app: &App) {
             message_end = rows.len();
         }
     }
-    let first = message_end
-        .saturating_sub(room)
-        .min(focused_end.saturating_sub(1));
+    let anchor = if conflict_lines.is_some() {
+        // 409 の後は、今の値を全文と期限、写す操作の案内まで見せる（入らなければ先頭から。
+        // 残りと下書きは PgUp・PgDn で見る）。
+        conflict_end.saturating_sub(room).min(conflict_start)
+    } else {
+        message_end
+            .saturating_sub(room)
+            .min(focused_end.saturating_sub(1))
+    };
+    let last = rows.len().saturating_sub(room).max(anchor);
+    let first = anchor.saturating_add_signed(editor.scroll).min(last);
+    editor.drawn.set((anchor, first, last));
     rows.drain(..first);
     draw_popup(frame, "ステータス", rows);
 }
@@ -2493,6 +2538,7 @@ const HELP: &[(&str, &str)] = &[
     ("f", "選択中のメッセージを転送する"),
     ("a", "選択中のメッセージに App のショートカットを使う"),
     ("i", "書く (スレッドでは返信)"),
+    ("@@名前", "温かいメンション (Zoo 内だけに通知)"),
     ("Ctrl+T (入力中)", "書式のツールバーを開く (b i s l q c k)"),
     (
         "/ (入力欄の先頭)",
@@ -2522,17 +2568,32 @@ const HELP: &[(&str, &str)] = &[
     ("q / Ctrl+C", "終了"),
 ];
 
-fn draw_help(frame: &mut Frame) {
-    let lines = HELP
+fn draw_help(frame: &mut Frame, scroll: usize) -> usize {
+    // 折り返した後の行で移動し、端末の高さが変わった時も末尾を越えないようにする。
+    let width = usize::from(frame.area().width.min(POPUP_WIDTH).saturating_sub(2)).max(1);
+    let room = usize::from(frame.area().height.saturating_sub(2)).max(1);
+    let lines: Vec<_> = HELP
         .iter()
-        .map(|(key, action)| {
-            Line::from(vec![
+        .flat_map(|(key, action)| {
+            let line = Line::from(vec![
                 Span::styled(format!("{key:<16}"), Style::new().fg(ACCENT)),
                 Span::raw(*action),
-            ])
+            ]);
+            timeline::wrap(line, width)
         })
         .collect();
-    draw_popup(frame, "キー操作", lines);
+    let scroll = scroll.min(lines.len().saturating_sub(room));
+    let title = if lines.len() > room {
+        "キー操作  j/k で移動  g/G で先頭/末尾"
+    } else {
+        "キー操作"
+    };
+    draw_popup(
+        frame,
+        title,
+        lines.into_iter().skip(scroll).take(room).collect(),
+    );
+    scroll
 }
 
 /// 暗号化の画面（#360）。
@@ -4109,7 +4170,7 @@ mod tests {
         app.on_terminal_event(Event::Paste("gene".into()));
         press(&mut app, KeyCode::Enter);
         assert!(render(&mut app).contains("コメント（任意）"));
-        app.on_terminal_event(Event::Paste("  確認".into()));
+        app.on_terminal_event(Event::Paste("  確認 @@bob @alice".into()));
         for modifier in [KeyModifiers::ALT, KeyModifiers::SHIFT] {
             app.on_terminal_event(Event::Key(KeyEvent::new(KeyCode::Enter, modifier)));
             assert!(matches!(&app.mode, Mode::Forward(form) if !form.sending));
@@ -4132,7 +4193,7 @@ mod tests {
         assert_eq!(
             requests[0].body_json::<Value>().unwrap(),
             json!({
-                "id":id,"channel_id":"c1","content":"http://127.0.0.1:9/channels/c1?message=l1\n確認\n\nお願いします"
+                "id":id,"channel_id":"c1","content":"http://127.0.0.1:9/channels/c1?message=l1\n確認 @@bob @alice\n\nお願いします"
             })
         );
         app.on_app_event(AppEvent::ForwardSent(id, true));
@@ -6818,6 +6879,59 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_long_conflict_is_readable_and_scrollable_on_a_narrow_terminal() {
+        let mut app = app();
+        press(&mut app, KeyCode::Char('s'));
+        app.status_editor.text = format!("{}◇", "あ".repeat(60));
+        press(&mut app, KeyCode::Tab);
+        let saved = format!("{}◆", "い".repeat(90));
+        app.status_editor.conflict = Some(crate::ui::app::status::OwnStatus::for_test(
+            "🚃",
+            &saved,
+            Some(jiff::civil::date(2099, 1, 1).at(0, 0, 0, 0)),
+        ));
+        let screen = render_sized(&mut app, 40, 12);
+        // 今の値は全文と期限、写す操作の案内まで見える。
+        assert!(screen.contains("◆"), "{screen}");
+        assert!(screen.contains("期限:"), "{screen}");
+        assert!(screen.contains("Ctrl+R"), "{screen}");
+        // 下書きは残っていて、PgUp で戻って読める。
+        assert!(!screen.contains("◇"), "{screen}");
+        for _ in 0..3 {
+            press(&mut app, KeyCode::PageUp);
+            render_sized(&mut app, 40, 12);
+        }
+        let screen = render_sized(&mut app, 40, 12);
+        assert!(screen.contains("◇"), "{screen}");
+        assert!(app.status_editor.text.ends_with("◇"));
+        // PgDn で今の値に戻れる（行き過ぎない）。
+        for _ in 0..10 {
+            press(&mut app, KeyCode::PageDown);
+            render_sized(&mut app, 40, 12);
+        }
+        let screen = render_sized(&mut app, 40, 12);
+        assert!(screen.contains("Ctrl+R"), "{screen}");
+    }
+
+    #[tokio::test]
+    async fn the_status_editor_shows_the_status_saved_elsewhere_after_a_conflict() {
+        let mut app = app();
+        press(&mut app, KeyCode::Char('s'));
+        app.status_editor.text = "会議中".into();
+        app.status_editor.conflict = Some(crate::ui::app::status::OwnStatus::for_test(
+            "🚃",
+            "移動中",
+            None,
+        ));
+        let screen = render_sized(&mut app, 80, 24);
+        assert!(screen.contains("会議中"), "{screen}");
+        assert!(screen.contains("保存されている今のステータス:"), "{screen}");
+        assert!(screen.contains("🚃 移動中"), "{screen}");
+        assert!(screen.contains("期限: 自動で解除しない"), "{screen}");
+        assert!(screen.contains("Ctrl+R"), "{screen}");
+    }
+
+    #[tokio::test]
     async fn archived_thread_changes_require_reopening_but_replies_remain_available() {
         let mut app = app();
         app.open_channel("c1".into());
@@ -7443,6 +7557,25 @@ mod tests {
         assert!(render(&mut app).contains("検索: sec"));
         press(&mut app, KeyCode::Enter);
         assert_eq!(app.current.as_deref(), Some("c2"));
+    }
+
+    #[tokio::test]
+    async fn help_reaches_the_last_shortcut_on_small_screens() {
+        let mut app = app();
+        for (width, height) in [(90, 33), (38, 10)] {
+            press(&mut app, KeyCode::Char('?'));
+            assert!(render_sized(&mut app, width, height).contains("Tab / Shift+Tab"));
+            press(&mut app, KeyCode::End);
+            assert!(render_sized(&mut app, width, height).contains("q / Ctrl+C"));
+            press(&mut app, KeyCode::Home);
+            assert!(render_sized(&mut app, width, height).contains("Tab / Shift+Tab"));
+            press(&mut app, KeyCode::Char('j'));
+            assert!(!render_sized(&mut app, width, height).contains("Tab / Shift+Tab"));
+            press(&mut app, KeyCode::Up);
+            assert!(render_sized(&mut app, width, height).contains("Tab / Shift+Tab"));
+            press(&mut app, KeyCode::Esc);
+            assert_eq!(app.mode, Mode::Normal);
+        }
     }
 
     fn render_sized(app: &mut App, width: u16, height: u16) -> String {

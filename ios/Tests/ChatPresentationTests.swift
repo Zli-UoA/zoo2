@@ -35,6 +35,74 @@ struct ChatPresentationTests {
         #expect(MentionInput.query(in: "😀", caret: ascii.index(after: ascii.startIndex)) == nil)
     }
 
+    @Test("@@ では人だけを候補にし、名前の途中から選び直しても接頭辞と後の文を保つ")
+    func warmMention() throws {
+        let people = [Person(id: "a", user_name: "sakura", display_name: "さくら"),
+                      Person(id: "b", user_name: "zoobot", display_name: "Bot", is_bot: true)]
+        for token in ["@@sakura", "@@sakura@other"] {
+            #expect(MentionInput.query(in: token, caret: token.index(after: token.startIndex)) == nil)
+        }
+        let bold = "**@@sak**"
+        let boldQuery = try #require(MentionInput.query(in: bold, caret: bold.index(bold.endIndex, offsetBy: -2)))
+        #expect(boldQuery.warm && boldQuery.text == "sak")
+        var text = "🌸 @aoi @@sakuraです"
+        let caret = try #require(text.range(of: "@@sak")?.upperBound)
+        let query = try #require(MentionInput.query(in: text, caret: caret))
+        #expect(query.warm && query.text == "sak")
+        let choices = MentionInput.candidates(people: people, query: "", warm: query.warm)
+        #expect(choices.map(\.username) == ["sakura"])
+        text.replaceSubrange(query.range, with: query.prefix + "mika ")
+        #expect(text == "🌸 @aoi @@mika です")
+        #expect(MentionInput.candidates(people: people, query: "").filter { $0.username == "sakura" }.count == 1)
+    }
+
+    @Test("名前の途中のピリオドだけを置換し、文末の句点は残す", arguments: ["@", "@@"])
+    func mentionBeforePunctuation(prefix: String) throws {
+        let url = "https://example.org/~~@@al"
+        #expect(MentionInput.query(in: url, caret: url.endIndex) == nil)
+        let link = "[資料](https://example.org/a(b))~~@@al"
+        #expect(MentionInput.query(in: link, caret: link.endIndex)?.text == "al")
+        let path = "https://example.org/a(b[c])~~@@al"
+        #expect(MentionInput.query(in: path, caret: path.endIndex) == nil)
+        var mixed = "\(prefix)alice１です"
+        let inside = try #require(mixed.range(of: "al")?.upperBound)
+        let choice = try #require(MentionInput.query(in: mixed, caret: inside))
+        mixed.replaceSubrange(choice.range, with: choice.prefix + "alice1 ")
+        #expect(mixed == "\(prefix)alice1 です")
+        let remote = "\(prefix)alice１＠other"
+        let remoteCaret = try #require(remote.range(of: "al")?.upperBound)
+        #expect(MentionInput.query(in: remote, caret: remoteCaret) == nil)
+        var text = "Thanks \(prefix)alice.smith..."
+        let caret = try #require(text.range(of: "al")?.upperBound)
+        let query = try #require(MentionInput.query(in: text, caret: caret))
+        text.replaceSubrange(query.range, with: query.prefix + "bob ")
+        #expect(text == "Thanks \(prefix)bob ...")
+    }
+
+    @Test("ピリオドを含む名前に完全一致してから、文末の句点を除く")
+    func dottedMentionRendering() {
+        let names = ["alice": true, "alice.": false]
+        let raw = "@@alice."
+        let plain = MessageContent.parse(raw, mention: { names[$0] }) { _ in nil }
+        #expect(plain == [.mention(raw, isSelf: false)])
+        let bold = "**\(raw)**"
+        #expect(MfmDocument(bold).nodes.first?.children.first?.value == raw)
+        let identities = MessageContent.mfmMentions(in: bold) { names[$0] }
+        #expect(identities["alice."] == .init(name: "alice.", isSelf: false))
+        let fallback = MessageContent.mfmMentions(in: bold) { $0 == "alice" ? true : nil }
+        #expect(fallback["alice."] == .init(name: "alice", isSelf: true))
+        let restricted = MessageContent.parse(raw, mention: { $0 == "alice" ? true : nil }, hasName: { names[$0] != nil }) { _ in nil }
+        #expect(restricted == [.text(raw)])
+    }
+
+    @Test("通常表示と MFM のどちらも、温かい個人宛てだけをメンションにする")
+    func warmMentionRendering() {
+        let text = "@@sakura @@here @@aoi１ @@sakura@other"
+        let parsed = MessageContent.parse(text, mention: { $0 == "sakura" ? true : nil }, detectsLinks: false) { _ in nil }
+        #expect(parsed == [.mention("@@sakura", isSelf: true), .text(" @@here @@aoi１ @@sakura@other")])
+        #expect(MfmDocument(text).nodes.filter { $0.kind == .mention }.map(\.value) == ["@@sakura"])
+    }
+
     @Test("Electricの文字列型の寸法とセンシティブ属性を復号する")
     func attachmentShape() throws {
         let data = Data(#"{"id":"a","message_id":"m","file_name":"動画.mp4","content_type":"video/mp4","width":"640","height":"480","is_sensitive":"f"}"#.utf8)

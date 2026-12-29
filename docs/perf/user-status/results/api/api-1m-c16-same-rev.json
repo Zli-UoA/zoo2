@@ -1,0 +1,1 @@
+{"mode": "same-rev", "clients": 16, "seconds": 30.3, "requests": 4386, "rps": 144.7, "conflicts": 4105, "errors": 0, "error_codes": [], "first_request_ms": [55.6], "p50": 68.12, "p95": 308.14, "p99": 527.61, "max": 2160.51}

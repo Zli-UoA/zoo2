@@ -3,6 +3,7 @@ import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { LocaleProvider } from "../i18n/LocaleProvider";
+import { ApiError } from "../../lib/api/client";
 import { LiveUserStatus } from "./LiveUserStatus";
 import { useStatusView } from "./status-context";
 
@@ -43,7 +44,8 @@ vi.mock("../../lib/desktop", () => ({
   desktopSetDnd: state.setDnd,
   isDesktopSession: () => state.desktop,
 }));
-vi.mock("../../lib/api/client", () => ({
+vi.mock("../../lib/api/client", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../lib/api/client")>()),
   createConfiguredApiClient: () => ({ request: state.request, get: state.get }),
 }));
 
@@ -74,6 +76,25 @@ function renderSlots() {
 
 function calls(path: string) {
   return (state.request.mock.calls as Call[]).filter(([p]) => p === path);
+}
+
+/** The bodies of the own-profile saves, in order. */
+function patchBodies() {
+  return calls("/api/users/me/profile").map(([, init]) => init!.body!);
+}
+
+/**
+ * Answers the own-profile saves in turn (an Error rejects, a function gets the request); the
+ * heartbeats and queries keep their default answers.
+ */
+function answerPatches(...answers: unknown[]) {
+  const respond = state.request.getMockImplementation()!;
+  state.request.mockImplementation(async (path: string, options: Call[1]) => {
+    if (path !== "/api/users/me/profile") return respond(path, options);
+    const next = answers.shift();
+    if (next instanceof Error) throw next;
+    return typeof next === "function" ? (next as (init: Call[1]) => unknown)(options) : next;
+  });
 }
 
 async function openMenu() {
@@ -121,7 +142,10 @@ describe("LiveUserStatus", () => {
       }
       if (path === "/api/users/me/profile") {
         if (state.failPatch) throw new Error("offline");
-        state.profile = { ...state.profile, ...options?.body };
+        const { base_rev: _base, ...body } = options?.body ?? {};
+        state.profile = { ...state.profile, ...body };
+        // A profile with a revision gets a new one with every save, as on the server.
+        if (typeof state.profile.profile_rev === "number") state.profile.profile_rev += 1;
         if (options?.body?.presence) state.profile.presence_override = options.body.presence;
         return state.profile;
       }
@@ -192,7 +216,7 @@ describe("LiveUserStatus", () => {
     await waitFor(() => expect(dialog).not.toBeInTheDocument());
     expect(calls("/api/users/me/profile").at(-1)![1]).toMatchObject({
       method: "PATCH",
-      body: { status_text: "会議中", status_emoji: "", status_expires_at: null },
+      body: { status_text: "会議中", status_emoji: "", status_expires_at: null, base_rev: 0 },
     });
   });
 
@@ -251,21 +275,46 @@ describe("LiveUserStatus", () => {
 
   it("hands the pause to the desktop app's notifications as soon as it is known or saved", async () => {
     state.desktop = true;
+    state.profile = { ...state.profile, profile_rev: 1 };
     renderSlots();
-    // The read own profile, then each save.
-    await waitFor(() => expect(state.setDnd).toHaveBeenCalledWith("me", null));
+    // The read own profile, then each save, with the revision of each value.
+    await waitFor(() => expect(state.setDnd).toHaveBeenCalledWith("me", null, 1));
     await openMenu();
     await userEvent.hover(await screen.findByRole("menuitem", { name: /通知/ }));
     await userEvent.click(await screen.findByRole("menuitem", { name: "30分" }));
     await waitFor(() =>
-      expect(state.setDnd).toHaveBeenLastCalledWith("me", state.profile.dnd_until),
+      expect(state.setDnd).toHaveBeenLastCalledWith("me", state.profile.dnd_until, 2),
     );
     expect(typeof state.profile.dnd_until).toBe("string");
+    // Each change was sent from the revision this tab showed.
+    expect(patchBodies().map((body) => body.base_rev)).toEqual([1]);
     await openMenu();
     await userEvent.hover(await screen.findByRole("menuitem", { name: /通知.*オフ/ }));
     await userEvent.click(await screen.findByRole("menuitem", { name: "通知を再開" }));
-    await waitFor(() => expect(state.setDnd).toHaveBeenLastCalledWith("me", null));
+    await waitFor(() => expect(state.setDnd).toHaveBeenLastCalledWith("me", null, 3));
+    expect(patchBodies().map((body) => body.base_rev)).toEqual([1, 2]);
     expect(state.setDnd).toHaveBeenCalledTimes(3);
+  });
+
+  it("adopts the current settings when a pause meets a change saved elsewhere", async () => {
+    state.profile = { ...state.profile, profile_rev: 1 };
+    const until = new Date(Date.now() + 2 * 3600_000).toISOString();
+    answerPatches(
+      new ApiError(409, "conflict", {
+        error: "profile_conflict",
+        profile: { ...state.profile, dnd_until: until, profile_rev: 4 },
+      }),
+    );
+    renderSlots();
+    await waitFor(() => expect(state.get).toHaveBeenCalled());
+    await openMenu();
+    await userEvent.hover(await screen.findByRole("menuitem", { name: /通知/ }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "30分" }));
+    // Sent from the revision shown; the 409 brings the pause another device saved.
+    await waitFor(() => expect(patchBodies().at(-1)?.base_rev).toBe(1));
+    await openMenu();
+    await userEvent.hover(await screen.findByRole("menuitem", { name: /通知.*オフ/ }));
+    expect(await screen.findByRole("menuitem", { name: "通知を再開" })).toBeInTheDocument();
   });
 
   it("hides a status outside the roster when it expires beyond the timer limit", async () => {
@@ -333,20 +382,26 @@ describe("LiveUserStatus", () => {
     });
   });
 
-  it("keeps the latest of consecutive saves until the roster reaches it", async () => {
-    const own = (text: string) => ({ ...state.rows[0], status_text: text });
-    state.rows[0] = own("A");
-    state.request.mockImplementation(
-      async (_path: string, init: { body: { status_text: string } }) => ({
-        id: "me",
-        status_text: init.body.status_text,
-        status_emoji: "",
-        status_expires_at: null,
-      }),
-    );
+  it("settles saves by revision, even when a save returns to the earlier value", async () => {
+    // Shape row with an int8 revision, as Electric sends it.
+    const own = (text: string, rev: number) => ({
+      ...state.rows[0],
+      status_text: text,
+      profile_rev: String(rev),
+    });
+    state.rows[0] = own("A", 0);
+    let rev = 0;
+    const save = (init: Call[1]) => ({
+      id: "me",
+      status_text: init!.body!.status_text,
+      status_emoji: "",
+      status_expires_at: null,
+      profile_rev: ++rev,
+    });
+    answerPatches(save, save, save);
     const view = renderSlots();
-    const rerender = (text: string) => {
-      state.rows = [own(text), ...state.rows.slice(1)];
+    const rerender = (text: string, rev: number) => {
+      state.rows = [own(text, rev), ...state.rows.slice(1)];
       view.rerender(
         <LocaleProvider>
           <LiveUserStatus>
@@ -366,19 +421,142 @@ describe("LiveUserStatus", () => {
       await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
       return value;
     };
-    for (const text of ["B", "C"]) {
+    // A → B → A while the Shape still shows A at revision 0.
+    for (const text of ["B", "A"]) {
       const input = await openEditor();
       await userEvent.clear(input);
       await userEvent.type(input, text);
       await userEvent.click(screen.getByRole("button", { name: "保存" }));
       await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
     }
-    // The first save arriving must not replace the second one.
-    rerender("B");
-    expect(await editedText()).toBe("C");
-    rerender("C");
-    rerender("D");
+    // Each save sends the revision it was edited from.
+    expect(patchBodies().map((body) => body.base_rev)).toEqual([0, 1]);
+    // B (revision 1) arriving is older than the last save, even though the Shape showed A before.
+    rerender("B", 1);
+    expect(await editedText()).toBe("A");
+    rerender("A", 2);
+    rerender("D", 3);
     expect(await editedText()).toBe("D");
+  });
+
+  it("keeps the input and saves from the current revision after a conflict", async () => {
+    state.rows[0] = { ...state.rows[0], status_text: "A", profile_rev: "0" };
+    answerPatches(
+      new ApiError(409, "conflict", {
+        error: "profile_conflict",
+        profile: { id: "me", status_text: "他の端末", status_emoji: "", profile_rev: 5 },
+      }),
+      { id: "me", status_text: "会議中", profile_rev: 6 },
+    );
+    renderSlots();
+    await userEvent.click(await screen.findByRole("button", { name: "Alice のメニュー" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: /ステータスを更新する/ }));
+    const input = await screen.findByRole("textbox", { name: "ステータス" });
+    await userEvent.clear(input);
+    await userEvent.type(input, "会議中");
+    await userEvent.click(screen.getByRole("button", { name: "保存" }));
+    expect((await screen.findByRole("alert")).textContent).toContain(
+      "別の変更が先に保存されていました",
+    );
+    expect(input).toHaveValue("会議中");
+    // The status saved elsewhere is shown next to the kept input before saving again.
+    const saved = screen.getByRole("region", { name: "保存されている今のステータス" });
+    expect(saved.textContent).toContain("他の端末");
+    await userEvent.click(screen.getByRole("button", { name: "保存" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(patchBodies().map((body) => body.base_rev)).toEqual([0, 5]);
+  });
+
+  it("updates the kept deadline and the conflict panel when they pass, even off the Shape", async () => {
+    const soon = (ms: number) => new Date(Date.now() + ms).toISOString();
+    state.rows[0] = {
+      ...state.rows[0],
+      status_text: "A",
+      status_expires_at: soon(1500),
+      profile_rev: "0",
+    };
+    answerPatches(
+      new ApiError(409, "conflict", {
+        error: "profile_conflict",
+        profile: {
+          id: "me",
+          status_text: "他の端末",
+          status_emoji: "",
+          status_expires_at: soon(1500),
+          profile_rev: 5,
+        },
+      }),
+    );
+    const view = renderSlots();
+    await userEvent.click(await screen.findByRole("button", { name: "Alice のメニュー" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: /ステータスを更新する/ }));
+    const expiry = await screen.findByRole("combobox", { name: "ステータスの解除" });
+    expect(expiry).toHaveValue("keep");
+    await userEvent.click(screen.getByRole("button", { name: "保存" }));
+    const saved = await screen.findByRole("region", { name: "保存されている今のステータス" });
+    expect(saved.textContent).toContain("他の端末");
+    // Another device then saves without a deadline: the shared clock no longer follows either.
+    state.rows = [
+      { ...state.rows[0], status_text: "最新", status_expires_at: null, profile_rev: "6" },
+      ...state.rows.slice(1),
+    ];
+    view.rerender(
+      <LocaleProvider>
+        <LiveUserStatus>
+          <Slots />
+        </LiveUserStatus>
+      </LocaleProvider>,
+    );
+    await waitFor(
+      () => {
+        expect(saved.textContent).not.toContain("他の端末");
+        expect(saved.textContent).toContain("未設定");
+        expect(expiry).not.toHaveValue("keep");
+      },
+      { timeout: 4000 },
+    );
+    expect(expiry.querySelector('option[value="keep"]')).toBeNull();
+  });
+
+  it("copies the status saved elsewhere into the input after a conflict", async () => {
+    state.rows[0] = { ...state.rows[0], status_text: "A", profile_rev: "0" };
+    const until = "2099-01-01T00:00:00.000Z";
+    answerPatches(
+      new ApiError(409, "conflict", {
+        error: "profile_conflict",
+        profile: {
+          id: "me",
+          status_text: "他の端末",
+          status_emoji: "🌴",
+          status_expires_at: until,
+          profile_rev: 5,
+        },
+      }),
+      { id: "me", status_text: "他の端末 (確認済み)", profile_rev: 6 },
+    );
+    renderSlots();
+    await userEvent.click(await screen.findByRole("button", { name: "Alice のメニュー" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: /ステータスを更新する/ }));
+    const input = await screen.findByRole("textbox", { name: "ステータス" });
+    await userEvent.clear(input);
+    await userEvent.type(input, "会議中");
+    await userEvent.click(screen.getByRole("button", { name: "保存" }));
+    const saved = await screen.findByRole("region", { name: "保存されている今のステータス" });
+    expect(saved.textContent).toContain("まで");
+
+    await userEvent.click(screen.getByRole("button", { name: "この内容を編集する" }));
+    expect(screen.queryByRole("region", { name: "保存されている今のステータス" })).toBeNull();
+    expect(input).toHaveValue("他の端末");
+    expect(screen.getByRole("combobox", { name: "ステータスの解除" })).toHaveValue("keep");
+    await userEvent.type(input, " (確認済み)");
+    await userEvent.click(screen.getByRole("button", { name: "保存" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(patchBodies()[1]).toEqual({
+      status_text: "他の端末 (確認済み)",
+      status_emoji: "🌴",
+      status_expires_at: until,
+      base_rev: 5,
+    });
   });
 
   it("opens the editor only once the own status is known and retries a failed read", async () => {
@@ -437,7 +615,13 @@ describe("LiveUserStatus", () => {
     expect(screen.queryByRole("button", { name: "保存" })).toBeNull();
     expect(calls("/api/users/me/profile")).toHaveLength(1);
     await act(async () =>
-      answer({ id: "me", status_text: "A", status_emoji: "", status_expires_at: null }),
+      answer({
+        id: "me",
+        status_text: "A",
+        status_emoji: "",
+        status_expires_at: null,
+        profile_rev: 1,
+      }),
     );
     // The reopened editor starts from the saved answer.
     expect(await screen.findByRole("textbox", { name: "ステータス" })).toHaveValue("A");

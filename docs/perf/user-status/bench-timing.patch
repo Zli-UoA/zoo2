@@ -1,0 +1,62 @@
+--- a/backend/domains/apps/src/events.rs
++++ b/backend/domains/apps/src/events.rs
+@@ -88,8 +88,13 @@
+ }
+ pub async fn active_user(db: &toasty::Db, user: &str) -> Result<(), AppError> {
+     let mut db = db.clone();
++    let t0 = std::time::Instant::now();
+     let mut tx = db.transaction().await?;
+-    active_user_tx(&mut tx, user).await
++    let acquire = t0.elapsed();
++    let r = active_user_tx(&mut tx, user).await;
++    drop(tx);
++    tracing::warn!(target: "bench_timing", step = "auth", acquire_us = acquire.as_micros() as u64, total_us = t0.elapsed().as_micros() as u64);
++    r
+ }
+ /// `active_user` の確認を、渡したトランザクションで行う（`sfu/join` の計測が、接続の取得と分けて測るのに使う）。
+ pub async fn active_user_tx(tx: &mut toasty::Transaction<'_>, user: &str) -> Result<(), AppError> {
+--- a/backend/domains/apps/src/resources.rs
++++ b/backend/domains/apps/src/resources.rs
+@@ -357,13 +357,16 @@
+         return Err(AppError::BadRequest("Presence must be auto or away".into()));
+     }
+     let mut db = s.db.clone();
++    let t0 = std::time::Instant::now();
+     let mut tx = db.transaction().await?;
++    let acquire = t0.elapsed();
+     let old = one(
+         &mut tx,
+         "SELECT row_to_json(u)::text FROM users u WHERE id=$1 FOR UPDATE",
+         &[&a.user.id],
+     )
+     .await?;
++    let locked = t0.elapsed();
+     // Checked under the row lock, so a delayed save cannot overwrite a later one.
+     if let Some(base) = b.base_rev
+         && old["profile_rev"].as_i64() != Some(base)
+@@ -427,6 +430,7 @@
+         || b.status_emoji.is_some()
+         || b.status_expires_at.is_some()
+         || b.fields.is_some();
++    let t_update = t0.elapsed();
+     let v = if writes_user {
+         let body = json!({"display_name":b.display_name,"status_text":b.status_text,"status_emoji":b.status_emoji,"status_expires_at":expires,"fields":b.fields});
+         s.host
+@@ -444,13 +448,17 @@
+             .update_event_preferences(&mut tx, &a.user.id, &settings.to_string())
+             .await?;
+     }
++    let updated = t0.elapsed();
+     // Interactive clients get the saved state, including expiry and presence settings.
+     let v = if a.principal.is_none() {
+         own_profile(&mut tx, &a.user.id).await?
+     } else {
+         v
+     };
++    let answered = t0.elapsed();
+     tx.commit().await?;
++    let us = |d: std::time::Duration| d.as_micros() as u64;
++    tracing::warn!(target: "bench_timing", step = "patch", acquire_us = us(acquire), lock_us = us(locked - acquire), update_us = us(updated - t_update), profile_us = us(answered - updated), commit_us = us(t0.elapsed() - answered), total_us = us(t0.elapsed()));
+     Ok(Json(v))
+ }
+ async fn heartbeat(State(s): State<AppState>, a: Actor) -> Result<Json<Value>, AppError> {

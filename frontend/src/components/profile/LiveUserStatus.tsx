@@ -15,9 +15,26 @@ import { useUsers } from "../../hooks/useRealtime";
 import { createConfiguredApiClient } from "../../lib/api/client";
 import { desktopListen, desktopSetDnd, isDesktopSession } from "../../lib/desktop";
 import { useCollections } from "../../lib/electric/collections-context";
-import { PresenceHub, type OwnPresence } from "../../lib/presence/presenceHub";
+import {
+  conflictProfile,
+  PresenceHub,
+  ProfileConflictError,
+  type OwnPresence,
+  type OwnProfile,
+} from "../../lib/presence/presenceHub";
 import { liveStatus, parseInstant, useExpiryClock, type StatusRow } from "./status-context";
-import { PresenceBadge, UserStatusProvider, type StatusMember } from "./UserStatus";
+import {
+  PresenceBadge,
+  StatusConflictError,
+  UserStatusProvider,
+  type StatusMember,
+} from "./UserStatus";
+
+/** The revision of a Shape row (int8 arrives as a string) or an API answer. */
+function revision(row: { profile_rev?: number | string | null } | null | undefined) {
+  const rev = Number(row?.profile_rev ?? 0);
+  return Number.isFinite(rev) ? rev : 0;
+}
 
 const HubContext = createContext<PresenceHub | null>(null);
 const unknownOwn: OwnPresence = { dndUntil: null };
@@ -75,7 +92,7 @@ function usePresenceHub(enabled: boolean, userId: string | null) {
           const until = own.dndUntil === null ? null : new Date(own.dndUntil).toISOString();
           if (until === shownDnd) return;
           shownDnd = until;
-          desktopSetDnd(userId, until);
+          desktopSetDnd(userId, until, own.rev);
         })
       : () => {};
     return () => {
@@ -110,24 +127,34 @@ export function LiveUserStatus({ children }: { children: ReactNode }) {
   const rows = usersQuery.data;
   // useLiveQuery returns [] before the first sync; only a synced roster proves absence.
   const loaded = usersQuery.isReady;
-  // Saved profiles bridge the gap until the Shape delivers them.
-  const [saved, setSaved] = useState<Saved | null>(null);
+  // The newest own profile the API answered to a status save here (or the current one with a
+  // conflict). It bridges the gap until the Shape delivers that revision. Keeping only the
+  // newest is enough: a row with a revision at or above it settles it and every earlier save.
+  const [known, setKnown] = useState<(OwnProfile & { owner: string }) | null>(null);
+  const learn = (profile: OwnProfile) =>
+    setKnown((prev) =>
+      prev?.owner === currentUserId && revision(prev) > revision(profile)
+        ? prev
+        : { ...profile, owner: currentUserId! },
+    );
   const selfRow = rows?.find((row) => row.id === currentUserId);
 
   // Switching accounts must not show the previous account's saved status.
-  useEffect(() => setSaved(null), [currentUserId]);
-  // Our earlier saves arriving keep the later ones; any other change of the own row supersedes them.
-  useEffect(() => {
-    if (!saved || !selfRow) return;
-    const next = settleSaved(saved, selfRow);
-    if (next !== saved) setSaved(next);
-  }, [saved, selfRow]);
+  useEffect(() => setKnown(null), [currentUserId]);
 
-  // Guests and users without channels are absent from the shared Shape. The hub's own profile
-  // covers them without another request; it follows our saves, other tabs and each read, so
-  // pending saves would only hide a newer change made elsewhere.
-  const pending = saved?.owner === currentUserId ? saved.profiles.at(-1) : undefined;
-  const ownSource = selfRow ? (pending ?? selfRow) : hub ? own.status : pending;
+  // The newest revision wins; values are never compared. On a tie the Shape row wins, since
+  // the expiry cleanup changes it without a new revision. Guests and users without channels
+  // are absent from the shared Shape; the hub's own profile (one read, our saves, other tabs)
+  // covers them without another request.
+  const ownSource = [
+    selfRow,
+    hub ? own.status : undefined,
+    known?.owner === currentUserId ? known : undefined,
+  ].reduce<(StatusRow & { profile_rev?: number | string | null }) | undefined>(
+    (best, candidate) =>
+      candidate && (!best || revision(candidate) > revision(best)) ? candidate : best,
+    undefined,
+  );
   const sources = useMemo(() => {
     const list: (StatusRow & {
       id: string;
@@ -157,6 +184,7 @@ export function LiveUserStatus({ children }: { children: ReactNode }) {
     avatarUrl: row.avatar_url,
     presence: row.id === currentUserId ? own.presence : undefined,
     ...liveStatus(row, now),
+    ...(row.id === currentUserId && { rev: revision(ownSource) }),
   }));
 
   // Editing from an unknown value would save empty fields over the real ones. Without an own
@@ -169,7 +197,10 @@ export function LiveUserStatus({ children }: { children: ReactNode }) {
       };
 
   if (!currentUserId) return children;
-  const failed = () => toast.error(t("userStatus.saveFailed"));
+  const failed = (error: unknown) =>
+    error instanceof ProfileConflictError
+      ? toast.warning(t("userStatus.settingConflict"))
+      : toast.error(t("userStatus.saveFailed"));
   // Presence needs the hub of this account; statuses do not.
   const presence = hub && {
     renderBadge: (userId: string, channelId?: string) => (
@@ -193,80 +224,47 @@ export function LiveUserStatus({ children }: { children: ReactNode }) {
         {...presence}
         selfLoad={selfLoad}
         onSave={async (next) => {
-          const profile = {
+          // `base_rev` is the revision the editor opened with. If a save we gave up on (or
+          // another tab or device) landed meanwhile, the server answers 409 instead of
+          // overwriting it.
+          const body = {
             status_text: next.text,
             status_emoji: next.emoji,
             status_expires_at:
               next.expiresAt === null ? null : new Date(next.expiresAt).toISOString(),
+            base_rev: next.rev ?? 0,
           };
           // A stalled answer must not block editing: give up, show the error and keep the input.
           // Aborting also drops a late answer, so it cannot bring back an older value.
           const controller = new AbortController();
           const timer = window.setTimeout(() => controller.abort(), SAVE_TIMEOUT_MS);
           try {
-            if (hub) await hub.patchOwn(profile, controller.signal);
-            else
-              await client.request("/api/users/me/profile", {
-                method: "PATCH",
-                body: profile,
-                signal: controller.signal,
-              });
+            // The profile API answers with the saved profile, not the { data, txid } envelope.
+            learn(
+              hub
+                ? await hub.patchOwn(body, controller.signal)
+                : await client.request<OwnProfile>("/api/users/me/profile", {
+                    method: "PATCH",
+                    body,
+                    signal: controller.signal,
+                  }),
+            );
+          } catch (error) {
+            const current = conflictProfile(error);
+            if (!current) throw error;
+            learn(current);
+            throw new StatusConflictError(revision(current), {
+              emoji: current.status_emoji ?? "",
+              text: current.status_text ?? "",
+              expiresAt: parseInstant(current.status_expires_at),
+            });
           } finally {
             window.clearTimeout(timer);
           }
-          // Without an own row the hub already holds the saved profile.
-          if (hub && !selfRow) return;
-          setSaved((prev) =>
-            prev?.owner === currentUserId
-              ? { ...prev, profiles: [...prev.profiles, profile] }
-              : {
-                  owner: currentUserId,
-                  before: selfRow ? pickStatus(selfRow) : {},
-                  profiles: [profile],
-                },
-          );
         }}
       >
         {children}
       </UserStatusProvider>
     </HubContext.Provider>
-  );
-}
-
-/**
- * Saved profiles not yet in the Shape, in save order, the own row before the first, and the
- * account they belong to.
- */
-type Saved = { owner: string; before: StatusRow; profiles: StatusRow[] };
-
-/**
- * When the own row reaches one of our saves, drop it and the earlier ones and keep the later
- * ones (saving A→B→C while B arrives keeps C). A row that is neither the row before saving nor
- * one of our saves comes from another tab or device or the cleanup, and drops everything.
- */
-function settleSaved(saved: Saved, row: StatusRow): Saved | null {
-  let reached = -1;
-  saved.profiles.forEach((profile, index) => {
-    if (sameStatus(profile, row)) reached = index;
-  });
-  if (reached < 0) return sameStatus(saved.before, row) ? saved : null;
-  const profiles = saved.profiles.slice(reached + 1);
-  return profiles.length > 0 ? { ...saved, before: pickStatus(row), profiles } : null;
-}
-
-function pickStatus(row: StatusRow): StatusRow {
-  return {
-    status_text: row.status_text,
-    status_emoji: row.status_emoji,
-    status_expires_at: row.status_expires_at,
-  };
-}
-
-function sameStatus(a: StatusRow, b: StatusRow | undefined) {
-  return (
-    !!b &&
-    (a.status_text ?? "") === (b.status_text ?? "") &&
-    (a.status_emoji ?? "") === (b.status_emoji ?? "") &&
-    parseInstant(a.status_expires_at) === parseInstant(b.status_expires_at)
   );
 }
