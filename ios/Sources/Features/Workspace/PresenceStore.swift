@@ -102,6 +102,8 @@ final class PresenceStore {
     /// 直近の本人の操作が、止まっていた送信を再開したならその時刻（その後の操作が再開しなければ `nil`）。
     /// 「アクティブに変更」のボタンに触れた時点の操作が再開した送信を、保存の後の送信として使う。
     @ObservationIgnored private var resumedAt: Date?
+    /// 本人のプロフィール（取得・保存の応答・409）を表示に反映した回数。待つ間に新しい設定を取り込んだかの判定に使う。
+    @ObservationIgnored private var profilesApplied = 0
 
     init(client: any PresenceClient, userID: String, now: @escaping () -> Date = { Date() }) {
         self.client = client
@@ -349,6 +351,7 @@ final class PresenceStore {
         next.profileKnown = true
         // 表示する設定と、その版をそろえる（版を返さないサーバーでは版を持たない）。
         settingsRev = profile.rev
+        profilesApplied += 1
         if next != own { own = next }
         refreshNotificationPause()
     }
@@ -399,9 +402,12 @@ final class PresenceStore {
     /// 時点の操作（`began`）が再開していたので、その送信の結果を待って使い、重ねて送らない。使えなければ `reportNow` で送る。
     private func reportAfterResume(since began: Date) async -> Bool {
         guard let attempt = heartbeat.lastAttempt, attempt >= began else { return await reportNow() }
+        let applied = profilesApplied
         if heartbeat.inFlight, let task = heartbeatTask { await task.value }
         guard started, !stopped, online else { return false }
         if let success = heartbeat.lastSuccess, success >= began, !heartbeat.lapsed(at: now()) {
+            // 待つ間に新しい本人の設定（ほかの端末の手動の離席など）を取り込んでいたら、この操作から表示を書き戻さない。
+            guard profilesApplied == applied else { return true }
             // 自動判定に戻した後で、タップの後に送った heartbeat が受理されているので、アクティブと表示する
             // （その応答は保存の前に届いたかもしれないので、応答の在席はそのまま使わない）。
             applyHeartbeat(.active)

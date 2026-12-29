@@ -549,6 +549,36 @@ struct PresenceStoreTests {
         #expect(store.own.manualAway == false)
     }
 
+    @Test("「アクティブに変更」の後、触れた時点の heartbeat を待つ間に取り込んだ新しい手動の離席を、待った後に書き戻さない")
+    func waitKeepsNewerManualAway() async throws {
+        let client = PresenceStub()
+        var clock = at(0)
+        let store = PresenceStore(client: client, userID: "me", now: { clock })
+        defer { store.shutdown() }
+        store.receive(OwnProfile(status: .empty), from: store.beginProfileRead())
+        store.sceneChanged(active: true)
+        try await until { client.heartbeats.count == 1 && store.own.presence == .active }
+        #expect(await store.setManualAway(true) == .saved)
+        clock = at(200)
+        client.holdHeartbeat = true
+        client.releasedHeartbeats = 1
+        // 触れた時点の操作が止まっていた送信を再開し、その応答が保存の後まで届かない。
+        store.recordActivity()
+        try await until { client.heartbeats.count == 2 }
+        let change = Task { await store.setManualAway(false) }
+        try await until { client.patches.count == 2 && !store.saving }
+        // 待つ間に、ほかの端末の手動の離席を本人のプロフィールから取り込む（名簿の新しい版による読み直し）。
+        store.receive(OwnProfile(status: .empty, rev: 9, presence: .away, manualAway: true), from: store.beginProfileRead())
+        #expect(store.own.manualAway == true)
+        client.releasedHeartbeats = 2
+        let result = await change.value
+        #expect(result == .saved)
+        #expect(client.heartbeats.count == 2)
+        #expect(store.own.manualAway == true)
+        #expect(store.presence(of: "me") == .away)
+        #expect(store.settingsRev == 9)
+    }
+
     @Test("本人の設定の保存は 1 件ずつ送り、応答を待つ間の次の操作は送らない（メニューを閉じて開き直しても同じ共有の処理）")
     func savesOneAtATime() async throws {
         let client = PresenceStub()
