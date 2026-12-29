@@ -614,7 +614,6 @@ export class PresenceHub {
         return false;
       }
       this.lastSent = Math.max(this.lastSent ?? 0, sentAt);
-      this.beatsAccepted += 1;
       // Answered after its lease ran out (a sleep while in flight): the server has already
       // let it lapse, so it does not show the user as active.
       if (Date.now() - sentAt > LEASE_MS) {
@@ -627,6 +626,9 @@ export class PresenceHub {
       // show the automatic away, which this answer must not undo.
       const answer = outcome.result;
       const inTime = Date.now() - sentAt <= Math.min(outcome.remaining * 1000, LEASE_MS);
+      // Only an answer that may be shown is newer than an own profile read meanwhile; a late one
+      // must not make that read drop the away it found.
+      if (inTime) this.beatsAccepted += 1;
       const current = seq === this.beatSeq && gen === this.ownGen && !this.hiddenToTray && inTime;
       // `presence` keeps its meaning (manual away); an older server answers only that.
       const manual = current && isPresence(answer.presence) ? answer.presence : undefined;

@@ -698,6 +698,32 @@ describe("PresenceHub", () => {
     expect(hub.getOwn()).toMatchObject({ presence: "away", override: "auto" });
   });
 
+  it("does not let a late heartbeat answer make a read in flight drop the away it found", async () => {
+    env = setup();
+    const hub = env.open();
+    await vi.advanceTimersByTimeAsync(35_000);
+    env.fire(env.win, "keydown");
+    await vi.advanceTimersByTimeAsync(IDLE_MS - 6_000);
+    // The heartbeat asking for the last 5 seconds answers 8 seconds after it was sent.
+    let answer!: () => void;
+    env.server.beatDelay = new Promise<void>((resolve) => (answer = resolve));
+    await vi.advanceTimersByTimeAsync(1_000);
+    env.fire(env.win, "keydown");
+    await vi.advanceTimersByTimeAsync(6_000);
+    // A read of the own profile starts after the 5 seconds and finds the automatic away, but
+    // its answer comes after the heartbeat's.
+    let finishRead!: () => void;
+    env.server.profile = { presence: "away", presence_override: "auto" };
+    env.server.profileDelay = new Promise<void>((resolve) => (finishRead = resolve));
+    const read = hub.loadOwn();
+    await vi.advanceTimersByTimeAsync(2_000);
+    answer();
+    await vi.advanceTimersByTimeAsync(0);
+    finishRead();
+    await read;
+    expect(hub.getOwn()).toMatchObject({ presence: "away", override: "auto" });
+  });
+
   it("does not count scrolling by new messages as an operation", async () => {
     env = setup();
     const hub = env.open();

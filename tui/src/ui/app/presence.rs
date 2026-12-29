@@ -587,7 +587,11 @@ impl App {
         let now = SystemTime::now();
         let alive = self.own.heartbeat.finish(now, result.is_ok());
         if result.is_ok() {
-            self.own.beats += 1;
+            // 表示に使える応答だけを、取得中の本人の設定より新しいものとして数える（延長の
+            // 切れた後に届いた応答で、その取得が読んだ自動の離席を捨てさせない）。
+            if alive && self.own.heartbeat.answered_in_time() {
+                self.own.beats += 1;
+            }
             self.own.presences.reconnected();
         } else {
             // Web の offline と同じく、相手の在席も不明にする（戻ったら読み直す）。
@@ -1132,6 +1136,19 @@ mod tests {
         app.finish_heartbeat(0, Ok(beat("active", Some("active"))));
         assert_eq!(app.own.presence, Some(Presence::Away));
         assert_eq!(app.own.manual_away, Some(false));
+        // 送信中に本人の設定の取得が始まり、延長の切れた後に heartbeat、その後に取得の応答が
+        // 届いても、取得が読んだ自動の離席を使う。
+        app.own.presence = Some(Presence::Active);
+        let sent = SystemTime::now() - Duration::from_secs(8);
+        app.own.heartbeat = Heartbeat::new(sent - (IDLE_LIMIT - Duration::from_secs(5)));
+        assert_eq!(app.own.heartbeat.start(sent), Some(5));
+        app.own.profile_in_flight = true;
+        app.own.profile_beats = app.own.beats;
+        app.finish_heartbeat(0, Ok(beat("active", Some("active"))));
+        let away: MyProfile =
+            serde_json::from_value(json!({"presence":"away","presence_override":"auto"})).unwrap();
+        app.finish_own_profile(0, Ok(away));
+        assert_eq!(app.own.presence, Some(Presence::Away));
         // 延長の切れる前に届いた応答は使う。
         let sent = SystemTime::now();
         app.own.heartbeat = Heartbeat::new(sent);
@@ -1152,7 +1169,8 @@ mod tests {
         // 200 秒前に送った heartbeat の成功が、スリープからの復帰後に処理される。
         app.finish_heartbeat(0, Ok(beat("active", None)));
         assert_eq!(app.own.presence, None);
-        assert_eq!(app.own.beats, 1);
+        // 表示に使えない応答なので、取得中の本人の設定より新しいものとしては数えない。
+        assert_eq!(app.own.beats, 0);
         // 送信の再開も、次の本人の操作を待つ。
         assert_eq!(app.own.heartbeat.start(now), None);
         assert!(app.own.heartbeat.halted());
