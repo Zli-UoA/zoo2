@@ -36,8 +36,8 @@ export function LiveUserStatus({ children }: { children: ReactNode }) {
   const { currentUserId, me } = useCurrentUser();
   const usersQuery = useUsers();
   const rows = usersQuery.data;
-  // The saved profile bridges the gap until the Shape delivers a newer row.
-  const [saved, setSaved] = useState<{ profile: OwnProfile; before?: StatusRow } | null>(null);
+  // Saved profiles bridge the gap until the Shape delivers them.
+  const [saved, setSaved] = useState<Saved | null>(null);
   const [fallback, setFallback] = useState<OwnProfile | null>(null);
   const selfRow = rows?.find((row) => row.id === currentUserId);
   // useLiveQuery returns [] before the first sync; only a synced roster proves absence.
@@ -62,13 +62,15 @@ export function LiveUserStatus({ children }: { children: ReactNode }) {
     setFallback(null);
   }, [currentUserId]);
 
-  // Any change of the own row after saving (ours, another tab's or cleanup) supersedes it.
+  // Our earlier saves arriving keep the later ones; any other change of the own row supersedes them.
   useEffect(() => {
-    if (saved && selfRow && !sameStatus(saved.before ?? {}, selfRow)) setSaved(null);
+    if (!saved || !selfRow) return;
+    const next = settleSaved(saved, selfRow);
+    if (next !== saved) setSaved(next);
   }, [saved, selfRow]);
   const ownSource =
-    saved && saved.profile.id === currentUserId
-      ? saved.profile
+    saved && saved.profiles.at(-1)?.id === currentUserId
+      ? saved.profiles.at(-1)
       : (selfRow ?? (fallback?.id === currentUserId ? fallback : undefined));
   const sources = useMemo(() => {
     const list: (StatusRow & {
@@ -114,12 +116,34 @@ export function LiveUserStatus({ children }: { children: ReactNode }) {
               next.expiresAt === null ? null : new Date(next.expiresAt).toISOString(),
           },
         });
-        setSaved({ profile, before: selfRow && pickStatus(selfRow) });
+        setSaved((prev) =>
+          prev
+            ? { ...prev, profiles: [...prev.profiles, profile] }
+            : { before: selfRow ? pickStatus(selfRow) : {}, profiles: [profile] },
+        );
       }}
     >
       {children}
     </UserStatusProvider>
   );
+}
+
+/** Saved profiles not yet in the Shape, in save order, and the own row before the first. */
+type Saved = { before: StatusRow; profiles: OwnProfile[] };
+
+/**
+ * When the own row reaches one of our saves, drop it and the earlier ones and keep the later
+ * ones (saving A→B→C while B arrives keeps C). A row that is neither the row before saving nor
+ * one of our saves comes from another tab or device or the cleanup, and drops everything.
+ */
+function settleSaved(saved: Saved, row: StatusRow): Saved | null {
+  let reached = -1;
+  saved.profiles.forEach((profile, index) => {
+    if (sameStatus(profile, row)) reached = index;
+  });
+  if (reached < 0) return sameStatus(saved.before, row) ? saved : null;
+  const profiles = saved.profiles.slice(reached + 1);
+  return profiles.length > 0 ? { before: pickStatus(row), profiles } : null;
 }
 
 function pickStatus(row: StatusRow): StatusRow {

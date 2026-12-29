@@ -176,4 +176,52 @@ describe("LiveUserStatus", () => {
     expect(minutes).toBeGreaterThan(29);
     expect(minutes).toBeLessThanOrEqual(30);
   });
+
+  it("keeps the latest of consecutive saves until the roster reaches it", async () => {
+    const own = (text: string) => ({ ...state.rows[0], status_text: text });
+    state.rows[0] = own("A");
+    state.request.mockImplementation(
+      async (_path: string, init: { body: { status_text: string } }) => ({
+        id: "me",
+        status_text: init.body.status_text,
+        status_emoji: "",
+        status_expires_at: null,
+      }),
+    );
+    const view = renderSlots();
+    const rerender = (text: string) => {
+      state.rows = [own(text), ...state.rows.slice(1)];
+      view.rerender(
+        <LocaleProvider>
+          <LiveUserStatus>
+            <Slots />
+          </LiveUserStatus>
+        </LocaleProvider>,
+      );
+    };
+    const openEditor = async () => {
+      await userEvent.click(await screen.findByRole("button", { name: "Alice のメニュー" }));
+      await userEvent.click(await screen.findByRole("menuitem", { name: /ステータスを更新する/ }));
+      return screen.findByRole("textbox", { name: "ステータス" });
+    };
+    const editedText = async () => {
+      const value = (await openEditor()).getAttribute("value");
+      await userEvent.click(screen.getByRole("button", { name: "キャンセル" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+      return value;
+    };
+    for (const text of ["B", "C"]) {
+      const input = await openEditor();
+      await userEvent.clear(input);
+      await userEvent.type(input, text);
+      await userEvent.click(screen.getByRole("button", { name: "保存" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    }
+    // The first save arriving must not replace the second one.
+    rerender("B");
+    expect(await editedText()).toBe("C");
+    rerender("C");
+    rerender("D");
+    expect(await editedText()).toBe("D");
+  });
 });
