@@ -54,6 +54,8 @@ final class PresenceStore {
     @ObservationIgnored private var beatSequence = 0
     /// 本人の設定を保存するたびに進める。保存より前に送った heartbeat や取得の応答で上書きしない。
     @ObservationIgnored private var ownGeneration = 0
+    /// 回線が切れて本人のランプを消した回数。それより前に読み始めた取得の自動判定の在席で、ランプを戻さない。
+    @ObservationIgnored private var offlineClears = 0
     /// 受理して表示に使った heartbeat の数。本人のプロフィールを読み始めた後に表示に使っていれば、その在席を優先する。
     @ObservationIgnored private var beatsAccepted = 0
 
@@ -71,6 +73,7 @@ final class PresenceStore {
     struct ProfileRead: Sendable {
         fileprivate let generation: Int
         fileprivate let beats: Int
+        fileprivate let offlineClears: Int
     }
 
     /// 本人メニューの保存の結果。
@@ -164,6 +167,7 @@ final class PresenceStore {
             heartbeat.abort()
             resumeForcedWaiters(false)
             // 送れない間は、ほかの端末が動いているかもしれないので、自分の点は不明にする。
+            offlineClears += 1
             forgetOwnPresence()
             // 相手の在席も確かめられないので不明にする（回線が戻ったら直ちに読み直す）。
             if !others.isEmpty { others = [:] }
@@ -347,13 +351,15 @@ final class PresenceStore {
 
     /// 本人のプロフィールを読み始める。結果は `receive(_:from:)` に渡す。
     func beginProfileRead() -> ProfileRead {
-        ProfileRead(generation: ownGeneration, beats: beatsAccepted)
+        ProfileRead(generation: ownGeneration, beats: beatsAccepted, offlineClears: offlineClears)
     }
 
     /// 読んだ本人のプロフィールを反映する。読み始めた後に保存していたら捨て、読み始めた後に受理された heartbeat があれば、その在席を保つ。
     func receive(_ profile: OwnProfile, from read: ProfileRead) {
         guard !stopped, read.generation == ownGeneration, !isOlder(profile) else { return }
-        apply(profile, keepPresence: read.beats != beatsAccepted)
+        // 回線のない間と、読み始めた後に回線が切れてランプを消していたときは、取得の自動判定の在席をランプに出さない
+        // （切れる前の値かもしれない）。手動の設定は使う。
+        apply(profile, keepPresence: read.beats != beatsAccepted, keepLamp: !online || read.offlineClears != offlineClears)
     }
 
     /// ほかの経路で届いた本人のプロフィール（ステータスの保存の応答や 409）。表示している設定より古い版なら使わない。
@@ -371,11 +377,16 @@ final class PresenceStore {
     }
 
     /// `keepPresence`: 読み始めた後に受理された heartbeat の在席と手動の離席（ほかの端末の変更を含む）を保つ。
-    private func apply(_ profile: OwnProfile, keepPresence: Bool) {
+    /// `keepLamp`: 自動判定の在席でランプを変えない（回線が切れてランプを消した後に届いた、それより前に読み始めた取得）。
+    private func apply(_ profile: OwnProfile, keepPresence: Bool, keepLamp: Bool = false) {
         var next = own
         if !keepPresence || next.manualAway == nil {
             // この端末が送っていない間（シーンの切断後や、期限を過ぎて送信を止めた後）は、自動判定の在席を出さない（手動の離席は出す）。
-            next.presence = (started && !heartbeat.halted) || profile.manualAway ? profile.presence : nil
+            if profile.manualAway {
+                next.presence = profile.presence
+            } else if !keepLamp {
+                next.presence = started && !heartbeat.halted ? profile.presence : nil
+            }
             next.manualAway = profile.manualAway
         }
         next.dndUntil = profile.dndUntil

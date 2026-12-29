@@ -911,6 +911,35 @@ struct PresenceStoreTests {
         #expect(client.queries.count == queries + 1)
     }
 
+    @Test("回線が切れてランプを消した後に、その前に読み始めた取得が届いても、古い自動判定の在席でランプを戻さない（手動の設定は使う）")
+    func offlineKeepsLampFromOlderRead() async throws {
+        let client = PresenceStub()
+        let store = PresenceStore(client: client, userID: "me")
+        defer { store.shutdown() }
+        store.receive(OwnProfile(status: .empty), from: store.beginProfileRead())
+        store.sceneChanged(active: true)
+        try await until { client.heartbeats.count == 1 && store.own.presence == .active }
+        // 回線が切れる前に読み始めた取得（アクティブを読む）。
+        let before = store.beginProfileRead()
+        client.holdHeartbeat = true
+        client.releasedHeartbeats = 1
+        store.connectionChanged(online: false)
+        #expect(store.presence(of: "me") == nil)
+        // 回線のない間に届いても、ランプは不明のまま。
+        store.receive(OwnProfile(status: .empty, rev: 4, presence: .active, manualAway: false), from: before)
+        #expect(store.presence(of: "me") == nil)
+        #expect(store.own.manualAway == false)
+        #expect(store.settingsRev == 4)
+        // 回線が戻った後（heartbeat の応答の前）に、切れる前に読み始めた別の取得が届いても同じ。手動の設定は使う。
+        store.connectionChanged(online: true)
+        store.receive(OwnProfile(status: .empty, rev: 5, presence: .active, manualAway: false), from: before)
+        #expect(store.own.presence == nil)
+        #expect(store.settingsRev == 5)
+        store.receive(OwnProfile(status: .empty, rev: 6, presence: .away, manualAway: true), from: before)
+        #expect(store.own.manualAway == true)
+        #expect(store.presence(of: "me") == .away)
+    }
+
     @Test("同じ相手を別のチャンネルで表示し、片方を閉じたら、残った表示のチャンネルで読み直す")
     func channelPerRegistration() async throws {
         let client = PresenceStub()
