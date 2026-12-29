@@ -260,16 +260,17 @@ final class PresenceStore {
         own.presence = nil
     }
 
-    /// 「アクティブに変更」の後、送信中の heartbeat の完了を待ってから、この端末から直ちに送る。
-    /// `pressed` は押した時刻（保存を始める前）。応答の時刻を操作として数えない。
-    private func reportNow(pressedAt pressed: Date) async -> Bool {
+    /// 「アクティブに変更」の保存の後、送信中の heartbeat の完了を待ってから、この端末から直ちに送る。
+    /// 操作は押したとき（保存の前）に 1 回だけ記録済みなので、ここでは数え直さない。今の期限で送れるかを判定し、
+    /// 保存を待つ間に送信が止まっていたら（最後の成功から 90 秒）、次の操作まで送らない。
+    private func reportNow() async -> Bool {
         guard started, !stopped else { return false }
-        // 保存の応答が回線の切断後に届いたら、即時送信は予約しない（回線が戻ったら、押した時刻から通常の間隔と期限で送る）。
+        // 保存の応答が回線の切断後に届いたら、即時送信は予約しない（回線が戻ったら、通常の間隔と期限で送る）。
         guard online else { return false }
+        // 止まっていない間に限り予約する。送る時点の期限は `start` が今の時刻で判定する。
+        guard heartbeat.forceIfRunning() else { return false }
         return await withCheckedContinuation { continuation in
             forcedWaiters.append(continuation)
-            // 保存を待つ間に最後の成功から 90 秒を過ぎていれば、押した時刻ではなく次の操作から送る。
-            heartbeat.wake(at: pressed)
             pumpHeartbeat()
         }
     }
@@ -337,12 +338,11 @@ final class PresenceStore {
     /// 手動の離席（`true`）、または自動判定への復帰（「アクティブに変更」）。復帰はこの操作を起点に 60 分を数え直し、
     /// この端末から直ちに heartbeat を送る。
     func setManualAway(_ away: Bool) async -> SaveResult {
-        // 押した時刻を操作として記録する（保存の応答の時刻ではない）。
-        let pressed = now()
-        if !away, started, !stopped { _ = heartbeat.input(at: pressed) }
+        // 押したときに 1 回だけ操作として記録する（保存の応答の時刻は操作に数えない）。
+        if !away { recordActivity() }
         let result = await save(["presence": .string(away ? "away" : "auto")])
         if away || result != .saved { return result }
-        return await reportNow(pressedAt: pressed) ? .saved : .savedWithoutReport
+        return await reportNow() ? .saved : .savedWithoutReport
     }
 
     /// 通知を `pause` の長さだけ止める。`nil` なら再開する。在席とステータスは変えない。

@@ -126,15 +126,17 @@ struct HeartbeatSchedule: Equatable, Sendable {
             lastSuccess = nil
             firstAttempt = nil
         }
-        // 遅れて記録した操作（保存を始める前に押した時刻など）で、より新しい操作の時刻を戻さない。
-        lastInput = max(lastInput ?? now, now)
+        // その場で起きた操作なので、時計が戻った後でも今の時刻で記録する（無操作 60 分をそこから数える）。
+        lastInput = now
         return lapsed
     }
 
-    /// 「アクティブに変更」: その操作を起点に数え直し、間隔を待たずに送る。
-    mutating func wake(at now: Date) {
-        _ = input(at: now)
+    /// 「アクティブに変更」の保存の応答の後: 操作は押したときに記録済みなので数え直さず、まだ止まっていなければ、
+    /// 間隔を待たずに送る予約だけをする（期限は送るときに今の時刻で判定する）。止まっていたら予約せず `false` を返す。
+    mutating func forceIfRunning() -> Bool {
+        guard !halted, lastInput != nil else { return false }
         forced = true
+        return true
     }
 
     /// 送るなら無操作 60 分までの残り秒数（1...3600）を返し、送信中にする。

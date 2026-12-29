@@ -103,7 +103,8 @@ struct HeartbeatScheduleTests {
         _ = schedule.start(at: at(0))
         schedule.finish(sentAt: at(0), ok: true)
         #expect(schedule.start(at: at(30)) == 3570)
-        schedule.wake(at: at(35))
+        _ = schedule.input(at: at(35))
+        #expect(schedule.forceIfRunning())
         // 30 秒の送信の応答が、最後の成功から 90 秒を過ぎて届く。
         schedule.finish(sentAt: at(30), ok: false)
         #expect(schedule.start(at: at(130)) == nil)
@@ -111,18 +112,31 @@ struct HeartbeatScheduleTests {
         #expect(!schedule.forced)
     }
 
-    @Test("取り消した照会の直後に前面へ戻っても、前回の照会の開始から 5 秒は空ける")
-    func cancelledQueryKeepsGap() throws {
-        var schedule = PresenceQuerySchedule()
-        let first = try #require(schedule.start(at: at(0), targets: one))
-        #expect(schedule.finish(at: at(0), sequence: first, ok: true))
-        // 30 秒の定期の照会を 31 秒に画面を離れて取り消し、32 秒に戻る。
-        _ = try #require(schedule.start(at: at(30), targets: one))
-        schedule.abort()
-        schedule.wake()
-        #expect(schedule.due(for: one) == at(35))
-        #expect(schedule.start(at: at(32), targets: one) == nil)
-        #expect(schedule.start(at: at(35), targets: one) != nil)
+    @Test("時計が戻った後の操作は、戻った後の時刻で記録し、無操作 60 分をその時刻から数える")
+    func clockSetBackRecordsNow() {
+        var schedule = HeartbeatSchedule()
+        _ = schedule.input(at: at(0))
+        _ = schedule.start(at: at(0))
+        schedule.finish(sentAt: at(0), ok: true)
+        _ = schedule.input(at: at(1000))
+        // 時計を 10 分戻した直後に操作する。
+        _ = schedule.input(at: at(400))
+        #expect(schedule.lastInput == at(400))
+        #expect(schedule.lapsed(at: at(4000)))
+    }
+
+    @Test("止まった後は、即時送信を予約しない")
+    func noForceWhenHalted() {
+        var schedule = HeartbeatSchedule()
+        _ = schedule.input(at: at(0))
+        _ = schedule.start(at: at(0))
+        schedule.finish(sentAt: at(0), ok: true)
+        _ = schedule.input(at: at(80))
+        #expect(schedule.start(at: at(91)) == nil)
+        #expect(schedule.halted)
+        #expect(!schedule.forceIfRunning())
+        #expect(!schedule.forced)
+        #expect(schedule.start(at: at(92)) == nil)
     }
 
     @Test("回線の切断で送信中と即時送信の予約を取り消し、戻ったら保った時刻で期限を判定する")
@@ -132,7 +146,8 @@ struct HeartbeatScheduleTests {
         _ = schedule.start(at: at(0))
         schedule.finish(sentAt: at(0), ok: true)
         #expect(schedule.start(at: at(30)) == 3570)
-        schedule.wake(at: at(35))
+        _ = schedule.input(at: at(35))
+        #expect(schedule.forceIfRunning())
         // 30 秒の送信中に回線が切れる。応答は待たない。
         schedule.abort()
         #expect(!schedule.inFlight && !schedule.forced)
@@ -150,7 +165,8 @@ struct HeartbeatScheduleTests {
         var schedule = HeartbeatSchedule()
         _ = schedule.input(at: at(0))
         #expect(schedule.start(at: at(0)) == 3600)
-        schedule.wake(at: at(5))
+        _ = schedule.input(at: at(5))
+        #expect(schedule.forceIfRunning())
         #expect(schedule.start(at: at(5)) == nil)
         schedule.finish(sentAt: at(0), ok: true)
         #expect(schedule.nextAttempt(after: at(6)) == at(6))
@@ -213,6 +229,20 @@ struct PresenceQueryScheduleTests {
         schedule.wake()
         schedule.reconnected()
         #expect(schedule.due(for: one) == at(10))
+    }
+
+    @Test("取り消した照会の直後に前面へ戻っても、前回の照会の開始から 5 秒は空ける")
+    func cancelledQueryKeepsGap() throws {
+        var schedule = PresenceQuerySchedule()
+        let first = try #require(schedule.start(at: at(0), targets: one))
+        #expect(schedule.finish(at: at(0), sequence: first, ok: true))
+        // 30 秒の定期の照会を 31 秒に画面を離れて取り消し、32 秒に戻る。
+        _ = try #require(schedule.start(at: at(30), targets: one))
+        schedule.abort()
+        schedule.wake()
+        #expect(schedule.due(for: one) == at(35))
+        #expect(schedule.start(at: at(32), targets: one) == nil)
+        #expect(schedule.start(at: at(35), targets: one) != nil)
     }
 
     @Test("取り消した照会の応答は捨て、失敗に数えず、復帰後は待たずに読み直す")
@@ -768,6 +798,31 @@ struct PresenceStoreTests {
         // ステータスの保存で版が 5 に進んでいれば、版 4 からの保存は 409 になる。
         client.rev = 5
         #expect(await store.pauseNotifications(.hour1) == .conflict)
+    }
+
+    @Test("「アクティブに変更」の保存を待つ間に送信が期限で止まったら、保存の応答の後も送らない")
+    func haltedBeforeSaveResponse() async throws {
+        let client = PresenceStub()
+        client.holdHeartbeat = true
+        var clock = at(0)
+        let store = PresenceStore(client: client, userID: "me", now: { clock })
+        defer { store.shutdown() }
+        store.sceneChanged(active: true)
+        try await until { client.heartbeats.count == 1 }
+        // 80 秒に押し、保存を待つ間の 91 秒に 0 秒の送信の応答が届いて、期限で送信が止まる。
+        clock = at(80)
+        client.holdPatch = true
+        let change = Task { await store.setManualAway(false) }
+        try await until { !client.patches.isEmpty }
+        clock = at(91)
+        client.releasedHeartbeats = 1
+        try await Task.sleep(for: .milliseconds(200))
+        // 92 秒に保存の応答が届いても、80 秒の操作を数え直して送らない。
+        clock = at(92)
+        client.holdPatch = false
+        #expect(await change.value == .savedWithoutReport)
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(client.heartbeats.count == 1)
     }
 
     @Test("101 人以上を表示しても、最近表示した 100 人だけを照会する")
