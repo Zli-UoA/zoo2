@@ -252,7 +252,7 @@ class UserStatusSamplesTest {
             editor.text = "会議中"
             editor.adopt(UserStatus("🚃", "移動中", now + 2 * hour), 5)
         }
-        ui.onNodeWithText("編集中に保存済みのプロフィールが更新されました。現在の値を確かめて、もう一度保存してください。").assertExists()
+        ui.onNodeWithText("保存されているプロフィールが、この編集で読み込んだものより新しくなっていました。現在の値を確かめて、もう一度保存してください。").assertExists()
         ui.onNodeWithTag("user-status-saved-now").performScrollTo()
         ui.onNodeWithText("保存されている今のステータス").assertIsDisplayed()
         ui.onNodeWithText("移動中").assertIsDisplayed()
@@ -382,7 +382,7 @@ class UserStatusSamplesTest {
             editor.failed = false
             editor.adopt(UserStatus("🍱", "会議中"), 2)
         }
-        ui.onNodeWithText("編集中に保存済みのプロフィールが更新されました。現在の値を確かめて、もう一度保存してください。").assertExists()
+        ui.onNodeWithText("保存されているプロフィールが、この編集で読み込んだものより新しくなっていました。現在の値を確かめて、もう一度保存してください。").assertExists()
         ui.onNodeWithText("保存できませんでした。もう一度お試しください。").assertDoesNotExist()
     }
 

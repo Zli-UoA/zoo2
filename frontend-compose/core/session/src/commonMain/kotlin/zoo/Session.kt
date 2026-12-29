@@ -215,8 +215,8 @@ class Session(
 
     /**
      * 本人のステータスを保存する。応答（保存済みのプロフィールと版）を、名簿に同じ版以上の行が届くまで表示と編集に使う。
-     * [baseRev] は編集を開いたときの版。その後に保存済みのプロフィールが更新されていれば（別の端末か、応答を待てなかった
-     * 自分の保存）、サーバーは書き込まずに 409 を返すので、現在値を本人の値として受け取り、[UserStatusConflict] を投げる。[USER_STATUS_SAVE_TIMEOUT_MS] で応答がなければ失敗とする
+     * [baseRev] は編集を開いたときの版。保存されているプロフィールがこの版より新しければ（別の端末か、応答を待てなかった
+     * 自分の保存かは区別できない）、サーバーは書き込まずに 409 を返すので、現在値を本人の値として受け取り、[UserStatusConflict] を投げる。[USER_STATUS_SAVE_TIMEOUT_MS] で応答がなければ失敗とする
      * （届いたかは分からないので、次の保存も最後に分かった版を送り、届いていれば 409 になる）。
      */
     suspend fun saveUserStatus(status: UserStatus, baseRev: Long?): OwnUserStatus = userStatusClock.saving {

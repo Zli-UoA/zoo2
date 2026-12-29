@@ -151,7 +151,7 @@ fun Row.profileRev(): Long? = (get("profile_rev") as? JsonPrimitive)?.contentOrN
 fun Row.ownUserStatus(): OwnUserStatus = OwnUserStatus(userStatus(), profileRev())
 
 /**
- * 編集を開いた後に保存済みのプロフィールが更新されていた（409 `profile_conflict`）。[current] はサーバーの現在値。
+ * 保存されているプロフィールが、編集で読み込んだ版（`base_rev`）より新しかった（409 `profile_conflict`）。[current] はサーバーの現在値。
  * 別の端末の保存か、応答を待てなかった自分の保存が確定したものかは区別できない。
  */
 class UserStatusConflict(val current: OwnUserStatus) : Exception("profile_conflict")
