@@ -106,7 +106,11 @@ class AndroidPhoneHost(
 
     val controller: PhoneController = PhoneController(
         app.scope,
-        request = { path, method, body -> app.api.request(path, method, body) },
+        request = { path, method, body ->
+            if (method == "GET") app.readDisplay(path) else app.api.request(path, method, body)
+        },
+        connection = { app.networkRevision },
+        dataDispatcher = phoneDisplayDispatcher,
         stream = { channel, session, event -> app.api.streamCall(channel, session, event, video = videoSupported) },
         phoneStream = app.api::streamPhone,
         media = { kind, events ->
@@ -268,7 +272,7 @@ class AndroidPhoneHost(
         if (!valid(id) || controller.call?.status != "incoming") return null
         val inviteId = controller.ringingInviteId ?: return null
         val callerId = currentInviteRows.firstOrNull { it.text("id") == inviteId }?.text("inviter_id") ?: return null
-        return app.repo.users.replicatedRows.value.firstOrNull { it.text("id") == callerId }
+        return app.repo.users.displayRows.value.firstOrNull { it.text("id") == callerId }
     }
 
     private fun showIncoming(id: String, needsMicrophone: Boolean = false) {
@@ -353,6 +357,8 @@ class AndroidPhoneHost(
         inviteTable?.refresh(reconnect = true)
     }
 
+    private class InviteDisplay(val rows: List<Row>, val valid: () -> Boolean)
+
     private fun updateInviteSubscription() {
         if (!controller.dmWaiting && ringback == null && controller.call?.kind != "channel") {
             invites?.cancel(); invites = null; inviteTable?.close(); inviteTable = null
@@ -360,15 +366,27 @@ class AndroidPhoneHost(
             val table = ElectricTable("call_invites", app.config, app.platform, http, app.scope, persist = false)
             inviteTable = table
             invites = app.scope.launch {
-                val inviteRows = table.synchronizedRows.filterNotNull().onEach(::updateRingbackInvites)
-                val callRows = combine(inviteRows, app.repo.channels.replicatedRows, app.repo.users.replicatedRows) { rows, channels, users ->
-                    // Keep ringback and Telecom on Main. Join immutable replica snapshots off Main.
-                    if (rows.isEmpty()) emptyList() else withContext(inviteDispatcher) {
-                        val byChannel = channels.associateBy { it.text("id") }
-                        val byUser = users.associateBy { it.text("id") }
+                val inviteRows = table.displaySources.onEach { source ->
+                    if (source.valid()) {
+                        if (source.denied) updateRingbackInvites(emptyList())
+                        else source.current?.let(::updateRingbackInvites)
+                    }
+                }
+                val rooms = app.repo.conversationDirectory
+                val blocked = app.repo.channelsWithoutAccess
+                val callRows = combine(inviteRows, rooms, blocked) { source, directory, denied ->
+                    // 未確認も combine に伝える。切断中の名簿変更やプッシュで以前の招待を再評価しない。
+                    val rows = when {
+                        source.denied || directory.denied -> emptyList()
+                        source.current == null && controller.call?.target in denied -> emptyList()
+                        else -> source.current ?: return@combine null
+                    }
+                    val display = if (rows.isEmpty()) emptyList() else withContext(inviteDispatcher) {
                         rows.mapNotNull { row ->
-                            val channel = byChannel[row.text("channel_id")] ?: return@mapNotNull null
-                            val user = byUser[row.text("inviter_id")]
+                            val id = row.text("channel_id")
+                            if (id in denied) return@mapNotNull null
+                            val channel = directory.byId[id] ?: return@mapNotNull null
+                            val user = directory.usersById[row.text("inviter_id")]
                             val dm = channel.isDmChannel()
                             kotlinx.serialization.json.JsonObject(row + obj(
                                 "inviter_name" to user?.text("display_name").orEmpty().ifBlank { user?.text("user_name").orEmpty() },
@@ -377,10 +395,14 @@ class AndroidPhoneHost(
                             ))
                         }
                     }
+                    InviteDisplay(display) {
+                        source.valid() && rooms.value === directory && blocked.value === denied
+                    }
                 }
-                combine(callRows, pushedInvite, inviteEvaluation) { rows, selection, _ -> rows to selection }
-                    .collect { (rows, selection) ->
-                        if (current !== this@AndroidPhoneHost || table !== inviteTable) return@collect
+                combine(callRows, pushedInvite, inviteEvaluation) { page, selection, _ -> page to selection }
+                    .collect { (page, selection) ->
+                        if (current !== this@AndroidPhoneHost || table !== inviteTable || page?.valid() != true) return@collect
+                        val rows = page.rows
                         if (controller.dmWaiting) currentInviteRows = rows
                         val now = kotlin.time.Clock.System.now().toEpochMilliseconds()
                         val target = selection?.invite?.takeIf {

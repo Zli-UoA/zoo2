@@ -19,7 +19,6 @@ interface ScreenPlatform : Platform, DraftStorage, ConversationStorage {
     val encryptionAvailable: Boolean get() = e2ee != null
     val tabs: NavigationTabs
     val folders: FolderState
-    val startupPins: ChannelPinState?
     val savedLocale: String?
     val navigationCacheLimit: Int
     val attachmentCacheSizeMiB: Int

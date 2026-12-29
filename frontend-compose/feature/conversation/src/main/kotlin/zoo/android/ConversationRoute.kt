@@ -21,6 +21,7 @@ import zoo.*
 import zoo.android.ui.*
 import zoo.conversation.BodyStatus
 import zoo.conversation.ConversationIntent
+import zoo.domain.ChannelPolicy
 import zoo.domain.ConversationTarget
 
 @Composable
@@ -49,16 +50,18 @@ private fun rememberMessageNoticeReads(
     val windowFocused = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
     return if (windowFocused && channelId != null && ready &&
         env.online && env.visible && env.focused && !covered) {
-        val rows = session.repo.notifications.connectionRows.collectChannelState().value ?: return null
-        val federated = session.activityPubNotifications.items
+        val inbox = session.notificationInbox
+        val window = inbox.display.collectChannelState().value ?: return null
         val visit = remember(session, state.navigation.visitId, channelId) { Any() }
-        val input = remember(visit, FeedRef(rows), FeedRef(federated)) {
+        val input = remember(visit, window) {
             val user = session.config.userId
-            FeedInput<Map<String, Set<String>>> { messageNoticeIds(rows, federated, user, channelId) }
+            FeedInput<Map<String, Set<String>>> { messageNoticeIds(window.notices, window.federated, user, channelId) }
         }
         // 準備中は以前の通知と同期中の行を混ぜない。遷移やフォーカスの喪失で購読を閉じる。
         val prepared = rememberPreparedFeed(visit, input)?.takeIf { it.input === input } ?: return null
-        remember(prepared) { MessageNoticeReads(prepared.content, session.notificationInbox::viewedIds) }
+        remember(prepared) {
+            MessageNoticeReads(prepared.content, { ids -> if (inbox.confirmed(window)) inbox.viewedIds(ids) })
+        }
     } else null
 }
 
@@ -106,6 +109,8 @@ class ConversationSelection(
     val channelId: String?,
     val channel: Row?,
     val channelDetails: ChannelHeaderDetails?,
+    val heading: ConversationHeading?,
+    val savedHeading: ConversationHeading?,
     val encrypted: Boolean,
     val member: Boolean,
     val dmSyncPending: Boolean,
@@ -149,8 +154,26 @@ class ConversationRoute internal constructor(
 class ConversationPages internal constructor(
     val backPreview: () -> AndroidScreen.Conversation?,
     val screen: () -> AndroidScreen?,
+    val restore: (channel: String, focus: String?, thread: String?, saved: AndroidScreen) -> AndroidScreen?,
     val visible: @Composable (AndroidScreen) -> AndroidScreen,
 )
+
+/** アーカイブ後も参加者は読める。入力と送信は接続後の制限を使う。 */
+internal fun AndroidScreen.restoreConversation(
+    target: ConversationTarget, member: Boolean, policy: ChannelPolicy?, resolvingReply: Boolean,
+    input: () -> TimelineInput, outgoingFor: (String) -> List<TimelineItem>,
+): AndroidScreen? {
+    if (!member || policy?.deleted != false) return null
+    return when {
+        this is AndroidScreen.Conversation && id == target.channelId && target.threadId == null ->
+            copy(input = input(), entries = entries.withPending(outgoingFor(id)),
+                visitId = target.visitId, onViewport = null, allowUnreadReposition = false)
+        this is AndroidScreen.Thread && (target.threadId == root.id || target.threadId == null && resolvingReply) ->
+            copy(input = input(), replies = replies.withPending(outgoingFor("${target.channelId}:${root.id}")),
+                visitId = target.visitId, onViewport = null, readOnly = target.threadId == null)
+        else -> null
+    }
+}
 
 /** バブルと通常の Activity で履歴・未読位置・スレッドの復元条件をそろえる。 */
 @Composable
@@ -201,6 +224,13 @@ fun ConversationSelection.bindConversationRoute(
     // 新しい名簿が届いたら、参加の取り消しやチャンネルの削除を優先する。
     val confirmedChannel = remember(ListRef(confirmedChannels), channelId) {
         confirmedChannels?.find { it.text("id") == channelId }
+    }
+    val headerCurrent = confirmedChannel != null && confirmedChannel == channel &&
+        confirmedMembers != null && confirmedMembers === listedMembers
+    val headings = remember(heading, savedHeading, headerCurrent, channelDenied) {
+        heading?.let {
+            DisplaySources(saved = if (headerCurrent) savedHeading else it, current = it.takeIf { headerCurrent }, denied = channelDenied)
+        }
     }
     val actionMembers = confirmedMembers ?: listedMembers
     val displayedMember = channelId != null && remember(ListRef(actionMembers), channelId, session) {
@@ -275,7 +305,7 @@ fun ConversationSelection.bindConversationRoute(
     // A search/link and the unread button both select the same kind of paged history.
     val verifiedFocus = liveHistory?.takeIf { !it.isUnread && it.targetId == focusMessage }
     val focusWindow = verifiedFocus ?: savedFocus.takeUnless { verifiedLiveFocus || focusFailed }
-    LaunchedEffect(focusWindow?.scope) {
+    LaunchedEffect(navigation.visitId, focusWindow?.scope) {
         (focusWindow?.scope as? PageScope.Replies)?.rootId?.let { navigation.thread = it }
     }
     val focusIsInMain = focusWindow?.scope == PageScope.Main || (focusMessage != null && rows.any {
@@ -328,7 +358,7 @@ fun ConversationSelection.bindConversationRoute(
             focusRequest, unreadVisit.id, cryptoChanges,
             baseSource = if (canResume && viewingHistory == null && !showThreadLinkReplies) {
                 if (currentThread == null) mainSource else repliesSource
-            } else null, useSavedBase = resume.useSavedBase)
+            } else null, useSavedBase = resume.useSavedBase, headings = headings)
     } else null
     val store = conversation?.store
     val body = conversation?.view?.body
@@ -350,16 +380,7 @@ fun ConversationSelection.bindConversationRoute(
     }
     val recipientNotices by (encryption?.recipients ?: remember { kotlinx.coroutines.flow.MutableStateFlow(emptyMap()) }).collectAsState()
     // ユーザー一覧にない参加者を表示するときだけ、表示中の投稿から名前を補う。
-    val embeddedNames by remember(body) {
-        lazy {
-            buildMap {
-                for (row in body?.rows?.displayedOrder.orEmpty()) {
-                    row.nested("display_data").nested("author").dmUserName()?.let { put(row.text("user_id"), it) }
-                }
-            }
-        }
-    }
-    fun participantName(id: String): String = usersById[id]?.dmUserName() ?: embeddedNames[id] ?: session.t("sync.user")
+    fun participantName(id: String): String = usersById[id]?.dmUserName() ?: body?.embeddedNames?.get(id) ?: session.t("sync.user")
     val encryptionLines = if (!encrypted || channelId == null) emptyList() else recipientNoticeLines(recipientNotices[channelId],
         ::participantName) { key, args -> session.t(key, *args) }
     val typingUsers by state.typing.users.collectAsState()
@@ -474,7 +495,7 @@ fun ConversationSelection.bindConversationRoute(
     val focusParent = focusRow?.text("parent_id")
     // Keep a deleted parent's thread readable and prevent replies to it.
     val deletedRoot = body?.deletedRoot == true
-    LaunchedEffect(focusMessage, focusParent) {
+    LaunchedEffect(navigation.visitId, focusMessage, focusParent) {
         if (!focusParent.isNullOrBlank()) navigation.thread = focusParent
     }
     LaunchedEffect(messageTable, focusSlot, mainPageReady, generation) {
@@ -558,7 +579,13 @@ fun ConversationSelection.bindConversationRoute(
         showingUnread = viewingUnreadWindow,
         canReopen = threadCanReopen,
         conversation = conversation,
-        pages = { conversationTitle, candidates, inCall, covered ->
+        pages = { fallbackTitle, candidates, inCall, covered ->
+            val displayed = body?.heading?.takeIf { it.access === heading?.access }
+            val conversationTitle = displayed?.title ?: fallbackTitle
+            val description = displayed?.description ?: channel?.text("description").orEmpty()
+            val details = if (displayed == null) channelDetails else channelDetails?.copy(
+                topic = displayed.topic, memberCount = displayed.memberCount,
+            )
             val noticeReads = rememberMessageNoticeReads(session, state, env, channelId,
                 ready = member && initialMessageSyncReady && !messageSyncFailed && !showSavedBase && !historyFromDisk, covered = covered)
             fun conversationInput() = if (viewingUnreadWindow) InputState() else state.input(channelId.orEmpty(), sendEnabled,
@@ -573,13 +600,21 @@ fun ConversationSelection.bindConversationRoute(
                 if (channel == null || mainResume.showCachedRows || mainResume.window != null ||
                     !canPreviewLiveConversation(focusWindow?.scope, unreadVisit.id != null)
                 ) null
-                else AndroidScreen.Conversation(channelId.orEmpty(), conversationTitle, channel.text("description"),
+                else AndroidScreen.Conversation(channelId.orEmpty(), conversationTitle, description,
                     conversationMessages, conversationInput(), lockedTitle = channel.isDmChannel() && encrypted,
-                    canCall = canCallConversation, channelDetails = checkNotNull(channelDetails))
+                    canCall = canCallConversation, channelDetails = checkNotNull(details))
+
+            fun openingThread(id: String, failed: Boolean = false) = AndroidScreen.OpeningConversation(
+                "thread:$id", session.t("threads.title"), env.online, failed,
+                threadChannelName = conversationTitle.takeIf { channel != null },
+                lockedTitle = channel?.isDmChannel() == true && encrypted,
+                retry = if (failed) ({ threadRetry++ }) else null,
+            )
 
             fun screen(): AndroidScreen? = when {
+                channel != null && awaitingViewport && currentThread != null -> openingThread(currentThread)
                 channel != null && awaitingViewport -> AndroidScreen.OpeningConversation(
-                    currentThread?.let { "thread:$it" } ?: "channel:$channelId", conversationTitle, env.online)
+                    "channel:$channelId", conversationTitle, env.online)
                 channel != null && (threadRoot != null || deletedRoot) -> {
                     val threadHeaderAction = when {
                         !member || threadRoot == null || channel.present("archive_at") -> null
@@ -625,12 +660,12 @@ fun ConversationSelection.bindConversationRoute(
                         onViewport = rememberViewport,
                     )
                 }
-                currentThread != null && channelId != null && (channel != null || channelsLoading) -> AndroidScreen.OpeningConversation(
-                    "thread:$currentThread", session.t("threads.title"), env.online, threadLoadFailed) { threadRetry++ }
-                channel != null -> AndroidScreen.Conversation(channelId.orEmpty(), conversationTitle, channel.text("description"),
+                currentThread != null && channelId != null && (channel != null || channelsLoading) ->
+                    openingThread(currentThread, threadLoadFailed)
+                channel != null -> AndroidScreen.Conversation(channelId.orEmpty(), conversationTitle, description,
                     conversationMessages, conversationInput(),
                     lockedTitle = channel.isDmChannel() && encrypted,
-                    canCall = canCallConversation, channelDetails = checkNotNull(channelDetails),
+                    canCall = canCallConversation, channelDetails = checkNotNull(details),
                     focusMessage = if (viewingUnreadWindow) unreadWindow?.targetId else focusMessage,
                     // 未読の先頭が削除されても、次のページで同じ移動要求をやり直さない。
                     focusRequest = if (viewingUnreadWindow) "unread:${unreadVisit.id}" else focusRequest,
@@ -680,16 +715,26 @@ fun ConversationSelection.bindConversationRoute(
                 else -> null
             }
 
-            ConversationPages(::backPreview, ::screen) { screen ->
+            fun restore(savedChannel: String, focus: String?, thread: String?, saved: AndroidScreen): AndroidScreen? {
+                if (!awaitingViewport || channelDenied || viewingUnreadWindow || savedChannel != channelId ||
+                    focus != focusMessage || deletedRoot) return null
+                val isThread = saved is AndroidScreen.Thread
+                val visit = if (isThread) historyEntry.id else navigation.visitId
+                return saved.restoreConversation(ConversationTarget(visit, savedChannel, currentThread), displayedMember, policy,
+                    resolvingReply = thread == null && focusMessage != null,
+                    input = { if (isThread) threadInput() else conversationInput() }, outgoingFor = state.outbox::outgoingFor)
+            }
+
+            ConversationPages(::backPreview, ::screen, ::restore) { screen ->
                 // 復元を待つのは履歴とその位置だけ。既読・入力中の通知や共有受け取りの開始条件は
                 // 元の screen に残し、通常の入口で確定済みのヘッダーと下書きを先に配置する。
                 val visibleScreen = if (screen is AndroidScreen.OpeningConversation && channel != null &&
                     !channelDenied && awaitingViewport && focusSlot == null && !viewingUnreadWindow) {
                     when {
                         currentThread == null -> AndroidScreen.Conversation(
-                            channelId.orEmpty(), conversationTitle, channel.text("description"), emptyList(), conversationInput(),
+                            channelId.orEmpty(), conversationTitle, description, emptyList(), conversationInput(),
                             canCall = canCallConversation, lockedTitle = channel.isDmChannel() && encrypted,
-                            channelDetails = checkNotNull(channelDetails), visitId = navigation.visitId,
+                            channelDetails = checkNotNull(details), visitId = navigation.visitId,
                             historyReady = false, awaitingViewport = true,
                         )
                         threadRoot != null -> AndroidScreen.Thread(

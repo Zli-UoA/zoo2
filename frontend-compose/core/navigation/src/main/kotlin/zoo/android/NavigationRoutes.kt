@@ -41,12 +41,18 @@ fun NavigationHistory.backFromContent(
     }
 }
 
-// 通知は設定と会話の両方から開ける。戻る確定時と同じ親画面を使う。
+// 通知やメンバーは設定と会話の両方から開ける。戻る確定時と同じ親画面を使う。
 fun channelBackPreview(
     overlay: String?,
+    memberReturnOverlay: String?,
     settings: () -> AndroidScreen.ChannelSettings,
     conversation: () -> AndroidScreen.Conversation?,
-): AndroidScreen? = if (settingsParent(overlay) == "channel-settings") settings() else conversation()
+): AndroidScreen? = when {
+    overlay == "members" && memberReturnOverlay == "channel-settings" -> settings()
+    overlay == "add-member" && memberReturnOverlay != null -> null
+    settingsParent(overlay) == "channel-settings" -> settings()
+    else -> conversation()
+}
 
 // 履歴を開いたスレッドやその上の設定では、通常の会話と表示範囲が異なる。
 fun canPreviewLiveConversation(focusScope: PageScope?, fromUnreadWindow: Boolean): Boolean =

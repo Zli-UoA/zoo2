@@ -1,5 +1,33 @@
 import Foundation
 
+/// 暗号化送信と表示で同じ文法を使う。全角英数字や連合先が続く名前を途中まで拾わない。
+enum MentionSyntax {
+    static let boundary = #"(?:^|[\s(\[{<（「『"'。、]|(?:\*\*|~~|<(?:b|i|s|small|center)>)(?=@@))"#
+    static let warm = #"@@(?!(?i:channel|here)\.*(?![A-Za-z0-9._-]))[A-Za-z0-9._-]+(?![A-Za-z0-9._@＠０-９Ａ-Ｚａ-ｚ＿－．-])"#
+    static let mfm = warm + #"|@[A-Za-z0-9._-]+(?:@[A-Za-z0-9.:-]+)?"#
+    private static let url = try! NSRegularExpression(pattern: #"(?i)https?://"#)
+
+    /// 最初のグループは @ から始まる。URL 内の ~~ や括弧に続く @@ は候補から外す。
+    static func matches(_ pattern: NSRegularExpression, in text: String, range: NSRange? = nil) -> [NSTextCheckingResult] {
+        let full = NSRange(text.startIndex..., in: text)
+        let matches = pattern.matches(in: text, range: range ?? full)
+        guard !matches.isEmpty, text.contains("@@"), text.contains("://") else { return matches }
+        let urls = url.matches(in: text, range: full)
+        let units = Array(text.utf16)
+        var index = 0, end = 0
+        return matches.filter { match in
+            let token = match.range(at: 1)
+            guard token.length >= 2, units[token.location + 1] == 64 else { return true }
+            while index < urls.count && urls[index].range.location < token.location {
+                let start = urls[index].range.location
+                if start >= end { end = mfmUrlEnd(in: units, from: start, end: units.count) }
+                index += 1
+            }
+            return token.location >= end
+        }
+    }
+}
+
 enum MessageContent {
     enum Part: Equatable {
         case text(String)
@@ -19,7 +47,7 @@ enum MessageContent {
         return values
     }()
 
-    private static let mentions = try! NSRegularExpression(pattern: #"(?:^|[\s(\[{<（「『"'。、])(@[A-Za-z0-9._-]+)(?![@A-Za-z0-9._-])"#)
+    private static let mentions = try! NSRegularExpression(pattern: #"\#(MentionSyntax.boundary)(\#(MentionSyntax.warm)|@[A-Za-z0-9._-]+)(?![@A-Za-z0-9._-])"#)
 
     static func requiresMfm(_ text: String) -> Bool {
         text.rangeOfCharacter(from: CharacterSet(charactersIn: "*_~`<>[]\\#")) != nil ||
@@ -50,23 +78,33 @@ enum MessageContent {
         return ReactionEmoji.kitchenLabel(reaction) ?? name
     }
 
-    static func mfmMentions(in text: String, resolve: (String) -> Bool?) -> [String: Bool] {
+    struct ResolvedMention: Equatable {
+        let name: String
+        let isSelf: Bool
+    }
+
+    private static func resolvedMention(_ raw: String, hasName: (String) -> Bool, resolve: (String) -> Bool?) -> ResolvedMention? {
+        if let isSelf = resolve(raw) { return ResolvedMention(name: raw, isSelf: isSelf) }
+        // 復号した宛先に完全一致する人がいなくても、別人に読み替えない。
+        guard raw.hasSuffix("."), !hasName(raw) else { return nil }
+        var name = raw
+        while name.hasSuffix(".") { name.removeLast() }
+        return resolve(name).map { ResolvedMention(name: name, isSelf: $0) }
+    }
+
+    static func mfmMentions(in text: String, hasName: (String) -> Bool = { _ in false }, resolve: (String) -> Bool?) -> [String: ResolvedMention] {
         let pattern = try! NSRegularExpression(pattern: #"@([A-Za-z0-9._-]+)"#)
-        var result: [String: Bool] = [:]
+        var result: [String: ResolvedMention] = [:]
         for match in pattern.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
             guard let range = Range(match.range(at: 1), in: text) else { continue }
-            var name = String(text[range])
-            var identity = resolve(name)
-            while identity == nil, name.hasSuffix(".") {
-                name.removeLast()
-                identity = resolve(name)
-            }
-            result[name] = identity
+            let name = String(text[range])
+            result[name] = resolvedMention(name, hasName: hasName, resolve: resolve)
         }
         return result
     }
 
-    static func parse(_ text: String, mention: (String) -> Bool? = { _ in nil }, detectsLinks: Bool = true, emojiURL: (String) -> URL?) -> [Part] {
+    static func parse(_ text: String, mention: (String) -> Bool? = { _ in nil }, hasName: (String) -> Bool = { _ in false },
+                      detectsLinks: Bool = true, emojiURL: (String) -> URL?) -> [Part] {
         let full = NSRange(text.startIndex..., in: text)
         var protected = literalCode.matches(in: text, range: full).map(\.range)
         var replacements: [(NSRange, Part)] = []
@@ -96,16 +134,16 @@ enum MessageContent {
             emojiEnd = NSMaxRange(candidate)
             protected.append(candidate)
         }
-        for match in mentions.matches(in: text, range: full) {
+        for match in MentionSyntax.matches(mentions, in: text) {
             var range = match.range(at: 1)
             guard !overlaps(range), let swiftRange = Range(range, in: text) else { continue }
-            var raw = String(text[swiftRange])
-            var resolved = mention(String(raw.dropFirst()))
-            while resolved == nil, raw.hasSuffix(".") {
-                raw.removeLast(); range.length -= 1
-                resolved = mention(String(raw.dropFirst()))
+            let raw = String(text[swiftRange])
+            let prefixLength = raw.hasPrefix("@@") ? 2 : 1
+            let name = String(raw.dropFirst(prefixLength))
+            if let match = resolvedMention(name, hasName: hasName, resolve: mention) {
+                range.length = prefixLength + match.name.utf16.count
+                replacements.append((range, .mention(String(raw.prefix(range.length)), isSelf: match.isSelf)))
             }
-            if let isSelf = resolved { replacements.append((range, .mention(raw, isSelf: isSelf))) }
         }
         var result: [Part] = []
         var cursor = text.startIndex

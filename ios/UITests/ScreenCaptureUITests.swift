@@ -19,6 +19,7 @@ final class ScreenCaptureUITests: XCTestCase {
             ("01-channels", { $0.buttons["channel-11111111-1111-4111-8111-111111111111"] }),
             ("02-conversation", { self.composer($0) }),
             ("03-conversation-dark", { self.composer($0) }),
+            ("23-warm-mention", { self.composer($0) }),
             ("04-channel-details", { $0.navigationBars["チャンネル詳細"] }),
             ("24-member-status", { $0.staticTexts["member-status-text"] }),
             // iPhone では DM のタブがなく、チャンネルの一覧の「DM」の欄に出る。iPad は DM の一覧（撮影の既定は iPhone）。
@@ -26,7 +27,7 @@ final class ScreenCaptureUITests: XCTestCase {
             ("15-pdf-navigation", { $0.buttons["PDFを全画面で表示：確認資料.pdf"] }),
             ("06-notifications", { $0.buttons["inbox-open-22222222-2222-4222-8222-222222222222"] }),
             ("07-profile", { $0.buttons["profile-edit"] }),
-            ("23-status-editor", { $0.textFields["status-text"] }),
+            ("25-status-editor", { $0.textFields["status-text"] }),
             ("08-settings", { $0.buttons["マイクをテスト"] }),
             ("22-keyword-notifications", { $0.buttons["keyword-add"] }),
             ("14-call-video-zoom", { $0.buttons.matching(NSPredicate(format: "label == %@", "拡大")).firstMatch }),
@@ -63,6 +64,11 @@ final class ScreenCaptureUITests: XCTestCase {
             }
             if name == "02-conversation" || name == "03-conversation-dark" {
                 XCTAssertTrue(app.staticTexts["こんにちは！ Zoo の iOS 版へようこそ。"].waitForExistence(timeout: 5))
+            }
+            if name == "23-warm-mention" {
+                ready(app).tap()
+                ready(app).typeText("@aoi @@sak")
+                XCTAssertTrue(app.buttons["mention-sakura"].waitForExistence(timeout: 5))
             }
             if name == "15-pdf-navigation" {
                 ready(app).tap()
@@ -113,7 +119,7 @@ final class ScreenCaptureUITests: XCTestCase {
                 let hidden = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: readChannel)
                 XCTAssertEqual(XCTWaiter().wait(for: [hidden], timeout: 5), .completed)
             }
-            if name == "23-status-editor" {
+            if name == "25-status-editor" {
                 // 保存済みのステータスを入力欄に読み込んで開く。
                 XCTAssertEqual(app.textFields["status-text"].value as? String, "集中して作業中")
             }

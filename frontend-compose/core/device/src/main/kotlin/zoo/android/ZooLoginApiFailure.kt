@@ -26,6 +26,7 @@ class ZooLoginApiFailure(
         responseProblem != null -> responseProblem.label
         else -> "Zoo に接続できません (HTTP $status)"
     },
+    requiresLogin = status == 401 || status == 403,
     cause = cause,
     display = { text ->
         when {

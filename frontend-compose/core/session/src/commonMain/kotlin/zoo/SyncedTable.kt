@@ -16,6 +16,8 @@ abstract class SyncedTable {
     abstract val rows: StateFlow<List<Row>>
     /** 表示専用。今の接続での参加確認には connectionRows を使う。 */
     abstract val displayRows: StateFlow<List<Row>>
+    /** 複数の表から一画面を作るための入力。未着と確定した空を区別する。 */
+    abstract val displaySources: StateFlow<DisplaySources<List<Row>>>
     abstract val loading: StateFlow<Boolean>
     abstract val error: StateFlow<Throwable?>
     abstract val initialSyncReady: StateFlow<Boolean>

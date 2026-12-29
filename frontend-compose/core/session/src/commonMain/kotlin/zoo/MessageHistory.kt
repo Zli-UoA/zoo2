@@ -127,15 +127,17 @@ fun decodeDisplayHistory(raw: String): MessageHistoryWindow? = runCatching {
     )
 }.getOrNull()
 
-/** Use an already confirmed replies page until the focused range can be checked online. */
-fun focusFromCachedReplies(raw: String, parentId: String, targetId: String): String? {
+/** Use a confirmed page containing the requested message until its range can be checked online. */
+fun focusFromCachedPage(raw: String, parentId: String?, targetId: String): String? {
     val (saved, page) = decodeCachedMessagePage(raw)
-    val root = saved.firstOrNull()?.takeIf { it.text("id") == parentId } ?: return null
-    val rows = saved.drop(1).sortedWith(compareBy({ it.text("created_at") }, { it.text("id") }))
+    val root = if (parentId == null) null else saved.firstOrNull()?.takeIf { it.text("id") == parentId } ?: return null
+    val rows = saved.filter { it.text("parent_id") == parentId.orEmpty() && !it.present("deleted_at") }
+        .sortedWith(compareBy({ it.text("created_at") }, { it.text("id") }))
     val target = rows.firstOrNull { it.text("id") == targetId } ?: return null
     val anchor = target.text("created_at") to targetId
     val older = page?.oldest?.takeIf { page.hasOlder }
-    return MessageHistoryWindow(null, PageScope.Replies(parentId), anchor, null, older, null,
+    val scope = parentId?.let(PageScope::Replies) ?: PageScope.Main
+    return MessageHistoryWindow(null, scope, anchor, null, older, null,
         rows.associateBy { it.text("id") }).encodeDisplayHistory(threadRoot = root)
 }
 
@@ -193,6 +195,8 @@ class MessageBatch(
     val pages: Map<PageScope, PageState>,
     val cachedMainPage: PageState?,
     val pending: Map<String, Row?>,
+    /** 現在の接続で確認できた範囲だけを、別の最新の取得と組み合わせる。 */
+    val connectionConfirmed: Boolean = true,
 )
 
 fun compareNewestFirst(a: Row, b: Row): Int {

@@ -1,14 +1,11 @@
-package zoo.android
+package zoo
 
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.setValue
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
-import zoo.json
 
 /** サーバーで確定したピン留め（アーカイブ中を除いた位置順のチャンネル ID）と、その版。 */
 data class ChannelPinState(val ids: List<String>, val version: Long)

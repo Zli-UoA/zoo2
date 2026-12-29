@@ -105,7 +105,7 @@ struct OwnProfile: Decodable, Equatable, Sendable {
 /// `profile` はサーバーの今の本人のプロフィール。
 struct ProfileConflict: Error, Equatable, Sendable {
     static let code = "profile_conflict"
-    static let message = "ほかの変更が先に保存されました。今のステータスを確認して、もう一度保存してください。"
+    static let message = "別の変更が先に保存されていました。現在の値を確かめて、もう一度保存してください。"
     let profile: OwnProfile
 
     private struct Body: Decodable {

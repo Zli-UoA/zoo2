@@ -5,6 +5,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.*
 import zoo.*
@@ -46,13 +47,16 @@ internal fun slackTargets(channels: List<Row>): SlackTargets {
 
 private fun AdminRead.document(data: JsonElement): AdminDocument = when (this) {
     AdminRead.Defaults -> {
-        val channels = data.jsonObject.array("channels").rows().map { AdminChannel(it.text("id"), it.text("channel_name")) }
-        val ids = data.jsonObject.array("channel_ids").map { it.jsonPrimitive.content }.toSet()
+        val channels = data.jsonObject.getValue("channels").confirmedRows().map { AdminChannel(it.text("id"), it.text("channel_name")) }
+        val ids = data.jsonObject.getValue("channel_ids").jsonArray.map { it.jsonPrimitive.content }.toSet()
         AdminDocument.Defaults(channels, ids.intersect(channels.map { it.id }.toSet()))
     }
-    AdminRead.Timeline -> AdminDocument.Timeline(data.jsonObject.text("ltl_channel_pattern"), data.jsonObject.flag("can_manage"))
-    AdminRead.Posting -> AdminDocument.Posting(data.jsonObject.flag("unjoined_posts_enabled"))
-    AdminRead.Apps -> AdminDocument.Apps(data.rows().map { row ->
+    AdminRead.Timeline -> AdminDocument.Timeline(
+        data.jsonObject.getValue("ltl_channel_pattern").jsonPrimitive.also { require(it.isString) }.content,
+        data.jsonObject.getValue("can_manage").jsonPrimitive.boolean,
+    )
+    AdminRead.Posting -> AdminDocument.Posting(data.jsonObject.getValue("unjoined_posts_enabled").jsonPrimitive.boolean)
+    AdminRead.Apps -> AdminDocument.Apps(data.confirmedRows().map { row ->
         val manifest = row.nested("manifest")
         AdminApp(
             row.text("id"), row.text("name"), row.text("description"), row.text("revision"), row.text("status"),
@@ -62,15 +66,17 @@ private fun AdminRead.document(data: JsonElement): AdminDocument = when (this) {
             manifest.text("command_availability") == "workspace",
         )
     })
-    AdminRead.Integrations -> AdminDocument.Integrations(data.rows().map { row ->
+    AdminRead.Integrations -> AdminDocument.Integrations(data.confirmedRows().map { row ->
         val queue = row.nested("queue")
         Integration(row.text("id"), row.text("name"), row.flag("enabled"), row.flag("configured"),
             row.text("worker_mode"), queue.takeIf { it.isNotEmpty() }?.text("due"), queue.flag("capped"))
     })
-    AdminRead.Slack -> AdminDocument.Slack(data.jsonObject.array("imports").rows().map { it.slackJob() })
+    AdminRead.Slack -> AdminDocument.Slack(data.jsonObject.getValue("imports").confirmedRows().map { it.slackJob() })
 }
 
 internal interface AdminAccess {
+    val changes: StateFlow<ReadGeneration>? get() = null
+    val version: Long get() = 0L
     suspend fun read(page: AdminPage, manual: Boolean): AdminDocument?
     suspend fun write(change: AdminWrite): AdminDocument?
 }
@@ -79,7 +85,9 @@ internal class AdminData(
     private val app: Session, private val platform: ScreenPlatform, private val registry: ThemeTopicRegistry,
 ) : AdminAccess {
     private var entry: DisplayEntry<AdminDisplay>? = null
-    private var generation = 0L
+    override val changes get() = entry?.generation
+    override var version = 0L
+        private set
     private fun checkRole() = check(app.canAdminister && app.scope.isActive)
 
     override suspend fun read(page: AdminPage, manual: Boolean): AdminDocument? {
@@ -101,21 +109,21 @@ internal class AdminData(
             AdminPage.Integrations -> AdminRead.Integrations
             AdminPage.SharedSip -> return null
         }
-        val entry = withContext(Dispatchers.IO) { platform.folders.store.entry(AdminResource, resource) }
+        val entry = platform.folders.store.restored(AdminResource, resource)
         checkRole()
         this.entry = entry
-        val (version, document) = entry.readLatest(app.api, ::checkRole) { result ->
+        val (version, document) = entry.readLatest(app.api, ::checkRole, { app.networkRevision.toLong() }) { result ->
             withContext(Dispatchers.Default) { resource.document(result.value) }
         }
-        generation = version
+        this.version = version
         return document
     }
 
     override suspend fun write(change: AdminWrite): AdminDocument? {
         // 権限とテーマは既存の共有モデルが読み書きの順序を管理する。
         if (change is AdminWrite.Role || change is AdminWrite.Topics) return send(change)
-        val (version, document) = checkNotNull(entry).change(generation) { send(change) } ?: throw ApiException(409)
-        generation = version
+        val (version, document) = checkNotNull(entry).change(version) { send(change) } ?: throw ApiException(409)
+        this.version = version
         return document
     }
 

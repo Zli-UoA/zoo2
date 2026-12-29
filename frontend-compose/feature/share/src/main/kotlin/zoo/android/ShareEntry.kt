@@ -11,6 +11,7 @@ import zoo.android.ui.ChannelSection
 import zoo.android.ui.InputState
 import zoo.android.ui.LocalAndroidTranslation
 import zoo.android.ui.ShareDestinationListState
+import zoo.android.ui.ShareSheet
 
 class ShareEntryState internal constructor(
     val incoming: IncomingShare?,
@@ -66,20 +67,20 @@ class ShareEntry(
         val sameShareLogin = remember(incoming, current, shareAccount) {
             incoming != null && shareAccount != null && incoming.sameLogin(shareAccount)
         }
-        val shareList = remember(incoming, shareAccount) { ShareDestinationListState() }
+        val sheet = remember(incoming) { ShareSheet() }
+        val shareList = remember(sheet, shareAccount) { ShareDestinationListState(sheet) }
         val showOfflinePicker = offlinePicker && sameShareLogin
         val shareListSource = startupChannels?.saved
-        val cachedDestinations = if (incoming != null && cachedAccount != null && cachedAccount == shareAccount &&
-            shareListSource != null && (current == null || !sameShareLogin)) {
-            key(shareListSource, cachedAccount, language) {
-                val sections by produceState(emptyList<ChannelSection>(), visible) {
-                    if (visible && value.isEmpty()) {
-                        value = withContext(Dispatchers.IO) { cachedShareDestinations(cachedAccount, language, shareListSource) }
-                    }
+        // 接続直後、同期した候補を用意する間も同じ共有要求で表示中の一覧を引き継ぐ。
+        val cachedDestinations = key(shareList, language) {
+            val sections by produceState(emptyList<ChannelSection>(), visible, shareListSource, current) {
+                if (visible && value.isEmpty() && incoming != null && cachedAccount != null && cachedAccount == shareAccount &&
+                    shareListSource != null && (current == null || !sameShareLogin)) {
+                    value = withContext(Dispatchers.IO) { cachedShareDestinations(cachedAccount, language, shareListSource) }
                 }
-                sections
             }
-        } else emptyList()
+            sections
+        }
         return ShareEntryState(incoming, sameShareLogin, shareList, cachedDestinations, cachedAccount, showOfflinePicker)
     }
 
@@ -120,7 +121,8 @@ class ShareEntry(
             key(incoming) {
                 // ログインの復元中は Session がないので、表示言語の辞書を直接渡す。
                 CompositionLocalProvider(LocalAndroidTranslation provides { key, args -> context.appText(key, *args) }) {
-                    IncomingShareSheet(language, incoming, cachedDestinations, dark,
+                    val destinations = cachedDestinations.takeUnless { restoring && it.isEmpty() }
+                    IncomingShareSheet(language, incoming, destinations, dark,
                         busy = pendingDestination?.share === incoming,
                         error = null,
                         cancel = { finish(incoming) },

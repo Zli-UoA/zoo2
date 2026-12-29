@@ -1,18 +1,17 @@
 package zoo.android
 
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineStart
+import java.io.IOException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.jsonObject
 import zoo.*
 
 // 同じメモリキャッシュへの読み書きを直列化する。鍵と平文を画面の保存状態に含めない。
-private val attachmentDecryption = Dispatchers.IO.limitedParallelism(1)
+internal val attachmentDecryption = Dispatchers.IO.limitedParallelism(1)
 
 internal fun openEncryptedFile(
     app: Session, platform: ScreenPlatform, state: MediaWindow, decryptedAttachments: DecryptedAttachmentCache,
@@ -35,54 +34,69 @@ internal fun openEncryptedFile(
             return
         }
         val pdf = preview && (isPdfAttachment(view.name) || view.mimetype == "application/pdf")
-        val pending = if (pdf || html != null) DocumentSource.Decrypting(name, html).also { documentPreview = it } else null
-        val visit = navigation.visitId
-        fun current() = app.scope.isActive && navigation.visitId == visit && platform.messageEncryption === encryption &&
+        val access = DocumentAccess(app, info.text("attachment_id"))
+        val pending = if (pdf || html != null) {
+            DocumentSource.Decrypting(name, html, access).also { documentPreview = it }
+        } else null
+        val visit = fileVisit(access, requireSameNetwork = preview)
+        fun current() = visit() && platform.messageEncryption === encryption &&
             (pending == null || documentPreview === pending)
         pending?.restart = {
             if (current()) openEncryptedFile(app, platform, this, decryptedAttachments, raw, preview)
             else if (documentPreview === pending) documentPreview = null
         }
-        val job = app.scope.launch(start = CoroutineStart.LAZY) {
+        val job = attachmentJob(access, preview, ::current) {
+            val owner = coroutineContext.minusKey(Job)
+            var requestingLink = false
+            suspend fun download(limit: Long? = null) = fetchEncryptedAttachment(
+                app.api, encryption.attachmentCipher, info, decryptedAttachments, limit,
+            ) { id ->
+                requestingLink = true
+                withContext(owner) {
+                    val url = app.attachmentLinks.get(id, force = true)
+                    check(access.allowed(app))
+                    url
+                }.also { requestingLink = false }
+            }
             val bytes = try {
                 withContext(attachmentDecryption) {
-                    if (html == null) fetchEncryptedAttachment(app.api, encryption.attachmentCipher, info, decryptedAttachments)
-                    else withTimeoutOrNull(15_000) {
-                        fetchEncryptedAttachment(app.api, encryption.attachmentCipher, info, decryptedAttachments, MaxHtmlBytes)
-                    }
+                    if (html == null) download() else withTimeoutOrNull(15_000) { download(MaxHtmlBytes) }
                 } ?: run {
                     if (pending != null && current()) pending.retry = pending.restart
                     else if (pending != null && documentPreview === pending) documentPreview = null
-                    return@launch
+                    return@attachmentJob
                 }
             } catch (cancelled: CancellationException) { throw cancelled }
-            catch (_: Exception) {
-                // 取得や照合の失敗。ハッシュが合わない場合も含むので、中身が変わったおそれを伝える。
+            catch (failure: Exception) {
                 ensureActive()
-                val notify = current() && app.env.visible
+                val notify = current() && (!preview || app.env.visible)
                 if (pending != null && documentPreview === pending) documentPreview = null
-                if (notify) app.toast = app.t("e2ee.attachments.decryptFailed")
-                return@launch
+                if (notify) {
+                    val error = if (requestingLink || failure is ApiException || failure is IOException)
+                        "attachments.downloadError" else "e2ee.attachments.decryptFailed"
+                    app.toast = app.t(error)
+                }
+                return@attachmentJob
             }
             ensureActive()
             if (!current()) {
                 if (pending != null && documentPreview === pending) documentPreview = null
-                return@launch
+                return@attachmentJob
             }
-            if (pending == null && !app.env.visible) return@launch
+            if (pending == null && (!awaitAttachmentWindow(preview, ::current) || !access.allowed(app))) return@attachmentJob
             try {
                 when {
                     // 置き換えで自分の取得を取り消さないよう、先に job を外す。
                     pending != null -> if (documentPreview === pending) {
                         pending.job = null
-                        documentPreview = DocumentSource.Decrypted(bytes, name, pending.htmlType)
+                        documentPreview = DocumentSource.Decrypted(access, bytes, name, pending.htmlType)
                     }
                     preview -> attachments.previewFile(bytes, name, attachmentViewerType(view.name, view.mimetype))
                     else -> attachments.saveFile(bytes, name, view.mimetype)
                 }
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) { app.toast = app.t("attachments.downloadError") }
-        }
+        } ?: return
         pending?.job = job
         job.start()
     }

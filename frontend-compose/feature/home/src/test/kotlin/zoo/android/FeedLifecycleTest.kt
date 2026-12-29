@@ -196,6 +196,23 @@ class FeedLifecycleTest {
         }
     }
 
+    @Test fun refreshingTheHomeKeepsTheVisibleParentButDropsItsRemovedReply() = runTest {
+        val appearance = FeedAppearance("https://feed.test", "me", "ja", ZoneOffset.UTC,
+            { it }, emptyMap(), emptyMap(), emptyMap())
+        val parent = obj("id" to "parent", "user_id" to "me", "content" to "散歩", "visibility" to "public")
+        val reply = obj("id" to "reply", "content" to "行こう", "user_id" to "me", "visibility" to "public",
+            "parent" to parent, "parent_id" to "parent")
+        val posts = listOf(reply)
+        val previous = FeedRowsInput(posts, appearance, FeedOptions(), posts, emptyList(), emptyList(),
+            emptyMap(), null, false, emptyList()).prepare(null)
+        val stillVisible = previous.remainingHomeEntries(listOf(parent))
+        assertEquals(listOf("parent"), stillVisible.map { it.id })
+        assertEquals("散歩", stillVisible.single().body)
+        assertTrue(previous.remainingHomeEntries(emptyList()).isEmpty())
+        assertTrue(previous.remainingHomeEntries(listOf(obj("id" to "parent", "original_visible" to false))).isEmpty())
+        assertTrue(previous.remainingHomeEntries(listOf(obj("id" to "reply", "parent_id" to "parent"))).isEmpty())
+    }
+
     @Test fun unchangedPostsKeepTheirRowsButQuotePermissionsAndPendingCountFollowTheCurrentInput() = runTest {
         val appearance = FeedAppearance("https://feed.test", "me", "ja", ZoneOffset.UTC,
             { it }, emptyMap(), emptyMap(), emptyMap())

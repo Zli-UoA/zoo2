@@ -32,6 +32,7 @@ import zoo.android.ui.AndroidScreen
 import zoo.android.ui.AndroidUiAction
 import zoo.android.ui.CallPage
 import zoo.android.ui.IncomingCallFrame
+import zoo.android.ui.windowReducedMotion
 
 internal fun incomingCallerInitials(name: String): String =
     takeGraphemes(name.trim().takeWhile { !it.isWhitespace() }, 2).uppercase()
@@ -82,7 +83,7 @@ class IncomingCallActivity : ComponentActivity() {
             channel = intent.getStringExtra("incomingChannel").orEmpty(),
         ), ::valid, avatars = {
             val peer = host?.controller?.call?.peerUserId
-            if (host == null || peer == null) flowOf(null) else host.app.repo.users.replicatedRows.map { rows ->
+            if (host == null || peer == null) flowOf(null) else host.app.repo.users.displayRows.map { rows ->
                 rows.firstOrNull { it.text("id") == peer }?.text("avatar_url")
             }.flowOn(phoneDisplayDispatcher)
         }, finish = ::finish, unlock = ::unlock) { action ->
@@ -103,9 +104,7 @@ class IncomingCallActivity : ComponentActivity() {
             val visit = state.visit
             val avatar = rememberCallImage(host?.app, state.avatar, state.visible)
             val colors = AndroidColors(dark = true)
-            val motion = android.provider.Settings.Global.getFloat(
-                contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f,
-            ) != 0f
+            val motion = state.visible && !windowReducedMotion()
             IncomingCallFrame(language, translate, colors) {
                 CallPage(
                     AndroidScreen.Call(state.label, incoming = true, avatar = avatar,

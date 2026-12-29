@@ -5,7 +5,11 @@ import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.*
 import io.ktor.http.*
 import kotlin.test.*
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.test.*
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
@@ -28,7 +32,9 @@ class DocumentPreviewCancelTest {
 
     private fun withScreen(
         encryptedHtml: ByteArray? = null, stallFirst: Boolean = false,
-        setup: (AndroidPlatform) -> Unit = {}, block: suspend (MediaWindow, Session) -> Unit,
+        setup: (AndroidPlatform) -> Unit = {}, authorized: () -> Boolean = { true },
+        urlStatus: () -> HttpStatusCode = { HttpStatusCode.OK },
+        downloading: suspend () -> Unit = {}, save: (suspend (ByteArray) -> Unit)? = null, block: suspend (MediaWindow, Session) -> Unit,
     ) = runTest {
         var stall = stallFirst
         val http = HttpClient(MockEngine) {
@@ -39,8 +45,14 @@ class DocumentPreviewCancelTest {
                         stall = false
                         kotlinx.coroutines.awaitCancellation()
                     }
-                    if (it.url.encodedPath.endsWith("/html/url")) respond("""{"data":{"download_url":"https://files.test/page"}}""")
-                    else if (it.url.host == "files.test") respond(requireNotNull(encryptedHtml))
+                    if (it.url.encodedPath.endsWith("/html/url")) {
+                        if (urlStatus() != HttpStatusCode.OK) respond("{}", urlStatus())
+                        else if (authorized()) respond("""{"data":{"download_url":"https://files.test/page"}}""")
+                        else respond("{}", HttpStatusCode.Forbidden)
+                    } else if (it.url.host == "files.test") {
+                        downloading()
+                        respond(requireNotNull(encryptedHtml))
+                    }
                     else if (it.url.encodedPath.endsWith("/video/url")) respond("{}", HttpStatusCode.Forbidden)
                     else respond("[]", headers = headersOf(HttpHeaders.ContentType, "application/json"))
                 }
@@ -62,7 +74,11 @@ class DocumentPreviewCancelTest {
                 }
             }
         }
-        val state = MediaWindow(session, platform, NavigationHistory(), platform.attachments(), object : SearchPreviewAccess {
+        val attachments = platform.attachments()
+        val actions = if (save == null) attachments else object : AttachmentActions by attachments {
+            override suspend fun saveFile(bytes: ByteArray, name: String, type: String) = save(bytes)
+        }
+        val state = MediaWindow(session, platform, NavigationHistory(), actions, object : SearchPreviewAccess {
             override fun canKeepMediaPreview(selection: TimelineMediaSelection) = error("Not a search result")
             override fun unavailable(selection: TimelineMediaSelection, message: LinkedMessageState) = error("Not a search result")
         })
@@ -70,8 +86,47 @@ class DocumentPreviewCancelTest {
             setup(platform)
             block(state, session)
         } finally {
-            state.closePreviews()
+            state.close()
             http.close()
+        }
+    }
+
+    @Test fun anEncryptedSaveSurvivesReconnectionAndReturnToTheApp() {
+        val bytes = "test".encodeToByteArray()
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val saved = CompletableDeferred<ByteArray>()
+        withScreen(bytes.reversedArray(), downloading = {
+            started.complete(Unit)
+            release.await()
+        }, save = { saved.complete(it) }) { state, session ->
+            val info = encryptedAttachmentInfo("html", "notes.txt", "text/plain", bytes.size, obj())
+            val item = TimelineItem("m", "a", "", "", encryptedFiles = mapOf("html" to info.toString()))
+            state.openAttachment(AndroidUiAction.ActOnEntry(item, EntryOperation.Attachment, "html"), preview = false)
+            started.await()
+            session.update(session.env.copy(visible = false), reconnect = true)
+            release.complete(Unit)
+            session.update(session.env.copy(visible = true), reconnect = true)
+            assertContentEquals(bytes, withContext(Dispatchers.Default) { withTimeout(5_000) { saved.await() } })
+        }
+    }
+
+    @Test fun encryptedPreviewDistinguishesDownloadFailureFromInvalidContents() {
+        var status = HttpStatusCode.ServiceUnavailable
+        withScreen(byteArrayOf(1), urlStatus = { status }) { state, session ->
+            val info = encryptedAttachmentInfo("html", "notes", "text/html", 2, obj())
+            val item = TimelineItem("m", "a", "", "", encryptedFiles = mapOf("html" to info.toString()))
+            val action = AndroidUiAction.ActOnEntry(item, EntryOperation.AttachmentPreview, "html")
+            suspend fun failureNotice(): String? {
+                state.openAttachment(action, preview = true)
+                assertIs<DocumentSource.Decrypting>(state.documentPreview).job!!.join()
+                assertNull(state.documentPreview)
+                return session.toast
+            }
+            assertEquals(session.t("attachments.downloadError"), failureNotice())
+            session.toast = null
+            status = HttpStatusCode.OK
+            assertEquals(session.t("e2ee.attachments.decryptFailed"), failureNotice())
         }
     }
 
@@ -123,6 +178,37 @@ class DocumentPreviewCancelTest {
             openEncryptedFile(session, platform, state, cache, info.toString(), preview = true)
             assertIs<DocumentSource.Decrypting>(state.documentPreview).job!!.join()
             assertContentEquals(bytes, assertIs<DocumentSource.Decrypted>(state.documentPreview).bytes)
+        }
+    }
+
+    @Test fun anotherViewerCanRevokeAnEncryptedFileWhileItsBytesAreInFlight() {
+        val bytes = "test".encodeToByteArray()
+        val started = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val resume = kotlinx.coroutines.CompletableDeferred<Unit>()
+        var allowed = true
+        var downloads = 0
+        withScreen(bytes.reversedArray(), authorized = { allowed }, downloading = {
+            downloads++
+            started.complete(Unit)
+            resume.await()
+        }) { state, session ->
+            val info = encryptedAttachmentInfo("html", "notes", "text/html", bytes.size, obj())
+            val item = TimelineItem("m", "a", "", "", encryptedFiles = mapOf("html" to info.toString()))
+            val open = AndroidUiAction.ActOnEntry(item, EntryOperation.AttachmentPreview, "html")
+            state.openAttachment(open, preview = true)
+            val first = assertIs<DocumentSource.Decrypting>(state.documentPreview).job!!
+            started.await()
+            allowed = false
+            assertFailsWith<ApiException> { session.attachmentLinks.get("html", force = true) }
+            allowed = true
+            session.attachmentLinks.get("html", force = true)
+            resume.complete(Unit)
+            first.join()
+            assertNull(state.documentPreview)
+            state.openAttachment(open, preview = true)
+            assertIs<DocumentSource.Decrypting>(state.documentPreview).job!!.join()
+            assertContentEquals(bytes, assertIs<DocumentSource.Decrypted>(state.documentPreview).bytes)
+            assertEquals(2, downloads)
         }
     }
 

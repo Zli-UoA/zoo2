@@ -127,6 +127,27 @@ class SettingsBindingTest {
         assertEquals(listOf("GET /api/activitypub/profile", "GET /api/activitypub/profile"), requests.toList())
     }
 
+    @Test fun keywordFailureKeepsTheVisibleListButDenialRemovesItImmediately() {
+        var call = 0
+        val word = NotificationKeyword("勉強会", true)
+        open("notification-keywords") {
+            when (++call) {
+                1 -> listOf(word)
+                2 -> throw zoo.ApiException(503)
+                else -> throw zoo.ApiException(403)
+            }
+        }
+        fun editor() = (binding.screen as AndroidScreen.SettingsDetail).keywords!!
+        ui.waitUntil(5_000) { ui.waitForIdle(); editor().enabled }
+        dispatch(AndroidUiAction.EditKeywords(KeywordAction.Reload))
+        ui.waitUntil(5_000) { ui.waitForIdle(); editor().failed }
+        assertEquals(listOf(word), editor().entries)
+        dispatch(AndroidUiAction.EditKeywords(KeywordAction.Reload))
+        ui.waitUntil(5_000) { ui.waitForIdle(); call == 3 && !editor().busy }
+        assertNull(editor().entries)
+        assertFalse(editor().enabled)
+    }
+
     @Test fun keywordActionsBelongToTheCurrentVisitAndRefreshAfterOtherDevicesChangeSettings() {
         val calls = mutableListOf<KeywordChange?>()
         val word = NotificationKeyword("勉強会", true)

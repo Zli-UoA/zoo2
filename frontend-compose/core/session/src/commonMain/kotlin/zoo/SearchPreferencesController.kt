@@ -2,7 +2,6 @@ package zoo
 
 import androidx.compose.runtime.*
 import kotlinx.coroutines.*
-import kotlinx.serialization.json.jsonObject
 
 /** Account-scoped preferences survive settings panels, and cancel with their Session. */
 class SearchPreferencesController(private val app: Session, parent: CoroutineScope) {
@@ -27,7 +26,12 @@ class SearchPreferencesController(private val app: Session, parent: CoroutineSco
         }
     }
 
+    internal fun reconnect() {
+        if (started && !saving) retry()
+    }
+
     fun retry() {
+        if (saving || !lifetime.isActive) return
         val version = ++generation
         request?.cancel()
         loading = true
@@ -35,13 +39,14 @@ class SearchPreferencesController(private val app: Session, parent: CoroutineSco
         request =
             scope.launch {
                 try {
-                    val engine =
-                        app.api
-                            .request("/api/users/me/preferences")
-                            .jsonObject
-                            .text("search_engine")
-                    require(engine in searchEngines)
-                    if (version == generation) app.searchEngine = engine
+                    app.readProjection(SearchEngineResource, version.toLong(), app.env.online, restore = true,
+                        current = { version == generation && lifetime.isActive },
+                        denied = { app.searchEngine = "google" },
+                    ) { preference, origin ->
+                        app.searchEngine = preference.engine
+                        // 応答済みなら端末への保存中も次の選択を受け取る。
+                        if (origin == DisplayOrigin.Current) loading = false
+                    }
                 } catch (cause: CancellationException) {
                     throw cause
                 } catch (_: Exception) {
@@ -66,8 +71,13 @@ class SearchPreferencesController(private val app: Session, parent: CoroutineSco
         error = ""
         scope.launch {
             try {
-                app.api.request("/api/users/me/preferences", "PATCH", obj("search_engine" to next))
+                var reusable = true
+                app.api.request(SearchEngineResource.path(Unit), "PATCH", obj("search_engine" to next),
+                    onNoStore = { reusable = false })
+                ensureActive()
+                generation++
                 app.searchEngine = next
+                app.storeProjection(SearchEngineResource, SearchEnginePreference(next).takeIf { reusable })
             } catch (cause: CancellationException) {
                 throw cause
             } catch (_: Exception) {

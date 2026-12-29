@@ -30,17 +30,27 @@ class AttachmentWindowTest {
         val first = window("first")
         val second = window("second")
         screens.update(first, visible = true, resumed = true)
-        val started = CompletableDeferred<Unit>()
-        val release = CompletableDeferred<Unit>()
+        var started = CompletableDeferred<Unit>()
+        var release = CompletableDeferred<Unit>()
+        var interrupted: CompletableDeferred<Unit>? = null
+        var authorized = true
         val http = HttpClient(MockEngine) {
             engine {
                 dispatcher = StandardTestDispatcher(testScheduler)
                 addHandler { request ->
                     when (request.url.encodedPath) {
-                        "/api/attachments/file/url" -> respond("""{"download_url":"https://storage.test/report"}""")
+                        "/api/attachments/file/url" -> if (authorized) respond("""{"download_url":"https://storage.test/report"}""")
+                            else respond("{}", io.ktor.http.HttpStatusCode.Forbidden)
                         "/report" -> {
                             started.complete(Unit)
-                            release.await()
+                            val requestRelease = release
+                            val cancellation = interrupted
+                            try {
+                                requestRelease.await()
+                            } catch (cancelled: CancellationException) {
+                                cancellation?.complete(Unit)
+                                throw cancelled
+                            }
                             respond("contents")
                         }
                         else -> awaitCancellation()
@@ -54,6 +64,7 @@ class AttachmentWindowTest {
         val transport = object : Platform by platform {
             override suspend fun headers() = emptyMap<String, String>()
             override suspend fun allowAttachmentImages(id: String) {}
+            override suspend fun removeAttachmentImages(id: String) {}
         }
         val repo = Repository(config, transport, http, backgroundScope, synchronize = false)
         val session = Session(repo, backgroundScope, platform.env)
@@ -65,9 +76,69 @@ class AttachmentWindowTest {
             state.previews.downloadAttachment()
             started.await()
             screens.update(second, visible = true, resumed = true)
+            state.previews.attachmentAction = AndroidUiAction.ActOnEntry(item, EntryOperation.Attachment, "file")
+            state.previews.downloadAttachment()
+            testScheduler.runCurrent()
             release.complete(Unit)
             testScheduler.runCurrent()
             assertEquals(listOf("first/report.txt"), saved)
+
+            suspend fun delayedDownload(expectedSaves: Int = 1, waiting: suspend () -> Unit) {
+                started = CompletableDeferred()
+                release = CompletableDeferred()
+                state.previews.attachmentAction = AndroidUiAction.ActOnEntry(item, EntryOperation.Attachment, "file")
+                state.previews.downloadAttachment()
+                started.await()
+                waiting()
+                release.complete(Unit)
+                testScheduler.runCurrent()
+                if (expectedSaves > 1) {
+                    assertEquals(listOf("first/report.txt"), saved)
+                    session.update(session.env.copy(visible = true), reconnect = true)
+                    testScheduler.runCurrent()
+                }
+                assertEquals(List(expectedSaves) { "first/report.txt" }, saved)
+                if (expectedSaves > 1) saved.removeAt(saved.lastIndex)
+            }
+            // 同じ URL でも、取り消された閲覧権限で取得を始めた本文は渡さない。
+            delayedDownload {
+                authorized = false
+                assertFailsWith<ApiException> { session.attachmentLinks.get("file", force = true) }
+                authorized = true
+                session.attachmentLinks.get("file", force = true)
+            }
+            delayedDownload { state.navigation.navigate("/notifications") }
+
+            fun saveAgain() {
+                state.previews.attachmentAction = AndroidUiAction.ActOnEntry(item, EntryOperation.Attachment, "file")
+                state.previews.downloadAttachment()
+            }
+            started = CompletableDeferred()
+            val staleResponse = CompletableDeferred<Unit>()
+            release = staleResponse
+            val cancelled = CompletableDeferred<Unit>()
+            interrupted = cancelled
+            saveAgain()
+            started.await()
+            state.navigation.navigate("/settings")
+            state.navigation.back()
+            started = CompletableDeferred()
+            release = CompletableDeferred()
+            interrupted = null
+            saveAgain()
+            testScheduler.runCurrent()
+            assertTrue(started.isCompleted, "The new visit can start before the old response arrives")
+            assertTrue(cancelled.isCompleted)
+            release.complete(Unit)
+            staleResponse.complete(Unit)
+            testScheduler.runCurrent()
+            assertEquals(listOf("first/report.txt", "first/report.txt"), saved)
+            saved.removeAt(saved.lastIndex)
+            delayedDownload(expectedSaves = 2) {
+                session.update(session.env.copy(visible = false), reconnect = true)
+            }
+            delayedDownload { state.closePreviews() }
+            delayedDownload { state.close() }
 
             // 別の画面が残っていても、開始元の終了・登録解除後はそこへ引き継がない。
             first.activity.finish()

@@ -71,6 +71,21 @@ class SessionHttpEngineTest {
     }
 
     @Test
+    fun keywordPermissionFailureIsDifferentFromANetworkFailure() = runBlocking {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setResponseCode(403).addHeader("Content-Type", "application/json")
+                .setBody("""{"code":"permission_denied","message":"forbidden"}"""))
+            val engine = SessionHttpEngine()
+            try {
+                val denied = assertFailsWith<zoo.ApiException> {
+                    engine.notificationKeywords(server.url("/").toString(), emptyMap(), null)
+                }
+                assertEquals(403, denied.status)
+            } finally { engine.close() }
+        }
+    }
+
+    @Test
     fun keywordEditsUseTheCurrentPoolAndSendOnlyTheChangedWord() = runBlocking {
         MockWebServer().use { server ->
             val engine = SessionHttpEngine()

@@ -4,13 +4,10 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.runtime.*
 import io.ktor.http.encodeURLParameter
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.delay
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import zoo.*
 import zoo.android.ui.*
@@ -28,37 +25,11 @@ class FeedController(
     val home = HomeTimeline(app, app.scope, startupHome = startupHome, deferNewNotes = true, startupTimeline = startupHomeTimeline)
     private var homeNeedsLiveRefresh = false
 
-    val instanceColors: Map<String, Int?> get() = colors
-    private val colors = mutableStateMapOf<String, Int?>().apply { putAll(startupInstanceColors) }
+    init { app.instanceColors.seed(startupInstanceColors) }
+    val instanceColors get() = app.instanceColors.value
 
-    private val checkedInstanceColors = mutableSetOf<String>()
-
-    suspend fun loadInstanceColors(hosts: List<String>) {
-        for (batch in hosts.filterNot(checkedInstanceColors::contains).chunked(12)) {
-            val query = batch.joinToString(",").encodeURLParameter()
-            val response = try {
-                app.api.request("/api/activitypub/instance-colors?hosts=$query").jsonObject
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                return
-            }
-            batch.filter(response::containsKey).forEach { host ->
-                checkedInstanceColors.add(host)
-                colors[host] = response.text(host).removePrefix("#")
-                    .takeIf { it.length == 6 }?.toIntOrNull(16)
-            }
-            try {
-                platform.writeCache(instanceColorsCacheKey, JsonObject(instanceColors.mapNotNull { (host, rgb) ->
-                    rgb?.let { host to JsonPrimitive(it) }
-                }.toMap()).toString())
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                // 保存できなくても、現在のセッションでは取得した色を使う。
-            }
-        }
-    }
+    suspend fun loadInstanceColors(hosts: List<String>, online: Boolean = app.env.online) =
+        app.instanceColors.load(hosts, online)
 
     private val postLiveRevision = kotlinx.coroutines.flow.MutableStateFlow(0)
 
@@ -76,7 +47,6 @@ class FeedController(
             // 復帰時は ProfileEffects がアカウントと投稿を取得する。
             if (reason == HomeLive.Refresh.Resume) return
             profileAccountRevision++
-            refreshActiveProfile()
         } else {
             // The initial socket update covers changes between the first GET and subscription.
             // HomeTimeline queues it behind an in-flight refresh.
@@ -97,6 +67,16 @@ class FeedController(
     }
 
     private val feedBackStack = ArrayDeque<FeedOrigin>()
+    val detailDepth: Int get() = feedBackStack.size
+
+    // 履歴の先頭を確認するだけに留める。戻る確定までは本文の復元・取得や返信欄の移動を始めない。
+    fun detailPreview(parent: TopPage): AndroidScreen? = when (val previous = feedBackStack.lastOrNull()) {
+        is FeedOrigin.Post -> AndroidScreen.PostLoading(platform.env.online, failed = false, parent = parent, id = previous.id)
+        is FeedOrigin.Profile -> AndroidScreen.Profile(author(previous.account), "", emptyList(),
+            id = previous.account.text("id"), postsPending = true, online = platform.env.online, parent = parent)
+        else -> null
+    }
+
     val returnsToBaseScreen: Boolean
         get() = when (val origin = feedBackStack.lastOrNull()) {
             null -> true
@@ -137,12 +117,15 @@ class FeedController(
         private set
     var profileReloadRequest by mutableIntStateOf(0)
         private set
-    private val followStates = mutableStateMapOf<String, FollowState>()
-    private val followRevisions = mutableMapOf<String, Int>()
-    private val pendingFollows = mutableStateMapOf<String, Boolean>()
-    val followBusy get() = profile.text("id") in pendingFollows
+    private var follows by mutableStateOf<ProfileFollows.Account?>(null)
+    val followBusy get() = follows?.pending == true
     val followResponses = mutableStateMapOf<String, FollowResponse>()
-    val followState: FollowState? get() = followStates[profile.text("id")]
+    val followState: FollowState? get() = when (follows?.relation) {
+        ProfileFollows.Relation.None -> FollowState.Follow
+        ProfileFollows.Relation.Accepted -> FollowState.Unfollow
+        ProfileFollows.Relation.Requested -> FollowState.CancelRequest
+        null -> null
+    }
     private var peopleTerm by mutableStateOf("")
     private val reply = ReplyDraft()
     var replyDraft: String
@@ -215,63 +198,91 @@ class FeedController(
         return obj("reactions" to JsonArray(next), "likes" to (likes + delta).coerceAtLeast(0L))
     }
 
+    private var closed = false
+    private val stopDetails = app.homeTimelines.pages.observe { key, page ->
+        val id = openedPostId
+        if (id != null && overlay == "post" && key == ActivityPubDisplay.thread(id)) {
+            postDetail = page.snapshot.posts
+            quoteDetailReadOnly = false
+            confirmedQuoteSourceId = null
+            directPostDenied = false
+            restoredFeedRevision = feedScreenRevision
+            postDetailRevision = postRevision
+            postLoadFailed = false
+        }
+    }
+
+    private val stopAccess = app.activityPubAccess.observe { change ->
+        when (change) {
+            is ActivityPubAccess.Removal.Post -> discardPost(change.id)
+            is ActivityPubAccess.Removal.Actor -> discardActor(change.id)
+            is ActivityPubAccess.Removal.Timeline -> if (home.timeline == change.name && overlay == null) window.closeFeedMedia()
+            ActivityPubAccess.Removal.Audience -> revalidateAfterUnfollow()
+        }
+    }
+
     private fun discardPost(id: String) {
+        composer.discardQuote(id)
         postRevision++
         window.closeFeedMedia()
         home.remove(id)
-        app.activityPubNotifications.discardPost(id)
-        updateFeedHistory { item -> item.takeUnless { it is FeedOrigin.Post && it.id == id } }
-        profileTimeline?.remove(id)
+        updateFeedHistory { item -> item.takeUnless { it is FeedOrigin.Post && (it.id == id || it.quoteSourceId == id) } }
+        profileTimeline?.let {
+            if (it.updating) profileReloadRequest++
+            it.remove(id)
+        }
         postDetail = postDetail.mapNotNull { it.withoutUnavailableHomePost(id) }
+        if (openedPostId == id || openedQuoteSourceId == id) {
+            if (overlay == "post") closePost() else clearPost()
+        }
     }
 
     fun refreshActiveProfile(includeHead: Boolean = true) {
         if (overlay != "profile" || !platform.env.online || !platform.env.visible) return
         val timeline = profileTimeline ?: return
-        timeline.requestProfileRefresh(includeHead)
+        if (includeHead) profileAccountRevision++ else timeline.requestProfileRefresh(includeHead = false)
     }
 
     private fun setProfileTimeline(id: String?) {
+        follows?.close()
+        follows = id?.let(app.profileFollows::open)
         profileTimeline?.close()
-        profileTimeline = id?.let { HomeTimeline(app, app.scope, actorId = it).apply { restoreCachedWindow() } }
+        profileTimeline = id?.let { actor ->
+            HomeTimeline(app, app.scope, actorId = actor, onSharedProfile = { account ->
+                profile = account
+                profileAccountLoadFailed = false
+            }).apply {
+                restoreCachedWindow()
+                cachedAccount?.takeIf { it.text("id") == actor }?.let { profile = it }
+            }
+        }
     }
 
     private var restoredFeedRevision by mutableIntStateOf(-1)
-    val feedDisplayReady: Boolean get() = restoredFeedRevision == feedScreenRevision
+    val feedDisplayReady get() = restoredFeedRevision == feedScreenRevision
+    internal val connection get() = app.networkRevision
 
     suspend fun restoreFeedDisplay() {
-        val revision = feedScreenRevision
-        if (feedDisplayReady) return
-        val content = postRevision
+        if (restoredFeedRevision == feedScreenRevision) return
         when (overlay) {
-            "profile" -> {
-                val id = profile.text("id")
-                val cached = app.platform.readActivityPubDisplay(ActivityPubDisplay.profile(id))
-                if (revision != feedScreenRevision) return
-                if (cached.text("id") == id) {
-                    profile = JsonObject(profile + cached)
-                }
-                profileTimeline?.restoreProfileDisplay()
-            }
-            "post" -> {
-                val id = openedPostId ?: return
-                // The thread key represents a successful direct read, even
-                // when the current entry point is a quote.
-                val saved = app.platform.readActivityPubDisplay(ActivityPubDisplay.thread(id)).array("posts").rows()
-                if (revision != feedScreenRevision) return
-                if (postRevision == content && !directPostDenied && saved.any { it.postId() == id }) {
-                    val known = postDetail.firstOrNull { it.postId() == id }
-                    confirmedQuoteSourceId = null
-                    postDetail = when {
-                        openedQuoteSourceId != null -> saved
-                        known == null || postDetail.size > 1 -> postDetail.ifEmpty { saved }
-                        else -> mergeKnownPost(known, id, saved)
-                    }
-                }
-            }
-            else -> return
+            "profile" -> readProfile(online = false)
+            "post" -> openedPostId?.let { refreshOpenPost(it, online = false) }
         }
-        if (revision == feedScreenRevision) restoredFeedRevision = revision
+    }
+
+    private suspend fun savedPost(id: String, quote: String?): List<Row>? {
+        val saved = app.platform.readActivityPubDisplay(ActivityPubDisplay.thread(id))
+        val existing = postDetail
+        return app.prepareDisplay {
+            val posts = saved["posts"]?.confirmedRows() ?: return@prepareDisplay null
+            if (posts.none { it.postId() == id }) return@prepareDisplay null
+            val known = existing.firstOrNull { it.postId() == id }
+            when {
+                quote != null -> posts
+                known == null || existing.size > 1 -> existing.ifEmpty { posts }
+                else -> mergeKnownPost(known, id, posts)
+            }
+        }
     }
 
     private fun Row.postId() = nested("post").ifEmpty { this }.text("id")
@@ -285,20 +296,50 @@ class FeedController(
         return listOf(enriched) + cached.filterNot { it === root }
     }
 
-    private suspend fun refreshOpenPost(id: String) {
+    private suspend fun refreshOpenPost(id: String, online: Boolean = true) {
+        app.homeTimelines.pages.read(ActivityPubDisplay.thread(id)) { request ->
+            readPost(id, online, request)
+        }
+    }
+
+    private suspend fun readPost(
+        id: String, online: Boolean, request: DisplayUpdates<HomeTimelineCache.Prepared>.Request,
+    ) {
         val revision = postRevision
         val screen = feedScreenRevision
-        fun isCurrent() = overlay == "post" && openedPostId == id &&
-            postRevision == revision && feedScreenRevision == screen
+        val network = connection
+        fun isCurrent() = !closed && request.current && overlay == "post" && openedPostId == id && postRevision == revision &&
+            feedScreenRevision == screen && (!online || network == connection)
         val quoteSourceId = openedQuoteSourceId
-        val diskGeneration = app.platform.activityPubDisplayGeneration()
-        if (!isCurrent()) return
-        val detail = try {
-            app.readActivityPub("/api/home/${id.encodeURLParameter()}/thread", diskGeneration).rows()
+        val diskGeneration = app.activityPubAccess.generation(online)
+        val restore = restoredFeedRevision != screen && !directPostDenied && request.canRestore &&
+            (quoteSourceId != null || app.cachedHomeDetail("post:$id").isEmpty())
+        try {
+            val page = DisplayRead.awaitCurrent<List<Row>, HomeTimelineCache.Prepared>(
+                saved = if (restore) ({ savedPost(id, quoteSourceId) }) else null,
+                latest = {
+                    val body = app.readActivityPub("/api/home/${id.encodeURLParameter()}/thread", diskGeneration)
+                    app.prepareDisplay {
+                        val posts = body.confirmedRows().takeIf { rows -> rows.any { it.postId() == id } }.orEmpty()
+                        app.homeTimelines.prepare(HomeTimelineSnapshot(posts, false, 0, 0, 0))
+                    }
+                },
+                current = ::isCurrent, refresh = online,
+            ) { detail ->
+                if (!directPostDenied && request.canRestore) {
+                    restoredFeedRevision = screen
+                    confirmedQuoteSourceId = null
+                    postDetail = detail
+                }
+            } ?: return
+            if (isCurrent()) {
+                if (page.snapshot.posts.isEmpty()) closeUnavailablePost(id, screen)
+                else acceptPostDetail(id, page, request, diskGeneration, ::isCurrent)
+            }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: ApiException) {
-            if (failure.status !in listOf(403, 404, 410)) throw failure
+            if (!failure.deniesDisplayAccess) throw failure
             if (!isCurrent()) return
             // Some originals are visible only through the quote. Revalidate the
             // source and use only the embedded post that the server still returns.
@@ -311,7 +352,7 @@ class FeedController(
                 if (!isCurrent()) return
                 app.removeCachedHomeDetail("post:$id")
                 try {
-                    val row = app.api.request("/api/home/${quoteSourceId.encodeURLParameter()}").jsonObject
+                    val row = app.readDisplay("/api/home/${quoteSourceId.encodeURLParameter()}", diskGeneration).jsonObject
                     val post = row.nested("post").ifEmpty { row }
                     post.nested("quote").nested("post").takeIf {
                         post.text("id") == quoteSourceId && it.text("id") == id
@@ -344,37 +385,35 @@ class FeedController(
             }
             return
         }
-        if (isCurrent()) {
-            if (detail.none { it.postId() == id }) {
-                closeUnavailablePost(id, screen)
+    }
+
+    private suspend fun acceptPostDetail(
+        id: String, page: HomeTimelineCache.Prepared, request: DisplayUpdates<HomeTimelineCache.Prepared>.Request,
+        diskGeneration: Long, current: () -> Boolean,
+    ) {
+        val detail = page.snapshot.posts
+        app.cacheHomeDetail("post:$id", detail, page)
+        request.publish(page)
+        request.save {
+            val rows = ActivityPubDisplay.rows(detail, 1_000)
+            if (!current()) return@save
+            // 一覧から消えた返信だけで、投稿そのものの削除とは判断しない。
+            if (rows.rows().any { it.postId() == id }) {
+                app.platform.saveActivityPubDisplay(ActivityPubDisplay.thread(id), obj("posts" to rows), diskGeneration)
             } else {
-                quoteDetailReadOnly = false
-                confirmedQuoteSourceId = null
-                directPostDenied = false
-                postDetail = detail
-                app.cacheHomeDetail("post:$id", detail)
-                postDetailRevision = revision
-                val rows = ActivityPubDisplay.rows(detail, 1_000)
-                // Detail page membership can change without a post being deleted.
-                // A missing reply alone is not proof of a 404.
-                if (rows.rows().any { it.postId() == id }) {
-                    app.platform.saveActivityPubDisplay(ActivityPubDisplay.thread(id), obj("posts" to rows), diskGeneration)
-                } else {
-                    app.platform.revokeActivityPubDisplay(setOf(ActivityPubDisplay.thread(id)), diskGeneration)
-                }
+                app.platform.revokeActivityPubDisplay(setOf(ActivityPubDisplay.thread(id)), diskGeneration)
             }
         }
     }
 
     private suspend fun closeUnavailablePost(id: String, screen: Int, status: Int? = null) {
-        app.platform.revokeActivityPubDisplay(setOf(ActivityPubDisplay.post(id)))
+        if (overlay != "post" || openedPostId != id || feedScreenRevision != screen) return
         app.toast = app.t(when (status) {
             403 -> "common.errors.forbidden"
             404 -> "common.errors.notFound"
             else -> "home.postUnavailable"
         })
-        discardPost(id)
-        if (overlay == "post" && openedPostId == id && feedScreenRevision == screen) closePost()
+        app.activityPubAccess.revoke(ActivityPubAccess.Removal.Post(id))
         if (platform.env.path == "/home") home.refresh(retain = true)
     }
 
@@ -399,12 +438,22 @@ class FeedController(
         home.refresh(retain = true)
     }
 
-    private suspend fun revalidateAfterUnfollow() {
-        app.platform.revokeActivityPubDisplay(setOf(ActivityPubDisplay.audience))
+    private fun discardActor(id: String) {
+        people = people.filterNot { it.text("id") == id }
+        updateFeedHistory { item -> item.takeUnless { it is FeedOrigin.Profile && it.account.text("id") == id } }
+        if (profile.text("id") != id) return
+        profileTimeline?.discardWindow()
+        profile = obj()
+        if (overlay == "profile") closeProfile() else setProfileTimeline(null)
+    }
+
+    private fun revalidateAfterUnfollow() {
+        composer.discardQuote()
         postRevision++
         profileTimeline?.let { timeline ->
             timeline.discardWindow()
             setProfileTimeline(profile.text("id"))
+            profileReloadRequest++
         }
         postDetail = emptyList()
         postDetailRevision = -1
@@ -415,10 +464,14 @@ class FeedController(
 
     suspend fun searchPeople(term: String) {
         val visit = listVisit()
-        val result = if (term.isBlank()) emptyList()
-        else app.api.request("/api/activitypub/search?q=${term.encodeURLParameter()}").rows()
-        kotlinx.coroutines.currentCoroutineContext().ensureActive()
-        if (visit == listVisit() && overlay == "people" && query == term) {
+        val network = connection
+        fun current() = network == connection && visit == listVisit() && overlay == "people" && query == term
+        DisplayRead {
+            if (term.isBlank()) emptyList() else {
+                val body = app.readDisplay("/api/activitypub/search?q=${term.encodeURLParameter()}")
+                app.prepareDisplay { body.confirmedRows() }
+            }
+        }.collect(::current, onDenied = { people = emptyList() }) { result, _ ->
             peopleTerm = term
             people = result
         }
@@ -437,65 +490,38 @@ class FeedController(
         window.advanceFeedScreen()
     }
 
-    suspend fun observeProfileAccount() {
+    suspend fun observeProfile(online: Boolean) {
         if (overlay != "profile") return
+        if (!online) {
+            readProfile(online = false)
+            return
+        }
         val initial = profileAccountRevision
-        // 初回取得中の通知も取りこぼさず、応答を反映してから最新の通知を一度だけ処理する。
+        // 初回中の更新通知は一度にまとめ、次の更新からは Web と同じ 30 秒の間隔を使う。
         snapshotFlow { profileAccountRevision }.collect { revision ->
-            reloadProfileAccount()
-            // 初回の直後はすぐに追従し、以降のライブ更新は Web と同じく 30 秒単位にまとめる。
+            readProfile(online = true)
             if (revision != initial) delay(30_000)
         }
     }
 
-    private suspend fun reloadProfileAccount() {
-        if (overlay != "profile") return
-        val person = profile
-        val id = person.text("id")
+    private suspend fun readProfile(online: Boolean) {
+        val timeline = profileTimeline ?: return
+        val id = profile.text("id")
         val screen = feedScreenRevision
-        val followRevision = followRevisions[id]
-        val diskGeneration = app.platform.activityPubDisplayGeneration()
-        fun isCurrent() = overlay == "profile" && feedScreenRevision == screen && profile.text("id") == id
-        if (!isCurrent()) return
+        val follow = checkNotNull(follows)
+        val followRevision = follow.revision
+        val network = connection
+        fun current() = (!online || network == connection) && overlay == "profile" && feedScreenRevision == screen &&
+            profileTimeline === timeline && profile.text("id") == id
         profileAccountLoadFailed = false
-        val account = try {
-            app.readActivityPub("/api/activitypub/accounts?actor=${id.encodeURLParameter()}", diskGeneration).jsonObject
-        } catch (cancelled: CancellationException) { throw cancelled }
-        catch (failure: Exception) {
-            if (failure is ApiException && failure.status in setOf(403, 404, 410) && isCurrent()) {
-                app.platform.revokeActivityPubDisplay(setOf(ActivityPubDisplay.actor(id)))
-                if (!isCurrent()) return
-                followStates.remove(id)
-                updateFeedHistory { item -> item.takeUnless { it is FeedOrigin.Profile && it.account.text("id") == id } }
-                if (isCurrent()) {
-                    profile = obj()
-                    profileTimeline?.discardWindow()
-                    closeProfile()
-                    app.toast = app.t("common.errors.notFound")
-                }
-            } else if (isCurrent()) {
-                profileAccountLoadFailed = true
-            }
-            return
+        timeline.readProfile(online, ::current, denied = {
+            app.toast = app.t("common.errors.notFound")
+            app.activityPubAccess.revoke(ActivityPubAccess.Removal.Actor(id))
+        }) { account, origin ->
+            profile = account
+            if (origin == DisplayOrigin.Current) follow.confirm(account, followRevision)
         }
-        if (!isCurrent()) return
-        if (account.text("id").let { it.isNotEmpty() && it != id }) {
-            profileAccountLoadFailed = true
-            return
-        }
-        profile = JsonObject(person + account)
-        // The account endpoint owns profile text; don't persist an optimistic follow action.
-        val display = JsonObject((account - "following") + ("id" to JsonPrimitive(id)))
-        app.platform.saveActivityPubDisplay(ActivityPubDisplay.profile(id), display, diskGeneration)
-        if (!isCurrent()) return
-        if (id !in pendingFollows && followRevisions[id] == followRevision) {
-            if (!profile.flag("remote") || id == app.config.userId) followStates.remove(id)
-            else followStates[id] = when {
-                !account.present("following") -> FollowState.Follow
-                account.flag("following") -> FollowState.Unfollow
-                else -> FollowState.CancelRequest
-            }
-        }
+        if (current()) profileAccountLoadFailed = timeline.error
     }
 
     fun closeProfile() {
@@ -503,38 +529,7 @@ class FeedController(
     }
 
     fun toggleProfileFollow() {
-        val id = profile.text("id")
-        val state = followStates[id] ?: return
-        if (!platform.env.online || id in pendingFollows) return
-        pendingFollows[id] = true
-        val actor = profile.text("actor_id").ifBlank { id }
-        val revision = (followRevisions[id] ?: 0) + 1
-        followRevisions[id] = revision
-        window.request {
-            try {
-                if (state == FollowState.Follow) {
-                    app.api.request("/api/activitypub/follows", "POST", obj("actor" to actor))
-                    followStates[id] = updateFollowState(actor)
-                } else {
-                    app.api.request("/api/activitypub/follows", "DELETE", obj("actor" to actor))
-                    followStates[id] = FollowState.Follow
-                    revalidateAfterUnfollow()
-                }
-            } finally {
-                pendingFollows.remove(id)
-                followRevisions[id] = revision + 1
-            }
-        }
-    }
-
-    private suspend fun updateFollowState(actor: String): FollowState {
-        val follows = app.api.request("/api/activitypub/follows").rows()
-        val followed = follows.firstOrNull { it.text("actor_id") == actor && it.text("direction") == "outgoing" }
-        return when {
-            followed == null -> FollowState.Follow
-            followed.flag("accepted") -> FollowState.Unfollow
-            else -> FollowState.CancelRequest
-        }
+        if (platform.env.online && overlay == "profile") follows?.toggle(window::request)
     }
 
     fun replyOptions(id: String): HomeReplyOptions? {
@@ -754,15 +749,15 @@ class FeedController(
     }
 
     suspend fun postDeleted(deletedId: String) {
-        app.platform.revokeActivityPubDisplay(setOf(ActivityPubDisplay.post(deletedId)))
-        discardPost(deletedId)
-        if (openedPostId == deletedId) {
-            if (overlay == "post") closePost() else clearPost()
-        }
-        refreshPost()
+        app.activityPubAccess.revoke(ActivityPubAccess.Removal.Post(deletedId))
+        home.refresh(retain = true)
     }
 
     fun close() {
+        closed = true
+        stopDetails()
+        stopAccess()
+        follows?.close()
         home.close()
         profileTimeline?.close()
         composer.postFiles.close()

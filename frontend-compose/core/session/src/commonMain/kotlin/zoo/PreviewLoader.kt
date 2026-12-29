@@ -2,6 +2,11 @@ package zoo
 
 import io.ktor.http.*
 import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateSetOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.flow.*
@@ -199,19 +204,34 @@ private fun parseSavedPreview(data: Row, target: Url, policy: EmbedPolicy): Prev
     parsePreview(data, target.toString(), policy).takeIf { it.hasContentFor(target) }
         ?.copy(sourceService = data.text("sourceService"))
 
+/** 公開設定は空、同じ配信元の絶対パス、または認証情報などを含まない HTTPS URL。 */
+fun publicServiceEndpoint(contentType: String?, raw: String): String {
+    require(contentType?.substringBefore(';')?.trim().equals("text/plain", ignoreCase = true))
+    val value = raw.trim()
+    require(value.none { it <= ' ' || it == '\\' || it == '?' || it == '#' })
+    require(value.isEmpty() || value.startsWith('/') && !value.startsWith("//") ||
+        publicUrl(value)?.protocol == URLProtocol.HTTPS)
+    return value
+}
+
 class PreviewLoader(private val app: Session, private val clock: TimeSource = TimeSource.Monotonic) {
     val embedPolicy = EmbedPolicy(app.config.apiBaseUrl, app.config.assetsBaseUrl)
     private val cache = mutableStateMapOf<String, PreviewData>()
     private val order = linkedSetOf<String>()
+    private val revoked = mutableStateSetOf<String>()
+    private val disabled = mutableStateOf(false)
     private val uncheckedPlayers = mutableSetOf<String>()
     private val emptyResults = linkedMapOf<String, TimeMark>()
 
-    fun cached(url: String, service: String = summalyEndpoint.value): PreviewData? {
-        val card = cache[url] ?: publicUrlString(url)?.let { cache[it] }
+    fun cached(url: String, service: String = summalyEndpoint.value, startup: PreviewData? = null): PreviewData? {
+        val normalized = if (url in cache) url else publicUrlString(url) ?: return null
+        if (normalized in revoked || (service.isBlank() && disabled.value)) return null
+        val card = cache[normalized] ?: startup
         return card?.takeIf { it.matches(service) }
     }
 
     private fun store(url: String, data: PreviewData, playerChecked: Boolean = true) {
+        revoked.remove(url)
         order.remove(url)
         order.add(url)
         cache[url] = data
@@ -224,56 +244,51 @@ class PreviewLoader(private val app: Session, private val clock: TimeSource = Ti
         }
     }
 
-    private data class Work(val request: Deferred<PreviewData?>, var users: Int = 0)
-
-    private val pending = mutableMapOf<String, Work>()
+    private data class Request(val key: String, val connection: Int?)
+    private val requests = SharedReadRequests<Request, PreviewData?>(app.scope)
+    private val writes = Mutex()
     private val previewRequests = Semaphore(2)
-    val summalyEndpoint = runtimeEndpoint("/summaly-endpoint", app.config.summalyUrl)
-    val mediaProxyEndpoint = runtimeEndpoint("/media-proxy-endpoint", app.config.mediaProxyUrl)
-    val endpoints =
-        summalyEndpoint.combine(mediaProxyEndpoint) { summaly, media -> summaly to media }
-            .stateIn(
-                app.scope,
-                SharingStarted.WhileSubscribed(0),
-                app.config.summalyUrl to app.config.mediaProxyUrl,
-            )
+    val summalyEndpoint = runtimeEndpoint()
 
-    private fun runtimeEndpoint(path: String, fallback: String): StateFlow<String> {
+    /** 配信先は外部に URL を送る許可にもなるため、端末のカードから復元しない。 */
+    private fun runtimeEndpoint(): StateFlow<String> {
+        val fallback = app.config.summalyUrl
+        val reads = SharedReadRequests<Int, String>(app.scope)
         var resolved: String? = null
-        return flow {
-            resolved?.let {
-                emit(it)
-                return@flow
-            }
-            var wait = 2000L
-            while (currentCoroutineContext().isActive) {
-                if (!app.env.online || !app.env.visible) {
-                    delay(wait)
-                    continue
+        return channelFlow {
+            resolved?.let { send(it); return@channelFlow }
+            snapshotFlow { Triple(app.networkRevision, app.env.online, app.env.visible) }
+                .collectLatest { (revision, online, visible) ->
+                    if (!online || !visible || resolved != null) return@collectLatest
+                    fun current() = revision == app.networkRevision && app.env.online && app.env.visible
+                    suspend fun accept(value: String) {
+                        resolved = value
+                        disabled.value = value.isBlank()
+                        send(value)
+                    }
+                    var wait = 2000L
+                    while (current() && resolved == null) {
+                        try {
+                            DisplayRead {
+                                reads.read(revision) {
+                                    val url = endpoint(app.config.assetsBaseUrl, "/summaly-endpoint")
+                                    val raw = app.platform.invoke("publicGet", obj("url" to url).toString())
+                                    app.prepareDisplay {
+                                        val value = json.parseToJsonElement(raw).jsonObject
+                                        publicServiceEndpoint(value.text("contentType"), value.text("body"))
+                                    }
+                                }
+                            }.collect(::current, onDenied = { accept("") }) { value, _ -> accept(value) }
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: Exception) {
+                            if (resolved != null || !current()) break
+                            delay(wait)
+                            wait = (wait * 2).coerceAtMost(30000)
+                        }
+                    }
                 }
-                val configured = try {
-                    val value = json.parseToJsonElement(
-                        app.platform.invoke(
-                            "publicGet",
-                            obj("url" to endpoint(app.config.assetsBaseUrl, path)).toString(),
-                        )
-                    ).jsonObject
-                    if (value.text("contentType").startsWith("text/plain"))
-                        value.text("body").trim()
-                    else ""
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                    delay(wait)
-                    wait = (wait * 2).coerceAtMost(30000)
-                    continue
-                }
-                val value = configured.ifEmpty { fallback }
-                resolved = value
-                emit(value)
-                break
-            }
-        }.stateIn(app.scope, SharingStarted.WhileSubscribed(0), fallback)
+        }.stateIn(app.scope, SharingStarted.WhileSubscribed(), fallback)
     }
 
     private fun rememberEmpty(key: String) {
@@ -322,108 +337,137 @@ class PreviewLoader(private val app: Session, private val clock: TimeSource = Ti
 
     private suspend fun load(service: String, url: String, diskOnly: Boolean): PreviewData? {
         val target = publicUrl(url) ?: return null
-        val normalizedUrl = target.toString()
-        val existing = cached(normalizedUrl, service)
-        if (existing != null && (diskOnly || normalizedUrl !in uncheckedPlayers)) return existing
-        val key = if (diskOnly) "disk\n$service\n$normalizedUrl" else "$service\n$normalizedUrl"
+        val normalized = target.toString()
+        val existing = cached(normalized, service)
+        if (existing != null && (diskOnly || normalized !in uncheckedPlayers)) return existing
+        val key = if (diskOnly) "disk\n$service\n$normalized" else "$service\n$normalized"
         if (emptyResults[key]?.elapsedNow()?.let { it < 5.minutes } == true) return existing
-        val work = pending.getOrPut(key) {
-            Work(app.scope.async {
-                if (diskOnly) {
-                    return@async try {
-                        val raw = app.platform.readLinkPreview(normalizedUrl)
-                        val (preview, checked) = withContext(app.platform.messageDispatcher ?: kotlin.coroutines.EmptyCoroutineContext) {
-                            val saved = raw?.let { json.parseToJsonElement(it).jsonObject }
-                            val card = saved?.let { parseSavedPreview(it, target, embedPolicy) }
-                                ?.takeIf { it.matches(service) }
-                                ?.let { if (it.sourceService.isEmpty()) it.copy(sourceService = service) else it }
-                            card to (saved?.flag("playerChecked") == true)
-                        }
-                        currentCoroutineContext().ensureActive()
-                        if (preview == null) rememberEmpty(key)
-                        else store(normalizedUrl, preview, preview.player != null || checked)
-                        preview
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (_: Exception) {
-                        null
-                    }
-                }
-                val previous = saved(service, normalizedUrl)
-                if (previous != null && normalizedUrl !in uncheckedPlayers) return@async previous
-                val revision = app.networkRevision
-                fun canFetch() = app.env.online && app.env.visible && revision == app.networkRevision
-                if (!canFetch()) return@async previous
-                val endpoint = publicUrl(
-                    if (service.startsWith('/') && !service.startsWith("//"))
-                        endpoint(app.config.assetsBaseUrl, service)
-                    else service
-                ) ?: return@async previous
-                if (endpoint.protocol.name != "https" && endpoint.host !in listOf("localhost", "127.0.0.1"))
-                    return@async previous
-                val path = URLBuilder(endpoint).apply { parameters["url"] = normalizedUrl }.buildString()
-                repeat(3) { attempt ->
-                    try {
-                        val raw = previewRequests.withPermit {
-                            if (!canFetch()) return@async previous
-                            app.platform.invoke("publicGet", obj("url" to path).toString())
-                        }
-                        val fresh = withContext(app.platform.messageDispatcher ?: kotlin.coroutines.EmptyCoroutineContext) {
-                            val body = json.parseToJsonElement(raw).jsonObject.text("body")
-                            parsePreview(json.parseToJsonElement(body).jsonObject, normalizedUrl, embedPolicy)
-                        }
-                        val preview = (if (previous != null && !fresh.copy(player = null).hasContentFor(target)) {
-                            previous.copy(player = fresh.player)
-                        } else fresh.takeIf { it.hasContentFor(target) })?.copy(sourceService = service)
-                        if (preview == null) {
-                            currentCoroutineContext().ensureActive()
-                            if (canFetch()) rememberEmpty(key)
-                            return@async null
-                        }
-                        currentCoroutineContext().ensureActive()
-                        if (!canFetch()) return@async previous
+        val connection = if (diskOnly) null else app.networkRevision
+        return requests.read(Request(key, connection)) {
+            if (connection == null) return@read restoreCard(service, target, key)
+            // 保存済みのカードと再生情報がそろえば、同じ URL を Summaly へ送らない。
+            val previous = saved(service, normalized)
+            if (previous != null && normalized !in uncheckedPlayers) return@read previous
+            fun current() = app.scope.isActive && app.env.online && app.env.visible && connection == app.networkRevision
+            if (!current()) return@read previous
+            val endpoint = publicUrl(
+                if (service.startsWith('/') && !service.startsWith("//"))
+                    endpoint(app.config.assetsBaseUrl, service)
+                else service
+            ) ?: return@read previous
+            if (endpoint.protocol.name != "https" && endpoint.host !in listOf("localhost", "127.0.0.1"))
+                return@read previous
+            val path = URLBuilder(endpoint).apply { parameters["url"] = normalized }.buildString()
+            var result = previous
+            try {
+                DisplayRead {
+                    readCard(path, service, target, previous, ::current)
+                }.collect(::current, onDenied = {
+                    result = null
+                    rememberEmpty(key)
+                    revoked.add(normalized)
+                    cache.remove(normalized)
+                    order.remove(normalized)
+                    uncheckedPlayers.remove(normalized)
+                    persist(normalized, null)
+                }) { response, _ ->
+                    val card = response.card
+                    result = card
+                    if (card == null) rememberEmpty(key)
+                    else {
                         emptyResults.remove(key)
-                        emptyResults.remove("disk\n$service\n$normalizedUrl")
-                        store(normalizedUrl, preview)
-                        try {
-                            app.platform.writeLinkPreview(
-                                normalizedUrl,
-                                obj(
-                                    "title" to preview.title, "description" to preview.description,
-                                    "thumbnail" to preview.image, "icon" to preview.icon, "sitename" to preview.site,
-                                    "playerChecked" to true, "sourceService" to service,
-                                    "player" to preview.player?.let {
-                                        obj("url" to it.url, "width" to it.width, "height" to it.height)
-                                    },
-                                ).toString(),
-                            )
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (_: Exception) {
-                            // Keep the in-memory preview if the device cannot write it.
-                        }
-                        return@async preview
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (_: Exception) {
-                        currentCoroutineContext().ensureActive()
-                        if (!canFetch()) return@async previous
-                        if (attempt < 2) delay(250L * (attempt + 1))
+                        emptyResults.remove("disk\n$service\n$normalized")
+                        store(normalized, card)
+                        persist(normalized, card.takeIf { response.reusable })
                     }
                 }
-                rememberEmpty(key)
-                previous
-            })
-        }
-        work.users++
-        return try {
-            work.request.await()
-        } finally {
-            work.users--
-            if (work.users == 0) {
-                if (!work.request.isCompleted) work.request.cancel()
-                if (pending[key] === work) pending.remove(key)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                if (current()) rememberEmpty(key)
             }
+            result
+        }
+    }
+
+    private suspend fun restoreCard(service: String, target: Url, key: String): PreviewData? {
+        val url = target.toString()
+        if (url in revoked || (service.isBlank() && disabled.value)) return null
+        val before = cache[url]
+        try {
+            val raw = app.platform.readLinkPreview(url)
+            val (preview, checked) = app.prepareDisplay {
+                val saved = raw?.let { json.parseToJsonElement(it).jsonObject }
+                val card = saved?.let { parseSavedPreview(it, target, embedPolicy) }
+                    ?.takeIf { it.matches(service) }
+                    ?.let { if (it.sourceService.isEmpty()) it.copy(sourceService = service) else it }
+                card to (saved?.flag("playerChecked") == true)
+            }
+            currentCoroutineContext().ensureActive()
+            if (url in revoked || cache[url] !== before) return cached(url, service)
+            if (preview == null) rememberEmpty(key)
+            else store(url, preview, preview.player != null || checked)
+            return preview
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            return null
+        }
+    }
+
+    private class CardResponse(val card: PreviewData?, val reusable: Boolean)
+
+    private suspend fun readCard(
+        path: String, service: String, target: Url, previous: PreviewData?, current: () -> Boolean,
+    ): CardResponse {
+        var attempts = 0
+        while (true) {
+            attempts++
+            try {
+                val raw = previewRequests.withPermit {
+                    check(current())
+                    app.platform.invoke("publicGet", obj("url" to path).toString())
+                }
+                return app.prepareDisplay {
+                    val response = json.parseToJsonElement(raw).jsonObject
+                    val fresh = parsePreview(json.parseToJsonElement(response.text("body")).jsonObject,
+                        target.toString(), embedPolicy)
+                    // 古い形式のカードで再生先だけを補う場合は、既知の題名と画像を残す。
+                    val card = (if (previous != null && !fresh.copy(player = null).hasContentFor(target)) {
+                        previous.copy(player = fresh.player)
+                    } else fresh.takeIf { it.hasContentFor(target) })?.copy(sourceService = service)
+                    CardResponse(card, !response.flag("noStore"))
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                if (!current() || failure.deniesDisplayAccess || attempts >= 3) throw failure
+                delay(250L * attempts)
+            }
+        }
+    }
+
+    private suspend fun persist(url: String, preview: PreviewData?) = withContext(NonCancellable) {
+        try {
+            writes.withLock {
+                if (!app.scope.isActive) return@withLock
+                if (preview == null) app.platform.removeLinkPreview(url)
+                else {
+                    val encoded = app.prepareDisplay {
+                        obj("title" to preview.title, "description" to preview.description,
+                            "thumbnail" to preview.image, "icon" to preview.icon, "sitename" to preview.site,
+                            "playerChecked" to true, "sourceService" to preview.sourceService,
+                            "player" to preview.player?.let {
+                                obj("url" to it.url, "width" to it.width, "height" to it.height)
+                            }).toString()
+                    }
+                    if (cache[url] === preview) app.platform.writeLinkPreview(url, encoded)
+                }
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // 保存先の障害で表示中のカードを外さない。
         }
     }
 }

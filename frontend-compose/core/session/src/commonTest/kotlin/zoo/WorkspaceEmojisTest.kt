@@ -17,6 +17,8 @@ class WorkspaceEmojisTest {
 
         override suspend fun writeCache(key: String, value: String) { cache[key] = value }
 
+        override suspend fun removeCache(key: String) { cache.remove(key) }
+
         override fun uuid() = "apub-test"
 
         override fun now() = "2026-11-01T10:00:00Z"
@@ -141,6 +143,29 @@ class WorkspaceEmojisTest {
         assertEquals(2, requests)
     }
 
+
+    @Test
+    fun offlineCatalogNeverSendsAGetAndAForbiddenResponsePurgesTheDisplayAndEtag() = runTest {
+        val browser = Browser()
+        var calls = 0
+        val handler: MockRequestHandler = { request ->
+            if (request.url.encodedPath != "/api/emojis") awaitCancellation()
+            if (++calls == 1) respond("""[{"name":"cat","url":"https://example.org/cat","other":"private","aliases":["neko"]}]""", headers = headersOf(HttpHeaders.ETag, "v1"))
+            else respond("{}", HttpStatusCode.Forbidden)
+        }
+        app(browser = browser, handler = handler).loadWorkspaceEmojis()
+        val second = app(browser = browser, handler = handler)
+        second.update(second.env.copy(online = false))
+        second.loadWorkspaceEmojis(force = true)
+        assertEquals(1, calls)
+        assertEquals("cat", second.workspaceEmojis.single().text("name"))
+        assertEquals("https://example.org/cat", second.workspaceEmojiIndex[":neko:"])
+        assertFalse(second.workspaceEmojis.single().present("other"))
+        second.update(second.env.copy(online = true))
+        assertFailsWith<ApiException> { second.loadWorkspaceEmojis(force = true) }
+        assertTrue(second.workspaceEmojis.isEmpty())
+        assertTrue(browser.cache.keys.none { it.startsWith("emoji-catalog:") })
+    }
 
     @Test
     fun savedCatalogIsShownAtOnceAndRevalidatedWithTheEtag() = runTest {

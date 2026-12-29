@@ -38,6 +38,5 @@ interface DraftStorage {
     fun writeRecoveredSend(draftKey: String, value: JsonObject?)
     fun readPendingSend(id: String): JsonObject?
     fun readPendingSends(): Map<String, JsonObject>
-    fun readRecentEmojis(): List<String>
-    fun writeRecentEmojis(values: List<String>)
+    val recentEmojis: RecentEmojis
 }

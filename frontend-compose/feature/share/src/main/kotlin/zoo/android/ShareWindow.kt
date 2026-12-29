@@ -23,15 +23,16 @@ interface ShareWindow : WindowNavigation {
     suspend fun receiveShare(
         share: IncomingShare, channelId: String?,
         directValid: (() -> Boolean)? = null,
-        rooms: kotlinx.coroutines.flow.StateFlow<List<Row>?> = if (share.directRequested) app.repo.channels.connectionRows else app.repo.channels.synchronizedRows,
-        membership: kotlinx.coroutines.flow.StateFlow<List<Row>?> = if (share.directRequested) app.repo.members.connectionRows else app.repo.members.synchronizedRows,
+        rooms: kotlinx.coroutines.flow.StateFlow<List<Row>?> = app.repo.channels.connectionRows,
+        membership: kotlinx.coroutines.flow.StateFlow<List<Row>?> = app.repo.members.connectionRows,
         receivedWithoutSession: Boolean = false,
     ): String? {
         // The signed-in picker already lists joined, writable channels, including offline drafts.
-        if (channelId == null || (!share.directRequested && !receivedWithoutSession)) {
+        if (channelId == null || (share.offlineText && !receivedWithoutSession)) {
             return receiveShare(share, channelId, confirmed = null)
         }
-        // A Direct Share shortcut can outlive the previous connection and its membership snapshot.
+        if (!app.env.online || channelId in app.repo.channelsWithoutAccess.value) return app.t("android.share.destinationUnavailable")
+        // ファイルと直接共有、ログイン前に届いた共有には、今の接続で確かめた宛先が必要。
         val (channels, members) = withTimeoutOrNull(10_000) {
             combine(rooms, membership, ::Pair).first { (channels, members) -> channels != null && members != null }
         } ?: return app.t("android.share.destinationUnverified")
@@ -44,12 +45,14 @@ interface ShareWindow : WindowNavigation {
             val encrypted = encryptedDmsByPeer(known, user, app.encryptedChannelIds(known))
             return channel.takeUnless { it.supersededDm(user, encrypted) }
         }
+        val connection = app.networkRevision
         val channel = available(channels, members)
-        if (channel == null) {
+        if (channel == null || !app.env.online || channelId in app.repo.channelsWithoutAccess.value) {
             return app.t("android.share.destinationUnavailable")
         }
         return receiveShare(share, channelId, channel) {
-            directValid?.invoke() != false && available(rooms.value, membership.value) == channel
+            directValid?.invoke() != false && connection == app.networkRevision && app.env.online &&
+                channelId !in app.repo.channelsWithoutAccess.value && available(rooms.value, membership.value) == channel
         }
     }
 
