@@ -108,15 +108,18 @@ class AndroidNotifications(
     private val pauseKey = "${app.config.apiBaseUrl}|${app.config.userId}"
     private var pauseEnd: Long? = pausePrefs.getLong(pauseKey, -1L).takeIf { it >= 0 }
 
-    /** 本人の停止の期限を記録する。期限の前に再開したら、その時刻を終わりにする。 */
+    /**
+     * この端末が知った停止の期限を記録する。この端末で期限の前に再開したら、その時刻を終わりにする。設定を読んだ時刻は
+     * 終わりにしない（ほかの端末で再開した時刻はサーバーが返さないので、知っている期限を残す）。
+     */
     private fun trackPause(own: OwnPresence) {
         if (!own.loaded) return
-        val now = System.currentTimeMillis()
         val until = own.dndUntil
         val known = pauseEnd
+        val resumed = own.resumedAt
         val next = when {
             until != null -> until
-            known != null && known > now -> now
+            known != null && resumed != null && resumed < known -> resumed
             else -> known
         }
         if (next == known || next == null) return

@@ -150,6 +150,30 @@ class AndroidNotificationsTest {
     }
 
     @Test @Config(sdk = [35])
+    fun onlyAResumeOnThisDeviceShortensTheKnownPauseEnd() = runTest {
+        val f = Fixture(backgroundScope, engine = MockEngine { respond("""{"presence_override":"auto","dnd_until":null}""") })
+        val prefs = org.robolectric.RuntimeEnvironment.getApplication().getSharedPreferences("notification-pause", 0)
+        try {
+            val until = System.currentTimeMillis() + 3_600_000
+            f.app.presence.adoptProfile(obj("presence_override" to "auto",
+                "dnd_until" to kotlinx.datetime.Instant.fromEpochMilliseconds(until).toString()))
+            f.notifications.update(emptyList())
+            assertEquals(until, prefs.getLong("https://zoo.test|me", -1))
+            // 読み込んだ設定が「オン」でも、その時刻を停止の終わりにしない（ほかの端末で再開した時刻は分からない）。
+            f.app.presence.adoptProfile(obj("presence_override" to "auto"))
+            f.notifications.update(emptyList())
+            assertEquals(until, prefs.getLong("https://zoo.test|me", -1))
+            // この端末で再開したら、その時刻を終わりにする。
+            val before = System.currentTimeMillis()
+            f.app.presence.pauseNotifications(null)
+            f.notifications.update(emptyList())
+            assertTrue(prefs.getLong("https://zoo.test|me", -1) in before..System.currentTimeMillis())
+        } finally {
+            f.close()
+        }
+    }
+
+    @Test @Config(sdk = [35])
     fun rowsHeldBeforeTheProfileIsReadNotifyOnceItShowsNoPause() = runTest {
         val f = Fixture(backgroundScope, profileLoaded = false)
         try {

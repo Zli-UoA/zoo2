@@ -46,6 +46,8 @@ data class OwnPresence(
     val dndUntil: Long? = null,
     /** 本人のプロフィールを読めたか（手動設定と通知の一時停止の現在値が分かったか）。 */
     val loaded: Boolean = false,
+    /** この端末で通知を再開した（保存が受理された）時刻。ほかの端末での再開は含まない。 */
+    val resumedAt: Long? = null,
 ) {
     fun notificationsPaused(now: Long): Boolean = dndUntil != null && dndUntil > now
 }
@@ -67,6 +69,9 @@ const val PRESENCE_HEARTBEAT_TIMEOUT_MS = 15_000L
 
 /** HTTP の要求を始める直前に、画面オフ・切断・終了が分かった（heartbeat を送らない）。 */
 private class HeartbeatSkipped : Exception("heartbeat skipped")
+
+/** 要求を始める直前に、無操作の残り秒数が本文より減っていた（数え直して作り直す）。 */
+private class HeartbeatStale : Exception("heartbeat remaining changed")
 /** 新しく表示した相手を、ほかの変化とまとめてから照会するまでの時間。 */
 private const val PRESENCE_BATCH_MS = 300L
 
@@ -125,8 +130,8 @@ class PresenceHub(
     /** 手動の離席・通知の一時停止の保存の応答と、409 で受け取った現在値（ステータスの表示にも渡す）。 */
     private val onProfile: (JsonObject) -> Unit = {},
     /**
-     * heartbeat の送信。[beforeSend] は本文の変換と認証ヘッダーの取得の後、HTTP の要求を始める直前に呼ぶ
-     * （[RequestApi.request] の `beforeSend`）。投げたら送らない。null なら [request] の前に呼ぶ。
+     * heartbeat の送信。[beforeSend] は認証ヘッダーの取得の後、HTTP の要求を始める直前に呼ぶ（[RequestApi.request] の
+     * `beforeSend`）。投げたら送らない。null なら [request] の前に呼ぶ。
      */
     private val heartbeatSend: (suspend (body: JsonObject, beforeSend: suspend () -> Unit) -> JsonElement)? = null,
 ) {
@@ -306,18 +311,9 @@ class PresenceHub(
         val done = CompletableDeferred<Unit>()
         inflight = done
         // 認証ヘッダーを待つ間に画面が消えたり切断したりしたら、要求を始めない（サーバーのリースを延ばさない）。
-        val stillSending: suspend () -> Unit = {
-            if (stopped || !started || !interactive || !online || pause != pauseGen) throw HeartbeatSkipped()
-        }
-        val body = buildJsonObject { put("remaining_seconds", remaining) }
         return try {
-            val result = withTimeoutOrNull(PRESENCE_HEARTBEAT_TIMEOUT_MS) {
-                val send = heartbeatSend
-                if (send != null) send(body, stillSending) else {
-                    stillSending()
-                    request("/api/presence/heartbeat", "POST", body)
-                }
-            } ?: error("Presence heartbeat timed out")
+            val result = withTimeoutOrNull(PRESENCE_HEARTBEAT_TIMEOUT_MS) { sendHeartbeat(remaining, pause) }
+                ?: error("Presence heartbeat timed out")
             if (stopped) return false
             lastSent = maxOf(lastSent ?: at, at)
             beatsAccepted++
@@ -339,6 +335,38 @@ class PresenceHub(
             if (inflight === done) inflight = null
             done.complete(Unit)
         }
+    }
+
+    /**
+     * heartbeat を 1 件送る。認証ヘッダーの取得の後、要求を始める直前（`beforeSend`）に画面・回線・休止と無操作の残りを
+     * 確かめる。待つ間に60分を過ぎていたら送らない。残り秒数が減っていたら、その要求は始めず、数え直した値で作り直す
+     * （本文は `beforeSend` の前に変換されるため）。
+     */
+    private suspend fun sendHeartbeat(remaining: Int, pause: Int): JsonElement {
+        var seconds = remaining
+        repeat(3) {
+            val sending = seconds
+            val body = buildJsonObject { put("remaining_seconds", sending) }
+            val check: suspend () -> Unit = {
+                if (stopped || !started || !interactive || !online || pause != pauseGen) throw HeartbeatSkipped()
+                val left = presenceRemainingSeconds(now(), lastActivity)
+                if (left <= 0) throw HeartbeatSkipped()
+                if (left < sending) {
+                    seconds = left
+                    throw HeartbeatStale()
+                }
+            }
+            try {
+                val send = heartbeatSend
+                return if (send != null) send(body, check) else {
+                    check()
+                    request("/api/presence/heartbeat", "POST", body)
+                }
+            } catch (_: HeartbeatStale) {
+                // 数え直した残り秒数で作り直す。
+            }
+        }
+        throw HeartbeatSkipped()
     }
 
     /** この端末が送れなくなった。別の端末が動いている場合があるので、自分のランプは古い値でなく不明にする。 */
@@ -428,6 +456,7 @@ class PresenceHub(
                 manualAway = manualAway,
                 dndUntil = statusInstantMillis(profile.text("dnd_until")),
                 loaded = true,
+                resumedAt = it.resumedAt,
             )
         }
         expireDnd()
@@ -485,9 +514,11 @@ class PresenceHub(
 
     /** [until]（エポックミリ秒）まで通知を一時停止する。null で再開する。在席とステータスは変えない。 */
     suspend fun pauseNotifications(until: Long?) {
+        val at = now()
         patchOwn(buildJsonObject {
             put("dnd_until", until?.let { kotlinx.datetime.Instant.fromEpochMilliseconds(it).toString() })
         })
+        if (until == null) ownState.update { it.copy(resumedAt = at) }
     }
 
     /**
