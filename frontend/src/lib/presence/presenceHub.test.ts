@@ -1405,7 +1405,9 @@ describe("PresenceHub", () => {
       time_zone_automatic: true,
     };
     const a = env.open();
+    const b = env.open();
     await vi.advanceTimersByTimeAsync(0);
+    channels.flush();
     // The save lands first but answers late.
     let answer!: () => void;
     const answered = new Promise<void>((resolve) => (answer = resolve));
@@ -1430,12 +1432,17 @@ describe("PresenceHub", () => {
     channels.flush();
     await vi.advanceTimersByTimeAsync(0);
     expect(a.getOwn().zone).toEqual({ name: "America/Chicago", automatic: false });
+    expect(b.getOwn().zone).toEqual({ name: "America/Chicago", automatic: false });
+    const reads = env.client.get.mock.calls.length;
     answer();
     await saving;
+    // Neither tab takes the late answer's zone, not even before reading again.
+    channels.flush();
+    expect(b.getOwn().zone).toEqual({ name: "America/Chicago", automatic: false });
     await vi.advanceTimersByTimeAsync(0);
-    // The late answer does not bring its zone back; the server is read once more.
-    expect(env.client.get).toHaveBeenCalledTimes(3);
+    expect(env.client.get.mock.calls.length).toBeGreaterThan(reads);
     expect(a.getOwn().zone).toEqual({ name: "America/Chicago", automatic: false });
+    expect(b.getOwn().zone).toEqual({ name: "America/Chicago", automatic: false });
   });
 
   it("keeps a heartbeat in flight valid across a save of the time zone alone", async () => {

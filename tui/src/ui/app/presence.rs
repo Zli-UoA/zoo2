@@ -487,14 +487,13 @@ impl Own {
         actions
     }
 
-    /// `keep_presence`: 読み始めた後に heartbeat が受理されたので、その在席を残す。
-    /// `profile` の版が、知っている版より古くないか。版が分からなければ `fallback`（旧サーバー）。
     /// 本人の設定の取得を始めた時点を覚える（その後の heartbeat と点の不明を、取得より新しく扱う）。
     pub(in crate::ui) fn mark_read_start(&mut self) {
         self.profile_beats = self.beats;
         self.profile_cleared = self.cleared;
     }
 
+    /// `profile` の版が、知っている版より古くないか。版が分からなければ `fallback`（旧サーバー）。
     pub(super) fn fresh(&self, profile: &MyProfile, fallback: bool) -> bool {
         match (profile.profile_rev, self.rev) {
             (Some(rev), Some(known)) => rev >= known,
@@ -511,6 +510,7 @@ impl Own {
         }
     }
 
+    /// `keep_presence`: 読み始めた後に heartbeat が受理されたので、その在席を残す。
     fn apply_profile(&mut self, profile: &MyProfile, keep_presence: bool) {
         if let Some(value) = profile.presence_override.as_deref() {
             self.manual_away = Some(value == "away");

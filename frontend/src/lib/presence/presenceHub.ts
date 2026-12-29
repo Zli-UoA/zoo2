@@ -898,15 +898,22 @@ export class PresenceHub {
       this.lastSavedAt = savedAt;
       if (!zoneOnly) this.presenceSavedAt = savedAt;
       if (!zoneOnly) this.ownGen += 1;
-      const zoneMoved = this.zoneGen !== sentZoneGen;
-      if (!zoneMoved) this.applyZone(profile);
-      // Posted before the lock is released, so the next save (in any tab) answers later.
-      this.post({ kind: "profile", profile, savedAt, ...(zoneOnly && { zoneOnly }) });
-      if (zoneMoved) {
-        // Which zone landed last is not known from the order of answers: read it, everywhere.
-        void this.loadOwn();
-        this.post({ kind: "reload" });
+      if (this.zoneGen === sentZoneGen) {
+        this.applyZone(profile);
+        // Posted before the lock is released, so the next save (in any tab) answers later.
+        this.post({ kind: "profile", profile, savedAt, ...(zoneOnly && { zoneOnly }) });
+        return;
       }
+      // Which zone landed last is not known from the order of answers: the other tabs get the
+      // rest of the profile without its zone, and every tab reads the zone again.
+      if (!zoneOnly) {
+        const rest = { ...profile };
+        delete rest.time_zone;
+        delete rest.time_zone_automatic;
+        this.post({ kind: "profile", profile: rest, savedAt });
+      }
+      void this.loadOwn();
+      this.post({ kind: "reload" });
     };
     const save = async () => {
       // A save that does not answer within the limit releases the lock for the other tabs.
