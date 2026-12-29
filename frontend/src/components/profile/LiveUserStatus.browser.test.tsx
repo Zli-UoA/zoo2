@@ -582,9 +582,12 @@ describe("LiveUserStatus", () => {
   });
 
   it("keeps a rejected clear a clear, and says when the status is already cleared", async () => {
-    for (const [current, already] of [
-      ["他の端末", false],
-      ["", true],
+    // The clear button, and a normal save after emptying the text and the emoji by hand.
+    for (const [current, already, byHand] of [
+      ["他の端末", false, false],
+      ["", true, false],
+      ["他の端末", false, true],
+      ["", true, true],
     ] as const) {
       state.rows[0] = {
         ...state.rows[0],
@@ -603,7 +606,13 @@ describe("LiveUserStatus", () => {
         .mockResolvedValueOnce({ id: "me", status_text: "", status_emoji: "", profile_rev: 6 });
       const view = renderSlots();
       const dialog = await openEditor();
-      await userEvent.click(screen.getByRole("button", { name: "ステータスを解除" }));
+      if (byHand) {
+        await userEvent.clear(screen.getByRole("textbox", { name: "ステータス" }));
+        await userEvent.click(screen.getByRole("button", { name: "絵文字を外す" }));
+        await userEvent.click(screen.getByRole("button", { name: "保存" }));
+      } else {
+        await userEvent.click(screen.getByRole("button", { name: "ステータスを解除" }));
+      }
       const input = screen.getByRole("textbox", { name: "ステータス" });
       await waitFor(() => expect(input).toHaveValue(""));
       if (already) {
@@ -676,5 +685,47 @@ describe("LiveUserStatus", () => {
     await userEvent.click(await screen.findByRole("button", { name: "Alice のメニュー" }));
     const link = await screen.findByRole("menuitem", { name: "プロフィールを編集" });
     expect(link.getAttribute("href")).toMatch(/^https:\/\/account\.example\/settings\/profile/);
+  });
+
+  it("waits for the roster's first sync before reading a profile one by one", async () => {
+    state.synced = false;
+    state.profileId = "late";
+    state.get.mockResolvedValue({ id: "far", status_text: "出張中", status_emoji: "" });
+    const view = renderSlots();
+    const profile = await screen.findByTestId("profile");
+    // A co-member's row may just not have arrived: loading, not "unset", and no request.
+    await waitFor(() => expect(profile.textContent).toContain("読み込み中"));
+    expect(profile.textContent).not.toContain("未設定");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(state.get).not.toHaveBeenCalled();
+    const rerender = () =>
+      view.rerender(
+        <LocaleProvider>
+          <LiveUserStatus>
+            <Slots />
+          </LiveUserStatus>
+        </LocaleProvider>,
+      );
+    // The row arrives with the sync: the roster value is used and nothing is fetched.
+    state.rows = [
+      ...state.rows,
+      {
+        id: "late",
+        user_name: "erin",
+        display_name: "Erin",
+        status_text: "在宅",
+        status_emoji: "",
+      },
+    ];
+    state.synced = true;
+    rerender();
+    await waitFor(() => expect(profile.textContent).toContain("在宅"));
+    expect(state.get).not.toHaveBeenCalled();
+    // Someone still absent after the sync is read once.
+    state.profileId = "far";
+    rerender();
+    await waitFor(() => expect(screen.getByTestId("profile").textContent).toContain("出張中"));
+    expect(state.get).toHaveBeenCalledTimes(1);
+    expect(state.get).toHaveBeenCalledWith("/api/users/far/profile", expect.anything());
   });
 });
