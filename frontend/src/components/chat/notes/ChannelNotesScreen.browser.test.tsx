@@ -214,6 +214,25 @@ describe("ChannelNotesScreen", () => {
     },
   );
 
+  it("reloads the catalogue when another grant is active after disconnect", async () => {
+    const disconnectZeee = vi
+      .fn()
+      .mockResolvedValue({ revocation_confirmed: true, reconnected: true });
+    const listZeee = vi
+      .fn()
+      .mockRejectedValueOnce(new ApiError(502, "offline"))
+      .mockResolvedValue({ pages: [], cursor: null });
+    renderNotes({ api: makeMockApi({ listZeee, disconnectZeee }) });
+    fireEvent.click(await screen.findByRole("button", { name: "Import from Zeee" }));
+    await screen.findByText(/Could not connect to Zeee/);
+    fireEvent.click(screen.getByRole("button", { name: "Disconnect account" }));
+    const dialog = await screen.findByRole("alertdialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Disconnect account" }));
+    await screen.findByText("No pages found.");
+    expect(listZeee).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole("button", { name: "Connect with AuthZ" })).toBeNull();
+  });
+
   it("allows disconnecting even when the Zeee catalogue is unavailable", async () => {
     const disconnectZeee = vi.fn().mockResolvedValue({ revocation_confirmed: true });
     const listZeee = vi.fn().mockRejectedValue(new ApiError(502, "offline"));

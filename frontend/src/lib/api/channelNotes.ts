@@ -82,6 +82,7 @@ interface ZeeeDisconnectResult {
   revocation_confirmed: boolean;
   already_disconnected?: boolean;
   showRevocationWarning?: boolean;
+  reconnected?: boolean;
 }
 
 export interface ChannelNotesApi {
@@ -268,11 +269,15 @@ export function createChannelNotesApi(
       const confirmed = result.already_disconnected
         ? undefined
         : result.revocation_confirmed === true;
-      const showRevocationWarning =
+      const outcome =
         generation === getAuthSessionGeneration() && attempt
-          ? attempt.complete(confirmed)
+          ? await attempt.complete(confirmed)
           : confirmed !== true;
-      return { ...result, showRevocationWarning };
+      return {
+        ...result,
+        showRevocationWarning: outcome === true,
+        reconnected: outcome === "connected",
+      };
     },
     listZeee: async (channelId, query, cursor, signal) => {
       const params = new URLSearchParams({ query });

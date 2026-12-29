@@ -441,7 +441,7 @@ it("restores unconfirmed Zeee revocation only for the same account until confirm
   restored.markZeeeDisconnected(undefined);
   expect((await load("alice")).getState().me?.zeeeRevocationUnknown).toBeFalsy();
   restored.markZeeeDisconnected(true);
-  restored.beginZeeeDisconnect()!.complete(undefined);
+  await restored.beginZeeeDisconnect()!.complete(undefined);
   expect((await load("alice")).getState().me?.zeeeRevocationUnknown).toBeFalsy();
 });
 
@@ -631,6 +631,53 @@ it("keeps a newer grant's pending record when the first DELETE succeeds late", a
   expect((await load()).getState().me?.zeeeRevocationUnknown).toBe(true);
 });
 
+it.each([true, false])(
+  "accepts DELETE after an older grant arrives late (confirmed: %s)",
+  async (confirmed) => {
+    offlineBrowser();
+    setTokenProvider(() => "token");
+    let connected = true;
+    let delay: Promise<void> | undefined;
+    const store = createCurrentUserStore(OIDC_CONFIG, {
+      fetch: async () => {
+        if (delay) await delay;
+        return jsonResponse({
+          ...userResponse("alice"),
+          zeee_connected: connected,
+          zeee_revision: connected ? "old" : undefined,
+        });
+      },
+    });
+    await store.ensureLoaded();
+    let release!: () => void;
+    delay = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const refresh = store.refresh();
+    const client = createApiClient({
+      baseUrl: "https://zoo.example",
+      telemetry: false,
+      fetch: async (_, init) => {
+        if (init?.method === "GET")
+          return jsonResponse({
+            ...userResponse("alice"),
+            zeee_connected: true,
+            zeee_revision: "current",
+          });
+        release();
+        await refresh;
+        connected = false;
+        return jsonResponse({ revocation_confirmed: confirmed });
+      },
+    });
+    const api = createChannelNotesApi(client, store);
+    const result = await api.disconnectZeee();
+    expect(result.showRevocationWarning).toBe(!confirmed);
+    expect(store.getState().me?.zeee_connected).toBe(false);
+    expect(Boolean(store.getState().me?.zeeeRevocationUnknown)).toBe(!confirmed);
+  },
+);
+
 it("keeps a different grant displayed by a refresh that began before DELETE", async () => {
   offlineBrowser();
   setTokenProvider(() => "token");
@@ -645,7 +692,7 @@ it("keeps a different grant displayed by a refresh that began before DELETE", as
   const attempt = store.beginZeeeDisconnect("a")!;
   await refresh;
   expect(store.getState().me?.zeee_revision).toBe("b");
-  expect(() => attempt.complete(true)).toThrow("superseded");
+  expect(await attempt.complete(true)).toBe("connected");
   expect(store.getState().me?.zeee_revision).toBe("b");
   expect(store.getState().me?.zeee_connected).toBe(true);
 });
@@ -680,7 +727,7 @@ it.each([
       other.dismissZeeeWarning();
       third.dismissZeeeWarning();
     }
-    expect(attempt.complete(confirmed)).toBe(false);
+    expect(await attempt.complete(confirmed)).toBe(false);
     expect(first.getState().me?.zeee_connected).toBe(false);
     expect((await load(false)).getState().me?.zeeeRevocationUnknown).toBeFalsy();
   },
@@ -698,7 +745,7 @@ it("accepts the matching confirmation after another tab observes the committed D
   };
   const attempt = (await load(true)).beginZeeeDisconnect("a")!;
   expect((await load(false)).getState().me?.zeeeRevocationUnknown).toBe(true);
-  expect(attempt.complete(true)).toBe(false);
+  expect(await attempt.complete(true)).toBe(false);
   expect((await load(false)).getState().me?.zeeeRevocationUnknown).toBeFalsy();
 });
 

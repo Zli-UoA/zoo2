@@ -199,6 +199,7 @@ function Picker({
     setLoading(false);
     setSaving(true);
     setError(null);
+    let reconnected = false;
     try {
       if (connect) {
         const { authorize_url } = await api.startZeeeOAuth(channelId, controller.signal);
@@ -209,7 +210,8 @@ function Picker({
         setRevocationUnknown(result.showRevocationWarning ?? !result.revocation_confirmed);
         select("");
         setResult(null);
-        setAccount("connect");
+        reconnected = result.reconnected === true;
+        setAccount(reconnected ? null : "connect");
       }
     } catch {
       setError(t("notes.zeeeUnavailable"));
@@ -218,6 +220,7 @@ function Picker({
       setConfirmDisconnect(false);
       setSaving(false);
     }
+    if (reconnected && !controller.signal.aborted) void load();
   }
   const canImport = result?.pages.some((page) => page.id === selected && !page.linked);
   async function submit() {

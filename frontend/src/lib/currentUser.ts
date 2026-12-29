@@ -148,7 +148,7 @@ export interface CurrentUserStore {
   beginZeeeDisconnect: (revision?: string) =>
     | {
         failed: (rejected: boolean) => void;
-        complete: (confirmed: boolean | undefined) => boolean;
+        complete: (confirmed: boolean | undefined) => Promise<boolean | "connected">;
       }
     | undefined;
   markZeeeDisconnected: (confirmed: boolean | undefined) => boolean;
@@ -464,19 +464,27 @@ export function createCurrentUserStore(
       saveWarning(key, attempt);
       const sameUser = () => state.me && warningKey(state.me.id) === key;
       return {
-        complete(confirmed) {
+        async complete(confirmed) {
           syncAuthGeneration();
           const saved = readWarning(key);
           const displayed = state.me?.zeee_revision;
-          // The initial screen may be stale. Only a later profile can supersede the preflight.
-          if (
-            !sameUser() ||
-            (connectedProfileVersion !== profileVersion && displayed && displayed !== grant) ||
-            warningAttempt(saved) !== attempt
-          )
+          if (!sameUser() || warningAttempt(saved) !== attempt)
             throw new Error("Zeee disconnect superseded");
-          if (warningStatus(saved) === "0") return store.markZeeeDisconnected(undefined);
-          return store.markZeeeDisconnected(confirmed ?? attempt.endsWith(":confirmed"));
+          const dismissed = warningStatus(saved) === "0";
+          const revoked = confirmed ?? attempt.endsWith(":confirmed");
+          // Arrival order cannot tell an old profile from a new authorization.
+          if (connectedProfileVersion !== profileVersion && displayed && displayed !== grant) {
+            const generation = authGeneration;
+            zeeeRevision += 1;
+            saveWarning(key, dismissed || revoked ? "0" : "1");
+            // Do not reuse a profile request that started before DELETE completed.
+            if (refreshing) await refreshing;
+            if (generation === getAuthSessionGeneration() && sameUser()) await store.refresh();
+            if (generation !== getAuthSessionGeneration() || !sameUser())
+              throw new Error("Zeee disconnect session changed");
+            return state.me?.zeee_connected ? "connected" : !!state.me?.zeeeRevocationUnknown;
+          }
+          return store.markZeeeDisconnected(dismissed ? undefined : revoked);
         },
         failed(rejected) {
           if (!sameUser() || readWarning(key) !== attempt) return;
