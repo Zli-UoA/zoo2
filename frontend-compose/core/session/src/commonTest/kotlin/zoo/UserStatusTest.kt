@@ -126,6 +126,11 @@ class UserStatusTest {
         runCurrent()
         assertEquals(OwnUserStatus(UserStatus("🍱", "昼休み"), null), clock.own.value.current)
         assertFalse(clock.own.value.editable)
+        // 版付きのキャッシュの行でも、今の接続の同期か本人の GET で確かめるまでは古いかもしれないので開かない。
+        rows.value = listOf(userAt(6, "古い値"))
+        runCurrent()
+        assertEquals(6L, clock.own.value.current?.rev)
+        assertFalse(clock.own.value.editable)
         // 受け取った行が先に届いた場合も、そこから本人の値と編集の可否を一緒に決める（表示用の行を待たない）。
         synced.value = listOf(userAt(7, "会議中"))
         runCurrent()

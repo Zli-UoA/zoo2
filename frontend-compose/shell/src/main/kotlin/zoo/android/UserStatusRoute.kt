@@ -26,11 +26,11 @@ internal fun rememberUserStatusDisplay(session: Session, emojiIndex: Map<String,
 }
 
 /**
- * 競合時のカードに出している値。カードと同じく期限を判定し、過ぎたら（前面のままでも）null にする。
- * 期限を過ぎたカードは「未設定」と示すので、その絵文字のために一覧を取得しない。
+ * 名簿の外から持つステータス（競合時のカード、名簿にいない相手の詳細）の今の値。期限を判定し、過ぎたら（前面のままでも）
+ * null にする。期限を過ぎた値は「未設定」と示すので、その絵文字のために一覧を取得しない。
  */
 @Composable
-internal fun rememberShownConflictStatus(
+internal fun rememberActiveStatus(
     status: UserStatus?, visible: Boolean, now: () -> Long = System::currentTimeMillis,
 ): UserStatus? = produceState(status?.activeAt(now())?.takeUnless { it.isEmpty }, status, visible) {
     while (true) {
@@ -78,11 +78,29 @@ internal fun needsStatusEmojiCatalog(shown: List<String>, emojiIndex: Map<String
 /** 出しているステータスの絵文字にアカウント絵文字（`:@username:`）があり、共有のアカウント一覧が要るか。 */
 internal fun needsStatusAccountProfiles(shown: List<String>): Boolean = shown.any { accountEmojiName(it) != null }
 
-/** メンバーの詳細のステータス欄の状態。名簿に行があれば分かる。なければ、名簿が追いつくまでは読み込み中か失敗とする。 */
-internal fun memberStatusLoad(listed: Boolean, synced: Boolean, failed: Boolean): MemberStatusLoad = when {
-    listed || synced -> MemberStatusLoad.Known
-    failed -> MemberStatusLoad.Failed
-    else -> MemberStatusLoad.Loading
+/** メンバーの詳細のステータスをどこから読むか。 */
+internal enum class MemberStatusSource {
+    /** 名簿（users Shape）の行。 */
+    Roster,
+    /** 追いついた名簿にいない（ゲストから見た、共通のチャンネルがない相手など）。プロフィールを 1 回読む。 */
+    Profile,
+    /** 名簿が今の接続で追いつくのを待っている。 */
+    Waiting,
+    /** 名簿の同期に失敗した。 */
+    RosterFailed,
+}
+
+internal fun memberStatusSource(listed: Boolean, synced: Boolean, failed: Boolean): MemberStatusSource = when {
+    listed -> MemberStatusSource.Roster
+    synced -> MemberStatusSource.Profile
+    failed -> MemberStatusSource.RosterFailed
+    else -> MemberStatusSource.Waiting
+}
+
+private sealed interface ProfileRead {
+    data object Loading : ProfileRead
+    data object Failed : ProfileRead
+    data class Done(val status: UserStatus) : ProfileRead
 }
 
 /** 設定から開く本人の編集シートと、メンバー一覧から開く詳細のシート。 */
@@ -148,11 +166,37 @@ internal fun UserStatusSheets(
                 val users = session.repo.users
                 val synced by users.connectionRows.collectAsState()
                 val failure by users.error.collectAsState()
-                val load = memberStatusLoad(row != null, synced != null, failure != null)
+                val source = memberStatusSource(row != null, synced != null, failure != null)
+                // 名簿にいない相手だけ、開いたときに GET /api/users/{id}/profile を 1 回読む（失敗したら再読み込みで読み直す）。
+                var attempt by remember(detail) { mutableIntStateOf(0) }
+                val read by produceState<ProfileRead>(ProfileRead.Loading, detail.userId, source == MemberStatusSource.Profile, attempt) {
+                    if (source != MemberStatusSource.Profile) return@produceState
+                    value = ProfileRead.Loading
+                    value = try {
+                        ProfileRead.Done(session.readUserStatus(detail.userId))
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        ProfileRead.Failed
+                    }
+                }
+                val profileStatus = rememberActiveStatus((read as? ProfileRead.Done)?.status, env.visible)
+                val load = when (source) {
+                    MemberStatusSource.Roster -> MemberStatusLoad.Known
+                    MemberStatusSource.Waiting -> MemberStatusLoad.Loading
+                    MemberStatusSource.RosterFailed -> MemberStatusLoad.Failed
+                    MemberStatusSource.Profile -> when (read) {
+                        ProfileRead.Loading -> MemberStatusLoad.Loading
+                        ProfileRead.Failed -> MemberStatusLoad.Failed
+                        is ProfileRead.Done -> MemberStatusLoad.Known
+                    }
+                }
+                val shownStatus = if (source == MemberStatusSource.Profile) profileStatus else display.statuses[detail.userId]
+                val retry: () -> Unit = if (source == MemberStatusSource.Profile) { { attempt += 1 } } else { { users.refresh(reconnect = true) } }
                 val name = row?.dmUserName() ?: detail.item?.title ?: row?.text("user_name").orEmpty()
                 val handle = (row?.text("user_name") ?: detail.item?.detail)?.removePrefix("@")?.takeIf { it.isNotEmpty() }?.let { "@$it" }
                 UserDetailSheet(name, handle, row?.let { timelineAvatarUrl(session.config.apiBaseUrl, it) },
-                    display.statuses[detail.userId], colors, load = load, retry = { users.refresh(reconnect = true) },
+                    shownStatus, colors, load = load, retry = retry,
                     dismiss = { if (state.channelWindow.userDetail === detail) state.channelWindow.userDetail = null },
                     remove = detail.removal?.let { item ->
                         {
