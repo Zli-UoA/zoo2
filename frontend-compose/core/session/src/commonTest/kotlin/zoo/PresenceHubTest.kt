@@ -1198,6 +1198,32 @@ class PresenceHubTest {
     }
 
     @Test
+    fun aPauseSaveAndItsRereadThatBothFailedAreCheckedWhenTheConnectionComesBack() = runTest {
+        val server = Server(this)
+        server.rev = 5
+        val hub = hub(server)
+        hub.start(online = true, visible = true, interactive = true)
+        runCurrent()
+        // 切断で停止の保存がサーバーに届かず、直後の読み直しも失敗した。名簿の版は進まない。
+        server.failProfile = true
+        assertTrue(runCatching { hub.pauseNotifications(testScheduler.currentTime + 60 * minute) }.isFailure)
+        runCurrent()
+        assertTrue(hub.own.value.pauseUnsettled)
+        assertTrue(hub.own.value.loaded)
+        assertFalse(hub.own.value.behindRoster)
+        hub.update(online = false, visible = true, interactive = true)
+        runCurrent()
+        // 接続が戻ったら読み直し、保存されていない（通知はオン）と確かめて保留を解く。
+        server.failProfile = false
+        val reads = server.reads().size
+        hub.update(online = true, visible = true, interactive = true)
+        runCurrent()
+        assertEquals(reads + 1, server.reads().size)
+        assertFalse(hub.own.value.pauseUnsettled)
+        assertNull(hub.own.value.dndUntil)
+    }
+
+    @Test
     fun theAnswerDeadlineCountsFromWhenTheRequestWasCheckedNotFromBeforeTheAuthWait() = runTest {
         val server = Server(this)
         var authDelay = 0L
