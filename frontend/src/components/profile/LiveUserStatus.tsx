@@ -1,5 +1,6 @@
 import {
   createContext,
+  useCallback,
   useContext,
   useEffect,
   useMemo,
@@ -11,8 +12,10 @@ import { toast } from "sonner";
 import { useTranslation } from "react-i18next";
 
 import { useCurrentUser } from "../../hooks/useCurrentUser";
-import { useUsers } from "../../hooks/useRealtime";
+import { useUsers, useUsersNetworkSynced } from "../../hooks/useRealtime";
 import { createConfiguredApiClient } from "../../lib/api/client";
+import { apiPath } from "../../lib/api/path";
+import { ownProfileUrl } from "../../lib/oidc/accountUrl";
 import {
   desktopListen,
   desktopMainWindowVisible,
@@ -146,12 +149,16 @@ export function LiveUserStatus({ children }: { children: ReactNode }) {
   const { t } = useTranslation();
   const { currentUserId, me, isRestored } = useCurrentUser();
   // Restored offline data shows statuses and the own menu without presence.
+  const { config } = useCollections();
   const { client, hub } = usePresenceHub(!isRestored, currentUserId);
   const own = useSyncExternalStore(hub?.subscribe ?? noop, () => hub?.getOwn() ?? unknownOwn);
   const usersQuery = useUsers();
+  const usersSynced = useUsersNetworkSynced();
   const rows = usersQuery.data;
-  // useLiveQuery returns [] before the first sync; only a synced roster proves absence.
-  const loaded = usersQuery.isReady;
+  // useLiveQuery returns [] before the first sync, and saved rows make it ready before the network
+  // answers. Only the first network sync proves the own row current (or absent): editing from a
+  // cached row saved before another device's change would end in a needless conflict.
+  const loaded = usersQuery.isReady && usersSynced;
   // The newest own profile the API answered to a status save here (or the current one with a
   // conflict). It bridges the gap until the Shape delivers that revision. Keeping only the
   // newest is enough: a row with a revision at or above it settles it and every earlier save.
@@ -218,14 +225,21 @@ export function LiveUserStatus({ children }: { children: ReactNode }) {
     ...(row.id === currentUserId && { rev: revision(ownSource) }),
   }));
 
-  // Editing from an unknown value would save empty fields over the real ones. Without an own
-  // row the value comes from the hub's one read of the own profile.
-  const selfLoad: { state: "loading" | "failed"; retry: () => void } | undefined = ownSource
-    ? undefined
-    : {
-        state: loaded && (!hub || own.profileFailed) ? "failed" : "loading",
-        retry: () => void hub?.loadOwn(),
-      };
+  // Editing from an unknown or cached value would save over newer fields (or end in a
+  // conflict). Without an own row the value comes from the hub's one read of the own profile.
+  const selfLoad: { state: "loading" | "failed"; retry: () => void } | undefined =
+    ownSource && loaded
+      ? undefined
+      : {
+          state: loaded && !ownSource && (!hub || own.profileFailed) ? "failed" : "loading",
+          retry: () => void hub?.loadOwn(),
+        };
+
+  const loadProfile = useCallback(
+    (userId: string, signal: AbortSignal) =>
+      client.get<StatusRow>(apiPath`/api/users/${userId}/profile`, { signal }),
+    [client],
+  );
 
   if (!currentUserId) return children;
   const failed = (error: unknown) =>
@@ -254,6 +268,8 @@ export function LiveUserStatus({ children }: { children: ReactNode }) {
         now={now}
         {...presence}
         selfLoad={selfLoad}
+        profileUrl={ownProfileUrl(config.oidc)}
+        loadProfile={loadProfile}
         onSave={async (next) => {
           // `base_rev` is the revision the editor opened with. If a save we gave up on (or
           // another tab or device) landed meanwhile, the server answers 409 instead of

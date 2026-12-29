@@ -93,9 +93,13 @@ type OwnMessage =
    */
   | {
       kind: "presence";
+      /**
+       * As in the heartbeat's answer: away only while away is set by hand (older tabs read it
+       * so). Null is unknown, absent keeps it.
+       */
       presence?: Presence | null;
-      /** Whether away is set by hand, from the same heartbeat (absent from older tabs). */
-      override?: "auto" | "away";
+      /** The lamp, from the same heartbeat (absent from older tabs: then `presence`). */
+      effective_presence?: Presence;
       sentAt?: number;
     }
   /** A save's outcome is unknown (no answer in time): read the own profile again. */
@@ -299,8 +303,8 @@ export class PresenceHub {
         !(message.sentAt !== undefined && message.sentAt <= this.lastSavedAt)
       )
         this.applyHeartbeat(
-          message.presence,
-          message.override ?? (message.presence === "away" ? "away" : "auto"),
+          message.effective_presence ?? message.presence,
+          message.presence === "away" ? "away" : "auto",
         );
     }
   }
@@ -616,17 +620,18 @@ export class PresenceHub {
       // counts for the lease).
       const answer = outcome.result;
       const current = seq === this.beatSeq && gen === this.ownGen && !this.hiddenToTray;
-      const override = answer.presence === "away" ? "away" : "auto";
-      // An older server answers only `presence` (then away is always manual).
-      const presence = !current
-        ? undefined
-        : isPresence(answer.effective_presence)
-          ? answer.effective_presence
-          : isPresence(answer.presence)
-            ? answer.presence
-            : undefined;
-      if (presence) this.applyHeartbeat(presence, override);
-      this.post({ kind: "presence", presence, override: presence && override, sentAt });
+      // `presence` keeps its meaning (manual away); an older server answers only that.
+      const manual = current && isPresence(answer.presence) ? answer.presence : undefined;
+      const shown = isPresence(answer.effective_presence) ? answer.effective_presence : manual;
+      if (manual && shown) this.applyHeartbeat(shown, manual === "away" ? "away" : "auto");
+      // Other tabs get both, in the answer's meanings, so an older tab still reads `presence`
+      // as manual away and never takes an automatic away for it.
+      this.post({
+        kind: "presence",
+        presence: manual,
+        ...(manual && shown !== manual && { effective_presence: shown }),
+        sentAt,
+      });
       return true;
     } catch {
       if (this.stopped || wait.signal.aborted) return false;

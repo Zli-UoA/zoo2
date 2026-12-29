@@ -163,6 +163,56 @@ pub enum SaveError {
 /// 別の端末の保存、編集中の保存、待つのをやめた自分の先の保存）は断定しない。
 const CONFLICT_MESSAGE: &str = "保存されているプロフィールが、この編集で読み込んだものより新しくなっていました。現在の値を確かめて、もう一度保存してください。";
 
+/// 消す保存が 409 になったが、保存されている今のステータスがすでに空だったときの知らせ（Web の
+/// `userStatus.alreadyCleared` と同じ）。
+const ALREADY_CLEARED_MESSAGE: &str = "ステータスはすでに解除されています。";
+
+/// 枠に入らない表示の位置（`PgUp`・`PgDn`）。ステータスの編集とユーザーの詳細で使う。
+#[derive(Debug, Default)]
+pub(in crate::ui) struct Scroll {
+    /// 既定の位置からずらした行数。0 なら既定の位置。
+    pub(in crate::ui) offset: isize,
+    /// 最後に描いたときの既定の先頭行・先頭行・先頭行の上限（`PgUp`・`PgDn` を範囲内に収める）。
+    pub(in crate::ui) drawn: std::cell::Cell<(usize, usize, usize)>,
+}
+
+impl Scroll {
+    /// `PgUp`・`PgDn` なら位置を動かして true を返す。
+    fn on_key(&mut self, code: KeyCode) -> bool {
+        let step = match code {
+            KeyCode::PageUp => -STATUS_SCROLL_ROWS,
+            KeyCode::PageDown => STATUS_SCROLL_ROWS,
+            _ => return false,
+        };
+        let (anchor, first, last) = self.drawn.get();
+        let next = first.saturating_add_signed(step).min(last);
+        self.offset = next as isize - anchor as isize;
+        true
+    }
+}
+
+/// 名簿（users Shape）にいない相手の詳細で読むステータス。共通のチャンネルがない相手は名簿に
+/// いないので、開いたときだけ `GET /api/users/{id}/profile` で読み、それまでは「未設定」ではなく
+/// 読み込み中と示す。
+#[derive(Debug, Default)]
+pub(in crate::ui) struct Outside {
+    /// 取得の番号。閉じたあとや開き直したあとの古い応答を捨てる。
+    seq: u64,
+    /// 対象の相手と、その取得の状態。
+    pub(in crate::ui) current: Option<(String, OutsideState)>,
+}
+
+#[derive(Debug, Clone)]
+pub(in crate::ui) enum OutsideState {
+    Loading,
+    Failed,
+    /// 表示名と、読んだステータス（期限は表示の時点で判定する）。
+    Loaded {
+        name: Option<String>,
+        status: OwnStatus,
+    },
+}
+
 #[derive(Debug, Default)]
 pub(in crate::ui) struct Editor {
     pub(in crate::ui) emoji: String,
@@ -175,6 +225,8 @@ pub(in crate::ui) struct Editor {
     pub(in crate::ui) busy: bool,
     /// 保存の応答を待つ間に開こうとした。応答が届いたら開く。
     reopen: bool,
+    /// 待っている保存が、ステータスを消す保存（`Ctrl+D`）か。
+    clearing: bool,
     /// 保存の失敗。入力は残す。
     pub(in crate::ui) error: Option<String>,
     /// 保存の番号。閉じたあとや、やり直したあとの古い応答を捨てる。
@@ -187,10 +239,8 @@ pub(in crate::ui) struct Editor {
     base_rev: i64,
     /// 409 で届いた、サーバーに今保存されている値。入力の下に示し、`Ctrl+R` で入力に写す。
     pub(in crate::ui) conflict: Option<OwnStatus>,
-    /// 狭い端末での表示位置の調整（行数。`PgUp`・`PgDn`）。0 なら既定の位置。
-    pub(in crate::ui) scroll: isize,
-    /// 最後に描いたときの既定の先頭行・先頭行・先頭行の上限（`PgUp`・`PgDn` を範囲内に収める）。
-    pub(in crate::ui) drawn: std::cell::Cell<(usize, usize, usize)>,
+    /// 狭い端末での表示位置（409 の後の今の値や、下書きを `PgUp`・`PgDn` で見る）。
+    pub(in crate::ui) view: Scroll,
     /// Shape に自分の行がなく、本人のプロフィールの取得（在席と共有）を待っているか。
     fetching: bool,
     /// テストで短くする保存の上限。None なら [`SAVE_TIMEOUT`]。
@@ -421,14 +471,70 @@ impl App {
             .and_then(|channel| self.store.dm_peer(channel, &self.me.id))
             .map(str::to_owned);
         let user_id = author.or(peer).unwrap_or_else(|| self.me.id.clone());
+        self.user_detail = Scroll::default();
+        self.load_outside(&user_id);
         self.mode = Mode::UserDetail { user_id };
     }
 
+    /// 名簿にいない相手なら、プロフィールを 1 回読む（自分と名簿にいる相手は Shape の行を使う）。
+    fn load_outside(&mut self, user_id: &str) {
+        self.outside.seq += 1;
+        if user_id == self.me.id || self.store.user(user_id).is_some() {
+            self.outside.current = None;
+            return;
+        }
+        self.outside.current = Some((user_id.to_owned(), OutsideState::Loading));
+        let seq = self.outside.seq;
+        let api = self.api.clone();
+        let tx = self.app_tx.clone();
+        let id = user_id.to_owned();
+        tokio::spawn(async move {
+            let result = api.user_profile(&id).await.map_err(|err| err.to_string());
+            let _ = tx.send(AppEvent::OutsideProfileLoaded { seq, result });
+        });
+    }
+
+    pub(super) fn finish_outside(&mut self, seq: u64, result: Result<MyProfile, String>) {
+        if seq != self.outside.seq {
+            return;
+        }
+        if let Some((_, state)) = &mut self.outside.current {
+            *state = match result {
+                Ok(profile) => OutsideState::Loaded {
+                    name: profile
+                        .display_name
+                        .clone()
+                        .filter(|name| !name.is_empty())
+                        .or(profile.user_name.clone()),
+                    status: OwnStatus::from_profile(&profile),
+                },
+                Err(_) => OutsideState::Failed,
+            };
+        }
+    }
+
     pub(super) fn on_user_detail_key(&mut self, key: KeyEvent, user_id: String) {
+        // 狭い端末で枠に入らない本文の続きと期限を見る。
+        if self.user_detail.on_key(key.code) {
+            return;
+        }
         match key.code {
             KeyCode::Char('s') if user_id == self.me.id => self.open_status_editor(),
             KeyCode::Char('A') if user_id == self.me.id => self.open_own_menu(),
-            KeyCode::Esc | KeyCode::Char('q' | 'U') | KeyCode::Enter => self.mode = Mode::Normal,
+            KeyCode::Char('r')
+                if matches!(
+                    &self.outside.current,
+                    Some((id, OutsideState::Failed)) if *id == user_id
+                ) =>
+            {
+                self.load_outside(&user_id)
+            }
+            KeyCode::Esc | KeyCode::Char('q' | 'U') | KeyCode::Enter => {
+                // 閉じたあとに届いた応答は使わない。
+                self.outside.seq += 1;
+                self.outside.current = None;
+                self.mode = Mode::Normal;
+            }
             _ => {}
         }
     }
@@ -447,15 +553,7 @@ impl App {
             return;
         }
         // 狭い端末で枠に入らない行（409 の後の今の値や、下書き）を見る。
-        let step = match key.code {
-            KeyCode::PageUp => Some(-STATUS_SCROLL_ROWS),
-            KeyCode::PageDown => Some(STATUS_SCROLL_ROWS),
-            _ => None,
-        };
-        if let Some(step) = step {
-            let (anchor, first, last) = editor.drawn.get();
-            let next = first.saturating_add_signed(step).min(last);
-            editor.scroll = next as isize - anchor as isize;
+        if editor.view.on_key(key.code) {
             return;
         }
         if editor.busy {
@@ -522,6 +620,7 @@ impl App {
             (text, emoji, expires_at)
         };
         editor.busy = true;
+        editor.clearing = clear;
         editor.error = None;
         editor.seq += 1;
         let seq = editor.seq;
@@ -555,16 +654,44 @@ impl App {
                 self.learn_own_status(OwnStatus::from_profile(&profile));
                 Ok(cleared)
             }
-            Err(SaveError::Conflict(profile)) => {
+            Err(SaveError::Conflict(profile)) if seq == self.status_editor.seq => {
                 self.learn_own_profile(&profile);
                 let current = OwnStatus::from_profile(&profile);
                 // 今の値を自分の値にし、入力は残す。次の保存はこの版から（確認してから保存し直す）。
                 // 今の値は入力の横に示す（本文や絵文字を見ずに保存し直して、戻してしまわないように）。
-                self.status_editor.base_rev = current.rev;
-                self.status_editor.conflict = Some(current.clone());
+                let editor = &mut self.status_editor;
+                editor.base_rev = current.rev;
                 // 今の値が見える既定の位置に戻す。
-                self.status_editor.scroll = 0;
+                editor.view.offset = 0;
+                let live = current.clone().live(now_utc());
+                let (emoji, text, _) = live.parts();
+                let unset = emoji.is_empty() && text.is_empty();
+                let message = if editor.clearing {
+                    // 消す保存は消す保存のまま。入力を空にし、もう一度保存しても消える（消す前の値を
+                    // 戻さない）ようにする。
+                    editor.emoji.clear();
+                    editor.text.clear();
+                    editor.choice = editor.choices.len().saturating_sub(1);
+                    editor.field = Field::Emoji;
+                    if unset {
+                        // 比べるものがない。すでに空なので、今の値は示さない。
+                        editor.conflict = None;
+                        ALREADY_CLEARED_MESSAGE
+                    } else {
+                        editor.conflict = Some(current.clone());
+                        CONFLICT_MESSAGE
+                    }
+                } else {
+                    editor.conflict = Some(current.clone());
+                    CONFLICT_MESSAGE
+                };
                 self.learn_own_status(current);
+                Err(message.to_owned())
+            }
+            Err(SaveError::Conflict(profile)) => {
+                // 捨てた保存の応答。今の値だけを覚える。
+                self.learn_own_profile(&profile);
+                self.learn_own_status(OwnStatus::from_profile(&profile));
                 Err(CONFLICT_MESSAGE.to_owned())
             }
             Err(SaveError::Failed(err)) => Err(format!("保存できませんでした: {err}")),
@@ -1122,6 +1249,135 @@ mod tests {
             .map(|body| body["base_rev"].clone())
             .collect();
         assert_eq!(bases, [json!(0), json!(5)]);
+    }
+
+    #[tokio::test]
+    async fn a_rejected_clear_empties_the_input_so_saving_again_clears() {
+        for (current, already) in [("別端末", false), ("", true)] {
+            let server = MockServer::start().await;
+            let (mut app, mut events) = super::super::tests::api_test_app(&server.uri());
+            feed_me(
+                &mut app,
+                json!({"id":"u1","user_name":"alice","status_text":"A","status_emoji":"🍵","profile_rev":"0"}),
+            );
+            Mock::given(method("PATCH"))
+                .and(path("/api/users/me/profile"))
+                .respond_with(ResponseTemplate::new(409).set_body_json(json!({
+                    "error":"profile_conflict","code":"profile_conflict",
+                    "profile":{"id":"u1","status_text":current,"status_emoji":"","profile_rev":5}
+                })))
+                .up_to_n_times(1)
+                .mount(&server)
+                .await;
+            Mock::given(method("PATCH"))
+                .and(path("/api/users/me/profile"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                    "id":"u1","status_text":"","status_emoji":"","profile_rev":6
+                })))
+                .mount(&server)
+                .await;
+            press(&mut app, KeyCode::Char('s'));
+            assert_eq!(app.status_editor.text, "A");
+            app.on_terminal_event(crossterm::event::Event::Key(KeyEvent::new(
+                KeyCode::Char('d'),
+                KeyModifiers::CONTROL,
+            )));
+            settle(&mut app, &mut events).await;
+            assert_eq!(app.mode, Mode::StatusEditor);
+            // 消す前の値は入力に残さない。
+            assert_eq!(app.status_editor.text, "");
+            assert_eq!(app.status_editor.emoji, "");
+            assert_eq!(app.status_editor.expiry(), Expiry::Never);
+            if already {
+                assert_eq!(
+                    app.status_editor.error.as_deref(),
+                    Some(ALREADY_CLEARED_MESSAGE)
+                );
+                assert!(app.status_editor.conflict.is_none());
+            } else {
+                assert_eq!(app.status_editor.error.as_deref(), Some(CONFLICT_MESSAGE));
+                assert_eq!(
+                    app.status_editor.conflict.clone().unwrap().parts().1,
+                    current
+                );
+            }
+            // もう一度保存すると、今の版から消す保存を送る。
+            press(&mut app, KeyCode::Enter);
+            settle(&mut app, &mut events).await;
+            assert_eq!(app.mode, Mode::Normal);
+            let sent = patches(&server).await;
+            assert_eq!(sent.len(), 2);
+            assert_eq!(sent[1]["status_text"], "");
+            assert_eq!(sent[1]["status_emoji"], "");
+            assert_eq!(sent[1]["status_expires_at"], Value::Null);
+            assert_eq!(sent[1]["base_rev"], 5);
+        }
+    }
+
+    #[tokio::test]
+    async fn the_detail_of_someone_outside_the_roster_loads_their_status_and_can_retry() {
+        let server = MockServer::start().await;
+        let (mut app, mut events) = super::super::tests::api_test_app(&server.uri());
+        Mock::given(method("GET"))
+            .and(path("/api/users/u9/profile"))
+            .respond_with(ResponseTemplate::new(500))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/api/users/u9/profile"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "id":"u9","user_name":"dave","display_name":"Dave",
+                "status_text":"出張中","status_emoji":"🚄",
+                "status_expires_at":"2099-01-01T00:00:00Z"
+            })))
+            .mount(&server)
+            .await;
+        let next = |app: &mut App, events: &mut tokio::sync::mpsc::UnboundedReceiver<AppEvent>| {
+            let event = events.try_recv();
+            if let Ok(event) = event {
+                app.on_app_event(event);
+                true
+            } else {
+                false
+            }
+        };
+        app.user_detail = Scroll::default();
+        app.load_outside("u9");
+        app.mode = Mode::UserDetail {
+            user_id: "u9".into(),
+        };
+        assert!(matches!(
+            app.outside.current,
+            Some((_, OutsideState::Loading))
+        ));
+        timeout(Duration::from_secs(5), async {
+            while !next(&mut app, &mut events) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(matches!(
+            app.outside.current,
+            Some((_, OutsideState::Failed))
+        ));
+        press(&mut app, KeyCode::Char('r'));
+        timeout(Duration::from_secs(5), async {
+            while !next(&mut app, &mut events) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let Some((_, OutsideState::Loaded { name, status })) = &app.outside.current else {
+            panic!("{:?}", app.outside.current);
+        };
+        assert_eq!(name.as_deref(), Some("Dave"));
+        assert_eq!(status.parts().1, "出張中");
+        // 名簿にいる相手と自分は読まない。
+        app.load_outside("u1");
+        assert!(app.outside.current.is_none());
     }
 
     #[tokio::test]

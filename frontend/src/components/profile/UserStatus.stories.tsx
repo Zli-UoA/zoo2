@@ -26,12 +26,22 @@ const cat = {
   url: "/api/activitypub/emoji-images/zoo-cat",
 };
 const now = Date.parse("2026-12-27T03:15:00Z");
+/** Someone with no shared channel: not in the roster, read when the profile opens. */
+const outsider = { id: "user-far", user_name: "dave", display_name: "Dave", remote: false };
+const loadProfile = async () => ({
+  status_text: "出張で福岡にいます",
+  status_emoji: "🚄",
+  status_expires_at: new Date(now + 3 * 3600000).toISOString(),
+});
 function Preview({
   manual = false,
   page = "channel",
   shipped = false,
   conflict = false,
+  actor = "user-bob",
 }: {
+  /** The profile shown on the profile page. */
+  actor?: string;
   manual?: boolean;
   page?: "channel" | "profile" | "settings";
   /** Only the parts the product ships today: everything except time zones. */
@@ -69,6 +79,8 @@ function Preview({
       }
       now={now}
       clock={() => now}
+      profileUrl="https://account.example/settings/profile"
+      loadProfile={loadProfile}
       pausedUntil={pausedUntil}
       onPause={onPause}
       onSave={async (next) => {
@@ -92,7 +104,7 @@ function Preview({
         {page === "settings" ? (
           <ZooSettings />
         ) : page === "profile" ? (
-          <HomeScreen actorId="user-bob" />
+          <HomeScreen actorId={actor} />
         ) : (
           <ChannelScreen channelId={channelId} />
         )}
@@ -137,6 +149,22 @@ export const AwayProfile: Story = {
     await screen.findByText(/America\/Los_Angeles/);
   },
 };
+export const OutsideProfile: Story = {
+  tags: ["capture"],
+  args: { page: "profile", actor: outsider.id },
+  parameters: {
+    router: { initialEntries: ["/home/users/user-far"] },
+    msw: {
+      handlers: [
+        http.get("*/api/activitypub/accounts", () => HttpResponse.json(outsider)),
+        ...meta.parameters.msw.handlers,
+      ],
+    },
+  },
+  play: async () => {
+    await screen.findByText("出張で福岡にいます");
+  },
+};
 export const Members: Story = {
   tags: ["capture"],
   play: async () => {
@@ -163,7 +191,12 @@ async function openNotifications(canvasElement: HTMLElement) {
   await userEvent.hover(screen.getByRole("menuitem", { name: /通知/ }));
   await screen.findByRole("menuitem", { name: "30分" });
 }
-export const Menu: Story = { play: async ({ canvasElement }) => openMenu(canvasElement) };
+export const Menu: Story = {
+  play: async ({ canvasElement }) => {
+    await openMenu(canvasElement);
+    await expect(screen.getByRole("menuitem", { name: "プロフィールを編集" })).toBeVisible();
+  },
+};
 export const ManualAway: Story = {
   args: { manual: true },
   play: async ({ canvasElement }) => openMenu(canvasElement),

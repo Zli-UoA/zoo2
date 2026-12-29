@@ -535,6 +535,12 @@ describe("PresenceHub", () => {
     const channels = fakeChannels();
     env = setup({ locks, channels });
     env.server.beatEffective = "away";
+    // A tab of an older version reads only `presence`, as manual away.
+    const older: { presence?: string | null; effective_presence?: string }[] = [];
+    const oldTab = new channels.FakeChannel("zoo:presence:own:me");
+    oldTab.onmessage = (event) => {
+      if (event.data.kind === "presence") older.push(event.data);
+    };
     const a = env.open();
     const b = env.open();
     await vi.advanceTimersByTimeAsync(0);
@@ -542,6 +548,9 @@ describe("PresenceHub", () => {
     expect(env.count("/api/presence/heartbeat")).toBe(1);
     for (const hub of [a, b])
       expect(hub.getOwn()).toMatchObject({ presence: "away", override: "auto" });
+    expect(older).toEqual([
+      expect.objectContaining({ presence: "active", effective_presence: "away" }),
+    ]);
     // Manual away still comes from `presence`.
     env.server.beatEffective = undefined;
     env.server.profile = { presence: "away", presence_override: "away" };

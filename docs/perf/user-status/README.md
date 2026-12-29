@@ -105,7 +105,7 @@ PR #1150 のステータスの保存（`profile_rev` の加算と `base_rev` の
 
 ## 再実行の手順
 
-`docker compose` の開発用 PostgreSQL（既定では `zoo2pearl-postgres-1`、ポート 55491）の中に、`bench` という DB を作り直して測ります。開発用の `zoo` DB には触れません。コンテナ名、DB 名、ポート、出力先は、[env.sh](env.sh) の環境変数（`PG_CONTAINER`、`BENCH_DB`、`PG_PORT`、`OUT`）で変えられます。リポジトリのルートで `nix develop` に入ってから実行します。
+`infra/db/compose.yml` の開発用 PostgreSQL（既定の設定ではコンテナ `zoo2-postgres-1`、ポート 5432）の中に、`bench` という DB を作り直して測ります。この PR の結果は、作業ツリーごとに分けた環境（`COMPOSE_PROJECT_NAME=zoo2pearl`、`POSTGRES_PORT=55491`。コンテナは `zoo2pearl-postgres-1`）で測ったもので、その場合は `PG_CONTAINER=zoo2pearl-postgres-1 PG_PORT=55491` を付けて実行します。開発用の `zoo` DB には触れません。コンテナ名、DB 名、ポート、出力先は、[env.sh](env.sh) の環境変数（`PG_CONTAINER`、`BENCH_DB`、`PG_PORT`、`OUT`）で変えられます。リポジトリのルートで `nix develop` に入ってから実行します。
 
 ```sh
 cd docs/perf/user-status

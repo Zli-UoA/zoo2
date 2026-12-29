@@ -69,7 +69,7 @@ import { joinUrl } from "../../lib/config";
 import { ConfirmActionDialog } from "../ui/confirm-action-dialog";
 import { PaneHeader } from "./PaneHeader";
 import { LogoutButton } from "../auth/LogoutSetting";
-import { accountProfileUrl, accountRevocationUrls } from "../../lib/oidc/accountUrl";
+import { accountRevocationUrls, ownProfileUrl } from "../../lib/oidc/accountUrl";
 import { useAppUpdateAvailable } from "../../lib/pwa/update-available";
 import { useSip } from "../sip/SipProvider";
 import { LAB_FEATURES } from "../../lib/labs";
@@ -94,9 +94,7 @@ export function ZooSettings() {
   const { isAdmin, currentUserId, me } = useCurrentUser();
   const sip = useSip();
   const updateAvailable = useAppUpdateAvailable();
-  const profileUrl = config.oidc
-    ? accountProfileUrl(config.oidc.issuer, isDesktopSession() ? null : window.location.origin)
-    : null;
+  const profileUrl = ownProfileUrl(config.oidc);
   const servicesUrl =
     config.oidc && me?.zeee_enabled && !me.zeee_connected && !isDesktopSession()
       ? accountRevocationUrls(config.oidc.issuer)?.services

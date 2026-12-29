@@ -109,6 +109,11 @@ pub enum AppEvent {
         action: presence::OwnAction,
         result: Result<crate::api::MyProfile, status::SaveError>,
     },
+    /// 名簿にいない相手のプロフィールの取得の結果（取得の番号, プロフィール / 失敗の文）。
+    OutsideProfileLoaded {
+        seq: u64,
+        result: Result<crate::api::MyProfile, String>,
+    },
     NoticesWritten(Vec<String>, bool),
     Forwards(u64, Vec<(String, forwards::Source)>),
     ForwardSent(String, bool),
@@ -572,6 +577,10 @@ pub struct App {
     pub(super) status_editor: status::Editor,
     /// 自分の在席・通知の一時停止と、相手の在席の照会。
     pub(super) own: presence::Own,
+    /// ユーザーの詳細の表示位置（狭い端末で `PgUp`・`PgDn`）。
+    pub(super) user_detail: status::Scroll,
+    /// 名簿にいない相手の詳細で読むステータス。
+    pub(super) outside: status::Outside,
     notice_since: HashMap<String, Instant>,
     notice_sent: HashSet<String>,
     notice_failed: HashSet<String>,
@@ -759,6 +768,8 @@ impl App {
             keywords: keywords::Editor::default(),
             status_editor: status::Editor::default(),
             own: presence::Own::default(),
+            user_detail: status::Scroll::default(),
+            outside: status::Outside::default(),
             notice_failed: HashSet::new(),
             notice_busy: false,
             newest_shown: None,
@@ -1271,6 +1282,7 @@ impl App {
                 action,
                 result,
             } => self.finish_own(seq, action, result),
+            AppEvent::OutsideProfileLoaded { seq, result } => self.finish_outside(seq, result),
             AppEvent::NoticesWritten(ids, ok) => {
                 self.notice_busy = false;
                 if !ok {
