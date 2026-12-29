@@ -26,6 +26,8 @@ class PresenceHubTest {
         var beatGate: CompletableDeferred<Unit>? = null
         var profileGate: CompletableDeferred<Unit>? = null
         var patchGate: CompletableDeferred<Unit>? = null
+        /** 保存を書き込んだ後、応答を返す前に止める（書き込んだ時点の値を返す）。 */
+        var patchAnswerGate: CompletableDeferred<Unit>? = null
         /** 本人のプロフィールの版（`profile_rev`）。null は版を返さない旧サーバー。 */
         var rev: Long? = null
         /** heartbeat の応答の `effective_presence`（書き込んだ時点の実効値）。null なら返さない旧サーバー。 */
@@ -72,7 +74,9 @@ class PresenceHubTest {
                         }
                         if (current != null) rev = current + 1
                     }
-                    profile()
+                    val written = profile()
+                    patchAnswerGate?.await()
+                    written
                 }
                 "/api/presence/query" -> {
                     queryGate?.await()
@@ -1077,12 +1081,75 @@ class PresenceHubTest {
         server.override = "away"
         runCurrent()
         assertEquals(1, server.reads().size)
+        // 版 5 の応答は名簿で見た版 6 より古いので採用せず、読み直しが終わるまで設定は分からないままにする。
+        val first = server.profileGate!!
+        server.profileGate = CompletableDeferred()
+        first.complete(Unit)
+        runCurrent()
+        assertEquals(2, server.reads().size, "最初の応答の後にもう 1 回読む")
+        assertFalse(hub.own.value.loaded, "古い版の応答では読み込み済みにしない（新着の判断を保留する）")
+        assertTrue(hub.own.value.behindRoster)
         server.profileGate!!.complete(Unit)
         server.profileGate = null
         runCurrent()
-        assertEquals(2, server.reads().size, "最初の応答の後にもう 1 回読む")
         assertEquals(6L, hub.settingsRev)
+        assertTrue(hub.own.value.loaded)
+        assertFalse(hub.own.value.behindRoster)
         assertTrue(hub.own.value.manualAway)
+    }
+
+    @Test
+    fun aStaleSaveAnswerKeepsTheSettingBehindTheRosterUntilTheSharedReadCatchesUp() = runTest {
+        val server = Server(this)
+        server.rev = 5
+        val hub = hub(server)
+        hub.start(online = true, visible = true, interactive = true)
+        runCurrent()
+        assertTrue(hub.own.value.loaded)
+        assertFalse(hub.own.value.behindRoster)
+        // 版 5 から停止を保存（版 6）する。その応答より先に、ほかの端末のステータスの変更（版 7）が名簿に届き、
+        // 版 7 の読み込みは遅い。
+        server.patchAnswerGate = CompletableDeferred()
+        val saved = async { hub.pauseNotifications(testScheduler.currentTime + 60 * minute) }
+        runCurrent()
+        assertEquals(6L, server.rev)
+        server.rev = 7
+        server.profileGate = CompletableDeferred()
+        hub.noticeRev(7)
+        runCurrent()
+        server.patchAnswerGate!!.complete(Unit)
+        server.patchAnswerGate = null
+        runCurrent()
+        saved.await()
+        // 版 6 の応答は捨てた。採用した設定（版 5）は名簿の版 7 に追いついていないので、保留を続ける。
+        assertFalse(hub.own.value.pauseUnsettled)
+        assertTrue(hub.own.value.behindRoster)
+        assertEquals(5L, hub.settingsRev)
+        server.profileGate!!.complete(Unit)
+        server.profileGate = null
+        runCurrent()
+        assertEquals(7L, hub.settingsRev, "共有の読み込みの答え（サーバーの今の版）で判断し直す")
+        assertFalse(hub.own.value.behindRoster)
+        assertNotNull(hub.own.value.dndUntil)
+    }
+
+    @Test
+    fun anAutomaticAwayReadBeforeTheHeartbeatAnswerLeavesTheLampActive() = runTest {
+        val server = Server(this)
+        // 自動の離席から始まる。GET は離席（自動）を返し、並行する heartbeat の応答は effective_presence でアクティブ。
+        server.effective = "away"
+        server.beatGate = CompletableDeferred()
+        val hub = hub(server)
+        hub.start(online = true, visible = true, interactive = true)
+        runCurrent()
+        assertTrue(hub.own.value.loaded)
+        assertFalse(hub.own.value.manualAway)
+        server.effective = "active"
+        server.beatGate!!.complete(Unit)
+        server.beatGate = null
+        runCurrent()
+        assertEquals(Presence.Active, hub.own.value.presence)
+        assertFalse(hub.own.value.manualAway, "手動の設定は読み込みのとおり自動")
     }
 
     @Test

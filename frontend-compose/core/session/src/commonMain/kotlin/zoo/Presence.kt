@@ -63,6 +63,11 @@ data class OwnPresence(
      * サーバーではもう変わっているかもしれないので、新着を通知するかの判断を保留する。
      */
     val pauseUnsettled: Boolean = false,
+    /**
+     * 名簿 Shape で見た本人の版に、採用した設定（読み込み・保存の応答・409 の現在値）の版が追いついていない。
+     * 名簿の版の設定はまだ読んでいない（読み直している）ので、新着の判断を保留する。
+     */
+    val behindRoster: Boolean = false,
 ) {
     fun notificationsPaused(now: Long): Boolean = dndUntil != null && dndUntil > now
 }
@@ -200,6 +205,9 @@ class PresenceHub(
      */
     fun noticeRev(rev: Long?) {
         if (stopped || rev == null) return
+        // 名簿で見た最大の版を、読み込み中・読み込みの前も覚える。これより古い応答は採用せず、追いつくまで保留する。
+        rosterRev = maxOf(rosterRev ?: rev, rev)
+        markBehind()
         val known = ownRev
         // 最初の読み込みの前・最中（版がまだ分からない）も、その応答の後にもう 1 回読む。
         if (known == null && ownState.value.loaded) return
@@ -208,6 +216,14 @@ class PresenceHub(
         refreshOwn(fresh = true)
     }
     private var noticedRev: Long? = null
+    /** 名簿 Shape で見た本人の最大の版。 */
+    private var rosterRev: Long? = null
+
+    private fun markBehind() {
+        val roster = rosterRev
+        val behind = roster != null && ownRev.let { it == null || it < roster }
+        ownState.update { if (it.behindRoster == behind) it else it.copy(behindRoster = behind) }
+    }
 
     /** 最後に採用した本人のプロフィール（読み込み・保存の応答・409 の現在値）。 */
     private var lastProfile: JsonObject? = null
@@ -517,9 +533,7 @@ class PresenceHub(
 
     /** 本人のプロフィールの最新の版（この処理が受け取った版と、名簿・ステータスの保存から分かった版の新しいほう）。 */
     private fun latestRev(): Long? {
-        val shared = knownRev()
-        val own = ownRev
-        return if (shared == null) own else if (own == null) shared else maxOf(shared, own)
+        return listOfNotNull(knownRev(), ownRev, rosterRev).maxOrNull()
     }
 
     private fun olderThanKnown(rev: Long): Boolean = latestRev()?.let { rev < it } ?: false
@@ -548,8 +562,10 @@ class PresenceHub(
                 dndResumedAt = statusInstantMillis(profile.text("dnd_resumed_at")),
                 loaded = true,
                 pauseUnsettled = it.pauseUnsettled,
+                behindRoster = it.behindRoster,
             )
         }
+        markBehind()
         expireDnd()
     }
 

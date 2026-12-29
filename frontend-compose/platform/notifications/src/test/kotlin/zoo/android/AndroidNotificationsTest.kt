@@ -515,6 +515,45 @@ class AndroidNotificationsTest {
     }
 
     @Test @Config(sdk = [35])
+    fun aStaleSaveAnswerKeepsRowsHeldUntilTheReadOfTheRosterRevisionArrives() = runTest {
+        val pausedAt = System.currentTimeMillis()
+        val until = kotlinx.datetime.Instant.fromEpochMilliseconds(pausedAt + 3_600_000).toString()
+        val patched = CompletableDeferred<Unit>()
+        val read = CompletableDeferred<Unit>()
+        val f = Fixture(backgroundScope, engine = MockEngine { request ->
+            if (request.method.value == "PATCH") {
+                patched.await()
+                respond(obj("presence_override" to "auto", "profile_rev" to 6, "dnd_until" to until).toString())
+            } else {
+                read.await()
+                respond(obj("presence_override" to "auto", "profile_rev" to 7, "dnd_until" to until).toString())
+            }
+        })
+        try {
+            f.app.presence.adoptProfile(obj("presence_override" to "auto", "profile_rev" to 5))
+            // 版 5（通知はオン）から停止を保存する（版 6）。その応答より先に、ほかの端末のステータスの変更（版 7）が
+            // 名簿に届き、版 7 の読み込みは遅い。
+            val pause = launch(Dispatchers.Default) { f.app.presence.pauseNotifications(pausedAt + 3_600_000) }
+            withTimeout(5_000) { while (!f.app.presence.own.value.pauseUnsettled) yield() }
+            f.app.presence.noticeRev(7)
+            patched.complete(Unit)
+            pause.join()
+            // 版 6 の応答は捨てた。版 5 の設定（オン）で停止中の新着を出さず、版 7 を読むまで保留する。
+            val rows = listOf(rowAt("during", pausedAt + 1_000))
+            f.notifications.update(rows)
+            assertTrue(shownTags(f).isEmpty())
+            read.complete(Unit)
+            awaitReal { f.app.presence.settingsRev == 7L }
+            f.notifications.update(rows)
+            assertTrue(shownTags(f).isEmpty(), "版 7 の設定で停止中と分かったので出さない")
+        } finally {
+            patched.complete(Unit)
+            read.complete(Unit)
+            f.close()
+        }
+    }
+
+    @Test @Config(sdk = [35])
     fun rowsCreatedDuringAKnownPauseThatSyncLateNeverNotify() = runTest {
         val pauseEnd = kotlinx.datetime.Instant.parse("2026-11-16T00:30:00Z").toEpochMilliseconds()
         org.robolectric.RuntimeEnvironment.getApplication().getSharedPreferences("notification-pause", 0).edit()
