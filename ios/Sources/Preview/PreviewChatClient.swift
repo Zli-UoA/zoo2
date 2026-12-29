@@ -84,7 +84,37 @@ final class PreviewChatClient: ChatClient {
                                    status_text: "昼休み", status_emoji: "🍱", status_expires_at: "2099-01-01 03:00:00+00")
     private let otherColleague = Person(id: "99999999-9999-4999-8999-999999999999", user_name: "aoi", display_name: "あおい",
                                         status_text: "在宅勤務", status_emoji: ":sakura:")
+    /// 共有ユーザーに本人を含めるか（所属 0 件の本人を試すときは `false`）。
+    var listsCurrentUser = true
+    /// アカウントの絵文字の一覧（空の一覧を試すときに変える）。
+    var previewEmojiAccounts = [EmojiAccount(username: "sakura", display_name: "さくら", avatar_url: "https://ui.test.invalid/stamp.png"),
+                                EmojiAccount(username: "zoo", display_name: "動物園", avatar_url: nil)]
     private var previewPeople: [Person] { [currentUser.applying(previewStatus), colleague, otherColleague] }
+    /// テスト用：受けた取得の種類（添字が受けた順番）。
+    private(set) var requestLog: [String] = []
+    /// テスト用：この種類の取得は、受けた順番が `heldRequests` から外されるまで応答しない。
+    var heldKinds: Set<String> = []
+    var heldRequests: Set<Int> = []
+
+    /// 取得を記録し、止められていれば外されるまで待ってから返す。応答の内容は、取得を受けた時点の値にする。
+    func respond<T: Sendable>(_ kind: String, _ value: T) async -> T {
+        let index = requestLog.count
+        requestLog.append(kind)
+        if heldKinds.contains(kind) { heldRequests.insert(index) }
+        while heldRequests.contains(index), !Task.isCancelled { try? await Task.sleep(for: .milliseconds(10)) }
+        return value
+    }
+
+    func requests(_ kind: String) -> [Int] { requestLog.indices.filter { requestLog[$0] == kind } }
+
+    func peopleSnapshot() async throws -> (people: [Person], fresh: Bool) {
+        let people = listsCurrentUser ? previewPeople : previewPeople.filter { $0.id != currentUser.id }
+        return (await respond("people", people), true)
+    }
+
+    func directorySnapshot() async throws -> (people: [Person], fresh: Bool) {
+        (await respond("directory", previewPeople), true)
+    }
     private static let discoverableID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
     private var unjoinedPublicIDs: Set<String> = [PreviewChatClient.discoverableID]
     private var readPositions: [String: String] = [:]
@@ -685,12 +715,11 @@ final class PreviewChatClient: ChatClient {
             .map { previewReadState($0.id) }
     }
     func emojis() async throws -> [WorkspaceEmoji] {
-        [WorkspaceEmoji(name: "sakura", url: "https://ui.test.invalid/stamp.png", category: "動物園", aliases: ["hana"])]
+        await respond("emojis", [WorkspaceEmoji(name: "sakura", url: "https://ui.test.invalid/stamp.png", category: "動物園", aliases: ["hana"])])
     }
 
     func emojiAccounts() async throws -> [EmojiAccount] {
-        [EmojiAccount(username: "sakura", display_name: "さくら", avatar_url: "https://ui.test.invalid/stamp.png"),
-         EmojiAccount(username: "zoo", display_name: "動物園", avatar_url: nil)]
+        await respond("emojiAccounts", previewEmojiAccounts)
     }
 
     func observeReactions(channelID: String, receive: @MainActor ([MessageReaction]?) -> Void) async throws {

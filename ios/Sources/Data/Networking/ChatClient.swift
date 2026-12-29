@@ -8,6 +8,8 @@ protocol ChatClient: InboxClient, HomeClient, CallClient, TypingClient, GlobalSe
     func updatePublicProfile(name: String, summary: String) async throws -> PublicProfile
     /// 本人のステータスを保存し、保存後の値を返す（`PATCH /api/users/me/profile`）。
     func updateStatus(_ status: UserStatus) async throws -> UserStatus
+    /// 本人のステータスを読む（`GET /api/users/me/profile`）。共有ユーザーに本人の行がないときだけ使う。
+    func ownStatus() async throws -> UserStatus
     func channels() async throws -> [Channel]
     func joinedThreads(before: String?, through: String?) async throws -> ChannelThreadPage
     func channel(id: String) async throws -> Channel

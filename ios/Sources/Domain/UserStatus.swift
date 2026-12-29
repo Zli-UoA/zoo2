@@ -24,6 +24,12 @@ struct UserStatus: Equatable, Sendable {
             && !text.contains("\0") && !emoji.contains("\0")
     }
 
+    /// 保存がサーバーに届くまでに期限が過ぎて、拒否されたか（`PATCH /api/users/me/profile` の 400）。
+    static func isPastExpiryRejection(_ error: any Error) -> Bool {
+        if case ZooError.rejected(400, "Status expiry must be in the future") = error { return true }
+        return false
+    }
+
     /// Electric（PostgreSQL の timestamptz）は「2026-12-27 03:15:00+00」のように時差を時だけで返すため、分を補って読む。
     static func parseExpiry(_ raw: String) -> Date? {
         var value = raw.trimmingCharacters(in: .whitespaces)

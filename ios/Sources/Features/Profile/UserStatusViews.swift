@@ -168,8 +168,14 @@ struct UserStatusEditor: View {
                 } catch {
                     guard !Task.isCancelled else { return }
                     // 入力は残し、そのまま再試行できるようにする。
-                    if case ZooError.expiredSession = error { workspace.report(error) }
-                    else { self.error = "保存できませんでした。もう一度お試しください。" }
+                    if case ZooError.expiredSession = error {
+                        workspace.report(error)
+                    } else if UserStatus.isPastExpiryRejection(error) {
+                        // 保存を押した時点では期限内でも、サーバーに届くまでに過ぎたときは、期限を選び直してもらう。
+                        self.error = "期限が過ぎています。期限を選び直してください。"
+                    } else {
+                        self.error = "保存できませんでした。もう一度お試しください。"
+                    }
                 }
                 saving = nil
             }

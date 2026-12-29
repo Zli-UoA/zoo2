@@ -35,6 +35,10 @@ extension NativeChatClient {
         let data = try await api.data("api/users/me/profile", method: "PATCH", body: status.requestBody)
         return try JSONDecoder().decode(UserStatus.self, from: data)
     }
+
+    func ownStatus() async throws -> UserStatus {
+        try await api.get("api/users/me/profile")
+    }
 }
 
 #if DEBUG
@@ -53,6 +57,10 @@ extension PreviewChatClient {
         if let expiresAt = status.expiresAt, expiresAt <= .now { throw ZooError.rejected(400, "Status expiry must be in the future") }
         previewStatus = status
         return status
+    }
+
+    func ownStatus() async throws -> UserStatus {
+        await respond("ownStatus", previewStatus)
     }
 }
 #endif

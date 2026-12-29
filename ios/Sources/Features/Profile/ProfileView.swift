@@ -49,7 +49,13 @@ struct ProfileView: View {
                 }
             }
             Section("ステータス") {
-                Button { editingStatus = true } label: {
+                Button {
+                    // 共有ユーザーに本人がいないときは、本人のプロフィールを読み終えてから、その値で開く。
+                    Task {
+                        await workspace.loadOwnStatusIfMissing()
+                        editingStatus = true
+                    }
+                } label: {
                     HStack(spacing: AppDesign.spacing) {
                         if let emoji = ownStatus?.emoji, !emoji.isEmpty {
                             StatusEmojiView(emoji: emoji, workspace: workspace)
@@ -119,6 +125,8 @@ struct ProfileView: View {
             settingsDestination.safeAreaInset(edge: .top, spacing: 0) { CallBanner(workspace: workspace) }
         }
         .task { await workspace.loadStatusEmojis() }
+        // 共有ユーザーに本人がいない（所属 0 件など）ときだけ、本人のプロフィールからステータスを読む。
+        .task(id: workspace.ownRowMissing) { await workspace.loadOwnStatusIfMissing() }
         .sheet(isPresented: $editingStatus) {
             UserStatusEditor(workspace: workspace, current: ownStatus)
         }
