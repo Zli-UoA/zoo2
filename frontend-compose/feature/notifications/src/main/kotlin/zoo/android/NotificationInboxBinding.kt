@@ -43,16 +43,19 @@ class NotificationInboxBinding(private val app: Session, startup: CachedNotifica
     private data class Preview(val page: InboxPage, val locale: String, val responses: Map<String, FollowResponse>)
     private var last: Preview? = null
 
-    // 戻る途中は購読と既読処理を始めず、失効した行を表示から外す。
-    fun preview(responses: Map<String, FollowResponse>): AndroidScreen.Notifications? {
+    // 戻る途中と確定直後で同じ行を表示する。購読を始めず、削除や失効を確認する。
+    private fun previous(responses: Map<String, FollowResponse>): Pair<InboxPage, List<InboxItem>>? {
         val saved = last?.takeIf { it.locale == app.env.locale && it.responses == responses } ?: return null
         if (!app.env.homeVisible || app.repo.users.displaySources.value.denied) return null
         val page = saved.page
-        val revoked = inbox.revoked(page.inbox)
-        val items = page.items.filterNot { it.id in revoked }
-        if (items.isEmpty() && revoked.isNotEmpty()) return null
-        return notificationScreen(page, items)
+        val missing = inbox.missingOnReturn(page.inbox)
+        if (missing.isEmpty()) return page to page.items
+        val items = page.items.filterNot { it.id in missing }
+        return if (items.isEmpty()) null else page to items
     }
+
+    fun preview(responses: Map<String, FollowResponse>): AndroidScreen.Notifications? =
+        previous(responses)?.let { (page, items) -> notificationScreen(page, items) }
 
     private fun notificationScreen(page: InboxPage?, items: List<InboxItem>) =
         AndroidScreen.Notifications(items, nextCursor = page?.inbox?.source?.window?.cursor,
@@ -89,27 +92,31 @@ class NotificationInboxBinding(private val app: Session, startup: CachedNotifica
         val prepared = rememberPreparedFeed(Triple(app, app.env.homeVisible, users.denied), input.takeIf { visible })
         val saved = initial?.takeIf { app.env.homeVisible && !users.denied }
         val ready = prepared?.content
-        val page = DisplaySources(saved, ready?.takeIf {
+        val selected = DisplaySources(saved, ready?.takeIf {
             saved == null || it.inbox.source.window.origin == DisplayOrigin.Current
         }).select(null)?.value
-        if (initial != null && page !== initial) SideEffect { initial = null }
+        if (initial != null && selected !== initial) SideEffect { initial = null }
         DisposableEffect(this) {
             saved?.let { app.activityPubNotifications.restoreStartup(it.inbox) }
             onDispose { initial = null }
         }
-        val revoked = remember(page, blocked, channels.denied, inbox) {
-            derivedStateOf { page?.let { inbox.revoked(it.inbox) }.orEmpty() }
+        val previous = if (selected == null) previous(actions) else null
+        val page = selected ?: previous?.first
+        val revoked = remember(selected, blocked, channels.denied, inbox) {
+            derivedStateOf { selected?.let { inbox.revoked(it.inbox) }.orEmpty() }
         }.value
-        val items = remember(page, revoked) {
-            if (revoked.isEmpty()) page?.items.orEmpty() else page?.items.orEmpty().filterNot { it.id in revoked }
+        val items = previous?.second ?: remember(selected, revoked) {
+            if (revoked.isEmpty()) selected?.items.orEmpty()
+            else selected?.items.orEmpty().filterNot { it.id in revoked }
         }
         if (visible) DisposableEffect(inbox) {
             val unsubscribe = inbox.observe()
             onDispose { unsubscribe() }
         }
-        DisposableEffect(this, page, visible, locale, FeedRef(actions)) {
+        val returnPage = selected?.takeIf { it !== saved && prepared?.input === input }
+        DisposableEffect(this, page, returnPage, visible, locale, FeedRef(actions)) {
             displayed = page.takeIf { visible }
-            if (visible) last = page?.let { Preview(it, locale, actions) }
+            if (visible && returnPage != null) last = Preview(returnPage, locale, actions)
             onDispose { displayed = null }
         }
         return notificationScreen(page, items)

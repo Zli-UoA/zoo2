@@ -44,13 +44,19 @@ class NotificationInboxBindingTest {
     @Test fun restoredItemsOnlyOpenExistingTargetsUntilTheNewInboxCanReplaceThem() =
         refreshBoth(activityFirst = true, handoff = true)
 
+    @Test fun aDeletedChannelNotificationIsRemovedFromTheReturnPreview() =
+        refreshBoth(activityFirst = true, deleteWhileAway = true)
+
     private fun refreshBoth(
         activityFirst: Boolean, retry: Boolean = false, namesFirst: Boolean = false, handoff: Boolean = false,
+        deleteWhileAway: Boolean = false,
     ) = runTest {
         val names = CompletableDeferred<Unit>()
         val channels = CompletableDeferred<Unit>()
         val activity = CompletableDeferred<Unit>()
         val requests = mutableListOf<String>()
+        var removed = false
+        val showingList = mutableStateOf(true)
         val notice = """{"id":"local","user_id":"me","actor_id":"other","channel_id":"room",
             "message_id":"message","notification_type":"mention","created_at":"2026-12-01T00:00:00Z"}"""
         val second = notice.replace("local", "new").replace(":\"message\"", ":\"another\"")
@@ -73,11 +79,16 @@ class NotificationInboxBindingTest {
                         "/api/shapes/notifications" -> {
                             requests += path
                             channels.await()
-                            respond("""[{"key":"local","value":$notice,"headers":{"operation":"insert"}},
-                                {"key":"new","value":$second,"headers":{"operation":"insert"}},
-                                {"headers":{"control":"up-to-date"}}]""", headers = headersOf(
-                                "electric-handle" to listOf("h"), "electric-offset" to listOf("1_0"),
-                                "electric-cursor" to listOf("1"), "electric-schema" to listOf("{}"),
+                            val rows = when {
+                                !removed -> """{"key":"local","value":$notice,"headers":{"operation":"insert"}},
+                                    {"key":"new","value":$second,"headers":{"operation":"insert"}},"""
+                                request.url.parameters["offset"] == "-1" ->
+                                    """{"key":"new","value":$second,"headers":{"operation":"insert"}},"""
+                                else -> """{"key":"local","value":$notice,"headers":{"operation":"delete"}},"""
+                            }
+                            respond("""[$rows{"headers":{"control":"up-to-date"}}]""", headers = headersOf(
+                                "electric-handle" to listOf("h"), "electric-offset" to listOf(if (removed) "2_0" else "1_0"),
+                                "electric-cursor" to listOf(if (removed) "2" else "1"), "electric-schema" to listOf("{}"),
                                 "content-type" to listOf("application/json")))
                         }
                         "/api/activitypub/notifications" -> {
@@ -131,11 +142,11 @@ class NotificationInboxBindingTest {
             runCurrent()
             assertEquals(listOf("/api/activitypub/notifications", "/api/shapes/notifications", "/api/shapes/users"), requests.sorted())
             controller.get().setContent {
-                val page = inbox.screen(emptyMap(), visible = true)
+                val page = if (showingList.value) inbox.screen(emptyMap(), visible = true) else null
                 val badge = if (handoff) notificationBadgeCount(app, startup) else null
                 SideEffect {
                     if (badge != null) badges += badge
-                    items = page.items
+                    items = page?.items.orEmpty()
                     val ids = items.mapTo(mutableSetOf()) { it.id }
                     if ((frames.isNotEmpty() || ids == cached) && frames.lastOrNull() != ids) frames += ids
                     val name = items.firstOrNull { it.id.startsWith("channel:") }?.actors?.firstOrNull()?.name
@@ -184,6 +195,21 @@ class NotificationInboxBindingTest {
             assertTrue(inbox.accepts(local))
             assertFalse(inbox.accepts(post))
             assertEquals(if (retry) 4 else 3, requests.size)
+            if (deleteWhileAway) {
+                ui.runOnIdle { showingList.value = false }
+                ui.runOnIdle { assertEquals(fresh, inbox.preview(emptyMap())?.items?.map { it.id }?.toSet()) }
+                removed = true
+                app.repo.notifications.refresh(reconnect = true)
+                ui.waitUntil(5000) {
+                    runCurrent()
+                    val table = app.repo.notifications
+                    val current = table.connectionRows.value ?: table.displayRows.value
+                    current.map { it.text("id") } == listOf("new")
+                }
+                ui.runOnIdle {
+                    assertEquals(listOf("channel:notification:new"), inbox.preview(emptyMap())?.items?.map { it.id })
+                }
+            }
         } finally {
             controller.pause().stop().destroy()
             app.close()
@@ -268,6 +294,8 @@ class NotificationInboxBindingTest {
         val showingList = mutableStateOf(true)
         var screen: AndroidScreen.Notifications? = null
         var count = -1
+        var firstReturn: List<InboxItem>? = null
+        var recordingReturn = false
         try {
             app.activityPubNotifications.ensureLoaded()
             runCurrent()
@@ -279,6 +307,7 @@ class NotificationInboxBindingTest {
                 SideEffect {
                     screen = shown
                     count = badge
+                    if (recordingReturn && firstReturn == null && shown != null) firstReturn = shown.items
                 }
             }
             ui.waitUntil(5000) { runCurrent(); count == 1 && screen?.items?.size == 1 }
@@ -290,6 +319,14 @@ class NotificationInboxBindingTest {
             ui.runOnIdle {
                 assertFalse(inbox.accepts(open))
                 assertEquals(open.path, inbox.preview(emptyMap())?.items?.single()?.target)
+            }
+            ui.runOnUiThread {
+                recordingReturn = true
+                showingList.value = true
+            }
+            ui.runOnIdle { assertEquals(open.path, firstReturn?.singleOrNull()?.target) }
+            ui.runOnIdle { showingList.value = false }
+            ui.runOnIdle {
                 app.activityPubNotifications.discardPost("post")
                 assertNull(inbox.preview(emptyMap()))
                 assertFalse(inbox.accepts(open))

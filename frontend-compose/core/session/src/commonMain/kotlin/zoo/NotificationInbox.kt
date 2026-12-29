@@ -156,8 +156,11 @@ class NotificationInbox internal constructor(private val session: Session) {
 
     private fun current(row: Row, rows: List<Row>): Boolean {
         val id = row.text("id")
-        if (deniedTarget(row) || row.text("channel_id") in session.repo.channelsWithoutAccess.value) return false
-        val now = rows.firstOrNull { it.text("id") == id } ?: return false
+        return current(row, rows.firstOrNull { it.text("id") == id })
+    }
+
+    private fun current(row: Row, now: Row?): Boolean {
+        if (now == null || deniedTarget(row) || row.text("channel_id") in session.repo.channelsWithoutAccess.value) return false
         if (row === now) return true
         val display = now.nested("display_data")
         if ("message" in display && display.nested("message").isEmpty()) return false
@@ -174,6 +177,21 @@ class NotificationInbox internal constructor(private val session: Session) {
         val rows = table.connectionRows.value ?: table.displayRows.value
         return group.channel.orEmpty().all { current(it, rows) } &&
             group.mirrors.all { current(it.item, remote) }
+    }
+
+    /** 離れていた画面をもう一度描く前に、削除や移動も含めて表示内容を照合する。 */
+    fun missingOnReturn(inbox: PreparedInbox): Set<String> {
+        val table = session.repo.notifications
+        val denied = table.displaySources.value.denied
+        val notices = if (denied) emptyMap()
+            else (table.connectionRows.value ?: table.displayRows.value).associateBy { it.text("id") }
+        val remote = session.activityPubNotifications.items.associateBy { it.text("id") }
+        return inbox.groups.filterValues { group ->
+            val item = group.item
+            if (item != null) !current(item, remote[item.text("id")])
+            else denied || group.channel.orEmpty().any { !current(it, notices[it.text("id")]) } ||
+                group.mirrors.any { !current(it.item, remote[it.item.text("id")]) }
+        }.keys
     }
 
     /** 復元画面からの遷移だけを許す。接続後の確認で消えた行への遷移は受け付けない。 */
