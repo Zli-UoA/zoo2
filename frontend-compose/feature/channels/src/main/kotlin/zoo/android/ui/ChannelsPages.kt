@@ -60,6 +60,39 @@ internal fun unreadOnlySections(sections: List<ChannelSection>, keep: Set<String
     sections.map { section -> section.copy(channels = section.channels.filter { it.hasUnreadActivity || it.id in keep }) }
         .filter { it.channels.isNotEmpty() }
 
+/** 今の一覧で選べる絞り込み。復元した絞り込みが使えるようになるまでは「すべて」を表示する。 */
+fun availableChannelFilters(screen: AndroidScreen.Channels): List<ChannelListFilter> = ChannelListFilter.entries.filter { option ->
+    when (option) {
+        ChannelListFilter.All -> true
+        ChannelListFilter.Unread -> screen.unreadReady
+        ChannelListFilter.JoinedThreads -> screen.threadsLoaded || screen.threadsFailed
+    }
+}
+
+/** 絞り込みを反映した区分（開閉はまだ反映しない）。 */
+fun filteredChannelSections(filter: ChannelListFilter, sections: List<ChannelSection>, keep: Set<String?>): List<ChannelSection> =
+    when (filter) {
+        ChannelListFilter.All -> sections
+        ChannelListFilter.Unread -> unreadOnlySections(sections, keep)
+        ChannelListFilter.JoinedThreads -> sections.mapNotNull { section ->
+            val channels = section.channels.filter { !it.direct && (it.threads.isNotEmpty() || it.id in keep) }
+            section.copy(channels = channels).takeIf { channels.isNotEmpty() }
+        }
+    }
+
+/**
+ * 一覧に今出ている行の区分。[ChannelPage] と同じ絞り込みと開閉（「参加中のスレッド」では別の開閉状態）を反映する。
+ * 表示中の行だけを相手にする判定（ステータスの絵文字の取得など）に使う。
+ */
+fun shownChannelSections(
+    screen: AndroidScreen.Channels, requested: ChannelListFilter, collapsed: List<String>, threadCollapsed: List<String>,
+): List<ChannelSection> {
+    val filter = requested.takeIf { it in availableChannelFilters(screen) } ?: ChannelListFilter.All
+    val closed = if (filter == ChannelListFilter.JoinedThreads) threadCollapsed else collapsed
+    return filteredChannelSections(filter, screen.sections, setOf(screen.selected, screen.openChannelId))
+        .filter { it.kind.name !in closed }
+}
+
 @Composable
 fun ColumnScope.ChannelPage(
     screen: AndroidScreen.Channels,
@@ -72,13 +105,7 @@ fun ColumnScope.ChannelPage(
 ) {
     val filterState = channelListFilterState ?: LocalChannelListFilter.current ?: rememberSaveable { mutableStateOf(ChannelListFilter.All) }
     var requestedFilter by filterState
-    val availableFilters = ChannelListFilter.entries.filter { option ->
-        when (option) {
-            ChannelListFilter.All -> true
-            ChannelListFilter.Unread -> screen.unreadReady
-            ChannelListFilter.JoinedThreads -> screen.threadsLoaded || screen.threadsFailed
-        }
-    }
+    val availableFilters = availableChannelFilters(screen)
     // 復元したフィルターが使えるようになるまで、全件を表示する。
     val filter = requestedFilter.takeIf { it in availableFilters } ?: ChannelListFilter.All
     val collapsedState: MutableState<ArrayList<String>> = LocalCollapsedChannelSections.current
@@ -102,16 +129,7 @@ fun ColumnScope.ChannelPage(
     val filterSwipe = Modifier.swipeSelection(availableFilters, filter, ::selectFilter)
     val keepChannels = setOf(screen.selected, screen.openChannelId)
     val filteringUnread = filter == ChannelListFilter.Unread
-    val sections = remember(filter, screen.sections, keepChannels) {
-        when (filter) {
-            ChannelListFilter.All -> screen.sections
-            ChannelListFilter.Unread -> unreadOnlySections(screen.sections, keepChannels)
-            ChannelListFilter.JoinedThreads -> screen.sections.mapNotNull { section ->
-                val channels = section.channels.filter { !it.direct && (it.threads.isNotEmpty() || it.id in keepChannels) }
-                section.copy(channels = channels).takeIf { channels.isNotEmpty() }
-            }
-        }
-    }
+    val sections = remember(filter, screen.sections, keepChannels) { filteredChannelSections(filter, screen.sections, keepChannels) }
     // 未読の最初の子が入れ替わっても、見出しは全件表示の順を保つ。
     val joinedEntries = remember(screen.sections, screen.themeTopics, sections) {
         val joined = screen.sections.firstOrNull { it.kind == ChannelSectionKind.Joined }

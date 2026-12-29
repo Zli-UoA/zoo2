@@ -346,6 +346,28 @@ class UserStatusSamplesTest {
     }
 
     @Test
+    fun anImageThatFailedOfflineIsRetriedWhenBackOnline() {
+        var online by mutableStateOf(false)
+        var loads = 0
+        val image = androidx.compose.ui.graphics.ImageBitmap(4, 4)
+        ui.setContent {
+            CompositionLocalProvider(
+                LocalUserStatusDisplay provides UserStatusDisplay(image = { "https://zoo.test/party.png" }),
+                LocalCachedTimelineImage provides { null },
+                LocalTimelineImage provides { loads++; if (online) image else null },
+                LocalTimelineImageOnline provides online,
+            ) { StatusEmoji(":party:", UserStatusDesign.nameEmoji, AndroidColors(false).foreground) }
+        }
+        // オフラインでは取得できず、元の文字列を示す。
+        ui.onNodeWithText(":party:").assertExists()
+        // 同じ画面のまま接続が戻ったら、読み直して画像にする。
+        ui.runOnIdle { online = true }
+        ui.onNodeWithContentDescription(":party:").assertExists()
+        ui.onNodeWithText(":party:").assertDoesNotExist()
+        ui.runOnIdle { assertEquals(2, loads) }
+    }
+
+    @Test
     fun theSavedStatusIsJudgedWhenShownAndWhenCopied() {
         val editor = UserStatusEditorState(UserStatus.Empty, baseRev = 4)
         var clock = now
