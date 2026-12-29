@@ -16,6 +16,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.verticalScroll
 import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -41,10 +43,11 @@ class PresenceSamplesTest {
     private val retained get() = retains.filterValues { it > 0 }.keys
     private val display = PresenceDisplay(
         mapOf("mizuki" to Presence.Active, "nagi" to Presence.Away, "me" to Presence.Active),
-    ) { id, _ ->
-        retains[id] = (retains[id] ?: 0) + 1
-        ({ retains[id] = retains.getValue(id) - 1 })
-    }
+        retain = { id, _ ->
+            retains[id] = (retains[id] ?: 0) + 1
+            ({ retains[id] = retains.getValue(id) - 1 })
+        },
+    )
 
     private fun images(media: TimelineMedia) = if (media.key == "fixture-avatar") avatar else null
 
@@ -119,6 +122,31 @@ class PresenceSamplesTest {
         // 会話を閉じて一覧に戻ったら、また照会の対象に加える。
         ui.runOnIdle { visible = null }
         ui.runOnIdle { assertEquals(setOf("mizuki"), retained) }
+    }
+
+    @Test
+    fun aLampReportsWhetherItIsOnScreenEvenWhileItsPresenceIsUnknown() {
+        val shown = mutableMapOf<String, Boolean>()
+        val tracking = PresenceDisplay(mapOf("mizuki" to Presence.Active), { _, _ -> {} }) { id, _, visible -> shown[id] = visible }
+        val scroll = androidx.compose.foundation.ScrollState(0)
+        ui.setContent {
+            CompositionLocalProvider(LocalPresenceDisplay provides tracking) {
+                // 高さ 100dp の枠の中で、みずきは見えていて、ゆい（在席が不明でランプを描かない）は 1000dp 下にある。
+                androidx.compose.foundation.layout.Column(Modifier.height(100.dp).verticalScroll(scroll)) {
+                    PresenceLamp("mizuki", AndroidColors(false), 40.dp)
+                    Box(Modifier.height(1000.dp))
+                    PresenceLamp("yui", AndroidColors(false), 40.dp)
+                }
+            }
+        }
+        ui.runOnIdle { assertEquals(mapOf("mizuki" to true), shown.filterValues { it }) }
+        assertEquals(false, shown["yui"] ?: false)
+        // スクロールでゆいが見えてきて、みずきは外に出た。
+        ui.runOnIdle { kotlinx.coroutines.runBlocking { scroll.scrollTo(scroll.maxValue) } }
+        ui.runOnIdle {
+            assertEquals(true, shown["yui"])
+            assertEquals(false, shown["mizuki"])
+        }
     }
 
     @Test

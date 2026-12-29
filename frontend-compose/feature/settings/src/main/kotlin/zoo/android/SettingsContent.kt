@@ -35,10 +35,16 @@ interface SettingsContent : SettingsWindow {
         return OwnAccountSummary(name, handle, timelineAvatarUrl(app.config.apiBaseUrl, row), me)
     }
 
-    /** 本人のメニューの在席と通知の行（Web の左下のメニューと同じ順）。設定を読めるまでは出さない。 */
+    /**
+     * 本人のメニューの在席と通知の行（Web の左下のメニューと同じ順）。設定を読めるまでは、在席の切り替えを出さず、通知を
+     * 「オン」と示さずに「確認中…」とする（押せない。アカウントを開いたとき・オンラインに戻ったとき・名簿の版が進んだときに
+     * 読み直す）。
+     */
     private fun presenceEntries(): List<SettingsEntry> {
         val own = app.presence.own.value
-        if (!own.loaded) return emptyList()
+        if (!own.loaded) {
+            return listOf(SettingsEntry.Information("notification-pause", app.t("notifications.title"), app.t("userStatus.unknown")))
+        }
         // 切り替えは実効の在席でなく手動設定に従う（不明のランプでも離席にできる）。
         val toggle = app.t(if (own.manualAway) "userStatus.setActive" else "userStatus.setAway")
         val now = kotlin.time.Clock.System.now().toEpochMilliseconds()

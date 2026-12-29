@@ -135,7 +135,7 @@ fun rememberSettingsBinding(
             session.ownUserStatus.collectAsState().value
             val own = session.presence.own.collectAsState().value
             session.repo.users.displayRows.collectAsState().value
-            // 起動時に本人の設定を読めなかったら、アカウントを開いたときに読み直す（在席と通知の行はそれまで出さない）。
+            // 起動時に本人の設定を読めなかったら、アカウントを開いたときに読み直す（それまで在席の行は出さず、通知は「確認中…」）。
             LaunchedEffect(own.loaded, env.online, env.visible) {
                 if (!own.loaded && env.online && env.visible) session.presence.loadOwn()
             }

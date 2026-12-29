@@ -235,7 +235,11 @@ class PresenceHub(
     private class Target(var at: Long) {
         val channels = mutableListOf<String?>()
         var pinned: String? = null
+        /** 画面に見えているランプ（開いているプロフィールを含む）。1 つでもあれば先に照会する。 */
+        val shownBy = mutableSetOf<Any>()
     }
+    /** 直前の照会に入れた相手。 */
+    private var lastQueried: Set<String> = emptySet()
     private val targets = LinkedHashMap<String, Target>()
     private var queryTimer: Job? = null
     /** 進行中の照会。非表示・切断で取り消し、[queryEpoch] を進めてその間にまたがった結果を捨てる。 */
@@ -744,6 +748,20 @@ class PresenceHub(
     }
 
     /**
+     * [userId] のランプ [lamp]（表示箇所ごとの鍵）が画面に見えているか。見えている相手は上限を超えるときに先に照会し、見えてきた
+     * 相手が直前の照会に入っていなければ読む（追加の照会は5秒に1回まで）。
+     */
+    fun shown(userId: String, lamp: Any, visible: Boolean) {
+        if (stopped) return
+        val target = targets[userId] ?: return
+        if (!visible) {
+            target.shownBy.remove(lamp)
+            return
+        }
+        if (target.shownBy.add(lamp) && target.shownBy.size == 1 && userId !in lastQueried) scheduleQuery(PRESENCE_BATCH_MS)
+    }
+
+    /**
      * [delay] 後（前回の照会から [PRESENCE_MIN_QUERY_GAP_MS] 以上あけて）に照会する。予定済みの照会が後なら早める。
      * [wake]（前面に戻した、オンラインに戻った）は失敗後の待機を打ち切る。新しい相手は待機を待つ。
      */
@@ -801,11 +819,14 @@ class PresenceHub(
         // heartbeat が失敗してから次に届くまで（接続が切れている間）は、照会の期限が来ても対象が増えても照会しない。
         if (stopped || !visible || !online || linkDown || targets.isEmpty()) return
         val epoch = queryEpoch
-        val sorted = targets.entries.sortedByDescending { it.value.at }
+        // 上限を超えるときは、画面に見えている相手を先にし、残りを新しく表示した順で埋める。
+        val sorted = targets.entries.sortedWith(
+            compareByDescending<Map.Entry<String, Target>> { it.value.shownBy.isNotEmpty() }.thenByDescending { it.value.at })
         val chosen = sorted.take(PRESENCE_MAX_TARGETS).map { it.key to channelOf(it.key, it.value) }
         // 上限を超えた相手は、要求を大きくせず不明にする。
         val extra = sorted.drop(PRESENCE_MAX_TARGETS).map { it.key }.toSet()
         if (extra.isNotEmpty()) othersState.update { it - extra }
+        lastQueried = chosen.mapTo(HashSet()) { it.first }
         querying = true
         dirty = false
         dirtyWake = false

@@ -11,6 +11,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -32,6 +34,8 @@ import zoo.Presence
 class PresenceDisplay(
     val presence: Map<String, Presence> = emptyMap(),
     val retain: (userId: String, channelId: String?) -> () -> Unit = { _, _ -> {} },
+    /** ランプ（[lamp] は表示箇所ごとの鍵）が画面に見えているか。上限を超えるときに見えている相手を先に照会する。 */
+    val shown: (userId: String, lamp: Any, visible: Boolean) -> Unit = { _, _, _ -> },
 )
 
 val LocalPresenceDisplay = compositionLocalOf { PresenceDisplay() }
@@ -47,18 +51,34 @@ fun PresenceLamp(userId: String, colors: AndroidColors, avatar: Dp, modifier: Mo
     if (LocalHomeRowVisible.current == false) return
     val display = LocalPresenceDisplay.current
     val retain = display.retain
-    DisposableEffect(userId, channelId, retain) {
+    val shown = display.shown
+    val lamp = remember { Any() }
+    // 画面に見えているか（スクロールの外に出た行は見えていない）。ランプが不明で描かない間も、同じ場所で確かめる。
+    var visible by remember { mutableStateOf(false) }
+    DisposableEffect(userId, channelId, retain, shown) {
         val release = retain(userId, channelId)
-        onDispose(release)
+        if (visible) shown(userId, lamp, true)
+        onDispose {
+            shown(userId, lamp, false)
+            release()
+        }
     }
-    val presence = display.presence[userId] ?: return
+    val track = Modifier.onGloballyPositioned { coordinates ->
+        val bounds = coordinates.boundsInWindow()
+        val now = bounds.width > 0f && bounds.height > 0f
+        if (now != visible) {
+            visible = now
+            shown(userId, lamp, now)
+        }
+    }
+    val size = PresenceDesign.lamp(avatar)
+    val presence = display.presence[userId] ?: return Box(modifier.size(size).then(track))
     val label = when (presence) {
         Presence.Active -> androidLabel("userStatus.active", "アクティブ")
         Presence.Away -> androidLabel("userStatus.away", "離席中")
     }
-    val size = PresenceDesign.lamp(avatar)
     Box(
-        modifier.size(size).clip(CircleShape).background(colors.background).padding(PresenceDesign.lampEdge)
+        modifier.size(size).then(track).clip(CircleShape).background(colors.background).padding(PresenceDesign.lampEdge)
             .testTag("presence-lamp")
             .semantics { contentDescription = label },
     ) {
