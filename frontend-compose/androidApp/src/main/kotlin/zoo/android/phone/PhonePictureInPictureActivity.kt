@@ -21,7 +21,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import works.zli.zoo.R
 import androidx.lifecycle.lifecycleScope
-import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.launch
@@ -60,10 +60,10 @@ class PhonePictureInPictureActivity : ComponentActivity() {
             small = small, enterOnResume = savedInstanceState == null && !small,
         ), ::valid, avatars = {
             if (call.kind != "dm") flowOf(null) else {
-                val members = if (call.peerUserId == null) host.app.repo.members.rows else flowOf(emptyList())
-                combine(host.app.repo.users.replicatedRows, members) { users, rows ->
-                    val peer = call.peerUserId ?: callPeerId(call.target, host.app.config.userId, rows)
-                    users.firstOrNull { it.text("id") == peer }?.text("avatar_url")
+                host.app.repo.directory.map { directory ->
+                    val peer = call.peerUserId ?: callPeerId(call.target, host.app.config.userId,
+                        directory.membersByChannel[call.target].orEmpty())
+                    directory.usersById[peer]?.text("avatar_url")
                 }.flowOn(phoneDisplayDispatcher)
             }
         }, finish = ::finish, enter = {

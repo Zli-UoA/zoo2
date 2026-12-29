@@ -114,7 +114,7 @@ private fun ChannelListHost.access(channel: Row, context: ChannelContext): Chann
     val memberships = repo.members.connectionRows.value ?: return null
     val joined = !repo.sidebarChannelExcluded(channel.text("id")) &&
         memberships.any { it.text("channel_id") == visit.channel && it.text("user_id") == me && !it.present("deleted_at") }
-    val thread = state.threadDetails.takeIf { it.text("id") == visit.thread }
+    val thread = session.threadDetails.get(visit.channel, visit.thread, verified = true)
     val policy = channel.channelPolicy(me, session.canAdminister)
     return ChannelAccess(joined, channel.isDmChannel(), policy.archived, policy.manager, channel.flag("is_private"),
         context.threadCanReopen && policy.canPost(joined), thread?.text("membership"), thread?.present("thread_archive_at") == true)
@@ -207,8 +207,7 @@ private fun ChannelListHost.settingAction(intent: ListIntent.Action, context: Ch
                     if (key == "encrypt-dm" && !canEncrypt(latest)) return
                     if (key == "channel-private" && (latest.indicatesEncryption() || session.isEncryptedChannel(latest.text("id")))) return
                     if (key == "pin" || key == "unpin") {
-                        val (confirmed, pending) = data.pins()
-                        if ((id in pinsWithPending(confirmed, pending)) != (key == "unpin")) return
+                        if ((id in session.channelPins.ids) != (key == "unpin")) return
                     }
                     perform(action, source, latest)
                 }

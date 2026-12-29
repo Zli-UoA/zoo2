@@ -83,7 +83,7 @@ class IncomingCallActivity : ComponentActivity() {
             channel = intent.getStringExtra("incomingChannel").orEmpty(),
         ), ::valid, avatars = {
             val peer = host?.controller?.call?.peerUserId
-            if (host == null || peer == null) flowOf(null) else host.app.repo.users.replicatedRows.map { rows ->
+            if (host == null || peer == null) flowOf(null) else host.app.repo.users.displayRows.map { rows ->
                 rows.firstOrNull { it.text("id") == peer }?.text("avatar_url")
             }.flowOn(phoneDisplayDispatcher)
         }, finish = ::finish, unlock = ::unlock) { action ->

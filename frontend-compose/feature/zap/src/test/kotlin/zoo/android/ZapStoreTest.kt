@@ -47,6 +47,85 @@ class ZapStoreTest {
         store.close()
     }
 
+    @Test fun reenteringCatalogKeepsItsWholeRangeUntilTheRefreshSucceedsOrAccessIsDenied() = runTest {
+        val waiting = CompletableDeferred<Unit>()
+        val calls = mutableListOf<String?>()
+        var phase = 0
+        val source = object : Source() {
+            override suspend fun catalog(cursor: String?, previous: ZapCatalogPage?): ZapCatalogPage {
+                calls += cursor
+                if (phase == 1 && cursor != null) {
+                    waiting.await()
+                    throw zoo.ApiException(503)
+                }
+                if (phase == 2) return ZapCatalogPage(emptyList(), null)
+                if (phase == 3) throw zoo.ApiException(403)
+                val item = entry.copy(id = cursor ?: "head", name = "v$phase")
+                return if (cursor == null) ZapCatalogPage(listOf(item), "next")
+                    else ZapCatalogPage(checkNotNull(previous).items + item, null)
+            }
+        }
+        val store = ZapStore(backgroundScope, source, null) {}
+        fun resume() {
+            store.dispatch(ZapIntent.Visible(false))
+            store.dispatch(ZapIntent.Visible(true))
+            runCurrent()
+        }
+        store.dispatch(ZapIntent.Visible(true))
+        runCurrent()
+        store.dispatch(ZapIntent.More("next"))
+        runCurrent()
+        val original = assertNotNull(store.state.value.catalog)
+        assertEquals(2, original.items.size)
+        phase++
+        resume()
+        assertSame(original, store.state.value.catalog)
+        assertEquals(listOf(null, "next", null, "next"), calls)
+        waiting.complete(Unit)
+        runCurrent()
+        assertSame(original, store.state.value.catalog)
+        assertTrue(store.state.value.catalogFailed)
+        phase++
+        resume()
+        assertTrue(assertNotNull(store.state.value.catalog).isEmpty)
+        phase++
+        resume()
+        assertNull(store.state.value.catalog)
+        assertTrue(store.state.value.catalogFailed)
+        store.close()
+    }
+
+    @Test fun networkSwitchDiscardsADelayedDenialAndDoesNotFetchOffline() = runTest {
+        val release = CompletableDeferred<Unit>()
+        var calls = 0
+        val source = object : Source() {
+            override suspend fun catalog(cursor: String?, previous: ZapCatalogPage?): ZapCatalogPage {
+                if (++calls == 2) {
+                    withContext(NonCancellable) { release.await() }
+                    throw zoo.ApiException(403)
+                }
+                return ZapCatalogPage(listOf(entry.copy(name = "Board $calls")), null)
+            }
+        }
+        val store = ZapStore(backgroundScope, source, null) {}
+        fun switch(connection: Int, online: Boolean = true) {
+            store.dispatch(ZapIntent.Visible(true, online, connection))
+            runCurrent()
+        }
+        switch(1)
+        switch(2)
+        switch(3, false)
+        assertEquals(2, calls)
+        assertEquals("Board 1", store.state.value.catalog?.items?.single()?.name)
+        switch(4)
+        release.complete(Unit)
+        runCurrent()
+        assertEquals(3, calls)
+        assertEquals("Board 3", store.state.value.catalog?.items?.single()?.name)
+        assertFalse(store.state.value.catalogFailed)
+        store.close()
+    }
+
     @Test fun onlyTheDisplayedVersionCanBeApprovedAndConsentIsNotRepeatedOnResume() = runTest {
         val accepted = CompletableDeferred<Unit>()
         val approved = mutableListOf<String>()

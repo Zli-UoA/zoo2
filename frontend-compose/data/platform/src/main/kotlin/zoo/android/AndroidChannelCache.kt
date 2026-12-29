@@ -35,7 +35,8 @@ class StartupChannels(
     private val initialLabels = context.localeText(initialLanguage)
     override val rowsById by lazy { saved.channels.associateBy { it.text("id") } }
     override val initialIndex by lazy {
-        StartupIndex(saved.sections(account, initialLanguage, includeSelfDmRow = true, translate = initialLabels))
+        StartupIndex(saved.sections(account, initialLanguage, includeSelfDmRow = true, translate = initialLabels),
+            folders.topics)
     }
 
     private val directory = accountCacheDirectory(context, account.server, account.userId)
@@ -138,25 +139,30 @@ class AndroidChannelCache(
         canOpenChannel: (String) -> Boolean,
         translate: (String, Map<String, String>) -> String,
     ): CachedNotifications = withContext(startupDisplayDispatcher) {
-        val (raw, people) = withContext(Dispatchers.IO) {
-            cache.read(shapeCacheKey(config, "notifications")) to (users ?: rows("users"))
-        }
-        val notifications = runCatching {
-            raw?.let { json.parseToJsonElement(it).jsonArray.map { item -> item.jsonObject } }.orEmpty()
-        }.getOrDefault(emptyList())
+        // 保存済みの両方の通知と表示名を同じ一覧として渡す。既に読んだ利用者は再取得しない。
+        val (local, saved) = DisplayRead.parallel(
+            {
+                DisplayRead.parallel(
+                    { withContext(Dispatchers.IO) { rows("notifications") } },
+                    { users ?: withContext(Dispatchers.IO) { rows("users") } },
+                )
+            },
+            { activityPubSnapshot(ActivityPubDisplay.notifications) },
+        )
+        val (notifications, people) = local
         val dateTime = DateTimeFormatter.ofPattern("yyyy/MM/dd HH:mm", Locale.forLanguageTag(locale))
             .withZone(ZoneId.systemDefault())
-        val saved = activityPubSnapshot(ActivityPubDisplay.notifications)
         val federated = saved.array("items").rows()
-        val items = cachedNotificationDisplays(notifications, people.toList(), translate, { timestamp ->
+        val unread = (saved["unread_count"] as? JsonPrimitive)?.intOrNull ?: 0
+        val prepared = cachedNotificationPage(notifications, people.toList(), translate, { timestamp ->
             timestampMillis(timestamp)?.let { dateTime.format(Instant.ofEpochMilli(it)) } ?: timestamp
-        }, federated).map {
+        }, federated, unread)
+        val items = prepared.items.map {
             it.copy(target = it.target?.takeIf { path -> path.startsWith("post:") || canOpenChannel(path) },
                 followActor = null, followActivity = null, reactionContext = null).inboxItem()
         }
-        val unread = (saved["unread_count"] as? JsonPrimitive)?.intOrNull ?: 0
         CachedNotifications(items, unreadMentionsByChannel(notifications),
-            unifiedUnreadCount(notifications, federated, unread))
+            unifiedUnreadCount(notifications, federated, unread), InboxPage(prepared, items))
     }
 
     private suspend fun activityPubSnapshot(key: String): Row {

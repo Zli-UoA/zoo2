@@ -117,7 +117,8 @@ fun ColumnScope.ChannelPage(
         val joined = screen.sections.firstOrNull { it.kind == ChannelSectionKind.Joined }
         val visible = sections.firstOrNull { it.kind == ChannelSectionKind.Joined }
         if (joined == null || visible == null || screen.themeTopics.isEmpty()) emptyList()
-        else themeTopicFolders(joined.channels, screen.themeTopics, visible.channels)
+        else joined.folders?.visible(visible.channels)
+            ?: themeTopicFolders(joined.channels, screen.themeTopics, visible.channels)
     }
     val hasJoinedThreads = filteringThreads && sections.any { section -> section.channels.any { it.threads.isNotEmpty() } }
     // スレッドだけに絞った結果が空でも、失敗した取得の再試行や次ページを開ける。

@@ -237,6 +237,42 @@ class E2eeSetupTest {
     }
 
     @Test
+    fun deviceDirectorySharesOneCheckBetweenWindowsAndDiscardsItAfterAChange() = runBlocking<Unit> {
+        val device = Device("overview")
+        device.setup.begin().session.use { device.setup.completeSetup(it, "t") }
+        var calls = 0
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val owner = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val reads = DeviceListReads(owner, Dispatchers.IO, MutableStateFlow(device.store), device.setup) {
+            calls++
+            started.complete(Unit)
+            release.await()
+            JsonArray(listOf(buildJsonObject { put("device_id", device.store.deviceId) }))
+        }
+        try {
+            val before = server.keyQueries
+            val queried = CompletableDeferred<Unit>()
+            server.onQuery = { queried.complete(Unit) }
+            val first = async(start = CoroutineStart.UNDISPATCHED) { reads.read(device.store, 1) }
+            val second = async(start = CoroutineStart.UNDISPATCHED) { reads.read(device.store, 1) }
+            started.await()
+            withTimeout(5_000) { queried.await() }
+            assertFalse(first.isCompleted)
+            release.complete(Unit)
+            assertEquals(DeviceSetup.Unlocked, first.await().status)
+            assertTrue(second.await().devices.single().current)
+            assertEquals(1, calls)
+            assertEquals(1, server.keyQueries - before)
+            reads.invalidate(setOf("old"))
+            reads.read(device.store, 1)
+            assertEquals(2, calls)
+        } finally {
+            owner.cancel()
+        }
+    }
+
+    @Test
     fun firstSetupSavesEverythingAfterReauth() = runBlocking<Unit> {
         val device = Device("a")
         assertEquals(E2eeStatus.NotSetUp, device.setup.loadStatus())
@@ -964,7 +1000,13 @@ internal class FakeSetupServer(private val userId: String) : E2eeSetupApi {
         put("signatures", JsonArray(signatures))
     }
 
-    override suspend fun queryOwnKeys(userId: String) = keysQuery()
+    var keyQueries = 0
+    var onQuery: () -> Unit = {}
+    override suspend fun queryOwnKeys(userId: String): JsonObject {
+        keyQueries++
+        onQuery()
+        return keysQuery()
+    }
 
     fun versionsJson() = buildJsonObject { put("versions", JsonArray(versions)) }
 

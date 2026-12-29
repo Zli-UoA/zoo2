@@ -119,8 +119,12 @@ internal fun HandleIncomingShare(
                 state.navigation.visitId == choice.visit && channel !in session.repo.channelsWithoutAccess.value &&
                 choice.direct?.available(incoming.access, account) != false
             fun destination(): Row? {
-                val rooms = session.repo.channels.rows.value
-                return shareDestination(channel ?: return null, rooms, session.repo.members.rows.value,
+                val directory = session.repo.directory.value
+                if (directory.denied) return null
+                // 保存済みの参加先を選んだ直後でも、参加解除や投稿禁止が届けば下書きに移さない。
+                val rooms = session.repo.channels.connectionRows.value ?: directory.channels
+                val members = session.repo.members.connectionRows.value ?: directory.members
+                return shareDestination(channel ?: return null, rooms, members,
                     account.userId, session.canAdminister, session.encryptedChannelIds(rooms))
             }
             suspend fun receive(): String? {
@@ -133,12 +137,13 @@ internal fun HandleIncomingShare(
                     if (!allowedType || !valid()) return unavailable
                     return state.receiveShare(incoming, null, confirmed = null, stillValid = ::valid)
                 }
-                if (incoming.directRequested || receivedWithoutSession) {
+                if (!incoming.offlineText || receivedWithoutSession) {
                     return state.receiveShare(incoming, channel, ::valid, receivedWithoutSession = receivedWithoutSession)
                 }
                 // 同じログインのオフライン下書きでは端末にある一覧を使う。同期後は変更前の候補を信用しない。
                 val room = destination()
-                fun cachedText() = incoming.offlineText && session.repo.channels.synchronizedRows.value == null &&
+                fun cachedText() = incoming.offlineText && !session.repo.directory.value.denied &&
+                    session.repo.channels.synchronizedRows.value == null &&
                     session.repo.members.synchronizedRows.value == null &&
                     currentDestinations.any { section -> section.channels.any { it.id == channel } }
                 if (room == null && !cachedText()) return unavailable

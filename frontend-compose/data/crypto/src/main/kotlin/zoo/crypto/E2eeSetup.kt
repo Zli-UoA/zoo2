@@ -13,6 +13,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.longOrNull
 import zoo.ApiException
+import zoo.DisplayRead
 import zoo.crypto.ffi.PasskeySlot
 import zoo.crypto.ffi.SetupSession
 import zoo.crypto.ffi.StartupCheck
@@ -104,10 +105,10 @@ class E2eeSetup(
     /** 鍵バックアップへの送信を 1 つずつにする（呼び出し元が端末の管理でも画面でも、送信を重ねない）。 */
     private val backupUpload = Mutex()
 
-    private suspend fun serverState(): Pair<String, String> = coroutineScope {
+    private suspend fun serverState(observe: (JsonObject?) -> Unit = {}): Pair<String, String> = coroutineScope {
         val keys = async { api.queryOwnKeys(userId) }
         val versions = async { api.backupVersions() }
-        keys.await().toString() to versions.await().toString()
+        keys.await().also(observe).toString() to versions.await().toString()
     }
 
     /** 今の状態を読む。解錠済みの端末は、起動時の確認（署名し直し、止まった初回設定の発見）も行う。 */
@@ -118,13 +119,33 @@ class E2eeSetup(
         return startupStatus(store, recorded, api.secretStorage())
     }
 
+    /** 端末一覧と設定状態を同時に読む。確認中に署名し直した場合だけ、署名後に一覧用の鍵を取り直す。 */
+    internal suspend fun deviceOverview(expected: ActiveKeyStore, devices: suspend () -> JsonArray): DeviceOverview {
+        val store = store()
+        check(store === expected)
+        val recorded = store.secretsRevision
+        val (rows, checked) = DisplayRead.parallel(devices, {
+            var observed: JsonObject? = null
+            val status = startupStatus(store, recorded, api.secretStorage()) { observed = it }
+            val setup = when (status) {
+                is E2eeStatus.Unlocked -> DeviceSetup.Unlocked
+                is E2eeStatus.Locked -> DeviceSetup.Locked
+                E2eeStatus.NotSetUp -> DeviceSetup.NotSetUp
+            }
+            setup to (observed ?: api.queryOwnKeys(userId))
+        })
+        return DeviceOverview(checked.first, deviceList(rows, checked.second, userId, store.deviceId))
+    }
+
     /**
      * `GET /api/e2ee/secret_storage` の応答と暗号ストアから状態を決め、要るなら自分の端末に署名し直す。
      *
      * 解錠済みの端末でも、最後に解錠したときの `secrets_revision` がサーバーの値と違えば、暗号ストアの鍵を
      * 使わずに解錠し直しを求める（TUI と同じ。古い値のまま鍵バックアップに送り続けないため）。
      */
-    private suspend fun startupStatus(store: CryptoStore, recorded: Long?, storage: JsonObject): E2eeStatus {
+    private suspend fun startupStatus(
+        store: CryptoStore, recorded: Long?, storage: JsonObject, observe: (JsonObject?) -> Unit = {},
+    ): E2eeStatus {
         if (!hasSecretStorage(storage)) return E2eeStatus.NotSetUp
         if (!store.hasOwnKeys) return E2eeStatus.Locked(LockReason.NEW, storage)
         // 解錠し直しが要ると分かったら、記録した secrets_revision を消して、暗号ストアの自分の鍵（自己署名鍵による
@@ -140,12 +161,13 @@ class E2eeSetup(
             return E2eeStatus.Locked(LockReason.MISMATCH, storage)
         }
         if (storage.secretsRevision() != recorded) return mismatch()
-        val (keys, versions) = serverState()
+        val (keys, versions) = serverState(observe)
         return when (val check = withContext(io) { store.startupCheck(keys, versions) }) {
             null -> E2eeStatus.Locked(LockReason.NEW, storage)
             is StartupCheck.Ready -> E2eeStatus.Unlocked(storage)
             is StartupCheck.SignDevice -> {
                 api.uploadSignatures(JsonArray(listOf(CryptoStore.json.parseToJsonElement(check.signature))))
+                observe(null)
                 E2eeStatus.Unlocked(storage)
             }
             is StartupCheck.ResumeSetup -> E2eeStatus.Locked(LockReason.RESUME, storage)

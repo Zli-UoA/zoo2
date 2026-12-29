@@ -534,15 +534,29 @@ class TelecomIntegrationTest {
             val service = startOutgoingService(f)
             try {
                 val channels = ReflectionHelpers.getField<MutableStateFlow<List<Row>>>(f.session.repo.channels, "serverRows")
-                val invites = ReflectionHelpers.getField<MutableStateFlow<List<Row>?>>(table, "successfulSnapshot")
-                channels.value = listOf(obj("id" to "other-dm", "is_dm" to true))
-                invites.value = listOf(obj("id" to "pending", "channel_id" to "other-dm",
-                    "inviter_id" to "bob", "invitee_id" to "alice", "status" to "pending",
-                    "expires_at" to "2099-01-01T00:00:00Z"))
-                runCurrent()
+                val prior = ReflectionHelpers.getField<MutableStateFlow<List<Row>?>>(table, "successfulSnapshot")
+                val invites = ReflectionHelpers.getField<MutableStateFlow<List<Row>?>>(table, "connectionSnapshot")
                 val seen = ReflectionHelpers.getField<Set<String>>(f.host.controller, "seenInvites")
+                fun invite(id: String, channel: String) = obj("id" to id, "channel_id" to channel,
+                    "inviter_id" to "bob", "invitee_id" to "alice", "status" to "pending",
+                    "expires_at" to "2099-01-01T00:00:00Z")
+                channels.value = listOf(obj("id" to "other-dm", "is_dm" to true))
+                prior.value = listOf(invite("pending", "other-dm"), invite("unconfirmed", "late-dm"))
+                runCurrent()
+                assertTrue(seen.isEmpty())
+                invites.value = prior.value
+                runCurrent()
                 assertSame(table, ReflectionHelpers.getField<SyncedTable>(f.host, "inviteTable"))
-                assertTrue("pending" in seen)
+                assertEquals(setOf("pending"), seen)
+                // 以前の接続で見た招待と、新しい接続の名簿で着信させない。
+                invites.value = null
+                runCurrent()
+                channels.value += obj("id" to "late-dm", "is_dm" to true)
+                runCurrent()
+                assertEquals(setOf("pending"), seen)
+                invites.value = listOf(invite("fresh", "late-dm"))
+                runCurrent()
+                assertEquals(setOf("pending", "fresh"), seen)
             } finally {
                 f.host.controller.hangup()
                 service.onDestroy()

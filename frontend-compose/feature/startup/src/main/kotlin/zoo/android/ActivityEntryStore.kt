@@ -289,9 +289,10 @@ fun ActivityEntryStore.dispatchFromCache(
     if (!inputs.accept(intent) || current.fallback == null) return
     val after = inputs.state.value
     // 復元中は投稿や作成画面を選んでも、接続するまで履歴項目が変わらない。
-    val choseScreen = after.pending.getOrNull(before.pending.size) is StartupAction.Screen
+    val choseScreen = after.pending.lastOrNull() is StartupAction.Screen && after.pending !== before.pending
     val channel = intent.target.channel
-    val edited = before.bubble.text != after.bubble.text || before.search != after.search ||
+    val edited = before.postDraft?.text != after.postDraft?.text || before.bubble.text != after.bubble.text ||
+        before.search != after.search ||
         before.searchType != after.searchType ||
         channel != null && before.draft(channel).text != after.draft(channel).text
     if (choseScreen || edited || intent.action is AndroidUiAction.Navigate || location != navigation.startupLocation) {
@@ -367,7 +368,7 @@ fun <R : StartupConnection> ActivityEntryStore.bind(
             // プッシュ通知は接続後の照合と既読処理まで要求を残す。
             val target = destination?.channelLink(screen)
             val frame = if (destination != null && screen != null && (destination.post != null || target != null))
-                StartupFrame(snapshot.account, destination, screen) else null
+                StartupFrame(snapshot.account, destination, screen).forVisit(sessions.active.value?.session, visit) else null
             if (target == null || intent?.action != Intent.ACTION_VIEW) {
                 // ホームだけに保存された投稿は、同じ復元処理のホームが届いた時点で照合する。
                 if (destination?.post != null && screen == null && snapshot.home == null) return@rememberScreenStore
@@ -408,7 +409,7 @@ fun <R : StartupConnection> ActivityEntryStore.bind(
                     window.state.value.visible && navigation.visible && navigation.visitId == visit) {
                     link = null
                     navigation.openNotification(path, origin)
-                    request.entry.preview?.takeIf { it.account == account && path == intent.getStringExtra("path") }?.let {
+                    request.entry.preview?.forVisit(current.session, visit)?.takeIf { path == intent.getStringExtra("path") }?.let {
                         onFrame(StartupFrame(account, it.destination.copy(visit = navigation.visitId), it.screen))
                     }
                 }

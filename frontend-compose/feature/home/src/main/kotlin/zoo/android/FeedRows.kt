@@ -44,6 +44,12 @@ internal class FeedAppearance(
 
 internal class FeedRow(val source: Row, val parentDisplay: Row?, val plain: TimelineItem, val shown: TimelineItem)
 
+internal class ProfileHeader(base: String, val account: Row, val follow: FollowState?) {
+    val avatar = timelineAvatarUrl(base, account)
+    val emoji = timelineActorEmojis(base, account.array("emojis").rows())
+    val url = publicUrl(account.text("url"))
+}
+
 class FeedResources(entries: List<TimelineItem>, includeParents: Boolean, bubble: Boolean) {
     val needsWorkspaceEmoji = entries.any { it.needsWorkspaceEmoji }
     val instanceHosts = if (bubble) emptyList() else buildSet {
@@ -61,7 +67,7 @@ internal class FeedRows(
     val appearance: FeedAppearance, val source: List<Row>, val entries: List<TimelineItem>,
     val byKey: Map<String, FeedRow>, val parents: Map<String, TimelineItem>,
     val root: TimelineItem?, val replies: List<TimelineItem>, val changed: List<PreparedEntry>,
-    val newNoteCount: Int, val resources: FeedResources,
+    val newNoteCount: Int, val resources: FeedResources, val header: ProfileHeader?,
 ) {
     val byId = parents + entries.associateBy { it.id }
     val authors = byId.values.mapNotNull { it.postAuthor }.associateBy { it.text("id") }
@@ -89,6 +95,7 @@ internal class FeedRowsInput(
     private val home: List<Row>, private val profile: List<Row>, private val detail: List<Row>,
     private val cached: Map<String, List<Row>>, private val rootId: String?, private val bubble: Boolean,
     private val pending: List<Row>,
+    private val account: Row? = null, private val follow: FollowState? = null,
 ) : FeedInput<FeedRows> {
     override suspend fun prepare(previous: FeedRows?): FeedRows {
         val mapper = appearance.mapper()
@@ -135,7 +142,8 @@ internal class FeedRowsInput(
         val shared = old?.entries?.takeIf { it == entries }
         val resources = if (shared != null) old.resources else FeedResources(entries, rootId == null, bubble)
         return FeedRows(appearance, rows, shared ?: entries, byKey, parents, root,
-            old?.replies?.takeIf { it == replies } ?: replies, changed, count, resources)
+            old?.replies?.takeIf { it == replies } ?: replies, changed, count, resources,
+            account?.let { ProfileHeader(appearance.base, it, follow) })
     }
 }
 
@@ -144,6 +152,7 @@ internal fun rememberFeedRows(
     session: Session, state: FeedWindow, platform: ScreenPlatform, users: Map<String, Row>,
     locale: String, visit: Any, rows: List<Row>, options: FeedOptions, enabled: Boolean,
     rootId: String? = null, bubble: Boolean = false, pending: List<Row> = emptyList(), preview: Boolean = false,
+    account: Row? = null,
 ): FeedRows? {
     val zone = ZoneId.systemDefault()
     val emoji = state.workspaceEmojiIndex
@@ -155,13 +164,15 @@ internal fun rememberFeedRows(
     val profile = if (bubble) emptyList() else state.feed.profileTimeline?.posts.orEmpty()
     val detail = if (bubble) emptyList() else state.feed.postDetail
     val cached = if (bubble) emptyMap() else session.homeDetailWindows()
+    val follow = if (account == null) null else state.feed.followState
     val source = remember(FeedRef(rows), appearance, FeedRef(home), FeedRef(profile), FeedRef(detail),
-        FeedRef(cached), rootId, bubble, options.readOnly, FeedRef(options.operations), FeedRef(pending)) {
-        FeedRowsInput(rows, appearance, options, home, profile, detail, cached, rootId, bubble, pending)
+        FeedRef(cached), rootId, bubble, options.readOnly, FeedRef(options.operations), FeedRef(pending), FeedRef(account), follow) {
+        FeedRowsInput(rows, appearance, options, home, profile, detail, cached, rootId, bubble, pending, account, follow)
     }
-    val result = rememberPreparedFeed(visit to rows.isEmpty(), source.takeIf { (enabled || preview) && rows.isNotEmpty() })
+    val empty = rows.isEmpty() && account == null
+    val result = rememberPreparedFeed(visit to empty, source.takeIf { (enabled || preview) && !empty })
     // 許可がなくなった行を残さない。更新中は同じ訪問・閲覧世代の表示だけを維持する。
-    if (rows.isEmpty() || result == null) return null
+    if (empty || result == null) return null
     if (enabled && result.input === source) {
         LaunchedEffect(result) {
             result.content.changed.forEach(state::rememberEntry)

@@ -512,7 +512,7 @@ class PredictiveBackTest {
         val messageCache = shapeCacheKey(config, "messages", mapOf("channel_id" to "team"), onDemand = true)
         val http = HttpClient(MockEngine { request ->
             if (request.url.encodedPath == "/api/threads/root") {
-                respond("""{"data":{"id":"root","membership":"joined","thread_archive_at":"2026-12-01T00:00:00Z"}}""",
+                respond("""{"data":{"id":"root","channel_id":"team","membership":"joined","participants":[],"thread_archive_at":"2026-12-01T00:00:00Z"}}""",
                     headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()))
             } else awaitCancellation()
         })

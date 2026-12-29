@@ -2,6 +2,8 @@ package zoo.android
 
 import androidx.compose.runtime.*
 import zoo.Environment
+import zoo.DisplaySources
+import zoo.TopicRegistry
 import zoo.Row
 import zoo.Session
 import zoo.android.ui.*
@@ -62,7 +64,7 @@ private fun ListHost<ConnectedScreenState, *>.previewsList(channel: Row?): Boole
 @Composable
 internal fun rememberListBinding(
     session: Session, platform: ScreenPlatform, state: ConnectedScreenState, data: ListData<SearchControls>,
-    env: Environment, visible: Boolean, startupSearchInput: String?, themeTopics: List<ThemeTopic>,
+    env: Environment, visible: Boolean, startupSearchInput: String?, themeTopics: DisplaySources<TopicRegistry>,
     filter: MutableState<ChannelListFilter>, bubbleParticipants: List<SelectionItem>, users: Map<String, Row>,
     channel: Row?, title: String, channelMembers: List<Row>, member: Boolean, memberCount: String?,
     encrypted: Boolean, notificationLevel: String?, threadCanReopen: Boolean,

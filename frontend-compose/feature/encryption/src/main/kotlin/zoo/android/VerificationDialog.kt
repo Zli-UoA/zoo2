@@ -56,7 +56,7 @@ internal fun cancelledKey(code: String, byUs: Boolean): String = when (code) {
 fun VerificationHost(session: Session, platform: ScreenPlatform, entry: SasEntry) {
     val controller = platform.e2ee?.sas ?: return
     val scope = rememberCoroutineScope()
-    val users by session.repo.users.rows.collectAsState()
+    val users by session.repo.users.displayRows.collectAsState()
     val name = users.firstOrNull { it.text("id") == entry.view.theirUserId }?.let(::author)?.ifBlank { null }
         ?: entry.view.theirUserId
     AndroidShellColors(platform) { colors ->

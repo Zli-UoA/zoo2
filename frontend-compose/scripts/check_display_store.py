@@ -222,16 +222,43 @@ def activitypub_cases(db, path):
         section.strip().splitlines()
         for section in re.split(r"^-- (?:save|read|acknowledge|revoke|stale|end)$", source.read_text(), flags=re.M)
     ]
+    return bounded_display_cases(db, path, setup, [
+        ("activitypub save", save, 25, True),
+        ("activitypub read", read, 12, False),
+        ("activitypub acknowledge", acknowledge, 26, True),
+        ("activitypub revoke", revoke, 25, True),
+        ("activitypub stale and missing", stale, 27, False),
+    ])
+
+
+def settings_cases(db, path):
+    source = SOURCE.parents[5] / "build" / "display-settings.sql"
+    if not source.exists():
+        raise SystemExit("Run :data:platform:testDebugUnitTest --tests '*DisplayDatabaseTest' --rerun first")
+    setup, missing, save, read, empty, confirmed, revoke, revoked, _ = [
+        section.strip().splitlines()
+        for section in re.split(r"^-- (?:missing|save|read|empty|confirmed|revoke|revoked|end)$", source.read_text(), flags=re.M)
+    ]
+    # One named projection, one body fragment, no members, dependencies or evictions.
+    return bounded_display_cases(db, path, setup, [
+        ("settings missing", missing, 4, False),
+        ("settings save", save, 25, True),
+        ("settings read", read, 12, False),
+        ("settings empty", empty, 32, True),
+        ("settings confirmed", confirmed, 12, False),
+        ("settings revoke", revoke, 16, True),
+        ("settings revoked", revoked, 4, False),
+    ])
+
+
+def bounded_display_cases(db, path, setup, cases):
+    # These rows exist when the app opens a database, before the traced transactions.
+    db.execute("INSERT OR IGNORE INTO kv_meta VALUES ('clock',0),('committed_version',0),('login_generation','fixture')")
     replay(db, setup)
     db.commit()
     counts = []
-    for name, statements, max_visits in (
-        ("activitypub save", save, 25),
-        ("activitypub read", read, 12),
-        ("activitypub acknowledge", acknowledge, 26),
-        ("activitypub revoke", revoke, 25),
-        ("activitypub stale and missing", stale, 27),
-    ):
+    for name, statements, max_visits, commit in cases:
+        assert statements, name
         for sql in statements:
             if not sql.startswith("SELECT"):
                 continue
@@ -251,7 +278,7 @@ def activitypub_cases(db, path):
         counts.extend([len(statements), len(ticks), *scans])
         for concurrency in (1, 8):
             timing(path, concurrency, statements)
-        if name in ("activitypub save", "activitypub acknowledge", "activitypub revoke"):
+        if commit:
             replay(db, statements)
             db.commit()
     return counts
@@ -472,6 +499,7 @@ if __name__ == "__main__":
             fixture(db, size)
             counts = measure(db) + trace_cases(db, path) + conversation_cases(db, path)
             counts += activitypub_cases(db, path)
+            counts += settings_cases(db, path)
             counts += migration_cases(db, path)
             counts += reply_lookup_cases(db, path)
             counts += main_lookup_cases(db, path)

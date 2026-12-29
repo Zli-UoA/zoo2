@@ -35,14 +35,18 @@ fun EncryptionRoute(
     DisposableEffect(binding) { onDispose { binding.close() } }
     val state by binding.state.collectChannelState()
     val active = store != null && visible && platform.env.online
-    SideEffect { binding.dispatch(EncryptionIntent.Active(active)) }
+    val changes = manager.directory?.changes?.collectChannelState()?.value ?: zoo.crypto.DeviceChange()
+    val connection = session.networkRevision
+    SideEffect { binding.dispatch(EncryptionIntent.Active(active, connection, changes)) }
     val dispatch = binding::dispatch
-    val status = state.status
+    val updated = state.devicesRevision == changes.revision
+    val summary = state.summary?.takeIf { updated || !changes.denied }
+    val status = summary?.status
     val recovery = state.recovery
     val passkeyAdded = state.passkeyAdded
     val confirmed = state.confirmed
     val failure = state.failed
-    val devices = state.summary?.devices.orEmpty()
+    val devices = summary?.devices.orEmpty()
     val deviceName = state.deviceName
     val passkey = screen?.passkey
     val reauthenticate = screen?.reauth
@@ -52,20 +56,20 @@ fun EncryptionRoute(
     }
     val revocation = manager.revocation
     val pendingRevocation = revocation?.summary?.collectChannelState()?.value
-    rememberScreenStore<Boolean, Nothing, Unit>(binding, active && revocation != null,
+    rememberScreenStore<Boolean, Nothing, Unit>(binding, visible && store != null && revocation != null,
         { if (it) setOf(Unit) else emptySet() }, {
             try { withContext(Dispatchers.IO) { revocation?.status() } }
             catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) { }
         }) { _, _ -> }
-    val peers = rememberEncryptionPeers(session, active && status == KeyStatus.Unlocked && manager.sas != null)
+    val peers = rememberEncryptionPeers(session, visible && store != null && status == KeyStatus.Unlocked && manager.sas != null)
     // 幅の広い画面では、ほかの設定の子画面と同じくレールを出し、設定を選択中にする。
     AndroidShell(null, platform.env.dark, navigate, platform.env.locale, section = TopPage.Settings, settingsSurface = true) { colors ->
         SettingsFrame(session.t("e2ee.title"), colors, onBack = back) {
             Column(Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState()).padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(session.t("settings.scopeAccount"), color = colors.secondary)
-                val enabled = state.enabled && active
+                val enabled = state.enabled && active && updated && connection == state.connection
                 val setupStart = state.recoveryKey
                 val unfinished = state.needsReauth
                 when {
@@ -114,7 +118,7 @@ fun EncryptionRoute(
                 if (state.command != null) TextAction(session.t("common.cancel"), colors, icon = UiIcon.Close, style = TextActionStyle.Neutral) { dispatch(EncryptionIntent.Cancel) }
                 if (failure) Text(session.t("android.encryption.operationFailed"), color = colors.foreground)
                 if (failure || (status == null && setup != null && store != null && state.command == null)) {
-                    TextAction(session.t("android.encryption.reload"), colors, enabled, icon = UiIcon.Refresh, style = TextActionStyle.Neutral) { dispatch(EncryptionCommand.Load) }
+                    TextAction(session.t("android.encryption.reload"), colors, active && state.canLoad, icon = UiIcon.Refresh, style = TextActionStyle.Neutral) { dispatch(EncryptionCommand.Load) }
                 }
                 if (devices.isNotEmpty()) {
                     Text(session.t("e2ee.devices.title"), color = colors.foreground, fontWeight = AndroidWeights.label)
@@ -148,7 +152,7 @@ fun EncryptionRoute(
                 }
                 if (revocation != null && (status == KeyStatus.Unlocked || pendingRevocation != null || revocationShown)) {
                     RevocationSection(session, platform, revocation, manager.currentDeviceId, colors, enabled,
-                        unlocked = status == KeyStatus.Unlocked) {
+                        unlocked = status == KeyStatus.Unlocked, devices = summary?.options?.takeIf { enabled }) {
                         dispatch(EncryptionCommand.Load)
                     }
                 } else if (revocation != null && status == KeyStatus.Locked) {
@@ -173,7 +177,7 @@ fun EncryptionRoute(
             }
         }
     }
-    state.rename?.let { device ->
+    state.rename?.takeIf { updated && active && connection == state.connection }?.let { device ->
         ZooDialog(
             AndroidColors(platform.env.dark),
             onDismissRequest = { dispatch(EncryptionIntent.Dismiss) },
@@ -187,7 +191,7 @@ fun EncryptionRoute(
             dismissButton = { DialogAction(session.t("common.cancel"), UiIcon.Close) { dispatch(EncryptionIntent.Dismiss) } },
         )
     }
-    state.remove?.let { device ->
+    state.remove?.takeIf { updated && active && connection == state.connection }?.let { device ->
         ZooDialog(
             AndroidColors(platform.env.dark),
             destructive = true,

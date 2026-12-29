@@ -15,7 +15,12 @@ internal class SipLine(
     val members: List<String> = emptyList(), val phones: List<SipContact> = emptyList(),
     val connect: Boolean = false, val manage: Boolean = false,
 )
-internal class SipDirectory(val lines: List<SipLine> = emptyList(), val members: Map<String, String> = emptyMap()) {
+internal class SipDirectory(
+    val lines: List<SipLine> = emptyList(),
+    val members: Map<String, String> = emptyMap(),
+    val enabled: Boolean? = null,
+    val current: () -> Boolean = { true },
+) {
     fun line(id: String?) = lines.firstOrNull { it.id == id }
 }
 
@@ -38,24 +43,30 @@ internal data class SipFrame(
     val visible: Boolean, val online: Boolean, val enabled: Boolean, val loading: Boolean, val error: Boolean,
     val writing: Boolean, val writeError: Boolean, val busy: Boolean, val inCall: Boolean,
     val registration: SipRegistration, val connectionError: String?,
+    val connection: Int = 0, val denied: Boolean = false,
 )
 
 internal data class SipState(
     val shared: Boolean, val frame: SipFrame, val visit: Long = 0, val refresh: Long = 0,
-    val ready: Boolean = false, val directory: SipDirectory = SipDirectory(),
+    val ready: Boolean = false, val directory: SipDirectory = SipDirectory(current = { false }),
     val editor: SipLine? = null, val deleting: SipLine? = null, val operation: Long = 0,
 ) {
-    val canManage get() = ready && frame.visible && frame.online && frame.enabled &&
-        !frame.loading && !frame.error && !frame.writing
-    val canDial get() = !shared && frame.visible && frame.online && frame.registration.status == "ready" &&
+    val canManage get() = ready && frame.visible && frame.online && frame.enabled && directory.current() &&
+        !frame.denied && !frame.loading && !frame.error && !frame.writing
+    val canConnect get() = !shared && canManage && !frame.busy && frame.registration.status == "offline"
+    val canDial get() = !shared && canManage && frame.registration.status == "ready" &&
         !frame.busy && !frame.inCall && directory.line(frame.registration.lineId)?.connect == true
     fun manages(line: SipLine?) = line != null && line.shared == shared && line.manage
 
     // The first rendered buttons belong to the visit that SideEffect will activate after composition.
-    fun display(next: SipFrame): SipState = when {
-        frame == next -> this
-        frame.visible == next.visible && frame.online == next.online -> copy(frame = next)
-        else -> copy(frame = next, visit = visit + 1, refresh = refresh + 1, ready = false)
+    fun display(next: SipFrame): SipState {
+        if (frame == next) return this
+        val changed = frame.visible != next.visible || frame.online != next.online || frame.connection != next.connection
+        val state = if (changed) copy(frame = next, visit = visit + 1, refresh = refresh + 1, ready = false)
+            else copy(frame = next)
+        return if (!next.denied || frame.denied) state else state.copy(
+            directory = SipDirectory(current = { false }), editor = null, deleting = null, operation = operation + 1,
+        )
     }
 }
 
@@ -98,6 +109,7 @@ private fun reduceSip(state: SipState, event: SipEvent): Transition<SipState, Si
         }
         is SipEvent.Directory -> {
             if (state.visit != event.visit || !state.frame.visible) return ignore()
+            if (state.frame.denied && !event.directory.current()) return ignore()
             fun kept(line: SipLine?) = line?.takeIf { it.id == null || state.manages(event.directory.line(it.id)) }
             val editor = kept(state.editor)
             val deleting = kept(state.deleting)
@@ -141,7 +153,7 @@ private fun reduceSip(state: SipState, event: SipEvent): Transition<SipState, Si
             if (state.canManage && state.editor != null && line.id == state.editor.id && line.shared == state.shared &&
                 (line.id == null || state.manages(state.directory.line(line.id))) && action.input.valid()) perform(action) else ignore()
         }
-        is SipIntent.Connect -> if (!state.shared && frame.online && !frame.busy && frame.registration.status == "offline" &&
+        is SipIntent.Connect -> if (state.canConnect &&
             state.directory.line(action.id)?.connect == true) perform(action) else ignore()
         is SipIntent.Disconnect -> if (!state.shared && action.id == frame.registration.lineId) perform(action) else ignore()
         is SipIntent.Dial -> if (state.canDial && action.id == frame.registration.lineId && dialNumber(action.number) &&

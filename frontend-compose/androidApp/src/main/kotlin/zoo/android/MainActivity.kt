@@ -294,6 +294,7 @@ class MainActivity : ConversationHostActivity() {
             onDispose { windowSession = null }
         }
         val sessionState by sessionStore.state.collectAsState()
+        val active by sessions.active.collectAsState()
         val current = sessionState.running
         val restoring = sessionState.phase == StartupPhase.Restoring
         val canRestore = sessionState.failure.retry
@@ -391,11 +392,14 @@ class MainActivity : ConversationHostActivity() {
         val arrival = Triple(entry.revision, sessionState.phase, (opening != null) to startupDestination)
         Box(Modifier.fillMaxSize().contentArrival(arrival, enabled = !reducedMotion)) {
         if (opening != null) {
-            val preview = entry.preview?.takeIf { it.account == startupAccount && it.destination.visit == navigation.visitId }
+            val owner = (current ?: active)?.session
+            val preview = entry.preview?.forVisit(owner, navigation.visitId)?.takeIf { it.account == startupAccount }
             val selectedPost = entry.post?.takeIf { it.first == startupAccount && entry.request?.opening == null }
             OpeningContent(opening, windowDark, language, navigation,
                 cancel = { entries.dispatch(ActivityEntryIntent.Cancel(entry.request, sessionStore.state.value.cache, navigation.visitId)) },
-                cached = preview ?: startupFrame?.takeIf { it.post(navigation.visitId, selectedPost?.second) != null },
+                cached = preview ?: startupFrame?.forVisit(owner, navigation.visitId)?.takeIf {
+                    it.post(navigation.visitId, selectedPost?.second) != null
+                },
                 restoredImages = restoredImages,
                 startupChannels = startupChannels,
                 restoring = restoring,
@@ -438,6 +442,7 @@ class MainActivity : ConversationHostActivity() {
                 onFrame = { startupFrame = it },
                 initialFrame = entry.preview ?: startupFrame,
                 startupPostId = entry.post?.takeIf { it.first == startupAccount }?.second,
+                startupComposer = startup.inputs.composer(startup.target),
                 openStartupPost = startup.openPost,
                 channelListFilterState = channelListFilterState, collapsedThreadSections = collapsedThreadSections, threadId = navigation.thread,
                 focusedMessage = focusMessageId(navigation.current.path),
@@ -465,7 +470,7 @@ class MainActivity : ConversationHostActivity() {
             )
         } else CompositionLocalProvider(
             LocalActivityActions provides screen,
-            LocalUnreadNotificationCount provides { notificationBadgeCount(current.session) },
+            LocalUnreadNotificationCount provides { notificationBadgeCount(current.session, startupFrame?.inbox(current.session, navigation.visitId)) },
             LocalAndroidTranslation provides { key, args -> current.session.t(key, *args) },
         ) {
             val platform = current.platform
@@ -493,6 +498,7 @@ class MainActivity : ConversationHostActivity() {
                 startupEntry = entry,
                 startupFrame = startupFrame,
                 startupChannels = startupChannels,
+                startupPostDraft = handoff?.postDraft,
                 startupChannelDrafts = handoff?.drafts.orEmpty(),
                 startupRecoveredSends = handoff?.recovered.orEmpty(),
                 startupBubbleDraft = handoff?.bubble?.text.orEmpty(),

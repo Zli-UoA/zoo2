@@ -34,14 +34,19 @@ import zoo.text
 @Composable
 fun rememberChannelHashtags(session: Session, open: (String) -> Unit): ChannelHashtags {
     // 再接続中も最後に同期できた名前を表示する。タップ時は現在の接続で確かめる。
-    val channels by session.repo.channels.synchronizedRows.collectChannelState()
-    val members by session.repo.members.synchronizedRows.collectChannelState()
-    val denied by session.repo.channelsWithoutAccess.collectChannelState()
+    val directory = session.repo.conversationDirectory.collectChannelState().value
+    val denied = session.repo.channelsWithoutAccess.collectChannelState().value
     val userId = session.config.userId
-    return remember(session, channels, members, denied, open) {
-        val joined = syncedJoinedChannels(members, userId).orEmpty()
+    val input = remember(directory, FeedRef(denied), userId) {
+        FeedInput<Map<String, String>> {
+            val joined = syncedJoinedChannels(directory.members, userId).orEmpty()
+            hashtagChannelNames(directory.channels.filterNot { it.text("id") in denied }, joined)
+        }
+    }
+    val names = rememberPreparedFeed(Triple(session, directory.access, FeedRef(denied)), input)?.content.orEmpty()
+    return remember(session, FeedRef(names), open) {
         channelHashtags(
-            hashtagChannelNames(channels.orEmpty().filterNot { it.text("id") in denied }, joined),
+            names,
             session.repo.channels.connectionRows, session.repo.members.connectionRows, userId,
         ) { id -> if (id !in session.repo.channelsWithoutAccess.value) open(id) }
     }
@@ -80,17 +85,16 @@ fun rememberChannelLinkLists(
     session: Session, workspaceEmojis: () -> Map<String, String>, onEmojiDemand: (Boolean) -> Unit,
 ): ChannelLinkLists {
     // 一覧の購読と索引は、リンクごとに作らず、画面で 1 つだけ持つ。値を読むのは各リンクの表示だけ。
-    val channels = session.repo.channels.displayRows.collectChannelState()
-    val synchronized = session.repo.channels.synchronizedRows.collectChannelState()
-    val users = session.repo.users.displayRows.collectChannelState()
+    val directory = session.repo.directory.collectChannelState()
+    val synchronized = session.repo.channels.connectionRows.collectChannelState()
     val denied = session.repo.channelsWithoutAccess.collectChannelState()
-    return remember(channels, synchronized, users, denied, workspaceEmojis, onEmojiDemand) {
+    return remember(directory, synchronized, denied, workspaceEmojis, onEmojiDemand) {
         ChannelLinkLists(
             channels = derivedStateOf {
-                channels.value.filterNot { it.text("id") in denied.value }.associateBy { it.text("id") }
+                if (denied.value.isEmpty()) directory.value.byId else directory.value.byId - denied.value
             },
-            synchronized = derivedStateOf { synchronized.value != null },
-            users = derivedStateOf { users.value.associateBy { it.text("id") } },
+            synchronized = derivedStateOf { directory.value.ready && synchronized.value != null },
+            users = derivedStateOf { directory.value.usersById },
             workspaceEmojis = workspaceEmojis,
             onEmojiDemand = onEmojiDemand,
         )

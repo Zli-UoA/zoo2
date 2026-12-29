@@ -26,8 +26,8 @@ internal fun forwardSourceAvailable(message: Row, replicated: List<Row>): Boolea
 // 転送先の会話を開かず、下書きにも触れずに通常の投稿を1件送る。
 private suspend fun Session.sendForward(id: String, from: String, to: String, content: String, message: Row) {
     api.request("/api/messages", "POST", obj("id" to id, "channel_id" to to, "content" to content), beforeSend = {
-        val channels = checkNotNull(repo.channels.synchronizedRows.value)
-        val members = checkNotNull(repo.members.synchronizedRows.value)
+        val channels = checkNotNull(repo.channels.connectionRows.value)
+        val members = checkNotNull(repo.members.connectionRows.value)
         val destination = channels.first { it.text("id") == to }
         val source = channels.first { it.text("id") == from }
         val encrypted = forwardEncryptedIds(listOf(source, destination))
