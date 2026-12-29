@@ -376,6 +376,10 @@ pub(in crate::ui) struct OwnMenu {
     /// 保存中。メニューを閉じても応答が来るまで続け、その間は次の保存を送らない。
     pub(in crate::ui) busy: bool,
     pub(in crate::ui) error: Option<String>,
+    /// 開いた時点（読めていなければ最初に読めた時点、409 で今の設定を示した後はその時点）の
+    /// 本人の設定の版。保存の `base_rev` にする。開いている間に別の端末の保存を読んでいても、
+    /// 見ていた版から送るので、新しい設定（延ばした停止など）を黙って打ち消さず 409 になる。
+    pub(in crate::ui) rev: Option<i64>,
     seq: u64,
     /// テストで短くする保存の上限。None なら [`SAVE_TIMEOUT`]。
     pub(in crate::ui) save_timeout: Option<Duration>,
@@ -683,6 +687,10 @@ impl App {
                     let keep_presence = self.own.beats != self.own.profile_beats;
                     self.own.apply_profile(profile, keep_presence);
                     self.own.remember(profile);
+                    // 読めないまま開いたメニューは、最初に読めた設定を示し始める。
+                    if self.mode == Mode::OwnMenu && self.own.menu.rev.is_none() {
+                        self.own.menu.rev = self.own.rev;
+                    }
                 }
             }
             Err(_) => self.own.profile_due = Some(Instant::now() + PROFILE_RETRY),
@@ -775,6 +783,7 @@ impl App {
         // 開いた時点の先頭の操作を選ぶ。別の端末で手動の離席が変わって先頭が入れ替わっても、
         // 見ていた操作と違うものを実行しない。
         self.own.menu.choice = self.own.actions(Timestamp::now()).first().copied();
+        self.own.menu.rev = self.own.rev;
         // 保存は読んだ本人の設定の版（`base_rev`）から送る。まだ読めていなければ読む。
         if self.own.profile.is_none() {
             self.load_own_profile();
@@ -835,7 +844,7 @@ impl App {
         menu.error = None;
         menu.seq += 1;
         let seq = menu.seq;
-        let base_rev = self.own.rev;
+        let base_rev = menu.rev.or(self.own.rev);
         let api = self.api.clone();
         let tx = self.app_tx.clone();
         let now = Timestamp::now();
@@ -893,6 +902,8 @@ impl App {
                     self.learn_own_status(super::status::OwnStatus::from_profile(&profile));
                 }
                 if current {
+                    // 今の設定を示したので、選び直した操作はこの版から送る。
+                    self.own.menu.rev = self.own.rev;
                     self.own.menu.error = Some(OWN_CONFLICT_MESSAGE.to_owned());
                 } else {
                     self.notify(OWN_CONFLICT_MESSAGE);
@@ -1791,6 +1802,52 @@ mod tests {
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
         assert!(patches(&server).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn own_menu_saves_from_the_revision_it_showed_and_keeps_a_newer_pause() {
+        let server = MockServer::start().await;
+        let (mut app, mut events) = super::super::tests::api_test_app(&server.uri());
+        let soon: Timestamp = (Timestamp::now() + 30.minutes())
+            .round(jiff::Unit::Second)
+            .unwrap();
+        let later: Timestamp = (Timestamp::now() + 2.hours())
+            .round(jiff::Unit::Second)
+            .unwrap();
+        let profile = |until: Timestamp, rev: i64| -> MyProfile {
+            serde_json::from_value(json!({
+                "id":"u1","presence_override":"auto","dnd_until":until.to_string(),"profile_rev":rev
+            }))
+            .unwrap()
+        };
+        let newer = json!({
+            "id":"u1","presence_override":"auto","dnd_until":later.to_string(),"profile_rev":6
+        });
+        Mock::given(method("PATCH"))
+            .and(path("/api/users/me/profile"))
+            .respond_with(ResponseTemplate::new(409).set_body_json(json!({
+                "error":"profile_conflict","code":"profile_conflict","profile":newer
+            })))
+            .mount(&server)
+            .await;
+        // Paused for 30 minutes (revision 5) when the menu opens.
+        app.finish_own_profile(app.own.generation, Ok(profile(soon, 5)));
+        press(&mut app, KeyCode::Char('A'));
+        app.own.menu.choice = Some(OwnAction::Resume);
+        // Another device lengthens the pause to 2 hours, and this client reads it.
+        app.finish_own_profile(app.own.generation, Ok(profile(later, 6)));
+        assert_eq!(app.own.rev, Some(6));
+        press(&mut app, KeyCode::Enter);
+        settle(&mut app, &mut events).await;
+        // Sent from revision 5: the server refuses instead of cancelling the newer pause.
+        assert_eq!(
+            patches(&server).await,
+            vec![json!({"dnd_until":null,"base_rev":5})]
+        );
+        assert_eq!(app.own.dnd_at(Timestamp::now()), Some(later));
+        assert_eq!(app.own.menu.error.as_deref(), Some(OWN_CONFLICT_MESSAGE));
+        // Chosen again after the conflict showed the current settings: from that revision.
+        assert_eq!(app.own.menu.rev, Some(6));
     }
 
     #[tokio::test]

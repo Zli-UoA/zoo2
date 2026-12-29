@@ -9,6 +9,8 @@ import { useStatusView } from "./status-context";
 
 type Call = [string, { method?: string; body?: Record<string, unknown> }?];
 const state = vi.hoisted(() => ({
+  /** The toasts shown, by kind and text. */
+  toasts: [] as [string, string][],
   rows: [] as Record<string, unknown>[],
   profile: {} as Record<string, unknown>,
   failPatch: false,
@@ -33,6 +35,12 @@ const state = vi.hoisted(() => ({
   setDnd: vi.fn(),
   // The real collections context keeps one config object for the session.
   collections: { config: {} as Record<string, unknown> },
+}));
+vi.mock("sonner", () => ({
+  toast: {
+    warning: (text: string) => state.toasts.push(["warning", text]),
+    error: (text: string) => state.toasts.push(["error", text]),
+  },
 }));
 vi.mock("../../hooks/useCurrentUser", () => ({
   useCurrentUser: () => ({
@@ -190,6 +198,7 @@ describe("LiveUserStatus", () => {
     state.synced = true;
     state.profileId = "";
     state.list = [];
+    state.toasts = [];
     state.collections = { config: {} };
     state.rows = [
       { id: "me", user_name: "alice", display_name: "Alice", status_text: "", status_emoji: "" },
@@ -349,11 +358,41 @@ describe("LiveUserStatus", () => {
     });
     other.close();
     await new Promise((resolve) => setTimeout(resolve, 50));
-    // The item under the pointer is still the one that was shown, and does what it said.
+    // The item under the pointer is still the one that was shown, and does what it said, from
+    // the revision it showed: the change made elsewhere meanwhile is not overwritten silently.
     expect(toggle.textContent).toContain("ログイン状態を");
     await userEvent.click(toggle);
     await waitFor(() => expect(patchBodies()).toHaveLength(1));
-    expect(patchBodies()[0]).toMatchObject({ presence: "away", base_rev: 2 });
+    expect(patchBodies()[0]).toMatchObject({ presence: "away", base_rev: 1 });
+  });
+
+  it("resumes from the revision the menu showed, so a longer pause saved meanwhile is kept", async () => {
+    const soon = new Date(Date.now() + 30 * 60_000).toISOString();
+    const later = new Date(Date.now() + 2 * 3600_000).toISOString();
+    state.profile = { ...state.profile, dnd_until: soon, profile_rev: 5 };
+    const newer = { ...state.profile, dnd_until: later, profile_rev: 6 };
+    answerPatches(new ApiError(409, "conflict", { error: "profile_conflict", profile: newer }));
+    renderSlots();
+    await waitFor(() => expect(state.get).toHaveBeenCalled());
+    await openMenu();
+    await userEvent.hover(await screen.findByRole("menuitem", { name: /通知.*オフ/ }));
+    const resume = await screen.findByRole("menuitem", { name: "通知を再開" });
+    // Another device lengthens the pause to 2 hours; this tab reads it (revision 6).
+    const other = new BroadcastChannel("zoo:presence:own:me");
+    other.postMessage({ kind: "profile", profile: newer });
+    other.close();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    await userEvent.click(resume);
+    // Sent from revision 5 (what the menu showed): the server answers 409 instead of
+    // cancelling the newer pause, and the newer pause stays.
+    await waitFor(() => expect(patchBodies()).toHaveLength(1));
+    expect(patchBodies()[0]).toEqual({ dnd_until: null, base_rev: 5 });
+    await waitFor(() =>
+      expect(state.toasts).toEqual([["warning", expect.stringContaining("保存されている設定")]]),
+    );
+    await openMenu();
+    await userEvent.hover(await screen.findByRole("menuitem", { name: /通知.*オフ/ }));
+    expect(await screen.findByRole("menuitem", { name: "通知を再開" })).toBeInTheDocument();
   });
 
   it("does not claim notifications are on while the own settings are unread, and reads on opening", async () => {
