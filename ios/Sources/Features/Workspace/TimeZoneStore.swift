@@ -186,11 +186,13 @@ final class TimeZoneStore {
                 if case ZooError.rejected(400, _) = error {
                     memory.value = zone
                     rejectedZone = zone
-                    return
+                } else {
+                    failedAt = now()
+                    failedZone = zone
+                    scheduleRetry()
                 }
-                failedAt = now()
-                failedZone = zone
-                scheduleRetry()
+                // 送っている間に端末の値が変わっていたら、その値を確かめる（失敗した値は、待つ間隔と 400 の抑止のとおり送らない）。
+                check()
             }
         }
     }
@@ -258,6 +260,8 @@ final class TimeZoneStore {
             case .failure(let error):
                 if case ZooError.expiredSession = error { onExpiredSession?(); return }
                 if case ZooError.rejected(400, _) = error { self.error = UserTimeZoneText.invalid } else { self.error = UserTimeZoneText.saveFailed }
+                // 自動のままなら、保存の間に変わった端末の値を確かめる。
+                check()
             }
         }
     }

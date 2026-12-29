@@ -312,6 +312,44 @@ struct UserTimeZoneTests {
         #expect(harness.client.sent.last == ["time_zone": .string("UTC"), "time_zone_automatic": .bool(false)])
     }
 
+    @Test("送信が失敗しても、送っている間に変わった端末の値はすぐに送る（失敗した値は送り直さない）")
+    func sendsZoneDetectedDuringFailedSend() async throws {
+        let harness = ZoneHarness(zone: OwnTimeZone(name: "Asia/Tokyo", automatic: true))
+        harness.device = TimeZone(identifier: "Europe/London")!
+        let store = harness.store()
+        store.sceneChanged(active: true)
+        harness.client.hold = true
+        harness.client.failures = [ZooError.rejected(400, "unknown time zone")]
+        store.receiveRead(harness.profile, from: store.beginRead())
+        try await waitUntil { harness.client.waiting }
+        // 送っている間に端末の値が変わった。送信中なので、まだ送らない。
+        harness.device = TimeZone(identifier: "America/New_York")!
+        store.deviceZoneChanged()
+        harness.client.hold = false
+        try await waitUntil { store.setting?.name == "America/New_York" }
+        #expect(harness.client.sent == [["time_zone": .string("Europe/London")], ["time_zone": .string("America/New_York")]])
+    }
+
+    @Test("設定の保存が失敗して自動のままなら、保存の間に変わった端末の値を送る")
+    func sendsZoneDetectedDuringFailedSave() async throws {
+        let harness = ZoneHarness(zone: OwnTimeZone(name: "Asia/Tokyo", automatic: true))
+        let store = harness.store()
+        store.sceneChanged(active: true)
+        store.receiveRead(harness.profile, from: store.beginRead())
+        try await settle()
+        harness.client.hold = true
+        harness.client.failures = [URLError(.timedOut)]
+        store.setAutomatic(false)
+        try await waitUntil { harness.client.waiting }
+        harness.device = TimeZone(identifier: "Europe/London")!
+        store.deviceZoneChanged()
+        harness.client.hold = false
+        try await waitUntil { store.setting?.name == "Europe/London" }
+        #expect(store.setting?.automatic == true)
+        #expect(store.error == UserTimeZoneText.saveFailed)
+        #expect(harness.client.sent.last == ["time_zone": .string("Europe/London")])
+    }
+
     @Test("タイムゾーンの応答から15秒を過ぎて届いたほかの保存の応答は、タイムゾーンも受け取る")
     func acceptsOtherSaveAfterWindow() async throws {
         let harness = ZoneHarness(zone: OwnTimeZone(name: "Asia/Tokyo", automatic: true))
