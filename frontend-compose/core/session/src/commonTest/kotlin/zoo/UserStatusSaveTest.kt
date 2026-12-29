@@ -3,7 +3,6 @@
 package zoo
 
 import io.ktor.client.HttpClient
-import io.ktor.client.plugins.HttpRequestTimeoutException
 import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.engine.mock.*
 import io.ktor.http.*
@@ -116,8 +115,44 @@ class UserStatusSaveTest {
         advanceTimeBy(2)
         runCurrent()
         assertTrue(save.isCompleted)
-        assertIs<HttpRequestTimeoutException>(save.await().exceptionOrNull())
+        assertIs<IllegalStateException>(save.await().exceptionOrNull(), "15 秒で待つのをやめる")
         assertFalse(session.ownUserStatus.value.saving)
+    }
+
+    @Test
+    fun aSlowTokenRefreshDoesNotKeepASaveWaitingPastFifteenSeconds() = runTest {
+        // 認証ヘッダーの取得（トークンの更新）は取り消せず、30 秒かかる。
+        var sent = 0
+        val http = HttpClient(MockEngine) {
+            engine {
+                dispatcher = StandardTestDispatcher(testScheduler)
+                addHandler { request ->
+                    if (request.url.encodedPath != "/api/users/me/profile") awaitCancellation()
+                    sent++
+                    respond(request.body.toByteArray().decodeToString(), headers = headersOf(HttpHeaders.ContentType, "application/json"))
+                }
+            }
+        }
+        val slow = object : Platform by Browser() {
+            override suspend fun headers(): Map<String, String> {
+                withContext(NonCancellable) { delay(30_000) }
+                return emptyMap()
+            }
+        }
+        val session = Session(
+            Repository(Config("https://zoo.test", "/shapes", "me", false, txidMode = "none"), slow, http, backgroundScope),
+            backgroundScope, Environment(),
+        )
+        val save = async { runCatching { session.saveUserStatus(UserStatus("", "会議中"), 1) } }
+        advanceTimeBy(USER_STATUS_SAVE_TIMEOUT_MS + 1)
+        runCurrent()
+        assertTrue(save.isCompleted, "更新を待たず、15 秒で失敗とする")
+        assertTrue(save.await().isFailure)
+        assertFalse(session.ownUserStatus.value.saving)
+        // 更新が終わった後も、保存は最後まで送る（届いたかは次の保存の base_rev で分かる）。
+        advanceTimeBy(20_000)
+        runCurrent()
+        assertEquals(1, sent)
     }
 
     @Test
@@ -141,7 +176,7 @@ class UserStatusSaveTest {
         val first = async { runCatching { session.saveUserStatus(UserStatus("", "会議中"), 1) } }
         advanceTimeBy(USER_STATUS_SAVE_TIMEOUT_MS + 1)
         runCurrent()
-        assertIs<HttpRequestTimeoutException>(first.await().exceptionOrNull())
+        assertIs<IllegalStateException>(first.await().exceptionOrNull())
         val conflict = assertFailsWith<UserStatusConflict> { session.saveUserStatus(UserStatus("", "会議中"), 1) }
         assertEquals(listOf(JsonPrimitive(1), JsonPrimitive(1)), bodies.map { it["base_rev"] })
         assertEquals(OwnUserStatus(UserStatus("", "会議中"), 2), conflict.current)

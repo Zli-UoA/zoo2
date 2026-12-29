@@ -1415,6 +1415,66 @@ class PresenceHubTest {
     }
 
     @Test
+    fun aResumeChosenFromASheetOpenedBeforeAnotherDeviceChangedThePauseIsAConflict() = runTest {
+        val server = Server(this)
+        server.rev = 5
+        server.dndUntil = kotlinx.datetime.Instant.fromEpochMilliseconds(30 * minute).toString()
+        val hub = hub(server)
+        hub.start(online = true, visible = true, interactive = true)
+        runCurrent()
+        // シートを開いたときの版は 5。その後、ほかの端末が停止を 2 時間に変え（版 6）、この端末も読み直した。
+        val opened = hub.settingsRev
+        assertEquals(5L, opened)
+        server.dndUntil = kotlinx.datetime.Instant.fromEpochMilliseconds(2 * 60 * minute).toString()
+        server.rev = 6
+        hub.loadOwn(fresh = true)
+        assertEquals(6L, hub.settingsRev)
+        // 開いたときの版で「通知を再開」を送る。新しい停止を取り消さず、409 で今の値を受け取る。
+        assertFailsWith<OwnProfileConflict> { hub.pauseNotifications(null, baseRev = opened) }
+        assertEquals(5L, server.calls.last { it.method == "PATCH" }.body!!["base_rev"]!!.jsonPrimitive.long)
+        assertNotNull(server.dndUntil, "サーバーの停止はそのまま")
+        assertEquals(2 * 60 * minute, hub.own.value.dndUntil)
+    }
+
+    @Test
+    fun aSlowTokenRefreshDoesNotKeepHeartbeatsQueriesOrReadsPastTheirDeadline() = runTest {
+        val server = Server(this)
+        server.active += "a"
+        // 認証の準備（取り消せないトークンの更新）が 30 秒かかる。
+        var slow = false
+        suspend fun auth() { if (slow) withContext(NonCancellable) { delay(30 * second) } }
+        val hub = PresenceHub("me", backgroundScope, { path, method, body -> auth(); currentCoroutineContext().ensureActive(); server.handle(path, method, body) },
+            { testScheduler.currentTime },
+            heartbeatSend = { body, beforeSend ->
+                auth()
+                beforeSend()
+                currentCoroutineContext().ensureActive()
+                server.handle("/api/presence/heartbeat", "POST", body)
+            })
+        hub.start(online = true, visible = true, interactive = true)
+        hub.retain("a")
+        advanceTimeBy(300)
+        runCurrent()
+        assertEquals(Presence.Active, hub.others.value["a"])
+        slow = true
+        // 本人の設定の読み込みは15秒で待つのをやめる（更新の終わりを待たない）。
+        val read = async { hub.loadOwn(fresh = true) }
+        advanceTimeBy(PRESENCE_PROFILE_READ_TIMEOUT_MS + 1)
+        runCurrent()
+        assertTrue(read.isCompleted)
+        // 30 秒の heartbeat と照会も15秒で失敗とし、相手のランプを消す（照会の失敗）。
+        advanceTimeBy(30 * second)
+        runCurrent()
+        assertNull(hub.others.value["a"])
+        // 更新が終わった後、取り消した要求は送らない。
+        val beats = server.beats().size
+        advanceTimeBy(30 * second)
+        runCurrent()
+        slow = false
+        assertEquals(beats, server.beats().size)
+    }
+
+    @Test
     fun anAutomaticAwayReadBeforeTheHeartbeatAnswerLeavesTheLampActive() = runTest {
         val server = Server(this)
         // 自動の離席から始まる。GET は離席（自動）を返し、並行する heartbeat の応答は effective_presence でアクティブ。

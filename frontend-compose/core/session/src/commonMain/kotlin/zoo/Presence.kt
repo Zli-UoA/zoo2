@@ -13,7 +13,6 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -388,7 +387,7 @@ class PresenceHub(
         inflight = done
         // 認証ヘッダーを待つ間に画面が消えたり切断したりしたら、要求を始めない（サーバーのリースを延ばさない）。
         return try {
-            val result = withTimeoutOrNull(PRESENCE_HEARTBEAT_TIMEOUT_MS) { sendHeartbeat(remaining, pause) { seconds, checkedAt ->
+            val result = awaitWithin(scope, PRESENCE_HEARTBEAT_TIMEOUT_MS) { sendHeartbeat(remaining, pause) { seconds, checkedAt ->
                 sentSeconds = seconds
                 sentAt = checkedAt
             } }
@@ -538,7 +537,7 @@ class PresenceHub(
         try {
             // 応答のない読み込みで、待っている読み直しや保存の前の読み込みを止めない（期限を過ぎたら失敗とし、
             // 待っている読み直しへ進む）。
-            val profile = withTimeoutOrNull(PRESENCE_PROFILE_READ_TIMEOUT_MS) { request("/api/users/me/profile", "GET", null) }
+            val profile = awaitWithin(scope, PRESENCE_PROFILE_READ_TIMEOUT_MS) { request("/api/users/me/profile", "GET", null) }
                 as? JsonObject ?: return
             if (stopped) return
             // 版が分かれば版で、分からなければ読む間に保存がなかったかで、古い読み込みが新しい値を戻さないようにする。
@@ -629,7 +628,7 @@ class PresenceHub(
      * 返った現在値を受け取って [OwnProfileConflict] を投げる。[USER_STATUS_SAVE_TIMEOUT_MS] で応答がなければ失敗とする
      * （届いたかは分からないので、次の保存も最後に分かった版を送り、届いていれば 409 になる）。
      */
-    private suspend fun patchOwn(body: JsonObject): Boolean {
+    private suspend fun patchOwn(body: JsonObject, baseRev: Long? = null): Boolean {
         // 最初の保存の前に本人の設定を読み、その版を base_rev に送る。読めなければ保存しない。
         if (!ownState.value.loaded) {
             loadOwn()
@@ -639,9 +638,10 @@ class PresenceHub(
             // 先の保存（ステータスを含む）の応答を待ってから、その版を送る。
             // 表示している在席・通知の設定を読んだ（保存した）ときの版を送る。名簿 Shape で先に知った新しい版は使わない
             // （別の変更が先に保存されていれば、古い画面からの保存は 409 になり、今の値を受け取る）。
-            val payload = JsonObject(body + listOfNotNull(ownRev?.let { "base_rev" to JsonPrimitive(it) }))
+            // [baseRev]（メニューを開いたときの版）があればそれを送り、開いた後のほかの端末の変更を 409 で知る。
+            val payload = JsonObject(body + listOfNotNull((baseRev ?: ownRev)?.let { "base_rev" to JsonPrimitive(it) }))
             try {
-                withTimeoutOrNull(USER_STATUS_SAVE_TIMEOUT_MS) { request("/api/users/me/profile", "PATCH", payload) }
+                awaitWithin(scope, USER_STATUS_SAVE_TIMEOUT_MS, cancelLate = false) { request("/api/users/me/profile", "PATCH", payload) }
                     ?: error("Profile save timed out")
             } catch (failure: ApiException) {
                 val current = failure.conflictProfile() ?: throw failure
@@ -672,14 +672,14 @@ class PresenceHub(
      * 保存中は新着の判断を保留し（[OwnPresence.pauseUnsettled]）、結果が分からなければ（応答がない・失敗）本人の設定を
      * 読み直して、読めるまで保留を続ける。応答（409 の現在値を含む）を受け取れば、その値で判断する。
      */
-    suspend fun pauseNotifications(until: Long?) {
+    suspend fun pauseNotifications(until: Long?, baseRev: Long? = null) {
         pauseSaves++
         markPauseUnsettled()
         var unknown = false
         try {
             patchOwn(buildJsonObject {
                 put("dnd_until", until?.let { kotlinx.datetime.Instant.fromEpochMilliseconds(it).toString() })
-            })
+            }, baseRev)
         } catch (cancelled: CancellationException) {
             unknown = true
             throw cancelled
@@ -841,7 +841,7 @@ class PresenceHub(
                     })
                 })
             }
-            val result = withTimeoutOrNull(PRESENCE_QUERY_TIMEOUT_MS) {
+            val result = awaitWithin(scope, PRESENCE_QUERY_TIMEOUT_MS) {
                 request("/api/presence/query", "POST", body)
             } as? JsonObject ?: error("Presence query timed out or returned an unexpected response")
             // 非表示・切断・終了をまたいだ結果は捨てる。
