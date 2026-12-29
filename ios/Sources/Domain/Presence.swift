@@ -154,6 +154,13 @@ struct HeartbeatSchedule: Equatable, Sendable {
         return Int(min(Self.idleLimit, max(1, left)))
     }
 
+    /// 回線の切断: 送信中の結果を待たず（応答は捨てる）、「アクティブに変更」の即時送信の予約も取り消す。
+    /// 最後の操作・最初の送信・確認済みの送信の時刻は保ち、回線が戻ったらそれらで送るかを判定する。
+    mutating func abort() {
+        inFlight = false
+        forced = false
+    }
+
     /// 送信の結果。成功の時刻は送った時刻にする（サーバーの期限は受信時から数える）。
     mutating func finish(sentAt: Date, ok: Bool) {
         inFlight = false
@@ -221,6 +228,12 @@ struct PresenceQuerySchedule: Equatable, Sendable {
         inFlight = false
         sequence += 1
         asked = []
+    }
+
+    /// 回線が戻った。失敗で延ばした待ちも打ち切り、前回の照会から 5 秒の間隔を守って直ちに読み直す。
+    mutating func reconnected() {
+        delay = Self.interval
+        next = lastStart.map { $0.addingTimeInterval(Self.changeGap) }
     }
 
     /// 前面に戻ったら、待たずに読み直す（失敗で延ばした間隔は保つ）。

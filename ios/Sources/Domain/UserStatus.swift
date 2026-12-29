@@ -91,6 +91,13 @@ struct OwnProfile: Decodable, Equatable, Sendable {
         self.dndUntil = dndUntil
     }
 
+    /// `now` の時点で表示するステータス。未設定・期限切れは `nil`（名簿の行の `Person.status(at:)` と同じ）。
+    func status(at now: Date) -> UserStatus? {
+        guard !status.isEmpty else { return nil }
+        if let expiresAt = status.expiresAt, expiresAt <= now { return nil }
+        return status
+    }
+
     init(from decoder: any Decoder) throws {
         status = try UserStatus(from: decoder)
         let values = try decoder.container(keyedBy: CodingKeys.self)

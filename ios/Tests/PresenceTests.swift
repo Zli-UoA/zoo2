@@ -111,6 +111,26 @@ struct HeartbeatScheduleTests {
         #expect(!schedule.forced)
     }
 
+    @Test("回線の切断で送信中と即時送信の予約を取り消し、戻ったら保った時刻で期限を判定する")
+    func abortKeepsTimes() {
+        var schedule = HeartbeatSchedule()
+        _ = schedule.input(at: at(0))
+        _ = schedule.start(at: at(0))
+        schedule.finish(sentAt: at(0), ok: true)
+        #expect(schedule.start(at: at(30)) == 3570)
+        schedule.wake(at: at(35))
+        // 30 秒の送信中に回線が切れる。応答は待たない。
+        schedule.abort()
+        #expect(!schedule.inFlight && !schedule.forced)
+        #expect(schedule.lastSuccess == at(0) && schedule.lastInput == at(35))
+        // 期限内に戻れば、間隔を待ってから送る（予約で間隔を飛ばさない）。
+        #expect(schedule.start(at: at(40)) == nil)
+        #expect(!schedule.halted)
+        // 最後の成功から 90 秒を過ぎて戻ったら、次の操作まで送らない。
+        #expect(schedule.start(at: at(130)) == nil)
+        #expect(schedule.halted)
+    }
+
     @Test("「アクティブに変更」は間隔を待たず、送信中ならその完了後に、その操作から数えた残り秒数で送る")
     func forcedSendAfterInFlight() {
         var schedule = HeartbeatSchedule()
@@ -147,6 +167,20 @@ struct PresenceQueryScheduleTests {
         schedule.wake()
         let due = try #require(schedule.due(for: two))
         #expect(due <= at(6))
+    }
+
+    @Test("回線が戻ったら、失敗で延ばした待ちも打ち切り、前回から 5 秒の間隔を守って読み直す")
+    func reconnectedSkipsBackoff() throws {
+        var schedule = PresenceQuerySchedule()
+        let first = try #require(schedule.start(at: at(0), targets: one))
+        #expect(schedule.finish(at: at(1), sequence: first, ok: false))
+        #expect(schedule.due(for: one) == at(61))
+        // 前面への復帰だけでは、延ばした待ちは保つ。
+        schedule.wake()
+        #expect(schedule.due(for: one) == at(61))
+        schedule.reconnected()
+        #expect(schedule.due(for: one) == at(5))
+        #expect(schedule.delay == PresenceQuerySchedule.interval)
     }
 
     @Test("取り消した照会の応答は捨て、失敗に数えず、復帰後は待たずに読み直す")
@@ -194,6 +228,7 @@ private final class PresenceStub: PresenceClient {
     var holdHeartbeat = false
     var releasedHeartbeats = 0
     var holdQuery = false
+    var queryError: (any Error)?
     var holdPatch = false
     /// ほかの端末で手動の離席にしたときなど、サーバーの手動の離席。
     var manualAway = false
@@ -212,6 +247,7 @@ private final class PresenceStub: PresenceClient {
     func queryPresence(_ targets: [PresenceTarget]) async throws -> [String: Presence] {
         queries.append(targets)
         while holdQuery { try await Task.sleep(for: .milliseconds(10)) }
+        if let queryError { throw queryError }
         let ids = Set(targets.map(\.userID))
         return presences.filter { ids.contains($0.key) }
     }
@@ -530,6 +566,28 @@ struct PresenceStoreTests {
         #expect(client.heartbeats.last == 3600)
     }
 
+    @Test("切断前に照会が失敗して待ちを延ばしていても、回線が戻ったら直ちに読み直す")
+    func reconnectAfterFailedQuery() async throws {
+        let client = PresenceStub()
+        client.presences = ["a": .active]
+        client.queryError = ZooError.invalidResponse
+        var clock = at(0)
+        let store = PresenceStore(client: client, userID: "me", now: { clock })
+        defer { store.shutdown() }
+        store.sceneChanged(active: true)
+        store.retain("a", channelID: nil)
+        try await until { client.queries.count == 1 }
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(store.presence(of: "a") == nil)
+        // 失敗で次の照会は 60 秒後。その間に回線が切れて戻る（前回から 5 秒は過ぎている）。
+        client.queryError = nil
+        clock = at(10)
+        store.connectionChanged(online: false)
+        store.connectionChanged(online: true)
+        try await until { store.presence(of: "a") == .active }
+        #expect(client.queries.count == 2)
+    }
+
     @Test("回線が切れたら照会を取り消して応答を使わず（失敗に数えない）、送信も止める。戻ったら直ちに読み直す")
     func offlineStopsAndOnlineRequeries() async throws {
         let client = PresenceStub()
@@ -547,10 +605,49 @@ struct PresenceStoreTests {
         #expect(store.presence(of: "a") == nil)
         #expect(client.queries.count == 1)
         #expect(client.heartbeats.count == 1)
-        // 失敗として間隔を延ばしていないので、回線が戻ったら待たずに読み直す。
+        // 回線が戻ったら、前回の照会から 5 秒の間隔を守って読み直す。
         store.connectionChanged(online: true)
-        try await until { store.presence(of: "a") == .active }
+        try await until(seconds: 8) { store.presence(of: "a") == .active }
         #expect(client.queries.count == 2)
+    }
+
+    @Test("回線の切断後に届いた heartbeat の応答では本人のランプを戻さず、「アクティブに変更」の予約で戻った後の期限を飛ばさない")
+    func offlineDropsHeartbeat() async throws {
+        let client = PresenceStub()
+        client.holdHeartbeat = true
+        var clock = at(0)
+        let store = PresenceStore(client: client, userID: "me", now: { clock })
+        defer { store.shutdown() }
+        store.sceneChanged(active: true)
+        try await until { client.heartbeats.count == 1 }
+        client.releasedHeartbeats = 1
+        try await until { store.presence(of: "me") == .active }
+        // 次の送信中に「アクティブに変更」を予約し、その後に回線が切れる。
+        clock = at(30)
+        store.connectionChanged(online: false)
+        store.connectionChanged(online: true)
+        try await until { client.heartbeats.count == 2 }
+        clock = at(35)
+        let change = Task { await store.setManualAway(false) }
+        try await until { !client.patches.isEmpty }
+        try await Task.sleep(for: .milliseconds(50))
+        store.connectionChanged(online: false)
+        #expect(await change.value == .savedWithoutReport)
+        #expect(store.presence(of: "me") == nil)
+        // 切断前の送信の応答が届いても使わない。
+        client.releasedHeartbeats = 2
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(store.presence(of: "me") == nil)
+        // 最後の成功（0 秒）から 90 秒を過ぎて回線が戻っても、予約で送らない。
+        clock = at(130)
+        store.connectionChanged(online: true)
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(client.heartbeats.count == 2)
+        #expect(store.presence(of: "me") == nil)
+        // 次の操作で送り直す。
+        client.releasedHeartbeats = 3
+        store.recordActivity()
+        try await until { client.heartbeats.count == 3 && store.presence(of: "me") == .active }
     }
 
     @Test("101 人以上を表示しても、最近表示した 100 人だけを照会する")

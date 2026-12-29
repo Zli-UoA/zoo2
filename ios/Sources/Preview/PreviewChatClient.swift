@@ -86,7 +86,7 @@ final class PreviewChatClient: ChatClient {
     /// 本人のプロフィールの版（`profile_rev`）。
     var previewRev: Int64 = 1
     var previewOwnProfile: OwnProfile {
-        OwnProfile(status: previewStatus, rev: previewRev, presence: previewManualAway ? .away : .active,
+        OwnProfile(status: previewStatus, rev: presenceWithoutRev ? nil : previewRev, presence: previewManualAway ? .away : .active,
                    manualAway: previewManualAway, dndUntil: previewDndUntil)
     }
     /// テスト用：名簿（共有ユーザー・全件名簿）が返す本人の行。Shape の反映の遅れを試すときに、保存前の値と版を入れる。
@@ -101,7 +101,8 @@ final class PreviewChatClient: ChatClient {
                                                 "99999999-9999-4999-8999-999999999999": .away]
     /// 本人の手動の離席と、通知の一時停止の期限。
     var previewManualAway = false
-    /// テスト用：在席・通知の一時停止の保存を、版を扱わない API（#1295 の時点）として扱う。
+    /// テスト用：本人のプロフィールの API を、版を扱わない #1295 の時点の API として扱う。
+    /// 応答に `profile_rev` を含めず、PATCH の `base_rev` は未知の項目として 400 で拒否する。
     var presenceWithoutRev = false
     var previewDndUntil: Date?
     /// テスト用：送った heartbeat の残り秒数と、照会した相手（送った順）。
@@ -122,6 +123,8 @@ final class PreviewChatClient: ChatClient {
     var heldRequests: Set<Int> = []
     /// テスト用：この種類の取得は、受けた後に失敗する。
     var failingKinds: Set<String> = []
+    /// テスト用：共有ユーザーの取得を、保存済みの名簿の復元（`fresh == false`）として返す。
+    var peopleFromCache = false
 
     /// 取得を記録し、止められていれば外されるまで待ってから返す。応答の内容は、取得を受けた時点の値にする。
     func respond<T: Sendable>(_ kind: String, _ value: T) async -> T {
@@ -138,7 +141,7 @@ final class PreviewChatClient: ChatClient {
         let people = listsCurrentUser ? previewPeople : previewPeople.filter { $0.id != currentUser.id }
         let value = await respond("people", people)
         if failingKinds.contains("people") { throw ZooError.rejected(503, "") }
-        return (value, true)
+        return (value, !peopleFromCache)
     }
 
     func directorySnapshot() async throws -> (people: [Person], fresh: Bool) {

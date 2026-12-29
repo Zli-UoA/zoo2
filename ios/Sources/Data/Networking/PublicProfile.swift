@@ -58,8 +58,9 @@ extension PreviewChatClient {
 
     func updateStatus(_ status: UserStatus, baseRev: Int64?) async throws -> OwnProfile {
         if let expiresAt = status.expiresAt, expiresAt <= .now { throw ZooError.rejected(400, "Status expiry must be in the future") }
+        if presenceWithoutRev, baseRev != nil { throw ZooError.rejected(400, "unknown field base_rev") }
         // サーバーと同じく、古い版からの保存は書き込まず、今のプロフィールを返す。
-        if let baseRev, baseRev != previewRev { throw ProfileConflict(profile: previewOwnProfile) }
+        if !presenceWithoutRev, let baseRev, baseRev != previewRev { throw ProfileConflict(profile: previewOwnProfile) }
         previewStatus = status
         return previewOwnProfile
     }

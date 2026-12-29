@@ -432,9 +432,13 @@ final class WorkspaceStore {
     /// 本人のステータスを読み込めているか。読み込み中・失敗を「未設定」と区別し、分かるまで編集を開かない。
     enum OwnStatusLoad: Equatable { case loading, failed, known }
     var ownStatusLoad: OwnStatusLoad {
-        if ownStatus.known { return .known }
+        if ownStatusConfirmed { return .known }
         return ownStatusFailed ? .failed : .loading
     }
+    /// このセッションで、サーバーから本人の値（共有ユーザー・全件名簿の本人の行、本人のプロフィール、保存・409 の応答）を受け取ったか。
+    /// 保存済みの名簿の行は版がない（更新前のキャッシュ）ことや古いことがあるので表示だけに使い、編集は受け取ってから開く
+    /// （開いた時点の版を `base_rev` に送るため）。
+    private(set) var ownStatusConfirmed = false
     /// 分かっている本人のプロフィールの最新の版。編集を開いた値の版として、保存の `base_rev` に使う。
     var ownStatusRev: Int64? { ownStatus.rev }
     /// 直近に取得できた共有ユーザーに、本人の行がなかったか（所属 0 件・ゲストなど）。プロフィール画面が本人のプロフィールを読む条件。
@@ -448,6 +452,7 @@ final class WorkspaceStore {
     func applyOwnStatus(_ profile: OwnProfile) {
         guard active else { return }
         ownStatus.saved(profile)
+        ownStatusConfirmed = true
         showOwnStatus()
         peopleChanged()
     }
@@ -463,15 +468,18 @@ final class WorkspaceStore {
     func adoptOwnProfile(_ profile: OwnProfile) {
         guard active else { return }
         ownStatus.receive(UserStatusRow(profile))
+        ownStatusConfirmed = true
         showOwnStatus()
         peopleChanged()
     }
 
     /// 取得で届いた本人の行を受け取り、名簿に置く本人の行を返す。`fresh` はサーバーから届いた行か
-    /// （保持中の名簿から引き継いだ行は、表示のために重ねた値を含むので、値が分かった後は受け取らない）。
+    /// （保持中の名簿から引き継いだ行は、表示のために重ねた値を含むので、値が分かった後は受け取らない。
+    /// 保存済みの名簿の行は、値が分かる前の表示にだけ使い、編集を開く条件にしない）。
     /// 版の古い行は使わず、受け入れた最新の値か、まだ名簿に届いていない保存した値に置き換える。
     private func receiveOwnRow(_ person: Person, fresh: Bool) -> Person {
         if fresh || !ownStatus.known { ownStatus.receive(UserStatusRow(person)) }
+        if fresh { ownStatusConfirmed = true }
         return ownStatus.shown.map(person.applying) ?? person
     }
 
@@ -526,13 +534,14 @@ final class WorkspaceStore {
                 guard active, sessionToken == token else { return }
                 if case ZooError.expiredSession = error { report(error) }
                 ownStatusTask = nil
-                if !ownStatus.known { ownStatusFailed = true }
+                if !ownStatusConfirmed { ownStatusFailed = true }
                 ownProfileFailed = true
                 return
             }
             guard active, sessionToken == token else { return }
             presence.receive(profile, from: read)
             ownStatus.receive(UserStatusRow(profile))
+            ownStatusConfirmed = true
             showOwnStatus()
             peopleChanged()
         }
@@ -804,7 +813,7 @@ final class WorkspaceStore {
         case .failure(let error):
             // 認証切れは、従来どおり refresh の失敗と同じ経路で伝える。
             if case ZooError.expiredSession = error { report(error) }
-            if !ownStatus.known { ownStatusFailed = true }
+            if !ownStatusConfirmed { ownStatusFailed = true }
             return
         }
         let previousPeople = self.people
@@ -817,8 +826,8 @@ final class WorkspaceStore {
         self.people = Dictionary(people.map { ($0.id, $0) }, uniquingKeysWith: { _, new in new })
         self.people.merge(resolvedAuthors) { current, _ in current }
         if fresh, ownRowMissing != (ownIndex == nil) { ownRowMissing = ownIndex == nil }
-        // 本人の値が分からないまま、保存済みの名簿しか読めなかったときは、プロフィール画面で再試行できるようにする。
-        if !fresh, !ownStatus.known { ownStatusFailed = true }
+        // サーバーから本人の値を受け取れず、保存済みの名簿しか読めなかったときは、プロフィール画面で再試行できるようにする。
+        if !fresh, !ownStatusConfirmed { ownStatusFailed = true }
         // 全件名簿は、取得できた時点の内容を優先し、その後に届いた共有ユーザーの更新だけを重ねる。
         // 全件名簿より後に始めた取得の結果だけを重ねる（先に始めた古い応答で、新しい名簿を戻さない）。
         // オフラインで復元した保存済みの共有ユーザーは、サーバーで確認していないため全件名簿へ重ねない。
@@ -1817,7 +1826,7 @@ final class WorkspaceStore {
         directory = nil
         statusClockTask?.cancel(); statusClockTask = nil; statusClockTarget = nil
         ownStatus = OwnStatusTracker()
-        ownStatusTask?.cancel(); ownStatusTask = nil; ownRowMissing = false; ownStatusFailed = false; ownProfileFailed = false
+        ownStatusTask?.cancel(); ownStatusTask = nil; ownRowMissing = false; ownStatusFailed = false; ownStatusConfirmed = false; ownProfileFailed = false
         presence.shutdown()
         directoryFailed = false
         peopleDirectoryLoading = false

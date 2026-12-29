@@ -123,11 +123,18 @@ final class PresenceStore {
         self.online = online
         if online {
             pumpHeartbeat()
-            query.wake()
+            // 回線のない間に失敗で延ばした待ちは打ち切る（前回から 5 秒の間隔は守る）。
+            query.reconnected()
             pumpQuery()
         } else {
             stopQuery()
+            // 送信中の heartbeat を取り消して応答を捨て、「アクティブに変更」の即時送信の予約も取り消す。
+            // 最後の操作と確認済みの送信の時刻は保ち、回線が戻ったら、それらで期限を判定する。
             heartbeatTimer?.cancel(); heartbeatTimer = nil
+            heartbeatTask?.cancel(); heartbeatTask = nil
+            heartbeatEpoch += 1
+            beatSequence += 1
+            heartbeat.abort()
             resumeForcedWaiters(false)
             // 送れない間は、ほかの端末が動いているかもしれないので、自分の点は不明にする。
             forgetOwnPresence()
