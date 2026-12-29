@@ -180,6 +180,26 @@ fun MemberLocalTime(zone: String, colors: AndroidColors, clock: () -> Long = Sys
     val text = if (parts == null) zone else androidLabel("userStatus.localTime",
         "${parts.place} ${parts.time}（$zone、${parts.offset}）", "place" to parts.place, "time" to parts.time,
         "zone" to zone, "offset" to parts.offset).trim()
+    LocalTimeCard(colors) {
+        Text(text, Modifier.weight(1f, fill = false), color = colors.foreground, fontSize = 16.sp,
+            fontWeight = AndroidWeights.label)
+    }
+}
+
+/** 相手のタイムゾーンだけを読んでいる間の現地時刻の行。読み込み中か、失敗（再読み込みはシートの操作）を示す。 */
+@Composable
+fun PendingLocalTime(failed: Boolean, colors: AndroidColors) {
+    LocalTimeCard(colors) {
+        if (failed) Text(androidLabel("userStatus.localTimeFailed", "現地時刻を読み込めませんでした。"),
+            Modifier.weight(1f, fill = false).semantics { liveRegion = LiveRegionMode.Polite }, color = colors.secondary,
+            fontSize = 16.sp)
+        else Text(androidLabel("common.loading", "読み込み中…"), Modifier.weight(1f, fill = false), color = colors.secondary,
+            fontSize = 16.sp)
+    }
+}
+
+@Composable
+private fun LocalTimeCard(colors: AndroidColors, content: @Composable RowScope.() -> Unit) {
     Column(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(UserStatusDesign.cardCorner)).background(colors.inputSurface)
             .padding(UserStatusDesign.cardInset).semantics(mergeDescendants = true) {}.testTag("user-detail-local-time"),
@@ -188,8 +208,7 @@ fun MemberLocalTime(zone: String, colors: AndroidColors, clock: () -> Long = Sys
         Text(androidLabel("userStatus.local", "現地時刻"), color = colors.secondary, fontSize = UserStatusDesign.noteSize)
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(PopupDesign.actionGap)) {
             UiGlyph(UiIcon.Public, colors.secondary, AndroidControlSize.inlineIcon)
-            Text(text, Modifier.weight(1f, fill = false), color = colors.foreground, fontSize = 16.sp,
-                fontWeight = AndroidWeights.label)
+            content()
         }
     }
 }
@@ -491,6 +510,8 @@ fun UserDetailSheet(
     /** 名簿から相手のステータスが分かったか。分かるまでは「未設定」と区別して、読み込み中か再読み込みを示す。 */
     load: MemberStatusLoad = MemberStatusLoad.Known, retry: () -> Unit = {},
     timeZone: String? = null, clock: () -> Long = System::currentTimeMillis, visible: Boolean = true,
+    /** 名簿のステータスを先に示し、タイムゾーンだけを読んでいる間の状態。失敗なら [retry] で読み直す。 */
+    zoneLoad: MemberStatusLoad = MemberStatusLoad.Known,
 ) {
     ActionSheet(colors, dismiss, Modifier.testTag("user-detail")) {
         // 文字の拡大や低い画面でも、全文・期限・末尾の削除まで届くようにスクロールさせる（編集シートと同じ）。
@@ -523,8 +544,9 @@ fun UserDetailSheet(
                         Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = colors.secondary, fontSize = 16.sp)
                 }
             }
-            if (timeZone != null) MemberLocalTime(timeZone, colors, clock, visible)
-            if (load == MemberStatusLoad.Failed) Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+            if (zoneLoad != MemberStatusLoad.Known) PendingLocalTime(zoneLoad == MemberStatusLoad.Failed, colors)
+            else if (timeZone != null) MemberLocalTime(timeZone, colors, clock, visible)
+            if (load == MemberStatusLoad.Failed || zoneLoad == MemberStatusLoad.Failed) Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                 TextAction(androidLabel("dms.reload", "再読み込み"), colors, style = TextActionStyle.Outlined,
                     icon = UiIcon.Refresh, click = retry)
             }

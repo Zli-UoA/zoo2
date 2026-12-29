@@ -578,7 +578,7 @@ class PresenceHub(
     private fun olderThanKnown(rev: Long): Boolean = latestRev()?.let { rev < it } ?: false
 
     /** 保存の応答（本人のプロフィール）を採用する。ステータスの保存の応答と 409 の現在値もここに渡す。 */
-    fun adoptProfile(profile: JsonObject, keepPresence: Boolean = false): Boolean {
+    fun adoptProfile(profile: JsonObject, keepPresence: Boolean = false, lampCleared: Boolean = false): Boolean {
         if (stopped) return false
         // 保存は 1 件ずつ（[profileWrite]）なので、応答のタイムゾーンはそれまでのどの読み込みより新しい。版とは別に扱う。
         profile.ownZone()?.let {
@@ -588,7 +588,7 @@ class PresenceHub(
         val rev = profile.profileRev()
         if (rev != null && olderThanKnown(rev)) return false
         ownGen++
-        applyProfile(profile, keepPresence = keepPresence)
+        applyProfile(profile, keepPresence = keepPresence, lampCleared = lampCleared)
         return true
     }
 
@@ -682,8 +682,12 @@ class PresenceHub(
             put("time_zone", name)
             automatic?.let { put("time_zone_automatic", it) }
         }
+        var beats = 0
+        var cleared = 0
         val profile = try {
             profileWrite.withLock {
+                beats = beatsAccepted
+                cleared = lampsCleared
                 withTimeoutOrNull(USER_STATUS_SAVE_TIMEOUT_MS) { request("/api/users/me/profile", "PATCH", body) }
                     ?: error("Time zone save timed out")
             } as? JsonObject ?: error("Unexpected profile response")
@@ -694,9 +698,10 @@ class PresenceHub(
             throw failure
         }
         if (stopped) return null
-        // 手動の離席・通知の一時停止・ステータスとその版も同じ応答から受け取る（版は進んでいない）。タイムゾーンの保存は
-        // 在席を変えないので、ランプと手動の離席は今の値を保つ（画面オフ・失効で不明にしたランプを戻さない）。
-        if (adoptProfile(profile, keepPresence = true)) onProfile(profile)
+        // 手動の離席・通知の一時停止・ステータスとその版も同じ応答から受け取る。ほかの端末の変更で版が進んでいれば、
+        // その手動の離席も受け取る。保存中に受理された heartbeat の在席と、画面オフ・失効で不明にしたランプは戻さない。
+        val lampCleared = cleared != lampsCleared || !interactive || !online
+        if (adoptProfile(profile, keepPresence = beats != beatsAccepted, lampCleared = lampCleared)) onProfile(profile)
         return profile.ownZone()
     }
 

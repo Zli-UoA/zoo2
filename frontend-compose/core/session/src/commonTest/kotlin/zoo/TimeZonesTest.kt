@@ -56,8 +56,9 @@ class TimeZonesTest {
         assertEquals(ZoneAction.Send, zoneAction("Europe/Paris", null, auto))
         // 動いていない端末は、別の端末が後から設定した値を取り戻さない。
         assertEquals(ZoneAction.Skip, zoneAction("Europe/Paris", "Europe/Paris", auto))
-        // アカウントに値がなければ送る。
-        assertEquals(ZoneAction.Send, zoneAction("Asia/Tokyo", "Asia/Tokyo", OwnZone(null, true)))
+        // アカウントに値がなくても、前回の検出（400 で残した値）と同じなら送らない。初めての端末は送る。
+        assertEquals(ZoneAction.Skip, zoneAction("Asia/Tokyo", "Asia/Tokyo", OwnZone(null, true)))
+        assertEquals(ZoneAction.Send, zoneAction("Asia/Tokyo", null, OwnZone(null, true)))
         // 手動のあいだは何もしない。
         assertEquals(ZoneAction.Skip, zoneAction("Europe/Paris", "Asia/Tokyo", OwnZone("Asia/Tokyo", false)))
     }
@@ -162,6 +163,49 @@ class TimeZonesTest {
         sync.check()
         runCurrent()
         assertEquals("Europe/Paris", account.sent.last().first)
+    }
+
+    @Test
+    fun anAccountWithoutAZoneDoesNotResendARejectedValue() = runTest {
+        val account = Account(null)
+        val store = Store()
+        val sync = sync(account, store, { "Mars/Olympus" })
+        account.fail = ApiException(400)
+        sync.start()
+        runCurrent()
+        assertEquals(1, account.sent.size)
+        // 起動・前面への復帰で確かめても、端末の設定が変わるまでは送らない。
+        account.fail = null
+        sync.check()
+        advanceTimeBy(5 * minute)
+        sync.check()
+        runCurrent()
+        assertEquals(1, account.sent.size)
+    }
+
+    @Test
+    fun aFailureWhileTheAccountTurnsManualIsNotRetried() = runTest {
+        val account = Account("Asia/Tokyo")
+        val store = Store().apply { value = "Asia/Tokyo" }
+        val sync = sync(account, store, { "Europe/Paris" })
+        account.gate = CompletableDeferred()
+        account.fail = IllegalStateException("offline")
+        sync.start()
+        runCurrent()
+        assertEquals(1, account.sent.size)
+        // 送る間に、ほかの端末で手動にした値を読む。
+        account.zone.value = OwnZone("Asia/Kolkata", false)
+        runCurrent()
+        account.gate!!.complete(Unit)
+        runCurrent()
+        account.gate = null
+        account.fail = null
+        // 送り直しの待ちを残さないので、自動に戻ったらすぐに確かめる。
+        account.zone.value = OwnZone("Asia/Kolkata", true)
+        runCurrent()
+        assertEquals(listOf<Pair<String, Boolean?>>("Europe/Paris" to null, "Europe/Paris" to null), account.sent)
+        advanceTimeBy(5 * minute)
+        assertEquals(2, account.sent.size)
     }
 
     @Test
@@ -387,6 +431,28 @@ class TimeZonesTest {
         assertEquals(1, patches)
         // 届いたかが分からないので、本人の設定を読み直す（タイムゾーンの保存は版を進めず、名簿からは分からない）。
         assertEquals(2, reads)
+        hub.stop()
+    }
+
+    @Test
+    fun aZoneSaveTakesTheManualAwayOfANewerRevision() = runTest {
+        val hub = PresenceHub("me", backgroundScope, { path, method, _ ->
+            when {
+                path == "/api/presence/heartbeat" -> obj("presence" to "active")
+                method == "GET" -> obj("presence" to "active", "presence_override" to "auto", "profile_rev" to 3,
+                    "time_zone" to "Asia/Tokyo", "time_zone_automatic" to true)
+                // ほかの端末が手動の離席にした後（版 4）の応答。名簿の行はまだ届いていない。
+                else -> obj("presence" to "away", "presence_override" to "away", "profile_rev" to 4,
+                    "time_zone" to "Europe/Paris", "time_zone_automatic" to true)
+            }
+        }, { testScheduler.currentTime })
+        hub.start(online = true, visible = true, interactive = true)
+        runCurrent()
+        assertEquals(false, hub.own.value.manualAway)
+        hub.saveZone("Europe/Paris")
+        // 版 4 を受け取ったので、手動の離席も受け取る（古い値のまま版 4 で保存しない）。
+        assertEquals(true, hub.own.value.manualAway)
+        assertEquals(Presence.Away, hub.own.value.presence)
         hub.stop()
     }
 

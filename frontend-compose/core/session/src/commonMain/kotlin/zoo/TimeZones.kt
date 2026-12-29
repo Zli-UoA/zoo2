@@ -52,7 +52,8 @@ enum class ZoneAction {
 fun zoneAction(detected: String, last: String?, zone: OwnZone): ZoneAction = when {
     !zone.automatic -> ZoneAction.Skip
     detected == zone.name -> if (detected == last) ZoneAction.Skip else ZoneAction.Keep
-    zone.name == null || detected != last -> ZoneAction.Send
+    // 前回の検出と同じなら送らない。値のないアカウントでも、400 で残した値は端末の設定が変わるまで送らない。
+    detected != last -> ZoneAction.Send
     else -> ZoneAction.Skip
 }
 
@@ -151,7 +152,8 @@ class DeviceZoneSync(
                 if (failure is ApiException && failure.status == 400) {
                     // サーバーが知らない名前。端末の設定が変わるまで送らない。
                     store.write(detected)
-                } else {
+                } else if (zone.value?.automatic == true) {
+                    // 送る間に手動になっていれば、送り直さない。
                     cooling = true
                     retry?.cancel()
                     retry = scope.launch {

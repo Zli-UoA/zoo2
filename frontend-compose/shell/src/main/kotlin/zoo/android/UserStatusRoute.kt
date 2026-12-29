@@ -100,10 +100,12 @@ internal fun memberStatusSource(listed: Boolean, synced: Boolean, failed: Boolea
 
 /**
  * メンバーの詳細に示すステータス（期限を判定した値）、その状態、再読み込みの操作と、相手のタイムゾーン
- * （分からない・未設定なら null で、現地時刻の行を出さない）。
+ * （分からない・未設定なら null で、現地時刻の行を出さない）。[zoneLoad] は名簿のステータスを先に示し、タイムゾーンだけを
+ * 読んでいる間の状態（読み込み中・失敗なら現地時刻の行にそう示し、失敗は [retry] で読み直す）。
  */
 internal class MemberStatusView(
-    val status: UserStatus?, val load: MemberStatusLoad, val timeZone: String? = null, val retry: () -> Unit,
+    val status: UserStatus?, val load: MemberStatusLoad, val timeZone: String? = null,
+    val zoneLoad: MemberStatusLoad = MemberStatusLoad.Known, val retry: () -> Unit,
 )
 
 /**
@@ -160,20 +162,27 @@ internal fun rememberMemberStatus(
     val kept = result.takeIf { !listed }
     return when {
         detail == null -> MemberStatusView(null, MemberStatusLoad.Known) {}
-        // 名簿にいる相手のタイムゾーンは、読めるまで（失敗したときも）行を出さない。
-        listed -> MemberStatusView(display.statuses[detail.userId], MemberStatusLoad.Known,
-            if (self) ownZone?.name else loaded?.timeZone) {}
+        listed && self -> MemberStatusView(display.statuses[detail.userId], MemberStatusLoad.Known, ownZone?.name) {}
+        // 名簿にいる相手のステータスはすぐ示し、タイムゾーンの行は読めるまで読み込み中、失敗なら再読み込みを示す。
+        listed -> MemberStatusView(display.statuses[detail.userId], MemberStatusLoad.Known, loaded?.timeZone, when (result) {
+            is ProfileRead.Done -> MemberStatusLoad.Known
+            ProfileRead.Failed -> MemberStatusLoad.Failed
+            else -> MemberStatusLoad.Loading
+        }) { requested += 1 }
         kept != null -> MemberStatusView(profileStatus, when (kept) {
             ProfileRead.Loading -> MemberStatusLoad.Loading
             ProfileRead.Failed -> MemberStatusLoad.Failed
             is ProfileRead.Done -> MemberStatusLoad.Known
         }, loaded?.timeZone) { requested += 1 }
-        // 名簿にいない本人も、本人のプロフィール（在席の処理が読む 1 本の読み込み）の値を使う。読めるまでは読み込み中、
-        // 失敗したら再読み込みを示す（「未設定」と区別する）。
+        // 名簿にいない本人も、本人のプロフィール（在席の処理が読む 1 本の読み込み）の値を使う。版の付いた値を読めるまでは
+        // 読み込み中（名簿の同期後に置く版のない空の値を「未設定」と示さない）、失敗したら再読み込みを示す。
         self -> when {
-            ownStatus.loadFailed -> MemberStatusView(null, MemberStatusLoad.Failed, ownZone?.name, session::retryOwnUserStatus)
-            ownStatus.current == null -> MemberStatusView(null, MemberStatusLoad.Loading, ownZone?.name) {}
-            else -> MemberStatusView(display.statuses[detail.userId], MemberStatusLoad.Known, ownZone?.name) {}
+            ownStatus.current?.rev != null ->
+                MemberStatusView(display.statuses[detail.userId], MemberStatusLoad.Known, ownZone?.name) {}
+            ownStatus.loadFailed -> MemberStatusView(null, MemberStatusLoad.Failed, ownZone?.name, retry = session::retryOwnUserStatus)
+            source == MemberStatusSource.RosterFailed ->
+                MemberStatusView(null, MemberStatusLoad.Failed, ownZone?.name) { users.refresh(reconnect = true) }
+            else -> MemberStatusView(null, MemberStatusLoad.Loading, ownZone?.name) {}
         }
         source == MemberStatusSource.RosterFailed -> MemberStatusView(null, MemberStatusLoad.Failed) { users.refresh(reconnect = true) }
         else -> MemberStatusView(null, MemberStatusLoad.Loading) {}
@@ -259,7 +268,7 @@ internal fun UserStatusSheets(
                     },
                     userId = detail.userId,
                     presenceChannelId = state.navigation.channelId,
-                    timeZone = memberStatus.timeZone, visible = env.visible,
+                    timeZone = memberStatus.timeZone, visible = env.visible, zoneLoad = memberStatus.zoneLoad,
                 )
             }
         }

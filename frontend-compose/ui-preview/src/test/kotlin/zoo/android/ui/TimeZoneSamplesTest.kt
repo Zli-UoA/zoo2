@@ -77,11 +77,13 @@ class TimeZoneSamplesTest {
     fun memberDetailShowsTheirLocalTime() {
         var dark by mutableStateOf(false)
         var zone by mutableStateOf<String?>("Asia/Kathmandu")
+        var zoneLoad by mutableStateOf(MemberStatusLoad.Known)
+        var retries = 0
         ui.setContent {
             CompositionLocalProvider(LocalTimelineImage provides { if (it.key == "fixture-avatar") avatar else null }) {
                 Box(Modifier.fillMaxSize().background(AndroidColors(dark).background))
                 UserDetailSheet("なぎ", "@nagi", "fixture-avatar", UserStatus("🏔️", "登山中"), AndroidColors(dark),
-                    dismiss = {}, now = now, timeZone = zone, clock = { now })
+                    dismiss = {}, now = now, timeZone = zone, clock = { now }, zoneLoad = zoneLoad, retry = { retries++ })
             }
         }
         ui.onNodeWithText("現地時刻", useUnmergedTree = true).assertIsDisplayed()
@@ -100,6 +102,15 @@ class TimeZoneSamplesTest {
         ui.onNodeWithText("Mars/Olympus", useUnmergedTree = true).assertIsDisplayed()
         ui.runOnIdle { zone = null }
         ui.onNodeWithTag("user-detail-local-time").assertDoesNotExist()
+        // 名簿のステータスを先に示し、タイムゾーンを読む間は読み込み中、失敗なら再読み込みを示す。
+        ui.runOnIdle { zoneLoad = MemberStatusLoad.Loading }
+        ui.onNodeWithText("読み込み中…", useUnmergedTree = true).assertIsDisplayed()
+        ui.onNodeWithText("登山中", useUnmergedTree = true).assertIsDisplayed()
+        ui.runOnIdle { zoneLoad = MemberStatusLoad.Failed }
+        ui.onNodeWithText("現地時刻を読み込めませんでした。", useUnmergedTree = true).assertIsDisplayed()
+        capture("time-zone-member-detail-failed-light")
+        ui.onNode(hasText("再読み込み") and hasClickAction()).performClick()
+        assertEquals(1, retries)
     }
 
     private val publicNote = "タイムゾーンと現地時刻は zoo の全員に表示され、住んでいる地域を推測できます。" +
