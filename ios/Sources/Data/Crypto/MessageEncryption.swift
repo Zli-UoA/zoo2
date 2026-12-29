@@ -473,7 +473,7 @@ final class MessageEncryption {
                 do { encrypted = try store.encrypt(current.session, senderKey: current.senderKey, message: OutgoingMessage(
                     messageId: id, parentId: parent, revision: revision,
                     content: ZooCrypto.MessageContent(body: body, format: "mfm", kind: kind),
-                    mentions: Mentions(userIds: mentions.userIDs, channel: mentions.channel, here: mentions.here), attachments: attachments))
+                    mentions: Mentions(userIds: mentions.userIds, channel: mentions.channel, here: mentions.here), attachments: attachments))
                 } catch E2eeStoreError.senderChanged {
                     // 暗号化の直前に端末が作り直された。古い鍵で配ったセッションを捨てて、配布先の取得からやり直す。
                     discard(channel)
@@ -492,8 +492,7 @@ final class MessageEncryption {
                     payload["id"] = .string(id)
                     payload["channel_id"] = .string(channel)
                     // 通知の宛先を作るための平文（サーバーは本文を読めない）。編集では通知を作らないので、付けない。
-                    payload["mentions"] = .object(["user_ids": .array(mentions.userIDs.map(JSONValue.string)),
-                                                   "channel": .bool(mentions.channel), "here": .bool(mentions.here)])
+                    payload["mentions"] = mentions.routing
                 }
                 do {
                     do {

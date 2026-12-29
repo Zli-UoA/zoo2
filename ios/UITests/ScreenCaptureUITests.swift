@@ -19,18 +19,19 @@ final class ScreenCaptureUITests: XCTestCase {
             ("01-channels", { $0.buttons["channel-11111111-1111-4111-8111-111111111111"] }),
             ("02-conversation", { self.composer($0) }),
             ("03-conversation-dark", { self.composer($0) }),
+            ("23-warm-mention", { self.composer($0) }),
             ("04-channel-details", { $0.navigationBars["チャンネル詳細"] }),
             ("24-member-status", { $0.staticTexts["member-status-text"] }),
             // メンバー一覧の在席のランプ（さくらはアクティブ、あおいは離席中）。照会の結果が届くまで待つ。
-            ("25-presence-lamps", { self.memberRow($0, "44444444-4444-4444-8444-444444444444", containing: "アクティブ") }),
+            ("26-presence-lamps", { self.memberRow($0, "44444444-4444-4444-8444-444444444444", containing: "アクティブ") }),
             // iPhone では DM のタブがなく、チャンネルの一覧の「DM」の欄に出る。iPad は DM の一覧（撮影の既定は iPhone）。
             ("05-direct-messages", { compact ? $0.buttons["channel-section-direct-messages"] : $0.buttons["new-dm"] }),
             ("15-pdf-navigation", { $0.buttons["PDFを全画面で表示：確認資料.pdf"] }),
             ("06-notifications", { $0.buttons["inbox-open-22222222-2222-4222-8222-222222222222"] }),
             ("07-profile", { $0.buttons["profile-edit"] }),
-            ("23-status-editor", { $0.textFields["status-text"] }),
+            ("25-status-editor", { $0.textFields["status-text"] }),
             // 本人メニュー（ログイン状態と、通知を一時停止した状態）。
-            ("26-presence-menu", { $0.descendants(matching: .any).matching(NSPredicate(
+            ("27-presence-menu", { $0.descendants(matching: .any).matching(NSPredicate(
                 format: "identifier == %@ AND value BEGINSWITH %@", "presence-notifications", "オフ")).firstMatch }),
             ("08-settings", { $0.buttons["マイクをテスト"] }),
             ("22-keyword-notifications", { $0.buttons["keyword-add"] }),
@@ -68,6 +69,11 @@ final class ScreenCaptureUITests: XCTestCase {
             }
             if name == "02-conversation" || name == "03-conversation-dark" {
                 XCTAssertTrue(app.staticTexts["こんにちは！ Zoo の iOS 版へようこそ。"].waitForExistence(timeout: 5))
+            }
+            if name == "23-warm-mention" {
+                ready(app).tap()
+                ready(app).typeText("@aoi @@sak")
+                XCTAssertTrue(app.buttons["mention-sakura"].waitForExistence(timeout: 5))
             }
             if name == "15-pdf-navigation" {
                 ready(app).tap()
@@ -118,17 +124,17 @@ final class ScreenCaptureUITests: XCTestCase {
                 let hidden = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: readChannel)
                 XCTAssertEqual(XCTWaiter().wait(for: [hidden], timeout: 5), .completed)
             }
-            if name == "23-status-editor" {
+            if name == "25-status-editor" {
                 // 保存済みのステータスを入力欄に読み込んで開く。
                 XCTAssertEqual(app.textFields["status-text"].value as? String, "集中して作業中")
             }
             if name == "24-member-status" {
                 XCTAssertEqual(app.staticTexts["member-status-text"].label, "昼休み")
             }
-            if name == "25-presence-lamps" {
+            if name == "26-presence-lamps" {
                 XCTAssertTrue(memberRow(app, "99999999-9999-4999-8999-999999999999", containing: "離席中").waitForExistence(timeout: 5))
             }
-            if name == "26-presence-menu" {
+            if name == "27-presence-menu" {
                 let toggle = app.buttons["presence-toggle"]
                 XCTAssertTrue(toggle.waitForExistence(timeout: 5))
                 XCTAssertTrue(toggle.label.contains("離席中に変更"), toggle.label)

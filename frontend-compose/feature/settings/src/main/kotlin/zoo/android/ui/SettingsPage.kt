@@ -22,10 +22,17 @@ fun SettingsPage(
     title: String = androidLabel("settings.navTitle", "設定"),
     onBack: (() -> Unit)? = null,
     scopeNote: String? = null,
+    position: SettingsPosition? = null,
     sessionActions: (@Composable (ScrollState, Rect?) -> Unit)? = null,
 ) {
-    SettingsFrame(title, colors, onBack) {
-        val scroll = rememberScrollState()
+    SettingsFrame(title, colors, onBack, position = position) {
+        val active = LocalPageActive.current
+        val initialScroll = remember(position) { position?.scroll ?: 0 }
+        val scroll = rememberScrollState(initialScroll)
+        if (active && position != null) DisposableEffect(position, scroll) {
+            val stopTracking = position.trackScroll(scroll)
+            onDispose { stopTracking() }
+        }
         var viewport by remember { mutableStateOf<Rect?>(null) }
         Column(
             Modifier.fillMaxSize()

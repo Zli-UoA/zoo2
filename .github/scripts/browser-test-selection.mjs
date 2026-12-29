@@ -2,14 +2,10 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { parseSource } from './source-test-selection.mjs';
 
-const root = fileURLToPath(new URL('../../', import.meta.url));
+import { parseHunks } from './ci-changes.mjs';
+export { parseHunks } from './ci-changes.mjs';
 
-export function parseHunks(diff) {
-  return [...diff.matchAll(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/gm)].map(m => ({
-    before: { start: Number(m[1]), count: m[2] === undefined ? 1 : Number(m[2]) },
-    after: { start: Number(m[3]), count: m[4] === undefined ? 1 : Number(m[4]) },
-  }));
-}
+const root = fileURLToPath(new URL('../../', import.meta.url));
 
 function testRanges(source) {
   const { ast, parseDiagnostics, ts } = parseSource('test.tsx', source);

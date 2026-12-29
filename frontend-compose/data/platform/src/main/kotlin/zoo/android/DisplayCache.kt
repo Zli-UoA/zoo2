@@ -19,8 +19,8 @@ internal class DisplayWindow private constructor(
         private val notice = setOf("id", "channel_id", "actor_id", "message_id", "notification_type",
             "is_read", "created_at", "user_id", "parent_id")
 
-        fun projection(key: String, version: String, encoded: String) =
-            DisplayWindow(key, "read", version + encoded, startup = true)
+        fun projection(key: String, version: String, encoded: String, startup: Boolean = true) =
+            DisplayWindow(key, "read", version + encoded, startup = startup)
 
         private val cipherFields = setOf("algorithm", "sender_key", "session_id", "device_id", "ciphertext")
 
@@ -363,24 +363,27 @@ class DisplayCache(context: Context, private val account: ShareAccount) {
                 removeSupersededHomeFile(key)
                 return@transaction null
             }
-            val raw = legacy ?: return@transaction null
-            val window = try {
-                project(key, raw, key in viewing)
-            } catch (_: IllegalArgumentException) {
-                null
-            } catch (_: NoSuchElementException) {
-                null
-            }
-            removeLegacyAfterCommit(key)
-            if (window == null || blockedTargets(window.targets).isNotEmpty()) {
-                delete(key)
-                return@transaction null
-            }
-            importWindow(window)
-            removeSupersededHomeFile(key)
-            savedValue(window.json)
+            importLegacy(key, legacy ?: return@transaction null)?.let(::savedValue)
         }
     } catch (_: Exception) { null }
+
+    private fun DisplayDatabase.Tx.importLegacy(key: String, raw: String): String? {
+        val window = try {
+            project(key, raw, key in viewing)
+        } catch (_: IllegalArgumentException) {
+            null
+        } catch (_: NoSuchElementException) {
+            null
+        }
+        removeLegacyAfterCommit(key)
+        if (window == null || blockedTargets(window.targets).isNotEmpty()) {
+            delete(key)
+            return null
+        }
+        importWindow(window)
+        removeSupersededHomeFile(key)
+        return window.json
+    }
 
     private fun conversationKey(channel: String, slot: ConversationSlot): String {
         val main = messageKey(channel)
@@ -477,30 +480,63 @@ class DisplayCache(context: Context, private val account: ShareAccount) {
 
     fun readFocusedConversation(channel: String, focus: ConversationSlot.Focus): SavedConversation? = runCatching {
         db.transaction {
-            if (blocked(channel)) return@transaction null
-            val focusKey = conversationKey(channel, focus)
-            val stored = read(focusKey)
-            val focused = readConversationWindow(channel, focus, focusKey, stored)
-            val prefix = conversationKey(channel, ConversationSlot.Replies(""))
-            val key = replyWindowContaining(focus.target, prefix) ?: return@transaction focused
-            // Earlier releases also stored inferred bodies as Focus. Prefer newer verified Replies when available.
-            if (focused != null && (windowVersion(focusKey) ?: 0) >= (windowVersion(key) ?: 0)) return@transaction focused
-            val slot = ConversationSlot.Replies(key.removePrefix(prefix))
-            if (slot.root.isEmpty() || slot.root == focus.target) return@transaction focused
-            val saved = readConversationWindow(channel, slot, key) ?: return@transaction focused
-            val raw = focusFromCachedReplies(saved.raw, slot.root, focus.target) ?: return@transaction focused
-            val separatePosition = stored?.startsWith("{\"focus_parent\":") == true &&
-                zoo.json.parseToJsonElement(stored).jsonObject.text("focus_parent") == slot.root &&
-                (windowVersion(focusKey) ?: 0) >= replyHistoryGeneration(key)
-            val position = (if (separatePosition) viewport(focusKey) else focused?.viewport)?.takeIf { candidate ->
-                candidate.followTail || decodeDisplayHistory(raw)?.let { history ->
-                    history.threadRoot?.text("id") == candidate.messageId ||
-                        history.rows.any { it.text("id") == candidate.messageId }
-                } == true
+            if (blocked(channel)) {
+                removeLegacyAfterCommit(messageKey(channel))
+                return@transaction null
             }
-            saved.copy(raw = raw, viewport = position ?: saved.viewport?.takeIf { it.messageId == focus.target })
+            readFocusOrReplies(channel, focus) ?: focusFromMain(channel, focus)
         }
     }.getOrNull()
+
+    private fun DisplayDatabase.Tx.readFocusOrReplies(channel: String, focus: ConversationSlot.Focus): SavedConversation? {
+        val focusKey = conversationKey(channel, focus)
+        val stored = read(focusKey)
+        val focused = readConversationWindow(channel, focus, focusKey, stored)
+        val prefix = conversationKey(channel, ConversationSlot.Replies(""))
+        val key = replyWindowContaining(focus.target, prefix) ?: return focused
+        // Earlier releases also stored inferred bodies as Focus. Prefer newer verified Replies when available.
+        if (focused != null && (windowVersion(focusKey) ?: 0) >= (windowVersion(key) ?: 0)) return focused
+        val slot = ConversationSlot.Replies(key.removePrefix(prefix))
+        if (slot.root.isEmpty() || slot.root == focus.target) return focused
+        val saved = readConversationWindow(channel, slot, key) ?: return focused
+        val raw = focusFromCachedPage(saved.raw, slot.root, focus.target) ?: return focused
+        val separatePosition = stored?.startsWith("{\"focus_parent\":") == true &&
+            zoo.json.parseToJsonElement(stored).jsonObject.text("focus_parent") == slot.root &&
+            (windowVersion(focusKey) ?: 0) >= replyHistoryGeneration(key)
+        val position = (if (separatePosition) viewport(focusKey) else focused?.viewport)?.takeIf { candidate ->
+            candidate.followTail || decodeDisplayHistory(raw)?.let { history ->
+                history.threadRoot?.text("id") == candidate.messageId ||
+                    history.rows.any { it.text("id") == candidate.messageId }
+            } == true
+        }
+        return saved.copy(raw = raw, viewport = position ?: saved.viewport?.takeIf { it.messageId == focus.target })
+    }
+
+    private fun DisplayDatabase.Tx.focusFromMain(channel: String, focus: ConversationSlot.Focus): SavedConversation? {
+        // 指定の行がある窓だけを読み、通常の会話で読んでいた位置は動かさない。
+        for (slot in listOf(ConversationSlot.Resume(null), ConversationSlot.Main)) {
+            val key = conversationKey(channel, slot)
+            val saved = when {
+                containsMessage(key, focus.target) -> readConversationWindow(channel, slot, key)
+                slot == ConversationSlot.Main -> importMain(key)?.let { SavedConversation(it, null, slot, generation(channel)) }
+                else -> null
+            } ?: continue
+            val body = focusFromCachedPage(saved.raw, null, focus.target) ?: continue
+            return saved.copy(raw = body, viewport = null, slot = focus)
+        }
+        return null
+    }
+
+    private fun DisplayDatabase.Tx.importMain(key: String): String? {
+        // 旧形式にはメッセージ索引がない。移行済み・削除済みのファイルは再び取り込まない。
+        if (meta("m:$key") != null) {
+            removeLegacyAfterCommit(key)
+            return null
+        }
+        val raw = old.read(key) ?: return null
+        if (meta("m:$channels") == null) old.read(channels)?.let { importLegacy(channels, it) }
+        return importLegacy(key, raw)
+    }
 
     fun saveInferredFocusViewport(
         channel: String, focus: ConversationSlot.Focus, replies: ConversationSlot.Replies, expected: Long,
@@ -838,6 +874,12 @@ class DisplayCache(context: Context, private val account: ShareAccount) {
                 if (expected != null && displayGeneration() > expected) return@transaction
                 revokeDisplay(targets)
                 if (ActivityPubDisplay.revokesHome(targets)) discardUnindexedHome()
+                // 起動時に参照する旧ファイルは依存先の索引を持たない。該当する種類だけを失効させる。
+                for (key in homeKeys) if (key in targets) {
+                    delete(key)
+                    removeSupersededHomeFile(key)
+                    removeLegacyAfterCommit(key)
+                }
             }
         } catch (_: Exception) {
             db.close(erase = true)

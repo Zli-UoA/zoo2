@@ -1,6 +1,7 @@
 package zoo.android
 
 import android.app.Activity
+import android.content.Context
 import android.widget.Toast
 import androidx.compose.runtime.*
 import io.ktor.http.encodeURLParameter
@@ -13,6 +14,11 @@ import zoo.android.ui.AndroidUiAction
 import zoo.android.ui.InputState
 import zoo.android.ui.TopPage
 
+fun Context.startupUnavailable(restoring: Boolean) {
+    val label = if (restoring) "android.message.retryAfterConnect" else "android.message.retryAfterReconnect"
+    Toast.makeText(this, appText(label), Toast.LENGTH_SHORT).show()
+}
+
 class StartupInputBinding(
     val store: StartupInputStore,
     val target: StartupInputTarget,
@@ -20,10 +26,9 @@ class StartupInputBinding(
     val draft: InputState,
     val cachedLinkPreviews: Map<String, PreviewData?>,
     val restoreLinkPreview: suspend (String) -> Unit,
+    val dispatch: (AndroidUiAction) -> Unit,
     val openPost: (String?) -> Unit,
-) {
-    fun dispatch(action: AndroidUiAction) = store.dispatch(StartupInputIntent.Action(target, action))
-}
+)
 
 /** ウィンドウごとに復元中の入力を保持し、同じログインの接続先に一度だけ渡す。 */
 class StartupWindow<R : StartupConnection>(
@@ -86,6 +91,7 @@ class StartupWindow<R : StartupConnection>(
     @Composable
     fun rememberInputs(
         scope: CoroutineScope, sessionStore: StartupSessionStore<StartupSnapshot, R>, sessionState: WindowSession<R>,
+        entry: ActivityEntryState,
     ): StartupInputBinding {
         val startupChannels = sessionState.cache?.channels
         val startupAccount = sessionState.cache?.account
@@ -114,7 +120,7 @@ class StartupWindow<R : StartupConnection>(
         val inputStore = remember(startupChannels) {
             val snapshot = startupChannels
             val account = startupAccount
-            val initial = sessionState.cache?.let { retainedInputs.forLogin(it.account, it.attempt.identity) } ?: StartupInputs()
+            val initial = sessionState.cache?.let { retainedInputs.forLogin(it.account, it.attempt.identity, inputTarget) } ?: StartupInputs()
             StartupInputStore(scope, account, object : StartupInputActions {
                 override suspend fun readDraft(channel: String) = withContext(Dispatchers.IO) {
                     val owner = requireNotNull(account)
@@ -135,6 +141,11 @@ class StartupWindow<R : StartupConnection>(
                 override fun navigate(action: AndroidUiAction) {
                     when (action) {
                         is AndroidUiAction.Navigate -> navigation.navigate(action.page.path())
+                        is AndroidUiAction.OpenNotification -> if (account != null && snapshot?.canOpenNotification(action.path) == true) {
+                            val phase = sessionStore.state.value.phase
+                            entries.receive(LaunchRequest(account, action.path, phase),
+                                navigation.startupLocation.takeIf { phase == StartupPhase.Waiting }, latestInputs)
+                        }
                         is AndroidUiAction.OpenChannel -> if (snapshot?.initialIndex?.channels?.containsKey(action.id) == true) {
                             navigation.navigate("/channels/${action.id.encodeURLParameter()}")
                         }
@@ -144,15 +155,13 @@ class StartupWindow<R : StartupConnection>(
                         is AndroidUiAction.OpenThread -> if (navigation.channelId in snapshot?.initialIndex?.channels.orEmpty()) {
                             navigation.thread = action.id
                         }
-                        AndroidUiAction.Back -> navigation.backFromStartup()
+                        AndroidUiAction.Back -> entries.backFromStartup(navigation, account)
                         else -> Unit
                     }
                 }
 
                 override fun unavailable() {
-                    Toast.makeText(activity,
-                        activity.appText(if (sessionStore.state.value.phase == StartupPhase.Restoring) "android.message.retryAfterConnect" else "android.message.retryAfterReconnect"),
-                        Toast.LENGTH_SHORT).show()
+                    activity.startupUnavailable(sessionStore.state.value.phase == StartupPhase.Restoring)
                 }
             }, initial)
         }
@@ -166,7 +175,8 @@ class StartupWindow<R : StartupConnection>(
                 inputStore.close()
             }
         }
-        val accepting = sessionState.running == null && navigation.visible && sessionState.visible
+        val accepting = sessionState.running == null && entry.opening(sessionState) == null &&
+            navigation.visible && sessionState.visible
         SideEffect {
             latestInputs = inputStore
             inputStore.dispatch(StartupInputIntent.Display(inputTarget.takeIf { accepting }))
@@ -178,13 +188,17 @@ class StartupWindow<R : StartupConnection>(
             TopPage.Bubble -> inputs.bubble
             else -> InputState()
         }
-        val entry by entries.state.collectAsState()
         val request = entry.request
-        return StartupInputBinding(inputStore, inputTarget, inputs, draft, cachedLinkPreviews, restoreLinkPreview) { id ->
+        val dispatch: (AndroidUiAction) -> Unit = { action ->
+            entries.dispatchFromCache(entry, inputStore, navigation, StartupInputIntent.Action(inputTarget, action))
+        }
+        return StartupInputBinding(inputStore, inputTarget, inputs, draft, cachedLinkPreviews, restoreLinkPreview, dispatch) { id ->
             val latest = sessionStore.state.value
+            val cache = latest.cache
             if (startupAccount != null && latest.running == null && latest.visible &&
-                latest.cache?.channels === startupChannels && navigation.visitId == inputTarget.visit) {
-                entries.dispatch(ActivityEntryIntent.Post(request, startupAccount, id))
+                cache != null && cache.channels === startupChannels && sessions.acceptsStartupCache(cache.attempt) &&
+                navigation.visitId == inputTarget.visit && entries.state.value.revision == entry.revision) {
+                entries.selectPost(request, startupAccount, id, inputStore)
             }
         }
     }

@@ -1,0 +1,39 @@
+name: Select Apple tests
+on:
+  workflow_call:
+    inputs:
+      workflow:
+        description: Calling iOS or Tauri workflow
+        type: string
+        required: true
+    outputs:
+      plan:
+        description: Jobs selected from the complete change list
+        value: ${{ jobs.select.outputs.plan }}
+permissions:
+  contents: read
+jobs:
+  select:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      plan: ${{ steps.select.outputs.plan }}
+    env:
+      TEST_WORKFLOW: ${{ inputs.workflow }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 24
+      - id: changes
+        run: node .github/scripts/apple-test-selection.mjs read "$RUNNER_TEMP/apple-inputs.json"
+      - name: Install Nix to compare flake comments
+        if: steps.changes.outputs.compare-flake == 'true'
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+      - id: select
+        run: node .github/scripts/apple-test-selection.mjs select "$RUNNER_TEMP/apple-inputs.json"

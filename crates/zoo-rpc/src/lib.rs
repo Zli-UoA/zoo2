@@ -14,5 +14,10 @@ pub mod proto {
                 include!("generated/services/zoo.session.v1.mod.rs");
             }
         }
+        pub mod mentions {
+            pub mod v1 {
+                include!("generated/messages/zoo.mentions.v1.mod.rs");
+            }
+        }
     }
 }

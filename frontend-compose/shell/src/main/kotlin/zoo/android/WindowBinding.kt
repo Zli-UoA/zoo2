@@ -58,7 +58,7 @@ internal fun rememberWindow(
     val navigation = state.navigation
     val target = Destination(navigation.visitId, route, state.overlay, navigation.channelId, navigation.thread,
         state.feedScreenRevision, call)
-    val window = Window(target, env.visible, env.online, denied, contentVisible = contentVisible,
+    val window = Window(target, env.visible, env.online, denied, contentVisible = contentVisible, connection = session.networkRevision,
         peopleQuery = if (state.overlay == "people") state.query else "",
         searchQuery = if (searchVisible && state.search.controls.text.trim() != state.search.results.query) state.search.controls.text else null)
     val store = rememberScreenStore<Window, WindowAction, WindowRead>(state, window, Window::subscriptions,

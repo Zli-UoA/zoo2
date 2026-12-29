@@ -10,7 +10,16 @@ data class CachedNotifications(
     val items: List<InboxItem> = emptyList(),
     val mentions: Map<String, Int> = emptyMap(),
     val unreadCount: Int = 0,
+    val page: InboxPage? = null,
 )
+
+/** 起動時と接続後に同じ変換結果と操作先の索引を使う。 */
+class InboxPage(val inbox: PreparedInbox, val items: List<InboxItem>) {
+    val ids = items.associateBy { it.id }
+    val follows = items.mapNotNull { item -> item.followActivity?.let { it to item } }.toMap()
+    val targets = items.filter { it.target != null }.groupBy { it.target }
+    val contexts = items.mapNotNull { it.reactionContext }.toSet()
+}
 
 data class CachedChannelList(
     val channels: List<Row>,

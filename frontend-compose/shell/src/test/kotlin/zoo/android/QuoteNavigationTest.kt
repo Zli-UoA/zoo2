@@ -41,6 +41,7 @@ import zoo.android.ui.AndroidUiAction
 import zoo.android.ui.EntryOperation
 import zoo.android.ui.EntryOperationStatus
 import zoo.android.ui.InputState
+import zoo.android.ui.TopPage
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
@@ -468,6 +469,10 @@ class QuoteNavigationTest {
             state.feed.reloadActivePost()
             state.dispatch(AndroidUiAction.OpenProfile(obj("id" to "https://social.example/users/author")),
                 detailScreen, null, emptyList(), null, null) {}
+            val beforePreview = requests.toList()
+            assertEquals(AndroidScreen.PostLoading(true, false, TopPage.Home, originalId), state.feed.detailPreview(TopPage.Home))
+            assertEquals("profile", state.overlay)
+            assertEquals(beforePreview, requests)
             state.feed.closeProfile()
             assertTrue(state.postDetailEntries(emptyMap()).single().readOnlyPost)
             assertNull(state.feed.replyOptions(originalId))

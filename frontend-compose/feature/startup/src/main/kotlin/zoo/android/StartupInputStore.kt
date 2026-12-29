@@ -27,6 +27,7 @@ data class StartupInputs(
     val saved: SavedStartupDraft? = null,
     val drafts: Map<String, InputState> = emptyMap(),
     val recovered: Map<String, RecoveredSend?> = emptyMap(),
+    val postDraft: InputState? = null,
     val bubble: InputState = InputState(),
     val bubbleEdit: Long? = null,
     val search: String = "",
@@ -34,6 +35,13 @@ data class StartupInputs(
     val pending: List<StartupAction> = emptyList(),
     val consumed: Boolean = false,
 ) {
+    /** 作成を選んだ訪問だけで開く。本文は同じウィンドウで閉じても書き直せる。 */
+    fun composer(at: StartupInputTarget): InputState? = postDraft?.takeIf {
+        at.page == TopPage.Home && pending.any { action ->
+            action is StartupAction.Screen && action.revision == at.revision && action.action == AndroidUiAction.ComposePost
+        }
+    }
+
     fun draft(id: String) = drafts[id] ?: InputState(text = saved?.takeIf { target?.channel == id }?.text.orEmpty())
 
     val searchRoute get() = if (search.isNotBlank() || searchType != GlobalSearchType.All)
@@ -50,6 +58,7 @@ sealed interface StartupInputIntent {
     data class Action(val target: StartupInputTarget, val action: AndroidUiAction) : StartupInputIntent
     data class Shared(val channel: String, val input: InputState) : StartupInputIntent
     data class NewDestination(val checkingNotification: Boolean) : StartupInputIntent
+    data object ClosePost : StartupInputIntent
     data object Consumed : StartupInputIntent
 }
 
@@ -106,13 +115,14 @@ class StartupInputStore(
         state.value.takeIf { connected == account && !it.consumed }
 
     override fun dispatch(intent: StartupInputIntent) {
-        if (intent !is StartupInputIntent.Action) {
-            machine.dispatch(Event.Intent(intent))
-            return
-        }
+        if (intent is StartupInputIntent.Action) accept(intent)
+        else machine.dispatch(Event.Intent(intent))
+    }
+
+    fun accept(intent: StartupInputIntent.Action): Boolean {
         val target = intent.target
         val latest = state.value
-        if (latest.consumed || latest.awaitingDisplay || target != latest.target || !actions.current(target)) return
+        if (latest.consumed || latest.awaitingDisplay || target != latest.target || !actions.current(target)) return false
         val channel = target.channel
         val send = intent.action == AndroidUiAction.UseInputTool(InputTool.Send)
         val queued = when {
@@ -126,6 +136,7 @@ class StartupInputStore(
             else -> captureStartupAction(intent.action, target.revision, channel, "")
         }
         machine.dispatch(Event.Intent(intent, queued))
+        return true
     }
 
     private fun reduce(state: StartupInputs, event: Event): Transition<StartupInputs, Effect> {
@@ -144,6 +155,8 @@ class StartupInputStore(
                 Transition(displayed.copy(target = next, saved = null), Effect.Read(load))
             }
             is StartupInputIntent.Shared -> Transition(state.edit(intent.channel, intent.input))
+            // 詳細を閉じた後に本文や返信のタップを再生しない。同時に選んだタブや会話の操作は受け付ける。
+            StartupInputIntent.ClosePost -> Transition(state.copy(pending = state.pending.filterNot { it is StartupAction.Screen }))
             // 次の描画まで古い画面の操作は受け付けない。同じ会話を表示する場合に備えて下書きは残す。
             is StartupInputIntent.NewDestination -> {
                 // 通知は接続後に宛先を照合する。開けた場合だけ履歴が進み、古い画面操作は引き継がれない。
@@ -155,16 +168,28 @@ class StartupInputStore(
                 val target = intent.target
                 if (target != state.target) return Transition(state)
                 val channel = target.channel
+                val composer = state.composer(target)
                 val bubble = target.page == TopPage.Bubble
                 val search = target.page == TopPage.Search
                 fun edit(transform: (InputState) -> InputState) = when {
+                    composer != null -> state.copy(postDraft = transform(composer))
                     bubble -> state.copy(bubble = transform(state.bubble), bubbleEdit = target.revision)
                     channel != null && target.thread == null -> state.edit(channel, transform(state.draft(channel)))
                     else -> state
                 }
                 when (val action = intent.action) {
-                    is AndroidUiAction.Navigate, is AndroidUiAction.OpenChannel, is AndroidUiAction.OpenChannelThread,
-                    AndroidUiAction.Back -> Transition(state, Effect.Navigate(action))
+                    AndroidUiAction.ComposePost -> {
+                        if (target.page != TopPage.Home || event.queued !is StartupAction.Screen) return Transition(state)
+                        Transition(state.copy(postDraft = state.postDraft ?: InputState(canSend = false),
+                            pending = state.pending.filterNot { it is StartupAction.Screen } + event.queued))
+                    }
+                    AndroidUiAction.Back -> if (composer == null) Transition(state, Effect.Navigate(action))
+                        else Transition(state.copy(pending = state.pending.filterNot { it is StartupAction.Screen }))
+                    is AndroidUiAction.Navigate -> Transition(
+                        if (composer == null) state else state.copy(pending = state.pending.filterNot { it is StartupAction.Screen }),
+                        Effect.Navigate(action))
+                    is AndroidUiAction.OpenChannel, is AndroidUiAction.OpenChannelThread,
+                    is AndroidUiAction.OpenNotification -> Transition(state, Effect.Navigate(action))
                     // 保存済みの返信は接続を待たずに開く。再接続時の操作としては残さない。
                     is AndroidUiAction.OpenThread -> if (account != null && channel != null && target.thread == null &&
                         action.id.isNotBlank()) Transition(state, Effect.Navigate(action)) else Transition(state)
@@ -181,7 +206,7 @@ class StartupInputStore(
                     }
                     AndroidUiAction.SubmitSearch, AndroidUiAction.LoadOlderPosts, AndroidUiAction.LoadOlderMessages,
                     is AndroidUiAction.ProfileViewport, is AndroidUiAction.ViewedNotification -> Transition(state)
-                    else -> if (event.queued == null) Transition(state, Effect.Unavailable)
+                    else -> if (event.queued == null || composer != null) Transition(state, Effect.Unavailable)
                         else Transition(state.copy(pending = state.pending + event.queued))
                 }
             }

@@ -60,6 +60,35 @@ class SharedSessionTest {
     }
 
     @Test
+    fun aSecondWindowJoinsTheLoginWhileItIsReplacingItsOwnBinding() = runTest {
+        var key = identity
+        val sessions = SharedSession<String>(backgroundScope, { key }) { error("Unexpected replacement") }
+        val entered = CompletableDeferred<Unit>()
+        val commit = CompletableDeferred<Unit>()
+        val next = identity.copy(binding = "next")
+        val first = sessions.login(sessions.generation, {
+            key = PushIdentity(null, null, null)
+            entered.complete(Unit)
+            commit.await()
+        }) { progress ->
+            assertEquals(key, progress.identity)
+            progress.changeBinding {
+                key = next
+                assertSame(progress, sessions.acquire { error("Another login") }.first)
+                key
+            }
+            "ready"
+        }
+        entered.await()
+        val second = sessions.acquire { error("Another restore") }
+        assertSame(first, second.second)
+        commit.complete(Unit)
+        assertEquals("ready", second.second.await())
+        assertEquals(next, second.first.identity)
+        assertEquals("ready", sessions.current)
+    }
+
+    @Test
     fun sameAccountWithNewBindingMustNotReuseTheOldLogin() = runTest {
         var key = identity
         val closed = mutableListOf<String>()

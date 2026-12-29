@@ -5,8 +5,11 @@ import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import kotlin.test.*
 import kotlinx.coroutines.*
+import zoo.instanceColorsCacheKey
+import zoo.channelPinCacheKey
 import zoo.ActivityPubDisplay
 import zoo.JoinedThreads
+import zoo.TopicRegistry
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
@@ -53,6 +56,54 @@ class DisplayDatabaseTest {
                 else -> android.database.DatabaseUtils.sqlEscapeString(value.toString())
             }
         }
+    }
+
+    @Test fun projectedSettingRestoresConfirmedEmptyAndCannotReturnAfterRevocation() = runBlocking {
+        val account = user.copy(userId = "settings")
+        val trace = mutableListOf<String>()
+        val db = DisplayDatabase.open(context, account) { sql, args -> trace += traceSql(sql, args) }
+        fun read() = AccountReadStore.Registry().open(context, account).entry(ThemeTopics, Unit)
+        trace += "-- missing"
+        val first = read()
+        assertNull(first.value)
+        val named = TopicRegistry(listOf(zoo.android.ui.ThemeTopic("team", "Team")))
+        trace += "-- save"
+        first.publish(named, reusable = true)
+        trace += "-- read"
+        val restored = read()
+        assertEquals(named, restored.value)
+        trace += "-- empty"
+        restored.publish(TopicRegistry(emptyList()), reusable = true)
+        trace += "-- confirmed"
+        val empty = read()
+        assertEquals(TopicRegistry(emptyList()), empty.value)
+        trace += "-- revoke"
+        empty.invalidate()
+        trace += "-- revoked"
+        assertNull(read().value)
+        trace += "-- end"
+        java.io.File("build/display-settings.sql").writeText(trace.joinToString("\n"))
+        db.close(erase = true)
+    }
+
+    @Test fun aDeniedTimelineCannotReopenThroughAnOldFileOrAnEarlierWrite() {
+        val home = zoo.homeTimelineCacheKey("home")
+        val local = zoo.homeTimelineCacheKey("local")
+        val cache = DisplayCache(context, user)
+        val blocked = """{"timeline":"home","posts":[{"id":"blocked"}]}"""
+        val kept = """{"timeline":"local","posts":[{"id":"kept"}]}"""
+        legacy.write(home, blocked)
+        legacy.write(zoo.legacyStartupHomeCacheKey, blocked)
+        cache.writeActivityPub(local, kept, cache.activityPubGeneration())
+        val earlier = cache.activityPubGeneration()
+        cache.revokeActivityPub(setOf(home), null)
+        cache.writeActivityPub(home, blocked, earlier)
+        cache.db.close(erase = false)
+        val reopened = DisplayCache(context, user)
+        assertNull(reopened.read(home))
+        assertNull(reopened.read(zoo.legacyStartupHomeCacheKey))
+        assertEquals(kept, reopened.read(local))
+        reopened.db.close(erase = true)
     }
 
     @Test fun activityPubWindowsUseAccountAndPermissionGeneration() {
@@ -534,7 +585,25 @@ class DisplayDatabaseTest {
         assertFalse(cache.write(messages, replacement, epoch))
     }
 
+    @Test fun messageLinkImportsTheLegacyPageOnceAndHonorsItsDeletion() {
+        legacy.write(rooms, """[{"id":"c","channel_name":"general","is_dm":false,"encrypted":false}]""")
+        val page = """[{"id":"m","channel_id":"c","created_at":"01","content":"saved"}]"""
+        legacy.write(messages, page)
+        val cache = DisplayCache(context, user)
+        val focus = ConversationSlot.Focus("m")
+        val saved = assertNotNull(cache.readFocusedConversation("c", focus))
+        assertEquals("saved", decodeDisplayHistory(saved.raw)?.rows?.single()?.text("content"))
+        assertNull(legacy.read(messages))
+        assertNotNull(cache.readConversation("c", ConversationSlot.Main))
+        cache.discardConversation("c", ConversationSlot.Main, saved.generation)
+        legacy.write(messages, page)
+        assertNull(cache.readFocusedConversation("c", focus))
+        assertNull(legacy.read(messages))
+    }
+
     @Test fun latestMainKeepsAnOutOfRangePositionUntilDeletionIsConfirmed() {
+        val trace = mutableListOf<String>()
+        DisplayDatabase.open(context, user) { sql, args -> trace += traceSql(sql, args) }
         val cache = DisplayCache(context, user)
         cache.write(rooms, """[{"id":"c","channel_name":"general","is_dm":false,"encrypted":false}]""")
         val epoch = cache.db.transaction { generation("c") }!!
@@ -546,9 +615,21 @@ class DisplayDatabaseTest {
         cache.write(messages, latest, epoch)
         assertEquals(listOf("next"), decodeCachedMessagePage(assertNotNull(cache.readConversation("c", slot)).raw).first.map { it.text("id") })
         cache.db.close(erase = false)
+        DisplayDatabase.open(context, user) { sql, args -> trace += traceSql(sql, args) }
         val reopened = DisplayCache(context, user)
+        for ((window, id) in listOf("resume" to "m", "main" to "next")) {
+            trace += "-- $window"
+            val linked = assertNotNull(reopened.readFocusedConversation("c", ConversationSlot.Focus(id)))
+            assertEquals(id, decodeDisplayHistory(linked.raw)?.targetId)
+            assertNull(linked.viewport)
+        }
+        trace += "-- missing"
+        assertNull(reopened.readFocusedConversation("c", ConversationSlot.Focus("missing")))
+        trace += "-- end"
+        java.io.File("build/display-main-lookup.sql").writeText(trace.joinToString("\n"))
         assertEquals(position, reopened.readBaseConversation("c", slot)?.viewport)
         reopened.write(messages, latest, epoch, deleted = setOf("m"))
+        assertNull(reopened.readFocusedConversation("c", ConversationSlot.Focus("m")))
         assertNull(reopened.readConversation("c", ConversationSlot.Resume(null)))
         assertEquals(listOf("next"), decodeCachedMessagePage(assertNotNull(reopened.readBaseConversation("c", slot)).raw).first.map { it.text("id") })
     }

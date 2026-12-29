@@ -43,10 +43,6 @@ class FeedBindingTest {
     private fun checkHomeHandoff(firstRoute: String, checkFrames: (List<List<TimelineItem>>) -> Unit) = runTest {
         val row = obj("id" to "p", "content" to "朝の散歩", "user_id" to "me", "visibility" to "public")
         val repost = obj("post" to row, "display" to obj("entry_id" to "repost:p"))
-        val saved = SavedHomeDisplay("home", SavedHome("home", listOf(row, repost)), emptyMap()).apply {
-            val post = TimelineItem("p", "me", "朝の散歩", "")
-            displayed = listOf(post, post.copy(entryKey = "repost:p"))
-        }
         var response = """[{"id":"p","user_id":"me","content":"朝の散歩（編集済み）","visibility":"public"}]"""
         val http = HttpClient(MockEngine { request ->
             if (request.url.encodedPath != "/api/home") awaitCancellation()
@@ -55,6 +51,10 @@ class FeedBindingTest {
         val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
         val config = zoo.Config("https://fast.test", "/api/shapes", "me", false)
         val platform = testAndroidPlatform(controller.get(), http, config)
+        val saved = SavedHomeDisplay("home", SavedHome("home", listOf(row, repost)), emptyMap()).apply {
+            val post = TimelineItem("p", "me", "朝の散歩", "")
+            present(platform.env.locale, listOf(post, post.copy(entryKey = "repost:p")))
+        }
         val transport = object : Platform by platform {
             override suspend fun headers() = emptyMap<String, String>()
             override suspend fun activityPubDisplayGeneration() = 0L

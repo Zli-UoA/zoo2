@@ -111,8 +111,23 @@ impl OwnStatus {
         }
     }
 
+    #[cfg(test)]
+    pub(in crate::ui) fn for_test(emoji: &str, text: &str, expires_at: Option<DateTime>) -> Self {
+        OwnStatus {
+            emoji: emoji.into(),
+            text: text.into(),
+            expires_at,
+            rev: 0,
+        }
+    }
+
+    /// 表示用の絵文字・本文・期限（UTC）。
+    pub(in crate::ui) fn parts(&self) -> (&str, &str, Option<DateTime>) {
+        (&self.emoji, &self.text, self.expires_at)
+    }
+
     /// `now`（UTC）の時点で見えるもの。期限切れなら空にする（版は残す）。
-    fn live(self, now: DateTime) -> Self {
+    pub(in crate::ui) fn live(self, now: DateTime) -> Self {
         if self.expires_at.is_some_and(|at| at <= now) {
             OwnStatus {
                 rev: self.rev,
@@ -166,6 +181,8 @@ pub(in crate::ui) struct Editor {
     known: Option<OwnStatus>,
     /// 編集を始めた値の版。保存で `base_rev` として送る。
     base_rev: i64,
+    /// 409 で届いた、サーバーに今保存されている値。入力の横に示し、`Ctrl+R` で入力に写す。
+    pub(in crate::ui) conflict: Option<OwnStatus>,
     /// 自分のプロフィールの取得の番号と、取得中か（Shape に自分の行がないとき）。
     fetch: u64,
     fetching: bool,
@@ -429,6 +446,12 @@ impl App {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         match key.code {
             KeyCode::Char('d') if ctrl => self.save_status(true),
+            // 409 の後に示した今の値を入力に写す。期限は押した時点で判定し、切れていれば未設定。
+            KeyCode::Char('r') if ctrl => {
+                if let Some(current) = editor.conflict.take() {
+                    editor.open(current.live(now_utc()));
+                }
+            }
             KeyCode::Enter => self.save_status(false),
             KeyCode::Tab | KeyCode::Down => editor.step_field(true),
             KeyCode::BackTab | KeyCode::Up => editor.step_field(false),
@@ -516,7 +539,9 @@ impl App {
             }
             Err(SaveError::Conflict(current)) => {
                 // 今の値を自分の値にし、入力は残す。次の保存はこの版から（確認してから保存し直す）。
+                // 今の値は入力の横に示す（本文や絵文字を見ずに保存し直して、戻してしまわないように）。
                 self.status_editor.base_rev = current.rev;
+                self.status_editor.conflict = Some(current.clone());
                 self.learn_own_status(current);
                 Err(CONFLICT_MESSAGE.to_owned())
             }
@@ -909,6 +934,9 @@ mod tests {
         assert_eq!(app.mode, Mode::StatusEditor);
         assert_eq!(app.status_editor.text, "B");
         assert_eq!(app.status_editor.error.as_deref(), Some(CONFLICT_MESSAGE));
+        // サーバーの今の値を入力の横に示す。
+        let shown = app.status_editor.conflict.clone().unwrap();
+        assert_eq!(shown.parts().1, "別端末");
 
         press(&mut app, KeyCode::Enter);
         settle(&mut app, &mut events).await;
@@ -919,6 +947,57 @@ mod tests {
             .map(|body| body["base_rev"].clone())
             .collect();
         assert_eq!(bases, [json!(0), json!(5)]);
+    }
+
+    #[tokio::test]
+    async fn ctrl_r_copies_the_status_saved_elsewhere_into_the_input_after_a_conflict() {
+        let server = MockServer::start().await;
+        let (mut app, mut events) = super::super::tests::api_test_app(&server.uri());
+        feed_me(
+            &mut app,
+            json!({"id":"u1","user_name":"alice","status_text":"A","profile_rev":"0"}),
+        );
+        Mock::given(method("PATCH"))
+            .and(path("/api/users/me/profile"))
+            .respond_with(ResponseTemplate::new(409).set_body_json(json!({
+                "error":"profile_conflict",
+                "profile":{"id":"u1","status_text":"移動中","status_emoji":"🚃",
+                    "status_expires_at":"2099-01-01T00:00:00Z","profile_rev":5}
+            })))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("PATCH"))
+            .and(path("/api/users/me/profile"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "id":"u1","status_text":"移動中","status_emoji":"🚃","profile_rev":6
+            })))
+            .mount(&server)
+            .await;
+        press(&mut app, KeyCode::Char('s'));
+        app.status_editor.text = "会議中".into();
+        press(&mut app, KeyCode::Enter);
+        settle(&mut app, &mut events).await;
+        assert!(app.status_editor.conflict.is_some());
+
+        app.on_terminal_event(Event::Key(KeyEvent::new(
+            KeyCode::Char('r'),
+            KeyModifiers::CONTROL,
+        )));
+        assert!(app.status_editor.conflict.is_none());
+        assert!(app.status_editor.error.is_none());
+        assert_eq!(app.status_editor.emoji, "🚃");
+        assert_eq!(app.status_editor.text, "移動中");
+        // 期限は写した値の期限を維持する。
+        assert!(matches!(app.status_editor.expiry(), Expiry::Keep(_)));
+        press(&mut app, KeyCode::Enter);
+        settle(&mut app, &mut events).await;
+        assert_eq!(app.mode, Mode::Normal);
+        let second = &patches(&server).await[1];
+        assert_eq!(second["base_rev"], 5);
+        assert_eq!(second["status_text"], "移動中");
+        assert_eq!(second["status_emoji"], "🚃");
+        assert_eq!(second["status_expires_at"], "2099-01-01T00:00:00Z");
     }
 
     #[tokio::test]

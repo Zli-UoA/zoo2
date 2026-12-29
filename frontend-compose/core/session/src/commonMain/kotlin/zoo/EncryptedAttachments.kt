@@ -227,12 +227,15 @@ suspend fun fetchEncryptedAttachment(
     info: JsonObject,
     cache: DecryptedAttachmentCache? = null,
     maxBytes: Long? = null,
+    authorize: suspend (String) -> String = { id ->
+        attachmentPayload(api.request("/api/attachments/${id.encodeURLParameter()}/url")).text("download_url")
+    },
 ): ByteArray {
     if (maxBytes != null) require(info.getValue("size").jsonPrimitive.long in 0..maxBytes)
     val id = info.text("attachment_id")
     val revision = cache?.begin(id) ?: 0L
     try {
-        return fetchEncryptedAttachment(api, cipher, info, cache, id, revision, maxBytes)
+        return fetchEncryptedAttachment(api, cipher, info, cache, id, revision, maxBytes, authorize)
     } finally {
         cache?.end(id)
     }
@@ -246,11 +249,11 @@ private suspend fun fetchEncryptedAttachment(
     id: String,
     revision: Long,
     maxBytes: Long?,
+    authorize: suspend (String) -> String,
 ): ByteArray {
     val url =
         try {
-            attachmentPayload(api.request("/api/attachments/${id.encodeURLParameter()}/url"))
-                .text("download_url")
+            authorize(id)
         } catch (failure: ApiException) {
             if (failure.status in setOf(401, 403, 404, 410)) cache?.remove(id)
             throw failure

@@ -20,7 +20,8 @@ fun Context.localeText(locale: String): (String) -> String {
 fun activeMemberChannels(
     channels: List<Row>, members: List<Row>, userId: String, encryptedIds: Set<String>,
 ): List<Row> {
-    val joined = members.asSequence().filter { it.text("user_id") == userId }.map { it.text("channel_id") }.toSet()
+    val joined = members.asSequence().filter { it.text("user_id") == userId && !it.present("deleted_at") }
+        .map { it.text("channel_id") }.toSet()
     // 共有・転送の可否を判定する前に解決する。暗号化先が対象外でも旧 DM で代替しない。
     val encryptedPeers = encryptedDmsByPeer(channels, userId, encryptedIds)
     return channels.filter {
@@ -92,7 +93,7 @@ fun Row.allowsPosting(userId: String, isAdmin: Boolean) =
 
 fun shareChannelAvailable(channel: Row, members: List<Row>, userId: String): Boolean =
     channel.channelPolicy(userId, false).canParticipate(
-        members.any { it.text("channel_id") == channel.text("id") && it.text("user_id") == userId },
+        members.any { it.text("channel_id") == channel.text("id") && it.text("user_id") == userId && !it.present("deleted_at") },
     )
 
 /** 同期途中は参加行や encrypted より先に edm: が届く。旧 ID の履歴もある場合は edm: を優先する。 */

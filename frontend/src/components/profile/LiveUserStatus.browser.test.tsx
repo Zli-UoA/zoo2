@@ -263,9 +263,54 @@ describe("LiveUserStatus", () => {
       "別の変更が先に保存されていました",
     );
     expect(input).toHaveValue("会議中");
+    // The status saved elsewhere is shown next to the kept input before saving again.
+    const saved = screen.getByRole("region", { name: "保存されている今のステータス" });
+    expect(saved.textContent).toContain("他の端末");
     await userEvent.click(screen.getByRole("button", { name: "保存" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
     expect(state.request.mock.calls.map((call) => call[1].body.base_rev)).toEqual([0, 5]);
+  });
+
+  it("copies the status saved elsewhere into the input after a conflict", async () => {
+    state.rows[0] = { ...state.rows[0], status_text: "A", profile_rev: "0" };
+    const until = "2099-01-01T00:00:00.000Z";
+    state.request
+      .mockRejectedValueOnce(
+        new ApiError(409, "conflict", {
+          error: "profile_conflict",
+          profile: {
+            id: "me",
+            status_text: "他の端末",
+            status_emoji: "🌴",
+            status_expires_at: until,
+            profile_rev: 5,
+          },
+        }),
+      )
+      .mockResolvedValueOnce({ id: "me", status_text: "他の端末 (確認済み)", profile_rev: 6 });
+    renderSlots();
+    await userEvent.click(await screen.findByRole("button", { name: "Alice のメニュー" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: /ステータスを更新する/ }));
+    const input = await screen.findByRole("textbox", { name: "ステータス" });
+    await userEvent.clear(input);
+    await userEvent.type(input, "会議中");
+    await userEvent.click(screen.getByRole("button", { name: "保存" }));
+    const saved = await screen.findByRole("region", { name: "保存されている今のステータス" });
+    expect(saved.textContent).toContain("まで");
+
+    await userEvent.click(screen.getByRole("button", { name: "この内容を編集する" }));
+    expect(screen.queryByRole("region", { name: "保存されている今のステータス" })).toBeNull();
+    expect(input).toHaveValue("他の端末");
+    expect(screen.getByRole("combobox", { name: "ステータスの解除" })).toHaveValue("keep");
+    await userEvent.type(input, " (確認済み)");
+    await userEvent.click(screen.getByRole("button", { name: "保存" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(state.request.mock.calls[1][1].body).toEqual({
+      status_text: "他の端末 (確認済み)",
+      status_emoji: "🌴",
+      status_expires_at: until,
+      base_rev: 5,
+    });
   });
 
   it("opens the editor only once the own status is known and retries a failed read", async () => {

@@ -327,6 +327,7 @@
 		FD354FB696C684AA39F32F4C /* Envelope.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9B322A74F9E678893991ADB5 /* Envelope.swift */; };
 		FDDE55C6277E2EA066DCE992 /* WorkspaceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F230B983DAA1A7D1DF612212 /* WorkspaceView.swift */; };
 		CC71A8C191308025EEA25AF7 /* Connect in Frameworks */ = {isa = PBXBuildFile; productRef = 2412F2066698F46D0A4AFA97 /* Connect */; };
+		741A16AD04A9CC886D215445 /* mentions.pb.swift in Sources */ = {isa = PBXBuildFile; fileRef = FC66674C8E23ECE58E64AA65 /* mentions.pb.swift */; };
 		8F54E9F0F4113213329C0274 /* session.pb.swift in Sources */ = {isa = PBXBuildFile; fileRef = 045326F8278BE29E8E07A39A /* session.pb.swift */; };
 		12530CF392E2FBDA2B52CB6C /* SwiftProtobuf in Frameworks */ = {isa = PBXBuildFile; productRef = FC56EAC008E61C5FE06BC7C8 /* SwiftProtobuf */; };
 		A84F67AB65A7240FD6064182 /* session.connect.swift in Sources */ = {isa = PBXBuildFile; fileRef = D6296244ED677FF87A23F9C8 /* session.connect.swift */; };
@@ -715,6 +716,7 @@
 		FF0CFDBEA15C95A3C360562D /* ChannelReadTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChannelReadTests.swift; sourceTree = "<group>"; };
 		FF44DD9C064D4786249C50F9 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		FFB20D19A70D52502D3CA4E0 /* NativeChatClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeChatClient.swift; sourceTree = "<group>"; };
+		FC66674C8E23ECE58E64AA65 /* mentions.pb.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = mentions.pb.swift; sourceTree = "<group>"; };
 		045326F8278BE29E8E07A39A /* session.pb.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = session.pb.swift; sourceTree = "<group>"; };
 		D6296244ED677FF87A23F9C8 /* session.connect.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = session.connect.swift; sourceTree = "<group>"; };
 		9A212B3E17DE29490B560319 /* NotificationKeyword.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotificationKeyword.swift; sourceTree = "<group>"; };
@@ -1367,6 +1369,22 @@
 			path = Notifications;
 			sourceTree = "<group>";
 		};
+		813E4A85FF3764F3FCDED2BE /* mentions */ = {
+			isa = PBXGroup;
+			children = (
+				B826F257C6C48766E4963BE6 /* v1 */,
+			);
+			path = mentions;
+			sourceTree = "<group>";
+		};
+		B826F257C6C48766E4963BE6 /* v1 */ = {
+			isa = PBXGroup;
+			children = (
+				FC66674C8E23ECE58E64AA65 /* mentions.pb.swift */,
+			);
+			path = v1;
+			sourceTree = "<group>";
+		};
 		0C6537AE3C2DC4A1D7115521 /* v1 */ = {
 			isa = PBXGroup;
 			children = (
@@ -1381,6 +1399,7 @@
 			children = (
 				4F0E05DD7BEB7DFD3CA81DA8 /* keywords */,
 				FCF5A93325572C4455E55158 /* session */,
+				813E4A85FF3764F3FCDED2BE /* mentions */,
 			);
 			path = zoo;
 			sourceTree = "<group>";
@@ -1782,6 +1801,7 @@
 				00BC2DA0421035CF99908D33 /* keywords.pb.swift in Sources */,
 				A84F67AB65A7240FD6064182 /* session.connect.swift in Sources */,
 				8F54E9F0F4113213329C0274 /* session.pb.swift in Sources */,
+				741A16AD04A9CC886D215445 /* mentions.pb.swift in Sources */,
 				95B17CDAEB675D62DD822A22 /* AddChannelMemberView.swift in Sources */,
 				78B4B29AEA7BD746036AA218 /* AppDesign.swift in Sources */,
 				2E0BECBF9D6C524FE1E1B99E /* AppInvokeClient.swift in Sources */,

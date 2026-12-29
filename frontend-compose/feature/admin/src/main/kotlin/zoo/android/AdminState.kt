@@ -1,8 +1,11 @@
 package zoo.android
 
+import zoo.Row
+import zoo.Session
 import zoo.android.ui.AdminPage
 import zoo.android.ui.ThemeTopic
 
+internal class RoleRoster(val roles: Session.Roles, val users: List<Row>)
 internal data class AdminPerson(val id: String, val name: String, val username: String)
 internal data class AdminChannel(val id: String, val name: String)
 internal data class AdminApp(
@@ -69,7 +72,9 @@ internal data class AdminState(
     val selectedImport: String? = null,
     val drafts: Map<String, Mapping> = emptyMap(),
     val people: List<AdminPerson> = emptyList(),
+    val roles: Session.Roles? = null,
     val targets: SlackTargets = SlackTargets(),
+    val transfer: SlackJob? = null,
 ) {
     val mapping get() = (data as? AdminDocument.Slack)?.jobs?.find { it.id == selectedImport && it.canMap }
 

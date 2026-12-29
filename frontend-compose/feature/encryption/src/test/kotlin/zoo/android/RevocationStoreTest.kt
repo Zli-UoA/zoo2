@@ -77,6 +77,27 @@ class RevocationStoreTest {
         store.close()
     }
 
+    @Test fun anotherWindowRemovingADeviceInvalidatesTheOldSelectionAndConfirmation() = runTest {
+        val devices = Devices()
+        val store = RevocationStore(backgroundScope, devices) { true }
+        val original = listOf(devices.device("old"), devices.device("here", current = true))
+        devices.response.complete(original)
+        store.display(true, true, true, original)
+        store.send(RevocationIntent.Start)
+        runCurrent()
+        store.send(RevocationIntent.Device("old", true))
+        store.send(RevocationIntent.Acknowledge(true))
+        val prior = store.state.value.step
+        store.display(true, true, true, original.drop(1))
+        store.dispatch(RevocationCommand(prior, RevocationIntent.Next))
+        assertEquals(original.drop(1), assertIs<RevocationStep.Select>(store.state.value.step).devices)
+        assertTrue(store.state.value.selected.isEmpty())
+        assertFalse(store.state.value.authzDone)
+        store.display(true, false, false)
+        assertEquals(RevocationStep.Idle, store.state.value.step)
+        store.close()
+    }
+
     @Test fun executionRequiresConfirmationAndTheSamePendingRecordUntilItStarts() = runTest {
         val devices = Devices().apply { review = true }
         val store = RevocationStore(backgroundScope, devices) { true }

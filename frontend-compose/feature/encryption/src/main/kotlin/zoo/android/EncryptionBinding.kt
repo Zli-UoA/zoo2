@@ -5,8 +5,6 @@ import io.ktor.http.encodeURLParameter
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.collectLatest
-import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonPrimitive
 import zoo.*
 import zoo.android.ui.AndroidColors
 import zoo.crypto.*
@@ -79,31 +77,47 @@ internal class AndroidEncryptionOperations(
 
     override fun close() = keys.close()
 
-    private suspend fun load(): EncryptionSummary {
-        val status = when (withContext(Dispatchers.IO) { manager.setup?.loadStatus() }) {
-            E2eeStatus.NotSetUp -> KeyStatus.NotSetUp
-            is E2eeStatus.Locked -> KeyStatus.Locked
-            is E2eeStatus.Unlocked -> KeyStatus.Unlocked
-            null -> null
-        }
+    private var verifiedConnection = -1
+    private var verifiedDevices = -1L
+
+    private fun ensureVerified() {
         ensureCurrent()
-        val loaded = session.api.request("/api/e2ee/devices").rows()
-        val me = session.config.userId
-        val signatures = session.api.request("/api/e2ee/keys/query", "POST", obj("user_ids" to JsonArray(listOf(JsonPrimitive(me)))))
-        return withContext(Dispatchers.Default) {
-            val unsigned = unsignedDevices(signatures as? Row ?: obj(), me, loaded.map { it.text("device_id") })
-            EncryptionSummary(status, loaded.map { row ->
-                val id = row.text("device_id")
-                fun date(field: String, key: String) = row.text(field).takeIf(String::isNotBlank)?.let {
-                    session.t(key, "date" to "${platform.day(it)} ${platform.time(it)}")
-                }
-                val details = listOfNotNull(
-                    session.t("e2ee.devices.unsigned").takeIf { id in unsigned },
-                    date("created_at", "e2ee.devices.created"), date("last_seen_at", "e2ee.devices.lastSeen"), id,
-                ).joinToString(" · ")
-                EncryptionDevice(id, row.text("display_name"), details)
-            })
+        check(session.networkRevision == verifiedConnection && platform.env.online &&
+            manager.directory?.changes?.value?.revision == verifiedDevices)
+    }
+
+    private suspend fun load(): EncryptionSummary {
+        val directory = checkNotNull(manager.directory)
+        val connection = session.networkRevision
+        val version = directory.changes.value.revision
+        fun current() = session.scope.isActive && platform.e2ee === manager && manager.readyStore.value === ready &&
+            connection == session.networkRevision && version == directory.changes.value.revision
+        var summary: EncryptionSummary? = null
+        DisplayRead {
+            val checked = directory.read(checkNotNull(ready), connection)
+            val locale = session.env.locale
+            session.prepareDisplay {
+                fun date(value: String) = androidFormatTimestamp(value, "yyyy/MM/dd", locale) + " " +
+                    androidFormatTimestamp(value, "HH:mm", locale)
+                EncryptionSummary(checked.status, checked.devices.map { row ->
+                    fun date(value: String?, key: String) = value?.takeIf(String::isNotBlank)?.let {
+                        session.t(key, "date" to "${platform.day(it)} ${platform.time(it)}")
+                    }
+                    val details = listOfNotNull(
+                        session.t("e2ee.devices.unsigned").takeUnless { row.signed },
+                        date(row.createdAt, "e2ee.devices.created"), date(row.lastSeenAt, "e2ee.devices.lastSeen"), row.deviceId,
+                    ).joinToString(" · ")
+                    EncryptionDevice(row.deviceId, row.displayName.orEmpty(), details)
+                }, checked.devices.map {
+                    DeviceOption(it.deviceId, it.displayName, date(it.createdAt), it.lastSeenAt?.let(::date), it.current, it.signed)
+                })
+            }
+        }.collect(::current, onDenied = { directory.invalidate(denied = true) }) { value, _ ->
+            verifiedConnection = connection
+            verifiedDevices = version
+            summary = value
         }
+        return checkNotNull(summary)
     }
 
     override suspend fun perform(command: EncryptionCommand): EncryptionResult {
@@ -158,33 +172,38 @@ internal class AndroidEncryptionOperations(
                     EncryptionResult.Done
                 }
                 is EncryptionCommand.Verify -> {
+                    ensureVerified()
                     val repo = session.repo
-                    val channels = checkNotNull(repo.channels.synchronizedRows.value)
-                    val members = checkNotNull(repo.members.synchronizedRows.value)
+                    val channels = checkNotNull(repo.channels.connectionRows.value)
+                    val members = checkNotNull(repo.members.connectionRows.value)
                     val denied = repo.channelsWithoutAccess.value
                     val peers = withContext(Dispatchers.Default) {
                         verificationPeers(session.config.userId, channels, members, emptyList(), denied)
                     }
-                    ensureCurrent()
-                    check(channels === repo.channels.synchronizedRows.value && members === repo.members.synchronizedRows.value &&
+                    ensureVerified()
+                    check(channels === repo.channels.connectionRows.value && members === repo.members.connectionRows.value &&
                         denied === repo.channelsWithoutAccess.value && peers.any { it.first == command.user })
                     checkNotNull(manager.sas).request(command.user)
                     EncryptionResult.Done
                 }
                 is EncryptionCommand.Rename -> {
                     session.api.request("/api/e2ee/devices/${command.device.id.encodeURLParameter()}", "PATCH",
-                        obj("display_name" to command.name), beforeSend = ::ensureCurrent)
+                        obj("display_name" to command.name), beforeSend = ::ensureVerified)
                     EncryptionResult.Refresh
                 }
                 is EncryptionCommand.Delete -> {
                     session.api.request("/api/e2ee/devices/${command.device.id.encodeURLParameter()}", "DELETE", beforeSend = {
-                        ensureCurrent()
+                        ensureVerified()
                         check(manager.currentDeviceId != null && manager.currentDeviceId != command.device.id)
                     })
                     EncryptionResult.Refresh
                 }
             }
             ensureCurrent()
+            if (result == EncryptionResult.Refresh) {
+                val removed = (command as? EncryptionCommand.Delete)?.device?.id
+                manager.directory?.invalidate(setOfNotNull(removed))
+            }
             return result
         } catch (_: E2eeSetupException.Conflict) {
             keys.close()
@@ -198,8 +217,10 @@ internal fun rememberEncryptionPeers(session: Session, active: Boolean): List<Pa
     var peers by remember(session) { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
     rememberScreenStore<Boolean, Nothing, Unit>(session, active, { if (it) setOf(Unit) else emptySet() }, {
         val repo = session.repo
-        combine(repo.channels.rows, repo.members.rows, repo.users.rows, repo.channelsWithoutAccess) { channels, members, users, denied ->
-            suspend { withContext(Dispatchers.Default) { verificationPeers(session.config.userId, channels, members, users, denied) } }
+        combine(repo.directory, repo.channelsWithoutAccess) { directory, denied ->
+            suspend { withContext(Dispatchers.Default) {
+                verificationPeers(session.config.userId, directory.channels, directory.members, directory.users, denied)
+            } }
         }.collectLatest { prepare -> peers = prepare() }
     }) { _, _ -> }
     return if (active) peers else emptyList()
@@ -212,14 +233,15 @@ private enum class ApprovalAction { Approve, Dismiss }
 
 private fun EncryptionWindow.stillEligible(session: Session, target: DmConfirmation): Boolean {
     val repo = session.repo
-    val users = repo.users.displayRows.value.associateBy { it.text("id") }
+    val directory = repo.directory.value
+    val users = directory.usersById
     return when (target) {
         is DmConfirmation.Create ->
             target.targets == dmTargets && dmEncryptionOption(users) == true
         is DmConfirmation.Existing -> {
             if (target.id != navigation.channelId || target.id in repo.channelsWithoutAccess.value) return false
-            val channel = repo.channels.rows.value.find { it.text("id") == target.id } ?: return false
-            val members = repo.members.rows.value.filter { it.text("channel_id") == target.id }
+            val channel = directory.byId[target.id] ?: return false
+            val members = directory.membersByChannel[target.id].orEmpty()
             members.any { it.text("user_id") == session.config.userId } && !channel.present("deleted_at") &&
                 canEncryptDm(channel, members, users)
         }

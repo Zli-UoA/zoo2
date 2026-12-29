@@ -55,17 +55,23 @@ private fun searchInput(host: SearchListHost, selection: SearchSelection): Searc
     val session = host.session
     val data = host.data
     val locale = host.env.locale
-    val channels by repo.channels.rows.collectChannelState()
-    val members by repo.members.rows.collectChannelState()
-    val users by repo.users.displayRows.collectChannelState()
+    val directory by repo.directory.collectChannelState()
+    // ユーザーだけの候補は参加やチャンネルの同期を待たない。投稿本文の照合には同じ名簿を使う。
+    val usersOnly = selection.directory == SearchDirectory.Users ||
+        selection.query != selection.term && selection.term.startsWith("@")
+    val channels = if (usersOnly) emptyList() else directory.channels
+    val members = if (usersOnly) emptyList() else directory.members
+    val users = if (usersOnly) repo.users.displayRows.collectChannelState().value else directory.users
     val denied by repo.channelsWithoutAccess.collectChannelState()
     val encrypted = rememberEncryptedIds(session, channels)
-    val catalog = remember(session, locale, ListRef(channels), ListRef(members), ListRef(users), ListRef(denied),
+    val catalog = remember(session, locale, directory, usersOnly, ListRef(users), ListRef(denied),
         ListRef(encrypted)) {
-        SearchCatalog(channels, members, users, denied, encrypted,
+        SearchCatalog(channels, members, users, denied, encrypted, if (usersOnly) null else directory.access,
             ShareAccount(session.config.apiBaseUrl, host.me), locale, host.platform.conversationLabels(locale))
     }
-    val items = if (data.search.matchesQuery()) data.search.search.items else emptyList()
+    val page = data.search.search.page.takeIf { data.search.matchesQuery() }
+    val revision = data.search.search.accessRevision
+    val items = page?.items.orEmpty()
     val service by session.previews.summalyEndpoint.collectChannelState()
     val links by remember(data, ListRef(items), service) {
         derivedStateOf {
@@ -74,8 +80,8 @@ private fun searchInput(host: SearchListHost, selection: SearchSelection): Searc
     }
     val pending by remember(data) { derivedStateOf { data.pendingDms() } }
     val workspace = if (items.isEmpty()) emptyMap() else host.state.workspaceEmojiIndex
-    return remember(catalog, selection, ListRef(items), links, ListRef(workspace), ListRef(pending)) {
-        SearchInput(selection, catalog, items, links, workspace, pending, host.platform.now())
+    return remember(catalog, selection, page, revision, links, ListRef(workspace), ListRef(pending)) {
+        SearchInput(selection, catalog, page, revision, links, workspace, pending, host.platform.now())
     }
 }
 
@@ -83,7 +89,7 @@ private fun PreparedList<SearchRows>.applicable(host: SearchListHost, input: Sea
     val original = this.input as SearchInput
     if (!original.matches(host.data.search, host.repo)) return false
     if (input == null || original === input) return true
-    if (original.links.hasCards && original.links !== input.links) return false
+    if (original.links.hasCards && original.links.generation != input.links.generation) return false
     return original.catalog.encrypted == input.catalog.encrypted
 }
 
@@ -128,17 +134,19 @@ fun rememberSearchPage(host: SearchListHost, startup: String?): ListPage<Android
             host.searchAction(page, intent.value, intent.source)
         }
     }
-    val rows = ready?.takeIf { it.applicable(host, input) }?.rows
+    val shown = ready?.takeIf { it.applicable(host, input) }
+    val rows = shown?.rows
+    val page = (shown?.input as? SearchInput)?.page
     val filters = selection.filters
     val today = remember(visible, selection.filters) { searchToday() }
     val filterState = if (selection.directory != null) SearchFilterState() else SearchFilterState(
         rows?.people.orEmpty(), rows?.channels.orEmpty(), filters.from, filters.channels, filters.mine,
         filters.noBots, searchPeriodOf(filters, today), filters.after, filters.before?.let { shiftSearchDay(it, -1) }, today)
     val problem = remember(search.query) { searchQueryProblem(search.query) }
-    val waiting = selection.term.isNotBlank() && rows == null && problem == null && !search.error
+    val waiting = selection.term.isNotBlank() && (rows == null || page !== input?.page) && problem == null && !search.error
     val result = SearchScreenState(controls.text, search.query, search.type, rows?.results.orEmpty(),
         loading = search.loading || waiting, loadingOlder = search.loadingOlder, error = search.error,
-        loaded = search.loaded, canLoadOlder = search.nextCursor != null, searchedUntil = search.searchedUntil,
+        loaded = page != null, canLoadOlder = page?.nextCursor != null, searchedUntil = page?.searchedUntil,
         problem = problem, filters = filterState, directory = selection.directory,
         candidates = rows?.candidates.orEmpty(), recent = controls.recent, scopeReveal = controls.reveal)
     return ListPage(AndroidScreen.Search(result), dispatch)

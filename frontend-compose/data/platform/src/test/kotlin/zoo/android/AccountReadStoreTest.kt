@@ -1,5 +1,6 @@
 package zoo.android
 
+import zoo.*
 import android.app.Activity
 import androidx.compose.runtime.mutableStateOf
 import kotlin.coroutines.CoroutineContext
@@ -10,6 +11,8 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.test.*
 import kotlinx.coroutines.*
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
@@ -37,6 +40,79 @@ class AccountReadStoreTest {
     }
 
     private fun restart() = AccountReadStore.Registry().open(activity, account)
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test fun mentionDirectoryAndActorSurviveOfflineButCannotAuthorizeFederation() = runTest {
+        var profileReads = 0
+        var statusReads = 0
+        var phase = 0
+        suspend fun open(online: Boolean, who: ShareAccount = account, check: suspend (Session) -> Unit) {
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            val http = HttpClient(MockEngine(MockEngineConfig().apply {
+                this.dispatcher = dispatcher
+                addHandler { request ->
+                    when (request.url.encodedPath) {
+                        "/api/emoji-accounts" -> {
+                            profileReads++
+                            if (phase == 0) respond("""{"accounts":[{"username":"alice","display_name":"アリス","avatar_url":"https://test/avatar?signature=x","other":"ignored"}]}""")
+                            else respond("""{"accounts":[]}""")
+                        }
+                        "/api/activitypub/status" -> {
+                            statusReads++
+                            if (phase == 0) respond("""{"enabled":true,"actor":"https://test/users/me"}""")
+                            else respond("{}", HttpStatusCode.Forbidden)
+                        }
+                        else -> awaitCancellation()
+                    }
+                }
+            }))
+            val registry = AccountReadStore.Registry(dispatcher)
+            val store = registry.open(activity, who)
+            val config = zoo.Config(who.server, "/api/shapes", who.userId, false)
+            val platform = testAndroidPlatform(activity, http, config)
+            val transport = object : Platform by platform {
+                override val displayReads = store
+                override suspend fun headers() = emptyMap<String, String>()
+            }
+            val lifetime = CoroutineScope(backgroundScope.coroutineContext + SupervisorJob(backgroundScope.coroutineContext[Job]))
+            val session = Session(Repository(config, transport, http, lifetime, synchronize = false),
+                lifetime, Environment(online = online), activityPubDisplayDispatcher = dispatcher)
+            try {
+                session.start()
+                session.loadAccountProfiles()
+                runCurrent()
+                check(session)
+            } finally {
+                lifetime.cancel()
+                session.close()
+                platform.close()
+                registry.logout(store, erase = false)
+                http.close()
+            }
+        }
+        open(online = true) { assertEquals(true, it.activityPubAvailable) }
+        open(online = false) {
+            val alice = it.mentionProfiles.getValue("alice")
+            assertEquals("アリス", alice.text("display_name"))
+            assertFalse(alice.present("other") || alice.present("avatar_url"))
+            assertEquals("https://test/users/me", it.activityPubActor)
+            assertNull(it.activityPubAvailable)
+        }
+        open(online = false, who = account.copy(userId = "other")) {
+            assertTrue(it.accountProfiles.isEmpty())
+            assertNull(it.activityPubActor)
+        }
+        assertEquals(1, profileReads)
+        assertEquals(1, statusReads)
+        phase++
+        open(online = true) { assertTrue(it.accountProfiles.isEmpty()) }
+        open(online = false) {
+            assertNull(it.activityPubActor)
+            assertTrue(it.accountProfiles.isEmpty())
+        }
+        assertEquals(2, profileReads)
+        assertEquals(2, statusReads)
+    }
 
     @Test fun failedMigrationLeavesLegacyIntactAndRetriesOnRestart() {
         val legacy = AccountCache(root)
@@ -83,6 +159,68 @@ class AccountReadStoreTest {
             assertEquals(expected, restored.value)
             restored.refresh(api)
             assertEquals(TopicRegistry(emptyList()), restart().entry(ThemeTopics, Unit).value)
+        }
+    }
+
+    @Test fun aTemporaryFailureKeepsTheSavedTopicsButDenialClearsAllReadersAndDisk() = runTest {
+        val denial = CompletableDeferred<Unit>()
+        val started = CompletableDeferred<Unit>()
+        var reads = 0
+        HttpClient(MockEngine {
+            when (++reads) {
+                1 -> respond(response)
+                2 -> respond("{}", HttpStatusCode.ServiceUnavailable)
+                else -> {
+                    started.complete(Unit)
+                    denial.await()
+                    respond("{}", HttpStatusCode.Forbidden)
+                }
+            }
+        }).use { http ->
+            val api = api(http)
+            val store = restart()
+            val entry = store.entry(ThemeTopics, Unit)
+            entry.refresh(api)
+            assertNull(entry.refresh(api))
+            assertEquals(expected, entry.value)
+            val one = mutableStateOf<TopicRegistry?>(expected)
+            val two = mutableStateOf<TopicRegistry?>(expected)
+            val first = launch(start = CoroutineStart.UNDISPATCHED) { entry.refresh(api, one) }
+            started.await()
+            val second = launch(start = CoroutineStart.UNDISPATCHED) { store.entry(ThemeTopics, Unit).refresh(api, two) }
+            denial.complete(Unit)
+            joinAll(first, second)
+            assertEquals(3, reads)
+            assertNull(entry.value)
+            assertNull(one.value)
+            assertNull(two.value)
+            assertNull(restart().entry(ThemeTopics, Unit).value)
+        }
+    }
+
+    @Test fun lateDenialCannotPurgeTheFolderAcceptedOnTheNewConnection() = runTest {
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        var network = 0L
+        var calls = 0
+        HttpClient(MockEngine {
+            if (++calls == 1) {
+                started.complete(Unit)
+                release.await()
+                respond("{}", HttpStatusCode.Forbidden)
+            } else respond(response)
+        }).use { http ->
+            val api = api(http)
+            val entry = restart().entry(ThemeTopics, Unit)
+            val old = async { entry.refresh(api, connection = { network }) {} }
+            started.await()
+            network++
+            assertEquals(expected, entry.refresh(api, connection = { network }) {}?.display)
+            release.complete(Unit)
+            assertNull(old.await())
+            assertEquals(2, calls)
+            assertEquals(expected, entry.value)
+            assertEquals(expected, restart().entry(ThemeTopics, Unit).value)
         }
     }
 
@@ -215,6 +353,36 @@ class AccountReadStoreTest {
             assertEquals(expected, next.entry(v1, " b ").value)
             assertNull(restart().entry(resource(2), "b").value)
             assertNull(restart().entry(v1, "b").value)
+        }
+    }
+
+    @Test fun restoringAnotherSettingCannotHoldBackTheOpenWindows() = runTest {
+        val restoring = CompletableDeferred<Unit>()
+        val published = CountDownLatch(1)
+        val receivedInTime = CompletableDeferred<Boolean>()
+        val codec = object : ReadCodec<TopicRegistry> by ThemeTopics.codec {
+            override fun decode(value: kotlinx.serialization.json.JsonElement): TopicRegistry {
+                restoring.complete(Unit)
+                // A deadlock guard only. The display callback must run before this read is released.
+                receivedInTime.complete(published.await(5, TimeUnit.SECONDS))
+                return ThemeTopics.codec.decode(value)
+            }
+        }
+        val anotherSetting = object : ReadResource<Unit, TopicRegistry>("another-setting", codec) {
+            override fun path(params: Unit) = "/api/other-setting"
+        }
+        restart().entry(anotherSetting, Unit).publish(expected, reusable = true)
+        val store = restart()
+        val open = store.entry(ThemeTopics, Unit)
+        val delayed = async { store.restored(anotherSetting, Unit) }
+        restoring.await()
+        try {
+            open.publish(TopicRegistry(emptyList()), reusable = true) { published.countDown() }
+            assertTrue(receivedInTime.await())
+            assertEquals(expected, delayed.await().value)
+            assertEquals(TopicRegistry(emptyList()), open.value)
+        } finally {
+            published.countDown()
         }
     }
 

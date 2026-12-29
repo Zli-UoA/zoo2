@@ -243,9 +243,18 @@ fun CallPage(
         else -> androidLabel("sip.status.dialing", "呼出中")
     }
     val video = call.video.takeIf { !call.incoming && call.active }
-    if (video != null && call.videoFullscreen) FullscreenVideoPage(video, dispatch)
-    else if (video != null) VideoCallPage(call, status, video, colors, dispatch) { sheet = it }
-    else VoiceCallPage(call, status, colors, motion, remoteAudioLevel, dispatch, answerLabel, dismissLabel) { sheet = it }
+    val presentation = when {
+        video != null && call.videoFullscreen -> "fullscreen"
+        video != null -> "video"
+        call.incoming -> "incoming"
+        call.active -> "active"
+        else -> "dialing"
+    }
+    Box(Modifier.fillMaxSize().contentArrival(presentation, enabled = motion)) {
+        if (video != null && call.videoFullscreen) FullscreenVideoPage(video, dispatch)
+        else if (video != null) VideoCallPage(call, status, video, colors, dispatch) { sheet = it }
+        else VoiceCallPage(call, status, colors, motion, remoteAudioLevel, dispatch, answerLabel, dismissLabel) { sheet = it }
+    }
 
     val close = { sheet = null }
     when (sheet) {

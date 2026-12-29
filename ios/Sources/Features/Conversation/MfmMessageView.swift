@@ -29,7 +29,9 @@ struct MfmMessageView: View {
         let imageStates = Dictionary(uniqueKeysWithValues: urls.map { ($0, workspace.images.state(for: $0)) })
         let available = urlsByCode.compactMapValues { imageStates[$0]?.inlineImage(height: emojiHeight) }
         let images = state.retainImages(urls: urlsByCode, available: available)
-        let mentions = MessageContent.mfmMentions(in: message.content) { workspace.mentionIdentity($0, in: message) }
+        let mentions = MessageContent.mfmMentions(in: message.content, hasName: { workspace.mentionIdentity($0) != nil }) {
+            workspace.mentionIdentity($0, in: message)
+        }
         let channels = workspace.channels.filter { !$0.is_dm && $0.deleted_at == nil }
             .reduce(into: [String: String]()) { result, channel in
                 result[channel.channel_name] = workspace.client.serverURL + "/channels/" + channel.id

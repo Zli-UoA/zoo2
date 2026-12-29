@@ -96,7 +96,7 @@ class SettingsChildRailCaptureTest {
         try {
             val navigated = mutableListOf<TopPage>()
             val nodes = render("settings-sip-tablet-rail-light") {
-                SipRoute(session, phone.controller, emptyList(), {}) { navigated += it }
+                SipRoute(session, phone.controller, null, {}) { navigated += it }
             }
             assertSettingsSelected(nodes, navigated)
         } finally {
@@ -131,7 +131,7 @@ class SettingsChildRailCaptureTest {
                 assertNull(railItem(nodes, "設定"))
             }
             assertEnglishRail(render("settings-sip-tablet-rail-en-light") {
-                SessionTranslation(session) { SipRoute(session, phone.controller, emptyList(), {}) {} }
+                SessionTranslation(session) { SipRoute(session, phone.controller, null, {}) {} }
             })
             // 旧版が文のまま（日本語で）保存した更新結果は、「翻訳できない」と添えて元の文を出す。
             zoo.android.update.UpdatePreferences(activity).values.edit().clear().putString("status", "最新です (1.0.0)").commit()

@@ -181,7 +181,9 @@ fun NewPostPage(
                 PostBodyEditor(screen, colors, value, change, focusRequester,
                     editor.padding(top = destinationGap), onFocusChanged = { bodyFocused = it })
                 Column(
-                    Modifier.padding(top = attachmentGap).then(preview).testTag("post-attachments"),
+                    Modifier.padding(top = attachmentGap).then(preview)
+                        .contentArrival(Triple(screen.showPhotos, screen.quoting?.id, screen.attached.size))
+                        .testTag("post-attachments"),
                     verticalArrangement = Arrangement.spacedBy(design.gap),
                 ) {
                     screen.quoting?.let { entry ->

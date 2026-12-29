@@ -283,9 +283,20 @@ pub fn parse_with_accounts(
     me: Option<&str>,
     profiles: &crate::accounts::AccountProfiles,
 ) -> Vec<Line> {
+    parse_with_user_names(content, me, profiles, None)
+}
+
+/// 同期済みの名前で文末のピリオドを区別し、ラベルと画像だけ AuthZ から引く。
+pub fn parse_with_user_names(
+    content: &str,
+    me: Option<&str>,
+    profiles: &crate::accounts::AccountProfiles,
+    dotted_names: Option<&std::collections::HashSet<String>>,
+) -> Vec<Line> {
     Inline {
         me,
         profiles,
+        dotted_names,
         link_urls: true,
     }
     .lines(content)
@@ -296,6 +307,7 @@ pub(crate) fn parse_without_link_urls(content: &str) -> Vec<Line> {
     Inline {
         me: None,
         profiles: &Default::default(),
+        dotted_names: None,
         link_urls: false,
     }
     .lines(content)
@@ -307,6 +319,7 @@ pub(crate) fn inline_text(text: &str) -> String {
     let inline = Inline {
         me: None,
         profiles: &Default::default(),
+        dotted_names: None,
         link_urls: false,
     };
     inline.parse(text, Style::new(), 0, &mut spans);
@@ -320,6 +333,7 @@ const MAX_DEPTH: usize = 20;
 struct Inline<'a> {
     me: Option<&'a str>,
     profiles: &'a crate::accounts::AccountProfiles,
+    dotted_names: Option<&'a std::collections::HashSet<String>>,
     /// `[文字](URL)` の後ろに行き先を添えるか。
     link_urls: bool,
 }
@@ -560,11 +574,38 @@ impl Inline<'_> {
     }
 
     fn mention(&self, rest: &str, base: Style) -> Option<(usize, Vec<Span>)> {
-        let name_len = rest[1..]
+        let warm = rest.starts_with("@@");
+        let prefix = if warm { "@@" } else { "@" };
+        let after = &rest[prefix.len()..];
+        let name_len = after
             .find(|c: char| !(c.is_ascii_alphanumeric() || "._-@".contains(c)))
-            .unwrap_or(rest.len() - 1);
-        // 末尾のドットは文の句点として扱う (frontend の mentions.ts と同じ)。
-        let name = rest[1..1 + name_len].trim_end_matches(['.', '@']);
+            .unwrap_or(after.len());
+        let raw = &after[..name_len];
+        let trimmed = raw.trim_end_matches(['.', '@']);
+        let broadcast =
+            trimmed.eq_ignore_ascii_case("channel") || trimmed.eq_ignore_ascii_case("here");
+        if warm
+            && (raw.contains('@')
+                || broadcast
+                || after[name_len..]
+                    .chars()
+                    .next()
+                    .is_some_and(crate::mentions::invalid_warm_suffix))
+        {
+            return None;
+        }
+        let name = if raw.ends_with('.')
+            && !raw.contains('@')
+            && !broadcast
+            && (self.me == Some(raw)
+                || self.dotted_names.map_or_else(
+                    || self.profiles.contains_key(raw),
+                    |names| names.contains(raw),
+                )) {
+            raw
+        } else {
+            trimmed
+        };
         if name.is_empty() {
             return None;
         }
@@ -583,7 +624,8 @@ impl Inline<'_> {
                 icon,
                 Span::styled(
                     format!(
-                        " {}",
+                        " {}{}",
+                        if warm { "@@" } else { "" },
                         crate::text::sanitize_display(if profile.display_name.is_empty() {
                             &profile.username
                         } else {
@@ -594,9 +636,9 @@ impl Inline<'_> {
                 ),
             ]
         } else {
-            vec![Span::styled(format!("@{name}"), style)]
+            vec![Span::styled(format!("{prefix}{name}"), style)]
         };
-        Some((name.len() + 1, spans))
+        Some((name.len() + prefix.len(), spans))
     }
 }
 
@@ -733,7 +775,10 @@ const URL_BRACKET_LOOKAHEAD: usize = 1024;
 pub(crate) fn leading_url(text: &str) -> Option<&str> {
     let scheme = ["https://", "http://"]
         .into_iter()
-        .find(|scheme| text.starts_with(scheme))?
+        .find(|scheme| {
+            text.get(..scheme.len())
+                .is_some_and(|s| s.eq_ignore_ascii_case(scheme))
+        })?
         .len();
     // 閉じていない括弧の位置と、対応する閉じ括弧。
     let mut open: Vec<(usize, char)> = Vec::new();
@@ -1080,7 +1125,9 @@ mod tests {
                 "@bob. #general 👍 :nope:",
             ]
         );
-        let styled = spans("hi @alice and @bob and a@b");
+        let styled = spans("hi @alice and @bob and a@b @@alice @@channel @@alice１");
+        assert!(styled.contains(&("@@alice".into(), MENTION.reversed())));
+        assert!(!styled.contains(&("@@channel".into(), MENTION.reversed())));
         assert!(styled.contains(&("@alice".into(), MENTION.reversed())));
         assert!(styled.contains(&("@bob".into(), MENTION)));
         assert!(!styled.iter().any(|(text, _)| text == "@b"));
@@ -1146,6 +1193,33 @@ mod tests {
         );
     }
     #[test]
+    fn mention_prefers_the_exact_dotted_name_over_sentence_punctuation() {
+        let profiles = [(
+            "alice.".to_owned(),
+            crate::accounts::AccountProfile {
+                username: "alice.".to_owned(),
+                display_name: "Dot".to_owned(),
+                avatar_url: None,
+            },
+        )]
+        .into_iter()
+        .collect();
+        for prefix in ["@", "@@"] {
+            let dot = parse(&format!("{prefix}."), Some("."));
+            assert_eq!(dot[0].spans[0].style, MENTION.reversed());
+            let text = format!("{prefix}alice.");
+            let other = parse_with_accounts(&text, Some("alice"), &profiles);
+            assert_eq!(other[0].spans[0].style, MENTION);
+            assert!(other[0].spans[1].content.ends_with("Dot"));
+            let mine = parse_with_accounts(&text, Some("alice."), &profiles);
+            assert_eq!(mine[0].spans[0].style, MENTION.reversed());
+            let sentence = parse_with_accounts(&text, Some("alice"), &Default::default());
+            assert_eq!(sentence[0].spans[0].style, MENTION.reversed());
+            assert_eq!(sentence[0].spans[1].content, ".");
+        }
+    }
+
+    #[test]
     fn authz_account_profiles_render_icons_and_mentions_only_outside_code() {
         let profiles = [(
             "alice".to_owned(),
@@ -1158,7 +1232,7 @@ mod tests {
         .into_iter()
         .collect();
         let lines = parse_with_accounts(
-            ":@alice: @alice :@unknown: `:@alice: @alice` <plain>:@alice:</plain>",
+            ":@alice: @alice @@alice :@unknown: `:@alice: @alice` <plain>:@alice:</plain>",
             None,
             &profiles,
         );
@@ -1168,11 +1242,12 @@ mod tests {
                 .iter()
                 .filter(|span| span.avatar_url.is_some())
                 .count(),
-            2
+            3
         );
         let text: String = spans.iter().map(|span| span.content.as_str()).collect();
         assert!(text.contains("AuthZ Name"));
         assert!(text.contains("◉ AuthZ Name"));
+        assert!(text.contains("◉ @@AuthZ Name"));
         assert!(!text.contains("@◉ AuthZ Name"));
         assert!(text.contains(":@unknown:"));
         assert!(text.contains(":@alice: @alice"));

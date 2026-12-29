@@ -371,7 +371,9 @@ private fun AnnotatedString.Builder.appendMfm(body: String, format: EntryFormat,
             }
             "mention" -> {
                 val allowed = format.allowedMentions
-                val rawName = value.removePrefix("@")
+                val warm = value.startsWith("@@") && format.remoteHost == null
+                val prefix = if (warm) "@@" else "@"
+                val rawName = value.removePrefix(prefix)
                 if (format.remoteHost != null && allowed == null) {
                     val account = rawName.trimEnd('.')
                     val host = account.substringAfter('@', format.remoteHost)
@@ -385,7 +387,7 @@ private fun AnnotatedString.Builder.appendMfm(body: String, format: EntryFormat,
                 }
                 val exact = rawName in format.mentionProfiles || rawName in format.mentionUsernames || allowed?.contains(rawName) == true
                 val username = zoo.resolvedMentionName(rawName, exact)
-                val mention = "@$username"
+                val mention = "$prefix$username"
                 val recognized = if (allowed != null) zoo.isAllowedMention(username, allowed)
                     else username.equals("channel", true) || username.equals("here", true) ||
                         username in format.mentionProfiles || username in format.mentionUsernames
@@ -402,7 +404,9 @@ private fun AnnotatedString.Builder.appendMfm(body: String, format: EntryFormat,
                             pushStringAnnotation(mentionAvatarTag, username)
                             appendInlineContent("$mentionAvatarTag:$username", "\uFFFC")
                             pop()
-                            append("\u202F$label")
+                            append("\u202F")
+                            if (warm) append("@@")
+                            append(label)
                         }
                     }
                     if (format.mentionStyle != null) append('\u202F')

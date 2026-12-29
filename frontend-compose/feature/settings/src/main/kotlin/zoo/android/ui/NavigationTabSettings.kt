@@ -62,11 +62,15 @@ fun NavigationTabSettings(colors: AndroidColors, scroll: ScrollState, viewport: 
 
     val currentViewport by rememberUpdatedState(viewport)
     val edge = with(LocalDensity.current) { AndroidControlSize.target.toPx() }
-    val maxStep = with(LocalDensity.current) { SettingsDesign.reorderScrollStep.toPx() }
-    LaunchedEffect(draggedPage, scroll, edge, maxStep) {
+    val speed = with(LocalDensity.current) { SettingsDesign.reorderScrollPerSecond.toPx() }
+    LaunchedEffect(draggedPage, scroll, edge, speed) {
         if (draggedPage == null) return@LaunchedEffect
+        var previous = withFrameNanos { it }
         while (draggedPage != null) {
-            withFrameNanos { }
+            // リフレッシュレートによって並び替えの速さを変えず、停止後の大きな飛びも防ぐ。
+            val now = withFrameNanos { it }
+            val seconds = (now - previous).coerceAtMost(SettingsDesign.reorderMaxFrameMillis * 1_000_000L) / 1_000_000_000f
+            previous = now
             val bounds = currentViewport ?: continue
             val margin = minOf(edge, bounds.height / 4)
             if (margin <= 0f) continue
@@ -79,7 +83,7 @@ fun NavigationTabSettings(colors: AndroidColors, scroll: ScrollState, viewport: 
                 previewAtPointer()
                 val order = preview?.order ?: continue
                 val edgePage = if (velocity < 0f) order.first() else order.last()
-                if (draggedPage != edgePage) scroll.scrollBy(velocity.coerceIn(-1f, 1f) * maxStep)
+                if (draggedPage != edgePage) scroll.scrollBy(velocity.coerceIn(-1f, 1f) * speed * seconds)
             }
         }
     }
@@ -125,6 +129,8 @@ fun NavigationTabSettings(colors: AndroidColors, scroll: ScrollState, viewport: 
                         },
                         finish = { dropped ->
                             if (draggedPage == page) {
+                                // 最後の自動スクロールで指の下に移った行も含めて確定する。
+                                if (dropped) previewAtPointer()
                                 val order = preview?.order ?: tabs.order
                                 draggedPage = null
                                 preview = null

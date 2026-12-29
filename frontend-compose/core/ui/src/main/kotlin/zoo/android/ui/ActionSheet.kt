@@ -34,9 +34,14 @@ internal fun Modifier.sheetControlBorder(shape: Shape): Modifier =
 fun ActionSheet(colors: AndroidColors, dismiss: () -> Unit, modifier: Modifier = Modifier,
     skipPartial: Boolean = false, maxWidth: Dp = BottomSheetDefaults.SheetMaxWidth,
     handleModifier: Modifier = Modifier, containerColor: Color = colors.sheetSurface,
+    keepOpenOnDismiss: Boolean = false,
     content: @Composable ColumnScope.() -> Unit) {
-    SheetContent(colors, dismiss, modifier, maxWidth, handleModifier, containerColor,
-        rememberModalBottomSheetState(skipPartiallyExpanded = skipPartial), content)
+    val state = rememberModalBottomSheetState(skipPartiallyExpanded = skipPartial)
+    val scope = rememberCoroutineScope()
+    SheetContent(colors, {
+        dismiss()
+        if (keepOpenOnDismiss && !state.isVisible) scope.launch { state.show() }
+    }, modifier, maxWidth, handleModifier, containerColor, state, content)
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -62,18 +67,20 @@ private fun SheetContent(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SelectionSheet(
-    colors: AndroidColors, dismiss: () -> Unit, modifier: Modifier, maxWidth: Dp = BottomSheetDefaults.SheetMaxWidth,
+    colors: AndroidColors, dismiss: () -> Unit, modifier: Modifier = Modifier, maxWidth: Dp = BottomSheetDefaults.SheetMaxWidth,
+    skipPartial: Boolean = true, handleModifier: Modifier = Modifier,
     content: @Composable ColumnScope.(finish: (action: () -> Unit) -> Unit) -> Unit,
 ) {
-    val state = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val state = rememberModalBottomSheetState(skipPartiallyExpanded = skipPartial)
     val scope = rememberCoroutineScope()
     var closing by remember { mutableStateOf(false) }
-    SheetContent(colors, dismiss, modifier, maxWidth, Modifier, colors.sheetSurface, state) {
+    val reduced = LocalReducedMotion.current
+    SheetContent(colors, { if (!closing) dismiss() }, modifier, maxWidth, handleModifier, colors.sheetSurface, state) {
         content { action ->
             if (!closing) {
                 closing = true
                 action()
-                scope.launch {
+                if (reduced) dismiss() else scope.launch {
                     try {
                         state.hide()
                     } finally {

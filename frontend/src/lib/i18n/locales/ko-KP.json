@@ -36,7 +36,9 @@
     "loadFailed": "상태를 불러오지 못했습니다.",
     "retry": "다시 해보기",
     "saving": "이전 보관을 기다리는 중…",
-    "conflict": "다른 변경이 먼저 보관되였습니다. 현재 값을 확인하고 다시 보관하십시오."
+    "conflict": "다른 변경이 먼저 보관되였습니다. 현재 값을 확인하고 다시 보관하십시오.",
+    "savedNow": "현재 보관된 상태",
+    "useSaved": "이 내용으로 편집"
   },
   "integrationStatus": {
     "slackQueueDescription": "예약 시각이 지난 항목입니다. 임대 상태와 깨우기 신호는 집계에 반영하지 않습니다.",
@@ -2564,7 +2566,6 @@
       "diagnosticsCopied": "진단기록을 복사했습니다",
       "tryAnyway": "그래도 시도",
       "browserHint": "열람기에서 인증을 완료하면 Zoo로 돌아옵니다.",
-      "showSaved": "저장된 화면 보기",
       "retryAutoLogin": "자동로그인 다시 시도"
     },
     "channels": {

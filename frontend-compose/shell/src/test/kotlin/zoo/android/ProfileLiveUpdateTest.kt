@@ -16,6 +16,7 @@ import io.ktor.http.headersOf
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -41,6 +42,7 @@ class ProfileLiveUpdateTest {
         val actor = "https://social.example/users/author"
         val first = CompletableDeferred<Unit>()
         val updated = CompletableDeferred<Unit>()
+        val nextPage = CompletableDeferred<Unit>()
         var accounts = 0
         var pages = 0
         val savedAccounts = AtomicInteger()
@@ -58,7 +60,10 @@ class ProfileLiveUpdateTest {
                             """{"id":"$actor","display_name":"更新後の名前","summary":"新しい自己紹介","remote":true,"following":true}"""
                         }
                     }
-                    "/api/home" -> if (++pages == 1) "[]" else """[{"post":{"id":"p","content":"届いた投稿"}}]"""
+                    "/api/home" -> if (++pages == 1) "[]" else {
+                        nextPage.await()
+                        """[{"post":{"id":"p","content":"届いた投稿"}}]"""
+                    }
                     else -> awaitCancellation()
                 }
                 respond(body, headers = headersOf(HttpHeaders.ContentType, "application/json"))
@@ -84,7 +89,7 @@ class ProfileLiveUpdateTest {
                 key: String, value: String, generation: Long, unavailable: Set<String>,
             ): Boolean {
                 display.writeActivityPub(key, value, generation, unavailable)
-                if (key == ActivityPubDisplay.profile(actor)) savedAccounts.incrementAndGet()
+                if (key == ActivityPubDisplay.profilePosts(actor)) savedAccounts.incrementAndGet()
                 return true
             }
         }
@@ -105,14 +110,19 @@ class ProfileLiveUpdateTest {
             state.dispatch(AndroidUiAction.OpenProfile(obj("id" to actor, "display_name" to "投稿者")),
                 AndroidScreen.Home(emptyList()), null, emptyList(), null, null) {}
             var rendered: AndroidScreen.Profile? = null
+            val frames = mutableListOf<Pair<String, List<String>>>()
             activity.setContent {
                 val feed = rememberFeedBinding(session, state, platform, platform.env, "/home", emptyMap(), TopPage.Home,
                     null, { FeedOptions() }, HomeStartup({}, null), active = true, covered = false, openZap = {})
                 val screen = checkNotNull(feed.screen) as AndroidScreen.Profile
-                SideEffect { rendered = screen }
+                SideEffect {
+                    rendered = screen
+                    val frame = screen.name to screen.posts.map { it.id }
+                    if (frames.lastOrNull() != frame) frames += frame
+                }
                 AndroidScreens(screen, false, true, dispatch = {}, language = "ja") { _, _ -> }
             }
-            // アカウントと投稿は順に端末から復元する。片方だけで描画が止まることがある。
+            // 旧形式の別々の窓からも同じ投稿者の名前と投稿を一緒に復元する。
             ui.waitUntil(5000) { rendered?.posts?.singleOrNull()?.id == "saved" }
             ui.onNodeWithText("保存済みの名前").assertIsDisplayed()
             ui.onNodeWithText("保存済みの投稿").assertIsDisplayed()
@@ -129,16 +139,25 @@ class ProfileLiveUpdateTest {
             ui.waitForIdle()
             runCurrent()
             assertEquals(1, accounts)
+            assertEquals(1, pages)
+            ui.onNodeWithText("保存済みの名前").assertIsDisplayed()
+            ui.onNodeWithText("保存済みの投稿").assertIsDisplayed()
             first.complete(Unit)
             runCurrent()
             awaitAccountSave(1)
+            ui.waitUntil(5_000) { rendered?.name == "初回の名前" }
             ui.onNodeWithText("初回の名前").assertIsDisplayed()
+            ui.onNodeWithText("保存済みの投稿").assertDoesNotExist()
             ui.onNodeWithText("フォロー").assertIsDisplayed()
 
             updated.complete(Unit)
             // 投稿一覧の再取得を集約する期間を進める。
             advanceTimeBy(5_000)
             runCurrent()
+            ui.waitUntil(5_000) { runCurrent(); accounts == 2 && pages == 2 }
+            ui.onNodeWithText("初回の名前").assertIsDisplayed()
+            ui.onNodeWithText("更新後の名前").assertDoesNotExist()
+            nextPage.complete(Unit)
             awaitAccountSave(2)
             ui.waitUntil(5000) {
                 runCurrent()
@@ -150,6 +169,12 @@ class ProfileLiveUpdateTest {
             ui.onNodeWithText("フォローを解除").assertIsDisplayed()
             assertEquals(2, accounts)
             assertEquals(2, pages)
+            assertEquals(listOf("保存済みの名前" to listOf("saved"), "初回の名前" to emptyList(), "更新後の名前" to listOf("p")),
+                frames.dropWhile { it.first != "保存済みの名前" })
+            val stored = json.parseToJsonElement(checkNotNull(display.read(ActivityPubDisplay.profilePosts(actor)))).objectOrEmpty()
+            assertEquals("更新後の名前", stored.nested("account").text("display_name"))
+            assertFalse(stored.nested("account").present("following"))
+            assertEquals("p", stored.array("posts").rows().single().nested("post").text("id"))
 
             fun changeEnvironment(change: () -> Unit) {
                 ui.runOnIdle {

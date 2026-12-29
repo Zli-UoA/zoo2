@@ -36,7 +36,9 @@
     "loadFailed": "ステータスを読み込めませんでした。",
     "retry": "再試行",
     "saving": "前の保存を待っています…",
-    "conflict": "別の変更が先に保存されていました。現在の値を確かめて、もう一度保存してください。"
+    "conflict": "別の変更が先に保存されていました。現在の値を確かめて、もう一度保存してください。",
+    "savedNow": "保存されている今のステータス",
+    "useSaved": "この内容を編集する"
   },
   "integrationStatus": {
     "slackQueueDescription": "予定時刻に達した項目です。リースや前倒しの通知は反映しません。",
@@ -2564,7 +2566,6 @@
       "diagnosticsCopied": "診断ログをコピーしました",
       "tryAnyway": "それでも試す",
       "browserHint": "ブラウザーで認証を完了すると、Zooに戻ります。",
-      "showSaved": "保存済みの画面を見る",
       "retryAutoLogin": "自動ログインを再試行"
     },
     "channels": {

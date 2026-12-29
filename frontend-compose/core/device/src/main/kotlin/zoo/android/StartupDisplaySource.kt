@@ -30,6 +30,7 @@ interface StartupCache {
     suspend fun notifications(
         locale: String,
         users: Collection<Row>? = null,
+        canOpenChannel: (String) -> Boolean = { false },
         translate: (String, Map<String, String>) -> String,
     ): CachedNotifications
     suspend fun post(id: String): List<Row>

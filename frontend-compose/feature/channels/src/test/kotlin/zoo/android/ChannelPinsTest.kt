@@ -3,6 +3,12 @@ package zoo.android
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
+import zoo.ChannelPinState
+import zoo.PendingPin
+import zoo.channelPinState
+import zoo.decodeChannelPinCache
+import zoo.encodeChannelPinCache
+import zoo.pinsWithPending
 import zoo.json
 
 class ChannelPinsTest {

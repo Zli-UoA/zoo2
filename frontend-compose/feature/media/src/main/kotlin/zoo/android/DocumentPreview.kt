@@ -19,15 +19,32 @@ import kotlinx.coroutines.withContext
 import zoo.Session
 import zoo.android.ui.*
 
+/** URL の文字列が変わらなくても、いったん失効した本文は再利用しない。 */
+data class DocumentAccess(val id: String, val version: Long) {
+    constructor(app: Session, id: String) : this(id, app.attachmentLinks.accessVersion(id))
+
+    fun revoked(app: Session) = app.attachmentLinks.accessVersion(id) != version
+    fun allowed(app: Session) = !revoked(app) && !app.attachmentLinks.isDenied(id)
+}
+
 /** 添付の PDF と HTML をアプリ内で開く。平文の添付は署名付き URL から、暗号化した添付は復号した内容から開く。 */
 sealed interface DocumentSource {
     val name: String
     /** HTML は文字コードを含む元の MIME 宣言を保持する。null は PDF。 */
     val htmlType: String?
-    data class Signed(val attachmentId: String, override val name: String, override val htmlType: String? = null) : DocumentSource
-    class Decrypted(val bytes: ByteArray, override val name: String, override val htmlType: String? = null) : DocumentSource
+    val access: DocumentAccess?
+    data class Signed(
+        override val access: DocumentAccess, override val name: String, override val htmlType: String? = null,
+    ) : DocumentSource {
+        val attachmentId get() = access.id
+    }
+    class Decrypted(
+        override val access: DocumentAccess, val bytes: ByteArray, override val name: String, override val htmlType: String?,
+    ) : DocumentSource
     /** 暗号化した添付を取得・復号している間。ビューアーは読み込み中を出し、閉じると [job] を取り消す。 */
-    class Decrypting(override val name: String, override val htmlType: String? = null) : DocumentSource {
+    class Decrypting(
+        override val name: String, override val htmlType: String? = null, override val access: DocumentAccess? = null,
+    ) : DocumentSource {
         var job: kotlinx.coroutines.Job? = null
         var retry by mutableStateOf<(() -> Unit)?>(null)
         var restart: (() -> Unit)? = null
@@ -201,10 +218,7 @@ internal fun DocumentPreview(
     openExternally: ((DocumentSource.Signed) -> Unit)? = null,
     dismiss: () -> Unit,
 ) {
-    val attachmentId = (source as? DocumentSource.Signed)?.attachmentId
-    val version = remember(session, source) { attachmentId?.let(session.attachmentLinks::accessVersion) }
-    fun allowed() = attachmentId == null || (!session.attachmentLinks.isDenied(attachmentId) &&
-        session.attachmentLinks.accessVersion(attachmentId) == version)
+    fun allowed() = source.access?.allowed(session) == true
     source.htmlType?.let { type ->
         HtmlPreview(session, attachments, source, type, dark, active, ::allowed, dismiss)
         return
