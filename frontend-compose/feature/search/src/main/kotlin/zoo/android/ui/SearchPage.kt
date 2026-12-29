@@ -1,7 +1,6 @@
 package zoo.android.ui
 
 import androidx.compose.foundation.ScrollState
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -12,7 +11,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -247,14 +245,14 @@ private fun SearchScopes(
 private fun SearchScopeChip(
     label: String, selected: Boolean, colors: AndroidColors, tag: String, scopeReveal: Int, click: () -> Unit,
 ) {
-    val shape = if (selected) CircleShape else SearchDesign.scopeShape
+    val shape = if (selected) ScopeSelectionDesign.shape else SearchDesign.scopeShape
     val bringIntoView = remember { BringIntoViewRequester() }
     LaunchedEffect(selected, scopeReveal) { if (selected) bringIntoView.bringIntoView() }
     Surface(
         selected = selected, onClick = click,
         modifier = Modifier.bringIntoViewRequester(bringIntoView).testTag("search-scope-$tag").semantics { role = Role.Tab },
         shape = shape, color = Color.Transparent, contentColor = colors.foreground,
-        border = if (selected) BorderStroke(SearchDesign.selectedScopeOutline, colors.foreground) else null,
+        border = if (selected) ScopeSelectionDesign.outline(colors) else null,
     ) {
         Box(Modifier.selectionBackground(selected, colors.headerLight, colors.inputSurface)
             .heightIn(min = SearchDesign.scopeHeight)

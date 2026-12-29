@@ -107,7 +107,7 @@ fun SipRoute(app: Session, controller: PhoneController, users: DisplaySources<Li
                     if (!sharedManagement) for (contact in line.phones) {
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Text("${contact.name} · ${contact.extension}", Modifier.weight(1f), color = colors.foreground)
-                            UiIconButton(UiIcon.Phone, app.t("sip.dial"), colors.secondary, {
+                            MaterialIconAction(UiIcon.Phone, app.t("sip.dial"), colors.secondary, {
                                 send(SipIntent.Dial(id, contact.extension, contact = true))
                             }, enabled = frame.registration.lineId == id && canDial)
                         }
@@ -154,7 +154,7 @@ fun SipRoute(app: Session, controller: PhoneController, users: DisplaySources<Li
                     Text(app.t("sip.pbxHelp"), color = colors.secondary)
                     if (frame.writeError) SipError(app.t("sip.writeError"))
                     ConfirmationActions {
-                        TextAction(app.t("sip.cancel"), colors, editable, TextActionStyle.Neutral) {
+                        TextAction(app.t("sip.cancel"), colors, editable, TextActionStyle.Neutral, icon = UiIcon.Close) {
                             editor.password = ""
                             send(SipIntent.CancelEdit)
                         }

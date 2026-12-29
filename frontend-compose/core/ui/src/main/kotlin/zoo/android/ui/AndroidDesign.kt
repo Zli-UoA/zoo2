@@ -7,6 +7,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
+internal const val disabledControlAlpha = 0.38f
+
 /** 画面全体の幅でナビとチャンネル一覧の配置を決める。 */
 object AndroidLayout {
     val railMinWidth = 600.dp
@@ -78,6 +80,7 @@ object PopupDesign {
     val shape = RoundedCornerShape(corner)
     val sheetShape = RoundedCornerShape(topStart = corner, topEnd = corner)
     val menuShape = RoundedCornerShape(12.dp)
+    val previewShape = RoundedCornerShape(12.dp)
     val inset = 16.dp
     val gap = 12.dp
     val actionGap = 8.dp
@@ -161,7 +164,6 @@ object SettingsDesign {
     val maxWidth = 680.dp
     val reorderScrollPerSecond = 720.dp
     const val reorderMaxFrameMillis = 32L
-    internal const val disabledContentAlpha = 0.38f
 
     private val outerCorner = 24.dp
     private val innerCorner = 4.dp
@@ -198,10 +200,28 @@ object CompactTextActionDesign {
 }
 
 object TextActionDesign {
+    val shape = CircleShape
     val iconInset = 16.dp
     val iconGap = 8.dp
     val labelSize = 15.sp
     val focusOutline = 2.dp
+    val outlinedInset = 12.dp
+    val groupGap = 8.dp
+}
+
+object LabeledFieldDesign {
+    val shape = RoundedCornerShape(10.dp)
+    val gap = 4.dp
+    val horizontalInset = 12.dp
+    val verticalInset = 12.dp
+}
+
+object ScopeSelectionDesign {
+    val shape = CircleShape
+    val gap = 4.dp
+    val pillInset = 12.dp
+    val pillVerticalInset = 3.dp
+    fun outline(colors: AndroidColors) = BorderStroke(2.dp, colors.foreground)
 }
 
 object PostComposerDesign {
@@ -244,7 +264,6 @@ object SearchDesign {
     val fieldShape = CircleShape
     val scopeShape = RoundedCornerShape(12.dp)
     val scopeHeight = 36.dp
-    val selectedScopeOutline = 2.dp
     val scopeInset = 8.dp
     val scopeGap = 4.dp
     val scopeText = 13.sp

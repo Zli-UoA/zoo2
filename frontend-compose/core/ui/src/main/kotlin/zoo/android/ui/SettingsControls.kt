@@ -284,7 +284,7 @@ fun SettingsActionRow(
     destructive: Boolean = false,
     onClick: () -> Unit,
 ) {
-    val subdued = if (enabled) colors.secondary else colors.foreground.copy(alpha = SettingsDesign.disabledContentAlpha)
+    val subdued = if (enabled) colors.secondary else colors.foreground.copy(alpha = disabledControlAlpha)
     val ink = when {
         !enabled -> subdued
         destructive -> colors.destructive

@@ -1371,7 +1371,7 @@ internal fun TimelineAttachmentRow(
                 }
             }
         }
-        UiIconButton(UiIcon.Download,
+        MaterialIconAction(UiIcon.Download,
             if (hidden) androidLabel("attachments.downloadShort", "ダウンロード")
             else androidLabel("attachments.download", "$name をダウンロード", "name" to name),
             colors.secondary, download, enabled = enabled && !hidden)

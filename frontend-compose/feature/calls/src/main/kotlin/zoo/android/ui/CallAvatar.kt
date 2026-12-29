@@ -853,7 +853,7 @@ private fun InviteSheet(
             if (invites.error) item { LabeledRow(error, null, colors) }
             items(invites.pending, key = { "pending-${it.id}" }) { option ->
                 LabeledRow(androidLabel("call.calling", "${option.name}さんを呼び出し中…", "name" to option.name), null, colors) {
-                    UiIconButton(UiIcon.Close, androidLabel("call.cancelInvite", "招待を取り消す", "name" to option.name),
+                    MaterialIconAction(UiIcon.Close, androidLabel("call.cancelInvite", "招待を取り消す", "name" to option.name),
                         colors.secondary, { dispatch(AndroidUiAction.CancelCallInvite(option.id)) }, enabled = !invites.busy)
                 }
             }

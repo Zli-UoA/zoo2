@@ -2315,7 +2315,7 @@ class AndroidSamplesTest {
                 connection = CallConnection(true, listOf(CallPeer("はる", "connected", muted = channel, stats = stats)),
                     micTrackState = "live", heartbeatAgeSeconds = 4, heartbeatFailures = 1,
                     iceServerKinds = listOf("stun", "turn", "turns")),
-                invites = CallInvites(listOf(CallInviteOption("aki", "あき")), emptyList(), 4, false, false)
+                invites = CallInvites(listOf(CallInviteOption("aki", "あき")), listOf(CallInviteOption("mizu", "みずき")), 4, false, false)
                     .takeIf { channel },
             )
             CallPage(call, AndroidColors(dark = !channel), motion = false, remoteAudioLevel = { 0f },
@@ -2350,6 +2350,9 @@ class AndroidSamplesTest {
         ui.onNodeWithText("あき").performClick()
         ui.runOnIdle { assertEquals(AndroidUiAction.InviteToCall("aki"), selection) }
         capture("channel-call-invite-light", bottomDialog = true)
+        ui.onNodeWithContentDescription("招待を取り消す")
+            .assertWidthIsEqualTo(48.dp).assertHeightIsEqualTo(48.dp).performClick()
+        ui.runOnIdle { assertEquals(AndroidUiAction.CancelCallInvite("mizu"), selection) }
         ui.onNodeWithContentDescription("閉じる").performClick()
         ui.onNodeWithContentDescription("その他の操作").performClick()
         ui.onNodeWithText("通話画面をしまう").performClick()

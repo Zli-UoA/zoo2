@@ -33,10 +33,10 @@ fun ConfirmationActions(
     FlowRow(
         Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(
-            PopupDesign.actionGap,
+            TextActionDesign.groupGap,
             if (center) Alignment.CenterHorizontally else Alignment.End,
         ),
-        verticalArrangement = Arrangement.spacedBy(PopupDesign.actionGap),
+        verticalArrangement = Arrangement.spacedBy(TextActionDesign.groupGap),
         content = content,
     )
 }

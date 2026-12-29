@@ -3,6 +3,8 @@ package zoo.android.ui
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -104,8 +106,8 @@ fun ShareDestinationSheet(
                         Text(if (forwarding) androidLabel("messages.forwardDestinationLabel", "転送先") else androidLabel("android.share.title", "共有先"), Modifier.weight(1f), color = colors.foreground, fontWeight = AndroidWeights.emphasis, fontSize = 22.sp)
                         MaterialIconAction(UiIcon.Close, androidLabel("common.close", "閉じる"), colors.secondary, cancel, enabled = canCancel)
                     }
-                    Column(Modifier.fillMaxWidth().padding(vertical = 12.dp)
-                        .background(colors.inputSurface, RoundedCornerShape(12.dp)).padding(12.dp),
+                    Column(Modifier.fillMaxWidth().padding(vertical = PopupDesign.gap)
+                        .background(colors.inputSurface, PopupDesign.previewShape).padding(PopupDesign.gap),
                         verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         preview()
                         if (text.isNotBlank()) Text(text, color = colors.foreground, fontSize = 15.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
@@ -122,8 +124,9 @@ fun ShareDestinationSheet(
                         state.query = it
                         list.requestScrollToItem(1)
                     }, if (forwarding) androidLabel("messages.forwardSearchPlaceholder", "チャンネルまたはメンバーを検索する") else androidLabel("android.share.search", "共有先を検索"), colors, Modifier.padding(horizontal = 16.dp, vertical = 4.dp).testTag("share-search"))
-                    if (hasBothTypes) Row(Modifier.selectableGroup().padding(horizontal = 16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (hasBothTypes) Row(Modifier.horizontalScroll(rememberScrollState()).selectableGroup()
+                        .padding(horizontal = PopupDesign.inset),
+                        horizontalArrangement = Arrangement.spacedBy(ScopeSelectionDesign.gap)) {
                         ShareScope.entries.forEach { option ->
                             ScopeTab(androidLabel(option.key, option.label), scope == option, colors) {
                                 state.scope = option

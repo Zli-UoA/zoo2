@@ -65,7 +65,7 @@ fun NotificationKeywordSettings(state: KeywordSettings, colors: AndroidColors, s
                         send(KeywordAction.Save(KeywordChange.SetDelivery(row.copy(inAppOnly = it))))
                     }
                 }
-                UiIconButton(UiIcon.Delete, "${row.word} · $remove", colors.destructive,
+                MaterialIconAction(UiIcon.Delete, "${row.word} · $remove", colors.destructive,
                     { send(KeywordAction.Save(KeywordChange.Remove(row.word))) }, enabled = state.enabled)
             }
         }

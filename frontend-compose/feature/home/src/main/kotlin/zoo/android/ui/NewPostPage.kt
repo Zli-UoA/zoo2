@@ -191,7 +191,7 @@ fun NewPostPage(
                             Text(androidLabel("home.quotedPost", "引用元の投稿"), color = colors.secondary, fontSize = 12.sp)
                             QuoteHeader(entry.author, entry.avatar, entry.postHeader?.authorEmojis.orEmpty(),
                                 entry.postHeader?.dateTime.orEmpty(), colors) {
-                                UiIconButton(UiIcon.Close, androidLabel("android.post.removeQuote", "引用元を外す"), colors.secondary, { dispatch(AndroidUiAction.RemoveQuote) },
+                                MaterialIconAction(UiIcon.Close, androidLabel("android.post.removeQuote", "引用元を外す"), colors.secondary, { dispatch(AndroidUiAction.RemoveQuote) },
                                     iconSize = AndroidControlSize.inlineIcon)
                             }
                             if (entry.body.isNotBlank()) {
@@ -236,9 +236,9 @@ fun NewPostPage(
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                 Text(item.label, Modifier.weight(1f), color = colors.secondary,
                                     maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                UiIconButton(UiIcon.Create, androidLabel("android.attachments.editDescription", "${item.label}の説明を編集", "name" to item.label), colors.secondary,
+                                MaterialIconAction(UiIcon.Create, androidLabel("android.attachments.editDescription", "${item.label}の説明を編集", "name" to item.label), colors.secondary,
                                     { describing = item.id }, iconSize = AndroidControlSize.inlineIcon)
-                                UiIconButton(if (item.sensitive) UiIcon.EyeOff else UiIcon.Eye,
+                                MaterialIconAction(if (item.sensitive) UiIcon.EyeOff else UiIcon.Eye,
                                     if (item.sensitive) androidLabel("android.attachments.unmarkSensitive", "${item.label}のセンシティブ指定を解除", "name" to item.label)
                                     else androidLabel("android.attachments.markSensitive", "${item.label}をセンシティブに指定", "name" to item.label),
                                     colors.secondary, { dispatch(AndroidUiAction.SetPhotoSensitive(item.id, !item.sensitive)) },
@@ -395,6 +395,7 @@ private fun PostChannelSelector(
         else androidLabel("androidTabs.railCollapsed", "折りたたみ済み")
     FilledTonalButton(
         onClick = open,
+        shape = TextActionDesign.shape,
         modifier = Modifier.widthIn(max = PostComposerDesign.destinationTriggerWidth)
             .heightIn(min = AndroidControlSize.target)
             .semantics {

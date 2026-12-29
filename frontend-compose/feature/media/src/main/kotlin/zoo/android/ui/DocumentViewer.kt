@@ -139,11 +139,11 @@ internal fun DocumentDialog(
         AndroidShell(null, dark, {}, allowRail = false) { colors ->
             PageHeader(name, colors, onBack = dismiss) {
                 // 押せない間は、色を薄くして待っていることを示す。
-                UiIconButton(UiIcon.Share, androidLabel("attachments.share", "共有"),
-                    if (canShare) colors.foreground else colors.secondary, share,
+                MaterialIconAction(UiIcon.Share, androidLabel("attachments.share", "共有"),
+                    colors.foreground, share,
                     enabled = canShare, modifier = Modifier.testTag("document-share"))
-                UiIconButton(UiIcon.Download, androidLabel("attachments.downloadShort", "ダウンロード"),
-                    if (canSave) colors.foreground else colors.secondary, save,
+                MaterialIconAction(UiIcon.Download, androidLabel("attachments.downloadShort", "ダウンロード"),
+                    colors.foreground, save,
                     enabled = canSave, modifier = Modifier.testTag("document-save"))
             }
             content(colors)

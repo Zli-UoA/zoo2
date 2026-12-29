@@ -208,7 +208,7 @@ private fun TopicEditor(model: AdminPanel, colors: AndroidColors, original: List
                 FlowRow {
                     for (offset in listOf(-1, 1)) {
                         val next = index + offset
-                        UiIconButton(UiIcon.ExpandMore, app.t(if (offset < 0) "androidTabs.up" else "androidTabs.down",
+                        MaterialIconAction(UiIcon.ExpandMore, app.t(if (offset < 0) "androidTabs.up" else "androidTabs.down",
                             "title" to row.name), colors.foreground,
                             { edit(rows.toMutableList().apply { add(next, removeAt(index)) }) },
                             enabled = !model.busy && next in rows.indices,

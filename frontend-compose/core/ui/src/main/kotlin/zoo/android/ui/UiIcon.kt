@@ -214,7 +214,8 @@ fun MaterialIconAction(
         enabled = enabled,
         modifier = modifier.size(AndroidControlSize.target).semantics { contentDescription = label },
     ) {
-        UiGlyph(icon, color, iconSize)
+        val ink = if (enabled) color else color.copy(alpha = color.alpha * disabledControlAlpha)
+        UiGlyph(icon, ink, iconSize)
     }
 }
 
