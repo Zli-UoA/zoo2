@@ -687,6 +687,28 @@ struct PresenceStoreTests {
         #expect(store.presence(of: "me") == .away)
     }
 
+    @Test("自動の離席から始め、最初の取得が heartbeat の書き込み前の離席を先に返しても、その後の heartbeat のアクティブをランプに出す")
+    func firstReadBeforeHeartbeatKeepsLamp() async throws {
+        let client = PresenceStub()
+        client.effectivePresence = .active
+        let store = PresenceStore(client: client, userID: "me")
+        defer { store.shutdown() }
+        let read = store.beginProfileRead()
+        client.holdHeartbeat = true
+        store.sceneChanged(active: true)
+        try await until { client.heartbeats.count == 1 }
+        // 最初の取得は heartbeat の書き込みの前に読んだ自動の離席を先に返す。
+        store.receive(OwnProfile(status: .empty, rev: 3, presence: .away, manualAway: false), from: read)
+        #expect(store.own.manualAway == false)
+        #expect(store.own.presence == .away)
+        // その後に heartbeat がアクティブを返す。
+        client.releasedHeartbeats = 1
+        try await until { store.own.presence == .active }
+        #expect(store.own.manualAway == false)
+        #expect(store.presence(of: "me") == .active)
+        #expect(store.settingsRev == 3)
+    }
+
     @Test("本人の設定の保存は 1 件ずつ送り、応答を待つ間の次の操作は送らない（メニューを閉じて開き直しても同じ共有の処理）")
     func savesOneAtATime() async throws {
         let client = PresenceStub()

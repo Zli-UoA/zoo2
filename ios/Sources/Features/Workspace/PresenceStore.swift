@@ -279,9 +279,13 @@ final class PresenceStore {
             heartbeat.finish(sentAt: sentAt, ok: succeeded)
             if accepted {
                 beatsAccepted += 1
-                // 送った後に本人の設定を保存したか、どの経路（取得・保存の応答・409）でも本人のプロフィールを取り込んでいたら、
-                // 応答の在席と手動の離席で表示を戻さない（送る前の設定に基づく応答かもしれないため）。
-                if sequence == beatSequence, generation == ownGeneration, applied == profilesApplied, let answer { applyHeartbeat(answer) }
+                // 送った後に本人の設定を保存していたら、応答を表示に使わない。どの経路（取得・保存の応答・409）でも
+                // 送った後に本人のプロフィールを取り込んでいたら、その手動の設定を保ち、応答の手動の離席で戻さない
+                // （送る前の設定に基づく応答かもしれないため）。取り込んだ設定と応答のどちらも自動判定なら、
+                // 応答の実効の在席はその取得より後の書き込みなので、ランプにだけ使う。
+                if sequence == beatSequence, generation == ownGeneration, let answer {
+                    if applied == profilesApplied { applyHeartbeat(answer) } else { applyLampOnly(answer) }
+                }
             }
             waiters.forEach { $0.resume(returning: accepted) }
             pumpHeartbeat()
@@ -296,6 +300,12 @@ final class PresenceStore {
         if let lamp = reply.lamp { next.presence = lamp }
         if let manualAway = reply.manualAway { next.manualAway = manualAway }
         if next != own { own = next }
+    }
+
+    /// 送った後に本人のプロフィールを取り込んでいたときの応答。取り込んだ設定と応答のどちらも自動判定のときだけ、ランプを応答の実効の在席にする。
+    private func applyLampOnly(_ reply: HeartbeatReply) {
+        guard own.manualAway == false, reply.manualAway == false, let lamp = reply.lamp, own.presence != lamp else { return }
+        own.presence = lamp
     }
 
     private func forgetOwnPresence() {
