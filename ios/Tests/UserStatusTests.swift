@@ -220,33 +220,41 @@ struct UserStatusTests {
         func row(_ value: String, _ rev: Int64?) -> UserStatusRow { UserStatusRow(OwnProfile(status: text(value), rev: rev)) }
         var tracker = OwnStatusTracker()
         #expect(!tracker.known && tracker.shown == nil && tracker.rev == nil)
-        #expect(tracker.receive(row("A", 1)))
+        let accepted1 = tracker.receive(row("A", 1))
+        #expect(accepted1)
         tracker.saved(OwnProfile(status: text("B"), rev: 2))
         tracker.saved(OwnProfile(status: text("C"), rev: 3))
         #expect(tracker.shown == row("C", 3) && tracker.rev == 3)
         // 保存前の行が届いても、保存した値を重ね続ける。
-        #expect(tracker.receive(row("A", 1)))
+        let accepted2 = tracker.receive(row("A", 1))
+        #expect(accepted2)
         #expect(tracker.pending.map(\.rev) == [2, 3])
         // 先の保存（B）が届いても、後の保存（C）を重ね続ける。
-        #expect(tracker.receive(row("B", 2)))
+        let accepted3 = tracker.receive(row("B", 2))
+        #expect(accepted3)
         #expect(tracker.pending.map(\.rev) == [3] && tracker.shown == row("C", 3))
         // B の後に、遅れて保存前の行が届いても使わない。
-        #expect(!tracker.receive(row("A", 1)))
+        let accepted4 = tracker.receive(row("A", 1))
+        #expect(!accepted4)
         #expect(tracker.server == row("B", 2) && tracker.shown == row("C", 3))
         // 最後の保存（C）が届いたら、重ねるのをやめる。
-        #expect(tracker.receive(row("C", 3)))
+        let accepted5 = tracker.receive(row("C", 3))
+        #expect(accepted5)
         #expect(tracker.pending.isEmpty && tracker.shown == row("C", 3))
         // 期限切れの片付けは版を進めないので、同じ版の行も受け取る。
-        #expect(tracker.receive(row("", 3)))
+        let accepted6 = tracker.receive(row("", 3))
+        #expect(accepted6)
         #expect(tracker.shown == row("", 3))
         // 別の端末の変更（D）は版が進んでいるので受け取る。
-        #expect(tracker.receive(row("D", 4)))
+        let accepted7 = tracker.receive(row("D", 4))
+        #expect(accepted7)
         #expect(tracker.shown == row("D", 4))
         // 保存の応答より先に、同じか新しい版の行が届いていたら、保存した値を重ねない。
         tracker.saved(OwnProfile(status: text("E"), rev: 4))
         #expect(tracker.pending.isEmpty && tracker.shown == row("D", 4))
         // 版のある行の後に、版のない行（旧サーバー・古い保存済みの名簿）が届いても使わない。
-        #expect(!tracker.receive(row("F", nil)))
+        let accepted8 = tracker.receive(row("F", nil))
+        #expect(!accepted8)
         #expect(tracker.shown == row("D", 4))
     }
 
@@ -578,33 +586,72 @@ struct UserStatusTests {
         #expect(client.requests("ownStatus").isEmpty)
     }
 
-    /// 取り消しに応じない処理を、テストが再開するまで止めておく。
+    /// 取り消しに応じない処理を、テストが解放するまで止めておく。解放した後に待ち始めた処理は止めない。
     @MainActor private final class Gate {
-        var continuation: CheckedContinuation<Void, Never>?
+        private var continuation: CheckedContinuation<Void, Never>?
+        private(set) var waiting = false
+        private(set) var released = false
         var finished = false
+
+        func wait() async {
+            guard !released else { return }
+            waiting = true
+            await withCheckedContinuation { continuation = $0 }
+        }
+
+        func release() {
+            released = true
+            continuation?.resume()
+            continuation = nil
+        }
+    }
+
+    private enum DeadlineOutcome: Sendable {
+        case returned((any Error)?)
+        case testTimedOut
     }
 
     @Test("保存の待ちは期限で打ち切り、処理が取り消しに応じなくても期限で戻る")
     func saveDeadline() async throws {
         #expect(NativeChatClient.statusSaveTimeout == .seconds(15))
         let gate = Gate()
-        do {
-            _ = try await RequestDeadline.run(.milliseconds(200)) { () async throws -> Int in
-                // 共有のトークン更新を待つ場合のように、取り消しに応じない処理。テストが再開するまで止まる。
-                await withCheckedContinuation { gate.continuation = $0 }
-                gate.finished = true
-                return 1
+        let run = Task { @MainActor () -> (any Error)? in
+            do {
+                _ = try await RequestDeadline.run(.milliseconds(200)) { () async throws -> Int in
+                    // 共有のトークン更新を待つ場合のように、取り消しに応じない処理。テストが解放するまで止まる。
+                    await gate.wait()
+                    gate.finished = true
+                    return 1
+                }
+                return nil
+            } catch {
+                return error
             }
-            Issue.record("期限を過ぎても戻りませんでした")
-        } catch {
-            #expect((error as? URLError)?.code == .timedOut)
         }
-        // 期限で戻った時点で、処理はまだ止まったまま。
-        #expect(gate.continuation != nil)
-        #expect(!gate.finished)
-        // 止めていた処理を再開して終える（結果は捨てられる）。
-        gate.continuation?.resume()
-        gate.continuation = nil
+        // テスト側にも独立した期限を置く。RequestDeadline が処理の終わりを待つよう壊れても、処理を解放してから失敗にする。
+        let outcome = await withTaskGroup(of: DeadlineOutcome.self) { group in
+            group.addTask { .returned(await run.value) }
+            group.addTask {
+                try? await Task.sleep(for: .seconds(3))
+                return .testTimedOut
+            }
+            let first = await group.next() ?? .testTimedOut
+            if case .returned = first {
+                // 期限で戻った時点で、処理はまだ止まったまま。
+                #expect(gate.waiting)
+                #expect(!gate.finished)
+            }
+            // どちらの経路でも処理を解放し、残りの子タスクを終える。
+            gate.release()
+            group.cancelAll()
+            return first
+        }
+        switch outcome {
+        case .returned(let error):
+            #expect((error as? URLError)?.code == .timedOut)
+        case .testTimedOut:
+            Issue.record("RequestDeadline が期限で戻りませんでした")
+        }
         try await waitUntil { gate.finished }
         #expect(gate.finished)
         // 期限内に終われば、その結果を返す。
@@ -616,12 +663,13 @@ struct UserStatusTests {
         let client = PreviewChatClient()
         let workspace = WorkspaceStore(client: client, user: client.currentUser, recentEmojiDefaults: nil)
         workspace.openStatusEditor(current: nil)
-        #expect(workspace.presentedSheet == nil)
+        let closed = workspace.presentedSheet == nil
+        #expect(closed)
         await workspace.refresh()
         try await waitUntil { workspace.ownStatusLoad == .known }
         let current = workspace.selfPerson.status(at: .now)
         workspace.openStatusEditor(current: current)
-        guard case .userStatus(let opened, let baseRev) = workspace.presentedSheet else {
+        guard case .userStatus(let opened, let baseRev)? = workspace.presentedSheet else {
             Issue.record("編集が開きませんでした")
             return
         }
@@ -653,6 +701,39 @@ struct UserStatusTests {
         workspace.hideStatusRows(id: hidden)
         try await Task.sleep(for: .milliseconds(600))
         #expect(workspace.statusNow == before)
+    }
+
+    @Test("名簿の外の行を表示するか、名簿の行を表示するかは、画面と期限の監視で同じ順（共有名簿、全件名簿）で決める")
+    func watcherFollowsDisplayedRow() async throws {
+        let client = PreviewChatClient()
+        // 本人は共有名簿にいないが、全件名簿にはいる。
+        client.listsCurrentUser = false
+        let workspace = WorkspaceStore(client: client, user: client.currentUser, recentEmojiDefaults: nil)
+        let id = client.currentUser.id
+        await workspace.refresh()
+        try await waitUntil { workspace.ownRowMissing }
+        // 全件名簿の取得前は、メンバー一覧の行を表示し、その期限を監視する。
+        var listed = Person(id: id, user_name: "you", display_name: "あなた", status_text: "移動中",
+                            status_expires_at: Date.ISO8601FormatStyle(includingFractionalSeconds: true).format(Date.now.addingTimeInterval(0.3)))
+        #expect(workspace.statusRow(listed) == listed)
+        let list = UUID()
+        workspace.showStatusRows([listed], id: list)
+        let expiry = try #require(listed.statusExpiresAt)
+        try await waitUntil { workspace.statusNow >= expiry }
+        #expect(workspace.statusNow >= expiry)
+        workspace.hideStatusRows(id: list)
+        // 全件名簿が届いたら、画面は名簿の行を表示し、監視もメンバー一覧の行では起こさない。
+        await workspace.loadDirectory()
+        #expect(workspace.directory?[id] != nil)
+        listed.status_expires_at = Date.ISO8601FormatStyle(includingFractionalSeconds: true).format(Date.now.addingTimeInterval(0.3))
+        // 名簿の行（期限は 2099 年）を表示する。
+        #expect(workspace.statusRow(listed).status_expires_at != listed.status_expires_at)
+        #expect(workspace.statusRow(listed).status(at: .now) == client.previewStatus)
+        let before = workspace.statusNow
+        workspace.showStatusRows([listed], id: list)
+        try await Task.sleep(for: .milliseconds(600))
+        #expect(workspace.statusNow == before)
+        workspace.hideStatusRows(id: list)
     }
 
     @Test("編集中に維持する期限が来たら、「現在の期限を維持」を選択肢から外し、「30分後」で保存する")
