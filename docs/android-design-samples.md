@@ -68,6 +68,8 @@
 | 端末照合 | [360dp・文字100%](images/android-design/button-guidelines/verification-actions.png)の横並びと、[320dp・文字200%](images/android-design/button-guidelines/verification-320-large.png)で取消と承認が同じ順に折り返す状態。 |
 | 全文検索と共有 | [検索対象](images/android-design/button-guidelines/search-selection.png)では、面と輪郭で選択中の「チャンネル」を示す。[共有先を絞り込み中](images/android-design/button-guidelines/share-search.png)では閉じると検索クリアを別の操作として置く。 |
 | 通話のシート | [通信状況とメンバー招待（ライト）、音声処理（ダーク）](images/android-design/button-guidelines/call-sheet-close.png)の閉じる操作は、シートの同じ位置にある。 |
+| 同格の操作 | [チャンネルメニュー](images/android-design/button-guidelines/channel-action-widths.png)は上 2 段が 400dp・文字 100% の等幅、下が 320dp・文字 180% の全幅。行間は 8dp。[一括取り込みの選択](images/android-design/button-guidelines/admin-peer-actions.png)では 360dp・文字 100% でも長いラベルがあるので両方を全幅にする。 |
+| 設定の角丸と HTML の選択 | [設定グループの角](images/android-design/button-guidelines/settings-segment-corners.png)は外角 24dp・内角 4dp。[HTML プレビュー](images/android-design/button-guidelines/html-view-actions.png)の 360dp・文字 100% では、表示とソースの領域を等幅にし、ヘッダーの共有・保存は共通の単独アイコンを使う。 |
 
 | 画面と操作 | ライト・360dp | ダーク・360dp | 幅や文字サイズを変えた例 |
 | --- | --- | --- | --- |
