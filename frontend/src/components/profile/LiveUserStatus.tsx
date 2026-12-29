@@ -9,6 +9,9 @@ import { UserStatusProvider, type StatusMember } from "./UserStatus";
 
 type OwnProfile = StatusRow & { id: string };
 
+/** How long a status save may take before the editor gives up and allows another try. */
+const SAVE_TIMEOUT_MS = 15_000;
+
 /** Re-render when the nearest status expires and when the page becomes visible again. */
 function useStatusClock(expiries: (number | null)[]) {
   const [shown, setShown] = useState(() => Date.now());
@@ -123,16 +126,23 @@ export function LiveUserStatus({ children }: { children: ReactNode }) {
       now={now}
       selfLoad={selfLoad}
       onSave={async (next) => {
+        // A stalled answer must not block editing: give up, show the error and keep the input.
+        // Aborting also drops a late answer, so it cannot bring back an older value.
+        const controller = new AbortController();
+        const timer = window.setTimeout(() => controller.abort(), SAVE_TIMEOUT_MS);
         // The profile API answers with the saved profile, not the { data, txid } envelope.
-        const profile = await client.request<OwnProfile>("/api/users/me/profile", {
-          method: "PATCH",
-          body: {
-            status_text: next.text,
-            status_emoji: next.emoji,
-            status_expires_at:
-              next.expiresAt === null ? null : new Date(next.expiresAt).toISOString(),
-          },
-        });
+        const profile = await client
+          .request<OwnProfile>("/api/users/me/profile", {
+            method: "PATCH",
+            signal: controller.signal,
+            body: {
+              status_text: next.text,
+              status_emoji: next.emoji,
+              status_expires_at:
+                next.expiresAt === null ? null : new Date(next.expiresAt).toISOString(),
+            },
+          })
+          .finally(() => window.clearTimeout(timer));
         setSaved((prev) =>
           prev
             ? { ...prev, profiles: [...prev.profiles, profile] }
