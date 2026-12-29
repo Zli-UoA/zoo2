@@ -54,7 +54,7 @@ final class PresenceStore {
     @ObservationIgnored private var beatSequence = 0
     /// 本人の設定を保存するたびに進める。保存より前に送った heartbeat や取得の応答で上書きしない。
     @ObservationIgnored private var ownGeneration = 0
-    /// 受理された heartbeat の数。本人のプロフィールを読み始めた後に受理されていれば、その在席を優先する。
+    /// 受理して表示に使った heartbeat の数。本人のプロフィールを読み始めた後に表示に使っていれば、その在席を優先する。
     @ObservationIgnored private var beatsAccepted = 0
 
     private struct Target {
@@ -278,7 +278,6 @@ final class PresenceStore {
             let accepted = succeeded && self.now().timeIntervalSince(sentAt) <= HeartbeatSchedule.lease
             heartbeat.finish(sentAt: sentAt, ok: succeeded)
             if accepted {
-                beatsAccepted += 1
                 // 送った後に本人の設定を保存していたら、応答を表示に使わない。どの経路（取得・保存の応答・409）でも
                 // 送った後に本人のプロフィールを取り込んでいたら、その手動の設定を保ち、応答の手動の離席で戻さない
                 // （送る前の設定に基づく応答かもしれないため）。取り込んだ設定と応答のどちらも自動判定なら、
@@ -286,12 +285,14 @@ final class PresenceStore {
                 if sequence == beatSequence, generation == ownGeneration, let answer {
                     if applied == profilesApplied {
                         applyHeartbeat(answer)
+                        beatsAccepted += 1
                     } else if self.now().timeIntervalSince(sentAt) < min(Double(remaining), HeartbeatSchedule.lease) {
                         // 取得済みの自動判定を上書きするのは、送った延長（`remaining_seconds` と 90 秒の短い方）がまだ切れていないときだけ。
                         // 切れた後に読んだ自動の離席を、それより前に書き込んだ応答で戻さない。
-                        applyLampOnly(answer)
+                        if applyLampOnly(answer) { beatsAccepted += 1 }
                     }
                 }
+                // 表示に使わなかった応答は `beatsAccepted` に数えない（読み始めた取得の在席と手動の離席を、使わなかった応答のために捨てない）。
             }
             waiters.forEach { $0.resume(returning: accepted) }
             pumpHeartbeat()
@@ -309,9 +310,11 @@ final class PresenceStore {
     }
 
     /// 送った後に本人のプロフィールを取り込んでいたときの応答。取り込んだ設定と応答のどちらも自動判定のときだけ、ランプを応答の実効の在席にする。
-    private func applyLampOnly(_ reply: HeartbeatReply) {
-        guard own.manualAway == false, reply.manualAway == false, let lamp = reply.lamp, own.presence != lamp else { return }
-        own.presence = lamp
+    /// 応答を表示に使ったら `true`。
+    private func applyLampOnly(_ reply: HeartbeatReply) -> Bool {
+        guard own.manualAway == false, reply.manualAway == false, let lamp = reply.lamp else { return false }
+        if own.presence != lamp { own.presence = lamp }
+        return true
     }
 
     private func forgetOwnPresence() {

@@ -744,6 +744,36 @@ struct PresenceStoreTests {
         #expect(store.presence(of: "me") == .away)
     }
 
+    @Test("表示に使わなかった heartbeat の応答の後に届いた取得は、その在席と手動の離席を使う")
+    func unusedHeartbeatKeepsLaterRead() async throws {
+        let client = PresenceStub()
+        var clock = at(0)
+        let store = PresenceStore(client: client, userID: "me", now: { clock })
+        defer { store.shutdown() }
+        store.receive(OwnProfile(status: .empty), from: store.beginProfileRead())
+        store.sceneChanged(active: true)
+        try await until { client.heartbeats.count == 1 && store.own.presence == .active }
+        // 次の heartbeat を送り、その応答は保留する。
+        client.holdHeartbeat = true
+        client.releasedHeartbeats = 1
+        clock = at(30)
+        store.connectionChanged(online: false)
+        store.connectionChanged(online: true)
+        try await until { client.heartbeats.count == 2 }
+        // 送った後に本人の設定を保存したので、その heartbeat の応答は表示に使わない。
+        #expect(await store.pauseNotifications(.hour1) == .saved)
+        // 保存の後に読み始めた取得。
+        let read = store.beginProfileRead()
+        client.releasedHeartbeats = 2
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(store.own.manualAway == false)
+        // 取得は、ほかの端末の手動の離席（より新しい版）を返す。使わなかった応答のために捨てない。
+        store.receive(OwnProfile(status: .empty, rev: 10, presence: .away, manualAway: true), from: read)
+        #expect(store.settingsRev == 10)
+        #expect(store.own.manualAway == true)
+        #expect(store.presence(of: "me") == .away)
+    }
+
     @Test("本人の設定の保存は 1 件ずつ送り、応答を待つ間の次の操作は送らない（メニューを閉じて開き直しても同じ共有の処理）")
     func savesOneAtATime() async throws {
         let client = PresenceStub()
