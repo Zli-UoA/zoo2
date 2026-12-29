@@ -324,3 +324,66 @@ async fn presence_query_is_bounded_and_guests_need_a_shared_channel() -> anyhow:
     );
     Ok(())
 }
+
+/// Apps read presence through the App Socket; their tokens cannot use the interactive query,
+/// even with `users:read`.
+#[tokio::test]
+async fn app_tokens_cannot_use_the_presence_query() -> anyhow::Result<()> {
+    let (_, app, ids) = setup(2).await?;
+    let (owner, peer) = (&ids[0], &ids[1]);
+    let admin = backend::auth::DEFAULT_DEV_USER_ID.to_string();
+    let status = request(
+        &app,
+        "POST",
+        "/api/users",
+        &admin,
+        &json!({"id":admin,"user_name":format!("pr_{}",Uuid::new_v4().simple()),"display_name":"Admin"})
+            .to_string(),
+    )
+    .await
+    .0;
+    assert!(status == StatusCode::OK || status == StatusCode::CONFLICT);
+    let manifest =
+        json!({"scopes":["users:read","users:write"],"events":[],"transport":"websocket"});
+    let created = ok(
+        &app,
+        "POST",
+        "/api/apps",
+        owner,
+        json!({"name":"Presence app","description":"Presence","manifest":manifest}),
+    )
+    .await;
+    let action = |a: &str| format!("/api/apps/{}/actions/{a}", created["id"].as_str().unwrap());
+    ok(&app, "POST", &action("submit"), owner, Value::Null).await;
+    ok(
+        &app,
+        "POST",
+        &action("install"),
+        &admin,
+        json!({"revision":1}),
+    )
+    .await;
+    let token = ok(&app, "POST", &action("token"), owner, Value::Null).await;
+    let token = token["access_token"].as_str().unwrap();
+
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/presence/query")
+                .header("content-type", "application/json")
+                .header("authorization", format!("Bearer {token}"))
+                .body(Body::from(json!({"users":[{"user_id":peer}]}).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    // The same request from the signed-in user is answered.
+    assert_eq!(
+        presence_of(&app, owner, json!([{"user_id":peer}])).await,
+        json!([{"user_id":peer,"presence":"away"}])
+    );
+    Ok(())
+}
