@@ -627,9 +627,14 @@ function ProfileStatus({ member, now }: { member: StatusMember; now: number }) {
 function OutsideProfileStatus({
   userId,
   load,
+  now: shared,
+  clock,
 }: {
   userId: string;
   load: (userId: string, signal: AbortSignal) => Promise<StatusRow>;
+  /** The shared status clock. It moves on wake-up, so the expiry is judged again then. */
+  now: number;
+  clock: () => number;
 }) {
   const [row, setRow] = useState<StatusRow | "loading" | "failed">("loading");
   const [attempt, setAttempt] = useState(0);
@@ -647,7 +652,7 @@ function OutsideProfileStatus({
     return () => controller.abort();
   }, [userId, load, attempt]);
   const loaded = typeof row === "object" ? row : null;
-  const now = useExpiryClock([parseInstant(loaded?.status_expires_at)]);
+  const now = useExpiryClock([parseInstant(loaded?.status_expires_at)], shared, clock);
   if (loaded) {
     return (
       <ProfileStatus
@@ -877,7 +882,9 @@ export function UserStatusProvider({
           if (!loadProfile) return null;
           // Wait for the roster first, so a co-member's row arriving late is not fetched again.
           if (!rosterSynced) return <PendingProfileStatus />;
-          return <OutsideProfileStatus key={id} userId={id} load={loadProfile} />;
+          return (
+            <OutsideProfileStatus key={id} userId={id} load={loadProfile} now={now} clock={clock} />
+          );
         },
       }}
     >
