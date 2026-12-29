@@ -940,6 +940,56 @@ struct PresenceStoreTests {
         #expect(store.presence(of: "me") == .away)
     }
 
+    @Test("heartbeat が失敗したら自動判定のランプを消し、その前に読み始めた取得のアクティブで戻さない（手動の離席は使う）")
+    func failedHeartbeatClearsLamp() async throws {
+        let client = PresenceStub()
+        var clock = at(0)
+        let store = PresenceStore(client: client, userID: "me", now: { clock })
+        defer { store.shutdown() }
+        store.receive(OwnProfile(status: .empty), from: store.beginProfileRead())
+        store.sceneChanged(active: true)
+        try await until { client.heartbeats.count == 1 && store.own.presence == .active }
+        // 失敗の前に読み始めた取得（アクティブを読む）。
+        let before = store.beginProfileRead()
+        // 回線はあるまま、次の heartbeat が失敗する（期限切れなど）。
+        client.heartbeatError = URLError(.timedOut)
+        clock = at(100)
+        store.recordActivity()
+        try await until { client.heartbeats.count == 2 && store.own.presence == nil }
+        #expect(store.presence(of: "me") == nil)
+        store.receive(OwnProfile(status: .empty, rev: 4, presence: .active, manualAway: false), from: before)
+        #expect(store.own.presence == nil)
+        #expect(store.settingsRev == 4)
+        store.receive(OwnProfile(status: .empty, rev: 5, presence: .away, manualAway: true), from: before)
+        #expect(store.presence(of: "me") == .away)
+    }
+
+    @Test("通知の一時停止の保存の応答を待つ間に読み始めた取得が、その応答より新しい版を返したら使う")
+    func newerReadAfterSave() async throws {
+        let client = PresenceStub()
+        let store = PresenceStore(client: client, userID: "me")
+        defer { store.shutdown() }
+        store.receive(OwnProfile(status: .empty, rev: 4), from: store.beginProfileRead())
+        client.rev = 4
+        // この端末で一時停止し、版 5 の応答を待つ。
+        client.holdResponse = true
+        let pausing = Task { await store.pauseNotifications(.hour1) }
+        try await until { client.patches.count == 1 }
+        // ほかの端末が再開し（版 6）、名簿で知った版 6 の取得を読み始める。
+        let read = store.beginProfileRead()
+        client.holdResponse = false
+        #expect(await pausing.value == .saved)
+        #expect(store.settingsRev == 5)
+        #expect(store.own.notifications.pausedUntil != nil)
+        // 版 5 の応答の後に、版 6（再開済み）の取得が届く。
+        store.receive(OwnProfile(status: .empty, rev: 6), from: read)
+        #expect(store.settingsRev == 6)
+        #expect(store.own.notifications == .on)
+        // 古い版の取得は、これまでどおり使わない。
+        store.receive(OwnProfile(status: .empty, rev: 5, dndUntil: Date.now.addingTimeInterval(3600)), from: read)
+        #expect(store.own.notifications == .on)
+    }
+
     @Test("同じ相手を別のチャンネルで表示し、片方を閉じたら、残った表示のチャンネルで読み直す")
     func channelPerRegistration() async throws {
         let client = PresenceStub()
