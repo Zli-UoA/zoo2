@@ -262,7 +262,7 @@ describe("LiveUserStatus", () => {
     await userEvent.type(input, "会議中");
     await userEvent.click(screen.getByRole("button", { name: "保存" }));
     expect((await screen.findByRole("alert")).textContent).toContain(
-      "別の変更が先に保存されていました",
+      "編集中に保存済みのプロフィールが更新されました",
     );
     expect(input).toHaveValue("会議中");
     // The status saved elsewhere is shown next to the kept input before saving again.
