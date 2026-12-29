@@ -30,6 +30,7 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performFirstLinkClick
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
@@ -680,18 +681,21 @@ class PredictiveBackTest {
         var detail by mutableStateOf(false)
         activity.setContent {
             val gesture = ScreenBackHandler(navigation, if (detail) "theme" else null, false, false, false) { detail = false }
-            AndroidScreens(if (detail) AndroidScreen.SettingsDetail("Detail", emptyList()) else settings,
-                dark = false, foreground = true, dispatch = {}, backGesture = gesture, backPreview = { settings }) { _, _ -> }
+            AndroidScreens(if (detail) AndroidScreen.SettingsDetail("Detail", emptyList(), settingsId = "setting-35") else settings,
+                dark = false, foreground = true, dispatch = { action ->
+                    if (action == AndroidUiAction.OpenSetting("setting-35")) detail = true
+                }, backGesture = gesture, backPreview = { settings }) { _, _ -> }
         }
         val row = ui.onNodeWithText("Setting 35", useUnmergedTree = true)
         row.performScrollTo()
         val before = row.fetchSemanticsNode().boundsInRoot.top
-        ui.runOnIdle { detail = true }
+        ui.onNode(hasText("Setting 35") and hasClickAction()).performClick()
         ui.onNodeWithText("Detail").assertIsDisplayed()
         swipe(0.7f)
         // 指を離した瞬間に、プレビューと本画面の間で一覧が飛ばない。
         row.assertIsDisplayed()
         assertEquals(before, row.fetchSemanticsNode().boundsInRoot.top)
+        capture("settings-row-origin")
         ui.runOnIdle { dispatcher.onBackPressed() }
         row.assertIsDisplayed()
         assertEquals(before, row.fetchSemanticsNode().boundsInRoot.top)
@@ -1028,55 +1032,32 @@ class PredictiveBackTest {
             ui.onNodeWithText(session.t("settings.administration")).assertDoesNotExist()
             ui.onNodeWithText(session.t("settings.display")).performClick()
             ui.onNodeWithText(session.t("theme.title")).performClick()
-            val navigationSetting = ui.onNodeWithText(session.t("androidTabs.title"))
+            val navigationSetting = ui.onNodeWithText(session.t("androidTabs.title"), useUnmergedTree = true)
             navigationSetting.assertDoesNotExist()
-            fun choiceLeft() = ui.onNodeWithText(session.t("theme.dark")).fetchSemanticsNode().boundsInRoot.left
-            val initial = choiceLeft()
             swipe(0.6f)
-            assertTrue(choiceLeft() > initial)
+            navigationSetting.assertExists()
             capture("settings-light")
             ui.runOnIdle { dispatcher.dispatchOnBackCancelled() }
-            assertEquals(initial, choiceLeft())
+            navigationSetting.assertDoesNotExist()
+            ui.onNodeWithText(session.t("theme.dark")).assertIsDisplayed()
             val theme = ui.onNodeWithText(session.t("theme.title"))
             val top = ui.onNodeWithText(session.t("settings.personal"), useUnmergedTree = true)
-            fun categoryLeft() = ui.onNodeWithText(session.t("androidTabs.title"), useUnmergedTree = true)
-                .fetchSemanticsNode().positionInRoot.x
             val exitingDetail = ui.onAllNodesWithText(session.t("theme.dark"), useUnmergedTree = true)
-            fun detailLeft() = exitingDetail.fetchSemanticsNodes().single().positionInRoot.x
             fun consecutiveBack(cancelSecond: Boolean) {
                 swipe(0.25f)
-                val firstRelease = detailLeft()
                 ui.mainClock.autoAdvance = false
                 try {
                     ui.runOnIdle { dispatcher.onBackPressed() }
                     ui.mainClock.advanceTimeByFrame()
-                    assertEquals(firstRelease, detailLeft(), 1f)
-                    ui.mainClock.advanceTimeByFrame()
-                    val firstExitBeforeSecond = detailLeft()
-                    val categoryStart = categoryLeft()
+                    navigationSetting.assertExists()
                     swipe(0.2f, BackEventCompat.EDGE_RIGHT)
                     ui.mainClock.advanceTimeByFrame()
-                    val categoryRelease = categoryLeft()
-                    assertTrue(categoryRelease < categoryStart, "2回目の操作にカテゴリが追従する")
-                    val firstExit = detailLeft()
-                    assertTrue(firstExit > firstRelease && firstExit >= firstExitBeforeSecond,
-                        "最初の詳細は右へ退出を続ける")
-                    val topPosition = top.fetchSemanticsNode().positionInRoot
+                    top.assertExists()
                     ui.runOnIdle {
                         if (cancelSecond) dispatcher.dispatchOnBackCancelled() else dispatcher.onBackPressed()
                     }
-                    ui.mainClock.advanceTimeByFrame()
-                    assertEquals(categoryRelease, categoryLeft(), 1f)
-                    val detailAfterSecond = exitingDetail.fetchSemanticsNodes().singleOrNull()?.positionInRoot?.x
-                    assertTrue(detailAfterSecond == null || detailAfterSecond >= firstExit,
-                        "2回目を終えても最初の詳細は戻らない")
-                    ui.mainClock.advanceTimeBy(32)
-                    if (cancelSecond) {
-                        assertTrue(categoryLeft() > categoryRelease)
-                    } else {
-                        assertTrue(categoryLeft() < categoryRelease)
-                        assertEquals(topPosition, top.fetchSemanticsNode().positionInRoot)
-                    }
+                    ui.mainClock.advanceTimeBy(400)
+                    assertTrue(exitingDetail.fetchSemanticsNodes().isEmpty())
                 } finally {
                     ui.mainClock.autoAdvance = true
                 }

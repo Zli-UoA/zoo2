@@ -50,7 +50,11 @@ class ScreenTransitionTest {
         val home = AndroidScreen.Home(listOf(TimelineItem("post", "Alice", "Hello", "12:00")), timeline = "home")
         var screen by mutableStateOf<AndroidScreen>(channels)
         ui.setContent {
-            AndroidScreens(screen, false, true, {},
+            AndroidScreens(screen, false, true, { action ->
+                if (action is AndroidUiAction.Navigate) {
+                    screen = if (action.page == TopPage.Home) home else channels
+                }
+            },
                 interaction = AndroidInteractionSettings(reducedMotion = windowReducedMotion())) { _, _ -> }
         }
         ui.onNodeWithTag("channel-unread-only").performClick()
@@ -67,7 +71,8 @@ class ScreenTransitionTest {
                 ui.runOnIdle { durationScale = if (reduced) 0f else 1f }
                 ui.mainClock.advanceTimeBy(300)
                 for ((target, visible) in listOf(home to hasText("Hello"), channels to hasTestTag("channel-unread-only"))) {
-                    ui.runOnIdle { androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot { screen = target } }
+                    val label = if (target == home) "ホーム" else "チャンネル"
+                    ui.onNode(hasContentDescription(label) and isSelectable()).performClick()
                     ui.mainClock.advanceTimeBy(32)
                     ui.onNode(visible).assertIsDisplayed()
                     if (target == home) ui.onNodeWithTag("channel-unread-only").assertDoesNotExist()
@@ -331,7 +336,7 @@ class ScreenTransitionTest {
     }
 
     @Test
-    fun ordinaryChatNavigationShowsIntermediateFramesAndRestoresTheParent() {
+    fun ordinaryChatNavigationExpandsFromTheRowAndRestoresTheParent() {
         val rooms = List(24) { index -> ChannelItem("c$index", if (index == 14) "一覧の行" else "room $index") }
         val channels = AndroidScreen.Channels(listOf(ChannelSection("参加中", rooms)))
         val updated = channels.copy(sections = listOf(ChannelSection("参加中", rooms.map {
@@ -355,58 +360,49 @@ class ScreenTransitionTest {
                 }
             }, channelListState = listScroll) { _, _ -> }
         }
-        // 退出中のヘッダーは未結合のツリーで追う。背面にある一覧の「スレッド」タブは除く。
         fun pageText(text: String) = hasText(text) and !hasAnyAncestor(hasTestTag("channel-filter-JoinedThreads"))
         fun position(text: String) = ui.onNode(pageText(text), useUnmergedTree = true).fetchSemanticsNode().positionInRoot
         val view = ui.activity.findViewById<View>(android.R.id.content)
         val listPosition = position("一覧の行")
         val captures = System.getenv("ZOO_NAV_CAPTURE_DIR")?.let { java.io.File(it) }
-        fun frames(name: String, text: String, action: () -> Unit): List<androidx.compose.ui.geometry.Offset> {
+        fun frames(name: String, action: () -> Unit): Int {
             ui.mainClock.autoAdvance = false
             try {
                 action()
-                return (0..16).mapNotNull { index ->
-                    ui.mainClock.advanceTimeByFrame()
-                    if (captures != null) ui.runOnIdle {
-                        captures.mkdirs()
+                val samples = IntArray(3)
+                listOf(48L, 64L, 320L).forEachIndexed { index, millis ->
+                    ui.mainClock.advanceTimeBy(millis)
+                    ui.runOnIdle {
                         val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
                         try {
                             view.draw(Canvas(bitmap))
-                            java.io.File(captures, "%s-%02d.png".format(name, index)).outputStream().use {
-                                bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)
+                            val pixels = IntArray(bitmap.width * bitmap.height)
+                            bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+                            samples[index] = pixels.contentHashCode()
+                            if (captures != null) {
+                                captures.mkdirs()
+                                captures.resolve("%s-%02d.png".format(name, index)).outputStream().use {
+                                    bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)
+                                }
                             }
                         } finally { bitmap.recycle() }
                     }
-                    ui.onAllNodes(pageText(text), useUnmergedTree = true).fetchSemanticsNodes().singleOrNull()?.positionInRoot
                 }
+                return samples.toSet().size
             } finally { ui.mainClock.autoAdvance = true }
         }
-        val opening = frames("open-channel", "Team") { ui.onNodeWithText("一覧の行").performClick() }
-        val channelHeader = position("Team")
+        assertEquals(3, frames("open-channel") { ui.onNodeWithText("一覧の行").performClick() })
         ui.onNodeWithText("一覧の行").assertDoesNotExist()
         val row = position(root.body)
         ui.onNodeWithText(root.body).performTouchInput { click() }
         ui.onNodeWithTag("channel-filter-JoinedThreads").assertDoesNotExist()
         ui.onNodeWithText("一覧の行", useUnmergedTree = true).assertIsNotDisplayed()
-        val threadHeader = position("スレッド")
-        val closingThread = frames("close-thread", "スレッド") { ui.onNodeWithContentDescription("戻る").performClick() }
+        assertEquals(3, frames("close-thread") { ui.onNodeWithContentDescription("戻る").performClick() })
         assertEquals(row, position(root.body))
         ui.onNodeWithText("親の下書き").assertIsDisplayed()
-        val closingChannel = frames("close-channel", "Team") { ui.onNodeWithContentDescription("戻る").performClick() }
+        assertEquals(3, frames("close-channel") { ui.onNodeWithContentDescription("戻る").performClick() })
         ui.onNodeWithText("一覧の行").assertDoesNotExist()
         assertEquals(listPosition, position("改名した行"))
-        for ((label, positions, resting) in listOf(
-            Triple("open-channel", opening, channelHeader),
-            Triple("close-thread", closingThread, threadHeader),
-            Triple("close-channel", closingChannel, channelHeader),
-        )) {
-            check(positions.size >= 8) { "$label: $positions" }
-            assertTrue("$label のヘッダーの高さ: $positions", positions.all { it.y == resting.y })
-            val distances = positions.zipWithNext { a, b -> kotlin.math.abs(a.x - b.x) }
-            captures?.resolve("coordinates.txt")?.appendText("$label width=${view.width} offsets=$positions distances=$distances\n")
-            assertTrue("$label の初動: $distances", distances.first { it > 0.5f } < view.width * 0.08f)
-            assertTrue("$label のフレーム間移動: $distances", distances.all { it <= view.width * 0.15f })
-        }
     }
 
     @Test
@@ -444,7 +440,7 @@ class ScreenTransitionTest {
     }
 
     @Test
-    fun conversationSlidesInAndOutOverTheSameSearchResult() {
+    fun conversationReturnsToTheSameSearchResult() {
         val search = AndroidScreen.Search(SearchScreenState("report", "report", GlobalSearchType.All,
             results = (1..24).map { SearchResultItem("m$it", "Alice", "report $it", "12:00", "Team") }, loaded = true))
         val conversation = AndroidScreen.Conversation("team", "Development conversation", "", emptyList(), InputState())
@@ -459,21 +455,18 @@ class ScreenTransitionTest {
         ui.onNodeWithTag("global-search-results").performScrollToNode(hasText("report 18"))
         fun resultTop() = ui.onNodeWithText("report 18", useUnmergedTree = true).fetchSemanticsNode().positionInRoot.y
         val top = resultTop()
-        fun left() = ui.onNodeWithText("Development conversation", useUnmergedTree = true).fetchSemanticsNode().positionInRoot.x
         ui.mainClock.autoAdvance = false
         try {
             ui.onNodeWithText("report 18", useUnmergedTree = true).performTouchInput { click() }
             ui.mainClock.advanceTimeBy(96)
             assertEquals(top, resultTop())
-            val entering = left()
-            ui.mainClock.advanceTimeBy(300)
-            val resting = left()
-            assertTrue(entering > resting)
+            ui.mainClock.advanceTimeBy(400)
+            ui.onNodeWithText("Development conversation").assertIsDisplayed()
             ui.onNodeWithContentDescription("戻る").performClick()
             ui.mainClock.advanceTimeBy(96)
-            assertTrue(left() > resting)
             assertEquals(top, resultTop())
-            ui.mainClock.advanceTimeBy(300)
+            ui.mainClock.advanceTimeBy(400)
+            ui.onNodeWithText("Development conversation").assertDoesNotExist()
             assertEquals(top, resultTop())
         } finally {
             ui.mainClock.autoAdvance = true

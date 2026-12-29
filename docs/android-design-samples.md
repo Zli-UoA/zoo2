@@ -89,7 +89,10 @@ adb shell am start -n works.zli.zoo/zoo.android.ChannelDesignSampleActivity -a z
 adb shell am start -n works.zli.zoo/zoo.android.ChannelDesignSampleActivity -a zoo.sample.CHANNEL_THREAD --ez dark true
 adb shell am start -n works.zli.zoo/zoo.android.ChannelDesignSampleActivity -a zoo.sample.POST_REPLY --ez allowReplyPhotos false
 adb shell am start -n works.zli.zoo/zoo.android.ChannelDesignSampleActivity -a zoo.sample.CHANNEL_FOLDERS
+adb shell am start -n works.zli.zoo/zoo.android.ChannelDesignSampleActivity -a zoo.sample.MOTION --ez dark false
 ```
+
+`zoo.sample.MOTION` では下部の6タブを切り替え、ホームの投稿をタップして詳細を開く。画像を全画面で開き、短く引いて戻したあと、上下に大きく引いてサムネイルへ戻る。ホームに戻って投稿の「その他」でシートを開く。チャンネル一覧から会話、会話から返信件数を押してスレッドへ進み、端末の戻る操作で元の一覧に戻る。ライトとダークは `dark`、通常と動きの軽減は端末設定のアニメーション倍率で切り替える。
 
 指への追従、左スワイプ返信、長押し、触覚、スレッドの出入りは静止画に加えて操作で確認する。
 
