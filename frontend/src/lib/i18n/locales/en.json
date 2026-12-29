@@ -36,7 +36,9 @@
     "loadFailed": "Couldn't load your status.",
     "retry": "Retry",
     "saving": "Waiting for the previous save…",
-    "conflict": "Another change was saved first. Check the current status and save again."
+    "conflict": "Another change was saved first. Check the current status and save again.",
+    "savedNow": "Status saved now",
+    "useSaved": "Edit from this status"
   },
   "integrationStatus": {
     "slackQueueDescription": "Items whose scheduled time has arrived. Lease state and wake signals do not affect this count.",

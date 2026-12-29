@@ -2186,6 +2186,25 @@ fn draw_status_editor(frame: &mut Frame, app: &App) {
     } else if let Some(issue) = editor.issue(now) {
         lines.push(Line::styled(issue, Style::new().fg(Color::Yellow)));
     }
+    // 409 の後は、サーバーに今保存されている値を入力の横に示す（期限は今の時点で判定する）。
+    if let Some(current) = &editor.conflict {
+        let utc = now.to_zoned(jiff::tz::TimeZone::UTC).datetime();
+        let live = current.clone().live(utc);
+        let (emoji, text, expires_at) = live.parts();
+        let value = if emoji.is_empty() && text.is_empty() {
+            "未設定".to_owned()
+        } else {
+            let until = expires_at.map_or_else(|| "期限なし".into(), expiry_label);
+            sanitize_display(&format!("{} {text} ({until})", short_emoji(emoji)))
+                .trim()
+                .to_owned()
+        };
+        lines.push(Line::styled(
+            format!("保存されている今のステータス: {value}"),
+            Style::new().fg(Color::Yellow),
+        ));
+        lines.push(Line::styled("  Ctrl+R: この内容を編集する", DIM));
+    }
     let message = lines.len() - 1;
     lines.push(Line::from(""));
     lines.push(Line::styled(
@@ -6760,6 +6779,25 @@ mod tests {
         let screen = render_sized(&mut app, 30, 10);
         assert!(screen.contains("30分後"), "{screen}");
         assert!(screen.contains("保存失敗"), "{screen}");
+    }
+
+    #[tokio::test]
+    async fn the_status_editor_shows_the_status_saved_elsewhere_after_a_conflict() {
+        let mut app = app();
+        press(&mut app, KeyCode::Char('s'));
+        app.status_editor.text = "会議中".into();
+        app.status_editor.conflict = Some(crate::ui::app::status::OwnStatus::for_test(
+            "🚃",
+            "移動中",
+            None,
+        ));
+        let screen = render_sized(&mut app, 80, 24);
+        assert!(screen.contains("会議中"), "{screen}");
+        assert!(
+            screen.contains("保存されている今のステータス: 🚃 移動中 (期限なし)"),
+            "{screen}"
+        );
+        assert!(screen.contains("Ctrl+R"), "{screen}");
     }
 
     #[tokio::test]

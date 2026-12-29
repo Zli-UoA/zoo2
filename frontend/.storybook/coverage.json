@@ -18,6 +18,7 @@
         "StatusOnlyChannel",
         "StatusOnlyMenu",
         "StatusOnlyEdit",
+        "StatusOnlyConflict",
         "StatusOnlySettings"
       ]
     },
