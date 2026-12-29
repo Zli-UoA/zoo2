@@ -265,6 +265,9 @@ function StatusEditor({
   // "Keep" means the deadline shown when editing started (or the one copied from a conflict),
   // not whatever the own value becomes after a conflict.
   const [kept, setKept] = useState(member.expiresAt);
+  // The shared clock follows the own value, which may no longer carry these deadlines (another
+  // device saved without one). Re-render when they pass so "keep" and the conflict panel update.
+  useExpiryClock([kept, conflict?.expiresAt ?? null], undefined, clock);
   // Keep the input when saving fails so the user can retry.
   const save = async (next: StatusMember) => {
     setFailed(null);

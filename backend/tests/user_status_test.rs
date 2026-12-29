@@ -202,8 +202,9 @@ async fn with_token(
 
 /// App tokens keep the old PATCH contract (past expiries accepted, the short response), while
 /// every GET, App v1 included, already reads an expired status as empty.
-/// Creates, submits and installs an App with `scopes` and returns its access token.
-async fn app_token(app: &Router, owner: &str, scopes: &[&str]) -> String {
+/// Creates, submits and installs an App with `scopes` and returns its access token and the id of
+/// the bot user it acts as.
+async fn app_token(app: &Router, owner: &str, scopes: &[&str]) -> (String, String) {
     let admin = backend::auth::DEFAULT_DEV_USER_ID.to_string();
     let status = request(
         app,
@@ -235,14 +236,15 @@ async fn app_token(app: &Router, owner: &str, scopes: &[&str]) -> String {
     }
     let (s, token) = request(app, "POST", &action("token"), owner, Value::Null).await;
     assert_eq!(s, StatusCode::OK, "{token}");
-    token["access_token"].as_str().unwrap().to_owned()
+    let bot = created["bot_user_id"].as_str().unwrap().to_owned();
+    (token["access_token"].as_str().unwrap().to_owned(), bot)
 }
 
 #[tokio::test]
 async fn app_tokens_keep_the_patch_contract_and_read_expired_statuses_as_empty()
 -> anyhow::Result<()> {
     let (_, app, owner, _) = setup().await?;
-    let token = &app_token(&app, &owner, &["users:read", "users:write"]).await;
+    let (token, _) = &app_token(&app, &owner, &["users:read", "users:write"]).await;
 
     let path = "/api/apps/v1/users/me/profile";
     let (s, v) = with_token(
@@ -269,10 +271,10 @@ async fn app_tokens_keep_the_patch_contract_and_read_expired_statuses_as_empty()
 
 #[tokio::test]
 async fn a_conflict_answers_apps_only_what_their_read_scopes_allow() -> anyhow::Result<()> {
-    let (_, app, owner, _) = setup().await?;
+    let (state, app, owner, _) = setup().await?;
     let path = "/api/apps/v1/users/me/profile";
     // An App acts as its bot user. It may write private settings but not read them back.
-    let reader = &app_token(
+    let (reader, _) = &app_token(
         &app,
         &owner,
         &["users:read", "users:write", "preferences:write"],
@@ -315,7 +317,23 @@ async fn a_conflict_answers_apps_only_what_their_read_scopes_allow() -> anyhow::
     assert_eq!(keys(profile), keys(&read), "{read}");
 
     // Without `users:read` an App cannot read the profile, so it cannot ask for a conflict answer.
-    let writer = &app_token(&app, &owner, &["users:write"]).await;
+    let (writer, bot) = &app_token(&app, &owner, &["users:write"]).await;
+    // `writer` acts as its own bot user, which it cannot read through the API: check its row.
+    let own_row = async |state: &AppState, bot: &str| -> anyhow::Result<Value> {
+        let mut db = state.db.clone();
+        let mut tx = db.transaction().await?;
+        Ok(test_db::one(
+            &mut tx,
+            "SELECT json_build_object('text',status_text,'rev',profile_rev)::text FROM users WHERE id=$1",
+            &[bot],
+        )
+        .await?)
+    };
+    // A save without `base_rev` keeps working and gives the row a value and a revision to keep.
+    let (s, v) = with_token(&app, "PATCH", path, writer, json!({"status_text":"Writer"})).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let before = own_row(&state, bot).await?;
+    assert_eq!(before, json!({"text":"Writer","rev":1}));
     let (s, v) = with_token(
         &app,
         "PATCH",
@@ -325,7 +343,8 @@ async fn a_conflict_answers_apps_only_what_their_read_scopes_allow() -> anyhow::
     )
     .await;
     assert_eq!(s, StatusCode::FORBIDDEN, "{v}");
-    // Neither stale save wrote anything.
+    assert_eq!(own_row(&state, bot).await?, before);
+    // The rejected conflict of `reader` did not write either.
     let (_, v) = with_token(&app, "GET", path, reader, Value::Null).await;
     assert_eq!(v["status_text"], "Now", "{v}");
     assert_eq!(v["profile_rev"], rev, "{v}");
