@@ -316,7 +316,7 @@ private struct MemberStatusSection: View {
             ProgressView("読み込み中…")
         case .failed:
             Text("ステータスを読み込めませんでした。").foregroundStyle(.secondary)
-            Button("再読み込み") { Task { await workspace.loadMemberProfile(member, retry: true) } }
+            Button("再読み込み") { Task { await workspace.retryMemberStatus(member) } }
                 .accessibilityIdentifier("member-status-retry")
         case .known:
             known

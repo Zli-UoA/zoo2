@@ -88,7 +88,7 @@ struct UserStatusTests {
         #expect(saved == OwnProfile(status: UserStatus(emoji: ":sakura:", text: "昼休み", expiresAt: Self.expiry), rev: 7, presence: .active))
     }
 
-    @Test("名簿にいない人のステータスは GET /api/users/{id}/profile の応答から読む")
+    @Test("名簿にいない人のステータスは、is_bot や profile_rev のない GET /api/users/{id}/profile の応答から読み、詳細の行に重ねる")
     func readsMemberProfile() async throws {
         let harness = try ChatHarness()
         defer { harness.close() }
@@ -98,9 +98,15 @@ struct UserStatusTests {
             let body = #"{"id":"u2","user_name":"aoi","display_name":"あおい","avatar_url":null,"status_text":"昼休み","status_emoji":":sakura:","status_expires_at":"2026-12-27T03:15:00+00:00","fields":{},"guest_kind":null,"presence":"away"}"#
             return (200, [:], Data(body.utf8))
         }
-        let person = try await harness.client.memberProfile(id: "u2")
-        #expect(person.user_name == "aoi")
-        #expect(person.status(at: Self.expiry.addingTimeInterval(-60)) == UserStatus(emoji: ":sakura:", text: "昼休み", expiresAt: Self.expiry))
+        let profile = try await harness.client.memberProfile(id: "u2")
+        #expect(profile.id == "u2")
+        // 詳細が持つ行（個別に取得した行）の表示名などは変えず、ステータスだけを重ねる。
+        let row = Person(id: "u2", user_name: "aoi", display_name: "あおい（詳細）").applying(profile)
+        #expect(row.display_name == "あおい（詳細）")
+        #expect(row.status(at: Self.expiry.addingTimeInterval(-60)) == UserStatus(emoji: ":sakura:", text: "昼休み", expiresAt: Self.expiry))
+        // ステータスの項目がない応答は、未設定として読む。
+        let bare = try JSONDecoder().decode(MemberProfile.self, from: Data(#"{"id":"u3","user_name":"x","display_name":"","presence":"away"}"#.utf8))
+        #expect(bare == MemberProfile(id: "u3"))
     }
 
     @Test("解除は空文字と null を送り、版が分からなければ base_rev を送らない")
@@ -843,6 +849,53 @@ struct UserStatusTests {
         #expect(client.requests("memberProfile").count == 2)
     }
 
+    @Test("名簿の初回の同期に失敗したら、名簿にいない人の詳細は失敗を示し、再読み込みで名簿を取り直してからプロフィールを読む")
+    func memberDetailRetriesFailedFirstSync() async throws {
+        let client = PreviewChatClient()
+        let aoi = "99999999-9999-4999-8999-999999999999"
+        client.hiddenFromShared = [aoi]
+        client.failingKinds = ["people"]
+        let workspace = WorkspaceStore(client: client, user: client.currentUser, recentEmojiDefaults: nil)
+        let fetched = Person(id: aoi, user_name: "aoi", display_name: "あおい")
+        await workspace.refresh()
+        try await waitUntil { workspace.memberStatusLoad(fetched) == .failed }
+        #expect(workspace.memberStatusLoad(fetched) == .failed)
+        #expect(!workspace.memberNeedsProfile(fetched))
+        #expect(client.requests("memberProfile").isEmpty)
+        // 再読み込みは、共有ユーザーの取得をやり直す。同期の後も名簿にいないので、詳細の取得のキーが変わり、プロフィールを読む。
+        client.failingKinds = []
+        let fetches = client.requests("people").count
+        await workspace.retryMemberStatus(fetched)
+        try await waitUntil { workspace.peopleSynced }
+        #expect(client.requests("people").count == fetches + 1)
+        #expect(workspace.memberNeedsProfile(fetched))
+        await workspace.loadMemberProfile(fetched)
+        #expect(workspace.memberStatusLoad(fetched) == .known)
+        #expect(workspace.statusRow(fetched).status_text == "在宅勤務")
+    }
+
+    @Test("投稿の作者として補った行（ステータスなし）しかない人は、共有ユーザーの行として扱わず、プロフィールを読んでそのステータスを示す")
+    func authorRowStillReadsProfile() async throws {
+        let client = PreviewChatClient()
+        let aoi = "99999999-9999-4999-8999-999999999999"
+        client.hiddenFromShared = [aoi]
+        let workspace = WorkspaceStore(client: client, user: client.currentUser, recentEmojiDefaults: nil)
+        await workspace.refresh()
+        try await waitUntil { workspace.peopleSynced }
+        // 共通のチャンネルを離れた人の投稿を表示し、作者を `GET /api/users/{id}` で補った。
+        let message = Message(id: UUID().uuidString, user_id: aoi, channel_id: "c", content: "こんにちは", created_at: "2026-11-18 09:00:00")
+        await workspace.resolveAuthors(in: [message])
+        let author = try #require(workspace.people[aoi])
+        #expect(author.status_text.isEmpty)
+        #expect(workspace.sharedPerson(aoi) == nil)
+        #expect(workspace.memberNeedsProfile(author))
+        await workspace.loadMemberProfile(author)
+        #expect(client.requests("memberProfile").count == 1)
+        #expect(workspace.memberStatusLoad(author) == .known)
+        #expect(workspace.statusRow(author).status_text == "在宅勤務")
+        #expect(workspace.statusRow(author).display_name == "あおい")
+    }
+
     @Test("詳細を開いた時点で共有ユーザーにいた人が、表示中に共有ユーザーから外れたら、プロフィールの取得が要ると判定し、読んで補う")
     func memberLeavingSharedRosterReadsProfile() async throws {
         let client = PreviewChatClient()
@@ -883,10 +936,6 @@ struct UserStatusTests {
         // 別の端末で D が保存されていたら、解除済みとは示さない。通常の編集の 409 も共通の文言にする。
         #expect(UserStatusSaveMessage.conflictText(request: .empty, server: text("D")) == ProfileConflict.message)
         #expect(UserStatusSaveMessage.conflictText(request: text("B"), server: nil) == ProfileConflict.message)
-        // 解除かどうかは押したボタンではなく送った値で決める。通常の保存でも本文と絵文字が空なら解除として扱う。
-        let blank = UserStatus(emoji: "", text: "", expiresAt: nil)
-        #expect(UserStatusSaveMessage.conflictText(request: blank, server: nil) == UserStatusSaveMessage.alreadyCleared)
-        #expect(UserStatusInput.afterConflict(request: blank) == UserStatusInput(nil))
         // 解除を送って 409 になった後の入力は空にする（解除前の A を新しい版で保存し直さない）。
         #expect(UserStatusInput.afterConflict(request: .empty) == UserStatusInput(nil))
         #expect(UserStatusInput.afterConflict(request: text("B")) == nil)

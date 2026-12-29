@@ -123,9 +123,8 @@ struct NativeChatClient: ChatClient {
         let person: Person = try await api.get("api/users/\(try segment(id))")
         return person.resolved(relativeTo: serverURL)
     }
-    func memberProfile(id: String) async throws -> Person {
-        let person: Person = try await api.get("api/users/\(try segment(id))/profile")
-        return person.resolved(relativeTo: serverURL)
+    func memberProfile(id: String) async throws -> MemberProfile {
+        try await api.get("api/users/\(try segment(id))/profile")
     }
     func readStates(allowCached: Bool) async throws -> [ChannelReadState] {
         try await cachedGet("api/channel-read-states", allowCached: allowCached)
