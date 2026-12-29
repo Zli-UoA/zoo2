@@ -240,6 +240,7 @@ export function ZooSettings() {
                   <ZeeeAccountSettings
                     key={`zeee-${currentUserId}`}
                     connected={me.zeee_connected === true}
+                    statusUnknown={me.zeeeStatusUnknown === true}
                     revocationUnknown={me.zeeeRevocationUnknown === true}
                   />
                 ) : null}
@@ -458,9 +459,11 @@ export function ZooSettings() {
 
 function ZeeeAccountSettings({
   connected,
+  statusUnknown,
   revocationUnknown,
 }: {
   connected: boolean;
+  statusUnknown: boolean;
   revocationUnknown: boolean;
 }) {
   const { t } = useTranslation();
@@ -468,28 +471,49 @@ function ZeeeAccountSettings({
   const [open, setOpen] = useState(false);
   const [pending, setPending] = useState(false);
   const [result, setResult] = useState<"done" | "error" | null>(null);
-  if (!connected && !revocationUnknown && result !== "done") return null;
+  if (!connected && !statusUnknown && !revocationUnknown && result !== "done") return null;
   const label = t("notes.zeeeDisconnect");
   const help = t("notes.zeeeDisconnectHelp");
   return (
     <SettingsSection title="Zeee" description={help}>
-      {!connected ? (
+      {statusUnknown ? (
         <div className="flex items-center gap-2">
-          <p role="status">
-            {revocationUnknown ? t("notes.zeeeRevocationUnknown") : t("notes.zeeeDisconnected")}
-          </p>
-          {revocationUnknown ? (
-            <Button
-              variant="outline"
-              onClick={() => {
-                setResult(null);
-                getCurrentUserStore(config).dismissZeeeWarning();
-              }}
-            >
-              {t("common.close")}
-            </Button>
-          ) : null}
+          <p role="status">{t("notes.zeeeStatusUnknown")}</p>
+          <Button
+            variant="outline"
+            disabled={pending}
+            onClick={async () => {
+              setPending(true);
+              try {
+                await getCurrentUserStore(config).refresh();
+              } finally {
+                setPending(false);
+              }
+            }}
+          >
+            {t("notes.retry")}
+          </Button>
         </div>
+      ) : null}
+      {!connected ? (
+        statusUnknown && !revocationUnknown ? null : (
+          <div className="flex items-center gap-2">
+            <p role="status">
+              {revocationUnknown ? t("notes.zeeeRevocationUnknown") : t("notes.zeeeDisconnected")}
+            </p>
+            {revocationUnknown ? (
+              <Button
+                variant="outline"
+                onClick={() => {
+                  setResult(null);
+                  getCurrentUserStore(config).dismissZeeeWarning();
+                }}
+              >
+                {t("common.close")}
+              </Button>
+            ) : null}
+          </div>
+        )
       ) : (
         <>
           {result === "error" ? <p role="alert">{t("notes.zeeeUnavailable")}</p> : null}

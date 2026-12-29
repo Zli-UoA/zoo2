@@ -631,9 +631,14 @@ it("keeps a newer grant's pending record when the first DELETE succeeds late", a
   expect((await load()).getState().me?.zeeeRevocationUnknown).toBe(true);
 });
 
-it.each([true, false])(
-  "accepts DELETE after an older grant arrives late (confirmed: %s)",
-  async (confirmed) => {
+it.each([
+  [true, false],
+  [false, false],
+  [true, true],
+  [false, true],
+] as const)(
+  "accepts DELETE after an older grant arrives late (confirmed: %s, refresh failed: %s)",
+  async (confirmed, failed) => {
     offlineBrowser();
     setTokenProvider(() => "token");
     let connected = true;
@@ -641,6 +646,7 @@ it.each([true, false])(
     const store = createCurrentUserStore(OIDC_CONFIG, {
       fetch: async () => {
         if (delay) await delay;
+        if (!connected && failed) return jsonResponse({}, 503);
         return jsonResponse({
           ...userResponse("alice"),
           zeee_connected: connected,
@@ -672,11 +678,57 @@ it.each([true, false])(
     });
     const api = createChannelNotesApi(client, store);
     const result = await api.disconnectZeee();
+    expect(result.reconnected).toBeFalsy();
+    expect(Boolean(result.statusUnknown)).toBe(failed);
+    expect(Boolean(store.getState().me?.zeeeStatusUnknown)).toBe(failed);
     expect(result.showRevocationWarning).toBe(!confirmed);
-    expect(store.getState().me?.zeee_connected).toBe(false);
+    expect(store.getState().me?.zeee_connected).toBe(failed ? undefined : false);
     expect(Boolean(store.getState().me?.zeeeRevocationUnknown)).toBe(!confirmed);
   },
 );
+
+it.each([true, false])(
+  "keeps another tab's new grant when an old warning arrives (storage first: %s)",
+  async (storageFirst) => {
+    const { browser } = offlineBrowser();
+    const writes = vi.spyOn(browser.localStorage, "setItem");
+    setTokenProvider(() => "token");
+    let revision = "a";
+    const profile = async () =>
+      jsonResponse({ ...userResponse("alice"), zeee_connected: true, zeee_revision: revision });
+    const first = createCurrentUserStore(OIDC_CONFIG, { fetch: profile });
+    const other = createCurrentUserStore(OIDC_CONFIG, { fetch: profile });
+    const stop = other.subscribe(() => {});
+    await Promise.all([first.ensureLoaded(), other.ensureLoaded()]);
+    revision = "b";
+    const refresh = other.refresh();
+    const attempt = first.beginZeeeDisconnect("a")!;
+    if (storageFirst) await refresh;
+    await attempt.complete(false);
+    const key = writes.mock.calls.at(-1)![0];
+    browser.dispatchEvent(Object.assign(new Event("storage"), { key }));
+    await refresh;
+    expect(other.getState().me?.zeee_connected).toBe(true);
+    expect(other.getState().me?.zeee_revision).toBe("b");
+    expect(other.getState().me?.zeeeRevocationUnknown).toBeFalsy();
+    stop();
+  },
+);
+
+it("does not restore an older profile arriving after local disconnect completion", async () => {
+  offlineBrowser();
+  setTokenProvider(() => "token");
+  const store = createCurrentUserStore(OIDC_CONFIG, {
+    fetch: async () =>
+      jsonResponse({ ...userResponse("alice"), zeee_connected: true, zeee_revision: "old" }),
+  });
+  await store.ensureLoaded();
+  const stale = store.refresh();
+  await store.beginZeeeDisconnect("current")!.complete(false);
+  await stale;
+  expect(store.getState().me?.zeee_connected).toBe(false);
+  expect(store.getState().me?.zeeeRevocationUnknown).toBe(true);
+});
 
 it("keeps a different grant displayed by a refresh that began before DELETE", async () => {
   offlineBrowser();

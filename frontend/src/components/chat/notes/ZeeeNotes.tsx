@@ -99,7 +99,7 @@ function Picker({
   const [error, setError] = useState<string | null>(null);
   const [revocationUnknown, setRevocationUnknown] = useState(false);
   const [confirmDisconnect, setConfirmDisconnect] = useState(false);
-  const [account, setAccount] = useState<"connect" | "reconnect" | null>(null);
+  const [account, setAccount] = useState<"connect" | "reconnect" | "unknown" | null>(null);
   const list = useRef<HTMLDivElement>(null);
   const search = useRef<HTMLInputElement>(null);
   const more = useRef<HTMLButtonElement>(null);
@@ -211,7 +211,7 @@ function Picker({
         select("");
         setResult(null);
         reconnected = result.reconnected === true;
-        setAccount(reconnected ? null : "connect");
+        setAccount(result.statusUnknown ? "unknown" : reconnected ? null : "connect");
       }
     } catch {
       setError(t("notes.zeeeUnavailable"));
@@ -269,7 +269,13 @@ function Picker({
   return (
     <>
       <p role="status" className={account ? undefined : "sr-only"}>
-        {account ? t("notes.zeeeAccount") : saving && !confirmDisconnect ? t("notes.saving") : null}
+        {account === "unknown"
+          ? t("notes.zeeeStatusUnknown")
+          : account
+            ? t("notes.zeeeAccount")
+            : saving && !confirmDisconnect
+              ? t("notes.saving")
+              : null}
       </p>
       {account ? (
         <OpenZeee />
@@ -356,7 +362,7 @@ function Picker({
         </p>
       ) : null}
       <DialogFooter className="sm:flex-wrap">
-        {account ? (
+        {account && account !== "unknown" ? (
           <Button
             ref={connectButton}
             disabled={saving || loading || disabled}

@@ -214,6 +214,25 @@ describe("ChannelNotesScreen", () => {
     },
   );
 
+  it("offers retry without assuming reconnection when profile verification fails", async () => {
+    const disconnectZeee = vi
+      .fn()
+      .mockResolvedValue({ revocation_confirmed: true, statusUnknown: true });
+    const listZeee = vi.fn().mockResolvedValue({ pages: [], cursor: null });
+    renderNotes({ api: makeMockApi({ listZeee, disconnectZeee }) });
+    fireEvent.click(await screen.findByRole("button", { name: "Import from Zeee" }));
+    await screen.findByText("No pages found.");
+    fireEvent.click(screen.getByRole("button", { name: "Disconnect account" }));
+    const dialog = await screen.findByRole("alertdialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Disconnect account" }));
+    await screen.findByText(/Zeee was disconnected/);
+    expect(screen.queryByRole("button", { name: "Connect with AuthZ" })).toBeNull();
+    expect(listZeee).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await screen.findByText("No pages found.");
+    expect(listZeee).toHaveBeenCalledTimes(2);
+  });
+
   it("reloads the catalogue when another grant is active after disconnect", async () => {
     const disconnectZeee = vi
       .fn()

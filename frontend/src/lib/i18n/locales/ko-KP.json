@@ -46,6 +46,7 @@
     "zeeeManage": "AuthZ로 련동",
     "zeeeDisconnect": "계정 련동 해제",
     "zeeeRevocationUnknown": "Zoo에서 련결을 해제했지만 권한 철회 여부를 확인하지 못했습니다. AuthZ에서 련결된 봉사를 확인하십시오.",
+    "zeeeStatusUnknown": "Zeee 련동을 해제했습니다. 현재 련동 상태를 확인할 수 없습니다. 다시 시도하십시오.",
     "zeeeDisconnected": "Zeee 계정 련동을 해제했습니다.",
     "zeeeExpired": "승인 기한이 지났습니다. Zeee에 다시 련결하십시오.",
     "zeeeAuthZHelp": "Zoo에서 Zeee 동기화가 멎어도 AuthZ에 권한이 남아있을수 있습니다. AuthZ의 련결된 봉사에서 확인하고 필요없는 권한을 취소하십시오.",

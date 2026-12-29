@@ -83,6 +83,7 @@ interface ZeeeDisconnectResult {
   already_disconnected?: boolean;
   showRevocationWarning?: boolean;
   reconnected?: boolean;
+  statusUnknown?: boolean;
 }
 
 export interface ChannelNotesApi {
@@ -275,7 +276,9 @@ export function createChannelNotesApi(
           : confirmed !== true;
       return {
         ...result,
-        showRevocationWarning: outcome === true,
+        showRevocationWarning:
+          outcome === "unknown" ? !!store?.getState().me?.zeeeRevocationUnknown : outcome === true,
+        statusUnknown: outcome === "unknown",
         reconnected: outcome === "connected",
       };
     },

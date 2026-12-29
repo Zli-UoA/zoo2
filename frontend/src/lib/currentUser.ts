@@ -48,6 +48,7 @@ export type CurrentUserProfile = Pick<
   zeee_connected?: boolean;
   zeee_revision?: string;
   zeeeRevocationUnknown?: boolean;
+  zeeeStatusUnknown?: boolean;
 };
 
 /** 現在ユーザーの解決結果。プロフィールの最新値は `users` Shape から別途引く。 */
@@ -148,7 +149,7 @@ export interface CurrentUserStore {
   beginZeeeDisconnect: (revision?: string) =>
     | {
         failed: (rejected: boolean) => void;
-        complete: (confirmed: boolean | undefined) => Promise<boolean | "connected">;
+        complete: (confirmed: boolean | undefined) => Promise<boolean | "connected" | "unknown">;
       }
     | undefined;
   markZeeeDisconnected: (confirmed: boolean | undefined) => boolean;
@@ -236,6 +237,14 @@ export function createCurrentUserStore(
   function warningAttempt(value: string | null) {
     return value && warningStatus(value) !== value ? value.slice(2) : value;
   }
+  function warningGrant(saved: string | null) {
+    const grant = warningAttempt(saved)?.split(":")[2];
+    return grant === "confirmed" ? undefined : grant;
+  }
+  function differentGrant(saved: string | null, revision?: string) {
+    const grant = warningGrant(saved);
+    return !!revision && !!grant && grant !== revision;
+  }
   function inFlight(value: string | null) {
     return value === "pending" || value?.startsWith("pending:") === true;
   }
@@ -268,9 +277,11 @@ export function createCurrentUserStore(
         return;
       }
       unsavedWarning = null;
+      if (me.zeee_connected && differentGrant(saved, me.zeee_revision)) return;
       const unknown = warningStatus(saved) === "1" || awaitingProfile(saved);
       if (me.zeee_connected && warningStatus(saved) === "1") {
-        zeeeRevision += 1;
+        // Scoped notifications can be checked against a concurrent profile's grant.
+        if (!warningGrant(saved)) zeeeRevision += 1;
         setState({ ...state, me: { ...me, zeee_connected: false, zeeeRevocationUnknown: true } });
       } else if (!me.zeee_connected && Boolean(me.zeeeRevocationUnknown) !== unknown) {
         setState({ ...state, me: { ...me, zeeeRevocationUnknown: unknown } });
@@ -291,25 +302,26 @@ export function createCurrentUserStore(
     start: ReturnType<typeof beginProfileRead>,
   ) {
     if (!me) return null;
+    const key = warningKey(me.id);
+    const saved = readWarning(key);
+    const otherGrant = me.zeee_connected && differentGrant(saved, me.zeee_revision);
     if (me.id === state.currentUserId && start.revision !== zeeeRevision) {
       return {
         ...me,
         zeee_connected: state.me?.zeee_connected,
         zeee_revision: state.me?.zeee_revision,
         zeeeRevocationUnknown: state.me?.zeeeRevocationUnknown,
+        zeeeStatusUnknown: state.me?.zeeeStatusUnknown,
       };
     }
-    const key = warningKey(me.id);
-    const saved = readWarning(key);
     if (me.zeee_connected) {
       connectedProfileVersion += 1;
       // A connected profile can still precede the DELETE commit, even in another tab.
       if (inFlight(saved)) {
         // Only a different grant can retire an attempt whose tab vanished without pagehide.
-        const grant = saved?.split(":")[2];
+        const grant = warningGrant(saved);
         if (
           !grant ||
-          grant === "confirmed" || // Older pending records had no grant ID.
           !me.zeee_revision ||
           grant === me.zeee_revision ||
           (start.id === me.id && start.warning !== saved)
@@ -318,6 +330,7 @@ export function createCurrentUserStore(
       }
       if (saved === "unknown" && start.id === me.id && start.warning !== saved) return me;
       if (start.id === me.id && saved !== null && saved !== start.warning) {
+        if (otherGrant) return me;
         return {
           ...me,
           zeee_connected: false,
@@ -460,7 +473,7 @@ export function createCurrentUserStore(
       const profileVersion = connectedProfileVersion;
       const previous = readWarning(key);
       const grant = revision ?? state.me.zeee_revision ?? "";
-      const attempt = `pending:${crypto.randomUUID()}:${grant}${warningStatus(previous) === "0" ? ":confirmed" : ""}`;
+      const attempt = `pending:${crypto.randomUUID()}:${grant}${warningStatus(previous) === "0" && !differentGrant(previous, grant) ? ":confirmed" : ""}`;
       saveWarning(key, attempt);
       const sameUser = () => state.me && warningKey(state.me.id) === key;
       return {
@@ -476,13 +489,30 @@ export function createCurrentUserStore(
           if (connectedProfileVersion !== profileVersion && displayed && displayed !== grant) {
             const generation = authGeneration;
             zeeeRevision += 1;
-            saveWarning(key, dismissed || revoked ? "0" : "1");
+            const result = `${dismissed || revoked ? "0" : "1"}:${attempt}`;
+            saveWarning(key, result);
             // Do not reuse a profile request that started before DELETE completed.
             if (refreshing) await refreshing;
+            const beforeRefresh = connectedProfileVersion;
             if (generation === getAuthSessionGeneration() && sameUser()) await store.refresh();
             if (generation !== getAuthSessionGeneration() || !sameUser())
               throw new Error("Zeee disconnect session changed");
-            return state.me?.zeee_connected ? "connected" : !!state.me?.zeeeRevocationUnknown;
+            const me = state.me;
+            if (me?.zeee_connected && connectedProfileVersion === beforeRefresh) {
+              // A failed or skipped refresh leaves the previous profile in place.
+              setState({
+                ...state,
+                me: {
+                  ...me,
+                  zeee_connected: undefined,
+                  zeee_revision: undefined,
+                  zeeeStatusUnknown: true,
+                  zeeeRevocationUnknown: warningStatus(readWarning(key)) === "1",
+                },
+              });
+              return "unknown";
+            }
+            return me?.zeee_connected ? "connected" : !!me?.zeeeRevocationUnknown;
           }
           return store.markZeeeDisconnected(dismissed ? undefined : revoked);
         },
@@ -507,13 +537,14 @@ export function createCurrentUserStore(
           ? warningStatus(saved) !== "0" && !saved?.endsWith(":confirmed")
           : !confirmed;
       if (confirmed !== undefined || saved === null || saved === "unknown")
-        saveWarning(key, unknown ? "1" : "0");
+        saveWarning(key, inFlight(saved) ? `${unknown ? "1" : "0"}:${saved}` : unknown ? "1" : "0");
       setState({
         ...state,
         me: {
           ...state.me,
           zeee_connected: false,
           zeee_revision: undefined,
+          zeeeStatusUnknown: false,
           zeeeRevocationUnknown: unknown,
         },
       });
