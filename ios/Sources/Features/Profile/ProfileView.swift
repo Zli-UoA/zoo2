@@ -32,6 +32,33 @@ struct ProfileView: View {
     /// 本人のステータス（期限切れは `nil`）。名簿の本人の行から読む。
     private var ownStatus: UserStatus? { user.status(at: workspace.statusNow) }
 
+    /// 本人のステータスの行。本人の値が分かってから出し、押すとその時点の値と版で編集を開く。
+    private var statusRow: some View {
+        Button { editingStatus = true } label: {
+            HStack(spacing: AppDesign.spacing) {
+                if let emoji = ownStatus?.emoji, !emoji.isEmpty {
+                    StatusEmojiView(emoji: emoji, workspace: workspace)
+                } else {
+                    Image(systemName: "face.smiling").foregroundStyle(.secondary).accessibilityHidden(true)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    if let status = ownStatus, !status.text.isEmpty {
+                        Text(status.text).foregroundStyle(.primary).lineLimit(2)
+                    } else {
+                        Text("ステータスを更新する").foregroundStyle(.secondary)
+                    }
+                    if let date = ownStatus?.expiresAt {
+                        Text(UserStatusFormat.until(date, now: workspace.statusNow)).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                Spacer()
+                Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
+            }
+            .contentShape(Rectangle())
+        }
+        .accessibilityIdentifier("profile-status")
+    }
+
     var body: some View {
         AppForm {
             Section {
@@ -49,35 +76,17 @@ struct ProfileView: View {
                 }
             }
             Section("ステータス") {
-                Button {
-                    // 共有ユーザーに本人がいないときは、本人のプロフィールを読み終えてから、その値で開く。
-                    Task {
-                        await workspace.loadOwnStatusIfMissing()
-                        editingStatus = true
-                    }
-                } label: {
-                    HStack(spacing: AppDesign.spacing) {
-                        if let emoji = ownStatus?.emoji, !emoji.isEmpty {
-                            StatusEmojiView(emoji: emoji, workspace: workspace)
-                        } else {
-                            Image(systemName: "face.smiling").foregroundStyle(.secondary).accessibilityHidden(true)
-                        }
-                        VStack(alignment: .leading, spacing: 2) {
-                            if let status = ownStatus, !status.text.isEmpty {
-                                Text(status.text).foregroundStyle(.primary).lineLimit(2)
-                            } else {
-                                Text("ステータスを更新する").foregroundStyle(.secondary)
-                            }
-                            if let date = ownStatus?.expiresAt {
-                                Text(UserStatusFormat.until(date, now: workspace.statusNow)).font(.caption).foregroundStyle(.secondary)
-                            }
-                        }
-                        Spacer()
-                        Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
-                    }
-                    .contentShape(Rectangle())
+                // 本人の値が分かるまで編集を開かない（分からないまま開くと、空欄の保存で設定済みの値を消してしまう）。
+                switch workspace.ownStatusLoad {
+                case .known: statusRow
+                case .loading:
+                    ProgressView("読み込み中…").frame(maxWidth: .infinity)
+                        .accessibilityIdentifier("profile-status-loading")
+                case .failed:
+                    Text("ステータスを読み込めませんでした。").foregroundStyle(.red)
+                    Button("再読み込み") { Task { await workspace.retryOwnStatus() } }
+                        .accessibilityIdentifier("profile-status-retry")
                 }
-                .accessibilityIdentifier("profile-status")
             }
             OwnPresenceSection(workspace: workspace)
             if homeVisible {
@@ -129,12 +138,12 @@ struct ProfileView: View {
         // 共有ユーザーに本人がいない（所属 0 件など）ときだけ、本人のプロフィールからステータスを読む。
         .task(id: workspace.ownRowMissing) { await workspace.loadOwnStatusIfMissing() }
         .sheet(isPresented: $editingStatus) {
-            UserStatusEditor(workspace: workspace, current: ownStatus)
+            UserStatusEditor(workspace: workspace, current: ownStatus, baseRev: workspace.ownStatusRev)
         }
         #if DEBUG
-        // 名簿の本人の行（保存済みのステータス）が届いてから開く。
-        .task(id: workspace.people[workspace.user.id] == nil) {
-            guard workspace.captureStatusEditor, workspace.people[workspace.user.id] != nil else { return }
+        // 本人の値（保存済みのステータス）が分かってから開く。
+        .task(id: workspace.ownStatusLoad) {
+            guard workspace.captureStatusEditor, workspace.ownStatusLoad == .known else { return }
             workspace.captureStatusEditor = false
             editingStatus = true
         }

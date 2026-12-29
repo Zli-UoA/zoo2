@@ -13,9 +13,14 @@ struct UserStatus: Equatable, Sendable {
     var isEmpty: Bool { emoji.isEmpty && text.isEmpty }
 
     /// `PATCH /api/users/me/profile` の本文。3 つの値を毎回そろえて送る（解除は空文字と `null`）。
-    var requestBody: [String: JSONValue] {
-        ["status_text": .string(text), "status_emoji": .string(emoji),
-         "status_expires_at": expiresAt.map { JSONValue.string($0.ISO8601Format()) } ?? JSONValue.null]
+    /// `baseRev` は編集を開いた値の版（`base_rev`）。版が分からない（旧サーバー）ときは送らない。
+    func requestBody(baseRev: Int64?) -> [String: JSONValue] {
+        var body: [String: JSONValue] = [
+            "status_text": .string(text), "status_emoji": .string(emoji),
+            "status_expires_at": expiresAt.map { JSONValue.string($0.ISO8601Format()) } ?? JSONValue.null,
+        ]
+        if let baseRev { body["base_rev"] = .number(Double(baseRev)) }
+        return body
     }
 
     /// 保存できる本文か（上限と NUL）。期限の判定は `UserStatusExpiry` が行う。
@@ -46,7 +51,7 @@ struct UserStatus: Equatable, Sendable {
 extension UserStatus: Decodable {
     private enum CodingKeys: String, CodingKey { case status_text, status_emoji, status_expires_at }
 
-    /// 保存後の応答（本人のプロフィール）から、ステータスの 3 項目だけを読む。
+    /// 本人のプロフィール（保存後の応答など）から、ステータスの 3 項目だけを読む。
     init(from decoder: any Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         text = try values.decodeIfPresent(String.self, forKey: .status_text) ?? ""
@@ -60,6 +65,68 @@ extension UserStatus: Decodable {
         } else {
             expiresAt = nil
         }
+    }
+}
+
+/// 本人のプロフィール（`GET`・`PATCH /api/users/me/profile` の応答）のうち、ステータス・版・在席・手動の離席・通知の一時停止。
+/// セッションで 1 回読み、本人のステータスと在席の共有処理（`PresenceStore`）で共有する。
+struct OwnProfile: Decodable, Equatable, Sendable {
+    var status: UserStatus
+    /// `profile_rev`。保存のたびにサーバーが進める。返さない旧サーバーでは `nil`。
+    var rev: Int64?
+    /// サーバーが判定した今の在席。返さない旧サーバーでは `nil`。
+    var presence: Presence?
+    /// 手動の離席（`presence_override == "away"`）か。
+    var manualAway: Bool
+    /// 通知の一時停止の期限。止めていなければ `nil`。
+    var dndUntil: Date?
+
+    private enum CodingKeys: String, CodingKey { case profile_rev, presence, presence_override, dnd_until }
+
+    init(status: UserStatus, rev: Int64? = nil, presence: Presence? = nil, manualAway: Bool = false, dndUntil: Date? = nil) {
+        self.status = status
+        self.rev = rev
+        self.presence = presence
+        self.manualAway = manualAway
+        self.dndUntil = dndUntil
+    }
+
+    init(from decoder: any Decoder) throws {
+        status = try UserStatus(from: decoder)
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        rev = Self.revision(values, .profile_rev)
+        // 在席の項目を読めなくても、ステータスは使えるようにする（旧サーバーは返さない）。
+        presence = (try? values.decodeIfPresent(String.self, forKey: .presence)).flatMap { Presence(rawValue: $0) }
+        manualAway = (try? values.decodeIfPresent(String.self, forKey: .presence_override)) == "away"
+        dndUntil = (try? values.decodeIfPresent(String.self, forKey: .dnd_until)).flatMap { UserStatus.parseExpiry($0) }
+    }
+
+    /// `profile_rev` を読む。REST は数値、Electric（bigint）は文字列で返す。読めない値・ない列は `nil`。
+    static func revision<Key: CodingKey>(_ values: KeyedDecodingContainer<Key>, _ key: Key) -> Int64? {
+        if let number = try? values.decodeIfPresent(Int64.self, forKey: key) { return number }
+        if let text = try? values.decodeIfPresent(String.self, forKey: key) { return Int64(text) }
+        return nil
+    }
+}
+
+/// 保存の前に別の端末などで本人のプロフィールが変わっていた（`base_rev` が古い）ため、サーバーが保存しなかった（409 `profile_conflict`）。
+/// `profile` はサーバーの今の本人のプロフィール。
+struct ProfileConflict: Error, Equatable, Sendable {
+    static let code = "profile_conflict"
+    static let message = "ほかの変更が先に保存されました。今のステータスを確認して、もう一度保存してください。"
+    /// 在席・通知の一時停止の保存が競合したときの表示。
+    static let presenceMessage = "ほかの変更が先に保存されました。今の状態を確認して、もう一度変更してください。"
+    let profile: OwnProfile
+
+    private struct Body: Decodable {
+        let error: String
+        let profile: OwnProfile
+    }
+
+    /// 409 の本文から読む。`profile_conflict` でなければ `nil`。
+    static func decode(_ data: Data) -> ProfileConflict? {
+        guard let body = try? JSONDecoder().decode(Body.self, from: data), body.error == code else { return nil }
+        return ProfileConflict(profile: body.profile)
     }
 }
 
@@ -78,81 +145,93 @@ extension Person {
         return UserStatus(emoji: status_emoji, text: status_text, expiresAt: expiresAt)
     }
 
-    /// 保存したステータスを、名簿の同期を待たずに本人の行へ反映する。
-    func applying(_ status: UserStatus) -> Person {
-        var person = self
-        person.status_text = status.text
-        person.status_emoji = status.emoji
-        person.status_expires_at = status.expiresAt?.ISO8601Format()
-        return person
-    }
-
-    /// サーバーから届いた本人の行のステータスにそろえる。
+    /// 本人の行のステータスと版を、`row` にそろえる。
     func applying(_ row: UserStatusRow) -> Person {
         var person = self
         person.status_text = row.text
         person.status_emoji = row.emoji
         person.status_expires_at = row.expiresAt
+        person.profile_rev = row.rev
         return person
     }
 }
 
-/// 名簿の行にあるステータスの保存値（期限は受け取った表記のまま）。届いた行が変わったかの比較に使う。
+/// 本人の行のステータスの保存値（期限は受け取った表記のまま）と版。
 struct UserStatusRow: Equatable, Sendable {
     let text: String
     let emoji: String
     let expiresAt: String?
+    let rev: Int64?
 
     init(_ person: Person) {
         text = person.status_text
         emoji = person.status_emoji
         expiresAt = person.status_expires_at
+        rev = person.profile_rev
     }
 
-    /// 保存した値と同じか。期限は表記（Electric の「+00」、REST の ISO 8601 など）によらず日時で比べる。
-    func matches(_ status: UserStatus) -> Bool {
-        guard text == status.text, emoji == status.emoji else { return false }
-        if text.isEmpty, emoji.isEmpty { return true }
-        let raw = expiresAt?.isEmpty == false ? expiresAt : nil
-        switch (raw, status.expiresAt) {
-        case (nil, nil): return true
-        case let (raw?, date?): return UserStatus.parseExpiry(raw).map { abs($0.timeIntervalSince(date)) < 0.001 } ?? false
-        default: return false
-        }
+    init(_ profile: OwnProfile) {
+        text = profile.status.text
+        emoji = profile.status.emoji
+        expiresAt = profile.status.expiresAt?.ISO8601Format()
+        rev = profile.rev
     }
 }
 
-/// 保存したが、サーバーの本人の行にまだ届いていないステータス（保存順）と、最初の保存の前に届いていた本人の行。
-/// Web の `settleSaved` と同じ規則で、届いた本人の行に合わせて捨てる。
-struct OwnStatusOverlay: Equatable, Sendable {
-    private(set) var before: UserStatusRow?
-    private(set) var saved: [UserStatus]
+/// 本人のステータスの、サーバーで確認した値と、保存したがまだ名簿に届いていない値（Web・TUI・Android と同じ規則）。
+/// どの保存が届いたかは、値の比較や取得の順番ではなく、サーバーの版（`profile_rev`）だけで決める。
+/// - 届いた行の版が、これまでに受け入れた行の版より小さければ、古い行として使わない。
+/// - 版が保存の応答の版以上の行は、その保存とそれより前の保存が届いた印として、それらを捨てる。
+struct OwnStatusTracker: Equatable, Sendable {
+    /// 最後に受け入れたサーバーの本人の行。
+    private(set) var server: UserStatusRow?
+    /// まだ名簿に届いていない保存（版の順）。
+    private(set) var pending: [Save] = []
 
-    init(before: UserStatusRow?, saved: UserStatus) {
-        self.before = before
-        self.saved = [saved]
+    /// 保存の応答の版と、保存した値。
+    struct Save: Equatable, Sendable {
+        let rev: Int64
+        let row: UserStatusRow
     }
 
-    /// 本人の行に重ねる値（最後に保存した値）。
-    var latest: UserStatus { saved[saved.count - 1] }
+    /// 本人の値が分かっているか（サーバーの行を受け取ったか、保存したか）。分かるまで編集を開かない。
+    var known: Bool { server != nil || !pending.isEmpty }
 
-    /// 続けて保存した値を加える。
-    mutating func append(_ status: UserStatus) {
-        saved.append(status)
-    }
+    /// 表示する本人の値。最後の保存がまだ届いていなければ、その値。
+    var shown: UserStatusRow? { pending.last?.row ?? server }
 
-    /// 本人の行が届いた後に残す状態。保存した値のどれかと同じ行なら、その値と前の値を捨てて後の値を残す
-    /// （A→B→C と続けて保存して B が届いたら C を残す）。最後の値が届くか、保存前の行ともどの値とも違う行
-    /// （別の端末の変更や期限切れの削除）が届いたら、すべて捨てて `nil` を返す。保存前の行のままなら、そのまま残す。
-    func settled(by row: UserStatusRow) -> OwnStatusOverlay? {
-        guard let reached = saved.lastIndex(where: { row.matches($0) }) else {
-            return row == before ? self : nil
+    /// 分かっている最新の版。次の保存の `base_rev` に使う。
+    var rev: Int64? { pending.last?.rev ?? server?.rev }
+
+    /// サーバーから届いた本人の行を受け取る。古い行（受け入れた版より小さい版、版のある行の後の版のない行）は使わず `false` を返す。
+    @discardableResult
+    mutating func receive(_ row: UserStatusRow) -> Bool {
+        guard let rev = row.rev else {
+            // 版を返さない旧サーバー。版の分かる行を受け取った後は、版のない行で戻さない。
+            guard server?.rev == nil, pending.isEmpty else { return false }
+            server = row
+            return true
         }
-        let rest = Array(saved[(reached + 1)...])
-        guard let first = rest.first else { return nil }
-        var next = OwnStatusOverlay(before: row, saved: first)
-        next.saved = rest
-        return next
+        if let current = server?.rev, rev < current { return false }
+        server = row
+        pending.removeAll { $0.rev <= rev }
+        return true
+    }
+
+    /// 保存の応答を受け取る。名簿に届く（応答の版以上の行が届く）まで、保存した値を表示する。
+    mutating func saved(_ profile: OwnProfile) {
+        let row = UserStatusRow(profile)
+        guard let rev = profile.rev else {
+            // 版を返さない旧サーバーでは、保存した値をそのままサーバーの値として扱う。
+            server = row
+            pending = []
+            return
+        }
+        // 応答より先に、同じか新しい版の行が届いていたら、重ねる必要はない。
+        if let current = server?.rev, current >= rev { return }
+        pending.removeAll { $0.rev == rev }
+        pending.append(Save(rev: rev, row: row))
+        pending.sort { $0.rev < $1.rev }
     }
 }
 

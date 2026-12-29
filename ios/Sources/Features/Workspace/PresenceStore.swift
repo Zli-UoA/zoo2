@@ -18,6 +18,11 @@ final class PresenceStore {
     /// 本人の設定を保存中か。本人メニューは 1 件ずつ保存する。
     private(set) var saving = false
     @ObservationIgnored var onExpiredSession: (() -> Void)?
+    /// 分かっている本人のプロフィールの最新の版（`WorkspaceStore.ownStatusRev`）。保存の `base_rev` に送る。
+    @ObservationIgnored var profileRev: () -> Int64? = { nil }
+    /// 保存の応答（新しい版）と、409 で返ったサーバーの今の本人のプロフィールを、本人のステータスと版の記録へ渡す。
+    @ObservationIgnored var onProfileSaved: ((OwnProfile) -> Void)?
+    @ObservationIgnored var onProfileConflict: ((OwnProfile) -> Void)?
 
     let userID: String
     @ObservationIgnored private let client: any PresenceClient
@@ -71,6 +76,8 @@ final class PresenceStore {
         case saved
         /// 自動判定には戻したが、この端末から在席を更新できなかった。
         case savedWithoutReport
+        /// 別の端末などの変更が先に保存されていた（409）。サーバーの今の値を表示し、保存していない。
+        case conflict
         case failed
     }
 
@@ -189,6 +196,8 @@ final class PresenceStore {
             sendHeartbeat(remaining: remaining, at: now, forced: forced)
         } else if heartbeat.halted {
             // この端末の送信が止まった。ほかの端末が動いているかもしれないので、自分の点は不明にする。
+            // 「アクティブに変更」の待ちには、送れなかったことを返す。
+            resumeForcedWaiters(false)
             forgetOwnPresence()
         }
         guard let at = heartbeat.nextAttempt(after: now) else { return }
@@ -277,8 +286,8 @@ final class PresenceStore {
     private func apply(_ profile: OwnProfile, keepPresence: Bool) {
         var next = own
         if !keepPresence || next.manualAway == nil {
-            // この端末が送っていない間（シーンの切断後）は、自動判定の在席を出さない（手動の離席は出す）。
-            next.presence = started || profile.manualAway ? profile.presence : nil
+            // この端末が送っていない間（シーンの切断後や、期限を過ぎて送信を止めた後）は、自動判定の在席を出さない（手動の離席は出す）。
+            next.presence = (started && !heartbeat.halted) || profile.manualAway ? profile.presence : nil
             next.manualAway = profile.manualAway
         }
         next.dndUntil = profile.dndUntil
@@ -287,37 +296,48 @@ final class PresenceStore {
         refreshNotificationPause()
     }
 
-    private func save(_ body: [String: JSONValue]) async -> Bool {
-        guard !stopped, !saving else { return false }
+    /// 本人の設定を保存する。分かっている最新の版を `base_rev` に添え、保存後の版を本人の記録へ渡す。
+    /// 409 なら保存せず、返ったサーバーの今の本人のプロフィールを表示する。
+    private func save(_ body: [String: JSONValue]) async -> SaveResult {
+        guard !stopped, !saving else { return .failed }
         saving = true
         defer { saving = false }
+        var body = body
+        if let rev = profileRev() { body["base_rev"] = .number(Double(rev)) }
         do {
             let profile = try await client.updateOwnPresence(body)
-            guard !stopped else { return false }
+            guard !stopped else { return .failed }
             ownGeneration += 1
             apply(profile, keepPresence: false)
-            return true
+            onProfileSaved?(profile)
+            return .saved
+        } catch let conflict as ProfileConflict {
+            guard !stopped else { return .failed }
+            ownGeneration += 1
+            apply(conflict.profile, keepPresence: false)
+            onProfileConflict?(conflict.profile)
+            return .conflict
         } catch {
             if case ZooError.expiredSession = error, !stopped { onExpiredSession?() }
-            return false
+            return .failed
         }
     }
 
     /// 手動の離席（`true`）、または自動判定への復帰（「アクティブに変更」）。復帰はこの操作を起点に 60 分を数え直し、
     /// この端末から直ちに heartbeat を送る。
     func setManualAway(_ away: Bool) async -> SaveResult {
-        guard await save(["presence": .string(away ? "away" : "auto")]) else { return .failed }
-        if away { return .saved }
+        let result = await save(["presence": .string(away ? "away" : "auto")])
+        if away || result != .saved { return result }
         return await reportNow() ? .saved : .savedWithoutReport
     }
 
     /// 通知を `pause` の長さだけ止める。`nil` なら再開する。在席とステータスは変えない。
-    func pauseNotifications(_ pause: NotificationPause?) async -> Bool {
+    func pauseNotifications(_ pause: NotificationPause?) async -> SaveResult {
         await pauseNotifications(until: pause?.until(now()))
     }
 
     /// 通知を `until` まで止める。`nil` なら再開する。
-    func pauseNotifications(until: Date?) async -> Bool {
+    func pauseNotifications(until: Date?) async -> SaveResult {
         await save(["dnd_until": until.map { .string($0.ISO8601Format()) } ?? .null])
     }
 

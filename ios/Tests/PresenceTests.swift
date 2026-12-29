@@ -82,6 +82,35 @@ struct HeartbeatScheduleTests {
         #expect(schedule.start(at: at(126)) == 3599)
     }
 
+    @Test("まだ成功していなくても、最初の送信から 90 秒を過ぎたら、次の操作まで送らない")
+    func firstAttemptLapses() {
+        var schedule = HeartbeatSchedule()
+        _ = schedule.input(at: at(0))
+        #expect(schedule.start(at: at(0)) == 3600)
+        schedule.finish(sentAt: at(0), ok: false)
+        #expect(schedule.start(at: at(30)) == 3570)
+        schedule.finish(sentAt: at(30), ok: false)
+        #expect(schedule.start(at: at(120)) == nil)
+        #expect(schedule.halted)
+        #expect(schedule.input(at: at(125)))
+        #expect(schedule.start(at: at(125)) == 3600)
+    }
+
+    @Test("「アクティブに変更」の後でも、その操作より後に期限が切れたら送らずに止める")
+    func forcedSendRespectsLapse() {
+        var schedule = HeartbeatSchedule()
+        _ = schedule.input(at: at(0))
+        _ = schedule.start(at: at(0))
+        schedule.finish(sentAt: at(0), ok: true)
+        #expect(schedule.start(at: at(30)) == 3570)
+        schedule.wake(at: at(35))
+        // 30 秒の送信の応答が、最後の成功から 90 秒を過ぎて届く。
+        schedule.finish(sentAt: at(30), ok: false)
+        #expect(schedule.start(at: at(130)) == nil)
+        #expect(schedule.halted)
+        #expect(!schedule.forced)
+    }
+
     @Test("「アクティブに変更」は間隔を待たず、送信中ならその完了後に、その操作から数えた残り秒数で送る")
     func forcedSendAfterInFlight() {
         var schedule = HeartbeatSchedule()
@@ -169,6 +198,8 @@ private final class PresenceStub: PresenceClient {
     /// ほかの端末で手動の離席にしたときなど、サーバーの手動の離席。
     var manualAway = false
     private var dndUntil: Date?
+    /// サーバーの本人のプロフィールの版。保存のたびに進め、`base_rev` が違えば 409 にする。
+    var rev: Int64 = 1
 
     func sendHeartbeat(remainingSeconds: Int) async throws -> Presence? {
         heartbeats.append(remainingSeconds)
@@ -188,13 +219,19 @@ private final class PresenceStub: PresenceClient {
     func updateOwnPresence(_ body: [String: JSONValue]) async throws -> OwnProfile {
         patches.append(body)
         while holdPatch { try await Task.sleep(for: .milliseconds(10)) }
+        if case .number(let base)? = body["base_rev"], Int64(base) != rev { throw ProfileConflict(profile: profile) }
         if case .string(let presence)? = body["presence"] { manualAway = presence == "away" }
         switch body["dnd_until"] {
         case .string(let raw)?: dndUntil = ZooDate.parse(raw)
         case .null?: dndUntil = nil
         default: break
         }
-        return OwnProfile(status: .empty, presence: manualAway ? .away : .active, manualAway: manualAway, dndUntil: dndUntil)
+        rev += 1
+        return profile
+    }
+
+    private var profile: OwnProfile {
+        OwnProfile(status: .empty, rev: rev, presence: manualAway ? .away : .active, manualAway: manualAway, dndUntil: dndUntil)
     }
 }
 
@@ -239,10 +276,10 @@ struct PresenceStoreTests {
         let client = PresenceStub()
         let store = PresenceStore(client: client, userID: "me", now: { start })
         defer { store.shutdown() }
-        #expect(await store.pauseNotifications(.hour1))
+        #expect(await store.pauseNotifications(.hour1) == .saved)
         #expect(client.patches == [["dnd_until": .string("2026-12-23T05:26:40Z")]])
         #expect(store.own.dndUntil == at(3600))
-        #expect(await store.pauseNotifications(nil))
+        #expect(await store.pauseNotifications(nil) == .saved)
         #expect(client.patches.last == ["dnd_until": .null])
         #expect(store.own.dndUntil == nil)
         #expect(client.patches.allSatisfy { $0["presence"] == nil })
@@ -393,6 +430,85 @@ struct PresenceStoreTests {
         #expect(client.heartbeats.last == 3600)
     }
 
+    @Test("「アクティブに変更」の送信待ちの間に期限が切れたら、送らずに待ちを終える")
+    func forcedWaitEndsWhenLapsed() async throws {
+        let client = PresenceStub()
+        client.holdHeartbeat = true
+        var clock = at(0)
+        let store = PresenceStore(client: client, userID: "me", now: { clock })
+        defer { store.shutdown() }
+        store.sceneChanged(active: true)
+        try await until { client.heartbeats.count == 1 }
+        clock = at(35)
+        let change = Task { await store.setManualAway(false) }
+        try await until { !client.patches.isEmpty }
+        try await Task.sleep(for: .milliseconds(50))
+        // 0 秒の送信の応答が、送信から 90 秒を過ぎて届く。35 秒の操作だけでは送り直さない。
+        clock = at(130)
+        client.releasedHeartbeats = 1
+        #expect(await change.value == .savedWithoutReport)
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(client.heartbeats.count == 1)
+        #expect(store.presence(of: "me") == nil)
+    }
+
+    @Test("送信を止めた後に届いた本人のプロフィールでは、自動判定のアクティブを表示しない")
+    func haltedIgnoresProfilePresence() async throws {
+        let client = PresenceStub()
+        client.heartbeatError = ZooError.invalidResponse
+        var clock = at(0)
+        let store = PresenceStore(client: client, userID: "me", now: { clock })
+        defer { store.shutdown() }
+        let read = store.beginProfileRead()
+        store.sceneChanged(active: true)
+        try await until { client.heartbeats.count == 1 }
+        try await Task.sleep(for: .milliseconds(50))
+        clock = at(120)
+        store.connectionChanged(online: false)
+        store.connectionChanged(online: true)
+        #expect(client.heartbeats.count == 1)
+        store.receive(OwnProfile(status: .empty, presence: .active), from: read)
+        #expect(store.own.profileKnown)
+        #expect(store.presence(of: "me") == nil)
+        // 手動の離席は、送信を止めていても表示する。
+        store.receive(OwnProfile(status: .empty, presence: .away, manualAway: true), from: store.beginProfileRead())
+        #expect(store.presence(of: "me") == .away)
+    }
+
+    @Test("本人の設定の保存は最新の版を base_rev に送り、409 ならサーバーの今の値を表示して版を渡す")
+    func savesWithBaseRev() async throws {
+        let client = PresenceStub()
+        client.rev = 5
+        client.manualAway = true
+        let store = PresenceStore(client: client, userID: "me")
+        defer { store.shutdown() }
+        var known: Int64? = 3
+        var saved: [OwnProfile] = []
+        var conflicts: [OwnProfile] = []
+        store.profileRev = { known }
+        store.onProfileSaved = { saved.append($0) }
+        store.onProfileConflict = { conflicts.append($0) }
+
+        // ほかの端末の変更（版 5）を知らないまま保存すると、上書きせずにサーバーの値を表示する。
+        #expect(await store.pauseNotifications(.hour1) == .conflict)
+        #expect(client.patches.last?["base_rev"] == .number(3))
+        #expect(client.rev == 5)
+        #expect(conflicts.map(\.rev) == [5])
+        #expect(store.own.manualAway == true)
+        #expect(store.own.dndUntil == nil)
+        #expect(saved.isEmpty)
+
+        known = 5
+        #expect(await store.setManualAway(true) == .saved)
+        #expect(client.patches.last?["base_rev"] == .number(5))
+        #expect(saved.map(\.rev) == [6])
+
+        // 版が分からない（旧サーバー）ときは base_rev を送らない。
+        known = nil
+        #expect(await store.pauseNotifications(nil) == .saved)
+        #expect(client.patches.last?["base_rev"] == nil)
+    }
+
     @Test("システムの割り込みで .inactive から戻っただけでは操作に数えず、バックグラウンドからの復帰は数える")
     func onlyReopeningCountsAsOperation() async throws {
         let client = PresenceStub()
@@ -480,6 +596,53 @@ struct PresenceAPITests {
         #expect(try await harness.client.sendHeartbeat(remainingSeconds: 3540) == .active)
         let result = try await harness.client.queryPresence([PresenceTarget(userID: "a", channelID: "c1"), PresenceTarget(userID: "b", channelID: nil)])
         #expect(result == ["a": .away])
+    }
+
+    @Test("本人の設定の保存は base_rev を送り、409 の profile_conflict はサーバーの今の本人のプロフィールとして投げる")
+    func patchConflict() async throws {
+        let harness = try ChatHarness()
+        defer { harness.close() }
+        harness.stub { request in
+            let body = try JSONDecoder().decode([String: JSONValue].self, from: StubProtocol.body(request))
+            #expect(request.httpMethod == "PATCH")
+            #expect(request.url?.path == "/api/users/me/profile")
+            #expect(request.timeoutInterval == 15)
+            if body["base_rev"] == .number(7) {
+                return (200, [:], Data(#"{"id":"me","status_text":"","status_emoji":"","presence":"away","presence_override":"away","dnd_until":null,"profile_rev":8}"#.utf8))
+            }
+            return (409, [:], Data(#"{"error":"profile_conflict","profile":{"id":"me","status_text":"昼休み","status_emoji":"🍱","presence":"active","presence_override":"auto","dnd_until":null,"profile_rev":7}}"#.utf8))
+        }
+        let saved = try await harness.client.updateOwnPresence(["presence": .string("away"), "base_rev": .number(7)])
+        #expect(saved.rev == 8 && saved.manualAway)
+        do {
+            _ = try await harness.client.updateOwnPresence(["presence": .string("away"), "base_rev": .number(6)])
+            Issue.record("409 を投げる")
+        } catch let conflict as ProfileConflict {
+            #expect(conflict.profile.rev == 7)
+            #expect(!conflict.profile.manualAway)
+            #expect(conflict.profile.status == UserStatus(emoji: "🍱", text: "昼休み", expiresAt: nil))
+        }
+    }
+
+    @Test("認証の待ちを含め、期限までに終わらない要求は、処理が取り消しに応じなくても期限で失敗にする")
+    func deadlineIncludesWaiting() async throws {
+        @MainActor final class Held { var continuation: CheckedContinuation<Void, Never>? }
+        let held = Held()
+        let started = ContinuousClock.now
+        do {
+            _ = try await RequestDeadline.run(.milliseconds(100)) { @MainActor in
+                // 取り消しに応じない待ち（共有のトークン更新を待つ間など）。
+                await withCheckedContinuation { held.continuation = $0 }
+                return 1
+            }
+            Issue.record("期限で失敗する")
+        } catch let error as URLError {
+            #expect(error.code == .timedOut)
+        }
+        #expect(ContinuousClock.now - started < .seconds(5))
+        held.continuation?.resume()
+        let quick = try await RequestDeadline.run(.seconds(5)) { 2 }
+        #expect(quick == 2)
     }
 
     @Test("本人のプロフィールから、手動の離席と通知の一時停止の期限を読む")

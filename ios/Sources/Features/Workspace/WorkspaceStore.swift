@@ -377,6 +377,10 @@ final class WorkspaceStore {
         search.onExpiredSession = { [weak self] in self?.onExpiredSession?() }
         appSurfaces.onExpiredSession = { [weak self] in self?.onExpiredSession?() }
         presence.onExpiredSession = { [weak self] in self?.onExpiredSession?() }
+        // 在席・通知の一時停止の保存も、本人のステータスと同じ版（`profile_rev`）で競合を判定する。
+        presence.profileRev = { [weak self] in self?.ownStatusRev }
+        presence.onProfileSaved = { [weak self] in self?.applyOwnStatus($0) }
+        presence.onProfileConflict = { [weak self] in self?.adoptOwnProfile($0) }
     }
 
     /// ステータスの期限を判定する時刻。名簿にある最も近い期限と前面復帰でだけ進める（画面ごとにタイマーを持たない）。
@@ -420,72 +424,63 @@ final class WorkspaceStore {
         onPeopleChanged?()
     }
 
-    /// まだサーバーの本人の行に届いていない保存したステータス（保存順）と、最初の保存の前に届いていた本人の行（Web と同じ）。
-    /// 最後に保存した値が届くか、別の端末の変更などが届くまで、最後に保存した値を本人の行に重ねる。
-    /// 共有ユーザーに本人がいない（所属 0 件など）ときも、保存した値を表示し続ける。
-    @ObservationIgnored private var ownStatusOverlay: OwnStatusOverlay?
-    /// サーバーから最後に届いた本人の行のステータス（重ねた値ではないもの）。次の保存の「保存前」に使う。
-    @ObservationIgnored private var ownServerStatus: UserStatusRow?
-    /// 本人の行を最後に反映した取得か保存の順番（`fetchClock`。共有ユーザー・全件名簿・本人のプロフィールで共通）。
-    /// これより前に始めた取得の本人の行は、到着が後でも使わない。
-    @ObservationIgnored private var ownRowStamp = 0
+    /// 本人のステータスの、サーバーで確認した値と、保存したがまだ名簿に届いていない値（全クライアントで共通の規則）。
+    /// どの保存が届いたかは、値の比較や取得の順番ではなく、サーバーの版（`profile_rev`）だけで決める。
+    /// 共有ユーザーに本人がいない（所属 0 件など）ときも、受け取った値と保存した値を表示し続ける。
+    private var ownStatus = OwnStatusTracker()
+    /// 本人のステータスを読み込めているか。読み込み中・失敗を「未設定」と区別し、分かるまで編集を開かない。
+    enum OwnStatusLoad: Equatable { case loading, failed, known }
+    var ownStatusLoad: OwnStatusLoad {
+        if ownStatus.known { return .known }
+        return ownStatusFailed ? .failed : .loading
+    }
+    /// 分かっている本人のプロフィールの最新の版。編集を開いた値の版として、保存の `base_rev` に使う。
+    var ownStatusRev: Int64? { ownStatus.rev }
     /// 直近に取得できた共有ユーザーに、本人の行がなかったか（所属 0 件・ゲストなど）。プロフィール画面が本人のプロフィールを読む条件。
     private(set) var ownRowMissing = false
-    /// 共有ユーザーに本人の行がないときに読む本人のプロフィール。セッションで 1 回だけ読み、進行中は共有する。
+    /// 本人の値が分からないまま、共有ユーザーか本人のプロフィールの取得に失敗したか。プロフィール画面が再試行を出す。
+    private(set) var ownStatusFailed = false
+    /// 共有ユーザーに本人の行がないときに読む本人のプロフィール。読めたらセッションで読み直さず、進行中は共有する。
     @ObservationIgnored private var ownStatusTask: Task<Void, Never>?
 
-    /// 保存したステータスを、名簿の次の同期を待たずに本人の行へ反映する。
-    func applyOwnStatus(_ status: UserStatus) {
+    /// 保存の応答を、名簿の次の同期を待たずに本人の行へ反映する。応答の版以上の行が名簿に届くまで、保存した値を表示する。
+    func applyOwnStatus(_ profile: OwnProfile) {
         guard active else { return }
-        // 保存より前に始めた取得の本人の行（保存前の値）は、遅れて届いても使わない。
-        fetchClock += 1
-        ownRowStamp = fetchClock
-        if var overlay = ownStatusOverlay {
-            overlay.append(status)
-            ownStatusOverlay = overlay
-        } else {
-            ownStatusOverlay = OwnStatusOverlay(before: ownServerStatus, saved: status)
-        }
-        people[user.id] = selfPerson.applying(status)
-        if let person = directory?[user.id] { directory?[user.id] = person.applying(status) }
+        ownStatus.saved(profile)
+        showOwnStatus()
         peopleChanged()
     }
 
-    /// サーバーから届いた本人の行を記録する。先に保存した値が届いたら、それより後に保存した値を重ね続ける。
-    /// 最後に保存した値か、保存前の行ともどの保存した値とも違う行（別の端末の変更など）が届いたら、
-    /// 保存した値を重ねるのをやめ、保持している本人の行をサーバーの値にそろえる。
-    private func receiveOwnServerStatus(_ person: Person) {
-        let row = UserStatusRow(person)
-        ownServerStatus = row
-        guard let overlay = ownStatusOverlay else { return }
-        ownStatusOverlay = overlay.settled(by: row)
-        guard ownStatusOverlay == nil else { return }
-        if let own = people[user.id] { people[user.id] = own.applying(row) }
-        if let own = directory?[user.id] { directory?[user.id] = own.applying(row) }
+    /// 保存が 409（`profile_conflict`）で拒否されたとき、応答にあるサーバーの今の本人のプロフィールを使う。
+    func adoptOwnProfile(_ profile: OwnProfile) {
+        guard active else { return }
+        ownStatus.receive(UserStatusRow(profile))
+        showOwnStatus()
+        peopleChanged()
     }
 
-    /// 取得で届いた本人の行を受け取り、名簿に置く本人の行を返す。`stamp` は取得を始めた順番、`fresh` はサーバーから新しく届いた行か。
-    /// 最後に反映した取得か保存より前に始めた取得の行と、保存済みの名簿の行は、最後に届いたサーバーの値に置き換える
-    /// （遅れて届いた古い行で、新しい行や保存の確認を戻さない）。
-    private func receiveOwnRow(_ person: Person, stamp: Int, fresh: Bool) -> Person {
-        if fresh, stamp >= ownRowStamp {
-            ownRowStamp = stamp
-            receiveOwnServerStatus(person)
-            return person
-        }
-        if ownRowStamp > 0, let row = ownServerStatus { return person.applying(row) }
-        if ownStatusOverlay == nil { ownServerStatus = UserStatusRow(person) }
-        return person
+    /// 取得で届いた本人の行を受け取り、名簿に置く本人の行を返す。`fresh` はサーバーから届いた行か
+    /// （保持中の名簿から引き継いだ行は、表示のために重ねた値を含むので、値が分かった後は受け取らない）。
+    /// 版の古い行は使わず、受け入れた最新の値か、まだ名簿に届いていない保存した値に置き換える。
+    private func receiveOwnRow(_ person: Person, fresh: Bool) -> Person {
+        if fresh || !ownStatus.known { ownStatus.receive(UserStatusRow(person)) }
+        return ownStatus.shown.map(person.applying) ?? person
     }
 
-    /// 保存済みの名簿を復元した後に呼ぶ。本人の行を記録し、保存した値を重ねる。
+    /// 表示する本人の値を、共有ユーザーと全件名簿の本人の行に置く。
+    private func showOwnStatus() {
+        guard let shown = ownStatus.shown else { return }
+        people[user.id] = (people[user.id] ?? user).applying(shown)
+        if let own = directory?[user.id] { directory?[user.id] = own.applying(shown) }
+    }
+
+    /// 保存済みの名簿を復元した後に呼ぶ。本人の行を記録する。
     private func restoreOwnStatus() {
-        if let own = people[user.id] { people[user.id] = receiveOwnRow(own, stamp: 0, fresh: false) }
-        overlayOwnStatus()
+        if let own = people[user.id] { people[user.id] = receiveOwnRow(own, fresh: false) }
     }
 
     /// 共有ユーザーの取得に成功し、本人の行がなかったとき（所属 0 件・ゲストなど）だけ、`GET /api/users/me/profile` を読み、
-    /// 読み終わるまで待つ。プロフィール画面と編集の入口が呼ぶ。セッションで 1 回だけ送り、進行中の取得は共有する（失敗したら次に呼んだときにやり直す）。
+    /// 読み終わるまで待つ。プロフィール画面と再試行が呼ぶ。読めたらセッションで読み直さず、進行中の取得は共有する（失敗したら次に呼んだときにやり直す）。
     func loadOwnStatusIfMissing() async {
         guard ownRowMissing else { return }
         await loadOwnProfile()
@@ -500,42 +495,39 @@ final class WorkspaceStore {
         await ownStatusTask?.value
     }
 
-    /// 本人のプロフィールの最後の取得に失敗し、まだ読み直していないか。
+    /// 本人のプロフィールの最後の取得に失敗し、まだ読み直していないか（在席・通知の一時停止の再読み込みに使う）。
     private(set) var ownProfileFailed = false
+
+    /// 本人の値を読めなかったときの再試行。共有ユーザーに本人がいなければ本人のプロフィールを、そうでなければ共有ユーザーを読み直す。
+    func retryOwnStatus() async {
+        guard active else { return }
+        ownStatusFailed = false
+        if ownRowMissing { await loadOwnStatusIfMissing() } else { await refresh() }
+    }
 
     private func startOwnStatus() {
         let token = sessionToken
-        fetchClock += 1
-        let stamp = fetchClock
-        let read = presence.beginProfileRead()
+        ownStatusFailed = false
         ownProfileFailed = false
+        let read = presence.beginProfileRead()
         ownStatusTask = Task { [weak self] in
             guard let self else { return }
             let profile: OwnProfile
-            do { profile = try await client.ownProfile() }
+            do { profile = try await client.ownStatus() }
             catch {
                 guard active, sessionToken == token else { return }
                 if case ZooError.expiredSession = error { report(error) }
                 ownStatusTask = nil
+                if !ownStatus.known { ownStatusFailed = true }
                 ownProfileFailed = true
                 return
             }
             guard active, sessionToken == token else { return }
             presence.receive(profile, from: read)
-            let status = profile.status
-            let received = receiveOwnRow(user.applying(status), stamp: stamp, fresh: true)
-            people[user.id] = (people[user.id] ?? user).applying(UserStatusRow(received))
-            if let own = directory?[user.id] { directory?[user.id] = own.applying(UserStatusRow(received)) }
-            overlayOwnStatus()
+            ownStatus.receive(UserStatusRow(profile))
+            showOwnStatus()
             peopleChanged()
         }
-    }
-
-    /// 保存した値を、本人の行に重ねる。
-    private func overlayOwnStatus() {
-        guard let saved = ownStatusOverlay?.latest else { return }
-        people[user.id] = (people[user.id] ?? user).applying(saved)
-        if let person = directory?[user.id] { directory?[user.id] = person.applying(saved) }
     }
 
     /// ステータスに使うカスタム・アカウントの絵文字の一覧。カスタムは期限つきで再利用し、アカウントは未取得のときだけ読む。
@@ -728,10 +720,10 @@ final class WorkspaceStore {
                 for person in lastSharedPeople { next[person.id] = person }
             }
             if fresh { directoryStamp = stamp }
-            // 本人の行は、重ねた値と同じでも届いたことを記録する（保存した値を重ね続けて、後の変更を隠さないため）。
+            // 本人の行は版で受け取り、古い行なら受け入れた値か、まだ届いていない保存した値に置き換える。
             let previousPeople = people
-            if let own = next[user.id] { next[user.id] = receiveOwnRow(own, stamp: stamp, fresh: fresh) }
-            if let saved = ownStatusOverlay?.latest, let own = next[user.id] { next[user.id] = own.applying(saved) }
+            if let own = next[user.id] { next[user.id] = receiveOwnRow(own, fresh: fresh) }
+            showOwnStatus()
             guard next != directory || people != previousPeople else { return }
             directory = next
             peopleChanged()
@@ -804,27 +796,29 @@ final class WorkspaceStore {
         case .failure(let error):
             // 認証切れは、従来どおり refresh の失敗と同じ経路で伝える。
             if case ZooError.expiredSession = error { report(error) }
+            if !ownStatus.known { ownStatusFailed = true }
             return
         }
         let previousPeople = self.people
         let previousDirectory = directory
-        // 本人の行は、より新しく始めた取得や保存の後なら、最後に届いたサーバーの値に置き換える。
+        // 全件名簿へ後から重ねる行は、サーバーから届いたままの値にする（本人の行を受け取り直しても、版で判定できる）。
+        let received = people
+        // 本人の行は版で受け取り、古い行なら受け入れた値か、まだ届いていない保存した値に置き換える。
         let ownIndex = people.firstIndex { $0.id == user.id }
-        if let ownIndex { people[ownIndex] = receiveOwnRow(people[ownIndex], stamp: stamp, fresh: fresh) }
+        if let ownIndex { people[ownIndex] = receiveOwnRow(people[ownIndex], fresh: fresh) }
         self.people = Dictionary(people.map { ($0.id, $0) }, uniquingKeysWith: { _, new in new })
         self.people.merge(resolvedAuthors) { current, _ in current }
-        if ownIndex == nil {
-            // 共有ユーザーに本人がいない（所属 0 件など）ときは、最後に届いた本人の値（本人のプロフィールを含む）を使う。
-            if let row = ownServerStatus { self.people[user.id] = (self.people[user.id] ?? user).applying(row) }
-        }
         if fresh, ownRowMissing != (ownIndex == nil) { ownRowMissing = ownIndex == nil }
+        // 本人の値が分からないまま、保存済みの名簿しか読めなかったときは、プロフィール画面で再試行できるようにする。
+        if !fresh, !ownStatus.known { ownStatusFailed = true }
         // 全件名簿は、取得できた時点の内容を優先し、その後に届いた共有ユーザーの更新だけを重ねる。
         // 全件名簿より後に始めた取得の結果だけを重ねる（先に始めた古い応答で、新しい名簿を戻さない）。
         // オフラインで復元した保存済みの共有ユーザーは、サーバーで確認していないため全件名簿へ重ねない。
-        if fresh, stamp >= peopleAppliedStamp { lastSharedPeople = people }
+        if fresh, stamp >= peopleAppliedStamp { lastSharedPeople = received }
         if fresh { peopleAppliedStamp = max(peopleAppliedStamp, stamp) }
         if fresh, directory != nil, stamp > directoryStamp { for person in people { directory?[person.id] = person } }
-        overlayOwnStatus()
+        // 共有ユーザーに本人がいない（所属 0 件など）ときも、受け取った本人の値（本人のプロフィールを含む）と保存した値を使う。
+        showOwnStatus()
         // 全件名簿だけが変わった場合（無効化・再有効化など）も、Siri の候補の再登録のために通知する。
         if self.people != previousPeople || directory != previousDirectory { peopleChanged() }
     }
@@ -1814,8 +1808,8 @@ final class WorkspaceStore {
         people = [:]
         directory = nil
         statusClockTask?.cancel(); statusClockTask = nil; statusClockTarget = nil
-        ownStatusOverlay = nil; ownServerStatus = nil; ownRowStamp = 0
-        ownStatusTask?.cancel(); ownStatusTask = nil; ownRowMissing = false; ownProfileFailed = false
+        ownStatus = OwnStatusTracker()
+        ownStatusTask?.cancel(); ownStatusTask = nil; ownRowMissing = false; ownStatusFailed = false; ownProfileFailed = false
         presence.shutdown()
         directoryFailed = false
         peopleDirectoryLoading = false

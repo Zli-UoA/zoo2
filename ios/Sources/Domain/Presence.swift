@@ -65,27 +65,6 @@ enum NotificationState: Equatable, Sendable {
     }
 }
 
-/// 本人のプロフィール（`GET`・`PATCH /api/users/me/profile`）のうち、ステータスと在席・通知の一時停止。
-struct OwnProfile: Equatable, Sendable {
-    var status: UserStatus
-    var presence: Presence?
-    var manualAway: Bool
-    var dndUntil: Date?
-}
-
-extension OwnProfile: Decodable {
-    private enum CodingKeys: String, CodingKey { case presence, presence_override, dnd_until }
-
-    init(from decoder: any Decoder) throws {
-        status = try UserStatus(from: decoder)
-        let values = try decoder.container(keyedBy: CodingKeys.self)
-        // 在席の項目を読めなくても、ステータスは使えるようにする（旧サーバーは返さない）。
-        presence = (try? values.decodeIfPresent(String.self, forKey: .presence)).flatMap { Presence(rawValue: $0) }
-        manualAway = (try? values.decodeIfPresent(String.self, forKey: .presence_override)) == "away"
-        dndUntil = (try? values.decodeIfPresent(String.self, forKey: .dnd_until)).flatMap { UserStatus.parseExpiry($0) }
-    }
-}
-
 /// 通知の一時停止の長さ（Web・TUI と同じ 30 分・1 時間・2 時間）。
 enum NotificationPause: Int, CaseIterable, Identifiable, Sendable {
     case minutes30 = 30, hour1 = 60, hours2 = 120
@@ -117,6 +96,8 @@ struct HeartbeatSchedule: Equatable, Sendable {
     private(set) var lastInput: Date?
     private(set) var lastAttempt: Date?
     private(set) var lastSuccess: Date?
+    /// まだ成功していない間の、最初の送信の時刻。成功がないまま 90 秒を過ぎたときも、次の操作まで止める基準にする。
+    private(set) var firstAttempt: Date?
     private(set) var inFlight = false
     /// 無操作 60 分か、最後の成功から 90 秒を過ぎて止めた。次の操作で再開する。
     private(set) var halted = false
@@ -129,9 +110,10 @@ struct HeartbeatSchedule: Equatable, Sendable {
     func lapsed(at now: Date) -> Bool {
         guard let lastInput else { return true }
         if halted || Self.elapsed(lastInput, now) >= Self.idleLimit { return true }
-        // 期限の切れた成功より後に操作していれば、その操作から送り直せる（遅れて届いた古い送信の成功で止めない）。
-        guard let lastSuccess, lastInput <= lastSuccess.addingTimeInterval(Self.lease) else { return false }
-        return Self.elapsed(lastSuccess, now) > Self.lease
+        // 最後の成功（まだなければ最初の送信）から 90 秒を過ぎたら止める。期限の切れた後に操作していれば、
+        // その操作から送り直せる（遅れて届いた古い送信の成功で止めない）。
+        guard let anchor = lastSuccess ?? firstAttempt, lastInput <= anchor.addingTimeInterval(Self.lease) else { return false }
+        return Self.elapsed(anchor, now) > Self.lease
     }
 
     /// 本人の操作（アプリを開く・タップ・キー入力）。止めていた（止めるはずだった）なら数え直し、
@@ -142,6 +124,7 @@ struct HeartbeatSchedule: Equatable, Sendable {
             halted = false
             lastAttempt = nil
             lastSuccess = nil
+            firstAttempt = nil
         }
         lastInput = now
         return lapsed
@@ -156,15 +139,18 @@ struct HeartbeatSchedule: Equatable, Sendable {
     /// 送るなら無操作 60 分までの残り秒数（1...3600）を返し、送信中にする。
     mutating func start(at now: Date) -> Int? {
         guard !inFlight, let lastInput else { return nil }
-        if !forced {
-            if lapsed(at: now) { halted = true }
-            if halted { return nil }
-            if let lastAttempt, now >= lastAttempt, now.timeIntervalSince(lastAttempt) < Self.interval { return nil }
+        // 「アクティブに変更」の直後でも、期限の後に操作していなければ送らない（`forced` は間隔の待ちだけを省く）。
+        if lapsed(at: now) {
+            halted = true
+            forced = false
         }
+        if halted { return nil }
+        if !forced, let lastAttempt, now >= lastAttempt, now.timeIntervalSince(lastAttempt) < Self.interval { return nil }
         let left = (Self.idleLimit - Self.elapsed(lastInput, now)).rounded(.up)
         forced = false
         inFlight = true
         lastAttempt = now
+        if lastSuccess == nil, firstAttempt == nil { firstAttempt = now }
         return Int(min(Self.idleLimit, max(1, left)))
     }
 

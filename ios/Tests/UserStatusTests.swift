@@ -54,7 +54,22 @@ struct UserStatusTests {
         #expect(empty.status(at: .now) == nil)
     }
 
-    @Test("保存は 3 つの値をそろえて送り、保存後のプロフィールから値を読む")
+    @Test("本人のプロフィールの版は、Electric の文字列と REST の数値のどちらも読み、列がなければ nil にする")
+    func decodesProfileRevision() throws {
+        let electric = try person(#"{"id":"u1","user_name":"sakura","display_name":"さくら","is_bot":"f","status_text":"","status_emoji":"","status_expires_at":null,"profile_rev":"12"}"#)
+        #expect(electric.profile_rev == 12)
+        let rest = try person(#"{"id":"u1","user_name":"sakura","display_name":"さくら","is_bot":false,"profile_rev":12}"#)
+        #expect(rest.profile_rev == 12)
+        // 旧サーバー・保存済みの名簿は列を持たない。
+        let legacy = try person(#"{"id":"u1","user_name":"sakura","display_name":"さくら","is_bot":false}"#)
+        #expect(legacy.profile_rev == nil)
+        let profile = try JSONDecoder().decode(OwnProfile.self, from: Data(#"{"id":"u1","status_text":"在宅","status_emoji":"","status_expires_at":null,"profile_rev":3}"#.utf8))
+        #expect(profile == OwnProfile(status: UserStatus(emoji: "", text: "在宅", expiresAt: nil), rev: 3))
+        let old = try JSONDecoder().decode(OwnProfile.self, from: Data(#"{"id":"u1","status_text":"在宅","status_emoji":""}"#.utf8))
+        #expect(old.rev == nil)
+    }
+
+    @Test("保存は 3 つの値と編集を開いた値の版をそろえて送り、保存後のプロフィールから値と版を読む")
     func savesStatus() async throws {
         let harness = try ChatHarness()
         defer { harness.close() }
@@ -63,15 +78,15 @@ struct UserStatusTests {
             #expect(request.httpMethod == "PATCH")
             let payload = try JSONDecoder().decode([String: JSONValue].self, from: StubProtocol.body(request))
             #expect(payload == ["status_text": .string("昼休み"), "status_emoji": .string(":sakura:"),
-                                "status_expires_at": .string("2026-12-27T03:15:00Z")])
-            let body = #"{"id":"u1","display_name":"","status_text":"昼休み","status_emoji":":sakura:","status_expires_at":"2026-12-27T03:15:00+00:00","fields":{},"presence":"active"}"#
+                                "status_expires_at": .string("2026-12-27T03:15:00Z"), "base_rev": .number(6)])
+            let body = #"{"id":"u1","display_name":"","status_text":"昼休み","status_emoji":":sakura:","status_expires_at":"2026-12-27T03:15:00+00:00","fields":{},"presence":"active","profile_rev":7}"#
             return (200, [:], Data(body.utf8))
         }
-        let saved = try await harness.client.updateStatus(UserStatus(emoji: ":sakura:", text: "昼休み", expiresAt: Self.expiry))
-        #expect(saved == UserStatus(emoji: ":sakura:", text: "昼休み", expiresAt: Self.expiry))
+        let saved = try await harness.client.updateStatus(UserStatus(emoji: ":sakura:", text: "昼休み", expiresAt: Self.expiry), baseRev: 6)
+        #expect(saved == OwnProfile(status: UserStatus(emoji: ":sakura:", text: "昼休み", expiresAt: Self.expiry), rev: 7))
     }
 
-    @Test("解除は空文字と null を送る")
+    @Test("解除は空文字と null を送り、版が分からなければ base_rev を送らない")
     func clearsStatus() async throws {
         let harness = try ChatHarness()
         defer { harness.close() }
@@ -80,7 +95,34 @@ struct UserStatusTests {
             #expect(payload == ["status_text": .string(""), "status_emoji": .string(""), "status_expires_at": .null])
             return (200, [:], Data(#"{"id":"u1","status_text":"","status_emoji":"","status_expires_at":null}"#.utf8))
         }
-        #expect(try await harness.client.updateStatus(.empty) == .empty)
+        #expect(try await harness.client.updateStatus(.empty, baseRev: nil) == OwnProfile(status: .empty, rev: nil))
+    }
+
+    @Test("古い版からの保存の 409 は、サーバーの今のプロフィールを持つ ProfileConflict として返す")
+    func reportsProfileConflict() async throws {
+        let harness = try ChatHarness()
+        defer { harness.close() }
+        harness.stub { request in
+            let payload = try JSONDecoder().decode([String: JSONValue].self, from: StubProtocol.body(request))
+            #expect(payload["base_rev"] == .number(4))
+            let body = #"{"error":"profile_conflict","profile":{"id":"u1","status_text":"会議中","status_emoji":"📅","status_expires_at":null,"profile_rev":5}}"#
+            return (409, [:], Data(body.utf8))
+        }
+        do {
+            _ = try await harness.client.updateStatus(UserStatus(emoji: "", text: "外出", expiresAt: nil), baseRev: 4)
+            Issue.record("古い版からの保存が成功しました")
+        } catch let conflict as ProfileConflict {
+            #expect(conflict.profile == OwnProfile(status: UserStatus(emoji: "📅", text: "会議中", expiresAt: nil), rev: 5))
+        }
+        // profile_conflict でない 409 は、ほかの拒否と同じに扱う。
+        harness.stub { _ in (409, [:], Data(#"{"error":"something else"}"#.utf8)) }
+        do {
+            _ = try await harness.client.updateStatus(.empty, baseRev: 4)
+            Issue.record("409 の保存が成功しました")
+        } catch {
+            #expect(!(error is ProfileConflict))
+            guard case ZooError.rejected(409, _) = error else { Issue.record("想定外のエラー: \(error)"); return }
+        }
     }
 
     @Test("過去の期限で拒否されたら、エラーとして返す")
@@ -90,7 +132,7 @@ struct UserStatusTests {
         harness.stub { _ in (400, [:], Data(#"{"error":"Status expiry must be in the future"}"#.utf8)) }
         // 編集画面は、この拒否のときだけ期限の選び直しを案内する。
         do {
-            _ = try await harness.client.updateStatus(UserStatus(emoji: "", text: "古い", expiresAt: Date(timeIntervalSince1970: 0)))
+            _ = try await harness.client.updateStatus(UserStatus(emoji: "", text: "古い", expiresAt: Date(timeIntervalSince1970: 0)), baseRev: nil)
             Issue.record("過去の期限の保存が成功しました")
         } catch {
             #expect(UserStatus.isPastExpiryRejection(error))
@@ -122,142 +164,22 @@ struct UserStatusTests {
         #expect(UserStatusExpiry.never.date(now: now, current: Self.expiry, custom: custom, calendar: calendar) == nil)
     }
 
-    @Test("保存したステータスは、名簿の同期を待たずに本人の行へ反映する")
-    func appliesOwnStatus() {
-        let client = PreviewChatClient()
-        let workspace = WorkspaceStore(client: client, user: client.currentUser, recentEmojiDefaults: nil)
-        let status = UserStatus(emoji: "🎧", text: "集中", expiresAt: Date(timeIntervalSince1970: 4_000_000_000))
-        workspace.applyOwnStatus(status)
-        #expect(workspace.selfPerson.status(at: .now) == status)
-        workspace.applyOwnStatus(.empty)
-        #expect(workspace.selfPerson.status(at: .now) == nil)
-    }
-
-    @Test("保存した値は、保存前の行の同期では消えず、新しい行が届くと置き換わる")
-    func ownStatusSurvivesStaleSync() async throws {
-        let client = PreviewChatClient()
-        let workspace = WorkspaceStore(client: client, user: client.currentUser, recentEmojiDefaults: nil)
-        let initial = client.previewStatus.text
-        await workspace.refresh()
-        for _ in 0..<100 where workspace.selfPerson.status_text != initial { try await Task.sleep(for: .milliseconds(20)) }
-        #expect(workspace.selfPerson.status_text == initial)
-        let saved = UserStatus(emoji: "🍜", text: "外出", expiresAt: nil)
-        workspace.applyOwnStatus(saved)
-        // サーバーの名簿は、まだ保存前の行を返す。
-        await workspace.refresh()
-        try await Task.sleep(for: .milliseconds(300))
-        #expect(workspace.selfPerson.status(at: .now) == saved)
-        // 別の端末での変更など、保存前と違う行が届いたら、そちらを使う。
-        client.previewStatus = UserStatus(emoji: "🏠", text: "帰宅", expiresAt: nil)
-        await workspace.refresh()
-        for _ in 0..<100 where workspace.selfPerson.status_text != "帰宅" { try await Task.sleep(for: .milliseconds(20)) }
-        #expect(workspace.selfPerson.status(at: .now) == UserStatus(emoji: "🏠", text: "帰宅", expiresAt: nil))
-    }
-
-    @Test("未設定から保存した無期限のステータスは、保存後の行が届いた後に別の端末で解除されると、解除を表示する")
-    func ownStatusFollowsLaterClear() async throws {
-        let client = PreviewChatClient()
-        client.previewStatus = .empty
-        let workspace = WorkspaceStore(client: client, user: client.currentUser, recentEmojiDefaults: nil)
-        let id = client.currentUser.id
-        await workspace.refresh()
-        for _ in 0..<100 where workspace.people[id] == nil { try await Task.sleep(for: .milliseconds(20)) }
-        #expect(workspace.selfPerson.status(at: .now) == nil)
-        let saved = UserStatus(emoji: "🍜", text: "外出", expiresAt: nil)
-        _ = try await client.updateStatus(saved)
-        workspace.applyOwnStatus(saved)
-        // 保存後の行（重ねた値と同じ）が届く。
-        await workspace.refresh()
-        try await Task.sleep(for: .milliseconds(300))
-        #expect(workspace.selfPerson.status(at: .now) == saved)
-        // 別の端末で解除する。
-        client.previewStatus = .empty
-        await workspace.refresh()
-        for _ in 0..<100 where workspace.selfPerson.status(at: .now) != nil { try await Task.sleep(for: .milliseconds(20)) }
-        #expect(workspace.selfPerson.status(at: .now) == nil)
-    }
-
-    @Test("保存後の行が届いた後に解除したら、解除前の行の同期で巻き戻さない")
-    func ownClearSurvivesStaleSync() async throws {
-        let client = PreviewChatClient()
-        client.previewStatus = .empty
-        let workspace = WorkspaceStore(client: client, user: client.currentUser, recentEmojiDefaults: nil)
-        let id = client.currentUser.id
-        await workspace.refresh()
-        for _ in 0..<100 where workspace.people[id] == nil { try await Task.sleep(for: .milliseconds(20)) }
-        let saved = UserStatus(emoji: "🍜", text: "外出", expiresAt: nil)
-        _ = try await client.updateStatus(saved)
-        workspace.applyOwnStatus(saved)
-        await workspace.refresh()
-        try await Task.sleep(for: .milliseconds(300))
-        // 解除を保存したが、サーバーの名簿はまだ解除前の行を返す。
-        workspace.applyOwnStatus(.empty)
-        await workspace.refresh()
-        try await Task.sleep(for: .milliseconds(300))
-        #expect(workspace.selfPerson.status(at: .now) == nil)
-        // 解除後の行が届いた後に別の端末で設定したら、そちらを表示する。
-        client.previewStatus = .empty
-        await workspace.refresh()
-        try await Task.sleep(for: .milliseconds(300))
-        let other = UserStatus(emoji: "🏠", text: "帰宅", expiresAt: nil)
-        client.previewStatus = other
-        await workspace.refresh()
-        for _ in 0..<100 where workspace.selfPerson.status_text != "帰宅" { try await Task.sleep(for: .milliseconds(20)) }
-        #expect(workspace.selfPerson.status(at: .now) == other)
-    }
-
-    @Test("続けて保存したとき、先の保存が届いても後の保存を残し、最後の保存か別の端末の変更が届いたら捨てる")
-    func overlaySettlesConsecutiveSaves() {
-        func status(_ text: String) -> UserStatus { UserStatus(emoji: "", text: text, expiresAt: nil) }
-        func row(_ text: String) -> UserStatusRow {
-            UserStatusRow(Person(id: "u1", user_name: "sakura", display_name: "さくら", status_text: text))
-        }
-        var overlay = OwnStatusOverlay(before: row("A"), saved: status("B"))
-        overlay.append(status("C"))
-        // 保存前の行のままなら、すべて残す。
-        #expect(overlay.settled(by: row("A")) == overlay)
-        // 先の保存（B）が届いても、後の保存（C）を重ね続ける。
-        let afterB = overlay.settled(by: row("B"))
-        #expect(afterB?.latest == status("C"))
-        #expect(afterB?.saved == [status("C")])
-        #expect(afterB?.settled(by: row("B")) == afterB)
-        // 最後の保存（C）が届いたら、重ねるのをやめる。
-        #expect(afterB?.settled(by: row("C")) == nil)
-        // 別の端末の変更（D）が届いたら、残りをすべて捨てる。
-        #expect(overlay.settled(by: row("D")) == nil)
-        #expect(afterB?.settled(by: row("D")) == nil)
-    }
-
-    @Test("A→B→C と続けて保存し、名簿に B、C、別の端末の D の順で届くと、C、C、D を表示する")
-    func ownStatusKeepsLaterSave() async throws {
-        let client = PreviewChatClient()
-        func status(_ text: String) -> UserStatus { UserStatus(emoji: "", text: text, expiresAt: nil) }
-        client.previewStatus = status("A")
-        let workspace = WorkspaceStore(client: client, user: client.currentUser, recentEmojiDefaults: nil)
-        await workspace.refresh()
-        for _ in 0..<100 where workspace.selfPerson.status_text != "A" { try await Task.sleep(for: .milliseconds(20)) }
-        #expect(workspace.selfPerson.status(at: .now) == status("A"))
-        workspace.applyOwnStatus(status("B"))
-        workspace.applyOwnStatus(status("C"))
-        // 先の保存（B）だけが名簿に届いても、後の保存（C）を表示し続ける。
-        client.previewStatus = status("B")
-        await workspace.refresh()
-        try await Task.sleep(for: .milliseconds(300))
-        #expect(workspace.selfPerson.status(at: .now) == status("C"))
-        client.previewStatus = status("C")
-        await workspace.refresh()
-        try await Task.sleep(for: .milliseconds(300))
-        #expect(workspace.selfPerson.status(at: .now) == status("C"))
-        // 別の端末の変更が届いたら、そちらを表示する。
-        client.previewStatus = status("D")
-        await workspace.refresh()
-        for _ in 0..<100 where workspace.selfPerson.status_text != "D" { try await Task.sleep(for: .milliseconds(20)) }
-        #expect(workspace.selfPerson.status(at: .now) == status("D"))
-    }
+    private func text(_ value: String) -> UserStatus { UserStatus(emoji: "", text: value, expiresAt: nil) }
 
     /// 条件を満たすまで、少しずつ待つ（上限 2 秒）。
     private func waitUntil(_ condition: () -> Bool) async throws {
         for _ in 0..<100 where !condition() { try await Task.sleep(for: .milliseconds(20)) }
+    }
+
+    /// 名簿を取り直し、届いた行を反映するまで待つ。
+    private func sync(_ workspace: WorkspaceStore) async throws {
+        await workspace.refresh()
+        try await Task.sleep(for: .milliseconds(300))
+    }
+
+    /// 編集画面と同じく、分かっている最新の版を base_rev に送って保存し、応答を反映する。
+    private func save(_ status: UserStatus, _ client: PreviewChatClient, _ workspace: WorkspaceStore) async throws {
+        workspace.applyOwnStatus(try await client.updateStatus(status, baseRev: workspace.ownStatusRev))
     }
 
     /// 名簿の再取得を始め、共有ユーザーの取得を受けるまで待って、その受けた順番を返す。
@@ -268,74 +190,208 @@ struct UserStatusTests {
         return try #require(client.requests("people").last)
     }
 
-    @Test("B を保存してすぐ解除すると、B が遅れて届いても、解除が届いても、解除のまま表示する")
-    func clearSurvivesLateEarlierSave() async throws {
-        let client = PreviewChatClient()
-        func status(_ text: String) -> UserStatus { UserStatus(emoji: "", text: text, expiresAt: nil) }
-        client.previewStatus = status("A")
+    /// 本人の行を `status` にして、名簿の初回の取得を終えたワークスペース。
+    private func loadedWorkspace(_ client: PreviewChatClient, _ status: UserStatus) async throws -> WorkspaceStore {
+        client.previewStatus = status
         let workspace = WorkspaceStore(client: client, user: client.currentUser, recentEmojiDefaults: nil)
         await workspace.refresh()
-        try await waitUntil { workspace.selfPerson.status_text == "A" }
-        // B を保存する。保存の後に始めた名簿の取得は B を読むが、応答が遅れる。
-        client.previewStatus = status("B")
-        workspace.applyOwnStatus(status("B"))
+        try await waitUntil { workspace.ownStatusLoad == .known }
+        #expect(workspace.ownStatusRev == client.previewRev)
+        return workspace
+    }
+
+    @Test("保存したステータスは、名簿の同期を待たずに本人の行へ反映する")
+    func appliesOwnStatus() {
+        let client = PreviewChatClient()
+        let workspace = WorkspaceStore(client: client, user: client.currentUser, recentEmojiDefaults: nil)
+        let status = UserStatus(emoji: "🎧", text: "集中", expiresAt: Date(timeIntervalSince1970: 4_000_000_000))
+        workspace.applyOwnStatus(OwnProfile(status: status, rev: 5))
+        #expect(workspace.selfPerson.status(at: .now) == status)
+        #expect(workspace.ownStatusRev == 5)
+        workspace.applyOwnStatus(OwnProfile(status: .empty, rev: 6))
+        #expect(workspace.selfPerson.status(at: .now) == nil)
+        #expect(workspace.ownStatusRev == 6)
+    }
+
+    @Test("届いた行は版だけで判定し、保存の版以上の行がその保存と前の保存を確認する。受け入れた版より古い行は使わない")
+    func trackerSettlesByRevision() {
+        func row(_ value: String, _ rev: Int64?) -> UserStatusRow { UserStatusRow(OwnProfile(status: text(value), rev: rev)) }
+        var tracker = OwnStatusTracker()
+        #expect(!tracker.known && tracker.shown == nil && tracker.rev == nil)
+        #expect(tracker.receive(row("A", 1)))
+        tracker.saved(OwnProfile(status: text("B"), rev: 2))
+        tracker.saved(OwnProfile(status: text("C"), rev: 3))
+        #expect(tracker.shown == row("C", 3) && tracker.rev == 3)
+        // 保存前の行が届いても、保存した値を重ね続ける。
+        #expect(tracker.receive(row("A", 1)))
+        #expect(tracker.pending.map(\.rev) == [2, 3])
+        // 先の保存（B）が届いても、後の保存（C）を重ね続ける。
+        #expect(tracker.receive(row("B", 2)))
+        #expect(tracker.pending.map(\.rev) == [3] && tracker.shown == row("C", 3))
+        // B の後に、遅れて保存前の行が届いても使わない。
+        #expect(!tracker.receive(row("A", 1)))
+        #expect(tracker.server == row("B", 2) && tracker.shown == row("C", 3))
+        // 最後の保存（C）が届いたら、重ねるのをやめる。
+        #expect(tracker.receive(row("C", 3)))
+        #expect(tracker.pending.isEmpty && tracker.shown == row("C", 3))
+        // 期限切れの片付けは版を進めないので、同じ版の行も受け取る。
+        #expect(tracker.receive(row("", 3)))
+        #expect(tracker.shown == row("", 3))
+        // 別の端末の変更（D）は版が進んでいるので受け取る。
+        #expect(tracker.receive(row("D", 4)))
+        #expect(tracker.shown == row("D", 4))
+        // 保存の応答より先に、同じか新しい版の行が届いていたら、保存した値を重ねない。
+        tracker.saved(OwnProfile(status: text("E"), rev: 4))
+        #expect(tracker.pending.isEmpty && tracker.shown == row("D", 4))
+        // 版のある行の後に、版のない行（旧サーバー・古い保存済みの名簿）が届いても使わない。
+        #expect(!tracker.receive(row("F", nil)))
+        #expect(tracker.shown == row("D", 4))
+    }
+
+    @Test("A→B→C と続けて保存し、届いた行の版で B、C を確認してから、別の端末の D を表示する")
+    func ownStatusKeepsLaterSave() async throws {
+        let client = PreviewChatClient()
+        let workspace = try await loadedWorkspace(client, text("A"))
+        let before = client.previewOwnProfile
+        try await save(text("B"), client, workspace)
+        let savedB = client.previewOwnProfile
+        try await save(text("C"), client, workspace)
+        #expect(workspace.selfPerson.status(at: .now) == text("C"))
+        // 名簿の反映が遅れ、保存前の A が届いても C のまま。
+        client.shapeOwnRow = before
+        try await sync(workspace)
+        #expect(workspace.selfPerson.status(at: .now) == text("C"))
+        // 先の保存（B）だけが名簿に届いても、後の保存（C）を表示し続ける。
+        client.shapeOwnRow = savedB
+        try await sync(workspace)
+        #expect(workspace.selfPerson.status(at: .now) == text("C"))
+        client.shapeOwnRow = nil
+        try await sync(workspace)
+        #expect(workspace.selfPerson.status(at: .now) == text("C"))
+        // 別の端末の変更が届いたら、そちらを表示する。
+        client.previewStatus = text("D")
+        await workspace.refresh()
+        try await waitUntil { workspace.selfPerson.status_text == "D" }
+        #expect(workspace.selfPerson.status(at: .now) == text("D"))
+    }
+
+    @Test("保存後の行が届いた後に解除したら、解除前の行の同期で巻き戻さず、その後の別の端末の変更は表示する")
+    func ownClearSurvivesStaleSync() async throws {
+        let client = PreviewChatClient()
+        let workspace = try await loadedWorkspace(client, .empty)
+        try await save(text("外出"), client, workspace)
+        try await sync(workspace)
+        #expect(workspace.selfPerson.status(at: .now) == text("外出"))
+        // 解除を保存したが、サーバーの名簿はまだ解除前の行を返す。
+        let saved = client.previewOwnProfile
+        try await save(.empty, client, workspace)
+        client.shapeOwnRow = saved
+        try await sync(workspace)
+        #expect(workspace.selfPerson.status(at: .now) == nil)
+        // 解除が届いた後に別の端末で設定したら、そちらを表示する（保存前の値に戻っても、版が進んでいれば使う）。
+        client.shapeOwnRow = nil
+        try await sync(workspace)
+        client.previewStatus = text("外出")
+        await workspace.refresh()
+        try await waitUntil { workspace.selfPerson.status_text == "外出" }
+        #expect(workspace.selfPerson.status(at: .now) == text("外出"))
+    }
+
+    @Test("未設定から B を保存してすぐ解除すると、解除後に始めた取得が「保存前の未設定 → B → 解除後の未設定」の順に返しても、B を表示しない")
+    func clearSurvivesLateEarlierSave() async throws {
+        let client = PreviewChatClient()
+        let workspace = try await loadedWorkspace(client, .empty)
+        let unsetBefore = client.previewOwnProfile
+        try await save(text("B"), client, workspace)
+        let savedB = client.previewOwnProfile
+        // 保存の後に始めた名簿の取得は B を読むが、応答が遅れる。
         client.heldKinds = ["people"]
         let late = try await startPeopleFetch(client, workspace)
         client.heldKinds = []
         // すぐに解除する。
-        client.previewStatus = .empty
-        workspace.applyOwnStatus(.empty)
+        try await save(.empty, client, workspace)
         #expect(workspace.selfPerson.status(at: .now) == nil)
-        // 遅れていた B が届いても、解除のまま。
+        // 解除の前に始めて遅れていた B が届いても、解除のまま。
         client.heldRequests.remove(late)
         try await Task.sleep(for: .milliseconds(300))
         #expect(workspace.selfPerson.status(at: .now) == nil)
-        // 解除の後に始めた取得でも、名簿の反映が遅れて B が届くことがある。それでも解除のまま。
-        client.previewStatus = status("B")
-        await workspace.refresh()
-        try await Task.sleep(for: .milliseconds(300))
+        // 解除の後に始めた取得でも、Shape の反映が遅れて、保存前の未設定 → B → 解除後の未設定の順に届く。
+        // 保存前の未設定と解除後の未設定は同じ値なので、値では区別できない。版で判定する。
+        client.shapeOwnRow = unsetBefore
+        try await sync(workspace)
         #expect(workspace.selfPerson.status(at: .now) == nil)
-        // 解除が届く。
-        client.previewStatus = .empty
-        await workspace.refresh()
-        try await Task.sleep(for: .milliseconds(300))
+        client.shapeOwnRow = savedB
+        try await sync(workspace)
         #expect(workspace.selfPerson.status(at: .now) == nil)
+        client.shapeOwnRow = nil
+        try await sync(workspace)
+        #expect(workspace.selfPerson.status(at: .now) == nil)
+        #expect(workspace.ownStatusRev == client.previewRev)
         // 解除が届いた後は、保存した値を重ねない（別の端末の変更を表示する）。
-        client.previewStatus = status("D")
+        client.previewStatus = text("D")
         await workspace.refresh()
         try await waitUntil { workspace.selfPerson.status_text == "D" }
-        #expect(workspace.selfPerson.status(at: .now) == status("D"))
+        #expect(workspace.selfPerson.status(at: .now) == text("D"))
     }
 
     @Test("全件名簿で保存を確認した後に、先に始めた共有ユーザーの取得から保存前の行が届いても、表示を戻さない")
     func staleSharedRowAfterDirectoryConfirmation() async throws {
         let client = PreviewChatClient()
-        func status(_ text: String) -> UserStatus { UserStatus(emoji: "", text: text, expiresAt: nil) }
-        client.previewStatus = status("A")
-        let workspace = WorkspaceStore(client: client, user: client.currentUser, recentEmojiDefaults: nil)
+        let workspace = try await loadedWorkspace(client, text("A"))
         let id = client.currentUser.id
-        await workspace.refresh()
-        try await waitUntil { workspace.selfPerson.status_text == "A" }
-        workspace.applyOwnStatus(status("B"))
+        let before = client.previewOwnProfile
+        try await save(text("B"), client, workspace)
         // 保存の後に始めた共有ユーザーの取得は、名簿の反映が遅れて A を読み、応答も遅れる。
+        client.shapeOwnRow = before
         client.heldKinds = ["people"]
         let stale = try await startPeopleFetch(client, workspace)
         client.heldKinds = []
         // その後に始めた全件名簿の取得が、保存した B を確認する。
-        client.previewStatus = status("B")
+        client.shapeOwnRow = nil
         await workspace.loadDirectory()
-        #expect(workspace.selfPerson.status(at: .now) == status("B"))
-        #expect(workspace.directory?[id]?.status(at: .now) == status("B"))
+        #expect(workspace.selfPerson.status(at: .now) == text("B"))
+        #expect(workspace.directory?[id]?.status(at: .now) == text("B"))
         // 先に始めた共有ユーザーの取得から A が届いても、B のまま。
         client.heldRequests.remove(stale)
         try await Task.sleep(for: .milliseconds(300))
-        #expect(workspace.selfPerson.status(at: .now) == status("B"))
-        #expect(workspace.directory?[id]?.status(at: .now) == status("B"))
-        // 後に始めた取得で別の端末の変更が届けば、そちらを表示する。
-        client.previewStatus = status("D")
+        #expect(workspace.selfPerson.status(at: .now) == text("B"))
+        #expect(workspace.directory?[id]?.status(at: .now) == text("B"))
+        // 別の端末の変更が届けば、そちらを表示する。
+        client.previewStatus = text("D")
         await workspace.refresh()
         try await waitUntil { workspace.selfPerson.status_text == "D" }
-        #expect(workspace.selfPerson.status(at: .now) == status("D"))
+        #expect(workspace.selfPerson.status(at: .now) == text("D"))
+    }
+
+    @Test("開いた後に別の端末で変わっていたら、保存は 409 になり、サーバーの今の値を使い、その版から保存し直せる")
+    func adoptsConflictingProfile() async throws {
+        let client = PreviewChatClient()
+        let workspace = try await loadedWorkspace(client, text("A"))
+        // 編集を開いた時点の版。
+        let baseRev = workspace.ownStatusRev
+        let before = client.previewOwnProfile
+        // 別の端末で D を保存したが、名簿にはまだ届かない。
+        client.previewStatus = text("D")
+        client.shapeOwnRow = before
+        do {
+            _ = try await client.updateStatus(text("B"), baseRev: baseRev)
+            Issue.record("古い版からの保存が成功しました")
+        } catch let conflict as ProfileConflict {
+            // サーバーは上書きしない。
+            #expect(client.previewStatus == text("D"))
+            #expect(conflict.profile == client.previewOwnProfile)
+            workspace.adoptOwnProfile(conflict.profile)
+        }
+        #expect(workspace.selfPerson.status(at: .now) == text("D"))
+        #expect(workspace.ownStatusRev == client.previewRev)
+        // 古い行が名簿に届いても、受け取った D のまま。
+        try await sync(workspace)
+        #expect(workspace.selfPerson.status(at: .now) == text("D"))
+        // 確認した後、受け取った版から保存し直すと保存できる。
+        try await save(text("B"), client, workspace)
+        #expect(client.previewStatus == text("B"))
+        #expect(workspace.selfPerson.status(at: .now) == text("B"))
+        #expect(ProfileConflict.message.contains("もう一度保存"))
     }
 
     @Test("共有ユーザーに本人がいないときだけ本人のプロフィールを読み、同時に開いても 1 回だけ送る")
@@ -345,36 +401,79 @@ struct UserStatusTests {
         await listedWorkspace.refresh()
         try await waitUntil { listedWorkspace.people[listed.currentUser.id] != nil }
         await listedWorkspace.loadOwnStatusIfMissing()
-        #expect(listed.requests("ownProfile").isEmpty)
+        #expect(listed.requests("ownStatus").isEmpty)
 
         let client = PreviewChatClient()
         client.listsCurrentUser = false
         let saved = UserStatus(emoji: "🏠", text: "在宅", expiresAt: nil)
         client.previewStatus = saved
         let workspace = WorkspaceStore(client: client, user: client.currentUser, recentEmojiDefaults: nil)
-        // 共有ユーザーを取得する前は読まない。
+        // 共有ユーザーを取得する前は読まず、本人の値は読み込み中（未設定ではない）として編集を開かない。
         await workspace.loadOwnStatusIfMissing()
-        #expect(client.requests("ownProfile").isEmpty)
+        #expect(client.requests("ownStatus").isEmpty)
+        #expect(workspace.ownStatusLoad == .loading)
         await workspace.refresh()
         try await waitUntil { workspace.ownRowMissing }
         #expect(workspace.ownRowMissing)
+        #expect(workspace.ownStatusLoad == .loading)
         // プロフィールと編集の入口から同時に読んでも、要求は 1 件にまとめる。
-        client.heldKinds = ["ownProfile"]
+        client.heldKinds = ["ownStatus"]
         let profile = Task { await workspace.loadOwnStatusIfMissing() }
         let editor = Task { await workspace.loadOwnStatusIfMissing() }
-        try await waitUntil { !client.requests("ownProfile").isEmpty }
+        try await waitUntil { !client.requests("ownStatus").isEmpty }
         try await Task.sleep(for: .milliseconds(100))
-        #expect(client.requests("ownProfile").count == 1)
+        #expect(client.requests("ownStatus").count == 1)
+        #expect(workspace.ownStatusLoad == .loading)
         client.heldRequests.removeAll()
         await profile.value
         await editor.value
+        #expect(workspace.ownStatusLoad == .known)
         #expect(workspace.selfPerson.status(at: .now) == saved)
+        #expect(workspace.ownStatusRev == client.previewRev)
         // 名簿を取り直しても表示を保ち、同じセッションでは読み直さない。
-        await workspace.refresh()
-        try await Task.sleep(for: .milliseconds(300))
+        try await sync(workspace)
         #expect(workspace.selfPerson.status(at: .now) == saved)
         await workspace.loadOwnStatusIfMissing()
-        #expect(client.requests("ownProfile").count == 1)
+        #expect(client.requests("ownStatus").count == 1)
+    }
+
+    @Test("本人のプロフィールを読めなければ、未設定ではなく失敗として編集を開かず、再読み込みで読み直す")
+    func ownStatusFailureOffersRetry() async throws {
+        let client = PreviewChatClient()
+        client.listsCurrentUser = false
+        let saved = UserStatus(emoji: "🏠", text: "在宅", expiresAt: nil)
+        client.previewStatus = saved
+        client.failingKinds = ["ownStatus"]
+        let workspace = WorkspaceStore(client: client, user: client.currentUser, recentEmojiDefaults: nil)
+        await workspace.refresh()
+        try await waitUntil { workspace.ownRowMissing }
+        await workspace.loadOwnStatusIfMissing()
+        #expect(workspace.ownStatusLoad == .failed)
+        #expect(workspace.ownStatusRev == nil)
+        client.failingKinds = []
+        await workspace.retryOwnStatus()
+        #expect(workspace.ownStatusLoad == .known)
+        #expect(workspace.selfPerson.status(at: .now) == saved)
+        #expect(client.requests("ownStatus").count == 2)
+    }
+
+    @Test("共有ユーザーを読めず本人の値が分からなければ失敗として示し、再読み込みで名簿を読み直す")
+    func rosterFailureOffersRetry() async throws {
+        let client = PreviewChatClient()
+        let saved = UserStatus(emoji: "🏠", text: "在宅", expiresAt: nil)
+        client.previewStatus = saved
+        client.failingKinds = ["people"]
+        let workspace = WorkspaceStore(client: client, user: client.currentUser, recentEmojiDefaults: nil)
+        await workspace.refresh()
+        try await waitUntil { workspace.ownStatusLoad == .failed }
+        #expect(workspace.ownStatusLoad == .failed)
+        client.failingKinds = []
+        await workspace.retryOwnStatus()
+        try await waitUntil { workspace.ownStatusLoad == .known }
+        #expect(workspace.ownStatusLoad == .known)
+        #expect(workspace.selfPerson.status(at: .now) == saved)
+        // 共有ユーザーに本人がいるので、本人のプロフィールは読まない。
+        #expect(client.requests("ownStatus").isEmpty)
     }
 
     @Test("絵文字の一覧は、応答が遅れても画面ごとに要求を重ねず、空の一覧も取得済みとして扱う")
@@ -400,16 +499,6 @@ struct UserStatusTests {
         await workspace.loadStatusEmojis()
         #expect(client.requests("emojis").count == 1)
         #expect(client.requests("emojiAccounts").count == 1)
-    }
-
-    @Test("届いた行が保存した値と同じかは、期限の表記によらず日時で比べる")
-    func rowMatchesSavedStatus() {
-        let row = UserStatusRow(Person(id: "u1", user_name: "sakura", display_name: "さくら",
-                                       status_text: "昼休み", status_emoji: "🍱", status_expires_at: "2026-12-27 03:15:00+00"))
-        #expect(row.matches(UserStatus(emoji: "🍱", text: "昼休み", expiresAt: Self.expiry)))
-        #expect(!row.matches(UserStatus(emoji: "🍱", text: "昼休み", expiresAt: nil)))
-        #expect(!row.matches(UserStatus(emoji: "🍱", text: "昼休み", expiresAt: Self.expiry.addingTimeInterval(60))))
-        #expect(UserStatusRow(Person(id: "u1", user_name: "sakura", display_name: "さくら")).matches(.empty))
     }
 
     @Test("Web が保存する Emoji Kitchen のステータス（コードポイントの組）を読み、絵文字の組として示す")
