@@ -615,6 +615,35 @@ struct UserStatusTests {
         #expect(workspace.presence.own.manualAway == true)
     }
 
+    @Test("設定を開いたときの読み直しは版によらず読み、読んでいる間に求めたらその後に 1 回だけ読む")
+    func rereadsOwnProfileForSettings() async throws {
+        let client = PreviewChatClient()
+        let workspace = try await loadedWorkspace(client, text("A"))
+        await workspace.loadOwnProfile()
+        let reads = client.requests("ownStatus").count
+        // 別の端末がタイムゾーンだけを変えた（版は進まない）。
+        client.previewTimeZone = OwnTimeZone(name: "Europe/London", automatic: false)
+        workspace.rereadOwnProfile()
+        try await waitUntil { workspace.timeZone.setting == OwnTimeZone(name: "Europe/London", automatic: false) }
+        #expect(client.requests("ownStatus").count == reads + 1)
+        // 読んでいる間に 2 回求めても、読み終えた後の 1 回にまとめる。
+        client.heldKinds = ["ownStatus"]
+        workspace.rereadOwnProfile()
+        try await waitUntil { client.requests("ownStatus").count == reads + 2 }
+        client.previewTimeZone = OwnTimeZone(name: "Asia/Kathmandu", automatic: false)
+        workspace.rereadOwnProfile()
+        workspace.rereadOwnProfile()
+        #expect(client.requests("ownStatus").count == reads + 2)
+        client.heldKinds = []
+        client.heldRequests.removeAll()
+        try await waitUntil { workspace.timeZone.setting?.name == "Asia/Kathmandu" }
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(client.requests("ownStatus").count == reads + 3)
+        // タイムゾーンの保存の応答を使わなかったときも、同じ読み直しを求める。
+        workspace.timeZone.onSuperseded?()
+        try await waitUntil { client.requests("ownStatus").count == reads + 4 }
+    }
+
     @Test("この端末でステータスを保存した後も、通知の一時停止は保存の応答の版から保存でき、409 にならない")
     func presenceSaveAfterOwnStatusSave() async throws {
         let client = PreviewChatClient()

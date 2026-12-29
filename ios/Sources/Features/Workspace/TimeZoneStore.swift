@@ -46,6 +46,9 @@ final class TimeZoneStore {
     /// アカウントに値がなかったところへ、この端末の値を自動で設定した（全員に公開されることを伝える）。
     var notice: String?
     @ObservationIgnored var onExpiredSession: (() -> Void)?
+    /// 保存の応答を待つ間に、取得かほかの保存でタイムゾーンを受け取った。どちらが後に確定したかは応答の順では分からない
+    /// （タイムゾーンの保存は版を進めない）ので、応答のゾーンを使わずに本人のプロフィールを読み直してもらう。
+    @ObservationIgnored var onSuperseded: (() -> Void)?
 
     @ObservationIgnored private let client: any TimeZoneClient
     @ObservationIgnored private let memory: DetectedTimeZoneMemory
@@ -74,6 +77,8 @@ final class TimeZoneStore {
     /// 使った本人のプロフィールの版の最大。これより古い応答からは、タイムゾーンも応答時刻も採らない
     /// （タイムゾーンだけの保存は版を進めないので、同じ版は使う）。
     @ObservationIgnored private var knownRev: Int64?
+    /// タイムゾーンを受け取るたびに進める（取得・保存の応答・ほかの保存）。保存を送ったときから進んでいたら、その応答は使わない。
+    @ObservationIgnored private var taken = 0
 
     init(client: any TimeZoneClient, server: String, userID: String, defaults: UserDefaults?,
          device: @escaping () -> TimeZone = { TimeZone.autoupdatingCurrent }, now: @escaping () -> Date = { Date() }) {
@@ -94,12 +99,20 @@ final class TimeZoneStore {
     /// 読んだ本人のプロフィールの設定。読み始めた後に保存の応答を受け取っていたら、古い値なので使わない。
     func receiveRead(_ profile: OwnProfile, from read: Int) {
         guard !stopped, read == generation, profile.timeZone != nil, takesRev(profile) else { return }
+        taken += 1
         apply(profile.timeZone)
     }
 
-    /// タイムゾーンの保存の応答。使ったかを返す。
-    private func receiveSaved(_ profile: OwnProfile) -> Bool {
-        guard !stopped, let zone = profile.timeZone, takesRev(profile) else { return false }
+    /// タイムゾーンの保存の応答。`sent` は送ったときの `taken`。使ったかを返す。
+    private func receiveSaved(_ profile: OwnProfile, sent: Int) -> Bool {
+        guard !stopped, let zone = profile.timeZone else { return false }
+        // 待つ間に取得・ほかの保存でタイムゾーンを受け取っていたら、応答のゾーンは使わずに読み直す。
+        guard taken == sent else {
+            onSuperseded?()
+            return false
+        }
+        guard takesRev(profile) else { return false }
+        taken += 1
         generation += 1
         zoneAnsweredAt = now()
         apply(zone)
@@ -124,6 +137,7 @@ final class TimeZoneStore {
             if elapsed >= 0, elapsed < Self.otherSaveTimeout { return }
         }
         guard takesRev(profile) else { return }
+        taken += 1
         generation += 1
         apply(zone)
     }
@@ -181,6 +195,7 @@ final class TimeZoneStore {
         // 時間をおいた送り直しは、失敗ごとに 1 回だけ。送り直し以外の送信（前面への復帰・端末の変更）から数え直す。
         if !resend { retried = false }
         let client = self.client
+        let sent = taken
         sendTask = Task { [weak self] in
             let result: Result<OwnProfile, any Error>
             do { result = .success(try await client.updateTimeZone(zone, automatic: nil)) } catch { result = .failure(error) }
@@ -191,10 +206,10 @@ final class TimeZoneStore {
             case .success(let profile):
                 clearFailure()
                 memory.value = zone
-                if receiveSaved(profile) {
+                if receiveSaved(profile, sent: sent) {
                     if first, profile.timeZone?.name == zone { notice = UserTimeZoneText.applied(zone) }
                 } else {
-                    // 古い版の応答で使わなかったときも、送る間に変わった端末の値を確かめる。
+                    // 古い版か、待つ間に別の値を受け取って使わなかったときも、送る間に変わった端末の値を確かめる。
                     check()
                 }
             case .failure(let error):
@@ -264,6 +279,7 @@ final class TimeZoneStore {
             await pending?.value
             // 待つ間にサインアウト・アカウント切替があれば送らない。
             guard let self, !stopped, !Task.isCancelled else { return }
+            let sent = taken
             let result: Result<OwnProfile, any Error>
             do { result = .success(try await client.updateTimeZone(name, automatic: automatic)) } catch { result = .failure(error) }
             guard !stopped else { return }
@@ -273,8 +289,8 @@ final class TimeZoneStore {
             case .success(let profile):
                 clearFailure()
                 if let detected { memory.value = detected }
-                // 古い版の応答で使わなかったときも、保存の間に変わった端末の値を確かめる。
-                if !receiveSaved(profile) { check() }
+                // 古い版か、待つ間に別の値を受け取って使わなかったときも、保存の間に変わった端末の値を確かめる。
+                if !receiveSaved(profile, sent: sent) { check() }
             case .failure(let error):
                 if case ZooError.expiredSession = error { onExpiredSession?(); return }
                 if case ZooError.rejected(400, _) = error { self.error = UserTimeZoneText.invalid } else { self.error = UserTimeZoneText.saveFailed }

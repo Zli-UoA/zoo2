@@ -366,6 +366,50 @@ struct UserTimeZoneTests {
         #expect(store.setting == OwnTimeZone(name: "Asia/Kathmandu", automatic: false))
     }
 
+    @Test("自動の送信の応答を待つ間に取得でタイムゾーンを受け取ったら、応答のゾーンを使わずに読み直す")
+    func supersededSendRereads() async throws {
+        let harness = ZoneHarness(zone: OwnTimeZone(name: "Asia/Tokyo", automatic: true))
+        harness.device = TimeZone(identifier: "Europe/London")!
+        let store = harness.store()
+        var rereads = 0
+        store.onSuperseded = { rereads += 1 }
+        store.sceneChanged(active: true)
+        harness.client.hold = true
+        store.receiveRead(harness.profile, from: store.beginRead())
+        try await waitUntil { harness.client.waiting }
+        // 待つ間に、別の端末が手動にした値を読んだ。
+        let manual = OwnTimeZone(name: "Asia/Kathmandu", automatic: false)
+        store.receiveRead(OwnProfile(status: .empty, rev: 1, timeZone: manual), from: store.beginRead())
+        harness.client.hold = false
+        try await waitUntil { rereads == 1 }
+        #expect(store.setting == manual)
+        #expect(store.notice == nil)
+        #expect(harness.client.sent.count == 1)
+    }
+
+    @Test("設定の保存の応答を待つ間に取得でタイムゾーンを受け取ったら、応答のゾーンを使わずに読み直す。受け取らなければ使う")
+    func supersededSaveRereads() async throws {
+        let harness = ZoneHarness(zone: OwnTimeZone(name: "Asia/Tokyo", automatic: true))
+        let store = harness.store()
+        var rereads = 0
+        store.onSuperseded = { rereads += 1 }
+        store.receiveRead(harness.profile, from: store.beginRead())
+        harness.client.hold = true
+        store.setAutomatic(false)
+        try await waitUntil { harness.client.waiting }
+        let other = OwnTimeZone(name: "Europe/London", automatic: true)
+        store.receiveRead(OwnProfile(status: .empty, rev: 1, timeZone: other), from: store.beginRead())
+        harness.client.hold = false
+        try await waitUntil { rereads == 1 }
+        #expect(store.setting == other)
+        #expect(store.error == nil)
+        // 待つ間に何も受け取らなかった保存の応答は使う。
+        store.receiveRead(OwnProfile(status: .empty, rev: 1, timeZone: OwnTimeZone(name: "Asia/Tokyo", automatic: true)), from: store.beginRead())
+        store.setAutomatic(false)
+        try await waitUntil { store.setting?.automatic == false }
+        #expect(rereads == 1)
+    }
+
     @Test("タイムゾーンの応答から15秒を過ぎて届いたほかの保存の応答は、タイムゾーンも受け取る")
     func acceptsOtherSaveAfterWindow() async throws {
         let harness = ZoneHarness(zone: OwnTimeZone(name: "Asia/Tokyo", automatic: true))

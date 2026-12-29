@@ -247,6 +247,8 @@ private struct ProfileSettingsView: View {
     let webSettings: URL?
     @State private var confirmingLogout = false
     @State private var enabling = false
+    /// この設定画面を開いて、本人のプロフィールを読み直したか（選択の画面から戻ったときは読まない）。
+    @State private var ownProfileReread = false
     @AppStorage(AppearancePreference.key) private var appearance = AppearancePreference.system
     @AppStorage(HomeVisibilityPreference.key) private var homeVisible = true
 
@@ -348,6 +350,14 @@ private struct ProfileSettingsView: View {
         .task(id: enabling) {
             if enabling { await session.notifications.enable(); enabling = false }
         }
+        .onAppear(perform: rereadOwnProfileOnce)
+    }
+
+    /// 別の端末でのタイムゾーンだけの変更は版を進めず名簿では分からないので、開いたときに本人のプロフィールを 1 回読む。
+    private func rereadOwnProfileOnce() {
+        guard !ownProfileReread, let workspace = session.workspace else { return }
+        ownProfileReread = true
+        workspace.rereadOwnProfile()
     }
 }
 

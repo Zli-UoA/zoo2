@@ -397,6 +397,7 @@ final class WorkspaceStore {
         appSurfaces.onExpiredSession = { [weak self] in self?.onExpiredSession?() }
         presence.onExpiredSession = { [weak self] in self?.onExpiredSession?() }
         timeZone.onExpiredSession = { [weak self] in self?.onExpiredSession?() }
+        timeZone.onSuperseded = { [weak self] in self?.rereadOwnProfile() }
         // 在席・通知の一時停止の保存も `profile_rev` で競合を判定する（`base_rev` は表示している設定の版）。
         // 在席・通知の一時停止の保存の応答は、受け入れた本人の行より版が新しいときだけステータスもそろえる（同じ版なら名簿を優先し、
         // 版のない旧 API の応答では書き戻さない）。
@@ -723,10 +724,23 @@ final class WorkspaceStore {
     private func finishOwnProfileRead(_ token: UUID) {
         guard sessionToken == token else { return }
         ownProfileReading = false
-        guard ownProfileReadAgain, active else { return }
+        let forced = ownProfileForcedAgain
+        guard ownProfileReadAgain || forced, active else { return }
         ownProfileReadAgain = false
-        // 読んだ設定の版が、読んでいる間に名簿で知った版に追いついていれば、読み直さない。
-        if let requested = ownProfileRequestedRev, let known = presence.settingsRev, known >= requested { return }
+        ownProfileForcedAgain = false
+        // 読んだ設定の版が、読んでいる間に名簿で知った版に追いついていれば、読み直さない（版の分からない読み直しは除く）。
+        if !forced, let requested = ownProfileRequestedRev, let known = presence.settingsRev, known >= requested { return }
+        startOwnStatus()
+    }
+
+    /// 本人のプロフィールをもう 1 回読む。タイムゾーンだけの変更は版を進めず、名簿の版では分からないため、設定の
+    /// 「アカウントとプロフィール」を開いたときと、タイムゾーンの保存の応答を使わなかったときに呼ぶ。読んでいる間なら、その後に 1 回読む。
+    func rereadOwnProfile() {
+        guard active else { return }
+        if ownProfileReading {
+            ownProfileForcedAgain = true
+            return
+        }
         startOwnStatus()
     }
 
@@ -783,6 +797,8 @@ final class WorkspaceStore {
     /// 本人のプロフィールを読んでいるか。読んでいる間の読み直しの要求は `ownProfileReadAgain` にまとめる。
     @ObservationIgnored private var ownProfileReading = false
     @ObservationIgnored private var ownProfileReadAgain = false
+    /// 版によらない読み直し（`rereadOwnProfile`）を、読んでいる間に求められたか。
+    @ObservationIgnored private var ownProfileForcedAgain = false
     /// 名簿の版で読み直しを求めた最後の版。
     @ObservationIgnored private var ownProfileRequestedRev: Int64?
     /// 本人のプロフィールの取得の期限（認証の待ちから応答の受信まで）。過ぎたら失敗とし、待っている読み直しがあれば進む
@@ -2132,7 +2148,7 @@ final class WorkspaceStore {
         statusClockTask?.cancel(); statusClockTask = nil; statusClockTarget = nil; shownStatusRows = [:]; shownStatusDeadlines = [:]
         ownStatus = OwnStatusTracker()
         ownStatusTask?.cancel(); ownStatusTask = nil; ownRowMissing = false; ownStatusFailed = false; ownStatusConfirmed = false; ownProfileFailed = false
-        ownProfileReading = false; ownProfileReadAgain = false; ownProfileRequestedRev = nil
+        ownProfileReading = false; ownProfileReadAgain = false; ownProfileForcedAgain = false; ownProfileRequestedRev = nil
         presence.shutdown()
         timeZone.shutdown()
         directoryFailed = false
