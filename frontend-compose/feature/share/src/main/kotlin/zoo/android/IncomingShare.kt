@@ -97,7 +97,7 @@ data class PendingShareDestination(val share: IncomingShare, val account: ShareA
 
 @Composable
 internal fun HandleIncomingShare(
-    session: Session, state: ShareWindow, incoming: IncomingShare, destinations: List<ChannelSection>,
+    session: Session, state: ShareWindow, incoming: IncomingShare, destinations: List<ChannelSection>?,
     language: String?, dark: Boolean, shareList: ShareDestinationListState,
     pendingDestination: PendingShareDestination?, consumeDestination: () -> Unit,
     receivedWithoutSession: Boolean, finishShare: () -> Unit, zap: ZapPresentation, unreadVisit: UnreadVisit,
@@ -107,7 +107,7 @@ internal fun HandleIncomingShare(
     val currentVisit by rememberUpdatedState(unreadVisit)
     val currentFinish by rememberUpdatedState(finishShare)
     val allowed by rememberUpdatedState(visible)
-    val currentDestinations by rememberUpdatedState(destinations)
+    val currentDestinations by rememberUpdatedState(destinations.orEmpty())
     val context = LocalContext.current.applicationContext
     val account = ShareAccount(session.config.apiBaseUrl, session.config.userId)
     val owner = rememberCoroutineScope()
@@ -193,7 +193,7 @@ internal fun HandleIncomingShare(
 
 @Composable
 fun IncomingShareSheet(
-    language: String?, incoming: IncomingShare, destinations: List<ChannelSection>, dark: Boolean, busy: Boolean,
+    language: String?, incoming: IncomingShare, destinations: List<ChannelSection>?, dark: Boolean, busy: Boolean,
     error: String?, cancel: () -> Unit, allowCancelWhileBusy: Boolean = false,
     state: ShareDestinationListState, allowSelection: Boolean = true, channelsOnly: Boolean = false, select: (String?) -> Unit,
 ) {

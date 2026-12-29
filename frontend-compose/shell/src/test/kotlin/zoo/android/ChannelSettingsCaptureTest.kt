@@ -126,6 +126,7 @@ class ChannelSettingsCaptureTest {
         panelAction("メンバー").performClick()
         assertEquals("members", fixture.state.overlay)
         assertNull(fixture.state.channelWindow.memberReturnOverlay)
+        assertIs<AndroidScreen.Conversation>(fixture.preview())
     }
 
     @Test fun settingsActionsFollowChannelPermissions() = withChannel { fixture ->
@@ -228,6 +229,7 @@ class ChannelSettingsCaptureTest {
                 ui.runOnIdle {
                     assertEquals("members", fixture.state.overlay)
                     assertEquals("channel-settings", fixture.state.channelWindow.memberReturnOverlay)
+                    assertIs<AndroidScreen.ChannelSettings>(fixture.preview())
                     fixture.state.overlay = fixture.state.channelWindow.memberReturnOverlay
                 }
                 ui.onNodeWithContentDescription("戻る").performClick()
@@ -383,7 +385,7 @@ class ChannelSettingsCaptureTest {
         )
         val count = "8 人"
         val gesture = BackGesture()
-        fun preview() = channelBackPreview(state.overlay, { settings(false) }, ::conversation)
+        fun preview() = channelBackPreview(state.overlay, state.channelWindow.memberReturnOverlay, { settings(false) }, ::conversation)
         fun settings(notificationsOnly: Boolean = state.overlay in setOf("channel-notifications", "channel-notification-settings")) = AndroidScreen.ChannelSettings(channel.text("channel_name"),
             state.channelWindow.channelSettings(channel, member, encrypted, level, emptyList(), emptyMap(), count,
                 notificationsOnly = notificationsOnly),

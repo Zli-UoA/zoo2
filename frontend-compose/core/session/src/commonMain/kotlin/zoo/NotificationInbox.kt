@@ -156,8 +156,11 @@ class NotificationInbox internal constructor(private val session: Session) {
 
     private fun current(row: Row, rows: List<Row>): Boolean {
         val id = row.text("id")
-        if (deniedTarget(row) || row.text("channel_id") in session.repo.channelsWithoutAccess.value) return false
-        val now = rows.firstOrNull { it.text("id") == id } ?: return false
+        return current(row, rows.firstOrNull { it.text("id") == id })
+    }
+
+    private fun current(row: Row, now: Row?): Boolean {
+        if (now == null || deniedTarget(row) || row.text("channel_id") in session.repo.channelsWithoutAccess.value) return false
         if (row === now) return true
         val display = now.nested("display_data")
         if ("message" in display && display.nested("message").isEmpty()) return false
@@ -174,6 +177,28 @@ class NotificationInbox internal constructor(private val session: Session) {
         val rows = table.connectionRows.value ?: table.displayRows.value
         return group.channel.orEmpty().all { current(it, rows) } &&
             group.mirrors.all { current(it.item, remote) }
+    }
+
+    /** 離れていた画面をもう一度描く前に、削除や移動も含めて表示内容を照合する。 */
+    fun missingOnReturn(inbox: PreparedInbox, restored: Boolean): Set<String> {
+        val table = session.repo.notifications
+        val local = table.displaySources.value
+        val notices = if (restored) local.current else table.connectionRows.value ?: table.displayRows.value
+        val activity = session.activityPubNotifications
+        val remote = if (restored) activity.displaySources.value.current?.items else activity.items
+        val noticesById = notices?.associateBy { it.text("id") }
+        val remoteById = remote?.associateBy { it.text("id") }
+        val revoked = if (restored) revoked(inbox) else emptySet()
+        return inbox.groups.filter { (id, group) ->
+            val item = group.item
+            when {
+                id in revoked -> true
+                item != null -> remoteById != null && !current(item, remoteById[item.text("id")])
+                else -> local.denied ||
+                    (noticesById != null && group.channel.orEmpty().any { !current(it, noticesById[it.text("id")]) }) ||
+                    (remoteById != null && group.mirrors.any { !current(it.item, remoteById[it.item.text("id")]) })
+            }
+        }.keys
     }
 
     /** 復元画面からの遷移だけを許す。接続後の確認で消えた行への遷移は受け付けない。 */

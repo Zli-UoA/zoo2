@@ -50,7 +50,7 @@ private fun AdminContent(model: AdminPanel, colors: AndroidColors, back: () -> U
     val page = model.page
     val mapping = page == AdminPage.Slack && model.state.mapping != null
     val goBack: () -> Unit = if (mapping) ({ model.dispatch(AdminIntent.ShowMapping(null)) }) else back
-    if (mapping) androidx.activity.compose.BackHandler(onBack = goBack)
+    if (mapping) androidx.activity.compose.BackHandler(enabled = LocalPageActive.current, onBack = goBack)
     SettingsFrame(page.title { app.t(it) }, colors, onBack = goBack, actions = {
         UiIconButton(UiIcon.Refresh, app.t("attachments.retry"), colors.foreground, { model.dispatch(AdminIntent.Refresh) }, enabled = model.canRefresh)
     }) {
@@ -119,6 +119,7 @@ internal fun AdminToggle(title: String, value: Boolean, colors: AndroidColors, e
 @Composable
 internal fun AdminConfirm(app: Session, colors: AndroidColors, title: String, description: String,
     destructive: Boolean, dismiss: () -> Unit, confirm: () -> Unit) {
+    if (!LocalPageActive.current) return
     ZooDialog(colors, onDismissRequest = dismiss, title = { Text(title) }, text = { Text(description) },
         destructive = destructive, dismissButton = { DialogAction(app.t("common.cancel"), UiIcon.Close, click = dismiss) },
         confirmButton = { DialogAction(title, UiIcon.Check) { dismiss(); confirm() } })

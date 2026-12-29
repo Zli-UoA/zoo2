@@ -20,6 +20,7 @@ internal fun ScreenBackHandler(
     interceptBack: Boolean,
     reducedMotion: Boolean,
     verifying: Boolean = false,
+    feedRevision: Int = 0,
     back: () -> Unit,
 ): BackGesture {
     val scope = rememberCoroutineScope()
@@ -27,23 +28,29 @@ internal fun ScreenBackHandler(
     val gesture = remember(navigation, verifying) { BackGesture() }
     val enabled = !verifying && !interceptBack && (navigation.canGoBack || navigation.thread != null || overlay != null)
     // 通知などでスワイプ中に画面が切り替わったら、新しい画面には戻る操作を適用しない。
-    val start = remember(gesture, navigation.revision, navigation.thread, overlay, unreadWindow, enabled) { Any() }
+    val start = remember(gesture, navigation.revision, navigation.thread, overlay, unreadWindow, enabled, feedRevision) { Any() }
     val destination by rememberUpdatedState(start)
     val currentBack by rememberUpdatedState(back)
+    val motionDisabled by rememberUpdatedState(reducedMotion)
+    LaunchedEffect(start, reducedMotion) {
+        if (gesture.active) gesture.progress.snapTo(0f)
+    }
     PredictiveBackHandler(enabled) { events ->
         try {
             events.collect { event ->
-                if (!reducedMotion && start === destination) {
+                if (!motionDisabled && start === destination) {
                     val sign = if (event.swipeEdge == BackEventCompat.EDGE_RIGHT) -1 else 1
                     gesture.progress.snapTo(sign * event.progress)
                 }
             }
         } catch (cancelled: CancellationException) {
-            scope.launch { gesture.progress.animateTo(0f, tween(BackMotion.cancelMillis)) }
+            if (start === destination && gesture.active) {
+                scope.launch { gesture.progress.animateTo(0f, tween(BackMotion.cancelMillis)) }
+            }
             throw cancelled
         }
         if (start === destination && enabled) {
-            gesture.release()
+            if (!motionDisabled) gesture.release()
             currentBack()
         }
         gesture.progress.snapTo(0f)

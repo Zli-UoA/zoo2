@@ -4,8 +4,8 @@ import zoo.android.ui.AndroidInteractionSettings
 import zoo.android.ui.AndroidUiAction
 
 class InteractionSettingsBinding(private val platform: ScreenPlatform) {
-    fun snapshot(): AndroidInteractionSettings = with(platform.env) {
-        AndroidInteractionSettings(swipeReply, operationHaptics, reducedMotion)
+    fun snapshot(windowReducedMotion: Boolean = platform.env.reducedMotion): AndroidInteractionSettings = with(platform.env) {
+        AndroidInteractionSettings(swipeReply, operationHaptics, windowReducedMotion)
     }
 
     fun dispatch(action: AndroidUiAction.Toggle): Boolean {

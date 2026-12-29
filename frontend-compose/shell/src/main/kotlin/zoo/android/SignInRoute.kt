@@ -261,6 +261,12 @@ fun SignInRoute(
                 val scroll = remember(homeScroll, accountKey, startupTimeline) {
                     if (accountKey == null || startupTimeline == null) null else homeScroll.open(accountKey, startupTimeline)
                 }
+                if (accountKey != null && startupTimeline != null && scroll != null) {
+                    homeScroll.CancelRestoreOnScroll(accountKey, startupTimeline, scroll)
+                    SideEffect {
+                        homeScroll.restoreAnchor(accountKey, startupTimeline, posts, header = sessionActions != null)
+                    }
+                }
                 CompositionLocalProvider(
                     LocalTimelineImage provides loadCachedImage,
                     LocalCachedTimelineImage provides cachedImage,
@@ -344,7 +350,10 @@ private fun ColumnScope.CachedChannels(
                     } else OpeningConversationPage(
                         AndroidScreen.OpeningConversation(
                             threadId?.let { "thread:$it" } ?: "channel:$channelId",
-                            selectedChannel?.title ?: androidLabel("channels.title", "チャンネル"), restoring,
+                            if (threadId != null) androidLabel("threads.title", "スレッド")
+                            else selectedChannel?.title ?: androidLabel("channels.title", "チャンネル"),
+                            restoring, threadChannelName = selectedChannel?.title?.takeIf { threadId != null },
+                            lockedTitle = initial.lockedTitle,
                         ),
                         colors, back = { dispatch(AndroidUiAction.Back) },
                     )

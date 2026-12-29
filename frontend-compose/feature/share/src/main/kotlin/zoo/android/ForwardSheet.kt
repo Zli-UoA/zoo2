@@ -115,8 +115,8 @@ internal fun ForwardSheet(
     val encrypted = remember(session, channels, ciphertext, records) { session.forwardEncryptedIds(channels) }
     val locale = session.env.locale
     val sections = rememberShareTargets(session, SharePurpose.Forward, visible, channels, memberships,
-        encrypted, users)?.sections.orEmpty()
-    val destination = sections.firstNotNullOfOrNull { section -> section.channels.find { it.id == draft.destination } }
+        encrypted, users)?.sections
+    val destination = sections?.firstNotNullOfOrNull { section -> section.channels.find { it.id == draft.destination } }
     if (destination == null) {
         ShareDestinationSheet(locale, "", 0, sections, colors, draft.busy, null,
             { store.dispatch(ForwardIntent.Close) },
@@ -128,7 +128,7 @@ internal fun ForwardSheet(
     val length = forwardContent(config.apiBaseUrl, from, source, draft.comment).codePointCount()
     val canSend = session.env.online && preview is ChannelLinkView.Message && from !in encrypted && length <= 40_000
     ForwardConfirmation(destination, preview, draft.comment, colors, draft.busy, draft.failed, length,
-        canSend = canSend,
+        canSend = canSend, state = list,
         change = { store.dispatch(ForwardIntent.Edit(it)) },
         back = { store.dispatch(ForwardIntent.Choose(null)) },
         submit = { if (canSend) store.dispatch(ForwardIntent.Submit(draft, draft.requestId ?: session.platform.uuid())) })

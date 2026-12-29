@@ -1,14 +1,9 @@
 package zoo.android.ui
 
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.LinearOutSlowInEasing
-import androidx.compose.runtime.State
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -35,29 +30,10 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-
-@Composable
-private fun rememberFeedOffset(timeline: String?, reducedMotion: Boolean): State<Float> {
-    var previous by remember { mutableStateOf(timeline) }
-    val direction = if (androidx.compose.ui.platform.LocalLayoutDirection.current == LayoutDirection.Ltr) 1 else -1
-    val offset = remember(timeline, reducedMotion) {
-        val from = homeTimelineIds.indexOf(previous)
-        val to = homeTimelineIds.indexOf(timeline)
-        // キャッシュ済みの一覧は直ちに描画し、取得や位置の復元をアニメーションに依存させない。
-        Animatable(if (!reducedMotion && from >= 0 && to >= 0 && from != to)
-            direction * (to - from).compareTo(0) * BackMotion.feedTravelFraction else 0f)
-    }
-    SideEffect { previous = timeline }
-    LaunchedEffect(offset) {
-        if (offset.value != 0f) offset.animateTo(0f, tween(SelectionTrackDesign.motionMillis, easing = LinearOutSlowInEasing))
-    }
-    return offset.asState()
-}
 
 @Composable
 fun HomePage(
@@ -68,12 +44,12 @@ fun HomePage(
     scroll: LazyListState = rememberLazyListState(),
     headerState: CollapsingHeaderState? = null,
     foreground: Boolean = true,
-    reducedMotion: Boolean = false,
+    reducedMotion: Boolean = LocalReducedMotion.current,
 ) {
     val selectTimeline: (String) -> Unit = { id ->
         if (id != screen.timeline) dispatch(AndroidUiAction.SelectTimeline(id))
     }
-    val feedOffset = rememberFeedOffset(screen.timeline, reducedMotion)
+    val feed = Modifier.fillMaxSize().selectionSlide(homeTimelineIds.indexOf(screen.timeline), reducedMotion)
     var newNotesAnchor by remember(scroll, screen.timeline) { mutableStateOf<Pair<Any, Int>?>(null) }
     var previousPostKeys by remember(scroll, screen.timeline) { mutableStateOf<Set<String>>(emptySet()) }
     val canScrollToNewNotes by rememberUpdatedState(screen.newNoteCount > 0 && !screen.loadingNewNotes)
@@ -120,7 +96,7 @@ fun HomePage(
         }
     }
     val drawScope = rememberCoroutineScope()
-    CollapsingHeader(forceVisible = screen.posts.isEmpty(), sharedState = headerState, header = {
+    CollapsingHeader(forceVisible = screen.posts.isEmpty(), sharedState = headerState, reducedMotion = reducedMotion, header = {
         HomeControls(screen.timeline, screen.openZap, colors, selectTimeline, dispatch)
     }) { headerHeight, headerVisible ->
         val density = LocalDensity.current
@@ -135,7 +111,7 @@ fun HomePage(
             Box(Modifier.fillMaxSize().clipToBounds().then(feedSwipe).testTag("home-timeline")) {
                 key(screen.timeline) {
                     Timeline(
-                        screen.posts, colors, Modifier.fillMaxSize().graphicsLayer { translationX = size.width * feedOffset.value }, dispatch,
+                        screen.posts, colors, feed, dispatch,
                         posts = true, showReplyContext = true,
                         noticeReads = screen.noticeReads,
                         noticeTopInset = if (screen.newNoteCount > 0) newNotesHeight else 0.dp,
@@ -201,14 +177,16 @@ fun ColumnScope.BubblePage(
     sessionActions: (@Composable () -> Unit)? = null,
 ) {
     TopPageHeader(androidLabel("bubbleChat.title", "Bubble"), colors) {
-        if (screen.participants.isNotEmpty()) UiIconButton(UiIcon.Bubble, androidLabel("bubbleChat.participants", "参加者"), colors.foreground,
-            { dispatch(AndroidUiAction.OpenSetting("bubble-participants")) })
+        Box(Modifier.contentArrival(screen.participants.isNotEmpty())) {
+            if (screen.participants.isNotEmpty()) UiIconButton(UiIcon.Bubble, androidLabel("bubbleChat.participants", "参加者"), colors.foreground,
+                { dispatch(AndroidUiAction.OpenSetting("bubble-participants")) })
+        }
     }
     sessionActions?.invoke()
     Text(androidLabel("android.bubble.description", "入力中の内容がリアルタイムに表示されます"), Modifier.padding(16.dp),
         color = colors.secondary, fontSize = 13.sp)
     // 入力途中の URL は展開しない。#チャンネル は同期済みの一覧だけで解決する。
     CompositionLocalProvider(LocalChannelLinks provides null) {
-        TimelineWithInput(screen.entries, screen.input, colors, dispatch)
+        TimelineWithInput(screen.entries, screen.input, colors, dispatch, animateRowPlacement = true)
     }
 }

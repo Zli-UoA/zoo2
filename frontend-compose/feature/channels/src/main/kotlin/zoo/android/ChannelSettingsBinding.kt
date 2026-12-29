@@ -82,8 +82,7 @@ class ChannelContext(
                 privateChannel = state.channelPrivate, saveError = state.channelSaveError,
                 sensitive = state.channelSensitive, encrypted = state.channelEncrypted.takeIf { state.channelPrivate })
             "thread-settings" -> host.visit.thread?.let { id ->
-                AndroidScreen.SettingsDetail(session.t("android.thread.settingsTitle"),
-                    state.threadSettings(id, threadCanReopen, member), parent = TopPage.Channels)
+                state.threadSettingsPage(id, threadCanReopen, member)
             }
             else -> null
         }

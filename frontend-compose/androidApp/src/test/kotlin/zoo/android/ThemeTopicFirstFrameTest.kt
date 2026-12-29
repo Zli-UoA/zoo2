@@ -44,6 +44,39 @@ import zoo.android.ui.*
 class ThemeTopicFirstFrameTest {
     @get:Rule val ui = createEmptyComposeRule()
 
+    @Test fun incomingShareKeepsTheSheetAtTheSameHeightWhenTheLoginArrives() {
+        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        val activity = controller.get()
+        val incoming = IncomingShare("展示会場はこちらです。", emptyList())
+        val entry = ShareEntry(activity, { incoming }, {}, { _, _ -> "" }, { _, _, _ -> emptyList() })
+        val navigation = NavigationHistory()
+        var account by mutableStateOf<ShareAccount?>(null)
+        val sections = listOf(ChannelSection("参加中", (1..24).map { ChannelItem("c$it", "展示チーム $it") }))
+        var selected: String? = null
+        try {
+            activity.setContent {
+                val picker = entry.rememberPicker(null, account, null, "ja", visible = true, restoring = true,
+                    restoreOnReconnect = false, canRestore = true)
+                if (account == null) {
+                    entry.OfflinePicker(picker, null, navigation, "ja", dark = false, restoring = true, visible = true,
+                        isVisible = { true }, isCurrent = { false }, draft = { null }, onDraft = { _, _ -> })
+                } else {
+                    IncomingShareSheet("ja", incoming, sections, false, false, null, {}, state = picker.list) { selected = it }
+                }
+            }
+            val title = ui.onNodeWithText("共有先")
+            val top = title.fetchSemanticsNode().positionInWindow.y
+            ui.onNodeWithText("ホーム").assertDoesNotExist()
+            ui.runOnIdle { account = ShareAccount("https://offline.test", "me") }
+            assertEquals(top, title.fetchSemanticsNode().positionInWindow.y, 1f)
+            ui.onNodeWithTag("share-search").assertIsDisplayed()
+            ui.onNodeWithText("展示チーム 1").assertIsDisplayed().performClick()
+            ui.runOnIdle { assertEquals("c1", selected) }
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
     @Test fun offlineSettingsOpensCachedChannelsWithUnreadFilterAndJoinedThreads() {
         val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
         val activity = controller.get()
@@ -87,7 +120,8 @@ class ThemeTopicFirstFrameTest {
             ui.onNodeWithText("offline_team").assertIsDisplayed()
             ui.onNodeWithText("17").performClick()
             ui.onNodeWithText("オフラインです").assertIsDisplayed()
-            ui.onNodeWithText("offline_team").assertIsDisplayed()
+            ui.onNodeWithText("スレッド").assertIsDisplayed()
+            ui.onNodeWithText("# offline_team").assertIsDisplayed()
             ui.onNodeWithTag("channel-unread-only").assertDoesNotExist()
             assertEquals("thread", linkedThread(navigation.current.path))
         } finally {

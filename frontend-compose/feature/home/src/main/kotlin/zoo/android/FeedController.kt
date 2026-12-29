@@ -67,6 +67,16 @@ class FeedController(
     }
 
     private val feedBackStack = ArrayDeque<FeedOrigin>()
+    val detailDepth: Int get() = feedBackStack.size
+
+    // 履歴の先頭を確認するだけに留める。戻る確定までは本文の復元・取得や返信欄の移動を始めない。
+    fun detailPreview(parent: TopPage): AndroidScreen? = when (val previous = feedBackStack.lastOrNull()) {
+        is FeedOrigin.Post -> AndroidScreen.PostLoading(platform.env.online, failed = false, parent = parent, id = previous.id)
+        is FeedOrigin.Profile -> AndroidScreen.Profile(author(previous.account), "", emptyList(),
+            id = previous.account.text("id"), postsPending = true, online = platform.env.online, parent = parent)
+        else -> null
+    }
+
     val returnsToBaseScreen: Boolean
         get() = when (val origin = feedBackStack.lastOrNull()) {
             null -> true

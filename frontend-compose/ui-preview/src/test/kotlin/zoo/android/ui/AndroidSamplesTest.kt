@@ -5,6 +5,7 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.view.MotionEvent
 import android.view.View
+import androidx.activity.BackEventCompat
 import androidx.activity.ComponentDialog
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.background
@@ -1014,6 +1015,27 @@ class AndroidSamplesTest {
                     ui.onNodeWithTag("call-avatar").assertWidthIsEqualTo(88.dp).assertHeightIsEqualTo(88.dp)
                 }
                 capture("$name-${if (night) "dark" else "light"}")
+                if (example === channelSettings) {
+                    val theme = if (night) "dark" else "light"
+                    ui.mainClock.autoAdvance = false
+                    try {
+                        ui.onNodeWithText("通知").performClick()
+                        ui.waitForIdle()
+                        ui.mainClock.advanceTimeBy(128)
+                        ui.onNodeWithText("すべての投稿").assertIsDisplayed()
+                        ui.onNodeWithText("メンバー一覧", useUnmergedTree = true).assertIsDisplayed()
+                        capture("motion-channel-notifications-open-$theme")
+                        ui.mainClock.advanceTimeBy(300)
+                        ui.runOnIdle {
+                            androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot { screen = channelSettings }
+                        }
+                        ui.mainClock.advanceTimeBy(112)
+                        capture("motion-channel-notifications-back-$theme")
+                    } finally {
+                        ui.mainClock.autoAdvance = true
+                    }
+                    ui.waitForIdle()
+                }
                 if (name == "embedded-post") {
                     ui.onNodeWithContentDescription("リノート").assertIsDisplayed().performClick()
                     ui.onNodeWithText("引用リノート").assertIsDisplayed()
@@ -2011,8 +2033,79 @@ class AndroidSamplesTest {
     }
 
     @Test
+    fun forwardingReservesRoomForDestinationsAndAllowsCancelWhilePreparing() {
+        var sections by mutableStateOf<List<ChannelSection>?>(null)
+        var canceled = false
+        var selected: String? = null
+        ui.setContent {
+            CompositionLocalProvider(LocalReducedMotion provides true) {
+                ShareDestinationSheet("ja", "", 0, sections, AndroidColors(true), false, null,
+                    { canceled = true }, forwarding = true, select = { selected = it })
+            }
+        }
+        val empty = ui.onNodeWithText("転送できるチャンネルまたは DM がありません")
+        val title = ui.onNodeWithText("転送先")
+        val top = title.fetchSemanticsNode().positionInWindow.y
+        empty.assertDoesNotExist()
+        ui.onNodeWithContentDescription("閉じる").performClick()
+        ui.runOnIdle {
+            check(canceled)
+            sections = listOf(ChannelSection("参加中", (1..24).map { ChannelItem("c$it", "展示チーム $it") }))
+        }
+        assertEquals(top, title.fetchSemanticsNode().positionInWindow.y, 1f)
+        ui.onNodeWithText("展示チーム 1").assertIsDisplayed().performClick()
+        ui.runOnIdle {
+            assertEquals("c1", selected)
+            sections = emptyList()
+        }
+        empty.assertIsDisplayed()
+    }
+
+    @Test
+    fun systemBackFromForwardConfirmationShowsTheFullWidthDestinationListAgain() {
+        val channels = listOf(ChannelItem("dev", "開発"), ChannelItem("design", "デザイン"))
+        val sections = listOf(ChannelSection("参加中", channels))
+        val preview = ChannelLinkView.Notice(UiIcon.Channels, "元の投稿")
+        var destination by mutableStateOf<ChannelItem?>(null)
+        ui.setContent {
+            val state = remember { ShareDestinationListState() }
+            val colors = AndroidColors(false)
+            val selected = destination
+            if (selected == null) {
+                ShareDestinationSheet("ja", "", 0, sections, colors, false, null, {},
+                    state = state, forwarding = true) { id -> destination = channels.first { it.id == id } }
+            } else {
+                ForwardConfirmation(selected, preview, "", colors, busy = false, failed = false,
+                    length = 0, canSend = true, change = {}, back = { destination = null }, submit = {}, state = state)
+            }
+        }
+        fun width() = ui.onNodeWithTag("share-targets").fetchSemanticsNode().boundsInRoot.width
+        val fullWidth = width()
+        ui.onNodeWithText("開発").performClick()
+        ui.onNodeWithText("転送する").assertIsDisplayed()
+        ui.runOnIdle { (ShadowDialog.getLatestDialog() as ComponentDialog).onBackPressedDispatcher.onBackPressed() }
+        ui.onNodeWithText("転送する").assertDoesNotExist()
+        assertEquals(fullWidth, width(), 1f)
+
+        ui.onNodeWithText("開発").performClick()
+        ui.onNodeWithText("転送する").assertIsDisplayed()
+        ui.runOnIdle {
+            val dispatcher = (ShadowDialog.getLatestDialog() as ComponentDialog).onBackPressedDispatcher
+            dispatcher.dispatchOnBackStarted(BackEventCompat(0f, 0f, 0f, BackEventCompat.EDGE_LEFT))
+            dispatcher.dispatchOnBackProgressed(BackEventCompat(100f, 0f, .8f, BackEventCompat.EDGE_LEFT))
+        }
+        ui.onNodeWithText("転送する").assertIsDisplayed()
+        ui.runOnIdle { (ShadowDialog.getLatestDialog() as ComponentDialog).onBackPressedDispatcher.onBackPressed() }
+        assertEquals(fullWidth, width(), 1f)
+        ui.onNodeWithText("デザイン").assertIsDisplayed().performClick()
+        ui.onNodeWithText("転送する").assertIsDisplayed()
+        ui.runOnIdle { assertEquals("design", destination?.id) }
+    }
+
+    @Test
     fun shareSearchSurvivesConnectingWithTheSameAccount() {
         var connected by mutableStateOf(false)
+        var selected: String? = null
         val sections = listOf(
             ChannelSection("参加中", listOf(ChannelItem("gallery", "展示準備"))),
             ChannelSection("ダイレクトメッセージ", (1..12).map {
@@ -2022,16 +2115,34 @@ class AndroidSamplesTest {
         ui.setContent {
             val state = remember { ShareDestinationListState() }
             key(connected) {
-                ShareDestinationSheet("ja", "展示会場はこちらです。", 0, sections, AndroidColors(false),
-                    false, null, {}, state = state, select = {})
+                val source = if (connected) "connected" else "restoring"
+                val destinations = if (connected) listOf(
+                    sections[0],
+                    sections[1].copy(channels = sections[1].channels.takeLast(5)),
+                ) else sections
+                ShareDestinationSheet("ja", "展示会場はこちらです。", 0, destinations, AndroidColors(false),
+                    false, null, {}, state = state, select = { selected = "$source:$it" })
             }
         }
         ui.onNodeWithText("DM").assertHeightIsAtLeast(48.dp).assertWidthIsAtLeast(48.dp)
             .performTouchInput { click(topCenter + Offset(0f, 1f)) }
-        ui.onNodeWithTag("share-search").performTextInput("@haru1")
+        val field = ui.onNodeWithTag("share-search")
+        field.performTextInput("@haru1")
         ui.onNodeWithText("@haru12").assertIsDisplayed()
-        ui.runOnIdle { connected = true }
-        ui.onNodeWithText("@haru12").assertIsDisplayed()
+        val top = field.assertIsFocused().fetchSemanticsNode().positionInWindow.y
+        ui.mainClock.autoAdvance = false
+        try {
+            ui.runOnIdle { androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot { connected = true } }
+            repeat(4) {
+                ui.mainClock.advanceTimeByFrame()
+                field.assertIsFocused()
+                assertEquals(top, field.fetchSemanticsNode().positionInWindow.y, 1f)
+            }
+        } finally {
+            ui.mainClock.autoAdvance = true
+        }
+        ui.onNodeWithText("@haru12").assertIsDisplayed().performClick()
+        ui.runOnIdle { assertEquals("connected:dm12", selected) }
         ui.onNodeWithText("展示準備").assertDoesNotExist()
     }
 

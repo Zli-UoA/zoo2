@@ -52,9 +52,8 @@ internal class AdminPanel(
 @Composable
 fun ConnectedAdminRoute(
     page: AdminPage, app: Session, visible: Boolean, platform: ScreenPlatform, registry: ThemeTopicRegistry,
-    topics: TopicRegistry?, channels: List<Row>, state: SettingsWindow, back: () -> Unit,
+    topics: TopicRegistry?, channels: List<Row>, state: SettingsWindow, visit: SettingsVisit, back: () -> Unit,
 ) {
-    val visit = SettingsVisit(state)
     key(visit) {
         val users = if (page == AdminPage.Roles) app.repo.users.displaySources.collectAsState().value else null
         AdminRoute(page, app, visible, platform, registry, topics, users, channels, back,

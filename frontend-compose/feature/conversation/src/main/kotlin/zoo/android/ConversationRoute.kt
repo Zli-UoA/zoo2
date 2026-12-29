@@ -604,9 +604,17 @@ fun ConversationSelection.bindConversationRoute(
                     conversationMessages, conversationInput(), lockedTitle = channel.isDmChannel() && encrypted,
                     canCall = canCallConversation, channelDetails = checkNotNull(details))
 
+            fun openingThread(id: String, failed: Boolean = false) = AndroidScreen.OpeningConversation(
+                "thread:$id", session.t("threads.title"), env.online, failed,
+                threadChannelName = conversationTitle.takeIf { channel != null },
+                lockedTitle = channel?.isDmChannel() == true && encrypted,
+                retry = if (failed) ({ threadRetry++ }) else null,
+            )
+
             fun screen(): AndroidScreen? = when {
+                channel != null && awaitingViewport && currentThread != null -> openingThread(currentThread)
                 channel != null && awaitingViewport -> AndroidScreen.OpeningConversation(
-                    currentThread?.let { "thread:$it" } ?: "channel:$channelId", conversationTitle, env.online)
+                    "channel:$channelId", conversationTitle, env.online)
                 channel != null && (threadRoot != null || deletedRoot) -> {
                     val threadHeaderAction = when {
                         !member || threadRoot == null || channel.present("archive_at") -> null
@@ -652,8 +660,8 @@ fun ConversationSelection.bindConversationRoute(
                         onViewport = rememberViewport,
                     )
                 }
-                currentThread != null && channelId != null && (channel != null || channelsLoading) -> AndroidScreen.OpeningConversation(
-                    "thread:$currentThread", session.t("threads.title"), env.online, threadLoadFailed) { threadRetry++ }
+                currentThread != null && channelId != null && (channel != null || channelsLoading) ->
+                    openingThread(currentThread, threadLoadFailed)
                 channel != null -> AndroidScreen.Conversation(channelId.orEmpty(), conversationTitle, description,
                     conversationMessages, conversationInput(),
                     lockedTitle = channel.isDmChannel() && encrypted,
