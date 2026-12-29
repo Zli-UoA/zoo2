@@ -411,6 +411,9 @@ final class WorkspaceStore {
         return directoryFailed || directoryLastFresh ? .failed : .loading
     }
 
+    /// メンバー詳細が全件名簿を読む必要があるか（共有ユーザーにも全件名簿にもいない）。表示中に変わったら読み直すキーにする。
+    func memberNeedsDirectory(_ row: Person) -> Bool { memberStatusLoad(row) != .known }
+
     /// 画面が名簿の外から持つ行（メンバー一覧・メンバー詳細）を表示するときの行。画面と期限の監視は、どちらもこれで決める。
     /// - 共有名簿（Shape で更新され続ける）にいれば、その行。
     /// - 全件名簿にだけいれば、表示名などは持っている行（直前に個別に取得したメンバーの行）を使い、
