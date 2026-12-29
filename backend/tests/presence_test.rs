@@ -387,3 +387,67 @@ async fn app_tokens_cannot_use_the_presence_query() -> anyhow::Result<()> {
     );
     Ok(())
 }
+
+async fn stored_presence(state: &AppState, users: &[String]) -> anyhow::Result<Vec<String>> {
+    let mut db = state.db.clone();
+    let mut tx = db.transaction().await?;
+    let rows = test_db::query(
+        &mut tx,
+        "SELECT json_build_object('p',presence)::text FROM user_event_settings WHERE user_id = ANY($1::text[]) ORDER BY user_id",
+        &[&format!("{{{}}}", users.join(","))],
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(rows
+        .iter()
+        .map(|row| row["p"].as_str().unwrap_or("").to_owned())
+        .collect())
+}
+
+/// Expiry goes in short batches, each committed on its own: a backlog larger than one batch is
+/// still cleared within one maintenance tick, and a row held by a heartbeat in flight is
+/// skipped instead of making the sweep (and every other expired row) wait for it.
+#[tokio::test]
+async fn expiry_sweeps_a_backlog_in_batches_and_skips_rows_in_use() -> anyhow::Result<()> {
+    let backlog = (backend::apps::events::EXPIRY_BATCH * 2 + 5) as usize;
+    let (state, _app, ids) = setup(backlog).await?;
+    let list = format!("{{{}}}", ids.join(","));
+    sql(
+        &state,
+        "INSERT INTO user_event_settings(user_id,presence,active_until) SELECT u,'active',now()-interval '1 second' FROM unnest($1::text[]) u ON CONFLICT(user_id) DO UPDATE SET presence='active',active_until=EXCLUDED.active_until",
+        &[&list],
+    )
+    .await?;
+    // A heartbeat of the first user is in flight and holds its row.
+    let mut db = state.db.clone();
+    let mut held = db.transaction().await?;
+    test_db::query(
+        &mut held,
+        "SELECT '{}'::text FROM user_event_settings WHERE user_id=$1 FOR UPDATE",
+        &[&ids[0]],
+    )
+    .await?;
+    // Waiting for the held row would never finish while it is held.
+    tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        backend::apps::events::maintain(&state.db),
+    )
+    .await
+    .expect("the sweep skips the row in use")?;
+    let mut sorted = ids.clone();
+    sorted.sort();
+    let presence = stored_presence(&state, &sorted).await?;
+    let first = sorted.iter().position(|id| id == &ids[0]).unwrap();
+    for (i, p) in presence.iter().enumerate() {
+        assert_eq!(
+            p,
+            if i == first { "active" } else { "away" },
+            "{}",
+            sorted[i]
+        );
+    }
+    held.commit().await?;
+    backend::apps::events::maintain(&state.db).await?;
+    assert_eq!(stored_presence(&state, &ids[..1]).await?, ["away"]);
+    Ok(())
+}

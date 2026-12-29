@@ -241,12 +241,31 @@ pub fn text(value: &str, max: usize) -> Result<(), AppError> {
     Ok(())
 }
 
+/// Rows per kind in one expiry batch. Each changed row fires the App event triggers, about 30 ms
+/// a row with an App at its hourly limit, so a batch (three kinds) holds its row locks for about
+/// a second at worst: a heartbeat or save of those users waits that long, well under the
+/// clients' 15-second limit, instead of for the whole backlog.
+pub const EXPIRY_BATCH: u32 = 30;
+/// One tick stops taking batches after this long; the next tick goes on with the rest.
+pub const EXPIRY_TICK_BUDGET: std::time::Duration = std::time::Duration::from_secs(3);
+
 /// Clock-driven state changes are ordinary transactional mutations with the same outbox guarantees.
+/// Expiry runs in batches committed one by one, so a backlog (after an outage, or many users
+/// leaving at once) never holds many rows locked in one long transaction.
 pub async fn maintain(
     db: &toasty::Db,
     core: &dyn crate::ports::Maintenance,
 ) -> Result<(), AppError> {
     let mut db = db.clone();
+    let started = std::time::Instant::now();
+    loop {
+        let mut tx = db.transaction().await?;
+        let more = core.expire_due(&mut tx, EXPIRY_BATCH).await?;
+        tx.commit().await?;
+        if !more || started.elapsed() >= EXPIRY_TICK_BUDGET {
+            break;
+        }
+    }
     let mut tx = db.transaction().await?;
     core.maintain_accounts(&mut tx).await?;
     toasty::sql::statement(

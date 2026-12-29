@@ -38,16 +38,29 @@ mod repository {
     ) -> Result<Option<serde_json::Value>, crate::resource_rows::Error> {
         crate::resource_rows::fetch(tx, "UPDATE users SET guest_kind=$2 WHERE id=$1 AND NOT is_bot RETURNING json_build_object('id',id,'guest_kind',guest_kind)::text", &[user_id, kind]).await
     }
+    /// One batch of clock-driven expiry: at most `limit` expired active presences, notification
+    /// pauses and statuses each, oldest deadline first through the partial expiry indexes.
+    /// Rows locked by a concurrent heartbeat or save are skipped (they are being rewritten anyway)
+    /// and taken by a later batch. Every changed row fires the App event triggers (about 30 ms a
+    /// row with a busy App), so the caller commits each batch on its own to keep the row locks
+    /// short, and repeats while this returns true (some kind filled its batch).
     pub async fn expire_presence_and_status(
         tx: &mut toasty::Transaction<'_>,
-    ) -> Result<(), toasty::Error> {
-        toasty::sql::statement("UPDATE user_event_settings SET presence='away' WHERE presence='active' AND active_until<=now()").exec(tx).await?;
-        toasty::sql::statement(
-            "UPDATE user_event_settings SET dnd_until=NULL WHERE dnd_until<=now()",
-        )
-        .exec(tx)
-        .await?;
-        toasty::sql::statement("UPDATE users SET status_text='',status_emoji='',status_expires_at=NULL WHERE status_expires_at<=now()").exec(tx).await?;
-        Ok(())
+        limit: u32,
+    ) -> Result<bool, crate::resource_rows::Error> {
+        let batch = limit.to_string();
+        let mut more = false;
+        for sql in [
+            "WITH done AS (UPDATE user_event_settings SET presence='away' WHERE user_id IN (SELECT user_id FROM user_event_settings WHERE presence='active' AND active_until IS NOT NULL AND active_until<=now() ORDER BY active_until LIMIT $1::int FOR UPDATE SKIP LOCKED) AND presence='active' AND active_until<=now() RETURNING 1) SELECT json_build_object('n',count(*))::text FROM done",
+            "WITH done AS (UPDATE user_event_settings SET dnd_until=NULL WHERE user_id IN (SELECT user_id FROM user_event_settings WHERE dnd_until IS NOT NULL AND dnd_until<=now() ORDER BY dnd_until LIMIT $1::int FOR UPDATE SKIP LOCKED) AND dnd_until<=now() RETURNING 1) SELECT json_build_object('n',count(*))::text FROM done",
+            "WITH done AS (UPDATE users SET status_text='',status_emoji='',status_expires_at=NULL WHERE id IN (SELECT id FROM users WHERE status_expires_at IS NOT NULL AND status_expires_at<=now() ORDER BY status_expires_at LIMIT $1::int FOR UPDATE SKIP LOCKED) AND status_expires_at<=now() RETURNING 1) SELECT json_build_object('n',count(*))::text FROM done",
+        ] {
+            let done = crate::resource_rows::fetch(tx, sql, &[&batch])
+                .await?
+                .and_then(|row| row["n"].as_u64())
+                .unwrap_or(0);
+            more |= done >= u64::from(limit);
+        }
+        Ok(more)
     }
 }
