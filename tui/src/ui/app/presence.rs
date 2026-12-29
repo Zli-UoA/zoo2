@@ -241,7 +241,8 @@ impl Presences {
         now: Instant,
         targets: Vec<PresenceTarget>,
     ) -> Option<(u64, Vec<PresenceTarget>)> {
-        if self.in_flight || targets.is_empty() {
+        // 接続が切れている間は、期限が来ても対象が増えても読まない（heartbeat が届くまで）。
+        if self.in_flight || self.offline || targets.is_empty() {
             return None;
         }
         let due = self.next.is_none_or(|next| now >= next);
@@ -1246,14 +1247,18 @@ mod tests {
         // 照会の最中でなくても、接続が切れたら相手の点を消す。
         answer_heartbeat(&mut app, Err(()));
         assert_eq!(app.presence_of("u2"), None);
-        // 30 秒を待たずに、戻ったときに読み直す。
-        let later = t0 + Duration::from_secs(1);
+        // 切れている間は、照会の期限を過ぎても、対象が増えても読まない。
+        let later = t0 + Duration::from_secs(600);
         assert!(
             app.own
                 .presences
                 .start(later, vec![target("u2", None)])
                 .is_none()
         );
+        let more = vec![target("u2", None), target("u3", None)];
+        assert!(app.own.presences.start(later, more).is_none());
+        assert_eq!(app.presence_of("u2"), None);
+        // 戻ったら、間隔を待たずに読み直す。
         answer_heartbeat(&mut app, Ok(beat("active", None)));
         assert!(
             app.own
