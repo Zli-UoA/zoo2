@@ -71,9 +71,11 @@ internal fun needsStatusEmojiCatalog(
 @Composable
 internal fun UserStatusSheets(
     session: Session, state: ConnectedScreenState, env: Environment, usersById: Map<String, Row>,
-    display: UserStatusDisplay, loadImage: suspend (TimelineMedia) -> ImageBitmap?, kitchenImage: suspend (String) -> String?,
+    display: UserStatusDisplay, editorShown: Boolean,
+    loadImage: suspend (TimelineMedia) -> ImageBitmap?, kitchenImage: suspend (String) -> String?,
 ) {
-    val editor = state.statusEditor
+    // 編集の状態は設定の外でも残し、描くのは [editorShown]（設定のアカウント）の間だけにする。
+    val editor = state.statusEditor?.takeIf { editorShown }
     val detail = state.channelWindow.userDetail
     if (editor == null && detail == null) return
     val colors = AndroidColors(env.dark)

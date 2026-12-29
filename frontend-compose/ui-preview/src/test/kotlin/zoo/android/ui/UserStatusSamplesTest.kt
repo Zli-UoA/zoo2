@@ -12,12 +12,15 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.foundation.layout.width
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import java.io.File
 import java.util.TimeZone
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -297,6 +300,49 @@ class UserStatusSamplesTest {
         ui.onNode(hasText("移動中") and hasAnyAncestor(hasTestTag("user-status-saved-now"))).assertDoesNotExist()
         ui.onNode(hasText("未設定") and hasAnyAncestor(hasTestTag("user-status-saved-now"))).assertExists()
         ui.onNodeWithContentDescription("ステータス").assertTextEquals("会議中")
+    }
+
+    @Test
+    fun theInputCannotChangeWhileTheSaveIsPending() {
+        // 成功するとシートを閉じるので、応答を待つ間の変更は保存されずに消える。その間は入力を変えられないようにする。
+        val editor = UserStatusEditorState(UserStatus("🍱", "昼休み", now + hour), baseRev = 4)
+        ui.setContent {
+            UserStatusEditorSheet(editor, AndroidColors(false), online = true, pickEmoji = {}, dismiss = {},
+                now = { now }, zone = kotlinx.datetime.TimeZone.of("Asia/Tokyo")) {}
+        }
+        ui.runOnIdle { editor.saving = true }
+        // 読み取り専用になり、文字を入れる操作を受け付けない。
+        ui.onNodeWithContentDescription("ステータス")
+            .assert(SemanticsMatcher.keyNotDefined(androidx.compose.ui.semantics.SemanticsActions.SetText))
+        ui.runOnIdle { assertEquals("昼休み", editor.text) }
+        ui.onNode(hasText("1時間後") and isSelectable()).assertIsNotEnabled()
+        ui.onNodeWithContentDescription("絵文字").assertIsNotEnabled()
+        ui.onNodeWithContentDescription("絵文字を外す").assertIsNotEnabled()
+        ui.runOnIdle { editor.saving = false }
+        ui.onNode(hasText("1時間後") and isSelectable()).assertIsEnabled()
+        ui.onNodeWithContentDescription("ステータス").performTextInput("・追加")
+        ui.runOnIdle { assertTrue(editor.text, "・追加" in editor.text) }
+    }
+
+    @Test
+    fun aLongUnknownEmojiCodeDoesNotPushTheNameOut() {
+        // API は最長 100 文字の絵文字を許す。画像にできないコードを文字で示しても、名前の幅を残す。
+        val code = ":" + "a".repeat(98) + ":"
+        val statuses = liveUserStatuses(listOf(obj("id" to "nagi", "status_emoji" to code, "status_text" to "",
+            "status_expires_at" to null)), now)
+        ui.setContent {
+            CompositionLocalProvider(LocalUserStatusDisplay provides UserStatusDisplay(statuses)) {
+                androidx.compose.foundation.layout.Row(Modifier.width(androidx.compose.ui.unit.Dp(240f))) {
+                    androidx.compose.material3.Text("なぎ", Modifier.weight(1f, fill = false).testTag("name"), maxLines = 1)
+                    UserStatusEmoji("nagi", AndroidColors(false))
+                }
+            }
+        }
+        val name = ui.onNodeWithTag("name").fetchSemanticsNode().size.width
+        assertTrue("name width $name", name > 0)
+        val emoji = ui.onNodeWithText(code, useUnmergedTree = true).fetchSemanticsNode().size.width
+        val limit = with(ui.density) { (UserStatusDesign.nameEmoji * UserStatusDesign.textFallbackWidth).roundToPx() }
+        assertTrue("emoji width $emoji > $limit", emoji <= limit)
     }
 
     @Test

@@ -131,6 +131,9 @@ class ConnectedScreenState(
 
     fun openedFromNotification() {
         if (overlay == "navigation-tabs") overlay = null
+        // 元の会話で開いたメンバーの詳細を、移動先の会話に残さない（削除の確認が別の会話に向かないように）。
+        // 本人のステータスの編集（statusEditor）は設定に戻ったときに続けられるよう残し、設定の外では描かない。
+        channelWindow.userDetail = null
         closePreviews()
     }
 

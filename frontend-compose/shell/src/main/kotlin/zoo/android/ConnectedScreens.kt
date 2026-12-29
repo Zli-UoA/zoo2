@@ -450,15 +450,18 @@ fun ConnectedScreens(
     conversation.observe(screen, documentCovering, zapCovering)
     val reaction = state.confirmingEntry?.takeIf { it.operation == EntryOperation.React }
     val insertingEmoji = state.inputMenu == InputTool.Emoji
-    val pickingStatusEmoji = state.pickingStatusEmoji && state.statusEditor != null
+    // 本人のステータスの編集は設定のアカウントでだけ描く。通知などで離れても状態は残し、戻ったら下書きから続ける。
+    val statusEditorShown = route == "/settings" && state.overlay == "account"
+    val pickingStatusEmoji = state.pickingStatusEmoji && state.statusEditor != null && statusEditorShown
     val pickerOpen = insertingEmoji || reaction != null || pickingStatusEmoji
     val allowAccountEmoji = reaction == null || pickingStatusEmoji || screen !is AndroidScreen.Home &&
         screen !is AndroidScreen.Post && screen !is AndroidScreen.Profile
     val statusDisplay = rememberUserStatusDisplay(session, usersById, state.workspaceEmojiIndex)
     val emojiIndex = state.workspaceEmojiIndex
     // 競合時のカードは、カードと同じ期限の判定で表示している間だけ数える。
-    val conflictShown = rememberShownConflictStatus(state.statusEditor?.savedNow, env.visible)
-    val editorEmoji = state.statusEditor?.let { listOfNotNull(it.emoji, conflictShown?.emoji) }.orEmpty()
+    val shownEditor = state.statusEditor?.takeIf { statusEditorShown }
+    val conflictShown = rememberShownConflictStatus(shownEditor?.savedNow, env.visible)
+    val editorEmoji = shownEditor?.let { listOfNotNull(it.emoji, conflictShown?.emoji) }.orEmpty()
     val detailUserId = state.channelWindow.userDetail?.userId
     val statusEmoji = remember(screen, sidebar, detailUserId, editorEmoji, statusDisplay.statuses, emojiIndex) {
         needsStatusEmojiCatalog(listOf(screen, sidebar), detailUserId, editorEmoji, statusDisplay.statuses, emojiIndex)
@@ -639,7 +642,7 @@ fun ConnectedScreens(
     if (channelDenied) return
     // 最近使った絵文字（標準とカスタム）。アカウント単位で端末に残す（iOS と同じ）。
     val recentEmojis = platform.recentEmojis
-    UserStatusSheets(session, state, env, usersById, statusDisplay,
+    UserStatusSheets(session, state, env, usersById, statusDisplay, statusEditorShown,
         remember(loadImage) { { media -> loadImage(media, null) } }, emojiCatalog::kitchenReaction)
     if (pickerOpen) {
         LaunchedEffect(recentEmojis) { recentEmojis.restore() }

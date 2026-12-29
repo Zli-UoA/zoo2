@@ -296,4 +296,6 @@ object UserStatusDesign {
     val cardInset = 16.dp
     val fieldCorner = 10.dp
     val noteSize = 13.sp
+    /** 画像にできない絵文字（未知のコードなど、最長 100 文字）を文字で示すときの最大幅。絵文字の大きさの倍数。 */
+    const val textFallbackWidth = 6
 }
