@@ -139,6 +139,131 @@ Execution Time: 0.474 ms
 
 計画は初回が最大で、再実行では 0.1ms 前後に下がる。実行は 0.06〜0.07ms（p50）。往復は 1ms 前後で、そのほとんどは Docker（WSL2）との通信だった。
 
+### Zeee 連携追加後の通常ノート更新（2026-12-28）
+
+通常ノートの PATCH は UPDATE を 1 回実行する。更新対象に紐付けがないことを `NOT EXISTS` で確認する。紐付け数を L とすると、追加の探索は `channel_note_zeee_links_pkey` による O(log L) の点検索で、該当する行は最大 1 件。通常更新では紐付けの索引に書き込まない。
+
+下記の再実行手順で無関係な有効ノートすべてに紐付けを追加した。PostgreSQL 16.15（Docker、arm64、8 CPU、メモリ約 7.7 GiB、shared_buffers 128 MiB、work_mem 4 MiB）で JIT を無効にし、ANALYZE 後にキャッシュを消さず初回を含めて各接続で 30 回測った。単独は custom、8 同時は generic。SQL は同じ行を更新して毎回ロールバックし、API は各ワーカーが別のノートを更新した。
+
+| 無関係な履歴 / 紐付け | 同時数 | 最大走査行 / 論理ブロック | PATCH の p50 / p95 / 最大（ms） |
+| --- | ---: | ---: | ---: |
+| 30 万 / 27 万 | 1 | 2 / 257 | 3.26 / 4.73 / 5.03 |
+| 30 万 / 27 万 | 8 | 2 / 261 | 17.25 / 26.80 / 29.85 |
+| 100 万 / 90 万 | 1 | 2 / 257 | 2.62 / 3.97 / 5.08 |
+| 100 万 / 90 万 | 8 | 2 / 262 | 12.64 / 20.22 / 26.13 |
+
+両規模で紐付けの主キー索引を使用し、紐付けの該当行は 0 件。ディスク退避とデッドロックは 0 件で、`compare-channel-notes-work.py` の全 24 条件を満たした。別途、同じ UPDATE を psql から EXPLAIN ANALYZE で再計測した。以下は初回（8 同時では先頭の接続）/ p50 / p95 / 最大の順で、単位は ms。往復には実行計画の転送とロック待ちを含む。ロック待ちは次節で別に計測した。
+
+| 履歴 | 同時数 | 計画 | 実行 | SQL 往復 |
+| --- | ---: | ---: | ---: | ---: |
+| 30 万 | 1 | 3.11 / 0.09 / 0.26 / 3.11 | 4.03 / 0.22 / 0.96 / 4.03 | 8.33 / 0.97 / 2.29 / 8.33 |
+| 30 万 | 8 | 1.53 / 0.01 / 0.04 / 1.53 | 13.02 / 2.51 / 7.85 / 23.09 | 16.82 / 3.35 / 10.08 / 28.62 |
+| 100 万 | 1 | 0.62 / 0.04 / 0.09 / 0.62 | 1.58 / 0.06 / 0.27 / 1.58 | 3.25 / 0.35 / 0.74 / 3.25 |
+| 100 万 | 8 | 0.33 / 0.004 / 0.02 / 0.90 | 1.66 / 1.63 / 4.86 / 12.30 | 2.53 / 2.30 / 5.96 / 13.09 |
+
+### 通常ノート更新のロック待ち
+
+上記と同じ環境・SQL・計画モードで、検証用 DB のみで `log_lock_waits = on`、`deadlock_timeout = '1ms'`、`log_line_prefix = '%a [%p] '` を設定した。各接続で 30 回、トランザクションごとに `SET LOCAL application_name` で規模・条件・接続番号・試行番号を識別し、全接続の開始をそろえて `EXPLAIN (ANALYZE, BUFFERS, TIMING OFF, FORMAT JSON) EXECUTE` 後にロールバックした。単独と同一行の条件は対象チャンネルのノート番号 0、別行の条件は接続ごとに 0〜7 を使った。
+
+各試行のロック取得ログ（`acquired ... after`）の待ち時間を合計し、同じ試行の Execution Time から引いた。途中の待機通知は加算しない。ログがない試行の検出分は 0 とした。短い待ちは記録されないため、検出分は待ち時間の下限で、差し引いた残りには未検出の待ちも含む。各列は初回（接続番号 0）/ p50 / p95 / 最大、単位は ms。
+
+| 履歴 | 更新条件 | 待ち検出数 / 試行数 | 実行時間 | ロック待ち検出分 | 検出分を引いた実行時間 |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 30 万 | 単独 | 0 / 30 | 4.961 / 0.069 / 0.279 / 4.961 | 0 / 0 / 0 / 0 | 4.961 / 0.069 / 0.279 / 4.961 |
+| 30 万 | 8 同時・同一行 | 90 / 240 | 7.404 / 1.649 / 4.690 / 9.105 | 5.935 / 0 / 3.868 / 8.392 | 1.469 / 0.678 / 2.094 / 3.861 |
+| 30 万 | 8 同時・別行 | 0 / 240 | 1.476 / 0.189 / 0.494 / 1.476 | 0 / 0 / 0 / 0 | 1.476 / 0.189 / 0.494 / 1.476 |
+| 100 万 | 単独 | 0 / 30 | 1.289 / 0.059 / 0.131 / 1.289 | 0 / 0 / 0 / 0 | 1.289 / 0.059 / 0.131 / 1.289 |
+| 100 万 | 8 同時・同一行 | 104 / 240 | 2.477 / 1.766 / 4.369 / 7.660 | 0 / 0 / 3.509 / 7.081 | 2.477 / 0.561 / 1.908 / 5.168 |
+| 100 万 | 8 同時・別行 | 0 / 240 | 0.769 / 0.145 / 0.450 / 1.553 | 0 / 0 / 0 / 0 | 0.769 / 0.145 / 0.450 / 1.553 |
+
+両規模で同一行を取り合った場合にだけ待ちを検出した。`pg_stat_database.deadlocks` は両 DB とも 0 件だった。
+
+### Zeee の資格情報の保存と復元
+
+[access_or_rotate](../backend/src/routes/channel_notes/zeee/oauth.rs) の `WITH locked AS MATERIALIZED` から始まる 2 文を計測した。更新用トークンの交換 1 回につき、成功時は保存（save）、失敗時は復元または更新枠の解放（restore）のいずれか 1 文を実行する。復元は 429 を想定し、元の資格情報を渡した。初回認可の保存は対象外。
+
+全条件の計画は次のとおり。N は OAuth アカウント数。主キーで 1 行をロックし、ロック取得後に期限を判定する。期限内なら主キーでもう一度 1 行を探して更新する。計算量は O(log N)、実表の走査は計 2 行以下、更新・返却は最大 1 行。索引追加はなく、資格情報と更新枠の変更に伴う行版が生じる。
+
+```text
+Update on zeee_oauth_accounts
+  CTE locked
+    LockRows
+      Index Scan using zeee_oauth_accounts_pkey (identity_id, filter: revision)
+  InitPlan
+    CTE Scan on locked (filter: refreshing_until > clock_timestamp())
+  Index Scan using zeee_oauth_accounts_pkey (identity_id = InitPlan result)
+```
+
+PostgreSQL 16.15（Docker arm64、8 CPU、約 7.7 GiB、shared_buffers 128 MiB、work_mem 4 MiB）。ANALYZE 後にキャッシュを消さず、JIT を無効化。単独は custom、8 同時は generic。各接続で 30 回、同じ行に対して開始をそろえ、毎回ロールバックした。通常の更新枠による排他を外して競合させた SQL 単体の測定で、AuthZ 通信や API 全体の時間は含まない。時間は初回（接続 0）/ p50 / p95 / 最大、単位は ms。往復は EXPLAIN の結果受信まで。待ちの集計は前節と同じで 1 ms 未満の待ちは検出できない。
+
+| N | SQL | 同時数 | 最大論理ブロック | 計画 | 実行 | 往復 | 待ち検出試行数 | ロック待ち検出分 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 30 万 | save | 1 | 24 | 1.007/0.049/0.356/1.007 | 0.309/0.031/0.166/0.309 | 2.378/0.431/1.162/2.378 | 0 | 0/0/0/0 |
+| 30 万 | save | 8 | 51 | 0.366/0.012/0.050/0.656 | 0.959/1.693/3.705/5.133 | 2.007/2.414/4.458/6.038 | 100 | 0.000/0.000/3.266/5.068 |
+| 30 万 | restore | 1 | 30 | 1.001/0.079/0.277/1.001 | 0.784/0.062/0.194/0.784 | 3.145/0.670/1.923/3.145 | 0 | 0/0/0/0 |
+| 30 万 | restore | 8 | 36 | 0.430/0.022/0.071/0.723 | 0.981/2.124/5.123/16.378 | 2.044/2.950/6.142/18.311 | 111 | 0.000/0.000/4.467/15.837 |
+| 100 万 | save | 1 | 25 | 0.310/0.032/0.066/0.310 | 0.168/0.020/0.109/0.168 | 0.923/0.334/0.887/0.923 | 0 | 0/0/0/0 |
+| 100 万 | save | 8 | 45 | 0.564/0.011/0.058/0.564 | 1.776/1.356/3.350/5.078 | 2.920/2.097/4.127/5.535 | 69 | 0.000/0.000/2.803/4.001 |
+| 100 万 | restore | 1 | 25 | 0.725/0.035/0.223/0.725 | 0.672/0.022/0.111/0.672 | 2.207/0.363/1.694/2.207 | 0 | 0/0/0/0 |
+| 100 万 | restore | 8 | 35 | 0.379/0.012/0.046/0.773 | 4.439/1.583/3.816/4.990 | 6.416/2.180/4.566/6.416 | 95 | 3.689/0.000/3.369/4.943 |
+
+全 1,080 試行で返却 1 行、主キー索引の走査は各 1 行（loops と除外行を含む）。全件走査・ソート・一時書き出し・デッドロックは 0 件。最大論理ブロック数は親の hit + read。N が約 3.3 倍になっても、各条件の増加は最大 1 ブロックだった。接続（psql 起動から SELECT 1 完了まで）と PREPARE は接続ごとに 1 回。下表の単独値は 1 標本、8 同時は接続 0 / p50 / p95 / 最大。
+
+| N | SQL | 同時数 | 接続 | PREPARE |
+| --- | --- | ---: | ---: | ---: |
+| 30 万 | save | 1 | 41.629 | 2.045 |
+| 30 万 | save | 8 | 45.131/46.064/55.335/55.335 | 1.201/0.984/1.355/1.355 |
+| 30 万 | restore | 1 | 253.198 | 2.579 |
+| 30 万 | restore | 8 | 78.932/73.263/84.615/84.615 | 1.096/1.130/1.263/1.263 |
+| 100 万 | save | 1 | 23.543 | 0.737 |
+| 100 万 | save | 8 | 41.686/45.513/49.143/49.143 | 1.688/0.662/1.770/1.770 |
+| 100 万 | restore | 1 | 26.920 | 1.347 |
+| 100 万 | restore | 8 | 44.786/44.786/48.269/48.269 | 1.655/0.668/1.725/1.725 |
+
+#### 再現手順と期限切れの検証
+
+規模ごとに空の検証用 DB に `infra/db/schema.sql` を適用し、次の SQL を psql で実行する。100 万件は n を 1000000 に替える。実データやトークンは使わない。
+
+```sql
+\set n 300000
+BEGIN;
+SET LOCAL session_replication_role = replica;
+INSERT INTO users(id,user_name,display_name) SELECT 'u'||i,'u'||i,'u' FROM generate_series(1,:n) i;
+INSERT INTO user_identities(id,user_id,iss,sub) SELECT 'i'||i,'u'||i,'test',i FROM generate_series(1,:n) i;
+INSERT INTO zeee_oauth_accounts(identity_id,revision,credentials,refreshing_until)
+SELECT 'i'||i, md5(i::text)::uuid, CASE WHEN i>8 THEN repeat('x',256) END,
+       CASE WHEN i<=8 THEN now()+interval '2 hours' END FROM generate_series(1,:n) i;
+COMMIT;
+ANALYZE zeee_oauth_accounts;
+```
+
+1. `SET jit=off`、`SET plan_cache_mode=force_custom_plan`（8 同時は `force_generic_plan`）。上記の Rust 文字列をそのまま `PREPARE probe(...)` に渡す。引数型はすべて text。各試行で BEGIN、前節と同じ application_name の設定、`EXPLAIN (ANALYZE, BUFFERS, TIMING OFF, FORMAT JSON) EXECUTE probe(...)`、ROLLBACK を順に行う。save の引数は `repeat('t',256),'3600','i1',md5('1')`、restore は `'i1',md5('1'),repeat('t',256)`。
+2. 期限切れの試験では別途、接続 A で `UPDATE zeee_oauth_accounts SET refreshing_until=clock_timestamp()+interval '1 second' WHERE identity_id='i1'` をコミットし、すぐに `BEGIN; SELECT identity_id FROM zeee_oauth_accounts WHERE identity_id='i1' FOR UPDATE;` を実行する。
+3. 接続 B で同じ EXECUTE を開始する。約 150 ms 後、A から B の `pg_stat_activity.wait_event_type='Lock'`、`pg_blocking_pids` が空でないこと、対象行がまだ期限内であることを確認した。さらに 1 秒待って A をコミットした。
+4. 30 万件の save / restore は 1167.027 / 1165.900 ms、100 万件は 1168.583 / 1164.548 ms 待機した。4 条件とも返却 0 行、`credentials IS NULL`、更新枠は期限切れのままだった。期限後に資格情報が復活しないことを確認した。
+
+#### 模擬 AuthZ を使った API 全体の計測
+
+`backend/tests/channel_notes_scale_test.rs` の `zeee_oauth_rotation_api_budget` で、実 Axum Router（in-process、debug build）と `wiremock::MockServer`（模擬 AuthZ・模擬 Zeee、追加遅延なし）を使い、`GET /api/channels/{channel_id}/zeee-notes` 経由の更新（save）と 429 時の復元（restore）を計測した。
+
+環境は前節と同じ PostgreSQL 16.15（Docker arm64、8 CPU、約 7.7 GiB、`shared_buffers 128 MiB`、`work_mem 4 MiB`、`pg_stat_statements` 有効、JIT 無効、ANALYZE 後にキャッシュを消さない）。規模ごとに空の DB へ `infra/db/schema.sql` を適用し、`users`・`user_identities`・`zeee_oauth_accounts` を各 30 万件・100 万件投入したうえで、先頭 8 アカウントに OAuth コールバック経路で暗号化資格情報を登録した。各条件 30 ラウンド（初回を含む）、8 同時は 8 アカウントが同じ公開チャンネルに対して同時に期限切れトークンを更新する条件で 240 要求を実行した（同一アカウントへの同時要求は `refreshing_until` の待機ループで直列化され、同一行の SQL ロック待ちは前節で計測済み）。各ラウンドの前に `expires_at` を過去に戻し、対象の DB のみ `pg_stat_statements_reset` して統計を集計した。API 全体と接続取得代替値は個々の要求・取り出しごとの分布（単独 30 標本・8 同時 240 標本）、クエリ数と合計 DB 時間は各ラウンドの `pg_stat_statements` 合計を同時数で割った「ラウンド内の 1 要求当たり平均」の 30 ラウンド分の分布を示す。CTE UPDATE は `pg_stat_statements` のラウンド別平均の中央値（p50）とラウンド別最大の最大値（max）を示す。単位は ms。デッドロックは全条件で 0 件だった。
+
+| N | 経路 | 同時数 | 応答 | クエリ数（ラウンド内の1要求当たり平均） | API 全体（初回 / p50 / p95 / 最大） | 合計 DB 時間（ラウンド内の1要求当たり平均の初回 / p50 / p95 / 最大） | CTE UPDATE（平均 p50 / 最大） | 接続取得代替値（初回 / p50 / p95 / 最大） |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 30 万 | save | 1 | 200 | 31 | 10.956 / 6.917 / 9.688 / 10.956 | 0.109 / 0.100 / 0.116 / 0.146 | 0.012 / 0.026 | 0.223 / 0.191 / 0.223 / 0.230 |
+| 30 万 | save | 8 | 200 | 31 | 26.626 / 22.662 / 31.088 / 34.280 | 6.414 / 4.359 / 6.414 / 6.434 | 0.015 / 0.103 | 0.719 / 0.408 / 1.310 / 109.621 |
+| 30 万 | restore | 1 | 502 | 20 | 4.924 / 4.337 / 5.859 / 6.021 | 0.079 / 0.067 / 0.083 / 0.089 | 0.012 / 0.030 | 0.199 / 0.183 / 0.209 / 0.210 |
+| 30 万 | restore | 8 | 502 | 20 | 13.069 / 14.071 / 18.412 / 21.723 | 3.098 / 2.739 / 4.314 / 4.450 | 0.012 / 0.073 | 0.356 / 0.392 / 1.363 / 1.954 |
+| 100 万 | save | 1 | 200 | 31 | 9.427 / 6.937 / 8.609 / 9.427 | 0.106 / 0.099 / 0.106 / 0.112 | 0.012 / 0.021 | 0.221 / 0.191 / 0.283 / 0.354 |
+| 100 万 | save | 8 | 200 | 31 | 24.155 / 23.592 / 30.343 / 38.927 | 5.698 / 4.271 / 6.214 / 8.847 | 0.017 / 0.133 | 2.069 / 0.414 / 4.475 / 113.763 |
+| 100 万 | restore | 1 | 502 | 20 | 6.205 / 4.375 / 6.205 / 6.946 | 0.075 / 0.067 / 0.084 / 0.094 | 0.012 / 0.025 | 0.195 / 0.186 / 0.215 / 1.712 |
+| 100 万 | restore | 8 | 502 | 20 | 12.048 / 14.538 / 19.823 / 22.361 | 2.367 / 2.927 / 5.512 / 6.812 | 0.012 / 0.099 | 0.440 / 0.380 / 1.470 / 1.686 |
+
+- 発行クエリ数（ラウンド内の 1 要求当たり平均）は両規模・全 30 ラウンドで一定だった。save は 31 文（認証、初回認可、更新枠確保、保存 CTE UPDATE、外部取得後の再認可、同期済み候補照合と各 BEGIN / COMMIT）、restore は 20 文（429 で戻るため再認可と候補照合を実行しない）。
+- 8 同時で合計 DB 時間（ラウンド内の 1 要求当たり平均）が増える主因は、同一チャンネルに対する認可時の `pg_advisory_xact_lock` の待ちである。`WITH locked AS MATERIALIZED` の保存・復元文自体は 100 万件・8 同時でも平均 p50 0.012〜0.017 ms、最大 0.133 ms 以内に収まり、N が 3.3 倍になっても p50 はほぼ変わらなかった。
+- 接続取得代替値の最大（110〜114 ms）は、8 同時でプールが新規接続を張る初回の待ちによるもので、p50 は 0.42 ms 以内だった。
+- 各ラウンドの後に DB の行を照合し、save は全要求で新しい期限と資格情報が保存済み、restore は 429 応答後の保存値が要求前の資格情報と一致して復元済み（いずれも `refreshing_until IS NULL`、資格情報の値はログへ出力しない）であることを確認した。実ネットワーク越しの AuthZ・Zeee との往復時間は含まない。
+
 ## 再実行
 
 空の使い捨て DB を規模ごとに用意し、全 migration を適用してから実行する。fixture は COMMIT するため、同じ DB で再実行しない。fixture の大量投入は `session_replication_role=replica` を使うため、計測ロールにはこの設定（スーパーユーザー、または該当設定を GRANT されたロール）が必要である。
@@ -160,6 +285,13 @@ DATABASE_URL="postgres://.../notes_scale_300k?sslmode=disable" \
   cargo test --manifest-path backend/Cargo.toml --test channel_notes_scale_test \
   persisted_channel_notes_delete_breakdown -- --ignored --nocapture
 # 100 万件は別の空 DB を作り、SCALE_NOTES=1000000 で同じ 3 コマンドを実行する。
+
+# Zeee 資格情報の更新・復元 API 計測（pg_stat_statements を preload した空 DB で規模ごとに実行）
+DATABASE_URL="postgres://.../zeee_rot_300k?sslmode=disable" \
+  SCALE_ACCOUNTS=300000 SCALE_PLAN_DIR=performance-results/zeee-rot-300000 \
+  cargo test --manifest-path backend/Cargo.toml --test channel_notes_scale_test \
+  zeee_oauth_rotation_api_budget -- --ignored --nocapture
+# 100 万件は別の空 DB を作り、SCALE_ACCOUNTS=1000000 で実行する。
 ```
 
 `channel_notes_work_is_bounded_by_channel_notes_not_history` は対象チャンネルと無関係履歴を作り、SQL の走査行数・中間行・ソート入力・論理バッファを検証して `work.json` に全 12 条件（deep page の 1 条件を含む）× 2 plan（`custom` と `generic`）の計 24 エントリを保存する（`deep.json` は作らない）。各条件の絶対上限（ノート系 256 行、cleanup page 2,048 行）と `Temp Written Blocks == 0` を超えるサンプルが 1 つでもあれば失敗する。`persisted_channel_notes_api_budget` は同じ DB の fixture を使い、単独 30 回・8 同時 240 回の API 時間と cleanup の実行時間を `api.json` に保存する。API 側の合否は応答が 200 OK であることだけで、時間は記録するだけで合否に使わない。

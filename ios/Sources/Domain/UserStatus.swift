@@ -105,8 +105,9 @@ struct OwnProfile: Decodable, Equatable, Sendable {
 /// `profile` はサーバーの今の本人のプロフィール。
 struct ProfileConflict: Error, Equatable, Sendable {
     static let code = "profile_conflict"
-    /// 原因（別の端末の保存か、待つのをやめた自分の先の保存が届いていたか）は分からないので断定しない。
-    static let message = "編集中に保存済みのプロフィールが更新されました。現在の値を確かめて、もう一度保存してください。"
+    /// 原因（別の端末の保存か、待つのをやめた自分の先の保存が届いていたか）も、更新の時期（編集を開く前に保存されて
+    /// 名簿に届いていなかったこともある）も分からないので断定しない（全クライアントで同じ文言）。
+    static let message = "保存されているプロフィールが、この編集で読み込んだものより新しくなっていました。現在の値を確かめて、もう一度保存してください。"
     let profile: OwnProfile
 
     private struct Body: Decodable {

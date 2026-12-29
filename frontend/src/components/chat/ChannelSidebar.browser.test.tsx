@@ -1073,13 +1073,15 @@ it("clears a failed initial load when a write adopts the server's pin state", as
   const actual = await vi.importActual<typeof import("../../hooks/usePinnedChannels")>(
     "../../hooks/usePinnedChannels",
   );
-  fixture.memberships = [{ user_id: "me", channel_id: "general", position: 0 }];
+  // A cached version from another browser test would change expected_version.
+  fixture.userId = crypto.randomUUID();
+  fixture.memberships = [{ user_id: fixture.userId, channel_id: "general", position: 0 }];
   fixture.get.mockImplementation(async (path: string) => {
     if (path.includes("/api/channel-pins")) throw new Error("server error");
     return { items: [], next_cursor: null };
   });
   const pinned = {
-    user_id: "me",
+    user_id: fixture.userId,
     channel_id: "general",
     position: 0,
     archived: false,
