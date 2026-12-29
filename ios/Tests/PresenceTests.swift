@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 @testable import Zoo
 
@@ -369,18 +370,20 @@ private final class PresenceStub: PresenceClient {
     var timeoutAfterCommit = false
     /// ほかの端末で手動の離席にしたときなど、サーバーの手動の離席。
     var manualAway = false
+    /// heartbeat の応答の `effective_presence`。`nil` は返さない旧サーバー。
+    var effectivePresence: Presence?
     private var dndUntil: Date?
     /// サーバーの本人のプロフィールの版。保存のたびに進め、`base_rev` が違えば 409 にする。
     var rev: Int64 = 1
     /// 在席・通知の一時停止だけの保存でも版を進めるか。#1295 の契約では進める。`false` は進めない API（#1295 の初期の版）。
     var bumpsRev = true
 
-    func sendHeartbeat(remainingSeconds: Int) async throws -> Presence? {
+    func sendHeartbeat(remainingSeconds: Int) async throws -> HeartbeatReply {
         heartbeats.append(remainingSeconds)
         let index = heartbeats.count - 1
         while holdHeartbeat, index >= releasedHeartbeats { try await Task.sleep(for: .milliseconds(10)) }
         if let heartbeatError { throw heartbeatError }
-        return manualAway ? .away : .active
+        return HeartbeatReply(presence: manualAway ? .away : .active, effectivePresence: effectivePresence)
     }
 
     func queryPresence(_ targets: [PresenceTarget]) async throws -> [String: Presence] {
@@ -459,6 +462,31 @@ struct PresenceStoreTests {
         client.heartbeatError = ZooError.invalidResponse
         #expect(await store.setManualAway(false) == .savedWithoutReport)
         #expect(store.own.manualAway == false)
+    }
+
+    @Test("heartbeat の応答は、手動の離席を presence だけで、本人のランプを effective_presence（ない旧サーバーでは presence）で読む")
+    func heartbeatEffectivePresence() async throws {
+        // （サーバーの手動の離席, effective_presence, ランプ）。effective_presence だけの away は、行ロックを待つ間に
+        // 延長が切れた自動の離席なので、手動の離席にしない（本人メニューを「アクティブに変更」にしない）。
+        let cases: [(Bool, Presence?, Presence)] = [
+            (false, .away, .away),
+            (false, .active, .active),
+            (true, .away, .away),
+            (false, nil, .active),
+            (true, nil, .away),
+        ]
+        for (manual, effective, lamp) in cases {
+            let client = PresenceStub()
+            client.manualAway = manual
+            client.effectivePresence = effective
+            let store = PresenceStore(client: client, userID: "me")
+            defer { store.shutdown() }
+            store.sceneChanged(active: true)
+            try await until { client.heartbeats.count == 1 && store.own.manualAway != nil }
+            #expect(store.own.manualAway == manual)
+            #expect(store.own.presence == lamp)
+            #expect(store.presence(of: "me") == lamp)
+        }
     }
 
     @Test("送信が期限で止まった後の「アクティブに変更」は、保存の前には送らず、保存に成功した後に 1 回だけ送る")
@@ -1271,10 +1299,11 @@ struct PresenceStoreTests {
 @MainActor
 @Suite("在席の通信", .timeLimit(.minutes(1)))
 struct PresenceAPITests {
-    @Test("heartbeat は残り秒数を送り、照会はゲスト用のチャンネルを添え、知らない値は不明として読む")
+    @Test("heartbeat は残り秒数を送って effective_presence を読み（ない旧サーバーでは nil）、照会はゲスト用のチャンネルを添え、知らない値は不明として読む")
     func requests() async throws {
         let harness = try ChatHarness()
         defer { harness.close() }
+        let heartbeats = Mutex(0)
         harness.stub { request in
             let body = try JSONDecoder().decode([String: JSONValue].self, from: StubProtocol.body(request))
             #expect(request.httpMethod == "POST")
@@ -1283,6 +1312,13 @@ struct PresenceAPITests {
             switch request.url?.path {
             case "/api/presence/heartbeat":
                 #expect(body == ["remaining_seconds": .number(3540)])
+                let count = heartbeats.withLock { count in
+                    count += 1
+                    return count
+                }
+                if count == 1 {
+                    return (200, [:], Data(#"{"presence":"active","effective_presence":"away"}"#.utf8))
+                }
                 return (200, [:], Data(#"{"id":"me","presence":"active","presence_override":"auto"}"#.utf8))
             case "/api/presence/query":
                 #expect(body == ["users": .array([.object(["user_id": .string("a"), "channel_id": .string("c1")]),
@@ -1293,7 +1329,8 @@ struct PresenceAPITests {
                 return (404, [:], Data())
             }
         }
-        #expect(try await harness.client.sendHeartbeat(remainingSeconds: 3540) == .active)
+        #expect(try await harness.client.sendHeartbeat(remainingSeconds: 3540) == HeartbeatReply(presence: .active, effectivePresence: .away))
+        #expect(try await harness.client.sendHeartbeat(remainingSeconds: 3540) == HeartbeatReply(presence: .active))
         let result = try await harness.client.queryPresence([PresenceTarget(userID: "a", channelID: "c1"), PresenceTarget(userID: "b", channelID: nil)])
         #expect(result == ["a": .away])
     }

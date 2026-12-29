@@ -3,9 +3,9 @@ import Foundation
 /// 在席と通知の一時停止の通信（docs/user-status.md）。本人のプロフィールの取得は `ChatClient.ownStatus()`。
 @MainActor
 protocol PresenceClient: Sendable {
-    /// 自分の在席を延ばし（`POST /api/presence/heartbeat`）、応答の実効の在席を返す。
+    /// 自分の在席を延ばし（`POST /api/presence/heartbeat`）、応答の手動の離席と実効の在席を返す。
     /// `remainingSeconds` は無操作 60 分までの残り秒数（1...3600）。
-    func sendHeartbeat(remainingSeconds: Int) async throws -> Presence?
+    func sendHeartbeat(remainingSeconds: Int) async throws -> HeartbeatReply
     /// 表示中の相手の実効の在席（`POST /api/presence/query`、最大 100 人）。存在しない・閲覧できない相手は含まない。
     func queryPresence(_ targets: [PresenceTarget]) async throws -> [String: Presence]
     /// 本人の手動の離席（`presence`）や通知の一時停止（`dnd_until`）を保存し（`PATCH /api/users/me/profile`）、保存後の値と版を返す。
@@ -15,6 +15,7 @@ protocol PresenceClient: Sendable {
 
 private struct HeartbeatAnswer: Decodable {
     let presence: String?
+    let effective_presence: String?
 }
 
 private struct PresenceAnswer: Decodable {
@@ -43,10 +44,12 @@ extension NativeChatClient {
 }
 
 extension NativeChatClient {
-    func sendHeartbeat(remainingSeconds: Int) async throws -> Presence? {
+    func sendHeartbeat(remainingSeconds: Int) async throws -> HeartbeatReply {
         let data = try await presenceRequest("api/presence/heartbeat", method: "POST",
                                              body: ["remaining_seconds": .number(Double(remainingSeconds))])
-        return try JSONDecoder().decode(HeartbeatAnswer.self, from: data).presence.flatMap { Presence(rawValue: $0) }
+        let answer = try JSONDecoder().decode(HeartbeatAnswer.self, from: data)
+        return HeartbeatReply(presence: answer.presence.flatMap { Presence(rawValue: $0) },
+                              effectivePresence: answer.effective_presence.flatMap { Presence(rawValue: $0) })
     }
 
     func queryPresence(_ targets: [PresenceTarget]) async throws -> [String: Presence] {
@@ -71,9 +74,10 @@ extension NativeChatClient {
 
 #if DEBUG
 extension PreviewChatClient {
-    func sendHeartbeat(remainingSeconds: Int) async throws -> Presence? {
+    func sendHeartbeat(remainingSeconds: Int) async throws -> HeartbeatReply {
         previewHeartbeats.append(remainingSeconds)
-        return await respond("heartbeat", previewManualAway ? Presence.away : .active)
+        let presence: Presence = previewManualAway ? .away : .active
+        return await respond("heartbeat", HeartbeatReply(presence: presence, effectivePresence: presence))
     }
 
     func queryPresence(_ targets: [PresenceTarget]) async throws -> [String: Presence] {

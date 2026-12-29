@@ -451,6 +451,30 @@ struct UserStatusTests {
         #expect(workspace.presence.own.manualAway == true)
     }
 
+    @Test("本人のプロフィールの取得は期限で失敗とし、応答を待たずに、待っている読み直しへ進む")
+    func ownProfileReadTimesOut() async throws {
+        let client = PreviewChatClient()
+        let workspace = try await loadedWorkspace(client, text("A"))
+        // 実際の期限は 15 秒。テストでは短くする。
+        workspace.ownProfileTimeout = .milliseconds(200)
+        let reads = client.requests("ownStatus").count
+        client.heldKinds = ["ownStatus"]
+        let first = Task { await workspace.loadOwnProfile() }
+        try await waitUntil { client.requests("ownStatus").count == reads + 1 }
+        // 最初の取得の応答が返らないうちに、別の端末が手動の離席にした。
+        client.previewManualAway = true
+        client.previewRev += 1
+        try await sync(workspace)
+        // 最初の取得は返らないまま。次の取得からは応答する。
+        client.heldKinds = []
+        await first.value
+        try await waitUntil { workspace.presence.settingsRev == client.previewRev }
+        #expect(client.requests("ownStatus").count == reads + 2)
+        #expect(workspace.presence.own.manualAway == true)
+        #expect(!workspace.ownProfileFailed)
+        client.heldRequests.removeAll()
+    }
+
     @Test("名簿の新しい版による本人のプロフィールの読み直しに失敗しても、本人メニューから読み直せる")
     func failedRereadCanRetry() async throws {
         let client = PreviewChatClient()

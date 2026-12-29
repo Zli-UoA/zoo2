@@ -262,7 +262,7 @@ final class PresenceStore {
         if forced { forcedWaiters = [] }
         let client = self.client
         heartbeatTask = Task { [weak self] in
-            var answer: Presence?
+            var answer: HeartbeatReply?
             var failure: (any Error)?
             do { answer = try await client.sendHeartbeat(remainingSeconds: remaining) } catch { failure = error }
             guard let self, !self.stopped, epoch == self.heartbeatEpoch else {
@@ -285,11 +285,13 @@ final class PresenceStore {
         }
     }
 
-    /// heartbeat が離席を返すのは、手動で離席にしているとき（どの端末からでも）だけ。
-    private func applyHeartbeat(_ presence: Presence) {
+    /// 手動の離席は応答の `presence`（手動で離席にしているときだけ away。どの端末からでも）だけで決める。
+    /// ランプは `effective_presence`（ない旧サーバーでは `presence`）にする。`effective_presence` だけの away は、
+    /// 行ロックを待つ間に延長が切れた自動の離席なので、手動の離席にしない（メニューを「アクティブに変更」にしない）。
+    private func applyHeartbeat(_ reply: HeartbeatReply) {
         var next = own
-        next.presence = presence
-        next.manualAway = presence == .away
+        if let lamp = reply.lamp { next.presence = lamp }
+        if let manualAway = reply.manualAway { next.manualAway = manualAway }
         if next != own { own = next }
     }
 
@@ -421,7 +423,7 @@ final class PresenceStore {
             guard let baseline, profilesApplied == baseline else { return true }
             // 自動判定に戻した後で、タップの後に送った heartbeat が受理されているので、アクティブと表示する
             // （その応答は保存の前に届いたかもしれないので、応答の在席はそのまま使わない）。
-            applyHeartbeat(.active)
+            applyHeartbeat(HeartbeatReply(presence: .active))
             return true
         }
         return await reportNow()

@@ -603,7 +603,7 @@ final class WorkspaceStore {
 
     /// 本人のプロフィール（`GET /api/users/me/profile`）を読み、在席・手動の離席・通知の一時停止を在席の共有処理へ、
     /// ステータスを本人の行へ渡す。セッションの開始時に 1 回だけ送り、進行中の取得は共有する。失敗したら、次に呼んだとき
-    /// （本人メニューやプロフィールを開いたとき）にやり直す。
+    /// （本人メニューやプロフィールを開いたとき）にやり直す。15 秒（`ownProfileTimeout`）で応答がなければ失敗にする。
     func loadOwnProfile() async {
         guard active else { return }
         if ownStatusTask == nil { startOwnStatus() }
@@ -651,6 +651,9 @@ final class WorkspaceStore {
     @ObservationIgnored private var ownProfileReadAgain = false
     /// 名簿の版で読み直しを求めた最後の版。
     @ObservationIgnored private var ownProfileRequestedRev: Int64?
+    /// 本人のプロフィールの取得の期限（認証の待ちから応答の受信まで）。過ぎたら失敗とし、待っている読み直しがあれば進む
+    /// （遅い応答で、読んでいる間に届いた新しい版の読み直しを止めない）。テストは短くする。
+    @ObservationIgnored var ownProfileTimeout: Duration = .seconds(15)
 
     private func startOwnStatus() {
         let token = sessionToken
@@ -658,11 +661,13 @@ final class WorkspaceStore {
         ownProfileFailed = false
         ownProfileReading = true
         let read = presence.beginProfileRead()
+        let client = self.client
+        let timeout = ownProfileTimeout
         ownStatusTask = Task { [weak self] in
             guard let self else { return }
             defer { finishOwnProfileRead(token) }
             let profile: OwnProfile
-            do { profile = try await client.ownStatus() }
+            do { profile = try await RequestDeadline.run(timeout) { try await client.ownStatus() } }
             catch {
                 guard active, sessionToken == token else { return }
                 if case ZooError.expiredSession = error { report(error) }

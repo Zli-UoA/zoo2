@@ -19,6 +19,25 @@ struct PresenceTarget: Hashable, Sendable {
     var channelID: String?
 }
 
+/// heartbeat（`POST /api/presence/heartbeat`）の応答。`presence` は手動の離席中だけ away（ほかは active）、
+/// `effective_presence` は書き込んだ時点の実効の在席（#1295）。行ロックを待つ間に短い延長が切れていれば、
+/// `presence` が active のまま `effective_presence` だけが away になる（自動の離席）。
+struct HeartbeatReply: Equatable, Sendable {
+    var presence: Presence?
+    /// 返さない旧サーバーでは `nil`。
+    var effectivePresence: Presence?
+
+    init(presence: Presence?, effectivePresence: Presence? = nil) {
+        self.presence = presence
+        self.effectivePresence = effectivePresence
+    }
+
+    /// 本人のランプに出す在席。`effective_presence` がない旧サーバーでは `presence` を使う。
+    var lamp: Presence? { effectivePresence ?? presence }
+    /// 手動の離席か。`presence` だけで判定し、`effective_presence` の away（自動の離席）では手動にしない。
+    var manualAway: Bool? { presence.map { $0 == .away } }
+}
+
 /// 本人の在席・手動の離席・通知の一時停止。手動の離席は全端末に優先する。
 struct OwnPresence: Equatable, Sendable {
     /// 実効の在席（heartbeat の応答か本人のプロフィールから）。この端末の送信が止まったら不明にする。
