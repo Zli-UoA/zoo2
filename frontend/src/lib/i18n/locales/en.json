@@ -36,7 +36,6 @@
     "loadFailed": "Couldn't load your status.",
     "retry": "Retry",
     "saving": "Waiting for the previous save…",
-    "keepExpired": "The current expiry has passed. Choose when to clear the status again.",
     "conflict": "Another change was saved first. Check the current status and save again.",
     "savedNow": "Status saved now",
     "useSaved": "Edit from this status"

@@ -244,7 +244,16 @@ class UserStatusTest {
         assertEquals<Map<String, kotlinx.serialization.json.JsonElement>>(mapOf("status_text" to JsonPrimitive(""), "status_emoji" to JsonPrimitive(""), "status_expires_at" to JsonNull), cleared)
 
         val current = UserStatus("🍱", "昼休み", base - 1)
-        assertFalse(StatusDraft.from(current).canSave(base, current, zone))
-        assertEquals(StatusExpiry.entries - StatusExpiry.Keep, StatusExpiry.options(UserStatus("", "x")))
+        assertEquals(StatusExpiry.entries - StatusExpiry.Keep, StatusExpiry.options(UserStatus("", "x"), base))
+        // 維持する期限が過ぎたら「現在の期限を維持」は消え、選んでいた場合は30分後として保存する。
+        assertEquals(StatusExpiry.entries - StatusExpiry.Keep, StatusExpiry.options(current, base))
+        val keep = StatusDraft.from(current)
+        assertEquals(StatusExpiry.Keep, keep.expiry)
+        assertEquals(StatusExpiry.HalfHour, keep.effectiveExpiry(base, current))
+        assertTrue(keep.canSave(base, current, zone))
+        assertEquals(base + 30 * 60_000, keep.status(base, current, zone).expiresAt)
+        val later = UserStatus("🍱", "昼休み", base + 1)
+        assertEquals(StatusExpiry.entries, StatusExpiry.options(later, base))
+        assertEquals(base + 1, StatusDraft.from(later).status(base, later, zone).expiresAt)
     }
 }

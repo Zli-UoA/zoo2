@@ -278,8 +278,9 @@ enum class StatusExpiry(val key: String) {
     }
 
     companion object {
-        fun options(current: UserStatus): List<StatusExpiry> =
-            if (current.expiresAt != null) entries else entries - Keep
+        /** [Keep] は、編集を始めたときの期限が [now] でまだ来ていないときだけ出す。 */
+        fun options(current: UserStatus, now: Long): List<StatusExpiry> =
+            if (current.expiresAt != null && current.expiresAt > now) entries else entries - Keep
     }
 }
 
@@ -289,12 +290,19 @@ data class StatusDraft(val emoji: String, val text: String, val expiry: StatusEx
     val tooLong: Boolean get() = length > USER_STATUS_MAX_LENGTH || emoji.codePointCount() > USER_STATUS_MAX_LENGTH
     val hasStatus: Boolean get() = emoji.isNotEmpty() || text.isNotBlank()
 
+    /**
+     * [now] の時点で使う期限の選択。維持する期限が過ぎると「現在の期限を維持」は選択肢から消えるので、
+     * 一覧の最初の選択肢（30分後）として扱う（Web と同じ）。期限なしとはみなさない。
+     */
+    fun effectiveExpiry(now: Long, current: UserStatus): StatusExpiry =
+        if (expiry == StatusExpiry.Keep && StatusExpiry.Keep !in StatusExpiry.options(current, now)) StatusExpiry.HalfHour else expiry
+
     /** 保存する値。空なら解除（期限も null）。 */
     fun status(now: Long, current: UserStatus, zone: TimeZone): UserStatus =
         if (!hasStatus) UserStatus.Empty
-        else UserStatus(emoji, cleanStatusText(text).trim(), expiry.expiresAt(now, current.expiresAt, zone))
+        else UserStatus(emoji, cleanStatusText(text).trim(), effectiveExpiry(now, current).expiresAt(now, current.expiresAt, zone))
 
-    /** 長すぎる入力と、過去の期限（維持した期限が過ぎた場合など）は保存しない。 */
+    /** 長すぎる入力と、過去の期限は保存しない。 */
     fun canSave(now: Long, current: UserStatus, zone: TimeZone): Boolean {
         if (tooLong) return false
         val at = status(now, current, zone).expiresAt
