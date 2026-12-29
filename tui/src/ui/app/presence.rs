@@ -104,19 +104,26 @@ impl Heartbeat {
     }
 
     /// 本人の操作（キー・貼り付け・マウス）。止めていた（止めるはずだった）なら、
-    /// tick を待たずに直ちに送れるようにする。
-    pub(in crate::ui) fn input(&mut self, now: SystemTime) {
-        if self.lapsed(now) {
+    /// tick を待たずに直ちに送れるようにし、true を返す。
+    pub(in crate::ui) fn input(&mut self, now: SystemTime) -> bool {
+        let lapsed = self.lapsed(now);
+        if lapsed {
             self.halted = false;
             self.last_attempt = None;
             self.last_success = None;
         }
         self.last_input = now;
+        lapsed
+    }
+
+    /// サーバーの在席の期限が切れているか（成功がない、または最後の成功から 90 秒超）。
+    pub(in crate::ui) fn lease_over(&self, now: SystemTime) -> bool {
+        self.last_success.is_none_or(|at| elapsed(at, now) > LEASE)
     }
 
     /// 「アクティブに変更」: その操作を起点に数え直し、間隔を待たずに送る。
     pub(in crate::ui) fn wake(&mut self, now: SystemTime) {
-        self.input(now);
+        let _ = self.input(now);
         self.forced = true;
     }
 
@@ -309,6 +316,8 @@ pub(in crate::ui) struct OwnMenu {
     pub(in crate::ui) busy: bool,
     pub(in crate::ui) error: Option<String>,
     seq: u64,
+    /// 送った保存の番号と、その時点のステータスの保存の数。
+    started: Option<(u64, u64)>,
 }
 
 /// 自分の在席と通知の一時停止。
@@ -334,6 +343,10 @@ pub(in crate::ui) struct Own {
     /// 読み始めた後に受理された heartbeat の在席を、古い設定の在席で上書きしない。
     beats: u64,
     profile_beats: u64,
+    /// 成功したステータスの保存の数と、取得中の本人の設定を読み始めた時点の数。
+    /// 読み始めた後に保存していたら、その取得の値は保存より古いかもしれない。
+    status_saves: u64,
+    profile_status_saves: u64,
     /// 「アクティブに変更」の直後の heartbeat の結果を通知する（その世代の応答だけ）。
     confirm_auto: Option<u64>,
     /// 在席の送信・照会と本人の設定の取得をするか。単体テストでは、要求を数えるほかの
@@ -356,6 +369,8 @@ impl Default for Own {
             profile: None,
             beats: 0,
             profile_beats: 0,
+            status_saves: 0,
+            profile_status_saves: 0,
             confirm_auto: None,
             network: !cfg!(test),
         }
@@ -415,8 +430,24 @@ pub(in crate::ui) fn clock_label(at: Timestamp) -> String {
 impl App {
     /// 端末のキー・貼り付け・マウスの操作。
     pub(super) fn record_input(&mut self) {
-        self.own.heartbeat.input(SystemTime::now());
+        if self.own.heartbeat.input(SystemTime::now()) {
+            // 期限が切れていた。送信が成功するまで、自分の点は不明にする。
+            self.forget_own_presence();
+        }
         self.poll_heartbeat();
+    }
+
+    /// この端末の在席の報告が止まった・失効したとき。他の端末が動いているかもしれないので、
+    /// 自分の点は不明にする。手動の離席は全端末で維持するので、離席のまま示す。
+    fn forget_own_presence(&mut self) {
+        if self.own.manual_away != Some(true) {
+            self.own.presence = None;
+        }
+    }
+
+    /// ステータスの保存が成功したとき。それより前に読み始めた本人の設定は使わない。
+    pub(super) fn note_status_saved(&mut self) {
+        self.own.status_saves += 1;
     }
 
     /// 毎 tick の在席の処理。
@@ -438,8 +469,8 @@ impl App {
         let Some(remaining) = self.own.heartbeat.start(SystemTime::now()) else {
             // この端末の送信が止まったら、自分の点は不明にする（他の端末が動いている
             // かもしれないため、アクティブのまま残さない）。手動の離席は維持する。
-            if self.own.heartbeat.halted() && self.own.manual_away != Some(true) {
-                self.own.presence = None;
+            if self.own.heartbeat.halted() {
+                self.forget_own_presence();
             }
             return;
         };
@@ -457,9 +488,12 @@ impl App {
     }
 
     pub(super) fn finish_heartbeat(&mut self, generation: u64, result: Result<Option<String>, ()>) {
-        self.own.heartbeat.finish(SystemTime::now(), result.is_ok());
+        let now = SystemTime::now();
+        self.own.heartbeat.finish(now, result.is_ok());
         if result.is_ok() {
             self.own.beats += 1;
+        } else if self.own.heartbeat.lease_over(now) {
+            self.forget_own_presence();
         }
         if generation == self.own.generation
             && let Ok(Some(presence)) = &result
@@ -490,6 +524,7 @@ impl App {
         self.own.profile_due = None;
         self.own.profile_in_flight = true;
         self.own.profile_beats = self.own.beats;
+        self.own.profile_status_saves = self.own.status_saves;
         let generation = self.own.generation;
         let api = self.api.clone();
         let tx = self.app_tx.clone();
@@ -511,8 +546,12 @@ impl App {
                     let keep_presence = self.own.beats != self.own.profile_beats;
                     self.own.apply_profile(profile, keep_presence);
                 }
-                // ステータスは世代によらず、読んだ時点の値として使える。
-                self.own.profile = Some(profile.clone());
+                // ステータスは世代によらず、読んだ時点の値として使える。ただし読み始めた後に
+                // ステータスを保存していたら、保存より古いかもしれないので使わない。
+                if self.own.profile_status_saves == self.own.status_saves {
+                    self.own.profile = Some(profile.clone());
+                    self.drop_saved_status_without_row();
+                }
             }
             Err(_) => self.own.profile_due = Some(Instant::now() + PROFILE_RETRY),
         }
@@ -636,6 +675,7 @@ impl App {
         menu.error = None;
         menu.seq += 1;
         let seq = menu.seq;
+        menu.started = Some((seq, self.own.status_saves));
         let api = self.api.clone();
         let tx = self.app_tx.clone();
         let now = Timestamp::now();
@@ -677,8 +717,12 @@ impl App {
                 return;
             }
         };
-        // 保存は閉じたあとでも反映されているので、結果は取り込む。
-        self.own.profile = Some(profile.clone());
+        // 保存は閉じたあとでも反映されているので、結果は取り込む。ステータスは、送った後に
+        // ステータスを保存していなければ、この応答が最新。
+        if self.own.menu.started == Some((seq, self.own.status_saves)) {
+            self.own.profile = Some(profile.clone());
+            self.drop_saved_status_without_row();
+        }
         self.own.generation += 1;
         self.own.apply_profile(&profile, false);
         match action {
@@ -745,7 +789,7 @@ mod tests {
         assert_eq!(beat.start(at(t0, 30)), Some(3570));
         beat.finish(at(t0, 30), true);
         // 操作は残りを数え直すが、間隔は待つ。
-        beat.input(at(t0, 45));
+        let _ = beat.input(at(t0, 45));
         assert_eq!(beat.start(at(t0, 50)), None);
         assert_eq!(beat.start(at(t0, 60)), Some(3585));
     }
@@ -768,7 +812,7 @@ mod tests {
         assert!(beat.halted());
         assert_eq!(beat.start(at(t0, 3650)), None);
         // 次の操作で直ちに送る。
-        beat.input(at(t0, 4000));
+        let _ = beat.input(at(t0, 4000));
         assert_eq!(beat.start(at(t0, 4000)), Some(3600));
     }
 
@@ -785,7 +829,7 @@ mod tests {
         assert_eq!(beat.start(at(t0, 181)), None);
         assert!(beat.halted());
         assert_eq!(beat.start(at(t0, 300)), None);
-        beat.input(at(t0, 400));
+        let _ = beat.input(at(t0, 400));
         assert_eq!(beat.start(at(t0, 400)), Some(3600));
     }
 
@@ -796,7 +840,7 @@ mod tests {
         assert!(beat.start(t0).is_some());
         beat.finish(t0, true);
         // スリープから戻り、tick より先にキー入力が届く。
-        beat.input(at(t0, 200));
+        let _ = beat.input(at(t0, 200));
         assert_eq!(beat.start(at(t0, 200)), Some(3600));
         assert!(!beat.halted());
     }
@@ -833,6 +877,36 @@ mod tests {
         app.own.presence = Some(Presence::Away);
         app.own.manual_away = Some(true);
         app.poll_heartbeat();
+        assert_eq!(app.own.presence, Some(Presence::Away));
+    }
+
+    #[tokio::test]
+    async fn own_presence_becomes_unknown_when_reports_lapse_or_fail_past_the_lease() {
+        let (mut app, _events) = super::super::tests::api_test_app("http://127.0.0.1:9");
+        let now = SystemTime::now();
+        app.own.manual_away = Some(false);
+        app.own.presence = Some(Presence::Active);
+        app.own.heartbeat = Heartbeat::new(now - Duration::from_secs(200));
+        assert!(
+            app.own
+                .heartbeat
+                .start(now - Duration::from_secs(200))
+                .is_some()
+        );
+        app.own
+            .heartbeat
+            .finish(now - Duration::from_secs(200), true);
+        // スリープから戻った最初のキー入力で、送信の成功までは不明にする。
+        app.record_input();
+        assert_eq!(app.own.presence, None);
+        // 期限切れの後の送信が失敗しても、アクティブには戻さない。
+        app.own.presence = Some(Presence::Active);
+        app.finish_heartbeat(0, Err(()));
+        assert_eq!(app.own.presence, None);
+        // 手動の離席は維持する。
+        app.own.manual_away = Some(true);
+        app.own.presence = Some(Presence::Away);
+        app.finish_heartbeat(0, Err(()));
         assert_eq!(app.own.presence, Some(Presence::Away));
     }
 

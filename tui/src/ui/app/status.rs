@@ -344,6 +344,14 @@ impl App {
         }
     }
 
+    /// Shape に自分の行がないとき、保存の後に読んだ本人のプロフィールが届いたら、保存の応答は
+    /// 使わない（別の端末での後の変更を、古い応答で隠さない）。
+    pub(super) fn drop_saved_status_without_row(&mut self) {
+        if self.store.user(&self.me.id).is_none() {
+            self.status_editor.saved = None;
+        }
+    }
+
     /// Shape の自分の行に合わせて、反映済み・上書き済みの保存の応答を捨てる（[`Saved::settle`]）。
     pub(super) fn settle_saved_status(&mut self) {
         let Some(own) = self.store.user(&self.me.id).map(OwnStatus::from_user) else {
@@ -493,6 +501,9 @@ impl App {
         before: OwnStatus,
         result: Result<(bool, OwnStatus), String>,
     ) {
+        if result.is_ok() {
+            self.note_status_saved();
+        }
         let editor = &mut self.status_editor;
         if let Ok((_, profile)) = &result {
             editor
@@ -823,6 +834,78 @@ mod tests {
             &mut app,
             json!({"id":"u1","user_name":"alice","status_text":"C","status_emoji":"📅"}),
         );
+        press(&mut app, KeyCode::Char('s'));
+        assert_eq!(app.status_editor.text, "C");
+    }
+
+    #[tokio::test]
+    async fn without_an_own_row_a_profile_read_after_saving_replaces_the_saved_value() {
+        let server = MockServer::start().await;
+        let (mut app, mut events) = super::super::tests::api_test_app(&server.uri());
+        app.on_shape(ShapeEvent::Batch(
+            ShapeId::Users,
+            Batch {
+                reset: false,
+                changes: vec![],
+                up_to_date: true,
+            },
+        ));
+        Mock::given(method("GET"))
+            .and(path("/api/users/me/profile"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "id":"u1","status_text":"A","status_emoji":"","presence_override":"auto"
+            })))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("PATCH"))
+            .and(path("/api/users/me/profile"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "id":"u1","status_text":"B","status_emoji":"","status_expires_at":null
+            })))
+            .mount(&server)
+            .await;
+        // 起動時の読み込みが、保存より前に始まり保存の後に届く。
+        app.load_own_profile();
+        press(&mut app, KeyCode::Char('s'));
+        timeout(Duration::from_secs(5), async {
+            while app.mode != Mode::StatusEditor {
+                app.on_app_event(events.recv().await.unwrap());
+            }
+        })
+        .await
+        .unwrap();
+        press(&mut app, KeyCode::Tab);
+        press(&mut app, KeyCode::Backspace);
+        app.on_terminal_event(Event::Paste("B".into()));
+        press(&mut app, KeyCode::Enter);
+        settle(&mut app, &mut events).await;
+        press(&mut app, KeyCode::Char('s'));
+        assert_eq!(app.status_editor.text, "B");
+        press(&mut app, KeyCode::Esc);
+
+        // 別の端末が C にした後、前面への復帰で読み直したら、保存の応答ではなく C から始める。
+        Mock::given(method("GET"))
+            .and(path("/api/users/me/profile"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "id":"u1","status_text":"C","status_emoji":"","presence_override":"auto"
+            })))
+            .mount(&server)
+            .await;
+        app.load_own_profile();
+        timeout(Duration::from_secs(5), async {
+            while app
+                .own
+                .profile
+                .as_ref()
+                .and_then(|p| p.status_text.as_deref())
+                != Some("C")
+            {
+                app.on_app_event(events.recv().await.unwrap());
+            }
+        })
+        .await
+        .unwrap();
         press(&mut app, KeyCode::Char('s'));
         assert_eq!(app.status_editor.text, "C");
     }
