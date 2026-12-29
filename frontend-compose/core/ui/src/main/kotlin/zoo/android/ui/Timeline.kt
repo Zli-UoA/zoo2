@@ -824,7 +824,7 @@ internal val LocalResolveChannelLinks = staticCompositionLocalOf { true }
 
 private enum class TimelinePosition { Single, Parent, Reply }
 
-private data class TimelineMenuTarget(val itemKey: String, val parentId: String? = null)
+private data class TimelineMenuTarget(val itemKey: String, val parentId: String? = null, val originX: Float? = null)
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -964,6 +964,7 @@ fun Timeline(
             entry = entry,
             colors = colors,
             translate = translate,
+            originX = selected.originX,
             dismiss = { if (menuTarget == selected) menuTarget = null },
             action = { operation, value ->
                 dispatch(AndroidUiAction.ActOnEntry(entry, operation, value))
@@ -1069,7 +1070,11 @@ fun Timeline(
                         if (author == null) androidLabel("home.reply", "返信")
                         else androidLabel("home.replyTo", "${author}さんに返信", "name" to author)
                     } else null
-                    val openMenu = { menuTarget = TimelineMenuTarget(item.entryKey, entry.id.takeIf { parent }) }
+                    val motionOrigin = rememberNavigationMotionOrigin()
+                    fun showMenu(x: Float?) {
+                        menuTarget = TimelineMenuTarget(item.entryKey, entry.id.takeIf { parent }, x ?: motionOrigin.screenBounds()?.center?.x)
+                    }
+                    val openMenu = { showMenu(null) }
                     val continuesGroup = allowThreads && entry.continuesGroup
                     val edited = allowThreads && entry.edited
                     val confirmed = entry.delivery == null
@@ -1084,7 +1089,7 @@ fun Timeline(
                     entry.unreadDivider?.let { ConversationDivider(it, colors, unread = true, labelModifier = unreadDividerModifier) }
                     Column(
                         (if (moveRows) selectionPlacement(false) else Modifier)
-                            .fillMaxWidth().testTag("timeline-entry-${entry.id}")
+                            .fillMaxWidth().then(motionOrigin.modifier).testTag("timeline-entry-${entry.id}")
                             .then(if (showReplyContext) postNoticeModifier(entry, postNoticeReads, scroll,
                                 headerOverlayHeight + noticeTopInset, menuTarget != null, parent, homeViewport) else Modifier)
                             .then(if (replyLabel != null) Modifier.semantics { stateDescription = replyLabel } else Modifier)
@@ -1102,10 +1107,10 @@ fun Timeline(
                                 drawRect(stripe, topLeft = Offset(start, 0f), size = Size(accentWidth, size.height))
                             } else Modifier)
                             .then(if (!confirmed) Modifier else if (posts) Modifier.combinedClickable(
-                                onClick = { dispatch(AndroidUiAction.OpenPost(entry.id)) },
+                                onClick = { motionOrigin.dispatch(AndroidUiAction.OpenPost(entry.id), dispatch) },
                                 onLongClick = openMenu,
                             ) else conversationGestures(
-                                open = if (allowThreads) ({ dispatch(AndroidUiAction.OpenThread(entry.id)) }) else null,
+                                open = if (allowThreads) ({ motionOrigin.dispatch(AndroidUiAction.OpenThread(entry.id), dispatch) }) else null,
                                 menu = openMenu,
                                 swipeReply = swipeReply, translate = translate,
                                 keyboardFocusColor = colors.foreground,
@@ -1185,10 +1190,12 @@ fun Timeline(
                                 }
                                 if (allowThreads && confirmed && entry.replyCount > 0) {
                                     ReplyCountButton(entry, colors, menu = openMenu) {
-                                        dispatch(AndroidUiAction.OpenThread(entry.id))
+                                        motionOrigin.dispatch(AndroidUiAction.OpenThread(entry.id), dispatch)
                                     }
                                 }
-                                if (posts) PostActions(entry, colors, dispatch, onMore = openMenu)
+                                if (posts) PostActions(entry, colors, dispatch, onReply = {
+                                    motionOrigin.dispatch(AndroidUiAction.ReplyToPost(entry.id), dispatch)
+                                }, onMore = ::showMenu)
                                 entry.operationStatus.forEach { (operation, status) ->
                                     val name = when (operation) {
                                         EntryOperation.React -> androidLabel("home.react", "リアクション")
@@ -1293,7 +1300,10 @@ private fun TimelineEmbeddedContent(
         ChannelLinkCard(url, colors, menu = { if (confirmed) openMenu() })
     }
     entry.postLinks.forEach { (url, id) ->
-        PostLinkCard(url, id, colors) { dispatch(AndroidUiAction.OpenPost(id)) }
+        val origin = rememberNavigationMotionOrigin()
+        Box(origin.modifier) {
+            PostLinkCard(url, id, colors) { origin.dispatch(AndroidUiAction.OpenPost(id), dispatch) }
+        }
     }
     EntryLinkPreview(entry, colors, conversationScroll) { url ->
         dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.Link, url))
@@ -1426,11 +1436,14 @@ private fun PostActions(
     entry: TimelineItem,
     colors: AndroidColors,
     dispatch: (AndroidUiAction) -> Unit,
-    onMore: () -> Unit,
+    onReply: () -> Unit,
+    onMore: (Float?) -> Unit,
 ) {
     var choosingRenote by remember(entry.id, entry.canQuoteRenote) { mutableStateOf(false) }
+    val renoteOrigin = rememberMotionOrigin()
+    val menuOrigin = rememberMotionOrigin()
     if (choosingRenote) {
-        RenoteSheet(entry, colors, dismiss = { choosingRenote = false }) { operation ->
+        RenoteSheet(entry, colors, dismiss = { choosingRenote = false }, originX = renoteOrigin.screenBounds()?.center?.x) { operation ->
             dispatch(AndroidUiAction.ActOnEntry(entry, operation))
         }
     }
@@ -1439,13 +1452,13 @@ private fun PostActions(
         content = {
             val canReply = !entry.readOnlyPost && entry.delivery == null && entry.postHeader?.audience != null
             UiIconButton(UiIcon.Reply, androidLabel("home.reply", "返信"), colors.secondary.copy(alpha = if (canReply) 1f else .38f),
-                { dispatch(AndroidUiAction.ReplyToPost(entry.id)) }, enabled = canReply,
+                onReply, enabled = canReply,
                 iconSize = AndroidControlSize.postToolbarIcon)
             UiIconButton(UiIcon.Repost, if (entry.reposted == true) androidLabel("home.undoRepost", "リノートを取り消す") else androidLabel("home.repost", "リノート"),
                 if (entry.reposted == true) colors.renote else colors.secondary.copy(alpha = if (entry.canRepost) 1f else .38f),
                 { if (entry.canQuoteRenote) choosingRenote = true else dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.Repost)) },
                 enabled = entry.canRepost && entry.operationStatus[EntryOperation.Repost] != EntryOperationStatus.Sending,
-                iconSize = AndroidControlSize.postToolbarIcon,
+                modifier = renoteOrigin.modifier, iconSize = AndroidControlSize.postToolbarIcon,
                 count = entry.repostCount)
             UiIconButton(UiIcon.AddReaction, androidLabel("reactions.add", "リアクションを追加"),
                 colors.secondary.copy(alpha = if (entry.canReact) 1f else .38f),
@@ -1453,8 +1466,9 @@ private fun PostActions(
                 enabled = entry.canReact && entry.operationStatus[EntryOperation.React] != EntryOperationStatus.Sending,
                 iconSize = AndroidControlSize.postToolbarIcon,
                 count = entry.reactionCount)
-            UiIconButton(UiIcon.More, androidLabel("android.post.moreActions", "その他の投稿操作"), colors.secondary, onMore, enabled = entry.delivery == null,
-                iconSize = AndroidControlSize.postToolbarIcon)
+            UiIconButton(UiIcon.More, androidLabel("android.post.moreActions", "その他の投稿操作"), colors.secondary,
+                { onMore(menuOrigin.screenBounds()?.center?.x) }, enabled = entry.delivery == null,
+                modifier = menuOrigin.modifier, iconSize = AndroidControlSize.postToolbarIcon)
         },
     ) { buttons, constraints ->
         val width = constraints.maxWidth

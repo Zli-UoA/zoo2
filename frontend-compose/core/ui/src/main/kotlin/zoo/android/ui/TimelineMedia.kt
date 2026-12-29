@@ -455,12 +455,22 @@ private fun MediaFrame(
     val showLabel = if (video) androidLabel("attachments.showSensitiveVideo", "動画を表示") else androidLabel("attachments.showSensitive", "画像を表示")
     val hideLabel = if (video) androidLabel("attachments.hideSensitiveVideo", "動画を隠す") else androidLabel("attachments.hideSensitive", "画像を隠す")
     val playLabel = androidLabel("attachments.play", "再生")
+    val origins = LocalImageMotionOrigin.current
+    val origin = if (origins != null && !video && open != null) rememberMotionOrigin() else null
     Box(modifier.background(colors.inputSurface)) {
         val action = if (open == null) Modifier else Modifier.clickable(
             role = Role.Button, onClickLabel = showLabel.takeIf { hidden },
-            onClick = { if (hidden) revealed = true else open() },
+            onClick = {
+                if (hidden) revealed = true
+                else {
+                    origins?.capture(media, origin?.takeIf { !denied && bitmap != null }?.let {
+                        ImageMotionOrigin.Source(it, contentScale, imageAlignment)
+                    })
+                    open()
+                }
+            },
         )
-        Box(Modifier.matchParentSize().then(action), contentAlignment = Alignment.Center) {
+        Box(Modifier.matchParentSize().then(origin?.modifier ?: Modifier).then(action), contentAlignment = Alignment.Center) {
             when {
                 bitmap != null -> Image(bitmap, media.description ?: media.name, Modifier.matchParentSize(), alignment = imageAlignment, contentScale = contentScale)
                 placeholder != null -> Image(placeholder, (media.description ?: media.name).takeUnless { hidden }, Modifier.matchParentSize().testTag("media-blurhash"),

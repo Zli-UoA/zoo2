@@ -22,11 +22,12 @@ internal fun EntryActionSheet(
     entry: TimelineItem, colors: AndroidColors,
     dismiss: () -> Unit, openThread: (() -> Unit)?,
     translate: (() -> Unit)? = null,
+    originX: Float? = null,
     action: (EntryOperation, String) -> Unit,
 ) {
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
-    SelectionSheet(colors, dismiss, skipPartial = false) { finish ->
+    SelectionSheet(colors, dismiss, skipPartial = false, originX = originX) { finish ->
         fun act(operation: EntryOperation) = finish {
             // 別のシートや確認ダイアログを開くとき、前の窓と暗幕を二重に残さない。
             if (operation == EntryOperation.Forward || operation == EntryOperation.Delete || operation == EntryOperation.React) {
@@ -76,8 +77,9 @@ private fun SheetAction(icon: UiIcon, title: String, colors: AndroidColors, enab
 
 
 @Composable
-internal fun RenoteSheet(entry: TimelineItem, colors: AndroidColors, dismiss: () -> Unit, choose: (EntryOperation) -> Unit) {
-    SelectionSheet(colors, dismiss, skipPartial = false) { finish ->
+internal fun RenoteSheet(entry: TimelineItem, colors: AndroidColors, dismiss: () -> Unit,
+    originX: Float? = null, choose: (EntryOperation) -> Unit) {
+    SelectionSheet(colors, dismiss, skipPartial = false, originX = originX) { finish ->
         Column(Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
             SheetAction(UiIcon.Repost, if (entry.reposted == true) androidLabel("home.undoRepost", "リノートを取り消す") else androidLabel("home.repost", "リノート"), colors) { finish { choose(EntryOperation.Repost) } }
             SheetAction(UiIcon.QuoteRenote, androidLabel("android.post.quoteRenote", "引用リノート"), colors) { finish { choose(EntryOperation.QuoteRenote) } }

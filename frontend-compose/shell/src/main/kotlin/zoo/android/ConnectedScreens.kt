@@ -73,6 +73,9 @@ fun ConnectedScreens(
     collapsedThreadSections: MutableState<ArrayList<String>>? = null,
     reducedMotion: Boolean = platform.env.reducedMotion,
 ) {
+    val imageMotionOrigin = remember(session, navigation) { ImageMotionOrigin() }
+    var composerSheetOrigin by remember(session, navigation) { mutableStateOf<Float?>(null) }
+    val captureComposerSheet = remember(session, navigation) { { x: Float? -> composerSheetOrigin = x } }
     val deniedChannels by session.repo.channelsWithoutAccess.collectChannelState()
     val activityContext = androidx.compose.ui.platform.LocalContext.current
     val manager = remember(activityContext) { activityContext.getSystemService(android.app.NotificationManager::class.java) }
@@ -529,10 +532,13 @@ fun ConnectedScreens(
     Column(Modifier.fillMaxSize().then(if (compactCall != null) Modifier.statusBarsPadding() else Modifier)) {
         if (compactCall != null) {
             SessionTranslation(session) {
-                MinimizedCallBar(compactCall, AndroidColors(env.dark)) { calls.restore() }
+                Box(Modifier.contentArrival(true, -ExpressiveMotionDesign.composerToolTravel,
+                    enabled = !reducedMotion, animateFirst = true)) {
+                    MinimizedCallBar(compactCall, AndroidColors(env.dark)) { calls.restore() }
+                }
             }
         }
-        Box(Modifier.weight(1f).contentArrival(compactCall != null, enabled = !reducedMotion)) {
+        Box(Modifier.weight(1f)) {
             val admin = AdminPage.find(state.overlay)?.takeIf {
                 route == "/settings" && session.canAdminister
             }
@@ -564,6 +570,8 @@ fun ConnectedScreens(
                 }
             } else if (servicePage == null) {
                 CompositionLocalProvider(
+                    LocalImageMotionOrigin provides imageMotionOrigin,
+                    LocalComposerSheetOrigin provides captureComposerSheet,
                     LocalTimelineImage provides remember(loadImage) { { media -> loadImage(media, null) } },
                     LocalTimelineImageWithPreview provides loadImage,
                     LocalTimelineImageRetry provides remember(session) { { media -> timelineImage(session, media, retry = true) } },
@@ -623,7 +631,8 @@ fun ConnectedScreens(
             }
         }
     }
-    MediaPreviewRoute(session, state.previews, env, channelDenied, showFullCall, catalog.channels, catalog.members, catalog.users)
+    MediaPreviewRoute(session, state.previews, env, channelDenied, showFullCall, catalog.channels, catalog.members, catalog.users,
+        imageMotionOrigin = imageMotionOrigin)
     calls.ErrorDialog()
     if (channelDenied) return
     // 最近使った絵文字（標準とカスタム）。アカウント単位で端末に残す（iOS と同じ）。
@@ -642,7 +651,10 @@ fun ConnectedScreens(
             }
         }
         val dismiss = {
-            if (insertingEmoji && state.inputMenu == InputTool.Emoji) state.inputMenu = null
+            if (insertingEmoji && state.inputMenu == InputTool.Emoji) {
+                composerSheetOrigin = null
+                state.inputMenu = null
+            }
             if (reaction != null && state.confirmingEntry === reaction) state.confirmingEntry = null
         }
         CompositionLocalProvider(LocalAndroidTranslation provides { key, args -> session.t(key, *args) }) {
@@ -667,6 +679,7 @@ fun ConnectedScreens(
                 catch (_: Exception) { null }
             },
             dismiss = dismiss,
+            originX = composerSheetOrigin.takeIf { reaction == null },
         ) { choice ->
             // Emoji Kitchen の組み合わせは、部品の一覧から選び直すので残さない。
             if (!choice.value.startsWith("kitchen:") && (choice.image != null || choice.glyph.isNotBlank())) {

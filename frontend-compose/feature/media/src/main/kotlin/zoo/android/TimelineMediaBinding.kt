@@ -22,12 +22,14 @@ private sealed interface MediaIntent {
 fun MediaPreviewRoute(
     session: Session, state: MediaWindow, env: Environment, channelDenied: Boolean,
     showFullCall: Boolean, channels: List<Row>, memberships: List<Row>, users: List<Row>,
+    imageMotionOrigin: ImageMotionOrigin? = null,
 ) {
     state.mediaPreview?.let { selection ->
         val canKeep = remember(selection, channels, memberships, users, channelDenied) {
             !channelDenied && state.canKeepMediaPreview(selection)
         }
         val media = selection.selected
+        val imageOrigin = remember(state, selection) { imageMotionOrigin?.take(media) }
         val video = media.kind == TimelineMediaKind.Video
         val denied = video && media.attachmentId?.let { id ->
             val version = remember(session, selection) { session.attachmentLinks.accessVersion(id) }
@@ -85,7 +87,9 @@ fun MediaPreviewRoute(
                         LocalCachedTimelineImage provides remember(session) { { image -> cachedTimelineImage(session, image) } },
                         LocalAndroidTranslation provides { key, args -> session.t(key, *args) },
                     ) {
-                        TimelineImageViewer(selection, dismiss, open) { item, action -> store.dispatch(MediaIntent.Export(item, action)) }
+                        TimelineImageViewer(selection, dismiss, open, imageOrigin) { item, action ->
+                            store.dispatch(MediaIntent.Export(item, action))
+                        }
                     }
                 }
             }

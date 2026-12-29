@@ -2,7 +2,6 @@ package zoo.android.ui
 
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.updateTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.ui.util.lerp
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
@@ -300,7 +299,9 @@ fun ConversationInput(
     val sendWithDraft = separateSend && state.text.isNotBlank()
     val expansion = if (conversationStyle && !reducedMotion) {
         val transition = updateTransition(waiting, label = "Conversation composer")
-        transition.animateFloat(transitionSpec = { tween(ChannelConversationDesign.composerMotionMillis) },
+        transition.animateFloat(transitionSpec = {
+            if (targetState) ExpressiveMotion.settle() else ExpressiveMotion.expand()
+        },
             label = "Composer expansion") { if (it) 0f else 1f }
     } else null
     var suggestionsVisible by remember { mutableStateOf(false) }
@@ -412,9 +413,7 @@ fun ConversationInput(
                     }
                 },
                 {
-                    if (!waiting) Column(Modifier.fillMaxWidth()
-                        .contentArrival(toolbarVisible, enabled = !reducedMotion)
-                        .padding(bottom = AndroidControlSize.inputEdgeInset)) {
+                    if (!waiting) Column(Modifier.fillMaxWidth().padding(bottom = AndroidControlSize.inputEdgeInset)) {
                         CharacterCount(state.text, state.characterLimit, colors)
                         if (state.files.isNotEmpty()) {
                             Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp)
@@ -572,7 +571,13 @@ fun ConversationInput(
                 editor?.placeRelative(lerp(leading, 0, progress), top + lerp((compactHeight - editorHeight) / 2, 0, progress))
                 fun Placeable.placeTool(x: Int, y: Int, alwaysVisible: Boolean = false) {
                     if (alwaysVisible || progress == 1f) placeRelative(x, y)
-                    else if (progress > .5f) placeRelativeWithLayer(x, y) { alpha = 2f * progress - 1f }
+                    else placeRelativeWithLayer(x, y) {
+                        val direction = if (layoutDirection == LayoutDirection.Ltr) 1f else -1f
+                        val remaining = 1f - progress
+                        alpha = 1f - ExpressiveMotionDesign.composerToolDim * remaining
+                        translationX = -direction * ExpressiveMotionDesign.composerToolTravel.toPx() * remaining
+                        translationY = -ExpressiveMotionDesign.composerToolTravel.toPx() * remaining
+                    }
                 }
                 fun buttonTop(button: Placeable): Int {
                     val center = layoutHeight - compactHeight + (compactHeight - button.height) / 2
@@ -630,7 +635,11 @@ fun ComposerToolGroup(
                 if (photos) ComposerButton(UiIcon.Photo, androidLabel("android.post.selectPhotos", "写真を選択"), colors,
                     channel = channel) { onTool(InputTool.Photos) }
                 @Composable fun EmojiAction() {
-                    ComposerButton(UiIcon.Emoji, androidLabel("reactions.tabEmoji", "絵文字"), colors, channel = channel) {
+                    val report = LocalComposerSheetOrigin.current
+                    val origin = rememberMotionOrigin()
+                    ComposerButton(UiIcon.Emoji, androidLabel("reactions.tabEmoji", "絵文字"), colors,
+                        modifier = origin.modifier, channel = channel) {
+                        report(origin.screenBounds()?.center?.x)
                         if (value.composition != null) change(value.copy(composition = null))
                         onTool(InputTool.Emoji)
                     }

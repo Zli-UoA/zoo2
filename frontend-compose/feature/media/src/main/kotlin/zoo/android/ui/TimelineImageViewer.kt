@@ -1,6 +1,10 @@
 package zoo.android.ui
 
+import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
+import androidx.activity.compose.PredictiveBackHandler
+import androidx.activity.findViewTreeOnBackPressedDispatcherOwner
 import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.foundation.Image
@@ -15,11 +19,20 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
@@ -40,24 +53,29 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.util.lerp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.sign
+import kotlin.math.roundToInt
 
 @Composable
 fun TimelineImageViewer(
     selection: TimelineMediaSelection, dismiss: () -> Unit, openOriginal: (TimelineMedia) -> Unit,
+    origin: ImageMotionOrigin.Source? = null,
     export: (TimelineMedia, ImageExport) -> Unit,
 ) {
-    Dialog(onDismissRequest = dismiss, properties = DialogProperties(
+    val dismissRequest = remember(selection) { ViewerDismiss() }
+    Dialog(onDismissRequest = { dismissRequest.close?.invoke() ?: dismiss() }, properties = DialogProperties(
         usePlatformDefaultWidth = false, decorFitsSystemWindows = false,
     )) {
         val window = (LocalView.current.parent as? DialogWindowProvider)?.window
@@ -69,16 +87,25 @@ fun TimelineImageViewer(
                 }
             }
         }
-        Box(Modifier.fillMaxSize().safeDrawingPadding().contentArrival(selection, animateFirst = true)) {
-            TimelineImagePages(selection, openOriginal, export, dismiss)
+        Box(Modifier.fillMaxSize().safeDrawingPadding()) {
+            TimelineImagePages(selection, openOriginal, export, origin, dismissRequest, dismiss)
         }
     }
 }
+
+private class ViewerDismiss { var close: (() -> Unit)? = null }
 
 @Composable
 fun TimelineImagePages(
     selection: TimelineMediaSelection, openOriginal: (TimelineMedia) -> Unit = {},
     export: (TimelineMedia, ImageExport) -> Unit = { _, _ -> }, dismiss: () -> Unit,
+) = TimelineImagePages(selection, openOriginal, export, null, null, dismiss)
+
+@Composable
+private fun TimelineImagePages(
+    selection: TimelineMediaSelection, openOriginal: (TimelineMedia) -> Unit,
+    export: (TimelineMedia, ImageExport) -> Unit, origin: ImageMotionOrigin.Source?,
+    dismissRequest: ViewerDismiss?, dismiss: () -> Unit,
 ) {
     val pager = rememberPagerState(initialPage = selection.initialPage) { selection.items.size }
     val revealed = remember(selection) { mutableStateMapOf(selection.initialPage to true) }
@@ -87,15 +114,60 @@ fun TimelineImagePages(
     val originalSize by remember(zoom) { derivedStateOf { zoom.scale == 1f } }
     val reduced = LocalReducedMotion.current
     val reducedMotion = rememberUpdatedState(reduced)
+    val transition = remember(selection) { Animatable(if (!reduced && origin?.location?.screenBounds() != null) 0f else 1f) }
+    val backProgress = remember(selection) { Animatable(0f) }
+    var closing by remember(selection) { mutableStateOf<Job?>(null) }
+    val scope = rememberCoroutineScope()
     LaunchedEffect(zoom, reduced) {
         if (reduced) zoom.completeAnimation()
     }
     val close by rememberUpdatedState(dismiss)
+    fun matchingOrigin() = origin?.takeIf { pager.currentPage == selection.initialPage && originalSize &&
+        !pager.isScrollInProgress && it.location.screenBounds() != null }
+    LaunchedEffect(selection, reduced) {
+        if (reduced) {
+            val closingNow = closing?.isActive == true
+            closing?.cancel()
+            transition.snapTo(1f)
+            if (closingNow) close()
+        } else if (transition.value < 1f && closing?.isActive != true) {
+            transition.animateTo(1f, ExpressiveMotion.expand())
+        }
+    }
+    fun requestClose(): Boolean {
+        if (closing?.isActive == true) return true
+        if (reducedMotion.value || matchingOrigin() == null) return false
+        closing = scope.launch {
+            transition.animateTo(0f, ExpressiveMotion.contract())
+            close()
+        }
+        return true
+    }
+    fun dismissWithMotion() { if (!requestClose()) close() }
+    SideEffect { dismissRequest?.close = ::dismissWithMotion }
+    // 画像の窓が戻る操作を受け、背後の Activity の履歴には渡さない。
+    val dialogBack = LocalView.current.findViewTreeOnBackPressedDispatcherOwner().takeIf { dismissRequest != null }
+    if (dialogBack != null) CompositionLocalProvider(LocalOnBackPressedDispatcherOwner provides dialogBack) {
+        PredictiveBackHandler(!reduced && origin != null && originalSize && pager.currentPage == selection.initialPage) { events ->
+            try {
+                events.collect { backProgress.snapTo(it.progress) }
+            } catch (cancelled: CancellationException) {
+                scope.launch { backProgress.animateTo(0f, ExpressiveMotion.settle()) }
+                throw cancelled
+            }
+            val fraction = 1f - ExpressiveMotionDesign.backPreviewFraction * backProgress.value
+            transition.snapTo(minOf(transition.value, fraction))
+            backProgress.snapTo(0f)
+            dismissWithMotion()
+        }
+    }
+    fun surfaceProgress() = minOf(transition.value, 1f - ExpressiveMotionDesign.backPreviewFraction * backProgress.value)
     val closeLabel = androidLabel("common.close", "閉じる")
     BoxWithConstraints(Modifier.fillMaxSize().testTag("timeline-image-viewer")) {
         val height = with(LocalDensity.current) { maxHeight.toPx().coerceAtLeast(1f) }
         Box(Modifier.matchParentSize().drawBehind {
-            drawRect(Color.Black, alpha = 1f - (abs(offset) / height).coerceIn(0f, 1f))
+            val dragAlpha = 1f - (abs(offset) / height).coerceIn(0f, 1f)
+            drawRect(Color.Black, alpha = dragAlpha * surfaceProgress())
         })
         HorizontalPager(
             state = pager, userScrollEnabled = originalSize, beyondViewportPageCount = 1, pageSpacing = 12.dp,
@@ -107,11 +179,12 @@ fun TimelineImagePages(
                         coroutineScope {
                             var settling: Job? = null
                             fun settle(exits: Boolean) {
+                                if (exits && requestClose()) return
                                 settling = launch {
                                     val target = if (exits) sign(offset) * height else 0f
                                     val duration = if (exits) BackMotion.closeMillis else BackMotion.cancelMillis
                                     if (reduced) offset = target
-                                    else animate(offset, target, animationSpec = tween(duration, easing = LinearOutSlowInEasing)) { value, _ ->
+                                    else animate(offset, target, animationSpec = tween(duration, easing = ExpressiveMotion.spatial)) { value, _ ->
                                         offset = value
                                     }
                                     if (exits) close()
@@ -119,7 +192,13 @@ fun TimelineImagePages(
                             }
                             // OS に操作を取り消されたときは、しきい値を越えていても画像を閉じない。
                             detectVerticalDragGestures(
-                                onDragStart = { settling?.cancel() },
+                                onDragStart = {
+                                    settling?.cancel()
+                                    if (closing?.isActive == true) {
+                                        closing?.cancel()
+                                        launch { transition.animateTo(1f, ExpressiveMotion.settle()) }
+                                    }
+                                },
                                 onDragCancel = { settle(false) },
                                 onDragEnd = { settle(zoom.scale == 1f && abs(offset) >= height * ImageViewerDesign.dismissFraction) },
                             ) { _, delta -> offset = (offset + delta).coerceIn(-height, height) }
@@ -128,7 +207,7 @@ fun TimelineImagePages(
                         offset = 0f
                     }
                 }
-                .semantics { customActions = listOf(CustomAccessibilityAction(closeLabel) { dismiss(); true }) },
+                .semantics { customActions = listOf(CustomAccessibilityAction(closeLabel) { dismissWithMotion(); true }) },
         ) { index ->
             val item = selection.items[index]
             val image = remember(item) { item.copy(useThumbnail = false) }
@@ -181,8 +260,10 @@ fun TimelineImagePages(
                 contentAlignment = Alignment.Center) {
                 if (bitmap != null) {
                     val current = index == pager.currentPage
+                    val source = origin.takeIf { index == selection.initialPage && current && originalSize }
                     DisposableEffect(current, zoom) { onDispose { if (current) zoom.reset() } }
                     Image(bitmap, image.description ?: image.name, Modifier.fillMaxSize().testTag("viewer-image-$index")
+                        .then(if (source != null && !reduced) Modifier.imageSurface(bitmap, source, ::surfaceProgress) else Modifier)
                         .then(if (current) Modifier.zoomableImage(zoom, bitmap, reducedMotion) else Modifier),
                         contentScale = ContentScale.Fit)
                 } else {
@@ -218,7 +299,8 @@ fun TimelineImagePages(
                     }
                 } else if (index == pager.currentPage && !denied) {
                     val fill = Color.Black.copy(alpha = 0.65f)
-                    Row(Modifier.align(Alignment.TopEnd).padding(AndroidControlSize.postActionInset),
+                    Row(Modifier.align(Alignment.TopEnd).graphicsLayer { alpha = surfaceProgress() }
+                        .padding(AndroidControlSize.postActionInset),
                         horizontalArrangement = Arrangement.spacedBy(AndroidControlSize.postActionInset)) {
                         if (result.original != null) {
                             UiIconButton(UiIcon.Download, androidLabel("common.save", "保存"), Color.White,
@@ -232,6 +314,53 @@ fun TimelineImagePages(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Modifier.imageSurface(
+    image: ImageBitmap, source: ImageMotionOrigin.Source, progress: () -> Float,
+): Modifier {
+    val surface = rememberMotionOrigin()
+    return then(surface.modifier).drawWithCache {
+        val path = Path()
+        val corner = ImageViewerDesign.thumbnailCorner.toPx()
+        val imageSize = Size(image.width.toFloat(), image.height.toFloat())
+        val fit = ContentScale.Fit.computeScaleFactor(imageSize, size)
+        val fitted = Size(imageSize.width * fit.scaleX, imageSize.height * fit.scaleY)
+        val end = Rect(Offset((size.width - fitted.width) / 2, (size.height - fitted.height) / 2), fitted)
+        onDrawWithContent {
+            val fraction = progress().coerceIn(0f, 1f)
+            val start = source.location.screenBounds()
+            val local = surface.screenPosition()
+            if (start == null || local == null || fraction == 1f) {
+                drawContent()
+                return@onDrawWithContent
+            }
+            val originScale = source.scale.computeScaleFactor(imageSize, start.size)
+            val visible = IntSize(
+                minOf(start.width, imageSize.width * originScale.scaleX).roundToInt(),
+                minOf(start.height, imageSize.height * originScale.scaleY).roundToInt(),
+            )
+            val aligned = source.alignment.align(visible, IntSize(start.width.roundToInt(), start.height.roundToInt()), layoutDirection)
+            val origin = Rect(start.topLeft - local + Offset(aligned.x.toFloat(), aligned.y.toFloat()),
+                Size(visible.width.toFloat(), visible.height.toFloat()))
+            val bounds = Rect(
+                lerp(origin.left, end.left, fraction), lerp(origin.top, end.top, fraction),
+                lerp(origin.right, end.right, fraction), lerp(origin.bottom, end.bottom, fraction),
+            )
+            val crop = ContentScale.Crop.computeScaleFactor(imageSize, bounds.size)
+            val width = (bounds.width / crop.scaleX).roundToInt().coerceIn(1, image.width)
+            val height = (bounds.height / crop.scaleY).roundToInt().coerceIn(1, image.height)
+            val src = source.alignment.align(IntSize(width, height), IntSize(image.width, image.height), layoutDirection)
+            path.rewind()
+            path.addRoundRect(RoundRect(bounds, CornerRadius(corner * (1f - fraction))))
+            clipPath(path) {
+                drawImage(image, srcOffset = src, srcSize = IntSize(width, height),
+                    dstOffset = IntOffset(bounds.left.roundToInt(), bounds.top.roundToInt()),
+                    dstSize = IntSize(bounds.width.roundToInt(), bounds.height.roundToInt()), filterQuality = FilterQuality.Medium)
             }
         }
     }

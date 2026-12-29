@@ -102,6 +102,7 @@ fun EmojiPicker(
     loadImage: suspend (String) -> ImageBitmap?,
     dismiss: () -> Unit,
     prefetchCustomImages: suspend (List<String>) -> Unit = {},
+    originX: Float? = null,
     select: (EmojiChoice) -> Unit,
 ) {
     var tab by remember { mutableStateOf(EmojiTab.Unicode) }
@@ -162,7 +163,7 @@ fun EmojiPicker(
         }
     }
     SelectionSheet(colors, dismiss, Modifier.semantics { paneTitle = title }, maxWidth = Dp.Unspecified,
-        skipPartial = false, handleModifier = Modifier.testTag("emoji-sheet-handle")) { finish ->
+        skipPartial = false, handleModifier = Modifier.testTag("emoji-sheet-handle"), originX = originX) { finish ->
         Column(Modifier.fillMaxWidth().fillMaxHeight().imePadding().padding(horizontal = 16.dp)) {
             PrimaryTabRow(
                 selectedTabIndex = tab.ordinal, containerColor = colors.sheetSurface, contentColor = colors.foreground,

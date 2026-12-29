@@ -82,7 +82,9 @@ internal fun ComponentActivity.showMotionSample(dark: Boolean) {
             gesture.progress.snapTo(0f)
         }
         val imageLoader = remember { { _: TimelineMedia -> picture } }
-        CompositionLocalProvider(LocalCachedTimelineImage provides imageLoader, LocalReducedMotion provides reduced) {
+        val imageOrigin = remember { ImageMotionOrigin() }
+        CompositionLocalProvider(LocalCachedTimelineImage provides imageLoader, LocalReducedMotion provides reduced,
+            LocalImageMotionOrigin provides imageOrigin) {
             AndroidScreens(screen, dark, true, language = "ja", backGesture = gesture,
                 backPreview = { navigation.previous?.path?.let(::page) }, historyEntryIds = navigation.entryIds,
                 dispatch = { action ->
@@ -108,7 +110,10 @@ internal fun ComponentActivity.showMotionSample(dark: Boolean) {
                         else -> Unit
                     }
                 }) { _, _ -> }
-            selection?.let { TimelineImageViewer(it, { selection = null }, {}) { _, _ -> } }
+            selection?.let {
+                val origin = remember(it) { imageOrigin.take(it.selected) }
+                TimelineImageViewer(it, { selection = null }, {}, origin) { _, _ -> }
+            }
             if (emoji) EmojiPicker("絵文字", AndroidColors(dark),
                 unicode = listOf(EmojiChoice("🌸", "🌸", "さくら"), EmojiChoice("😀", "😀", "笑顔")),
                 custom = emptyList(), loadKitchen = { null }, loadImage = { null }, dismiss = { emoji = false }) { choice ->
