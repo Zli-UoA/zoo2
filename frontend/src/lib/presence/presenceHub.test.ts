@@ -875,6 +875,22 @@ describe("PresenceHub", () => {
     finishRead();
     await read;
     expect(hub.getOwn().presence).toBeUndefined();
+
+    // Manually away (shown as away) when the tab closes to the tray; a read started before that
+    // answers that another device went back to automatic: unknown, not away nor its active.
+    env.server.failBeat = false;
+    env.server.profile = { presence: "away", presence_override: "away" };
+    await hub.setManualAway(true);
+    expect(hub.getOwn()).toMatchObject({ presence: "away", override: "away" });
+    env.server.profileDelay = new Promise<void>((resolve) => (finishRead = resolve));
+    env.server.profile = { presence: "active", presence_override: "auto" };
+    read = hub.loadOwn();
+    await vi.advanceTimersByTimeAsync(0);
+    hub.setHiddenToTray(true);
+    expect(hub.getOwn().presence).toBe("away");
+    finishRead();
+    await read;
+    expect(hub.getOwn()).toMatchObject({ presence: undefined, override: "auto" });
   });
 
   it("does not let a late heartbeat answer make a read in flight drop the away it found", async () => {

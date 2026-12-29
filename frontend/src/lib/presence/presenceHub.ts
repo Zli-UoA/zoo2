@@ -348,8 +348,11 @@ export class PresenceHub {
    * may still be active, so the own lamp shows unknown rather than a stale value.
    */
   private forgetOwnPresence() {
-    if (this.own.override === "away" || this.own.presence === undefined) return;
+    if (this.own.presence === undefined) return;
+    // Newer than a read in flight: its automatic presence is not shown. Manual away still shows
+    // away, but a read that ended it leaves the lamp unknown, not away.
     this.lampCleared += 1;
+    if (this.own.override === "away") return;
     this.setOwn({ presence: undefined });
     this.post({ kind: "presence", presence: null });
   }
