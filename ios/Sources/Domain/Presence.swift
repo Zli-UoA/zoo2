@@ -77,7 +77,7 @@ enum NotificationState: Equatable, Sendable {
     /// 画面と読み上げに出す値。
     func label(now: Date) -> String {
         switch self {
-        case .unknown: "不明"
+        case .unknown: "確認中…"
         case .on: "オン"
         case .paused(let until): "オフ、\(UserStatusFormat.until(until, now: now))"
         }

@@ -524,6 +524,44 @@ struct UserStatusTests {
         #expect(workspace.presence.settingsRev == client.previewRev)
     }
 
+    @Test("最初の本人のプロフィールの取得に失敗した後も、名簿の新しい版と回線の復帰で読み直し、それまで通知は「確認中…」と示す")
+    func firstReadFailureRereads() async throws {
+        let client = PreviewChatClient()
+        let workspace = try await loadedWorkspace(client, text("A"))
+        client.failingKinds.insert("ownStatus")
+        await workspace.loadOwnProfile()
+        #expect(workspace.ownProfileFailed)
+        #expect(workspace.presence.own.notifications == .unknown)
+        #expect(workspace.presence.own.notifications.label(now: .now) == "確認中…")
+        // 名簿で新しい版が届いたら、最初の取得が失敗していても読み直す。
+        client.failingKinds.remove("ownStatus")
+        let reads = client.requests("ownStatus").count
+        client.previewManualAway = true
+        client.previewRev += 1
+        try await sync(workspace)
+        try await waitUntil { workspace.presence.own.profileKnown }
+        #expect(client.requests("ownStatus").count == reads + 1)
+        #expect(workspace.presence.own.manualAway == true)
+        #expect(workspace.presence.own.notifications == .on)
+    }
+
+    @Test("最初の本人のプロフィールの取得に失敗した後、回線が戻ったら読み直す")
+    func reconnectRereadsOwnProfile() async throws {
+        let client = PreviewChatClient()
+        let workspace = try await loadedWorkspace(client, text("A"))
+        client.failingKinds.insert("ownStatus")
+        await workspace.loadOwnProfile()
+        #expect(workspace.ownProfileFailed)
+        client.failingKinds.remove("ownStatus")
+        let reads = client.requests("ownStatus").count
+        workspace.connectionChanged(online: false)
+        #expect(client.requests("ownStatus").count == reads)
+        workspace.connectionChanged(online: true)
+        try await waitUntil { workspace.presence.own.profileKnown }
+        #expect(client.requests("ownStatus").count == reads + 1)
+        #expect(!workspace.ownProfileFailed)
+    }
+
     @Test("本人のプロフィールを読めなければ、在席・通知の一時停止を保存しない")
     func presenceSaveNeedsOwnProfile() async throws {
         let client = PreviewChatClient()

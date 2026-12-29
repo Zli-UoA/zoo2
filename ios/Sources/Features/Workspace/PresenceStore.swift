@@ -54,7 +54,7 @@ final class PresenceStore {
     @ObservationIgnored private var beatSequence = 0
     /// 本人の設定を保存するたびに進める。保存より前に送った heartbeat や取得の応答で上書きしない。
     @ObservationIgnored private var ownGeneration = 0
-    /// 回線の切断か heartbeat の失敗で本人のランプを消した回数。それより前に読み始めた取得の自動判定の在席で、ランプを戻さない。
+    /// 本人のランプを消した回数（回線の切断・送信の停止・シーンの切断・heartbeat の失敗）。それより前に読み始めた取得の自動判定の在席で、ランプを戻さない。
     @ObservationIgnored private var lampClears = 0
     /// 受理して表示に使った heartbeat の数。本人のプロフィールを読み始めた後に表示に使っていれば、その在席を優先する。
     @ObservationIgnored private var beatsAccepted = 0
@@ -167,7 +167,6 @@ final class PresenceStore {
             heartbeat.abort()
             resumeForcedWaiters(false)
             // 送れない間は、ほかの端末が動いているかもしれないので、自分の点は不明にする。
-            lampClears += 1
             forgetOwnPresence()
             // 相手の在席も確かめられないので不明にする（回線が戻ったら直ちに読み直す）。
             if !others.isEmpty { others = [:] }
@@ -327,7 +326,10 @@ final class PresenceStore {
         return true
     }
 
+    /// 本人のランプを不明にする（回線の切断・送信の停止（無操作 60 分・90 秒の失効）・最後のシーンの切断）。
+    /// 消した後は、それより前に読み始めた取得の自動判定の在席でランプを戻さない（手動の設定と通知の一時停止は使う）。
     private func forgetOwnPresence() {
+        lampClears += 1
         guard own.manualAway != true, own.presence != nil else { return }
         own.presence = nil
     }

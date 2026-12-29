@@ -722,10 +722,26 @@ final class WorkspaceStore {
             ownProfileReadAgain = true
             return
         }
-        guard let known = presence.settingsRev, rev > known else { return }
+        // 表示している設定より新しい版か、最初の取得に失敗して設定がまだ分からないときに読む。
+        if let known = presence.settingsRev {
+            guard rev > known else { return }
+        } else {
+            guard ownProfileFailed, !presence.own.profileKnown else { return }
+        }
         ownProfileRequestedRev = rev
         startOwnStatus()
     }
+
+    /// 回線の有無が変わった。在席の共有処理へ渡し、回線が戻ったときに本人のプロフィールがまだ分からない（最初の取得の失敗を含む）なら読み直す。
+    func connectionChanged(online: Bool) {
+        let wasOffline = !lastOnline
+        lastOnline = online
+        presence.connectionChanged(online: online)
+        guard online, wasOffline, active, !presence.own.profileKnown || ownProfileFailed, ownStatusTask == nil else { return }
+        startOwnStatus()
+    }
+
+    @ObservationIgnored private var lastOnline = true
 
     /// 本人のプロフィールを読んでいるか。読んでいる間の読み直しの要求は `ownProfileReadAgain` にまとめる。
     @ObservationIgnored private var ownProfileReading = false

@@ -964,6 +964,31 @@ struct PresenceStoreTests {
         #expect(store.presence(of: "me") == .away)
     }
 
+    @Test("最後のシーンの切断でランプを消した後に、その前に読み始めた取得が届いても、再開した後のランプを古いアクティブで戻さない")
+    func sceneClearKeepsLampFromOlderRead() async throws {
+        let client = PresenceStub()
+        let store = PresenceStore(client: client, userID: "me")
+        defer { store.shutdown() }
+        store.receive(OwnProfile(status: .empty), from: store.beginProfileRead())
+        store.sceneChanged(active: true)
+        try await until { client.heartbeats.count == 1 && store.own.presence == .active }
+        let before = store.beginProfileRead()
+        // 最後のシーンが切れてランプを消し、再び開いて送信を再開する（その heartbeat の応答は保留する）。
+        store.sceneDisconnected()
+        #expect(store.own.presence == nil)
+        client.holdHeartbeat = true
+        client.releasedHeartbeats = 1
+        store.sceneChanged(active: true)
+        try await until { client.heartbeats.count == 2 }
+        // 切れる前に読み始めた取得のアクティブでは、ランプを戻さない。手動の設定と通知の一時停止は使う。
+        let until = Date.now.addingTimeInterval(3600)
+        store.receive(OwnProfile(status: .empty, rev: 4, presence: .active, manualAway: false, dndUntil: until), from: before)
+        #expect(store.own.presence == nil)
+        #expect(store.own.notifications == .paused(until))
+        store.receive(OwnProfile(status: .empty, rev: 5, presence: .away, manualAway: true), from: before)
+        #expect(store.presence(of: "me") == .away)
+    }
+
     @Test("通知の一時停止の保存の応答を待つ間に読み始めた取得が、その応答より新しい版を返したら使う")
     func newerReadAfterSave() async throws {
         let client = PresenceStub()
@@ -1041,7 +1066,7 @@ struct PresenceStoreTests {
         #expect(!store.own.profileKnown)
         // 手動の離席が分かっても、通知はほかの端末で止めているかもしれないので「オン」と示さない。
         #expect(store.own.notifications == .unknown)
-        #expect(store.own.notifications.label(now: .now) == "不明")
+        #expect(store.own.notifications.label(now: .now) == "確認中…")
         let pausedUntil = Date.now.addingTimeInterval(3600)
         store.receive(OwnProfile(status: .empty, presence: .active, manualAway: false, dndUntil: pausedUntil), from: read)
         #expect(store.own.profileKnown)

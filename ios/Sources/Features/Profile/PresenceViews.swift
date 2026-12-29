@@ -174,7 +174,7 @@ struct OwnPresenceSection: View {
 
     private func notificationValue(_ state: NotificationState) -> String {
         switch state {
-        case .unknown: "不明"
+        case .unknown: "確認中…"
         case .on: "オン"
         case .paused: "オフ"
         }
