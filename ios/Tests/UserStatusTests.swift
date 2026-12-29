@@ -476,8 +476,9 @@ struct UserStatusTests {
     func ownProfileReadTimesOut() async throws {
         let client = PreviewChatClient()
         let workspace = try await loadedWorkspace(client, text("A"))
-        // 実際の期限は 15 秒。テストでは短くする。
-        workspace.ownProfileTimeout = .milliseconds(200)
+        // 実際の期限は 15 秒。テストでは短くするが、下の名簿の同期（新しい版の通知）が期限より先に済む長さにする
+        // （先に期限が来ると、読んでいる間の新しい版を受け取らず、読み直しを確かめられない）。
+        workspace.ownProfileTimeout = .seconds(3)
         let reads = client.requests("ownStatus").count
         client.heldKinds = ["ownStatus"]
         let first = Task { await workspace.loadOwnProfile() }
@@ -488,6 +489,8 @@ struct UserStatusTests {
         try await sync(workspace)
         // 最初の取得は返らないまま。次の取得からは応答する。
         client.heldKinds = []
+        // 最初の取得はまだ期限前（読み直しはまだ送っていない）。
+        #expect(client.requests("ownStatus").count == reads + 1)
         await first.value
         try await waitUntil { workspace.presence.settingsRev == client.previewRev }
         #expect(client.requests("ownStatus").count == reads + 2)
