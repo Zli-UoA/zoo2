@@ -33,11 +33,14 @@ internal fun NotificationPauseRoute(session: Session, state: ConnectedScreenStat
     val own by session.presence.own.collectAsState()
     val now = kotlin.time.Clock.System.now().toEpochMilliseconds()
     val until = own.dndUntil?.takeIf { own.notificationsPaused(now) }
+    // AndroidShell の外で描くため、表示言語（期限の表記と字形）をここで渡す。設定の行と同じ言語で期限を出す。
     CompositionLocalProvider(LocalAndroidTranslation provides { key, args -> session.t(key, *args) }) {
-        NotificationPauseSheet(
-            until?.let { statusUntilLabel(it, now) }, AndroidColors(env.dark), enabled = env.online && !state.savingPresence,
-            choose = state::pauseNotifications,
-            dismiss = { state.pausingNotifications = false },
-        )
+        ProvideAppTextStyle(env.locale) {
+            NotificationPauseSheet(
+                until?.let { statusUntilLabel(it, now) }, AndroidColors(env.dark), enabled = env.online && !state.savingPresence,
+                choose = state::pauseNotifications,
+                dismiss = { state.pausingNotifications = false },
+            )
+        }
     }
 }
