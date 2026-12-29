@@ -84,7 +84,8 @@ struct UserStatusTests {
             return (200, [:], Data(body.utf8))
         }
         let saved = try await harness.client.updateStatus(UserStatus(emoji: ":sakura:", text: "昼休み", expiresAt: Self.expiry), baseRev: 6)
-        #expect(saved == OwnProfile(status: UserStatus(emoji: ":sakura:", text: "昼休み", expiresAt: Self.expiry), rev: 7))
+        // 応答の在席（`presence`）も本人のプロフィールとして読む。
+        #expect(saved == OwnProfile(status: UserStatus(emoji: ":sakura:", text: "昼休み", expiresAt: Self.expiry), rev: 7, presence: .active))
     }
 
     @Test("解除は空文字と null を送り、版が分からなければ base_rev を送らない")
@@ -114,7 +115,7 @@ struct UserStatusTests {
             _ = try await harness.client.updateStatus(UserStatus(emoji: "", text: "外出", expiresAt: nil), baseRev: 4)
             Issue.record("古い版からの保存が成功しました")
         } catch let conflict as ProfileConflict {
-            #expect(conflict.profile == OwnProfile(status: UserStatus(emoji: "📅", text: "会議中", expiresAt: nil), rev: 5))
+            #expect(conflict.profile == OwnProfile(status: UserStatus(emoji: "📅", text: "会議中", expiresAt: nil), rev: 5, presence: .away))
         }
         // profile_conflict でない 409 は、ほかの拒否と同じに扱う。
         harness.stub { _ in (409, [:], Data(#"{"error":"something else"}"#.utf8)) }

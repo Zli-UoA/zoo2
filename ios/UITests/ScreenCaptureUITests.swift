@@ -61,6 +61,7 @@ final class ScreenCaptureUITests: XCTestCase {
                 app.launchArguments.append("--uitesting-e2ee")
             }
             app.launch()
+            if name == "26-presence-lamps" { scrollToMembers(app) }
             XCTAssertTrue(ready(app).waitForExistence(timeout: 15), name)
             if name == "14-call-video-zoom" {
                 XCUIDevice.shared.orientation = .landscapeLeft
@@ -176,10 +177,25 @@ final class ScreenCaptureUITests: XCTestCase {
         }
     }
 
-    /// チャンネル詳細のメンバーの行。読み上げの名前に在席の状態名が含まれる。
+    /// チャンネル詳細のメンバーの欄は画面の下にあり、一覧は表示した行だけを作るので、行が出るまで送る。
+    @MainActor
+    private func scrollToMembers(_ app: XCUIApplication) {
+        XCTAssertTrue(app.navigationBars["チャンネル詳細"].waitForExistence(timeout: 15))
+        let firstMember = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "channel-member-")).firstMatch
+        let list = app.collectionViews.firstMatch
+        for _ in 0..<6 where !firstMember.exists {
+            list.swipeUp()
+        }
+        XCTAssertTrue(firstMember.waitForExistence(timeout: 5), "channel-member rows")
+    }
+
+    /// チャンネル詳細のメンバーの行の、在席の状態名。
     @MainActor
     private func memberRow(_ app: XCUIApplication, _ id: String, containing label: String) -> XCUIElement {
-        app.buttons.matching(NSPredicate(format: "identifier == %@ AND label CONTAINS %@", "channel-member-\(id)", label)).firstMatch
+        // 行のボタンが中身の読み上げをまとめる場合はボタンの名前に、まとめない場合はランプの要素に状態名が出る。
+        app.descendants(matching: .any).matching(NSPredicate(
+            format: "(identifier == %@ AND label CONTAINS %@) OR (identifier == %@ AND label == %@)",
+            "channel-member-\(id)", label, "presence-\(id)", label)).firstMatch
     }
 
     @MainActor
