@@ -418,6 +418,10 @@ final class PresenceStore {
                 next.presence = profile.presence
             } else if !keepLamp {
                 next.presence = started && !heartbeat.halted ? profile.presence : nil
+            } else if next.manualAway == true {
+                // ランプを消した後に手動の離席が終わった。終わった手動の離席の away を残さず、不明にする
+                // （消す前に読み始めた取得の自動判定の在席は出さない）。
+                next.presence = nil
             }
             next.manualAway = profile.manualAway
         }
