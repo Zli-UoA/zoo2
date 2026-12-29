@@ -686,6 +686,43 @@ struct UserStatusTests {
         workspace.hideStatusRows(id: list)
     }
 
+    @Test("全件名簿にだけいる人は、表示名などは取得したメンバーの行を使い、ステータスだけを全件名簿から補う")
+    func statusRowKeepsFetchedMemberFields() async throws {
+        let client = PreviewChatClient()
+        let aoi = "99999999-9999-4999-8999-999999999999"
+        client.hiddenFromShared = [aoi]
+        let workspace = WorkspaceStore(client: client, user: client.currentUser, recentEmojiDefaults: nil)
+        await workspace.refresh()
+        await workspace.loadDirectory()
+        let listed = try #require(workspace.directory?[aoi])
+        #expect(workspace.people[aoi] == nil)
+        // 全件名簿を読んだ後に表示名が変わり、チャンネル詳細で個別に取り直した行（ステータスの項目はない）。
+        let fetched = Person(id: aoi, user_name: "aoi", display_name: "あおい（新）")
+        let shown = workspace.statusRow(fetched)
+        #expect(shown.display_name == "あおい（新）")
+        #expect(shown.status_text == listed.status_text && shown.status_emoji == listed.status_emoji)
+        #expect(shown.status_expires_at == listed.status_expires_at && shown.profile_rev == listed.profile_rev)
+        // 共有名簿にいる人は、共有名簿の行をそのまま使う。
+        let sakura = "44444444-4444-4444-8444-444444444444"
+        let shared = try #require(workspace.people[sakura])
+        #expect(workspace.statusRow(Person(id: sakura, user_name: "sakura", display_name: "古い名前")) == shared)
+        // どちらにもいない人は、持っている行のまま。
+        let outsider = Person(id: "outside", user_name: "outside", display_name: "外の人", status_text: "会議中")
+        #expect(workspace.statusRow(outsider) == outsider)
+    }
+
+    @Test("保存の失敗の文言は、期限切れのときは保存されているかもしれないと示し、その後の 409 も先の保存の可能性を含める")
+    func saveFailureMessages() {
+        let conflict = ProfileConflict(profile: OwnProfile(status: .empty, rev: 3))
+        #expect(UserStatusSaveMessage.text(for: URLError(.timedOut), afterTimeout: false) == UserStatusSaveMessage.timedOut)
+        #expect(UserStatusSaveMessage.timedOut.contains("保存されているかもしれません"))
+        #expect(UserStatusSaveMessage.text(for: conflict, afterTimeout: false) == ProfileConflict.message)
+        #expect(UserStatusSaveMessage.text(for: conflict, afterTimeout: true) == UserStatusSaveMessage.conflictAfterTimeout)
+        #expect(UserStatusSaveMessage.text(for: ZooError.rejected(400, "Status expiry must be in the future"), afterTimeout: false) == UserStatusSaveMessage.pastExpiry)
+        #expect(UserStatusSaveMessage.text(for: URLError(.notConnectedToInternet), afterTimeout: true) == UserStatusSaveMessage.failed)
+        #expect(UserStatusSaveMessage.text(for: ZooError.expiredSession, afterTimeout: false) == nil)
+    }
+
     @Test("編集中に維持する期限が来たら、「現在の期限を維持」を選択肢から外し、「30分後」で保存する")
     func keepFallsBackWhenItPasses() {
         let keep = Self.expiry

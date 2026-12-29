@@ -225,6 +225,26 @@ struct OwnStatusTracker: Equatable, Sendable {
     }
 }
 
+/// 保存に失敗したときに編集画面に示す文言。
+enum UserStatusSaveMessage {
+    static let failed = "保存できませんでした。もう一度お試しください。"
+    static let pastExpiry = "期限が過ぎています。期限を選び直してください。"
+    /// 期限（15 秒）までに応答がなかった。サーバーでは保存が確定しているかもしれない。
+    static let timedOut = "保存の結果を確かめられませんでした。保存されているかもしれません。現在の値を確かめてから、もう一度お試しください。"
+    /// 期限切れの後に再保存して 409 になった。先の保存が届いていたのか、別の変更があったのかは分からない。
+    static let conflictAfterTimeout = "先の保存が届いていたか、別の変更が先に保存されていました。現在の値を確かめて、もう一度保存してください。"
+
+    /// 保存の失敗（期限切れ・409 以外も含む）に示す文言。`afterTimeout` は、直前の保存が期限切れだったか。
+    /// 認証切れは文言を出さずに再ログインへ進むので `nil`。
+    static func text(for error: any Error, afterTimeout: Bool) -> String? {
+        if error is ProfileConflict { return afterTimeout ? conflictAfterTimeout : ProfileConflict.message }
+        if case ZooError.expiredSession = error { return nil }
+        if UserStatus.isPastExpiryRejection(error) { return pastExpiry }
+        if (error as? URLError)?.code == .timedOut { return timedOut }
+        return failed
+    }
+}
+
 /// 編集画面の入力の初期値。`status` は表示する時点で期限を判定した値（未設定・期限切れは `nil`）。
 struct UserStatusInput: Equatable, Sendable {
     let emoji: String

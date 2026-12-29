@@ -39,6 +39,8 @@ struct UserStatusEditor: View {
     @State private var error: String?
     /// 保存が 409 で拒否されたときの、サーバーの今の本人のプロフィール。入力と並べて示し、確認してから保存し直してもらう。
     @State private var conflict: OwnProfile?
+    /// 直前の保存が期限（15 秒）切れだったか。サーバーで確定していれば、次の保存は 409 になる。
+    @State private var lastSaveTimedOut = false
     @Environment(\.dismiss) private var dismiss
 
     init(workspace: WorkspaceStore, current: UserStatus?, baseRev: Int64?) {
@@ -201,7 +203,7 @@ struct UserStatusEditor: View {
                         let now = Date.now
                         guard canSave(now: now) else {
                             // 表示中に期限を過ぎた（「現在の期限を維持」や日時指定）ときは、選び直してもらう。
-                            if saving == nil { error = "期限が過ぎています。期限を選び直してください。" }
+                            if saving == nil { error = UserStatusSaveMessage.pastExpiry }
                             return
                         }
                         error = nil
@@ -235,18 +237,15 @@ struct UserStatusEditor: View {
                     guard !Task.isCancelled else { return }
                     // 入力は残し、そのまま再試行できるようにする。
                     if let conflict = error as? ProfileConflict {
-                        // 開いた後に別の端末などで変わっていた。サーバーの今の値を使い、入力は残して確認してもらう。
+                        // 開いた後に別の端末などで変わっていた（か、期限切れにした先の保存が届いていた）。
+                        // サーバーの今の値を使い、入力は残して確認してもらう。
                         workspace.adoptOwnProfile(conflict.profile)
                         adopt(conflict.profile)
-                        self.error = ProfileConflict.message
                     } else if case ZooError.expiredSession = error {
                         workspace.report(error)
-                    } else if UserStatus.isPastExpiryRejection(error) {
-                        // 保存を押した時点では期限内でも、サーバーに届くまでに過ぎたときは、期限を選び直してもらう。
-                        self.error = "期限が過ぎています。期限を選び直してください。"
-                    } else {
-                        self.error = "保存できませんでした。もう一度お試しください。"
                     }
+                    self.error = UserStatusSaveMessage.text(for: error, afterTimeout: lastSaveTimedOut)
+                    lastSaveTimedOut = (error as? URLError)?.code == .timedOut
                 }
                 saving = nil
             }
