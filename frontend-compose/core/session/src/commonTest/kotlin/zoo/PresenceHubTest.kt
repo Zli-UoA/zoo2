@@ -197,6 +197,7 @@ class PresenceHubTest {
         val before = server.beats().size
         assertTrue(hub.setManualAway(false))
         assertEquals(listOf("away", "auto"), server.calls.filter { it.method == "PATCH" }.map { it.body!!.text("presence") })
+        assertTrue(server.calls.filter { it.method == "PATCH" }.none { "base_rev" in it.body!! }, "版を返さないサーバーには base_rev を送らない")
         assertEquals(before + 1, server.beats().size, "アクティブに変更したら、この端末から直ちに送る")
         assertEquals(3600, server.beats().last().body!!.text("remaining_seconds").toInt())
         assertFalse(hub.own.value.manualAway)
@@ -220,6 +221,7 @@ class PresenceHubTest {
         hub.pauseNotifications(2 * 60 * minute)
         hub.pauseNotifications(null)
         assertNull(server.dndUntil)
+        assertTrue(server.calls.filter { it.method == "PATCH" }.none { "base_rev" in it.body!! }, "版を返さないサーバーには base_rev を送らない")
         assertNull(hub.own.value.dndUntil)
     }
 
