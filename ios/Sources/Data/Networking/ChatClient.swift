@@ -2,14 +2,15 @@ import Foundation
 import UIKit
 
 @MainActor
-protocol ChatClient: InboxClient, HomeClient, CallClient, TypingClient, GlobalSearchClient, AppInvokeClient, NotificationKeywordClient {
+protocol ChatClient: InboxClient, HomeClient, CallClient, TypingClient, PresenceClient, GlobalSearchClient, AppInvokeClient, NotificationKeywordClient {
     var accountProfileURL: URL? { get }
     func publicProfile() async throws -> PublicProfile
     func updatePublicProfile(name: String, summary: String) async throws -> PublicProfile
     /// 本人のステータスを保存し、保存後の値を返す（`PATCH /api/users/me/profile`）。
     func updateStatus(_ status: UserStatus) async throws -> UserStatus
-    /// 本人のステータスを読む（`GET /api/users/me/profile`）。共有ユーザーに本人の行がないときだけ使う。
-    func ownStatus() async throws -> UserStatus
+    /// 本人のプロフィール（ステータス・在席・手動の離席・通知の一時停止）を読む（`GET /api/users/me/profile`）。
+    /// セッションの開始時に 1 回だけ読み、在席の共有処理と、共有ユーザーに本人の行がないときのステータスに使う。
+    func ownProfile() async throws -> OwnProfile
     func channels() async throws -> [Channel]
     func joinedThreads(before: String?, through: String?) async throws -> ChannelThreadPage
     func channel(id: String) async throws -> Channel

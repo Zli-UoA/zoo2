@@ -36,7 +36,7 @@ extension NativeChatClient {
         return try JSONDecoder().decode(UserStatus.self, from: data)
     }
 
-    func ownStatus() async throws -> UserStatus {
+    func ownProfile() async throws -> OwnProfile {
         try await api.get("api/users/me/profile")
     }
 }
@@ -59,8 +59,8 @@ extension PreviewChatClient {
         return status
     }
 
-    func ownStatus() async throws -> UserStatus {
-        await respond("ownStatus", previewStatus)
+    func ownProfile() async throws -> OwnProfile {
+        await respond("ownProfile", previewOwnProfile)
     }
 }
 #endif

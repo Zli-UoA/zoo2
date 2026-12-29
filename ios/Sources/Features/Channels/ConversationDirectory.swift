@@ -161,7 +161,7 @@ struct ConversationDirectory: View {
     private var selfDirectMessageRow: some View {
         Button { openSelfDirectMessage() } label: {
             HStack(spacing: 12) {
-                AvatarView(name: workspace.selfPerson.name, url: workspace.selfPerson.avatarURL)
+                PresenceAvatar(person: workspace.selfPerson, workspace: workspace)
                 Text("\(workspace.selfPerson.name)（自分）").foregroundStyle(AppDesign.readConversationForeground)
                 if let emoji = workspace.selfPerson.status(at: workspace.statusNow)?.emoji, !emoji.isEmpty {
                     StatusEmojiView(emoji: emoji, workspace: workspace)
@@ -291,7 +291,7 @@ struct ConversationDirectory: View {
     private func channelLabel(_ channel: Channel) -> some View {
         HStack(spacing: 12) {
             if let peer = workspace.directMessagePeer(for: channel) {
-                AvatarView(name: peer.name, url: peer.avatarURL)
+                PresenceAvatar(person: peer, workspace: workspace, channelID: channel.id)
             } else {
                 Image(systemName: channel.symbol)
                     .font(.body.weight(.medium)).foregroundStyle(.secondary)

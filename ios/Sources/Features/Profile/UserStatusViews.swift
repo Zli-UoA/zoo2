@@ -187,6 +187,8 @@ struct UserStatusEditor: View {
 struct MemberStatusView: View {
     let person: Person
     let workspace: WorkspaceStore
+    /// 開いたチャンネル（ゲストの在席の照会に使う）。
+    var channelID: String? = nil
     @Environment(\.dismiss) private var dismiss
 
     /// 開いている間に名簿が更新されたら、その値を使う。
@@ -199,7 +201,7 @@ struct MemberStatusView: View {
             AppForm {
                 Section {
                     HStack(spacing: 12) {
-                        AvatarView(name: member.name, url: member.avatarURL, dimension: 56)
+                        PresenceAvatar(person: member, workspace: workspace, channelID: channelID, dimension: 56)
                         VStack(alignment: .leading, spacing: 4) {
                             Text(member.name).font(.title2.bold())
                             Text("@\(member.user_name)").font(.subheadline).foregroundStyle(.secondary)

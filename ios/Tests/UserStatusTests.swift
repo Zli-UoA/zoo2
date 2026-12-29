@@ -345,7 +345,7 @@ struct UserStatusTests {
         await listedWorkspace.refresh()
         try await waitUntil { listedWorkspace.people[listed.currentUser.id] != nil }
         await listedWorkspace.loadOwnStatusIfMissing()
-        #expect(listed.requests("ownStatus").isEmpty)
+        #expect(listed.requests("ownProfile").isEmpty)
 
         let client = PreviewChatClient()
         client.listsCurrentUser = false
@@ -354,17 +354,17 @@ struct UserStatusTests {
         let workspace = WorkspaceStore(client: client, user: client.currentUser, recentEmojiDefaults: nil)
         // 共有ユーザーを取得する前は読まない。
         await workspace.loadOwnStatusIfMissing()
-        #expect(client.requests("ownStatus").isEmpty)
+        #expect(client.requests("ownProfile").isEmpty)
         await workspace.refresh()
         try await waitUntil { workspace.ownRowMissing }
         #expect(workspace.ownRowMissing)
         // プロフィールと編集の入口から同時に読んでも、要求は 1 件にまとめる。
-        client.heldKinds = ["ownStatus"]
+        client.heldKinds = ["ownProfile"]
         let profile = Task { await workspace.loadOwnStatusIfMissing() }
         let editor = Task { await workspace.loadOwnStatusIfMissing() }
-        try await waitUntil { !client.requests("ownStatus").isEmpty }
+        try await waitUntil { !client.requests("ownProfile").isEmpty }
         try await Task.sleep(for: .milliseconds(100))
-        #expect(client.requests("ownStatus").count == 1)
+        #expect(client.requests("ownProfile").count == 1)
         client.heldRequests.removeAll()
         await profile.value
         await editor.value
@@ -374,7 +374,7 @@ struct UserStatusTests {
         try await Task.sleep(for: .milliseconds(300))
         #expect(workspace.selfPerson.status(at: .now) == saved)
         await workspace.loadOwnStatusIfMissing()
-        #expect(client.requests("ownStatus").count == 1)
+        #expect(client.requests("ownProfile").count == 1)
     }
 
     @Test("絵文字の一覧は、応答が遅れても画面ごとに要求を重ねず、空の一覧も取得済みとして扱う")

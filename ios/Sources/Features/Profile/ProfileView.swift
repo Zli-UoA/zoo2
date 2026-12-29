@@ -36,7 +36,7 @@ struct ProfileView: View {
         AppForm {
             Section {
                 HStack(spacing: 12) {
-                    AvatarView(name: user.name, url: user.avatarURL, dimension: 56)
+                    PresenceAvatar(person: user, workspace: workspace, dimension: 56)
                     VStack(alignment: .leading, spacing: 4) {
                         Text(user.name).font(.title2.bold())
                         Text("@\(user.user_name)").font(.subheadline).foregroundStyle(.secondary)
@@ -79,6 +79,7 @@ struct ProfileView: View {
                 }
                 .accessibilityIdentifier("profile-status")
             }
+            OwnPresenceSection(workspace: workspace)
             if homeVisible {
             Section("公開プロフィール") {
                 if let profile {

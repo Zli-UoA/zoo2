@@ -136,7 +136,7 @@ struct ChannelDetailsView: View {
                             let person = workspace.people[member.id] ?? member
                             HStack {
                                 Button { memberDetail = person } label: {
-                                    PersonRow(person: person, workspace: workspace)
+                                    PersonRow(person: person, workspace: workspace, presenceChannelID: channel.id)
                                         .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
@@ -193,7 +193,7 @@ struct ChannelDetailsView: View {
                 }
                 #endif
             }
-            .sheet(item: $memberDetail) { person in MemberStatusView(person: person, workspace: workspace) }
+            .sheet(item: $memberDetail) { person in MemberStatusView(person: person, workspace: workspace, channelID: channel.id) }
             .sheet(isPresented: $editing) { ChannelEditor(channel: currentChannel, workspace: workspace) }
             .sheet(isPresented: $showingAddMember) { AddChannelMemberView(channel: currentChannel, workspace: workspace) }
             .task(id: archiving) {
@@ -333,9 +333,15 @@ struct PersonRow: View {
     var suffix: String? = nil
     /// 渡したときは、名前の横にステータスの絵文字を出す（期限は `statusNow` で判定）。
     var workspace: WorkspaceStore? = nil
+    /// 渡したときは、アバターに在席のランプを付ける（メンバー一覧。ゲストの照会に使う共有のチャンネル）。
+    var presenceChannelID: String? = nil
     var body: some View {
         HStack(spacing: AppDesign.spacing) {
-            AvatarView(name: person.name, url: person.avatarURL)
+            if let workspace, let presenceChannelID {
+                PresenceAvatar(person: person, workspace: workspace, channelID: presenceChannelID)
+            } else {
+                AvatarView(name: person.name, url: person.avatarURL)
+            }
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 4) {
                     Text(person.name + (suffix ?? ""))

@@ -1,0 +1,214 @@
+import SwiftUI
+import UIKit
+import UIKit.UIGestureRecognizerSubclass
+
+/// アバターの右下に重ねる在席のランプ。アクティブは緑の丸、離席は灰色の輪。読み上げでは状態名を伝える。
+struct PresenceLamp: View {
+    let presence: Presence
+    /// 重ねるアバターの大きさ。ランプの大きさをそろえる。
+    var avatar: CGFloat = AvatarView.size
+
+    var body: some View {
+        let size = max(8, (avatar * 0.3).rounded())
+        let line = max(1.5, (size * 0.22).rounded())
+        Group {
+            switch presence {
+            case .active: Circle().fill(AppDesign.presenceActive)
+            case .away: Circle().strokeBorder(AppDesign.presenceAway, lineWidth: line)
+            }
+        }
+        .frame(width: size, height: size)
+        // アバターとの境目に背景色の縁を付ける。
+        .padding(max(1, line * 0.75))
+        .background(Circle().fill(.background))
+        .accessibilityElement()
+        .accessibilityLabel(presence.label)
+    }
+}
+
+/// 在席のランプ付きのアバター。相手は表示している間だけ、共有の照会の対象にする（自分は本人の値を使う）。
+struct PresenceAvatar: View {
+    let person: Person
+    let workspace: WorkspaceStore
+    /// 相手と共有するチャンネル（ゲストの照会で使う）。
+    var channelID: String? = nil
+    var dimension: CGFloat = AvatarView.size
+
+    var body: some View {
+        AvatarView(name: person.name, url: person.avatarURL, dimension: dimension)
+            .overlay(alignment: .bottomTrailing) {
+                if let presence = workspace.presence.presence(of: person.id) {
+                    PresenceLamp(presence: presence, avatar: dimension)
+                        .offset(x: 2, y: 2)
+                        .accessibilityIdentifier("presence-\(person.id)")
+                }
+            }
+            .modifier(PresenceTargetModifier(store: workspace.presence, target: PresenceTarget(userID: person.id, channelID: channelID)))
+    }
+}
+
+/// 表示している間だけ、相手を在席の照会の対象にする。
+private struct PresenceTargetModifier: ViewModifier {
+    let store: PresenceStore
+    let target: PresenceTarget
+
+    func body(content: Content) -> some View {
+        content.task(id: target) {
+            store.retain(target.userID, channelID: target.channelID)
+            // 表示している間は待ち、消えたら（取り消されたら）対象から外す。
+            while !Task.isCancelled { try? await Task.sleep(for: .seconds(3600)) }
+            store.release(target.userID)
+        }
+    }
+}
+
+/// 本人メニューのうち、ログイン状態（手動の離席・アクティブへの切替）と通知の一時停止。プロフィールのステータスの下に置く。
+struct OwnPresenceSection: View {
+    let workspace: WorkspaceStore
+    @State private var message: String?
+
+    private var store: PresenceStore { workspace.presence }
+
+    var body: some View {
+        let own = store.own
+        let pausedUntil = own.dndUntil
+        Section {
+            Button {
+                guard let away = own.manualAway else { return }
+                message = nil
+                Task {
+                    switch await store.setManualAway(!away) {
+                    case .saved: break
+                    case .savedWithoutReport: message = "自動判定に戻しましたが、在席を更新できませんでした。操作すると、もう一度送ります。"
+                    case .failed: message = "ログイン状態を変更できませんでした。もう一度お試しください。"
+                    }
+                }
+            } label: {
+                HStack {
+                    if own.manualAway == true {
+                        Text("**アクティブ**に変更")
+                    } else {
+                        Text("ログイン状態を**離席中**に変更")
+                    }
+                    Spacer()
+                    if store.saving { ProgressView() }
+                }
+            }
+            .disabled(own.manualAway == nil || store.saving)
+            .accessibilityIdentifier("presence-toggle")
+            // 開いたときに本人の設定を読めていなければ、読み直す（取得中なら、その取得を待つ）。
+            .task { if store.own.manualAway == nil { await workspace.loadOwnProfile() } }
+            Menu {
+                Section("次の期間、通知を一時停止") {
+                    ForEach(NotificationPause.allCases) { pause in
+                        Button(pause.label) { change(pause) }
+                            .accessibilityIdentifier("notifications-pause-\(pause.rawValue)")
+                    }
+                }
+                if pausedUntil != nil {
+                    Button("通知を再開", systemImage: "bell") { change(nil) }
+                        .accessibilityIdentifier("notifications-resume")
+                }
+            } label: {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("通知").foregroundStyle(.primary)
+                        if let pausedUntil {
+                            Text(UserStatusFormat.until(pausedUntil, now: .now)).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    Spacer()
+                    Text(pausedUntil == nil ? "オン" : "オフ").foregroundStyle(.secondary)
+                    Image(systemName: "chevron.up.chevron.down").font(.footnote).foregroundStyle(.tertiary)
+                        .accessibilityHidden(true)
+                }
+                .contentShape(Rectangle())
+            }
+            .disabled(own.manualAway == nil || store.saving)
+            .accessibilityLabel("通知")
+            .accessibilityValue(pausedUntil.map { "オフ、\(UserStatusFormat.until($0, now: .now))" } ?? "オン")
+            .accessibilityIdentifier("presence-notifications")
+            if let message {
+                Text(message).font(.footnote).foregroundStyle(.red).accessibilityIdentifier("presence-error")
+            }
+            if own.manualAway == nil, workspace.ownProfileFailed {
+                Button("再読み込み") { Task { await workspace.loadOwnProfile() } }
+                    .accessibilityIdentifier("presence-reload")
+            }
+        } header: {
+            Text("ログイン状態と通知")
+        } footer: {
+            Text("離席中にすると、アクティブに戻すまですべての端末で離席中と表示されます。通知を一時停止しても、ログイン状態とステータスは変わりません。")
+        }
+    }
+
+    private func change(_ pause: NotificationPause?) {
+        message = nil
+        Task {
+            if !(await store.pauseNotifications(pause)) {
+                message = pause == nil ? "通知を再開できませんでした。もう一度お試しください。" : "通知を一時停止できませんでした。もう一度お試しください。"
+            }
+        }
+    }
+}
+
+/// 本人の操作（タップ・スクロールなど画面に触れたこと）を在席の共有処理に伝える。
+/// ウィンドウに、ほかの操作を妨げない認識器を 1 つだけ置く。入力の内容は読まない。
+struct PresenceActivityProbe: UIViewRepresentable {
+    let presence: PresenceStore
+
+    func makeUIView(context: Context) -> ProbeView { ProbeView(presence: presence) }
+    func updateUIView(_ view: ProbeView, context: Context) { view.presence = presence }
+
+    final class ProbeView: UIView {
+        var presence: PresenceStore
+        private var recognizer: TouchActivityRecognizer?
+
+        init(presence: PresenceStore) {
+            self.presence = presence
+            super.init(frame: .zero)
+            isUserInteractionEnabled = false
+            isAccessibilityElement = false
+        }
+
+        required init?(coder: NSCoder) { nil }
+
+        override func willMove(toWindow newWindow: UIWindow?) {
+            super.willMove(toWindow: newWindow)
+            if let recognizer, recognizer.view !== newWindow {
+                recognizer.view?.removeGestureRecognizer(recognizer)
+                self.recognizer = nil
+            }
+        }
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            guard let window, recognizer == nil else { return }
+            let recognizer = TouchActivityRecognizer { [weak self] in self?.presence.recordActivity() }
+            window.addGestureRecognizer(recognizer)
+            self.recognizer = recognizer
+        }
+    }
+}
+
+/// 触れ始めを伝えるだけで、すぐに失敗して、ほかの操作（ボタン・スクロール）に影響しない認識器。
+final class TouchActivityRecognizer: UIGestureRecognizer, UIGestureRecognizerDelegate {
+    private let onTouch: () -> Void
+
+    init(onTouch: @escaping () -> Void) {
+        self.onTouch = onTouch
+        super.init(target: nil, action: nil)
+        cancelsTouchesInView = false
+        delaysTouchesBegan = false
+        delaysTouchesEnded = false
+        delegate = self
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        onTouch()
+        state = .failed
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                           shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool { true }
+}

@@ -84,6 +84,15 @@ final class PreviewChatClient: ChatClient {
                                    status_text: "昼休み", status_emoji: "🍱", status_expires_at: "2099-01-01 03:00:00+00")
     private let otherColleague = Person(id: "99999999-9999-4999-8999-999999999999", user_name: "aoi", display_name: "あおい",
                                         status_text: "在宅勤務", status_emoji: ":sakura:")
+    /// 相手の在席（撮影では、さくらがアクティブ、あおいが離席中）。
+    var previewPresences: [String: Presence] = ["44444444-4444-4444-8444-444444444444": .active,
+                                                "99999999-9999-4999-8999-999999999999": .away]
+    /// 本人の手動の離席と、通知の一時停止の期限。
+    var previewManualAway = false
+    var previewDndUntil: Date?
+    /// テスト用：送った heartbeat の残り秒数と、照会した相手（送った順）。
+    var previewHeartbeats: [Int] = []
+    var previewPresenceQueries: [[PresenceTarget]] = []
     /// 共有ユーザーに本人を含めるか（所属 0 件の本人を試すときは `false`）。
     var listsCurrentUser = true
     /// アカウントの絵文字の一覧（空の一覧を試すときに変える）。

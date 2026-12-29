@@ -189,6 +189,21 @@ struct WorkspaceView: View {
             if phase == .active { workspace.appSurfaces.resume() } else { workspace.appSurfaces.suspend() }
             // 停止中に切れたステータスを、復帰した時点で隠す。
             if phase == .active { workspace.refreshStatusClock() }
+            // 前面へ戻すのを操作として在席を送り、相手の在席の照会は前面にいる間だけ続ける。
+            workspace.presence.sceneChanged(active: phase == .active)
+        }
+        // 本人のプロフィール（在席・手動の離席・通知の一時停止）は、セッションの開始時に 1 回だけ読む。
+        .task { await workspace.loadOwnProfile() }
+        // 画面に触れた操作と文字の入力を、在席の最終操作として記録する（入力の内容は送らない）。
+        .background { PresenceActivityProbe(presence: workspace.presence).allowsHitTesting(false) }
+        .onReceive(NotificationCenter.default.publisher(for: UITextField.textDidChangeNotification)) { _ in
+            workspace.presence.recordActivity()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UITextView.textDidChangeNotification)) { _ in
+            workspace.presence.recordActivity()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIScene.didDisconnectNotification)) { _ in
+            workspace.presence.sceneDisconnected()
         }
     }
 
@@ -261,10 +276,11 @@ private struct CompactProfileEntry: ViewModifier {
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button { workspace.profileTab = tab } label: {
-                        AvatarView(name: me.name, url: me.avatarURL, dimension: 30)
+                        PresenceAvatar(person: me, workspace: workspace, dimension: 30)
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("プロフィール")
+                    .accessibilityValue(workspace.presence.own.shown?.label ?? "")
                     .accessibilityIdentifier("workspace-profile")
                 }
             }

@@ -21,12 +21,17 @@ final class ScreenCaptureUITests: XCTestCase {
             ("03-conversation-dark", { self.composer($0) }),
             ("04-channel-details", { $0.navigationBars["チャンネル詳細"] }),
             ("24-member-status", { $0.staticTexts["member-status-text"] }),
+            // メンバー一覧の在席のランプ（さくらはアクティブ、あおいは離席中）。照会の結果が届くまで待つ。
+            ("25-presence-lamps", { self.memberRow($0, "44444444-4444-4444-8444-444444444444", containing: "アクティブ") }),
             // iPhone では DM のタブがなく、チャンネルの一覧の「DM」の欄に出る。iPad は DM の一覧（撮影の既定は iPhone）。
             ("05-direct-messages", { compact ? $0.buttons["channel-section-direct-messages"] : $0.buttons["new-dm"] }),
             ("15-pdf-navigation", { $0.buttons["PDFを全画面で表示：確認資料.pdf"] }),
             ("06-notifications", { $0.buttons["inbox-open-22222222-2222-4222-8222-222222222222"] }),
             ("07-profile", { $0.buttons["profile-edit"] }),
             ("23-status-editor", { $0.textFields["status-text"] }),
+            // 本人メニュー（ログイン状態と、通知を一時停止した状態）。
+            ("26-presence-menu", { $0.descendants(matching: .any).matching(NSPredicate(
+                format: "identifier == %@ AND value BEGINSWITH %@", "presence-notifications", "オフ")).firstMatch }),
             ("08-settings", { $0.buttons["マイクをテスト"] }),
             ("22-keyword-notifications", { $0.buttons["keyword-add"] }),
             ("14-call-video-zoom", { $0.buttons.matching(NSPredicate(format: "label == %@", "拡大")).firstMatch }),
@@ -120,6 +125,14 @@ final class ScreenCaptureUITests: XCTestCase {
             if name == "24-member-status" {
                 XCTAssertEqual(app.staticTexts["member-status-text"].label, "昼休み")
             }
+            if name == "25-presence-lamps" {
+                XCTAssertTrue(memberRow(app, "99999999-9999-4999-8999-999999999999", containing: "離席中").waitForExistence(timeout: 5))
+            }
+            if name == "26-presence-menu" {
+                let toggle = app.buttons["presence-toggle"]
+                XCTAssertTrue(toggle.waitForExistence(timeout: 5))
+                XCTAssertTrue(toggle.label.contains("離席中に変更"), toggle.label)
+            }
             if name == "21-remote-profile" {
                 ready(app).tap()
                 let handle = app.staticTexts["remote-profile-handle"]
@@ -155,6 +168,12 @@ final class ScreenCaptureUITests: XCTestCase {
             let list = URL(fileURLWithPath: path).appendingPathComponent("screens.txt")
             try (screens.map(\.name).joined(separator: "\n") + "\n").write(to: list, atomically: true, encoding: .utf8)
         }
+    }
+
+    /// チャンネル詳細のメンバーの行。読み上げの名前に在席の状態名が含まれる。
+    @MainActor
+    private func memberRow(_ app: XCUIApplication, _ id: String, containing label: String) -> XCUIElement {
+        app.buttons.matching(NSPredicate(format: "identifier == %@ AND label CONTAINS %@", "channel-member-\(id)", label)).firstMatch
     }
 
     @MainActor

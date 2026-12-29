@@ -1,0 +1,201 @@
+import Foundation
+
+/// 実効の在席。不明（未取得・通信失敗・この端末の送信停止）は `nil` で表し、ランプを出さない。
+enum Presence: String, Equatable, Sendable {
+    case active, away
+
+    /// 読み上げに使う状態名。
+    var label: String {
+        switch self {
+        case .active: "アクティブ"
+        case .away: "離席中"
+        }
+    }
+}
+
+/// 在席を照会する相手。ゲストは、相手と共有するチャンネルも送る（サーバーが双方の所属を確かめる）。
+struct PresenceTarget: Hashable, Sendable {
+    let userID: String
+    var channelID: String?
+}
+
+/// 本人の在席・手動の離席・通知の一時停止。手動の離席は全端末に優先する。
+struct OwnPresence: Equatable, Sendable {
+    /// 実効の在席（heartbeat の応答か本人のプロフィールから）。この端末の送信が止まったら不明にする。
+    var presence: Presence?
+    /// 手動で離席にしているか（`presence_override` が `away`）。未取得は `nil`。
+    var manualAway: Bool?
+    /// 通知を止めている期限。止めていなければ `nil`。
+    var dndUntil: Date?
+
+    /// ランプに出す在席。手動の離席中は、送信が止まっても離席のまま示す。
+    var shown: Presence? { manualAway == true ? .away : presence }
+}
+
+/// 本人のプロフィール（`GET`・`PATCH /api/users/me/profile`）のうち、ステータスと在席・通知の一時停止。
+struct OwnProfile: Equatable, Sendable {
+    var status: UserStatus
+    var presence: Presence?
+    var manualAway: Bool
+    var dndUntil: Date?
+}
+
+extension OwnProfile: Decodable {
+    private enum CodingKeys: String, CodingKey { case presence, presence_override, dnd_until }
+
+    init(from decoder: any Decoder) throws {
+        status = try UserStatus(from: decoder)
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        // 在席の項目を読めなくても、ステータスは使えるようにする（旧サーバーは返さない）。
+        presence = (try? values.decodeIfPresent(String.self, forKey: .presence)).flatMap { Presence(rawValue: $0) }
+        manualAway = (try? values.decodeIfPresent(String.self, forKey: .presence_override)) == "away"
+        dndUntil = (try? values.decodeIfPresent(String.self, forKey: .dnd_until)).flatMap { UserStatus.parseExpiry($0) }
+    }
+}
+
+/// 通知の一時停止の長さ（Web・TUI と同じ 30 分・1 時間・2 時間）。
+enum NotificationPause: Int, CaseIterable, Identifiable, Sendable {
+    case minutes30 = 30, hour1 = 60, hours2 = 120
+
+    var id: Int { rawValue }
+
+    var label: String {
+        switch self {
+        case .minutes30: "30分"
+        case .hour1: "1時間"
+        case .hours2: "2時間"
+        }
+    }
+
+    func until(_ now: Date) -> Date { now.addingTimeInterval(TimeInterval(rawValue * 60)) }
+}
+
+/// 自分の heartbeat の送信判定（docs/user-status.md の「自分の在席を更新する条件」）。
+/// 時刻は壁時計（スリープ中も進む）で数え、時計が戻ったときは経過 0 とみなす。
+struct HeartbeatSchedule: Equatable, Sendable {
+    /// 最終操作からこの時間が過ぎたら、次の操作まで送らない。
+    static let idleLimit: TimeInterval = 60 * 60
+    /// 送信の間隔。
+    static let interval: TimeInterval = 30
+    /// サーバーが 1 回の heartbeat で在席を延ばす長さ。最後の成功からこれを過ぎたら
+    /// （OS による停止やスリープの後）、次の操作まで送信を再開しない。
+    static let lease: TimeInterval = 90
+
+    private(set) var lastInput: Date?
+    private(set) var lastAttempt: Date?
+    private(set) var lastSuccess: Date?
+    private(set) var inFlight = false
+    /// 無操作 60 分か、最後の成功から 90 秒を過ぎて止めた。次の操作で再開する。
+    private(set) var halted = false
+    /// 間隔を待たずに送る（「アクティブに変更」の直後）。送信中なら、その完了後に送る。
+    private(set) var forced = false
+
+    private static func elapsed(_ since: Date, _ now: Date) -> TimeInterval { max(0, now.timeIntervalSince(since)) }
+
+    /// 送信を止めている、または次の判定で止める状態か。
+    func lapsed(at now: Date) -> Bool {
+        guard let lastInput else { return true }
+        if halted || Self.elapsed(lastInput, now) >= Self.idleLimit { return true }
+        return lastSuccess.map { Self.elapsed($0, now) > Self.lease } ?? false
+    }
+
+    /// 本人の操作（アプリを開く・タップ・キー入力）。止めていた（止めるはずだった）なら数え直し、
+    /// 間隔を待たずに送れるようにして `true` を返す。
+    mutating func input(at now: Date) -> Bool {
+        let lapsed = lapsed(at: now)
+        if lapsed {
+            halted = false
+            lastAttempt = nil
+            lastSuccess = nil
+        }
+        lastInput = now
+        return lapsed
+    }
+
+    /// 「アクティブに変更」: その操作を起点に数え直し、間隔を待たずに送る。
+    mutating func wake(at now: Date) {
+        _ = input(at: now)
+        forced = true
+    }
+
+    /// 送るなら無操作 60 分までの残り秒数（1...3600）を返し、送信中にする。
+    mutating func start(at now: Date) -> Int? {
+        guard !inFlight, let lastInput else { return nil }
+        if !forced {
+            if lapsed(at: now) { halted = true }
+            if halted { return nil }
+            if let lastAttempt, now >= lastAttempt, now.timeIntervalSince(lastAttempt) < Self.interval { return nil }
+        }
+        let left = (Self.idleLimit - Self.elapsed(lastInput, now)).rounded(.up)
+        forced = false
+        inFlight = true
+        lastAttempt = now
+        return Int(min(Self.idleLimit, max(1, left)))
+    }
+
+    /// 送信の結果。成功の時刻は送った時刻にする（サーバーの期限は受信時から数える）。
+    mutating func finish(sentAt: Date, ok: Bool) {
+        inFlight = false
+        if ok { lastSuccess = max(lastSuccess ?? sentAt, sentAt) }
+    }
+
+    /// 次に `start` を試す時刻。送信中・停止中は `nil`（応答か次の操作で試し直す）。
+    func nextAttempt(after now: Date) -> Date? {
+        guard !inFlight, !halted, lastInput != nil else { return nil }
+        guard !forced, let lastAttempt, lastAttempt <= now else { return now }
+        return lastAttempt.addingTimeInterval(Self.interval)
+    }
+}
+
+/// 表示中の相手の在席の一括照会の予定（docs/user-status.md の「相手の在席を照会する条件」）。
+struct PresenceQuerySchedule: Equatable, Sendable {
+    static let interval: TimeInterval = 30
+    /// 対象が変わったときの追加の照会は、この間隔に 1 回まで。
+    static let changeGap: TimeInterval = 5
+    /// 失敗したときに延ばす間隔の上限。
+    static let maxDelay: TimeInterval = 5 * 60
+    /// 1 回の照会の対象の上限（サーバーと同じ）。
+    static let limit = 100
+
+    /// 最後に照会した対象。
+    private(set) var asked: Set<PresenceTarget> = []
+    private(set) var inFlight = false
+    private(set) var next: Date?
+    private(set) var delay: TimeInterval = interval
+    private(set) var lastStart: Date?
+    private(set) var sequence = 0
+
+    /// 次に照会する時刻。照会中か対象がなければ `nil`。失敗で間隔を延ばしている間は、対象が増えても待つ。
+    func due(for targets: [PresenceTarget]) -> Date? {
+        guard !inFlight, !targets.isEmpty else { return nil }
+        var at = next ?? .distantPast
+        if delay == Self.interval, targets.contains(where: { !asked.contains($0) }) {
+            at = min(at, lastStart.map { $0.addingTimeInterval(Self.changeGap) } ?? .distantPast)
+        }
+        return at
+    }
+
+    /// 照会するなら番号を返し、照会中にする。
+    mutating func start(at now: Date, targets: [PresenceTarget]) -> Int? {
+        guard let due = due(for: targets), now >= due else { return nil }
+        inFlight = true
+        lastStart = now
+        sequence += 1
+        asked = Set(targets)
+        return sequence
+    }
+
+    /// 照会の結果。古い番号の結果は捨てて `false` を返す。失敗したら間隔を倍にする（5 分まで）。
+    mutating func finish(at now: Date, sequence: Int, ok: Bool) -> Bool {
+        guard sequence == self.sequence, inFlight else { return false }
+        inFlight = false
+        delay = ok ? Self.interval : min(Self.maxDelay, delay * 2)
+        next = now.addingTimeInterval(delay)
+        return true
+    }
+
+    /// 前面に戻ったら、待たずに読み直す（失敗で延ばした間隔は保つ）。
+    mutating func wake() {
+        if delay == Self.interval { next = nil }
+    }
+}

@@ -68,6 +68,8 @@ final class WorkspaceStore {
     let threads: ChannelThreads
     let search: GlobalSearchStore
     let appSurfaces: AppSurfaces
+    /// 在席と通知の一時停止（アカウントごとに 1 つ）。
+    let presence: PresenceStore
     let calls: CallStore
     @ObservationIgnored weak var systemCalls: SystemCallController?
     let videoPlayback = AttachmentVideoPlayback()
@@ -97,11 +99,11 @@ final class WorkspaceStore {
             selectedTab = .profile
             profileSettingsShown = true
         case "11-unsupported-media", "02-conversation", "03-conversation-dark", "04-channel-details", "10-attachment-size", "12-blocked-attachment", "13-encrypted-video",
-             "24-member-status":
+             "24-member-status", "25-presence-lamps":
             guard let channel = channels.first(where: { $0.id == PreviewChatClient.channelID }) else { return }
             selectedTab = .channels
             channelPath = [.channel(channel.id)]
-            if screen == "04-channel-details" || screen == "24-member-status" { presentedSheet = .channelDetails(channel) }
+            if ["04-channel-details", "24-member-status", "25-presence-lamps"].contains(screen) { presentedSheet = .channelDetails(channel) }
             if screen == "24-member-status" { captureMemberStatus = true }
         case "05-direct-messages": selectedTab = .directMessages
         case "06-notifications": selectedTab = .notifications
@@ -109,6 +111,10 @@ final class WorkspaceStore {
         case "23-status-editor":
             selectedTab = .profile
             captureStatusEditor = true
+        case "26-presence-menu":
+            selectedTab = .profile
+            // 通知を止めた状態の本人メニュー。期限は撮影日によらない遠い将来の固定の日時（2099-01-01T05:30:00Z）。
+            Task { _ = await presence.pauseNotifications(until: Date(timeIntervalSince1970: 4_070_928_600)) }
         case "09-zap-catalog":
             selectedTab = .profile
             captureZapCatalog = true
@@ -360,6 +366,7 @@ final class WorkspaceStore {
         threads = ChannelThreads(client: client)
         search = GlobalSearchStore(client: client)
         appSurfaces = AppSurfaces(client: client)
+        presence = PresenceStore(client: client, userID: user.id)
         self.calls.onWillStart = { [weak self] in self?.videoPlayback.stop() }
         self.calls.onExpiredSession = { [weak self] in self?.onExpiredSession?() }
         inbox.onExpiredSession = { [weak self] in self?.onExpiredSession?() }
@@ -369,6 +376,7 @@ final class WorkspaceStore {
         threads.onExpiredSession = { [weak self] in self?.onExpiredSession?() }
         search.onExpiredSession = { [weak self] in self?.onExpiredSession?() }
         appSurfaces.onExpiredSession = { [weak self] in self?.onExpiredSession?() }
+        presence.onExpiredSession = { [weak self] in self?.onExpiredSession?() }
     }
 
     /// ステータスの期限を判定する時刻。名簿にある最も近い期限と前面復帰でだけ進める（画面ごとにタイマーを持たない）。
@@ -479,26 +487,42 @@ final class WorkspaceStore {
     /// 共有ユーザーの取得に成功し、本人の行がなかったとき（所属 0 件・ゲストなど）だけ、`GET /api/users/me/profile` を読み、
     /// 読み終わるまで待つ。プロフィール画面と編集の入口が呼ぶ。セッションで 1 回だけ送り、進行中の取得は共有する（失敗したら次に呼んだときにやり直す）。
     func loadOwnStatusIfMissing() async {
-        guard active, ownRowMissing else { return }
+        guard ownRowMissing else { return }
+        await loadOwnProfile()
+    }
+
+    /// 本人のプロフィール（`GET /api/users/me/profile`）を読み、在席・手動の離席・通知の一時停止を在席の共有処理へ、
+    /// ステータスを本人の行へ渡す。セッションの開始時に 1 回だけ送り、進行中の取得は共有する。失敗したら、次に呼んだとき
+    /// （本人メニューやプロフィールを開いたとき）にやり直す。
+    func loadOwnProfile() async {
+        guard active else { return }
         if ownStatusTask == nil { startOwnStatus() }
         await ownStatusTask?.value
     }
+
+    /// 本人のプロフィールの最後の取得に失敗し、まだ読み直していないか。
+    private(set) var ownProfileFailed = false
 
     private func startOwnStatus() {
         let token = sessionToken
         fetchClock += 1
         let stamp = fetchClock
+        let read = presence.beginProfileRead()
+        ownProfileFailed = false
         ownStatusTask = Task { [weak self] in
             guard let self else { return }
-            let status: UserStatus
-            do { status = try await client.ownStatus() }
+            let profile: OwnProfile
+            do { profile = try await client.ownProfile() }
             catch {
                 guard active, sessionToken == token else { return }
                 if case ZooError.expiredSession = error { report(error) }
                 ownStatusTask = nil
+                ownProfileFailed = true
                 return
             }
             guard active, sessionToken == token else { return }
+            presence.receive(profile, from: read)
+            let status = profile.status
             let received = receiveOwnRow(user.applying(status), stamp: stamp, fresh: true)
             people[user.id] = (people[user.id] ?? user).applying(UserStatusRow(received))
             if let own = directory?[user.id] { directory?[user.id] = own.applying(UserStatusRow(received)) }
@@ -1791,7 +1815,8 @@ final class WorkspaceStore {
         directory = nil
         statusClockTask?.cancel(); statusClockTask = nil; statusClockTarget = nil
         ownStatusOverlay = nil; ownServerStatus = nil; ownRowStamp = 0
-        ownStatusTask?.cancel(); ownStatusTask = nil; ownRowMissing = false
+        ownStatusTask?.cancel(); ownStatusTask = nil; ownRowMissing = false; ownProfileFailed = false
+        presence.shutdown()
         directoryFailed = false
         peopleDirectoryLoading = false
         directoryStamp = 0; peopleAppliedStamp = 0
