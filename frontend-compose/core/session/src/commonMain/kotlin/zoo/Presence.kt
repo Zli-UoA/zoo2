@@ -46,11 +46,14 @@ data class OwnPresence(
     val dndUntil: Long? = null,
     /** 本人のプロフィールを読めたか（手動設定と通知の一時停止の現在値が分かったか）。 */
     val loaded: Boolean = false,
-    /** この端末で通知を再開した（保存が受理された）時刻。ほかの端末での再開は含まない。 */
-    val resumedAt: Long? = null,
+    /** この端末で期限の前に通知を再開した記録（どの停止をいつ終えたか）。ほかの端末での再開は含まない。 */
+    val resumed: PauseResume? = null,
 ) {
     fun notificationsPaused(now: Long): Boolean = dndUntil != null && dndUntil > now
 }
+
+/** [until] までの通知の一時停止を、この端末が [at] に再開して終えた。 */
+data class PauseResume(val until: Long, val at: Long)
 
 /** 操作がこの時間ないと離席にする。 */
 const val PRESENCE_IDLE_MS = 60 * 60_000L
@@ -456,7 +459,7 @@ class PresenceHub(
                 manualAway = manualAway,
                 dndUntil = statusInstantMillis(profile.text("dnd_until")),
                 loaded = true,
-                resumedAt = it.resumedAt,
+                resumed = it.resumed,
             )
         }
         expireDnd()
@@ -515,10 +518,12 @@ class PresenceHub(
     /** [until]（エポックミリ秒）まで通知を一時停止する。null で再開する。在席とステータスは変えない。 */
     suspend fun pauseNotifications(until: Long?) {
         val at = now()
+        // 再開で終える停止。次の停止が期限で終わったとき、この再開の時刻で期限を上書きしないよう、停止と結び付ける。
+        val ending = ownState.value.dndUntil?.takeIf { it > at }
         patchOwn(buildJsonObject {
             put("dnd_until", until?.let { kotlinx.datetime.Instant.fromEpochMilliseconds(it).toString() })
         })
-        if (until == null) ownState.update { it.copy(resumedAt = at) }
+        if (until == null && ending != null) ownState.update { it.copy(resumed = PauseResume(ending, at)) }
     }
 
     /**

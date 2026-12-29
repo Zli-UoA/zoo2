@@ -610,7 +610,7 @@ class PresenceHubTest {
     }
 
     @Test
-    fun theTimeLeftIsCountedAgainRightBeforeSendingAndAnExpiredOneIsNotSent() = runTest {
+    fun theTimeLeftIsCountedAgainRightBeforeSending() = runTest {
         val server = Server(this)
         var headers: CompletableDeferred<Unit>? = null
         val hub = PresenceHub("me", backgroundScope, server::handle, { testScheduler.currentTime },
@@ -630,16 +630,34 @@ class PresenceHubTest {
         headers = null
         runCurrent()
         assertEquals(listOf(3600, 3560), server.beats().map { it.body!!.text("remaining_seconds").toInt() })
+    }
 
-        // 59分30秒の送信で認証を待つ間に、無操作の60分を過ぎた。要求を始めない。
-        advanceTimeBy(59 * minute + 30 * second - testScheduler.currentTime)
+    @Test
+    fun aHeartbeatWhoseIdleLimitPassesWhileWaitingForAuthIsNotSent() = runTest {
+        val server = Server(this)
+        var headers: CompletableDeferred<Unit>? = null
+        val hub = PresenceHub("me", backgroundScope, server::handle, { testScheduler.currentTime },
+            heartbeatSend = { body, beforeSend ->
+                headers?.await()
+                beforeSend()
+                server.handle("/api/presence/heartbeat", "POST", body)
+            })
+        hub.start(online = true, visible = true, interactive = true)
+        runCurrent()
+        // 最後の操作は5秒。無操作の期限（60分5秒）は、60分の定期の送信の5秒後。
+        advanceTimeBy(5 * second)
+        hub.recordActivity()
+        advanceTimeBy(60 * minute - 5 * second - 1)
         headers = CompletableDeferred()
+        advanceTimeBy(1)
         runCurrent()
         val beats = server.beats().size
-        advanceTimeBy(31 * second)
+        assertEquals(59 * minute + 30 * second, server.beats().last().at)
+        // 認証を10秒（15秒の上限より短く）待つ間に期限を過ぎた。要求を始めない。
+        advanceTimeBy(10 * second)
         headers.complete(Unit)
         runCurrent()
-        assertEquals(beats, server.beats().size)
+        assertEquals(beats, server.beats().size, "無操作の期限を過ぎた heartbeat は送らない")
     }
 
     @Test

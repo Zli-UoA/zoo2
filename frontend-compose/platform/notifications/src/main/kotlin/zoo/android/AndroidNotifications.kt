@@ -109,19 +109,29 @@ class AndroidNotifications(
     private var pauseEnd: Long? = pausePrefs.getLong(pauseKey, -1L).takeIf { it >= 0 }
 
     /**
-     * この端末が知った停止の期限を記録する。この端末で期限の前に再開したら、その時刻を終わりにする。設定を読んだ時刻は
-     * 終わりにしない（ほかの端末で再開した時刻はサーバーが返さないので、知っている期限を残す）。
+     * 本人の設定を読んで、知っている停止の終わりより前に「オン」と分かった時刻。ほかの端末で早めに再開した場合、
+     * これより後に作られた行は再開の後のものなので出す（これより前の行は、本当の再開の時刻が分からないので出さない）。
+     */
+    private var seenUnpausedAt: Long? = null
+
+    /**
+     * この端末が知った停止の期限を記録する。この端末で期限の前に再開したら、その時刻を終わりにする（再開と結び付いた
+     * 停止の期限のときだけ。後の停止が期限で終わったときは、前の再開の時刻を使わない）。設定を読んだ時刻は記録しない
+     * （ほかの端末で再開した時刻はサーバーが返さないので、知っている期限を残す）。
      */
     private fun trackPause(own: OwnPresence) {
         if (!own.loaded) return
+        val now = System.currentTimeMillis()
         val until = own.dndUntil
         val known = pauseEnd
-        val resumed = own.resumedAt
+        val resumed = own.resumed
         val next = when {
             until != null -> until
-            known != null && resumed != null && resumed < known -> resumed
+            known != null && resumed != null && resumed.until == known && resumed.at < known -> resumed.at
             else -> known
         }
+        if (until != null) seenUnpausedAt = null
+        else if (next != null && next > now && seenUnpausedAt == null) seenUnpausedAt = now
         if (next == known || next == null) return
         pauseEnd = next
         pausePrefs.edit().putLong(pauseKey, next).apply()
@@ -238,7 +248,8 @@ class AndroidNotifications(
         val own = app.presence.own.value
         val now = System.currentTimeMillis()
         trackPause(own)
-        val admitted = arrivals.admit(inbox.update(rows), own.loaded, own.notificationsPaused(now), pauseEnd, now)
+        val end = pauseEnd?.let { known -> seenUnpausedAt?.let { minOf(known, it) } ?: known }
+        val admitted = arrivals.admit(inbox.update(rows), own.loaded, own.notificationsPaused(now), end, now)
         for (arrival in admitted) {
             val row = unread[arrival.text("id")] ?: continue
             if (allowed() && row.text("channel_id").isNotEmpty() && row.text("notification_type") != "missed_call") {

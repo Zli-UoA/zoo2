@@ -150,24 +150,58 @@ class AndroidNotificationsTest {
     }
 
     @Test @Config(sdk = [35])
-    fun onlyAResumeOnThisDeviceShortensTheKnownPauseEnd() = runTest {
-        val f = Fixture(backgroundScope, engine = MockEngine { respond("""{"presence_override":"auto","dnd_until":null}""") })
+    fun onlyAResumeOnThisDeviceOfThatPauseShortensTheKnownPauseEnd() = runTest {
+        // 保存した dnd_until をそのまま返すサーバー。
+        val f = Fixture(backgroundScope, engine = MockEngine { request ->
+            val sent = kotlinx.serialization.json.Json.parseToJsonElement(
+                (request.body as io.ktor.http.content.TextContent).text) as kotlinx.serialization.json.JsonObject
+            respond(obj("presence_override" to "auto", "dnd_until" to sent["dnd_until"]).toString())
+        })
         val prefs = org.robolectric.RuntimeEnvironment.getApplication().getSharedPreferences("notification-pause", 0)
+        fun known() = prefs.getLong("https://zoo.test|me", -1)
         try {
-            val until = System.currentTimeMillis() + 3_600_000
-            f.app.presence.adoptProfile(obj("presence_override" to "auto",
-                "dnd_until" to kotlinx.datetime.Instant.fromEpochMilliseconds(until).toString()))
+            val first = System.currentTimeMillis() + 3_600_000
+            f.app.presence.pauseNotifications(first)
             f.notifications.update(emptyList())
-            assertEquals(until, prefs.getLong("https://zoo.test|me", -1))
+            assertEquals(first, known())
             // 読み込んだ設定が「オン」でも、その時刻を停止の終わりにしない（ほかの端末で再開した時刻は分からない）。
+            f.app.presence.adoptProfile(obj("presence_override" to "auto",
+                "dnd_until" to kotlinx.datetime.Instant.fromEpochMilliseconds(first).toString()))
+            f.notifications.update(emptyList())
             f.app.presence.adoptProfile(obj("presence_override" to "auto"))
             f.notifications.update(emptyList())
-            assertEquals(until, prefs.getLong("https://zoo.test|me", -1))
+            assertEquals(first, known())
             // この端末で再開したら、その時刻を終わりにする。
+            f.app.presence.adoptProfile(obj("presence_override" to "auto",
+                "dnd_until" to kotlinx.datetime.Instant.fromEpochMilliseconds(first).toString()))
             val before = System.currentTimeMillis()
             f.app.presence.pauseNotifications(null)
             f.notifications.update(emptyList())
-            assertTrue(prefs.getLong("https://zoo.test|me", -1) in before..System.currentTimeMillis())
+            assertTrue(known() in before..System.currentTimeMillis())
+            // 次の停止が（ほかの端末の設定などで）終わっても、前の再開の時刻で次の停止の期限を上書きしない。
+            val second = System.currentTimeMillis() + 7_200_000
+            f.app.presence.pauseNotifications(second)
+            f.notifications.update(emptyList())
+            f.app.presence.adoptProfile(obj("presence_override" to "auto"))
+            f.notifications.update(emptyList())
+            assertEquals(second, known())
+        } finally {
+            f.close()
+        }
+    }
+
+    @Test @Config(sdk = [35])
+    fun rowsCreatedDuringAKnownPauseThatSyncLateNeverNotify() = runTest {
+        val pauseEnd = kotlinx.datetime.Instant.parse("2026-11-16T00:30:00Z").toEpochMilliseconds()
+        org.robolectric.RuntimeEnvironment.getApplication().getSharedPreferences("notification-pause", 0).edit()
+            .putLong("https://zoo.test|me", pauseEnd).commit()
+        val f = Fixture(backgroundScope)
+        try {
+            // 設定を読んだ後に、停止中（00:00）に作られた行が遅れて届いた。停止の後（01:00）の行だけを出す。
+            val later = obj(*row("later").map { it.key to it.value }.toTypedArray(), "created_at" to "2026-11-16T01:00:00Z")
+            f.notifications.update(listOf(row("during"), later))
+            assertEquals(listOf(notificationTag("me", "later")), f.rows().filter {
+                it.notification.flags and Notification.FLAG_GROUP_SUMMARY == 0 }.map { it.tag })
         } finally {
             f.close()
         }
