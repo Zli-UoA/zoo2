@@ -708,6 +708,47 @@ describe("PresenceHub", () => {
     expect(hub.getOwn()).toMatchObject({ presence: "active", override: "auto" });
   });
 
+  it("shows manual away from a newer read even after a heartbeat answered while it was in flight", async () => {
+    env = setup();
+    env.server.profile = { presence: "active", presence_override: "auto", profile_rev: 1 };
+    const hub = env.open();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(hub.getOwn()).toMatchObject({ presence: "active", override: "auto", rev: 1 });
+    const auto = env.server.profile;
+    // A read is served after another device set manual away (revision 2); its answer waits.
+    // A heartbeat handled before that save answers automatic active meanwhile.
+    // (Within the read's 15-second limit: the heartbeat is due 10 seconds after it starts.)
+    await vi.advanceTimersByTimeAsync(20_000);
+    let finishRead!: () => void;
+    env.server.profileDelay = new Promise<void>((resolve) => (finishRead = resolve));
+    env.server.profile = { presence: "away", presence_override: "away", profile_rev: 2 };
+    void hub.loadOwn();
+    await vi.advanceTimersByTimeAsync(0);
+    env.server.profile = auto;
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(env.count("/api/presence/heartbeat")).toBe(2);
+    finishRead();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(hub.getOwn()).toMatchObject({ presence: "away", override: "away", rev: 2 });
+
+    // A newer read with the same (automatic) setting keeps the heartbeat's lamp: its away is
+    // the lease it saw run out, older than the heartbeat.
+    await hub.setManualAway(false);
+    expect(hub.getOwn()).toMatchObject({ presence: "active", override: "auto" });
+    await vi.advanceTimersByTimeAsync(20_000);
+    env.server.profileDelay = new Promise<void>((resolve) => (finishRead = resolve));
+    env.server.profile = { presence: "away", presence_override: "auto", profile_rev: 4 };
+    void hub.loadOwn();
+    await vi.advanceTimersByTimeAsync(0);
+    env.server.profile = { presence: "active", presence_override: "auto", profile_rev: 4 };
+    const beats = env.count("/api/presence/heartbeat");
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(env.count("/api/presence/heartbeat")).toBe(beats + 1);
+    finishRead();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(hub.getOwn()).toMatchObject({ presence: "active", override: "auto", rev: 4 });
+  });
+
   it("reads the own profile again for a newer revision saved elsewhere, once per revision", async () => {
     env = setup();
     env.server.profile = { presence: "active", presence_override: "auto", profile_rev: 1 };
