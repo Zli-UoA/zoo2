@@ -131,7 +131,10 @@ class PresenceHub(
      * 新しい順）のうち、今も相手と共有しているものを選び、なければ共有している別のチャンネルを返す。
      */
     private val channelFor: (userId: String, candidates: List<String>) -> String? = { _, candidates -> candidates.firstOrNull() },
-    /** 名簿やステータスの保存から分かった本人のプロフィールの最新の版（`profile_rev`）。 */
+    /**
+     * 名簿 Shape から分かった本人のプロフィールの最新の版（`profile_rev`）。古い読み込みの応答を捨てる判定にだけ使い、
+     * 保存の `base_rev` には使わない。
+     */
     private val knownRev: () -> Long? = { null },
     /** 手動の離席・通知の一時停止の保存の応答と、409 で受け取った現在値（ステータスの表示にも渡す）。 */
     private val onProfile: (JsonObject) -> Unit = {},
@@ -485,14 +488,16 @@ class PresenceHub(
     }
 
     /**
-     * 本人のプロフィールを保存する。最後に分かった版を `base_rev` に送り、別の変更が先に保存されていれば（409）、
+     * 本人のプロフィールを保存する。表示している設定の版（この処理が読んだ・保存した版）を `base_rev` に送り、別の変更が先に保存されていれば（409）、
      * 返った現在値を受け取って [OwnProfileConflict] を投げる。[USER_STATUS_SAVE_TIMEOUT_MS] で応答がなければ失敗とする
      * （届いたかは分からないので、次の保存も最後に分かった版を送り、届いていれば 409 になる）。
      */
     private suspend fun patchOwn(body: JsonObject) {
         val profile = profileWrite.withLock {
             // 先の保存（ステータスを含む）の応答を待ってから、その版を送る。
-            val payload = JsonObject(body + listOfNotNull(latestRev()?.let { "base_rev" to JsonPrimitive(it) }))
+            // 表示している在席・通知の設定を読んだ（保存した）ときの版を送る。名簿 Shape で先に知った新しい版は使わない
+            // （別の変更が先に保存されていれば、古い画面からの保存は 409 になり、今の値を受け取る）。
+            val payload = JsonObject(body + listOfNotNull(ownRev?.let { "base_rev" to JsonPrimitive(it) }))
             try {
                 withTimeoutOrNull(USER_STATUS_SAVE_TIMEOUT_MS) { request("/api/users/me/profile", "PATCH", payload) }
                     ?: error("Profile save timed out")

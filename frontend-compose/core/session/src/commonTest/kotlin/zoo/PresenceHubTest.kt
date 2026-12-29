@@ -737,6 +737,24 @@ class PresenceHubTest {
     }
 
     @Test
+    fun aSaveSendsTheRevisionOfTheShownSettingsEvenWhenTheRosterIsAhead() = runTest {
+        val server = Server(this)
+        server.rev = 4
+        var roster: Long? = null
+        val hub = PresenceHub("me", backgroundScope, server::handle, { testScheduler.currentTime }, knownRev = { roster })
+        hub.start(online = true, visible = false, interactive = true)
+        runCurrent()
+        // 別の端末で通知を一時停止し（版 5）、名簿 Shape だけが先に届いた。表示している設定は版 4 のまま。
+        server.dndUntil = "1970-01-01T02:00:00Z"
+        server.rev = 5
+        roster = 5
+        assertFailsWith<OwnProfileConflict> { hub.setManualAway(true) }
+        assertEquals(4L, server.calls.last { it.method == "PATCH" }.body!!["base_rev"]!!.jsonPrimitive.long)
+        assertEquals("auto", server.override)
+        assertTrue(hub.own.value.notificationsPaused(testScheduler.currentTime), "409 の現在値を表示する")
+    }
+
+    @Test
     fun stoppingTheSessionStopsSendingAndReading() = runTest {
         val server = Server(this)
         val hub = hub(server)
