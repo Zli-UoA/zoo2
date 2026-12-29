@@ -1126,6 +1126,25 @@ describe("LiveUserStatus", () => {
     );
   });
 
+  it("reads the own profile when the settings open, for a zone changed on another device", async () => {
+    let reads = 0;
+    state.get.mockImplementation(async (path: string) => {
+      if (path !== "/api/users/me/profile") return state.profile;
+      reads += 1;
+      // Saving a zone keeps the revision: only a read finds the other device's choice.
+      const zone = reads === 1 ? "Asia/Kathmandu" : "Australia/Eucla";
+      return { ...state.profile, time_zone: zone, time_zone_automatic: false };
+    });
+    state.settings = true;
+    renderSlots();
+    await waitFor(() =>
+      expect(
+        (screen.getByRole("combobox", { name: "タイムゾーン" }) as HTMLSelectElement).value,
+      ).toBe("Australia/Eucla"),
+    );
+    expect(reads).toBe(2);
+  });
+
   it("keeps the AuthZ profile link in the own menu next to presence and notifications", async () => {
     state.collections = { config: { oidc: { issuer: "https://account.example/api/auth" } } };
     renderSlots();

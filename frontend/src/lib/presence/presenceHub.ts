@@ -224,8 +224,9 @@ export class PresenceHub {
   /** Advances with each saved own profile; older answers do not overwrite it. */
   private ownGen = 0;
   /**
-   * Moves with each time zone answer from a save (here or in another tab). A read started before
-   * one does not bring back the zone it replaced: saving a zone keeps the same revision.
+   * Moves with each time zone taken from a save (here or in another tab) or a read. A read
+   * started before one does not bring back the zone it replaced, and a save sent before one reads
+   * again instead of applying its answer: saving a zone keeps the same revision.
    */
   private zoneGen = 0;
   /** Advances with each accepted heartbeat; an older profile read keeps its presence. */
@@ -298,12 +299,24 @@ export class PresenceHub {
     const rev = typeof profile.profile_rev === "number" ? profile.profile_rev : undefined;
     if (rev !== undefined && this.own.rev !== undefined && rev < this.own.rev) return false;
     const presence = isPresence(profile.presence) && !unknownLamp ? profile.presence : undefined;
+    const override = profile.presence_override === "away" ? "away" : "auto";
     // A heartbeat answered after this read also settled the manual setting (its `presence` is
     // away only while away is set by hand, on any device), so both stay as the heartbeat left them.
+    // Except a read with a newer revision than the shown settings and another manual setting: it
+    // was saved after them (manual away on another device), and the heartbeat carries no
+    // revision to tell otherwise. Its manual setting is shown; the heartbeat's lamp stays unless
+    // it came from the manual away that ended.
+    const newerManual =
+      keepPresence &&
+      rev !== undefined &&
+      (this.own.rev === undefined || rev > this.own.rev) &&
+      override !== this.own.override;
     this.setOwn({
-      ...(keepPresence
-        ? {}
-        : { presence, override: profile.presence_override === "away" ? "away" : "auto" }),
+      ...(!keepPresence
+        ? { presence, override }
+        : newerManual
+          ? { override, ...(override === "auto" && { presence }) }
+          : {}),
       dndUntil: parseTime(profile.dnd_until),
       dndKnown: true,
       status: {
@@ -390,8 +403,11 @@ export class PresenceHub {
    * may still be active, so the own lamp shows unknown rather than a stale value.
    */
   private forgetOwnPresence() {
-    if (this.own.override === "away" || this.own.presence === undefined) return;
+    if (this.own.presence === undefined) return;
+    // Newer than a read in flight: its automatic presence is not shown. Manual away still shows
+    // away, but a read that ended it leaves the lamp unknown, not away.
     this.lampCleared += 1;
+    if (this.own.override === "away") return;
     this.setOwn({ presence: undefined });
     this.post({ kind: "presence", presence: null });
   }
@@ -824,6 +840,8 @@ export class PresenceHub {
       const zone = ownZone(profile);
       if (applied && zone && zoneGen === this.zoneGen) {
         this.zoneReadFrom = Math.max(this.zoneReadFrom, readFrom);
+        // A save waiting for its answer meanwhile then reads again (reads run one at a time).
+        this.zoneGen += 1;
         this.setOwn({ zone });
       }
     } catch {
@@ -868,6 +886,9 @@ export class PresenceHub {
     const zoneOnly = Object.keys(body).every(
       (key) => key === "time_zone" || key === "time_zone_automatic",
     );
+    // The zone this save started from. A zone read or adopted while it waited may be newer
+    // than its answer (zone saves keep the revision), so then the server decides.
+    let sentZoneGen = this.zoneGen;
     const adopt = (profile: OwnProfile) => {
       if (this.stopped) return;
       // An answer older than the revision this tab already read (another device saved after
@@ -877,12 +898,26 @@ export class PresenceHub {
       this.lastSavedAt = savedAt;
       if (!zoneOnly) this.presenceSavedAt = savedAt;
       if (!zoneOnly) this.ownGen += 1;
-      this.applyZone(profile);
-      // Posted before the lock is released, so the next save (in any tab) answers later.
-      this.post({ kind: "profile", profile, savedAt, ...(zoneOnly && { zoneOnly }) });
+      if (this.zoneGen === sentZoneGen) {
+        this.applyZone(profile);
+        // Posted before the lock is released, so the next save (in any tab) answers later.
+        this.post({ kind: "profile", profile, savedAt, ...(zoneOnly && { zoneOnly }) });
+        return;
+      }
+      // Which zone landed last is not known from the order of answers: the other tabs get the
+      // rest of the profile without its zone, and every tab reads the zone again.
+      if (!zoneOnly) {
+        const rest = { ...profile };
+        delete rest.time_zone;
+        delete rest.time_zone_automatic;
+        this.post({ kind: "profile", profile: rest, savedAt });
+      }
+      void this.loadOwn();
+      this.post({ kind: "reload" });
     };
     const save = async () => {
       // A save that does not answer within the limit releases the lock for the other tabs.
+      sentZoneGen = this.zoneGen;
       try {
         saved = await limited(abort, (limit) =>
           this.client.request<OwnProfile>("/api/users/me/profile", {

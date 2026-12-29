@@ -716,6 +716,47 @@ describe("PresenceHub", () => {
     expect(hub.getOwn()).toMatchObject({ presence: "active", override: "auto" });
   });
 
+  it("shows manual away from a newer read even after a heartbeat answered while it was in flight", async () => {
+    env = setup();
+    env.server.profile = { presence: "active", presence_override: "auto", profile_rev: 1 };
+    const hub = env.open();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(hub.getOwn()).toMatchObject({ presence: "active", override: "auto", rev: 1 });
+    const auto = env.server.profile;
+    // A read is served after another device set manual away (revision 2); its answer waits.
+    // A heartbeat handled before that save answers automatic active meanwhile.
+    // (Within the read's 15-second limit: the heartbeat is due 10 seconds after it starts.)
+    await vi.advanceTimersByTimeAsync(20_000);
+    let finishRead!: () => void;
+    env.server.profileDelay = new Promise<void>((resolve) => (finishRead = resolve));
+    env.server.profile = { presence: "away", presence_override: "away", profile_rev: 2 };
+    void hub.loadOwn();
+    await vi.advanceTimersByTimeAsync(0);
+    env.server.profile = auto;
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(env.count("/api/presence/heartbeat")).toBe(2);
+    finishRead();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(hub.getOwn()).toMatchObject({ presence: "away", override: "away", rev: 2 });
+
+    // A newer read with the same (automatic) setting keeps the heartbeat's lamp: its away is
+    // the lease it saw run out, older than the heartbeat.
+    await hub.setManualAway(false);
+    expect(hub.getOwn()).toMatchObject({ presence: "active", override: "auto" });
+    await vi.advanceTimersByTimeAsync(20_000);
+    env.server.profileDelay = new Promise<void>((resolve) => (finishRead = resolve));
+    env.server.profile = { presence: "away", presence_override: "auto", profile_rev: 4 };
+    void hub.loadOwn();
+    await vi.advanceTimersByTimeAsync(0);
+    env.server.profile = { presence: "active", presence_override: "auto", profile_rev: 4 };
+    const beats = env.count("/api/presence/heartbeat");
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(env.count("/api/presence/heartbeat")).toBe(beats + 1);
+    finishRead();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(hub.getOwn()).toMatchObject({ presence: "active", override: "auto", rev: 4 });
+  });
+
   it("reads the own profile again for a newer revision saved elsewhere, once per revision", async () => {
     env = setup();
     env.server.profile = { presence: "active", presence_override: "auto", profile_rev: 1 };
@@ -842,6 +883,22 @@ describe("PresenceHub", () => {
     finishRead();
     await read;
     expect(hub.getOwn().presence).toBeUndefined();
+
+    // Manually away (shown as away) when the tab closes to the tray; a read started before that
+    // answers that another device went back to automatic: unknown, not away nor its active.
+    env.server.failBeat = false;
+    env.server.profile = { presence: "away", presence_override: "away" };
+    await hub.setManualAway(true);
+    expect(hub.getOwn()).toMatchObject({ presence: "away", override: "away" });
+    env.server.profileDelay = new Promise<void>((resolve) => (finishRead = resolve));
+    env.server.profile = { presence: "active", presence_override: "auto" };
+    read = hub.loadOwn();
+    await vi.advanceTimersByTimeAsync(0);
+    hub.setHiddenToTray(true);
+    expect(hub.getOwn().presence).toBe("away");
+    finishRead();
+    await read;
+    expect(hub.getOwn()).toMatchObject({ presence: undefined, override: "auto" });
   });
 
   it("does not let a late heartbeat answer make a read in flight drop the away it found", async () => {
@@ -1336,6 +1393,56 @@ describe("PresenceHub", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(env.client.get).toHaveBeenCalledTimes(2);
     expect(a.getOwn().zone).toEqual({ name: "Europe/Paris", automatic: false });
+  });
+
+  it("reads the zone again when a read found another one while a save waited for its answer", async () => {
+    const channels = fakeChannels();
+    env = setup({ channels });
+    env.server.profile = {
+      presence_override: "auto",
+      profile_rev: 5,
+      time_zone: "Europe/Paris",
+      time_zone_automatic: true,
+    };
+    const a = env.open();
+    const b = env.open();
+    await vi.advanceTimersByTimeAsync(0);
+    channels.flush();
+    // The save lands first but answers late.
+    let answer!: () => void;
+    const answered = new Promise<void>((resolve) => (answer = resolve));
+    env.client.request.mockImplementationOnce(async () => {
+      await answered;
+      return {
+        presence_override: "auto",
+        profile_rev: 5,
+        time_zone: "Asia/Tokyo",
+        time_zone_automatic: true,
+      };
+    });
+    const saving = a.saveZone("Asia/Tokyo");
+    await vi.advanceTimersByTimeAsync(0);
+    // Another device then chose a zone by hand (same revision), and this tab read it.
+    env.server.profile = {
+      ...env.server.profile,
+      time_zone: "America/Chicago",
+      time_zone_automatic: false,
+    };
+    new channels.FakeChannel("zoo:presence:own:me").postMessage({ kind: "reload" });
+    channels.flush();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(a.getOwn().zone).toEqual({ name: "America/Chicago", automatic: false });
+    expect(b.getOwn().zone).toEqual({ name: "America/Chicago", automatic: false });
+    const reads = env.client.get.mock.calls.length;
+    answer();
+    await saving;
+    // Neither tab takes the late answer's zone, not even before reading again.
+    channels.flush();
+    expect(b.getOwn().zone).toEqual({ name: "America/Chicago", automatic: false });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(env.client.get.mock.calls.length).toBeGreaterThan(reads);
+    expect(a.getOwn().zone).toEqual({ name: "America/Chicago", automatic: false });
+    expect(b.getOwn().zone).toEqual({ name: "America/Chicago", automatic: false });
   });
 
   it("keeps a heartbeat in flight valid across a save of the time zone alone", async () => {
