@@ -293,7 +293,10 @@ struct MemberStatusView: View {
             .toolbar { ToolbarItem(placement: .cancellationAction) { AppCloseButton { dismiss() } } }
             .task { await workspace.loadStatusEmojis() }
             // 名簿にいない人（未参加の公開チャンネルのメンバーなど）は、個別に取得した行にステータスがないので、全件名簿で補う。
-            .task { if workspace.memberStatusLoad(person) != .known { await workspace.loadDirectory() } }
+            // 開いた後に共有ユーザーから外れた場合も読むよう、取得が要るかをキーにする（失敗後は「再読み込み」で読み直す）。
+            .task(id: workspace.memberNeedsDirectory(person)) {
+                if workspace.memberNeedsDirectory(person) { await workspace.loadDirectory() }
+            }
         }
         .presentationDetents([.medium, .large])
         // 対象が名簿から外れても、渡された行の期限で表示を消せるようにする。

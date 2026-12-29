@@ -806,6 +806,27 @@ struct UserStatusTests {
         #expect(workspace.memberStatusLoad(Person(id: "44444444-4444-4444-8444-444444444444", user_name: "sakura", display_name: "さくら")) == .known)
     }
 
+    @Test("詳細を開いた時点で共有ユーザーにいた人が、表示中に共有ユーザーから外れたら、全件名簿の取得が要ると判定し、読んで補う")
+    func memberLeavingSharedRosterNeedsDirectory() async throws {
+        let client = PreviewChatClient()
+        let sakura = "44444444-4444-4444-8444-444444444444"
+        let workspace = WorkspaceStore(client: client, user: client.currentUser, recentEmojiDefaults: nil)
+        await workspace.refresh()
+        try await waitUntil { workspace.people[sakura] != nil }
+        let shown = Person(id: sakura, user_name: "sakura", display_name: "さくら")
+        // 開いた時点では共有ユーザーにいるので、全件名簿は読まない。
+        #expect(!workspace.memberNeedsDirectory(shown))
+        // 表示中に共有ユーザーから外れた。全件名簿は未取得なので、詳細のタスクのキーが変わり、読み直す。
+        client.hiddenFromShared = [sakura]
+        try await sync(workspace)
+        #expect(workspace.people[sakura] == nil)
+        #expect(workspace.memberNeedsDirectory(shown))
+        #expect(workspace.memberStatusLoad(shown) == .loading)
+        await workspace.loadDirectory()
+        #expect(!workspace.memberNeedsDirectory(shown))
+        #expect(workspace.statusRow(shown).status_text == "昼休み")
+    }
+
     @Test("解除がサーバーで確定した後に解除を再試行して 409 になったら、解除済みと示す。別の値が保存されていたら共通の文言にする")
     func clearRetryConflict() async throws {
         let client = PreviewChatClient()
@@ -824,6 +845,10 @@ struct UserStatusTests {
         // 別の端末で D が保存されていたら、解除済みとは示さない。通常の編集の 409 も共通の文言にする。
         #expect(UserStatusSaveMessage.conflictText(request: .empty, server: text("D")) == ProfileConflict.message)
         #expect(UserStatusSaveMessage.conflictText(request: text("B"), server: nil) == ProfileConflict.message)
+        // 解除かどうかは押したボタンではなく送った値で決める。通常の保存でも本文と絵文字が空なら解除として扱う。
+        let blank = UserStatus(emoji: "", text: "", expiresAt: nil)
+        #expect(UserStatusSaveMessage.conflictText(request: blank, server: nil) == UserStatusSaveMessage.alreadyCleared)
+        #expect(UserStatusInput.afterConflict(request: blank) == UserStatusInput(nil))
         // 解除を送って 409 になった後の入力は空にする（解除前の A を新しい版で保存し直さない）。
         #expect(UserStatusInput.afterConflict(request: .empty) == UserStatusInput(nil))
         #expect(UserStatusInput.afterConflict(request: text("B")) == nil)
