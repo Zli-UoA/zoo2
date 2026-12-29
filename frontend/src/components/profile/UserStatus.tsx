@@ -832,11 +832,19 @@ export type ZoneSetting = {
   saving?: boolean;
   /** Null switches to automatic (with the device zone); a name chooses it by hand. */
   onChange: (zone: string | null) => void;
+  /**
+   * The settings were opened. Saving a zone keeps the profile revision, so a change made on
+   * another device is read only then.
+   */
+  onOpen?: () => void;
 };
 
 function ZoneSettings({ zone }: { zone: ZoneSetting }) {
   const { t } = useTranslation();
   const detected = useDeviceZone(!zone.manual);
+  const onOpen = useRef(zone.onOpen);
+  onOpen.current = zone.onOpen;
+  useEffect(() => onOpen.current?.(), []);
   // Automatic shows what this device detects; manual starts the list at the current value.
   const current = zone.value ?? detected ?? "UTC";
   return (

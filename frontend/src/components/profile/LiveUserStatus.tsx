@@ -308,6 +308,7 @@ export function LiveUserStatus({ children }: { children: ReactNode }) {
           value: own.zone.name,
           manual: !own.zone.automatic,
           saving: zoneSaving,
+          onOpen: () => void hub.loadOwn(),
           onChange: (name) => {
             // Back to automatic takes the device's zone now; without one, the current value.
             const detected = name === null ? readDeviceZone() : null;
