@@ -1,3 +1,5 @@
+import { isDesktopSession } from "../desktop";
+
 /**
  * AuthZ のプロフィール設定画面の URL。issuer（例: https://account.zli.works/api/auth）と
  * 同じ origin の /settings/profile を指す。`return_to` を付けると、AuthZ は保存後にそこへ戻す
@@ -11,6 +13,17 @@ export function accountProfileUrl(issuer: string, returnTo: string | null): stri
   } catch {
     return null;
   }
+}
+
+/**
+ * 本人が AuthZ でプロフィール（名前・アイコン）を編集する URL。保存後にこの画面へ戻れるよう、
+ * 現在の origin を渡す。デスクトップ版では AuthZ が既定のブラウザーで開き、戻り先もブラウザーの
+ * Web 版になるため付けない。OIDC を使わない構成では null。
+ */
+export function ownProfileUrl(oidc: { issuer: string } | null | undefined): string | null {
+  return oidc
+    ? accountProfileUrl(oidc.issuer, isDesktopSession() ? null : window.location.origin)
+    : null;
 }
 
 /**

@@ -10,7 +10,9 @@ import { useStatusView } from "./status-context";
 const state = vi.hoisted(() => ({
   rows: [] as Record<string, unknown>[],
   ready: true,
-  config: {},
+  synced: true,
+  profileId: "",
+  config: {} as Record<string, unknown>,
   outside: { status_emoji: "🌙", status_text: "", status_expires_at: null } as Record<
     string,
     string | null
@@ -26,10 +28,13 @@ vi.mock("../../hooks/useCurrentUser", () => ({
 }));
 vi.mock("../../hooks/useRealtime", () => ({
   useUsers: () => ({ data: state.rows, isReady: state.ready }),
+  useUsersNetworkSynced: () => state.synced,
 }));
 vi.mock("../../lib/electric/collections-context", () => ({
   // The real context keeps one config object; a new one per render would refetch.
   useCollections: () => ({ config: state.config }),
+  // The editor reads the shared account list (no list in these tests).
+  useOptionalCollections: () => null,
 }));
 vi.mock("../../lib/api/client", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../lib/api/client")>()),
@@ -44,6 +49,7 @@ function Slots() {
       <span data-testid="stale">{status?.emoji("stale")}</span>
       <span data-testid="outside">{status?.emoji("outside", state.outside)}</span>
       {status?.account}
+      {state.profileId && <div data-testid="profile">{status?.profile(state.profileId)}</div>}
     </>
   );
 }
@@ -73,6 +79,9 @@ describe("LiveUserStatus", () => {
     state.get.mockReset();
     state.get.mockResolvedValue({ id: "me", status_text: "", status_emoji: "" });
     state.ready = true;
+    state.synced = true;
+    state.profileId = "";
+    state.config = {};
     state.rows = [
       { id: "me", user_name: "alice", display_name: "Alice", status_text: "", status_emoji: "" },
       {
@@ -529,5 +538,143 @@ describe("LiveUserStatus", () => {
     );
     expect(screen.getByRole("textbox", { name: "ステータス" })).toHaveValue("会議中");
     expect(screen.getByRole("button", { name: "保存" })).toBeEnabled();
+  });
+
+  async function openEditor() {
+    await userEvent.click(await screen.findByRole("button", { name: "Alice のメニュー" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: /ステータスを更新する/ }));
+    return screen.findByRole("dialog", { name: "ステータスを編集" });
+  }
+
+  it("does not start editing from cached rows before the roster's first network sync", async () => {
+    state.synced = false;
+    const view = renderSlots();
+    const dialog = await openEditor();
+    expect(dialog.textContent).toContain("読み込み中");
+    expect(screen.queryByRole("textbox", { name: "ステータス" })).not.toBeInTheDocument();
+    expect(state.get).not.toHaveBeenCalled();
+    state.synced = true;
+    view.rerender(
+      <LocaleProvider>
+        <LiveUserStatus>
+          <Slots />
+        </LiveUserStatus>
+      </LocaleProvider>,
+    );
+    expect(await screen.findByRole("textbox", { name: "ステータス" })).toBeEnabled();
+  });
+
+  it("disables the input while saving so nothing typed meanwhile is lost", async () => {
+    let fail: (error: Error) => void = () => {};
+    state.request.mockImplementationOnce(() => new Promise((_resolve, reject) => (fail = reject)));
+    renderSlots();
+    await openEditor();
+    const input = screen.getByRole("textbox", { name: "ステータス" });
+    await userEvent.type(input, "会議中");
+    await userEvent.click(screen.getByRole("button", { name: "保存" }));
+    await waitFor(() => expect(input).toBeDisabled());
+    expect(screen.getByRole("button", { name: "絵文字" })).toBeDisabled();
+    expect(screen.getByRole("combobox")).toBeDisabled();
+    await act(async () => fail(new Error("offline")));
+    await waitFor(() => expect(input).toBeEnabled());
+    expect(input).toHaveValue("会議中");
+    await waitFor(() => expect(input).toHaveFocus());
+  });
+
+  it("keeps a rejected clear a clear, and says when the status is already cleared", async () => {
+    for (const [current, already] of [
+      ["他の端末", false],
+      ["", true],
+    ] as const) {
+      state.rows[0] = {
+        ...state.rows[0],
+        status_text: "会議中",
+        status_emoji: "🍱",
+        profile_rev: "0",
+      };
+      state.request.mockReset();
+      state.request
+        .mockRejectedValueOnce(
+          new ApiError(409, "conflict", {
+            error: "profile_conflict",
+            profile: { id: "me", status_text: current, status_emoji: "", profile_rev: 5 },
+          }),
+        )
+        .mockResolvedValueOnce({ id: "me", status_text: "", status_emoji: "", profile_rev: 6 });
+      const view = renderSlots();
+      const dialog = await openEditor();
+      await userEvent.click(screen.getByRole("button", { name: "ステータスを解除" }));
+      const input = screen.getByRole("textbox", { name: "ステータス" });
+      await waitFor(() => expect(input).toHaveValue(""));
+      if (already) {
+        expect((await screen.findByRole("status")).textContent).toContain(
+          "ステータスはすでに解除されています。",
+        );
+        expect(screen.queryByRole("region", { name: "保存されている今のステータス" })).toBeNull();
+      } else {
+        expect((await screen.findByRole("alert")).textContent).toContain("新しくなっていました");
+        expect(
+          screen.getByRole("region", { name: "保存されている今のステータス" }).textContent,
+        ).toContain(current);
+      }
+      // Saving again sends the clear from the current revision, not the value before it.
+      await userEvent.click(screen.getByRole("button", { name: "保存" }));
+      await waitFor(() => expect(dialog).not.toBeInTheDocument());
+      expect(state.request).toHaveBeenLastCalledWith(
+        "/api/users/me/profile",
+        expect.objectContaining({
+          body: { status_text: "", status_emoji: "", status_expires_at: null, base_rev: 5 },
+        }),
+      );
+      view.unmount();
+    }
+  });
+
+  it("reads the status of someone outside the roster when their profile is shown", async () => {
+    state.profileId = "far";
+    let answer: (value: unknown) => void = () => {};
+    state.get.mockImplementation((path: string) =>
+      path === "/api/users/far/profile"
+        ? new Promise((resolve, reject) => {
+            answer = resolve;
+            if (state.get.mock.calls.length === 1) reject(new Error("offline"));
+          })
+        : Promise.resolve({ id: "me" }),
+    );
+    renderSlots();
+    const profile = await screen.findByTestId("profile");
+    await waitFor(() =>
+      expect(profile.textContent).toContain("ステータスを読み込めませんでした。"),
+    );
+    expect(profile.textContent).not.toContain("未設定");
+    await userEvent.click(screen.getByRole("button", { name: "再試行" }));
+    expect(profile.textContent).toContain("読み込み中");
+    expect(profile.textContent).not.toContain("未設定");
+    await act(async () =>
+      answer({
+        id: "far",
+        status_text: "出張中",
+        status_emoji: "🚄",
+        status_expires_at: "2999-01-01T00:00:00Z",
+      }),
+    );
+    await waitFor(() => expect(profile.textContent).toContain("出張中"));
+    expect(state.get).toHaveBeenCalledTimes(2);
+    // Roster members use the roster; nothing is fetched for them.
+    state.get.mockClear();
+    state.profileId = "peer";
+    renderSlots();
+    await waitFor(() =>
+      expect(screen.getAllByTestId("profile")[1].textContent).toContain("昼休み"),
+    );
+    expect(state.get).not.toHaveBeenCalled();
+  });
+
+  it("keeps the AuthZ profile link in the own menu", async () => {
+    state.config = { oidc: { issuer: "https://account.example/api/auth" } };
+    renderSlots();
+    await userEvent.click(await screen.findByRole("button", { name: "Alice のメニュー" }));
+    const link = await screen.findByRole("menuitem", { name: "プロフィールを編集" });
+    expect(link.getAttribute("href")).toMatch(/^https:\/\/account\.example\/settings\/profile/);
   });
 });
