@@ -353,15 +353,16 @@ export class PresenceHub {
         message.savedAt !== undefined &&
         (message.savedAt < this.lastSavedAt || message.savedAt <= this.zoneReadFrom);
       const zoneOnly = message.zoneOnly === true;
+      // A zone-only save changed no presence, so heartbeats in flight stay valid. A profile
+      // older than the revision this tab knows changes nothing here, its answer time and zone
+      // included.
+      if (!this.applyProfile(message.profile, zoneOnly)) return;
       if (message.savedAt !== undefined) {
         this.lastSavedAt = Math.max(this.lastSavedAt, message.savedAt);
         if (!zoneOnly) this.presenceSavedAt = Math.max(this.presenceSavedAt, message.savedAt);
       }
-      // A zone-only save changed no presence, so heartbeats in flight stay valid.
-      const applied = this.applyProfile(message.profile, zoneOnly);
-      if (applied && !zoneOnly) this.ownGen += 1;
-      // Never from a profile older than the revision this tab knows, whatever its answer time.
-      if (applied && (message.savedAt === undefined || !older)) this.applyZone(message.profile);
+      if (!zoneOnly) this.ownGen += 1;
+      if (message.savedAt === undefined || !older) this.applyZone(message.profile);
     } else if (message.kind === "reload") {
       void this.loadOwn();
     } else {
@@ -801,7 +802,7 @@ export class PresenceHub {
     const zoneGen = this.zoneGen;
     const beats = this.beatsAccepted;
     const cleared = this.lampCleared;
-    // Saves store their `savedAt` when they answer, before telling the other tabs, so every save
+    // Adopted saves store their `savedAt` when they answer, before telling the other tabs, so every save
     // that answered before this read has a `savedAt` up to this mark, and later ones above it.
     const readFrom = this.savedMark();
     if (this.own.profileFailed) this.setOwn({ profileFailed: false });
@@ -815,10 +816,13 @@ export class PresenceHub {
       // generation). A heartbeat accepted meanwhile is newer than the presence read here.
       const current = profile.profile_rev !== undefined || gen === this.ownGen;
       // A clear of the own lamp meanwhile is newer too: the read does not light it again.
-      if (!this.stopped && current)
+      const applied =
+        !this.stopped &&
+        current &&
         this.applyProfile(profile, beats !== this.beatsAccepted, cleared !== this.lampCleared);
+      // A read older than the revision this tab knows brings back no zone either.
       const zone = ownZone(profile);
-      if (!this.stopped && zone && zoneGen === this.zoneGen) {
+      if (applied && zone && zoneGen === this.zoneGen) {
         this.zoneReadFrom = Math.max(this.zoneReadFrom, readFrom);
         this.setOwn({ zone });
       }
@@ -866,12 +870,12 @@ export class PresenceHub {
     );
     const adopt = (profile: OwnProfile) => {
       if (this.stopped) return;
+      // An answer older than the revision this tab already read (another device saved after
+      // it) brings back nothing, its zone and answer time included, here or in the other tabs.
+      if (!this.applyProfile(profile, zoneOnly)) return;
       const savedAt = this.nextSavedAt();
       this.lastSavedAt = savedAt;
       if (!zoneOnly) this.presenceSavedAt = savedAt;
-      // An answer older than the revision this tab already read (another device saved after
-      // it) brings back nothing, its zone included, here or in the other tabs.
-      if (!this.applyProfile(profile, zoneOnly)) return;
       if (!zoneOnly) this.ownGen += 1;
       this.applyZone(profile);
       // Posted before the lock is released, so the next save (in any tab) answers later.

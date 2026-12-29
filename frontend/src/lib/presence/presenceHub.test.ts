@@ -1293,6 +1293,51 @@ describe("PresenceHub", () => {
     expect(a.getOwn().zone).toEqual({ name: "Europe/Paris", automatic: false });
   });
 
+  it("does not let another tab's answer older than the revision read here drop a later heartbeat", async () => {
+    const channels = fakeChannels();
+    env = setup({ channels });
+    env.server.profile = { presence_override: "auto", profile_rev: 5 };
+    const a = env.open();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(a.getOwn().override).toBe("auto");
+    const channel = new channels.FakeChannel("zoo:presence:own:me");
+    // A save from before revision 5 answers late; it is not adopted, so its time orders nothing.
+    channel.postMessage({
+      kind: "profile",
+      profile: { presence_override: "auto", profile_rev: 4 },
+      savedAt: Date.now() + 10,
+    });
+    // A heartbeat sent after it found away set by hand on another device.
+    channel.postMessage({ kind: "presence", presence: "away", sentAt: Date.now() + 5 });
+    channels.flush();
+    expect(a.getOwn()).toMatchObject({ override: "away", presence: "away" });
+  });
+
+  it("does not take the zone from a read older than the revision already known", async () => {
+    const channels = fakeChannels();
+    env = setup({ channels });
+    env.server.profile = {
+      presence_override: "auto",
+      profile_rev: 5,
+      time_zone: "Europe/Paris",
+      time_zone_automatic: false,
+    };
+    const a = env.open();
+    await vi.advanceTimersByTimeAsync(0);
+    // A replica behind the save of revision 5 answers the next read.
+    env.server.profile = {
+      presence_override: "auto",
+      profile_rev: 4,
+      time_zone: "Asia/Tokyo",
+      time_zone_automatic: true,
+    };
+    new channels.FakeChannel("zoo:presence:own:me").postMessage({ kind: "reload" });
+    channels.flush();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(env.client.get).toHaveBeenCalledTimes(2);
+    expect(a.getOwn().zone).toEqual({ name: "Europe/Paris", automatic: false });
+  });
+
   it("keeps a heartbeat in flight valid across a save of the time zone alone", async () => {
     env = setup();
     // The profile still reads away from before; the heartbeat in flight makes it active.

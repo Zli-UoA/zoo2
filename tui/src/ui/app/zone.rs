@@ -201,19 +201,27 @@ impl App {
 
     /// 本人のプロフィールの取得の応答。読み始めた後に保存していれば、その値を残す。
     pub(super) fn zone_read(&mut self, profile: &MyProfile) {
+        // 知っている版より古い取得は、ゾーンも戻さない。
+        let fresh = self.own.fresh(profile, true);
         let sync = &mut self.own.zone;
-        if sync.read_saves == sync.saves
+        if fresh
+            && sync.read_saves == sync.saves
             && let Some(zone) = OwnZone::from_profile(profile)
         {
             sync.zone = Some(zone);
-            // ステータス・本人メニューの保存の応答が、この取得より前の値で後から届くかもしれない。
-            sync.overlapped |= sync.others > 0;
+            // 送信中の保存（ステータス・本人メニュー・タイムゾーン）の応答が、この取得より前の値で
+            // 後から届くかもしれない。タイムゾーンだけの保存は版を進めないので、版では比べられない。
+            sync.overlapped |= sync.others > 0 || sync.in_flight;
         }
         self.check_device_zone(true);
     }
 
     /// 保存の応答（ステータス・本人メニュー・タイムゾーン）。取得中の古い値より新しい。
     pub(super) fn zone_saved(&mut self, profile: &MyProfile) {
+        // 知っている版より古い応答（後で別の端末が保存した）は、ゾーンも戻さない。
+        if !self.own.fresh(profile, true) {
+            return;
+        }
         if let Some(zone) = OwnZone::from_profile(profile) {
             self.own.zone.saves += 1;
             self.own.zone.zone = Some(zone);
@@ -714,5 +722,72 @@ mod tests {
         app.own.zone.retry_at = Some(Instant::now());
         app.retry_device_zone();
         assert!(app.own.zone.in_flight);
+    }
+
+    #[tokio::test]
+    async fn an_answer_older_than_the_known_revision_does_not_bring_its_zone_back() {
+        let server = MockServer::start().await;
+        let (mut app, _events) = crate::ui::app::tests::api_test_app(&server.uri());
+        app.own.rev = Some(5);
+        let manual = OwnZone {
+            name: Some("Asia/Tokyo".into()),
+            automatic: false,
+        };
+        app.own.zone.zone = Some(manual.clone());
+        // A save answered at revision 4 after another device saved revision 5 (read here).
+        let stale: MyProfile = serde_json::from_value(json!({
+            "id":"u1","profile_rev":4,"time_zone":"Asia/Kathmandu","time_zone_automatic":true
+        }))
+        .unwrap();
+        app.zone_saved(&stale);
+        assert_eq!(app.own.zone.zone, Some(manual.clone()));
+        app.zone_read(&stale);
+        assert_eq!(app.own.zone.zone, Some(manual.clone()));
+        // The same revision (a zone-only save keeps it) is still used.
+        let same: MyProfile = serde_json::from_value(json!({
+            "id":"u1","profile_rev":5,"time_zone":"Europe/Paris","time_zone_automatic":false
+        }))
+        .unwrap();
+        app.zone_saved(&same);
+        assert_eq!(
+            app.own.zone.zone.and_then(|z| z.name).as_deref(),
+            Some("Europe/Paris")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_read_while_the_zone_is_being_sent_is_checked_again_after_its_answer() {
+        let device = "Asia/Kathmandu".to_owned();
+        let server = MockServer::start().await;
+        let (mut app, mut events) = crate::ui::app::tests::api_test_app(&server.uri());
+        app.own.zone.fixed = Some("Asia/Kathmandu".into());
+        app.own.network = true;
+        app.own.profile_due = None;
+        Mock::given(method("PATCH"))
+            .and(path("/api/users/me/profile"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(
+                    json!({"id":"u1","time_zone":device,"time_zone_automatic":true}),
+                ),
+            )
+            .mount(&server)
+            .await;
+        let profile: MyProfile =
+            serde_json::from_value(json!({"id":"u1","time_zone":null,"time_zone_automatic":true}))
+                .unwrap();
+        app.zone_read(&profile);
+        assert!(app.own.zone.in_flight);
+        // Another device switched to a manual zone (zone-only, same revision) and it was read here
+        // while this device's zone was still being sent.
+        app.zone_read_started();
+        let manual: MyProfile = serde_json::from_value(
+            json!({"id":"u1","time_zone":"Asia/Tokyo","time_zone_automatic":false}),
+        )
+        .unwrap();
+        app.zone_read(&manual);
+        assert!(app.own.zone.overlapped);
+        // The send answers last: which one the server kept is read again.
+        app.on_app_event(next_event(&mut events).await);
+        assert!(app.own.profile_in_flight);
     }
 }
