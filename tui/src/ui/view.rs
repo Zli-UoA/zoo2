@@ -2206,10 +2206,7 @@ fn draw_status_editor(frame: &mut Frame, app: &App) {
             let until = expires_at.map_or_else(|| "自動で解除しない".into(), expiry_label);
             lines.push(Line::styled(format!("  期限: {until}"), warn));
         }
-        lines.push(Line::styled(
-            "  Ctrl+R: この内容を編集する / PgUp・PgDn: スクロール",
-            DIM,
-        ));
+        lines.push(Line::styled("  Ctrl+R: この内容を編集する", DIM));
         conflict_lines = Some((start, lines.len() - 1));
     }
     lines.push(Line::from(""));
@@ -2244,19 +2241,40 @@ fn draw_status_editor(frame: &mut Frame, app: &App) {
             message_end = rows.len();
         }
     }
+    // 枠に入らないときは、最後の行に PgUp・PgDn の案内を固定する（スクロールしても消えない）。
+    let overflow = rows.len() > room;
+    let body = if overflow {
+        room.saturating_sub(1).max(1)
+    } else {
+        room
+    };
     let anchor = if conflict_lines.is_some() {
         // 409 の後は、今の値を全文と期限、写す操作の案内まで見せる（入らなければ先頭から。
         // 残りと下書きは PgUp・PgDn で見る）。
-        conflict_end.saturating_sub(room).min(conflict_start)
+        conflict_end.saturating_sub(body).min(conflict_start)
     } else {
         message_end
-            .saturating_sub(room)
+            .saturating_sub(body)
             .min(focused_end.saturating_sub(1))
     };
-    let last = rows.len().saturating_sub(room).max(anchor);
+    let last = rows.len().saturating_sub(body).max(anchor);
     let first = anchor.saturating_add_signed(editor.scroll).min(last);
     editor.drawn.set((anchor, first, last));
     rows.drain(..first);
+    if overflow {
+        let below = rows.len() > body;
+        rows.truncate(body);
+        let marks = match (first > 0, below) {
+            (true, true) => " ▲▼",
+            (true, false) => " ▲",
+            (false, true) => " ▼",
+            (false, false) => "",
+        };
+        rows.push(Line::styled(
+            format!("PgUp・PgDn: スクロール{marks}"),
+            Style::new().fg(ACCENT),
+        ));
+    }
     draw_popup(frame, "ステータス", rows);
 }
 
@@ -6836,6 +6854,36 @@ mod tests {
         }
         let screen = render_sized(&mut app, 40, 12);
         assert!(screen.contains("Ctrl+R"), "{screen}");
+    }
+
+    #[tokio::test]
+    async fn a_conflict_taller_than_the_screen_keeps_the_scroll_hint_and_reaches_the_expiry() {
+        let mut app = app();
+        press(&mut app, KeyCode::Char('s'));
+        app.status_editor.text = "会議中".into();
+        let saved = format!("{}◆", "い".repeat(99));
+        app.status_editor.conflict = Some(crate::ui::app::status::OwnStatus::for_test(
+            "",
+            &saved,
+            Some(jiff::civil::date(2099, 1, 1).at(0, 0, 0, 0)),
+        ));
+        let screen = render_sized(&mut app, 30, 10);
+        // 今の値の先頭から見せ、続きがあることとスクロールの操作を最後の行で示す。
+        assert!(screen.contains("保存されている今のステータス"), "{screen}");
+        assert!(screen.contains("PgUp・PgDn: スクロール ▲▼"), "{screen}");
+        assert!(!screen.contains("期限: 2099"), "{screen}");
+        // PgDn で本文の末尾、期限、写す操作の案内まで読める。案内は残る。
+        let mut seen = String::new();
+        for _ in 0..4 {
+            press(&mut app, KeyCode::PageDown);
+            let screen = render_sized(&mut app, 30, 10);
+            assert!(screen.contains("PgUp・PgDn: スクロール"), "{screen}");
+            seen.push_str(&screen);
+        }
+        assert!(seen.contains("◆"), "{seen}");
+        assert!(seen.contains("期限: 2099"), "{seen}");
+        assert!(seen.contains("Ctrl+R"), "{seen}");
+        assert_eq!(app.status_editor.text, "会議中");
     }
 
     #[tokio::test]

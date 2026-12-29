@@ -240,12 +240,15 @@ function localTime(timestamp: number, locale: string, timeZone?: string) {
 
 function StatusEditor({
   member,
+  shared,
   clock,
   saving,
   onSave,
   onCancel,
 }: {
   member: StatusMember;
+  /** The shared status clock's time. It moves back with a wall clock corrected on wake-up. */
+  shared: number;
   /** Read at each render so relative expiries start from the moment of editing. */
   clock: () => number;
   /** This editor's save is in flight. */
@@ -267,7 +270,8 @@ function StatusEditor({
   const [kept, setKept] = useState(member.expiresAt);
   // The shared clock follows the own value, which may no longer carry these deadlines (another
   // device saved without one). Re-render when they pass so "keep" and the conflict panel update.
-  useExpiryClock([kept, conflict?.expiresAt ?? null], undefined, clock);
+  // Based on the shared clock, so a wall clock set back on wake-up re-arms this timer too.
+  useExpiryClock([kept, conflict?.expiresAt ?? null], shared, clock);
   // Keep the input when saving fails so the user can retry.
   const save = async (next: StatusMember) => {
     setFailed(null);
@@ -286,6 +290,7 @@ function StatusEditor({
   };
   const [emoji, setEmoji] = useState(member.emoji);
   const [text, setText] = useState(member.text);
+  const textInput = useRef<HTMLInputElement>(null);
 
   const [picked, setExpiry] = useState(member.expiresAt ? "keep" : "never");
   const keepAt = kept !== null && kept > now ? kept : null;
@@ -343,6 +348,7 @@ function StatusEditor({
           </Button>
           <ReactionPicker open={picker} onOpenChange={setPicker} onSelect={setEmoji} />
           <Input
+            ref={textInput}
             className="min-w-0 flex-1"
             aria-label={t("userStatus.status")}
             aria-invalid={tooLong}
@@ -404,6 +410,10 @@ function StatusEditor({
           status={conflict}
           now={now}
           onUse={() => {
+            // Continue in the input. Move focus before the panel (and this button) goes away:
+            // otherwise the dialog moves focus from the removed button to itself on the next
+            // frame, and what the user has started typing by then stops reaching the input.
+            textInput.current?.focus();
             // Judge the expiry when copying, as shown: an expired status copies as unset.
             const at = clock();
             const live = conflict.expiresAt !== null && conflict.expiresAt <= at ? null : conflict;
@@ -704,6 +714,7 @@ export function UserStatusProvider({
           ) : (
             <StatusEditor
               member={me}
+              shared={now}
               clock={clock}
               saving={savingIn !== null}
               onCancel={() => setEditing(false)}

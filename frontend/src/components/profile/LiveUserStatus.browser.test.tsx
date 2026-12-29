@@ -63,6 +63,8 @@ const DAY = 86_400_000;
 describe("LiveUserStatus", () => {
   afterEach(() => {
     vi.useRealTimers();
+    // The clock-correction test replaces Date.now.
+    vi.restoreAllMocks();
   });
 
   beforeEach(() => {
@@ -260,7 +262,7 @@ describe("LiveUserStatus", () => {
     await userEvent.type(input, "会議中");
     await userEvent.click(screen.getByRole("button", { name: "保存" }));
     expect((await screen.findByRole("alert")).textContent).toContain(
-      "別の変更が先に保存されていました",
+      "編集中に保存済みのプロフィールが更新されました",
     );
     expect(input).toHaveValue("会議中");
     // The status saved elsewhere is shown next to the kept input before saving again.
@@ -322,6 +324,44 @@ describe("LiveUserStatus", () => {
     expect(expiry.querySelector('option[value="keep"]')).toBeNull();
   });
 
+  it("re-arms the editor's deadline after the clock is set back on wake-up", async () => {
+    const real = Date.now.bind(Date);
+    let offset = 0;
+    vi.spyOn(Date, "now").mockImplementation(() => real() + offset);
+    const until = new Date(real() + 1500).toISOString();
+    state.rows[0] = {
+      ...state.rows[0],
+      status_text: "A",
+      status_expires_at: until,
+      profile_rev: "0",
+    };
+    const view = renderSlots();
+    await userEvent.click(await screen.findByRole("button", { name: "Alice のメニュー" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: /ステータスを更新する/ }));
+    const expiry = await screen.findByRole("combobox", { name: "ステータスの解除" });
+    // Another device saves without a deadline, so only the editor follows the kept one.
+    state.rows = [
+      { ...state.rows[0], status_text: "B", status_expires_at: null, profile_rev: "1" },
+      ...state.rows.slice(1),
+    ];
+    view.rerender(
+      <LocaleProvider>
+        <LiveUserStatus>
+          <Slots />
+        </LiveUserStatus>
+      </LocaleProvider>,
+    );
+    const keep = () => expiry.querySelector('option[value="keep"]');
+    expect(keep()).not.toBeNull();
+    await waitFor(() => expect(keep()).toBeNull(), { timeout: 4000 });
+    // The wall clock is corrected back before the deadline and the page wakes up.
+    offset = -2000;
+    act(() => document.dispatchEvent(new Event("visibilitychange")));
+    await waitFor(() => expect(keep()).not.toBeNull());
+    // The deadline passes again: the editor's timer must have been re-armed.
+    await waitFor(() => expect(keep()).toBeNull(), { timeout: 4000 });
+  });
+
   it("copies the status saved elsewhere into the input after a conflict", async () => {
     state.rows[0] = { ...state.rows[0], status_text: "A", profile_rev: "0" };
     const until = "2099-01-01T00:00:00.000Z";
@@ -349,11 +389,24 @@ describe("LiveUserStatus", () => {
     const saved = await screen.findByRole("region", { name: "保存されている今のステータス" });
     expect(saved.textContent).toContain("まで");
 
+    // Hold the animation frames: the dialog restores focus lost with a removed button on the next
+    // frame, which here is run only once typing has begun.
+    const frames: FrameRequestCallback[] = [];
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation((step) => {
+      frames.push(step);
+      return frames.length;
+    });
     await userEvent.click(screen.getByRole("button", { name: "この内容を編集する" }));
     expect(screen.queryByRole("region", { name: "保存されている今のステータス" })).toBeNull();
     expect(input).toHaveValue("他の端末");
+    expect(input).toHaveFocus();
     expect(screen.getByRole("combobox", { name: "ステータスの解除" })).toHaveValue("keep");
-    await userEvent.type(input, " (確認済み)");
+    // Type where the focus is, without clicking the input, and let the held frames run midway.
+    await userEvent.keyboard(" (");
+    act(() => frames.splice(0).forEach((step) => step(performance.now())));
+    await userEvent.keyboard("確認済み)");
+    expect(input).toHaveFocus();
+    expect(input).toHaveValue("他の端末 (確認済み)");
     await userEvent.click(screen.getByRole("button", { name: "保存" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
     expect(state.request.mock.calls[1][1].body).toEqual({
