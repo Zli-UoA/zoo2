@@ -470,8 +470,15 @@ class PresenceHub(
 
     /** この端末が送れなくなった。別の端末が動いている場合があるので、自分のランプは古い値でなく不明にする。 */
     private fun forgetOwnPresence() {
+        val current = ownState.value
+        if (current.manualAway || current.presence == null) return
+        // 不明にしたことを数え、それより前に始めた読み込みの在席（失効前のアクティブ）で戻さない。
+        lampsCleared++
         ownState.update { if (it.manualAway || it.presence == null) it else it.copy(presence = null) }
     }
+
+    /** リースの失効・画面オフ・送信の停止で本人のランプを不明にした回数。 */
+    private var lampsCleared = 0
 
     /** リースを過ぎても送れない（または一度も送れていない）なら、自分の在席は不明にする。 */
     private fun forgetIfLapsed(at: Long) {
@@ -521,6 +528,7 @@ class PresenceHub(
     private suspend fun readOwn() {
         val gen = ownGen
         val beats = beatsAccepted
+        val cleared = lampsCleared
         val started = ++readStarts
         try {
             // 応答のない読み込みで、待っている読み直しや保存の前の読み込みを止めない（期限を過ぎたら失敗とし、
@@ -533,7 +541,7 @@ class PresenceHub(
             val adopted = if (rev != null) !olderThanKnown(rev) else gen == ownGen
             if (adopted) {
                 // 読む間に受理された heartbeat の在席と手動の設定のほうが新しい。
-                applyProfile(profile, keepPresence = beats != beatsAccepted)
+                applyProfile(profile, keepPresence = beats != beatsAccepted, lampCleared = cleared != lampsCleared)
                 onRead(profile)
             }
             // 結果の分からない保存の後に読み始めた値を採用したか、それより新しい版の設定を持っていれば、サーバーの設定を
@@ -566,14 +574,23 @@ class PresenceHub(
     }
 
 
-    private fun applyProfile(profile: JsonObject, keepPresence: Boolean) {
+    /**
+     * [keepPresence] は読む間に heartbeat の応答を反映した（在席と手動の設定はそちらが新しい）。[lampCleared] は読む間に
+     * 本人のランプを不明にした（失効前に読んだ在席で戻さない。手動の離席は読み込みのとおりに示す）。
+     */
+    private fun applyProfile(profile: JsonObject, keepPresence: Boolean, lampCleared: Boolean = false) {
         lastProfile = profile
         profile.profileRev()?.let { rev -> ownRev = maxOf(ownRev ?: rev, rev) }
         val manualAway = profile.text("presence_override") == "away"
         val presence = Presence.parse(profile.text("presence"))
         ownState.update {
             OwnPresence(
-                presence = if (keepPresence) it.presence else if (manualAway) Presence.Away else presence,
+                presence = when {
+                    keepPresence -> it.presence
+                    manualAway -> Presence.Away
+                    lampCleared -> it.presence
+                    else -> presence
+                },
                 manualAway = if (keepPresence) it.manualAway else manualAway,
                 dndUntil = statusInstantMillis(profile.text("dnd_until")),
                 dndResumedAt = statusInstantMillis(profile.text("dnd_resumed_at")),
