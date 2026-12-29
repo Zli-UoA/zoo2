@@ -1019,6 +1019,53 @@ struct PresenceStoreTests {
         #expect(store.own.manualAway == false)
     }
 
+    @Test("取得を挟まなくても、送った短い延長が切れた後に届いた heartbeat のアクティブはランプに出さず、不明にする")
+    func expiredHeartbeatWithoutRead() async throws {
+        let client = PresenceStub()
+        client.effectivePresence = .active
+        var clock = at(0)
+        let store = PresenceStore(client: client, userID: "me", now: { clock })
+        defer { store.shutdown() }
+        store.receive(OwnProfile(status: .empty), from: store.beginProfileRead())
+        store.sceneChanged(active: true)
+        try await until { client.heartbeats.count == 1 && store.own.presence == .active }
+        // 次の送信（30 秒）の時点で無操作 59 分 55 秒になる操作の時刻にする（時計が戻った後の操作として記録する）。
+        clock = at(-3565)
+        store.recordActivity()
+        client.holdHeartbeat = true
+        client.releasedHeartbeats = 1
+        clock = at(30)
+        store.connectionChanged(online: false)
+        store.connectionChanged(online: true)
+        try await until { client.heartbeats.count == 2 }
+        #expect(client.heartbeats.last == 5)
+        // 送った直後に本人が操作する（端末の無操作の期限だけが延びる）。延長が切れた後（8 秒後）に応答が届く。
+        clock = at(31)
+        store.recordActivity()
+        clock = at(38)
+        client.releasedHeartbeats = 2
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(store.own.presence == nil)
+        #expect(store.own.manualAway == false)
+    }
+
+    @Test("読み始めた後に heartbeat を表示に使っていても、新しい版の手動の離席は使う")
+    func newerManualAwayAfterHeartbeat() async throws {
+        let client = PresenceStub()
+        let store = PresenceStore(client: client, userID: "me")
+        defer { store.shutdown() }
+        store.receive(OwnProfile(status: .empty, rev: 3), from: store.beginProfileRead())
+        let read = store.beginProfileRead()
+        store.sceneChanged(active: true)
+        try await until { client.heartbeats.count == 1 && store.own.presence == .active }
+        #expect(store.own.manualAway == false)
+        // 別の端末が手動の離席にした新しい版（4）が届く。
+        store.receive(OwnProfile(status: .empty, rev: 4, presence: .away, manualAway: true), from: read)
+        #expect(store.settingsRev == 4)
+        #expect(store.own.manualAway == true)
+        #expect(store.presence(of: "me") == .away)
+    }
+
     @Test("通知の一時停止の保存の応答を待つ間に読み始めた取得が、その応答より新しい版を返したら使う")
     func newerReadAfterSave() async throws {
         let client = PresenceStub()

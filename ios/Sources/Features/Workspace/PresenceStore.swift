@@ -292,14 +292,23 @@ final class PresenceStore {
                 // 送った後に本人のプロフィールを取り込んでいたら、その手動の設定を保ち、応答の手動の離席で戻さない
                 // （送る前の設定に基づく応答かもしれないため）。取り込んだ設定と応答のどちらも自動判定なら、
                 // 応答の実効の在席はその取得より後の書き込みなので、ランプにだけ使う。
+                // 送った延長（`remaining_seconds` と 90 秒の短い方）が切れた後に届いた応答は、自分の点と手動の設定に使わない
+                // （本人の操作は端末の無操作の期限だけを延ばし、サーバーの延長は変わらない）。
+                let live = self.now().timeIntervalSince(sentAt) < min(Double(remaining), HeartbeatSchedule.lease)
                 if sequence == beatSequence, generation == ownGeneration, let answer {
-                    if applied == profilesApplied {
+                    if !live {
+                        // 送った後に本人のプロフィールを取り込んでいなければ、切れた自動判定のランプを不明にする（手動の離席は保つ）。
+                        // 消した後は、その前に読み始めた取得の自動判定の在席でも戻さない。
+                        if applied == profilesApplied, own.manualAway != true {
+                            lampClears += 1
+                            if own.presence != nil { own.presence = nil }
+                        }
+                    } else if applied == profilesApplied {
                         applyHeartbeat(answer)
                         beatsAccepted += 1
-                    } else if self.now().timeIntervalSince(sentAt) < min(Double(remaining), HeartbeatSchedule.lease) {
-                        // 取得済みの自動判定を上書きするのは、送った延長（`remaining_seconds` と 90 秒の短い方）がまだ切れていないときだけ。
-                        // 切れた後に読んだ自動の離席を、それより前に書き込んだ応答で戻さない。
-                        if applyLampOnly(answer) { beatsAccepted += 1 }
+                    } else if applyLampOnly(answer) {
+                        // 取得済みの自動判定を上書きするのは、延長がまだ切れていないときだけ（切れた後に読んだ自動の離席を戻さない）。
+                        beatsAccepted += 1
                     }
                 }
                 // 表示に使わなかった応答は `beatsAccepted` に数えない（読み始めた取得の在席と手動の離席を、使わなかった応答のために捨てない）。
@@ -372,7 +381,8 @@ final class PresenceStore {
         guard read.generation == ownGeneration || isNewer(profile) else { return }
         // 回線のない間と、読み始めた後に本人のランプを消していた（回線の切断・送信の停止・シーンの切断・heartbeat の失敗）ときは、
         // 取得の自動判定の在席をランプに出さない（消す前の値かもしれない）。手動の設定と通知の一時停止は使う。
-        apply(profile, keepPresence: read.beats != beatsAccepted, keepLamp: !online || read.lampClears != lampClears)
+        apply(profile, keepPresence: read.beats != beatsAccepted, keepLamp: !online || read.lampClears != lampClears,
+              newer: isNewer(profile))
     }
 
     /// ほかの経路で届いた本人のプロフィール（ステータスの保存の応答や 409）。表示している設定より古い版なら使わない。
@@ -397,9 +407,12 @@ final class PresenceStore {
 
     /// `keepPresence`: 読み始めた後に受理された heartbeat の在席と手動の離席（ほかの端末の変更を含む）を保つ。
     /// `keepLamp`: 自動判定の在席でランプを変えない（回線が切れてランプを消した後に届いた、それより前に読み始めた取得）。
-    private func apply(_ profile: OwnProfile, keepPresence: Bool, keepLamp: Bool = false) {
+    /// `newer`: 表示している設定より新しい版。読み始めた後に heartbeat を表示に使っていても、手動の設定が違えば採用する
+    /// （heartbeat には版がなく、新しい版の手動の設定を隠さない。自動判定の在席の保護とは分ける）。
+    private func apply(_ profile: OwnProfile, keepPresence: Bool, keepLamp: Bool = false, newer: Bool = false) {
         var next = own
-        if !keepPresence || next.manualAway == nil {
+        let newerManual = newer && next.manualAway != profile.manualAway
+        if !keepPresence || next.manualAway == nil || newerManual {
             // この端末が送っていない間（シーンの切断後や、期限を過ぎて送信を止めた後）は、自動判定の在席を出さない（手動の離席は出す）。
             if profile.manualAway {
                 next.presence = profile.presence
