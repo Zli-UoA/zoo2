@@ -57,6 +57,8 @@ class AndroidNotificationsTest {
         messages: List<Row>? = null,
         blocked: kotlinx.coroutines.flow.StateFlow<Set<String>>? = null,
         preview: suspend (String) -> ByteArray? = { null },
+        /** 名簿の本人の版。null なら Session の users Shape から読む。 */
+        shapeRev: kotlinx.coroutines.flow.Flow<Long?>? = null,
     ) {
         val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
         val manager = activity.getSystemService(NotificationManager::class.java)
@@ -106,7 +108,8 @@ class AndroidNotificationsTest {
         init {
             shadowOf(activity.application).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
             if (profileLoaded) app.presence.adoptProfile(obj("presence_override" to "auto"))
-            notifications = AndroidNotifications(activity, app, avatarDispatcher)
+            notifications = if (shapeRev == null) AndroidNotifications(activity, app, avatarDispatcher)
+                else AndroidNotifications(activity, app, avatarDispatcher, shapeRev)
             notifications.update(initialNotifications)
         }
 
@@ -224,6 +227,48 @@ class AndroidNotificationsTest {
             f.notifications.update(rows)
             assertEquals(listOf(notificationTag("me", "after")), shownTags(f),
                 "再開の後に作られた行だけを、設定が届いたときに出す")
+        } finally {
+            f.close()
+        }
+    }
+
+    @Test @Config(sdk = [35])
+    fun aHeldRowIsDecidedOnceTheRosterShowsANewerRevisionWhileThisDeviceStaysInFront() = runTest {
+        val now = System.currentTimeMillis()
+        var reads = 0
+        val shape = kotlinx.coroutines.flow.MutableStateFlow<Long?>(5)
+        val f = Fixture(backgroundScope, shapeRev = shape, engine = MockEngine { request ->
+            check(request.method.value == "GET" && request.url.encodedPath == "/api/users/me/profile")
+            reads++
+            respond(obj("presence_override" to "auto", "profile_rev" to 6,
+                "dnd_resumed_at" to kotlinx.datetime.Instant.fromEpochMilliseconds(now).toString()).toString())
+        })
+        try {
+            f.app.presence.adoptProfile(obj("presence_override" to "auto", "profile_rev" to 5,
+                "dnd_until" to kotlinx.datetime.Instant.fromEpochMilliseconds(now + 3_600_000).toString()))
+            runCurrent()
+            // ほかの端末が now に再開した。この端末は前面のままで設定を読み直さず、再開の後に作られた行が同期した。
+            val rows = listOf(rowAt("during", now - 1_000), rowAt("after", now + 1_000))
+            f.notifications.update(rows)
+            runCurrent()
+            assertTrue(shownTags(f).isEmpty())
+            assertEquals(0, reads, "名簿の版が設定の版と同じ間は読まない")
+            // 名簿の本人の版が進んだ。保留している新着があるので、本人の設定を 1 回だけ読む。
+            shape.value = 6
+            runCurrent()
+            val end = System.currentTimeMillis() + 5_000
+            while (f.app.presence.own.value.dndResumedAt == null && System.currentTimeMillis() < end) {
+                Thread.sleep(10)
+                runCurrent()
+            }
+            assertEquals(now, f.app.presence.own.value.dndResumedAt)
+            f.notifications.update(rows)
+            assertEquals(listOf(notificationTag("me", "after")), shownTags(f))
+            // 同じ版では読み直さない。
+            shape.value = 6
+            f.notifications.update(rows)
+            runCurrent()
+            assertEquals(1, reads)
         } finally {
             f.close()
         }

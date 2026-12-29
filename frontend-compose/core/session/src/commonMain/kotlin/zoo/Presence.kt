@@ -171,6 +171,8 @@ class PresenceHub(
     /** 本人のプロフィールの読み込み（アカウントで 1 本）。読み込み中の再読込の要求は、終わった後の 1 回にまとめる。 */
     private var ownLoad: Job? = null
     private var reloadOwn = false
+    /** この処理が持つ本人の設定の版（読み込み・保存の応答・409 の現在値で採用した版）。表示と `base_rev` の版と同じ。 */
+    val settingsRev: Long? get() = ownRev
     /** 最後に採用した本人のプロフィール（読み込み・保存の応答・409 の現在値）。 */
     private var lastProfile: JsonObject? = null
 

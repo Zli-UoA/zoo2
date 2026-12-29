@@ -29,6 +29,8 @@ internal class NotificationInbox {
 internal class PausedArrivals {
     private class Held(val row: Row, val at: Long)
     private val held = LinkedHashMap<String, Held>()
+    /** 判断を保留している新着があるか。 */
+    val holding: Boolean get() = held.isNotEmpty()
 
     fun admit(arrivals: List<Row>, loaded: Boolean, paused: Boolean, pauseEnd: Long?, now: Long): List<Row> {
         for (row in arrivals) {

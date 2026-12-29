@@ -12,6 +12,7 @@ import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -93,6 +94,9 @@ class AndroidNotifications(
     private val context: Context,
     private val app: Session,
     private val avatarDispatcher: CoroutineDispatcher = Dispatchers.Default,
+    /** 名簿（users Shape）の本人の行の `profile_rev`。ほかの端末の設定の変更を知るために使う。 */
+    private val shapeOwnRev: Flow<Long?> = app.repo.users.connectionRows
+        .map { rows -> rows?.firstOrNull { it.text("id") == app.config.userId }?.profileRev() },
 ) {
     private val manager = context.getSystemService(NotificationManager::class.java)
     private val store = PushBinding(context)
@@ -119,6 +123,24 @@ class AndroidNotifications(
         if (next == pauseEnd) return
         pauseEnd = next
         pausePrefs.edit().putLong(pauseKey, next).apply()
+    }
+
+    /** 停止の終わりを知るために本人の設定を読み直した名簿の版。同じ版では読み直さない。 */
+    private var pauseReadFor: Long? = null
+    private var latestShapeRev: Long? = null
+
+    /**
+     * 新着を保留している間に、名簿の本人の版がこの端末の設定の版より進んだら（ほかの端末での再開など）、本人の設定を
+     * 1 回読み直す（在席の処理の読み込みと同じ 1 本。読み込み中ならそれが終わった後の 1 回にまとめる）。読み直しは
+     * 版の検査を通して採用され、設定が変われば保留した新着を判断し直す。失敗しても繰り返さない（前面への復帰で読む）。
+     */
+    private fun readPauseIfBehind() {
+        if (closed || !arrivals.holding) return
+        val shape = latestShapeRev ?: return
+        val held = app.presence.settingsRev ?: return
+        if (shape <= held || pauseReadFor == shape) return
+        pauseReadFor = shape
+        app.scope.launch { app.presence.loadOwn(fresh = true) }
     }
 
     private fun Row.alreadyRead(): Boolean = rootAt()?.let {
@@ -195,6 +217,12 @@ class AndroidNotifications(
             val denied = app.repo.channelsWithoutAccess
             // 本人のプロフィールを読んだとき、停止・再開・期限で設定が変わったときに、保留していた新着を判断し直す。
             launch { app.presence.own.collect(::trackPause) }
+            launch {
+                shapeOwnRev.distinctUntilChanged().collect {
+                    latestShapeRev = it
+                    readPauseIfBehind()
+                }
+            }
             val pause = app.presence.own.map { Triple(it.loaded, it.dndUntil, it.dndResumedAt) }.distinctUntilChanged()
             combine(table.connectionRows, table.displaySources, denied, pause) { rows, source, blocked, _ ->
                 Triple(rows, source, blocked)
@@ -250,6 +278,7 @@ class AndroidNotifications(
         val now = System.currentTimeMillis()
         trackPause(own)
         val admitted = arrivals.admit(inbox.update(rows), own.loaded, own.notificationsPaused(now), pauseEnd, now)
+        readPauseIfBehind()
         for (arrival in admitted) {
             val row = unread[arrival.text("id")] ?: continue
             if (allowed() && row.text("channel_id").isNotEmpty() && row.text("notification_type") != "missed_call") {
