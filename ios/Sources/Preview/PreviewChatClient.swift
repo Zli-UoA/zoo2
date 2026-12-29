@@ -976,7 +976,7 @@ final class PreviewChatClient: ChatClient {
         allChannels[index].updated_at = allChannels[index].archive_at
         return allChannels[index]
     }
-    func dmMemberships() async throws -> [ChannelMembership] { memberships }
+    func dmMemberships() async throws -> [ChannelMembership] { await respond("dmMemberships", memberships) }
 
     func unarchiveChannel(id: String) async throws -> Channel {
         guard let index = allChannels.firstIndex(where: { $0.id == id }), allChannels[index].canAdminister(by: currentUser) else {
