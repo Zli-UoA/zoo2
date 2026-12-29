@@ -194,18 +194,17 @@ class Session(
      * 在席（docs/user-status.md）。アカウントで 1 つの処理が本人の heartbeat と、表示中の相手の一括照会を受け持つ。
      * Session の終了（ログアウト・アカウントの切り替え）で scope とともに止まる。
      */
-    val presence: PresenceHub by lazy {
+    private val presenceState = lazy {
         PresenceHub(config.userId, scope, { path, method, body -> api.request(path, method, body) },
             { kotlin.time.Clock.System.now().toEpochMilliseconds() }, ownProfileWrite, ::sharedChannelForGuest)
     }
+    val presence: PresenceHub by presenceState
 
     /** ゲストは相手と共有するチャンネルを照会に添える（サーバーが双方の所属を確かめる）。ゲスト以外は添えない。 */
     private fun sharedChannelForGuest(userId: String): String? {
         val me = config.userId
         if (repo.users.displayRows.value.firstOrNull { it.text("id") == me }?.flag("is_guest") != true) return null
-        val members = repo.members.rows.value.filterNot { it.present("deleted_at") }
-        val mine = members.filter { it.text("user_id") == me }.map { it.text("channel_id") }.toSet()
-        return members.firstOrNull { it.text("user_id") == userId && it.text("channel_id") in mine }?.text("channel_id")
+        return sharedChannel(userId, me, repo.members.rows.value, repo.channels.rows.value, repo.channelsWithoutAccess.value)
     }
 
     private val pinRevision = MutableStateFlow(0L)
@@ -882,6 +881,8 @@ class Session(
     fun update(next: Environment, reconnect: Boolean = false): Unit = androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot {
         val old = env
         env = next
+        // 背面では Compose のフレームが止まるので、画面のオン・オフなどを待たずに在席の処理へ渡す。
+        if (presenceState.isInitialized()) presence.update(next.online, next.visible, next.interactive)
         toastController.setVisible(next.visible)
         if (old.path.substringBefore('?') != next.path.substringBefore('?')) {
             // アプリ内のリンクで別のチャンネルのスレッドを開くときは、移動先のパスで決まる。
@@ -1367,6 +1368,7 @@ class Session(
         if (restoredBitmaps == null) bitmapCache.close()
         imageCache.close()
         assetClient.close()
+        if (presenceState.isInitialized()) presence.stop()
         repo.close()
     }
 }

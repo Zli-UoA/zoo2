@@ -16,6 +16,7 @@ class PresenceHubTest {
         var override = "auto"
         var dndUntil: String? = null
         var failQueries = false
+        var failProfile = false
         /** 照会の応答を止める（遅い応答）。 */
         var queryGate: CompletableDeferred<Unit>? = null
         val active = mutableSetOf<String>()
@@ -28,6 +29,7 @@ class PresenceHubTest {
             return when (path) {
                 "/api/presence/heartbeat" -> obj("presence" to if (override == "away") "away" else "active")
                 "/api/users/me/profile" -> {
+                    if (failProfile) error("offline")
                     if (method == "PATCH") (body as JsonObject).let { patch ->
                         patch["presence"]?.jsonPrimitive?.contentOrNull?.let { override = it }
                         if ("dnd_until" in patch) dndUntil = patch["dnd_until"]?.jsonPrimitive?.contentOrNull
@@ -103,17 +105,51 @@ class PresenceHubTest {
     }
 
     @Test
-    fun aShortSleepWithinTheLeaseKeepsSendingWithoutAnOperation() = runTest {
+    fun turningTheScreenBackOnWithinTheLeaseSendsWithoutWaitingForTheNextTick() = runTest {
         val server = Server(this)
         val hub = hub(server)
         hub.start(online = true, visible = true, interactive = true)
         runCurrent()
-        hub.update(online = true, visible = true, interactive = false)
-        advanceTimeBy(60 * second)
-        hub.update(online = true, visible = true, interactive = true)
+        // 送信から10秒後に画面を消し、70秒後（リースの残り10秒）に点ける。次の30秒を待つとリースが切れる。
+        advanceTimeBy(10 * second)
+        hub.update(online = true, visible = false, interactive = false)
+        advanceTimeBy(70 * second)
+        hub.update(online = true, visible = false, interactive = true)
+        runCurrent()
+        assertEquals(listOf(0L, 80 * second), server.beats().map { it.at })
         advanceTimeBy(30 * second)
         runCurrent()
-        assertEquals(listOf(0L, 90 * second), server.beats().map { it.at })
+        assertEquals(110 * second, server.beats().last().at, "その後も30秒ごとに送り続ける")
+    }
+
+    @Test
+    fun ownSettingsThatFailedToLoadAreReadAgainWhenBackOnline() = runTest {
+        val server = Server(this)
+        server.dndUntil = "1970-01-01T01:00:00Z"
+        server.failProfile = true
+        val hub = hub(server)
+        hub.start(online = true, visible = false, interactive = true)
+        runCurrent()
+        assertFalse(hub.own.value.loaded)
+
+        server.failProfile = false
+        hub.update(online = false, visible = false, interactive = true)
+        hub.update(online = true, visible = false, interactive = true)
+        runCurrent()
+        assertTrue(hub.own.value.loaded)
+        assertTrue(hub.own.value.notificationsPaused(testScheduler.currentTime), "別の端末の一時停止に追従する")
+    }
+
+    @Test
+    fun guestsNameASharedChannelThatIsNotDeleted() {
+        val members = listOf(
+            obj("channel_id" to "old", "user_id" to "me"), obj("channel_id" to "old", "user_id" to "a"),
+            obj("channel_id" to "team", "user_id" to "me"), obj("channel_id" to "team", "user_id" to "a"),
+            obj("channel_id" to "hidden", "user_id" to "me"), obj("channel_id" to "hidden", "user_id" to "b"),
+        )
+        val channels = listOf(obj("id" to "old", "deleted_at" to "2026-12-01"), obj("id" to "team"), obj("id" to "hidden"))
+        assertEquals("team", sharedChannel("a", "me", members, channels, emptySet()))
+        assertNull(sharedChannel("b", "me", members, channels, setOf("hidden")))
     }
 
     @Test

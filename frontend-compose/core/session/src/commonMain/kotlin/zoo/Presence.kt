@@ -170,9 +170,13 @@ class PresenceHub(
             forgetOwnPresence()
         } else if (interactive && !wasInteractive) {
             armHeartbeat()
+            // リースが残っているうちに戻ったら、30秒待たずに確かめる（間隔とリースの判定は heartbeat が行う）。
+            scope.launch { heartbeat(Beat.Periodic) }
         }
         if (online && !wasOnline) {
             scope.launch { heartbeat(Beat.Periodic) }
+            // 起動時に読めなかった本人の設定（通知の一時停止など）を読み直す。
+            if (!ownState.value.loaded) scope.launch { loadOwn() }
             scheduleQuery(0, wake = true)
         }
         if (visible && !wasVisible) {
@@ -459,4 +463,16 @@ class PresenceHub(
         val again = dirty && (backoff == 0L || dirtyWake)
         scheduleQuery(if (again) 0 else next, dirtyWake)
     }
+}
+
+/**
+ * ゲストの照会に添える、[me] と [userId] が共に参加している未削除のチャンネル。削除済みのチャンネル（channels の
+ * `deleted_at`）と閲覧できないチャンネルはサーバーが受け付けないので選ばない。
+ */
+fun sharedChannel(userId: String, me: String, members: List<Row>, channels: List<Row>, denied: Set<String>): String? {
+    val live = channels.asSequence().filterNot { it.present("deleted_at") }.map { it.text("id") }
+        .filter { it !in denied }.toSet()
+    val current = members.filterNot { it.present("deleted_at") }.filter { it.text("channel_id") in live }
+    val mine = current.filter { it.text("user_id") == me }.map { it.text("channel_id") }.toSet()
+    return current.firstOrNull { it.text("user_id") == userId && it.text("channel_id") in mine }?.text("channel_id")
 }

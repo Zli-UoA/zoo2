@@ -7,6 +7,7 @@ import androidx.activity.ComponentActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -113,7 +114,8 @@ class PresenceSamplesTest {
                 SettingsEntry.Destination("public-profile", "公開プロフィールを編集"),
             )),
         ), settingsId = "account", header = { colors ->
-            OwnAccountHeader("かしゅう", "@kashu", "fixture-avatar", "me", colors)
+            OwnAccountHeader("かしゅう", "@kashu", "fixture-avatar", "me", colors,
+                Modifier.padding(horizontal = SettingsDesign.inset))
         })
         ui.setContent {
             CompositionLocalProvider(

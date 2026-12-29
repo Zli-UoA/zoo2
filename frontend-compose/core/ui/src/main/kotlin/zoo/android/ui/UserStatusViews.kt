@@ -117,17 +117,23 @@ fun statusUntilLabel(expiresAt: Long, now: Long, zone: ZoneId = ZoneId.systemDef
     val locales = LocalTextStyle.current.localeList
     val locale = if (locales == null || locales.isEmpty()) LocalConfiguration.current.locales[0]
         else Locale.forLanguageTag(locales[0].toLanguageTag())
-    val time = remember(expiresAt, now, zone, locale) {
-        val at = Instant.ofEpochMilli(expiresAt).atZone(zone)
-        val today = Instant.ofEpochMilli(now).atZone(zone)
-        val skeleton = when {
-            at.toLocalDate() == today.toLocalDate() -> "jm"
-            at.year == today.year -> "MMMdjm"
-            else -> "yMMMdjm"
-        }
-        DateTimeFormatter.ofPattern(android.text.format.DateFormat.getBestDateTimePattern(locale, skeleton), locale).format(at)
-    }
+    val time = remember(expiresAt, now, zone, locale) { statusUntilTime(expiresAt, now, locale, zone) }
     return androidLabel("userStatus.until", "$time まで", "time" to time)
+}
+
+/**
+ * 期限の時刻の部分。今日なら時刻だけ、別の日なら日付も付け、ロケールの12/24時間表記に従う。
+ * 設定の行など Composable の外でも、シートと同じ表記にするために使う。
+ */
+fun statusUntilTime(expiresAt: Long, now: Long, locale: Locale, zone: ZoneId = ZoneId.systemDefault()): String {
+    val at = Instant.ofEpochMilli(expiresAt).atZone(zone)
+    val today = Instant.ofEpochMilli(now).atZone(zone)
+    val skeleton = when {
+        at.toLocalDate() == today.toLocalDate() -> "jm"
+        at.year == today.year -> "MMMdjm"
+        else -> "yMMMdjm"
+    }
+    return DateTimeFormatter.ofPattern(android.text.format.DateFormat.getBestDateTimePattern(locale, skeleton), locale).format(at)
 }
 
 /** 編集中の値。保存に失敗しても入力を残す。 */

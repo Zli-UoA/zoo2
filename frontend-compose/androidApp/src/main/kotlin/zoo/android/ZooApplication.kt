@@ -64,7 +64,7 @@ internal class AndroidSessions(private val app: Application) : StartupHost<Runni
     /** 画面のオン・オフ。オフの間は在席の heartbeat を止める（docs/user-status.md）。 */
     private val screenState = object : android.content.BroadcastReceiver() {
         override fun onReceive(context: android.content.Context, intent: android.content.Intent) {
-            sessions.current?.platform?.interactive(intent.action != android.content.Intent.ACTION_SCREEN_OFF)
+            sessions.current?.interactive(intent.action != android.content.Intent.ACTION_SCREEN_OFF)
         }
     }
 
@@ -75,7 +75,7 @@ internal class AndroidSessions(private val app: Application) : StartupHost<Runni
                 addAction(android.content.Intent.ACTION_SCREEN_ON)
                 addAction(android.content.Intent.ACTION_SCREEN_OFF)
             }, androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED)
-            sessions.current?.platform?.interactive(power.isInteractive)
+            sessions.current?.interactive(power.isInteractive)
         }
         screens.attach(screen, calls)
     }
@@ -388,6 +388,15 @@ internal class RunningSession(
             }
         }
         updateNetworkStatus()
+    }
+
+    /**
+     * 画面のオン・オフを Session にすぐ渡す。背面では Compose のフレームが止まり、画面の側からは反映されないため、
+     * ここで `Session.update` まで行う（画面オフで在席の送信を止める）。
+     */
+    fun interactive(value: Boolean) {
+        platform.interactive(value)
+        session.update(platform.env)
     }
 
     fun updateNetworkStatus(returning: Boolean = false, unblockedNetwork: android.net.Network? = null) {

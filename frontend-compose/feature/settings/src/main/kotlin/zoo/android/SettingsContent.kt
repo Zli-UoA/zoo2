@@ -38,9 +38,11 @@ interface SettingsContent : SettingsWindow {
         if (!own.loaded) return emptyList()
         // 切り替えは実効の在席でなく手動設定に従う（不明のランプでも離席にできる）。
         val toggle = app.t(if (own.manualAway) "userStatus.setActive" else "userStatus.setAway")
-        val until = own.dndUntil?.takeIf { own.notificationsPaused(kotlin.time.Clock.System.now().toEpochMilliseconds()) }
+        val now = kotlin.time.Clock.System.now().toEpochMilliseconds()
+        val until = own.dndUntil?.takeIf { own.notificationsPaused(now) }
+        // シートと同じ表記（日をまたげば日付も、ロケールの12/24時間表記）にする。
         val notifications = if (until == null) app.t("userStatus.on") else app.t("userStatus.off") + " · " +
-            app.t("userStatus.until", "time" to app.platform.time(kotlinx.datetime.Instant.fromEpochMilliseconds(until).toString()))
+            app.t("userStatus.until", "time" to statusUntilTime(until, now, java.util.Locale.forLanguageTag(app.env.locale)))
         return listOf(
             SettingsEntry.Command("presence", toggle.replace("<strong>", "").replace("</strong>", ""), strongMarkup(toggle)),
             SettingsEntry.Destination("notification-pause", app.t("notifications.title"), notifications),
