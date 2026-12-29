@@ -56,9 +56,9 @@ fun SipRoute(app: Session, controller: PhoneController, users: DisplaySources<Li
     // 幅の広い画面では、ほかの設定の子画面と同じくレールを出し、設定を選択中にする。
     AndroidShell(null, app.env.dark, { send(SipIntent.Navigate(it)) }, app.env.locale, section = TopPage.Settings, settingsSurface = true) { colors ->
         SettingsFrame(app.t(if (sharedManagement) "settings.sharedSip" else "sip.title"), colors, onBack = { send(SipIntent.Navigate(null)) }, actions = {
-            UiIconButton(UiIcon.Refresh, app.t("sip.refresh"), colors.foreground,
+            MaterialIconAction(UiIcon.Refresh, app.t("sip.refresh"), colors.foreground,
                 { send(SipIntent.Refresh) }, enabled = frame.online && !frame.loading)
-            if (state.directory.enabled == true) UiIconButton(UiIcon.Add, app.t("sip.addLine"), colors.foreground,
+            if (state.directory.enabled == true) MaterialIconAction(UiIcon.Add, app.t("sip.addLine"), colors.foreground,
                 { send(SipIntent.Edit(null)) }, enabled = canManageLines)
         }) {
             Column(

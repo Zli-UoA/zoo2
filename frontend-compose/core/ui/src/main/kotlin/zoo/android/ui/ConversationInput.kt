@@ -283,6 +283,7 @@ fun ConversationInput(
     composerHint: String? = null,
     postReply: Boolean = false,
     reducedMotion: Boolean = LocalReducedMotion.current,
+    saveEdit: Boolean = false,
 ) {
     val state = input.current()
     val conversationStyle = channelComposer || postReply
@@ -408,7 +409,7 @@ fun ConversationInput(
                     ) {
                         if (!showTools && !state.live) UiIconButton(UiIcon.Attach, androidLabel("android.composer.attach", "添付"), colors.inputText, { onTool(InputTool.Attach) })
                         field(Modifier.weight(1f).then(if (full) Modifier.fillMaxHeight() else Modifier))
-                        if (!showTools) SendAction(state, colors, onTool)
+                        if (!showTools) SendAction(state, colors, onTool, saveEdit = saveEdit)
                     }
                 },
                 {
@@ -488,7 +489,7 @@ fun ConversationInput(
                                         }
                                     }
                                 }
-                                if (!separateSend) SendAction(state, colors, onTool, conversationStyle)
+                                if (!separateSend) SendAction(state, colors, onTool, conversationStyle, saveEdit)
                             }
                         }
                     }
@@ -676,10 +677,16 @@ private fun ComposerButton(
 }
 
 @Composable
-private fun SendAction(state: InputState, colors: AndroidColors, onTool: (InputTool) -> Unit, channelComposer: Boolean = false) {
+private fun SendAction(
+    state: InputState, colors: AndroidColors, onTool: (InputTool) -> Unit,
+    channelComposer: Boolean = false, saveEdit: Boolean = false,
+) {
     val enabled = (state.text.isNotBlank() || state.hasAttachments) && state.canSend && (state.live || state.text.codePointCount() <= state.characterLimit)
-    val label = if (state.live) androidLabel("android.composer.clearLive", "入力を消去") else androidLabel("messages.send", "送信")
-    val icon = if (state.live) UiIcon.Delete else UiIcon.Send
+    val (icon, label) = when {
+        state.live -> UiIcon.Delete to androidLabel("android.composer.clearLive", "入力を消去")
+        saveEdit -> UiIcon.Save to androidLabel("common.save", "保存")
+        else -> UiIcon.Send to androidLabel("messages.send", "送信")
+    }
     if (!channelComposer) {
         UiIconButton(icon, label, if (enabled) Color.Black else colors.inputHint, { onTool(InputTool.Send) },
             enabled = enabled, fill = if (enabled) colors.accent else Color.Transparent)

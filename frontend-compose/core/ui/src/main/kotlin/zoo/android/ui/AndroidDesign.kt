@@ -244,6 +244,7 @@ object SearchDesign {
     val fieldShape = CircleShape
     val scopeShape = RoundedCornerShape(12.dp)
     val scopeHeight = 36.dp
+    val selectedScopeOutline = 2.dp
     val scopeInset = 8.dp
     val scopeGap = 4.dp
     val scopeText = 13.sp

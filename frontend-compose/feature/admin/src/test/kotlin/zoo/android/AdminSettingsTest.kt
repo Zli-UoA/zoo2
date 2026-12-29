@@ -589,6 +589,8 @@ class AdminSettingsTest {
                     existing.performScrollTo().performClick()
                     ui.waitUntil(5_000) { ui.onAllNodesWithText("#team").fetchSemanticsNodes().isNotEmpty() }
                     ui.onNodeWithText("#team").performScrollTo().performClick()
+                    ui.onNodeWithText(app.t("common.cancel")).assertIsDisplayed()
+                    capture(entry.id + if (night) "-actions-dark" else "-actions-light")
                     existing.performScrollTo().performClick()
                     ui.onNodeWithText("#team").assertIsSelected()
                     val create = ui.onNodeWithText(app.t("slackImport.actionCreate"))

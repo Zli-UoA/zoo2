@@ -19,8 +19,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawOutline
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.platform.ViewConfiguration
 import androidx.compose.ui.semantics.Role
@@ -72,7 +75,16 @@ fun TextAction(
     }
     val verticalInset = if (compact) AndroidControlSize.compactTextVerticalInset else AndroidControlSize.textVerticalInset
     var focused by remember { mutableStateOf(false) }
-    val focusOutline = if (focused && enabled) Modifier.border(TextActionDesign.focusOutline, ink, shape) else Modifier
+    val focusOutline = if (focused && enabled) Modifier.drawWithContent {
+        drawContent()
+        val outline = shape.createOutline(size, layoutDirection, this)
+        val stroke = TextActionDesign.focusOutline.toPx()
+        val outer = if (colors.dark) Color.White else Color.Black
+        val inner = if (colors.dark) Color.Black else Color.White
+        // The shape clips half of each stroke. Two colors keep the ring visible on light and dark fills.
+        drawOutline(outline, inner, style = Stroke(stroke * 4))
+        drawOutline(outline, outer, style = Stroke(stroke * 2))
+    } else Modifier
     val action: @Composable () -> Unit = {
         Row(
             modifier.then(target)

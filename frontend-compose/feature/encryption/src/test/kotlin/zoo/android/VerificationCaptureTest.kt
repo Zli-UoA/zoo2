@@ -10,7 +10,10 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
+import androidx.compose.ui.test.onNodeWithText
 import java.io.File
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -19,6 +22,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import zoo.android.ui.AndroidColors
@@ -82,6 +86,11 @@ class VerificationCaptureTest {
         root.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY))
         root.layout(0, 0, width, height)
         ui.waitForIdle()
+        if (entry.view.phase == SasPhase.INCOMING) {
+            val decline = ui.onNodeWithText(labels.getValue("e2ee.sas.decline")).assertIsDisplayed().getUnclippedBoundsInRoot()
+            val accept = ui.onNodeWithText(labels.getValue("e2ee.sas.accept")).assertIsDisplayed().getUnclippedBoundsInRoot()
+            assertTrue(decline.bottom <= accept.top || (decline.top == accept.top && decline.right <= accept.left))
+        }
         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         root.draw(Canvas(bitmap))
         // QR の生成は Default。最初の空の Canvas を撮らず、描画したコードを実際に読めた時点で撮影する。
@@ -105,6 +114,12 @@ class VerificationCaptureTest {
     }
 
     @Test fun incoming() = listOf(false, true).forEach { capture("incoming", it, SasEntry(view(SasPhase.INCOMING))) }
+    @Test
+    @Config(qualifiers = "w320dp-h1100dp-xxhdpi")
+    fun incomingAtLargeText() {
+        RuntimeEnvironment.setFontScale(2f)
+        listOf(false, true).forEach { capture("incoming-320-large", it, SasEntry(view(SasPhase.INCOMING))) }
+    }
     @Test fun chooseMethodWithQr() = listOf(false, true).forEach { capture("qr", it, SasEntry(view(SasPhase.CHOOSE_METHOD, qr = qr))) }
     @Test fun compareEmoji() = listOf(false, true).forEach {
         capture("emoji", it, SasEntry(view(SasPhase.COMPARE, emoji = byteArrayOf(0, 7, 15, 22, 31, 40, 63))))

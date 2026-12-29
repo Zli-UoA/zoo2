@@ -276,7 +276,7 @@ fun NewPostPage(
                 Row(
                     Modifier.widthIn(max = design.maxWidth).fillMaxWidth()
                         .padding(start = design.inset, end = design.inset, bottom = AndroidControlSize.postActionInset,
-                            top = if (showChannel && !inline) 0.dp else AndroidControlSize.postActionInset)
+                            top = design.actionGap)
                         .height(IntrinsicSize.Min).testTag("post-actions"),
                     horizontalArrangement = Arrangement.spacedBy(design.actionGap),
                     verticalAlignment = Alignment.CenterVertically,

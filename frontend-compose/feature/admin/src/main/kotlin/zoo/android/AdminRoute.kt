@@ -52,7 +52,7 @@ private fun AdminContent(model: AdminPanel, colors: AndroidColors, back: () -> U
     val goBack: () -> Unit = if (mapping) ({ model.dispatch(AdminIntent.ShowMapping(null)) }) else back
     if (mapping) androidx.activity.compose.BackHandler(enabled = LocalPageActive.current, onBack = goBack)
     SettingsFrame(page.title { app.t(it) }, colors, onBack = goBack, actions = {
-        UiIconButton(UiIcon.Refresh, app.t("attachments.retry"), colors.foreground, { model.dispatch(AdminIntent.Refresh) }, enabled = model.canRefresh)
+        MaterialIconAction(UiIcon.Refresh, app.t("attachments.retry"), colors.foreground, { model.dispatch(AdminIntent.Refresh) }, enabled = model.canRefresh)
     }) {
         Text(app.t("settings.scopeWorkspace"), Modifier.padding(horizontal = SettingsDesign.inset), color = colors.secondary)
         val error = model.failure ?: when {

@@ -1152,6 +1152,10 @@ class AndroidSamplesTest {
                 AndroidUiAction.LoadOlderResults,
             )) { "Search actions: ${actions.takeLast(5)}" }
         }
+        ui.runOnIdle { screen = cases.first { it.first == "edit-original" }.second }
+        ui.onNodeWithContentDescription("送信").assertDoesNotExist()
+        ui.onNodeWithContentDescription("保存").assertIsEnabled().performClick()
+        ui.runOnIdle { assertEquals(AndroidUiAction.UseInputTool(InputTool.Send), actions.last()) }
         ui.runOnIdle { screen = cases.first { it.first == "group-dm" }.second }
         ui.onNodeWithText("はる").performClick()
         ui.onNodeWithText("開始").performClick()
@@ -2170,8 +2174,9 @@ class AndroidSamplesTest {
             }),
         )
         var selected: String? = null
+        var dark by mutableStateOf(false)
         ui.setContent {
-            ShareDestinationSheet("ja", "週末の展示会場はこちらです。", 0, sections, AndroidColors(false), false, null, {},
+            ShareDestinationSheet("ja", "週末の展示会場はこちらです。", 0, sections, AndroidColors(dark), false, null, {},
                 select = { selected = it })
         }
         capture("share-many-destinations", bottomDialog = true)
@@ -2185,6 +2190,9 @@ class AndroidSamplesTest {
         search.performTextInput("@HARU8")
         ui.onNodeWithText("@haru8").assertIsDisplayed()
         capture("share-destination-results", bottomDialog = true)
+        ui.runOnIdle { dark = true }
+        capture("share-destination-results-dark", bottomDialog = true)
+        ui.runOnIdle { dark = false }
         ui.onNodeWithText("@haru80").performClick()
         ui.runOnIdle { assertEquals("dm80", selected) }
         search.performTextReplacement("見つからない宛先")

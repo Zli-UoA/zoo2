@@ -88,6 +88,7 @@ class AdminSipTest {
             ui.onNodeWithText(app.t("sip.edit")).performClick()
             ui.onNodeWithText("はる").performScrollTo().assertIsOn()
             ui.onNodeWithText("あかり").assertIsOff()
+            ui.onNodeWithText(app.t("sip.save")).performScrollTo().assertIsDisplayed()
             capture("admin-shared-sip-light")
             ui.runOnIdle { app.env = app.env.copy(dark = true) }
             capture("admin-shared-sip-dark")

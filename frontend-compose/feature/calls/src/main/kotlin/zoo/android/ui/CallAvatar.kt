@@ -456,7 +456,7 @@ private fun CallControls(call: AndroidScreen.Call, colors: AndroidColors, dispat
             }
             if (message != null) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(message, Modifier.weight(1f), color = colors.secondary, fontSize = 13.sp, textAlign = TextAlign.Center)
-                if (camera.error) UiIconButton(UiIcon.Close, androidLabel("common.close", "閉じる"), colors.secondary,
+                if (camera.error) MaterialIconAction(UiIcon.Close, androidLabel("common.close", "閉じる"), colors.secondary,
                     { dispatch(AndroidUiAction.DismissCameraError) })
             }
         }
@@ -631,7 +631,7 @@ private fun CallMenu(
 ) {
     var expanded by remember { mutableStateOf(false) }
     Box {
-        UiIconButton(UiIcon.More, androidLabel("messages.more", "その他の操作"), colors.foreground, { expanded = true })
+        MaterialIconAction(UiIcon.More, androidLabel("messages.more", "その他の操作"), colors.foreground, { expanded = true })
         ZooDropdownMenu(colors, expanded, onDismissRequest = { expanded = false }) {
             // 前面・背面の切り替えは自分の映像の右上にも置くが、低い画面ではタイルが小さく押せないので、メニューにも置く
             call.camera?.takeIf { it.on && it.switchable && !it.busy }?.let {
@@ -668,7 +668,7 @@ private fun CallMenu(
 private fun CallSheetTitle(title: String, colors: AndroidColors, close: () -> Unit) {
     Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(title, Modifier.weight(1f), color = colors.foreground, fontWeight = AndroidWeights.emphasis, fontSize = 22.sp)
-        UiIconButton(UiIcon.Close, androidLabel("common.close", "閉じる"), colors.secondary, close)
+        MaterialIconAction(UiIcon.Close, androidLabel("common.close", "閉じる"), colors.secondary, close)
     }
 }
 

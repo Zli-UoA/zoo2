@@ -21,7 +21,7 @@ fun NotificationKeywordSettings(state: KeywordSettings, colors: AndroidColors, s
             val heading = androidLabel("settings.scopeAccount", "アカウント") +
                 if (entries != null) " · ${entries.size}/10" else ""
             Text(heading, Modifier.weight(1f), color = colors.secondary, fontSize = 13.sp)
-            UiIconButton(UiIcon.Refresh, androidLabel("notifications.keywordReload", "再読み込み"),
+            MaterialIconAction(UiIcon.Refresh, androidLabel("notifications.keywordReload", "再読み込み"),
                 colors.foreground, { send(KeywordAction.Reload) }, enabled = state.online && !state.busy)
         }
         Text(androidLabel("notifications.keywordsHint",

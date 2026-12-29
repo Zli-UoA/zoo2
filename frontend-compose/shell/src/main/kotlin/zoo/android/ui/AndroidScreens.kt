@@ -598,7 +598,7 @@ private fun RenderAndroidScreen(
             is AndroidScreen.Post -> {
                 LoadingHeader(screen.loading && screen.online && !screen.loadFailed, colors.accent) {
                     PageHeader(androidLabel("android.post.title", "投稿"), colors, onBack = back) {
-                        UiIconButton(UiIcon.External, androidLabel("android.post.openInBrowser", "ブラウザーで投稿を開く"), colors.foreground,
+                        MaterialIconAction(UiIcon.External, androidLabel("android.post.openInBrowser", "ブラウザーで投稿を開く"), colors.foreground,
                             { dispatch(AndroidUiAction.OpenPostOriginal) })
                     }
                 }
@@ -620,7 +620,7 @@ private fun RenderAndroidScreen(
                 }
                 ConversationInput(screen.input, colors, { dispatch(AndroidUiAction.TextChanged(it)) },
                     { dispatch(AndroidUiAction.UseInputTool(it)) }, Modifier.weight(1f),
-                    onSelection = { dispatch(AndroidUiAction.SelectInput(it)) })
+                    onSelection = { dispatch(AndroidUiAction.SelectInput(it)) }, saveEdit = true)
             }
             is AndroidScreen.SettingsDetail -> SettingsPage(screen.groups, colors, openSetting, toggle, screen.title, back,
                 scopeNote = screen.scopeNote, position = settingsPosition) { scroll, viewport ->
@@ -645,7 +645,7 @@ private fun RenderAndroidScreen(
             )
             is AndroidScreen.Profile -> {
                 PageHeader(androidLabel("android.profile.title", "プロフィール"), colors, onBack = back, paintBackground = false) {
-                    if (screen.originalAvailable) UiIconButton(UiIcon.External, androidLabel("android.profile.openOriginal", "公開プロフィールを開く"), colors.foreground,
+                    if (screen.originalAvailable) MaterialIconAction(UiIcon.External, androidLabel("android.profile.openOriginal", "公開プロフィールを開く"), colors.foreground,
                         { dispatch(AndroidUiAction.OpenSetting("profile-original")) })
                 }
                 if (screen.viewportError && screen.online) {

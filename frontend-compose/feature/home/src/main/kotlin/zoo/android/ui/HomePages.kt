@@ -178,7 +178,7 @@ fun ColumnScope.BubblePage(
 ) {
     TopPageHeader(androidLabel("bubbleChat.title", "Bubble"), colors) {
         Box(Modifier.contentArrival(screen.participants.isNotEmpty())) {
-            if (screen.participants.isNotEmpty()) UiIconButton(UiIcon.Bubble, androidLabel("bubbleChat.participants", "参加者"), colors.foreground,
+            if (screen.participants.isNotEmpty()) MaterialIconAction(UiIcon.Bubble, androidLabel("bubbleChat.participants", "参加者"), colors.foreground,
                 { dispatch(AndroidUiAction.OpenSetting("bubble-participants")) })
         }
     }

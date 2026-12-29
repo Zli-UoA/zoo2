@@ -1,6 +1,7 @@
 package zoo.android.ui
 
 import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -253,6 +254,7 @@ private fun SearchScopeChip(
         selected = selected, onClick = click,
         modifier = Modifier.bringIntoViewRequester(bringIntoView).testTag("search-scope-$tag").semantics { role = Role.Tab },
         shape = shape, color = Color.Transparent, contentColor = colors.foreground,
+        border = if (selected) BorderStroke(SearchDesign.selectedScopeOutline, colors.foreground) else null,
     ) {
         Box(Modifier.selectionBackground(selected, colors.headerLight, colors.inputSurface)
             .heightIn(min = SearchDesign.scopeHeight)

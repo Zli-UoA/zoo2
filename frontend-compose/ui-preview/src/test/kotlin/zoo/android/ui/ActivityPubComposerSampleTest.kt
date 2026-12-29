@@ -255,6 +255,15 @@ class ActivityPubComposerSampleTest {
         check(unlinked.fetchSemanticsNode().touchBoundsInRoot.height >= with(ui.density) { 48.dp.toPx() })
         val normalPost = post.getUnclippedBoundsInRoot()
         assertMatchingActionSurfaces()
+        val selector = unlinked.getUnclippedBoundsInRoot()
+        val tools = ui.onNodeWithTag("post-tools-surface").getUnclippedBoundsInRoot()
+        if (suffix == "720-light") {
+            assertEquals(tools.top, selector.top)
+            check(tools.right <= selector.left)
+            check(selector.right <= normalPost.left)
+        } else {
+            assertEquals(8.dp, tools.top - selector.bottom)
+        }
         val editorSurface = ui.onNodeWithTag("post-body-surface")
         val attachmentArea = ui.onNodeWithTag("post-attachments")
         fun attachmentGap() = attachmentArea.getUnclippedBoundsInRoot().top - editorSurface.getUnclippedBoundsInRoot().bottom
