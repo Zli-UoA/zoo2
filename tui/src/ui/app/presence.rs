@@ -483,7 +483,7 @@ impl Own {
 
     /// `keep_presence`: 読み始めた後に heartbeat が受理されたので、その在席を残す。
     /// `profile` の版が、知っている版より古くないか。版が分からなければ `fallback`（旧サーバー）。
-    fn fresh(&self, profile: &MyProfile, fallback: bool) -> bool {
+    pub(super) fn fresh(&self, profile: &MyProfile, fallback: bool) -> bool {
         match (profile.profile_rev, self.rev) {
             (Some(rev), Some(known)) => rev >= known,
             (Some(_), None) => true,

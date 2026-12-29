@@ -132,7 +132,8 @@ export function syncDeviceZone(
         (saved) => {
           unsure = false;
           writeDetected(userId, detected);
-          if (first && saved.time_zone === detected) onFirst?.(detected);
+          // Not after a switch of account or a close that came first.
+          if (!stopped && first && saved.time_zone === detected) onFirst?.(detected);
         },
         (error: unknown) => {
           if (stopped) return;
@@ -160,6 +161,8 @@ export function syncDeviceZone(
     const automatic = hub.getOwn().zone?.automatic === true;
     if (automatic && !unwatch) unwatch = watchDeviceZone(check);
     else if (!automatic && unwatch) {
+      // Switching back to automatic in the settings saves the device's zone itself.
+      unsure = false;
       clearTimeout(retry);
       unwatch();
       unwatch = null;
