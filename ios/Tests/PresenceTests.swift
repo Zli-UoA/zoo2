@@ -352,6 +352,8 @@ private final class PresenceStub: PresenceClient {
     var holdPatch = false
     /// 真の間は、確定した保存（または 409）の応答を返さない。
     var holdResponse = false
+    /// 真なら、次の保存はサーバーで確定させたうえで、期限切れ（`URLError(.timedOut)`）で失敗させる。
+    var timeoutAfterCommit = false
     /// ほかの端末で手動の離席にしたときなど、サーバーの手動の離席。
     var manualAway = false
     private var dndUntil: Date?
@@ -380,6 +382,11 @@ private final class PresenceStub: PresenceClient {
         patches.append(body)
         while holdPatch { try await Task.sleep(for: .milliseconds(10)) }
         let outcome = Result { try commit(body) }
+        // サーバーでは確定したが、応答が期限（15 秒）までに届かなかった。
+        if timeoutAfterCommit {
+            timeoutAfterCommit = false
+            throw URLError(.timedOut)
+        }
         // サーバーで確定（または 409 と判定）した後、応答だけが遅れる。
         while holdResponse { try await Task.sleep(for: .milliseconds(10)) }
         return try outcome.get()
@@ -461,6 +468,50 @@ struct PresenceStoreTests {
         try await Task.sleep(for: .milliseconds(200))
         #expect(client.heartbeats.count == 2)
         #expect(store.presence(of: "me") == .active)
+    }
+
+    @Test("保存が期限切れなら結果を確かめられなかったと伝え、その後の 409 は先の保存が届いていた可能性を伝える（ステータスの保存と同じ文言）")
+    func timedOutSaveThenConflict() async throws {
+        let client = PresenceStub()
+        client.rev = 3
+        let store = PresenceStore(client: client, userID: "me")
+        defer { store.shutdown() }
+        store.receive(OwnProfile(status: .empty, rev: 3), from: store.beginProfileRead())
+
+        // サーバーでは版 4 で一時停止が確定したが、応答が期限までに届かない。
+        client.timeoutAfterCommit = true
+        let first = await store.pauseNotifications(.hour1)
+        #expect(first == .timedOut)
+        #expect(first.message == UserStatusSaveMessage.timedOut)
+        #expect(client.rev == 4)
+        #expect(store.settingsRev == 3)
+
+        // 同じ操作をやり直すと 409 になる。別の変更が先にあったとは決めつけない。
+        let retry = await store.pauseNotifications(.hour1)
+        #expect(retry == .conflictAfterTimeout)
+        #expect(retry.message == UserStatusSaveMessage.conflictAfterTimeout)
+        #expect(store.settingsRev == 4)
+        #expect(store.own.dndUntil != nil)
+
+        // 期限切れの後でなければ、これまでどおり別の変更が先にあったと伝える。
+        let resumed = await store.pauseNotifications(nil)
+        #expect(resumed == .saved)
+        client.rev += 1
+        let stale = await store.pauseNotifications(.hour1)
+        #expect(stale == .conflict)
+        #expect(stale.message == ProfileConflict.message)
+
+        // 期限切れの後の 409 を伝えた後、保存できてからの 409 は通常の文言に戻る。
+        client.timeoutAfterCommit = true
+        let lost = await store.pauseNotifications(nil)
+        #expect(lost == .timedOut)
+        let afterLost = await store.setManualAway(true)
+        #expect(afterLost == .conflictAfterTimeout)
+        let away = await store.setManualAway(true)
+        #expect(away == .saved)
+        client.rev += 1
+        let staleAgain = await store.pauseNotifications(nil)
+        #expect(staleAgain == .conflict)
     }
 
     @Test("通知の一時停止は期限を送り、再開は null を送る。在席は変えない")

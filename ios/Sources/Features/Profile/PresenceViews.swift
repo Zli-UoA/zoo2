@@ -164,7 +164,7 @@ struct OwnPresenceSection: View {
             switch result {
             case .saved: break
             case .savedWithoutReport: message = "自動判定に戻しましたが、在席を更新できませんでした。操作すると、もう一度送ります。"
-            case .conflict: message = ProfileConflict.message
+            case .conflict, .conflictAfterTimeout, .timedOut: message = result.message
             case .failed: message = "ログイン状態を変更できませんでした。もう一度お試しください。"
             }
         }
@@ -181,9 +181,10 @@ struct OwnPresenceSection: View {
     private func change(_ pause: NotificationPause?) {
         message = nil
         Task {
-            switch await store.pauseNotifications(pause) {
+            let result: PresenceStore.SaveResult = await store.pauseNotifications(pause)
+            switch result {
             case .saved, .savedWithoutReport: break
-            case .conflict: message = ProfileConflict.message
+            case .conflict, .conflictAfterTimeout, .timedOut: message = result.message
             case .failed:
                 message = pause == nil ? "通知を再開できませんでした。もう一度お試しください。" : "通知を一時停止できませんでした。もう一度お試しください。"
             }

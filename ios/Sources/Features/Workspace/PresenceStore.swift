@@ -79,8 +79,26 @@ final class PresenceStore {
         case savedWithoutReport
         /// 別の端末などの変更が先に保存されていた（409）。サーバーの今の値を表示し、保存していない。
         case conflict
+        /// 直前の保存が期限切れだった後の 409。先の保存が届いていたのか、別の変更があったのかは分からない。
+        case conflictAfterTimeout
+        /// 期限（15 秒）までに応答がなかった。サーバーでは保存が確定しているかもしれない。
+        case timedOut
         case failed
+
+        /// 409 と期限切れの文言。ステータスの保存（`UserStatusSaveMessage`）と同じ規則で、期限切れの後の 409 では
+        /// 別の変更が先にあったと決めつけず、期限切れでは結果を確かめられなかったことを示す。ほかの結果は画面が決める。
+        var message: String? {
+            switch self {
+            case .conflict: ProfileConflict.message
+            case .conflictAfterTimeout: UserStatusSaveMessage.conflictAfterTimeout
+            case .timedOut: UserStatusSaveMessage.timedOut
+            case .saved, .savedWithoutReport, .failed: nil
+            }
+        }
     }
+
+    /// 直前の本人の設定の保存が期限切れだったか。次の保存の 409 の伝え方を分ける。
+    @ObservationIgnored private var lastSaveTimedOut = false
 
     init(client: any PresenceClient, userID: String, now: @escaping () -> Date = { Date() }) {
         self.client = client
@@ -342,16 +360,21 @@ final class PresenceStore {
             guard !stopped else { return .failed }
             // 応答を待つ間に新しい版を表示していたら（ほかの経路の応答や 409）、遅れた応答で表示と版を戻さない。
             adopt(profile)
+            lastSaveTimedOut = false
             onProfileSaved?(profile)
             return .saved
         } catch let conflict as ProfileConflict {
             guard !stopped else { return .failed }
             adopt(conflict.profile)
+            let afterTimeout = lastSaveTimedOut
+            lastSaveTimedOut = false
             onProfileConflict?(conflict.profile)
-            return .conflict
+            return afterTimeout ? .conflictAfterTimeout : .conflict
         } catch {
             if case ZooError.expiredSession = error, !stopped { onExpiredSession?() }
-            return .failed
+            let timedOut = (error as? URLError)?.code == .timedOut
+            lastSaveTimedOut = timedOut
+            return timedOut ? .timedOut : .failed
         }
     }
 
