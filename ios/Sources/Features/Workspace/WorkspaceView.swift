@@ -290,7 +290,7 @@ private struct PresenceLifecycle: ViewModifier {
     }
 
     private func watchConnection() async {
-        for await online in ConnectionMonitor.updates() { presence.connectionChanged(online: online) }
+        for await online in ConnectionMonitor.updates() { workspace.connectionChanged(online: online) }
     }
 
     /// ほかのウィンドウ（シーン）が残っていれば送信を続け、最後のシーンが切れたときだけ止める。
