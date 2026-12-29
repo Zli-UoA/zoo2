@@ -200,8 +200,19 @@ struct OwnStatusTracker: Equatable, Sendable {
     /// 表示する本人の値。最後の保存がまだ届いていなければ、その値。
     var shown: UserStatusRow? { pending.last?.row ?? server }
 
+    /// ステータス以外の保存（在席・通知の一時停止）の応答で知った版。ステータスの値には使わない。
+    private(set) var advancedRev: Int64?
+
     /// 分かっている最新の版。次の保存の `base_rev` に使う。
-    var rev: Int64? { pending.last?.rev ?? server?.rev }
+    var rev: Int64? {
+        [pending.last?.rev, server?.rev, advancedRev].compactMap { $0 }.max()
+    }
+
+    /// ステータス以外の保存の応答の版で、分かっている版だけを進める。表示するステータスは変えない
+    /// （応答が遅れて届いても、後から保存したステータスを古い値に戻さない）。
+    mutating func advance(to rev: Int64) {
+        if advancedRev.map({ rev > $0 }) ?? true { advancedRev = rev }
+    }
 
     /// サーバーから届いた本人の行を受け取る。古い行（受け入れた版より小さい版、版のある行の後の版のない行）は使わず `false` を返す。
     @discardableResult

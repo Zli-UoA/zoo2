@@ -20,7 +20,7 @@ final class PresenceStore {
     @ObservationIgnored var onExpiredSession: (() -> Void)?
     /// 分かっている本人のプロフィールの最新の版（`WorkspaceStore.ownStatusRev`）。保存の `base_rev` に送る。
     @ObservationIgnored var profileRev: () -> Int64? = { nil }
-    /// 保存の応答（新しい版）と、409 で返ったサーバーの今の本人のプロフィールを、本人のステータスと版の記録へ渡す。
+    /// 保存の応答（版を進めるだけで、ステータスは書き戻さない）と、409 で返ったサーバーの今の本人のプロフィールを、本人の版の記録へ渡す。
     @ObservationIgnored var onProfileSaved: ((OwnProfile) -> Void)?
     @ObservationIgnored var onProfileConflict: ((OwnProfile) -> Void)?
 

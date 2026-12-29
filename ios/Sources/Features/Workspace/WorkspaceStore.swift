@@ -379,7 +379,8 @@ final class WorkspaceStore {
         presence.onExpiredSession = { [weak self] in self?.onExpiredSession?() }
         // 在席・通知の一時停止の保存も、本人のステータスと同じ版（`profile_rev`）で競合を判定する。
         presence.profileRev = { [weak self] in self?.ownStatusRev }
-        presence.onProfileSaved = { [weak self] in self?.applyOwnStatus($0) }
+        // 在席・通知の一時停止の保存の応答は、ステータスを書き戻さず、版（あれば）だけを進める。
+        presence.onProfileSaved = { [weak self] in self?.advanceOwnProfileRev($0.rev) }
         presence.onProfileConflict = { [weak self] in self?.adoptOwnProfile($0) }
     }
 
@@ -449,6 +450,13 @@ final class WorkspaceStore {
         ownStatus.saved(profile)
         showOwnStatus()
         peopleChanged()
+    }
+
+    /// ステータス以外（在席・通知の一時停止）の保存の応答の版で、分かっている版だけを進める。ステータスの表示は変えない。
+    /// 版を返さないサーバー（#1295 の時点の API）では何もしない。
+    func advanceOwnProfileRev(_ rev: Int64?) {
+        guard active, let rev else { return }
+        ownStatus.advance(to: rev)
     }
 
     /// 保存が 409（`profile_conflict`）で拒否されたとき、応答にあるサーバーの今の本人のプロフィールを使う。

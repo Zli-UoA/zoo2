@@ -363,6 +363,45 @@ struct UserStatusTests {
         #expect(workspace.selfPerson.status(at: .now) == text("D"))
     }
 
+    @Test("通知の一時停止の応答が後から保存したステータスの応答より遅れて届いても、ステータスを古い値に戻さない")
+    func presenceSaveKeepsStatus() async throws {
+        let client = PreviewChatClient()
+        client.presenceWithoutRev = true
+        let workspace = try await loadedWorkspace(client, text("A"))
+        await workspace.loadOwnProfile()
+        // 通知の一時停止を先に送るが、応答（ステータス A を含み、版はない）が遅れる。
+        client.heldKinds = ["updateOwnPresence"]
+        let pause = Task { await workspace.presence.pauseNotifications(.hour1) }
+        try await waitUntil { !client.requests("updateOwnPresence").isEmpty }
+        client.heldKinds = []
+        try await save(text("B"), client, workspace)
+        let rev = workspace.ownStatusRev
+        #expect(workspace.selfPerson.status(at: .now) == text("B"))
+        client.heldRequests.removeAll()
+        #expect(await pause.value == .saved)
+        // 在席の設定だけを反映し、ステータスと版は変えない。
+        #expect(workspace.presence.own.dndUntil != nil)
+        #expect(workspace.selfPerson.status(at: .now) == text("B"))
+        #expect(workspace.ownStatusRev == rev)
+    }
+
+    @Test("在席の保存の応答の版は、分かっている版だけを進め、表示するステータスは変えない")
+    func advancesRevWithoutStatus() {
+        var tracker = OwnStatusTracker()
+        let row = UserStatusRow(OwnProfile(status: text("A"), rev: 3))
+        tracker.receive(row)
+        tracker.advance(to: 5)
+        #expect(tracker.rev == 5)
+        #expect(tracker.shown == row)
+        // 古い版では戻さない。
+        tracker.advance(to: 4)
+        #expect(tracker.rev == 5)
+        // 版 5 以上の行が届けば、その値を表示する。
+        let newer = UserStatusRow(OwnProfile(status: text("B"), rev: 6))
+        #expect(tracker.receive(newer))
+        #expect(tracker.shown == newer && tracker.rev == 6)
+    }
+
     @Test("開いた後に別の端末で変わっていたら、保存は 409 になり、サーバーの今の値を使い、その版から保存し直せる")
     func adoptsConflictingProfile() async throws {
         let client = PreviewChatClient()

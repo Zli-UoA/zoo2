@@ -123,7 +123,7 @@ extension PreviewChatClient {
 
     func updateOwnPresence(_ body: [String: JSONValue]) async throws -> OwnProfile {
         // サーバーと同じく、古い版からの保存は書き込まず、今のプロフィールを返す。
-        if case .number(let base)? = body["base_rev"], Int64(base) != previewRev {
+        if !presenceWithoutRev, case .number(let base)? = body["base_rev"], Int64(base) != previewRev {
             throw ProfileConflict(profile: await respond("updateOwnPresence", previewOwnProfile))
         }
         if case .string(let presence)? = body["presence"] { previewManualAway = presence == "away" }
@@ -131,6 +131,12 @@ extension PreviewChatClient {
         case .string(let raw)?: previewDndUntil = ZooDate.parse(raw)
         case .null?: previewDndUntil = nil
         default: break
+        }
+        if presenceWithoutRev {
+            // 版を扱わない API（#1295 の時点）: base_rev を見ず、版を進めず、応答にも版を含めない。
+            var profile = previewOwnProfile
+            profile.rev = nil
+            return await respond("updateOwnPresence", profile)
         }
         previewRev += 1
         return await respond("updateOwnPresence", previewOwnProfile)
