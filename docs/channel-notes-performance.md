@@ -242,6 +242,28 @@ ANALYZE zeee_oauth_accounts;
 3. 接続 B で同じ EXECUTE を開始する。約 150 ms 後、A から B の `pg_stat_activity.wait_event_type='Lock'`、`pg_blocking_pids` が空でないこと、対象行がまだ期限内であることを確認した。さらに 1 秒待って A をコミットした。
 4. 30 万件の save / restore は 1167.027 / 1165.900 ms、100 万件は 1168.583 / 1164.548 ms 待機した。4 条件とも返却 0 行、`credentials IS NULL`、更新枠は期限切れのままだった。期限後に資格情報が復活しないことを確認した。
 
+#### 模擬 AuthZ を使った API 全体の計測
+
+`backend/tests/channel_notes_scale_test.rs` の `zeee_oauth_rotation_api_budget` で、実 Axum Router（in-process、debug build）と `wiremock::MockServer`（模擬 AuthZ・模擬 Zeee、追加遅延なし）を使い、`GET /api/channels/{channel_id}/zeee-notes` 経由の更新（save）と 429 時の復元（restore）を計測した。
+
+環境は前節と同じ PostgreSQL 16.15（Docker arm64、8 CPU、約 7.7 GiB、`shared_buffers 128 MiB`、`work_mem 4 MiB`、`pg_stat_statements` 有効、JIT 無効、ANALYZE 後にキャッシュを消さない）。規模ごとに空の DB へ `infra/db/schema.sql` を適用し、`users`・`user_identities`・`zeee_oauth_accounts` を各 30 万件・100 万件投入したうえで、先頭 8 アカウントに OAuth コールバック経路で暗号化資格情報を登録した。各条件 30 回（初回を含む）、8 同時は 8 アカウントが同じ公開チャンネルに対して同時に期限切れトークンを更新する条件で 240 要求を実行した（同一アカウントへの同時要求は `refreshing_until` の待機ループで直列化され、同一行の SQL ロック待ちは前節で計測済み）。各回の前に `expires_at` を過去に戻し、対象の DB のみ `pg_stat_statements_reset` して要求ごとの発行クエリ数と合計 DB 時間を集計した。単位は ms。デッドロックは全条件で 0 件だった。
+
+| N | 経路 | 同時数 | 応答 | クエリ数 / 要求 | API 全体（初回 / p50 / p95 / 最大） | 合計 DB 時間 / 要求（初回 / p50 / p95 / 最大） | CTE UPDATE（平均 p50 / 最大） | 接続取得代替値（初回 / p50 / p95 / 最大） |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 30 万 | save | 1 | 200 | 31 | 10.698 / 7.130 / 10.086 / 10.698 | 0.115 / 0.102 / 0.115 / 0.134 | 0.013 / 0.032 | 0.189 / 0.195 / 0.245 / 0.388 |
+| 30 万 | save | 8 | 200 | 31 | 23.565 / 23.148 / 28.617 / 33.948 | 7.267 / 4.630 / 6.599 / 7.267 | 0.016 / 0.089 | 2.185 / 0.427 / 1.856 / 111.963 |
+| 30 万 | restore | 1 | 502 | 20 | 4.821 / 4.605 / 6.619 / 7.340 | 0.085 / 0.078 / 0.089 / 0.097 | 0.014 / 0.021 | 0.179 / 0.195 / 0.238 / 1.086 |
+| 30 万 | restore | 8 | 502 | 20 | 11.580 / 13.457 / 17.848 / 20.572 | 3.150 / 2.719 / 3.839 / 4.547 | 0.012 / 0.058 | 0.367 / 0.394 / 0.895 / 1.852 |
+| 100 万 | save | 1 | 200 | 31 | 10.428 / 7.829 / 16.440 / 21.150 | 0.151 / 0.122 / 0.181 / 0.194 | 0.016 / 0.039 | 0.191 / 0.208 / 0.265 / 0.348 |
+| 100 万 | save | 8 | 200 | 31 | 47.783 / 24.304 / 45.816 / 58.573 | 20.650 / 4.780 / 19.930 / 20.650 | 0.016 / 0.090 | 0.813 / 0.448 / 4.822 / 113.426 |
+| 100 万 | restore | 1 | 502 | 20 | 6.146 / 4.506 / 10.233 / 11.016 | 0.081 / 0.076 / 0.090 / 0.101 | 0.013 / 0.030 | 0.360 / 0.194 / 0.237 / 0.360 |
+| 100 万 | restore | 8 | 502 | 20 | 19.256 / 14.565 / 22.867 / 26.963 | 3.821 / 3.154 / 6.345 / 9.545 | 0.013 / 0.066 | 0.332 / 0.415 / 1.813 / 1.954 |
+
+- 発行クエリ数は両規模・両同時数で一定だった。save は 31 文（認証、初回認可、更新枠確保、保存 CTE UPDATE、外部取得後の再認可、同期済み候補照合と各 BEGIN / COMMIT）、restore は 20 文（429 で戻るため再認可と候補照合を実行しない）。
+- 8 同時で合計 DB 時間が増える主因は、同一チャンネルに対する認可時の `pg_advisory_xact_lock` の待ちである。`WITH locked AS MATERIALIZED` の保存・復元文自体は 100 万件・8 同時でも平均 p50 0.013〜0.016 ms、最大 0.090 ms 以内に収まり、N が 3.3 倍になっても p50 はほぼ変わらなかった。
+- 接続取得代替値の最大（112〜113 ms）は、8 同時でプールが新規接続を張る初回の待ちによるもので、p50 は 0.45 ms 以内だった。
+- 各回の後に DB の行を照合し、save は全要求で新しい期限と資格情報が保存済み、restore は元の資格情報が復元済み（いずれも `refreshing_until IS NULL`）であることを確認した。実ネットワーク越しの AuthZ・Zeee との往復時間は含まない。
+
 ## 再実行
 
 空の使い捨て DB を規模ごとに用意し、全 migration を適用してから実行する。fixture は COMMIT するため、同じ DB で再実行しない。fixture の大量投入は `session_replication_role=replica` を使うため、計測ロールにはこの設定（スーパーユーザー、または該当設定を GRANT されたロール）が必要である。
@@ -263,6 +285,13 @@ DATABASE_URL="postgres://.../notes_scale_300k?sslmode=disable" \
   cargo test --manifest-path backend/Cargo.toml --test channel_notes_scale_test \
   persisted_channel_notes_delete_breakdown -- --ignored --nocapture
 # 100 万件は別の空 DB を作り、SCALE_NOTES=1000000 で同じ 3 コマンドを実行する。
+
+# Zeee 資格情報の更新・復元 API 計測（pg_stat_statements を preload した空 DB で規模ごとに実行）
+DATABASE_URL="postgres://.../zeee_rot_300k?sslmode=disable" \
+  SCALE_ACCOUNTS=300000 SCALE_PLAN_DIR=performance-results/zeee-rot-300000 \
+  cargo test --manifest-path backend/Cargo.toml --test channel_notes_scale_test \
+  zeee_oauth_rotation_api_budget -- --ignored --nocapture
+# 100 万件は別の空 DB を作り、SCALE_ACCOUNTS=1000000 で実行する。
 ```
 
 `channel_notes_work_is_bounded_by_channel_notes_not_history` は対象チャンネルと無関係履歴を作り、SQL の走査行数・中間行・ソート入力・論理バッファを検証して `work.json` に全 12 条件（deep page の 1 条件を含む）× 2 plan（`custom` と `generic`）の計 24 エントリを保存する（`deep.json` は作らない）。各条件の絶対上限（ノート系 256 行、cleanup page 2,048 行）と `Temp Written Blocks == 0` を超えるサンプルが 1 つでもあれば失敗する。`persisted_channel_notes_api_budget` は同じ DB の fixture を使い、単独 30 回・8 同時 240 回の API 時間と cleanup の実行時間を `api.json` に保存する。API 側の合否は応答が 200 OK であることだけで、時間は記録するだけで合否に使わない。

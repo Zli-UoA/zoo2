@@ -664,6 +664,67 @@ it("does not treat a skipped offline preflight recheck as reconnection", async (
   expect(store.getState().me?.zeeeStatusUnknown).toBeFalsy();
 });
 
+it.each(["offline", "server"] as const)(
+  "treats %s recheck failure as unknown even after a prior refresh returned disconnected",
+  async (failure) => {
+    const { network } = offlineBrowser();
+    setTokenProvider(() => "token");
+    let releaseStale!: () => void;
+    const staleDelay = new Promise<void>((resolve) => {
+      releaseStale = resolve;
+    });
+    let call = 0;
+    const profile = vi.fn(async () => {
+      call += 1;
+      if (call === 1) {
+        return jsonResponse({
+          ...userResponse("cached-user"),
+          zeee_connected: true,
+          zeee_revision: "a",
+        });
+      }
+      if (call === 2) {
+        return jsonResponse({
+          ...userResponse("cached-user"),
+          zeee_connected: true,
+          zeee_revision: "b",
+        });
+      }
+      if (call === 3) {
+        await staleDelay;
+        if (failure === "offline") network.onLine = false;
+        return jsonResponse({ ...userResponse("cached-user"), zeee_connected: false });
+      }
+      return jsonResponse({ error: "Temporary outage" }, 503);
+    });
+    const store = createCurrentUserStore(OIDC_CONFIG, {
+      session: restoredSession(),
+      fetch: profile,
+    });
+    await store.ensureLoaded();
+    let staleRefresh!: Promise<void>;
+    const client = createApiClient({
+      baseUrl: "https://zoo.example",
+      telemetry: false,
+      fetch: async (_, init) => {
+        expect(init?.method).toBe("GET");
+        await store.refresh();
+        staleRefresh = store.refresh();
+        await vi.waitFor(() => expect(profile).toHaveBeenCalledTimes(3));
+        setTimeout(() => releaseStale(), 0);
+        return jsonResponse({ ...userResponse("cached-user"), zeee_connected: false });
+      },
+    });
+    const result = await createChannelNotesApi(client, store).disconnectZeee();
+    await staleRefresh;
+    expect(result.reconnected).toBeFalsy();
+    expect(result.statusUnknown).toBe(true);
+    expect(store.getState().me?.zeee_connected).toBeUndefined();
+    expect(store.getState().me?.zeeeStatusUnknown).toBe(true);
+    expect(profile).toHaveBeenCalledTimes(failure === "offline" ? 3 : 4);
+  },
+);
+
 it("keeps a newer grant's pending record when the first DELETE succeeds late", async () => {
   offlineBrowser();
   setTokenProvider(() => "token");

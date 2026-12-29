@@ -208,7 +208,7 @@ export function createCurrentUserStore(
         error: null,
       };
   let inflight: Promise<void> | null = null;
-  let refreshing: Promise<void> | null = null;
+  let refreshing: { promise: Promise<void>; ok: Promise<boolean> } | null = null;
   const listeners = new Set<() => void>();
   let authGeneration = getAuthSessionGeneration();
   const loginRecord = session?.offlineViewerRecord;
@@ -438,6 +438,44 @@ export function createCurrentUserStore(
     setState(loadingState);
   }
 
+  function startRefresh(): { promise: Promise<void>; ok: Promise<boolean> } {
+    if (!refreshing) {
+      const currentAuthGeneration = authGeneration;
+      const start = beginProfileRead();
+      let current!: { promise: Promise<void>; ok: Promise<boolean> };
+      const ok = resolveCurrentUser(config, options)
+        .then(({ forbidden: _forbidden, ...resolved }) => {
+          if (config.oidc && currentAuthGeneration !== getAuthSessionGeneration()) return false;
+          setState({
+            ...resolved,
+            // A transient role refresh failure does not invalidate the signed-in identity.
+            // 401・403 では error が null になるため、保持していた本人情報を消す。
+            currentUserId: resolved.error !== null ? state.currentUserId : resolved.currentUserId,
+            me: resolved.error !== null ? state.me : profileAfterRead(resolved.me, start),
+            isLoading: false,
+          });
+          return resolved.error === null && resolved.me !== null;
+        })
+        .finally(() => {
+          if (refreshing === current) refreshing = null;
+        });
+      current = { promise: ok.then(() => undefined), ok };
+      refreshing = current;
+    }
+    return refreshing;
+  }
+
+  function refreshProfile(): Promise<boolean> {
+    syncAuthGeneration();
+    if (state.isRestored) {
+      return store
+        .ensureLoaded()
+        .then(() => !state.isRestored && state.error === null && state.me !== null);
+    }
+    if (session && (isOffline() || !session.hasSession)) return Promise.resolve(false);
+    return startRefresh().ok;
+  }
+
   const store: CurrentUserStore = {
     canRestoreLegacyCache: () => !session,
     retryVerification: () => {
@@ -481,13 +519,13 @@ export function createCurrentUserStore(
       const key = warningKey(state.me.id);
       const sameUser = () => state.me && warningKey(state.me.id) === key;
       // Do not reuse a profile request that started before DELETE completed.
-      if (refreshing) await refreshing;
-      const beforeRefresh = connectedProfileVersion;
-      if (generation === getAuthSessionGeneration() && sameUser()) await store.refresh();
-      if (generation !== getAuthSessionGeneration() || !sameUser())
-        throw new Error("Zeee disconnect session changed");
+      if (refreshing) await refreshing.promise;
+      const refreshed =
+        generation === getAuthSessionGeneration() && sameUser() ? await refreshProfile() : false;
       const me = state.me;
-      if (me?.zeee_connected && connectedProfileVersion === beforeRefresh) {
+      if (generation !== getAuthSessionGeneration() || !sameUser() || !me)
+        throw new Error("Zeee disconnect session changed");
+      if (!refreshed) {
         // A failed or skipped refresh leaves the previous profile in place.
         setState({
           ...state,
@@ -501,7 +539,8 @@ export function createCurrentUserStore(
         });
         return "unknown";
       }
-      return me?.zeee_connected ? "connected" : !!me?.zeeeRevocationUnknown;
+      if (me.zeeeStatusUnknown) return "unknown";
+      return me.zeee_connected ? "connected" : !!me.zeeeRevocationUnknown;
     },
     beginZeeeDisconnect: (revision) => {
       syncAuthGeneration();
@@ -578,27 +617,7 @@ export function createCurrentUserStore(
       syncAuthGeneration();
       if (state.isRestored) return store.ensureLoaded();
       if (session && (isOffline() || !session.hasSession)) return Promise.resolve();
-      if (!refreshing) {
-        const currentAuthGeneration = authGeneration;
-        const start = beginProfileRead();
-        const currentRefresh = resolveCurrentUser(config, options)
-          .then(({ forbidden: _forbidden, ...resolved }) => {
-            if (config.oidc && currentAuthGeneration !== getAuthSessionGeneration()) return;
-            setState({
-              ...resolved,
-              // A transient role refresh failure does not invalidate the signed-in identity.
-              // 401・403 では error が null になるため、保持していた本人情報を消す。
-              currentUserId: resolved.error !== null ? state.currentUserId : resolved.currentUserId,
-              me: resolved.error !== null ? state.me : profileAfterRead(resolved.me, start),
-              isLoading: false,
-            });
-          })
-          .finally(() => {
-            if (refreshing === currentRefresh) refreshing = null;
-          });
-        refreshing = currentRefresh;
-      }
-      return refreshing;
+      return startRefresh().promise;
     },
     ensureLoaded: () => {
       syncAuthGeneration();
