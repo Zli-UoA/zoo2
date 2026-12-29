@@ -868,7 +868,10 @@ export class PresenceHub {
       const savedAt = this.nextSavedAt();
       this.lastSavedAt = savedAt;
       if (!zoneOnly) this.presenceSavedAt = savedAt;
-      if (this.applyProfile(profile, zoneOnly) && !zoneOnly) this.ownGen += 1;
+      // An answer older than the revision this tab already read (another device saved after
+      // it) brings back nothing, its zone included, here or in the other tabs.
+      if (!this.applyProfile(profile, zoneOnly)) return;
+      if (!zoneOnly) this.ownGen += 1;
       this.applyZone(profile);
       // Posted before the lock is released, so the next save (in any tab) answers later.
       this.post({ kind: "profile", profile, savedAt, ...(zoneOnly && { zoneOnly }) });

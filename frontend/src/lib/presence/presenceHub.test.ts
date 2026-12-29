@@ -1245,6 +1245,28 @@ describe("PresenceHub", () => {
     expect(a.getOwn().zone).toEqual({ name: "Europe/Paris", automatic: false });
   });
 
+  it("does not take the zone from a save answer older than the revision already read", async () => {
+    env = setup();
+    env.server.profile = {
+      presence_override: "auto",
+      profile_rev: 5,
+      time_zone: "Europe/Paris",
+      time_zone_automatic: false,
+    };
+    const a = env.open();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(a.getOwn().rev).toBe(5);
+    // The save landed before another device's (revision 5) but answers only now.
+    env.client.request.mockImplementationOnce(async () => ({
+      presence_override: "auto",
+      profile_rev: 4,
+      time_zone: "Asia/Tokyo",
+      time_zone_automatic: false,
+    }));
+    await a.saveZone("Asia/Tokyo", false);
+    expect(a.getOwn().zone).toEqual({ name: "Europe/Paris", automatic: false });
+  });
+
   it("keeps a heartbeat in flight valid across a save of the time zone alone", async () => {
     env = setup();
     // The profile still reads away from before; the heartbeat in flight makes it active.
