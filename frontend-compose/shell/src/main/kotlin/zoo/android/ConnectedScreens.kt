@@ -467,15 +467,17 @@ fun ConnectedScreens(
     val shownEditor = state.statusEditor?.takeIf { statusEditorShown }
     val conflictShown = rememberActiveStatus(shownEditor?.savedNow, env.visible)
     val editorEmoji = shownEditor?.let { listOfNotNull(it.emoji, conflictShown?.emoji) }.orEmpty()
-    val detailUserId = state.channelWindow.userDetail?.userId?.takeIf { !showFullCall }
+    // メンバーの詳細のステータス（名簿か、名簿にいない相手を個別に読んだ値）。シートと絵文字の取得条件で同じ値を使う。
+    val memberStatus = rememberMemberStatus(session, state.channelWindow.userDetail, usersById, statusDisplay, env.visible)
+    val detailEmoji = memberStatus.status?.emoji?.takeIf { state.channelWindow.userDetail != null && !showFullCall }
     // DM 一覧は、一覧と同じ絞り込みと開閉を反映し、今出ている相手だけを数える。
     val listFilter by lists.filter
     val collapsedSections by collapsedChannelSections
     val collapsedThreads by collapsedThreadChannelSections
     // 会話の横の一覧は、実際に描いている間だけ数える。
     val statusScreens = statusEmojiScreens(screen, sidebar, lists.pane)
-    val shownStatusEmoji = remember(statusScreens, detailUserId, editorEmoji, statusDisplay.statuses, listFilter, collapsedSections, collapsedThreads) {
-        shownStatusEmoji(statusScreens, detailUserId, editorEmoji, statusDisplay.statuses) {
+    val shownStatusEmoji = remember(statusScreens, detailEmoji, editorEmoji, statusDisplay.statuses, listFilter, collapsedSections, collapsedThreads) {
+        shownStatusEmoji(statusScreens, detailEmoji, editorEmoji, statusDisplay.statuses) {
             shownChannelSections(it, listFilter, collapsedSections, collapsedThreads)
         }
     }
@@ -658,7 +660,8 @@ fun ConnectedScreens(
     // 最近使った絵文字（標準とカスタム）。アカウント単位で端末に残す（iOS と同じ）。
     val recentEmojis = platform.recentEmojis
     UserStatusSheets(session, state, env, usersById, statusDisplay, statusEditorShown,
-        remember(loadImage) { { media -> loadImage(media, null) } }, emojiCatalog::kitchenReaction, covered = showFullCall)
+        remember(loadImage) { { media -> loadImage(media, null) } }, emojiCatalog::kitchenReaction, covered = showFullCall,
+        memberStatus = memberStatus)
     if (pickerOpen) {
         LaunchedEffect(recentEmojis) { recentEmojis.restore() }
         val unicode by produceState(emptyList<EmojiChoice>(), emojiCatalog) { value = emojiCatalog.unicode() }
