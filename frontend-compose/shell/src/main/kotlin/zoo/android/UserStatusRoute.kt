@@ -9,21 +9,17 @@ import zoo.android.ui.*
 
 /**
  * 名簿（users Shape）のステータスと、絵文字の画像の解決。カスタム絵文字は共有の一覧、
- * アカウント絵文字は名簿のアバターから引き、ステータスのために別の取得はしない。
+ * アカウント絵文字は共有のアカウント一覧から引き、ステータスのために別の取得はしない。
  */
 @Composable
-internal fun rememberUserStatusDisplay(session: Session, usersById: Map<String, Row>, emojiIndex: Map<String, String>): UserStatusDisplay {
+internal fun rememberUserStatusDisplay(session: Session, emojiIndex: Map<String, String>): UserStatusDisplay {
     val statuses by session.userStatuses.collectAsState()
-    val base = session.config.apiBaseUrl
-    // アカウント絵文字は、選択画面と同じ共有のアカウント一覧（/api/emoji-accounts）の画像を使う。共通のチャンネルが
-    // なく名簿にいない相手でも、選べた絵文字を画像で出す。一覧にまだなければ名簿のアバターで補う。
+    // アカウント絵文字は、選択画面と同じ共有のアカウント一覧（/api/emoji-accounts）の画像だけを使う。一覧に画像が
+    // ない（未登録・削除済み）ときは、元の文字列を示す。
     val profiles = session.mentionProfiles
-    val byName = remember(usersById) { usersById.values.associateBy { it.text("user_name").removePrefix("@") } }
-    val image = remember(byName, profiles, emojiIndex, base) {
+    val image = remember(profiles, emojiIndex) {
         { code: String ->
-            emojiIndex[code] ?: accountEmojiName(code)?.let { name ->
-                profiles[name]?.text("avatar_url")?.ifBlank { null } ?: byName[name]?.let { timelineAvatarUrl(base, it) }
-            }
+            emojiIndex[code] ?: accountEmojiName(code)?.let { name -> profiles[name]?.text("avatar_url")?.ifBlank { null } }
         }
     }
     return remember(statuses, image) { UserStatusDisplay(statuses, image) }
@@ -67,6 +63,13 @@ internal fun shownStatusEmoji(
         else -> Unit
     }
 }
+
+/**
+ * ステータスの絵文字を数える画面。会話の横の一覧（[sidebar]）は、[pane] が実際に描いている間だけ数える
+ * （レールの展開や横幅の不足で隠れても、sidebar には最後の行が残る）。
+ */
+internal fun statusEmojiScreens(screen: AndroidScreen, sidebar: AndroidScreen.Channels?, pane: ChannelListPane): List<AndroidScreen?> =
+    listOf(screen, sidebar?.takeIf { pane.visible })
 
 /** 出しているステータスの絵文字に、一覧で引けていないカスタム絵文字があるか。ないときは一覧を取得しない。 */
 internal fun needsStatusEmojiCatalog(shown: List<String>, emojiIndex: Map<String, String>): Boolean =
