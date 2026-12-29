@@ -52,7 +52,8 @@ final class PresenceStore {
     @ObservationIgnored private var forcedWaiters: [CheckedContinuation<Bool, Never>] = []
     /// 最新の heartbeat の番号。古い応答の在席は表示しない。
     @ObservationIgnored private var beatSequence = 0
-    /// 本人の設定を保存するたびに進める。保存より前に送った heartbeat や取得の応答で上書きしない。
+    /// 本人の設定を保存するたびに進める。保存より前に送った heartbeat の応答では表示を変えない。保存より前に読み始めた取得は、
+    /// 表示している設定より新しい版を返したときだけ使う（`receive(_:from:)`。版を返さない旧 API や同じ版・古い版は使わない）。
     @ObservationIgnored private var ownGeneration = 0
     /// 本人のランプを消した回数（回線の切断・送信の停止・シーンの切断・heartbeat の失敗）。それより前に読み始めた取得の自動判定の在席で、ランプを戻さない。
     @ObservationIgnored private var lampClears = 0
@@ -362,13 +363,15 @@ final class PresenceStore {
         ProfileRead(generation: ownGeneration, beats: beatsAccepted, lampClears: lampClears)
     }
 
-    /// 読んだ本人のプロフィールを反映する。読み始めた後に保存していたら捨て、読み始めた後に受理された heartbeat があれば、その在席を保つ。
+    /// 読んだ本人のプロフィールを反映する。表示している設定より古い版は使わない。読み始めた後に保存していたら、表示している設定より
+    /// 新しい版のときだけ使う（保存の応答より後の、ほかの端末の変更。docs/request-design.md の iOS の在席の行）。
+    /// 読み始めた後に表示に使った heartbeat があれば、その在席を保つ。読み始めた後に本人のランプを消していたら、自動判定の在席では戻さない。
     func receive(_ profile: OwnProfile, from read: ProfileRead) {
         guard !stopped, !isOlder(profile) else { return }
         // 読み始めた後に保存していても、表示している設定より新しい版なら使う（保存の応答より後の、ほかの端末の変更）。
         guard read.generation == ownGeneration || isNewer(profile) else { return }
-        // 回線のない間と、読み始めた後に回線の切断か heartbeat の失敗でランプを消していたときは、取得の自動判定の在席をランプに出さない
-        // （切れる前の値かもしれない）。手動の設定は使う。
+        // 回線のない間と、読み始めた後に本人のランプを消していた（回線の切断・送信の停止・シーンの切断・heartbeat の失敗）ときは、
+        // 取得の自動判定の在席をランプに出さない（消す前の値かもしれない）。手動の設定と通知の一時停止は使う。
         apply(profile, keepPresence: read.beats != beatsAccepted, keepLamp: !online || read.lampClears != lampClears)
     }
 
