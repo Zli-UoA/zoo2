@@ -39,6 +39,8 @@ export function LiveUserStatus({ children }: { children: ReactNode }) {
   // Saved profiles bridge the gap until the Shape delivers them.
   const [saved, setSaved] = useState<Saved | null>(null);
   const [fallback, setFallback] = useState<OwnProfile | null>(null);
+  const [fallbackFailed, setFallbackFailed] = useState(false);
+  const [fallbackAttempt, setFallbackAttempt] = useState(0);
   const selfRow = rows?.find((row) => row.id === currentUserId);
   // useLiveQuery returns [] before the first sync; only a synced roster proves absence.
   const loaded = usersQuery.isReady;
@@ -52,14 +54,17 @@ export function LiveUserStatus({ children }: { children: ReactNode }) {
       .then((profile) => {
         if (!controller.signal.aborted && profile.id === currentUserId) setFallback(profile);
       })
-      .catch(() => {});
+      .catch(() => {
+        if (!controller.signal.aborted) setFallbackFailed(true);
+      });
     return () => controller.abort();
-  }, [client, currentUserId, loaded, selfRow]);
+  }, [client, currentUserId, loaded, selfRow, fallbackAttempt]);
 
   // Switching accounts must not show the previous account's saved status.
   useEffect(() => {
     setSaved(null);
     setFallback(null);
+    setFallbackFailed(false);
   }, [currentUserId]);
 
   // Our earlier saves arriving keep the later ones; any other change of the own row supersedes them.
@@ -99,12 +104,24 @@ export function LiveUserStatus({ children }: { children: ReactNode }) {
     ...liveStatus(row, now),
   }));
 
+  // Editing from an unknown value would save empty fields over the real ones.
+  const selfLoad: { state: "loading" | "failed"; retry: () => void } | undefined = ownSource
+    ? undefined
+    : {
+        state: loaded && fallbackFailed ? "failed" : "loading",
+        retry: () => {
+          setFallbackFailed(false);
+          setFallbackAttempt((attempt) => attempt + 1);
+        },
+      };
+
   if (!currentUserId) return children;
   return (
     <UserStatusProvider
       members={members}
       selfId={currentUserId}
       now={now}
+      selfLoad={selfLoad}
       onSave={async (next) => {
         // The profile API answers with the saved profile, not the { data, txid } envelope.
         const profile = await client.request<OwnProfile>("/api/users/me/profile", {

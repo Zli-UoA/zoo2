@@ -32,7 +32,10 @@
     "hours2": "2 個鐘",
     "auto": "自動設定",
     "visibility": "狀態會顯示畀 zoo 嘅成員同你准許讀取嘅應用程式。",
-    "saveFailed": "儲存唔到，請再試一次。"
+    "saveFailed": "儲存唔到，請再試一次。",
+    "loadFailed": "載入唔到狀態。",
+    "retry": "再試",
+    "saving": "等緊上一次儲存…"
   },
   "integrationStatus": {
     "slackQueueDescription": "已到預定執行時間嘅工作。統計唔計租約同提早喚醒訊號。",
