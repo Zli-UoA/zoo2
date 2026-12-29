@@ -132,8 +132,8 @@ struct ChannelDetailsView: View {
                     } else if let members = workspace.channelMembers[channel.id] {
                         Text("\(members.count)人").foregroundStyle(.secondary)
                         ForEach(members) { member in
-                            // 名簿が更新されていれば、その値（ステータスなど）を使う。
-                            let person = workspace.people[member.id] ?? member
+                            // 名簿（共有名簿・全件名簿）に同じ人がいれば、その値（ステータスなど）を使う。期限の監視も同じ順で決める。
+                            let person = workspace.statusRow(member)
                             HStack {
                                 Button { memberDetail = person } label: {
                                     PersonRow(person: person, workspace: workspace)

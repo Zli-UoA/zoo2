@@ -261,7 +261,7 @@ struct MemberStatusView: View {
     @Environment(\.dismiss) private var dismiss
 
     /// 開いている間に名簿が更新されたら、その値を使う。
-    private var current: Person { workspace.people[person.id] ?? workspace.directory?[person.id] ?? person }
+    private var current: Person { workspace.statusRow(person) }
 
     var body: some View {
         let member = current
