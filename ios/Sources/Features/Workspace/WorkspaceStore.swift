@@ -639,7 +639,7 @@ final class WorkspaceStore {
         peopleChanged()
         // 応答は保存後の本人のプロフィール全体なので、在席・通知の一時停止の表示と、その版もそろえる。
         presence.adopt(profile)
-        timeZone.receiveSaved(profile)
+        timeZone.receiveOtherSave(profile)
     }
 
     /// 在席・通知の一時停止の保存の応答（保存後の本人のプロフィール全体）。受け入れた本人の行より版が新しいときだけ、
@@ -647,7 +647,7 @@ final class WorkspaceStore {
     /// 版を返さない旧 API（#1295 より前の契約）の応答では、ステータスを変えない。
     func receiveOwnProfileAnswer(_ profile: OwnProfile) {
         guard active else { return }
-        timeZone.receiveSaved(profile)
+        timeZone.receiveOtherSave(profile)
         guard ownStatus.receiveProfile(UserStatusRow(profile)) else { return }
         ownStatusConfirmed = true
         showOwnStatus()
@@ -662,7 +662,7 @@ final class WorkspaceStore {
         showOwnStatus()
         peopleChanged()
         presence.adopt(profile)
-        timeZone.receiveSaved(profile)
+        timeZone.receiveOtherSave(profile)
     }
 
     /// 取得で届いた本人の行を受け取り、名簿に置く本人の行を返す。`fresh` はサーバーから届いた行か

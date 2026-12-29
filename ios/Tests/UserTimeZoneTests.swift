@@ -121,7 +121,7 @@ struct UserTimeZoneTests {
         // 同じ値なので送らず、この端末の値として覚えた。
         #expect(harness.client.sent.isEmpty)
         // ほかの端末がロンドンを送った。この端末は東京のまま動いていないので、送らない。
-        store.receiveSaved(OwnProfile(status: .empty, timeZone: OwnTimeZone(name: "Europe/London", automatic: true)))
+        store.receiveOtherSave(OwnProfile(status: .empty, timeZone: OwnTimeZone(name: "Europe/London", automatic: true)))
         store.sceneChanged(active: false)
         store.sceneChanged(active: true)
         try await settle()
@@ -285,12 +285,42 @@ struct UserTimeZoneTests {
         #expect(!store.saving)
     }
 
+    @Test("未設定のアカウントで端末の値が拒否されたら送り直さず、手動にすると UTC から選べる")
+    func rejectedFirstZone() async throws {
+        let harness = ZoneHarness(zone: OwnTimeZone(name: nil, automatic: true))
+        harness.client.failures = [ZooError.rejected(400, "unknown time zone")]
+        let store = harness.store()
+        store.sceneChanged(active: true)
+        store.receiveRead(harness.profile, from: store.beginRead())
+        try await waitUntil { !harness.client.sent.isEmpty }
+        store.sceneChanged(active: false)
+        store.sceneChanged(active: true)
+        store.deviceZoneChanged()
+        try await settle()
+        #expect(harness.client.sent.count == 1)
+        store.setAutomatic(false)
+        try await waitUntil { store.setting?.automatic == false }
+        #expect(harness.client.sent.last == ["time_zone": .string("UTC"), "time_zone_automatic": .bool(false)])
+    }
+
+    @Test("タイムゾーンの保存の直後に届いたほかの保存の応答では、保存したタイムゾーンを戻さない")
+    func ignoresLateOtherSave() async throws {
+        let harness = ZoneHarness(zone: OwnTimeZone(name: "Asia/Tokyo", automatic: true))
+        let store = harness.store()
+        store.receiveRead(harness.profile, from: store.beginRead())
+        store.setAutomatic(false)
+        try await waitUntil { store.setting?.automatic == false }
+        // 切り替えの前にサーバーが書いたステータスの保存の応答が、後から届いた。
+        store.receiveOtherSave(OwnProfile(status: .empty, rev: 2, timeZone: OwnTimeZone(name: "Asia/Tokyo", automatic: true)))
+        #expect(store.setting == OwnTimeZone(name: "Asia/Tokyo", automatic: false))
+    }
+
     @Test("保存の応答を受け取った後に、それより前に読み始めた取得が届いても、古い設定に戻さない")
     func ignoresOlderRead() {
         let harness = ZoneHarness(zone: OwnTimeZone(name: "Asia/Tokyo", automatic: true))
         let store = harness.store()
         let read = store.beginRead()
-        store.receiveSaved(OwnProfile(status: .empty, timeZone: OwnTimeZone(name: "Asia/Kathmandu", automatic: false)))
+        store.receiveOtherSave(OwnProfile(status: .empty, timeZone: OwnTimeZone(name: "Asia/Kathmandu", automatic: false)))
         store.receiveRead(harness.profile, from: read)
         #expect(store.setting == OwnTimeZone(name: "Asia/Kathmandu", automatic: false))
     }

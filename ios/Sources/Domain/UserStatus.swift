@@ -112,7 +112,7 @@ struct OwnProfile: Decodable, Equatable, Sendable {
         dndUntil = (try? values.decodeIfPresent(String.self, forKey: .dnd_until)).flatMap { UserStatus.parseExpiry($0) }
         // 自動かどうかが分からなければ（旧サーバー）、設定は分からないものとして扱う。
         if let automatic = try? values.decodeIfPresent(Bool.self, forKey: .time_zone_automatic) {
-            let name = (try? values.decodeIfPresent(String.self, forKey: .time_zone)).flatMap { $0 }
+            let name = (try? values.decodeIfPresent(String.self, forKey: .time_zone)).flatMap { $0.isEmpty ? nil : $0 }
             timeZone = OwnTimeZone(name: name, automatic: automatic)
         }
     }
@@ -209,7 +209,7 @@ struct MemberProfile: Decodable, Equatable, Sendable {
         status_emoji = try values.decodeIfPresent(String.self, forKey: .status_emoji) ?? ""
         status_expires_at = try values.decodeIfPresent(String.self, forKey: .status_expires_at)
         // 読めない値でもステータスは使えるようにする。
-        time_zone = (try? values.decodeIfPresent(String.self, forKey: .time_zone)).flatMap { $0 }
+        time_zone = (try? values.decodeIfPresent(String.self, forKey: .time_zone)).flatMap { $0.isEmpty ? nil : $0 }
     }
 }
 

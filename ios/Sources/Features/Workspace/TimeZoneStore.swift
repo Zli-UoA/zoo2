@@ -63,6 +63,12 @@ final class TimeZoneStore {
     /// 最後の送信の失敗の時刻と、そのときに送った値。同じ値は、そこから `retryDelay` の間は送らない（別の値になれば送る）。
     @ObservationIgnored private var failedAt: Date?
     @ObservationIgnored private var failedZone: String?
+    /// サーバーが拒否した（400）端末の値。端末の値が変わるまで送らない（アカウントに値がなくても）。
+    @ObservationIgnored private var rejectedZone: String?
+    /// タイムゾーンの保存の応答を最後に受け取った時刻。ほかの保存の応答の値が、それより古いかもしれない間の判定に使う。
+    @ObservationIgnored private var zoneAnsweredAt: Date?
+    /// ほかの保存（ステータス・在席・通知の一時停止）の応答の期限。これより前に送った応答は届かない。
+    static let otherSaveTimeout: TimeInterval = 15
     /// 失敗の後の、時間をおいた送り直しを使ったか。
     @ObservationIgnored private var retried = false
 
@@ -88,9 +94,23 @@ final class TimeZoneStore {
         apply(profile.timeZone)
     }
 
-    /// 保存の応答と 409 で返った本人のプロフィール（ステータス・在席・通知の一時停止・タイムゾーンのどの保存でも）。
-    func receiveSaved(_ profile: OwnProfile) {
+    /// タイムゾーンの保存の応答。
+    private func receiveSaved(_ profile: OwnProfile) {
         guard !stopped, let zone = profile.timeZone else { return }
+        generation += 1
+        zoneAnsweredAt = now()
+        apply(zone)
+    }
+
+    /// ほかの保存（ステータス・在席・通知の一時停止）の応答と 409 で返った本人のプロフィール。保存しても版が進まないので、
+    /// タイムゾーンの保存の応答を待っている間と、その応答から保存の期限（15 秒）の間は、それより前にサーバーが書いた値
+    /// かもしれないため使わない。使ったら、それより前に読み始めた取得の値で戻さない。
+    func receiveOtherSave(_ profile: OwnProfile) {
+        guard !stopped, let zone = profile.timeZone, !sending, !saving else { return }
+        if let zoneAnsweredAt {
+            let elapsed = now().timeIntervalSince(zoneAnsweredAt)
+            if elapsed >= 0, elapsed < Self.otherSaveTimeout { return }
+        }
         generation += 1
         apply(zone)
     }
@@ -126,6 +146,10 @@ final class TimeZoneStore {
         let zone = device().identifier
         if detected != zone { detected = zone }
         guard !stopped, foreground, let setting, setting.automatic, !sending, !saving else { return }
+        if let rejectedZone {
+            guard rejectedZone != zone else { return }
+            self.rejectedZone = nil
+        }
         switch TimeZoneDetection.action(detected: zone, last: memory.value, zone: setting) {
         case .skip: return
         case .keep: memory.value = zone
@@ -159,7 +183,11 @@ final class TimeZoneStore {
             case .failure(let error):
                 if case ZooError.expiredSession = error { onExpiredSession?(); return }
                 // サーバーが知らない名前は、端末の設定が変わるまで送らない。
-                if case ZooError.rejected(400, _) = error { memory.value = zone; return }
+                if case ZooError.rejected(400, _) = error {
+                    memory.value = zone
+                    rejectedZone = zone
+                    return
+                }
                 failedAt = now()
                 failedZone = zone
                 scheduleRetry()
@@ -193,7 +221,9 @@ final class TimeZoneStore {
     func setAutomatic(_ on: Bool) {
         guard let setting, setting.automatic != on else { return }
         let device = self.device().identifier
-        save(on ? device : (setting.name ?? device), automatic: on, detected: on ? device : nil)
+        // 未設定で端末の値をサーバーが拒否していたら、手動は UTC から始める（選択の画面を開けるように）。
+        let fallback = device == rejectedZone ? "UTC" : device
+        save(on ? device : (setting.name ?? fallback), automatic: on, detected: on ? device : nil)
     }
 
     /// 手動の間に選んだタイムゾーン。
