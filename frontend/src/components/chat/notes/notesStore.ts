@@ -712,7 +712,8 @@ class MutableNotesStore implements NotesStore {
   }
 
   private upsertActiveDetail(note: NoteDetail): void {
-    upsertRow(this.activeDetails, note);
+    // Partial row updates otherwise keep the old link after unlinking.
+    upsertRow(this.activeDetails, { ...note, zeee: note.zeee ?? null });
     const existingIdx = this.activeDetailLru.indexOf(note.id);
     if (existingIdx !== -1) this.activeDetailLru.splice(existingIdx, 1);
     this.activeDetailLru.push(note.id);
@@ -1047,12 +1048,16 @@ class MutableNotesStore implements NotesStore {
         return;
       }
       const viewedNoteId = this.visibilityOptions.getViewedActiveNoteId?.();
-      if (
-        viewedNoteId &&
-        this.activeDetails.has(viewedNoteId) &&
-        !this.activeSummaries.has(viewedNoteId)
-      ) {
+      if (!viewedNoteId) return;
+      const detail = this.activeDetails.get(viewedNoteId);
+      if (!detail) return;
+      const summary = this.activeSummaries.get(viewedNoteId);
+      if (!summary) {
         void this.loadActiveDetail(viewedNoteId, { force: true });
+      } else if (detail.zeee && summary.version === detail.version) {
+        // Sync failures may change without changing the text or its version.
+        // A newer summary is already handled by the detail screen.
+        void this.loadActiveDetail(viewedNoteId);
       }
     });
   };

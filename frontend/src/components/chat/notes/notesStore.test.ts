@@ -77,6 +77,21 @@ function createDeferred<T>() {
 
 function makeMockApi(overrides: Partial<ChannelNotesApi> = {}): ChannelNotesApi {
   return {
+    startZeeeOAuth: async () => ({ authorize_url: "https://auth.example.test/oauth2/authorize" }),
+    disconnectZeee: async () => ({ revocation_confirmed: true }),
+    listZeee: async () => ({
+      pages: [
+        {
+          id: "12345678-abcd-4000-8000-000000000001",
+          title: "開発/リリース手順",
+          author: "山田",
+          linked: false,
+        },
+      ],
+      cursor: null,
+    }),
+    linkZeee: vi.fn(),
+    unlinkZeee: vi.fn(),
     listNotes: vi.fn(async () => []),
     getNote: vi.fn(async (_ch, id) => makeDetail(id)),
     createNote: vi.fn(async (_ch, input) => makeDetail("created-1", { ...input })),

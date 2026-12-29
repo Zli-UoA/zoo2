@@ -120,7 +120,6 @@ const DAY = 86_400_000;
 describe("LiveUserStatus", () => {
   afterEach(() => {
     vi.useRealTimers();
-    // The clock-correction test replaces Date.now.
     vi.restoreAllMocks();
   });
 
@@ -518,7 +517,7 @@ describe("LiveUserStatus", () => {
     await userEvent.type(input, "会議中");
     await userEvent.click(screen.getByRole("button", { name: "保存" }));
     expect((await screen.findByRole("alert")).textContent).toContain(
-      "編集中に保存済みのプロフィールが更新されました",
+      "この編集で読み込んだものより新しくなっていました",
     );
     expect(input).toHaveValue("会議中");
     // The status saved elsewhere is shown next to the kept input before saving again.
@@ -581,19 +580,18 @@ describe("LiveUserStatus", () => {
   });
 
   it("re-arms the editor's deadline after the clock is set back on wake-up", async () => {
-    const real = Date.now.bind(Date);
-    let offset = 0;
-    vi.spyOn(Date, "now").mockImplementation(() => real() + offset);
-    const until = new Date(real() + 1500).toISOString();
+    vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const start = Date.now();
     state.rows[0] = {
       ...state.rows[0],
       status_text: "A",
-      status_expires_at: until,
+      status_expires_at: new Date(start + 10 * 60_000).toISOString(),
       profile_rev: "0",
     };
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
     const view = renderSlots();
-    await userEvent.click(await screen.findByRole("button", { name: "Alice のメニュー" }));
-    await userEvent.click(await screen.findByRole("menuitem", { name: /ステータスを更新する/ }));
+    await user.click(await screen.findByRole("button", { name: "Alice のメニュー" }));
+    await user.click(await screen.findByRole("menuitem", { name: /ステータスを更新する/ }));
     const expiry = await screen.findByRole("combobox", { name: "ステータスの解除" });
     // Another device saves without a deadline, so only the editor follows the kept one.
     state.rows = [
@@ -609,13 +607,16 @@ describe("LiveUserStatus", () => {
     );
     const keep = () => expiry.querySelector('option[value="keep"]');
     expect(keep()).not.toBeNull();
-    await waitFor(() => expect(keep()).toBeNull(), { timeout: 4000 });
+    // The clock moves past the deadline only once the editor is open.
+    await act(async () => vi.advanceTimersByTime(11 * 60_000));
+    expect(keep()).toBeNull();
     // The wall clock is corrected back before the deadline and the page wakes up.
-    offset = -2000;
-    act(() => document.dispatchEvent(new Event("visibilitychange")));
-    await waitFor(() => expect(keep()).not.toBeNull());
+    vi.setSystemTime(start + 5 * 60_000);
+    await act(async () => document.dispatchEvent(new Event("visibilitychange")));
+    expect(keep()).not.toBeNull();
     // The deadline passes again: the editor's timer must have been re-armed.
-    await waitFor(() => expect(keep()).toBeNull(), { timeout: 4000 });
+    await act(async () => vi.advanceTimersByTime(6 * 60_000));
+    expect(keep()).toBeNull();
   });
 
   it("copies the status saved elsewhere into the input after a conflict", async () => {
