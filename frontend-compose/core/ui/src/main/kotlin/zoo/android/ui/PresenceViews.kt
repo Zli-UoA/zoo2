@@ -2,17 +2,16 @@ package zoo.android.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -111,9 +110,10 @@ fun NotificationPauseSheet(
     pausedUntilLabel: String?, colors: AndroidColors, enabled: Boolean,
     choose: (minutes: Int?) -> Unit, dismiss: () -> Unit,
 ) {
-    ActionSheet(colors, dismiss, Modifier.testTag("notification-pause")) {
+    ActionSheet(colors, dismiss, Modifier.testTag("notification-pause"), skipPartial = true) {
         Column(
-            Modifier.fillMaxWidth().padding(horizontal = PopupDesign.inset).padding(bottom = PopupDesign.inset),
+            Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
+                .padding(horizontal = PopupDesign.inset).padding(bottom = PopupDesign.inset),
             verticalArrangement = Arrangement.spacedBy(PopupDesign.actionGap),
         ) {
             Text(androidLabel("notifications.title", "通知"), Modifier.semantics { heading() },
@@ -142,14 +142,6 @@ fun NotificationPauseSheet(
 
 @Composable
 private fun PauseChoice(label: String, colors: AndroidColors, enabled: Boolean, click: () -> Unit) {
-    Box(
-        Modifier.fillMaxWidth().heightIn(min = AndroidControlSize.target)
-            .clip(RoundedCornerShape(UserStatusDesign.fieldCorner)).background(colors.inputSurface)
-            .clickable(enabled = enabled, role = Role.Button, onClick = click)
-            .padding(horizontal = PopupDesign.gap),
-        contentAlignment = Alignment.CenterStart,
-    ) {
-        Text(label, color = if (enabled) colors.foreground else colors.inputHint, fontSize = 16.sp,
-            fontWeight = AndroidWeights.label)
-    }
+    TextAction(label, colors, enabled = enabled, style = TextActionStyle.Neutral, modifier = Modifier.fillMaxWidth(),
+        labelWeight = AndroidWeights.label, click = click)
 }
