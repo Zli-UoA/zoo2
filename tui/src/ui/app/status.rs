@@ -109,11 +109,35 @@ impl OwnStatus {
     }
 }
 
-/// 保存の応答と、保存した時点の自分の行。Shape の自分の行が `before` から変わるまで使う。
+/// まだ Shape に反映されていない保存の応答（保存の番号の順）と、その前の自分の行。
 #[derive(Debug)]
 struct Saved {
     before: OwnStatus,
-    profile: OwnStatus,
+    pending: Vec<(u64, OwnStatus)>,
+}
+
+impl Saved {
+    fn latest(&self) -> Option<&OwnStatus> {
+        self.pending.last().map(|(_, profile)| profile)
+    }
+
+    fn record(&mut self, seq: u64, profile: OwnStatus) {
+        let at = self.pending.partition_point(|(other, _)| *other < seq);
+        self.pending.insert(at, (seq, profile));
+    }
+
+    /// Shape の自分の行に合わせる。自分の保存が届いたら、それまでの応答を捨てて後の保存を残す
+    /// （A→B→C と続けて保存して B が先に届いても、C を残す）。保存前の行とも、どの応答とも違えば
+    /// 別の端末か期限切れの掃除による変更なので、すべて捨てる。残りがあれば true。
+    fn settle(&mut self, own: &OwnStatus) -> bool {
+        if let Some(index) = self.pending.iter().rposition(|(_, saved)| saved == own) {
+            self.pending.drain(..=index);
+            self.before = own.clone();
+        } else if *own != self.before {
+            self.pending.clear();
+        }
+        !self.pending.is_empty()
+    }
 }
 
 #[derive(Debug, Default)]
@@ -128,8 +152,7 @@ pub(in crate::ui) struct Editor {
     pub(in crate::ui) error: Option<String>,
     /// 保存の番号。閉じたあとや、やり直したあとの古い応答を捨てる。
     seq: u64,
-    /// 最後に送った保存の番号。閉じたあとに届いた応答も、最新なら次の編集に使う。
-    sent: u64,
+    /// 閉じたあとに届いた応答も、次の編集に使う。
     saved: Option<Saved>,
     /// 自分のプロフィールの取得の番号と、取得中か（Shape に自分の行がないとき）。
     fetch: u64,
@@ -159,7 +182,6 @@ impl Editor {
             emoji: clean(&emoji),
             text: clean(&text),
             seq: self.seq,
-            sent: self.sent,
             saved: self.saved.take(),
             fetch: self.fetch,
             fetching: false,
@@ -262,21 +284,23 @@ impl App {
     /// それ以外は Shape の自分の行から始める。Shape の同期前は開かない（空の値から始めると、
     /// 本文だけを直して保存したときに、サーバーの絵文字と期限まで消してしまう）。
     pub(super) fn open_status_editor(&mut self) {
+        // 自分の行が先に届いていても、同期が終わるまでは古い値かもしれない。
+        if !self.store.is_synced(&ShapeId::Users) {
+            self.notify("ユーザー一覧を読み込み中です。読み込み後に開いてください");
+            return;
+        }
         self.settle_saved_status();
         let now = now_utc();
         let saved = self
             .status_editor
             .saved
             .as_ref()
-            .map(|saved| saved.profile.clone());
+            .and_then(Saved::latest)
+            .cloned();
         let own = self.store.user(&self.me.id).map(OwnStatus::from_user);
         let status = match (saved, own) {
             (Some(saved), Some(_)) => saved,
             (None, Some(own)) => own,
-            (_, None) if !self.store.is_synced(&ShapeId::Users) => {
-                self.notify("ユーザー一覧を読み込み中です。読み込み後に開いてください");
-                return;
-            }
             // ゲストや、チャンネルに参加していないユーザーは共有の Shape にいない。保存の応答より
             // 新しい値（別の端末での変更）もあり得るので、毎回読む。
             (_, None) => return self.fetch_own_status(),
@@ -326,17 +350,18 @@ impl App {
         }
     }
 
-    /// Shape の自分の行が保存前から変わったら（この保存・別の端末・期限切れの掃除のいずれでも）、
-    /// 保存の応答は使わない。
+    /// Shape の自分の行に合わせて、反映済み・上書き済みの保存の応答を捨てる（[`Saved::settle`]）。
     pub(super) fn settle_saved_status(&mut self) {
-        let Some(saved) = &self.status_editor.saved else {
-            return;
-        };
         let Some(own) = self.store.user(&self.me.id).map(OwnStatus::from_user) else {
             return;
         };
-        if own != saved.before || own == saved.profile {
-            self.status_editor.saved = None;
+        let editor = &mut self.status_editor;
+        if editor
+            .saved
+            .as_mut()
+            .is_some_and(|saved| !saved.settle(&own))
+        {
+            editor.saved = None;
         }
     }
 
@@ -445,7 +470,6 @@ impl App {
         editor.busy = true;
         editor.error = None;
         editor.seq += 1;
-        editor.sent = editor.seq;
         let seq = editor.seq;
         let before = self
             .store
@@ -475,13 +499,14 @@ impl App {
         result: Result<(bool, OwnStatus), String>,
     ) {
         let editor = &mut self.status_editor;
-        if seq == editor.sent
-            && let Ok((_, profile)) = &result
-        {
-            editor.saved = Some(Saved {
-                before,
-                profile: profile.clone(),
-            });
+        if let Ok((_, profile)) = &result {
+            editor
+                .saved
+                .get_or_insert_with(|| Saved {
+                    before,
+                    pending: Vec::new(),
+                })
+                .record(seq, profile.clone());
             self.settle_saved_status();
         }
         let editor = &mut self.status_editor;
@@ -756,6 +781,67 @@ mod tests {
         );
         press(&mut app, KeyCode::Char('s'));
         assert_eq!(app.status_editor.text, "C");
+    }
+
+    #[tokio::test]
+    async fn status_editor_does_not_open_when_the_own_row_arrives_before_the_sync_ends() {
+        let server = MockServer::start().await;
+        let (mut app, _events) = super::super::tests::api_test_app(&server.uri());
+        app.on_shape(ShapeEvent::Batch(
+            ShapeId::Users,
+            Batch {
+                reset: false,
+                changes: vec![Change::Upsert {
+                    key: "u1".into(),
+                    row: json!({"id":"u1","user_name":"alice","status_text":"古いかも"})
+                        .as_object()
+                        .unwrap()
+                        .clone(),
+                }],
+                up_to_date: false,
+            },
+        ));
+        press(&mut app, KeyCode::Char('s'));
+        assert_eq!(app.mode, Mode::Normal);
+        assert!(app.notice.as_ref().unwrap().0.contains("読み込み中"));
+    }
+
+    #[tokio::test]
+    async fn consecutive_saves_keep_the_latest_until_the_shape_reaches_it() {
+        let server = MockServer::start().await;
+        let (mut app, mut events) = super::super::tests::api_test_app(&server.uri());
+        let row = |text: &str| json!({"id":"u1","user_name":"alice","status_text":text});
+        feed_me(&mut app, row("A"));
+        for text in ["B", "C"] {
+            Mock::given(method("PATCH"))
+                .and(path("/api/users/me/profile"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                    "id":"u1","status_text":text,"status_emoji":"","status_expires_at":null
+                })))
+                .up_to_n_times(1)
+                .mount(&server)
+                .await;
+            press(&mut app, KeyCode::Char('s'));
+            press(&mut app, KeyCode::Tab);
+            app.status_editor.text = text.into();
+            press(&mut app, KeyCode::Enter);
+            settle(&mut app, &mut events).await;
+            assert_eq!(app.mode, Mode::Normal);
+        }
+        let reopen = |app: &mut App| {
+            press(app, KeyCode::Char('s'));
+            let text = app.status_editor.text.clone();
+            press(app, KeyCode::Esc);
+            text
+        };
+        // 1回目の保存の B が先に届いても、後から保存した C から始める。
+        feed_me(&mut app, row("B"));
+        assert_eq!(reopen(&mut app), "C");
+        feed_me(&mut app, row("C"));
+        assert_eq!(reopen(&mut app), "C");
+        // C の反映後は Shape に従う（別の端末での D）。
+        feed_me(&mut app, row("D"));
+        assert_eq!(reopen(&mut app), "D");
     }
 
     #[tokio::test]
