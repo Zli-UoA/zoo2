@@ -79,23 +79,29 @@ function usePresenceHub(enabled: boolean, userId: string | null) {
     setHub(next);
     // Desktop: closing the window to the tray counts as closing zoo. The event comes only when
     // the window changes, so a page loaded behind the tray (signing in from the tray) reads the
-    // current state before the first heartbeat; an event that arrives first wins.
+    // current state before the first heartbeat. It is read only once the listener is in place,
+    // so a change in between is not missed; an event that arrives before the answer wins.
     let unlisten: (() => void) | null = null;
     let cancelled = false;
     let heard = false;
-    void desktopListen<boolean>("zoo://main-window", (visible) => {
+    const listening = desktopListen<boolean>("zoo://main-window", (visible) => {
       heard = true;
       next.setHiddenToTray(!visible);
-    }).then((stop) => {
-      if (cancelled) stop();
-      else unlisten = stop;
-    });
+    }).then(
+      (stop) => {
+        if (cancelled) stop();
+        else unlisten = stop;
+      },
+      () => {},
+    );
     if (isDesktopSession()) {
-      void desktopMainWindowVisible().then((visible) => {
-        if (cancelled) return;
-        if (!heard && !visible) next.setHiddenToTray(true);
-        next.start();
-      });
+      void listening
+        .then(() => desktopMainWindowVisible())
+        .then((visible) => {
+          if (cancelled) return;
+          if (!heard && !visible) next.setHiddenToTray(true);
+          next.start();
+        });
     } else {
       next.start();
     }

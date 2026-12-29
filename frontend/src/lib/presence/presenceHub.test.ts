@@ -487,6 +487,51 @@ describe("PresenceHub", () => {
     expect(hub.getOwn()).toMatchObject({ presence: "away", override: "away" });
   });
 
+  it("reads again after the first read when the Shape showed a newer revision meanwhile", async () => {
+    env = setup();
+    let finishRead!: () => void;
+    env.server.profile = { presence: "active", presence_override: "auto", profile_rev: 1 };
+    env.server.profileDelay = new Promise<void>((resolve) => (finishRead = resolve));
+    const hub = env.open();
+    // Another device saved revision 2 while the first read (of revision 1) was on its way.
+    hub.noteRevision(2);
+    env.server.profileDelay = Promise.resolve();
+    env.server.profile = {
+      presence: "active",
+      presence_override: "auto",
+      dnd_until: "2099-01-01T00:00:00Z",
+      profile_rev: 2,
+    };
+    finishRead();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(env.client.get).toHaveBeenCalledTimes(2);
+    expect(hub.getOwn()).toMatchObject({ rev: 2, dndUntil: Date.parse("2099-01-01T00:00:00Z") });
+    // Seen and read: nothing more.
+    hub.noteRevision(2);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(env.client.get).toHaveBeenCalledTimes(2);
+  });
+
+  it("reads the own profile before a change, so the change carries its revision", async () => {
+    env = setup();
+    env.server.profile = { presence: "active", presence_override: "auto", profile_rev: 3 };
+    let failRead = true;
+    env.client.get.mockImplementation(async () => {
+      if (failRead) throw new Error("offline");
+      return env.server.profile;
+    });
+    const hub = env.open();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(hub.getOwn().dndKnown).toBeFalsy();
+    // Still unreadable: the change is not sent without a revision.
+    await expect(hub.pauseNotifications(null)).rejects.toThrow();
+    expect(env.count("/api/users/me/profile")).toBe(0);
+    failRead = false;
+    await hub.pauseNotifications(null);
+    const patch = env.calls.find(([path]) => path === "/api/users/me/profile");
+    expect(patch?.[1]?.body).toMatchObject({ dnd_until: null, base_rev: 3 });
+  });
+
   it("keeps the manual setting a newer heartbeat confirmed over an older read", async () => {
     env = setup();
     const hub = env.open();
@@ -506,7 +551,7 @@ describe("PresenceHub", () => {
     expect(hub.getOwn()).toMatchObject({ presence: "active", override: "auto" });
   });
 
-  it("reads the own profile again for a newer revision saved elsewhere, once at a time", async () => {
+  it("reads the own profile again for a newer revision saved elsewhere, once per revision", async () => {
     env = setup();
     env.server.profile = { presence: "active", presence_override: "auto", profile_rev: 1 };
     const hub = env.open();
@@ -531,8 +576,8 @@ describe("PresenceHub", () => {
     expect(env.client.get).toHaveBeenCalledTimes(2);
     finishRead();
     await vi.advanceTimersByTimeAsync(0);
-    // The second note arrived while reading: one more read after it, no more.
-    expect(env.client.get).toHaveBeenCalledTimes(3);
+    // The same revision noted again while reading is read only once.
+    expect(env.client.get).toHaveBeenCalledTimes(2);
     expect(hub.getOwn()).toMatchObject({ rev: 2, dndUntil: Date.parse("2099-01-01T00:00:00Z") });
   });
 

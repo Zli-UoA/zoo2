@@ -40,7 +40,7 @@
     "conflict": "你編輯緊嘅時候，已儲存嘅個人檔案更新咗。請睇清楚而家嘅狀態，再儲存一次。",
     "savedNow": "而家儲存咗嘅狀態",
     "useSaved": "用呢個內容編輯",
-    "settingConflict": "你揀緊嘅時候，已儲存嘅設定更新咗。而家顯示緊目前嘅設定，請再揀一次。"
+    "settingConflict": "已儲存嘅設定比顯示緊嗰啲更新。而家顯示緊目前嘅設定，請再揀一次。"
   },
   "integrationStatus": {
     "slackQueueDescription": "已到預定執行時間嘅工作。統計唔計租約同提早喚醒訊號。",
