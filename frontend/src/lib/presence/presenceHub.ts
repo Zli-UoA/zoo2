@@ -299,12 +299,24 @@ export class PresenceHub {
     const rev = typeof profile.profile_rev === "number" ? profile.profile_rev : undefined;
     if (rev !== undefined && this.own.rev !== undefined && rev < this.own.rev) return false;
     const presence = isPresence(profile.presence) && !unknownLamp ? profile.presence : undefined;
+    const override = profile.presence_override === "away" ? "away" : "auto";
     // A heartbeat answered after this read also settled the manual setting (its `presence` is
     // away only while away is set by hand, on any device), so both stay as the heartbeat left them.
+    // Except a read with a newer revision than the shown settings and another manual setting: it
+    // was saved after them (manual away on another device), and the heartbeat carries no
+    // revision to tell otherwise. Its manual setting is shown; the heartbeat's lamp stays unless
+    // it came from the manual away that ended.
+    const newerManual =
+      keepPresence &&
+      rev !== undefined &&
+      (this.own.rev === undefined || rev > this.own.rev) &&
+      override !== this.own.override;
     this.setOwn({
-      ...(keepPresence
-        ? {}
-        : { presence, override: profile.presence_override === "away" ? "away" : "auto" }),
+      ...(!keepPresence
+        ? { presence, override }
+        : newerManual
+          ? { override, ...(override === "auto" && { presence }) }
+          : {}),
       dndUntil: parseTime(profile.dnd_until),
       dndKnown: true,
       status: {
@@ -391,8 +403,11 @@ export class PresenceHub {
    * may still be active, so the own lamp shows unknown rather than a stale value.
    */
   private forgetOwnPresence() {
-    if (this.own.override === "away" || this.own.presence === undefined) return;
+    if (this.own.presence === undefined) return;
+    // Newer than a read in flight: its automatic presence is not shown. Manual away still shows
+    // away, but a read that ended it leaves the lamp unknown, not away.
     this.lampCleared += 1;
+    if (this.own.override === "away") return;
     this.setOwn({ presence: undefined });
     this.post({ kind: "presence", presence: null });
   }
