@@ -188,12 +188,16 @@ class Session(
         UserStatusClock(users.displayRows, config.userId, snapshotFlow { env.visible }, scope, users.connectionRows) {
             // 所属 0 件などで名簿に本人がいないときだけ使う。編集に要る版（profile_rev）も返る。在席の処理が起動時に読む
             // 本人のプロフィールと同じ 1 本の読み込みを使い、別に GET しない。
-            presence.ownProfile().ownUserStatus()
+            presence.ownProfile(reload = reloadOwnProfile.also { reloadOwnProfile = false }).ownUserStatus()
         }
     }
+    private var reloadOwnProfile = false
 
     /** 本人の値の読み込み（名簿に本人がいないとき）に失敗していれば、読み直す。 */
-    fun retryOwnUserStatus() = userStatusClock.retry()
+    fun retryOwnUserStatus() {
+        if (userStatusClock.own.value.loadFailed) reloadOwnProfile = true
+        userStatusClock.retry()
+    }
     val userStatuses: StateFlow<UserStatuses> get() = userStatusClock.statuses
 
     /**

@@ -398,11 +398,11 @@ class PresenceHub(
 
     /**
      * 本人のプロフィール（ステータスの値と版を含む）。採用済みならそれを返し、まだなら同じ 1 本の読み込みを待つ
-     * （ほかの部品が別に GET しない）。読めなければ例外。
+     * （ほかの部品が別に GET しない）。[reload]（利用者の再試行）では読み直す。読めなければ例外。
      */
-    suspend fun ownProfile(): JsonObject {
-        lastProfile?.let { return it }
-        loadOwn()
+    suspend fun ownProfile(reload: Boolean = false): JsonObject {
+        if (!reload) lastProfile?.let { return it }
+        loadOwn(fresh = reload)
         return lastProfile ?: error("Own profile is unavailable")
     }
 
