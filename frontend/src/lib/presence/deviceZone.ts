@@ -71,9 +71,8 @@ export function writeDetected(userId: string, zone: string) {
 
 /**
  * What to do with a detection: `send` it, `keep` it as this device's last detection without
- * sending, or `skip`. A device sends only the first time, when its own zone changed, or while
- * the account has none, so a device that did not move does not take back the zone another
- * device set later.
+ * sending, or `skip`. A device sends only the first time and when its own zone changed, so a
+ * device that did not move does not take back the zone another device set later.
  */
 export function zoneAction(
   detected: string,
@@ -82,8 +81,9 @@ export function zoneAction(
 ): "send" | "keep" | "skip" {
   if (!zone.automatic) return "skip";
   if (detected === zone.name) return detected === last ? "skip" : "keep";
-  if (zone.name === null || detected !== last) return "send";
-  return "skip";
+  // Not the last detection again: an account without a zone keeps one only after a 400, which
+  // is not repeated until the device changes.
+  return detected !== last ? "send" : "skip";
 }
 
 /**

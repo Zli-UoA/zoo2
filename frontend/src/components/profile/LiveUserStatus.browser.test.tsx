@@ -980,6 +980,25 @@ describe("LiveUserStatus", () => {
     ]);
   });
 
+  it("keeps a roster member's status and offers a retry when their time zone fails to load", async () => {
+    state.profileId = "peer";
+    const peerCalls = () =>
+      state.get.mock.calls.filter(([path]) => path === "/api/users/peer/profile");
+    state.get.mockImplementation(async (path: string) => {
+      if (path !== "/api/users/peer/profile") return state.profile;
+      if (peerCalls().length === 1) throw new Error("offline");
+      return { id: "peer", time_zone: "Asia/Kathmandu" };
+    });
+    renderSlots();
+    const peer = await screen.findByTestId("profile");
+    expect(peer.textContent).toContain("昼休み");
+    await waitFor(() => expect(peer.textContent).toContain("現地時刻を読み込めませんでした。"));
+    expect(peer.textContent).toContain("昼休み");
+    await userEvent.click(screen.getByRole("button", { name: "再試行" }));
+    await waitFor(() => expect(peer.textContent).toContain("Asia/Kathmandu、UTC+05:45"));
+    expect(peerCalls()).toHaveLength(2);
+  });
+
   it("applies the device time zone while automatic and says that everyone sees it", async () => {
     const device = Intl.DateTimeFormat().resolvedOptions().timeZone;
     const info = vi.spyOn(toast, "info");

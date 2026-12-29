@@ -35,6 +35,7 @@
     "saveFailed": "Couldn't save. Please try again.",
     "presenceFailed": "Switched back to automatic, but couldn't update your presence.",
     "loadFailed": "Couldn't load the status.",
+    "localTimeFailed": "Couldn't load the local time.",
     "retry": "Retry",
     "saving": "Waiting for the previous save…",
     "conflict": "The saved profile is newer than the one this edit started from. Check the current value and save again.",

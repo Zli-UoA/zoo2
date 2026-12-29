@@ -102,7 +102,8 @@ function ownZone(profile: OwnProfile): OwnZone | undefined {
 /** Shared between the tabs of one account so every tab shows the same own state. */
 type OwnMessage =
   /** `savedAt`: when the save answered; an older save does not overwrite a newer one. */
-  | { kind: "profile"; profile: OwnProfile; savedAt?: number }
+  /** `zoneOnly`: a save of the time zone alone, which leaves presence and heartbeats alone. */
+  | { kind: "profile"; profile: OwnProfile; savedAt?: number; zoneOnly?: boolean }
   /**
    * `presence` null is unknown, absent keeps it. `sentAt` is when a heartbeat the server
    * accepted was sent; its answer predates any save that answered before that.
@@ -223,6 +224,10 @@ export class PresenceHub {
   private beatsAccepted = 0;
   /** When the latest known save of the own profile answered (here or in another tab). */
   private lastSavedAt = 0;
+  /** `lastSavedAt` of the saves that may change presence (not time-zone-only saves). */
+  private presenceSavedAt = 0;
+  /** When the last own read whose time zone was applied started: saves before it are in it. */
+  private zoneReadFrom = 0;
   private lastSent: number | null = null;
   private lastActivityWrite = 0;
   private memoryActivity: number | null = null;
@@ -324,12 +329,19 @@ export class PresenceHub {
         if (message.savedAt < this.lastSavedAt) return;
       }
       // Zone saves keep the revision, so the answer time orders them: a save that answered
-      // before one this tab already has does not bring its zone back.
-      const older = message.savedAt !== undefined && message.savedAt < this.lastSavedAt;
-      if (message.savedAt !== undefined)
+      // before one this tab already has, or before a read this tab applied, does not bring its
+      // zone back.
+      const older =
+        message.savedAt !== undefined &&
+        (message.savedAt < this.lastSavedAt || message.savedAt < this.zoneReadFrom);
+      const zoneOnly = message.zoneOnly === true;
+      if (message.savedAt !== undefined) {
         this.lastSavedAt = Math.max(this.lastSavedAt, message.savedAt);
-      const applied = this.applyProfile(message.profile);
-      if (applied) this.ownGen += 1;
+        if (!zoneOnly) this.presenceSavedAt = Math.max(this.presenceSavedAt, message.savedAt);
+      }
+      // A zone-only save changed no presence, so heartbeats in flight stay valid.
+      const applied = this.applyProfile(message.profile, zoneOnly);
+      if (applied && !zoneOnly) this.ownGen += 1;
       if (message.savedAt !== undefined ? !older : applied) this.applyZone(message.profile);
     } else if (message.kind === "reload") {
       void this.loadOwn();
@@ -342,7 +354,7 @@ export class PresenceHub {
       // another tab's heartbeat was in flight): keep the saved setting.
       else if (
         message.presence &&
-        !(message.sentAt !== undefined && message.sentAt <= this.lastSavedAt)
+        !(message.sentAt !== undefined && message.sentAt <= this.presenceSavedAt)
       )
         this.applyHeartbeat(
           message.effective_presence ?? message.presence,
@@ -745,6 +757,7 @@ export class PresenceHub {
     const gen = this.ownGen;
     const zoneGen = this.zoneGen;
     const beats = this.beatsAccepted;
+    const readFrom = Date.now();
     if (this.own.profileFailed) this.setOwn({ profileFailed: false });
     try {
       // Given up after the time limit like other requests, so a read asked for meanwhile (a
@@ -757,7 +770,10 @@ export class PresenceHub {
       const current = profile.profile_rev !== undefined || gen === this.ownGen;
       if (!this.stopped && current) this.applyProfile(profile, beats !== this.beatsAccepted);
       const zone = ownZone(profile);
-      if (!this.stopped && zone && zoneGen === this.zoneGen) this.setOwn({ zone });
+      if (!this.stopped && zone && zoneGen === this.zoneGen) {
+        this.zoneReadFrom = Math.max(this.zoneReadFrom, readFrom);
+        this.setOwn({ zone });
+      }
     } catch {
       // Keep the last known values; a missing own status can be retried.
       if (!this.stopped && !this.own.status) this.setOwn({ profileFailed: true });
@@ -793,14 +809,19 @@ export class PresenceHub {
   async patchOwn(body: Record<string, unknown>, signal?: AbortSignal): Promise<OwnProfile> {
     const abort = signal ? anySignal(this.abort.signal, signal) : this.abort.signal;
     let saved: OwnProfile | undefined;
+    // The time zone alone changes no presence: heartbeats in flight stay valid.
+    const zoneOnly = Object.keys(body).every(
+      (key) => key === "time_zone" || key === "time_zone_automatic",
+    );
     const adopt = (profile: OwnProfile) => {
       if (this.stopped) return;
       const savedAt = this.nextSavedAt();
       this.lastSavedAt = savedAt;
-      if (this.applyProfile(profile)) this.ownGen += 1;
+      if (!zoneOnly) this.presenceSavedAt = savedAt;
+      if (this.applyProfile(profile, zoneOnly) && !zoneOnly) this.ownGen += 1;
       this.applyZone(profile);
       // Posted before the lock is released, so the next save (in any tab) answers later.
-      this.post({ kind: "profile", profile, savedAt });
+      this.post({ kind: "profile", profile, savedAt, ...(zoneOnly && { zoneOnly }) });
     };
     const save = async () => {
       // A save that does not answer within the limit releases the lock for the other tabs.
