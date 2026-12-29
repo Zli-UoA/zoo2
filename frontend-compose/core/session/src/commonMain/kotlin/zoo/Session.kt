@@ -165,8 +165,9 @@ class Session(
 
     /** 本人のステータスを保存する。応答（保存済みのプロフィール）を名簿に届くまで表示に使う。 */
     suspend fun saveUserStatus(status: UserStatus): UserStatus {
+        val before = repo.users.displayRows.value.firstOrNull { it.text("id") == config.userId }?.userStatus()
         val saved = (api.request("/api/users/me/profile", "PATCH", status.payload()) as JsonObject).userStatus()
-        userStatusClock.saved(saved)
+        userStatusClock.saved(saved, before)
         return saved
     }
 

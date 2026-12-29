@@ -83,6 +83,9 @@ class UserStatuses(private val byId: Map<String, UserStatus>, val nextExpiry: Lo
     operator fun get(userId: String): UserStatus? = byId[userId]
     val size: Int get() = byId.size
 
+    /** 表示中の絵文字（カスタム絵文字の一覧を読む必要があるかの判定に使う）。 */
+    val emojis: Set<String> by lazy { byId.values.mapNotNullTo(HashSet()) { it.emoji.takeIf(String::isNotEmpty) } }
+
     companion object {
         val Empty = UserStatuses(emptyMap(), null)
     }
@@ -120,18 +123,24 @@ class UserStatusClock(
     scope: CoroutineScope,
     private val now: () -> Long = { kotlin.time.Clock.System.now().toEpochMilliseconds() },
 ) {
-    private val saved = MutableStateFlow<UserStatus?>(null)
+    /** 保存の応答と、保存前の名簿の自分の値（名簿にいなければ null）。 */
+    private class Saved(val status: UserStatus, val before: UserStatus?)
+    private val saved = MutableStateFlow<Saved?>(null)
 
-    /** 保存の応答を、名簿が同じ値になるまで本人の表示に使う。 */
-    fun saved(status: UserStatus) {
-        saved.value = status
+    /**
+     * 保存の応答を、名簿に届くまで本人の表示に使う。名簿の自分の値が保存した値になるか、
+     * 保存前の値から変わった（別の端末での変更や清掃）時点で名簿に戻す（Web と同じ）。
+     */
+    fun saved(status: UserStatus, before: UserStatus?) {
+        saved.value = Saved(status, before)
     }
 
     val statuses: StateFlow<UserStatuses> = combine(rows, saved, resumes) { list, own, _ -> list to own }
         .transformLatest { (list, own) ->
-            val pending = own?.takeUnless { status ->
-                list.firstOrNull { it.text("id") == selfId }?.userStatus() == status
-            }
+            val pending = own?.takeIf { save ->
+                val row = list.firstOrNull { it.text("id") == selfId }?.userStatus()
+                row != save.status && row == save.before
+            }?.status
             if (own != null && pending == null) saved.compareAndSet(own, null)
             while (true) {
                 val at = now()

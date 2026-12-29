@@ -165,8 +165,8 @@ private fun ChannelListHost.directoryAction(
                 when (input.kind) {
                     // 詳細のシートを開く。削除できる相手は、シートから削除の確認へ進む。
                     DirectoryKind.Members -> state.userDetail =
-                        UserDetailRequest(item.id, item.takeIf { canChangeMember(channel, item.id, removing = true) })
-                    DirectoryKind.Thread -> state.userDetail = UserDetailRequest(item.id)
+                        UserDetailRequest(item.id, item, item.takeIf { canChangeMember(channel, item.id, removing = true) })
+                    DirectoryKind.Thread -> state.userDetail = UserDetailRequest(item.id, item)
                     DirectoryKind.Invite -> if (canChangeMember(channel, item.id, removing = false)) {
                         state.addMember(checkNotNull(channel), item.id)
                     }

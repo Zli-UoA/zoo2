@@ -366,9 +366,15 @@ fun ConnectedScreens(
     val pickerOpen = insertingEmoji || reaction != null || pickingStatusEmoji
     val allowAccountEmoji = reaction == null || pickingStatusEmoji || screen !is AndroidScreen.Home &&
         screen !is AndroidScreen.Post && screen !is AndroidScreen.Profile
+    val statusDisplay = rememberUserStatusDisplay(session, users, state.workspaceEmojiIndex)
+    val emojiIndex = state.workspaceEmojiIndex
+    val draftEmoji = state.statusEditor?.emoji
+    val statusEmoji = remember(statusDisplay, emojiIndex, draftEmoji) {
+        (statusDisplay.statuses.emojis + listOfNotNull(draftEmoji)).any { isWorkspaceEmojiCandidate(it) && it !in emojiIndex }
+    }
     val retryEmoji = rememberScreenResources(session, state, screen,
         env.visible && env.online && !documentCovering && !zapCovering && state.previews.mediaPreview == null && !showFullCall,
-        pickerOpen, allowAccountEmoji, feed.resources)
+        pickerOpen, allowAccountEmoji, feed.resources, statusEmoji)
     val loadImage = rememberScreenImageLoader(session, platform, screen is AndroidScreen.Home, restoredHomeImages)
     val previewRequest = rememberPagePreviewRequest(session, screen, previewService.takeIf {
         env.online && env.visible && !documentCovering && !zapCovering && state.previews.mediaPreview == null && !showFullCall
@@ -376,7 +382,6 @@ fun ConnectedScreens(
     // ホームタブを非表示にしても、チャンネルの投稿リンクはプレビューできる。
     val linkedPosts = rememberPostPreviews(session, shown = true,
         active = env.visible && env.online, limit = platform.navigationCacheLimit)
-    val statusDisplay = rememberUserStatusDisplay(session, users, state.workspaceEmojiIndex)
     val compactCall = callScreen?.takeIf { !showFullCall }
     val windowDispatch = windowStore.dispatcher { action ->
         when {
@@ -559,7 +564,8 @@ fun ConnectedScreens(
             val statusEditor = state.statusEditor
             if (pickingStatusEmoji && statusEditor != null) {
                 dismiss()
-                statusEditor.emoji = if (choice.value.startsWith("kitchen:")) ":kitchen_${choice.value.removePrefix("kitchen:")}:" else choice.value
+                // Emoji Kitchen もリアクションと同じ `kitchen:…` で保存する（Web・TUI と同じ）。
+                statusEditor.emoji = choice.value
                 statusEditor.failed = false
             } else if (reaction != null) {
                 dismiss()

@@ -68,8 +68,8 @@ internal fun UserStatusSheets(
         }
         if (detail != null) {
             val row = usersById[detail.userId]
-            val name = row?.dmUserName() ?: detail.removal?.title ?: row?.text("user_name").orEmpty()
-            val handle = row?.text("user_name")?.removePrefix("@")?.takeIf { it.isNotEmpty() }?.let { "@$it" }
+            val name = row?.dmUserName() ?: detail.item?.title ?: row?.text("user_name").orEmpty()
+            val handle = (row?.text("user_name") ?: detail.item?.detail)?.removePrefix("@")?.takeIf { it.isNotEmpty() }?.let { "@$it" }
             UserDetailSheet(name, handle, row?.let { timelineAvatarUrl(session.config.apiBaseUrl, it) },
                 display.statuses[detail.userId], colors,
                 dismiss = { if (state.channelWindow.userDetail === detail) state.channelWindow.userDetail = null },

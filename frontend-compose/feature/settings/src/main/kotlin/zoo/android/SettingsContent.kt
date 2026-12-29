@@ -19,7 +19,7 @@ interface SettingsContent : SettingsWindow {
     /** 「ステータスを更新する」の現在値。カスタム・アカウント絵文字は本文があれば本文だけを示す。 */
     private fun statusSummary(): String {
         val status = app.userStatuses.value[app.config.userId] ?: return app.t("userStatus.unset")
-        val emoji = status.emoji.takeUnless { status.text.isNotEmpty() && it.startsWith(':') }.orEmpty()
+        val emoji = status.emoji.takeUnless { status.text.isNotEmpty() && isStatusEmojiCode(it) }.orEmpty()
         return listOf(emoji, status.text).filter { it.isNotEmpty() }.joinToString(" ")
     }
 

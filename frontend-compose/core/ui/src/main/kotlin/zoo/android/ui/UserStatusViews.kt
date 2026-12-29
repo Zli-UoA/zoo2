@@ -55,7 +55,9 @@ class UserStatusDisplay(
 
 val LocalUserStatusDisplay = compositionLocalOf { UserStatusDisplay() }
 
-private fun isEmojiCode(value: String) = value.length > 2 && value.startsWith(':') && value.endsWith(':')
+/** 画像にする絵文字のコード（カスタム・アカウント絵文字と Emoji Kitchen の `kitchen:…`）。 */
+fun isStatusEmojiCode(value: String) =
+    value.startsWith("kitchen:") || value.length > 2 && value.startsWith(':') && value.endsWith(':')
 
 /**
  * ステータスの絵文字。画像の絵文字は共有の画像キャッシュから読み、未知のコードや取得できない画像は元の文字列を示す。
@@ -65,7 +67,7 @@ private fun isEmojiCode(value: String) = value.length > 2 && value.startsWith(':
 fun StatusEmoji(emoji: String, size: Dp, color: Color, modifier: Modifier = Modifier) {
     val display = LocalUserStatusDisplay.current
     val url = remember(emoji, display) { display.image(emoji) }
-    val kitchen = if (url == null) kitchenBodyReaction(emoji) else null
+    val kitchen = if (url == null) emoji.takeIf { it.startsWith("kitchen:") } else null
     val cached = LocalCachedTimelineImage.current
     val load = LocalTimelineImage.current
     val kitchenImage = LocalKitchenReactionImage.current
@@ -90,7 +92,7 @@ fun StatusEmoji(emoji: String, size: Dp, color: Color, modifier: Modifier = Modi
         image != null -> Image(image, emoji, modifier.size(size))
         !failed -> Spacer(modifier.size(size))
         // 画像にできないコードは、元の文字列を小さく示す。
-        isEmojiCode(emoji) -> Text(emoji, modifier, color = color, fontSize = UserStatusDesign.noteSize,
+        isStatusEmojiCode(emoji) -> Text(emoji, modifier, color = color, fontSize = UserStatusDesign.noteSize,
             maxLines = 1, overflow = TextOverflow.Ellipsis)
         else -> Text(emoji, modifier, color = color, fontSize = glyphSize, lineHeight = glyphSize, maxLines = 1)
     }
@@ -183,7 +185,7 @@ fun UserStatusEditorSheet(
                 for (option in StatusExpiry.options(state.current)) {
                     val selected = state.expiry == option
                     val label = androidLabel(option.key, option.fallback)
-                    val detail = if (option == StatusExpiry.Keep) state.current.expiresAt?.let { statusUntilLabel(it, at) } else null
+                    val detail = if (option == StatusExpiry.Keep) state.current.expiresAt?.let { statusUntilLabel(it, at, ZoneId.of(zone.id)) } else null
                     Row(
                         Modifier.fillMaxWidth().heightIn(min = AndroidControlSize.target)
                             .clip(RoundedCornerShape(UserStatusDesign.fieldCorner))

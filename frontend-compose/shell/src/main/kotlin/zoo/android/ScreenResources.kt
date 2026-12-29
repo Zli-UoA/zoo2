@@ -65,6 +65,8 @@ private suspend fun loadEmoji(session: Session, force: Boolean = false) {
 internal fun rememberScreenResources(
     session: Session, state: ConnectedScreenState, screen: AndroidScreen, active: Boolean,
     pickerOpen: Boolean, allowAccountEmoji: Boolean, feed: FeedResources?,
+    /** 表示中のステータスか編集中の下書きに、一覧で引けていないカスタム絵文字がある。 */
+    statusEmoji: Boolean = false,
 ): () -> Unit {
     val usesAccountProfiles = when (screen) {
         is AndroidScreen.Conversation, is AndroidScreen.Thread, is AndroidScreen.Notifications,
@@ -99,7 +101,8 @@ internal fun rememberScreenResources(
         if (!active) return@buildSet
         if (usesAccountProfiles) add(ResourceRead.Profiles)
         val link = state.linkEmojiDemandVersion.takeIf { state.linkEmojiDemandCount > 0 }
-        if (pickerOpen || demand.emoji || link != null) add(ResourceRead.Emoji(pickerOpen, demand.emoji, link))
+        val entries = demand.emoji || statusEmoji
+        if (pickerOpen || entries || link != null) add(ResourceRead.Emoji(pickerOpen, entries, link))
         if (demand.hosts.isNotEmpty()) add(ResourceRead.Colors(demand.hosts))
     }
     val owner = rememberCoroutineScope()

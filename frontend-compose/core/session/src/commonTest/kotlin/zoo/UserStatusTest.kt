@@ -40,27 +40,70 @@ class UserStatusTest {
     }
 
     @Test
-    fun oneClockClearsAtTheNearestExpiryAndKeepsTheSavedValueUntilTheShapeMatches() = runTest {
-        val rows = MutableStateFlow(listOf(user("a", "🍱", "昼休み", "2026-12-27 03:10:00+00"), user("me", "", "", null)))
-        val resumes = MutableStateFlow(0)
-        val clock = UserStatusClock(rows, "me", resumes, backgroundScope, now = { base + testScheduler.currentTime })
+    fun oneClockClearsAtTheNearestExpiry() = runTest {
+        val rows = MutableStateFlow(listOf(user("a", "🍱", "昼休み", "2026-12-27 03:10:00+00")))
+        val clock = UserStatusClock(rows, "me", MutableStateFlow(0), backgroundScope, now = { base + testScheduler.currentTime })
         backgroundScope.launch { clock.statuses.collect {} }
         runCurrent()
         assertEquals("昼休み", clock.statuses.value["a"]?.text)
-
         advanceTimeBy(10 * 60_000 + 1)
         assertNull(clock.statuses.value["a"])
+    }
 
-        val saved = UserStatus("🏠", "在宅", null)
-        clock.saved(saved)
+    private class SavedStatus(scope: kotlinx.coroutines.CoroutineScope, before: Row) {
+        val rows = MutableStateFlow(listOf(before))
+        val clock = UserStatusClock(rows, "me", MutableStateFlow(0), scope, now = { 0L })
+        val own get() = clock.statuses.value["me"]
+    }
+
+    @Test
+    fun savedValueShowsUntilTheShapeDeliversIt() = runTest {
+        val state = SavedStatus(backgroundScope, user("me", "", "会議中", null))
+        backgroundScope.launch { state.clock.statuses.collect {} }
+        state.clock.saved(UserStatus("🏠", "在宅"), UserStatus("", "会議中"))
         runCurrent()
-        assertEquals(saved, clock.statuses.value["me"])
-        rows.value = listOf(user("me", "🏠", "在宅", null))
+        assertEquals("在宅", state.own?.text)
+        state.rows.value = listOf(user("me", "🏠", "在宅", null))
         runCurrent()
         // 名簿が追いついたあとは、別の端末での変更を名簿から反映する。
-        rows.value = listOf(user("me", "", "会議中", null))
+        state.rows.value = listOf(user("me", "", "外出中", null))
         runCurrent()
-        assertEquals("会議中", clock.statuses.value["me"]?.text)
+        assertEquals("外出中", state.own?.text)
+    }
+
+    @Test
+    fun anotherDeviceChangingTheValueFirstWinsOverTheSavedResponse() = runTest {
+        val state = SavedStatus(backgroundScope, user("me", "", "会議中", null))
+        backgroundScope.launch { state.clock.statuses.collect {} }
+        state.clock.saved(UserStatus("🏠", "在宅"), UserStatus("", "会議中"))
+        runCurrent()
+        // 保存した値が届く前に、名簿が保存前の値から別の値（別の端末・清掃）に変わった。
+        state.rows.value = listOf(user("me", "🚃", "移動中", null))
+        runCurrent()
+        assertEquals("移動中", state.own?.text)
+        state.rows.value = listOf(user("me", "", "", null))
+        runCurrent()
+        assertNull(state.own)
+    }
+
+    @Test
+    fun clearingAndResavingTheSameValueFollowTheShape() = runTest {
+        val state = SavedStatus(backgroundScope, user("me", "🍱", "昼休み", null))
+        backgroundScope.launch { state.clock.statuses.collect {} }
+        // 解除は名簿に届くまで空として出す。
+        state.clock.saved(UserStatus.Empty, UserStatus("🍱", "昼休み"))
+        runCurrent()
+        assertNull(state.own)
+        state.rows.value = listOf(user("me", "", "", null))
+        runCurrent()
+        assertNull(state.own)
+
+        // 保存前と同じ値を保存した場合は、すぐ名簿に戻す（以後の別端末の変更を隠さない）。
+        state.clock.saved(UserStatus.Empty, UserStatus.Empty)
+        runCurrent()
+        state.rows.value = listOf(user("me", "", "外出中", null))
+        runCurrent()
+        assertEquals("外出中", state.own?.text)
     }
 
     @Test
