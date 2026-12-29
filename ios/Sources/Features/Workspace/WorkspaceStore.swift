@@ -415,12 +415,21 @@ final class WorkspaceStore {
         scheduleStatusClock()
     }
 
-    /// 画面が名簿の外から持つ行（メンバー一覧・メンバー詳細）を表示するときの行。名簿（共有名簿、全件名簿の順）に
-    /// 同じ人がいればその行を、いなければ持っている行を使う。画面と期限の監視は、どちらもこの順で決める。
-    func statusRow(_ row: Person) -> Person { rosterRow(row.id) ?? row }
-
-    /// 名簿（共有名簿、全件名簿の順）にある行。
-    private func rosterRow(_ id: String) -> Person? { people[id] ?? directory?[id] }
+    /// 画面が名簿の外から持つ行（メンバー一覧・メンバー詳細）を表示するときの行。画面と期限の監視は、どちらもこれで決める。
+    /// - 共有名簿（Shape で更新され続ける）にいれば、その行。
+    /// - 全件名簿にだけいれば、表示名などは持っている行（直前に個別に取得したメンバーの行）を使い、
+    ///   ステータスと版だけを全件名簿から補う（開いた後に取り直していない全件名簿の古い表示名で上書きしない）。
+    /// - どちらにもいなければ、持っている行。
+    func statusRow(_ row: Person) -> Person {
+        if let shared = people[row.id] { return shared }
+        guard let listed = directory?[row.id] else { return row }
+        var person = row
+        person.status_text = listed.status_text
+        person.status_emoji = listed.status_emoji
+        person.status_expires_at = listed.status_expires_at
+        person.profile_rev = listed.profile_rev
+        return person
+    }
 
     /// 表示中の画面が持つ、名簿の行ではない期限（編集画面の「現在の期限を維持」と、409 で示した今の値の期限）。
     /// 名簿が変わって共有タイマーの対象から外れても、表示している間は期限で描き直せるようにする。
@@ -459,10 +468,10 @@ final class WorkspaceStore {
         }
         people.values.forEach(consider)
         directory?.values.forEach(consider)
-        // 表示中の画面が名簿の外から持つ行は、画面が `statusRow` でその行を表示するもの（名簿にない人）だけを含める。
-        // 名簿にいる人は画面も名簿の行を表示し、その期限は上で数えた。
+        // 表示中の画面が名簿の外から持つ行は、画面と同じく `statusRow` で決めた値を数える。
+        // 共有名簿にいる人は画面も共有名簿の行を表示し、その期限は上で数えた。
         for rows in shownStatusRows.values {
-            for person in rows where rosterRow(person.id) == nil { consider(person) }
+            for person in rows where people[person.id] == nil { consider(statusRow(person)) }
         }
         for at in shownStatusDeadlines.values.joined() where at > now {
             if next.map({ at < $0 }) ?? true { next = at }

@@ -126,6 +126,8 @@ final class PreviewChatClient: ChatClient {
     var heldRequests: Set<Int> = []
     /// テスト用：この種類の取得は、受けた後に失敗する。
     var failingKinds: Set<String> = []
+    /// テスト用：共有ユーザーに含めない人（全件名簿にだけいる人を試す）。
+    var hiddenFromShared: Set<String> = []
     /// テスト用：共有ユーザーの取得を、保存済みの名簿の復元（`fresh == false`）として返す。
     var peopleFromCache = false
 
@@ -141,7 +143,7 @@ final class PreviewChatClient: ChatClient {
     func requests(_ kind: String) -> [Int] { requestLog.indices.filter { requestLog[$0] == kind } }
 
     func peopleSnapshot() async throws -> (people: [Person], fresh: Bool) {
-        let people = listsCurrentUser ? previewPeople : previewPeople.filter { $0.id != currentUser.id }
+        let people = previewPeople.filter { (listsCurrentUser || $0.id != currentUser.id) && !hiddenFromShared.contains($0.id) }
         let value = await respond("people", people)
         if failingKinds.contains("people") { throw ZooError.rejected(503, "") }
         return (value, !peopleFromCache)
