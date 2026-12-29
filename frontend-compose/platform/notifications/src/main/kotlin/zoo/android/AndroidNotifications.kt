@@ -15,6 +15,8 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import zoo.*
 import zoo.android.ui.ConversationBubbleDesign
 
@@ -97,6 +99,7 @@ class AndroidNotifications(
     private val binding = store.identity().takeIf { it.server == app.config.apiBaseUrl && it.user == app.config.userId }?.binding
     internal val token = java.util.UUID.randomUUID().toString()
     private val inbox = NotificationInbox()
+    private val arrivals = PausedArrivals()
 
     private fun Row.alreadyRead(): Boolean = rootAt()?.let {
         store.alreadyRead(app.config.apiBaseUrl, app.config.userId, text("channel_id"), it)
@@ -166,7 +169,9 @@ class AndroidNotifications(
                     if (affected.isNotEmpty()) updateSummaries()
                 }
             }
-            app.repo.notifications.synchronizedRows.collectLatest(::update)
+            // 本人のプロフィールを読んだら、保留していた新着を判断する。
+            combine(app.repo.notifications.synchronizedRows, app.presence.own.map { it.loaded }.distinctUntilChanged()) { rows, _ -> rows }
+                .collectLatest(::update)
         }
         pictureAccessObserver = app.scope.launch {
             snapshotFlow {
@@ -202,10 +207,12 @@ class AndroidNotifications(
             }
         }
         // 通知の一時停止中は、サーバーと同じく新しい通知を端末に出さない（期限後や再開後にも出し直さない）。
-        val paused = app.presence.own.value.notificationsPaused(System.currentTimeMillis())
-        for (row in inbox.update(rows)) {
-            if (row.text("id") !in unread) continue
-            if (!paused && allowed() && row.text("channel_id").isNotEmpty() && row.text("notification_type") != "missed_call") {
+        // 本人のプロフィールを読むまでは停止中か分からないので、新着の判断を保留する。
+        val own = app.presence.own.value
+        val admitted = arrivals.admit(inbox.update(rows), own.loaded, own.notificationsPaused(System.currentTimeMillis()))
+        for (arrival in admitted) {
+            val row = unread[arrival.text("id")] ?: continue
+            if (allowed() && row.text("channel_id").isNotEmpty() && row.text("notification_type") != "missed_call") {
                 shown[row.text("id")] = row
                 post(row, refreshSummary = false, batch = posted, newPost = true)
             }

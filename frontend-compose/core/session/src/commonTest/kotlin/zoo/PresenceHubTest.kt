@@ -19,20 +19,39 @@ class PresenceHubTest {
         var failProfile = false
         /** 照会の応答を止める（遅い応答）。 */
         var queryGate: CompletableDeferred<Unit>? = null
+        /** heartbeat・本人のプロフィールの読み込みの応答を止める。プロフィールは要求を受けた時点の値を返す。 */
+        var beatGate: CompletableDeferred<Unit>? = null
+        var profileGate: CompletableDeferred<Unit>? = null
+        /** 本人のプロフィールの版（`profile_rev`）。null は版を返さない旧サーバー。 */
+        var rev: Long? = null
         val active = mutableSetOf<String>()
 
         fun profile() = obj("presence" to if (override == "away") "away" else "active",
-            "presence_override" to override, "dnd_until" to dndUntil)
+            "presence_override" to override, "dnd_until" to dndUntil, "profile_rev" to rev)
 
         suspend fun handle(path: String, method: String, body: JsonElement?): JsonElement {
             calls += Call(scope.testScheduler.currentTime, path, method, body as? JsonObject)
             return when (path) {
-                "/api/presence/heartbeat" -> obj("presence" to if (override == "away") "away" else "active")
+                "/api/presence/heartbeat" -> {
+                    beatGate?.await()
+                    obj("presence" to if (override == "away") "away" else "active")
+                }
                 "/api/users/me/profile" -> {
                     if (failProfile) error("offline")
-                    if (method == "PATCH") (body as JsonObject).let { patch ->
+                    if (method == "GET") {
+                        val read = profile()
+                        profileGate?.await()
+                        return read
+                    }
+                    (body as JsonObject).let { patch ->
+                        val base = patch["base_rev"]?.jsonPrimitive?.longOrNull
+                        val current = rev
+                        if (current != null && base != null && base != current) {
+                            throw ApiException(409, obj("error" to "profile_conflict", "profile" to profile()))
+                        }
                         patch["presence"]?.jsonPrimitive?.contentOrNull?.let { override = it }
                         if ("dnd_until" in patch) dndUntil = patch["dnd_until"]?.jsonPrimitive?.contentOrNull
+                        if (current != null) rev = current + 1
                     }
                     profile()
                 }
@@ -48,10 +67,16 @@ class PresenceHubTest {
 
         fun beats() = calls.filter { it.path == "/api/presence/heartbeat" }
         fun queries() = calls.filter { it.path == "/api/presence/query" }
+        fun reads() = calls.filter { it.path == "/api/users/me/profile" && it.method == "GET" }
+        fun queried(index: Int) = queries()[index].body!!["users"]!!.jsonArray.associate {
+            it.jsonObject.text("user_id") to it.jsonObject["channel_id"]?.jsonPrimitive?.contentOrNull
+        }
     }
 
-    private fun TestScope.hub(server: Server, sharedChannel: (String) -> String? = { null }) =
-        PresenceHub("me", backgroundScope, server::handle, { testScheduler.currentTime }, sharedChannel = sharedChannel)
+    private fun TestScope.hub(
+        server: Server,
+        channelFor: (String, List<String>) -> String? = { _, candidates -> candidates.firstOrNull() },
+    ) = PresenceHub("me", backgroundScope, server::handle, { testScheduler.currentTime }, channelFor = channelFor)
 
     private val second = 1_000L
     private val minute = 60 * second
@@ -202,7 +227,7 @@ class PresenceHubTest {
     fun shownUsersAreReadTogetherEveryThirtySecondsOnlyWhileTheAppIsInFront() = runTest {
         val server = Server(this)
         server.active += "a"
-        val hub = hub(server) { if (it == "b") "shared" else null }
+        val hub = hub(server) { id, candidates -> candidates.firstOrNull() ?: if (id == "b") "shared" else null }
         hub.start(online = true, visible = true, interactive = true)
         val releaseA = hub.retain("a")
         hub.retain("b")
@@ -297,14 +322,264 @@ class PresenceHubTest {
         runCurrent()
         hub.retain("b")
         hub.retain("c")
-        advanceTimeBy(20 * second)
+        advanceTimeBy(10 * second)
         runCurrent()
-        assertEquals(1, server.queries().size, "応答を待つ間は次の要求を送らない")
+        assertEquals(1, server.queries().size, "応答を待つ間（15秒まで）は次の要求を送らない")
         server.queryGate = null
         gate.complete(Unit)
         runCurrent()
         assertEquals(2, server.queries().size)
         assertEquals(setOf("a", "b", "c"), server.queries()[1].body!!["users"]!!.jsonArray.map { it.jsonObject.text("user_id") }.toSet())
+    }
+
+    @Test
+    fun aQueryWithoutAnAnswerForFifteenSecondsFailsAndBacksOff() = runTest {
+        val server = Server(this)
+        server.active += "a"
+        val hub = hub(server)
+        hub.start(online = true, visible = true, interactive = true)
+        hub.retain("a")
+        advanceTimeBy(300)
+        runCurrent()
+        assertEquals(Presence.Active, hub.others.value["a"])
+        server.queryGate = CompletableDeferred()
+        advanceTimeBy(30 * second)
+        runCurrent()
+        val sent = server.queries().last().at
+        advanceTimeBy(sent + 15 * second - 1 - testScheduler.currentTime)
+        runCurrent()
+        assertEquals(Presence.Active, hub.others.value["a"], "15秒までは応答を待つ")
+        advanceTimeBy(1)
+        runCurrent()
+        assertNull(hub.others.value["a"], "15秒で失敗として不明にする")
+        server.queryGate = null
+        advanceTimeBy(30 * second)
+        runCurrent()
+        assertEquals(sent + 15 * second + 30 * second, server.queries().last().at, "失敗の後は30秒待って読み直す")
+        assertEquals(Presence.Active, hub.others.value["a"])
+    }
+
+    @Test
+    fun hidingTheAppOrGoingOfflineCancelsTheQueryAndDropsItsAnswer() = runTest {
+        val server = Server(this)
+        server.active += "a"
+        val hub = hub(server)
+        hub.start(online = true, visible = true, interactive = true)
+        server.queryGate = CompletableDeferred()
+        hub.retain("a")
+        advanceTimeBy(300)
+        runCurrent()
+        assertEquals(1, server.queries().size)
+
+        // 照会中に隠すと取り消す。前面に戻したら、古い要求を待たずに読み直す。
+        hub.update(online = true, visible = false, interactive = true)
+        runCurrent()
+        server.queryGate!!.complete(Unit)
+        runCurrent()
+        assertNull(hub.others.value["a"], "隠している間に届くはずだった答えは使わない")
+        server.queryGate = CompletableDeferred()
+        advanceTimeBy(5 * second)
+        hub.update(online = true, visible = true, interactive = true)
+        runCurrent()
+        assertEquals(2, server.queries().size)
+
+        // 切断でも取り消し、オンラインに戻ったら読み直す。
+        hub.update(online = false, visible = true, interactive = true)
+        runCurrent()
+        server.queryGate!!.complete(Unit)
+        server.queryGate = null
+        runCurrent()
+        assertNull(hub.others.value["a"])
+        advanceTimeBy(5 * second)
+        hub.update(online = true, visible = true, interactive = true)
+        runCurrent()
+        assertEquals(3, server.queries().size)
+        assertEquals(Presence.Active, hub.others.value["a"])
+    }
+
+    @Test
+    fun guestsKeepTheChannelOfEachShownPlaceAndChooseAgainWhenItGoesAway() = runTest {
+        val server = Server(this)
+        server.active += "a"
+        // ゲストとして、相手と今も共有しているチャンネルだけを選ぶ。
+        val shared = mutableSetOf("list", "detail")
+        val hub = hub(server) { _, candidates -> candidates.firstOrNull { it in shared } }
+        hub.start(online = true, visible = true, interactive = true)
+        hub.retain("a", "list")
+        advanceTimeBy(300)
+        runCurrent()
+        assertEquals(mapOf("a" to "list"), server.queried(0))
+
+        // 後から開いた詳細のチャンネルで、一覧の登録を上書きしない。
+        val closeDetail = hub.retain("a", "detail")
+        advanceTimeBy(30 * second)
+        runCurrent()
+        assertEquals(mapOf("a" to "list"), server.queried(1))
+
+        // 相手が一覧のチャンネルから外れたら、残りの登録から選び直す。
+        shared -= "list"
+        advanceTimeBy(30 * second)
+        runCurrent()
+        assertEquals(mapOf("a" to "detail"), server.queried(2))
+        assertEquals(Presence.Active, hub.others.value["a"])
+
+        // 選んでいた詳細を閉じたら、残った一覧の登録で直ちに（5秒あけて）読み直す。
+        shared += "list"
+        closeDetail()
+        advanceTimeBy(5 * second)
+        runCurrent()
+        assertEquals(mapOf("a" to "list"), server.queried(3))
+    }
+
+    @Test
+    fun aClosedPlaceWhoseChannelWasInUseIsReplacedAndTheAnswerForItIsDropped() = runTest {
+        val server = Server(this)
+        server.active += "a"
+        val hub = hub(server)
+        hub.start(online = true, visible = true, interactive = true)
+        val closeList = hub.retain("a", "list")
+        advanceTimeBy(300)
+        runCurrent()
+        assertEquals(mapOf("a" to "list"), server.queried(0))
+        hub.retain("a", "detail")
+
+        server.queryGate = CompletableDeferred()
+        advanceTimeBy(30 * second)
+        runCurrent()
+        assertEquals(mapOf("a" to "list"), server.queried(1))
+        server.active -= "a"
+        closeList()
+        server.queryGate!!.complete(Unit)
+        server.queryGate = null
+        runCurrent()
+        assertEquals(Presence.Active, hub.others.value["a"], "閉じた表示箇所のチャンネルで読んだ答えは使わない")
+        advanceTimeBy(5 * second)
+        runCurrent()
+        assertEquals(mapOf("a" to "detail"), server.queried(2), "残った登録のチャンネルで読み直す")
+        assertEquals(Presence.Away, hub.others.value["a"])
+    }
+
+    @Test
+    fun aHeartbeatAnswerThatCrossesScreenOffOrTheLeaseDoesNotRestoreTheLamp() = runTest {
+        val server = Server(this)
+        val hub = hub(server)
+        server.beatGate = CompletableDeferred()
+        hub.start(online = true, visible = true, interactive = true)
+        runCurrent()
+        // 送信中に画面を消すと、後から届いた成功の応答でアクティブに戻さない。
+        hub.update(online = true, visible = false, interactive = false)
+        server.beatGate!!.complete(Unit)
+        runCurrent()
+        assertNull(hub.own.value.presence)
+
+        // 送信から90秒を過ぎて届いた応答でも戻さない。
+        hub.update(online = true, visible = true, interactive = true)
+        server.beatGate = CompletableDeferred()
+        advanceTimeBy(30 * second)
+        runCurrent()
+        assertEquals(30 * second, server.beats().last().at)
+        advanceTimeBy(91 * second)
+        server.beatGate!!.complete(Unit)
+        server.beatGate = null
+        runCurrent()
+        assertNull(hub.own.value.presence)
+    }
+
+    @Test
+    fun settingActiveDoesNotSendWhenTheScreenTurnsOffWhileWaiting() = runTest {
+        val server = Server(this)
+        val hub = hub(server)
+        hub.start(online = true, visible = true, interactive = true)
+        runCurrent()
+        assertTrue(hub.setManualAway(true))
+        server.beatGate = CompletableDeferred()
+        advanceTimeBy(30 * second)
+        runCurrent()
+        val beats = server.beats().size
+        val result = async { hub.setManualAway(false) }
+        runCurrent()
+        // 先の heartbeat を待つ間に画面が消えた。
+        hub.update(online = true, visible = false, interactive = false)
+        server.beatGate!!.complete(Unit)
+        server.beatGate = null
+        runCurrent()
+        assertFalse(result.await())
+        assertEquals(beats, server.beats().size, "画面オフの端末からは送らない")
+    }
+
+    @Test
+    fun ownProfileReadsAreSharedAndReturnsDuringOneAreReadOnceAfterIt() = runTest {
+        val server = Server(this)
+        server.profileGate = CompletableDeferred()
+        val hub = hub(server)
+        hub.start(online = true, visible = false, interactive = true)
+        runCurrent()
+        assertEquals(1, server.reads().size)
+        // 設定を開いても、読み込み中なら同じ読み込みを待つ。
+        val settings = async { hub.loadOwn() }
+        runCurrent()
+        assertEquals(1, server.reads().size)
+        // 前面とオンラインへの復帰が重なっても、今の読み込みの後に 1 回だけ読む。
+        hub.update(online = false, visible = false, interactive = true)
+        hub.update(online = true, visible = true, interactive = true)
+        runCurrent()
+        assertEquals(1, server.reads().size)
+        server.profileGate!!.complete(Unit)
+        server.profileGate = null
+        runCurrent()
+        settings.await()
+        assertEquals(2, server.reads().size)
+        assertTrue(hub.own.value.loaded)
+    }
+
+    @Test
+    fun anOlderReadDoesNotOverwriteANewerSaveButANewerRevisionIsAdopted() = runTest {
+        val server = Server(this)
+        server.rev = 1
+        val hub = hub(server)
+        hub.start(online = true, visible = false, interactive = true)
+        runCurrent()
+        // 読み込みの途中で通知を一時停止した。先に読んだ「オン」の応答（古い版）で戻さない。
+        server.profileGate = CompletableDeferred()
+        hub.update(online = true, visible = true, interactive = true)
+        runCurrent()
+        hub.pauseNotifications(30 * minute)
+        assertEquals(1L, server.calls.last { it.method == "PATCH" }.body!!["base_rev"]!!.jsonPrimitive.long)
+        server.profileGate!!.complete(Unit)
+        server.profileGate = null
+        runCurrent()
+        assertTrue(hub.own.value.notificationsPaused(testScheduler.currentTime))
+
+        // 別の端末が再開した（版 3）。保存の後に始めた読み込みでも、新しい版なら受け取る。
+        server.dndUntil = null
+        server.rev = 3
+        hub.update(online = true, visible = false, interactive = true)
+        hub.update(online = true, visible = true, interactive = true)
+        runCurrent()
+        assertNull(hub.own.value.dndUntil)
+    }
+
+    @Test
+    fun aSaveAfterAnotherChangeGetsTheCurrentValueAndAConflict() = runTest {
+        val server = Server(this)
+        server.rev = 4
+        val adopted = mutableListOf<JsonObject>()
+        val hub = PresenceHub("me", backgroundScope, server::handle, { testScheduler.currentTime }, onProfile = { adopted += it })
+        hub.start(online = true, visible = false, interactive = true)
+        runCurrent()
+        // 別の端末で通知を一時停止した（版 5）。この端末はまだ版 4 しか知らない。
+        server.dndUntil = "1970-01-01T02:00:00Z"
+        server.rev = 5
+        assertFailsWith<OwnProfileConflict> { hub.setManualAway(true) }
+        assertEquals(4L, server.calls.last { it.method == "PATCH" }.body!!["base_rev"]!!.jsonPrimitive.long)
+        assertEquals("auto", server.override, "版が違えば書き込まない")
+        assertFalse(hub.own.value.manualAway)
+        assertTrue(hub.own.value.notificationsPaused(testScheduler.currentTime), "現在値を受け取る")
+        assertEquals(listOf(5L), adopted.map { it.profileRev() })
+
+        assertTrue(hub.setManualAway(true))
+        assertEquals(5L, server.calls.last { it.method == "PATCH" }.body!!["base_rev"]!!.jsonPrimitive.long)
+        assertEquals(6L, adopted.last().profileRev())
     }
 
     @Test

@@ -50,6 +50,84 @@ class UserStatusTest {
         assertNull(clock.statuses.value["a"])
     }
 
+    /** `profile_rev` を返さない旧サーバーの応答。 */
+    private fun legacy(status: UserStatus) = OwnUserStatus(status, null)
+
+    private fun userAt(rev: Long, text: String) =
+        obj("id" to "me", "status_emoji" to "", "status_text" to text, "status_expires_at" to null, "profile_rev" to rev.toString())
+
+    @Test
+    fun aRowThatWentBackToAnOldValueDoesNotSettleALaterSave() = runTest {
+        // 名簿は A（版 1）のまま、B（版 2）を保存してすぐ A（版 3）に戻す。
+        val rows = MutableStateFlow(listOf(userAt(1, "A")))
+        val clock = UserStatusClock(rows, "me", MutableStateFlow(0), backgroundScope, now = { 0L })
+        backgroundScope.launch { clock.statuses.collect {} }
+        clock.saved(OwnUserStatus(UserStatus("", "B"), 2), UserStatus("", "A"))
+        clock.saved(OwnUserStatus(UserStatus("", "A"), 3), UserStatus("", "A"))
+        runCurrent()
+        // 版 1 の A は、最後の保存（版 3 の A）の反映ではない。
+        rows.value = listOf(userAt(1, "A"))
+        runCurrent()
+        assertEquals(OwnUserStatus(UserStatus("", "A"), 3), clock.own.value.current)
+        // 先の保存（版 2 の B）が届いても、後の保存（版 3）を本人の値にし続ける。
+        rows.value = listOf(userAt(2, "B"))
+        runCurrent()
+        assertEquals("A", clock.statuses.value["me"]?.text)
+        assertEquals(3, clock.own.value.current?.rev)
+        // 版 3 の行が届いたら名簿に戻し、以後は別の端末の変更（版 4）を反映する。
+        rows.value = listOf(userAt(3, "A"))
+        runCurrent()
+        rows.value = listOf(userAt(4, "D"))
+        runCurrent()
+        assertEquals(OwnUserStatus(UserStatus("", "D"), 4), clock.own.value.current)
+        // 最後に分かった版より古い行（遅れて届いた行）は無視する。
+        rows.value = listOf(userAt(2, "B"))
+        runCurrent()
+        assertEquals("D", clock.statuses.value["me"]?.text)
+        assertEquals(4, clock.own.value.current?.rev)
+    }
+
+    @Test
+    fun aRowWithALaterRevSettlesEveryEarlierSave() {
+        val b = OwnUserStatus(UserStatus("", "B"), 2)
+        val c = OwnUserStatus(UserStatus("", "C"), 3)
+        val pending = PendingStatuses(UserStatus("", "A"), listOf(b, c))
+        assertSame(pending, pending.settle(OwnUserStatus(UserStatus("", "C"), 1)))
+        assertEquals(listOf(c), pending.settle(OwnUserStatus(UserStatus("", "X"), 2))?.saved)
+        // 別の端末の変更（版 5）は、値が違っても両方の保存より新しいので、すべてを反映済みとする。
+        assertNull(pending.settle(OwnUserStatus(UserStatus("", "X"), 5)))
+        // 先の応答より古い版の値（409 の現在値が遅れた場合など）は足さない。
+        assertSame(pending, pending.appending(OwnUserStatus(UserStatus("", "Y"), 3)))
+    }
+
+    @Test
+    fun theEditorStateWaitsForTheOwnRowAndForSaves() = runTest {
+        val rows = MutableStateFlow(listOf(user("a", "🍱", "昼休み", null)))
+        val synced = MutableStateFlow<List<Row>?>(null)
+        val clock = UserStatusClock(rows, "me", MutableStateFlow(0), backgroundScope, synced, now = { 0L })
+        runCurrent()
+        // 端末のキャッシュにも、今の接続で受け取った行にも本人がいない間は開かない。
+        assertEquals(OwnUserStatusState(null, false), clock.own.value)
+        // 受け取った行が先に届いた場合も、そこから本人の値と編集の可否を一緒に決める（表示用の行を待たない）。
+        synced.value = listOf(userAt(7, "会議中"))
+        runCurrent()
+        assertEquals(OwnUserStatusState(OwnUserStatus(UserStatus("", "会議中"), 7), false), clock.own.value)
+        // 受け取った行に本人がいなければ、未設定として開ける。
+        synced.value = emptyList()
+        runCurrent()
+        assertTrue(clock.own.value.editable)
+        assertEquals(UserStatus.Empty, clock.own.value.current?.status)
+
+        // 保存の応答を待つ間は開かず、応答の値で開く。
+        val response = kotlinx.coroutines.CompletableDeferred<OwnUserStatus>()
+        backgroundScope.launch { clock.saving { response.await().also { clock.saved(it, null) } } }
+        runCurrent()
+        assertFalse(clock.own.value.editable)
+        response.complete(OwnUserStatus(UserStatus("", "在宅"), 8))
+        runCurrent()
+        assertEquals(OwnUserStatusState(OwnUserStatus(UserStatus("", "在宅"), 8), false), clock.own.value)
+    }
+
     private class SavedStatus(scope: kotlinx.coroutines.CoroutineScope, before: Row) {
         val rows = MutableStateFlow(listOf(before))
         val clock = UserStatusClock(rows, "me", MutableStateFlow(0), scope, now = { 0L })
@@ -60,7 +138,7 @@ class UserStatusTest {
     fun savedValueShowsUntilTheShapeDeliversIt() = runTest {
         val state = SavedStatus(backgroundScope, user("me", "", "会議中", null))
         backgroundScope.launch { state.clock.statuses.collect {} }
-        state.clock.saved(UserStatus("🏠", "在宅"), UserStatus("", "会議中"))
+        state.clock.saved(legacy(UserStatus("🏠", "在宅")), UserStatus("", "会議中"))
         runCurrent()
         assertEquals("在宅", state.own?.text)
         state.rows.value = listOf(user("me", "🏠", "在宅", null))
@@ -75,7 +153,7 @@ class UserStatusTest {
     fun anotherDeviceChangingTheValueFirstWinsOverTheSavedResponse() = runTest {
         val state = SavedStatus(backgroundScope, user("me", "", "会議中", null))
         backgroundScope.launch { state.clock.statuses.collect {} }
-        state.clock.saved(UserStatus("🏠", "在宅"), UserStatus("", "会議中"))
+        state.clock.saved(legacy(UserStatus("🏠", "在宅")), UserStatus("", "会議中"))
         runCurrent()
         // 保存した値が届く前に、名簿が保存前の値から別の値（別の端末・清掃）に変わった。
         state.rows.value = listOf(user("me", "🚃", "移動中", null))
@@ -91,8 +169,8 @@ class UserStatusTest {
         val state = SavedStatus(backgroundScope, user("me", "", "A", null))
         backgroundScope.launch { state.clock.statuses.collect {} }
         // A のまま B、C と続けて保存する（2 回目の保存前の名簿もまだ A）。
-        state.clock.saved(UserStatus("", "B"), UserStatus("", "A"))
-        state.clock.saved(UserStatus("", "C"), UserStatus("", "A"))
+        state.clock.saved(legacy(UserStatus("", "B")), UserStatus("", "A"))
+        state.clock.saved(legacy(UserStatus("", "C")), UserStatus("", "A"))
         runCurrent()
         assertEquals("C", state.own?.text)
         // 先の保存（B）が届いても、後の保存（C）を表示し続ける。
@@ -111,16 +189,16 @@ class UserStatusTest {
     @Test
     fun pendingStatusesFollowTheWebRule() {
         val (a, b, c, d) = listOf("A", "B", "C", "D").map { UserStatus("", it) }
-        val pending = PendingStatuses(a, listOf(b, c))
-        assertSame(pending, pending.settle(a))
-        val afterB = assertNotNull(pending.settle(b))
-        assertEquals(listOf(c), afterB.saved)
-        assertSame(afterB, afterB.settle(b))
-        assertNull(afterB.settle(c))
+        val pending = PendingStatuses(a, listOf(legacy(b), legacy(c)))
+        assertSame(pending, pending.settle(legacy(a)))
+        val afterB = assertNotNull(pending.settle(legacy(b)))
+        assertEquals(listOf(legacy(c)), afterB.saved)
+        assertSame(afterB, afterB.settle(legacy(b)))
+        assertNull(afterB.settle(legacy(c)))
         // 保存前の値ともどの応答とも違う値（別の端末・清掃）は、残りをすべて捨てる。
-        assertNull(pending.settle(d))
-        assertNull(afterB.settle(a))
-        assertNull(PendingStatuses(null, listOf(b)).settle(UserStatus.Empty))
+        assertNull(pending.settle(legacy(d)))
+        assertNull(afterB.settle(legacy(a)))
+        assertNull(PendingStatuses(null, listOf(legacy(b))).settle(legacy(UserStatus.Empty)))
     }
 
     @Test
@@ -128,7 +206,7 @@ class UserStatusTest {
         val state = SavedStatus(backgroundScope, user("me", "🍱", "昼休み", null))
         backgroundScope.launch { state.clock.statuses.collect {} }
         // 解除は名簿に届くまで空として出す。
-        state.clock.saved(UserStatus.Empty, UserStatus("🍱", "昼休み"))
+        state.clock.saved(legacy(UserStatus.Empty), UserStatus("🍱", "昼休み"))
         runCurrent()
         assertNull(state.own)
         state.rows.value = listOf(user("me", "", "", null))
@@ -136,7 +214,7 @@ class UserStatusTest {
         assertNull(state.own)
 
         // 保存前と同じ値を保存した場合は、すぐ名簿に戻す（以後の別端末の変更を隠さない）。
-        state.clock.saved(UserStatus.Empty, UserStatus.Empty)
+        state.clock.saved(legacy(UserStatus.Empty), UserStatus.Empty)
         runCurrent()
         state.rows.value = listOf(user("me", "", "外出中", null))
         runCurrent()

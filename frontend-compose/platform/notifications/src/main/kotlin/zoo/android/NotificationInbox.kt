@@ -17,3 +17,23 @@ internal class NotificationInbox {
         }
     }
 }
+
+/**
+ * 新着の OS 通知を、本人の通知の一時停止が分かるまで（プロフィールの読み込みまで）保留する。分かったときに停止中なら、
+ * 保留した行も含めて捨て、再開後や期限後にも出さない（サーバーの Push と同じ）。
+ */
+internal class PausedArrivals {
+    private val held = LinkedHashMap<String, Row>()
+
+    fun admit(arrivals: List<Row>, loaded: Boolean, paused: Boolean): List<Row> {
+        if (loaded && paused) {
+            held.clear()
+            return emptyList()
+        }
+        for (row in arrivals) held[row.text("id")] = row
+        if (!loaded) return emptyList()
+        val admitted = held.values.toList()
+        held.clear()
+        return admitted
+    }
+}

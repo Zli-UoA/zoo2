@@ -52,6 +52,8 @@ class AndroidNotificationsTest {
         channels: List<Row> = emptyList(),
         initialNotifications: List<Row>? = emptyList(),
         engine: MockEngine? = null,
+        /** 本人のプロフィール（通知の一時停止）を読み終えているか。読むまでは新着の OS 通知を保留する。 */
+        profileLoaded: Boolean = true,
     ) {
         val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
         val manager = activity.getSystemService(NotificationManager::class.java)
@@ -85,6 +87,7 @@ class AndroidNotificationsTest {
 
         init {
             shadowOf(activity.application).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+            if (profileLoaded) app.presence.adoptProfile(obj("presence_override" to "auto"))
             notifications = AndroidNotifications(activity, app, avatarDispatcher)
             notifications.update(initialNotifications)
         }
@@ -101,6 +104,42 @@ class AndroidNotificationsTest {
             "avatar_url" to if (avatar) "https://media.test/alice.png" else ""),
             "channel" to obj("channel_name" to channel), "message" to obj("content" to "body-$id")),
     )
+
+    @Test @Config(sdk = [35])
+    fun newRowsWaitForTheOwnPauseAndRowsThatArriveWhilePausedNeverNotify() = runTest {
+        val f = Fixture(backgroundScope, profileLoaded = false)
+        try {
+            // 本人のプロフィールを読む前の新着は、停止中か分からないので出さずに保留する。
+            f.notifications.update(listOf(row("held")))
+            assertTrue(f.rows().isEmpty())
+            val until = kotlinx.datetime.Instant.fromEpochMilliseconds(System.currentTimeMillis() + 3_600_000).toString()
+            f.app.presence.adoptProfile(obj("presence_override" to "auto", "dnd_until" to until))
+            f.notifications.update(listOf(row("held"), row("paused")))
+            assertTrue(f.rows().isEmpty(), "停止中と分かったら、保留した行も停止中の行も出さない")
+            // 再開しても、停止中に届いた行は出さない。再開後の新着だけを出す。
+            f.app.presence.adoptProfile(obj("presence_override" to "auto"))
+            f.notifications.update(listOf(row("held"), row("paused"), row("after")))
+            assertEquals(listOf(notificationTag("me", "after")), f.rows().filter {
+                it.notification.flags and Notification.FLAG_GROUP_SUMMARY == 0 }.map { it.tag })
+        } finally {
+            f.close()
+        }
+    }
+
+    @Test @Config(sdk = [35])
+    fun rowsHeldBeforeTheProfileIsReadNotifyOnceItShowsNoPause() = runTest {
+        val f = Fixture(backgroundScope, profileLoaded = false)
+        try {
+            f.notifications.update(listOf(row("held")))
+            assertTrue(f.rows().isEmpty())
+            f.app.presence.adoptProfile(obj("presence_override" to "auto"))
+            f.notifications.update(listOf(row("held")))
+            assertEquals(listOf(notificationTag("me", "held")), f.rows().filter {
+                it.notification.flags and Notification.FLAG_GROUP_SUMMARY == 0 }.map { it.tag })
+        } finally {
+            f.close()
+        }
+    }
 
     @Test @Config(sdk = [35])
     fun inAppOnlyRowsDoNotCreateOrReplaceDeviceNotifications() = runTest {

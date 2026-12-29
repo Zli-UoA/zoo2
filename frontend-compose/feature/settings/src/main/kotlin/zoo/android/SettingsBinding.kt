@@ -130,7 +130,7 @@ fun rememberSettingsBinding(
         // アカウントの一覧では、本人のステータスが変わったり、名簿に届いたりしたら現在値を描き直す。
         if (visit.page == "account") {
             session.userStatuses.collectAsState().value
-            session.ownUserStatusKnown.collectAsState().value
+            session.ownUserStatus.collectAsState().value
             val own = session.presence.own.collectAsState().value
             session.repo.users.displayRows.collectAsState().value
             // 起動時に本人の設定を読めなかったら、アカウントを開いたときに読み直す（在席と通知の行はそれまで出さない）。

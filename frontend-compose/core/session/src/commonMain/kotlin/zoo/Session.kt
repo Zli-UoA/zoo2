@@ -159,20 +159,17 @@ class Session(
 
     /** 名簿（users Shape）から読むステータス。アカウントで 1 つのタイマーが期限と復帰時に読み直す。 */
     private val userStatusClock by lazy {
-        UserStatusClock(repo.users.displayRows, config.userId, snapshotFlow { env.visible }, scope)
+        val users = repo.users
+        UserStatusClock(users.displayRows, config.userId, snapshotFlow { env.visible }, scope, users.synchronizedRows)
     }
     val userStatuses: StateFlow<UserStatuses> get() = userStatusClock.statuses
 
     /**
-     * 本人の現在のステータスが分かったか。既定の users Shape は本人の行を必ず返す（ゲストでも）ので、名簿（端末の
-     * キャッシュを含む）に本人の行が届くまでは編集を開かない。初回の同期を終えても行がなければ、未設定として扱う。
+     * 本人のステータスの編集の可否と初期値。既定の users Shape は本人の行を必ず返す（ゲストでも）ので、今の接続で
+     * 受け取った行か端末のキャッシュに本人の行が届くまでは開かない。受け取った行に本人がいなければ未設定とする。
+     * 保存の応答を待つ間も開かず、応答の値（名簿に届くまで）から始める。
      */
-    val ownUserStatusKnown: StateFlow<Boolean> by lazy {
-        val users = repo.users
-        fun known(rows: List<Row>, synced: Boolean) = synced || rows.any { it.text("id") == config.userId }
-        combine(users.displayRows, users.initialSyncReady, ::known)
-            .stateIn(scope, SharingStarted.Eagerly, known(users.displayRows.value, users.initialSyncReady.value))
-    }
+    val ownUserStatus: StateFlow<OwnUserStatusState> get() = userStatusClock.own
 
     /**
      * 本人のプロフィールの保存（ステータス・手動の離席・通知の一時停止）を 1 件ずつ送り、先に送った PATCH が後から
@@ -180,14 +177,30 @@ class Session(
      */
     private val ownProfileWrite = Mutex()
 
-    /** 本人のステータスを保存する。応答（保存済みのプロフィール）を名簿に届くまで表示に使う。 */
-    suspend fun saveUserStatus(status: UserStatus): UserStatus = ownProfileWrite.withLock {
-        val before = repo.users.displayRows.value.firstOrNull { it.text("id") == config.userId }?.userStatus()
-        val response = api.request("/api/users/me/profile", "PATCH", status.payload()) as JsonObject
-        val saved = response.userStatus()
-        userStatusClock.saved(saved, before)
-        presence.adoptProfile(response)
-        saved
+    /**
+     * 本人のステータスを保存する。応答（保存済みのプロフィールと版）を、名簿に同じ版以上の行が届くまで表示と編集に使う。
+     * [baseRev] は編集を開いたときの版。別の変更が先に保存されていれば、サーバーは書き込まずに 409 を返すので、
+     * 現在値を本人の値として受け取り、[UserStatusConflict] を投げる。[USER_STATUS_SAVE_TIMEOUT_MS] で応答がなければ失敗とする
+     * （届いたかは分からないので、次の保存も最後に分かった版を送り、届いていれば 409 になる）。
+     */
+    suspend fun saveUserStatus(status: UserStatus, baseRev: Long?): OwnUserStatus = userStatusClock.saving {
+        ownProfileWrite.withLock {
+            val users = repo.users
+            val before = (users.synchronizedRows.value ?: users.displayRows.value)
+                .firstOrNull { it.text("id") == config.userId }?.userStatus()
+            val body = JsonObject(status.payload() + listOfNotNull(baseRev?.let { "base_rev" to JsonPrimitive(it) }))
+            val response = try {
+                api.request("/api/users/me/profile", "PATCH", body, timeoutMillis = USER_STATUS_SAVE_TIMEOUT_MS) as JsonObject
+            } catch (failure: ApiException) {
+                val current = failure.profileConflict() ?: throw failure
+                userStatusClock.saved(current, before)
+                failure.conflictProfile()?.let(presence::adoptProfile)
+                throw UserStatusConflict(current)
+            }
+            // 手動の離席・通知の一時停止とその版も、同じ応答から受け取る。
+            presence.adoptProfile(response)
+            response.ownUserStatus().also { userStatusClock.saved(it, before) }
+        }
     }
 
     /**
@@ -196,15 +209,34 @@ class Session(
      */
     private val presenceState = lazy {
         PresenceHub(config.userId, scope, { path, method, body -> api.request(path, method, body) },
-            { kotlin.time.Clock.System.now().toEpochMilliseconds() }, ownProfileWrite, ::sharedChannelForGuest)
+            { kotlin.time.Clock.System.now().toEpochMilliseconds() }, ownProfileWrite, ::sharedChannelForGuest,
+            knownRev = { userStatusClock.own.value.current?.rev },
+            onProfile = ::adoptPresenceSave)
     }
     val presence: PresenceHub by presenceState
 
-    /** ゲストは相手と共有するチャンネルを照会に添える（サーバーが双方の所属を確かめる）。ゲスト以外は添えない。 */
-    private fun sharedChannelForGuest(userId: String): String? {
+    /**
+     * 手動の離席・通知の一時停止の保存の応答（409 の現在値を含む）も版を進めるので、ステータスの値と版として受け取る。
+     * 次のステータスの保存がこの版を `base_rev` に送り、名簿に届くまで古い版の行を使わない。版のない旧サーバーでは渡さない。
+     */
+    private fun adoptPresenceSave(profile: JsonObject) {
+        val saved = profile.ownUserStatus()
+        if (saved.rev == null) return
+        val users = repo.users
+        val before = (users.synchronizedRows.value ?: users.displayRows.value)
+            .firstOrNull { it.text("id") == config.userId }?.userStatus()
+        userStatusClock.saved(saved, before)
+    }
+
+    /**
+     * ゲストは相手と共有するチャンネルを照会に添える（サーバーが双方の所属を確かめる）。[candidates]（表示箇所の
+     * チャンネル）のうち今も共有しているものを優先する。ゲスト以外は添えない。
+     */
+    private fun sharedChannelForGuest(userId: String, candidates: List<String>): String? {
         val me = config.userId
         if (repo.users.displayRows.value.firstOrNull { it.text("id") == me }?.flag("is_guest") != true) return null
-        return sharedChannel(userId, me, repo.members.rows.value, repo.channels.rows.value, repo.channelsWithoutAccess.value)
+        return sharedChannel(userId, me, repo.members.rows.value, repo.channels.rows.value,
+            repo.channelsWithoutAccess.value, candidates)
     }
 
     private val pinRevision = MutableStateFlow(0L)

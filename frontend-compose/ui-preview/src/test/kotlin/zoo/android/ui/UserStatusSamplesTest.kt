@@ -26,6 +26,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowDialog
+import zoo.StatusExpiry
 import zoo.UserStatus
 import zoo.liveUserStatuses
 import zoo.obj
@@ -172,6 +173,48 @@ class UserStatusSamplesTest {
         ui.onNodeWithText("1時間後").performScrollTo().performClick()
         ui.onNode(hasText("保存") and hasClickAction()).performScrollTo().performClick()
         ui.runOnIdle { assertEquals(listOf(UserStatus("🍱", "昼休み", now + 2 * hour)), saved) }
+    }
+
+    @Test
+    fun returningToTheForegroundRechecksTheExpiryWithTheCurrentClock() {
+        val current = UserStatus("🍱", "昼休み", now + hour)
+        val editor = UserStatusEditorState(current)
+        var clock = now + hour
+        var visible by mutableStateOf(true)
+        ui.setContent {
+            UserStatusEditorSheet(editor, AndroidColors(false), online = true, pickEmoji = {}, dismiss = {},
+                now = { clock }, zone = kotlinx.datetime.TimeZone.of("Asia/Tokyo"), visible = visible) {}
+        }
+        ui.onNodeWithText("現在の期限を過ぎました。解除の期限を選び直してください。").assertExists()
+        ui.onNode(hasText("保存") and hasClickAction()).assertIsNotEnabled()
+
+        // 背面にいる間に端末の時計が期限前へ戻された。前面に戻ったら今の時刻で判定し直す。
+        ui.runOnIdle { visible = false }
+        clock = now
+        ui.runOnIdle { visible = true }
+        ui.onNodeWithText("現在の期限を過ぎました。解除の期限を選び直してください。").assertDoesNotExist()
+        ui.onNode(hasText("保存") and hasClickAction()).assertIsEnabled()
+    }
+
+    @Test
+    fun aConflictKeepsTheInputAndUsesTheCurrentValue() {
+        val editor = UserStatusEditorState(UserStatus("🍱", "昼休み", now + hour), baseRev = 4)
+        ui.setContent {
+            UserStatusEditorSheet(editor, AndroidColors(false), online = true, pickEmoji = {}, dismiss = {},
+                now = { now }, zone = kotlinx.datetime.TimeZone.of("Asia/Tokyo")) {}
+        }
+        ui.runOnIdle {
+            editor.text = "会議中"
+            editor.adopt(UserStatus("🚃", "外出中", null), 5)
+        }
+        ui.onNodeWithText("別の変更が先に保存されていました。現在の値を確かめて、もう一度保存してください。").assertExists()
+        ui.onNodeWithContentDescription("ステータス").assertTextEquals("会議中")
+        ui.runOnIdle {
+            assertEquals(5L, editor.baseRev)
+            // 新しい現在値には期限がないので、「現在の期限を維持」から自動で解除しないに移す。
+            assertEquals(StatusExpiry.Never, editor.expiry)
+        }
+        ui.onNodeWithText("現在の期限を維持").assertDoesNotExist()
     }
 
     @Test

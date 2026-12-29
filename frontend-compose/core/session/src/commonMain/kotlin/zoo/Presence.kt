@@ -13,11 +13,14 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.put
 
 /** 実効の在席（docs/user-status.md）。未取得・通信失敗は null（ランプを出さない）。 */
@@ -57,8 +60,22 @@ const val PRESENCE_QUERY_MS = 30_000L
 const val PRESENCE_MIN_QUERY_GAP_MS = 5_000L
 const val PRESENCE_MAX_TARGETS = 100
 const val PRESENCE_MAX_BACKOFF_MS = 5 * 60_000L
+/** 照会の応答をこれ以上待たず、失敗として扱う（共通の HTTP の上限 120 秒より短い）。 */
+const val PRESENCE_QUERY_TIMEOUT_MS = 15_000L
 /** 新しく表示した相手を、ほかの変化とまとめてから照会するまでの時間。 */
 private const val PRESENCE_BATCH_MS = 300L
+
+/**
+ * 手動の離席・通知の一時停止の保存で、別の変更（他の端末、ステータスの保存）が先に保存されていた（409 `profile_conflict`）。
+ * サーバーの現在値は本人の値として受け取り済み。
+ */
+class OwnProfileConflict : Exception("profile_conflict")
+
+/** 409 `profile_conflict` の応答なら、本文の現在のプロフィール。 */
+fun ApiException.conflictProfile(): JsonObject? {
+    if (status != 409 || (body?.get("error") as? JsonPrimitive)?.contentOrNull != "profile_conflict") return null
+    return body["profile"] as? JsonObject
+}
 
 /** 無操作の上限までの残り秒数（サーバーの 1..3600）。すでに無操作なら 0。 */
 fun presenceRemainingSeconds(now: Long, lastActivity: Long?): Int {
@@ -93,8 +110,15 @@ class PresenceHub(
     private val now: () -> Long,
     /** 本人のプロフィールの PATCH を 1 件ずつにする（ステータスの保存と共有）。 */
     private val profileWrite: Mutex = Mutex(),
-    /** 照会のチャンネルを指定しなかった相手について、共有しているチャンネル（ゲストの照会に要る）。 */
-    private val sharedChannel: (String) -> String? = { null },
+    /**
+     * 相手の照会に添えるチャンネル（ゲストの照会に要る。ゲスト以外は null）。候補（固定中のチャンネル、表示箇所の
+     * 新しい順）のうち、今も相手と共有しているものを選び、なければ共有している別のチャンネルを返す。
+     */
+    private val channelFor: (userId: String, candidates: List<String>) -> String? = { _, candidates -> candidates.firstOrNull() },
+    /** 名簿やステータスの保存から分かった本人のプロフィールの最新の版（`profile_rev`）。 */
+    private val knownRev: () -> Long? = { null },
+    /** 手動の離席・通知の一時停止の保存の応答と、409 で受け取った現在値（ステータスの表示にも渡す）。 */
+    private val onProfile: (JsonObject) -> Unit = {},
 ) {
     private val ownState = MutableStateFlow(OwnPresence())
     val own: StateFlow<OwnPresence> = ownState.asStateFlow()
@@ -108,6 +132,8 @@ class PresenceHub(
     private var visible = false
     private var interactive = true
 
+    /** 画面オフ・切断で送信を止めるたびに進め、それをまたいだ heartbeat の応答でランプを戻さない。 */
+    private var pauseGen = 0
     private var lastActivity: Long? = null
     private var lastSent: Long? = null
     private var inflight: CompletableDeferred<Unit>? = null
@@ -119,10 +145,25 @@ class PresenceHub(
     private var beatsAccepted = 0
     private var heartbeatLoop: Job? = null
     private var dndTimer: Job? = null
+    /** 最後に受け取った本人のプロフィールの版。これより古い応答は採用しない。 */
+    private var ownRev: Long? = null
+    /** 本人のプロフィールの読み込み（アカウントで 1 本）。読み込み中の再読込の要求は、終わった後の 1 回にまとめる。 */
+    private var ownLoad: Job? = null
+    private var reloadOwn = false
 
-    private class Target(var channelId: String?, var refs: Int, var at: Long)
+    /**
+     * 表示中の相手。[channels] は表示箇所ごとの登録（チャンネルなしは null）。[pinned] はゲストの照会に使っている
+     * チャンネルで、その登録が外れるまで、後から開いた表示箇所のチャンネルに替えない。
+     */
+    private class Target(var at: Long) {
+        val channels = mutableListOf<String?>()
+        var pinned: String? = null
+    }
     private val targets = LinkedHashMap<String, Target>()
     private var queryTimer: Job? = null
+    /** 進行中の照会。非表示・切断で取り消し、[queryEpoch] を進めてその間にまたがった結果を捨てる。 */
+    private var queryJob: Job? = null
+    private var queryEpoch = 0
     private var queryAt = 0L
     private var querying = false
     private var dirty = false
@@ -139,7 +180,7 @@ class PresenceHub(
         this.interactive = interactive
         if (interactive) armHeartbeat()
         if (visible) recordActivity()
-        scope.launch { loadOwn() }
+        refreshOwn()
         scheduleQuery(0, wake = true)
     }
 
@@ -148,8 +189,9 @@ class PresenceHub(
         if (stopped) return
         stopped = true
         heartbeatLoop?.cancel()
-        queryTimer?.cancel()
+        cancelQuery()
         dndTimer?.cancel()
+        ownLoad?.cancel()
         targets.clear()
         othersState.value = emptyMap()
     }
@@ -167,28 +209,33 @@ class PresenceHub(
             // 画面オフでは送らない。サーバーのリースで離席になる。画面オンだけでは操作に数えない。
             heartbeatLoop?.cancel()
             heartbeatLoop = null
+            pauseGen++
             forgetOwnPresence()
         } else if (interactive && !wasInteractive) {
             armHeartbeat()
             // リースが残っているうちに戻ったら、30秒待たずに確かめる（間隔とリースの判定は heartbeat が行う）。
             scope.launch { heartbeat(Beat.Periodic) }
         }
+        if (!online && wasOnline) {
+            // 切断中の送信の応答でランプを戻さない。進行中の照会も取り消す。
+            pauseGen++
+            cancelQuery()
+        }
         if (online && !wasOnline) {
             scope.launch { heartbeat(Beat.Periodic) }
             // 起動時に読めなかった本人の設定（通知の一時停止など）を読み直す。
-            if (!ownState.value.loaded) scope.launch { loadOwn() }
+            if (!ownState.value.loaded) refreshOwn(fresh = true)
             scheduleQuery(0, wake = true)
         }
         if (visible && !wasVisible) {
             // 前面に戻したのは zoo を開く操作。別の端末での手動設定や通知の一時停止も読み直す。
             recordActivity()
             expireDnd()
-            scope.launch { loadOwn() }
+            refreshOwn(fresh = true)
             scheduleQuery(0, wake = true)
         } else if (!visible && wasVisible) {
-            // 相手の照会だけを止める。本人の送信は続ける。
-            queryTimer?.cancel()
-            queryTimer = null
+            // 相手の照会だけを止める（進行中の照会も取り消す）。本人の送信は続ける。
+            cancelQuery()
         }
     }
 
@@ -222,7 +269,8 @@ class PresenceHub(
     private suspend fun heartbeat(mode: Beat): Boolean {
         // 送信中の要求の応答はこの操作より前の状態なので、その後に送り直す。
         if (mode == Beat.Force) while (true) (inflight ?: break).await()
-        if (stopped || !started) return false
+        // 待つ間に画面が消えたら送らない（アクティブに変更でも、画面オフの端末からは送らない）。
+        if (stopped || !started || !interactive) return false
         val at = now()
         val activity = lastActivity
         if (mode != Beat.Force) {
@@ -242,6 +290,7 @@ class PresenceHub(
         }
         val seq = ++beatSeq
         val gen = ownGen
+        val pause = pauseGen
         // 次の定期の送信は、この送信から数える。
         if (heartbeatLoop != null) armHeartbeat()
         val done = CompletableDeferred<Unit>()
@@ -251,7 +300,9 @@ class PresenceHub(
             if (stopped) return false
             lastSent = maxOf(lastSent ?: at, at)
             beatsAccepted++
-            val presence = if (seq == beatSeq && gen == ownGen) Presence.parse((result as? JsonObject)?.text("presence")) else null
+            // 送った後に画面オフ・切断があった、または送信からリースを過ぎて届いた応答では、ランプを戻さない。
+            val current = pause == pauseGen && interactive && online && now() - at <= PRESENCE_LEASE_MS
+            val presence = if (current && seq == beatSeq && gen == ownGen) Presence.parse((result as? JsonObject)?.text("presence")) else null
             // heartbeat が離席を返すのは、手動で離席にしているとき（どの端末でも）だけ。
             if (presence != null) ownState.update { it.copy(presence = presence, manualAway = presence == Presence.Away) }
             true
@@ -278,15 +329,47 @@ class PresenceHub(
         if (sent == null || at - sent > PRESENCE_LEASE_MS) forgetOwnPresence()
     }
 
-    /** 本人のプロフィールを読み、手動設定・通知の一時停止・在席を反映する。 */
-    suspend fun loadOwn() {
-        if (stopped) return
+    /**
+     * 本人のプロフィールを読み、手動設定・通知の一時停止・在席を反映する（読み終わるまで待つ）。読み込み中なら同じ読み込みを
+     * 待つ。[fresh]（前面・オンラインへの復帰）は、読み込み中ならそれが終わった後にもう 1 回だけ読む。
+     */
+    suspend fun loadOwn(fresh: Boolean = false) {
+        refreshOwn(fresh)?.join()
+    }
+
+    private fun refreshOwn(fresh: Boolean = false): Job? {
+        if (stopped) return null
+        ownLoad?.let { running ->
+            if (running.isActive) {
+                if (fresh) reloadOwn = true
+                return running
+            }
+        }
+        reloadOwn = false
+        // Main.immediate では launch の中身がすぐに動くので、記録してから始める。
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            do {
+                reloadOwn = false
+                readOwn()
+            } while (reloadOwn && !stopped)
+        }
+        ownLoad = job
+        job.start()
+        return job
+    }
+
+    private suspend fun readOwn() {
         val gen = ownGen
         val beats = beatsAccepted
         try {
             val profile = request("/api/users/me/profile", "GET", null) as? JsonObject ?: return
-            // 読む間に受理された heartbeat の在席のほうが新しい。
-            if (!stopped && gen == ownGen) applyProfile(profile, keepPresence = beats != beatsAccepted)
+            if (stopped) return
+            // 版が分かれば版で、分からなければ読む間に保存がなかったかで、古い読み込みが新しい値を戻さないようにする。
+            val rev = profile.profileRev()
+            if (if (rev != null) !olderThanKnown(rev) else gen == ownGen) {
+                // 読む間に受理された heartbeat の在席のほうが新しい。
+                applyProfile(profile, keepPresence = beats != beatsAccepted)
+            }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
@@ -294,14 +377,26 @@ class PresenceHub(
         }
     }
 
-    /** 保存の応答（本人のプロフィール）を採用する。ステータスの保存の応答もここに渡す。 */
+    /** 本人のプロフィールの最新の版（この処理が受け取った版と、名簿・ステータスの保存から分かった版の新しいほう）。 */
+    private fun latestRev(): Long? {
+        val shared = knownRev()
+        val own = ownRev
+        return if (shared == null) own else if (own == null) shared else maxOf(shared, own)
+    }
+
+    private fun olderThanKnown(rev: Long): Boolean = latestRev()?.let { rev < it } ?: false
+
+    /** 保存の応答（本人のプロフィール）を採用する。ステータスの保存の応答と 409 の現在値もここに渡す。 */
     fun adoptProfile(profile: JsonObject) {
         if (stopped) return
+        val rev = profile.profileRev()
+        if (rev != null && olderThanKnown(rev)) return
         ownGen++
         applyProfile(profile, keepPresence = false)
     }
 
     private fun applyProfile(profile: JsonObject, keepPresence: Boolean) {
+        profile.profileRev()?.let { rev -> ownRev = maxOf(ownRev ?: rev, rev) }
         val manualAway = profile.text("presence_override") == "away"
         val presence = Presence.parse(profile.text("presence"))
         ownState.update {
@@ -331,10 +426,27 @@ class PresenceHub(
         }
     }
 
+    /**
+     * 本人のプロフィールを保存する。最後に分かった版を `base_rev` に送り、別の変更が先に保存されていれば（409）、
+     * 返った現在値を受け取って [OwnProfileConflict] を投げる。[USER_STATUS_SAVE_TIMEOUT_MS] で応答がなければ失敗とする
+     * （届いたかは分からないので、次の保存も最後に分かった版を送り、届いていれば 409 になる）。
+     */
     private suspend fun patchOwn(body: JsonObject) {
-        val profile = profileWrite.withLock { request("/api/users/me/profile", "PATCH", body) } as? JsonObject
-            ?: error("Unexpected profile response")
+        val profile = profileWrite.withLock {
+            // 先の保存（ステータスを含む）の応答を待ってから、その版を送る。
+            val payload = JsonObject(body + listOfNotNull(latestRev()?.let { "base_rev" to JsonPrimitive(it) }))
+            try {
+                withTimeoutOrNull(USER_STATUS_SAVE_TIMEOUT_MS) { request("/api/users/me/profile", "PATCH", payload) }
+                    ?: error("Profile save timed out")
+            } catch (failure: ApiException) {
+                val current = failure.conflictProfile() ?: throw failure
+                adoptProfile(current)
+                onProfile(current)
+                throw OwnProfileConflict()
+            }
+        } as? JsonObject ?: error("Unexpected profile response")
         adoptProfile(profile)
+        onProfile(profile)
     }
 
     /**
@@ -363,22 +475,27 @@ class PresenceHub(
         if (stopped || userId.isEmpty() || userId == selfId) return {}
         val target = targets[userId]
         if (target != null) {
-            target.refs++
             target.at = now()
-            if (channelId != null) target.channelId = channelId
         } else {
-            targets[userId] = Target(channelId, 1, now())
+            targets[userId] = Target(now())
             scheduleQuery(PRESENCE_BATCH_MS)
         }
+        val registered = targets.getValue(userId)
+        registered.channels += channelId
         var released = false
         return release@{
             if (released) return@release
             released = true
-            val current = targets[userId] ?: return@release
-            current.refs--
-            if (current.refs <= 0) {
+            val current = targets[userId]
+            if (current !== registered) return@release
+            current.channels.remove(channelId)
+            if (current.channels.isEmpty()) {
                 targets.remove(userId)
                 othersState.update { it - userId }
+            } else if (channelId != null && channelId == current.pinned && channelId !in current.channels) {
+                // 照会に使っていたチャンネルの表示箇所が閉じた。残りの登録から選び直して読み直す。
+                current.pinned = null
+                scheduleQuery(PRESENCE_BATCH_MS)
             }
         }
     }
@@ -406,17 +523,42 @@ class PresenceHub(
         // Main.immediate では launch の中身がすぐに動くので、記録してから始める。
         val timer = scope.launch(start = CoroutineStart.LAZY) {
             delay(at - current)
-            if (queryTimer === coroutineContext[Job]) queryTimer = null
-            query()
+            val self = coroutineContext[Job]
+            if (queryTimer === self) queryTimer = null
+            queryJob = self
+            try {
+                query()
+            } finally {
+                if (queryJob === self) queryJob = null
+            }
         }
         queryTimer = timer
         timer.start()
     }
 
+    /** 予定と進行中の照会を取り消す。進行中の照会の結果は捨てる。 */
+    private fun cancelQuery() {
+        queryEpoch++
+        queryTimer?.cancel()
+        queryTimer = null
+        queryJob?.cancel()
+        queryJob = null
+        querying = false
+        dirty = false
+        dirtyWake = false
+    }
+
+    /** ゲストの照会に添えるチャンネル。固定中のチャンネルを優先し、なければ表示箇所の新しい順に選ぶ。 */
+    private fun channelOf(userId: String, target: Target): String? {
+        val candidates = (listOfNotNull(target.pinned) + target.channels.filterNotNull().asReversed()).distinct()
+        return channelFor(userId, candidates).also { target.pinned = it }
+    }
+
     private suspend fun query() {
         if (stopped || !visible || !online || targets.isEmpty()) return
+        val epoch = queryEpoch
         val sorted = targets.entries.sortedByDescending { it.value.at }
-        val chosen = sorted.take(PRESENCE_MAX_TARGETS).map { it.key to (it.value.channelId ?: sharedChannel(it.key)) }
+        val chosen = sorted.take(PRESENCE_MAX_TARGETS).map { it.key to channelOf(it.key, it.value) }
         // 上限を超えた相手は、要求を大きくせず不明にする。
         val extra = sorted.drop(PRESENCE_MAX_TARGETS).map { it.key }.toSet()
         if (extra.isNotEmpty()) othersState.update { it - extra }
@@ -434,16 +576,25 @@ class PresenceHub(
                     })
                 })
             }
-            val result = request("/api/presence/query", "POST", body) as? JsonObject
-            if (stopped) return
-            val seen = (result?.get("users") as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
+            val result = withTimeoutOrNull(PRESENCE_QUERY_TIMEOUT_MS) {
+                request("/api/presence/query", "POST", body)
+            } as? JsonObject ?: error("Presence query timed out or returned an unexpected response")
+            // 非表示・切断・終了をまたいだ結果は捨てる。
+            if (stopped || epoch != queryEpoch) return
+            val seen = (result["users"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
                 .associate { it.text("user_id") to Presence.parse(it.text("presence")) }
             othersState.update { current ->
                 val updated = current.toMutableMap()
-                for ((id) in chosen) {
+                for ((id, channel) in chosen) {
+                    val target = targets[id]
+                    // 照会中に使うチャンネルが変わった相手は、古いチャンネルの答えを捨てて読み直す。
+                    if (target != null && target.pinned != channel) {
+                        dirty = true
+                        continue
+                    }
                     val presence = seen[id]
                     // 照会中に表示をやめた相手は不明のままにする。存在しない・閲覧できない相手も不明。
-                    if (presence != null && id in targets) updated[id] = presence else updated.remove(id)
+                    if (presence != null && target != null) updated[id] = presence else updated.remove(id)
                 }
                 updated
             }
@@ -451,14 +602,14 @@ class PresenceHub(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
-            if (stopped) return
+            if (stopped || epoch != queryEpoch) return
             // 失敗の後は古い値より不明のほうがよい。
             val ids = chosen.map { it.first }.toSet()
             othersState.update { it - ids }
             backoff = minOf(PRESENCE_MAX_BACKOFF_MS, if (backoff > 0) backoff * 2 else PRESENCE_QUERY_MS)
             next = backoff
         } finally {
-            querying = false
+            if (epoch == queryEpoch) querying = false
         }
         val again = dirty && (backoff == 0L || dirtyWake)
         scheduleQuery(if (again) 0 else next, dirtyWake)
@@ -469,10 +620,15 @@ class PresenceHub(
  * ゲストの照会に添える、[me] と [userId] が共に参加している未削除のチャンネル。削除済みのチャンネル（channels の
  * `deleted_at`）と閲覧できないチャンネルはサーバーが受け付けないので選ばない。
  */
-fun sharedChannel(userId: String, me: String, members: List<Row>, channels: List<Row>, denied: Set<String>): String? {
+fun sharedChannel(
+    userId: String, me: String, members: List<Row>, channels: List<Row>, denied: Set<String>,
+    preferred: List<String> = emptyList(),
+): String? {
     val live = channels.asSequence().filterNot { it.present("deleted_at") }.map { it.text("id") }
         .filter { it !in denied }.toSet()
     val current = members.filterNot { it.present("deleted_at") }.filter { it.text("channel_id") in live }
     val mine = current.filter { it.text("user_id") == me }.map { it.text("channel_id") }.toSet()
-    return current.firstOrNull { it.text("user_id") == userId && it.text("channel_id") in mine }?.text("channel_id")
+    val shared = current.filter { it.text("user_id") == userId && it.text("channel_id") in mine }.map { it.text("channel_id") }
+    // 表示箇所のチャンネル（固定中のものが先）を、今も共有していれば優先する。
+    return preferred.firstOrNull { it in shared } ?: shared.firstOrNull()
 }

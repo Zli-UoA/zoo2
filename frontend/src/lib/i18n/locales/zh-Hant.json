@@ -37,7 +37,8 @@
     "loadFailed": "無法載入狀態。",
     "retry": "重試",
     "saving": "正在等待上一次儲存…",
-    "keepExpired": "目前期限已過。請重新選擇清除時間。"
+    "keepExpired": "目前期限已過。請重新選擇清除時間。",
+    "conflict": "其他變更已先儲存。請確認目前狀態後再次儲存。"
   },
   "integrationStatus": {
     "slackQueueDescription": "已到預定執行時間的工作。統計不考慮租約與提前喚醒訊號。",

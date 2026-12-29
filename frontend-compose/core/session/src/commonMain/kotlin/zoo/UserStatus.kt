@@ -8,6 +8,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.transformLatest
 import kotlinx.coroutines.flow.update
@@ -17,8 +19,13 @@ import kotlinx.datetime.atStartOfDayIn
 import kotlinx.datetime.plus
 import kotlinx.datetime.toLocalDateTime
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+
+/** ステータスの保存（PATCH）を待つ時間。応答がなければ失敗を示し、入力を残す（docs/request-design.md）。 */
+const val USER_STATUS_SAVE_TIMEOUT_MS = 15_000L
 
 /** status_text と status_emoji のそれぞれの上限（Unicode スカラー数。サーバーと同じ）。 */
 const val USER_STATUS_MAX_LENGTH = 100
@@ -109,32 +116,77 @@ fun liveUserStatuses(rows: List<Row>, now: Long, selfId: String = "", saved: Use
     return UserStatuses(statuses, next)
 }
 
-/**
- * 名簿にまだ届いていない保存の応答（保存順）と、最初の保存の前の名簿の自分の値（名簿にいなければ null）。
- * Web の `settleSaved` と同じ規則で、名簿の自分の値に合わせて捨てる。
- */
-internal class PendingStatuses(val before: UserStatus?, val saved: List<UserStatus>) {
-    /** 本人の表示に使う値（最後の応答）。 */
-    val latest: UserStatus get() = saved.last()
+/** サーバーが返した本人のステータスと、その版（`profile_rev`。返さない旧サーバーでは null）。 */
+data class OwnUserStatus(val status: UserStatus, val rev: Long?)
 
-    fun appending(status: UserStatus) = PendingStatuses(before, saved + status)
+/**
+ * 本人のステータスの編集に使う状態。編集の可否と初期値を同じ値から決め、空の値で開かないようにする。
+ * [current] は名簿の本人の行と保存の応答から決めた値（分かるまで null）、[saving] は応答を待っている保存があるか。
+ */
+data class OwnUserStatusState(val current: OwnUserStatus? = null, val saving: Boolean = false) {
+    /** 本人の値が分かり、先の保存の応答を待っていないときだけ編集を開く。 */
+    val editable: Boolean get() = current != null && !saving
+}
+
+/** users の行、または本人のプロフィール応答の `profile_rev`。Shape は文字列、API は数値で届く。 */
+fun Row.profileRev(): Long? = (get("profile_rev") as? JsonPrimitive)?.contentOrNull?.toLongOrNull()
+
+fun Row.ownUserStatus(): OwnUserStatus = OwnUserStatus(userStatus(), profileRev())
+
+/** 保存の前に別の変更が先に保存されていた（409 `profile_conflict`）。[current] はサーバーの現在値。 */
+class UserStatusConflict(val current: OwnUserStatus) : Exception("profile_conflict")
+
+/** 409 `profile_conflict` の応答なら、本文の現在のプロフィール。 */
+fun ApiException.profileConflict(): OwnUserStatus? {
+    if (status != 409 || (body?.get("error") as? JsonPrimitive)?.contentOrNull != "profile_conflict") return null
+    return (body["profile"] as? JsonObject)?.ownUserStatus()
+}
+
+/**
+ * 名簿にまだ届いていない保存の応答（版の順）と、最初の保存の前の名簿の自分の値（名簿にいなければ null）。
+ * 応答は PATCH が返した版で区別し、値の一致や取得の順では判定しない（docs/user-status.md）。
+ */
+internal class PendingStatuses(val before: UserStatus?, val saved: List<OwnUserStatus>) {
+    /** 本人の表示に使う値（最後の応答）。 */
+    val latest: OwnUserStatus get() = saved.last()
+
+    /** 最後の応答より古い版（先に届いた 409 の現在値より古い応答など）は足さない。 */
+    fun appending(status: OwnUserStatus): PendingStatuses {
+        val last = latest.rev
+        return if (status.rev != null && last != null && status.rev <= last) this else PendingStatuses(before, saved + status)
+    }
 
     /**
-     * 名簿の自分の値が [row] のときに残す応答。応答のどれかと同じなら、それと前の応答を捨てて後の応答を残す
-     * （A→B→C と続けて保存して B が届いたら C を残す）。最後の応答が届くか、保存前の値ともどの応答とも違う値
-     * （別の端末での変更や清掃）になったら null。保存前の値のままなら、そのまま（同じインスタンス）を返す。
+     * 名簿の自分の値が [row] のときに残す応答。版が分かるときは、[row] の版以下の応答（その保存とそれより前の保存）
+     * を捨て、より新しい版の応答を残す。値が元に戻る保存（A→B→A）でも、古い行を最後の保存の反映とみなさない。
+     * 残りがなければ null、何も捨てなければ同じインスタンスを返す。
+     *
+     * `profile_rev` を返さない旧サーバーでは、Web の `settleSaved` と同じく値で照合する。
      */
-    fun settle(row: UserStatus?): PendingStatuses? {
-        val reached = saved.indexOfLast { it == row }
-        if (reached < 0) return if (row == before) this else null
+    fun settle(row: OwnUserStatus?): PendingStatuses? {
+        val rev = row?.rev
+        if (rev != null && saved.all { it.rev != null }) {
+            val rest = saved.filter { it.rev!! > rev }
+            return when {
+                rest.size == saved.size -> this
+                rest.isEmpty() -> null
+                else -> PendingStatuses(row.status, rest)
+            }
+        }
+        val status = row?.status
+        val reached = saved.indexOfLast { it.status == status }
+        if (reached < 0) return if (status == before) this else null
         val rest = saved.drop(reached + 1)
-        return if (rest.isEmpty()) null else PendingStatuses(row, rest)
+        return if (rest.isEmpty()) null else PendingStatuses(status, rest)
     }
 }
 
 /**
  * アカウントで 1 つの期限タイマー。名簿・保存・復帰のたびに読み直し、最も近い期限に再評価する。
  * 端末のスリープ中は待機時間が進まないことがあるため、[resumes] が変わるたびにも読み直す。
+ *
+ * 本人の値は、[synced]（今の接続でサーバーから受け取った行。まだなければ null）があればそこから、なければ
+ * [rows]（端末のキャッシュを含む表示用の行）から読む。どちらにも本人の行がなく、[synced] もまだなければ不明とする。
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class UserStatusClock(
@@ -142,27 +194,61 @@ class UserStatusClock(
     private val selfId: String,
     resumes: Flow<Any?>,
     scope: CoroutineScope,
+    synced: Flow<List<Row>?> = flowOf(null),
     private val now: () -> Long = { kotlin.time.Clock.System.now().toEpochMilliseconds() },
 ) {
-    private val saved = MutableStateFlow<PendingStatuses?>(null)
+    private val pending = MutableStateFlow<PendingStatuses?>(null)
+    private val writes = MutableStateFlow(0)
 
-    /**
-     * 保存の応答を、名簿に届くまで本人の表示に使う。続けて保存したときは最後の応答を使い、名簿の自分の値が
-     * 最後の応答になるか、保存前の値ともどの応答とも違う値（別の端末での変更や清掃）になった時点で名簿に戻す
-     * （Web と同じ）。[before] は、まだ名簿に届いていない保存がないときだけ使う。
-     */
-    fun saved(status: UserStatus, before: UserStatus?) {
-        saved.update { it?.appending(status) ?: PendingStatuses(before, listOf(status)) }
+    /** 受け取った本人の行のうち最も新しい版。これより古い版の行は、遅れて届いたものとして無視する。 */
+    private var newestRow: OwnUserStatus? = null
+
+    private fun newest(row: OwnUserStatus): OwnUserStatus {
+        val known = newestRow
+        if (row.rev != null && known?.rev != null && row.rev < known.rev) return known
+        newestRow = row
+        return row
     }
 
-    val statuses: StateFlow<UserStatuses> = combine(rows, saved, resumes) { list, own, _ -> list to own }
-        .transformLatest { (list, own) ->
-            val settled = own?.settle(list.firstOrNull { it.text("id") == selfId }?.userStatus())
-            if (own != null && settled !== own) saved.compareAndSet(own, settled)
-            val pending = settled?.latest
+    private class Resolved(val rows: List<Row>, val own: OwnUserStatusState)
+
+    private val resolved: StateFlow<Resolved> = combine(rows, synced, pending, writes) { list, network, own, saving ->
+        val row = (network ?: list).firstOrNull { it.text("id") == selfId }?.ownUserStatus()?.let(::newest)
+        val settled = own?.settle(row)
+        if (own != null && settled !== own) pending.compareAndSet(own, settled)
+        // 今の接続で受け取った行に本人がいなければ、未設定として扱う。
+        val current = settled?.latest ?: row ?: if (network != null) OwnUserStatus(UserStatus.Empty, null) else null
+        Resolved(list, OwnUserStatusState(current, saving > 0))
+    }.stateIn(scope, SharingStarted.Eagerly, Resolved(emptyList(), OwnUserStatusState()))
+
+    /** 本人のステータスの編集の可否と初期値。 */
+    val own: StateFlow<OwnUserStatusState> = resolved.map { it.own }
+        .stateIn(scope, SharingStarted.Eagerly, OwnUserStatusState())
+
+    /**
+     * 保存の応答（409 で受け取った現在値を含む）を、名簿に同じ版以上の行が届くまで本人の表示と編集に使う。
+     * [before] は、まだ名簿に届いていない保存がないときだけ使う（版のない旧サーバーの照合用）。
+     */
+    fun saved(status: OwnUserStatus, before: UserStatus?) {
+        pending.update { it?.appending(status) ?: PendingStatuses(before, listOf(status)) }
+    }
+
+    /** [block] の間（順番待ちを含む）を保存中とし、応答を待ってから編集を開けるようにする。 */
+    suspend fun <T> saving(block: suspend () -> T): T {
+        writes.update { it + 1 }
+        try {
+            return block()
+        } finally {
+            writes.update { it - 1 }
+        }
+    }
+
+    val statuses: StateFlow<UserStatuses> = combine(resolved, resumes) { value, _ -> value }
+        .transformLatest { value ->
+            val self = value.own.current?.status
             while (true) {
                 val at = now()
-                val current = liveUserStatuses(list, at, selfId, pending)
+                val current = liveUserStatuses(value.rows, at, selfId, self)
                 emit(current)
                 val next = current.nextExpiry ?: break
                 delay((next - at).coerceAtLeast(1))

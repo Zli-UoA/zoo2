@@ -68,9 +68,12 @@ interface SettingsContent : SettingsWindow {
             "notifications" -> notificationSettings(deviceNotificationOptions) { app.t(it) }
             "account" -> page("settings.account",
                 SettingsGroup(account, buildList {
-                    // 本人の現在値が名簿に届くまでは、空の値で編集を開かないよう押せなくする。
-                    add(if (app.ownUserStatusKnown.value) {
-                        SettingsEntry.Destination("user-status", app.t("userStatus.update"), statusSummary(), wrapValue = true)
+                    // 本人の現在値が分かるまでは、空の値で編集を開かないよう押せなくする。保存の応答を待つ間は、
+                    // 押すと応答を待ってから開く。
+                    val own = app.ownUserStatus.value
+                    add(if (own.current != null) {
+                        SettingsEntry.Destination("user-status", app.t("userStatus.update"),
+                            if (own.saving) app.t("userStatus.saving") else statusSummary(), wrapValue = true)
                     } else SettingsEntry.Information("user-status", app.t("userStatus.update"), app.t("common.loading")))
                     addAll(presenceEntries())
                     if (platform.issuer != null) add(SettingsEntry.Destination("account-profile", app.t("android.settings.editNameIcon")))

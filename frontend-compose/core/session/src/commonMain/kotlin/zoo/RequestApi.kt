@@ -47,6 +47,8 @@ interface RequestApi {
         onNoStore: (() -> Unit)? = null,
         /** 応答のステータスと ETag を受け取る。 */
         onResponse: ((status: Int, etag: String?) -> Unit)? = null,
+        /** この要求だけの上限（ミリ秒）。null ならクライアントの既定（Android は 120 秒）。超えると失敗として投げる。 */
+        timeoutMillis: Long? = null,
     ): JsonElement
     /**
      * Audio-call signaling is a call-owned stream, independent of screen visibility. `sfu=1`: the engine can move to the SFU (docs/calls-sfu.md).

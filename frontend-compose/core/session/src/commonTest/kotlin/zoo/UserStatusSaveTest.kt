@@ -3,11 +3,15 @@
 package zoo
 
 import io.ktor.client.HttpClient
+import io.ktor.client.plugins.HttpRequestTimeoutException
+import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.engine.mock.*
 import io.ktor.http.*
 import kotlin.test.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.test.*
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 
 class UserStatusSaveTest {
@@ -49,16 +53,70 @@ class UserStatusSaveTest {
             Environment(),
         )
 
-        val first = async { session.saveUserStatus(UserStatus("🍱", "昼休み")) }
+        val first = async { session.saveUserStatus(UserStatus("🍱", "昼休み"), null) }
         runCurrent()
-        val second = async { session.saveUserStatus(UserStatus("", "会議中")) }
+        val second = async { session.saveUserStatus(UserStatus("", "会議中"), null) }
         runCurrent()
         assertEquals(listOf("昼休み"), received)
 
         firstResponse.complete(Unit)
-        assertEquals("昼休み", first.await().text)
-        assertEquals("会議中", second.await().text)
+        assertEquals("昼休み", first.await().status.text)
+        assertEquals("会議中", second.await().status.text)
         assertEquals(listOf("昼休み", "会議中"), received)
         assertEquals("会議中", json.parseToJsonElement(stored).jsonObject.text("status_text"))
+    }
+
+    private fun session(scope: CoroutineScope, http: HttpClient) = Session(
+        Repository(Config("https://zoo.test", "/shapes", "me", false, txidMode = "none"), Browser(), http, scope),
+        scope,
+        Environment(),
+    )
+
+    @Test
+    fun aSaveSendsTheBaseRevAndAConflictAdoptsTheCurrentProfile() = runTest {
+        val bodies = mutableListOf<JsonObject>()
+        val current = """{"status_text":"外出中","status_emoji":"🚃","status_expires_at":null,"profile_rev":5}"""
+        val http = HttpClient(MockEngine) {
+            engine {
+                dispatcher = StandardTestDispatcher(testScheduler)
+                addHandler { request ->
+                    if (request.url.encodedPath != "/api/users/me/profile") awaitCancellation()
+                    bodies += json.parseToJsonElement(request.body.toByteArray().decodeToString()).jsonObject
+                    respond("""{"error":"profile_conflict","profile":$current}""", HttpStatusCode.Conflict,
+                        headersOf(HttpHeaders.ContentType, "application/json"))
+                }
+            }
+        }
+        val session = session(backgroundScope, http)
+
+        val conflict = assertFailsWith<UserStatusConflict> { session.saveUserStatus(UserStatus("", "会議中"), 4) }
+        assertEquals(JsonPrimitive(4), bodies.single()["base_rev"])
+        // 書き込まれなかった。サーバーの現在値と版を本人の値として受け取り、次の保存はこの版を基準にする。
+        assertEquals(OwnUserStatus(UserStatus("🚃", "外出中"), 5), conflict.current)
+        runCurrent()
+        assertEquals(OwnUserStatusState(OwnUserStatus(UserStatus("🚃", "外出中"), 5), false), session.ownUserStatus.value)
+    }
+
+    @Test
+    fun aSaveWithoutAResponseFailsAfterFifteenSeconds() = runTest {
+        val http = HttpClient(MockEngine) {
+            // 既定の上限（Android の 120 秒）より、保存の上限を優先する。
+            install(HttpTimeout) { requestTimeoutMillis = 120_000 }
+            engine {
+                dispatcher = StandardTestDispatcher(testScheduler)
+                addHandler { awaitCancellation() }
+            }
+        }
+        val session = session(backgroundScope, http)
+        val save = async { runCatching { session.saveUserStatus(UserStatus("", "会議中"), 1) } }
+        runCurrent()
+        assertTrue(session.ownUserStatus.value.saving)
+        advanceTimeBy(USER_STATUS_SAVE_TIMEOUT_MS - 1)
+        assertFalse(save.isCompleted)
+        advanceTimeBy(2)
+        runCurrent()
+        assertTrue(save.isCompleted)
+        assertIs<HttpRequestTimeoutException>(save.await().exceptionOrNull())
+        assertFalse(session.ownUserStatus.value.saving)
     }
 }

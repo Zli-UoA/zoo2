@@ -86,10 +86,15 @@ class ConnectedScreenState(
     var statusEditor by mutableStateOf<UserStatusEditorState?>(null)
     /** ステータスの編集中に、共通の絵文字シートを開いているか。 */
     var pickingStatusEmoji by mutableStateOf(false)
+    private var statusEditorOpening: Job? = null
     override fun openStatusEditor() {
-        // 名簿に本人の行が届く前に開くと、空の現在値で保存して絵文字や期限を消してしまう。
-        if (!app.ownUserStatusKnown.value) return
-        statusEditor = UserStatusEditorState(app.userStatuses.value[app.config.userId] ?: UserStatus.Empty)
+        // 本人の値が分かる前や、先の保存（PATCH）の応答を待つ間に開くと、古い値で保存して絵文字や期限を戻してしまう。
+        // 応答（最長で保存の上限の 15 秒）を待ち、その時点の本人の値と版で開く。
+        if (app.ownUserStatus.value.current == null || statusEditorOpening?.isActive == true) return
+        statusEditorOpening = app.scope.launch {
+            val own = app.ownUserStatus.first { it.editable }.current ?: return@launch
+            statusEditor = UserStatusEditorState(own.status, own.rev)
+        }
     }
     /** 通知の一時停止のシート（設定 → アカウントの「通知」から開く）。 */
     var pausingNotifications by mutableStateOf(false)
@@ -118,6 +123,9 @@ class ConnectedScreenState(
                 block()
             } catch (cancelled: CancellationException) {
                 throw cancelled
+            } catch (_: OwnProfileConflict) {
+                // 別の端末などの変更が先に保存されていた。現在値を受け取ったので、確かめてから選び直してもらう。
+                app.toast = app.t("userStatus.conflict")
             } catch (_: Exception) {
                 app.toast = app.t("userStatus.saveFailed")
             } finally {
