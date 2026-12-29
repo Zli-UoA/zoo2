@@ -26,7 +26,7 @@ Web の PR の実行は `pr-ci.yaml`（`name: CI`）が `ci-frontend.yaml` を�
 
 単独ビューア専用ファイルや Web 専用翻訳キーだけの変更で Android の撮影を省いた場合、既存の Android 欄に省略を表示し、前の実行の Android 画像を取り除きます。辞書検査だけのレポートは `zoo-android-dictionary-test-reports` に保存します。画像を収録していない main の成果物は比較元から外し、条件を満たす直近の撮影済み実行と比較します。
 
-iOS の最新の PR 実行で撮影を省いた場合も、既存の iOS 欄に省略を表示し、前の iOS 画像を取り除きます。省略の判定には、その試行の `zoo-ios-captures-skipped-<試行番号>` を使います。
+iOS は PR を更新するたびに Ubuntu で撮影の要否を調べます。PR から iOS の変更がなくなった場合も、その試行の `zoo-ios-captures-skipped-<試行番号>` を使い、既存の iOS 欄に省略を表示して前の画像を取り除きます。
 
 `ci-pr-images` ブランチは、main と共通の履歴を持たない（orphan）ブランチです。画像は `https://github.com/<owner>/<repo>/blob/ci-pr-images/<path>?raw=true` で直接参照します。パスは実行ごとに変わるので、古い画像のキャッシュは表示されません。
 
@@ -80,7 +80,7 @@ PR のコードを変えた `pull_request` の job（`test`）は、権限 `cont
 非インターレースの 8 bit RGB または RGBA を扱い、どれか 1 成分でも違う画素を 1 個と数えます。辺は 8192 以下、面積は 800 万画素以下、チャンクは 4096 以下、比較 1 回の展開量は全ペア合計 2 GiB 以下です。寸法や成分数が違う場合、上限超過、未対応形式、デコード失敗は変更扱いです。コメントの上限は従来どおり 40 枚です。
 
 - Web は固定データの `Pages/*` を追加します。未登録のタイトルごとに Default、なければ index の先頭を撮影します。既存タイトルの新画面や別状態は Story に `tags: ["capture"]` を付けてください。画像名は Story ID です。自動選択した Story は描画前に globals.viewport と parameters.viewport.options の寸法を反映します。従来の 12 枚は比較元の寸法を維持します。
-- Android は `ui-preview` の `IosParitySamplesTest` などにならい、固定データを表示して描画を待ち、固有の名前で PNG を保存するテストを追加します。アプリへの依存がある画面は `androidApp` の `SettingsChildRailCaptureTest` と同じ出力先を使います。両方のディレクトリーでファイル名が重ならないようにしてください。
+- Android は `ui-preview` の `IosParitySamplesTest` などにならい、固定データを表示して描画を待ち、固有の名前で PNG を保存するテストを追加します。アプリの入口を使う画面は `androidApp` の `SignInLocaleCaptureTest`、画面間の操作は `shell` の `SettingsChildRailCaptureTest` が例です。撮影するモジュールは [modules.json](../frontend-compose/gradle/modules.json) で `captures` を有効にします。CI は各モジュールの `build/reports/ui/` の PNG を `androidApp/build/reports/ui/` に集めます。ほかの撮影テストとファイル名が重ならないようにしてください。
 - iOS は [撮影手順](../ios/README.md) に従います。例えば #1053 の ZAP は `ProfileView` が `NativeChatClient` のときだけカタログを開くため、プレビュー用に一覧データを注入し、通信を開始せず同じ一覧を開けるようにします。`09-zap-catalog` でその状態を選び、固定アプリ名が現れるまで待ちます。Web の `Pages/Zap` は Catalog が先頭なら自動対象です。Android は `ZapDialog` を固定データで開く撮影テストを追加します。
 
 警告は読み取り専用の PR ジョブで追加行を調べます。View、Screen、Dialog などの命名や撮影コードの有無を手掛かりにするため、同じ PR の別画面の撮影追加で警告が消えることがあります。撮影した画像は各 CI の成果物で確認してください。

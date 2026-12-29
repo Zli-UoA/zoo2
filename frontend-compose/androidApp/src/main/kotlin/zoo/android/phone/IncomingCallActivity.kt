@@ -1,17 +1,12 @@
 package zoo.android.phone
 
 import android.app.KeyguardManager
-import android.app.Notification
-import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import android.media.AudioAttributes
-import android.media.RingtoneManager
-import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
@@ -37,51 +32,7 @@ import zoo.android.ui.AndroidScreen
 import zoo.android.ui.AndroidUiAction
 import zoo.android.ui.CallPage
 import zoo.android.ui.IncomingCallFrame
-
-internal const val INCOMING_CLOSED_ACTION = "zoo.phone.INCOMING_CLOSED"
-
-internal fun ensureIncomingChannel(context: Context, name: String) {
-    val manager = context.getSystemService(NotificationManager::class.java)
-    manager.createNotificationChannel(NotificationChannel(
-        INCOMING_CHANNEL, name, NotificationManager.IMPORTANCE_HIGH,
-    ).apply {
-        enableVibration(true)
-        vibrationPattern = longArrayOf(0, 400, 200, 400)
-        setSound(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE),
-            AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE).build())
-    })
-}
-
-internal fun incomingPresentation(
-    context: Context,
-    builder: Notification.Builder,
-    tag: String?,
-    callId: String,
-    answer: PendingIntent,
-    dismiss: PendingIntent,
-    dismissLabel: String,
-    timeoutMillis: Long = 0,
-    callerName: String? = null,
-    nativeSession: String? = null,
-    incomingChannel: String = "",
-) {
-    builder.setOngoing(true).addExtras(Bundle().apply {
-        putString(PHONE_CALL, callId)
-        putString(PHONE_SESSION, nativeSession)
-    })
-    val screen = Intent(context, IncomingCallActivity::class.java)
-        .setData(Uri.parse("zoo-phone://incoming/$callId"))
-        .putExtra("tag", tag).putExtra("answer", answer).putExtra("dismiss", dismiss)
-        .putExtra("dismissLabel", dismissLabel)
-        .putExtra("callerName", callerName)
-        .putExtra("incomingChannel", incomingChannel)
-        .putExtra(PHONE_CALL, callId).putExtra(PHONE_SESSION, nativeSession)
-        .putExtra("deadline", if (timeoutMillis > 0) System.currentTimeMillis() + timeoutMillis else 0L)
-        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_USER_ACTION)
-    builder.setFullScreenIntent(PendingIntent.getActivity(
-        context, 0, screen, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-    ), true)
-}
+import zoo.android.ui.windowReducedMotion
 
 internal fun incomingCallerInitials(name: String): String =
     takeGraphemes(name.trim().takeWhile { !it.isWhitespace() }, 2).uppercase()
@@ -132,7 +83,7 @@ class IncomingCallActivity : ComponentActivity() {
             channel = intent.getStringExtra("incomingChannel").orEmpty(),
         ), ::valid, avatars = {
             val peer = host?.controller?.call?.peerUserId
-            if (host == null || peer == null) flowOf(null) else host.app.repo.users.replicatedRows.map { rows ->
+            if (host == null || peer == null) flowOf(null) else host.app.repo.users.displayRows.map { rows ->
                 rows.firstOrNull { it.text("id") == peer }?.text("avatar_url")
             }.flowOn(phoneDisplayDispatcher)
         }, finish = ::finish, unlock = ::unlock) { action ->
@@ -153,9 +104,7 @@ class IncomingCallActivity : ComponentActivity() {
             val visit = state.visit
             val avatar = rememberCallImage(host?.app, state.avatar, state.visible)
             val colors = AndroidColors(dark = true)
-            val motion = android.provider.Settings.Global.getFloat(
-                contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f,
-            ) != 0f
+            val motion = state.visible && !windowReducedMotion()
             IncomingCallFrame(language, translate, colors) {
                 CallPage(
                     AndroidScreen.Call(state.label, incoming = true, avatar = avatar,

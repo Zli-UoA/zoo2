@@ -3,9 +3,9 @@
 Android 8.0（API 26）以降を対象にした Compose Multiplatform クライアントです。
 このプロジェクトの Compose for Android に廃止予定はなく、開発・検証・配布を継続します。
 実験を終了したのは Compose for Web のみです。`frontend-compose/` 全体や、Android が利用する共有 Kotlin コードは廃止対象ではありません。
-共通 Kotlin の `frontend-compose/src/commonMain` にある `ZooApp`、画面・部品、
-`Session`、`Repository`、REST API、Electric4k の同期処理をそのまま使います。
-Android 用に別のチャット画面や同期クライアントは持ちません。
+`androidApp` が一つのアプリとして各機能と端末のサービスを組み立てます。
+同じログインの各画面は `Session` と Electric4k の購読を共有します。
+画面、起動経路、テストの置き場所は [Android のモジュールと検証範囲](android-modules.md) にまとめています。
 
 ## ビルド
 
@@ -22,13 +22,12 @@ Linux x86_64 の Android 開発シェルには端末テスト用のエミュレ�
 ```sh
 cd frontend-compose
 ./gradlew -Pzoo.android=true :androidApp:assembleDebug
-./gradlew -Pzoo.android=true -Pzoo.uiPreview=true testDebugUnitTest :core:ui:lintDebug :androidApp:lintDebug
+./gradlew --parallel -Pzoo.android=true -Pzoo.uiPreview=true :androidApp:assembleDebugAndroidTest testDebugUnitTest jvmTest lintDebug
 adb install -r androidApp/build/outputs/apk/debug/androidApp-debug.apk
 ```
 
 Android ターゲットは `zoo.android=true` で明示的に有効にします。
-`:androidApp` と撮影テスト用の `:ui-preview`（`zoo.uiPreview=true` で追加）は、`:core:ui` がコンパイルした Compose の画面と部品を使います。
-`:core:ui` はルートプロジェクト（`:`）の共有 Kotlin 層に依存します。Activity、通知、共有先への送信など、端末との連携は `:androidApp` が担当します。
+撮影テスト用の `:ui-preview` は `zoo.uiPreview=true` で追加します。以前のルートタスク `:testDebugUnitTest` でも、Android と JVM の単体テストをすべて実行できます。Android に依存しない業務規則と状態管理だけを検証するには `jvmTest` を使います。
 JVM の単体テストだけを実行する場合、暗号ライブラリは開発機向けにだけビルドします。
 APK・AAR を作るときは、cargo-ndk と `ANDROID_NDK_HOME` で指定した NDK を使って
 arm64-v8a、armeabi-v7a、x86_64 向けにもビルドします。
@@ -52,6 +51,8 @@ Android だけの文言は `android.*` に置き、7 言語すべてに入れま
 CI Android はビルド・テスト・lint を実行し、debug APK を artifact に保存します。単独ビューア専用ファイルだけの追加・編集ではビルド、APK の組み立て、画面撮影を省きます。
 
 ### Android CI の検証範囲
+
+PR とマージキューで機能ごとの Kotlin コードを追加・編集すると、CI は変更したモジュールと、それを直接または間接的に使うモジュールを検証します。テストだけを変更した場合は、そのモジュールから利用側へは対象を広げません。どちらも起動・認証・通知の確認、撮影と APK の組み立てを行います。共通部品やビルド設定の変更、削除、分類できない変更は全件を検証します。[対象を決める手順](android-modules.md#ci-の対象を決める手順) に、画面をまたぐテストの選び方とローカルでの確認方法があります。
 
 PR・マージキュー・main への push で、差分が次の4ファイルの追加・編集だけなら、単独ビューアのスモークテストを実行します。
 
@@ -143,10 +144,10 @@ Homeのタイムライン選択には横スクロール可能なタブ、更新�
 320dpと600dpのナビゲーション、明暗テーマ、文字倍率180%での日本語入力、タッチ領域と無効状態、
 エラーからの再試行を検査します。キャプチャの保存先はモジュールごとに異なります。
 
-- `:androidApp` は `frontend-compose/androidApp/build/reports/ui/`
+- `:androidApp`、`:shell`、`:feature:admin`、`:feature:encryption`、`:feature:zap` は各モジュールの `build/reports/ui/`
 - `:ui-preview` は `frontend-compose/ui-preview/build/reports/android-ui/`
 
-CI は両方のキャプチャをテストレポートと一緒に `zoo-android-test-reports` artifact に収録します。
+CI は各モジュールの `ui/` の画像を `androidApp/build/reports/ui/` に集め、`ui-preview` の画像とテストレポートも一緒に `zoo-android-test-reports` artifact に収録します。
 main と異なるキャプチャは、PRのコメントに自動で貼ります（[CIの画像をPRに貼る](pr-images.md)）。
 キャプチャは確認用で、自動の画像差分判定や実機のTalkBack検証ではありません。
 
@@ -283,7 +284,17 @@ IPv6 の接続が遅い場合は、OkHttp 5 の Fast Fallback が接続待ちの
 AuthZ は使用済み token の再利用を検知すると同じ client・ユーザーの refresh token をすべて失効させるため、
 送信後の失敗を単純に再試行することはできません。
 
-復元中も保存済みの画面を閲覧できます。オフラインで設定タブだけを表示している場合も、「非表示のタブを開く」からチャンネルを選ぶと保存済みの会話を開けます。保存済みのログイン情報がない場合はログイン画面を表示します。
+起動時は同じアカウントで端末に保存した内容を先に表示し、最新の内容を表示できるようになったら切り替えます。
+「自動ログインを再試行」が表示されたら、投稿や会話を閉じずにログインをやり直せます。
+
+リンクや通知から開くときも、宛先を確認できれば保存済みの投稿やメッセージをすぐに読めます。
+スレッドのリンクを開くと、返信をまだ保存していなくても、会話に残っている親メッセージをスレッドで表示します。
+宛先への移動を取り消すには、読み込み中に「戻る」を押してください。
+
+オフラインで宛先を開けない場合は、元の画面に戻り、再接続したときに宛先を開きます。
+その前に別の画面を選んだり、会話で入力を始めたりすると、再接続後もその画面にとどまります。
+
+オフラインで設定タブだけを表示している場合も、「非表示のタブを開く」からチャンネルを選ぶと保存済みの会話を開けます。保存済みのログイン情報がない場合はログイン画面を表示します。
 復元中の会話の入力欄は、同じアカウントで保存した下書きから始めます。復元中に書いた下書きと、送信先を確認できずに戻した本文は、
 接続後に同期した一覧で通常の平文チャンネル（DM・暗号化でない）と確認できてから端末に保存し、それまではメモリにだけ持ちます。
 
@@ -375,9 +386,11 @@ Android 11（API 30）以降では、個人 DM、グループ DM、一般チャ�
 
 ## Android との接続
 
-- `androidApp` は起動、デバイス認証、ナビゲーション履歴、外部ブラウザー、クリップボード、
-  ファイル選択と署名付き URL へのアップロード、翻訳、アカウント別キャッシュを接続します。
-- `src/androidMain` は文字照合、テキストスタイル、Home の WebSocket の実装です。
+- `androidApp` は Activity、OS の権限、外部ブラウザー、ファイル選択と各サービスの接続を担当します。
+- `shell` が画面遷移と画面間の操作をつなぎ、`core/navigation` が履歴を保持します。
+- `data/auth` が端末認証を担当します。`data/platform` はアカウント別キャッシュ、ファイルの読み書き、クリップボードと翻訳を扱います。
+- `data/sync` が通信、同期、署名付き URL へのアップロードを担当します。
+- `core/session/src/androidMain` に文字照合、テキストスタイル、Home の WebSocket の実装があります。
 - 戻る操作はオーバーレイ、スレッド、画面履歴の順に閉じます。
 - システムバーと IME の領域を避け、テーマと表示状態を共有セッションへ渡します。
 - 公開画像・URL プレビュー・署名付き添付 URL には Zoo の認証ヘッダーを送りません。
@@ -433,8 +446,10 @@ Android 11（API 30）以降では、個人 DM、グループ DM、一般チャ�
   FCM の通知でも同じ表示形式を使い、送信者アバターを取得できた場合に表示を更新します。バブルの対象外なら、すでに公開されている添付画像も取得して表示します。本文は先に出し、画像取得は最大3秒で打ち切ります。
   暗号化またはセンシティブ設定のチャンネルでは、FCM にアバターの URL を含めません。
   添付のプレビュー対象は、公開チャンネルからホームに公開済みの4MiB以下の非センシティブ画像です。DM、非公開・暗号化・センシティブ設定のチャンネル、リアクションの添付は対象外です。
-  通知を開くとログインを復元してから対象投稿へ移動します。ログアウトとアカウント切替では配送用のUUIDを更新し、
-  古い配送・古い通知タップを拒否します。認証トークンをFCMやIntentに入れません。
+  プッシュ通知からログインの復元中に読めるのは、端末に保存したアカウントと配送用の UUID が一致し、
+  チャンネルへの参加を確認できたメッセージです。復元後に通知の宛先を再確認します。
+  ログアウトとアカウント切替では配送用の UUID を更新し、古い通知の受信とタップを拒否します。
+  認証トークンを FCM や Intent に入れません。
   OSの「強制停止」中や通知権限を拒否した端末には配信できません。
   Firebase未設定の配布物は動作中のセッション同期だけを使うため、OSによる同期停止後の配送は保証しません。
   連合専用の通知、外部URLからの deep link は未対応です。

@@ -5,7 +5,7 @@ INSERT INTO notify_jobs(id,job,ready_at,outcome)
 CREATE TABLE users(id text PRIMARY KEY,user_name text,display_name text,is_guest bool,is_deactivated bool);
 CREATE TABLE channels(id text PRIMARY KEY,channel_name text,is_dm bool,is_private bool,encrypted bool,deleted_at timestamp,archive_at timestamp);
 CREATE TABLE messages(id text PRIMARY KEY,channel_id text,user_id text,content text,deleted_at timestamp,ciphertext jsonb,parent_id text,message_kind text,epoch bigint,revision bigint);
-CREATE TABLE notification_events(id text PRIMARY KEY,user_id text,actor_id text,channel_id text,message_id text,message_deleted bool,notification_type text,is_read bool,created_at timestamp,source text);
+CREATE TABLE notification_events(id text PRIMARY KEY,user_id text,actor_id text,channel_id text,message_id text,message_deleted bool,notification_type text,is_read bool,created_at timestamp,source text,in_app_only boolean NOT NULL DEFAULT false);
 CREATE VIEW channel_notifications AS SELECT id,user_id,actor_id,channel_id,message_id,notification_type,is_read,created_at FROM notification_events WHERE source='channel';
 CREATE TABLE call_invites(id uuid PRIMARY KEY,channel_id text,inviter_id text,invitee_id text,status text,expires_at timestamptz);
 CREATE TABLE call_rooms(channel_id text PRIMARY KEY,mode text);

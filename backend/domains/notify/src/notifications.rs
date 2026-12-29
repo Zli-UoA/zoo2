@@ -81,24 +81,28 @@ pub async fn mark_read(
         .bind(tids.as_str())
         .exec(tx)
         .await?;
-    let channel_ids: Vec<_> = rows
-        .iter()
-        .filter_map(|row| {
-            use toasty::stmt::Value::{Record, String};
-            if let Record(record) = row
-                && let [String(source), String(id)] = record.fields.as_slice()
-                && source == "channel"
-            {
-                Some(id.clone())
-            } else {
-                None
+    // Zoo 内だけの既読も Shape に反映される。端末で消す通知はないので FCM には送らない。
+    let mut channel_changed = false;
+    let mut push_ids = Vec::new();
+    for row in &rows {
+        if let Value::Record(record) = row
+            && let [
+                Value::String(source),
+                Value::String(id),
+                Value::Bool(in_app_only),
+            ] = record.fields.as_slice()
+            && source == "channel"
+        {
+            channel_changed = true;
+            if !in_app_only {
+                push_ids.push(id.clone());
             }
-        })
-        .collect();
+        }
+    }
     Ok(InboxReadResult {
         updated_count: rows.len(),
-        channel_changed: !channel_ids.is_empty(),
-        read_push: crate::push::ReadPush::notifications(tx, user, &channel_ids).await?,
+        channel_changed,
+        read_push: crate::push::ReadPush::notifications(tx, user, &push_ids).await?,
     })
 }
 
@@ -106,6 +110,7 @@ pub async fn mark_read(
 pub struct MentionUserCandidate {
     pub raw: String,
     pub trimmed: Option<String>,
+    pub warm: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -125,7 +130,55 @@ pub fn is_mention_boundary(prev: char) -> bool {
         )
 }
 
-/// メッセージ本文からメンション (@username, @channel, @here) を抽出する
+// URL 内の ~~ と括弧は宛先の区切りにしない。表示側の leading_url と同じく、
+// 対応のない括弧で URL を終え、閉じ括弧の先読みを 1,024 文字に限る。
+fn mention_url_len(chars: &[char]) -> usize {
+    if !["https://", "http://"].iter().any(|prefix| {
+        chars
+            .iter()
+            .take(prefix.len())
+            .map(char::to_ascii_lowercase)
+            .eq(prefix.chars())
+    }) {
+        return 0;
+    }
+    let mut stack = Vec::new();
+    let mut end = 0;
+    for (i, &ch) in chars.iter().enumerate() {
+        if i - end > 1024 && !stack.is_empty() {
+            break;
+        }
+        match ch {
+            '(' => stack.push(')'),
+            '[' => stack.push(']'),
+            ')' | ']' => {
+                if stack.pop() != Some(ch) {
+                    break;
+                }
+            }
+            _ if !ch.is_ascii_alphanumeric() && !"._,/:%#@$&?!~=+-".contains(ch) => break,
+            _ => {}
+        }
+        if stack.is_empty() {
+            end = i + 1;
+        }
+    }
+    end
+}
+
+/// 本文の描画で独立したテキストになる MFM の装飾の内側でも、@@ の宛先を保つ。
+fn follows_mfm_decoration(before: &[char]) -> bool {
+    matches!(
+        before,
+        [.., '*', '*']
+            | [.., '~', '~']
+            | [.., '<', 'b' | 'i' | 's', '>']
+            | [.., '<', 's', 'm', 'a', 'l', 'l', '>']
+            | [.., '<', 'c', 'e', 'n', 't', 'e', 'r', '>']
+    )
+}
+
+/// メッセージ本文からメンション (@username, @@username, @channel, @here) を抽出する。
 ///
 /// [P3] @ の直前が行頭・空白・開き括弧などの区切り文字であることを要求する (メールアドレスやURLの除外)。
 /// また、Thanks @bob. のように文末に句読点がある場合でもユーザー名候補として照合できるよう、
@@ -138,12 +191,20 @@ pub fn extract_mentions(content: &str) -> MentionTargets {
     let chars: Vec<char> = content.chars().collect();
     let len = chars.len();
     let mut i = 0;
+    let mut url_end = 0;
 
     while i < len {
+        if i >= url_end && matches!(chars[i], 'h' | 'H') {
+            url_end = i + mention_url_len(&chars[i..]);
+        }
         if chars[i] == '@' {
-            let is_boundary = i == 0 || is_mention_boundary(chars[i - 1]);
-            if is_boundary {
-                let start = i + 1;
+            let warm = chars.get(i + 1) == Some(&'@');
+            if !(warm && i < url_end)
+                && (i == 0
+                    || is_mention_boundary(chars[i - 1])
+                    || (warm && follows_mfm_decoration(&chars[..i])))
+            {
+                let start = i + 1 + usize::from(warm);
                 let mut end = start;
                 while end < len {
                     let c = chars[end];
@@ -154,14 +215,33 @@ pub fn extract_mentions(content: &str) -> MentionTargets {
                     }
                 }
 
+                // 連合先や全角英数字を含む入力を、途中まで同じ別の利用者に届けない。
+                if warm
+                    && matches!(
+                        chars.get(end),
+                        Some(
+                            '@'
+                            | '＠'
+                            | '０'..='９'
+                            | 'Ａ'..='Ｚ'
+                            | 'ａ'..='ｚ'
+                            | '＿'
+                            | '－'
+                            | '．',
+                        )
+                    )
+                {
+                    i = end;
+                    continue;
+                }
                 if end > start {
                     let token: String = chars[start..end].iter().collect();
                     let trimmed_token = token.trim_end_matches(PUNCTUATION);
 
                     if trimmed_token.eq_ignore_ascii_case("channel") {
-                        has_channel = true;
+                        has_channel |= !warm;
                     } else if trimmed_token.eq_ignore_ascii_case("here") {
-                        has_here = true;
+                        has_here |= !warm;
                     } else {
                         let trimmed = if trimmed_token != token && !trimmed_token.is_empty() {
                             Some(trimmed_token.to_string())
@@ -171,6 +251,7 @@ pub fn extract_mentions(content: &str) -> MentionTargets {
                         user_candidates.push(MentionUserCandidate {
                             raw: token,
                             trimmed,
+                            warm,
                         });
                     }
                     i = end;
@@ -243,16 +324,34 @@ fn is_muted(levels: &HashMap<String, String>, user_id: &str) -> bool {
     levels.get(user_id).is_some_and(|level| level == "mute")
 }
 
+/// 同じ宛先に複数の通知理由がある場合、優先する理由と配信先を一緒に決める。
+#[derive(Clone, Copy)]
+struct MessageTarget {
+    kind: &'static str,
+    in_app_only: bool,
+}
+
+impl MessageTarget {
+    fn new(kind: &'static str) -> Self {
+        Self {
+            kind,
+            in_app_only: false,
+        }
+    }
+}
+
 /// メッセージ作成時の通知生成
 ///
+/// 通知を全件保存し、専用ワーカーへの登録とプロセス内配送に使う分だけを返す。
+///
 /// 1つのメッセージ投稿に対し、同一ユーザー宛ての通知は1件に集約する
-/// (メンション > 返信 > DM > チャンネル投稿)。
+/// (メンション > 返信 > DM > チャンネル投稿 > キーワード)。
 /// [P2] 公開チャンネルでは非メンバー投稿者への返信通知も配信する。
 /// プライベートチャンネルではチャンネル非所属ユーザー (キック・退出者含む) への通知を除外する。
 ///
 /// 通知レベル (#620) は `user_channel_notification_settings.notification_level` による。
 /// `mute` には明示メンションだけを届け、返信・DM・チャンネル投稿は作らない。`all` のメンバーには
-/// 上位の種別が付かなければ `channel_message` を1件作る (最下位の優先度)。`mentions` は従来どおり。
+/// 上位の種別が付かなければ `channel_message` を1件作る。残りのメンバーに限りキーワードを照合する。
 ///
 /// 暗号化チャンネル (#358) では本文を解析せず、送信側が平文で付けた `explicit_mentions` だけから
 /// メンションを作る (省略時はメンションなし)。平文チャンネルでは `explicit_mentions` を使わない。
@@ -278,18 +377,17 @@ pub async fn create_message_notifications(
     let channel = Channel::get_by_id(tx, message.channel_id).await?;
     emit_timing("notif_channel", message.id, began);
 
-    let (mentions, mentioned_ids) = if channel.encrypted {
-        let explicit = explicit_mentions.unwrap_or_default();
-        (
-            MentionTargets {
-                user_candidates: Vec::new(),
-                has_channel: explicit.channel,
-                has_here: explicit.here,
-            },
-            explicit.user_ids.to_vec(),
-        )
+    let explicit = explicit_mentions
+        .filter(|_| channel.encrypted)
+        .unwrap_or_default();
+    let mentions = if channel.encrypted {
+        MentionTargets {
+            user_candidates: Vec::new(),
+            has_channel: explicit.channel,
+            has_here: explicit.here,
+        }
     } else {
-        (extract_mentions(message.content), Vec::new())
+        extract_mentions(message.content)
     };
 
     // チャンネル所属メンバーを1回で取得 (走査は M 行、メンバーごとの再問い合わせはしない)。
@@ -339,8 +437,7 @@ pub async fn create_message_notifications(
         }
     }
 
-    // 通知対象ユーザーと通知タイプ (user_id -> notification_type)
-    let mut targets_to_notify: HashMap<String, &'static str> = HashMap::new();
+    let mut targets_to_notify: HashMap<String, MessageTarget> = HashMap::new();
     // 個別メンションされたチャンネルメンバー（@channel / @here は含めない）。
     // スレッド返信では後段の bot・無効化・非所属ゲスト除外を通過した人だけを自動参加させる。
     let mut direct_mention_ids: HashSet<String> = HashSet::new();
@@ -349,10 +446,36 @@ pub async fn create_message_notifications(
     if mentions.has_channel || mentions.has_here {
         for member_id in &member_ids {
             if member_id != actor_id {
-                targets_to_notify.insert(member_id.clone(), "mention");
+                targets_to_notify.insert(member_id.clone(), MessageTarget::new("mention"));
             }
         }
     }
+
+    // 通常のメンション（全員宛ても含む）が 1 回でもあれば、出現順にかかわらず通常配信する。
+    // 個人宛ての温かいメンションもスレッドへの自動参加とミュートの例外に含める。
+    let mut reply_mentions = HashMap::<String, bool>::new();
+    let mut mention = |user: &str, warm: bool| {
+        if user == actor_id {
+            return;
+        }
+        if member_ids.contains(user) {
+            direct_mention_ids.insert(user.to_owned());
+            targets_to_notify
+                .entry(user.to_owned())
+                .and_modify(|target| target.in_app_only &= warm)
+                .or_insert(MessageTarget {
+                    kind: "mention",
+                    in_app_only: warm,
+                });
+        } else if parent_author_id == Some(user) || participant_levels.contains_key(user) {
+            // 未参加でも公開チャンネルの返信を受け取れる場合がある。
+            // 宛先やスレッド参加者には加えず、返信の配信方法だけを控える。
+            reply_mentions
+                .entry(user.to_owned())
+                .and_modify(|in_app_only| *in_app_only &= warm)
+                .or_insert(warm);
+        }
+    };
 
     // 2. @username: 該当ユーザーが存在する場合 (本人除く)
     // [P3] raw (完全一致) で引いた後、見つからなければ trimmed (末尾句読点除去) で引く
@@ -365,22 +488,21 @@ pub async fn create_message_notifications(
             None
         };
 
-        if let Some(user) = user_opt
-            && user != actor_id
-            && member_ids.contains(&user)
-        {
-            direct_mention_ids.insert(user.clone());
-            targets_to_notify.insert(user, "mention");
+        if let Some(user) = user_opt {
+            mention(&user, candidate.warm);
         }
     }
 
     // 2'. 暗号化チャンネルの `mentions.user_ids`: メンバーだけ (本人除く)
-    for user_id in mentioned_ids {
-        if user_id != actor_id && member_ids.contains(&user_id) {
-            direct_mention_ids.insert(user_id.clone());
-            targets_to_notify.insert(user_id, "mention");
-        }
+    let warm: HashSet<_> = explicit.warm_user_ids.iter().collect();
+    for user_id in explicit.user_ids {
+        mention(user_id, warm.contains(user_id));
     }
+
+    let reply = |user: &str| MessageTarget {
+        kind: "reply",
+        in_app_only: reply_mentions.get(user) == Some(&true),
+    };
 
     // 3. スレッド返信: 親メッセージの投稿者 (本人除く)
     // [P2] 公開チャンネルなら非メンバー投稿者であっても返信通知を作成する
@@ -401,7 +523,7 @@ pub async fn create_message_notifications(
             // 既にメンション対象になっていれば "mention" を優先
             targets_to_notify
                 .entry(parent_id.to_string())
-                .or_insert("reply");
+                .or_insert_with(|| reply(parent_id));
         }
     }
 
@@ -415,7 +537,9 @@ pub async fn create_message_notifications(
         if channel.is_private && !member_ids.contains(user_id) {
             continue;
         }
-        targets_to_notify.entry(user_id.clone()).or_insert("reply");
+        targets_to_notify
+            .entry(user_id.clone())
+            .or_insert_with(|| reply(user_id));
     }
 
     // 通常の DM も現在の参加者全員へ通知する。メンション・返信は優先して重複させない。
@@ -423,21 +547,44 @@ pub async fn create_message_notifications(
     if channel.is_dm && channel.deleted_at.is_none() {
         for member_id in &member_ids {
             if member_id != actor_id && !is_muted(&member_levels, member_id) {
-                targets_to_notify.entry(member_id.clone()).or_insert("dm");
+                targets_to_notify
+                    .entry(member_id.clone())
+                    .or_insert(MessageTarget::new("dm"));
             }
         }
     }
 
-    // 4. `all` のメンバーには通常投稿を通知する。優先度は最下位なので、上で入った
+    // 4. `all` のメンバーには通常投稿を通知する。上で入った
     // メンション・返信・DM は上書きしない。暗号化チャンネルでも本文は解析しない。
     if channel.deleted_at.is_none() {
         for (member_id, level) in &member_levels {
             if level == "all" && member_id != actor_id {
                 targets_to_notify
                     .entry(member_id.clone())
-                    .or_insert("channel_message");
+                    .or_insert(MessageTarget::new("channel_message"));
             }
         }
+    }
+
+    // 5. 既存の通知の種類・届け先は変えない。キーワードだけの一致では
+    // スレッドへ自動参加させず、登録語を通知やプッシュに含めない。
+    if !channel.is_dm && !channel.encrypted && channel.deleted_at.is_none() {
+        let began = Instant::now();
+        let eligible: Vec<_> = member_levels
+            .iter()
+            .filter(|(id, level)| {
+                *id != actor_id && *level != "mute" && !targets_to_notify.contains_key(*id)
+            })
+            .map(|(id, _)| id.as_str())
+            .collect();
+        let matched = crate::keywords::matching_recipients(tx, &eligible, message.content).await?;
+        for (user, in_app_only) in matched {
+            targets_to_notify.entry(user).or_insert(MessageTarget {
+                kind: "keyword",
+                in_app_only,
+            });
+        }
+        emit_timing("notif_keywords", message.id, began);
     }
 
     // 上限は除外前の候補数 T で判定する。除外後に数えると、無効化ユーザー等が
@@ -491,45 +638,57 @@ pub async fn create_message_notifications(
 
     // 宛先が数千人でも SQL 往復を1回にするため、ID は Rust で生成してまとめて INSERT する。
     // 双方向トリガーと display_data の投影は FOR EACH ROW なので、1行ずつ動く。
-    let mut created_notifications = Vec::with_capacity(targets_to_notify.len());
-    if !targets_to_notify.is_empty() {
-        let now = now_utc_millis();
-        let mut rows = Vec::with_capacity(targets_to_notify.len());
-        for (target_user_id, notif_type) in &targets_to_notify {
-            let id = Uuid::new_v4().to_string();
-            created_notifications.push(Notification {
-                id: id.clone(),
-                user_id: target_user_id.clone(),
-                actor_id: actor_id.to_owned(),
-                channel_id: message.channel_id.to_owned(),
-                message_id: Some(message.id.to_owned()),
-                notification_type: (*notif_type).to_owned(),
-                is_read: false,
-                created_at: now,
-            });
-            rows.push(serde_json::json!({
-                "id": id,
-                "user_id": target_user_id,
-                "actor_id": actor_id,
-                "channel_id": message.channel_id,
-                "message_id": message.id,
-                "notification_type": notif_type,
-                "is_read": false,
-                "created_at": now.to_string(),
-            }));
-        }
+    let (rows, push) = message_notification_rows(&message, actor_id, targets_to_notify);
+    if !rows.is_empty() {
         let began = Instant::now();
         let inserted = crate::insert_channel_notifications(tx, &rows).await?;
         emit_timing("notif_insert", message.id, began);
-        if inserted != created_notifications.len() as u64 {
+        if inserted != rows.len() as u64 {
             return Err(Error::Internal(anyhow::anyhow!(
                 "inserted {inserted} notifications for {} recipients",
-                created_notifications.len()
+                rows.len()
             )));
         }
     }
 
-    Ok(created_notifications)
+    Ok(push)
+}
+
+fn message_notification_rows(
+    message: &MessageInput<'_>,
+    actor_id: &str,
+    targets: HashMap<String, MessageTarget>,
+) -> (Vec<serde_json::Value>, Vec<Notification>) {
+    let now = now_utc_millis();
+    let mut rows = Vec::with_capacity(targets.len());
+    let mut push = Vec::new();
+    for (user_id, target) in targets {
+        let id = Uuid::new_v4().to_string();
+        rows.push(serde_json::json!({
+            "id": id,
+            "user_id": user_id,
+            "actor_id": actor_id,
+            "channel_id": message.channel_id,
+            "message_id": message.id,
+            "notification_type": target.kind,
+            "in_app_only": target.in_app_only,
+            "is_read": false,
+            "created_at": now.to_string(),
+        }));
+        if !target.in_app_only {
+            push.push(Notification {
+                id,
+                user_id,
+                actor_id: actor_id.to_owned(),
+                channel_id: message.channel_id.to_owned(),
+                message_id: Some(message.id.to_owned()),
+                notification_type: target.kind.to_owned(),
+                is_read: false,
+                created_at: now,
+            });
+        }
+    }
+    (rows, push)
 }
 
 /// リアクション追加時の通知生成
@@ -590,6 +749,40 @@ mod tests {
     use super::*;
 
     #[test]
+    fn same_kind_can_be_inbox_only_for_one_recipient_and_pushed_to_another() {
+        let message = MessageInput {
+            id: "message",
+            channel_id: "room",
+            user_id: "sender",
+            content: "",
+        };
+        let (rows, push) = message_notification_rows(
+            &message,
+            "sender",
+            HashMap::from([
+                ("ordinary".into(), MessageTarget::new("mention")),
+                (
+                    "quiet".into(),
+                    MessageTarget {
+                        kind: "mention",
+                        in_app_only: true,
+                    },
+                ),
+            ]),
+        );
+        assert_eq!(rows.len(), 2);
+        let quiet = rows.iter().find(|r| r["user_id"] == "quiet").unwrap();
+        assert_eq!(quiet["in_app_only"], true);
+        assert_eq!(quiet["notification_type"], "mention");
+        assert_eq!(quiet["is_read"], false);
+        let ordinary = rows.iter().find(|r| r["user_id"] == "ordinary").unwrap();
+        assert_eq!(ordinary["in_app_only"], false);
+        assert_eq!(push.len(), 1);
+        assert_eq!(push[0].user_id, "ordinary");
+        assert_eq!(push[0].id, ordinary["id"]);
+    }
+
+    #[test]
     fn notification_target_limit_warns_only_above_ten_thousand() {
         assert!(!exceeds_notification_target_limit(9_999));
         assert!(!exceeds_notification_target_limit(10_000));
@@ -603,6 +796,58 @@ mod tests {
         assert_eq!(targets.user_candidates, ordinary.user_candidates);
         assert!(!targets.has_here);
         assert!(!targets.has_channel);
+    }
+
+    #[test]
+    fn mfm_decoration_opens_a_warm_mention() {
+        let decorated = extract_mentions("**@@alice** ~~@@bob~~ <b>@@carol</b> **@@here**");
+        assert_eq!(
+            decorated.user_candidates,
+            extract_mentions("@@alice @@bob @@carol").user_candidates
+        );
+        assert!(!decorated.has_here);
+        let linked = extract_mentions(
+            "https://example.org/~~@@alice HTTP://example.org/~~@@bob~~ http://a.co/(@@carol) ~~@@dave~~",
+        );
+        assert_eq!(linked, extract_mentions("@@dave"));
+        for text in [
+            "[資料](https://example.org)~~@@alice~~",
+            "https://example.org]~~@@alice~~",
+            "https://example.org/(@@alice",
+            "[資料](https://example.org/a(b)[c])~~@@alice~~",
+        ] {
+            assert_eq!(
+                extract_mentions(text),
+                extract_mentions("@@alice"),
+                "{text}"
+            );
+        }
+        assert_eq!(
+            extract_mentions("https://example.org/a(b[c])~~@@alice~~"),
+            extract_mentions("")
+        );
+    }
+
+    #[test]
+    fn warm_prefix_is_reserved_for_local_people() {
+        let targets = extract_mentions(
+            "（@@alice、@bob @@ALICE. @@here @@Channel. @@@alice me@@alice @@alice@remote @@alice１ @@bobＡ @@aliceです",
+        );
+        assert!(!targets.has_channel && !targets.has_here);
+        let names: Vec<_> = targets
+            .user_candidates
+            .iter()
+            .map(|u| (u.raw.as_str(), u.warm))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                ("alice", true),
+                ("bob", false),
+                ("ALICE.", true),
+                ("alice", true)
+            ]
+        );
     }
 
     #[test]
@@ -689,6 +934,7 @@ pub struct MessageInput<'a> {
 #[derive(Default)]
 pub struct MentionsInput<'a> {
     pub user_ids: &'a [String],
+    pub warm_user_ids: &'a [String],
     pub channel: bool,
     pub here: bool,
 }

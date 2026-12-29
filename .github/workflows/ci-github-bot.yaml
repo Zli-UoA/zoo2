@@ -19,6 +19,7 @@ on:
       - "rust-toolchain.toml"
       - ".github/actions/crypto-wasm/**"
       - ".github/workflows/select-tests.yaml"
+      - ".github/scripts/ci-changes.mjs"
       - ".github/scripts/*test-selection*.mjs"
       - ".github/workflows/ci-github-bot.yaml"
       - ".github/workflows/select-runner.yaml"

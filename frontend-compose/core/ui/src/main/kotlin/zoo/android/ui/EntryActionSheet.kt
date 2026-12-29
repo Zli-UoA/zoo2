@@ -14,6 +14,7 @@ import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.launch
 
 @Composable
@@ -25,34 +26,42 @@ internal fun EntryActionSheet(
 ) {
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
-    ActionSheet(colors, dismiss) {
+    SelectionSheet(colors, dismiss, skipPartial = false) { finish ->
+        fun act(operation: EntryOperation) = finish {
+            // 別のシートや確認ダイアログを開くとき、前の窓と暗幕を二重に残さない。
+            if (operation == EntryOperation.Forward || operation == EntryOperation.Delete || operation == EntryOperation.React) {
+                dismiss()
+            }
+            action(operation, "")
+        }
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 16.dp)) {
             Text(entry.body, Modifier.padding(horizontal = 16.dp), color = colors.secondary, fontSize = entryTextSize, maxLines = 2, overflow = TextOverflow.Ellipsis)
             Spacer(Modifier.height(12.dp))
             if (openThread != null) {
-                SheetAction(UiIcon.Bubble, androidLabel("threads.open", "スレッドを開く"), colors, click = openThread)
+                SheetAction(UiIcon.Bubble, androidLabel("threads.open", "スレッドを開く"), colors) { finish(openThread) }
             }
             if (translate != null) {
-                SheetAction(UiIcon.Translate, androidLabel("translation.translateMessage", "翻訳"), colors, click = translate)
+                SheetAction(UiIcon.Translate, androidLabel("translation.translateMessage", "翻訳"), colors) { finish(translate) }
             }
             if (entry.canForward && entry.delivery == null) {
                 SheetAction(UiIcon.Forward, androidLabel("messages.forward", "メッセージを転送…"), colors) {
-                    action(EntryOperation.Forward, "")
+                    act(EntryOperation.Forward)
                 }
             }
             if (entry.editable) {
-                SheetAction(UiIcon.Format, androidLabel("messages.edit", "編集"), colors) { action(EntryOperation.Edit, "") }
-                SheetAction(UiIcon.Delete, androidLabel("messages.delete", "削除"), colors) { action(EntryOperation.Delete, "") }
+                SheetAction(UiIcon.Format, androidLabel("messages.edit", "編集"), colors) { act(EntryOperation.Edit) }
+                SheetAction(UiIcon.Delete, androidLabel("messages.delete", "削除"), colors) { act(EntryOperation.Delete) }
             }
-            if (entry.canReact) SheetAction(UiIcon.Emoji, androidLabel("home.react", "リアクション"), colors, entry.operationStatus[EntryOperation.React] != EntryOperationStatus.Sending) { action(EntryOperation.React, "") }
+            if (entry.canReact) SheetAction(UiIcon.Emoji, androidLabel("home.react", "リアクション"), colors, entry.operationStatus[EntryOperation.React] != EntryOperationStatus.Sending) { act(EntryOperation.React) }
             if (entry.canRepost) SheetAction(UiIcon.Repost, if (entry.reposted == true) androidLabel("home.undoRepost", "リノートを取り消す") else androidLabel("home.repost", "リノート"), colors, entry.operationStatus[EntryOperation.Repost] != EntryOperationStatus.Sending) {
-                action(EntryOperation.Repost, "")
+                act(EntryOperation.Repost)
             }
-            if (entry.canQuoteRenote) SheetAction(UiIcon.QuoteRenote, androidLabel("android.post.quoteRenote", "引用リノート"), colors) { action(EntryOperation.QuoteRenote, "") }
+            if (entry.canQuoteRenote) SheetAction(UiIcon.QuoteRenote, androidLabel("android.post.quoteRenote", "引用リノート"), colors) { act(EntryOperation.QuoteRenote) }
             SheetAction(UiIcon.Copy, androidLabel("home.copyContent", "本文をコピー"), colors) {
-                scope.launch {
-                    clipboard.setClipEntry(ClipEntry(ClipData.newPlainText(null, entry.body)))
-                    dismiss()
+                finish {
+                    scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                        clipboard.setClipEntry(ClipEntry(ClipData.newPlainText(null, entry.body)))
+                    }
                 }
             }
         }
@@ -68,10 +77,10 @@ private fun SheetAction(icon: UiIcon, title: String, colors: AndroidColors, enab
 
 @Composable
 internal fun RenoteSheet(entry: TimelineItem, colors: AndroidColors, dismiss: () -> Unit, choose: (EntryOperation) -> Unit) {
-    ActionSheet(colors, dismiss) {
+    SelectionSheet(colors, dismiss, skipPartial = false) { finish ->
         Column(Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
-            SheetAction(UiIcon.Repost, if (entry.reposted == true) androidLabel("home.undoRepost", "リノートを取り消す") else androidLabel("home.repost", "リノート"), colors) { choose(EntryOperation.Repost) }
-            SheetAction(UiIcon.QuoteRenote, androidLabel("android.post.quoteRenote", "引用リノート"), colors) { choose(EntryOperation.QuoteRenote) }
+            SheetAction(UiIcon.Repost, if (entry.reposted == true) androidLabel("home.undoRepost", "リノートを取り消す") else androidLabel("home.repost", "リノート"), colors) { finish { choose(EntryOperation.Repost) } }
+            SheetAction(UiIcon.QuoteRenote, androidLabel("android.post.quoteRenote", "引用リノート"), colors) { finish { choose(EntryOperation.QuoteRenote) } }
         }
     }
 }

@@ -104,7 +104,7 @@ private const val maxResolvedLinks = 20
 private val monospace = SpanStyle(fontFamily = FontFamily.Monospace)
 
 /** Search terms to mark in the text parts of an entry; code, math, emoji and mentions are left as they are. */
-internal class EntryHighlight(val terms: List<String>, val style: SpanStyle)
+class EntryHighlight(val terms: List<String>, val style: SpanStyle)
 
 /** このアプリのチャンネル・メッセージへのリンク。`label` は行き先が分かったときの短い表示。 */
 internal class EntryChannelLink(val label: String?, val messageIcon: Boolean, val open: () -> Unit)
@@ -197,7 +197,7 @@ fun bodyMentionsUser(
 }
 
 /** [text] with the parts that hit [highlight]'s terms in its style. */
-internal fun AnnotatedString.Builder.appendHighlighted(text: String, highlight: EntryHighlight?) {
+fun AnnotatedString.Builder.appendHighlighted(text: String, highlight: EntryHighlight?) {
     if (highlight == null) {
         append(text)
         return
@@ -371,7 +371,9 @@ private fun AnnotatedString.Builder.appendMfm(body: String, format: EntryFormat,
             }
             "mention" -> {
                 val allowed = format.allowedMentions
-                val rawName = value.removePrefix("@")
+                val warm = value.startsWith("@@") && format.remoteHost == null
+                val prefix = if (warm) "@@" else "@"
+                val rawName = value.removePrefix(prefix)
                 if (format.remoteHost != null && allowed == null) {
                     val account = rawName.trimEnd('.')
                     val host = account.substringAfter('@', format.remoteHost)
@@ -385,7 +387,7 @@ private fun AnnotatedString.Builder.appendMfm(body: String, format: EntryFormat,
                 }
                 val exact = rawName in format.mentionProfiles || rawName in format.mentionUsernames || allowed?.contains(rawName) == true
                 val username = zoo.resolvedMentionName(rawName, exact)
-                val mention = "@$username"
+                val mention = "$prefix$username"
                 val recognized = if (allowed != null) zoo.isAllowedMention(username, allowed)
                     else username.equals("channel", true) || username.equals("here", true) ||
                         username in format.mentionProfiles || username in format.mentionUsernames
@@ -402,7 +404,9 @@ private fun AnnotatedString.Builder.appendMfm(body: String, format: EntryFormat,
                             pushStringAnnotation(mentionAvatarTag, username)
                             appendInlineContent("$mentionAvatarTag:$username", "\uFFFC")
                             pop()
-                            append("\u202F$label")
+                            append("\u202F")
+                            if (warm) append("@@")
+                            append(label)
                         }
                     }
                     if (format.mentionStyle != null) append('\u202F')
@@ -582,7 +586,7 @@ internal fun DisplayName(
 }
 
 @Composable
-internal fun EntryBody(
+fun EntryBody(
     body: String, color: Color, fontSize: TextUnit, emoji: Map<String, TimelineMedia>, maxLines: Int = Int.MAX_VALUE,
     highlight: EntryHighlight? = null, lineHeight: TextUnit = entryLineHeight, links: Boolean = true,
     /** アプリ内リンクを短くして、行き先を取るか。 */

@@ -120,9 +120,9 @@ internal fun EntryBlocks(
 }
 
 @Composable
-internal fun EntryCards(cards: List<EntryCard>, colors: AndroidColors, open: ((String) -> Unit)? = null) {
+fun EntryCards(cards: List<EntryCard>, colors: AndroidColors, open: ((String) -> Unit)? = null, modifier: Modifier = Modifier) {
     if (cards.isEmpty()) return
-    Column(Modifier.entryCardSpacing(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    Column(modifier.entryCardSpacing(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         cards.forEach { card ->
             if (card.summaly) SummalyCard(card, colors, open)
             else IntegrationCard(card, colors)

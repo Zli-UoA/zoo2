@@ -84,7 +84,7 @@ Zeee ではログインした全員が全ページを閲覧・編集できるた
 
 1. AuthZ に連携専用の公開クライアントを登録する。リダイレクト URI は `https://zli.chat/api/zeee/oauth/callback`、resource は `https://zeee.zli.works/api/zoo`。AuthZ の「APIへのアクセス」でこの resource を選択し、専用クライアントへのアクセス許可を保存する。PKCE（S256）、`authorization_code` と `refresh_token`、スコープ `openid profile offline_access` を許可する。アクセストークンは RS256 署名の `at+jwt` を使う。クライアントシークレットは不要。
 2. Zeee の GitHub Environment `production` の変数 `ZOO_OAUTH_CLIENT_ID` に発行されたクライアント ID を設定し、Zeee を配備する。
-3. Zoo の DB 移行を適用する。索引作成中に停止した場合は、他の apply が動いていないことを確認し、`atlas migrate status` と停止ログを照合する。`20261226000003` が未完了で、次の実行文がこの索引の `CREATE INDEX CONCURRENTLY` の場合に限り、残った `idx_user_identities_user_issuer` を `DROP INDEX CONCURRENTLY idx_user_identities_user_issuer` で削除して再開する。作成完了から Atlas の記録までの間に止まった場合は有効な索引も対象になる。記録済みなら削除しない。
+3. Zoo の DB 移行を適用する。索引作成中に停止した場合は、他の apply が動いていないことを確認し、`atlas migrate status` と停止ログを照合する。`20261229000001` が未完了で、次の実行文がこの索引の `CREATE INDEX CONCURRENTLY` の場合に限り、残った `idx_user_identities_user_issuer` を `DROP INDEX CONCURRENTLY idx_user_identities_user_issuer` で削除して再開する。作成完了から Atlas の記録までの間に止まった場合は有効な索引も対象になる。記録済みなら削除しない。
    連携を有効にする前に全 API を同期中の編集を拒否する版へ更新する。切り戻し時も紐付けが残る間はこの保護を維持する。旧 API で編集された場合は内容を確認して同期を解除し、必要なら Zeee 側に変更を反映してから別ノートとして取り込み直す。
 4. zoo2-infra では API の ConfigMap に同じ ID を `ZEEE_OAUTH_CLIENT_ID` として設定する。専用のランダムな 32 バイトを標準 Base64 で符号化し、SOPS 管理の Secret `zoo2-zeee` に保存する。API の環境変数 `ZEEE_TOKEN_ENCRYPTION_KEY` と Secret 内のキー（`secretKeyRef.key`）はともに `ZEEE_TOKEN_ENCRYPTION_KEY` とする。全レプリカで同じ鍵を使う。鍵は Zeee に渡さない。鍵を失うと再連携が必要になる。
 5. 外向きプロキシで `zeee.zli.works:443` と `account.zli.works:443` への通信を確認する。両サービスの issuer を `https://account.zli.works/api/auth` に揃え、Zoo の API と Web を更新する。

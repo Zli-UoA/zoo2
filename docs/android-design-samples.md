@@ -13,6 +13,7 @@
 | 画面 | Compose 実キャプチャ | 見る箇所 |
 | --- | --- | --- |
 | ホーム | [タイムライン](images/android-design/home.png) | 枠を減らした投稿、無彩色の本文面、投稿アイコン |
+| 投稿リンクからの起動 | [ライト](images/android-design/rebuild/startup-post-link-light.png)・[ダーク](images/android-design/rebuild/startup-post-link-dark.png) | 未保存の投稿を読み込む間は、投稿の見出しと戻る矢印を表示する。ホームやチャンネル一覧は挟まない。 |
 | 読み込み中のバー | [ホームの新着](images/android-design/rebuild/home-loading-new-notes.png)・投稿詳細の返信（[ライト](images/android-design/rebuild/post-loading-replies-light.png)・[ダーク](images/android-design/rebuild/post-loading-replies-dark.png)） | ホームは一覧の上端、投稿詳細はヘッダーの下端に重ね、新着ボタンや本文の位置を保つ |
 | ホームの返信先 | [ライト](images/android-design/rebuild/home-reply-context-light.png)・[ダーク](images/android-design/rebuild/home-reply-context-dark.png) | 本文と引用を含む親投稿、表示できない親の案内、それぞれの返信までの縦線 |
 | 連合先のプロフィール | [ライト](images/android-design/rebuild/profile-light.png)・[ダーク](images/android-design/rebuild/profile-dark.png) | 表示名と自己紹介に同じ絵文字を表示し、ホストを省いたメンションを連合先へリンクする |
@@ -28,16 +29,18 @@
 | 通知 | [通知一覧](images/android-design/notifications.png) | 送信者、通知元、抜粋、未読表示 |
 | Bubble | [Bubble](images/android-design/bubble.png) | 初期状態では下部タブから開く。 |
 | 設定 | [設定トップ・表示と操作・テーマのライト／ダーク](android-rebuild-samples.md#設定の大見出しとグループカード) | 大見出し、角丸カード、スイッチと単一選択。 |
+| キーワード通知 | [ライト](images/android-design/rebuild/settings-keywords-light.png)・[ダーク](images/android-design/rebuild/settings-keywords-dark.png) | 通知設定から開く。追加欄と登録済みの語ごとに端末通知を切り替え、各行のごみ箱で削除する。 |
 | 非表示タブの設定例 | [ライト](images/android-design/rebuild/navigation-bar-light.png)・[ダーク](images/android-design/rebuild/navigation-bar-dark.png) | チャンネルを先頭に移し、Bubble を隠した例。設定トップをスクロールすると「非表示のタブを開く」のグループに Bubble Chat が表示される。 |
 | 下部ナビゲーション | [ライト](images/android-design/rebuild/navigation-bar-editor-light.png)・[ダーク](images/android-design/rebuild/navigation-bar-editor-dark.png) | 行の先頭のハンドルをドラッグして順序を変え、右のスイッチで表示を切り替える。設定は末尾に固定する。「起動時に開くタブ」で表示中のタブを選ぶ。例では検索を選んだ。 |
 | 幅の広い画面 | [設定トップ（ライト）](images/android-design/rebuild/navigation-rail-light.png)・[設定トップ（ダーク）](images/android-design/rebuild/navigation-rail-dark.png)・[編集（ライト）](images/android-design/rebuild/navigation-rail-editor-light.png)・[編集（ダーク）](images/android-design/rebuild/navigation-rail-editor-dark.png) | 左のレールにも同じ表示と順序を反映する。編集中も設定を選択状態にする。 |
 | 投稿詳細・会話・スレッド | [投稿詳細](images/android-design/rebuild/post-light.png)・[会話](images/android-design/channel-editor-idle.png)・[スレッド](images/android-design/rebuild/thread-light.png) | 子画面ではタブを隠し、入力操作は下に置く |
-| メンション補完 | [ライト](images/android-design/rebuild/composer-mention-light.png)・[ダーク](images/android-design/rebuild/composer-mention-dark.png) | アバターまたは頭文字、ユーザー名、表示名を並べる。入力直後は先頭行に選択色を付けない |
+| メンション補完 | [ライト](images/android-design/rebuild/composer-mention-light.png)・[ダーク](images/android-design/rebuild/composer-mention-dark.png) | アバターまたは頭文字、ユーザー名、表示名を並べる。入力直後は先頭行に選択色を付けない。`@` または `@@` に続けて名前を入力し、候補を押して補完する。 |
+| 温かいメンションと通常のメンション | [ライト](images/android-design/rebuild/composer-warm-mention-light.png)・[ダーク](images/android-design/rebuild/composer-warm-mention-dark.png) | `@@mi` の候補から `@@mika` を選ぶと、美香には Zoo 内だけで通知する。`@minato` には通常の設定に従って通知する。 |
 | チャンネル補完 | [ライト](images/android-design/rebuild/composer-channel-light.png)・[ダーク](images/android-design/rebuild/composer-channel-dark.png) | 日本語の直後の `#` から候補を絞り込む。上の角だけを丸めた枠の内側に余白を取り、閉じるボタンを省く |
 | 本文のチャンネル名 | [ライト](images/android-design/rebuild/channel-link-light.png)・[ダーク](images/android-design/rebuild/channel-link-dark.png) | 閲覧可能なチャンネル名をリンク色で表示する。未参加の公開チャンネルも対象になる。前後の括弧はタップ範囲に含めない。 |
 | メッセージの翻訳 | [ライト](images/android-design/rebuild/translation-message-light.png)・[ダーク](images/android-design/rebuild/translation-message-dark.png) | 本文の下に訳文と翻訳エンジン名を置き、原文だけの表示に戻せる。Android のどの入力欄にも下書きの翻訳操作は置かない。 |
 | Labs の翻訳設定 | [ライト](images/android-design/rebuild/settings-labs-light.png)・[ダーク](images/android-design/rebuild/settings-labs-dark.png) | 受信メッセージの本文の送信先と、暗号化された会話では使えないことを示す。 |
-| メッセージの転送 | [ライト](images/android-design/rebuild/forward-confirmation-light.png)・[ダーク](images/android-design/rebuild/forward-confirmation-dark.png) | 転送先、リンクのプレビュー、任意のコメントを確認して送信する |
+| メッセージの転送 | [ライト](images/android-design/rebuild/forward-confirmation-light.png)・[ダーク](images/android-design/rebuild/forward-confirmation-dark.png) | 転送先、リンクのプレビュー、任意のコメントを確認して送信する。コメントにも `@@ユーザー名` で温かいメンションを書ける。 |
 | 転送時の暗号化確認エラー | [ライト](images/android-design/rebuild/forward-encryption-error-light.png)・[ダーク](images/android-design/rebuild/forward-encryption-error-dark.png) | 転送先とコメントを保ったまま、端末の暗号化記録を読み直す。平文と確認できるまで転送できない |
 | スレッド内の転送カード | [ライト](images/android-design/forwarded-message-light.png)・[ダーク](images/android-design/forwarded-message-dark.png) | メッセージリンクと共通の抜粋と「メッセージが見つかりません」の案内 |
 

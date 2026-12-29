@@ -137,7 +137,13 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     }
 
     match &app.mode {
-        Mode::Help => draw_help(frame),
+        Mode::Help { scroll } => {
+            app.mode = Mode::Help {
+                scroll: draw_help(frame, *scroll),
+            }
+        }
+        Mode::Inbox { index } => draw_inbox(frame, app, *index),
+        Mode::Keywords => draw_keywords(frame, app),
         Mode::ConfirmDelete { .. } => draw_popup(
             frame,
             "削除の確認",
@@ -2035,6 +2041,138 @@ fn status_notice(app: &App, width: usize, max_rows: usize) -> Option<Vec<Line<'s
     Some(lines)
 }
 
+fn draw_keywords(frame: &mut Frame, app: &App) {
+    let editor = &app.keywords;
+    let device = |only| {
+        if only {
+            "端末通知 オフ"
+        } else {
+            "端末通知 オン"
+        }
+    };
+    let width = frame.area().width.min(POPUP_WIDTH);
+    let mut lines = Vec::new();
+    if editor.failed {
+        lines.push(Line::from("通信に失敗しました。r: 再読み込み / Esc: 戻る"));
+    } else if editor.busy {
+        lines.push(Line::from("通信中…"));
+    }
+    if let Some(draft) = &editor.draft {
+        lines.push(Line::styled(format!("> {}▏", draft.word), ACCENT));
+        lines.push(Line::from(device(draft.in_app_only)));
+        if let Some(issue) = editor.issue() {
+            lines.push(Line::from(issue));
+        }
+        lines.push(Line::styled(
+            "Tab: 端末通知を切り替え / Enter: 追加 / Esc: 戻る",
+            DIM,
+        ));
+    } else {
+        lines.push(Line::from("端末通知をオフにしても、Zoo 内には届きます。"));
+        lines.push(Line::from(
+            "参加中のチャンネルのみ。大文字と小文字を区別します。DM・暗号化・ミュートは対象外です。",
+        ));
+        lines.push(Line::styled(
+            "a: 追加 / j k: 選ぶ / Space: 端末通知を切り替え",
+            DIM,
+        ));
+        lines.push(Line::styled("d: 削除 / r: 再読み込み / Esc: 閉じる", DIM));
+        let inner = usize::from(width.saturating_sub(2)).max(1);
+        let selected = editor
+            .entries
+            .get(editor.index)
+            .map(|entry| {
+                let label = format!("▶ {}  {}", device(entry.in_app_only), entry.word);
+                timeline::wrap(Line::styled(label, ACCENT), inner)
+            })
+            .unwrap_or_default();
+        let extra = selected.len().saturating_sub(1);
+        let room = usize::from(frame.area().height)
+            .saturating_sub(popup_rows(&lines, width) + extra + 2)
+            .max(1);
+        let first = (editor.index + 1).saturating_sub(room);
+        for (i, entry) in editor.entries.iter().enumerate().skip(first).take(room) {
+            if i == editor.index {
+                // 操作対象の語は長くても全文を見せる。ほかの語は1行ずつ表示する。
+                lines.extend_from_slice(&selected);
+            } else {
+                let row = Line::from(format!("  {}  {}", device(entry.in_app_only), entry.word));
+                lines.push(timeline::wrap(row, inner).swap_remove(0));
+            }
+        }
+    }
+    draw_popup(
+        frame,
+        &format!("キーワード通知 ({}/10)", editor.entries.len()),
+        lines,
+    );
+}
+
+fn draw_inbox(frame: &mut Frame, app: &App, index: usize) {
+    let room = usize::from(frame.area().height).saturating_sub(4).max(1);
+    let width = usize::from(frame.area().width.min(POPUP_WIDTH).saturating_sub(2)).max(1);
+    let first = index.saturating_sub(room - 1);
+    let mut lines = Vec::new();
+    for (i, id) in app
+        .unread_messages
+        .iter()
+        .enumerate()
+        .skip(first)
+        .take(room)
+    {
+        let Some(row) = app.store.notification(id) else {
+            continue;
+        };
+        let Some(channel) = app.store.channel(&row.channel_id) else {
+            continue;
+        };
+        let kind = match row.notification_type.as_str() {
+            "mention" => "メンション",
+            "keyword" => "キーワード",
+            "reply" => "返信",
+            "reaction" => "リアクション",
+            "dm" => "DM",
+            _ => "投稿",
+        };
+        let quiet = if row.in_app_only {
+            "（Zoo 内のみ）"
+        } else {
+            ""
+        };
+        let actor = app.store.display_name(&row.actor_id);
+        let channel = app.store.channel_label(channel, &app.me.id);
+        let time = timeline::local(row.created_at)
+            .map(|local| local.strftime("%m/%d %H:%M").to_string())
+            .unwrap_or_default();
+        let marker = if i == index { "▶ " } else { "  " };
+        let style = if i == index {
+            Style::new().fg(ACCENT).add_modifier(Modifier::BOLD)
+        } else {
+            Style::new()
+        };
+        // 通知のプレビューから本文を取り出さない。閲覧できる本文は開いた先で表示する。
+        let line = Line::styled(
+            format!("{marker}{kind}{quiet}  {actor}  {channel}  {time}"),
+            style,
+        );
+        lines.push(timeline::wrap(line, width).swap_remove(0));
+    }
+    if lines.is_empty() {
+        lines.push(Line::from(if app.inbox_ready() {
+            "未読のメッセージ通知はありません"
+        } else {
+            "通知を同期しています"
+        }));
+    }
+    lines.push(Line::from(""));
+    lines.push(Line::styled("j k: 選ぶ / Enter: 開く / Esc: 閉じる", DIM));
+    draw_popup(
+        frame,
+        &format!("未読の通知 ({})", app.unread_messages.len()),
+        lines,
+    );
+}
+
 fn draw_status(frame: &mut Frame, app: &App, area: Rect) {
     let line = if let Mode::React { input, .. } = &app.mode {
         Line::from(vec![
@@ -2062,6 +2200,12 @@ fn draw_status(frame: &mut Frame, app: &App, area: Rect) {
             ),
             DIM,
         )];
+        if !app.unread_messages.is_empty() {
+            spans.push(Span::styled(
+                format!("  n: 未読 {}", app.unread_messages.len()),
+                Style::new().fg(ACCENT),
+            ));
+        }
         if app.store.invalid_rows > 0 {
             spans.push(Span::styled(
                 format!("  読めない行: {}", app.store.invalid_rows),
@@ -2102,6 +2246,7 @@ const HELP: &[(&str, &str)] = &[
     ("f", "選択中のメッセージを転送する"),
     ("a", "選択中のメッセージに App のショートカットを使う"),
     ("i", "書く (スレッドでは返信)"),
+    ("@@名前", "温かいメンション (Zoo 内だけに通知)"),
     ("Ctrl+T (入力中)", "書式のツールバーを開く (b i s l q c k)"),
     (
         "/ (入力欄の先頭)",
@@ -2113,6 +2258,8 @@ const HELP: &[(&str, &str)] = &[
     ("p", "ピン留め / 解除"),
     ("[ / ] / Alt+↑↓", "ピン留めを上 / 下へ (ピン留め選択中)"),
     ("J / L", "チャンネル・スレッドに参加 / 退出"),
+    ("n", "未読のメッセージ通知を開く"),
+    ("K", "キーワード通知の追加・届け先の変更・削除"),
     ("N", "通知レベルを変更 (すべて / メンション / ミュート)"),
     ("Y", "カスタム絵文字を同期"),
     ("/", "チャンネル・スレッドを検索"),
@@ -2126,17 +2273,32 @@ const HELP: &[(&str, &str)] = &[
     ("q / Ctrl+C", "終了"),
 ];
 
-fn draw_help(frame: &mut Frame) {
-    let lines = HELP
+fn draw_help(frame: &mut Frame, scroll: usize) -> usize {
+    // 折り返した後の行で移動し、端末の高さが変わった時も末尾を越えないようにする。
+    let width = usize::from(frame.area().width.min(POPUP_WIDTH).saturating_sub(2)).max(1);
+    let room = usize::from(frame.area().height.saturating_sub(2)).max(1);
+    let lines: Vec<_> = HELP
         .iter()
-        .map(|(key, action)| {
-            Line::from(vec![
+        .flat_map(|(key, action)| {
+            let line = Line::from(vec![
                 Span::styled(format!("{key:<16}"), Style::new().fg(ACCENT)),
                 Span::raw(*action),
-            ])
+            ]);
+            timeline::wrap(line, width)
         })
         .collect();
-    draw_popup(frame, "キー操作", lines);
+    let scroll = scroll.min(lines.len().saturating_sub(room));
+    let title = if lines.len() > room {
+        "キー操作  j/k で移動  g/G で先頭/末尾"
+    } else {
+        "キー操作"
+    };
+    draw_popup(
+        frame,
+        title,
+        lines.into_iter().skip(scroll).take(room).collect(),
+    );
+    scroll
 }
 
 /// 暗号化の画面（#360）。
@@ -2505,19 +2667,144 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn timed_reads_only_send_visible_bodies_after_focus_returns() {
+    async fn keyword_dialog_and_inbox_open_the_matching_post_without_showing_the_saved_term() {
+        let mut app = app();
+        press(&mut app, KeyCode::Char('K'));
+        app.on_app_event(AppEvent::KeywordResult(Some(vec![
+            crate::api::NotificationKeyword {
+                word: "内部用語".to_owned(),
+                in_app_only: true,
+            },
+        ])));
+        let screen = render(&mut app);
+        assert!(screen.contains("キーワード通知 (1/10)"), "{screen}");
+        assert!(screen.contains("端末通知 オフ  内部用語"), "{screen}");
+        assert_eq!(screen.matches("内部用語").count(), 1);
+        press(&mut app, KeyCode::Char('a'));
+        app.on_terminal_event(Event::Paste("勉強会".into()));
+        assert!(render(&mut app).contains("端末通知 オン"));
+        press(&mut app, KeyCode::Tab);
+        assert!(render(&mut app).contains("端末通知 オフ"));
+        press(&mut app, KeyCode::Esc);
+        press(&mut app, KeyCode::Esc);
+        app.on_shape(ShapeEvent::Batch(ShapeId::Notifications, batch(vec![("n1", json!({
+            "id":"1","user_id":"u1","actor_id":"u2","channel_id":"c1","message_id":"m1",
+            "notification_type":"keyword","in_app_only":"t","is_read":"f","created_at":"2026-11-01 03:04:00",
+        }))])));
+        press(&mut app, KeyCode::Char('n'));
+        let screen = render(&mut app);
+        assert!(screen.contains("キーワード（Zoo 内のみ）"), "{screen}");
+        assert!(!screen.contains("内部用語"));
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.mode, Mode::Normal);
+        assert_eq!(app.current.as_deref(), Some("c1"));
+        assert_eq!(app.selected.as_deref(), Some("m1"));
+    }
+
+    #[tokio::test]
+    async fn unread_inbox_keeps_the_selected_reply_when_another_notification_arrives() {
+        let mut app = app();
+        press(&mut app, KeyCode::Enter);
+        let notice = |id: &str, user: &str, channel: &str, kind: &str, quiet: bool| {
+            json!({"id":id,"user_id":user,"actor_id":"u2","channel_id":channel,
+                "message_id":if quiet { "r1" } else { "m1" }, "notification_type":kind,
+                "in_app_only":quiet,"is_read":"false","created_at":"2026-11-01 03:04:00",
+                "display_data":{"content":"private preview"}})
+        };
+        app.on_shape(ShapeEvent::Batch(
+            ShapeId::Notifications,
+            batch(vec![
+                ("k1", notice("1", "u1", "c1", "mention", true)),
+                ("k2", notice("2", "u1", "c2", "mention", true)),
+                ("k3", notice("3", "u2", "c1", "mention", false)),
+            ]),
+        ));
+        assert!(render(&mut app).contains("n: 未読 1"));
+        press(&mut app, KeyCode::Char('n'));
+        app.on_shape(ShapeEvent::Batch(
+            ShapeId::Notifications,
+            batch(vec![("k4", notice("4", "u1", "c1", "keyword", false))]),
+        ));
+        let screen = render(&mut app);
+        assert!(screen.contains("未読の通知 (2)"), "{screen}");
+        assert!(
+            screen.contains("▶ メンション（Zoo 内のみ）  Bob  #general"),
+            "{screen}"
+        );
+        assert!(screen.contains("キーワード  Bob  #general"), "{screen}");
+        assert!(!screen.contains("private preview"));
+        app.read_visible_notifications(Instant::now());
+        assert!(app.notice_deadline().is_none());
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.focus, Focus::Thread);
+        let thread = app.thread.as_ref().unwrap();
+        assert_eq!(thread.root_id, "m1");
+        assert_eq!(thread.selected.as_deref(), Some("r1"));
+    }
+
+    async fn expect_notice_read(server: &wiremock::MockServer, id: &str) -> wiremock::MockGuard {
         use wiremock::{
-            Mock, MockServer, ResponseTemplate,
+            Mock, ResponseTemplate,
             matchers::{body_json, method, path},
         };
-        let server = MockServer::start().await;
-        let receipt = Mock::given(method("POST"))
+        Mock::given(method("POST"))
             .and(path("/api/notifications/read"))
-            .and(body_json(json!({"ids":["visible"]})))
+            .and(body_json(json!({"ids":[id]})))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({"txid":"1"})))
             .expect(1)
-            .mount_as_scoped(&server)
-            .await;
+            .mount_as_scoped(server)
+            .await
+    }
+
+    #[tokio::test]
+    async fn inbox_reads_a_visible_post_after_leaving_a_public_channel() {
+        let server = wiremock::MockServer::start().await;
+        let receipt = expect_notice_read(&server, "public").await;
+        let mut app = app();
+        press(&mut app, KeyCode::Enter);
+        app.on_shape(ShapeEvent::Batch(
+            ShapeId::Notifications,
+            batch(vec![(
+                "n1",
+                json!({"id":"public","user_id":"u1","actor_id":"u2","channel_id":"c1",
+                    "message_id":"m1","notification_type":"mention","in_app_only":true,
+                    "is_read":"false","created_at":"2026-11-01 03:04:00"}),
+            )]),
+        ));
+        app.on_shape(ShapeEvent::Batch(
+            ShapeId::ChannelUsers,
+            Batch {
+                changes: vec![Change::Delete { key: "m".into() }],
+                ..batch(vec![])
+            },
+        ));
+        assert!(!app.store.is_member("c1", "u1"));
+        app.api = ApiClient::new(
+            reqwest::Client::new(),
+            &server.uri(),
+            Credentials::Dev("u1".into()),
+        );
+        press(&mut app, KeyCode::Char('n'));
+        assert!(render(&mut app).contains("#general"));
+        press(&mut app, KeyCode::Enter);
+        assert!(render(&mut app).contains("hello"));
+        let now = Instant::now();
+        app.read_visible_notifications(now);
+        let deadline = now + std::time::Duration::from_millis(400);
+        assert_eq!(app.notice_deadline(), Some(deadline));
+        app.read_visible_notifications(deadline);
+        tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            receipt.wait_until_satisfied(),
+        )
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn timed_reads_only_send_visible_bodies_after_focus_returns() {
+        let server = wiremock::MockServer::start().await;
+        let receipt = expect_notice_read(&server, "visible").await;
         let mut app = app();
         press(&mut app, KeyCode::Enter);
         app.api = ApiClient::new(
@@ -3588,7 +3875,7 @@ mod tests {
         app.on_terminal_event(Event::Paste("gene".into()));
         press(&mut app, KeyCode::Enter);
         assert!(render(&mut app).contains("コメント（任意）"));
-        app.on_terminal_event(Event::Paste("  確認".into()));
+        app.on_terminal_event(Event::Paste("  確認 @@bob @alice".into()));
         for modifier in [KeyModifiers::ALT, KeyModifiers::SHIFT] {
             app.on_terminal_event(Event::Key(KeyEvent::new(KeyCode::Enter, modifier)));
             assert!(matches!(&app.mode, Mode::Forward(form) if !form.sending));
@@ -3611,7 +3898,7 @@ mod tests {
         assert_eq!(
             requests[0].body_json::<Value>().unwrap(),
             json!({
-                "id":id,"channel_id":"c1","content":"http://127.0.0.1:9/channels/c1?message=l1\n確認\n\nお願いします"
+                "id":id,"channel_id":"c1","content":"http://127.0.0.1:9/channels/c1?message=l1\n確認 @@bob @alice\n\nお願いします"
             })
         );
         app.on_app_event(AppEvent::ForwardSent(id, true));
@@ -6692,6 +6979,25 @@ mod tests {
         assert!(render(&mut app).contains("検索: sec"));
         press(&mut app, KeyCode::Enter);
         assert_eq!(app.current.as_deref(), Some("c2"));
+    }
+
+    #[tokio::test]
+    async fn help_reaches_the_last_shortcut_on_small_screens() {
+        let mut app = app();
+        for (width, height) in [(90, 33), (38, 10)] {
+            press(&mut app, KeyCode::Char('?'));
+            assert!(render_sized(&mut app, width, height).contains("Tab / Shift+Tab"));
+            press(&mut app, KeyCode::End);
+            assert!(render_sized(&mut app, width, height).contains("q / Ctrl+C"));
+            press(&mut app, KeyCode::Home);
+            assert!(render_sized(&mut app, width, height).contains("Tab / Shift+Tab"));
+            press(&mut app, KeyCode::Char('j'));
+            assert!(!render_sized(&mut app, width, height).contains("Tab / Shift+Tab"));
+            press(&mut app, KeyCode::Up);
+            assert!(render_sized(&mut app, width, height).contains("Tab / Shift+Tab"));
+            press(&mut app, KeyCode::Esc);
+            assert_eq!(app.mode, Mode::Normal);
+        }
     }
 
     fn render_sized(app: &mut App, width: u16, height: u16) -> String {

@@ -103,7 +103,7 @@ val LocalCachedTimelineImage = staticCompositionLocalOf<(TimelineMedia) -> Image
 val LocalTimelineImageOnline = compositionLocalOf { true }
 
 /** Home rows can be composed for prefetch or a navigation preview before entering the viewport. */
-internal val LocalHomeRowVisible = compositionLocalOf<Boolean?> { null }
+val LocalHomeRowVisible = compositionLocalOf<Boolean?> { null }
 
 @Composable
 fun rememberTimelineImage(media: TimelineMedia?, revealed: Boolean = true): ImageBitmap? {
@@ -218,7 +218,7 @@ internal fun RepostAttribution(actor: String, avatar: String?, colors: AndroidCo
 }
 
 @Composable
-internal fun QuoteHeader(
+fun QuoteHeader(
     author: String, avatar: String?, authorEmojis: Map<String, TimelineMedia>, dateTime: String,
     colors: AndroidColors, handle: String? = null, fallback: String = "", trailing: (@Composable () -> Unit)? = null,
 ) {
@@ -274,7 +274,7 @@ private val TimelineMedia.aspect: Float
     get() = imageAspectRatio?.takeIf { it.isFinite() && it > 0f } ?: 4f / 3f
 
 @Composable
-internal fun TimelineMediaGroup(
+fun TimelineMediaGroup(
     media: List<TimelineMedia>, colors: AndroidColors, apub: Boolean,
     showSensitiveToggle: Boolean = true, open: ((TimelineMedia) -> Unit)?,
 ) {
@@ -327,7 +327,7 @@ private fun ApubImageGrid(images: List<TimelineMedia>, colors: AndroidColors, op
 
 /** 写真の縦横比と組み方を、投稿表示と投稿前のプレビューで共有する。 */
 @Composable
-internal fun ApubPhotoGrid(
+fun ApubPhotoGrid(
     count: Int,
     singleRatio: Float?,
     modifier: Modifier = Modifier,
@@ -429,7 +429,7 @@ fun TimelineMediaTile(media: TimelineMedia, colors: AndroidColors, open: (() -> 
 }
 
 @Composable
-internal fun rememberMediaBlurHash(hash: String?): ImageBitmap? = if (hash != null) key(hash) {
+fun rememberMediaBlurHash(hash: String?): ImageBitmap? = if (hash != null) key(hash) {
     produceState<ImageBitmap?>(null) {
         value = withContext(Dispatchers.Default) { decodeBlurHash(hash) }
     }.value
@@ -502,7 +502,7 @@ data class TimelineReaction(
 )
 
 @Composable
-internal fun cachedTimelineIcon(url: String?): ImageBitmap? =
+fun cachedTimelineIcon(url: String?): ImageBitmap? =
     url?.takeIf { it.startsWith("https://", ignoreCase = true) }
         ?.let { LocalCachedTimelineImage.current(TimelineMedia(it, "", TimelineMediaKind.Image, url = it)) }
 
@@ -511,7 +511,7 @@ private fun timelineIcon(url: String?): ImageBitmap? =
     rememberTimelineImage(url?.let { TimelineMedia(it, "", TimelineMediaKind.Image, url = it) })
 
 @Composable
-internal fun TimelineAvatar(
+fun TimelineAvatar(
     author: String, url: String?, colors: AndroidColors, size: Dp = AndroidControlSize.timelineAvatar, openProfile: (() -> Unit)? = null,
     avatarAlignment: Alignment = Alignment.TopStart,
 ) {
@@ -550,8 +550,10 @@ internal fun TimelineReactions(
     ) {
         entry.reactions.forEach { reaction ->
             val chip = if (reaction.canToggle && (!entry.canReact || sending)) reaction.copy(canToggle = false) else reaction
-            TimelineReactionChip(chip, colors) {
-                currentDispatch(AndroidUiAction.ActOnEntry(currentEntry, EntryOperation.React, reaction.value, reaction.imageId, removeReaction = reaction.selected))
+            key(reaction.value, reaction.imageId) {
+                TimelineReactionChip(chip, colors) {
+                    currentDispatch(AndroidUiAction.ActOnEntry(currentEntry, EntryOperation.React, reaction.value, reaction.imageId, removeReaction = reaction.selected))
+                }
             }
         }
         if (showAdd && entry.canReact) {
@@ -586,7 +588,7 @@ internal fun TimelineReactionChip(reaction: TimelineReaction, colors: AndroidCol
     Row(
         Modifier.alpha(if (reaction.canToggle) 1f else 0.55f).heightIn(min = 32.dp)
             .clip(ReactionShape)
-            .background(if (reaction.selected) colors.headerLight else colors.reactionUnselectedSurface)
+            .selectionBackground(reaction.selected, colors.headerLight, colors.reactionUnselectedSurface)
             .border(1.dp, if (reaction.selected) colors.reactionSelectedBoundary else colors.inputBoundary, ReactionShape)
             .semantics { selected = reaction.selected }
             .clickable(enabled = reaction.canToggle, role = Role.Button, onClick = toggle).padding(horizontal = 10.dp, vertical = 4.dp),

@@ -22,6 +22,7 @@ enum class AdminPage(val id: String, val label: String) {
 fun settingsParent(id: String?): String? = when (id) {
     "channel-info", "channel-notification-settings" -> "channel-settings"
     "public-profile" -> "account"
+    "notification-keywords" -> "notifications"
     "theme", "language", "navigation-tabs", "search-engine" -> "display"
     "call-audio", "sip" -> "call"
     "navigation-cache", "attachment-cache", "app-update" -> "device"
@@ -35,7 +36,7 @@ fun settingsIndex(admin: Boolean, encryption: Boolean, hidden: SettingsGroup, t:
         add(SettingsGroup(t("settings.personal"), buildList {
             add(link("account", "settings.account", UiIcon.Person, "activitypubSettings.editProfile", "auth.logout"))
             add(link("display", "settings.display", UiIcon.Display, "theme.title", "language.title", "androidTabs.title"))
-            add(link("notifications", "notifications.title", UiIcon.Bell, "android.settings.appNotifications"))
+            add(link("notifications", "notifications.title", UiIcon.Bell, "notifications.keywordsTitle", "android.settings.appNotifications"))
             add(link("call", "call.settingsTab", UiIcon.Phone, "call.audioProcessingTitle", "sip.title"))
             if (encryption) add(link("encryption", "settings.security", UiIcon.Lock, "e2ee.title"))
         }))
@@ -53,4 +54,17 @@ fun settingsIndex(admin: Boolean, encryption: Boolean, hidden: SettingsGroup, t:
 fun adminIndex(t: (String) -> String) = AndroidScreen.SettingsDetail(
     t("settings.administration"), listOf(SettingsGroup(t("settings.scopeWorkspace"), AdminPage.entries
         .map { SettingsEntry.Destination(it.id, it.title(t)) })), settingsId = "admin",
+)
+
+fun notificationSettings(options: List<SettingsEntry>, t: (String) -> String) = AndroidScreen.SettingsDetail(
+    t("notifications.title"), listOf(
+        SettingsGroup(t("settings.scopeAccount"), listOf(
+            SettingsEntry.Destination("notification-keywords", t("notifications.keywordsTitle"), categoryIcon = UiIcon.Search),
+        )),
+        SettingsGroup(t("settings.scopeDevice"), options, t("notifications.settingsHint")),
+    ), settingsId = "notifications",
+)
+
+fun notificationKeywordSettings(state: KeywordSettings, t: (String) -> String) = AndroidScreen.SettingsDetail(
+    t("notifications.keywordsTitle"), emptyList(), settingsId = "notification-keywords", keywords = state,
 )

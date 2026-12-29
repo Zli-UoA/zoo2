@@ -103,6 +103,12 @@ CREATE TABLE user_channel_notification_settings (
 CREATE INDEX idx_user_channel_notification_settings_channel_id
   ON user_channel_notification_settings (channel_id, user_id);
 
+-- アカウント本人だけが読み書きする。メンバーや通知設定の Shape には配らない。
+CREATE TABLE user_notification_keywords (
+  user_id text PRIMARY KEY REFERENCES users (id) ON UPDATE CASCADE ON DELETE CASCADE,
+  keywords jsonb NOT NULL CHECK (jsonb_array_length(keywords) BETWEEN 1 AND 10)
+);
+
 -- メンバーシップの追加・削除に設定行を追随させる。旧アプリが channel_user に書いた通知レベルは
 -- 新しいテーブルへ写し、古い列は既定値へ戻す（ローリング更新中もメンバー一覧から実際の設定を読めない）。
 CREATE FUNCTION user_channel_notification_settings_sync() RETURNS trigger AS $$
@@ -639,6 +645,46 @@ END $$;
 -- メンションとみなす（`@name@host` はリモートアカウント宛てで、ローカルの `name` には当たらない）。
 CREATE FUNCTION is_mention(content text, username text) RETURNS boolean LANGUAGE sql IMMUTABLE AS $$
  SELECT content ~ ('(^|[^[:alnum:]_.@:-])@' || replace(username,'.','[.]') || '[.@]*($|[^[:alnum:]_.@-])')
+$$;
+CREATE FUNCTION mask_mention_urls(content text) RETURNS text LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE AS $$
+DECLARE
+  chars text[] := string_to_array(content, NULL);
+  n integer := cardinality(chars);
+  closing text[] := '{}';
+  depth integer;
+  url_end integer := 0;
+  ch text;
+BEGIN
+  -- 検索用。通知の mention_url_len と同じ範囲の @ を隠す。本文や Bot の is_mention は変更しない。
+  FOR i IN 1..n LOOP
+    IF i <= url_end THEN
+      IF chars[i] = '@' THEN chars[i] := '/'; END IF;
+    -- 可変長配列のスライスは先頭から位置を探し直す。展開済みの各要素を直接読む。
+    ELSIF chars[i] IN ('h','H') AND chars[i+1] IN ('t','T')
+        AND chars[i+2] IN ('t','T') AND chars[i+3] IN ('p','P')
+        AND ((chars[i+4] = ':' AND chars[i+5] = '/' AND chars[i+6] = '/')
+          OR (chars[i+4] IN ('s','S') AND chars[i+5] = ':' AND chars[i+6] = '/' AND chars[i+7] = '/')) THEN
+      depth := 0;
+      url_end := i - 1;
+      FOR j IN i..n LOOP
+        -- url_end は最後に括弧が釣り合った位置。最初の開き括弧から 1,024 文字を越えて探さない。
+        EXIT WHEN j - (url_end + 1) > 1024;
+        ch := chars[j];
+        IF ch IN ('(', '[') THEN
+          depth := depth + 1;
+          closing[depth] := CASE ch WHEN '(' THEN ')' ELSE ']' END;
+        ELSIF ch IN (')', ']') THEN
+          EXIT WHEN depth = 0 OR closing[depth] <> ch;
+          depth := depth - 1;
+        ELSE
+          EXIT WHEN ch COLLATE "C" !~ '^[a-zA-Z0-9._,/:%#@$&?!~=+-]$';
+        END IF;
+        IF depth = 0 THEN url_end := j; END IF;
+      END LOOP;
+    END IF;
+  END LOOP;
+  RETURN array_to_string(chars, '');
+END;
 $$;
 CREATE TRIGGER app_special_message_events AFTER INSERT ON messages FOR EACH ROW EXECUTE FUNCTION enqueue_app_special_message();
 CREATE FUNCTION enqueue_app_file() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -2631,6 +2677,7 @@ CREATE TABLE notification_events (
   emoji jsonb,
   is_read boolean NOT NULL DEFAULT false,
   created_at timestamp(6) NOT NULL DEFAULT timezone('UTC', now()),
+  in_app_only boolean NOT NULL DEFAULT false,
   CONSTRAINT notification_events_source_shape CHECK ((source = 'channel' AND channel_id IS NOT NULL AND activity_id IS NULL
           AND (message_id IS NOT NULL OR notification_type = 'missed_call'))
       OR (source = 'activitypub' AND channel_id IS NULL AND message_id IS NULL AND activity_id IS NOT NULL
@@ -5206,7 +5253,12 @@ SELECT n.id, jsonb_build_object(
   'channel', jsonb_build_object('id',c.id,'channel_name',c.channel_name,'description',c.description,'created_user_id',c.created_user_id,'is_private',c.is_private,'is_dm',c.is_dm,'created_at',c.created_at,'updated_at',c.updated_at,'archive_at',c.archive_at,'deleted_at',c.deleted_at,'imported_from_slack',c.imported_from_slack,'slack_import_kind',c.slack_import_kind,'slack_imported_at',c.slack_imported_at,'topic',c.topic,'posting_policy',c.posting_policy,'encrypted',c.encrypted,'is_nsfw',c.is_nsfw)
 ) AS display_data
 FROM notification_events n JOIN users u ON u.id=n.actor_id JOIN channels c ON c.id=n.channel_id
-LEFT JOIN messages m ON m.id=n.message_id AND m.channel_id=n.channel_id
+-- Resolve at most one message by primary key before checking the channel.
+-- Otherwise stale statistics can cause a channel scan for every notification.
+LEFT JOIN LATERAL (
+  SELECT id,channel_id,user_id,content,parent_id,created_at,deleted_at,forwarded_message_ids,display_data
+  FROM messages WHERE id=n.message_id LIMIT 1
+) m ON m.channel_id=n.channel_id
 LEFT JOIN LATERAL (
   SELECT entry.value AS reaction FROM jsonb_array_elements(COALESCE(m.display_data->'reactions','[]'::jsonb)) AS entry(value)
   WHERE n.notification_type='reaction' AND entry.value->>'user_id'=n.actor_id
@@ -5214,30 +5266,40 @@ LEFT JOIN LATERAL (
 ) badge ON true
 WHERE n.source='channel';
 
+-- Plan only the lookup for the changed message ID. With skewed history a generic
+-- lookup can scan unrelated notifications. Nested refreshes can reuse their plans.
 CREATE OR REPLACE FUNCTION sync_message_notifications_display() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE target text;
 BEGIN
   IF current_setting('zoo.display_refresh',true)='metadata' THEN
-    INSERT INTO display_refresh_queue(kind,target) SELECT 'notification',id FROM notification_events
-      WHERE source='channel' AND message_id=NEW.id ORDER BY id ON CONFLICT DO NOTHING;
+    EXECUTE $lookup$
+      INSERT INTO display_refresh_queue(kind,target) SELECT 'notification',id FROM notification_events
+        WHERE source='channel' AND message_id=$1 ORDER BY id ON CONFLICT DO NOTHING
+    $lookup$ USING NEW.id;
     RETURN NULL;
   END IF;
-  FOR target IN SELECT n.id FROM notification_events n
-    WHERE n.source='channel' AND n.message_id=NEW.id AND (
-      OLD.content IS DISTINCT FROM NEW.content OR OLD.user_id IS DISTINCT FROM NEW.user_id OR
-      OLD.deleted_at IS DISTINCT FROM NEW.deleted_at OR
-      OLD.forwarded_message_ids IS DISTINCT FROM NEW.forwarded_message_ids OR
-      (OLD.display_data-'reactions') IS DISTINCT FROM (NEW.display_data-'reactions') OR
-      n.notification_type='reaction' AND n.actor_id IN (
+  -- FOR uses a cursor. Even EXECUTE ... USING can get a generic cursor plan,
+  -- so quote just the message ID as a literal and bind the display data.
+  FOR target IN EXECUTE format($lookup$
+    SELECT n.id FROM notification_events n
+    WHERE n.source='channel' AND n.message_id=%L AND (
+      $1 OR n.notification_type='reaction' AND n.actor_id IN (
         SELECT reaction->>'user_id' FROM (
-          (SELECT value AS reaction FROM jsonb_array_elements(COALESCE(OLD.display_data->'reactions','[]'))
-           EXCEPT SELECT value FROM jsonb_array_elements(COALESCE(NEW.display_data->'reactions','[]')))
+          (SELECT value AS reaction FROM jsonb_array_elements($2)
+           EXCEPT SELECT value FROM jsonb_array_elements($3))
           UNION
-          (SELECT value FROM jsonb_array_elements(COALESCE(NEW.display_data->'reactions','[]'))
-           EXCEPT SELECT value FROM jsonb_array_elements(COALESCE(OLD.display_data->'reactions','[]')))
+          (SELECT value FROM jsonb_array_elements($3)
+           EXCEPT SELECT value FROM jsonb_array_elements($2))
         ) changed
       )
-    ) ORDER BY n.id LOOP
+    ) ORDER BY n.id
+  $lookup$, NEW.id) USING
+    OLD.content IS DISTINCT FROM NEW.content OR OLD.user_id IS DISTINCT FROM NEW.user_id OR
+      OLD.deleted_at IS DISTINCT FROM NEW.deleted_at OR
+      OLD.forwarded_message_ids IS DISTINCT FROM NEW.forwarded_message_ids OR
+      (OLD.display_data-'reactions') IS DISTINCT FROM (NEW.display_data-'reactions'),
+    COALESCE(OLD.display_data->'reactions','[]'), COALESCE(NEW.display_data->'reactions','[]')
+  LOOP
     PERFORM refresh_notification_display(target);
   END LOOP;
   RETURN NULL;

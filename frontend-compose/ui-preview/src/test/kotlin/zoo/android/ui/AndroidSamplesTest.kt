@@ -5,6 +5,7 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.view.MotionEvent
 import android.view.View
+import androidx.activity.BackEventCompat
 import androidx.activity.ComponentDialog
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.background
@@ -46,6 +47,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowDialog
 import zoo.GlobalSearchType
+import zoo.NotificationKeyword
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], qualifiers = "ja-rJP-w360dp-h760dp-xhdpi")
@@ -689,11 +691,11 @@ class AndroidSamplesTest {
                 SelectionItem("mizuki", "みずき", "@mizuki", isUserName = true),
                 SelectionItem("yui", "ゆい", "@yui", isUserName = true, unavailable = "参加済み"),
             )),
-            "settings-detail" to AndroidScreen.SettingsDetail("通知", listOf(SettingsGroup("", listOf(
-                SettingsEntry.Destination("os-notifications", "アプリの通知", "許可済み")),
-                description = sampleSettingLabel("notifications.settingsHint"))), scopeNote = sampleSettingLabel("settings.scopeDevice")),
+            "settings-detail" to notificationSettings(listOf(
+                SettingsEntry.Destination("os-notifications", "アプリの通知", "許可済み")), ::sampleSettingLabel),
             "login" to AndroidScreen.SignIn(false),
             "login-restoring" to AndroidScreen.SignIn(true),
+            "startup-post-link" to AndroidScreen.PostLoading(online = true, failed = false),
             "call" to AndroidScreen.Call("はる", true, avatar = avatar, hasUser = true),
             "call-active" to AndroidScreen.Call("はる", false, active = true, muted = true, speaker = true,
                 avatar = avatar, hasUser = true, minimize = true, pictureInPicture = true,
@@ -1013,6 +1015,27 @@ class AndroidSamplesTest {
                     ui.onNodeWithTag("call-avatar").assertWidthIsEqualTo(88.dp).assertHeightIsEqualTo(88.dp)
                 }
                 capture("$name-${if (night) "dark" else "light"}")
+                if (example === channelSettings) {
+                    val theme = if (night) "dark" else "light"
+                    ui.mainClock.autoAdvance = false
+                    try {
+                        ui.onNodeWithText("通知").performClick()
+                        ui.waitForIdle()
+                        ui.mainClock.advanceTimeBy(128)
+                        ui.onNodeWithText("すべての投稿").assertIsDisplayed()
+                        ui.onNodeWithText("メンバー一覧", useUnmergedTree = true).assertIsDisplayed()
+                        capture("motion-channel-notifications-open-$theme")
+                        ui.mainClock.advanceTimeBy(300)
+                        ui.runOnIdle {
+                            androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot { screen = channelSettings }
+                        }
+                        ui.mainClock.advanceTimeBy(112)
+                        capture("motion-channel-notifications-back-$theme")
+                    } finally {
+                        ui.mainClock.autoAdvance = true
+                    }
+                    ui.waitForIdle()
+                }
                 if (name == "embedded-post") {
                     ui.onNodeWithContentDescription("リノート").assertIsDisplayed().performClick()
                     ui.onNodeWithText("引用リノート").assertIsDisplayed()
@@ -1676,12 +1699,23 @@ class AndroidSamplesTest {
     }
 
     @Test
-    fun capturesComposerCompletions() {
+    fun capturesComposerCompletions() = checkComposerCompletions()
+
+    @Test
+    @Config(qualifiers = "ja-rJP-w320dp-h640dp-xhdpi")
+    fun warmMentionWithLargeText() = checkComposerCompletions(width = 320, fontScale = 1.8f)
+
+    @Test
+    @Config(qualifiers = "ja-rJP-w600dp-h760dp-xhdpi")
+    fun warmMentionInWideWindow() = checkComposerCompletions(width = 600)
+
+    private fun checkComposerCompletions(width: Int? = null, fontScale: Float = 1f) {
+        RuntimeEnvironment.setFontScale(fontScale)
         val avatar = sampleAvatar()
         val people = MentionCandidates(listOf(
             zoo.obj("id" to "a", "user_name" to "mika", "display_name" to "美香", "avatar_url" to "fixture-avatar"),
             zoo.obj("id" to "b", "user_name" to "minato", "display_name" to "湊"),
-        ), setOf("a", "b"))
+        ), setOf("a", "b"), warmMemberIds = setOf("a"))
         val tags = ChannelHashtags(mapOf("開発" to "1", "開発相談" to "2")) { _, _ -> }
         var dark by mutableStateOf(false)
         var input by mutableStateOf(InputState(mentionCandidates = people))
@@ -1702,10 +1736,34 @@ class AndroidSamplesTest {
         field.performTextInput("担当は @mi")
         ui.waitUntil(5_000) { ui.onAllNodesWithText("@mika").fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithText("@minato").assertIsDisplayed()
-        for (theme in listOf("light", "dark")) {
-            ui.runOnIdle { dark = theme == "dark" }
-            capture("composer-mention-$theme")
+        if (width == null) {
+            for (theme in listOf("light", "dark")) {
+                ui.runOnIdle { dark = theme == "dark" }
+                capture("composer-mention-$theme")
+            }
         }
+        field.performTextReplacement("担当は @minato @@mi")
+        ui.waitUntil(5_000) { ui.onAllNodesWithText("@@mika").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText("@@minato").assertDoesNotExist()
+        ui.onNodeWithText("@mika").assertDoesNotExist()
+        val warm = ui.onNodeWithText("@@mika")
+        warm.assertIsDisplayed().assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp)
+        if (width != null) {
+            ui.onRoot().assertWidthIsEqualTo(width.dp)
+            ui.runOnIdle { dark = width == 320 }
+            capture("composer-mention-${width}dp")
+        } else {
+            for (theme in listOf("light", "dark")) {
+                ui.runOnIdle { dark = theme == "dark" }
+                capture("composer-warm-mention-$theme")
+            }
+        }
+        warm.performClick()
+        ui.runOnIdle {
+            assertEquals("担当は @minato @@mika ", input.text)
+            assertEquals(androidx.compose.ui.text.TextRange(input.text.length), input.selection)
+        }
+        if (width != null) return
         field.performTextReplacement("続きは#開")
         ui.waitUntil(5_000) { ui.onAllNodesWithText("#開発").fetchSemanticsNodes().isNotEmpty() }
         for (theme in listOf("light", "dark")) {
@@ -1938,11 +1996,12 @@ class AndroidSamplesTest {
         ui.onNodeWithText("再試行").assertDoesNotExist()
         ui.onNodeWithText("開発").assertExists()
         ui.onNodeWithText("#お知らせ").assertExists()
+        ui.onAllNodes(hasSetTextAction()).onLast().performTextInput(" @@mika @minato")
         capture("forward-confirmation-dark", bottomDialog = true)
         ui.runOnIdle { dark = false }
         capture("forward-confirmation-light", bottomDialog = true)
         ui.onNodeWithText("転送する").assertIsEnabled().performClick()
-        ui.runOnIdle { assertEquals("確認をお願いします", submitted) }
+        ui.runOnIdle { assertEquals("確認をお願いします @@mika @minato", submitted) }
     }
 
     @Test
@@ -1974,8 +2033,79 @@ class AndroidSamplesTest {
     }
 
     @Test
+    fun forwardingReservesRoomForDestinationsAndAllowsCancelWhilePreparing() {
+        var sections by mutableStateOf<List<ChannelSection>?>(null)
+        var canceled = false
+        var selected: String? = null
+        ui.setContent {
+            CompositionLocalProvider(LocalReducedMotion provides true) {
+                ShareDestinationSheet("ja", "", 0, sections, AndroidColors(true), false, null,
+                    { canceled = true }, forwarding = true, select = { selected = it })
+            }
+        }
+        val empty = ui.onNodeWithText("転送できるチャンネルまたは DM がありません")
+        val title = ui.onNodeWithText("転送先")
+        val top = title.fetchSemanticsNode().positionInWindow.y
+        empty.assertDoesNotExist()
+        ui.onNodeWithContentDescription("閉じる").performClick()
+        ui.runOnIdle {
+            check(canceled)
+            sections = listOf(ChannelSection("参加中", (1..24).map { ChannelItem("c$it", "展示チーム $it") }))
+        }
+        assertEquals(top, title.fetchSemanticsNode().positionInWindow.y, 1f)
+        ui.onNodeWithText("展示チーム 1").assertIsDisplayed().performClick()
+        ui.runOnIdle {
+            assertEquals("c1", selected)
+            sections = emptyList()
+        }
+        empty.assertIsDisplayed()
+    }
+
+    @Test
+    fun systemBackFromForwardConfirmationShowsTheFullWidthDestinationListAgain() {
+        val channels = listOf(ChannelItem("dev", "開発"), ChannelItem("design", "デザイン"))
+        val sections = listOf(ChannelSection("参加中", channels))
+        val preview = ChannelLinkView.Notice(UiIcon.Channels, "元の投稿")
+        var destination by mutableStateOf<ChannelItem?>(null)
+        ui.setContent {
+            val state = remember { ShareDestinationListState() }
+            val colors = AndroidColors(false)
+            val selected = destination
+            if (selected == null) {
+                ShareDestinationSheet("ja", "", 0, sections, colors, false, null, {},
+                    state = state, forwarding = true) { id -> destination = channels.first { it.id == id } }
+            } else {
+                ForwardConfirmation(selected, preview, "", colors, busy = false, failed = false,
+                    length = 0, canSend = true, change = {}, back = { destination = null }, submit = {}, state = state)
+            }
+        }
+        fun width() = ui.onNodeWithTag("share-targets").fetchSemanticsNode().boundsInRoot.width
+        val fullWidth = width()
+        ui.onNodeWithText("開発").performClick()
+        ui.onNodeWithText("転送する").assertIsDisplayed()
+        ui.runOnIdle { (ShadowDialog.getLatestDialog() as ComponentDialog).onBackPressedDispatcher.onBackPressed() }
+        ui.onNodeWithText("転送する").assertDoesNotExist()
+        assertEquals(fullWidth, width(), 1f)
+
+        ui.onNodeWithText("開発").performClick()
+        ui.onNodeWithText("転送する").assertIsDisplayed()
+        ui.runOnIdle {
+            val dispatcher = (ShadowDialog.getLatestDialog() as ComponentDialog).onBackPressedDispatcher
+            dispatcher.dispatchOnBackStarted(BackEventCompat(0f, 0f, 0f, BackEventCompat.EDGE_LEFT))
+            dispatcher.dispatchOnBackProgressed(BackEventCompat(100f, 0f, .8f, BackEventCompat.EDGE_LEFT))
+        }
+        ui.onNodeWithText("転送する").assertIsDisplayed()
+        ui.runOnIdle { (ShadowDialog.getLatestDialog() as ComponentDialog).onBackPressedDispatcher.onBackPressed() }
+        assertEquals(fullWidth, width(), 1f)
+        ui.onNodeWithText("デザイン").assertIsDisplayed().performClick()
+        ui.onNodeWithText("転送する").assertIsDisplayed()
+        ui.runOnIdle { assertEquals("design", destination?.id) }
+    }
+
+    @Test
     fun shareSearchSurvivesConnectingWithTheSameAccount() {
         var connected by mutableStateOf(false)
+        var selected: String? = null
         val sections = listOf(
             ChannelSection("参加中", listOf(ChannelItem("gallery", "展示準備"))),
             ChannelSection("ダイレクトメッセージ", (1..12).map {
@@ -1985,16 +2115,34 @@ class AndroidSamplesTest {
         ui.setContent {
             val state = remember { ShareDestinationListState() }
             key(connected) {
-                ShareDestinationSheet("ja", "展示会場はこちらです。", 0, sections, AndroidColors(false),
-                    false, null, {}, state = state, select = {})
+                val source = if (connected) "connected" else "restoring"
+                val destinations = if (connected) listOf(
+                    sections[0],
+                    sections[1].copy(channels = sections[1].channels.takeLast(5)),
+                ) else sections
+                ShareDestinationSheet("ja", "展示会場はこちらです。", 0, destinations, AndroidColors(false),
+                    false, null, {}, state = state, select = { selected = "$source:$it" })
             }
         }
         ui.onNodeWithText("DM").assertHeightIsAtLeast(48.dp).assertWidthIsAtLeast(48.dp)
             .performTouchInput { click(topCenter + Offset(0f, 1f)) }
-        ui.onNodeWithTag("share-search").performTextInput("@haru1")
+        val field = ui.onNodeWithTag("share-search")
+        field.performTextInput("@haru1")
         ui.onNodeWithText("@haru12").assertIsDisplayed()
-        ui.runOnIdle { connected = true }
-        ui.onNodeWithText("@haru12").assertIsDisplayed()
+        val top = field.assertIsFocused().fetchSemanticsNode().positionInWindow.y
+        ui.mainClock.autoAdvance = false
+        try {
+            ui.runOnIdle { androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot { connected = true } }
+            repeat(4) {
+                ui.mainClock.advanceTimeByFrame()
+                field.assertIsFocused()
+                assertEquals(top, field.fetchSemanticsNode().positionInWindow.y, 1f)
+            }
+        } finally {
+            ui.mainClock.autoAdvance = true
+        }
+        ui.onNodeWithText("@haru12").assertIsDisplayed().performClick()
+        ui.runOnIdle { assertEquals("connected:dm12", selected) }
         ui.onNodeWithText("展示準備").assertDoesNotExist()
     }
 
@@ -2419,6 +2567,60 @@ class AndroidSamplesTest {
                 val out = File("build/reports/android-ui").apply { mkdirs() }
                 out.resolve("$name.png").outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
             } finally { bitmap.recycle() }
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "ja-rJP-w400dp-h920dp-xhdpi")
+    fun keywordSettings() = keywordSamples(400, 1f)
+
+    @Test
+    @Config(qualifiers = "ja-rJP-w320dp-h900dp-xhdpi")
+    fun keywordSettingsNarrow() = keywordSamples(320, 1.5f)
+
+    @Test
+    @Config(qualifiers = "ja-rJP-w600dp-h920dp-xhdpi")
+    fun keywordSettingsTablet() = keywordSamples(600, 1f)
+
+    private fun keywordSamples(width: Int, scale: Float) {
+        val normal = KeywordSettings(entries = listOf(
+            NotificationKeyword("勉強会", false), NotificationKeyword("リリース", true)))
+        var state by mutableStateOf(normal)
+        var dark by mutableStateOf(false)
+        val sent = mutableListOf<KeywordAction>()
+        ui.setContent {
+            val density = LocalDensity.current
+            CompositionLocalProvider(LocalDensity provides androidx.compose.ui.unit.Density(density.density, scale)) {
+                AndroidScreens(notificationKeywordSettings(state, ::sampleSettingLabel), dark, true,
+                    dispatch = { if (it is AndroidUiAction.EditKeywords) sent += it.action }, language = "ja") { _, _ -> }
+            }
+        }
+        val cases = buildMap {
+            put("list", normal)
+            if (width == 400) {
+                put("loading", KeywordSettings(busy = true))
+                put("empty", KeywordSettings(entries = emptyList()))
+                put("error", KeywordSettings(failed = true))
+                put("offline", normal.copy(online = false))
+                put("draft", normal.copy(draft = NotificationKeyword("Zoo2", true)))
+                put("duplicate", normal.copy(draft = NotificationKeyword(" 勉強会 ", false)))
+            }
+        }
+        for ((name, value) in cases) for (night in listOf(false, true)) {
+            ui.runOnIdle { state = value; dark = night }
+            capture("settings-keywords-$width-$name-${if (night) "dark" else "light"}")
+        }
+        ui.runOnIdle { state = normal }
+        ui.onNodeWithContentDescription("端末通知").performScrollTo().assertIsOn()
+        ui.onNodeWithContentDescription("リリース · 端末通知").performScrollTo().assertIsOff()
+        ui.onNodeWithContentDescription("勉強会 · 端末通知").performScrollTo().assertIsOn()
+            .assertHeightIsAtLeast(48.dp).performClick()
+        ui.onNodeWithContentDescription("リリース · 削除").performScrollTo().assertHeightIsAtLeast(48.dp).performClick()
+        ui.runOnIdle {
+            assertEquals(listOf(
+                KeywordAction.Save(zoo.KeywordChange.SetDelivery(NotificationKeyword("勉強会", true))),
+                KeywordAction.Save(zoo.KeywordChange.Remove("リリース")),
+            ), sent)
         }
     }
 

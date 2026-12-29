@@ -28,6 +28,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
@@ -36,8 +37,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
@@ -70,7 +71,7 @@ data class ChannelHeaderDetails(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun ConversationChannelHeader(
+fun ConversationChannelHeader(
     screen: AndroidScreen.Conversation,
     colors: AndroidColors,
     dispatch: (AndroidUiAction) -> Unit,
@@ -82,6 +83,11 @@ internal fun ConversationChannelHeader(
 ) {
     val details = screen.channelDetails
     val expanded = reveal.targetState
+    val duration = if (reducedMotion) 0 else ChannelPanelDesign.expansionMillis
+    val transition = rememberTransition(reveal, label = "Channel menu")
+    val progress = transition.animateFloat(transitionSpec = { tween(duration) }, label = "Menu reveal") {
+        if (it) 1f else 0f
+    }
     val callLabel = androidLabel("call.start", "通話を開始")
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         var headerHeight by remember { mutableIntStateOf(0) }
@@ -94,7 +100,7 @@ internal fun ConversationChannelHeader(
             },
             title = {
                 PageHeaderTitle(screen.name, details.memberCount ?: screen.description, colors.foreground, colors.secondary,
-                    locked = screen.lockedTitle, onOpen = onToggle, openLabel = toggleLabel, expanded = expanded,
+                    locked = screen.lockedTitle, onOpen = onToggle, openLabel = toggleLabel, menuProgress = progress,
                     modifier = Modifier.fillMaxWidth())
             },
             actions = {
@@ -116,11 +122,6 @@ internal fun ConversationChannelHeader(
                 properties = PopupProperties(flags = WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH or
                     WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM, excludeFromSystemGesture = false),
             ) {
-                val duration = if (reducedMotion) 0 else ChannelPanelDesign.expansionMillis
-                val transition = rememberTransition(reveal, label = "Channel menu")
-                val progress = transition.animateFloat(transitionSpec = { tween(duration) }, label = "Menu reveal") {
-                    if (it) 1f else 0f
-                }
                 // 窓の外側で ACTION_DOWN を受けると、端からの戻るジェスチャーを取り消す前に閉じてしまう。
                 // 会話の範囲でタップが成立したときだけ閉じ、システムの戻る操作には端を譲る。
                 Box(Modifier.size(maxWidth, height), contentAlignment = Alignment.TopCenter) {
@@ -132,7 +133,7 @@ internal fun ConversationChannelHeader(
                         val edge = start + (size.height - start) * progress.value
                         clipRect(bottom = edge) { this@drawWithContent.drawContent() }
                     }) {
-                        ChannelPanel(screen, details, colors, callLabel, onToggle) { action ->
+                        ChannelPanel(screen, details, colors, callLabel, progress, onToggle) { action ->
                             if (reveal.targetState) {
                                 onDismiss()
                                 dispatch(action)
@@ -146,11 +147,19 @@ internal fun ConversationChannelHeader(
 }
 
 @Composable
+internal fun ChannelMenuArrow(progress: State<Float>, color: Color) {
+    Box(Modifier.graphicsLayer { rotationZ = 180f * progress.value }) {
+        UiGlyph(UiIcon.ExpandMore, color, AndroidControlSize.inlineIcon)
+    }
+}
+
+@Composable
 private fun ChannelPanel(
     screen: AndroidScreen.Conversation,
     details: ChannelHeaderDetails,
     colors: AndroidColors,
     callLabel: String,
+    progress: State<Float>,
     onToggle: () -> Unit,
     dispatch: (AndroidUiAction) -> Unit,
 ) {
@@ -180,7 +189,7 @@ private fun ChannelPanel(
                     Text(screen.name, Modifier.weight(1f), color = colors.foreground,
                         fontSize = ChannelPanelDesign.titleSize, fontWeight = AndroidWeights.emphasis,
                         maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    Box(Modifier.rotate(180f)) { UiGlyph(UiIcon.ExpandMore, colors.secondary, AndroidControlSize.inlineIcon) }
+                    ChannelMenuArrow(progress, colors.secondary)
                 }
                 val summary = details.topic.ifBlank { screen.description }
                 if (summary.isNotBlank()) Text(summary, color = colors.secondary,

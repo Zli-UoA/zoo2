@@ -10,6 +10,12 @@ import { playForImplementation } from "../../../.storybook/play-for-implementati
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { expect, screen, userEvent, waitFor, within } from "storybook/test";
 import { http, HttpResponse } from "msw";
+import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
+import {
+  GetNotificationKeywordsResponseSchema,
+  UpdateNotificationKeywordRequestSchema,
+  UpdateNotificationKeywordResponseSchema,
+} from "../../lib/api/generated/zoo/keywords/v1/keywords_pb";
 import { appHandlers } from "../../../.storybook/app-fixtures";
 import { translationLabStorageKey } from "../../../.storybook/translation-fixtures";
 import { useCollections } from "../../lib/electric/collections-context";
@@ -72,9 +78,75 @@ export const SharedSip: Story = {
     await expect(await screen.findByRole("group", { name: "利用できるメンバー" })).toBeVisible();
   }),
 };
+const keywordPath = "*/api/rpc/zoo.keywords.v1.KeywordService/";
+const initialKeywords = [
+  { keyword: "勉強会", inAppOnly: false },
+  { keyword: "リリース", inAppOnly: true },
+];
+function proto(bytes: Uint8Array) {
+  return HttpResponse.arrayBuffer(new Uint8Array(bytes).buffer, {
+    headers: { "Content-Type": "application/proto" },
+  });
+}
+const keywordHandlers = [
+  http.post(keywordPath + "GetNotificationKeywords", () =>
+    proto(
+      toBinary(
+        GetNotificationKeywordsResponseSchema,
+        create(GetNotificationKeywordsResponseSchema, { keywords: initialKeywords }),
+      ),
+    ),
+  ),
+  http.post(keywordPath + "UpdateNotificationKeyword", async ({ request }) => {
+    const { change } = fromBinary(
+      UpdateNotificationKeywordRequestSchema,
+      new Uint8Array(await request.arrayBuffer()),
+    );
+    const keywords =
+      change.case === "remove" || !change.case
+        ? initialKeywords.filter((row) => row.keyword !== change.value)
+        : [...initialKeywords.filter((row) => row.keyword !== change.value.keyword), change.value];
+    return proto(
+      toBinary(
+        UpdateNotificationKeywordResponseSchema,
+        create(UpdateNotificationKeywordResponseSchema, { keywords }),
+      ),
+    );
+  }),
+  ...appHandlers,
+];
 export const Notifications: Story = {
   tags: ["capture"],
-  parameters: { router: { initialEntries: ["/settings?tab=notifications"] } },
+  parameters: {
+    router: { initialEntries: ["/settings?tab=notifications"] },
+    msw: { handlers: keywordHandlers },
+  },
+  play: playForImplementation(async () => {
+    await expect(await screen.findByRole("switch", { name: "勉強会 · 端末通知" })).toBeChecked();
+    await expect(screen.getByRole("switch", { name: "リリース · 端末通知" })).not.toBeChecked();
+  }),
+};
+export const ManageKeywords: Story = {
+  tags: ["capture"],
+  globals: { viewport: { value: "mobile" } },
+  parameters: Notifications.parameters,
+  play: playForImplementation(async () => {
+    const input = await screen.findByRole("textbox", { name: "キーワード" });
+    await userEvent.type(input, "  Zoo2 ");
+    const device = screen.getByRole("switch", { name: "端末通知" });
+    await expect(device).toBeChecked();
+    await userEvent.click(device);
+    await userEvent.click(screen.getByRole("button", { name: "追加" }));
+    const delivery = await screen.findByRole("switch", { name: "Zoo2 · 端末通知" });
+    await expect(delivery).not.toBeChecked();
+    await userEvent.type(input, "Zoo2");
+    await expect(screen.getByRole("button", { name: "追加" })).toBeDisabled();
+    await userEvent.clear(input);
+    await userEvent.click(delivery);
+    await waitFor(() => expect(delivery).toBeChecked());
+    await userEvent.click(screen.getByRole("button", { name: "Zoo2 · 削除" }));
+    await waitFor(() => expect(delivery).not.toBeInTheDocument());
+  }),
 };
 export const Device: Story = {
   tags: ["capture"],
