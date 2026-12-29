@@ -67,7 +67,7 @@ internal fun UserStatusSheets(
         LocalKitchenReactionImage provides kitchenImage,
         LocalTimelineImageOnline provides env.online,
     ) {
-        if (editor != null) UserStatusEditorSheet(editor, colors, env.online,
+        if (editor != null) UserStatusEditorSheet(editor, colors, env.online, visible = env.visible,
             pickEmoji = { state.pickingStatusEmoji = true },
             dismiss = {
                 state.pickingStatusEmoji = false
@@ -77,14 +77,18 @@ internal fun UserStatusSheets(
             if (editor.saving) return@UserStatusEditorSheet
             editor.saving = true
             editor.failed = false
+            editor.conflict = false
             session.scope.launch {
                 try {
-                    session.saveUserStatus(status)
+                    session.saveUserStatus(status, editor.baseRev)
                     if (state.statusEditor === editor) state.statusEditor = null
+                } catch (conflict: UserStatusConflict) {
+                    // 別の変更が先に保存されていた。入力を残したまま現在値と版を受け取り、確かめてから保存し直してもらう。
+                    editor.adopt(conflict.current.status, conflict.current.rev)
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (_: Exception) {
-                    // 入力を残したまま、もう一度保存できるようにする。
+                    // 応答がない（15 秒）場合も含め、入力を残したまま、もう一度保存できるようにする。
                     editor.failed = true
                 } finally {
                     editor.saving = false

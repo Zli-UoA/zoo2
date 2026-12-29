@@ -130,16 +130,35 @@ fun statusUntilLabel(expiresAt: Long, now: Long, zone: ZoneId = ZoneId.systemDef
     return androidLabel("userStatus.until", "$time まで", "time" to time)
 }
 
-/** 編集中の値。保存に失敗しても入力を残す。 */
+/**
+ * 編集中の値。保存に失敗しても入力を残す。[current] と [baseRev] は編集を開いたときの本人の値と版（`profile_rev`）で、
+ * 保存の `base_rev` に送る。
+ */
 @Stable
-class UserStatusEditorState(val current: UserStatus) {
+class UserStatusEditorState(current: UserStatus, baseRev: Long? = null) {
     private val initial = StatusDraft.from(current)
+    var current by mutableStateOf(current)
+        private set
+    var baseRev: Long? = baseRev
+        private set
     var emoji by mutableStateOf(initial.emoji)
     var text by mutableStateOf(initial.text)
     var expiry by mutableStateOf(initial.expiry)
     var saving by mutableStateOf(false)
     var failed by mutableStateOf(false)
+    /** 別の変更が先に保存されていたため、保存しなかった（409）。 */
+    var conflict by mutableStateOf(false)
     val draft: StatusDraft get() = StatusDraft(emoji, text, expiry)
+
+    /** 先に保存されていた値と版を受け取る。入力はそのまま残し、次の保存はこの版を基準にする。 */
+    fun adopt(status: UserStatus, rev: Long?) {
+        current = status
+        baseRev = rev
+        // 「現在の期限を維持」は新しい現在値の期限を使う。期限がなければ選べないので、自動で解除しないにする。
+        if (expiry == StatusExpiry.Keep && status.expiresAt == null) expiry = StatusExpiry.Never
+        failed = false
+        conflict = true
+    }
 }
 
 /** 本人のステータスの編集（docs/user-status.md）。絵文字は共通の選択シートで選ぶ。 */
@@ -150,18 +169,26 @@ fun UserStatusEditorSheet(
     pickEmoji: () -> Unit, dismiss: () -> Unit,
     now: () -> Long = System::currentTimeMillis,
     zone: kotlinx.datetime.TimeZone = kotlinx.datetime.TimeZone.currentSystemDefault(),
+    /** 画面が前面にあるか。前面に戻るたびに、その時点の時刻で期限を判定し直す。 */
+    visible: Boolean = true,
     save: (UserStatus) -> Unit,
 ) {
-    // 維持する期限が過ぎたら描き直し、「現在の期限を維持」を選べなくする。押した時点でも判定し直す（[checkedAt]）。
-    var checkedAt by remember(state) { mutableLongStateOf(0L) }
+    // 期限の判定は描くたびに今の時刻で行う（端末の時計が戻されたら、期限切れの表示も戻す）。[checks] は描き直しの合図で、
+    // 維持する期限の到来、前面への復帰、保存を押した時点で増やす。待機は端末のスリープや時計の変更で前後するので、
+    // 起きるたびに今の時刻で残りを測り直す。
+    var checks by remember(state) { mutableIntStateOf(0) }
     val keepUntil = state.current.expiresAt
-    if (keepUntil != null) LaunchedEffect(state, keepUntil) {
-        delay((keepUntil - now()).coerceAtLeast(0))
-        checkedAt = now()
+    LaunchedEffect(state, keepUntil, visible) {
+        checks++
+        if (keepUntil == null || !visible) return@LaunchedEffect
+        while (keepUntil > now()) {
+            delay((keepUntil - now()).coerceAtLeast(1))
+            checks++
+        }
     }
     ActionSheet(colors, dismiss, Modifier.testTag("user-status-editor"), skipPartial = true) {
         val draft = state.draft
-        val at = maxOf(now(), checkedAt)
+        val at = checks.let { now() }
         val keepExpired = keepUntil != null && keepUntil <= at
         val hasStatus = draft.hasStatus
         Column(
@@ -223,6 +250,9 @@ fun UserStatusEditorSheet(
             if (hasStatus && state.expiry == StatusExpiry.Keep && keepExpired) Text(
                 androidLabel("userStatus.keepExpired", "現在の期限を過ぎました。解除の期限を選び直してください。"),
                 Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = colors.destructive, fontSize = 14.sp)
+            else if (state.conflict) Text(
+                androidLabel("userStatus.conflict", "別の変更が先に保存されていました。現在の値を確かめて、もう一度保存してください。"),
+                Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = colors.destructive, fontSize = 14.sp)
             else if (state.failed) Text(androidLabel("userStatus.saveFailed", "保存できませんでした。もう一度お試しください。"),
                 Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = colors.destructive, fontSize = 14.sp)
             FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(PopupDesign.actionGap, Alignment.End),
@@ -238,7 +268,7 @@ fun UserStatusEditorSheet(
                     // 描画後に期限が過ぎていることがあるので、押した時刻で保存できるかと送る期限を決める。
                     val pressed = now()
                     if (draft.canSave(pressed, state.current, zone)) save(draft.status(pressed, state.current, zone))
-                    else checkedAt = pressed
+                    else checks++
                 }
             }
         }

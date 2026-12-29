@@ -40,6 +40,7 @@ class ZooApi(override val config: Config, override val platform: Platform, priva
         onNoStore: (() -> Unit)?,
         /** 応答のステータスと ETag を受け取る。 */
         onResponse: ((status: Int, etag: String?) -> Unit)?,
+        timeoutMillis: Long?,
     ): JsonElement {
         val decoding = platform.dataDispatcher ?: EmptyCoroutineContext
         // 権限を再確認する beforeSend と送信の間に、本文の変換や別スレッドの待ちを挟まない。
@@ -55,6 +56,7 @@ class ZooApi(override val config: Config, override val platform: Platform, priva
                             auth.forEach { (key, value) -> append(key, value) }
                             if (ifNoneMatch != null) append("If-None-Match", ifNoneMatch)
                         }
+                        if (timeoutMillis != null) timeout { requestTimeoutMillis = timeoutMillis }
                         if (encoded != null) {
                             contentType(ContentType.Application.Json)
                             setBody(encoded)

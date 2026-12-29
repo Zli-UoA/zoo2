@@ -159,30 +159,42 @@ class Session(
 
     /** 名簿（users Shape）から読むステータス。アカウントで 1 つのタイマーが期限と復帰時に読み直す。 */
     private val userStatusClock by lazy {
-        UserStatusClock(repo.users.displayRows, config.userId, snapshotFlow { env.visible }, scope)
+        val users = repo.users
+        UserStatusClock(users.displayRows, config.userId, snapshotFlow { env.visible }, scope, users.synchronizedRows)
     }
     val userStatuses: StateFlow<UserStatuses> get() = userStatusClock.statuses
 
     /**
-     * 本人の現在のステータスが分かったか。既定の users Shape は本人の行を必ず返す（ゲストでも）ので、名簿（端末の
-     * キャッシュを含む）に本人の行が届くまでは編集を開かない。初回の同期を終えても行がなければ、未設定として扱う。
+     * 本人のステータスの編集の可否と初期値。既定の users Shape は本人の行を必ず返す（ゲストでも）ので、今の接続で
+     * 受け取った行か端末のキャッシュに本人の行が届くまでは開かない。受け取った行に本人がいなければ未設定とする。
+     * 保存の応答を待つ間も開かず、応答の値（名簿に届くまで）から始める。
      */
-    val ownUserStatusKnown: StateFlow<Boolean> by lazy {
-        val users = repo.users
-        fun known(rows: List<Row>, synced: Boolean) = synced || rows.any { it.text("id") == config.userId }
-        combine(users.displayRows, users.initialSyncReady, ::known)
-            .stateIn(scope, SharingStarted.Eagerly, known(users.displayRows.value, users.initialSyncReady.value))
-    }
+    val ownUserStatus: StateFlow<OwnUserStatusState> get() = userStatusClock.own
 
     /** 保存を 1 件ずつ送り、先に送った PATCH が後から完了して、後の保存を上書きしないようにする。 */
     private val userStatusWrite = Mutex()
 
-    /** 本人のステータスを保存する。応答（保存済みのプロフィール）を名簿に届くまで表示に使う。 */
-    suspend fun saveUserStatus(status: UserStatus): UserStatus = userStatusWrite.withLock {
-        val before = repo.users.displayRows.value.firstOrNull { it.text("id") == config.userId }?.userStatus()
-        val saved = (api.request("/api/users/me/profile", "PATCH", status.payload()) as JsonObject).userStatus()
-        userStatusClock.saved(saved, before)
-        saved
+    /**
+     * 本人のステータスを保存する。応答（保存済みのプロフィールと版）を、名簿に同じ版以上の行が届くまで表示と編集に使う。
+     * [baseRev] は編集を開いたときの版。別の変更が先に保存されていれば、サーバーは書き込まずに 409 を返すので、
+     * 現在値を本人の値として受け取り、[UserStatusConflict] を投げる。[USER_STATUS_SAVE_TIMEOUT_MS] で応答がなければ失敗とする
+     * （届いたかは分からないので、次の保存も最後に分かった版を送り、届いていれば 409 になる）。
+     */
+    suspend fun saveUserStatus(status: UserStatus, baseRev: Long?): OwnUserStatus = userStatusClock.saving {
+        userStatusWrite.withLock {
+            val users = repo.users
+            val before = (users.synchronizedRows.value ?: users.displayRows.value)
+                .firstOrNull { it.text("id") == config.userId }?.userStatus()
+            val body = JsonObject(status.payload() + listOfNotNull(baseRev?.let { "base_rev" to JsonPrimitive(it) }))
+            val response = try {
+                api.request("/api/users/me/profile", "PATCH", body, timeoutMillis = USER_STATUS_SAVE_TIMEOUT_MS) as JsonObject
+            } catch (failure: ApiException) {
+                val current = failure.profileConflict() ?: throw failure
+                userStatusClock.saved(current, before)
+                throw UserStatusConflict(current)
+            }
+            response.ownUserStatus().also { userStatusClock.saved(it, before) }
+        }
     }
 
     private val pinRevision = MutableStateFlow(0L)
