@@ -8,7 +8,7 @@
 
 | 段階 | 状態 |
 | --- | --- |
-| 1. ステータス | API の期限判定・保存応答と、Web・TUI・Android の表示と編集を実装。iOS は別 PR。TUI は画像を出せないため、カスタム絵文字は `:name:`、Emoji Kitchen は `🐱 + 😀` のように元の2つの絵文字で書く。TUI と Android は期限の日時指定を持たない。TUI は保存後に Shape の反映を待つ |
+| 1. ステータス | API の期限判定・保存応答と、Web・TUI・Android の表示と編集を実装。iOS は別 PR。TUI は画像を出せないため、カスタム絵文字は `:name:`、Emoji Kitchen は `🐱 + 😀` のように元の2つの絵文字で書く。期限の日時指定は持たない。保存後の表示は Shape の反映を待つが、再編集は保存した値から始める |
 | 2. 在席と通知の一時停止 | 未実装。Web の本人メニューには在席切替と通知の項目を出さない |
 | 3. タイムゾーンの保存準備 | 未実装 |
 | 4. タイムゾーンの全員公開 | 未実装。設定画面にタイムゾーンを出さない |
@@ -95,7 +95,7 @@ Web と Desktop では左下の本人アイコンを押すと、アイコン・�
 | --- | --- |
 | Web の [AppShell](../frontend/src/components/layout/AppShell.tsx) と [usePresence](../frontend/src/hooks/usePresence.ts) は可視時に30秒ごとに更新 | LeftRail の本人メニューと相手のプロフィールに追加。Electric の UserRow と共有ストアを利用。タブ間で同一アカウントの更新を集約し、代表タブ終了後に引き継ぐ |
 | Desktop は React と [Tauri の通知処理](../desktop-tauri/src-tauri/src/core.rs) を利用 | 同じ UI を使い、最小化中も更新し、閉じてトレイだけになれば停止する。既存の DND 取得は維持し、表示中は本人プロフィールの取得結果を共有。常駐処理から在席を延長しない |
-| Android の [Session](../frontend-compose/src/commonMain/kotlin/zoo/Session.kt) は online かつ visible なら30秒ごとに送信 | 既存ループの visible 条件を上記の送信条件に変更し、repo.users と Session で状態を共有。本人設定とメンバー詳細のシートを用意 |
+| Android の [Session](../frontend-compose/core/session/src/commonMain/kotlin/zoo/Session.kt) は online かつ visible なら30秒ごとに送信 | 既存ループの visible 条件を上記の送信条件に変更し、repo.users と Session で状態を共有。本人設定とメンバー詳細のシートを用意 |
 | iOS の [ProfileView](../ios/Sources/Features/Profile/ProfileView.swift) には公開プロフィールがあり、[NativeChatClient](../ios/Sources/Data/Networking/NativeChatClient.swift) は共有・全件名簿を取得 | Android と同じ項目順の本人設定とメンバー詳細のシートを追加。Person、WorkspaceStore、ChatClient に反映し、scenePhase と操作に連動して更新。公開プロフィールの編集とは分離 |
 | TUI の [App](../tui/src/ui/app.rs) は ShapeId::Users を購読し、[client-core](../client-core/src/api.rs) に本人プロフィール取得がある | client-types の User と client-core の API を拡張。本人設定と相手詳細をキー操作で開き、一覧では記号と文字を併用。入力と端末のフォーカスイベントを利用し、フォーカス非対応時は入力のみで判定。端末制御文字を除く |
 
@@ -117,7 +117,7 @@ Web と Desktop では左下の本人アイコンを押すと、アイコン・�
 
 ## 実装 PR の順序と完了条件
 
-各段階で Web・Desktop・Android・iOS・TUI を一緒に確認する。利用可能な機能は全クライアントが揃ってから公開する。
+各段階で Web・Desktop・Android・iOS・TUI を一緒に確認する。実装はクライアントごとの PR で main に入れてよいが、段階の機能を利用者に案内して公開済みとするのは、全クライアントが揃ってからとする。段階1のステータスは既存 API の値を表示・編集するだけなので、一部のクライアントで先に表示されても支障はない。
 
 1. **ステータス**。既存 API の期限判定・応答を整え、全端末の共有モデル、編集、表示を追加する。Unicode・カスタム・アカウント絵文字の選択と再表示、画像取得失敗、旧 App の部分更新、期限なし、過去の期限、同時再設定、オフライン中の失効、ゲスト、イベントの重複を検証する。
 2. **在席**。一括照会と実効値の判定を整備し、既存の App Socket と通常 API の判定も合わせる。全端末に操作判定・手動切替・在席表示と通知の一時停止を導入する。通知を一時停止しても在席が変わらないこと、期限と手動再開の双方で通知が戻ることを確認する。背面・最小化中の更新と前面限定の照会、無操作60分の直前と到達時、次の操作での即時復帰、最終ウィンドウの終了、スリープや OS の実行停止が90秒未満と90秒以上の両方、30秒間隔の照会、複数端末、旧版混在、手動離席中の操作と再ログイン、明示的な復帰とその60分後の再離席、切断、遅い応答、アカウント切替、権限剥奪で検証する。対象0・1・100件の接続数と要求数、維持コスト、状態変化から表示までの遅延を記録する。
