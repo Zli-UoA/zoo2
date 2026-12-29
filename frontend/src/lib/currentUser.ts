@@ -145,7 +145,12 @@ export interface CurrentUserStore {
   /** 起動時の解決を開始する。2 回目以降は進行中の Promise を使い回す。 */
   ensureLoaded(): Promise<void>;
   refresh(): Promise<void>;
-  beginZeeeDisconnect: (revision?: string) => ((rejected: boolean) => void) | undefined;
+  beginZeeeDisconnect: (revision?: string) =>
+    | {
+        failed: (rejected: boolean) => void;
+        complete: (confirmed: boolean | undefined) => boolean;
+      }
+    | undefined;
   markZeeeDisconnected: (confirmed: boolean | undefined) => boolean;
   dismissZeeeWarning: () => void;
   retryVerification(): void;
@@ -310,7 +315,8 @@ export function createCurrentUserStore(
       awaitingProfile(saved) ||
       (saved === null && me.id === state.currentUserId && state.me?.zeeeRevocationUnknown)
     ) {
-      if (awaitingProfile(saved)) saveWarning(key, "1");
+      // Keep the request ID until its response arrives, even if DELETE already committed.
+      if (awaitingProfile(saved) && !saved?.split(":")[2]) saveWarning(key, "1");
       return { ...me, zeeeRevocationUnknown: true };
     }
     return me;
@@ -436,16 +442,23 @@ export function createCurrentUserStore(
       const key = warningKey(state.me.id);
       // A reload can interrupt DELETE after the server has already removed the grant.
       const previous = readWarning(key);
-      if (previous === "1") return;
       const grant = revision ?? state.me.zeee_revision ?? "";
       const attempt = `pending:${crypto.randomUUID()}:${grant}${previous === "0" ? ":confirmed" : ""}`;
       saveWarning(key, attempt);
-      return (rejected) => {
-        // A delayed failure must not erase a newer attempt or a confirmed result.
-        if (readWarning(key) !== attempt) return;
-        // Even after pagehide or network loss, DELETE may still be waiting to commit.
-        if (!rejected && grant) return;
-        saveWarning(key, rejected && !inFlight(previous) ? previous : "unknown");
+      const current = () =>
+        state.me && warningKey(state.me.id) === key && readWarning(key) === attempt;
+      return {
+        complete(confirmed) {
+          syncAuthGeneration();
+          if (!current()) throw new Error("Zeee disconnect superseded");
+          return store.markZeeeDisconnected(confirmed ?? attempt.endsWith(":confirmed"));
+        },
+        failed(rejected) {
+          if (!current()) return;
+          // Even after pagehide or network loss, DELETE may still be waiting to commit.
+          if (!rejected && grant) return;
+          saveWarning(key, rejected && !inFlight(previous) ? previous : "unknown");
+        },
       };
     },
     markZeeeDisconnected: (confirmed) => {
@@ -458,7 +471,7 @@ export function createCurrentUserStore(
       const saved = readWarning(key);
       const unknown =
         confirmed === undefined ? saved !== "0" && !saved?.endsWith(":confirmed") : !confirmed;
-      if (confirmed !== undefined || saved === null || awaitingProfile(saved))
+      if (confirmed !== undefined || saved === null || saved === "unknown")
         saveWarning(key, unknown ? "1" : "0");
       setState({
         ...state,

@@ -441,8 +441,7 @@ it("restores unconfirmed Zeee revocation only for the same account until confirm
   restored.markZeeeDisconnected(undefined);
   expect((await load("alice")).getState().me?.zeeeRevocationUnknown).toBeFalsy();
   restored.markZeeeDisconnected(true);
-  restored.beginZeeeDisconnect();
-  restored.markZeeeDisconnected(undefined);
+  restored.beginZeeeDisconnect()!.complete(undefined);
   expect((await load("alice")).getState().me?.zeeeRevocationUnknown).toBeFalsy();
 });
 
@@ -550,8 +549,8 @@ it("records a disconnect even when the local profile still says disconnected", a
     return store;
   };
   const store = await load();
-  const failed = store.beginZeeeDisconnect();
-  failed?.(false);
+  const attempt = store.beginZeeeDisconnect();
+  attempt?.failed(false);
   expect((await load()).getState().me?.zeeeRevocationUnknown).toBe(true);
 });
 
@@ -585,6 +584,69 @@ it.each(["rejected", "connected", "oauth"] as const)(
   },
 );
 
+it("does not delete a grant created after an unlinked profile was read", async () => {
+  offlineBrowser();
+  setTokenProvider(() => "token");
+  const store = createCurrentUserStore(OIDC_CONFIG, {
+    fetch: async () => jsonResponse({ ...userResponse("alice"), zeee_connected: true }),
+  });
+  await store.ensureLoaded();
+  const methods: string[] = [];
+  const client = createApiClient({
+    baseUrl: "https://zoo.example",
+    telemetry: false,
+    fetch: async (_, init) => {
+      methods.push(init?.method ?? "");
+      return jsonResponse({ ...userResponse("alice"), zeee_connected: false });
+    },
+  });
+  const result = await createChannelNotesApi(client, store).disconnectZeee();
+  expect(methods).toEqual(["GET"]);
+  expect(result.already_disconnected).toBe(true);
+  expect(store.getState().me?.zeee_connected).toBe(false);
+});
+
+it("keeps a newer grant's pending record when the first DELETE succeeds late", async () => {
+  offlineBrowser();
+  setTokenProvider(() => "token");
+  const profile = (revision?: string) =>
+    jsonResponse({ ...userResponse("alice"), zeee_connected: !!revision, zeee_revision: revision });
+  const load = async (revision?: string) => {
+    const store = createCurrentUserStore(OIDC_CONFIG, { fetch: async () => profile(revision) });
+    await store.ensureLoaded();
+    return store;
+  };
+  const first = await load("a");
+  const client = createApiClient({
+    baseUrl: "https://zoo.example",
+    telemetry: false,
+    fetch: async (_, init) => {
+      if (init?.method === "GET") return profile("a");
+      (await load("b")).beginZeeeDisconnect("b");
+      return jsonResponse({ revocation_confirmed: true });
+    },
+  });
+  await expect(createChannelNotesApi(client, first).disconnectZeee()).rejects.toThrow("superseded");
+  expect(first.getState().me?.zeee_connected).toBe(true);
+  expect((await load()).getState().me?.zeeeRevocationUnknown).toBe(true);
+});
+
+it("accepts the matching confirmation after another tab observes the committed DELETE", async () => {
+  offlineBrowser();
+  setTokenProvider(() => "token");
+  const load = async (connected: boolean) => {
+    const store = createCurrentUserStore(OIDC_CONFIG, {
+      fetch: async () => jsonResponse({ ...userResponse("alice"), zeee_connected: connected }),
+    });
+    await store.ensureLoaded();
+    return store;
+  };
+  const attempt = (await load(true)).beginZeeeDisconnect("a")!;
+  expect((await load(false)).getState().me?.zeeeRevocationUnknown).toBe(true);
+  expect(attempt.complete(true)).toBe(false);
+  expect((await load(false)).getState().me?.zeeeRevocationUnknown).toBeFalsy();
+});
+
 it("keeps a newer Zeee disconnect pending when an earlier tab receives a rejection", async () => {
   offlineBrowser();
   setTokenProvider(() => "token");
@@ -600,7 +662,7 @@ it("keeps a newer Zeee disconnect pending when an earlier tab receives a rejecti
   const second = await load();
   const rejectFirst = first.beginZeeeDisconnect()!;
   second.beginZeeeDisconnect();
-  rejectFirst(true);
+  rejectFirst.failed(true);
   await first.refresh();
   connected = false;
   expect((await load()).getState().me?.zeeeRevocationUnknown).toBe(true);

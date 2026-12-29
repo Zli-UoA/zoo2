@@ -218,25 +218,35 @@ export function createChannelNotesApi(
     disconnectZeee: async () => {
       const generation = getAuthSessionGeneration();
       // Another tab may have reauthorized since this screen loaded.
-      const viewer = store
-        ? await client.get<{ id: string; zeee_revision?: string }>("/api/users/me", {
-            signal: AbortSignal.timeout(8_000),
-          })
-        : undefined;
+      const viewer = await client.get<{
+        id: string;
+        zeee_connected?: boolean;
+        zeee_revision?: string;
+      }>("/api/users/me", {
+        signal: AbortSignal.timeout(8_000),
+      });
       if (
         generation !== getAuthSessionGeneration() ||
         (store && (!viewer?.id || viewer.id !== store.getState().me?.id))
       ) {
         throw new Error("Zeee disconnect session changed");
       }
-      const revision = viewer?.zeee_revision;
-      const failed = store?.beginZeeeDisconnect(revision ?? "");
+      // A new grant can appear between this read and an unconditional DELETE.
+      if (viewer.zeee_connected === false) {
+        return {
+          already_disconnected: true,
+          revocation_confirmed: false,
+          showRevocationWarning: store?.markZeeeDisconnected(undefined) ?? true,
+        };
+      }
+      const revision = viewer.zeee_revision;
+      const attempt = store?.beginZeeeDisconnect(revision ?? "");
       const path = revision
         ? "/api/zeee/oauth?expected_revision=" + encodeURIComponent(revision)
         : "/api/zeee/oauth";
       // Navigation may destroy this document before the fetch promise settles.
-      const interrupted = () => failed?.(false);
-      if (failed) window.addEventListener("pagehide", interrupted, { once: true });
+      const interrupted = () => attempt?.failed(false);
+      if (attempt) window.addEventListener("pagehide", interrupted, { once: true });
       let result: ZeeeDisconnectResult;
       try {
         result = await client.request<ZeeeDisconnectResult>(path, {
@@ -244,7 +254,7 @@ export function createChannelNotesApi(
         });
       } catch (error) {
         if (generation === getAuthSessionGeneration()) {
-          failed?.(
+          attempt?.failed(
             error instanceof ApiError &&
               error.status >= 400 &&
               error.status < 500 &&
@@ -253,14 +263,14 @@ export function createChannelNotesApi(
         }
         throw error;
       } finally {
-        if (failed) window.removeEventListener("pagehide", interrupted);
+        if (attempt) window.removeEventListener("pagehide", interrupted);
       }
       const confirmed = result.already_disconnected
         ? undefined
         : result.revocation_confirmed === true;
       const showRevocationWarning =
-        generation === getAuthSessionGeneration() && store
-          ? store.markZeeeDisconnected(confirmed)
+        generation === getAuthSessionGeneration() && attempt
+          ? attempt.complete(confirmed)
           : confirmed !== true;
       return { ...result, showRevocationWarning };
     },
