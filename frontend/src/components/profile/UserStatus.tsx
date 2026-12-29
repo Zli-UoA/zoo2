@@ -382,12 +382,16 @@ function StatusEditor({
           setFailed("failed");
           return;
         }
-        void save({
-          ...member,
-          emoji,
-          text: text.trim(),
-          expiresAt: hasStatus ? next : null,
-        });
+        // Saving empty text and emoji clears the status, the same as the clear button.
+        void save(
+          {
+            ...member,
+            emoji,
+            text: text.trim(),
+            expiresAt: hasStatus ? next : null,
+          },
+          !hasStatus,
+        );
       }}
     >
       <div className="space-y-2">
@@ -610,7 +614,6 @@ function OutsideProfileStatus({
   userId: string;
   load: (userId: string, signal: AbortSignal) => Promise<StatusRow>;
 }) {
-  const { t } = useTranslation();
   const [row, setRow] = useState<StatusRow | "loading" | "failed">("loading");
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
@@ -637,26 +640,31 @@ function OutsideProfileStatus({
     );
   }
   return (
+    <PendingProfileStatus
+      retry={row === "failed" ? () => setAttempt((value) => value + 1) : undefined}
+    />
+  );
+}
+
+/** A profile status not known yet: loading, or (with `retry`) failed to load. Never "unset". */
+function PendingProfileStatus({ retry }: { retry?: () => void }) {
+  const { t } = useTranslation();
+  return (
     <div className="space-y-2 rounded-lg bg-muted p-4 text-sm">
       <h3 className="text-xs font-medium text-muted-foreground">{t("userStatus.status")}</h3>
-      {row === "loading" ? (
-        <p role="status" className="text-muted-foreground">
-          {t("common.loading")}
-        </p>
-      ) : (
+      {retry ? (
         <div className="flex flex-wrap items-center justify-between gap-2">
           <p role="alert" className="text-destructive">
             {t("userStatus.loadFailed")}
           </p>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() => setAttempt((value) => value + 1)}
-          >
+          <Button type="button" variant="outline" size="sm" onClick={retry}>
             {t("userStatus.retry")}
           </Button>
         </div>
+      ) : (
+        <p role="status" className="text-muted-foreground">
+          {t("common.loading")}
+        </p>
       )}
     </div>
   );
@@ -751,13 +759,19 @@ export function UserStatusProvider({
   selfLoad,
   profileUrl,
   loadProfile,
+  rosterSynced = true,
 }: {
   members: StatusMember[];
   selfId: string;
   /** The AuthZ page for the name and icon, linked from the own menu. */
   profileUrl?: string | null;
-  /** Reads the status of a user outside `members` when their profile is opened. */
+  /**
+   * Reads the status of a user outside `members` when their profile is opened. Only once the
+   * roster has synced (`rosterSynced`): before that, a co-member's row may simply not have arrived.
+   */
   loadProfile?: (userId: string, signal: AbortSignal) => Promise<StatusRow>;
+  /** The roster (`members`) has finished its first network sync. Defaults to true. */
+  rosterSynced?: boolean;
   /** The own status is not known yet; the editor opens once it is. */
   selfLoad?: { state: "loading" | "failed"; retry: () => void };
   now: number;
@@ -835,7 +849,10 @@ export function UserStatusProvider({
         profile: (id) => {
           const member = byId.get(id);
           if (member) return <ProfileStatus member={member} now={now} />;
-          return loadProfile && <OutsideProfileStatus key={id} userId={id} load={loadProfile} />;
+          if (!loadProfile) return null;
+          // Wait for the roster first, so a co-member's row arriving late is not fetched again.
+          if (!rosterSynced) return <PendingProfileStatus />;
+          return <OutsideProfileStatus key={id} userId={id} load={loadProfile} />;
         },
       }}
     >

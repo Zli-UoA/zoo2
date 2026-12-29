@@ -270,6 +270,7 @@ export function LiveUserStatus({ children }: { children: ReactNode }) {
         selfLoad={selfLoad}
         profileUrl={ownProfileUrl(config.oidc)}
         loadProfile={loadProfile}
+        rosterSynced={loaded}
         onSave={async (next) => {
           // `base_rev` is the revision the editor opened with. If a save we gave up on (or
           // another tab or device) landed meanwhile, the server answers 409 instead of

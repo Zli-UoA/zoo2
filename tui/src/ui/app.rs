@@ -961,6 +961,7 @@ impl App {
             ShapeEvent::Failed(ShapeId::Notifications, _) => true,
             _ => false,
         };
+        let users_batch = matches!(&event, ShapeEvent::Batch(ShapeId::Users, _));
         let selected = self.sidebar_items().get(self.sidebar_index).cloned();
         let mut destinations_changed = matches!(&event,
             ShapeEvent::Batch(ShapeId::Channels | ShapeId::Users | ShapeId::ChannelUsers, batch)
@@ -1173,6 +1174,9 @@ impl App {
         }
         if refresh_inbox {
             self.refresh_inbox();
+        }
+        if users_batch {
+            self.resume_outside();
         }
         // 本同期の行がそろったら、リンク先として覚えた結果は古くなるので捨てる。
         if let Some(channel_id) = syncing

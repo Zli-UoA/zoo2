@@ -2341,7 +2341,7 @@ fn draw_user_detail(frame: &mut Frame, app: &App, user_id: &str) {
         ]));
     }
     let status = match outside {
-        Some(OutsideState::Loading) => {
+        Some(OutsideState::WaitingRoster | OutsideState::Loading) => {
             lines.push(Line::styled("ステータス: 読み込み中…", DIM));
             None
         }
@@ -2366,7 +2366,10 @@ fn draw_user_detail(frame: &mut Frame, app: &App, user_id: &str) {
             .user_status(user_id, now_utc())
             .map(|status| (status.emoji, status.text, status.expires_at)),
     };
-    let unset_known = !matches!(outside, Some(OutsideState::Loading | OutsideState::Failed));
+    let unset_known = !matches!(
+        outside,
+        Some(OutsideState::WaitingRoster | OutsideState::Loading | OutsideState::Failed)
+    );
     match status.filter(|(emoji, text, _)| !emoji.is_empty() || !text.is_empty()) {
         Some((emoji, text, expires_at)) => {
             let label = [emoji, text]
